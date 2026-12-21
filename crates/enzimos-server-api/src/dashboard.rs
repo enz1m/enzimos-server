@@ -4,7 +4,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use axum::extract::State;
+use axum::extract::{Path, State};
 
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
@@ -17,15 +17,19 @@ use enzimos_server_protocol::{
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::{Stream, StreamExt};
 
-use crate::auth::SignedIn;
+use crate::auth::{Admin, SignedIn};
 use crate::error::{Error, Result};
 use crate::stats::{Reading, Sampler};
 use crate::{AppState, store};
 
 /// How often system figures are sampled and pushed.
 pub const STATS_INTERVAL: Duration = Duration::from_secs(2);
-/// How often disk health is checked.
+/// How often storage pool and disk health is polled for alerts.
+pub const STORAGE_CHECK_INTERVAL: Duration = Duration::from_secs(15);
+/// How often disk temperature history and maintenance tasks run.
 pub const DISK_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
+/// How long an unresolved storage incident waits before re-alerting channels.
+pub const STORAGE_REALERT_INTERVAL: i64 = 6 * 60 * 60;
 
 /// What the event stream carries.
 #[derive(Debug, Clone)]
@@ -57,6 +61,8 @@ pub fn routes() -> Router<AppState> {
         .route("/events", get(events))
         .merge(crate::inbox::routes())
         .route("/disks", get(disks))
+        .route("/disks/{id}/forget", post(forget_disk_route))
+        .route("/disks/{id}/expect", post(expect_disk_route))
 }
 
 /// `GET /api/v1/events`: stats for signed-in users, notifications for administrators, pairing codes for the account that is pairing and for
@@ -95,6 +101,87 @@ async fn fetch_disks(state: &AppState) -> Result<Vec<Disk>> {
     serde_json::from_value(answer).map_err(Error::internal)
 }
 
+#[derive(serde::Deserialize)]
+struct ExpectDiskRequest {
+    expected: bool,
+}
+
+/// Clears both the missing-disk incident and the expected-disk baseline for `disk_id`.
+pub async fn forget_disk(state: &AppState, disk_id: &str) -> Result<()> {
+    let seen_key = format!("disk_seen:{disk_id}");
+    let expect_key = format!("disk_expect:{disk_id}");
+    state
+        .store
+        .run(move |conn| {
+            store::set_setting(conn, &seen_key, None)?;
+            store::set_setting(conn, &expect_key, None)?;
+            Ok(())
+        })
+        .await?;
+    crate::inbox::clear(state, format!("disk-missing:{disk_id}")).await?;
+    Ok(())
+}
+
+fn validate_disk_id(id: &str) -> Result<()> {
+    if id.is_empty()
+        || id.len() > 200
+        || id.chars().any(|c| {
+            c == '/'
+                || c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '*' | '?' | '[' | ']')
+        })
+    {
+        return Err(Error::bad_request("request-invalid", "not a disk id"));
+    }
+    Ok(())
+}
+
+async fn forget_disk_route(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>> {
+    validate_disk_id(&id)?;
+    forget_disk(&state, &id).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn expect_disk_route(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path(id): Path<String>,
+    Json(body): Json<ExpectDiskRequest>,
+) -> Result<Json<serde_json::Value>> {
+    validate_disk_id(&id)?;
+    if !body.expected {
+        forget_disk(&state, &id).await?;
+        return Ok(Json(serde_json::json!({ "ok": true, "expected": false })));
+    }
+    let expect_key = format!("disk_expect:{id}");
+    state
+        .store
+        .run(move |conn| store::set_setting(conn, &expect_key, Some("1")))
+        .await?;
+    if let Ok(disks) = fetch_disks(&state).await
+        && let Some(disk) = disks.into_iter().find(|d| d.id == id)
+    {
+        let seen_key = format!("disk_seen:{}", disk.id);
+        let seen_val = serde_json::json!({
+            "name": disk.name,
+            "model": disk.model,
+            "serial": disk.serial,
+            "source": "manual",
+        })
+        .to_string();
+        state
+            .store
+            .run(move |conn| store::set_setting(conn, &seen_key, Some(&seen_val)))
+            .await?;
+    }
+    Ok(Json(serde_json::json!({ "ok": true, "expected": true })))
+}
+
 /// Records a system notification for administrators.
 pub async fn notify(
     state: &AppState,
@@ -117,6 +204,51 @@ pub async fn notify_about(
     publish(state, event, None, level, title, body).await
 }
 
+fn severity_rank(level: &str) -> u8 {
+    match level {
+        "error" => 3,
+        "warning" => 2,
+        "info" => 1,
+        _ => 0,
+    }
+}
+
+async fn last_dispatched(state: &AppState, key: &str) -> Result<Option<i64>> {
+    let setting_key = format!("alert_dispatched:{key}");
+    let raw = state
+        .store
+        .run(move |conn| store::setting(conn, &setting_key))
+        .await?;
+    Ok(raw.and_then(|s| s.parse::<i64>().ok()))
+}
+
+async fn set_last_dispatched(state: &AppState, key: &str, at: Option<i64>) -> Result<()> {
+    let setting_key = format!("alert_dispatched:{key}");
+    let val = at.map(|t| t.to_string());
+    state
+        .store
+        .run(move |conn| store::set_setting(conn, &setting_key, val.as_deref()))
+        .await
+}
+
+async fn update_condition_silent(
+    state: &AppState,
+    event: &str,
+    key: &str,
+    level: NotificationLevel,
+    title: String,
+    body: String,
+) -> Result<Notification> {
+    let at = state.now();
+    let kind = event.to_owned();
+    let k = key.to_owned();
+    let (notification, _) = state
+        .store
+        .run(move |conn| crate::inbox::record(conn, at, &kind, Some(&k), level, &title, &body))
+        .await?;
+    Ok(notification)
+}
+
 pub(crate) async fn condition(
     state: &AppState,
     event: &str,
@@ -125,7 +257,15 @@ pub(crate) async fn condition(
     title: String,
     body: String,
 ) -> Result<Notification> {
-    publish(state, event, Some(key.to_owned()), level, title, body).await
+    let notification = publish(state, event, Some(key.to_owned()), level, title, body).await?;
+    let active = matches!(level, NotificationLevel::Warning | NotificationLevel::Error)
+        || (level == NotificationLevel::Info && key.starts_with("rebuild:"));
+    if active {
+        set_last_dispatched(state, key, Some(state.now())).await?;
+    } else {
+        set_last_dispatched(state, key, None).await?;
+    }
+    Ok(notification)
 }
 
 async fn publish(
@@ -138,7 +278,7 @@ async fn publish(
 ) -> Result<Notification> {
     let at = state.now();
     let kind = event.to_owned();
-    let notification = state
+    let (notification, resolved_from) = state
         .store
         .run(move |conn| {
             crate::inbox::record(conn, at, &kind, key.as_deref(), level, &title, &body)
@@ -148,8 +288,54 @@ async fn publish(
     let _: std::result::Result<usize, _> = state
         .updates
         .send(Update::Notification(notification.clone()));
-    crate::alerts::dispatch(state, event, &notification);
+    crate::alerts::dispatch_with_level(
+        state,
+        event,
+        &notification,
+        resolved_from.unwrap_or(notification.level),
+    );
     Ok(notification)
+}
+
+async fn reconcile_condition(
+    state: &AppState,
+    event: &str,
+    key: &str,
+    level: NotificationLevel,
+    title: String,
+    body: String,
+) -> Result<bool> {
+    if let Some((old_level, old_title, old_body, last_updated)) =
+        crate::inbox::active_state(state, key).await?
+    {
+        let dispatched = last_dispatched(state, key).await?.unwrap_or(last_updated);
+        let escalated = severity_rank(store::level_name(level)) > severity_rank(&old_level)
+            || old_title != title;
+        let due = state.now().saturating_sub(dispatched) >= STORAGE_REALERT_INTERVAL;
+        if !escalated && !due {
+            let text_changed = old_level != store::level_name(level) || old_body != body;
+            if text_changed {
+                update_condition_silent(state, event, key, level, title, body).await?;
+            }
+            return Ok(false);
+        }
+    }
+    condition(state, event, key, level, title, body).await?;
+    Ok(true)
+}
+
+async fn resolve_condition(
+    state: &AppState,
+    event: &str,
+    key: &str,
+    title: String,
+    body: String,
+) -> Result<bool> {
+    if !crate::inbox::active(state, key).await? {
+        return Ok(false);
+    }
+    condition(state, event, key, NotificationLevel::Success, title, body).await?;
+    Ok(true)
 }
 
 fn health_name(health: DiskHealth) -> &'static str {
@@ -552,55 +738,456 @@ fn cache_owner(status: &serde_json::Value, disk_id: &str) -> Option<String> {
     })
 }
 
-/// Compares each disk with the health last recorded and notifies about
-/// changes worth acting on. A disk seen for the first time is recorded
+/// Assessed notification state for one Smart Pool status entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmartPoolAssessment {
+    pub key: String,
+    pub name: String,
+    pub problem: Option<(NotificationLevel, String, String)>,
+    pub rebuilding: Option<bool>,
+}
+
+fn format_missing_members(decision: &serde_json::Value) -> String {
+    let Some(expected) = decision["expected"].as_array() else {
+        return String::new();
+    };
+    let mut missing = Vec::new();
+    let mut conflicts = 0usize;
+    for item in expected {
+        match item["state"].as_str() {
+            Some("missing") => {
+                let d = &item["expected"]["disk"];
+                let model = d["model"].as_str().unwrap_or_default().trim();
+                let serial = d["serial"].as_str().unwrap_or_default().trim();
+                let name = d["name"].as_str().unwrap_or_default().trim();
+                let label = match (model.is_empty(), serial.is_empty(), name.is_empty()) {
+                    (false, false, _) => format!("{model} ({serial})"),
+                    (false, true, false) => format!("{model} ({name})"),
+                    (false, true, true) => model.to_owned(),
+                    (true, false, _) => serial.to_owned(),
+                    (true, true, false) => name.to_owned(),
+                    (true, true, true) => "unknown disk".to_owned(),
+                };
+                missing.push(label);
+            }
+            Some("conflict" | "ambiguous") => conflicts += 1,
+            _ => {}
+        }
+    }
+    if !missing.is_empty() {
+        let count = missing.len();
+        let prefix = if count == 1 {
+            "1 disk is".to_owned()
+        } else {
+            format!("{count} disks are")
+        };
+        let listed = missing
+            .iter()
+            .take(4)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!("{prefix} missing ({listed}). ");
+    }
+    if conflicts > 0 {
+        let prefix = if conflicts == 1 {
+            "1 disk has".to_owned()
+        } else {
+            format!("{conflicts} disks have")
+        };
+        return format!("{prefix} conflicting or ambiguous identity. ");
+    }
+    String::new()
+}
+
+/// Evaluates one pool entry from `smart-pool-status` into an optional health
+/// problem and rebuild flag. Returns `None` for pools that are not enrolled
+/// (destroyed, uncommitted, or adopting).
+pub fn assess_smart_pool(pool: &serde_json::Value) -> Option<SmartPoolAssessment> {
+    assess_smart_pool_with_name(pool, None)
+}
+
+pub fn assess_smart_pool_with_name(
+    pool: &serde_json::Value,
+    known_name: Option<&str>,
+) -> Option<SmartPoolAssessment> {
+    let record_state = pool["recordState"].as_str();
+    if matches!(record_state, Some("destroyed" | "uncommitted" | "adopting")) {
+        return None;
+    }
+    let inv = &pool["inventory"];
+    let key = pool["pool"]
+        .as_str()
+        .or_else(|| inv["name"].as_str())?
+        .to_owned();
+    let name = inv["name"]
+        .as_str()
+        .or_else(|| pool["decision"]["poolName"].as_str())
+        .or_else(|| pool["job"]["name"].as_str())
+        .or(known_name)
+        .unwrap_or(&key)
+        .to_owned();
+
+    let mirrors = inv["fastMirrorStatus"].as_array().into_iter().flatten();
+    let parity_sets = inv["paritySetStatus"].as_array().into_iter().flatten();
+    let caches = inv["cacheStatus"].as_array().into_iter().flatten();
+
+    let rebuilding = if inv.is_object()
+        && !matches!(
+            record_state,
+            Some("locked" | "fenced" | "needsReplay" | "needsDecision")
+        )
+    {
+        Some(
+            mirrors.clone().any(|m| m["rebuilding"] == true)
+                || parity_sets.clone().any(|p| p["rebuilding"] == true)
+                || inv["activeExpandJob"].is_object(),
+        )
+    } else {
+        None
+    };
+
+    let problem = match record_state {
+        Some("needsDecision") => {
+            let detail = format_missing_members(&pool["decision"]);
+            Some((
+                NotificationLevel::Error,
+                format!("Smart pool {name} needs attention: access paused"),
+                format!(
+                    "{detail}Access to {name} is paused to protect your data. Reconnect the missing disks or open Pools to review and recover."
+                ),
+            ))
+        }
+        Some("fenced" | "needsReplay") => Some((
+            NotificationLevel::Error,
+            format!("Smart pool {name} needs recovery"),
+            format!(
+                "Access to {name} is paused until recovery finishes. Open Pools to resume or review the pending storage job."
+            ),
+        )),
+        Some("locked") => Some((
+            NotificationLevel::Warning,
+            format!("Smart pool {name} is locked"),
+            format!("The encrypted disks in {name} are locked. Open Pools to unlock it."),
+        )),
+        _ => {
+            let health = inv["health"].as_str().unwrap_or("ok");
+            let parity_health = inv["parityHealth"].as_str().unwrap_or("ok");
+            let fm_health = inv["fastMirrorHealth"].as_str().unwrap_or("ok");
+            let cache_health = inv["cacheHealth"].as_str().unwrap_or("ok");
+            let has_repair = pool["repair"].is_object();
+
+            let fm_offline = fm_health.eq_ignore_ascii_case("offline")
+                || mirrors.clone().any(|m| m["mounted"] == false);
+            let fm_degraded = fm_health.eq_ignore_ascii_case("degraded")
+                || mirrors
+                    .clone()
+                    .any(|m| m["degraded"] == true || m["nextAction"] == "replace-side");
+            let parity_offline = parity_health.eq_ignore_ascii_case("offline")
+                || parity_sets.clone().any(|p| p["mounted"] == false);
+            let parity_degraded = parity_health.eq_ignore_ascii_case("degraded")
+                || parity_sets
+                    .clone()
+                    .any(|p| matches!(p["state"].as_str(), Some("dirtyDegraded")));
+            let parity_frozen = parity_health.eq_ignore_ascii_case("frozen")
+                || parity_sets.clone().any(|p| {
+                    p["unresolvedScrub"] == true
+                        || p["writable"] == false
+                        || matches!(p["state"].as_str(), Some("frozen" | "initialising"))
+                });
+            let cache_bad = !cache_health.eq_ignore_ascii_case("ok")
+                || caches
+                    .clone()
+                    .any(|c| c["degraded"] == true || c["fenced"] == true || c["bypassed"] == true);
+
+            if matches!(
+                health,
+                "offline" | "partlyLost" | "quarantined" | "needsDecision"
+            ) || inv["quarantined"] == true
+                || fm_offline
+                || parity_offline
+            {
+                Some((
+                    NotificationLevel::Error,
+                    format!("Smart pool {name} is unavailable"),
+                    format!(
+                        "One or more storage areas in {name} are offline or missing disks. Check disk connections and open Pools to recover."
+                    ),
+                ))
+            } else if health.eq_ignore_ascii_case("degraded")
+                || inv["degraded"] == true
+                || has_repair
+                || fm_degraded
+                || parity_degraded
+            {
+                Some((
+                    NotificationLevel::Error,
+                    format!("Smart pool {name} is degraded"),
+                    format!(
+                        "A disk in {name} is missing or needs replacement. Open Pools to replace it before another disk fails."
+                    ),
+                ))
+            } else if health.eq_ignore_ascii_case("frozen")
+                || inv["frozen"] == true
+                || parity_frozen
+            {
+                Some((
+                    NotificationLevel::Error,
+                    format!("Smart pool {name} is frozen"),
+                    format!(
+                        "Writes to {name} are paused until its parity or scrub issue is resolved. Open Pools to review."
+                    ),
+                ))
+            } else if cache_bad {
+                Some((
+                    NotificationLevel::Error,
+                    format!("Smart pool {name} SSD cache needs attention"),
+                    format!(
+                        "The SSD cache on {name} is degraded, bypassed, or fenced. Open Pools to inspect or replace the cache drive."
+                    ),
+                ))
+            } else {
+                None
+            }
+        }
+    };
+
+    Some(SmartPoolAssessment {
+        key,
+        name,
+        problem,
+        rebuilding,
+    })
+}
+
+fn disk_label(model: &str, name: &str, id: &str) -> String {
+    let model = model.trim();
+    let name = name.trim();
+    match (model.is_empty(), name.is_empty()) {
+        (false, false) => format!("{model} ({name})"),
+        (false, true) => model.to_owned(),
+        (true, false) => name.to_owned(),
+        (true, true) => id.to_owned(),
+    }
+}
+
+/// Compares each disk and Smart Pool with the health last recorded and notifies
+/// about changes worth acting on. A disk seen for the first time is recorded
 /// quietly unless it already needs attention.
 pub async fn check_disks(state: &AppState) -> Result<()> {
+    check_disks_health(state, true).await
+}
+
+async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Result<()> {
     let disks = fetch_disks(state).await?;
-    crate::history::temperatures(state, &disks).await;
+    if record_temp_history {
+        crate::history::temperatures(state, &disks).await;
+    }
     check_temperatures(state, &disks).await;
     let inventory = state.system.query("smart-pool-status").await.ok();
     if let Some(pools) = inventory.as_ref().and_then(|v| v["pools"].as_array()) {
         for pool in pools {
-            let inv = &pool["inventory"];
-            let Some(name) = inv["name"].as_str() else {
+            if pool["recordState"].as_str() == Some("destroyed") {
+                if let Some(id) = pool["pool"].as_str() {
+                    let _ = crate::inbox::clear(state, format!("smart:{id}")).await;
+                    let _ = crate::inbox::clear(state, format!("rebuild:smart:{id}")).await;
+                }
+                continue;
+            }
+            let pool_id = pool["pool"].as_str();
+            let reported_name = pool["inventory"]["name"]
+                .as_str()
+                .or_else(|| pool["decision"]["poolName"].as_str())
+                .or_else(|| pool["job"]["name"].as_str());
+            let known_name = if let Some(id) = pool_id {
+                let name_key = format!("smart_pool_name:{id}");
+                if let Some(name) = reported_name {
+                    let k = name_key.clone();
+                    let n = name.to_owned();
+                    let _ = state
+                        .store
+                        .run(move |conn| store::set_setting(conn, &k, Some(&n)))
+                        .await;
+                    Some(name.to_owned())
+                } else {
+                    state
+                        .store
+                        .run(move |conn| store::setting(conn, &name_key))
+                        .await
+                        .ok()
+                        .flatten()
+                }
+            } else {
+                None
+            };
+            let Some(assessment) = assess_smart_pool_with_name(pool, known_name.as_deref()) else {
                 continue;
             };
-            let mirrors = inv["fastMirrorStatus"].as_array().into_iter().flatten();
-            let rebuilding = mirrors.clone().any(|m| m["rebuilding"] == true);
-            let degraded = inv["degraded"] == true
-                || inv["quarantined"] == true
-                || inv["frozen"] == true
-                || mirrors
-                    .clone()
-                    .any(|m| m["degraded"] == true || m["mounted"] == false)
-                || inv["cacheStatus"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|c| c["degraded"] == true || c["fenced"] == true || c["bypassed"] == true);
-            let label = format!("Smart pool {name}");
-            observe(
-                state,
-                "pools",
-                &format!("smart:{name}"),
-                &label,
-                degraded.then_some("Needs attention"),
-                NotificationLevel::Error,
-            )
-            .await?;
-            observe(
-                state,
-                "pools",
-                &format!("rebuild:smart:{name}"),
-                &label,
-                rebuilding.then_some("Mirror rebuilding"),
-                NotificationLevel::Info,
-            )
-            .await?;
+            let health_key = format!("smart:{}", assessment.key);
+            let rebuild_key = format!("rebuild:smart:{}", assessment.key);
+            if assessment.name != assessment.key {
+                crate::inbox::migrate_condition(
+                    state,
+                    &format!("smart:{}", assessment.name),
+                    &health_key,
+                )
+                .await?;
+                crate::inbox::migrate_condition(
+                    state,
+                    &format!("rebuild:smart:{}", assessment.name),
+                    &rebuild_key,
+                )
+                .await?;
+            }
+            if let Some((level, title, body)) = assessment.problem {
+                reconcile_condition(state, "pools", &health_key, level, title, body).await?;
+            } else {
+                resolve_condition(
+                    state,
+                    "pools",
+                    &health_key,
+                    format!("Smart pool {} is healthy again", assessment.name),
+                    format!(
+                        "All disks and storage areas in {} are working normally.",
+                        assessment.name
+                    ),
+                )
+                .await?;
+            }
+            match assessment.rebuilding {
+                Some(true) => {
+                    reconcile_condition(
+                        state,
+                        "pools",
+                        &rebuild_key,
+                        NotificationLevel::Info,
+                        format!("Smart pool {} rebuild started", assessment.name),
+                        format!(
+                            "Redundancy is being rebuilt on {}. Open Pools to follow progress.",
+                            assessment.name
+                        ),
+                    )
+                    .await?;
+                }
+                Some(false) => {
+                    resolve_condition(
+                        state,
+                        "pools",
+                        &rebuild_key,
+                        format!("Smart pool {} rebuild finished", assessment.name),
+                        format!("Redundancy rebuild on {} has completed.", assessment.name),
+                    )
+                    .await?;
+                }
+                None => {}
+            }
         }
     }
+
+    // Collect disk IDs currently belonging to any Smart or Classic pool.
+    let mut pool_member_ids = std::collections::HashSet::<String>::new();
+    let mut smart_known = false;
+    if let Some(pools) = inventory.as_ref().and_then(|v| v["pools"].as_array()) {
+        smart_known = true;
+        for pool in pools {
+            if matches!(
+                pool["recordState"].as_str(),
+                Some("destroyed" | "uncommitted" | "adopting")
+            ) {
+                continue;
+            }
+            let mut observed = false;
+            if let Some(members) = pool["inventory"]["members"].as_array() {
+                observed = true;
+                for m in members {
+                    if let Some(id) = m["disk"]["id"].as_str() {
+                        pool_member_ids.insert(id.to_owned());
+                    }
+                }
+            }
+            if let Some(expected) = pool["decision"]["expected"].as_array() {
+                observed = true;
+                for item in expected {
+                    if let Some(id) = item["expected"]["disk"]["id"].as_str() {
+                        pool_member_ids.insert(id.to_owned());
+                    }
+                }
+            }
+            if !observed {
+                smart_known = false;
+            }
+        }
+    }
+    let storage_overview: Option<StorageOverview> = state
+        .system
+        .query("storage")
+        .await
+        .ok()
+        .and_then(|v| serde_json::from_value(v).ok());
+    let classic_known = storage_overview.is_some();
+    if let Some(overview) = &storage_overview {
+        for pool in &overview.pools {
+            for id in &pool.disks {
+                pool_member_ids.insert(id.clone());
+            }
+            for id in &pool.replaceable {
+                pool_member_ids.insert(id.clone());
+            }
+        }
+    }
+    let pools_known = smart_known && classic_known;
+
+    let mut present_ids = std::collections::HashSet::with_capacity(disks.len());
     for disk in disks {
+        present_ids.insert(disk.id.clone());
+        let label = disk_label(&disk.model, &disk.name, &disk.id);
+        let expect_key = format!("disk_expect:{}", disk.id);
+        let opted_in = state
+            .store
+            .run(move |conn| store::setting(conn, &expect_key))
+            .await?
+            .as_deref()
+            == Some("1");
+        let in_pool = pool_member_ids.contains(&disk.id);
+        let seen_key = format!("disk_seen:{}", disk.id);
+        if in_pool || opted_in {
+            let source = if opted_in { "manual" } else { "pool" };
+            let seen_val = serde_json::json!({
+                "name": disk.name,
+                "model": disk.model,
+                "serial": disk.serial,
+                "source": source,
+            })
+            .to_string();
+            let seen_lookup = seen_key.clone();
+            let prev_seen = state
+                .store
+                .run(move |conn| store::setting(conn, &seen_lookup))
+                .await?;
+            if prev_seen.as_deref() != Some(seen_val.as_str()) {
+                let k = seen_key.clone();
+                let v = seen_val.clone();
+                state
+                    .store
+                    .run(move |conn| store::set_setting(conn, &k, Some(&v)))
+                    .await?;
+            }
+        } else if pools_known {
+            let k = seen_key.clone();
+            state
+                .store
+                .run(move |conn| store::set_setting(conn, &k, None))
+                .await?;
+        }
+        resolve_condition(
+            state,
+            "disks",
+            &format!("disk-missing:{}", disk.id),
+            format!("Disk {label} is connected again"),
+            format!("Disk {label} has reconnected to the server."),
+        )
+        .await?;
+
         // A disk spun down since the service started has no report yet.
         if disk.asleep && disk.health == DiskHealth::Unknown {
             continue;
@@ -620,10 +1207,26 @@ pub async fn check_disks(state: &AppState) -> Result<()> {
             .await?;
         let changed = previous.as_ref().map(|(h, n)| (h.as_str(), n.as_str()))
             != Some((health, notes.as_str()));
+        let disk_key = format!("disk:{id}");
         if !changed {
-            continue;
+            if matches!(disk.health, DiskHealth::Failing | DiskHealth::Attention) {
+                let active = crate::inbox::active_state(state, &disk_key).await?;
+                let needs_alert = match active {
+                    None => true,
+                    Some((_, _, _, last_updated)) => {
+                        let dispatched = last_dispatched(state, &disk_key)
+                            .await?
+                            .unwrap_or(last_updated);
+                        state.now().saturating_sub(dispatched) >= STORAGE_REALERT_INTERVAL
+                    }
+                };
+                if !needs_alert {
+                    continue;
+                }
+            } else {
+                continue;
+            }
         }
-        let label = format!("{} ({})", disk.model, disk.name);
         let message = match disk.health {
             DiskHealth::Failing | DiskHealth::Attention if owner.is_some() => {
                 let (level, reason) = if disk.health == DiskHealth::Failing {
@@ -670,14 +1273,75 @@ pub async fn check_disks(state: &AppState) -> Result<()> {
             _ => None,
         };
         if let Some((level, title, body)) = message {
-            condition(state, "disks", &format!("disk:{id}"), level, title, body).await?;
+            if matches!(disk.health, DiskHealth::Failing | DiskHealth::Attention) {
+                reconcile_condition(state, "disks", &disk_key, level, title, body).await?;
+            } else {
+                condition(state, "disks", &disk_key, level, title, body).await?;
+            }
         }
-        let (h, n) = (health.to_owned(), notes.clone());
-        state
-            .store
-            .run(move |conn| store::set_disk_health(conn, &id, &h, &n))
-            .await?;
+        if changed {
+            let (h, n) = (health.to_owned(), notes.clone());
+            state
+                .store
+                .run(move |conn| store::set_disk_health(conn, &id, &h, &n))
+                .await?;
+        }
     }
+
+    // Detect expected disks that have disappeared from the server, retiring
+    // replaced pool members whose IDs are no longer in any pool.
+    let known: Vec<(String, String)> = state
+        .store
+        .run(|conn| {
+            let mut stmt =
+                conn.prepare("SELECT key, value FROM settings WHERE key GLOB 'disk_seen:*'")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await?;
+    for (key, value) in known {
+        let Some(disk_id) = key.strip_prefix("disk_seen:") else {
+            continue;
+        };
+        if present_ids.contains(disk_id) {
+            continue;
+        }
+        let meta: serde_json::Value = serde_json::from_str(&value).unwrap_or_default();
+        let expect_lookup = format!("disk_expect:{disk_id}");
+        let opted_in = state
+            .store
+            .run(move |conn| store::setting(conn, &expect_lookup))
+            .await?
+            .as_deref()
+            == Some("1");
+        let is_manual = opted_in || meta["source"].as_str() == Some("manual");
+        if !is_manual && pools_known && !pool_member_ids.contains(disk_id) {
+            let retired_key = key.clone();
+            state
+                .store
+                .run(move |conn| store::set_setting(conn, &retired_key, None))
+                .await?;
+            crate::inbox::clear(state, format!("disk-missing:{disk_id}")).await?;
+            continue;
+        }
+        let label = disk_label(
+            meta["model"].as_str().unwrap_or_default(),
+            meta["name"].as_str().unwrap_or_default(),
+            disk_id,
+        );
+        reconcile_condition(
+            state,
+            "disks",
+            &format!("disk-missing:{disk_id}"),
+            NotificationLevel::Error,
+            format!("Disk {label} was disconnected"),
+            format!(
+                "Disk {label} is no longer detected by the server. Check the cable and drive bay, or open Pools to replace it if it failed."
+            ),
+        )
+        .await?;
+    }
+
     Ok(())
 }
 
@@ -693,32 +1357,39 @@ pub fn pool_health_message(
         "online" if was_bad => Some((
             NotificationLevel::Success,
             format!("Pool {name} is healthy again"),
-            "All of its disks are working.".into(),
+            "All of its disks are working normally.".into(),
         )),
         "online" => None,
         "locked" => Some((
             NotificationLevel::Warning,
             format!("Pool {name} is locked"),
-            "Its disks are encrypted. Unlock it on the Pools page with the Unraid passphrase."
-                .into(),
+            "Its disks are encrypted. Unlock it on the Pools page with the passphrase.".into(),
         )),
         "degraded" if pool.replaceable.is_empty() => Some((
             NotificationLevel::Error,
             format!("Pool {name} is degraded"),
-            "A disk is missing or failing. Check the Pools page.".into(),
+            "A disk is missing or failing. Check the Pools page and inspect the disks.".into(),
         )),
-        "degraded" => Some((
-            NotificationLevel::Error,
-            format!("Pool {name} is degraded"),
-            "A disk is missing or failing. Replace it on the Pools page; nothing is lost yet."
-                .into(),
-        )),
-        // Never seen working: nothing changed for the worse.
-        _ if previous.is_none() => None,
+        "degraded" => {
+            let count = pool.replaceable.len();
+            let which = if count == 1 {
+                "1 disk is missing or failing".to_owned()
+            } else {
+                format!("{count} disks are missing or failing")
+            };
+            Some((
+                NotificationLevel::Error,
+                format!("Pool {name} is degraded"),
+                format!(
+                    "{which}. Replace it on the Pools page before another disk fails; nothing is lost yet."
+                ),
+            ))
+        }
         other => Some((
             NotificationLevel::Error,
             format!("Pool {name} is {other}"),
-            "Its files can't be reached. Check its disks on the Pools page.".into(),
+            "Its files cannot be reached right now. Check the disk connections and open Pools to inspect or repair it."
+                .into(),
         )),
     }
 }
@@ -761,8 +1432,8 @@ pub fn check_message(pool: &str, check: &PoolCheck) -> Option<(NotificationLevel
     }
 }
 
-/// Notifies about pools whose health changed and checks that finished
-/// badly since the last look.
+/// Notifies about pools whose health changed, unresolved degraded pools,
+/// rebuild start/finish, and checks that finished badly since the last look.
 pub async fn check_pools(state: &AppState) -> Result<()> {
     let answer = state.system.query("storage").await?;
     let overview: StorageOverview = serde_json::from_value(answer).map_err(Error::internal)?;
@@ -774,25 +1445,56 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
             .run(move |conn| store::disk_health(conn, &lookup))
             .await?;
         let previous_health = previous.as_ref().map(|(h, _)| h.as_str());
-        if previous_health != Some(pool.health.as_str()) {
-            if let Some((level, title, body)) = pool_health_message(previous_health, pool) {
+        if pool.health == "online" {
+            let resolved = resolve_condition(
+                state,
+                "pools",
+                &key,
+                format!("Pool {} is healthy again", pool.name),
+                "All of its disks are working normally.".into(),
+            )
+            .await?;
+            if !resolved
+                && previous_health.is_some_and(|p| p != "online")
+                && let Some((level, title, body)) = pool_health_message(previous_health, pool)
+            {
                 condition(state, "pools", &key, level, title, body).await?;
             }
+        } else if let Some((level, title, body)) = pool_health_message(previous_health, pool) {
+            reconcile_condition(state, "pools", &key, level, title, body).await?;
+        }
+        if previous_health != Some(pool.health.as_str()) {
             let health = pool.health.clone();
+            let k = key.clone();
             state
                 .store
-                .run(move |conn| store::set_disk_health(conn, &key, &health, ""))
+                .run(move |conn| store::set_disk_health(conn, &k, &health, ""))
                 .await?;
         }
-        observe(
-            state,
-            "pools",
-            &format!("rebuild:{}", pool.name),
-            &format!("Pool {}", pool.name),
-            pool.activity.as_deref(),
-            NotificationLevel::Info,
-        )
-        .await?;
+        let rebuild_key = format!("rebuild:{}", pool.name);
+        if pool.activity.is_some() {
+            reconcile_condition(
+                state,
+                "pools",
+                &rebuild_key,
+                NotificationLevel::Info,
+                format!("Pool {} rebuild started", pool.name),
+                format!(
+                    "Pool {} is rebuilding. Open Pools to follow progress.",
+                    pool.name
+                ),
+            )
+            .await?;
+        } else if matches!(pool.health.as_str(), "online" | "degraded") {
+            resolve_condition(
+                state,
+                "pools",
+                &rebuild_key,
+                format!("Pool {} rebuild finished", pool.name),
+                format!("Pool {} has finished rebuilding.", pool.name),
+            )
+            .await?;
+        }
         for check in &pool.checks {
             let Some(finished) = check.last_finished else {
                 continue;
@@ -804,26 +1506,49 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
                 .run(move |conn| store::disk_health(conn, &lookup))
                 .await?;
             let stamp = finished.to_string();
-            if seen.as_ref().is_some_and(|(at, _)| *at == stamp) {
-                continue;
-            }
+            let is_new = !seen.as_ref().is_some_and(|(at, _)| *at == stamp);
             if let Some((level, title, body)) = check_message(&pool.name, check) {
-                condition(state, "checks", &key, level, title, body).await?;
-            } else {
-                crate::inbox::clear(state, key.clone()).await?;
-            }
-            let result = check.last_result.clone().unwrap_or_default();
-            state
-                .store
-                .run(move |conn| store::set_disk_health(conn, &key, &stamp, &result))
+                if is_new {
+                    condition(state, "checks", &key, level, title, body).await?;
+                } else {
+                    reconcile_condition(state, "checks", &key, level, title, body).await?;
+                }
+            } else if is_new {
+                let what = match check.kind.as_str() {
+                    "sync" => "Parity update",
+                    _ => "Scrub",
+                };
+                let resolved = resolve_condition(
+                    state,
+                    "checks",
+                    &key,
+                    format!("{what} of {} succeeded", pool.name),
+                    format!(
+                        "The latest {} on {} completed with no errors.",
+                        what.to_lowercase(),
+                        pool.name
+                    ),
+                )
                 .await?;
+                if !resolved {
+                    crate::inbox::clear(state, key.clone()).await?;
+                }
+            }
+            if is_new {
+                let result = check.last_result.clone().unwrap_or_default();
+                state
+                    .store
+                    .run(move |conn| store::set_disk_health(conn, &key, &stamp, &result))
+                    .await?;
+            }
         }
     }
     Ok(())
 }
 
-/// Samples /proc every [`STATS_INTERVAL`] and checks disks every
-/// [`DISK_CHECK_INTERVAL`] for as long as the service runs.
+/// Samples /proc every [`STATS_INTERVAL`], checks storage health every
+/// [`STORAGE_CHECK_INTERVAL`], and runs periodic disk history/maintenance
+/// every [`DISK_CHECK_INTERVAL`] for as long as the service runs.
 pub fn spawn_background(state: AppState) {
     crate::md_events::spawn(state.clone());
     crate::replication::spawn(state.clone());
@@ -857,8 +1582,23 @@ pub fn spawn_background(state: AppState) {
             let _ = stats_state.updates.send(Update::Stats(stats));
         }
     });
+    let storage_state = state.clone();
     tokio::spawn(async move {
-        // Let the root service start before the first check.
+        // Let the root service start before the first storage health check.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let mut interval = tokio::time::interval(STORAGE_CHECK_INTERVAL);
+        loop {
+            interval.tick().await;
+            if let Err(e) = check_disks_health(&storage_state, false).await {
+                tracing::warn!(message = %e.message, "disk health check failed");
+            }
+            if let Err(e) = check_pools(&storage_state).await {
+                tracing::warn!(message = %e.message, "pool health check failed");
+            }
+        }
+    });
+    tokio::spawn(async move {
+        // Let the root service start before the first maintenance round.
         tokio::time::sleep(Duration::from_secs(30)).await;
         let mut interval = tokio::time::interval(DISK_CHECK_INTERVAL);
         loop {
@@ -883,11 +1623,8 @@ pub fn spawn_background(state: AppState) {
             {
                 tracing::warn!(message=%e.message,"Smart share reconciliation failed");
             }
-            if let Err(e) = check_disks(&state).await {
-                tracing::warn!(message = %e.message, "disk health check failed");
-            }
-            if let Err(e) = check_pools(&state).await {
-                tracing::warn!(message = %e.message, "pool health check failed");
+            if let Ok(disks) = fetch_disks(&state).await {
+                crate::history::temperatures(&state, &disks).await;
             }
         }
     });
@@ -1048,8 +1785,17 @@ mod tests {
                 .0,
             NotificationLevel::Success
         );
-        // Never seen working: not news.
-        assert_eq!(pool_health_message(None, &pool("unavailable", &[])), None);
+        // Unavailable/faulted pools alert even on first check (e.g. failed import after reboot).
+        assert_eq!(
+            pool_health_message(None, &pool("unavailable", &[]))
+                .unwrap()
+                .0,
+            NotificationLevel::Error
+        );
+        assert_eq!(
+            pool_health_message(None, &pool("faulted", &[])).unwrap().0,
+            NotificationLevel::Error
+        );
         assert_eq!(
             pool_health_message(Some("online"), &pool("locked", &[]))
                 .unwrap()
@@ -1083,5 +1829,97 @@ mod tests {
             check_message("tank", &check).unwrap().1,
             "Scrub of tank repaired damaged data"
         );
+    }
+
+    #[test]
+    fn smart_pool_assessment_covers_paused_degraded_frozen_rebuild_and_healthy() {
+        use serde_json::json;
+
+        let paused = json!({
+            "pool": "pool-1",
+            "recordState": "needsDecision",
+            "decision": {
+                "poolName": "home",
+                "expected": [
+                    {"state": "current", "expected": {"disk": {"model": "DiskA", "serial": "S1"}}},
+                    {"state": "missing", "expected": {"disk": {"model": "DiskB", "serial": "S2"}}},
+                    {"state": "missing", "expected": {"disk": {"model": "DiskC", "serial": "S3"}}}
+                ]
+            }
+        });
+        let a = assess_smart_pool(&paused).unwrap();
+        assert_eq!(a.key, "pool-1");
+        assert_eq!(a.name, "home");
+        assert_eq!(a.rebuilding, None);
+        let (level, title, body) = a.problem.unwrap();
+        assert_eq!(level, NotificationLevel::Error);
+        assert!(
+            title.contains("home") && title.contains("access paused"),
+            "{title}"
+        );
+        assert!(
+            body.contains("2 disks are missing") && body.contains("DiskB"),
+            "{body}"
+        );
+
+        let degraded = json!({
+            "pool": "pool-1",
+            "recordState": "enrolled",
+            "inventory": {
+                "name": "home",
+                "health": "degraded",
+                "parityHealth": "ok",
+                "fastMirrorHealth": "ok",
+                "cacheHealth": "ok"
+            }
+        });
+        let a = assess_smart_pool(&degraded).unwrap();
+        let (level, title, _) = a.problem.unwrap();
+        assert_eq!(level, NotificationLevel::Error);
+        assert!(title.contains("degraded"), "{title}");
+
+        let frozen = json!({
+            "pool": "pool-1",
+            "recordState": "enrolled",
+            "inventory": {
+                "name": "home",
+                "health": "ok",
+                "parityHealth": "frozen",
+                "paritySetStatus": [{"unresolvedScrub": true, "mounted": true, "writable": false}]
+            }
+        });
+        let a = assess_smart_pool(&frozen).unwrap();
+        assert_eq!(a.problem.unwrap().0, NotificationLevel::Error);
+
+        let rebuilding = json!({
+            "pool": "pool-1",
+            "recordState": "enrolled",
+            "inventory": {
+                "name": "home",
+                "health": "ok",
+                "fastMirrorStatus": [{"degraded": false, "mounted": true, "rebuilding": true}]
+            }
+        });
+        let a = assess_smart_pool(&rebuilding).unwrap();
+        assert!(a.problem.is_none());
+        assert_eq!(a.rebuilding, Some(true));
+
+        let healthy = json!({
+            "pool": "pool-1",
+            "recordState": "enrolled",
+            "inventory": {
+                "name": "home",
+                "health": "ok",
+                "parityHealth": "ok",
+                "fastMirrorHealth": "ok",
+                "cacheHealth": "ok"
+            }
+        });
+        let a = assess_smart_pool(&healthy).unwrap();
+        assert!(a.problem.is_none());
+        assert_eq!(a.rebuilding, Some(false));
+
+        let destroyed = json!({"pool": "pool-1", "recordState": "destroyed"});
+        assert!(assess_smart_pool(&destroyed).is_none());
     }
 }

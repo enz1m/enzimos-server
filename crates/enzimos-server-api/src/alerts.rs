@@ -927,6 +927,21 @@ fn validate_smtp_host(host: &str, allow_local_network: bool) -> Result<&str> {
     Ok(host)
 }
 
+/// HTTP header values only accept visible ASCII (0x20..=0x7E); fold common
+/// punctuation so ntfy titles with non-ASCII characters never fail delivery.
+fn ascii_header_value(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\u{2014}' | '\u{2013}' | '\u{00b7}' => out.push('-'),
+            '\u{00b0}' => out.push_str(" deg "),
+            c if (' '..='~').contains(&c) => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn form(pairs: &[(&str, &str)]) -> String {
     let enc = |s: &str| {
         s.bytes()
@@ -993,7 +1008,7 @@ fn build(agent: &Stored, m: &Message) -> Result<Outgoing> {
         "ntfy" => {
             let topic = validate_ntfy_topic(&get("topic"))?.to_owned();
             let mut headers = vec![
-                ("Title".to_owned(), m.subject()),
+                ("Title".to_owned(), ascii_header_value(&m.subject())),
                 ("Priority".to_owned(), ["default", "high", "urgent"][urgent as usize].to_owned()),
                 ("Tags".to_owned(), ["information_source", "warning", "rotating_light"][urgent as usize].to_owned()),
             ];
@@ -1218,6 +1233,18 @@ fn send(outgoing: Outgoing) -> std::result::Result<(), String> {
 /// Sends a recorded notification to every agent that takes it, in the
 /// background, with bounded concurrency and per-agent burst rate limiting.
 pub fn dispatch(state: &AppState, event: &str, notification: &Notification) {
+    dispatch_with_level(state, event, notification, notification.level);
+}
+
+/// Like [`dispatch`], but filters subscribing agents using `filter_level`
+/// while preserving `notification.level` in the delivered payload (so a
+/// resolved `Success` notice reaches channels that received the original alert).
+pub fn dispatch_with_level(
+    state: &AppState,
+    event: &str,
+    notification: &Notification,
+    filter_level: NotificationLevel,
+) {
     let message = Message {
         server: crate::hostname(),
         event: event.to_owned(),
@@ -1234,7 +1261,7 @@ pub fn dispatch(state: &AppState, event: &str, notification: &Notification) {
         };
         for agent in agents
             .into_iter()
-            .filter(|a| a.takes(&message.event, message.level))
+            .filter(|a| a.takes(&message.event, filter_level))
         {
             let id = agent.id;
             if check_rate_limit(
@@ -1463,7 +1490,20 @@ fn summarize_smart_pools(status: &Value) -> Option<String> {
                     }
                 }
             }
-            p["repair"].is_object()
+            let inv_health_bad = p["inventory"]["health"]
+                .as_str()
+                .is_some_and(|h| !h.eq_ignore_ascii_case("ok"));
+            let parity_health_bad = p["inventory"]["parityHealth"]
+                .as_str()
+                .is_some_and(|h| !h.eq_ignore_ascii_case("ok"));
+            let record_bad = matches!(
+                p["recordState"].as_str(),
+                Some("needsDecision" | "fenced" | "needsReplay" | "locked")
+            );
+            record_bad
+                || inv_health_bad
+                || parity_health_bad
+                || p["repair"].is_object()
                 || p["inventory"]["degraded"].as_bool() == Some(true)
                 || p["inventory"]["quarantined"].as_bool() == Some(true)
                 || p["inventory"]["frozen"].as_bool() == Some(true)
@@ -1514,6 +1554,14 @@ mod tests {
             body: "5 bad sectors".into(),
             at: 7,
         }
+    }
+
+    #[test]
+    fn ntfy_title_header_folds_non_ascii_safely() {
+        assert_eq!(
+            ascii_header_value("[srv] Smart pool home · needs attention — 60 °C"),
+            "[srv] Smart pool home - needs attention - 60 deg C"
+        );
     }
 
     #[test]

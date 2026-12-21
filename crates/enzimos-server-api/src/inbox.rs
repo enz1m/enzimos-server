@@ -66,7 +66,7 @@ pub(crate) fn record(
     level: NotificationLevel,
     title: &str,
     body: &str,
-) -> Result<Notification> {
+) -> Result<(Notification, Option<NotificationLevel>)> {
     use NotificationLevel::*;
     let category = match event {
         "system" if key == Some("certificate") => "security",
@@ -85,9 +85,23 @@ pub(crate) fn record(
     let active = key.filter(|k| {
         matches!(level, Warning | Error) || (level == Info && k.starts_with("rebuild:"))
     });
+    let mut resolved_from = None;
     if let Some(key) = key
         && active.is_none()
     {
+        let prior: Option<String> = tx
+            .query_row(
+                "SELECT level FROM notifications WHERE condition=?",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        resolved_from = prior.map(|l| match l.as_str() {
+            "error" => Error,
+            "warning" => Warning,
+            "success" => Success,
+            _ => Info,
+        });
         resolve(&tx, key, at)?;
     }
     let previous = tx
@@ -128,7 +142,7 @@ pub(crate) fn record(
         n
     };
     tx.commit()?;
-    Ok(note)
+    Ok((note, resolved_from))
 }
 
 fn resolve(db: &Connection, key: &str, now: i64) -> Result<()> {
@@ -141,7 +155,83 @@ fn resolve(db: &Connection, key: &str, now: i64) -> Result<()> {
 
 pub(crate) async fn clear(state: &AppState, key: String) -> Result<()> {
     let now = state.now();
-    state.store.run(move |db| resolve(db, &key, now)).await
+    let dispatched_key = format!("alert_dispatched:{key}");
+    state
+        .store
+        .run(move |db| {
+            resolve(db, &key, now)?;
+            store::set_setting(db, &dispatched_key, None)?;
+            Ok(())
+        })
+        .await
+}
+
+pub(crate) async fn migrate_condition(
+    state: &AppState,
+    old_key: &str,
+    new_key: &str,
+) -> Result<()> {
+    if old_key == new_key {
+        return Ok(());
+    }
+    let old_key = old_key.to_owned();
+    let new_key = new_key.to_owned();
+    state
+        .store
+        .run(move |db| {
+            let tx = db.transaction()?;
+            let old_row: Option<(i64, i64)> = tx
+                .query_row(
+                    "SELECT id, coalesce(updated, at) FROM notifications WHERE condition=?",
+                    [&old_key],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((old_id, old_ts)) = old_row else {
+                return Ok(());
+            };
+            let new_row: Option<(i64, i64)> = tx
+                .query_row(
+                    "SELECT id, coalesce(updated, at) FROM notifications WHERE condition=?",
+                    [&new_key],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((new_id, new_ts)) = new_row {
+                tx.execute(
+                    "INSERT OR IGNORE INTO notification_state(account, item, dismissed)
+                     SELECT account, ?1, dismissed FROM notification_state WHERE item=?2",
+                    params![new_id, old_id],
+                )?;
+                if old_ts > new_ts {
+                    tx.execute(
+                        "UPDATE notifications SET updated=?1 WHERE id=?2",
+                        params![old_ts, new_id],
+                    )?;
+                }
+                tx.execute("DELETE FROM notifications WHERE id=?", [old_id])?;
+            } else {
+                tx.execute(
+                    "UPDATE notifications SET condition=?1 WHERE id=?2",
+                    params![&new_key, old_id],
+                )?;
+            }
+            let old_disp = format!("alert_dispatched:{old_key}");
+            let new_disp = format!("alert_dispatched:{new_key}");
+            if let Some(old_d) = store::setting(&tx, &old_disp)?
+                .and_then(|s| s.parse::<i64>().ok())
+            {
+                let new_d = store::setting(&tx, &new_disp)?
+                    .and_then(|s| s.parse::<i64>().ok());
+                if new_d.is_none_or(|n| old_d > n) {
+                    store::set_setting(&tx, &new_disp, Some(&old_d.to_string()))?;
+                }
+                store::set_setting(&tx, &old_disp, None)?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
 }
 
 pub(crate) async fn active(state: &AppState, key: &str) -> Result<bool> {
@@ -152,6 +242,25 @@ pub(crate) async fn active(state: &AppState, key: &str) -> Result<bool> {
             Ok(db
                 .prepare("SELECT 1 FROM notifications WHERE condition=?")?
                 .exists([lookup])?)
+        })
+        .await
+}
+
+pub(crate) async fn active_state(
+    state: &AppState,
+    key: &str,
+) -> Result<Option<(String, String, String, i64)>> {
+    let lookup = key.to_owned();
+    state
+        .store
+        .run(move |db| {
+            Ok(db
+                .query_row(
+                    "SELECT level, title, body, coalesce(updated, at) FROM notifications WHERE condition=?",
+                    [lookup],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?)
         })
         .await
 }
@@ -398,7 +507,7 @@ async fn retention_keeps_active_incidents_and_dismissal_expires_per_account() {
                 token_hash: [0; 32],
                 csrf_token: String::new(),
             };
-            let incident = record(
+            let (incident, _) = record(
                 db,
                 1,
                 "pools",
