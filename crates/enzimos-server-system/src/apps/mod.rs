@@ -2726,7 +2726,7 @@ impl Provider for AppRemove {
             "name": installed.name,
             "keepData": keep,
             "dataset": installed.dataset,
-            "stepIds": if keep { json!(["app-stop", "app-keep-data"]) } else { json!(["app-stop", "app-delete-data"]) },
+            "stepIds": if keep { json!(["app-remove-stop", "app-keep-data"]) } else { json!(["app-remove-stop", "app-delete-data"]) },
         }))
     }
 
@@ -2738,7 +2738,7 @@ impl Provider for AppRemove {
                 let (installed, _) = apps
                     .read(&id)
                     .ok_or_else(|| Refusal("not-found", id.clone()))?;
-                progress("app-stop");
+                progress("app-remove-stop");
                 stop_and_forget_images(&apps, &id)?;
                 if plan["keepData"] == false {
                     progress("app-delete-data");

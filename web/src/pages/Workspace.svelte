@@ -40,6 +40,7 @@
     onnavigate,
     onaccount,
     poolTab = $bindable("pools"),
+    appsReset = 0,
     poolPreview,
     diskPreview,
     backupsDemo,
@@ -69,6 +70,7 @@
     onaccount?: () => void;
     /** The pools page's view: its pools or the disks. */
     poolTab?: string;
+    appsReset?: number;
     /** Opens a pool change at once (screenshots). */
     poolPreview?: string;
     /** Opens a disk's details at once (screenshots). */
@@ -175,7 +177,7 @@
     {#await pages.apps()}
       <p class="loading" role="status">{t("loading")}</p>
     {:then { default: Apps }}
-      <Apps mode={page === "app-store" ? "store" : "installed"} {apps} {storage} onchanged={(fresh) => { refresh(); refreshApps(fresh); }} loadDetails={loadAppDetails} loadLogs={loadAppLogs} loadHistory={loadAppHistory} {loadRestore} {showRestoreFailure} show={showApp} installId={installApp} manageId={manageApp} {onnavigate} />
+      <Apps mode={page === "app-store" ? "store" : "installed"} resetTick={appsReset} {apps} {storage} onchanged={(fresh) => { refresh(); refreshApps(fresh); }} loadDetails={loadAppDetails} loadLogs={loadAppLogs} loadHistory={loadAppHistory} {loadRestore} {showRestoreFailure} show={showApp} installId={installApp} manageId={manageApp} {onnavigate} />
     {:catch}
       <LoadError />
     {/await}

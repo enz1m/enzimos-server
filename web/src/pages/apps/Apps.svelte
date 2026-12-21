@@ -49,6 +49,7 @@
 
   let {
     mode = "installed",
+    resetTick = 0,
     apps,
     storage,
     onchanged,
@@ -63,6 +64,7 @@
     onnavigate,
   }: {
     mode?: "installed" | "store";
+    resetTick?: number;
     apps: AppsOverview;
     storage: StorageOverview;
     onchanged: (refresh?: boolean) => void;
@@ -84,6 +86,17 @@
   let homes = $state<Home[]>([]);
   let recovered = $state<{ stack: Stack; secrets: Record<string, Record<string, string>> }>();
   let subview = $state<"list" | "backups" | "custom">("list");
+  $effect(() => {
+    if (resetTick > 0) subview = "list";
+  });
+  $effect(() => {
+    void mode;
+    detailsOpen = false;
+    installOpen = false;
+    removeOpen = false;
+    controlOpen = false;
+    updateOpen = false;
+  });
 
   const targets = $derived([
     ...homes.filter((h) => h.active).map((h) => ({ name: h.name, label: h.label })),
@@ -784,7 +797,7 @@
                       <span class="status-dot status-{app.status}" aria-hidden="true"></span>
                     </div>
                     <span class="row-meta">
-                      {displayVersion(app.version, app.id)}{#if liveUsage} · {liveUsage}{/if}
+                      {displayVersion(app.version, app.id)}{#if liveUsage}{" · "}{liveUsage}{/if}
                     </span>
                     <div class="row-badges">
                       <Badge tone={statusTone[app.status as keyof typeof statusTone] ?? "neutral"}>
@@ -1034,7 +1047,7 @@
                   {#if selected.plainUrl}
                     <div class="kv-row">
                       <span class="kv-key">Direct port</span>
-                      <span class="kv-val mono">{selected.plainUrl}{selected.webPort ? ` (:${selected.webPort})` : ""}</span>
+                      <span class="kv-val mono">{selected.plainUrl}{selected.webPort && !selected.plainUrl.includes(`:${selected.webPort}`) ? ` (:${selected.webPort})` : ""}</span>
                     </div>
                   {/if}
                   {#if selected.lanAddress}

@@ -132,7 +132,7 @@
         {#each Object.entries(item.plan.images) as [key,image]}
           <details><summary>{key} · {image.registry}/{image.repository}</summary><code>{image.manifest}</code></details>
         {/each}
-        <p>{item.plan.stack.pool} · {item.plan.stack.dataGib} {t("ui-custom-apps-gib-data-limit")}{item.snapshot?" · "+item.snapshot:""}</p>
+        <p>{homeLabel(homes, item.plan.stack.pool)} · {item.plan.stack.dataGib} {t("ui-custom-apps-gib-data-limit")}{item.snapshot?" · "+item.snapshot:""}</p>
         <div class="line">
           <Button disabled={busy} onclick={()=>run(()=>inspect(item))}>{item.desired?t("ui-custom-apps-review-update"):t("ui-custom-apps-review-and-start")}</Button>
           {#if item.previousDefinition}<Button disabled={busy} onclick={()=>run(()=>inspect(item,true))}>{t("ui-custom-apps-review-previous-definition")}</Button>{/if}
@@ -182,7 +182,7 @@
     </div></Section>
   {/each}
   {#if plan.stack.lan}<p role="alert">{t("ui-custom-apps-all-listeners-on")} {plan.stack.lan.address} {t("ui-custom-apps-may-be-reachable-from-the-lan")}</p>{/if}
-  <p>{plan.stack.dataGib} {t("ui-custom-apps-gib-on")} {plan.stack.pool}{t("ui-custom-apps-a-pre-update-snapshot-covers-managed")}</p>
+  <p>{plan.stack.dataGib} {t("ui-custom-apps-gib-on")} {homeLabel(homes, plan.stack.pool)}{t("ui-custom-apps-a-pre-update-snapshot-covers-managed")}</p>
   {#if review.previous}<details><summary>{t("ui-custom-apps-previous-revision")}</summary><pre>{JSON.stringify(review.previous,null,2)}</pre></details>{/if}
   <details><summary>{t("ui-custom-apps-reviewed-plan-without-secret-values")}</summary><pre>{JSON.stringify(plan,null,2)}</pre></details>
   <label class="line"><input type="checkbox" bind:checked={accepted}/> {t("ui-custom-apps-i-approve-these-permissions-and-network")}</label>

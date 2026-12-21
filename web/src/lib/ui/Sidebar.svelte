@@ -7,8 +7,9 @@
     title,
     groups,
     preload,
+    onselect,
     selected = $bindable(),
-  }: { title: string; groups: SidebarGroup[]; selected: string; preload?: (page: string) => void } = $props();
+  }: { title: string; groups: SidebarGroup[]; selected: string; preload?: (page: string) => void; onselect?: (page: string) => void } = $props();
 
   $effect(() => {
     const next = groups.flatMap((group) => group.items).find((item) => item.id !== selected);
@@ -41,7 +42,7 @@
             aria-current={selected === item.id ? "page" : undefined}
             onpointerenter={() => preload?.(item.id)}
             onfocus={() => preload?.(item.id)}
-            onclick={() => (selected = item.id)}
+            onclick={() => { selected = item.id; onselect?.(item.id); }}
           >
             <Icon name={item.icon} size={16} />
             <span class="label">{item.label}</span>

@@ -4012,3 +4012,5 @@ login-kiosk-lan-hint = Open from another device at { $url }
 login-kiosk-alt-f2-hint = Press Alt+F2 on this server for the local Full Access menu.
 net-app-access-tailscale-off = Turn on Tailscale first to share apps over your tailnet.
 net-app-access-netbird-off = Turn on NetBird first to share apps over NetBird.
+plan-step-app-remove-stop = Stop the app and remove its containers
+step-app-remove-stop = Stopping the app and removing its containers…

@@ -34,6 +34,9 @@
       element.querySelector<HTMLElement>("[data-autofocus]")?.focus();
     }
     if (!open && element.open) element.close();
+    return () => {
+      if (element?.open) element.close();
+    };
   });
 </script>
 

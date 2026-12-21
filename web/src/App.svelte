@@ -33,6 +33,7 @@
   let fileTarget = $state<{share:string;snapshot:import("./lib/api/client").FileSnapshot}>();
   $effect(()=>{const _p = page; clearTransientToasts(); if(_p!=="files") fileTarget=undefined;});
   let poolTab = $state("pools");
+  let appsReset = $state(0);
   // Links between pages; "disks" is the pools page's disks, "backups" opens the unified backups page.
   function go(next: string) {
     if (isUnknownPath() && typeof history !== "undefined") {
@@ -182,7 +183,7 @@
   <p class="center" role="status">{t("loading")}</p>
 {:else if view.kind === "app" && session}
   <AppShell route={page} flush={page === "shares" || (page === "users" && admin) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications"}>
-    {#snippet sidebar()}<Sidebar {preload} title={server || t("app-name")} {groups} bind:selected={page} />{/snippet}
+    {#snippet sidebar()}<Sidebar {preload} title={server || t("app-name")} {groups} bind:selected={page} onselect={(id) => { if (id === "apps") appsReset += 1; }} />{/snippet}
     {#snippet trailing()}
       <NotificationBell onnavigate={go} refreshSignal={notifRefresh} onchanged={() => notifRefresh++} />
       <span class="account">{session?.account.name}</span>
@@ -274,7 +275,7 @@
         <LoadError />
       {/await}
     {:else if admin}
-      <Workspace browse={(share,snapshot)=>{fileTarget={share,snapshot};go("files")}} {page} account={session.account} {server} {stats} onnavigate={go} onaccount={refreshSession} bind:poolTab />
+      <Workspace appsReset={appsReset} browse={(share,snapshot)=>{fileTarget={share,snapshot};go("files")}} {page} account={session.account} {server} {stats} onnavigate={go} onaccount={refreshSession} bind:poolTab />
     {/if}
   </AppShell>
 {/if}
