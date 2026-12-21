@@ -749,6 +749,18 @@ pub fn plan_change(params: &Value) -> Result<Value, Refusal> {
                 return Err(bad(format!("{name} has no connection to change")));
             }
             ip_args(params)?;
+            if i.primary
+                && params["ipv4"]["method"].as_str() == Some("manual")
+                && params["ipv4"]["gateway"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()
+            {
+                return Err(bad(
+                    "a gateway is required on the primary interface so the server keeps its default route",
+                ));
+            }
             let mtu = mtu(params)?;
             if mtu.is_some() && !["ethernet", "bond"].contains(&i.kind.as_str()) {
                 return Err(bad("the MTU can be set on wired connections and bonds"));

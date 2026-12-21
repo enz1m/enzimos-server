@@ -11,6 +11,8 @@ import {
   editableInterfaces,
   exposureTarget,
   isCustomControlUrl,
+  applyStaticLeaseDefaults,
+  missingPrimaryGateway,
   primaryInterface,
   reachabilityVerdict,
   trafficSeries,
@@ -259,4 +261,30 @@ test("NetBird exposure uses its own address and replaces other grants", () => {
   assert.equal(appAccessUrl(app, null, "100.64.1.1"), null);
   assert.equal(appAccessUrl(app, null, "100.64.1.1", "100.70.1.1"), "http://100.70.1.1:9000");
   assert.equal(reachabilityVerdict(null, { netbird: { status: "Running", ip: "100.70.1.1", controlUrl: "https://api.netbird.io" } }).remoteKind, "netbird");
+});
+
+test("applyStaticLeaseDefaults pre-fills gateway and DNS from active DHCP lease", () => {
+  const filled = applyStaticLeaseDefaults(
+    { v4: "auto", address: "10.0.2.15/24", gateway: "", dns: "" },
+    { addresses: ["10.0.2.15/24"], gateway4: "10.0.2.2", dns: ["10.0.2.3", "1.1.1.1"] },
+  );
+  assert.equal(filled.v4, "manual");
+  assert.equal(filled.address, "10.0.2.15/24");
+  assert.equal(filled.gateway, "10.0.2.2");
+  assert.equal(filled.dns, "10.0.2.3, 1.1.1.1");
+
+  // Preserves user-supplied values if already entered.
+  const kept = applyStaticLeaseDefaults(
+    { v4: "auto", address: "192.168.1.50/24", gateway: "192.168.1.1", dns: "9.9.9.9" },
+    { addresses: ["10.0.2.15/24"], gateway4: "10.0.2.2", dns: ["10.0.2.3"] },
+  );
+  assert.equal(kept.gateway, "192.168.1.1");
+  assert.equal(kept.dns, "9.9.9.9");
+});
+
+test("missingPrimaryGateway flags empty gateway on primary static interface only", () => {
+  assert.equal(missingPrimaryGateway({ primary: true }, { v4: "manual", gateway: "" }), true);
+  assert.equal(missingPrimaryGateway({ primary: true }, { v4: "manual", gateway: "10.0.2.2" }), false);
+  assert.equal(missingPrimaryGateway({ primary: true }, { v4: "auto", gateway: "" }), false);
+  assert.equal(missingPrimaryGateway({ primary: false }, { v4: "manual", gateway: "" }), false);
 });

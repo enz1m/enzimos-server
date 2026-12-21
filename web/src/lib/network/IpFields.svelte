@@ -30,10 +30,24 @@
 
 <script lang="ts">
   // IPv4 and IPv6 settings for an interface: automatic, fixed, or (IPv6) off.
+  import { untrack } from "svelte";
   import { t } from "../i18n";
   import { Segmented, TextField } from "../ui";
+  import { applyStaticLeaseDefaults, missingPrimaryGateway, type LiveIpLease } from "./network";
 
-  let { value = $bindable() }: { value: IpForm } = $props();
+  let { value = $bindable(), live, primary = false }: { value: IpForm; live?: LiveIpLease | null; primary?: boolean } = $props();
+  const noPrimaryGw = $derived(missingPrimaryGateway({ primary }, value));
+  let prevV4 = untrack(() => value.v4);
+  $effect(() => {
+    const cur = value.v4;
+    if (prevV4 !== "manual" && cur === "manual" && live) {
+      const filled = applyStaticLeaseDefaults(untrack(() => value), live);
+      value.address = filled.address;
+      value.gateway = filled.gateway;
+      value.dns = filled.dns;
+    }
+    prevV4 = cur;
+  });
 </script>
 
 <fieldset>
@@ -44,6 +58,9 @@
       <TextField label={t("net-address")} bind:value={value.address} placeholder="192.168.1.20/24" hint={t("net-address-hint")} autocomplete="off" />
       <TextField label={t("net-gateway")} bind:value={value.gateway} placeholder="192.168.1.1" autocomplete="off" />
     </div>
+    {#if noPrimaryGw}
+      <p class="hint" role="alert">{t("net-primary-gateway-required")}</p>
+    {/if}
   {:else}
     <p class="hint">{t("net-auto-hint")}</p>
   {/if}

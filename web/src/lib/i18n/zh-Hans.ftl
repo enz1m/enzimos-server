@@ -3980,3 +3980,4 @@ pci-host-use-storage = 服务器需要此设备：它承载着存储磁盘（{ $
 devices-sys-iommu-off-hint = IOMMU 已关闭，因此无法将 PCI 设备直通给虚拟机。请在服务器固件设置中开启 { $feature }，然后重启。
 vm-hw-usb-still-available = 仍可直通单个 USB 设备。
 vm-usb-duplicate-port-hint = 多个设备共用 ID { $id }；此条目按端口 { $port } 匹配。
+net-primary-gateway-required = 主网络接口需要设置网关，以便服务器保留默认路由。

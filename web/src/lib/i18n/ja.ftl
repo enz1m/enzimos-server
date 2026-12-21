@@ -3980,3 +3980,4 @@ pci-host-use-storage = サーバーがこのデバイスを必要としていま
 devices-sys-iommu-off-hint = IOMMU がオフのため、PCI デバイスを VM に割り当てられません。サーバーのファームウェア設定で { $feature } を有効にしてから再起動してください。
 vm-hw-usb-still-available = 個別の USB デバイスは引き続きパススルーできます。
 vm-usb-duplicate-port-hint = 複数のデバイスが ID { $id } を共有しています。この項目はポート { $port } で識別されます。
+net-primary-gateway-required = サーバーがデフォルトルートを維持できるよう、プライマリインターフェースにはゲートウェイが必要です。

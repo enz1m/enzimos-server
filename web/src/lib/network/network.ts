@@ -430,3 +430,49 @@ export function buildTrafficPath(
   const area = `${line} L ${width},${height} L 0,${height} Z`;
   return { line, area };
 }
+
+export interface LiveIpLease {
+  addresses?: string[];
+  gateway4?: string;
+  gateway6?: string;
+  dns?: string[];
+}
+
+export interface StaticPrefillTarget {
+  v4: string;
+  address: string;
+  gateway: string;
+  dns: string;
+  gateway6?: string;
+}
+
+/**
+ * Switches an IP form to Static IPv4, pre-filling blank address, gateway,
+ * and DNS fields from the interface's active DHCP lease so applying does not
+ * wipe the default route or resolv.conf.
+ */
+export function applyStaticLeaseDefaults<T extends StaticPrefillTarget>(
+  form: T,
+  live: LiveIpLease | null | undefined,
+): T {
+  const next = { ...form, v4: "manual" as const };
+  if (!next.address.trim()) {
+    const v4 = (live?.addresses ?? []).find((a) => !a.includes(":"));
+    if (v4) next.address = v4;
+  }
+  if (!next.gateway.trim() && live?.gateway4?.trim()) {
+    next.gateway = live.gateway4.trim();
+  }
+  if (!next.dns.trim() && live?.dns?.length) {
+    next.dns = live.dns.filter(Boolean).join(", ");
+  }
+  return next;
+}
+
+/** Returns true when a primary interface is set to Static IPv4 without a gateway. */
+export function missingPrimaryGateway(
+  iface: { primary?: boolean } | null | undefined,
+  form: Pick<StaticPrefillTarget, "v4" | "gateway">,
+): boolean {
+  return Boolean(iface?.primary && form.v4 === "manual" && !form.gateway.trim());
+}

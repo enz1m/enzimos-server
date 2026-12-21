@@ -3980,3 +3980,4 @@ pci-host-use-storage = Server memerlukan perangkat ini: menyimpan disk penyimpan
 devices-sys-iommu-off-hint = IOMMU mati, sehingga perangkat PCI tidak dapat diteruskan ke VM. Aktifkan { $feature } di pengaturan firmware server, lalu mulai ulang.
 vm-hw-usb-still-available = Perangkat USB individual tetap dapat diteruskan.
 vm-usb-duplicate-port-hint = Beberapa perangkat berbagi ID { $id }; entri ini dicocokkan berdasarkan port { $port }.
+net-primary-gateway-required = Gateway diperlukan pada antarmuka utama agar server tetap memiliki rute bawaan.

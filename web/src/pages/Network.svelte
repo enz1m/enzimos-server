@@ -28,6 +28,7 @@
     editableInterfaces,
     formatSpeed,
     isCustomControlUrl,
+    missingPrimaryGateway,
     primaryInterface,
     primaryIpv4,
     reachabilityVerdict,
@@ -358,6 +359,7 @@
     const target = shown.find((i) => i.name === selectedNic);
     if (!target) return null;
     if (railIp.v4 === "manual" && !railIp.address.includes("/")) return null;
+    if (missingPrimaryGateway(target, railIp)) return null;
     const params: Record<string, unknown> = { change: "address", interface: target.name, ...toRequest(railIp) };
     if (target.kind === "ethernet" || target.kind === "bond") {
       params.mtu = String(railMtu ?? "").trim() ? Number(railMtu) : 0;
@@ -385,6 +387,7 @@
   function addressRequest() {
     if (!editing) return null;
     if (ip.v4 === "manual" && !ip.address.includes("/")) return null;
+    if (missingPrimaryGateway(editing, ip)) return null;
     const params: Record<string, unknown> = { change: "address", interface: editing.name, ...toRequest(ip) };
     if (canMtu) params.mtu = String(mtu ?? "").trim() ? Number(mtu) : 0;
     return { operation: "network-change", params };
@@ -1155,7 +1158,7 @@
   ondone={refresh}
 >
   {#snippet form()}
-    <IpFields bind:value={ip} />
+    <IpFields bind:value={ip} live={editing} primary={Boolean(editing?.primary)} />
     {#if canMtu}
       <details class="advanced" open={!!mtu}>
         <summary>{t("net-advanced")}</summary>

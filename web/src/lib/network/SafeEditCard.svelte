@@ -4,7 +4,7 @@
   import { t } from "../i18n";
   import { Badge, Button, Icon, Segmented, TextField } from "../ui";
   import type { IpForm } from "./IpFields.svelte";
-  import { primaryIpv4 } from "./network";
+  import { applyStaticLeaseDefaults, missingPrimaryGateway, primaryIpv4 } from "./network";
 
   let {
     interfaces = [],
@@ -30,7 +30,8 @@
   const current = $derived(interfaces.find((i) => i.name === selected) ?? interfaces[0] ?? null);
   const canMtu = $derived(current?.kind === "ethernet" || current?.kind === "bond");
   const currentIpv4 = $derived(primaryIpv4(current, true) || "Assigned by router");
-  const invalidStatic = $derived(ip.v4 === "manual" && !ip.address.includes("/"));
+  const noPrimaryGw = $derived(missingPrimaryGateway(current, ip));
+  const invalidStatic = $derived((ip.v4 === "manual" && !ip.address.includes("/")) || noPrimaryGw);
 </script>
 
 <section class:rail-card={!embedded} class:embedded aria-label="Edit IP and DNS safely">
@@ -86,7 +87,7 @@
           role="radio"
           aria-checked={ip.v4 === "manual"}
           class:active={ip.v4 === "manual"}
-          onclick={() => (ip.v4 = "manual")}
+          onclick={() => (ip = applyStaticLeaseDefaults(ip, current))}
         >
           Static IP
         </button>
@@ -106,6 +107,9 @@
         placeholder="192.168.1.1"
         autocomplete="off"
       />
+      {#if noPrimaryGw}
+        <p class="gateway-alert" role="alert">{t("net-primary-gateway-required")}</p>
+      {/if}
     {:else}
       <div class="field-group">
         <span class="field-label">IPv4 Address</span>
@@ -292,4 +296,5 @@
   .safety-note :global(.icon) { flex: none; }
   .apply-wrap :global(.button) { width: 100%; }
   .empty { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-body); }
+  .gateway-alert { margin: 0; font-size: var(--enz-text-label); color: var(--enz-danger, #c53030); }
 </style>

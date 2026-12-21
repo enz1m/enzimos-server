@@ -3980,3 +3980,4 @@ pci-host-use-storage = सर्वर को इस डिवाइस की �
 devices-sys-iommu-off-hint = IOMMU बंद है, इसलिए PCI डिवाइस VM को नहीं दिए जा सकते। सर्वर की फ़र्मवेयर सेटिंग में { $feature } चालू करें और फिर रीस्टार्ट करें।
 vm-hw-usb-still-available = अलग-अलग USB डिवाइस अभी भी पास-थ्रू किए जा सकते हैं।
 vm-usb-duplicate-port-hint = कई डिवाइस ID { $id } साझा करते हैं; यह प्रविष्टि पोर्ट { $port } से मिलाई गई है।
+net-primary-gateway-required = प्राथमिक इंटरफ़ेस पर गेटवे आवश्यक है ताकि सर्वर अपना डिफ़ॉल्ट रूट बनाए रखे।
