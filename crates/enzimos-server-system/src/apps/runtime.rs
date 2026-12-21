@@ -37,6 +37,49 @@ pub fn compose(id: &str, file: &Path, args: &[&str]) -> Result<String, Refusal> 
     run("app-runtime-failed", "docker", &all)
 }
 
+/// Extracts valid hexadecimal Docker object IDs from `docker ps -aq` / `network ls -q`.
+pub(crate) fn parse_object_ids(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Tears down all containers and networks for a Compose project, falling back to
+/// `docker rm --force --volumes` by project label so a failed install or start
+/// never leaves orphaned containers or overlay2 layer mounts behind.
+pub fn cleanup_project(id: &str, file: &Path) {
+    if file.exists() {
+        let _ = compose(
+            id,
+            file,
+            &["down", "--volumes", "--remove-orphans", "--timeout", "5"],
+        );
+    }
+    let filter = format!("label=com.docker.compose.project={}", project(id));
+    if let Some(out) = try_run("docker", &["ps", "-aq", "--no-trunc", "--filter", &filter]) {
+        let ids = parse_object_ids(&out);
+        if !ids.is_empty() {
+            let mut args = vec!["rm", "--force", "--volumes"];
+            args.extend(ids.iter().map(String::as_str));
+            let _ = try_run("docker", &args);
+        }
+    }
+    if let Some(out) = try_run(
+        "docker",
+        &["network", "ls", "-q", "--no-trunc", "--filter", &filter],
+    ) {
+        let ids = parse_object_ids(&out);
+        if !ids.is_empty() {
+            let mut args = vec!["network", "rm"];
+            args.extend(ids.iter().map(String::as_str));
+            let _ = try_run("docker", &args);
+        }
+    }
+}
+
 /// One container, from `docker compose ps --format json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Container {
@@ -255,6 +298,19 @@ mod tests {
         assert_eq!(rows.status("d", &web), Some(Status::Running));
         assert_eq!(rows.status("missing", &web), None);
         assert!(Inventory::parse("unexpected").is_none());
+    }
+
+    #[test]
+    fn parse_object_ids_accepts_only_hex_ids() {
+        let out = "  58f83153abcdef0123456789  \n\nnot-a-hex-id\n--flag\n0123456789abcdef\n";
+        assert_eq!(
+            parse_object_ids(out),
+            vec![
+                "58f83153abcdef0123456789".to_owned(),
+                "0123456789abcdef".to_owned(),
+            ]
+        );
+        assert!(parse_object_ids("").is_empty());
     }
 
     #[test]

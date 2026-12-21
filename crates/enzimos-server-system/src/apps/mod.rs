@@ -1804,9 +1804,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
     create_dataset(apps, pool, &installed.dataset, &installed.data_path)?;
     let undo = |apps: &Apps, installed: &Installed| {
         let file = apps.compose_file(&installed.id);
-        if file.exists() {
-            let _ = runtime::compose(&installed.id, &file, &["down", "--remove-orphans"]);
-        }
+        runtime::cleanup_project(&installed.id, &file);
         let _ = std::fs::remove_dir_all(apps.dir(&installed.id));
         remove_dataset(
             apps,
@@ -2022,9 +2020,7 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
     })();
     if let Err(e) = outcome {
         let file = apps.compose_file(&id);
-        if file.exists() {
-            let _ = runtime::compose(&id, &file, &["down", "--remove-orphans"]);
-        }
+        runtime::cleanup_project(&id, &file);
         let _ = std::fs::remove_dir_all(apps.dir(&id));
         return Err(e);
     }

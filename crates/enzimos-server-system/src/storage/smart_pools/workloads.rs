@@ -524,6 +524,57 @@ fn attachment(mounts: &str, dir: &str) -> Result<bool> {
     )?;
     Ok(true)
 }
+/// Finds leaked Docker `overlay2` layer mounts strictly inside a verified
+/// workload home's own Docker root so withdrawal can unmount them before
+/// unmounting the workload bind mount.
+fn docker_overlay_mounts(mounts: &str, dir: &str) -> Vec<String> {
+    let Some(name) = dir.strip_prefix(POOL_ROOT).and_then(|s| s.strip_prefix('/')) else {
+        return Vec::new();
+    };
+    if !is_alias(name) {
+        return Vec::new();
+    }
+    let docker_prefix = format!("{dir}/docker/");
+    let mut found = Vec::new();
+    for line in mounts.lines() {
+        let Some((left, right)) = line.split_once(" - ") else {
+            continue;
+        };
+        if !right.starts_with("overlay ") {
+            continue;
+        }
+        let Some(mp) = left.split_whitespace().nth(4) else {
+            continue;
+        };
+        if mp.contains('\\') {
+            continue;
+        }
+        let Some(mut rel) = mp.strip_prefix(&docker_prefix) else {
+            continue;
+        };
+        if let Some(after_engine) = rel.strip_prefix("engine-")
+            && let Some((id, rest)) = after_engine.split_once('/')
+            && id.len() == 48
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            rel = rest;
+        }
+        let Some(rest) = rel.strip_prefix("overlay2/") else {
+            continue;
+        };
+        let Some(layer) = rest.strip_suffix("/merged") else {
+            continue;
+        };
+        let hex = layer.strip_suffix("-init").unwrap_or(layer);
+        if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            found.push(mp.to_owned());
+        }
+    }
+    found.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    found.dedup();
+    found
+}
+
 fn attached(dir: &str) -> Result<bool> {
     attachment(
         &fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?,
@@ -555,6 +606,14 @@ fn withdraw(dir: &str, backup: bool) -> Result<()> {
     }
     if crate::apps::Apps::docker_root().is_some_and(|d| d == format!("{dir}/docker")) {
         command("systemctl", &["stop", "docker.socket", "docker.service"])?;
+        if let Ok(mounts) = fs::read_to_string("/proc/self/mountinfo") {
+            for mp in docker_overlay_mounts(&mounts, dir) {
+                tracing::warn!(dir, mount = %mp, "Unmounting leaked Docker overlay mount during workload withdrawal");
+                if let Err(e) = command("umount", &[&mp]) {
+                    tracing::warn!(dir, mount = %mp, %e, "Failed to unmount leaked Docker overlay mount");
+                }
+            }
+        }
     } else if Path::new("/run/docker.sock").exists() {
         let ids = command("docker", &["ps", "-q"])?;
         for id in ids
@@ -658,5 +717,36 @@ mod tests {
         assert_eq!(pool.kind, PoolKind::Btrfs);
         assert!(pool.disks.is_empty());
         assert_eq!(pool.datasets, [format!("{}/archives", home.name)]);
+    }
+    #[test]
+    fn docker_overlay_mounts_scopes_strictly_to_workload_docker_root() {
+        let dst = format!("{POOL_ROOT}/{}", alias("one", "home"));
+        let other = format!("{POOL_ROOT}/{}", alias("two", "other"));
+        let engine = "a".repeat(48);
+        let mounts = [
+            format!("90 50 0:210 / {dst}/docker/overlay2/58f83153abcdef01/merged rw - overlay overlay rw"),
+            format!("91 50 0:211 / {dst}/docker/overlay2/58f83153abcdef01-init/merged rw - overlay overlay rw"),
+            format!("92 50 0:212 / {dst}/docker/engine-{engine}/overlay2/deadbeef01/merged rw - overlay overlay rw"),
+            // Must be ignored: different workload home, classic pool, non-overlay fs, non-merged path, bad layer id, escaped space
+            format!("93 50 0:213 / {other}/docker/overlay2/58f83153abcdef01/merged rw - overlay overlay rw"),
+            "94 50 0:214 / /srv/pools/tank/docker/overlay2/58f83153abcdef01/merged rw - overlay overlay rw".to_owned(),
+            format!("95 50 0:215 / {dst}/docker/overlay2/58f83153abcdef01/merged rw - btrfs /dev/md127 rw"),
+            format!("96 50 0:216 / {dst}/docker/overlay2/58f83153abcdef01/diff rw - overlay overlay rw"),
+            format!("97 50 0:217 / {dst}/docker/overlay2/../escaped/merged rw - overlay overlay rw"),
+            format!("98 50 0:218 / {dst}/docker/overlay2/not-hex/merged rw - overlay overlay rw"),
+            format!("99 50 0:219 / {dst}/docker/overlay2/58f83153\\040bad/merged rw - overlay overlay rw"),
+        ]
+        .join("\n");
+        let found = docker_overlay_mounts(&mounts, &dst);
+        assert_eq!(
+            found,
+            vec![
+                format!("{dst}/docker/engine-{engine}/overlay2/deadbeef01/merged"),
+                format!("{dst}/docker/overlay2/58f83153abcdef01-init/merged"),
+                format!("{dst}/docker/overlay2/58f83153abcdef01/merged"),
+            ]
+        );
+        assert!(docker_overlay_mounts(&mounts, "/srv/pools/tank").is_empty());
+        assert!(docker_overlay_mounts(&mounts, "/srv/pools/smart-photos").is_empty());
     }
 }
