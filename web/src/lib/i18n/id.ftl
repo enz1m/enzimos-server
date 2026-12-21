@@ -4004,3 +4004,6 @@ apps-existing-data-reuse = Use existing data
 apps-existing-data-fresh = Start fresh (delete previous data)
 apps-existing-data-fresh-confirm = Permanently delete the previous data before installing
 workload-active-subtitle = Writable for apps and virtual machines.
+servers-link-fingerprint-label = Server certificate fingerprint
+servers-link-fingerprint-hint = Enter the 64-character SHA-256 hex fingerprint from the other server’s console (spaces or colons are allowed). It is checked before your password is sent.
+servers-link-fingerprint-invalid = Enter a 64-character SHA-256 hex fingerprint (spaces or colons are allowed).
