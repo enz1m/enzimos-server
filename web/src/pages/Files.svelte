@@ -21,6 +21,7 @@
   let selected = $state<string[]>([]);
   let error = $state("");
   const current = $derived(shares?.find((s) => s.name === share));
+  const shareLabel = (s: FileShare | undefined, fallback = "") => s?.displayName || s?.name || fallback;
   const writable = $derived(!!listing?.writable && !snapshot);
   const crumbs = $derived(path ? path.split("/") : []);
   const join = (...parts: string[]) => parts.filter(Boolean).join("/");
@@ -309,7 +310,7 @@
 <PageHeader title={t("files-title")} description={t("files-description")}>
   {#snippet actions()}
     {#if shares && shares.length > 1}
-      <Select label={t("files-share")} value={share} options={shares.map((s) => ({ value: s.name, label: s.name }))} onchange={(v) => open(v, "")} />
+      <Select label={t("files-share")} value={share} options={shares.map((s) => ({ value: s.name, label: shareLabel(s) }))} onchange={(v) => open(v, "")} />
     {/if}
     {#if writable}
       <Button size="lg" icon="folder-plus" onclick={() => start("mkdir")}>{t("files-new-folder")}</Button>
@@ -326,7 +327,7 @@
 {:else if shares}
   <div class="bar">
     <nav class="crumbs" aria-label={t("files-location")}>
-      <button type="button" onclick={() => open(share, "")}><Icon name="share-2" size={14} />{share}</button>
+      <button type="button" onclick={() => open(share, "")}><Icon name="share-2" size={14} />{shareLabel(current, share)}</button>
       {#each crumbs as crumb, i (i)}
         <Icon name="chevron-right" size={14} />
         <button type="button" onclick={() => open(share, crumbs.slice(0, i + 1).join("/"))}>{crumb}</button>
@@ -361,7 +362,7 @@
       <Button variant="ghost" onclick={() => useSnapshot(null)}>{t("files-back-to-now")}</Button>
     </div>
   {:else if current && current.level === "read"}
-    <p class="note">{t("files-read-only", { share })}</p>
+    <p class="note">{t("files-read-only", { share: shareLabel(current, share) })}</p>
   {/if}
 
   {#if uploading || failures.length}

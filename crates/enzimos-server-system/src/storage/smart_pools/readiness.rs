@@ -317,13 +317,19 @@ pub(crate) fn browser_shares(uid: &str, account: &str) -> Result<Vec<crate::file
         let Some(home) = binding.history_home else {
             continue;
         };
+        let writable = binding.editors.iter().any(|e| e == account);
         let folder = binding.folder;
         shares.push(crate::files::Visible {
             name: format!("sp-{id}"),
+            display_name: Some(folder.name.clone()),
             path: target(&binding.pool, &folder.name),
             source: format!("smart:{id}"),
-            level: enzimos_server_protocol::ShareLevel::Read,
-            read_only: true,
+            level: if writable {
+                enzimos_server_protocol::ShareLevel::Write
+            } else {
+                enzimos_server_protocol::ShareLevel::Read
+            },
+            read_only: !writable,
             history: Some((home, folder)),
         });
     }

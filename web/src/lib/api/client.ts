@@ -338,7 +338,7 @@ export const screenshotUrl = (id: string, index: number) => assets.screenshot(id
 
 /** A share the signed-in person can open in the file browser. */
 export type SnapshotWithSize = Snapshot & { referencedBytes?: number | null };
-export type FileShare = { restore?: boolean; name: string; level: "read" | "write"; readOnly: boolean; snapshots: boolean };
+export type FileShare = { restore?: boolean; name: string; displayName?: string | null; level: "read" | "write"; readOnly: boolean; snapshots: boolean };
 export type RestoreResult =
   | { restored: string[] }
   | { job: string; bytes?: number; files?: number; done?: boolean; error?: string; status?: string };

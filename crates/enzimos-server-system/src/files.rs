@@ -27,6 +27,7 @@ use crate::storage::{POOL_ROOT, param_str};
 #[derive(Debug, Clone)]
 pub struct Visible {
     pub name: String,
+    pub display_name: Option<String>,
     pub path: String,
     pub source: String,
     pub level: ShareLevel,
@@ -56,6 +57,7 @@ pub fn shares(state: &StateFiles, account: &str) -> Vec<Visible> {
             let level = if s.read_only { ShareLevel::Read } else { level };
             Some(Visible {
                 name: s.name,
+                display_name: None,
                 path: s.path,
                 source: s.source,
                 level,
@@ -348,7 +350,7 @@ pub fn handle(
                 .map(|s| {
                     let snapshots = s.history.is_some() || snapshot_root(state, &s, "x").is_ok();
                     json!({
-                        "name": s.name, "level": s.level,
+                        "name": s.name, "displayName": s.display_name, "level": s.level,
                         "readOnly": s.read_only, "snapshots": snapshots, "restore":restorable(&s,params["uid"].as_str().unwrap_or_default(),account)
                     })
                 })
@@ -1129,6 +1131,7 @@ mod tests {
             path: String::new(),
             share: Visible {
                 name: "docs".into(),
+                display_name: None,
                 source: "pool/docs".into(),
                 path: String::new(),
                 read_only: false,
