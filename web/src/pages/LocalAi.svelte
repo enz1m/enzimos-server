@@ -10,6 +10,7 @@
   import { describe } from "../lib/errors";
   import { bytes } from "../lib/format";
   import { t } from "../lib/i18n";
+  import { canRunBenchmark, canSaveAiSettings, effectiveDefaultModel, serviceStatusKey } from "../lib/local-ai";
   import {
     Badge,
     Button,
@@ -103,6 +104,9 @@
   });
 
   const installedModels = $derived(data ? data.models.filter((m) => m.installed) : []);
+  const activeDefaultModel = $derived(data ? effectiveDefaultModel(data) : null);
+  const benchReady = $derived(canRunBenchmark(data));
+  const settingsReady = $derived(canSaveAiSettings(data));
   const catalogueModels = $derived(data ? data.models.filter((m) => !m.installed) : []);
   const maxBenchTps = $derived(
     data && data.benchmarks.length ? Math.max(...data.benchmarks.map((b) => b.generationTps), 1) : 1,
@@ -372,7 +376,7 @@
 <PageHeader title={t("local-ai-title")} description={t("local-ai-description")}>
   {#snippet actions()}
     <Button onclick={() => (importOpen = true)}>{t("local-ai-import-gguf")}</Button>
-    <Button variant="primary" disabled={benchmarking || !data?.enabled} onclick={runBench}>
+    <Button variant="primary" disabled={benchmarking || !benchReady} onclick={runBench}>
       {benchmarking ? t("local-ai-bench-running") : t("local-ai-bench-run")}
     </Button>
   {/snippet}
@@ -381,6 +385,9 @@
 {#if error && !data}
   <Section><Row icon="triangle-alert" title={t("local-ai-unavailable")} subtitle={error} /></Section>
 {:else if data}
+  {#if data.enabled && !data.available}
+    <div class="security-note" role="status">{t("local-ai-service-stopped-banner")}</div>
+  {/if}
   {#if data.syncNote}
     <div class="security-note" role="status">{data.syncNote}</div>
   {/if}
@@ -388,13 +395,13 @@
   <div class="summary-grid">
     <Stat
       label={t("local-ai-stat-status")}
-      value={data.enabled ? (data.available ? t("local-ai-status-running") : t("local-ai-status-ready")) : t("local-ai-status-off")}
-      detail={data.defaultDecision.unitLabel}
+      value={t(serviceStatusKey(data))}
+      detail={data.enabled && !data.available ? t("local-ai-service-stopped-detail") : data.defaultDecision.unitLabel}
     />
     <Stat
       label={t("local-ai-stat-default-model")}
-      value={data.defaultModel ?? t("local-ai-none")}
-      detail={fitLabel(data.defaultDecision.fitStatus)}
+      value={activeDefaultModel ?? t("local-ai-none-installed")}
+      detail={activeDefaultModel ? fitLabel(data.defaultDecision.fitStatus) : t("local-ai-models-none")}
     />
     <Stat
       label={t("local-ai-stat-memory")}
@@ -476,7 +483,7 @@
           value={data?.limits.backendOverride ?? "auto"}
           options={backendOptions}
           label={t("local-ai-backend-override")}
-          disabled={saving}
+          disabled={saving || !settingsReady}
           onchange={setGlobalBackend}
         />
       {/snippet}
@@ -610,7 +617,7 @@
             label={t("local-ai-backend-override")}
             disabled={benchmarking}
           />
-          <Button variant="primary" disabled={benchmarking || !data?.enabled} onclick={runBench}>
+          <Button variant="primary" disabled={benchmarking || !benchReady} onclick={runBench}>
             {benchmarking ? t("local-ai-bench-running") : t("local-ai-bench-run")}
           </Button>
         </div>
@@ -674,7 +681,10 @@
     </Row>
 
     <div class="save-bar">
-      <Button variant="primary" disabled={saving} onclick={saveLimits}>{t("local-ai-save-limits")}</Button>
+      {#if !settingsReady}
+        <span class="muted">{t("local-ai-service-required")}</span>
+      {/if}
+      <Button variant="primary" disabled={saving || !settingsReady} onclick={saveLimits}>{t("local-ai-save-limits")}</Button>
     </div>
   </Section>
 

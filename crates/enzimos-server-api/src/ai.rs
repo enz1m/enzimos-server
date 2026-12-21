@@ -1020,8 +1020,7 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
                 .iter()
                 .find(|m| m.installed)
                 .map(|m| m.id.clone())
-        })
-        .or_else(|| Some("qwen3.5-2b".to_owned()));
+        });
 
     for m in &mut model_entries {
         m.is_default = default_model.as_deref() == Some(m.id.as_str());
