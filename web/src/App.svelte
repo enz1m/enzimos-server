@@ -18,14 +18,26 @@
   let view = $state<View>({ kind: "loading" });
   let session = $state<Session | null>(null);
   let server = $state("");
+  function isUnknownPath(): boolean {
+    if (typeof location === "undefined") return false;
+    const p = location.pathname;
+    return p !== "/" && p !== "/index.html";
+  }
   let page = $state(
-    typeof location !== "undefined" && location.hash.startsWith("#settings") ? "settings" : "overview",
+    isUnknownPath()
+      ? "not-found"
+      : typeof location !== "undefined" && location.hash.startsWith("#settings")
+        ? "settings"
+        : "overview",
   );
   let fileTarget = $state<{share:string;snapshot:import("./lib/api/client").FileSnapshot}>();
   $effect(()=>{const _p = page; clearTransientToasts(); if(_p!=="files") fileTarget=undefined;});
   let poolTab = $state("pools");
   // Links between pages; "disks" is the pools page's disks, "backups" opens the unified backups page.
   function go(next: string) {
+    if (isUnknownPath() && typeof history !== "undefined") {
+      history.replaceState(null, "", "/");
+    }
     poolTab = next === "disks" ? "disks" : "pools";
     page = next === "disks" ? "pools" : next === "backups" ? "snapshots" : next;
   }
@@ -176,7 +188,13 @@
       <span class="account">{session?.account.name}</span>
       <IconButton icon="log-out" label={t("sign-out")} onclick={signOut} />
     {/snippet}
-    {#if page === "overview"}
+    {#if page === "not-found"}
+      <section class="not-found">
+        <h1>{t("not-found-title")}</h1>
+        <p>{t("not-found-description")}</p>
+        <Button variant="primary" onclick={() => go("overview")}>{t("not-found-action")}</Button>
+      </section>
+    {:else if page === "overview"}
       {#await pages.overview()}
         <p role="status">{t("loading")}</p>
       {:then { default: Overview }}
@@ -266,4 +284,7 @@
 <style>
   .center { display: grid; place-items: center; min-height: 100vh; margin: 0; color: var(--enz-text-muted); }
   .account { color: var(--enz-text-muted); padding-inline: var(--enz-space-3); }
+  .not-found { max-width: 480px; margin: 48px auto; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+  .not-found h1 { margin: 0; font-size: var(--enz-text-title); }
+  .not-found p { margin: 0; color: var(--enz-text-muted); }
 </style>

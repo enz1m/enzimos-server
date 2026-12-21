@@ -3982,3 +3982,6 @@ vm-hw-usb-still-available = Perangkat USB individual tetap dapat diteruskan.
 vm-usb-duplicate-port-hint = Beberapa perangkat berbagi ID { $id }; entri ini dicocokkan berdasarkan port { $port }.
 net-primary-gateway-required = Gateway diperlukan pada antarmuka utama agar server tetap memiliki rute bawaan.
 apps-delete-data-hint = { $dataset } dan berkasnya akan dihapus permanen.
+not-found-title = Halaman tidak ditemukan
+not-found-description = Alamat ini tidak cocok dengan halaman mana pun di server ini.
+not-found-action = Buka Ringkasan

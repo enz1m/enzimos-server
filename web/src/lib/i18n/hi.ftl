@@ -3982,3 +3982,6 @@ vm-hw-usb-still-available = अलग-अलग USB डिवाइस अभी
 vm-usb-duplicate-port-hint = कई डिवाइस ID { $id } साझा करते हैं; यह प्रविष्टि पोर्ट { $port } से मिलाई गई है।
 net-primary-gateway-required = प्राथमिक इंटरफ़ेस पर गेटवे आवश्यक है ताकि सर्वर अपना डिफ़ॉल्ट रूट बनाए रखे।
 apps-delete-data-hint = { $dataset } और उसकी फ़ाइलें स्थायी रूप से हटा दी जाएंगी।
+not-found-title = पृष्ठ नहीं मिला
+not-found-description = यह पता इस सर्वर के किसी पृष्ठ से मेल नहीं खाता।
+not-found-action = अवलोकन पर जाएं

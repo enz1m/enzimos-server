@@ -3982,3 +3982,6 @@ vm-hw-usb-still-available = পৃথক USB ডিভাইস এখনও প
 vm-usb-duplicate-port-hint = একাধিক ডিভাইস ID { $id } ভাগ করে; এই এন্ট্রিটি পোর্ট { $port } দ্বারা মিলানো হয়েছে।
 net-primary-gateway-required = সার্ভারের ডিফল্ট রুট বজায় রাখতে প্রাথমিক ইন্টারফেসে গেটওয়ে প্রয়োজন।
 apps-delete-data-hint = { $dataset } এবং এর ফাইলগুলো স্থায়ীভাবে মুছে ফেলা হবে।
+not-found-title = পৃষ্ঠা পাওয়া যায়নি
+not-found-description = এই ঠিকানাটি এই সার্ভারের কোনো পৃষ্ঠার সাথে মেলে না।
+not-found-action = সারসংক্ষেপে যান

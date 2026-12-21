@@ -4013,3 +4013,6 @@ vm-hw-usb-still-available = Individual USB devices can still be passed through.
 vm-usb-duplicate-port-hint = Multiple devices share ID { $id }; this entry is matched by port { $port }.
 net-primary-gateway-required = Gateway is required on the primary interface so the server keeps its default route.
 apps-delete-data-hint = { $dataset } and its files will be permanently deleted.
+not-found-title = Page not found
+not-found-description = This address does not match a page on this server.
+not-found-action = Go to Overview

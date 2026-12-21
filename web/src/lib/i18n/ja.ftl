@@ -3982,3 +3982,6 @@ vm-hw-usb-still-available = 個別の USB デバイスは引き続きパスス�
 vm-usb-duplicate-port-hint = 複数のデバイスが ID { $id } を共有しています。この項目はポート { $port } で識別されます。
 net-primary-gateway-required = サーバーがデフォルトルートを維持できるよう、プライマリインターフェースにはゲートウェイが必要です。
 apps-delete-data-hint = { $dataset } とそのファイルは完全に削除されます。
+not-found-title = ページが見つかりません
+not-found-description = このアドレスはこのサーバー上のページと一致しません。
+not-found-action = 概要へ移動
