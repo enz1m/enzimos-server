@@ -360,7 +360,7 @@
     if (railIp.v4 === "manual" && !railIp.address.includes("/")) return null;
     const params: Record<string, unknown> = { change: "address", interface: target.name, ...toRequest(railIp) };
     if (target.kind === "ethernet" || target.kind === "bond") {
-      params.mtu = railMtu.trim() ? Number(railMtu) : 0;
+      params.mtu = String(railMtu ?? "").trim() ? Number(railMtu) : 0;
     }
     return { operation: "network-change", params };
   }
@@ -386,7 +386,7 @@
     if (!editing) return null;
     if (ip.v4 === "manual" && !ip.address.includes("/")) return null;
     const params: Record<string, unknown> = { change: "address", interface: editing.name, ...toRequest(ip) };
-    if (canMtu) params.mtu = mtu.trim() ? Number(mtu) : 0;
+    if (canMtu) params.mtu = String(mtu ?? "").trim() ? Number(mtu) : 0;
     return { operation: "network-change", params };
   }
 

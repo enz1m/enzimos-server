@@ -221,3 +221,8 @@ export function formatUptime(seconds: number): string {
   if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
   return `${Math.max(1, mins)}m`;
 }
+
+export function parseWholeNumber(value: string | number | null | undefined): number {
+  const text = String(value ?? "").trim();
+  return /^\d+$/.test(text) ? Number(text) : NaN;
+}

@@ -20,7 +20,7 @@
   import { Badge, Button, Icon, Switch } from "../ui";
   import { GIB } from "./labels";
   import { source } from "./source";
-  import { DISK_IMAGE_RE, ISO_IMAGE_RE, validateVmName } from "./vmHelpers";
+  import {DISK_IMAGE_RE, ISO_IMAGE_RE, validateVmName, parseWholeNumber } from "./vmHelpers";
 
   const VIRTIO_WIN_URL = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso";
   const VIRTIO_WIN_NAME = "virtio-win.iso";
@@ -184,7 +184,7 @@
   const nameError = $derived(
     nameIssue === "invalid" ? t("vm-name-invalid") : nameIssue === "taken" ? t("vm-name-taken") : "",
   );
-  const vcpuNum = $derived(/^\d+$/.test(vcpus.trim()) ? Number(vcpus) : NaN);
+  const vcpuNum = $derived(parseWholeNumber(vcpus));
   const memNum = $derived(Number(memory));
   const sizeNum = $derived(Number(size));
   const needsDisk = $derived(!fromTemplate && (mode === "import" || mode === "cloud"));

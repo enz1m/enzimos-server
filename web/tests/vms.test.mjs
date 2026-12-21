@@ -215,3 +215,18 @@ test("formatUptime formats days, hours, and minutes compactly", () => {
   assert.equal(formatUptime(3 * 3600 + 25 * 60), "3h 25m");
   assert.equal(formatUptime(42), "1m");
 });
+
+import { parseWholeNumber } from "../src/lib/vms/vmHelpers.ts";
+
+test("parseWholeNumber accepts both string and numeric input values", () => {
+  assert.equal(parseWholeNumber("2"), 2);
+  assert.equal(parseWholeNumber(" 4 "), 4);
+  assert.equal(parseWholeNumber(1), 1);
+  assert.equal(parseWholeNumber(8), 8);
+  assert.ok(Number.isNaN(parseWholeNumber("")));
+  assert.ok(Number.isNaN(parseWholeNumber(null)));
+  assert.ok(Number.isNaN(parseWholeNumber(undefined)));
+  assert.ok(Number.isNaN(parseWholeNumber(-1)));
+  assert.ok(Number.isNaN(parseWholeNumber(1.5)));
+  assert.ok(Number.isNaN(parseWholeNumber("abc")));
+});

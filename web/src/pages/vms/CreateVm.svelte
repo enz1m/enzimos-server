@@ -114,7 +114,7 @@
     step = to;
   }
 
-  const num = (s: string) => (/^\d+$/.test(s.trim()) ? Number(s) : NaN);
+  const num = (s: string | number | null | undefined) => { const text = String(s ?? "").trim(); return /^\d+$/.test(text) ? Number(text) : NaN; };
   const vcpus = $derived(advanced ? num(f.sockets) * num(f.cores) * num(f.threads) : num(f.vcpus));
   const memory = $derived(Math.round(Number(f.memory) * 1024) * 1024 * 1024);
   const size = $derived(Math.round(Number(f.size) * 1024) * 1024 * 1024);

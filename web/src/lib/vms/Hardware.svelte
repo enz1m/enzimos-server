@@ -164,7 +164,7 @@
     open = true;
   }
 
-  const int = (s: string) => (/^\d+$/.test(s.trim()) ? Number(s) : NaN);
+  const int = (s: string | number | null | undefined) => { const text = String(s ?? "").trim(); return /^\d+$/.test(text) ? Number(text) : NaN; };
   const gib = (s: string) => {
     const n = Number(s);
     return Number.isFinite(n) && n > 0 ? Math.round(n * 1024) * 1024 * 1024 : NaN;
