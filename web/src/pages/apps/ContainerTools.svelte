@@ -7,7 +7,7 @@
   import { usage, totals } from "./usage";
   import type { Stack } from "./import";
 
-  let { id, stack }: { id: string; stack?: Stack } = $props();
+  let { id, stack, running = true }: { id: string; stack?: Stack; running?: boolean } = $props();
   let selected = $state<Sample>();
   let challenge = $state("");
   let code = $state("");
@@ -64,7 +64,11 @@
   {#if stack}
     <Button onclick={() => show()}>{t("apps-logs")}</Button>
     {#each links(stack) as link}
-      <a href={link.url} target="_blank" rel="noopener noreferrer">{t("apps-open")} · {link.service} ({link.port})</a>
+      {#if running}
+        <a class="open-link" href={link.url} target="_blank" rel="noopener noreferrer">{t("apps-open")} · {link.service} ({link.port})</a>
+      {:else}
+        <span class="open-link disabled" aria-disabled="true">{t("apps-open")} · {link.service} ({link.port})</span>
+      {/if}
     {/each}
   {/if}
   {#each $usage.filter((r) => r.app === id) as row (row.container)}
@@ -109,4 +113,7 @@
     max-height: 55vh;
     overflow: auto;
   }
+  .open-link { color: var(--enz-accent); text-decoration: none; font-weight: var(--enz-weight-medium); }
+  .open-link:hover { text-decoration: underline; }
+  .open-link.disabled { color: var(--enz-text-muted); opacity: 0.6; cursor: not-allowed; pointer-events: none; }
 </style>

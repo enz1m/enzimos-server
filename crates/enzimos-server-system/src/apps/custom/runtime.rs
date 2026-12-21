@@ -62,6 +62,16 @@ pub(super) fn pause(r: &Record) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn format_exit_error(name: &str, state: &Value) -> String {
+    if state["Running"] != true {
+        if let Some(code) = state["ExitCode"].as_i64() {
+            return format!("{name}: service exited (code {code})");
+        }
+        return format!("{name}: service exited");
+    }
+    format!("{name}: service failed health check")
+}
+
 pub(super) fn check_running(r: &Record) -> Result<()> {
     // An entry point can exit just after Docker acknowledges start.
     std::thread::sleep(Duration::from_secs(1));
@@ -70,10 +80,59 @@ pub(super) fn check_running(r: &Record) -> Result<()> {
         if state["Running"] != true
             || (r.plan.images[name].health && state["Health"]["Status"] != "healthy")
         {
-            return Err(format!("{name}: service failed after start"));
+            return Err(format_exit_error(name, state));
         }
     }
     Ok(())
+}
+
+/// Captures stdout/stderr and exit code from containers before `stop()` removes them.
+fn truncate_utf8(s: &mut String, max_bytes: usize) {
+    if s.len() <= max_bytes {
+        return;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+}
+
+pub(super) fn capture_logs(r: &Record) -> String {
+    let mut out = String::new();
+    for (name, (id, _)) in &r.containers {
+        let exit_code = inspect(id)
+            .ok()
+            .and_then(|v| v["State"]["ExitCode"].as_i64());
+        let output = std::process::Command::new("timeout")
+            .args(["--kill-after=1s", "5s", "docker", "logs", "--tail", "200", id])
+            .output()
+            .ok();
+        let mut body = String::new();
+        if let Some(o) = output {
+            body.push_str(&String::from_utf8_lossy(&o.stdout));
+            if !o.stderr.is_empty() {
+                if !body.is_empty() && !body.ends_with('\n') {
+                    body.push('\n');
+                }
+                body.push_str(&String::from_utf8_lossy(&o.stderr));
+            }
+        }
+        if let Some(code) = exit_code {
+            out.push_str(&format!("{name} (exit code {code})\n"));
+        } else {
+            out.push_str(&format!("{name}\n"));
+        }
+        if !body.trim().is_empty() {
+            out.push_str(body.trim_end());
+            out.push('\n');
+        }
+        if out.len() >= 64 * 1024 {
+            truncate_utf8(&mut out, 64 * 1024);
+            break;
+        }
+    }
+    out
 }
 
 pub(super) fn stop(r: &Record) -> Result<()> {
@@ -558,5 +617,35 @@ mod tests {
         assert!(!super::grant(true, true, false, "4", 4));
         assert!(!super::grant(true, true, true, "4", 5));
         assert!(!super::grant(false, false, false, "", 5));
+    }
+}
+
+#[cfg(test)]
+mod exit_log_tests {
+    use super::{format_exit_error, truncate_utf8};
+    use serde_json::json;
+
+    #[test]
+    fn format_exit_error_includes_exit_code() {
+        assert_eq!(
+            format_exit_error("demo-nginx", &json!({"Running": false, "ExitCode": 1})),
+            "demo-nginx: service exited (code 1)"
+        );
+        assert_eq!(
+            format_exit_error("demo-nginx", &json!({"Running": true})),
+            "demo-nginx: service failed health check"
+        );
+    }
+
+    #[test]
+    fn truncate_utf8_respects_multibyte_char_boundaries() {
+        let mut s = "abc🚀def".to_owned();
+        // 🚀 starts at byte 3 and occupies bytes 3..7
+        truncate_utf8(&mut s, 5);
+        assert_eq!(s, "abc");
+
+        let mut cjk = "日志输出".to_owned();
+        truncate_utf8(&mut cjk, 4);
+        assert_eq!(cjk, "日");
     }
 }

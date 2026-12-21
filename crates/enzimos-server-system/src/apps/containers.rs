@@ -104,6 +104,11 @@ pub(super) fn logs(apps: &Apps, app: &str, lines: &str) -> Result<Value, Refusal
             break;
         }
     }
+    if text.trim().is_empty()
+        && let Some(saved) = custom::last_logs(app)
+    {
+        text = saved;
+    }
     Ok(json!({"logs":text}))
 }
 type Sample = Result<Value, Refusal>;

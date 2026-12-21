@@ -78,6 +78,8 @@ struct Record {
     in_flight: Option<String>,
     snapshot: Option<String>,
     attempts: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_logs: Option<String>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct State {
@@ -458,6 +460,7 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
         in_flight: None,
         snapshot,
         attempts: 0,
+        last_logs: None,
     };
     {
         let _network = network_guard().map_err(|e| e.1)?;
@@ -592,17 +595,26 @@ pub fn supervise() {
         } else if !r.desired {
             continue;
         }
-        if r.desired
-            && let Err(e) = runtime::reconcile(&mut r, &db)
-        {
-            r.attempts = r.attempts.saturating_add(1);
-            r.desired = retry_allowed(r.desired, r.in_flight.is_some(), r.attempts);
-            r.cleanup_pending = runtime::stop(&r).is_err();
-            r.status = if r.cleanup_pending {
-                format!("Container cleanup pending · {e}")
-            } else {
-                e
-            };
+        if r.desired {
+            match runtime::reconcile(&mut r, &db) {
+                Ok(()) => {
+                    r.last_logs = None;
+                }
+                Err(e) => {
+                    let captured = runtime::capture_logs(&r);
+                    if !captured.trim().is_empty() {
+                        r.last_logs = Some(captured);
+                    }
+                    r.attempts = r.attempts.saturating_add(1);
+                    r.desired = retry_allowed(r.desired, r.in_flight.is_some(), r.attempts);
+                    r.cleanup_pending = runtime::stop(&r).is_err();
+                    r.status = if r.cleanup_pending {
+                        format!("Container cleanup pending · {e}")
+                    } else {
+                        e
+                    };
+                }
+            }
         }
         if let Ok(g) = lock() {
             let _ = runtime::persist(&g, &r);
@@ -867,4 +879,8 @@ pub(super) fn with_backup<T>(
         });
     }
     outcome
+}
+
+pub(crate) fn last_logs(app: &str) -> Option<String> {
+    State::read().ok()?.apps.get(app)?.last_logs.clone()
 }

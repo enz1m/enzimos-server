@@ -128,7 +128,7 @@
     <Section title={item.plan.stack.name}>
       <div class="card">
         <div class="line"><Badge>{t("ui-custom-apps-custom-supplied-by-you")}</Badge><Badge tone={item.plan.full?"warning":"neutral"}>{item.plan.full?t("ui-automation-full-access-root"):t("ui-custom-apps-standard")}</Badge><span>{item.status}</span></div>
-        <ContainerTools id={item.id} stack={item.plan.stack}/>
+        <ContainerTools id={item.id} stack={item.plan.stack} running={item.status === "running"}/>
         {#each Object.entries(item.plan.images) as [key,image]}
           <details><summary>{key} · {image.registry}/{image.repository}</summary><code>{image.manifest}</code></details>
         {/each}
