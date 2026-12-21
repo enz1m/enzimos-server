@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import LoadError from "../../lib/LoadError.svelte";
   // Right-hand inspector for one virtual machine: header actions, underline
   // tabs, live resource sparklines, compact icon-prefixed overview cards,
@@ -32,6 +33,7 @@
     tab: initialTab = "overview",
     onback,
     onopen,
+    homes = [],
     onchanged,
   }: {
     name: string;
@@ -41,6 +43,7 @@
     tab?: string;
     onback?: () => void;
     onopen: (name: string) => void;
+    homes?: Home[];
     onchanged: () => void;
   } = $props();
 
@@ -501,7 +504,7 @@
             <span class="kv-key"><Icon name="hard-drive" size={14} />{t("vm-card-storage")}</span>
             <span class="kv-val">
               <strong>{usedDiskBytes > 0 ? `${binaryBytes(usedDiskBytes)} / ${binaryBytes(totalDiskBytes)}` : binaryBytes(totalDiskBytes)}</strong>
-              <span class="kv-sub">{details.config.pool}</span>
+              <span class="kv-sub">{homeLabel(homes, details.config.pool)}</span>
             </span>
           </div>
 

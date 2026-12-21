@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   // Installer images and GPU option ROMs, on a pool dataset the dashboard
   // writes into. Every image shows the SHA-256 the server computed.
   import { onMount } from "svelte";
@@ -13,7 +14,7 @@
   import { source } from "../../lib/vms/source";
   import "../../lib/vms/vms.css";
 
-  let { library, pools, onchanged }: { library: IsoLibrary | null; pools: string[]; onchanged: () => void } = $props();
+  let { library, pools, homes = [], onchanged }: { library: IsoLibrary | null; pools: string[]; homes?: Home[]; onchanged: () => void } = $props();
   let seedOpen = $state(false), user = $state(""), key = $state(""), making = $state(false);
   async function seed() {
     making = true;
@@ -115,7 +116,7 @@
     </Row>
   </Section>
 {:else}
-  <Section title={t("vm-lib-images", { count: library.images.length })} description={t("vm-lib-description", { dataset: library.dataset, free: binaryBytes(library.freeBytes) })}>
+  <Section title={t("vm-lib-images", { count: library.images.length })} description={t("vm-lib-description", { dataset: library.dataset.split("/").map((part, i) => (i === 0 ? homeLabel(homes, part) : part)).join("/"), free: binaryBytes(library.freeBytes) })}>
     {#each library.transfers as x (x.name)}
       <Row icon="download" title={x.name} subtitle={x.state === "failed" ? x.error || t("vm-lib-failed-unknown") : x.state === "verifying" ? t("vm-lib-verifying") : t("vm-lib-progress", { received: binaryBytes(x.receivedBytes), total: x.totalBytes ? binaryBytes(x.totalBytes) : "?" })}>
         {#snippet trailing()}
@@ -184,7 +185,7 @@
 
 <ChangeDialog bind:open={setupOpen} title={t("vm-lib-setup-title")} confirm={t("vm-lib-setup")} done={t("vm-lib-ready")} request={() => (pool ? { operation: "vm-library-setup", params: { pool } } : null)} ondone={onchanged}>
   {#snippet form()}
-    <div class="vm-form"><SelectField label={t("vm-pool")} bind:value={pool} options={pools.map((p) => ({ value: p, label: p }))} hint={t("vm-lib-setup-pool-hint")} /></div>
+    <div class="vm-form"><SelectField label={t("vm-pool")} bind:value={pool} options={pools.map((p) => ({ value: p, label: homeLabel(homes, p) }))} hint={t("vm-lib-setup-pool-hint")} /></div>
   {/snippet}
 </ChangeDialog>
 

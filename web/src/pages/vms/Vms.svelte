@@ -10,7 +10,7 @@
   import { binaryBytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
-  import WorkloadHomes, { type Home } from "../../lib/storage/WorkloadHomes.svelte";
+  import WorkloadHomes, { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import { Button, Icon, Meter, Row, SearchField, Section } from "../../lib/ui";
   import CreateVmModal from "../../lib/vms/CreateVmModal.svelte";
   import { sizeLabel, stateLabel } from "../../lib/vms/labels";
@@ -318,7 +318,7 @@
                     {#if ip}
                       <span class="spec-item spec-ip"><Icon name="network" size={12} /><span>{ip}</span></span>
                     {:else}
-                      <span class="spec-item"><Icon name="hard-drive" size={12} />{vm.pool}</span>
+                      <span class="spec-item"><Icon name="hard-drive" size={12} />{homeLabel(homes, vm.pool)}</span>
                     {/if}
                   </div>
                 </div>
@@ -375,7 +375,7 @@
             {t("vms-new")}
           </Button>
         </header>
-        <Library {library} pools={host.pools} onchanged={refreshLibrary} />
+        <Library {library} pools={host.pools} {homes} onchanged={refreshLibrary} />
         {#if templates.length}
           <Section title={t("vms-templates")} description={t("vms-templates-hint")}>
             {#each templates as tpl (tpl.name)}
@@ -390,7 +390,7 @@
         {/if}
       {:else if selectedVm}
         {#key selectedVm.name}
-          <VmDetail
+          <VmDetail {homes}
             name={selectedVm.name}
             tab={activeTab}
             {host}
