@@ -2042,7 +2042,7 @@ vm-console-hint = The screen is relayed through the dashboard’s secure connect
 
 ## Hardware
 
-vm-hw-stop-first = Shut the VM down to change its hardware. While it runs you can change the CD/DVD drive, and the memory if it’s adjustable.
+vm-hw-stop-first = Shut the VM down to change its hardware. While it runs you can change the CD/DVD drive, attach or detach USB devices, and change the memory if it’s adjustable.
 vm-hw-processor = Processor and memory
 vm-hw-cpu-value = { $count ->
     [one] 1 virtual CPU

@@ -548,7 +548,7 @@
                 />{/if}
               <span>
                 <strong>
-                  {entry.disk.model || "Model unavailable"} · {bytes(entry.disk.sizeBytes)} · {entry.disk.transport}
+                  {[entry.disk.model || "Model unavailable", bytes(entry.disk.sizeBytes), entry.disk.transport].filter(Boolean).join(" · ")}
                 </strong>{entry.disk.serial || (kind === "add" ? "Serial required to add this disk" : "No serial")} · {entry.disk
                   .id}
               </span>

@@ -107,7 +107,7 @@ pub fn iommu_groups(root: &Path, vendor: &str) -> Result<Vec<IommuGroup>, String
     groups.sort_by_key(|g| g.id);
     if groups.is_empty() {
         return Err(format!(
-            "The IOMMU is off, so devices cannot be given to VMs. Turn on {} in the server's firmware settings, then restart.",
+            "The IOMMU is off, so PCI devices cannot be given to VMs. Turn on {} in the server's firmware settings, then restart.",
             if vendor == "amd" {
                 "AMD-Vi (IOMMU)"
             } else {

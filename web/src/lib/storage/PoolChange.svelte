@@ -107,7 +107,7 @@
             <label class="disk">
               <input type="radio" name="old" checked={old === d.disk.id} onchange={() => (old = d.disk.id)} />
               <span class="model">{d.disk.model || d.disk.name}</span>
-              <span class="detail">{bytes(d.disk.sizeBytes)} · {transportName(d.disk.transport)} · {d.disk.serial} · {d.disk.id}</span>
+              <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, d.disk.id].filter(Boolean).join(" · ")}</span>
             </label>
           {/each}
         </fieldset>
@@ -126,7 +126,7 @@
                 <input type="checkbox" checked={chosen.includes(d.disk.id)} onchange={() => pick(d.disk.id)} />
               {/if}
               <span class="model">{d.disk.model || d.disk.name}{d.disk.rotational ? "" : ` · ${t("disk-kind-ssd")}`}</span>
-              <span class="detail">{bytes(d.disk.sizeBytes)} · {transportName(d.disk.transport)} · {d.disk.serial} · {d.disk.id}</span>
+              <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, d.disk.id].filter(Boolean).join(" · ")}</span>
             </label>
           {/each}
         </fieldset>

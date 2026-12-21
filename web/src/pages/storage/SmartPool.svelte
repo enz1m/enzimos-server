@@ -1100,7 +1100,7 @@
           <Row
             icon="hard-drive"
             title={`${phys?.disk.name ? `${phys.disk.name} · ` : ""}${m.disk.model}`}
-            subtitle={`${bytes(m.disk.sizeBytes)}${phys ? ` · ${transportName(phys.disk.transport)}` : ""} · ${m.disk.serial} · ${roleText}`}
+            subtitle={[bytes(m.disk.sizeBytes), phys ? transportName(phys.disk.transport) : "", m.disk.serial, roleText].filter(Boolean).join(" · ")}
             onclick={phys && onInspectDisk ? () => onInspectDisk(phys.disk.id) : undefined}
           >
             {#snippet trailing()}

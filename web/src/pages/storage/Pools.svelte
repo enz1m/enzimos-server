@@ -1417,7 +1417,7 @@
                 icon="hard-drive"
                 title={d ? `${d.disk.name} · ${d.disk.model || d.disk.name}` : memberTitle(entry.id)}
                 subtitle={d
-                  ? `${bytes(d.disk.sizeBytes)} · ${transportName(d.disk.transport)} · ${d.disk.serial} · ${diskRoleInClassicPool(pool, d)}`
+                  ? [bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, diskRoleInClassicPool(pool, d)].filter(Boolean).join(" · ")
                   : memberProblem(pool, entry.id)}
                 onclick={d ? () => openDiskSmart(d.disk.id) : undefined}
               >
@@ -1799,7 +1799,7 @@
           <label class="disk">
             <input type="radio" name="replace-new" value={d.disk.id} bind:group={replaceNew} />
             <span class="model">{d.disk.model || d.disk.name}</span>
-            <span class="detail">{bytes(d.disk.sizeBytes)} · {transportName(d.disk.transport)} · {d.disk.serial} · {d.disk.id}</span>
+            <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, d.disk.id].filter(Boolean).join(" · ")}</span>
           </label>
         {:else}
           <p class="hint-text">{t("pool-replace-no-disk")}</p>
