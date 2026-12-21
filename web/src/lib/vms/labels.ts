@@ -47,3 +47,23 @@ export const actionIcon: Record<string, string> = {
   "force-off": "x",
   reset: "refresh-cw",
 };
+
+/** Translates backend PCI host-use reasons into full localized sentences. */
+export function formatHostUse(use: string): string {
+  if (use === "shows the server's own screen") return t("pci-host-use-screen");
+  const sysDisk = /^holds the system disk \((.+)\)$/.exec(use);
+  if (sysDisk) return t("pci-host-use-system-disk", { disk: sysDisk[1] });
+  const net = /^carries the server's network \((.+)\)$/.exec(use);
+  if (net) return t("pci-host-use-network", { iface: net[1] });
+  const storage = /^holds (?:a pool disk|pool disks|storage) \((.+)\)$/.exec(use);
+  if (storage) return t("pci-host-use-storage", { disk: storage[1] });
+  return t("pci-host-use", { use });
+}
+
+/** Translates the backend IOMMU-off explanation when it matches the standard firmware hint. */
+export function formatIommuProblem(problem: string | null | undefined): string {
+  if (!problem) return "";
+  const m = /Turn on ([^.]+) in the server's firmware settings/.exec(problem);
+  if (m) return t("devices-sys-iommu-off-hint", { feature: m[1] });
+  return problem;
+}

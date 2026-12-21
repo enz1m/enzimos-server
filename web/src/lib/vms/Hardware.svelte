@@ -16,6 +16,7 @@
   import { describe, describeOperationError } from "../errors";
   import { binaryBytes } from "../format";
   import { t } from "../i18n";
+  import { formatHostUse, formatIommuProblem } from "./labels";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
   import { Badge, Button, Dialog, Icon, Row, Section, SelectField, Switch, TextField, showToast } from "../ui";
   import { GIB } from "./labels";
@@ -377,7 +378,7 @@
   <div class="vm-footer">{#if stopped}<Button variant="ghost" icon="plus" onclick={() => edit("nic", config.networks.length)}>{t("vm-hw-nic-add")}</Button>{/if}</div>
 </Section>
 
-<Section title={t("vm-hw-passthrough-title")} description={host.iommu ? undefined : (host.iommuProblem ? `${host.iommuProblem} Individual USB devices can still be passed through.` : undefined)}>
+<Section title={t("vm-hw-passthrough-title")} description={host.iommu ? undefined : (host.iommuProblem ? `${formatIommuProblem(host.iommuProblem)} ${t("vm-hw-usb-still-available")}` : undefined)}>
   {#each config.pci as dev (dev.address)}
     {@const hostDev = host.pci.find((d) => d.address === dev.address)}
     <Row icon="cpu" title={dev.name} subtitle={[dev.address, hostDev?.physfn ? t("vm-gpu-vf-of", { parent: hostDev.physfn }) : "", dev.rom ? t("vm-hw-rom", { rom: dev.rom }) : ""].filter(Boolean).join(" · ")}>
@@ -554,8 +555,8 @@
             <span class="vm-hint">
               {t("vm-usb-detail", { id, port: dev.port })}{dev.serial ? ` · ${t("vm-usb-serial", { serial: dev.serial })}` : ""}{dev.usedBy.filter((u) => u !== config.name).length ? ` · ${t("vm-used-by", { vms: dev.usedBy.filter((u) => u !== config.name).join(", ") })}` : ""}
             </span>
-            {#if dev.hostUse}<span class="vm-error">{t("pci-host-use", { use: dev.hostUse })}</span>{/if}
-            {#if duplicateUsbIds.has(id) && !dev.serial}<span class="vm-hint">Multiple devices share ID {id}; this entry is matched by port {dev.port}.</span>{/if}
+            {#if dev.hostUse}<span class="vm-error">{formatHostUse(dev.hostUse)}</span>{/if}
+            {#if duplicateUsbIds.has(id) && !dev.serial}<span class="vm-hint">{t("vm-usb-duplicate-port-hint", { id, port: dev.port })}</span>{/if}
           </span>
         </label>
       {/each}
@@ -585,7 +586,7 @@
               {t("vm-usb-detail", { id: `${dev.vendorId}:${dev.productId}`, port: dev.port })}{dev.serial ? ` · ${t("vm-usb-serial", { serial: dev.serial })}` : ""}
             </span>
             {#if dev.hostUse}
-              <span class="vm-hint">{t("pci-host-use", { use: dev.hostUse })}</span>
+              <span class="vm-hint">{formatHostUse(dev.hostUse)}</span>
             {:else if busyOther}
               <span class="vm-hint">{t("vm-usb-in-use-live", { vm: dev.liveVm ?? "" })}</span>
             {:else if alreadyHere}

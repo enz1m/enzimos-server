@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatHostUse, formatIommuProblem } from "../../lib/vms/labels";
   // System devices: every PCI device by IOMMU group, which ones vfio-pci
   // claims at boot, CPU isolation and the IOMMU options. Changes rebuild and
   // sign the server's kernel image and apply at the next start.
@@ -103,7 +104,7 @@
   {/if}
 
   <Section title={t("devices-sys-status")}>
-    <Row icon="shield" title={host.iommu ? t("devices-sys-iommu-on") : t("devices-sys-iommu-off")} subtitle={host.iommu ? t("devices-sys-iommu-on-hint", { count: host.iommuGroups.length }) : host.iommuProblem}>
+    <Row icon="shield" title={host.iommu ? t("devices-sys-iommu-on") : t("devices-sys-iommu-off")} subtitle={host.iommu ? t("devices-sys-iommu-on-hint", { count: host.iommuGroups.length }) : formatIommuProblem(host.iommuProblem)}>
       {#snippet trailing()}<Badge tone={host!.iommu ? "success" : "warning"}>{host!.iommu ? t("devices-sys-on") : t("devices-sys-off")}</Badge>{/snippet}
     </Row>
     <Row icon="cpu" title={host.cpuModel || t("devices-sys-cpu")} subtitle={host.kvm ? t("devices-sys-kvm-on") : (host.kvmProblem ?? "")}>
@@ -191,7 +192,7 @@
             <span class="text">
               <span class="name">{d.name} <Badge>{t(`pci-kind-${d.kind}`)}</Badge>{#if d.driver === "vfio-pci"} <Badge tone="accent">vfio-pci</Badge>{/if}</span>
               <span class="vm-hint">{d.vendor} · {d.address} · {d.driver || t("pci-no-driver")}{d.usedBy.length ? ` · ${t("vm-used-by", { vms: d.usedBy.join(", ") })}` : ""}</span>
-              {#if d.hostUse}<span class="warn"><Icon name="triangle-alert" size={14} />{t("pci-host-use", { use: d.hostUse })}</span>{/if}
+              {#if d.hostUse}<span class="warn"><Icon name="triangle-alert" size={14} />{formatHostUse(d.hostUse)}</span>{/if}
             </span>
           </label>
         {/each}
