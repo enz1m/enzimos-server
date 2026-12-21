@@ -52,6 +52,14 @@
   let liveUsbOpen = $state(false);
   let liveUsbBusy = $state("");
 
+  const duplicateUsbIds = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const d of host.usb) {
+      const id = `${d.vendorId}:${d.productId}`;
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return new Set([...counts.entries()].filter(([, c]) => c > 1).map(([id]) => id));
+  });
   const usbKey = (u: { vendorId: string; productId: string; serial: string; port: string }) =>
     `${u.vendorId}:${u.productId}:${u.serial || u.port}`;
   const hardwareNodes = $derived(host.graphics.renderNodes.filter((n) => n.hardware));
@@ -369,7 +377,7 @@
   <div class="vm-footer">{#if stopped}<Button variant="ghost" icon="plus" onclick={() => edit("nic", config.networks.length)}>{t("vm-hw-nic-add")}</Button>{/if}</div>
 </Section>
 
-<Section title={t("vm-hw-passthrough-title")} description={host.iommu ? undefined : host.iommuProblem}>
+<Section title={t("vm-hw-passthrough-title")} description={host.iommu ? undefined : (host.iommuProblem ? `${host.iommuProblem} Individual USB devices can still be passed through.` : undefined)}>
   {#each config.pci as dev (dev.address)}
     {@const hostDev = host.pci.find((d) => d.address === dev.address)}
     <Row icon="cpu" title={dev.name} subtitle={[dev.address, hostDev?.physfn ? t("vm-gpu-vf-of", { parent: hostDev.physfn }) : "", dev.rom ? t("vm-hw-rom", { rom: dev.rom }) : ""].filter(Boolean).join(" · ")}>
@@ -547,6 +555,7 @@
               {t("vm-usb-detail", { id, port: dev.port })}{dev.serial ? ` · ${t("vm-usb-serial", { serial: dev.serial })}` : ""}{dev.usedBy.filter((u) => u !== config.name).length ? ` · ${t("vm-used-by", { vms: dev.usedBy.filter((u) => u !== config.name).join(", ") })}` : ""}
             </span>
             {#if dev.hostUse}<span class="vm-error">{t("pci-host-use", { use: dev.hostUse })}</span>{/if}
+            {#if duplicateUsbIds.has(id) && !dev.serial}<span class="vm-hint">Multiple devices share ID {id}; this entry is matched by port {dev.port}.</span>{/if}
           </span>
         </label>
       {/each}
