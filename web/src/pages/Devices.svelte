@@ -11,6 +11,7 @@
   import { bytes, relativeTime } from "../lib/format";
   import { t } from "../lib/i18n";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
+  import { status as parseSmartPools, type Pool as SmartPool } from "../lib/storage/smart";
   import { Button, Dialog, PageHeader, Row, Section, Select, TextField, showToast } from "../lib/ui";
 
   let {
@@ -30,11 +31,19 @@
 
   let list = $state<DeviceList | null>(null);
   let storage = $state<StorageOverview | null>(null);
+  let smartPools = $state<SmartPool[]>([]);
   let error = $state("");
 
   async function refresh() {
     try {
-      [list, storage] = await Promise.all([load(), admin ? loadStorage() : Promise.resolve(null)]);
+      const [dList, st, rawSmart] = await Promise.all([
+        load(),
+        admin ? loadStorage() : Promise.resolve(null),
+        admin ? api.smartPools().catch(() => null) : Promise.resolve(null),
+      ]);
+      list = dList;
+      storage = st;
+      smartPools = rawSmart ? parseSmartPools(rawSmart).pools : [];
       error = "";
     } catch (e) {
       error = describe(e);
@@ -149,6 +158,8 @@
         <Row icon="archive" title={t("devices-backups-none")} subtitle={t("devices-backups-none-hint")}>
           {#snippet trailing()}<Button onclick={startSetup}>{t("devices-backups-set-up")}</Button>{/snippet}
         </Row>
+      {:else if smartPools.length > 0}
+        <Row icon="archive" title={t("devices-backups-none")} subtitle={t("devices-backups-smart-pool-attention")} />
       {:else}
         <Row icon="archive" title={t("devices-backups-none")} subtitle={t("devices-backups-no-pool")} />
       {/if}

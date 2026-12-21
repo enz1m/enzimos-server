@@ -3986,3 +3986,5 @@ not-found-title = पृष्ठ नहीं मिला
 not-found-description = यह पता इस सर्वर के किसी पृष्ठ से मेल नहीं खाता।
 not-found-action = अवलोकन पर जाएं
 error-channel-unreachable = अपडेट चैनल तक नहीं पहुँचा जा सका। अपना इंटरनेट कनेक्शन जाँचें या बाद में पुनः प्रयास करें।
+overview-smart-pool-attention = ध्यान आवश्यक
+devices-backups-smart-pool-attention = डिवाइस बैकअप सहेजने से पहले आपके स्मार्ट पूल पर ध्यान देने की आवश्यकता है। पहले पूल जांचें।

@@ -3986,3 +3986,5 @@ not-found-title = Halaman tidak ditemukan
 not-found-description = Alamat ini tidak cocok dengan halaman mana pun di server ini.
 not-found-action = Buka Ringkasan
 error-channel-unreachable = Tidak dapat menjangkau saluran pembaruan. Periksa koneksi internet Anda atau coba lagi nanti.
+overview-smart-pool-attention = Perlu perhatian
+devices-backups-smart-pool-attention = Smart Pool perlu perhatian sebelum dapat menyimpan cadangan perangkat. Periksa Pool terlebih dahulu.

@@ -4017,3 +4017,5 @@ not-found-title = Page not found
 not-found-description = This address does not match a page on this server.
 not-found-action = Go to Overview
 error-channel-unreachable = Could not reach the update channel. Check your internet connection or try again later.
+overview-smart-pool-attention = Attention
+devices-backups-smart-pool-attention = Your Smart Pool needs attention before it can store device backups. Check Pools first.

@@ -3986,3 +3986,5 @@ not-found-title = 未找到页面
 not-found-description = 此地址不对应此服务器上的任何页面。
 not-found-action = 前往概览
 error-channel-unreachable = 无法连接到更新通道。请检查网络连接或稍后再试。
+overview-smart-pool-attention = 需要注意
+devices-backups-smart-pool-attention = 智能存储池需要先处理异常，才能用于存放设备备份。请先查看存储池。

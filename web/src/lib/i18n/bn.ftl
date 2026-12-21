@@ -3986,3 +3986,5 @@ not-found-title = পৃষ্ঠা পাওয়া যায়নি
 not-found-description = এই ঠিকানাটি এই সার্ভারের কোনো পৃষ্ঠার সাথে মেলে না।
 not-found-action = সারসংক্ষেপে যান
 error-channel-unreachable = আপডেট চ্যানেলে সংযোগ করা যায়নি। আপনার ইন্টারনেট সংযোগ পরীক্ষা করুন বা পরে আবার চেষ্টা করুন।
+overview-smart-pool-attention = মনোযোগ প্রয়োজন
+devices-backups-smart-pool-attention = ডিভাইস ব্যাকআপ সংরক্ষণ করার আগে আপনার স্মার্ট পুলে মনোযোগ দেওয়া প্রয়োজন। প্রথমে পুল পরীক্ষা করুন।

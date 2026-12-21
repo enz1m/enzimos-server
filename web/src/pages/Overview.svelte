@@ -1,5 +1,6 @@
 <script lang="ts">
   import { displayedPoolHealth } from "../lib/storage/pools";
+  import { status as parseSmartPools, writable as smartWritable, type Pool as SmartPool } from "../lib/storage/smart";
   import { onMount } from "svelte";
   import { api, request, type AppSample, type Sensor, type UpsStatus } from "../lib/api/client";
   import type { Disk } from "../lib/api/generated/Disk";
@@ -104,6 +105,7 @@
   let diskFailed = $state(false);
   let usageMap = $state<Record<string, { cpu: number; mem: number }>>({});
   let storage = $state<StorageOverview | null>(null);
+  let smartPools = $state<SmartPool[]>([]);
   let sensors = $state<Sensor[]>([]);
   let ups = $state<UpsStatus | undefined>(undefined);
   let vmsOverview = $state<VmsOverview | null>(null);
@@ -174,6 +176,7 @@
         }).catch(() => (installedUpdates = {}));
       }
       loadStorage().then((s) => (storage = s)).catch(() => {});
+      api.smartPools().then((raw) => (smartPools = parseSmartPools(raw).pools)).catch(() => (smartPools = []));
       void refreshUsage();
       loadSensors().then((s) => (sensors = s)).catch(() => {});
       loadUps().then((u) => (ups = u)).catch(() => {});
@@ -615,11 +618,28 @@
             </button>
           </div>
 
-          {#if !storage || storage.pools.length === 0}
+          {#if (!storage || storage.pools.length === 0) && smartPools.length === 0}
             <p class="empty-inline">{t("pools-none")}</p>
           {:else}
             <div class="pool-list">
-              {#each storage.pools as pool (pool.name)}
+              {#each smartPools as sp (sp.pool)}
+                {@const ok = smartWritable(sp)}
+                <div class="pool-item">
+                  <div class="pool-top">
+                    <div class="pool-id">
+                      <span class="pool-icon">
+                        <Icon name="layers" size={15} />
+                      </span>
+                      <span class="pool-name">{sp.inventory?.name ?? sp.decision?.review?.confirm ?? sp.pool}</span>
+                    </div>
+                    <Badge tone={ok ? "success" : "warning"}>{ok ? t("health-healthy") : t("overview-smart-pool-attention")}</Badge>
+                  </div>
+                  {#if !ok && sp.recovery.reason}
+                    <p class="empty-inline">{sp.recovery.reason}</p>
+                  {/if}
+                </div>
+              {/each}
+              {#each storage?.pools ?? [] as pool (pool.name)}
                 {@const isLocked = pool.health === "locked" || Boolean(pool.locked)}
                 {@const segs = isLocked ? [] : poolBreakdown(pool, t("overview-pool-other"))}
                 {@const scrub = scrubSummary(pool)}

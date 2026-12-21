@@ -3986,3 +3986,5 @@ not-found-title = ページが見つかりません
 not-found-description = このアドレスはこのサーバー上のページと一致しません。
 not-found-action = 概要へ移動
 error-channel-unreachable = 更新チャンネルに接続できませんでした。インターネット接続を確認するか、後でもう一度お試しください。
+overview-smart-pool-attention = 要確認
+devices-backups-smart-pool-attention = デバイスバックアップを保存する前に、スマートプールの確認が必要です。まずプールを確認してください。
