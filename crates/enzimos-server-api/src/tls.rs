@@ -380,7 +380,7 @@ impl Pki {
         params.distinguished_name = dn;
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-        params.not_before = now - Duration::hours(1);
+        params.not_before = now - Duration::days(7);
         params.not_after = now + Duration::days(365 * CA_YEARS);
         params.serial_number = Some(crate::random::bytes::<16>().to_vec().into());
         let cert = params.self_signed(&key).map_err(tls_error)?;
@@ -422,7 +422,7 @@ impl Pki {
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, device_id);
         params.distinguished_name = dn;
-        params.not_before = now - Duration::hours(1);
+        params.not_before = now - Duration::days(7);
         params.not_after = now + Duration::days(365 * DEVICE_YEARS);
         params.is_ca = IsCa::ExplicitNoCa;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
@@ -446,7 +446,7 @@ impl Pki {
             params.distinguished_name = dn;
             params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
             params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-            params.not_before = now - Duration::hours(1);
+            params.not_before = now - Duration::days(7);
             params.not_after = now + Duration::days(365 * CA_YEARS);
             params.serial_number = Some(crate::random::bytes::<16>().to_vec().into());
             params.name_constraints = Some(NameConstraints {
@@ -485,7 +485,7 @@ impl Pki {
             .iter()
             .filter_map(|n| n.clone().try_into().ok().map(SanType::DnsName))
             .collect();
-        params.not_before = now - Duration::hours(1);
+        params.not_before = now - Duration::days(7);
         params.not_after = now + Duration::days(LEAF_DAYS);
         params.is_ca = IsCa::ExplicitNoCa;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
@@ -552,7 +552,7 @@ impl Pki {
             .filter_map(|n| n.clone().try_into().ok().map(SanType::DnsName))
             .chain(identity.all_addresses().into_iter().map(SanType::IpAddress))
             .collect();
-        params.not_before = now - Duration::hours(1);
+        params.not_before = now - Duration::days(7);
         params.not_after = now + Duration::days(LEAF_DAYS);
         params.is_ca = IsCa::ExplicitNoCa;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
@@ -582,7 +582,7 @@ fn ca_params(identity: &Identity, now: OffsetDateTime) -> CertificateParams {
     params.distinguished_name = dn;
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    params.not_before = now - Duration::hours(1);
+    params.not_before = now - Duration::days(7);
     params.not_after = now + Duration::days(365 * CA_YEARS);
     params.serial_number = Some(crate::random::bytes::<16>().to_vec().into());
     let mut permitted: Vec<GeneralSubtree> = ca_dns_subtrees(&identity.hostname)
