@@ -826,6 +826,7 @@
             <Button icon="chevron-left" onclick={() => (mobileDetailOpen = false)}>All apps</Button>
           </div>
 
+          <WorkloadHomes pausedPool={selectedPool} onchange={(next) => (homes = next)} />
           <header class="detail-header">
             <div class="detail-identity">
               <AppTile id={selected.id} name={selected.name} hasIcon={selected.hasIcon} size={48} />

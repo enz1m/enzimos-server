@@ -2633,7 +2633,7 @@ sensors-warning = Warning
 sensors-critical = Critical
 
 workload-homes = Smart storage for apps and virtual machines
-workload-hint = App data, VM disks and backup archives stay separate from shared folders. If storage loses write access, affected workloads stop. Check pool health before enabling writes again.
+workload-hint = App data, VM disks and backup archives stay separate from shared folders. After an unexpected shutdown, writes can pause to protect your data. Check pool health, then verify storage before restarting affected apps or virtual machines.
 workload-ready = Ready
 workload-paused = Writes paused · Verify this storage pool before starting workloads.
 workload-use = Enable workloads
@@ -2657,7 +2657,8 @@ workload-drain-backup = Waiting for backup files to close. The server will retry
 workload-drain-busy = Storage is still in use. Close open files. The server will retry automatically.
 workload-drain-closing = Stopping workloads and disconnecting shares.
 workload-drain-verifying = Checking storage before releasing the home. Check pool health if this continues.
-workload-resume = Enable or resume
+workload-resume = Verify and resume
+workload-verified = { $name } is ready. Start any apps or virtual machines that are still stopped.
 app-backup-bound = The approved stack uses { $home }.
 app-backup-mismatch = Select the approved stack’s home to restore its data, or review a new stack on the chosen home.
 

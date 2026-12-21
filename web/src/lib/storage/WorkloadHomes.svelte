@@ -11,10 +11,11 @@
   import { api } from "../api/client";
   import { describe } from "../errors";
   import { t } from "../i18n";
-  import { Badge, Button, Row, Section } from "../ui";
+  import { Badge, Button, Row, Section, showToast } from "../ui";
 
-  let { onchange }: { onchange: (homes: Home[]) => void } = $props();
+  let { onchange, pausedPool }: { pausedPool?: string; onchange: (homes: Home[]) => void } = $props();
   let homes = $state<Home[]>([]);
+  const shown = $derived(pausedPool == null ? homes : homes.filter(h => h.name === pausedPool && !h.active));
   let pending = $state("");
   let error = $state("");
   let generation = 0;
@@ -38,6 +39,9 @@
     try {
       await api.appBackup(home.active ? "smart-pause" : "smart-admit", { pool: home.name, confirm: true });
       await refresh();
+      if (!home.active && homes.some(h => h.name === home.name && h.active)) {
+        showToast("success", t("workload-verified", { name: home.label }));
+      }
     } catch (e) { error = describe(e); }
     finally { pending = ""; }
   }
@@ -47,9 +51,9 @@
     return () => { ++generation; clearInterval(timer); };
   });
 </script>
-{#if homes.length}
+{#if shown.length || error}
   <Section title={t("workload-homes")} description={t("workload-hint")}>
-    {#each homes as home (home.name)}
+    {#each shown as home (home.name)}
       <Row icon="database" title={home.label} subtitle={home.withdrawal ? t("workload-drain-" + home.withdrawal.reason) : home.active ? t("workload-active-subtitle") : t(home.available ? "workload-paused" : "workload-unavailable")}>
         {#snippet trailing()}
           {#if home.withdrawal}<Badge>{t("workload-withdrawing")}</Badge>
