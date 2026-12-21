@@ -3,7 +3,7 @@
   // files, uploads, and getting files back from snapshots. The server checks
   // every step against the person's access to the share.
   import { onMount, untrack } from "svelte";
-  import { files as liveFiles, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
+  import { api as serverApi, files as liveFiles, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
   import { dropped, picked, transfer } from "../lib/files/transfers";
   import { describe } from "../lib/errors";
   import { bytes, relativeTime } from "../lib/format";
@@ -27,6 +27,7 @@
   const join = (...parts: string[]) => parts.filter(Boolean).join("/");
 
   onMount(async () => {
+    serverApi.settings().then((cfg) => { if (cfg?.timeZone) timeZone = cfg.timeZone; }).catch(() => {});
     try {
       shares = await api.shares();
       if (initialShare) {
@@ -245,7 +246,8 @@
     snapshotsOpen = false;
     load();
   }
-  const when = (at: number) => new Date(at * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  let timeZone = $state("");
+  const when = (at: number) => new Date(at * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short", ...(timeZone ? { timeZone } : {}) });
 
   function comparison(entry: FileEntry) {
     const live = entry.current;
