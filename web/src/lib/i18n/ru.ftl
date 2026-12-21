@@ -4036,3 +4036,4 @@ backups-password-short = Repository password must be at least 12 characters.
 backups-password-mismatch = Passwords do not match.
 plan-power-vms-restart = These virtual machines will stop (check autostart if they should start again): { $vms }
 plan-power-vms-shutdown = These virtual machines stop: { $vms }
+workload-verified = { $name } is ready. Start any apps or virtual machines that are still stopped.
