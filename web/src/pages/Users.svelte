@@ -267,9 +267,11 @@
                 <Badge>{t("user-you")}</Badge>
               {/if}
             </div>
-            <p class="profile-sub">
-              {selected.name === me ? t("account-signed-in") : selected.sharePassword ? t("share-password-set") : t("share-password-none")}
-            </p>
+            {#if selected.name === me || selected.sharePassword}
+              <p class="profile-sub">
+                {selected.name === me ? t("account-signed-in") : t("share-password-set")}
+              </p>
+            {/if}
           </div>
         </div>
         {#if selected.name !== me}
@@ -302,7 +304,7 @@
             <Row
               icon="shield-check"
               title={t("account-totp")}
-              subtitle={selected.totpEnabled ? t("account-totp-short") : t("ui-smart-pool-off")}
+              subtitle={selected.totpEnabled ? t("account-totp-short") : undefined}
             >
               {#snippet trailing()}
                 <Badge tone={selected.totpEnabled ? "success" : "neutral"}>

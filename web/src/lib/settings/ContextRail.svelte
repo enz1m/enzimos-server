@@ -24,6 +24,7 @@
     stats,
     host,
     pools = [],
+    smartPools = [],
     diskCount = 0,
     lastConfigBackupAt = null,
     resetArmed = false,
@@ -54,6 +55,7 @@
     stats: SystemStats | null;
     host: VmHost | null;
     pools?: Pool[];
+    smartPools?: string[];
     diskCount?: number;
     lastConfigBackupAt?: number | null;
     resetArmed?: boolean;
@@ -142,7 +144,7 @@
   const cpuCores = $derived(stats?.cpuCount ?? host?.cpus.length ?? null);
   const cpuLabel = $derived(host?.cpuModel?.trim() || (cpuCores ? `${cpuCores} cores` : ""));
   const uptimeText = $derived(formatUptimeShort(stats?.uptimeSeconds));
-  const poolNames = $derived(pools.map((p) => p.name));
+  const poolNames = $derived(Array.from(new Set([...pools.map((p) => p.name), ...smartPools, ...(resetPreview?.smartPools ?? [])])));
   const smartPoolSet = $derived(new Set(resetPreview?.smartPools ?? []));
 
   const credentialsValid = $derived(
@@ -457,7 +459,7 @@
               <span class="muted"> ({cpuCores}c)</span>
             {/if}
             {#if memBytes}
-              {#if cpuLabel} · {/if}<strong>{bytes(memBytes)}</strong>
+              {#if cpuLabel}{" · "}{/if}<strong>{bytes(memBytes)}</strong>
             {/if}
           </p>
         {/if}

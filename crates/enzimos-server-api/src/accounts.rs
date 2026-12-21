@@ -271,7 +271,7 @@ async fn create(
             Error::new(
                 StatusCode::CONFLICT,
                 "name-taken",
-                "an account with this name exists",
+                "An account with this name already exists.",
             )
         })?;
     audit(

@@ -725,6 +725,12 @@
                 />{/if}{user.name}
             </label>
           {:else}<p>No accounts with a share password.</p>{/each}
+          {#if accounts.some((a) => !a.sharePassword)}
+            {@const missing = accounts.filter((a) => !a.sharePassword).map((a) => a.name)}
+            <p class="muted">
+              {missing.join(", ")} {missing.length === 1 ? "is" : "are"} not listed because {missing.length === 1 ? "it has" : "they have"} no share password yet. Set one in Users to grant share access.
+            </p>
+          {/if}
         </fieldset>
         {#if kind === "share"}
           <label class="choice"><input type="checkbox" bind:checked={previousVersions} />{t("share-previous-versions")}</label>

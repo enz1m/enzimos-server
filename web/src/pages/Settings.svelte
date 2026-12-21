@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { status as parseSmartPools } from "../lib/storage/smart";
   import { onMount, untrack } from "svelte";
   import {
     api,
@@ -185,6 +186,7 @@
 
   let host = $state<VmHost | null>(null);
   let storage = $state<StorageOverview | null>(null);
+  let smartPoolNames = $state<string[]>([]);
   let plainPorts = $state<boolean | null>(null);
   let ai = $state<AiStatus | null>(null);
 
@@ -402,6 +404,7 @@
     loadAgentsFn().then((list) => (agents = list)).catch(() => {});
     loadHost().then((h) => (host = h)).catch(() => {});
     loadStorage().then((s) => (storage = s)).catch(() => {});
+    api.smartPools().then((raw) => { smartPoolNames = parseSmartPools(raw).pools.map((p) => p.pool); }).catch(() => {});
     load()
       .then((s) => {
         settings = s;
@@ -1236,6 +1239,7 @@
           {stats}
           {host}
           pools={storage?.pools ?? []}
+          smartPools={smartPoolNames}
           diskCount={storage?.disks.length ?? 0}
           {lastConfigBackupAt}
           {resetArmed}
