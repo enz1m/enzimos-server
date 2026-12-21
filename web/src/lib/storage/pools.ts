@@ -4,6 +4,17 @@ import type { StorageDisk } from "../api/generated/StorageDisk";
 import type { BurnIn } from "../api/client";
 import type { Pool as SmartPool } from "./smart";
 
+export function diskTemperature(disk: Disk, reading?: number | null): number | undefined {
+  const valid = (value?: number | null) => disk.health === "unknown" && value === 0 ? undefined : value;
+  return valid(reading) ?? valid(disk.temperatureCelsius) ?? undefined;
+}
+
+export function diskReadings(disk: Disk): Disk {
+  return diskTemperature(disk) !== disk.temperatureCelsius
+    ? { ...disk, temperatureCelsius: undefined }
+    : disk;
+}
+
 export type DiskWithSlot = Disk & { slot?: number | null };
 
 /** Returns the numeric enclosure slot when present (0 is valid), or null when absent/ambiguous. */

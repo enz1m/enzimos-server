@@ -11,6 +11,7 @@
   import type { UpdateStatus } from "../lib/api/generated/UpdateStatus";
   import type { VmsOverview } from "../lib/api/generated/VmsOverview";
   import AppTile from "../lib/apps/AppTile.svelte";
+  import { diskReadings } from "../lib/storage/pools";
   import { binaryBytes, bytes, duration, relativeTime } from "../lib/format";
   import { t } from "../lib/i18n";
   import {
@@ -163,7 +164,7 @@
 
   async function refreshDisks() {
     try {
-      disks = await loadDisks();
+      disks = (await loadDisks()).map(diskReadings);
       diskFailed = false;
     } catch {
       disks = null;
@@ -328,6 +329,7 @@
       });
     }
     if (disks && disks.length > 0) {
+      const measured = disks.filter((disk) => disk.health !== "unknown").length;
       const allHealthy = healthyDiskCount === disks.length;
       const details = [
         peakDiskTemp > 0 ? t("overview-activity-peak-temp", { temp: peakDiskTemp }) : "",
@@ -337,7 +339,7 @@
         id: "drive-health",
         icon: allHealthy ? "shield-check" : "shield",
         tone: allHealthy ? "success" : "info",
-        title: t("overview-activity-drives", { healthy: healthyDiskCount, total: disks.length }),
+        title: measured ? t("overview-activity-drives", { healthy: healthyDiskCount, total: measured }) : t("health-unknown"),
         detail: details.join(" · "),
         route: "disks",
       });
@@ -573,7 +575,7 @@
                   {:else if disk.asleep}
                     {t("overview-bay-sleep")}
                   {:else}
-                    {disk.transport.toUpperCase()}
+                    {disk.transport.toUpperCase() || "—"}
                   {/if}
                 </span>
               </button>

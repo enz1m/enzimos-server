@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   displayedPoolHealth,
   diskSlot,
+  diskReadings,
+  diskTemperature,
   formatDiskSlot,
   formatBytesPerSecond,
   formatDurationSeconds,
@@ -323,4 +325,16 @@ test("missing members take precedence over a stale online reading", () => {
   assert.equal(displayedPoolHealth(pool), "degraded");
   assert.equal(displayedPoolHealth({ ...pool, health: "faulted" }), "faulted");
   assert.equal(displayedPoolHealth({ ...pool, replaceable: [] }), "online");
+});
+
+test("zero without SMART is unavailable but measured temperatures survive", () => {
+  assert.equal(diskReadings({ health: "unknown", temperatureCelsius: 0 }).temperatureCelsius, undefined);
+  assert.equal(diskReadings({ health: "good", temperatureCelsius: 0 }).temperatureCelsius, 0);
+  assert.equal(diskReadings({ health: "unknown", temperatureCelsius: 32 }).temperatureCelsius, 32);
+});
+
+test("SMART detail readings respect unavailable temperatures and inventory fallback", () => {
+  assert.equal(diskTemperature({ health: "unknown" }, 0), undefined);
+  assert.equal(diskTemperature({ health: "unknown", temperatureCelsius: 21 }, 0), 21);
+  assert.equal(diskTemperature({ health: "good", temperatureCelsius: 21 }, 0), 0);
 });

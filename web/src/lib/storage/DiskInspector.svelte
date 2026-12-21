@@ -6,7 +6,7 @@
   import { t } from "../i18n";
   import { Badge, Button, Icon, Meter, Row, Select, showToast } from "../ui";
   import ChangeDialog from "./ChangeDialog.svelte";
-  import { formatDiskSlot, formatPowerOnHours } from "./pools";
+  import { diskTemperature, formatDiskSlot, formatPowerOnHours } from "./pools";
   import { roleLabel, roleNote, transportName } from "./roles";
 
   let {
@@ -72,6 +72,7 @@
   const hours = (seconds: number) => Math.max(1, Math.round(seconds / 3600));
   const counters = ["reallocated", "pending", "uncorrectable", "crcErrors", "mediaErrors"] as const;
   const testName = (kind: string) => (/short/i.test(kind) ? t("disk-test-quick") : /extended|long/i.test(kind) ? t("disk-test-full") : kind);
+  const temperature = $derived(diskTemperature(disk.disk, smart?.temperature));
   const healthTone = { good: "success", attention: "warning", failing: "error", unknown: "neutral" } as const;
   const role = $derived(roleLabel(disk.role));
   const note = $derived(roleNote(disk.role));
@@ -134,7 +135,7 @@
       </div>
       <div class="fact">
         <span class="fact-label">{t("disk-temperature")}</span>
-        <strong>{smart?.temperature != null ? `${smart.temperature} °C` : disk.disk.temperatureCelsius != null ? `${disk.disk.temperatureCelsius} °C` : "—"}</strong>
+        <strong>{temperature != null ? `${temperature} °C` : "—"}</strong>
       </div>
       <div class="fact">
         <span class="fact-label">{t("disk-hours")}</span>

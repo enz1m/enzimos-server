@@ -1,6 +1,7 @@
 <script lang="ts">
   import { displayedPoolHealth } from "../../lib/storage/pools";
   import DatasetActions from "../../lib/storage/DatasetActions.svelte";
+  import { diskReadings } from "../../lib/storage/pools";
   import SmartPool from "./SmartPool.svelte";
   import SmartChange from "../../lib/storage/SmartChange.svelte";
   import DiskInspector from "../../lib/storage/DiskInspector.svelte";
@@ -139,7 +140,7 @@
   const raw = $derived(latest ?? initialStorage);
   const storage = $derived({
     ...raw,
-    disks: protect(raw.disks, smart).map((d) =>
+    disks: protect(raw.disks.map((d) => ({ ...d, disk: diskReadings(d.disk) })), smart).map((d) =>
       d.role.kind === "empty" && (!burns || burns.includes(d.disk.id))
         ? {
             ...d,
