@@ -96,6 +96,7 @@
   const freePci = $derived(host.pci.filter((d) => !d.hostUse && d.usedBy.length === 0));
   const freeUsb = $derived(host.usb.filter((u) => u.usedBy.length === 0));
   const onlineThreads = $derived(host.cpus.filter((c) => c.online).length);
+  const maxRamGib = $derived(Math.max(1, Math.floor((host.memoryTotalBytes - 1024 ** 3) / 1024 ** 3)));
 
   let preserveDraft = false;
 
@@ -475,7 +476,7 @@
               <span>vCPU</span>
             </label>
             <label class="unit-box">
-              <input type="number" min="1" step="1" bind:value={memory} aria-label={t("vm-memory-max")} />
+              <input type="number" min="1" max={maxRamGib} step="1" bind:value={memory} aria-label={t("vm-memory-max")} />
               <span>GiB</span>
             </label>
             <label class="unit-box">
