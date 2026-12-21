@@ -120,6 +120,145 @@ api_type! {
 pub struct DeviceShare {
     pub name: String,
     pub read_only: bool,
+    /// Human-readable folder name when the SMB share name is an internal id
+    /// (such as `sp-<id>` for a Smart Pool folder).
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+}
+}
+
+/// Which kind of pool backs a share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum SharePoolKind {
+    Smart,
+    Zfs,
+    Btrfs,
+    Array,
+    Import,
+}
+
+/// High-level redundancy category for a share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum ShareProtectionLevel {
+    /// Survives two or more disk failures.
+    SuperSafe,
+    /// Survives one disk failure.
+    Protected,
+    /// No disk-failure redundancy.
+    Unprotected,
+    /// Protection level cannot be determined.
+    Unknown,
+}
+
+/// Specific storage layout backing a share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum ShareLayoutKind {
+    SmartSafe,
+    SmartSuperSafe,
+    SmartParity,
+    SmartFastMirror,
+    SmartFast,
+    SmartUnsafe,
+    ZfsMirror,
+    ZfsRaidz1,
+    ZfsRaidz2,
+    ZfsRaidz3,
+    ZfsSingle,
+    BtrfsMirror,
+    BtrfsSingle,
+    ArraySnapraid,
+    ArrayIndependent,
+    Imported,
+    Unknown,
+}
+
+/// Operational health of the pool or home backing a share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum ShareHealth {
+    Healthy,
+    Degraded,
+    Rebuilding,
+    Offline,
+}
+
+/// Whether the paired account can edit files on this share right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum ShareAccessState {
+    Editable,
+    ReadOnly,
+    /// Editing is paused after an incident or membership change until the
+    /// server owner renews access.
+    ReadOnlyRenewalRequired,
+}
+
+api_type! {
+/// Protection, health, snapshot, backup, space and encryption metadata for one
+/// share accessible to a paired device.
+pub struct ShareProtection {
+    /// SMB share name (`photos` or `sp-<folder_id>`).
+    pub share: String,
+    /// Human-readable label shown in Files.
+    pub display_name: String,
+    /// Backing pool name, when known.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_name: Option<String>,
+    pub pool_kind: SharePoolKind,
+    pub level: ShareProtectionLevel,
+    pub layout: ShareLayoutKind,
+    /// Disk failures tolerated by the layout right now.
+    pub failures_tolerated: u8,
+    pub health: ShareHealth,
+    /// Rebuild/resilver progress text when `health == Rebuilding`.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebuild_progress: Option<String>,
+    pub access: ShareAccessState,
+    /// Machine-readable reason when `access == ReadOnlyRenewalRequired`
+    /// (`uncleanRestart`, `memberLoss`, `quarantine`, `accessChanged`, `poolChanged`).
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewal_reason: Option<String>,
+    /// Whether SMB Previous Versions (snapshots) are exposed for this share.
+    pub previous_versions: bool,
+    /// Number of snapshots currently available for this share, when known.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_count: Option<u32>,
+    /// Whether this share is included in at least one configured backup policy.
+    pub backup_configured: bool,
+    /// Unix timestamp (seconds) of the latest successful backup covering this share.
+    #[ts(optional, type = "number")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_backup_at: Option<i64>,
+    /// Available space in bytes on the backing pool/home, when known.
+    #[ts(optional, type = "number")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<u64>,
+    /// Total capacity in bytes of the backing pool/home, when known.
+    #[ts(optional, type = "number")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    /// Whether the backing pool uses at-rest encryption.
+    pub encrypted: bool,
+}
+}
+
+api_type! {
+/// `GET /api/v1/device/shares`: per-share protection and status for a paired device.
+pub struct DeviceSharesResponse {
+    pub shares: Vec<ShareProtection>,
 }
 }
 

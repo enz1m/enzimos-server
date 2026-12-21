@@ -19,8 +19,8 @@ pub mod trust;
 use data_encoding::BASE64;
 use enzimos_server_pairing::DeviceStart;
 use enzimos_server_protocol::{
-    DeviceFeature, DeviceInfo, PairingAnswer, PairingExchange, PairingFinish, PairingResult,
-    PairingStart, PairingStarted, TlsInfo,
+    DeviceFeature, DeviceInfo, DeviceSharesResponse, PairingAnswer, PairingExchange, PairingFinish,
+    PairingResult, PairingStart, PairingStarted, ShareProtection, TlsInfo,
 };
 use serde::{Deserialize, Serialize};
 
@@ -100,6 +100,28 @@ impl Paired {
             .json("GET", "/api/v1/device", None::<&()>)
             .await?;
         Ok(())
+    }
+
+    /// Per-share protection and pool status metadata. Returns `Ok(None)` when
+    /// talking to an older server that does not expose `/api/v1/device/shares`.
+    pub async fn shares(&self) -> Result<Option<Vec<ShareProtection>>, Error> {
+        if !self
+            .info
+            .device
+            .features
+            .contains(&DeviceFeature::Files)
+        {
+            return Ok(Some(Vec::new()));
+        }
+        match self
+            .client()?
+            .json::<DeviceSharesResponse>("GET", "/api/v1/device/shares", None::<&()>)
+            .await
+        {
+            Ok(reply) => Ok(Some(reply.shares)),
+            Err(Error::Refused { status: 404, .. }) => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     /// The restic repository URL of `repository`, by default this device's own.

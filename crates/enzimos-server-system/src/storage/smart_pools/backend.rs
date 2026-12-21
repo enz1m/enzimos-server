@@ -5606,6 +5606,8 @@ fn inventory(
     use super::{activation, health, linux, telemetry};
     use enzimos_server_protocol::{Salvage, SmartArea, SmartHealth};
     let mut used_bytes = Some(0u64);
+    let mut space_by_area: std::collections::BTreeMap<String, Value> =
+        std::collections::BTreeMap::new();
     let scrubbed = s.scrub_verified(revision)?;
     let present = layout
         .members
@@ -5631,8 +5633,14 @@ fn inventory(
             redundancy: 0,
             salvage: Salvage::Unknown,
         });
-        used_bytes =
-            telemetry::add_usage(used_bytes, area.readable, &activation::path(id, &a.fs_uuid));
+        let area_path = activation::path(id, &a.fs_uuid);
+        used_bytes = telemetry::add_usage(used_bytes, area.readable, &area_path);
+        if let Some((total, free)) = telemetry::fs_space(area.readable, &area_path) {
+            space_by_area.insert(
+                a.fs_uuid.clone(),
+                json!({"totalBytes": total, "freeBytes": free}),
+            );
+        }
         areas.push(area);
     }
     // Sample cache faults under the same lock as completion, before reporting
@@ -5707,6 +5715,12 @@ fn inventory(
             .map(|f| f.name.as_str())
             .collect();
         used_bytes = telemetry::add_usage(used_bytes, is_mounted, &dir);
+        if let Some((total, free)) = telemetry::fs_space(is_mounted, &dir) {
+            space_by_area.insert(
+                ps.fs_uuid.clone(),
+                json!({"totalBytes": total, "freeBytes": free}),
+            );
+        }
         let mut status = json!({
             "homeId": ps.home_id,
             "state": ps.state,
@@ -5796,11 +5810,14 @@ fn inventory(
         .map(|fm| super::ssd_tier::probe_fast_mirror_status(id, fm, &layout.members))
         .collect();
     for fm in &fm_statuses {
-        used_bytes = telemetry::add_usage(
-            used_bytes,
-            fm.mounted,
-            &super::ssd_tier::fast_mirror_mount_path(id, &fm.home_id),
-        );
+        let fm_path = super::ssd_tier::fast_mirror_mount_path(id, &fm.home_id);
+        used_bytes = telemetry::add_usage(used_bytes, fm.mounted, &fm_path);
+        if let Some((total, free)) = telemetry::fs_space(fm.mounted, &fm_path) {
+            space_by_area.insert(
+                fm.fs_uuid.clone(),
+                json!({"totalBytes": total, "freeBytes": free}),
+            );
+        }
     }
     let fm_health = if fm_statuses.iter().any(|s| !s.mounted) {
         "offline"
@@ -5847,7 +5864,7 @@ fn inventory(
         }
     };
     Ok(
-        json!({"name":layout.name,"usedBytes":used_bytes,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 
@@ -5921,8 +5938,66 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         );
     }
     let choice=resolved.as_ref().map(|l|json!({"kind":"smart-pool-adjudicate","pool":id,"keep":keep,"confirm":l.name,"requiresOffline":true}));
+    let issued = s.issued_filter()?;
+    let decision_folders = resolved.as_ref().map(|l| {
+        l.folders
+            .iter()
+            .filter(|f| f.retained_until.is_none())
+            .map(|f| {
+                let grants: Vec<_> = f
+                    .grants
+                    .iter()
+                    .filter(|g| issued(&f.id, g))
+                    .collect();
+                let (layout_kind, preset, legs, parity_p, affected) = if let Some(fm) =
+                    l.fast_mirrors.iter().find(|fm| fm.fs_uuid == f.area)
+                {
+                    let missing = fm
+                        .ssd_side
+                        .iter()
+                        .chain(fm.hdd_side.iter())
+                        .any(|leg| !keep.contains(&leg));
+                    (Some("fastMirror"), None, fm.ssd_side.len() + fm.hdd_side.len(), None, missing)
+                } else if let Some(ps) = l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
+                    let missing = ps
+                        .members
+                        .iter()
+                        .any(|pm| !keep.contains(&&pm.member_guid));
+                    let p = match ps.policy.recipe {
+                        super::policy::Recipe::Parity { p } => Some(p),
+                        _ => Some(1),
+                    };
+                    (Some("parity"), None, ps.members.len(), p, missing)
+                } else {
+                    let area = l.areas.iter().find(|a| a.fs_uuid == f.area);
+                    let preset = area.map(|a| a.preset);
+                    let legs = area.map_or(0, |a| a.legs.len());
+                    let missing =
+                        area.is_some_and(|a| a.legs.iter().any(|leg| !keep.contains(&leg)));
+                    (None, preset, legs, None, missing)
+                };
+                json!({
+                    "id": f.id,
+                    "name": f.name,
+                    "area": f.area,
+                    "layout": layout_kind,
+                    "preset": preset,
+                    "legs": legs,
+                    "parityP": parity_p,
+                    "affected": affected,
+                    "snapshots": f.snapshots.len(),
+                    "previousVersions": f.previous_versions.unwrap_or(true),
+                    "grants": grants,
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    let decision_pool_name = resolved.as_ref().map(|l| l.name.clone());
+    let decision_encrypted = resolved
+        .as_ref()
+        .is_some_and(|l| l.members.iter().any(|m| m.luks.is_some()));
     Ok(
-        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"revision":head.revision,"offlineReady":offline,"affected":affected}),
+        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"revision":head.revision,"offlineReady":offline,"affected":affected,"poolName":decision_pool_name,"encrypted":decision_encrypted,"folders":decision_folders}),
     )
 }
 

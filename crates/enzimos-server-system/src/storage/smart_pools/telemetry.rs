@@ -110,6 +110,17 @@ impl Rebuild {
     }
 }
 
+pub(super) fn fs_space(mounted: bool, path: &str) -> Option<(u64, u64)> {
+    if !mounted {
+        return None;
+    }
+    let stat = nix::sys::statvfs::statvfs(path).ok()?;
+    let unit = u64::from(stat.fragment_size());
+    let total = u64::from(stat.blocks()).checked_mul(unit)?;
+    let free = u64::from(stat.blocks_available()).checked_mul(unit)?;
+    Some((total, free))
+}
+
 pub(super) fn add_usage(total: Option<u64>, mounted: bool, path: &str) -> Option<u64> {
     let total = total?;
     if !mounted {

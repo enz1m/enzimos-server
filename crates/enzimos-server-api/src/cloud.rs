@@ -209,7 +209,52 @@ enum Trigger {
     Scheduler,
 }
 
+/// Snapshot of configured cloud backup sources and their latest successful
+/// run timestamps, loaded once per request.
+#[derive(Default)]
+pub(crate) struct BackupIndex {
+    sources: std::collections::HashMap<String, Option<i64>>,
+}
+
+impl BackupIndex {
+    pub(crate) fn status(&self, source_id: &str) -> (bool, Option<i64>) {
+        match self.sources.get(source_id) {
+            Some(last) => (true, *last),
+            None => (false, None),
+        }
+    }
+}
+
 impl Service {
+    /// Loads the sealed cloud backup plan once and indexes every configured
+    /// source id (such as `"share:<name>"` or `"smart:<folder_id>"`).
+    pub(crate) async fn backup_index(&self, key: &Sealer) -> BackupIndex {
+        let _guard = self.lock.lock().await;
+        let Ok(record) = self.load(key) else {
+            return BackupIndex::default();
+        };
+        let mut index = BackupIndex::default();
+        for dest in std::iter::once(&record).chain(record.extra.iter()) {
+            let Some(plan) = dest.plan.as_ref() else {
+                continue;
+            };
+            let last_ok = dest
+                .history
+                .iter()
+                .filter(|h| h["result"] == "success")
+                .filter_map(|h| h["endedAt"].as_i64())
+                .max()
+                .or(dest.last);
+            for src in &plan.policy.sources {
+                let entry = index.sources.entry(src.clone()).or_insert(None);
+                if let Some(ts) = last_ok {
+                    *entry = Some(entry.map_or(ts, |prev| prev.max(ts)));
+                }
+            }
+        }
+        index
+    }
+
     fn load(&self, key: &Sealer) -> Result<Record> {
         let path = self.dir.join("plan.sealed");
         if !path.try_exists().map_err(Error::internal)? {

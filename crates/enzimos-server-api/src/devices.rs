@@ -22,8 +22,9 @@ use data_encoding::BASE64;
 use enzimos_server_pairing as pairing;
 use enzimos_server_protocol::{
     BackupRepository, Device, DeviceCredentials, DeviceFeature, DeviceInfo, DeviceList,
-    DeviceQuota, DeviceShare, PairingAnswer, PairingExchange, PairingFinish, PairingResult,
-    PairingStart, PairingStarted, PendingPairing, Role,
+    DeviceQuota, DeviceShare, DeviceSharesResponse, PairingAnswer, PairingExchange, PairingFinish,
+    PairingResult, PairingStart, PairingStarted, PendingPairing, Role, ShareAccessState,
+    ShareHealth, ShareLayoutKind, SharePoolKind, ShareProtection, ShareProtectionLevel,
 };
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::{Stream, StreamExt};
@@ -128,6 +129,7 @@ pub fn routes() -> Router<AppState> {
         .route("/devices/{id}/quota", axum::routing::put(set_quota))
         .route("/device", get(info).delete(unpair_self))
         .route("/device/features", axum::routing::put(set_features))
+        .route("/device/shares", get(device_shares))
         .route("/device/events", get(device_events))
 }
 
@@ -539,27 +541,708 @@ fn device_view(
     }
 }
 
-/// The shares `account` can open, from the root service.
+/// The shares `account` can open, from the root service (Classic shares and
+/// published Smart Pool folders).
 async fn shares_for(state: &AppState, account: &str) -> Vec<DeviceShare> {
-    let Ok(storage) = state.system.query("storage").await else {
-        return Vec::new();
+    let mut result = Vec::new();
+    if let Ok(storage) = state.system.query("storage").await {
+        result.extend(
+            storage["shares"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|share| {
+                    let access = share["access"]
+                        .as_array()?
+                        .iter()
+                        .find(|a| a["user"] == account)?;
+                    Some(DeviceShare {
+                        name: share["name"].as_str()?.to_owned(),
+                        read_only: share["readOnly"].as_bool().unwrap_or(false)
+                            || access["level"] != "write",
+                        display_name: None,
+                    })
+                }),
+        );
+    }
+    if let Ok(smart) = state.system.query("smart-pool-status").await {
+        for pool in smart["pools"].as_array().into_iter().flatten() {
+            let Some(folders) = pool["inventory"]["folders"].as_array() else {
+                continue;
+            };
+            for folder in folders {
+                if !folder["retainedUntil"].is_null() {
+                    continue;
+                }
+                let Some(id) = folder["id"].as_str() else {
+                    continue;
+                };
+                let Some(display) = folder["name"].as_str() else {
+                    continue;
+                };
+                let has_access = folder["publication"]
+                    .as_array()
+                    .is_some_and(|users| users.iter().any(|u| u.as_str() == Some(account)))
+                    || folder["grants"]
+                        .as_array()
+                        .is_some_and(|grants| grants.iter().any(|g| g["nameAtGrant"] == account));
+                if !has_access {
+                    continue;
+                }
+                let is_editor = folder["editors"]
+                    .as_array()
+                    .is_some_and(|editors| editors.iter().any(|u| u.as_str() == Some(account)));
+                let renewal_required = folder["renewalReason"]
+                    .as_str()
+                    .is_some_and(|r| !r.is_empty());
+                result.push(DeviceShare {
+                    name: format!("sp-{id}"),
+                    read_only: !is_editor || renewal_required,
+                    display_name: Some(display.to_owned()),
+                });
+            }
+        }
+    }
+    result
+}
+
+/// Derives per-share protection, health, snapshot, backup, space, and
+/// encryption metadata from the server's real Classic and Smart Pool state.
+async fn share_protections_for(state: &AppState, account: &str) -> Vec<ShareProtection> {
+    let storage = state.system.query("storage").await.ok();
+    let snapshots = state.system.query("snapshots").await.ok();
+    let smart = state.system.query("smart-pool-status").await.ok();
+    let mut protections = build_share_protections(
+        storage.as_ref(),
+        snapshots.as_ref(),
+        smart.as_ref(),
+        account,
+    );
+    if let Some(cloud) = state.cloud.as_ref() {
+        let backups = cloud.backup_index(&state.sealer).await;
+        for item in &mut protections {
+            let source_id = if item.pool_kind == SharePoolKind::Smart {
+                item.share
+                    .strip_prefix("sp-")
+                    .map(|id| format!("smart:{id}"))
+            } else {
+                Some(format!("share:{}", item.share))
+            };
+            if let Some(source_id) = source_id {
+                let (configured, last_at) = backups.status(&source_id);
+                item.backup_configured = configured;
+                item.last_backup_at = last_at;
+            }
+        }
+    }
+    protections
+}
+
+/// Pure derivation of share protection metadata from `storage`, `snapshots`,
+/// and `smart-pool-status` query payloads.
+pub(crate) fn build_share_protections(
+    storage: Option<&serde_json::Value>,
+    snapshots: Option<&serde_json::Value>,
+    smart: Option<&serde_json::Value>,
+    account: &str,
+) -> Vec<ShareProtection> {
+    let mut out = Vec::new();
+    let mut snap_counts: HashMap<&str, u32> = HashMap::new();
+    if let Some(list) = snapshots.and_then(|v| v.as_array()) {
+        for snap in list {
+            if let Some(ds) = snap["dataset"].as_str() {
+                *snap_counts.entry(ds).or_insert(0) += 1;
+            }
+        }
+    }
+    if let Some(storage) = storage {
+        let pools = storage["pools"].as_array();
+        for share in storage["shares"].as_array().into_iter().flatten() {
+            let Some(access) = share["access"]
+                .as_array()
+                .and_then(|arr| arr.iter().find(|a| a["user"] == account))
+            else {
+                continue;
+            };
+            let Some(name) = share["name"].as_str() else {
+                continue;
+            };
+            let source = share["source"].as_str().unwrap_or_default();
+            let read_only =
+                share["readOnly"].as_bool().unwrap_or(false) || access["level"] != "write";
+            let pool_name_candidate = source.split('/').next().unwrap_or_default();
+            let pool = pools.and_then(|arr| {
+                arr.iter()
+                    .find(|p| p["name"].as_str() == Some(pool_name_candidate))
+            });
+            let (pool_name, pool_kind, level, layout, failures_tolerated, health, rebuild_progress, free_bytes, total_bytes, encrypted) =
+                if let Some(pool) = pool {
+                    derive_classic_pool(pool)
+                } else {
+                    (
+                        None,
+                        SharePoolKind::Import,
+                        ShareProtectionLevel::Unknown,
+                        ShareLayoutKind::Imported,
+                        0,
+                        ShareHealth::Healthy,
+                        None,
+                        None,
+                        None,
+                        false,
+                    )
+                };
+            let supports_snaps = matches!(pool_kind, SharePoolKind::Zfs | SharePoolKind::Btrfs);
+            let previous_versions =
+                supports_snaps && share["previousVersions"].as_bool().unwrap_or(true);
+            let snapshot_count = if supports_snaps {
+                snap_counts.get(source).copied()
+            } else {
+                None
+            };
+            out.push(ShareProtection {
+                share: name.to_owned(),
+                display_name: name.to_owned(),
+                pool_name,
+                pool_kind,
+                level,
+                layout,
+                failures_tolerated,
+                health,
+                rebuild_progress,
+                access: if read_only {
+                    ShareAccessState::ReadOnly
+                } else {
+                    ShareAccessState::Editable
+                },
+                renewal_reason: None,
+                previous_versions,
+                snapshot_count,
+                backup_configured: false,
+                last_backup_at: None,
+                free_bytes,
+                total_bytes,
+                encrypted,
+            });
+        }
+    }
+    if let Some(smart) = smart {
+        for pool in smart["pools"].as_array().into_iter().flatten() {
+            if let Some(inv) = pool.get("inventory").filter(|v| v.is_object()) {
+                let pool_name = inv["name"]
+                    .as_str()
+                    .or_else(|| pool["pool"].as_str())
+                    .map(str::to_owned);
+                let encrypted = pool["encryption"].is_object()
+                    || inv["members"]
+                        .as_array()
+                        .is_some_and(|ms| ms.iter().any(|m| !m["luks"].is_null()));
+                let Some(folders) = inv["folders"].as_array() else {
+                    continue;
+                };
+                for folder in folders {
+                    if !folder["retainedUntil"].is_null() {
+                        continue;
+                    }
+                    let Some(id) = folder["id"].as_str() else {
+                        continue;
+                    };
+                    let Some(display) = folder["name"].as_str() else {
+                        continue;
+                    };
+                    let has_access = folder["publication"]
+                        .as_array()
+                        .is_some_and(|users| users.iter().any(|u| u.as_str() == Some(account)))
+                        || folder["grants"]
+                            .as_array()
+                            .is_some_and(|grants| grants.iter().any(|g| g["nameAtGrant"] == account));
+                    if !has_access {
+                        continue;
+                    }
+                    let area_id = folder["area"].as_str().unwrap_or_default();
+                    let (level, layout, failures_tolerated, health, rebuild_progress) =
+                        derive_smart_folder(pool, inv, area_id);
+                    let has_edit_grant = folder["grants"].as_array().is_some_and(|grants| {
+                        grants
+                            .iter()
+                            .any(|g| g["nameAtGrant"] == account && g["edit"].as_bool() == Some(true))
+                    });
+                    let raw_renewal = folder["renewalReason"]
+                        .as_str()
+                        .filter(|r| !r.is_empty())
+                        .map(str::to_owned);
+                    let is_editor = folder["editors"]
+                        .as_array()
+                        .is_some_and(|editors| editors.iter().any(|u| u.as_str() == Some(account)));
+                    let (access, renewal_reason) = if has_edit_grant && raw_renewal.is_some() {
+                        (ShareAccessState::ReadOnlyRenewalRequired, raw_renewal)
+                    } else if is_editor {
+                        (ShareAccessState::Editable, None)
+                    } else {
+                        (ShareAccessState::ReadOnly, None)
+                    };
+                    let snapshot_count = folder["snapshots"].as_u64().map(|n| n as u32);
+                    let previous_versions = folder["previousVersions"].as_bool().unwrap_or(true);
+                    let space = inv["spaceByArea"].get(area_id);
+                    let free_bytes = space.and_then(|s| s["freeBytes"].as_u64());
+                    let total_bytes = space.and_then(|s| s["totalBytes"].as_u64());
+                    out.push(ShareProtection {
+                        share: format!("sp-{id}"),
+                        display_name: display.to_owned(),
+                        pool_name: pool_name.clone(),
+                        pool_kind: SharePoolKind::Smart,
+                        level,
+                        layout,
+                        failures_tolerated,
+                        health,
+                        rebuild_progress,
+                        access,
+                        renewal_reason,
+                        previous_versions,
+                        snapshot_count,
+                        backup_configured: false,
+                        last_backup_at: None,
+                        free_bytes,
+                        total_bytes,
+                        encrypted,
+                    });
+                }
+            } else if let Some(decision) = pool.get("decision").filter(|v| v.is_object())
+                && let Some(folders) = decision["folders"].as_array()
+            {
+                let pool_name = decision["poolName"]
+                    .as_str()
+                    .or_else(|| pool["pool"].as_str())
+                    .map(str::to_owned);
+                let encrypted = decision["encrypted"].as_bool().unwrap_or(false)
+                    || pool["encryption"].is_object();
+                for folder in folders {
+                    let Some(id) = folder["id"].as_str() else {
+                        continue;
+                    };
+                    let Some(display) = folder["name"].as_str() else {
+                        continue;
+                    };
+                    let has_access = folder["grants"]
+                        .as_array()
+                        .is_some_and(|grants| grants.iter().any(|g| g["nameAtGrant"] == account));
+                    if !has_access {
+                        continue;
+                    }
+                    let has_edit_grant = folder["grants"].as_array().is_some_and(|grants| {
+                        grants
+                            .iter()
+                            .any(|g| g["nameAtGrant"] == account && g["edit"].as_bool() == Some(true))
+                    });
+                    let layout_tag = folder["layout"].as_str();
+                    let preset = folder["preset"].as_str().unwrap_or_default();
+                    let legs = folder["legs"].as_u64().unwrap_or(0) as usize;
+                    let (layout, level) = match (layout_tag, preset) {
+                        (Some("fastMirror"), _) => (
+                            ShareLayoutKind::SmartFastMirror,
+                            ShareProtectionLevel::Protected,
+                        ),
+                        (Some("parity"), _) => {
+                            let p = folder["parityP"].as_u64().unwrap_or(1);
+                            (
+                                ShareLayoutKind::SmartParity,
+                                if p >= 2 {
+                                    ShareProtectionLevel::SuperSafe
+                                } else {
+                                    ShareProtectionLevel::Protected
+                                },
+                            )
+                        }
+                        (_, "superSafe") => (
+                            ShareLayoutKind::SmartSuperSafe,
+                            ShareProtectionLevel::SuperSafe,
+                        ),
+                        (_, "safe") => (
+                            ShareLayoutKind::SmartSafe,
+                            ShareProtectionLevel::Protected,
+                        ),
+                        (_, "fast") if legs == 1 => (
+                            ShareLayoutKind::SmartUnsafe,
+                            ShareProtectionLevel::Unprotected,
+                        ),
+                        (_, "fast") => (
+                            ShareLayoutKind::SmartFast,
+                            ShareProtectionLevel::Unprotected,
+                        ),
+                        _ => (ShareLayoutKind::Unknown, ShareProtectionLevel::Unknown),
+                    };
+                    let affected = folder["affected"].as_bool().unwrap_or(true);
+                    let (access, renewal_reason) = if has_edit_grant {
+                        (
+                            ShareAccessState::ReadOnlyRenewalRequired,
+                            Some("memberLoss".to_owned()),
+                        )
+                    } else {
+                        (ShareAccessState::ReadOnly, None)
+                    };
+                    out.push(ShareProtection {
+                        share: format!("sp-{id}"),
+                        display_name: display.to_owned(),
+                        pool_name: pool_name.clone(),
+                        pool_kind: SharePoolKind::Smart,
+                        level,
+                        layout,
+                        failures_tolerated: 0,
+                        health: if affected {
+                            ShareHealth::Degraded
+                        } else {
+                            ShareHealth::Healthy
+                        },
+                        rebuild_progress: None,
+                        access,
+                        renewal_reason,
+                        previous_versions: folder["previousVersions"].as_bool().unwrap_or(true),
+                        snapshot_count: folder["snapshots"].as_u64().map(|n| n as u32),
+                        backup_configured: false,
+                        last_backup_at: None,
+                        free_bytes: None,
+                        total_bytes: None,
+                        encrypted,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+#[allow(clippy::type_complexity)]
+fn derive_classic_pool(
+    pool: &serde_json::Value,
+) -> (
+    Option<String>,
+    SharePoolKind,
+    ShareProtectionLevel,
+    ShareLayoutKind,
+    u8,
+    ShareHealth,
+    Option<String>,
+    Option<u64>,
+    Option<u64>,
+    bool,
+) {
+    let pool_name = pool["name"].as_str().map(str::to_owned);
+    let kind_str = pool["kind"].as_str().unwrap_or_default();
+    let layout_str = pool["layout"].as_str().unwrap_or_default();
+    let pool_kind = match kind_str {
+        "zfs" => SharePoolKind::Zfs,
+        "btrfs" => SharePoolKind::Btrfs,
+        "array" => SharePoolKind::Array,
+        _ => SharePoolKind::Import,
     };
-    storage["shares"]
+    let (layout, level, failures_tolerated) = match pool_kind {
+        SharePoolKind::Zfs => {
+            // Prefer exact vdev kind when present (captures raidz3 and mirror width).
+            let data_vdevs: Vec<&serde_json::Value> = pool["vdevs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|v| v["role"].as_str() == Some("data"))
+                .collect();
+            if !data_vdevs.is_empty() {
+                let mut min_tol = u8::MAX;
+                let mut worst_layout = ShareLayoutKind::ZfsMirror;
+                for v in &data_vdevs {
+                    let vk = v["kind"].as_str().unwrap_or_default();
+                    let disks = v["disks"].as_array().map_or(0, Vec::len);
+                    let (vl, tol) = match vk {
+                        "raidz3" => (ShareLayoutKind::ZfsRaidz3, 3u8),
+                        "raidz2" => (ShareLayoutKind::ZfsRaidz2, 2u8),
+                        "raidz1" => (ShareLayoutKind::ZfsRaidz1, 1u8),
+                        "mirror" => (
+                            ShareLayoutKind::ZfsMirror,
+                            disks.saturating_sub(1).clamp(1, 255) as u8,
+                        ),
+                        _ => (ShareLayoutKind::ZfsSingle, 0u8),
+                    };
+                    if tol < min_tol {
+                        min_tol = tol;
+                        worst_layout = vl;
+                    }
+                }
+                let lvl = match min_tol {
+                    0 => ShareProtectionLevel::Unprotected,
+                    1 => ShareProtectionLevel::Protected,
+                    _ => ShareProtectionLevel::SuperSafe,
+                };
+                (worst_layout, lvl, min_tol)
+            } else {
+                match layout_str {
+                    "raidz2" => (
+                        ShareLayoutKind::ZfsRaidz2,
+                        ShareProtectionLevel::SuperSafe,
+                        2,
+                    ),
+                    "raidz1" => (
+                        ShareLayoutKind::ZfsRaidz1,
+                        ShareProtectionLevel::Protected,
+                        1,
+                    ),
+                    "mirror" => (
+                        ShareLayoutKind::ZfsMirror,
+                        ShareProtectionLevel::Protected,
+                        1,
+                    ),
+                    _ => (
+                        ShareLayoutKind::ZfsSingle,
+                        ShareProtectionLevel::Unprotected,
+                        0,
+                    ),
+                }
+            }
+        }
+        SharePoolKind::Btrfs => match layout_str {
+            "mirror" => (
+                ShareLayoutKind::BtrfsMirror,
+                ShareProtectionLevel::Protected,
+                1,
+            ),
+            _ => (
+                ShareLayoutKind::BtrfsSingle,
+                ShareProtectionLevel::Unprotected,
+                0,
+            ),
+        },
+        SharePoolKind::Array => match layout_str {
+            "snapraid" => (
+                ShareLayoutKind::ArraySnapraid,
+                ShareProtectionLevel::Protected,
+                1,
+            ),
+            _ => (
+                ShareLayoutKind::ArrayIndependent,
+                ShareProtectionLevel::Unprotected,
+                0,
+            ),
+        },
+        _ => (ShareLayoutKind::Imported, ShareProtectionLevel::Unknown, 0),
+    };
+    let activity = pool["activity"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
+    let rebuilding = activity.as_deref().is_some_and(|a| {
+        let low = a.to_ascii_lowercase();
+        low.contains("resilver") || low.contains("rebuild") || low.contains("expand")
+    });
+    let health_str = pool["health"].as_str().unwrap_or_default().to_ascii_lowercase();
+    let health = if rebuilding {
+        ShareHealth::Rebuilding
+    } else if pool["locked"].as_bool() == Some(true)
+        || matches!(
+            health_str.as_str(),
+            "faulted" | "offline" | "unavail" | "unavailable" | "suspended"
+        )
+    {
+        ShareHealth::Offline
+    } else if health_str == "degraded"
+        || pool["replaceable"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty())
+    {
+        ShareHealth::Degraded
+    } else {
+        ShareHealth::Healthy
+    };
+    let (free_bytes, total_bytes) = if health == ShareHealth::Offline {
+        (None, None)
+    } else {
+        let total = pool["sizeBytes"].as_u64().filter(|&t| t > 0);
+        let used = pool["usedBytes"].as_u64();
+        let free = match (total, used) {
+            (Some(t), Some(u)) => Some(t.saturating_sub(u)),
+            _ => None,
+        };
+        (free, total)
+    };
+    let encrypted = pool["encrypted"].as_bool().unwrap_or(false)
+        || pool["parity"]["encrypted"].as_bool().unwrap_or(false);
+    (
+        pool_name,
+        pool_kind,
+        level,
+        layout,
+        failures_tolerated,
+        health,
+        if rebuilding { activity } else { None },
+        free_bytes,
+        total_bytes,
+        encrypted,
+    )
+}
+
+fn derive_smart_folder(
+    pool: &serde_json::Value,
+    inv: &serde_json::Value,
+    area_id: &str,
+) -> (
+    ShareProtectionLevel,
+    ShareLayoutKind,
+    u8,
+    ShareHealth,
+    Option<String>,
+) {
+    // 1. FastMirror home
+    if let Some(fm) = inv["fastMirrorStatus"]
         .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|share| {
-            let access = share["access"]
-                .as_array()?
-                .iter()
-                .find(|a| a["user"] == account)?;
-            Some(DeviceShare {
-                name: share["name"].as_str()?.to_owned(),
-                read_only: share["readOnly"].as_bool().unwrap_or(false)
-                    || access["level"] != "write",
+        .and_then(|arr| arr.iter().find(|m| m["fsUuid"].as_str() == Some(area_id)))
+    {
+        let tol = fm["failuresTolerated"].as_u64().unwrap_or(1) as u8;
+        let rebuilding = fm["rebuilding"].as_bool().unwrap_or(false);
+        let progress = fm["rebuildProgress"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let health = if fm["mounted"].as_bool() == Some(false) {
+            ShareHealth::Offline
+        } else if rebuilding {
+            ShareHealth::Rebuilding
+        } else if fm["degraded"].as_bool().unwrap_or(false) {
+            ShareHealth::Degraded
+        } else {
+            ShareHealth::Healthy
+        };
+        let level = if tol >= 2 {
+            ShareProtectionLevel::SuperSafe
+        } else {
+            ShareProtectionLevel::Protected
+        };
+        return (level, ShareLayoutKind::SmartFastMirror, tol, health, progress);
+    }
+    // 2. Distributed parity set (Safe / SuperSafe parity)
+    if let Some(ps) = inv["paritySets"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|p| p["fs_uuid"].as_str() == Some(area_id)))
+    {
+        let home_id = ps["home_id"].as_str().unwrap_or_default();
+        let status = inv["paritySetStatus"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|s| s["homeId"].as_str() == Some(home_id)));
+        let p = ps["policy"]["recipe"]["p"].as_u64().unwrap_or(1) as u8;
+        let level = if p >= 2 {
+            ShareProtectionLevel::SuperSafe
+        } else {
+            ShareProtectionLevel::Protected
+        };
+        let expanding = inv["activeExpandJob"]["homeId"].as_str() == Some(home_id);
+        let rebuilding = expanding
+            || status
+                .and_then(|s| s["rebuilding"].as_bool())
+                .unwrap_or(false);
+        let progress = status
+            .and_then(|s| s["rebuildProgress"].as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                expanding.then(|| {
+                    inv["activeExpandJob"]["percent"]
+                        .as_u64()
+                        .map(|pct| format!("{pct}%"))
+                        .unwrap_or_default()
+                })
             })
-        })
-        .collect()
+            .filter(|s| !s.is_empty());
+        let mounted = status.and_then(|s| s["mounted"].as_bool()).unwrap_or(true);
+        let ps_state = ps["state"].as_str().unwrap_or("ready");
+        let present_members: std::collections::HashSet<&str> = inv["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["records_guid"].as_str())
+            .collect();
+        let member_missing = !present_members.is_empty()
+            && ps["members"].as_array().is_some_and(|ms| {
+                ms.iter()
+                    .filter_map(|pm| pm["member_guid"].as_str())
+                    .any(|guid| !present_members.contains(guid))
+            });
+        let health = if !mounted {
+            ShareHealth::Offline
+        } else if rebuilding {
+            ShareHealth::Rebuilding
+        } else if ps_state != "ready"
+            || member_missing
+            || status.and_then(|s| s["degraded"].as_bool()).unwrap_or(false)
+            || status.and_then(|s| s["unresolvedScrub"].as_bool()).unwrap_or(false)
+        {
+            ShareHealth::Degraded
+        } else {
+            ShareHealth::Healthy
+        };
+        return (level, ShareLayoutKind::SmartParity, p, health, progress);
+    }
+    // 3. Standard Smart Pool area (Safe, SuperSafe, Fast, Unsafe)
+    let area = inv["areas"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|a| a["id"].as_str() == Some(area_id)));
+    let binding = inv["bindings"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|b| b["fs_uuid"].as_str() == Some(area_id)));
+    let legs = binding
+        .and_then(|b| b["legs"].as_array())
+        .map_or(0, Vec::len);
+    let preset = area
+        .and_then(|a| a["preset"].as_str())
+        .or_else(|| binding.and_then(|b| b["preset"].as_str()))
+        .unwrap_or_default();
+    let redundancy = area
+        .and_then(|a| a["redundancy"].as_u64())
+        .map(|r| r as u8);
+    let (layout, level, default_tol) = match preset {
+        "superSafe" => (
+            ShareLayoutKind::SmartSuperSafe,
+            ShareProtectionLevel::SuperSafe,
+            2,
+        ),
+        "safe" => (
+            ShareLayoutKind::SmartSafe,
+            ShareProtectionLevel::Protected,
+            1,
+        ),
+        "fast" if legs == 1 => (
+            ShareLayoutKind::SmartUnsafe,
+            ShareProtectionLevel::Unprotected,
+            0,
+        ),
+        "fast" => (
+            ShareLayoutKind::SmartFast,
+            ShareProtectionLevel::Unprotected,
+            0,
+        ),
+        _ => (ShareLayoutKind::Unknown, ShareProtectionLevel::Unknown, 0),
+    };
+    let readable = area.and_then(|a| a["readable"].as_bool()).unwrap_or(false);
+    let pool_health = inv["health"].as_str().unwrap_or("ok");
+    let has_repair = pool["repair"].is_object();
+    let health = if !readable || pool_health == "offline" {
+        ShareHealth::Offline
+    } else if matches!(pool_health, "degraded" | "partlyLost" | "frozen" | "quarantined" | "needsDecision")
+        || has_repair
+    {
+        ShareHealth::Degraded
+    } else {
+        ShareHealth::Healthy
+    };
+    let failures_tolerated = match (layout, redundancy) {
+        (ShareLayoutKind::SmartFast | ShareLayoutKind::SmartUnsafe, _) => 0,
+        (_, Some(r)) => r,
+        (_, None) => default_tol,
+    };
+    (level, layout, failures_tolerated, health, None)
+}
+
+async fn device_shares(
+    State(state): State<AppState>,
+    auth: DeviceAuth,
+) -> Result<Json<DeviceSharesResponse>> {
+    auth.require(DeviceFeature::Files)?;
+    let shares = share_protections_for(&state, &auth.account.name).await;
+    Ok(Json(DeviceSharesResponse { shares }))
 }
 
 pub async fn device_info(state: &AppState, row: &DeviceRow) -> Result<DeviceInfo> {
@@ -954,4 +1637,329 @@ async fn device_events(
             event.ok().map(Ok)
         });
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+}
+
+#[cfg(test)]
+mod share_protection_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn derives_classic_zfs_and_smart_pool_protections() {
+        let storage = json!({
+            "pools": [
+                {
+                    "name": "tank",
+                    "kind": "zfs",
+                    "layout": "mirror",
+                    "health": "ONLINE",
+                    "sizeBytes": 1_000_000_000u64,
+                    "usedBytes": 250_000_000u64,
+                    "encrypted": true,
+                    "vdevs": [
+                        {"role": "data", "kind": "mirror", "name": "mirror-0", "disks": ["a", "b"]}
+                    ]
+                },
+                {
+                    "name": "archive",
+                    "kind": "zfs",
+                    "layout": "raidz2",
+                    "health": "DEGRADED",
+                    "sizeBytes": 4_000_000_000u64,
+                    "usedBytes": 1_000_000_000u64,
+                    "activity": "resilver in progress 42%",
+                    "vdevs": [
+                        {"role": "data", "kind": "raidz2", "name": "raidz2-0", "disks": ["c", "d", "e", "f"]}
+                    ]
+                }
+            ],
+            "shares": [
+                {
+                    "name": "family",
+                    "source": "tank/family",
+                    "readOnly": false,
+                    "previousVersions": true,
+                    "access": [{"user": "alice", "level": "write"}]
+                },
+                {
+                    "name": "vault",
+                    "source": "archive/vault",
+                    "readOnly": true,
+                    "previousVersions": false,
+                    "access": [{"user": "alice", "level": "read"}]
+                },
+                {
+                    "name": "private",
+                    "source": "tank/private",
+                    "readOnly": false,
+                    "access": [{"user": "bob", "level": "write"}]
+                }
+            ]
+        });
+        let snapshots = json!([
+            {"dataset": "tank/family", "name": "hourly-1", "createdAt": 100, "automatic": true},
+            {"dataset": "tank/family", "name": "hourly-2", "createdAt": 200, "automatic": true}
+        ]);
+        let smart = json!({
+            "pools": [
+                {
+                    "pool": "sp1",
+                    "encryption": {"generation": 1, "tpmAutoUnlock": true, "locked": false, "rotation": "idle"},
+                    "inventory": {
+                        "name": "HomePool",
+                        "health": "degraded",
+                        "parityHealth": "ok",
+                        "spaceByArea": {
+                            "area-safe": {"totalBytes": 2_000_000_000u64, "freeBytes": 1_200_000_000u64},
+                            "area-fast": {"totalBytes": 500_000_000u64, "freeBytes": 400_000_000u64},
+                            "area-fm": {"totalBytes": 800_000_000u64, "freeBytes": 600_000_000u64}
+                        },
+                        "areas": [
+                            {"id": "area-safe", "preset": "safe", "readable": true, "writable": false, "redundancy": 1, "salvage": "known"},
+                            {"id": "area-fast", "preset": "fast", "readable": true, "writable": true, "redundancy": 0, "salvage": "known"}
+                        ],
+                        "bindings": [
+                            {"fs_uuid": "area-safe", "legs": ["d1", "d2"], "preset": "safe"},
+                            {"fs_uuid": "area-fast", "legs": ["d3", "d4"], "preset": "fast"}
+                        ],
+                        "fastMirrorStatus": [
+                            {
+                                "homeId": "fm1",
+                                "fsUuid": "area-fm",
+                                "mounted": true,
+                                "writable": true,
+                                "degraded": false,
+                                "rebuilding": false,
+                                "failuresTolerated": 1
+                            }
+                        ],
+                        "folders": [
+                            {
+                                "id": "f-safe",
+                                "name": "Photos",
+                                "area": "area-safe",
+                                "retainedUntil": null,
+                                "snapshots": 4,
+                                "previousVersions": true,
+                                "publication": ["alice"],
+                                "editors": [],
+                                "grants": [
+                                    {"accountUid": "u1", "installationId": "i1", "nameAtGrant": "alice", "edit": true, "epoch": 1}
+                                ],
+                                "renewalReason": "memberLoss"
+                            },
+                            {
+                                "id": "f-fast",
+                                "name": "Scratch",
+                                "area": "area-fast",
+                                "retainedUntil": null,
+                                "snapshots": 0,
+                                "previousVersions": false,
+                                "publication": ["alice"],
+                                "editors": ["alice"],
+                                "renewalReason": null
+                            },
+                            {
+                                "id": "f-fm",
+                                "name": "Media",
+                                "area": "area-fm",
+                                "retainedUntil": null,
+                                "snapshots": 2,
+                                "previousVersions": true,
+                                "publication": ["alice"],
+                                "editors": ["alice"],
+                                "renewalReason": null
+                            }
+                        ]
+                    }
+                }
+            ]
+        });
+
+        let list = build_share_protections(Some(&storage), Some(&snapshots), Some(&smart), "alice");
+        assert_eq!(list.len(), 5, "bob's private share must be excluded");
+
+        let family = list.iter().find(|s| s.share == "family").unwrap();
+        assert_eq!(family.pool_kind, SharePoolKind::Zfs);
+        assert_eq!(family.layout, ShareLayoutKind::ZfsMirror);
+        assert_eq!(family.level, ShareProtectionLevel::Protected);
+        assert_eq!(family.failures_tolerated, 1);
+        assert_eq!(family.health, ShareHealth::Healthy);
+        assert_eq!(family.access, ShareAccessState::Editable);
+        assert!(family.previous_versions);
+        assert_eq!(family.snapshot_count, Some(2));
+        assert_eq!(family.free_bytes, Some(750_000_000));
+        assert!(family.encrypted);
+
+        let vault = list.iter().find(|s| s.share == "vault").unwrap();
+        assert_eq!(vault.layout, ShareLayoutKind::ZfsRaidz2);
+        assert_eq!(vault.level, ShareProtectionLevel::SuperSafe);
+        assert_eq!(vault.failures_tolerated, 2);
+        assert_eq!(vault.health, ShareHealth::Rebuilding);
+        assert_eq!(
+            vault.rebuild_progress.as_deref(),
+            Some("resilver in progress 42%")
+        );
+        assert_eq!(vault.access, ShareAccessState::ReadOnly);
+        assert!(!vault.previous_versions);
+
+        let photos = list.iter().find(|s| s.share == "sp-f-safe").unwrap();
+        assert_eq!(photos.display_name, "Photos");
+        assert_eq!(photos.pool_kind, SharePoolKind::Smart);
+        assert_eq!(photos.layout, ShareLayoutKind::SmartSafe);
+        assert_eq!(photos.level, ShareProtectionLevel::Protected);
+        assert_eq!(photos.health, ShareHealth::Degraded);
+        assert_eq!(photos.access, ShareAccessState::ReadOnlyRenewalRequired);
+        assert_eq!(photos.renewal_reason.as_deref(), Some("memberLoss"));
+        assert!(photos.previous_versions);
+        assert_eq!(photos.snapshot_count, Some(4));
+        assert_eq!(photos.free_bytes, Some(1_200_000_000));
+        assert!(photos.encrypted);
+
+        let scratch = list.iter().find(|s| s.share == "sp-f-fast").unwrap();
+        assert_eq!(scratch.layout, ShareLayoutKind::SmartFast);
+        assert_eq!(scratch.level, ShareProtectionLevel::Unprotected);
+        assert_eq!(scratch.failures_tolerated, 0);
+        assert_eq!(scratch.access, ShareAccessState::Editable);
+        assert!(!scratch.previous_versions);
+
+        let media = list.iter().find(|s| s.share == "sp-f-fm").unwrap();
+        assert_eq!(media.layout, ShareLayoutKind::SmartFastMirror);
+        assert_eq!(media.level, ShareProtectionLevel::Protected);
+        assert_eq!(media.health, ShareHealth::Healthy);
+    }
+
+    #[test]
+    fn covers_btrfs_array_import_unavailable_decision_and_readonly_renewal_scoping() {
+        let storage = json!({
+            "pools": [
+                {"name": "b1", "kind": "btrfs", "layout": "mirror", "health": "online", "sizeBytes": 1000u64, "usedBytes": 200u64},
+                {"name": "b2", "kind": "btrfs", "layout": "single", "health": "unavailable", "sizeBytes": 0u64, "usedBytes": 0u64},
+                {"name": "a1", "kind": "array", "layout": "snapraid", "health": "online", "sizeBytes": 5000u64, "usedBytes": 1000u64, "parity": {"mode": "snapraid", "encrypted": true}},
+                {"name": "a2", "kind": "array", "layout": "independent", "health": "online", "sizeBytes": 2000u64, "usedBytes": 500u64}
+            ],
+            "shares": [
+                {"name": "s-btrfs-m", "source": "b1/data", "readOnly": false, "access": [{"user": "alice", "level": "write"}]},
+                {"name": "s-btrfs-s", "source": "b2/data", "readOnly": false, "access": [{"user": "alice", "level": "write"}]},
+                {"name": "s-snap", "source": "a1/data", "readOnly": false, "access": [{"user": "alice", "level": "write"}]},
+                {"name": "s-ind", "source": "a2/data", "readOnly": false, "access": [{"user": "alice", "level": "write"}]},
+                {"name": "s-imp", "source": "import:old", "readOnly": true, "access": [{"user": "alice", "level": "read"}]}
+            ]
+        });
+        let smart = json!({
+            "pools": [
+                {
+                    "pool": "sp-dec",
+                    "recordState": "needsDecision",
+                    "encryption": {"generation": 1, "locked": false},
+                    "decision": {
+                        "poolName": "DecPool",
+                        "encrypted": true,
+                        "folders": [
+                            {
+                                "id": "f-parity",
+                                "name": "Archive",
+                                "area": "ps-1",
+                                "layout": "parity",
+                                "parityP": 2,
+                                "affected": true,
+                                "snapshots": 3,
+                                "previousVersions": true,
+                                "grants": [
+                                    {"accountUid": "u1", "installationId": "i1", "nameAtGrant": "alice", "edit": true, "epoch": 1},
+                                    {"accountUid": "u2", "installationId": "i1", "nameAtGrant": "bob", "edit": false, "epoch": 1}
+                                ]
+                            },
+                            {
+                                "id": "f-fm",
+                                "name": "FastData",
+                                "area": "fm-1",
+                                "layout": "fastMirror",
+                                "affected": false,
+                                "snapshots": 0,
+                                "previousVersions": false,
+                                "grants": [
+                                    {"accountUid": "u1", "installationId": "i1", "nameAtGrant": "alice", "edit": false, "epoch": 1}
+                                ]
+                            }
+                        ]
+                    }
+                },
+                {
+                    "pool": "sp-par",
+                    "inventory": {
+                        "name": "ParPool",
+                        "health": "ok",
+                        "parityHealth": "degraded",
+                        "members": [{"records_guid": "m1"}, {"records_guid": "m2"}, {"records_guid": "m3"}],
+                        "paritySets": [
+                            {"home_id": "h1", "fs_uuid": "ps-ok", "state": "ready", "policy": {"recipe": {"kind": "parity", "p": 1}}, "members": [{"member_guid": "m1"}, {"member_guid": "m2"}]},
+                            {"home_id": "h2", "fs_uuid": "ps-deg", "state": "ready", "policy": {"recipe": {"kind": "parity", "p": 1}}, "members": [{"member_guid": "m1"}, {"member_guid": "m-missing"}]}
+                        ],
+                        "paritySetStatus": [
+                            {"homeId": "h1", "mounted": true, "degraded": false, "rebuilding": false, "unresolvedScrub": false},
+                            {"homeId": "h2", "mounted": true, "degraded": true, "rebuilding": false, "unresolvedScrub": false}
+                        ],
+                        "folders": [
+                            {"id": "fp1", "name": "ParOk", "area": "ps-ok", "retainedUntil": null, "snapshots": 0, "publication": ["alice"], "editors": ["alice"], "grants": [{"accountUid": "u1", "installationId": "i1", "nameAtGrant": "alice", "edit": true, "epoch": 1}]},
+                            {"id": "fp2", "name": "ParDeg", "area": "ps-deg", "retainedUntil": null, "snapshots": 0, "publication": ["alice"], "editors": [], "grants": [{"accountUid": "u1", "installationId": "i1", "nameAtGrant": "alice", "edit": false, "epoch": 1}], "renewalReason": "memberLoss"}
+                        ]
+                    }
+                }
+            ]
+        });
+
+        let alice = build_share_protections(Some(&storage), None, Some(&smart), "alice");
+        let btrfs_m = alice.iter().find(|s| s.share == "s-btrfs-m").unwrap();
+        assert_eq!(btrfs_m.pool_kind, SharePoolKind::Btrfs);
+        assert_eq!(btrfs_m.layout, ShareLayoutKind::BtrfsMirror);
+        assert_eq!(btrfs_m.free_bytes, Some(800));
+
+        let btrfs_unavail = alice.iter().find(|s| s.share == "s-btrfs-s").unwrap();
+        assert_eq!(btrfs_unavail.health, ShareHealth::Offline);
+        assert_eq!(btrfs_unavail.free_bytes, None);
+        assert_eq!(btrfs_unavail.total_bytes, None);
+
+        let snap = alice.iter().find(|s| s.share == "s-snap").unwrap();
+        assert_eq!(snap.pool_kind, SharePoolKind::Array);
+        assert_eq!(snap.layout, ShareLayoutKind::ArraySnapraid);
+        assert!(snap.encrypted);
+
+        let ind = alice.iter().find(|s| s.share == "s-ind").unwrap();
+        assert_eq!(ind.layout, ShareLayoutKind::ArrayIndependent);
+        assert_eq!(ind.level, ShareProtectionLevel::Unprotected);
+
+        let imp = alice.iter().find(|s| s.share == "s-imp").unwrap();
+        assert_eq!(imp.pool_kind, SharePoolKind::Import);
+        assert_eq!(imp.layout, ShareLayoutKind::Imported);
+
+        let dec_parity = alice.iter().find(|s| s.share == "sp-f-parity").unwrap();
+        assert_eq!(dec_parity.layout, ShareLayoutKind::SmartParity);
+        assert_eq!(dec_parity.level, ShareProtectionLevel::SuperSafe);
+        assert_eq!(dec_parity.health, ShareHealth::Degraded);
+        assert_eq!(dec_parity.access, ShareAccessState::ReadOnlyRenewalRequired);
+        assert_eq!(dec_parity.renewal_reason.as_deref(), Some("memberLoss"));
+        assert!(dec_parity.encrypted);
+
+        // Read-only user on the same decision folder gets plain ReadOnly, never ReadOnlyRenewalRequired.
+        let bob = build_share_protections(Some(&storage), None, Some(&smart), "bob");
+        let bob_parity = bob.iter().find(|s| s.share == "sp-f-parity").unwrap();
+        assert_eq!(bob_parity.access, ShareAccessState::ReadOnly);
+        assert_eq!(bob_parity.renewal_reason, None);
+
+        let dec_fm = alice.iter().find(|s| s.share == "sp-f-fm").unwrap();
+        assert_eq!(dec_fm.layout, ShareLayoutKind::SmartFastMirror);
+        assert_eq!(dec_fm.health, ShareHealth::Healthy);
+        assert_eq!(dec_fm.access, ShareAccessState::ReadOnly);
+        assert_eq!(dec_fm.renewal_reason, None);
+
+        // Per-parity-set health isolation: ParOk stays Healthy despite pool-wide parityHealth=degraded.
+        let par_ok = alice.iter().find(|s| s.share == "sp-fp1").unwrap();
+        assert_eq!(par_ok.health, ShareHealth::Healthy);
+        let par_deg = alice.iter().find(|s| s.share == "sp-fp2").unwrap();
+        assert_eq!(par_deg.health, ShareHealth::Degraded);
+        // Read-only grant on ParDeg does not report ReadOnlyRenewalRequired.
+        assert_eq!(par_deg.access, ShareAccessState::ReadOnly);
+        assert_eq!(par_deg.renewal_reason, None);
+    }
 }

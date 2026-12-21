@@ -403,7 +403,8 @@ impl Integrations {
         };
         for share in &credentials.shares {
             let uri = format!("smb://{}@{host}/{}", credentials.share_user, share.name);
-            let label = format!("{} on {}", share.name, paired.info.server);
+            let display = share.display_name.as_deref().unwrap_or(&share.name);
+            let label = format!("{display} on {}", paired.info.server);
             let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
             options.insert("save", Variant::from(true));
             options.insert("group", Variant::from(paired.info.server.as_str()));

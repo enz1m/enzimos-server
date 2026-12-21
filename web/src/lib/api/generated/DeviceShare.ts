@@ -3,4 +3,9 @@
 /**
  * An SMB share the device's account can open.
  */
-export type DeviceShare = { name: string, readOnly: boolean, };
+export type DeviceShare = { name: string, readOnly: boolean, 
+/**
+ * Human-readable folder name when the SMB share name is an internal id
+ * (such as `sp-<id>` for a Smart Pool folder).
+ */
+displayName?: string, };

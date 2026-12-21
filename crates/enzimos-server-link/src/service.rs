@@ -10,7 +10,7 @@ use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::time::Duration;
 
-use enzimos_server_protocol::DeviceFeature;
+use enzimos_server_protocol::{DeviceFeature, ShareProtection};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use zbus::OwnedFd;
@@ -74,6 +74,9 @@ struct Server {
     online: bool,
     /// The server removed this computer.
     removed: bool,
+    /// Cached per-share protection metadata from `/api/v1/device/shares`.
+    /// Retained while offline so Files can degrade gracefully.
+    share_protections: Vec<ShareProtection>,
     events: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -179,6 +182,7 @@ fn server_json(id: &str, s: &Server) -> Value {
         "online": s.online,
         "removed": s.removed,
         "shares": info.credentials.shares,
+        "shareProtections": s.share_protections,
         "aiModels": info.ai_models,
         "backupsReady": info.backups_ready,
         "backups": info.backups,
@@ -231,6 +235,7 @@ impl<S: Store + 'static> Link<S> {
                 paired,
                 online: false,
                 removed: false,
+                share_protections: Vec::new(),
                 events: Some(events),
             },
         );
@@ -261,11 +266,15 @@ impl<S: Store + 'static> Link<S> {
             return Ok(());
         };
         paired.refresh().await?;
+        let protections = paired.shares().await.ok().flatten();
         // The key pair belongs in the pairing store, never in the
         // non-secret NetworkManager profile index.
         self.inner.integrations.refresh_vpn(id, &mut paired).await;
         if let Some(server) = self.inner.servers.lock().await.get_mut(id) {
             server.paired = paired.clone();
+            if let Some(protections) = protections {
+                server.share_protections = protections;
+            }
         }
         if let Err(e) = self.inner.store.save(id, &paired).await {
             eprintln!("enzimos-server-link: pairing not saved: {e}");
@@ -586,6 +595,48 @@ impl<S: Store + 'static> Link<S> {
 
     /// Paired servers, as JSON.
     async fn list(&self) -> String {
+        let servers = self.inner.servers.lock().await;
+        Value::Array(servers.iter().map(|(id, s)| server_json(id, s)).collect()).to_string()
+    }
+
+    /// Refreshes per-share protection metadata concurrently from every online
+    /// paired server with the Files feature and returns the updated `List` JSON.
+    async fn refresh_shares(&self) -> String {
+        let targets: Vec<(String, Paired)> = {
+            let servers = self.inner.servers.lock().await;
+            servers
+                .iter()
+                .filter(|(_, s)| {
+                    s.online
+                        && !s.removed
+                        && s.paired
+                            .info
+                            .device
+                            .features
+                            .contains(&DeviceFeature::Files)
+                })
+                .map(|(id, s)| (id.clone(), s.paired.clone()))
+                .collect()
+        };
+        let mut set = tokio::task::JoinSet::new();
+        for (id, paired) in targets {
+            set.spawn(async move { (id, paired.shares().await) });
+        }
+        let mut any_changed = false;
+        while let Some(joined) = set.join_next().await {
+            if let Ok((id, Ok(Some(protections)))) = joined {
+                let mut servers = self.inner.servers.lock().await;
+                if let Some(server) = servers.get_mut(&id)
+                    && server.share_protections != protections
+                {
+                    server.share_protections = protections;
+                    any_changed = true;
+                }
+            }
+        }
+        if any_changed {
+            self.changed().await;
+        }
         let servers = self.inner.servers.lock().await;
         Value::Array(servers.iter().map(|(id, s)| server_json(id, s)).collect()).to_string()
     }
