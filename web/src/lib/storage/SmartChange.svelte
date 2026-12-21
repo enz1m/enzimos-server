@@ -488,7 +488,7 @@
 </script>
 
 <Dialog bind:open wide dismissible={!busy} title={planned && kind !== "adjudicate" ? "Review · " + title : title}>
-  <div class="stack" bind:this={stack}>
+  <div class="stack" bind:this={stack} class:creating={kind === "create"}>
     {#if invalid}<p class="danger" role="alert" id={alertId}>
         This change is blocked. The pool, accounts or disks changed. Close this dialog and check again.
       </p>{/if}
@@ -848,12 +848,16 @@
           </p>{:else}<p>No folders</p>{/each}
         {#if f}<p>Access may pause during this change.</p>{/if}
       {/if}
-      <label class="choice">
-        <input type="checkbox" bind:checked={agree} />I reviewed the identities and effects of this change.
-      </label>
     {/if}
     {#if error}<p role="alert" class="danger">{error}</p>{/if}
   </div>
+  {#if planned}
+    <label class="choice approval">
+      <input type="checkbox" bind:checked={agree} disabled={invalid || busy} />I reviewed the identities and effects of this change.
+    </label>
+  {:else if kind === "create"}
+    <p class="hint">Review protection and initial size below the disk list.</p>
+  {/if}
   {#snippet actions()}
     <span class="back" bind:this={back}>
       <Button
@@ -904,11 +908,15 @@
   }
   .stack {
     max-height: 62dvh;
+    scrollbar-gutter: stable;
     overflow: auto;
     line-height: 1.45;
     padding: 3px;
     overflow-wrap: anywhere;
   }
+  .creating { max-height: min(62dvh, max(140px, 100dvh - 310px)); }
+  .creating > :global(*) { flex-shrink: 0; }
+  .approval, .hint { margin-top: 12px; }
   p {
     margin: 0;
   }
