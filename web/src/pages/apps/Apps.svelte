@@ -368,6 +368,15 @@
     return /^v/i.test(v) || /^[0-9a-f]{7}$/i.test(v) ? v : `v${v}`;
   }
 
+  function displayDataset(dataset: string): string {
+    const slash = dataset.indexOf("/");
+    const head = slash >= 0 ? dataset.slice(0, slash) : dataset;
+    const match = homes.find((h) => h.name === head);
+    if (!match) return dataset;
+    const poolName = match.label.split(" · ")[0] || match.label;
+    return slash >= 0 ? `${poolName}${dataset.slice(slash)}` : poolName;
+  }
+
   async function copyUrl(url: string) {
     try {
       await navigator.clipboard.writeText(url);
@@ -807,7 +816,7 @@
                     {t(`apps-status-${selected.status}`)}
                   </Badge>
                 </div>
-                <p class="meta">{formatVersionBadge(selected.version, selected.id)} · {selected.dataset}</p>
+                <p class="meta">{formatVersionBadge(selected.version, selected.id)} · {displayDataset(selected.dataset)}</p>
               </div>
             </div>
             <div class="detail-actions">
@@ -1044,7 +1053,7 @@
                 <div class="kv-card">
                   <div class="kv-row">
                     <span class="kv-key">App data</span>
-                    <span class="kv-val mono">{selected.dataset}</span>
+                    <span class="kv-val mono">{displayDataset(selected.dataset)}</span>
                   </div>
                   {#each selected.storage as [key, value] (key)}
                     <div class="kv-row">
@@ -1468,7 +1477,7 @@
 >
   {#snippet form()}
     <div class="line">
-      <span>{t("apps-keep-data")}<span class="hint">{t(keepData ? "apps-keep-data-hint" : "apps-delete-data-hint", { dataset: selected?.dataset ?? "" })}</span></span>
+      <span>{t("apps-keep-data")}<span class="hint">{t(keepData ? "apps-keep-data-hint" : "apps-delete-data-hint", { dataset: selected ? displayDataset(selected.dataset) : "" })}</span></span>
       <Switch label={t("apps-keep-data")} bind:checked={keepData} />
     </div>
   {/snippet}
