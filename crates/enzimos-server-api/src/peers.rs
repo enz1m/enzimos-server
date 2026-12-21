@@ -466,6 +466,50 @@ async fn unlink(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn smart_peer_pools(status: &serde_json::Value) -> (Vec<PeerPool>, Vec<String>) {
+    let mut pools = Vec::new();
+    let mut attention = Vec::new();
+    let Some(entries) = status["pools"].as_array() else {
+        return (pools, attention);
+    };
+    for entry in entries {
+        let Some(assessment) = crate::dashboard::assess_smart_pool(entry) else {
+            continue;
+        };
+        let inv = &entry["inventory"];
+        let name = assessment.name;
+        let size_bytes: u64 = inv["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| {
+                m["disk"]["sizeBytes"]
+                    .as_u64()
+                    .or_else(|| m["disk"]["size_bytes"].as_u64())
+            })
+            .sum();
+        let used_bytes = inv["usedBytes"]
+            .as_u64()
+            .or_else(|| inv["used_bytes"].as_u64())
+            .unwrap_or(0);
+        let healthy = assessment.problem.is_none()
+            && inv["health"]
+                .as_str()
+                .is_some_and(|h| h.eq_ignore_ascii_case("ok"));
+        let health = if healthy { "Healthy" } else { "Attention" }.to_string();
+        if !healthy {
+            attention.push(format!("Pool {name} needs attention"));
+        }
+        pools.push(PeerPool {
+            name,
+            health,
+            size_bytes,
+            used_bytes,
+        });
+    }
+    (pools, attention)
+}
+
 fn pool_is_well(health: &str) -> bool {
     matches!(health.to_ascii_lowercase().as_str(), "online" | "healthy")
 }
@@ -493,6 +537,15 @@ pub async fn this_summary(state: &AppState) -> PeerSummary {
                 used_bytes: pool.used_bytes,
             });
         }
+    }
+    if let Ok(answer) = state.system.query("smart-pool-status").await {
+        let (smart_pools, smart_attention) = smart_peer_pools(&answer);
+        for sp in smart_pools {
+            if !pools.iter().any(|p| p.name == sp.name) {
+                pools.push(sp);
+            }
+        }
+        attention.extend(smart_attention);
     }
     if let Ok(answer) = state.system.query("disks").await
         && let Ok(disks) = serde_json::from_value::<Vec<enzimos_server_protocol::Disk>>(answer)
@@ -705,5 +758,58 @@ mod tests {
         assert!(pool_is_well("healthy"));
         assert!(!pool_is_well("DEGRADED"));
         assert!(!pool_is_well("degraded"));
+    }
+}
+
+#[cfg(test)]
+mod smart_pool_summary_tests {
+    use super::*;
+
+    #[test]
+    fn smart_peer_pools_extracts_healthy_and_attention_pools() {
+        let status = json!({
+            "pools": [
+                {
+                    "pool": "sp-1",
+                    "recordState": "current",
+                    "inventory": {
+                        "name": "vault",
+                        "health": "ok",
+                        "usedBytes": 123456,
+                        "members": [
+                            { "disk": { "sizeBytes": 1_000_000 } },
+                            { "disk": { "sizeBytes": 1_000_000 } }
+                        ]
+                    }
+                },
+                {
+                    "pool": "sp-2",
+                    "recordState": "needsDecision",
+                    "decision": { "poolName": "archive" },
+                    "inventory": {
+                        "name": "archive",
+                        "health": "degraded",
+                        "usedBytes": 500,
+                        "members": [
+                            { "disk": { "sizeBytes": 2_000_000 } }
+                        ]
+                    }
+                },
+                {
+                    "pool": "sp-3",
+                    "recordState": "destroyed",
+                    "inventory": { "name": "gone", "health": "ok" }
+                }
+            ]
+        });
+        let (pools, attention) = smart_peer_pools(&status);
+        assert_eq!(pools.len(), 2);
+        assert_eq!(pools[0].name, "vault");
+        assert_eq!(pools[0].health, "Healthy");
+        assert_eq!(pools[0].size_bytes, 2_000_000);
+        assert_eq!(pools[0].used_bytes, 123456);
+        assert_eq!(pools[1].name, "archive");
+        assert_eq!(pools[1].health, "Attention");
+        assert_eq!(attention, vec!["Pool archive needs attention"]);
     }
 }
