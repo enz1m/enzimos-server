@@ -4,6 +4,8 @@
   import {
     ALLOWED_CAPABILITIES,
     MEDIA_PRESETS,
+    availableMediaPresets,
+    claimedTemplateMountTargets,
     type AdvancedDraft,
     type AdvancedValidation,
   } from "../../lib/apps/apps";
@@ -31,6 +33,8 @@
   const allowedCaps = $derived(details?.allowedCapabilities ?? [...ALLOWED_CAPABILITIES]);
   const vpnApps = $derived(details?.vpnApps ?? []);
   const externalMounts = $derived(details?.externalMounts ?? []);
+  const claimedTargets = $derived(claimedTemplateMountTargets(details));
+  const quickAddPresets = $derived(availableMediaPresets(details));
   const hostAllowed = $derived(Boolean(details?.permissions.hostNetwork));
   const macvlanAllowed = $derived(Boolean(details?.permissions.macvlan));
 
@@ -42,7 +46,7 @@
   ]);
 
   function addMediaPreset(preset: (typeof MEDIA_PRESETS)[number]) {
-    if (draft.extraMounts.some((m) => m.target === preset.target)) return;
+    if (claimedTargets.has(preset.target) || draft.extraMounts.some((m) => m.target === preset.target)) return;
     const existing = shares.find((s) => s.name.toLowerCase() === preset.id);
     const sourceName = existing ? existing.name : preset.id;
     if (!existing && allowCreateShares && !createShares.includes(sourceName)) {
@@ -164,10 +168,11 @@
   {#if tab === "folders"}
     <div class="adv-panel">
       <p class="panel-hint">{t("apps-adv-mounts-hint")}</p>
+      {#if quickAddPresets.length}
       <div class="media-presets">
         <span class="preset-label">{t("apps-media-quick-add")}</span>
         <div class="preset-chips">
-          {#each MEDIA_PRESETS as preset (preset.id)}
+          {#each quickAddPresets as preset (preset.id)}
             {@const added = draft.extraMounts.some((m) => m.target === preset.target)}
             <button
               type="button"
@@ -183,6 +188,7 @@
           {/each}
         </div>
       </div>
+      {/if}
 
       {#if draft.extraMounts.length}
         <div class="row-list">

@@ -40,4 +40,8 @@ vpnApps?: Array<string>,
 /**
  * Mounted external disks under `/srv/enzimos-mounts` available for extra mounts.
  */
-externalMounts?: Array<string>, };
+externalMounts?: Array<string>, 
+/**
+ * Container mount targets already bound by the app template.
+ */
+templateMounts?: Array<string>, };

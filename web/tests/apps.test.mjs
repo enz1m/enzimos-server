@@ -8,6 +8,8 @@ import {
   filterCatalogue,
   filterInstalled,
   suggestShareForStorage,
+  availableMediaPresets,
+  claimedTemplateMountTargets,
   validateAdvancedDraft,
   validateInstallOverrides,
 } from "../src/lib/apps/apps.ts";
@@ -164,4 +166,21 @@ test("validateAdvancedDraft validates Docker overrides and enforces policy", () 
   assert.ok(res.errors.some((e) => e.includes("PUID")));
   assert.ok(res.errors.some((e) => e.includes("/dev/sda")));
   assert.ok(res.errors.some((e) => e.includes("conflicts with the app's web port")));
+});
+
+test("availableMediaPresets excludes container paths already bound by the app template", () => {
+  const byTemplate = availableMediaPresets({
+    templateMounts: ["/music", "/data"],
+    permissions: { storage: [] },
+  });
+  assert.equal(byTemplate.some((p) => p.target === "/music"), false);
+  assert.equal(byTemplate.some((p) => p.target === "/movies"), true);
+
+  const byStorageRole = availableMediaPresets({
+    permissions: {
+      storage: [{ key: "music", kind: "share", access: "ro", label: "Music", suggestedShare: "music" }],
+    },
+  });
+  assert.equal(byStorageRole.some((p) => p.target === "/music"), false);
+  assert.equal(claimedTemplateMountTargets({ templateMounts: ["/tv/"], permissions: { storage: [] } }).has("/tv"), true);
 });

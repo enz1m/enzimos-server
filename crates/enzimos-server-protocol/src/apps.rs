@@ -108,6 +108,10 @@ pub struct AppDetails {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_mounts: Option<Vec<String>>,
+    /// Container mount targets already bound by the app template.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_mounts: Option<Vec<String>>,
 }
 
 /// One thing an update would newly allow.

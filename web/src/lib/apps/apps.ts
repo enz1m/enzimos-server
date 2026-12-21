@@ -1,3 +1,4 @@
+import type { AppDetails } from "../api/generated/AppDetails";
 import type { AppStorage } from "../api/generated/AppStorage";
 import type { CatalogueApp } from "../api/generated/CatalogueApp";
 import type { InstalledApp } from "../api/generated/InstalledApp";
@@ -102,6 +103,32 @@ export const MEDIA_PRESETS = [
   { id: "downloads", labelKey: "apps-media-downloads", target: "/downloads" },
   { id: "photos", labelKey: "apps-media-photos", target: "/photos" },
 ] as const;
+
+/** Container mount targets already claimed by the app template. */
+export function claimedTemplateMountTargets(
+  details: Pick<AppDetails, "templateMounts" | "permissions"> | null | undefined,
+): Set<string> {
+  const claimed = new Set<string>();
+  if (!details) return claimed;
+  for (const target of details.templateMounts ?? []) {
+    const clean = target.trim().replace(/\/+$/, "");
+    if (clean) claimed.add(clean);
+  }
+  for (const slot of details.permissions?.storage ?? []) {
+    const role = (slot.suggestedShare || slot.key || "").trim().toLowerCase();
+    const match = MEDIA_PRESETS.find((p) => p.id === role);
+    if (match) claimed.add(match.target);
+  }
+  return claimed;
+}
+
+/** Shared media quick-add presets whose container target is not already bound by the template. */
+export function availableMediaPresets(
+  details: Pick<AppDetails, "templateMounts" | "permissions"> | null | undefined,
+): ReadonlyArray<(typeof MEDIA_PRESETS)[number]> {
+  const claimed = claimedTemplateMountTargets(details);
+  return MEDIA_PRESETS.filter((p) => !claimed.has(p.target));
+}
 
 export const ALLOWED_CAPABILITIES = [
   "CHOWN",

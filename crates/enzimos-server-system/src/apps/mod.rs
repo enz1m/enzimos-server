@@ -1110,6 +1110,15 @@ impl Query for DetailsQuery {
             ),
             vpn_apps: Some(available_vpn_apps(&self.0)),
             external_mounts: Some(list_external_mounts()),
+            template_mounts: Some(
+                app.web
+                    .as_ref()
+                    .map(|w| w.service.as_str())
+                    .or_else(|| app.services.keys().next().map(String::as_str))
+                    .and_then(|n| app.services.get(n))
+                    .map(|s| s.mounts.iter().map(|m| m.target.clone()).collect())
+                    .unwrap_or_default(),
+            ),
         };
         serde_json::to_value(details).map_err(|e| Refusal("internal", e.to_string()))
     }
