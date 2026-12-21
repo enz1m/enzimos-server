@@ -7,6 +7,7 @@ import {
   dayKey,
   defaultSelectedDayKey,
   describeCron,
+  formatSnapshotScheduleSummary,
   isCloudAuthError,
   isReplicationJobFailing,
 } from "../src/lib/backups/model.ts";
@@ -195,4 +196,28 @@ test("buildTimeline wires multi-day cloud, app, snapshot, and replication histor
   const degraded = computeHealth({ ...input, loadErrors: { snapshots: "timeout" } });
   assert.equal(degraded.healthy, 2);
   assert.equal(degraded.issues, 2);
+});
+
+test("computeHealth does not mark unscheduled empty local snapshots healthy and summary includes Monthly", () => {
+  const emptyHealth = computeHealth({
+    storage: { pools: [{ name: "tank", kind: "zfs", datasets: [{ name: "tank/docs", snapshotPolicy: { hourly: 0, daily: 0, weekly: 0, monthly: 0 } }] }], disks: [], shares: [] },
+    datasetSnapshots: { "tank/docs": [] },
+    smartFolders: [],
+    appInventory: null,
+    appPoints: [],
+    cloudStatus: null,
+    cloudSnapshots: [],
+    replication: null,
+  });
+  assert.equal(emptyHealth.healthy, 0);
+
+  const summary = formatSnapshotScheduleSummary(
+    [{ snapshotPolicy: { hourly: 6, daily: 7, weekly: 4, monthly: 3 } }],
+    0,
+  );
+  assert.equal(summary, "Hourly (6) · Daily (7) · Weekly (4) · Monthly (3)");
+  assert.equal(
+    formatSnapshotScheduleSummary([{ snapshotPolicy: { hourly: 0, daily: 0, weekly: 0, monthly: 2 } }], 0),
+    "Monthly (2)",
+  );
 });

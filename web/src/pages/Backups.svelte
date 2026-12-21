@@ -13,6 +13,7 @@
     defaultSelectedDayKey,
     describeCron,
     formatShortTime,
+    formatSnapshotScheduleSummary,
     type AppBackupInventory,
     type AppBackupJob,
     type AppBackupPoint,
@@ -302,21 +303,17 @@
       smartFolders.reduce((sum, sf) => sum + (sf.folder.snapshots ?? 0), 0),
   );
 
-  const snapshotScheduleSummary = $derived.by(() => {
-    if (loadErrors.snapshots) return "Unavailable";
-    const withPolicy = datasets.find(
-      (d) => d.snapshotPolicy && (d.snapshotPolicy.hourly || d.snapshotPolicy.daily || d.snapshotPolicy.weekly),
-    );
-    if (!withPolicy?.snapshotPolicy) {
-      return totalSnapshotCount ? `${totalSnapshotCount} snapshots` : "No schedule set";
-    }
-    const p = withPolicy.snapshotPolicy;
-    const parts: string[] = [];
-    if (p.hourly) parts.push(`Hourly (${p.hourly})`);
-    if (p.daily) parts.push(`Daily (${p.daily})`);
-    if (p.weekly) parts.push(`Weekly (${p.weekly})`);
-    return parts.join(" · ");
-  });
+  const hasSnapshotSchedule = $derived(
+    datasets.some(
+      (d) =>
+        d.snapshotPolicy &&
+        (d.snapshotPolicy.hourly || d.snapshotPolicy.daily || d.snapshotPolicy.weekly || d.snapshotPolicy.monthly),
+    ),
+  );
+  const snapshotsActive = $derived(hasSnapshotSchedule || totalSnapshotCount > 0);
+  const snapshotScheduleSummary = $derived(
+    formatSnapshotScheduleSummary(datasets, totalSnapshotCount, Boolean(loadErrors.snapshots)),
+  );
 
   const scheduledApps = $derived(Object.keys(appInventory?.settings.schedules ?? {}));
   const appVaultSummary = $derived.by(() => {
@@ -842,8 +839,8 @@
             <div class="dest-name">Local snapshots</div>
             <div class="dest-sub">{snapshotScheduleSummary}</div>
           </div>
-          <Badge tone={loadErrors.snapshots ? "warning" : datasets.length || smartFolders.length ? "success" : "neutral"}>
-            {loadErrors.snapshots ? "Unavailable" : datasets.length || smartFolders.length ? "Healthy" : "Off"}
+          <Badge tone={loadErrors.snapshots ? "warning" : snapshotsActive ? "success" : "neutral"}>
+            {loadErrors.snapshots ? "Unavailable" : snapshotsActive ? "Healthy" : "Off"}
           </Badge>
         </div>
       </button>

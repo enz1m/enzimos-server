@@ -332,9 +332,16 @@ export function isReplicationJobFailing(job: ReplicationJob): boolean {
 export function computeHealth(input: BackupsInput): HealthSummary {
   const errs = input.loadErrors ?? {};
 
-  const hasDatasets =
-    (input.storage?.pools.filter((p) => p.kind !== "array").flatMap((p) => p.datasets).length ?? 0) > 0 ||
-    input.smartFolders.length > 0;
+  const datasets = input.storage?.pools.filter((p) => p.kind !== "array").flatMap((p) => p.datasets) ?? [];
+  const hasSnapshotSchedule = datasets.some(
+    (d) =>
+      d.snapshotPolicy &&
+      (d.snapshotPolicy.hourly || d.snapshotPolicy.daily || d.snapshotPolicy.weekly || d.snapshotPolicy.monthly),
+  );
+  const hasSnapshotData =
+    Object.values(input.datasetSnapshots).some((list) => list.length > 0) ||
+    input.smartFolders.some((sf) => (sf.folder.snapshots ?? 0) > 0);
+  const hasLocalSnapshots = hasSnapshotSchedule || hasSnapshotData;
 
   const hasAppSchedules =
     Object.keys(input.appInventory?.settings.schedules ?? {}).length > 0 || input.appPoints.length > 0;
@@ -369,7 +376,7 @@ export function computeHealth(input: BackupsInput): HealthSummary {
   let issues = 0;
 
   if (errs.snapshots) issues++;
-  else if (hasDatasets) healthy++;
+  else if (hasLocalSnapshots) healthy++;
 
   if (errs.apps) issues++;
   else if (hasAppSchedules) {
@@ -885,4 +892,28 @@ export function defaultSelectedDayKey(days: TimelineDay[]): string {
     if (days[i].totalPoints > 0) return days[i].key;
   }
   return days[days.length - 1].key;
+}
+
+/** Summarises the first active dataset snapshot schedule, including monthly retention. */
+export function formatSnapshotScheduleSummary(
+  datasets: { snapshotPolicy?: { hourly?: number; daily?: number; weekly?: number; monthly?: number } | null }[],
+  totalSnapshotCount: number,
+  unavailable = false,
+): string {
+  if (unavailable) return "Unavailable";
+  const withPolicy = datasets.find(
+    (d) =>
+      d.snapshotPolicy &&
+      (d.snapshotPolicy.hourly || d.snapshotPolicy.daily || d.snapshotPolicy.weekly || d.snapshotPolicy.monthly),
+  );
+  if (!withPolicy?.snapshotPolicy) {
+    return totalSnapshotCount ? `${totalSnapshotCount} snapshots` : "No schedule set";
+  }
+  const p = withPolicy.snapshotPolicy;
+  const parts: string[] = [];
+  if (p.hourly) parts.push(`Hourly (${p.hourly})`);
+  if (p.daily) parts.push(`Daily (${p.daily})`);
+  if (p.weekly) parts.push(`Weekly (${p.weekly})`);
+  if (p.monthly) parts.push(`Monthly (${p.monthly})`);
+  return parts.join(" · ");
 }
