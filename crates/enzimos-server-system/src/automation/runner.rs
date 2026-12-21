@@ -144,7 +144,15 @@ impl Drop for Unit {
         }
     }
 }
-pub fn unit(key: &str, mode: &Mode, source: Option<&Path>) -> io::Result<Unit> {
+fn tz_env(zone: &str) -> String {
+    if !zone.is_empty() && zone.len() <= 100 && jiff::tz::db().get(zone).is_ok() {
+        format!("TZ={zone}")
+    } else {
+        "TZ=UTC".into()
+    }
+}
+
+pub fn unit(key: &str, mode: &Mode, source: Option<&Path>, zone: &str) -> io::Result<Unit> {
     if !crate::operation::valid_id(key) {
         return Err(io::Error::other("Invalid run ID"));
     }
@@ -252,6 +260,7 @@ pub fn unit(key: &str, mode: &Mode, source: Option<&Path>) -> io::Result<Unit> {
     } else {
         unit.cmd.arg("--slice=enzimos-fullaccess.slice");
     }
+    let tz = tz_env(zone);
     unit.cmd.args([
         "--",
         "/usr/bin/env",
@@ -260,6 +269,7 @@ pub fn unit(key: &str, mode: &Mode, source: Option<&Path>) -> io::Result<Unit> {
         "HISTFILE=/dev/null",
         "TERM=xterm-256color",
         "LANG=C.UTF-8",
+        &tz,
         "/usr/bin/bash",
         "--noprofile",
         "--norc",
@@ -297,7 +307,7 @@ pub fn start(guard: &Guard, s: &Script, actor: &str, trigger: &str) -> io::Resul
         .set_permissions(fs::Permissions::from_mode(0o444))?;
     let staged = staged.into_temp_path();
     let digest = format!("{:x}", Sha256::digest(s.draft.source.as_bytes()));
-    let mut unit = unit(&key, &s.draft.mode, Some(&staged))?;
+    let mut unit = unit(&key, &s.draft.mode, Some(&staged), &s.draft.zone)?;
     // No interpreter receives user input before the claim is durable.
     guard.audit(actor, trigger, &s.digest(), "claimed")?;
     history.save(guard)?;
@@ -471,10 +481,28 @@ pub fn stop_root() -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Mode, tz_env, unit};
+
     #[test]
     fn drains_excess_without_growing_output() {
         let (bytes, truncated) = super::capture(&vec![42; super::LIMIT + 10][..]);
         assert!(truncated);
         assert_eq!(bytes.len(), super::LIMIT);
+    }
+
+    #[test]
+    fn sets_tz_from_configured_zone_with_utc_fallback() {
+        assert_eq!(tz_env("Europe/Berlin"), "TZ=Europe/Berlin");
+        assert_eq!(tz_env("America/New_York"), "TZ=America/New_York");
+        assert_eq!(tz_env(""), "TZ=UTC");
+        assert_eq!(tz_env("Not/A_Zone"), "TZ=UTC");
+
+        let u = unit("0123456789abcdef0123456789abcdef", &Mode::Root, None, "Europe/Berlin").unwrap();
+        let args: Vec<_> = u
+            .cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().any(|a| a == "TZ=Europe/Berlin"), "{args:?}");
     }
 }

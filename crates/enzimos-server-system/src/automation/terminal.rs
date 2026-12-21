@@ -109,7 +109,7 @@ pub(super) fn handle(
             None
         };
         let key = scripts::id()?;
-        let mut unit = runner::unit(&key, &mode, None)?;
+        let mut unit = runner::unit(&key, &mode, None, &crate::timezone::name())?;
         let pty = openpty(Some(&size(r.rows, r.cols)), None)?;
         fcntl(&pty.master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
         fcntl(
