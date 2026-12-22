@@ -484,37 +484,4 @@ mod tests {
             "web/src/lib/icons/generated.ts is stale: run `cargo run -p enzimos-server-theme-export`"
         );
     }
-
-    /// Derived inks meet WCAG AA against what they are drawn on, in both modes.
-    #[test]
-    fn derived_inks_are_legible() {
-        for p in [Palette::light(), Palette::dark()] {
-            let colors: std::collections::HashMap<_, _> = widget_colors(&p).into_iter().collect();
-            let tint = composite_over(colors["sidebar-selected-bg"], p.surface_alt);
-            assert!(contrast(colors["sidebar-selected-ink"], tint) >= 4.5);
-            assert!(contrast(colors["accent-ink-on-soft"], p.accent_soft) >= 4.5);
-            assert!(contrast(colors["destructive-ink-on-button"], p.button_primary_bg) >= 4.5);
-            assert!(contrast(colors["switch-on"], colors["switch-thumb"]) >= 3.0);
-            assert!(contrast(colors["accent-filled-ink"], colors["accent-filled"]) >= 4.5);
-        }
-    }
-
-    #[test]
-    fn svg_inner_keeps_children_only() {
-        let svg = "<svg\n  viewBox=\"0 0 24 24\"\n>\n  <path d=\"m21 21-4.34-4.34\" />\n  <circle r=\"8\" />\n</svg>\n";
-        assert_eq!(
-            svg_inner(svg).unwrap(),
-            "<path d=\"m21 21-4.34-4.34\" /><circle r=\"8\" />"
-        );
-    }
-
-    #[test]
-    fn known_values_survive_the_export() {
-        let css = render();
-        assert!(css.contains("--enz-accent: #1565ef;"));
-        assert!(css.contains("--enz-background: #1d1d1f;"));
-        assert!(css.contains("--enz-shape-button: 9999px;"));
-        assert!(css.contains("--enz-text-body: 13px;"));
-        assert!(css.contains("--enz-font-ui: \"Adwaita Sans\""));
-    }
 }

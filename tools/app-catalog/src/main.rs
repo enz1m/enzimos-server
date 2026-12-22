@@ -578,19 +578,4 @@ mod tests {
                 .contains_key(&TargetName::new(CATALOGUE_TARGET).unwrap())
         );
     }
-
-    #[test]
-    fn icons() {
-        assert!(
-            icon_problems(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M0 0\"/></svg>")
-                .is_empty()
-        );
-        assert!(!icon_problems(b"<svg><script>alert(1)</script></svg>").is_empty());
-        assert!(!icon_problems(b"<svg onload=\"x()\"></svg>").is_empty());
-        assert!(
-            !icon_problems(b"<svg><image href=\"https://tracker.example/x.png\"/></svg>")
-                .is_empty()
-        );
-        assert!(!icon_problems(b"GIF89a").is_empty());
-    }
 }

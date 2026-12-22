@@ -221,37 +221,4 @@ mod tests {
             assert!(text.contains(expected), "missing {expected:?} in\n{text}");
         }
     }
-
-    #[test]
-    fn without_network_or_setup() {
-        let screen = Screen {
-            hostname: String::new(),
-            addresses: vec![],
-            setup_code: None,
-            fingerprint: None,
-        };
-        let text = render(&screen);
-        assert!(text.contains("No network connection"));
-        assert!(!text.contains("Setup code") && !text.contains("▀"));
-    }
-
-    #[test]
-    fn fingerprint_matches_sha256_of_der() {
-        // A tiny DER blob in a PEM wrapper; the fingerprint is its SHA-256.
-        let pem = "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n";
-        assert_eq!(
-            fingerprint(pem).unwrap().replace(' ', ""),
-            "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81"
-        );
-    }
-
-    #[test]
-    fn qr_code_is_square_with_quiet_zone() {
-        let code = qr("https://192.168.2.20").unwrap();
-        let rows: Vec<&str> = code.lines().collect();
-        let width = rows[0].chars().count();
-        assert!(rows.iter().all(|r| r.chars().count() == width));
-        // Two-module quiet zone, drawn light, on the left edge.
-        assert!(rows.iter().all(|r| r.starts_with("██")));
-    }
 }

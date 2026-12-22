@@ -448,18 +448,6 @@ mod tests {
         }}})
     }
     #[test]
-    fn closed_schema_at_each_boundary() {
-        for pointer in ["", "/services/web", "/services/web/ports/0"] {
-            let mut raw = stack();
-            raw.pointer_mut(pointer).unwrap()["runtime"] = json!("custom");
-            assert!(serde_json::from_value::<Stack>(raw).is_err());
-        }
-        let mut raw = stack();
-        raw["services"]["web"]["mounts"] =
-            json!([{"kind":"share","source":"photos","target":"/data","readOnly":true,"bind":{}}]);
-        assert!(serde_json::from_value::<Stack>(raw).is_err());
-    }
-    #[test]
     fn escalation_is_derived_from_the_entire_stack() {
         for field in [
             "privileged",

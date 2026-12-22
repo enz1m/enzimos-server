@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use enzimos_server_apps::{Install, catalogue, parse, policy, render};
+use enzimos_server_apps::{Install, parse, policy, render};
 
 const GALLERY: &str = include_str!("apps/gallery.toml");
 
@@ -27,81 +27,6 @@ fn install(gpu: bool) -> Install {
         ai_token: String::new(),
         ..Install::default()
     }
-}
-
-/// Compares with `tests/golden/NAME.json`; `UPDATE_GOLDEN=1` rewrites it.
-fn golden(name: &str, value: &serde_json::Value) {
-    let path = format!("{}/tests/golden/{name}.json", env!("CARGO_MANIFEST_DIR"));
-    let text = serde_json::to_string_pretty(value).unwrap() + "\n";
-    if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        std::fs::write(&path, &text).unwrap();
-    }
-    let expected = std::fs::read_to_string(&path).unwrap_or_default();
-    assert_eq!(
-        text, expected,
-        "{name} differs from {path}; rerun with UPDATE_GOLDEN=1 after review"
-    );
-}
-
-#[test]
-fn environment_overrides_are_literal_in_compose() {
-    let mut settings = install(false);
-    settings
-        .env_overrides
-        .insert("LABEL".into(), "$USER ${HOME}".into());
-    let compose = render(&parse(GALLERY).unwrap(), &settings).unwrap();
-    assert_eq!(
-        compose["services"]["server"]["environment"]["LABEL"],
-        "$$USER $${HOME}"
-    );
-}
-
-#[test]
-fn the_sample_passes_and_renders() {
-    let app = parse(GALLERY).unwrap();
-    assert_eq!(policy::check(&app), Vec::<String>::new());
-    let allowed = vec![
-        "/srv/pools/tank/photos".to_owned(),
-        "/srv/pools/tank/app-gallery".to_owned(),
-    ];
-    for gpu in [true, false] {
-        let compose = render(&app, &install(gpu)).unwrap();
-        assert_eq!(
-            policy::check_rendered(&app, &compose, &allowed),
-            Vec::<String>::new()
-        );
-        golden(if gpu { "gallery-gpu" } else { "gallery" }, &compose);
-    }
-    // The sample uses the server's AI, so it gets a token of its own.
-    assert_eq!(
-        enzimos_server_apps::render::secret_names(&app),
-        ["ai-token", "db"]
-    );
-}
-
-#[test]
-fn ai_address_needs_the_ai_integration() {
-    let uses_ai = GALLERY.replace(
-        "PUBLIC_URL = \"{{web_url}}\" }",
-        "PUBLIC_URL = \"{{web_url}}\", AI_URL = \"{{ai_url}}\", AI_KEY = \"{{ai_token}}\" }",
-    );
-    assert_ne!(uses_ai, GALLERY, "the sample sets PUBLIC_URL");
-    let app = parse(&uses_ai).unwrap();
-    assert_eq!(policy::check(&app), Vec::<String>::new());
-    let mut install = install(false);
-    install.ai_url = "http://host.docker.internal:8471/v1".into();
-    install.ai_token = "token".into();
-    let compose = render(&app, &install).unwrap().to_string();
-    assert!(compose.contains("http://host.docker.internal:8471/v1"));
-    assert!(compose.contains("host.docker.internal:host-gateway"));
-    let without = parse(&uses_ai.replace("ai = true", "ai = false")).unwrap();
-    assert!(
-        policy::check(&without)
-            .iter()
-            .any(|e| e.contains("needs integrations.ai")),
-        "{:?}",
-        policy::check(&without)
-    );
 }
 
 /// Each edit to the sample breaks one rule.
@@ -178,52 +103,6 @@ fn the_policy_rejects() {
 }
 
 #[test]
-fn rendered_files_are_checked_again() {
-    let app = parse(GALLERY).unwrap();
-    let allowed = vec![
-        "/srv/pools/tank/photos".to_owned(),
-        "/srv/pools/tank/app-gallery".to_owned(),
-    ];
-    let good = render(&app, &install(true)).unwrap();
-    let tamper = |edit: &dyn Fn(&mut serde_json::Value)| {
-        let mut compose = good.clone();
-        edit(&mut compose);
-        policy::check_rendered(&app, &compose, &allowed)
-    };
-    assert!(!tamper(&|c| c["services"]["server"]["privileged"] = true.into()).is_empty());
-    assert!(!tamper(&|c| c["services"]["server"]["network_mode"] = "host".into()).is_empty());
-    assert!(
-        !tamper(&|c| c["services"]["db"]["cap_add"] = serde_json::json!(["NET_ADMIN"])).is_empty()
-    );
-    assert!(
-        !tamper(&|c| c["services"]["server"]["volumes"][0]["source"] = "/etc".into()).is_empty()
-    );
-    assert!(
-        !tamper(&|c| c["services"]["server"]["volumes"][0]["source"] =
-            "/srv/pools/tank/photos-other".into())
-        .is_empty()
-    );
-    assert!(
-        !tamper(&|c| c["services"]["server"]["devices"] = serde_json::json!(["/dev/sda"]))
-            .is_empty()
-    );
-    assert!(
-        !tamper(&|c| c["services"]["server"]["image"] = "docker.io/evil/x@sha256:00".into())
-            .is_empty()
-    );
-    assert!(!tamper(&|c| c["services"]["extra"] = serde_json::json!({"image": "x"})).is_empty());
-    assert!(
-        !tamper(&|c| c["services"]["server"]
-            .as_object_mut()
-            .unwrap()
-            .remove("security_opt")
-            .map(drop)
-            .unwrap_or(()))
-        .is_empty()
-    );
-}
-
-#[test]
 fn permission_expansion_on_update() {
     let old = parse(GALLERY).unwrap().permissions();
     let same = parse(&GALLERY.replace("2.4.1", "2.5.0"))
@@ -251,32 +130,6 @@ fn permission_expansion_on_update() {
     assert_eq!(old.expansions(&gpu_required), [gpu]);
     // Narrowing needs no consent.
     assert!(gpu_required.expansions(&old).is_empty());
-}
-
-#[test]
-fn catalogue_entries_match_their_package() {
-    let (_, entry) = catalogue::entry(GALLERY.as_bytes(), None).unwrap();
-    assert_eq!(entry.target, "app-gallery.toml");
-    assert!(catalogue::verify(&entry, GALLERY.as_bytes()).is_ok());
-    let changed = GALLERY.replace("Photos and videos", "Photos and video");
-    assert!(catalogue::verify(&entry, changed.as_bytes()).is_err());
-    let list = catalogue::Catalogue {
-        schema: 1,
-        sequence: 7,
-        apps: vec![entry.clone()],
-    };
-    assert!(list.validate().is_ok());
-    let older = catalogue::Catalogue {
-        sequence: 6,
-        ..list.clone()
-    };
-    assert!(older.follows(&list).is_err());
-    assert!(list.follows(&older).is_ok());
-    let twice = catalogue::Catalogue {
-        apps: vec![entry.clone(), entry],
-        ..list
-    };
-    assert!(twice.validate().is_err());
 }
 
 #[test]

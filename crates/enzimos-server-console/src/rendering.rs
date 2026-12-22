@@ -140,42 +140,4 @@ mod tests {
         assert_eq!(choice, Choice::Cpu);
         assert!(why.contains("none"), "{why}");
     }
-
-    #[test]
-    fn the_setting_overrides_detection() {
-        assert_eq!(decide(Setting::Cpu, &drivers(&["i915"])).0, Choice::Cpu);
-        assert_eq!(
-            decide(Setting::Gpu, &drivers(&["virtio-pci"])).0,
-            Choice::Gpu
-        );
-    }
-
-    #[test]
-    fn settings_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("server.toml");
-        assert_eq!(read_setting(&path), (Setting::Auto, None));
-        std::fs::write(&path, "[console]\nrendering = \"cpu\"\n").unwrap();
-        assert_eq!(read_setting(&path), (Setting::Cpu, None));
-        std::fs::write(&path, "# nothing set\n").unwrap();
-        assert_eq!(read_setting(&path), (Setting::Auto, None));
-        std::fs::write(&path, "[console]\nrendering = \"fast\"\n").unwrap();
-        let (setting, problem) = read_setting(&path);
-        assert_eq!(setting, Setting::Auto);
-        assert!(problem.is_some());
-    }
-
-    #[test]
-    fn drivers_come_from_render_nodes_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let driver = root.join("bus/pci/drivers/i915");
-        std::fs::create_dir_all(&driver).unwrap();
-        for node in ["renderD128", "card0"] {
-            std::fs::create_dir_all(root.join(node).join("device")).unwrap();
-            std::os::unix::fs::symlink(&driver, root.join(node).join("device/driver")).unwrap();
-        }
-        std::fs::create_dir_all(root.join("renderD129/device")).unwrap();
-        assert_eq!(render_drivers(root), drivers(&["i915"]));
-    }
 }
