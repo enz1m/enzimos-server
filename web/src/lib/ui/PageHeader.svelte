@@ -13,12 +13,12 @@
 </header>
 
 <style>
-  header { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--enz-space-8); }
+  header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--enz-space-8); }
   h1 { margin: 0; font-size: var(--enz-text-title1); font-weight: var(--enz-weight-extrabold); }
   p { margin: var(--enz-space-2) 0 0; color: var(--enz-text-muted); }
-  .actions { display: flex; gap: var(--enz-space-4); }
+  .actions { display: flex; flex: none; gap: var(--enz-space-4); }
   @media (max-width: 720px) {
     header { flex-direction: column; align-items: stretch; }
-    .actions { flex-wrap: wrap; }
+    .actions { flex-wrap: wrap; flex: initial; }
   }
 </style>
