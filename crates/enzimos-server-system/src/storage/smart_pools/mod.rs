@@ -40,6 +40,7 @@ pub mod preview;
 pub mod provision;
 pub mod readiness;
 mod records;
+mod returned;
 pub mod schedule;
 mod snapshots;
 pub mod ssd_tier;
@@ -119,7 +120,14 @@ pub(crate) const BUSY: &str = "Smart storage is busy. Try again shortly.";
 /// The repair of parity storage after a disk was lost. Only the storage that
 /// is being rebuilt is closed for writing.
 pub(super) const REPAIR: &str = "smart-parity-repair";
-const CHECKS: [&str; 3] = ["smart-pool-scrub", "smart-parity-set-scrub", REPAIR];
+/// Copying newer files from a returned disk.
+pub(super) const COPY: &str = "smart-copy-newer";
+const CHECKS: [&str; 4] = [
+    "smart-pool-scrub",
+    "smart-parity-set-scrub",
+    REPAIR,
+    COPY,
+];
 
 /// A check reads a pool for hours. Saving, access changes, new folders and
 /// snapshots go on beside it. Changes to disks and homes wait for its end.

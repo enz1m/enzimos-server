@@ -4,6 +4,7 @@
   import type { PresetCapacity } from "../../lib/api/generated/PresetCapacity";
   import type { SmartArea } from "../../lib/api/generated/SmartArea";
   import type { StorageDisk } from "../../lib/api/generated/StorageDisk";
+  import { describeOperationError } from "../../lib/errors";
   import { Badge, Button, Dialog, Meter, Row, Icon, Sparkline } from "../../lib/ui";
   import { bytes } from "../../lib/format";
   import { dateLocale, t } from "../../lib/i18n";
@@ -214,11 +215,7 @@
       );
     }
     if (op.state !== "completed") {
-      if (operation === "smart-cache-replace" || params.action === "resume-cache-replace" || params.action === "abort-cache-replace") {
-        const detail = (op.result as { detail?: unknown } | null)?.detail;
-        if (typeof detail === "string" && detail) throw new Error(detail);
-      }
-      throw new Error(op.error || `${operation} ended in state '${op.state}' (operation ${opId}).`);
+      throw new Error(describeOperationError(op.error, op.result));
     }
     return op.result && typeof op.result === "object" ? (op.result as Record<string, unknown>) : null;
   }
@@ -777,6 +774,36 @@
       layoutSubmitting = false;
     }
   }
+  const returned = $derived((i?.fastMirrorStatus ?? []).filter((fm) => fm.newerConnected && fm.newerCopy));
+  const newerText = (fm: FastMirrorStatus) => ({
+    folder: fm.newerCopy?.folders.join(", ") ?? "",
+    disks: diskNames(fm.newerCopy?.disks ?? []),
+    target: fm.newerCopy?.copied ?? "",
+  });
+  let newerMirror = $state<FastMirrorStatus>();
+  let newerOpen = $state(false);
+  async function handleNewerFiles(fm: FastMirrorStatus, action: "copy-newer-files" | "release-newer-files") {
+    if (!enabled || layoutSubmitting) return;
+    layoutSubmitting = true;
+    try {
+      const result = await runReviewedOp(
+        "smart-pool-job-control",
+        { pool: pool.pool, action, homeId: fm.homeId, ...(action === "release-newer-files" && { acceptLoss: true }) },
+        (msg) => (poolNotice = msg),
+        24 * 3_600_000,
+      );
+      poolNotice =
+        action === "release-newer-files"
+          ? ""
+          : result?.folder
+            ? t("smart-newer-copied", { ...newerText(fm), target: String(result.folder) })
+            : t("smart-newer-nothing", newerText(fm));
+    } catch (e) {
+      poolNotice = e instanceof Error ? e.message : String(e);
+    } finally {
+      layoutSubmitting = false;
+    }
+  }
   async function controlJob(action: "continue-repair" | "resume-reshape" | "cancel-reshape") {
     if (!enabled || layoutSubmitting) return;
     layoutSubmitting = true;
@@ -962,6 +989,13 @@
         {#if b.actionLabel}
           <Button size="md" disabled={layoutSubmitting} onclick={() => handleBannerAction(b)}>{b.actionLabel}</Button>
         {/if}
+      </div>
+    {/each}
+    {#each returned as fm (fm.homeId)}
+      <div class="callout">
+        <Icon name="hard-drive" size={16} />
+        <div class="callout-body">{@render returnedDisk(fm)}</div>
+        {@render returnedActions(fm)}
       </div>
     {/each}
     {#each (i?.fastMirrorStatus ?? []).filter((fm) => (fm.degraded || !fm.mounted) && !fm.rebuilding) as fm (fm.homeId)}
@@ -1523,6 +1557,36 @@
     >{t("smart-mirror-confirm-action")}</Button>
   {/snippet}
 </Dialog>
+{#snippet returnedDisk(fm: FastMirrorStatus)}
+  <strong>{t(fm.newerCopy?.certain ? "smart-newer-back" : "smart-newer-back-maybe", newerText(fm))}</strong>
+  <div>{t(fm.newerCopy?.copied ? "smart-newer-copied" : "smart-newer-back-body", newerText(fm))}</div>
+  {#each retained.filter((f) => f.area === fm.fsUuid) as f (f.id)}
+    <div>{t("smart-newer-deleted", { folder: f.name })}</div>
+  {/each}
+{/snippet}
+{#snippet returnedActions(fm: FastMirrorStatus)}
+  {#if !fm.newerCopy?.copied}
+    <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => void handleNewerFiles(fm, "copy-newer-files")}>{t("smart-newer-copy")}</Button>
+  {/if}
+  <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => { newerMirror = fm; newerOpen = true; }}>{t("smart-newer-release")}</Button>
+{/snippet}
+{#if newerMirror}
+  {@const mirror = newerMirror}
+  <Dialog bind:open={newerOpen} title={t("smart-newer-release-confirm", newerText(mirror))}>
+    <p>{t(mirror.newerCopy?.copied ? "smart-newer-release-copied" : mirror.newerCopy?.certain ? "smart-newer-release-body" : "smart-newer-release-body-maybe", newerText(mirror))}</p>
+    <p>{t("smart-newer-release-effect")}</p>
+    {#snippet actions()}
+      <Button autofocus onclick={() => (newerOpen = false)}>{t("cancel")}</Button>
+      <Button
+        variant="destructive"
+        onclick={() => {
+          newerOpen = false;
+          void handleNewerFiles(mirror, "release-newer-files");
+        }}
+      >{t("smart-newer-release")}</Button>
+    {/snippet}
+  </Dialog>
+{/if}
 {#if olderMirror}
   {@const mirror = olderMirror}
   <Dialog bind:open={olderOpen} title={t("smart-older-confirm", olderFolder(i, mirror))}>
@@ -1589,6 +1653,13 @@
             {b.actionLabel}
           </button>
         {/if}
+      </div>
+    {/each}
+    {#each returned as fm (fm.homeId)}
+      <div class="warning">
+        <Icon name="hard-drive" size={18} />
+        <div>{@render returnedDisk(fm)}</div>
+        {@render returnedActions(fm)}
       </div>
     {/each}
     {#each (i?.fastMirrorStatus ?? []).filter((fm) => fm.degraded || !fm.mounted) as fm (fm.homeId)}

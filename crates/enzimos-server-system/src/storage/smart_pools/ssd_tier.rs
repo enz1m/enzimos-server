@@ -1516,6 +1516,9 @@ pub struct FastMirrorRuntimeStatus {
     /// The disks with the newer files, after the owner opened the older copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newer_copy: Option<NewerCopy>,
+    /// They are connected again.
+    #[serde(default)]
+    pub newer_connected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2207,6 +2210,7 @@ pub fn probe_fast_mirror_status(
         keep_sides,
         older_copy,
         newer_copy: None,
+        newer_connected: false,
         missing_side,
         warning,
         next_action,
@@ -2827,9 +2831,12 @@ pub struct NewerCopy {
     pub md_uuid: String,
     pub certain: bool,
     pub opened: i64,
+    /// Where the newer files were copied to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied: Option<String>,
 }
 
-fn newer_copy_path(pool: &str, home_id: &str) -> String {
+pub(super) fn newer_copy_path(pool: &str, home_id: &str) -> String {
     format!("pools/{pool}/fast-mirror-newer-{home_id}")
 }
 
@@ -2903,6 +2910,7 @@ pub(super) fn open_older_copy(
             md_uuid: fm.md_uuid.clone(),
             certain: found.certain,
             opened: crate::storage::now(),
+            copied: None,
         }),
     )?;
     super::failpoint("fast-mirror-older-before-authority")?;

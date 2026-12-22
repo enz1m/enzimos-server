@@ -8,23 +8,28 @@ use std::os::unix::fs::OpenOptionsExt;
 
 struct Cow {
     device: String,
-    name: Option<String>,
+    name: String,
 }
 impl Drop for Cow {
     fn drop(&mut self) {
-        if let Some(name) = &self.name {
-            // Own just-created `ez-rescue-<nonce>` snapshot target routed through central guard.
-            let _ = super::guard::verified_dm_remove_deferred(name, "ez-rescue-", Some("snapshot"));
-        }
+        // Own just-created `ez-rescue-<nonce>` snapshot target routed through central guard.
+        let _ =
+            super::guard::verified_dm_remove_deferred(&self.name, "ez-rescue-", Some("snapshot"));
         let _ = command("losetup", &["-d", &self.device]);
     }
 }
 fn snapshot(path: &str) -> Result<Cow> {
+    let name = format!("ez-rescue-{}", nonce()?);
+    let device = snapshot_as(path, &name)?;
+    Ok(Cow { device, name })
+}
+/// Maps `name` over `path`. Writes to it go to memory. Returns the loop device
+/// that holds them.
+pub(super) fn snapshot_as(path: &str, name: &str) -> Result<String> {
     let sectors = command("blockdev", &["--getsz", path])?
         .trim()
         .parse::<u64>()
         .map_err(invalid)?;
-    let name = format!("ez-rescue-{}", nonce()?);
     let file = format!("/run/{name}.cow");
     let f = OpenOptions::new()
         .create_new(true)
@@ -32,16 +37,17 @@ fn snapshot(path: &str) -> Result<Cow> {
         .mode(0o600)
         .open(&file)
         .map_err(unavailable)?;
-    let result = (|| -> Result<Cow> {
+    let result = (|| -> Result<String> {
         f.set_len(256 << 20).map_err(unavailable)?;
         let device = command("losetup", &["--find", "--show", &file])?
             .trim()
             .to_owned();
-        let mut cow = Cow { device, name: None };
-        let table = format!("0 {sectors} snapshot {path} {} N 8", cow.device);
-        command("dmsetup", &["create", &name, "--table", &table])?;
-        cow.name = Some(name);
-        Ok(cow)
+        let table = format!("0 {sectors} snapshot {path} {device} N 8");
+        if let Err(e) = command("dmsetup", &["create", name, "--table", &table]) {
+            let _ = command("losetup", &["-d", &device]);
+            return Err(e);
+        }
+        Ok(device)
     })();
     std::fs::remove_file(file).map_err(unavailable)?;
     result
@@ -62,12 +68,7 @@ pub(super) fn mount(paths: &[String], dir: &str, uuid: &str) -> Result<()> {
         )?;
         command("btrfs", &["device", "scan", "--forget", path])?;
         let cow = snapshot(path)?;
-        let dm = format!(
-            "/dev/mapper/{}",
-            cow.name
-                .as_deref()
-                .ok_or_else(|| invalid("missing snapshot"))?
-        );
+        let dm = format!("/dev/mapper/{}", cow.name);
         devices.insert(canonicalize(&dm).map_err(unavailable)?);
         opts += &format!(",device={dm}");
         cows.push(cow);
@@ -90,15 +91,7 @@ pub(super) fn mount(paths: &[String], dir: &str, uuid: &str) -> Result<()> {
             "recovery bypassed snapshot",
         )?;
         for cow in &cows {
-            let status = command(
-                "dmsetup",
-                &[
-                    "status",
-                    cow.name
-                        .as_deref()
-                        .ok_or_else(|| invalid("missing mapping"))?,
-                ],
-            )?;
+            let status = command("dmsetup", &["status", &cow.name])?;
             require(
                 status.contains(" snapshot ")
                     && status.contains('/')

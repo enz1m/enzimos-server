@@ -145,7 +145,7 @@ impl Store {
                         .map(|m| m.records_guid),
                 );
             } else if settled {
-                ids.extend(head.released);
+                ids.extend(self.erasable(&pool, head.released));
             }
         }
         Ok(ids)
@@ -161,8 +161,12 @@ impl Store {
             }
             let settled = self.retirement_settled(&pool, &h)?;
             if let Some(head) = h.head.or(h.origin) {
-                let released =
-                    |m: &super::Member| settled && head.released.contains(&m.records_guid);
+                let erasable = if settled {
+                    self.erasable(&pool, head.released)
+                } else {
+                    vec![]
+                };
+                let released = |m: &super::Member| erasable.contains(&m.records_guid);
                 ids.extend(
                     head.required
                         .iter()
@@ -256,6 +260,17 @@ impl Operation {
             s.check_pool_admitted(id)?;
             require(!super::pool_busy(id), "pool is busy with another operation")?;
             fast_mirror(s.verified_layout(id)?.as_ref(), params)?;
+            return Ok(json!({"params":params,"revision":h.tip()}));
+        }
+        if self.kind == "smart-pool-job-control"
+            && matches!(
+                params["action"].as_str(),
+                Some("copy-newer-files" | "release-newer-files")
+            )
+        {
+            s.check_pool_admitted(id)?;
+            require(!super::pool_busy(id), "pool is busy with another operation")?;
+            super::returned::review(&s.journal, id, s.verified_layout(id)?.as_ref(), params)?;
             return Ok(json!({"params":params,"revision":h.tip()}));
         }
         if self.kind == "smart-pool-job-control" && params["action"] == "finish-import" {
@@ -2292,6 +2307,18 @@ impl Operation {
                 let fm = fast_mirror(&layout, params)?;
                 super::ssd_tier::open_older_copy(id, fm, &layout, &s.journal)?;
                 s.activate(id, false)?;
+                return Ok(json!({"pool":id}));
+            }
+            if params["action"] == "copy-newer-files" {
+                progress("copying-newer-files");
+                drop(s);
+                drop(priority);
+                return super::returned::copy_newer(&self.mount, id, params);
+            }
+            if params["action"] == "release-newer-files" {
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                let layout = s.verified_layout(id)?;
+                super::returned::release(&s.journal, id, &layout, params)?;
                 return Ok(json!({"pool":id}));
             }
             if params["action"] == "discard-provision" {
@@ -6537,6 +6564,10 @@ fn inventory(
                         tracing::warn!(pool = id, %e, "record of newer files unreadable");
                         None
                     });
+            status.newer_connected = status
+                .newer_copy
+                .as_ref()
+                .is_some_and(super::returned::is_back);
             status
         })
         .collect();

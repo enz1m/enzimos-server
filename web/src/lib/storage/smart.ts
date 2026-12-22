@@ -135,7 +135,9 @@ export type FastMirrorStatus = {
   keepSides?: ("ssd" | "hdd")[];
   olderCopy?: OlderCopy;
   /** The disks with the newer files, after the owner opened the older copy. */
-  newerCopy?: { disks: Member[]; certain: boolean; opened: number };
+  newerCopy?: { disks: Member[]; folders: string[]; certain: boolean; opened: number; copied?: string };
+  /** Those disks are connected again. */
+  newerConnected?: boolean;
   warning?: string | null;
   nextAction?: string | null;
 };
