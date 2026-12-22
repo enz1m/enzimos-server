@@ -1,3 +1,4 @@
+use super::status::refusal;
 use super::{Plan, Result, State};
 use crate::apps::{Apps, boundary};
 use crate::storage::{self, POOL_ROOT, state::StateFiles};
@@ -31,23 +32,23 @@ fn pool(state: &StateFiles, name: &str) -> Result<(PoolKind, String)> {
         .pools
         .iter()
         .find(|p| p.name == name && storage::valid_name(name))
-        .ok_or("Unknown pool")?;
+        .ok_or(refusal::POOL_UNKNOWN)?;
     let path = format!("{POOL_ROOT}/{name}");
     let uuid = match p.kind {
         PoolKind::Zfs => {
             if command("findmnt", &["-n", "-o", "SOURCE", "--mountpoint", &path])? != name {
-                return Err("Pool not mounted".into());
+                return Err(refusal::POOL_NOT_MOUNTED.into());
             }
             command("zpool", &["get", "-H", "-o", "value", "guid", name])?
         }
         PoolKind::Btrfs => {
             let mounted = command("findmnt", &["-n", "-o", "UUID", "--mountpoint", &path])?;
             if mounted != p.uuid {
-                return Err("Wrong pool mounted".into());
+                return Err(refusal::POOL_WRONG.into());
             }
             mounted
         }
-        PoolKind::Array => return Err("Use a ZFS or btrfs pool".into()),
+        PoolKind::Array => return Err(refusal::POOL_KIND.into()),
     };
     if uuid.is_empty() {
         return Err("Missing pool identity".into());
@@ -74,7 +75,8 @@ pub(super) fn resolve(id: &str, stack: &Stack) -> Result<(Storage, Vec<File>)> {
             let path = match mount.kind {
                 Kind::Data => format!("{root}/{}", mount.source),
                 Kind::Host => {
-                    let meta = std::fs::metadata(&mount.source).map_err(|_| "Missing host path")?;
+                    let meta =
+                        std::fs::metadata(&mount.source).map_err(|_| refusal::SERVER_FOLDER)?;
                     identities.insert(mount.source.clone(), (meta.dev(), meta.ino()));
                     mount.source.clone()
                 }
@@ -82,11 +84,11 @@ pub(super) fn resolve(id: &str, stack: &Stack) -> Result<(Storage, Vec<File>)> {
                     let share = shares
                         .iter()
                         .find(|s| s.name == mount.source)
-                        .ok_or("Choose a managed share")?;
+                        .ok_or(refusal::SHARE_UNKNOWN)?;
                     if share.read_only && !mount.read_only
                         || !storage::mounted_exactly(&state, &share.source, &share.path)
                     {
-                        return Err("Share is read-only or unavailable".into());
+                        return Err(refusal::SHARE_UNAVAILABLE.into());
                     }
                     let (file, identity) =
                         boundary::check_share(&state, Path::new(&share.path)).map_err(|e| e.1)?;
@@ -173,7 +175,7 @@ pub(super) fn setup(plan: &Plan, existing: Option<&str>) -> Result<String> {
     let data = &plan.storage;
     let (_, uuid) = pool(&state, &plan.stack.pool)?;
     if data.pool_uuid != uuid {
-        return Err("Pool changed".into());
+        return Err(refusal::POOL_CHANGED.into());
     }
     if existing.is_none() {
         crate::apps::create_dataset(&apps, &plan.stack.pool, &data.dataset, &data.root)
@@ -322,7 +324,7 @@ pub(super) fn verify(plan: &Plan, id: &str) -> Result<Vec<File>> {
         || !storage::mounted_exactly(&StateFiles::system(), &data.dataset, &data.root)
         || storage_id(plan)? != id
     {
-        return Err("Storage identity changed, review again".into());
+        return Err(refusal::STORAGE_CHANGED.into());
     }
     let root_path = Path::new(&data.root);
     let (root_file, root_id) = boundary::directory(root_path).map_err(|e| e.1)?;

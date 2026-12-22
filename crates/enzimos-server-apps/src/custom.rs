@@ -7,6 +7,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::path::Path;
 
+/// Refusals the dashboard puts into its own words.
+pub mod refusal {
+    /// Around the registry.
+    pub const REGISTRY: (&str, &str) = ("Confirm access to ", " before review");
+    pub const IMAGE_NAME: &str = "Use a public registry, repository and a tag or sha256 digest";
+    pub const BASICS: &str = "Check the stack name, pool, storage limit and service count";
+    pub const TOO_MANY: &str = "Invalid service name, network combination or field count";
+    pub const LIMITS: &str = "check memory, process, CPU and scratch limits";
+    pub const SETTINGS: &str = "use explicit arguments and distinct environment names";
+    pub const PORT: &str = "invalid, reserved or duplicate published port";
+    pub const FOLDER_PATH: &str = "invalid or overlapping mount destinations";
+    pub const FOLDER_NAME: &str = "select a share or a unique managed folder for each volume";
+    pub const DEVICE: &str = "Use an explicit device path";
+    pub const DEPENDENCIES: &str = "Dependencies are missing or circular";
+    pub const ADDRESS_CONFIRM: &str =
+        "LAN access needs a reserved address, exposure consent and no host publishing";
+    pub const FOLDERS_MISSING: &str = "map all declared image volumes before installing: ";
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Stack {
@@ -147,7 +166,7 @@ pub fn sha(s: &str) -> bool {
 }
 
 pub fn reference(raw: &str) -> Result<(String, String, String), String> {
-    let err = || "Use a public registry, repository and a tag or sha256 digest".to_string();
+    let err = || refusal::IMAGE_NAME.to_string();
     if raw.len() > 256 || raw.is_empty() {
         return Err(err());
     }
@@ -206,6 +225,23 @@ impl Service {
             || !self.devices.is_empty()
             || self.mounts.iter().any(|m| m.kind == Kind::Host)
     }
+    /// Refuses an image that keeps data in a place without a folder.
+    pub fn check_folders(&self, key: &str, image: &Image) -> Result<(), String> {
+        let missing = image
+            .volumes
+            .iter()
+            .filter(|d| !self.mounts.iter().any(|m| &m.target == *d))
+            .cloned()
+            .collect::<Vec<_>>();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "{key}: {}{}",
+            refusal::FOLDERS_MISSING,
+            missing.join(", ")
+        ))
+    }
 }
 impl Stack {
     pub fn full(&self) -> bool {
@@ -217,7 +253,7 @@ impl Stack {
             let Some((key, _)) = self.services.iter().find(|(k, s)| {
                 !order.contains(k) && s.depends_on.iter().all(|d| order.contains(&d))
             }) else {
-                return Err("Dependencies are missing or circular".into());
+                return Err(refusal::DEPENDENCIES.into());
             };
             order.push(key);
         }
@@ -233,7 +269,7 @@ impl Stack {
             || !(1..=4096).contains(&self.data_gib)
             || self.registries.len() > 8
         {
-            return Err("Check the stack name, pool, storage limit and service count".into());
+            return Err(refusal::BASICS.into());
         }
         self.order()?;
         if let Some(lan) = &self.lan
@@ -247,10 +283,7 @@ impl Stack {
                     .values()
                     .any(|s| s.host_network || !s.ports.is_empty()))
         {
-            return Err(
-                "LAN access needs a reserved address, exposure consent and no host publishing"
-                    .into(),
-            );
+            return Err(refusal::ADDRESS_CONFIRM.into());
         }
         let mut ports = BTreeSet::new();
         let mut volumes = BTreeSet::new();
@@ -265,22 +298,21 @@ impl Stack {
                 || s.environment.len() + s.secrets.len() > 64
                 || s.host_network && !s.ports.is_empty()
             {
-                return Err("Invalid service name, network combination or field count".into());
+                return Err(refusal::TOO_MANY.into());
             }
             if !(64..=65536).contains(&s.memory_mib)
                 || !(16..=4096).contains(&s.pids)
                 || !(1..=32).contains(&s.cpus)
                 || !(16..=16384).contains(&s.scratch_mib)
             {
-                return Err(format!(
-                    "{key}: check memory, process, CPU and scratch limits"
-                ));
+                return Err(format!("{key}: {}", refusal::LIMITS));
             }
             let (registry, _, _) = reference(&s.image)?;
             if !matches!(registry.as_str(), "docker.io" | "ghcr.io" | "lscr.io")
                 && !self.registries.contains(&registry)
             {
-                return Err(format!("Confirm access to {registry} before review"));
+                let (before, after) = refusal::REGISTRY;
+                return Err(format!("{before}{registry}{after}"));
             }
             if !s.command.iter().flatten().all(|arg| literal(arg))
                 || !s.entrypoint.iter().flatten().all(|arg| literal(arg))
@@ -290,9 +322,7 @@ impl Stack {
                     .any(|k| !variable(k) || s.environment.contains_key(k))
                 || s.secrets.iter().collect::<BTreeSet<_>>().len() != s.secrets.len()
             {
-                return Err(format!(
-                    "{key}: use explicit arguments and distinct environment names"
-                ));
+                return Err(format!("{key}: {}", refusal::SETTINGS));
             }
             for p in &s.ports {
                 if !matches!(p.protocol.as_str(), "tcp" | "udp")
@@ -301,14 +331,12 @@ impl Stack {
                     || [5353, 8443, 8471].contains(&p.published)
                     || !ports.insert((p.published, &p.protocol))
                 {
-                    return Err(format!(
-                        "{key}: invalid, reserved or duplicate published port"
-                    ));
+                    return Err(format!("{key}: {}", refusal::PORT));
                 }
             }
             for device in &s.devices {
                 if !path(device) || !device.starts_with("/dev/") {
-                    return Err("Use an explicit device path".into());
+                    return Err(refusal::DEVICE.into());
                 }
             }
             let mut targets = vec![
@@ -324,7 +352,7 @@ impl Stack {
                         .iter()
                         .any(|t| t.starts_with(target) || target.starts_with(t))
                 {
-                    return Err(format!("{key}: invalid or overlapping mount destinations"));
+                    return Err(format!("{key}: {}", refusal::FOLDER_PATH));
                 }
                 targets.push(target);
                 let valid = match m.kind {
@@ -333,9 +361,7 @@ impl Stack {
                     Kind::Data => name(&m.source) && volumes.insert(&m.source),
                 };
                 if !valid {
-                    return Err(format!(
-                        "{key}: select a share or a unique managed folder for each volume"
-                    ));
+                    return Err(format!("{key}: {}", refusal::FOLDER_NAME));
                 }
             }
         }
@@ -366,15 +392,10 @@ pub fn render(stack: &Stack, b: &Bound<'_>) -> Result<Value, String> {
     }
     for (key, s) in &stack.services {
         let image = b.images.get(key).ok_or("Missing image")?;
-        if !sha(&image.config)
-            || !sha(&image.manifest)
-            || image
-                .volumes
-                .iter()
-                .any(|dest| !s.mounts.iter().any(|m| m.target == *dest))
-        {
-            return Err(format!("{key}: map every image volume to managed storage"));
+        if !sha(&image.config) || !sha(&image.manifest) {
+            return Err("Invalid image digest".into());
         }
+        s.check_folders(key, image)?;
         let uid = *b.users.get(key).ok_or("Missing user")?;
         if (uid == 0) != s.root_user {
             return Err("Unreviewed user".into());

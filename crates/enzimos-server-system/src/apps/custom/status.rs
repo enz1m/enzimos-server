@@ -1,7 +1,54 @@
 //! The state of a custom app as a code the dashboard can translate.
+use crate::automation;
+use enzimos_server_apps::custom::refusal as shape;
 use serde_json::{Value, json};
 
 pub(super) const TOO_LARGE: &str = "Wrote too much outside its folders";
+
+/// Refusals the dashboard puts into its own words.
+pub(super) mod refusal {
+    /// Around the port.
+    pub const PORT_TAKEN: (&str, &str) = ("Host port ", " is already in use");
+    pub const IMAGE_INVALID: &str = "Invalid image reference";
+    pub const IMAGE_UNAVAILABLE: &str = "Public image or requested platform unavailable";
+    pub const NOT_PUBLIC: &str = "Only public images are supported";
+    pub const NO_PLATFORM: &str = "No linux/amd64 image";
+    pub const WRONG_PLATFORM: &str = "Only linux/amd64 images are supported";
+    pub const REGISTRY: &str = "Registry unavailable";
+    pub const DOWNLOAD: &str = "Registry download failed or exceeded its limit";
+    pub const REQUEST: &str = "Request failed";
+    pub const READ: &str = "Registry read failed";
+    pub const TOKEN: &str = "Registry token unavailable";
+    pub const REDIRECTS: &str = "Too many registry redirects";
+    pub const DIGEST: &str = "Image digest mismatch";
+    pub const TOO_BIG: &str = "Image exceeds 8 GiB";
+    pub const PASSWORDS: &str = "Enter all required secrets";
+    pub const PASSWORD_LONG: &str = "Invalid secret";
+    pub const ADDRESS_RANGE: &str = "Use an unused host address on this LAN";
+    pub const ADDRESS_RESERVED: &str = "Address already reserved";
+    pub const ADDRESS_CONFLICT: &str = "Address conflict or inconclusive LAN probe";
+    pub const BRIDGE_MISSING: &str = "Configure and confirm the managed LAN bridge first";
+    pub const BRIDGE_INACTIVE: &str = "Select an active managed LAN bridge";
+    pub const BRIDGE_PORT: &str = "Unsupported LAN bridge port";
+    pub const ACCESS_OFF: &str = "Full access is off. Enroll locally first.";
+    pub const APPROVAL: &str = "Boot confirmation or app approval required";
+    pub const REVISION_CHANGED: &str = "App revision changed. Reload and review.";
+    pub const STATE_CHANGED: &str = "App state changed. Review again.";
+    pub const REVIEW_EXPIRED: &str = "Review expired or changed";
+    pub const PLACE_CHANGED: &str = "Storage or LAN changed. Review again.";
+    pub const STORAGE_CHANGED: &str = "Storage identity changed, review again";
+    pub const NEW_APP: &str =
+        "Use a new installation for another pool, LAN address or lower trust tier";
+    pub const BUSY: &str = "Another app change is in progress";
+    pub const POOL_UNKNOWN: &str = "Unknown pool";
+    pub const POOL_NOT_MOUNTED: &str = "Pool not mounted";
+    pub const POOL_WRONG: &str = "Wrong pool mounted";
+    pub const POOL_CHANGED: &str = "Pool changed";
+    pub const POOL_KIND: &str = "Use a ZFS or btrfs pool";
+    pub const SHARE_UNKNOWN: &str = "Choose a managed share";
+    pub const SHARE_UNAVAILABLE: &str = "Share is read-only or unavailable";
+    pub const SERVER_FOLDER: &str = "Missing host path";
+}
 
 /// Why the server refused an app or couldn't start it, for the dashboard to
 /// put into words: a code, the part of the app and what it is about. `None`
@@ -11,69 +58,67 @@ fn reason(text: &str) -> Option<Value> {
         return Some(json!({"code":"data-exists","detail":folders}));
     }
     if let Some(port) = text
-        .strip_prefix("Host port ")
-        .and_then(|t| t.strip_suffix(" is already in use"))
+        .strip_prefix(refusal::PORT_TAKEN.0)
+        .and_then(|t| t.strip_suffix(refusal::PORT_TAKEN.1))
     {
         return Some(json!({"code":"port-taken","detail":port}));
     }
     if let Some(registry) = text
-        .strip_prefix("Confirm access to ")
-        .and_then(|t| t.strip_suffix(" before review"))
+        .strip_prefix(shape::REGISTRY.0)
+        .and_then(|t| t.strip_suffix(shape::REGISTRY.1))
     {
         return Some(json!({"code":"registry","detail":registry}));
     }
-    if let Some(folders) = text.strip_prefix("map all declared image volumes before installing: ") {
+    if let Some(folders) = text.strip_prefix(shape::FOLDERS_MISSING) {
         return Some(json!({"code":"folders-missing","detail":folders}));
     }
     let code = match text {
-        "Use a public registry, repository and a tag or sha256 digest"
-        | "Invalid image reference" => "image-name",
-        "Public image or requested platform unavailable" | "Only public images are supported" => {
-            "not-found"
+        shape::IMAGE_NAME | refusal::IMAGE_INVALID => "image-name",
+        refusal::IMAGE_UNAVAILABLE | refusal::NOT_PUBLIC => "not-found",
+        refusal::NO_PLATFORM | refusal::WRONG_PLATFORM => "platform",
+        refusal::REGISTRY
+        | refusal::DOWNLOAD
+        | refusal::REQUEST
+        | refusal::READ
+        | refusal::TOKEN
+        | refusal::REDIRECTS
+        | refusal::DIGEST => "download",
+        refusal::TOO_BIG => "too-big",
+        shape::BASICS => "basics",
+        shape::TOO_MANY => "too-many",
+        shape::LIMITS => "limits",
+        shape::SETTINGS => "settings",
+        shape::PORT => "port",
+        shape::FOLDER_PATH => "folder-path",
+        shape::FOLDER_NAME => "folder-name",
+        shape::DEVICE => "device",
+        shape::DEPENDENCIES => "dependencies",
+        refusal::PASSWORDS => "passwords",
+        refusal::PASSWORD_LONG => "password-long",
+        shape::ADDRESS_CONFIRM => "address-confirm",
+        refusal::ADDRESS_RANGE | refusal::ADDRESS_RESERVED | refusal::ADDRESS_CONFLICT => {
+            "address-taken"
         }
-        "No linux/amd64 image" | "Only linux/amd64 images are supported" => "platform",
-        "Registry unavailable"
-        | "Registry download failed or exceeded its limit"
-        | "Request failed"
-        | "Registry read failed"
-        | "Registry token unavailable"
-        | "Too many registry redirects"
-        | "Image digest mismatch" => "download",
-        "Image exceeds 8 GiB" => "too-big",
-        "Check the stack name, pool, storage limit and service count" => "basics",
-        "Invalid service name, network combination or field count" => "too-many",
-        "check memory, process, CPU and scratch limits" => "limits",
-        "use explicit arguments and distinct environment names" => "settings",
-        "invalid, reserved or duplicate published port" => "port",
-        "invalid or overlapping mount destinations" => "folder-path",
-        "select a share or a unique managed folder for each volume" => "folder-name",
-        "Use an explicit device path" => "device",
-        "Dependencies are missing or circular" => "dependencies",
-        "Enter all required secrets" => "passwords",
-        "Invalid secret" => "password-long",
-        "LAN access needs a reserved address, exposure consent and no host publishing" => {
-            "address-confirm"
+        refusal::BRIDGE_MISSING | refusal::BRIDGE_INACTIVE | refusal::BRIDGE_PORT => {
+            "address-network"
         }
-        "Use an unused host address on this LAN"
-        | "Address already reserved"
-        | "Address conflict or inconclusive LAN probe" => "address-taken",
-        "Configure and confirm the managed LAN bridge first"
-        | "Select an active managed LAN bridge"
-        | "Unsupported LAN bridge port" => "address-network",
-        "Full access is off" | "Full access is off. Enroll locally first." => "full-access-off",
-        "Review again and use a fresh root authenticator code" => "wrong-code",
-        "Boot confirmation or app approval required" => "approval",
-        "App revision changed. Reload and review."
-        | "App state changed. Review again."
-        | "Review expired or changed"
-        | "Storage or LAN changed. Review again."
-        | "Storage identity changed, review again" => "changed",
-        "Use a new installation for another pool, LAN address or lower trust tier" => "new-app",
-        "Another app change is in progress" => "busy",
-        "Unknown pool" | "Pool not mounted" | "Wrong pool mounted" | "Pool changed" => "pool",
-        "Use a ZFS or btrfs pool" => "pool-kind",
-        "Choose a managed share" | "Share is read-only or unavailable" => "share",
-        "Missing host path" => "server-folder",
+        automation::ACCESS_OFF | refusal::ACCESS_OFF => "full-access-off",
+        automation::WRONG_CODE => "wrong-code",
+        refusal::APPROVAL => "approval",
+        refusal::REVISION_CHANGED
+        | refusal::STATE_CHANGED
+        | refusal::REVIEW_EXPIRED
+        | refusal::PLACE_CHANGED
+        | refusal::STORAGE_CHANGED => "changed",
+        refusal::NEW_APP => "new-app",
+        refusal::BUSY => "busy",
+        refusal::POOL_UNKNOWN
+        | refusal::POOL_NOT_MOUNTED
+        | refusal::POOL_WRONG
+        | refusal::POOL_CHANGED => "pool",
+        refusal::POOL_KIND => "pool-kind",
+        refusal::SHARE_UNKNOWN | refusal::SHARE_UNAVAILABLE => "share",
+        refusal::SERVER_FOLDER => "server-folder",
         _ => {
             let (service, rest) = text.split_once(": ")?;
             let mut found = reason(rest).filter(|_| enzimos_server_apps::custom::name(service))?;
@@ -107,8 +152,8 @@ pub(super) fn state(text: &str, cleaning_up: bool) -> Value {
         "Full access revoked" => "access-off",
         "Interrupted start. Review again." => "interrupted",
         "Docker unavailable" | "Docker storage unavailable" => "docker",
-        "Public image or requested platform unavailable" => "not-found",
-        "Registry unavailable" | "Registry download failed or exceeded its limit" => "download",
+        refusal::IMAGE_UNAVAILABLE => "not-found",
+        refusal::REGISTRY | refusal::DOWNLOAD => "download",
         _ => return failure(text),
     };
     json!({"code":code})
@@ -163,7 +208,7 @@ fn a_refusal_names_the_part_and_what_it_is_about() {
         Some(json!({"code":"data-exists","detail":"config, books"}))
     );
     assert_eq!(
-        reason("web: map all declared image volumes before installing: /data"),
+        reason(&format!("web: {}/data", shape::FOLDERS_MISSING)),
         Some(json!({"code":"folders-missing","service":"web","detail":"/data"}))
     );
     assert_eq!(refusal("Disk on fire: now".into()), "Disk on fire: now");

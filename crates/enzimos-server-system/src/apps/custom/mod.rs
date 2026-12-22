@@ -17,6 +17,7 @@ use runtime::engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub use size::watch as watch_sizes;
+use status::refusal;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -155,16 +156,14 @@ fn checked_record<'a>(db: &'a State, req: &Request) -> Result<&'a Record> {
     db.apps
         .get(&req.id)
         .filter(|r| r.revision == req.revision)
-        .ok_or("App revision changed. Reload and review.".into())
+        .ok_or(refusal::REVISION_CHANGED.into())
 }
 fn compatible(old: &Stack, new: &Stack) -> Result<()> {
     if old.pool != new.pool
         || old.lan.as_ref().map(|l| l.address) != new.lan.as_ref().map(|l| l.address)
         || old.full() && !new.full()
     {
-        return Err(
-            "Use a new installation for another pool, LAN address or lower trust tier".into(),
-        );
+        return Err(refusal::NEW_APP.into());
     }
     Ok(())
 }
@@ -192,7 +191,8 @@ fn check_ports(id: &str, stack: &Stack, db: &State) -> Result<()> {
                 .iter()
                 .any(|(key, r)| key != id && ports(&r.plan.stack).contains(&port))
         {
-            return Err(format!("Host port {port} is already in use"));
+            let (before, after) = refusal::PORT_TAKEN;
+            return Err(format!("{before}{port}{after}"));
         }
     }
     Ok(())
@@ -232,7 +232,7 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
         compatible(&record.plan.stack, &stack)?;
     }
     if stack.full() && !lock()?.state.enabled() {
-        return Err("Full access is off. Enroll locally first.".into());
+        return Err(refusal::ACCESS_OFF.into());
     }
     let id = old.map(|r| r.plan.id.clone()).unwrap_or_default();
     let id = if id.is_empty() {
@@ -274,7 +274,7 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
             let (value, version) = if let Some(value) = entered {
                 (value.clone(), nonce()?)
             } else {
-                let previous = old.ok_or("Enter all required secrets")?;
+                let previous = old.ok_or(refusal::PASSWORDS)?;
                 let (source, versions) = match prior {
                     Some(r) => (&r.secrets, &r.plan.secret_versions),
                     None => (&previous.secrets, &previous.plan.secret_versions),
@@ -283,12 +283,12 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
                     m.get(key)
                         .and_then(|r| r.get(name))
                         .cloned()
-                        .ok_or("Enter all required secrets")
+                        .ok_or(refusal::PASSWORDS)
                 };
                 (lookup(source)?, lookup(versions)?)
             };
             if value.len() > 4096 || value.contains('\0') {
-                return Err("Invalid secret".into());
+                return Err(refusal::PASSWORD_LONG.into());
             }
             secrets
                 .entry(key.clone())
@@ -309,18 +309,7 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
         } else {
             registry::resolve(&s.image).map_err(|e| format!("{key}: {e}"))?
         };
-        let missing = image
-            .volumes
-            .iter()
-            .filter(|d| !s.mounts.iter().any(|m| &m.target == *d))
-            .cloned()
-            .collect::<Vec<_>>();
-        if !missing.is_empty() {
-            return Err(format!(
-                "{key}: map all declared image volumes before installing: {}",
-                missing.join(", ")
-            ));
-        }
+        s.check_folders(key, &image)?;
         images.insert(key.clone(), image);
     }
     let plan = Plan {
@@ -368,7 +357,7 @@ fn validate(p: &Plan, db: &State) -> Result<Vec<std::fs::File>> {
             .transpose()?
             != p.parent
     {
-        return Err("Storage or LAN changed. Review again.".into());
+        return Err(refusal::PLACE_CHANGED.into());
     }
     Ok(pins)
 }
@@ -381,7 +370,7 @@ fn change_guard() -> Result<MutexGuard<'static, ()>> {
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    Err("Another app change is in progress".into())
+    Err(refusal::BUSY.into())
 }
 
 fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
@@ -395,14 +384,14 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
                 && r.created.elapsed().as_secs() < 600
                 && digest(&r.plan) == req.revision
         })
-        .ok_or("Review expired or changed")?;
+        .ok_or(refusal::REVIEW_EXPIRED)?;
     let mut db = State::read()?;
     let plan = &item.plan;
     let old = db.apps.get(&plan.id);
     if old.map_or("", |r| &r.revision) != plan.previous
         || storage::allocate(&db, &plan.id, &plan.stack)? != plan.users
     {
-        return Err("App state changed. Review again.".into());
+        return Err(refusal::STATE_CHANGED.into());
     }
     check_ports(&plan.id, &plan.stack, &db)?;
     let old_mounts = old
@@ -506,7 +495,7 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
     Ok(json!({"id":id}))
 }
 pub fn request(actor: &str, session: &str, raw: &str) -> Result<Value> {
-    answer(actor, session, raw).map_err(status::refusal)
+    answer(actor, session, raw).map_err(refusal)
 }
 fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
     let req: Request = serde_json::from_str(raw).map_err(|_| "Invalid custom app fields")?;

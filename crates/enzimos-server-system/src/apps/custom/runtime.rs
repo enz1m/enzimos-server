@@ -1,5 +1,6 @@
 //! Docker owns no restart policy. The supervisor admits each immutable
 //! container under the authority lock, including after daemon restarts.
+use super::status::refusal;
 use super::{
     Guard, Record, Result, State, StateFiles, custom, digest, lan, lock, registry, storage,
     validate,
@@ -231,7 +232,7 @@ pub(super) fn admit(g: &Guard, r: &Record) -> Result<()> {
     ) || digest(&r.plan) != r.revision
         || !crate::update::automation_ready()
     {
-        return Err("Boot confirmation or app approval required".into());
+        return Err(refusal::APPROVAL.into());
     }
     Ok(())
 }

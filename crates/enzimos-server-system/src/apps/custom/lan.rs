@@ -1,3 +1,4 @@
+use super::status::refusal;
 use super::{Result, State, engine};
 use crate::network;
 use enzimos_server_apps::custom::Lan;
@@ -28,13 +29,13 @@ fn subnet(local: &str, ip: Ipv4Addr, router: Ipv4Addr) -> Result<String> {
         v & mask == net && v != net && v != net | !mask
     };
     if !valid(ip) || !valid(router) || ip == host || ip == router || !host.is_private() {
-        return Err("Use an unused host address on this LAN".into());
+        return Err(refusal::ADDRESS_RANGE.into());
     }
     Ok(format!("{}/{bits}", Ipv4Addr::from(net)))
 }
 pub(super) fn resolve(lan: &Lan, db: &State, id: &str) -> Result<Parent> {
     if !network::confirmed_lan().map_err(|_| "Network unavailable")? {
-        return Err("Configure and confirm the managed LAN bridge first".into());
+        return Err(refusal::BRIDGE_MISSING.into());
     }
     let links = network::interfaces();
     let parent = links
@@ -46,7 +47,7 @@ pub(super) fn resolve(lan: &Lan, db: &State, id: &str) -> Result<Parent> {
                 && i.managed
                 && !i.ports.is_empty()
         })
-        .ok_or("Select an active managed LAN bridge")?;
+        .ok_or(refusal::BRIDGE_INACTIVE)?;
     let uuid = parent
         .profile
         .as_ref()
@@ -90,7 +91,7 @@ pub(super) fn resolve(lan: &Lan, db: &State, id: &str) -> Result<Parent> {
                     .is_some_and(|l| l.address == lan.address)
         })
     {
-        return Err("Address already reserved".into());
+        return Err(refusal::ADDRESS_RESERVED.into());
     }
     let mut members = parent.ports.clone();
     for p in &parent.ports {
@@ -99,7 +100,7 @@ pub(super) fn resolve(lan: &Lan, db: &State, id: &str) -> Result<Parent> {
             .find(|i| &i.name == p)
             .ok_or("Missing bridge port")?;
         if !matches!(link.kind.as_str(), "ethernet" | "bond") {
-            return Err("Unsupported LAN bridge port".into());
+            return Err(refusal::BRIDGE_PORT.into());
         }
         members.extend(link.ports.clone());
     }
@@ -132,7 +133,7 @@ pub(super) fn probe(l: &Lan) -> Result<()> {
     if !checked.is_ok_and(|r| {
         r.status.success() && String::from_utf8_lossy(&r.stdout).contains("Sent 3 probes")
     }) {
-        return Err("Address conflict or inconclusive LAN probe".into());
+        return Err(refusal::ADDRESS_CONFLICT.into());
     }
     Ok(())
 }

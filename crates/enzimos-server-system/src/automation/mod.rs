@@ -5,6 +5,7 @@ mod runner;
 pub mod scripts;
 pub mod terminal;
 
+pub(crate) use grants::{ACCESS_OFF, WRONG_CODE};
 use authority::{DIR, Guard};
 use scripts::{Draft, Library, Mode};
 use serde::Deserialize;

@@ -22,6 +22,9 @@ pub(super) fn cancel(session: &str) {
         .unwrap()
         .retain(|_, (_, d)| d.session != session);
 }
+pub(crate) const ACCESS_OFF: &str = "Full access is off";
+pub(crate) const WRONG_CODE: &str = "Review again and use a fresh root authenticator code";
+
 pub(super) fn check(
     g: &mut Guard,
     r: &Request,
@@ -30,7 +33,7 @@ pub(super) fn check(
     revision: String,
 ) -> io::Result<Option<String>> {
     if !g.state.enabled() {
-        return Err(io::Error::other("Full access is off"));
+        return Err(io::Error::other(ACCESS_OFF));
     }
     let decision = Decision {
         actor: actor.into(),
@@ -53,9 +56,7 @@ pub(super) fn check(
         .remove(&r.challenge)
         .is_some_and(|(_, approved)| decision == approved);
     if !valid || !g.approve(&r.code, now())? {
-        return Err(io::Error::other(
-            "Review again and use a fresh root authenticator code",
-        ));
+        return Err(io::Error::other(WRONG_CODE));
     }
     Ok(None)
 }

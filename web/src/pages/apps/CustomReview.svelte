@@ -163,12 +163,12 @@
     {/if}
 
     {#if plan.full}
-      <TextField label={t("ui-custom-apps-root-authenticator-code")} inputmode="numeric" autocomplete="one-time-code" bind:value={code} error={codeError} />
+      <TextField label={t("ui-custom-apps-root-authenticator-code")} inputmode="numeric" autocomplete="one-time-code" autofocus bind:value={code} error={codeError} />
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>
   {#snippet actions()}
-    <Button disabled={busy} onclick={onback}>{t(task.kind === "review" ? "ui-certificate-cancel" : "ui-custom-apps-back")}</Button>
+    <Button autofocus={!plan.full} disabled={busy} onclick={onback}>{t(task.kind === "review" ? "ui-certificate-cancel" : "ui-custom-apps-back")}</Button>
     <Button variant="primary" disabled={busy || (plan.full && !/^\d{6}$/.test(code.trim()))} onclick={start}>{t(plan.full ? "custom-review-full-button" : `custom-review-${kind}-button`)}</Button>
   {/snippet}
 </Dialog>

@@ -1,5 +1,6 @@
 //! Anonymous distribution API. We download exact blobs ourselves so the
 //! engine never resolves a mutable tag or forwards credentials on a redirect.
+use super::status::refusal;
 use enzimos_server_apps::custom::{Image, reference, sha};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -74,7 +75,7 @@ impl Client {
                 url::Host::Domain(domain) => choose_address(
                     (domain, 443)
                         .to_socket_addrs()
-                        .map_err(|_| "Registry unavailable")?
+                        .map_err(|_| refusal::REGISTRY)?
                         .map(|s| s.ip()),
                 )?,
             };
@@ -127,12 +128,10 @@ impl Client {
                 .take()
                 .unwrap()
                 .write_all(cfg.as_bytes())
-                .map_err(|_| "Request failed")?;
-            let out = child
-                .wait_with_output()
-                .map_err(|_| "Registry read failed")?;
+                .map_err(|_| refusal::REQUEST)?;
+            let out = child.wait_with_output().map_err(|_| refusal::READ)?;
             if !out.status.success() {
-                return Err("Registry download failed or exceeded its limit".into());
+                return Err(refusal::DOWNLOAD.into());
             }
             let headers =
                 std::str::from_utf8(&out.stdout).map_err(|_| "Invalid registry response")?;
@@ -148,7 +147,7 @@ impl Client {
                 {
                     let challenge = header(headers, "www-authenticate")
                         .and_then(|h| h.strip_prefix("Bearer "))
-                        .ok_or("Only public images are supported")?;
+                        .ok_or(refusal::NOT_PUBLIC)?;
                     let field = |key: &str| {
                         challenge
                             .split(',')
@@ -171,20 +170,20 @@ impl Client {
                                 && v.bytes()
                                     .all(|b| b.is_ascii_alphanumeric() || b"_-+./=".contains(&b))
                         })
-                        .ok_or("Registry token unavailable")?;
+                        .ok_or(refusal::TOKEN)?;
                     self.token = Some((host, bearer.into()));
                 }
-                _ => return Err("Public image or requested platform unavailable".into()),
+                _ => return Err(refusal::IMAGE_UNAVAILABLE.into()),
             }
         }
-        Err("Too many registry redirects".into())
+        Err(refusal::REDIRECTS.into())
     }
     fn fetch(&mut self, kind: &str, id: &str, path: &Path, max: u64) -> Result<()> {
         let url = Url::parse(&format!(
             "https://{}/v2/{}/{kind}/{id}",
             self.host, self.repo
         ))
-        .map_err(|_| "Invalid image reference")?;
+        .map_err(|_| refusal::IMAGE_INVALID)?;
         let scope = match kind {
             "blobs" if sha(id) => Request::Blob,
             "manifests" => Request::Manifest,
@@ -196,7 +195,7 @@ impl Client {
             let mut digest = Sha256::new();
             io::copy(&mut f, &mut digest).map_err(|_| "Cannot read image")?;
             if format!("sha256:{:x}", digest.finalize()) != id {
-                return Err("Image digest mismatch".into());
+                return Err(refusal::DIGEST.into());
             }
         }
         Ok(())
@@ -247,7 +246,7 @@ pub(super) fn resolve(raw: &str) -> Result<Image> {
         let selected = list
             .iter()
             .find(|m| m["platform"]["os"] == "linux" && m["platform"]["architecture"] == "amd64")
-            .ok_or("No linux/amd64 image")?;
+            .ok_or(refusal::NO_PLATFORM)?;
         let id = digest(selected)?;
         c.fetch("manifests", &id, &p, 4194304)?;
         id
@@ -259,7 +258,7 @@ pub(super) fn resolve(raw: &str) -> Result<Image> {
     c.fetch("blobs", &config, &p, 4194304)?;
     let data = json_file(&p)?;
     if data["os"] != "linux" || data["architecture"] != "amd64" {
-        return Err("Only linux/amd64 images are supported".into());
+        return Err(refusal::WRONG_PLATFORM.into());
     }
     let defaults = &data["config"];
     let env = strings(&defaults["Env"])?
@@ -308,7 +307,7 @@ pub(super) fn load(image: &Image, workspace: &Path) -> Result<()> {
         let size = layer["size"]
             .as_u64()
             .filter(|n| *n > 0 && *n <= remaining)
-            .ok_or("Image exceeds 8 GiB")?;
+            .ok_or(refusal::TOO_BIG)?;
         remaining -= size;
         let name = format!("{}.tar", &id[7..]);
         c.fetch("blobs", &id, &dir.join(&name), size)?;
