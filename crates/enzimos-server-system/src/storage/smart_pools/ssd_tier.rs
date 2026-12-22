@@ -2868,6 +2868,45 @@ fn verify_live_mirror(
     Ok(existing_auth)
 }
 
+/// Compares both sides of a healthy mirror and reads every file block. md
+/// alone would only read the SSD side.
+pub(super) fn check_fast_mirror(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    let healthy = || {
+        verify_live_mirror(pool, fm, "", journal)?.map_or(Ok(()), |_| {
+            Err(invalid(
+                "not checked, one side of the Fast mirror is missing",
+            ))
+        })
+    };
+    healthy()?;
+    let md = std::fs::canonicalize(fast_mirror_md_path(pool, &fm.home_id)).map_err(unavailable)?;
+    let kname = md
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| unavailable("invalid FastMirror md device"))?;
+    let proof = super::parity::observe_md_check(kname)?;
+    require(
+        proof.mismatch_cnt == 0,
+        &format!(
+            "the SSD and HDD copies differ in {} sectors",
+            proof.mismatch_cnt
+        ),
+    )?;
+    super::parity::verify_scrub_completion(&proof)?;
+    let dir = fast_mirror_mount_path(pool, &fm.home_id);
+    super::linux::command("btrfs", &["scrub", "start", "-B", "-r", &dir])?;
+    let status = super::linux::command("btrfs", &["scrub", "status", &dir])?;
+    require(
+        super::linux::clean_scrub(&status),
+        "the Fast mirror check found damaged files",
+    )?;
+    healthy()
+}
+
 pub(super) fn validate_cache_for_smb(
     pool: &str,
     ca: &CacheAttachmentRecord,

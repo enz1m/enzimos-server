@@ -210,6 +210,8 @@ pub struct Store {
     #[cfg(test)]
     pub(super) stop: Option<&'static str>,
     installation: String,
+    /// Areas a check already scrubbed without holding the store.
+    pub(super) scrubbed: std::collections::BTreeSet<String>,
 }
 
 /// Immutable cached pool snapshot for strictly zero-probe preview queries (R8).
@@ -458,6 +460,7 @@ impl Store {
             #[cfg(test)]
             stop: None,
             installation,
+            scrubbed: Default::default(),
         })
     }
 

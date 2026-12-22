@@ -628,9 +628,7 @@ impl Provider for Linux {
                 let paths = super::topology::scrub_paths(j, area)?;
                 require(!paths.is_empty(), "no verified scrub target")?;
                 for path in paths {
-                    command("btrfs", &["scrub", "start", "-B", &path])?;
-                    let status = command("btrfs", &["scrub", "status", &path])?;
-                    require(clean_scrub(&status), "scrub incomplete or reported errors")?;
+                    scrub(&path)?;
                 }
                 self.scrubbed.insert(area.clone());
             }
@@ -688,6 +686,12 @@ impl Provider for Linux {
     }
 }
 
+pub(super) fn scrub(path: &str) -> Result<()> {
+    command("btrfs", &["scrub", "start", "-B", path])?;
+    let status = command("btrfs", &["scrub", "status", path])?;
+    require(clean_scrub(&status), "scrub incomplete or reported errors")
+}
+
 pub(super) fn clean_scrub(text: &str) -> bool {
     let values = |key: &str| {
         text.lines()
@@ -696,7 +700,15 @@ pub(super) fn clean_scrub(text: &str) -> bool {
             .map(|(_, v)| v.trim().to_owned())
             .collect::<Vec<_>>()
     };
-    values("Status") == ["finished"] && values("Error summary") == ["no errors found"]
+    let [errors] = &values("Error summary")[..] else {
+        return false;
+    };
+    // btrfs writes its spare superblocks without a barrier, so a power cut can
+    // leave them one commit behind. Its next commit rewrites them.
+    let only_spares = errors
+        .strip_prefix("super=")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    values("Status") == ["finished"] && (errors == "no errors found" || only_spares)
 }
 
 impl Store {
@@ -867,7 +879,7 @@ impl Store {
         let mut provider = Linux {
             fingerprints,
             erased: Default::default(),
-            scrubbed: BTreeSet::new(),
+            scrubbed: std::mem::take(&mut self.scrubbed),
         };
         match j.operation {
             SmartOperation::SmartPoolGrow => {
@@ -932,6 +944,10 @@ fn scrub_status_must_be_unambiguous() {
     assert!(clean_scrub(ok));
     assert!(!clean_scrub(&format!("{ok}Status: running")));
     assert!(!clean_scrub("Status: finished\nError summary: csum=1"));
+    assert!(clean_scrub("Status: finished\nError summary: super=2"));
+    assert!(!clean_scrub(
+        "Status: finished\nError summary: super=2 csum=1"
+    ));
 }
 
 #[cfg(test)]

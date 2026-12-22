@@ -1060,17 +1060,46 @@ fn sample_events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
 }
 
 fn events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
+    settled_events(&md_device_path(pool, &set.home_id), || {
+        sample_events(pool, set)
+    })
+}
+
+fn settled_events(md: &str, sample: impl Fn() -> Result<Vec<u64>>) -> Result<Vec<u64>> {
     // The safe-mode delay spans ordinary writes. A pending sample cannot
     // authorize a turn, but carries no evidence of an incident either.
     let start = Instant::now();
+    let mut nudged = false;
     loop {
-        match sample_events(pool, set) {
+        match sample() {
             Err(e) if pending(&e) && start.elapsed() < Duration::from_secs(3) => {
+                if !nudged && start.elapsed() > Duration::from_millis(500) {
+                    nudged = true;
+                    if let Err(e) = expire_safe_mode(md) {
+                        tracing::warn!(md, %e, "md could not be asked to settle");
+                    }
+                }
                 std::thread::sleep(Duration::from_millis(20))
             }
             result => return result,
         }
     }
+}
+
+/// md can miss its safe-mode timer and then calls an idle array active until
+/// the next write. Shortening the delay fires the timer again. md still marks
+/// the array clean only when no write is in flight.
+fn expire_safe_mode(md: &str) -> Result<()> {
+    let real = std::fs::canonicalize(md).map_err(unavailable)?;
+    let name = real
+        .file_name()
+        .ok_or_else(|| invalid("invalid md device name"))?;
+    let path = Path::new("/sys/block")
+        .join(name)
+        .join("md/safe_mode_delay");
+    let delay = std::fs::read_to_string(&path).map_err(unavailable)?;
+    std::fs::write(&path, "0.001").map_err(unavailable)?;
+    std::fs::write(&path, delay.trim()).map_err(unavailable)
 }
 
 fn clean_events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
@@ -1581,6 +1610,14 @@ fn run_verified_md_check(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> 
         .and_then(|n| n.to_str())
         .ok_or_else(|| invalid("invalid md device name"))?
         .to_owned();
+    let proof = observe_md_check(&kname)?;
+    check_source(pool, set, cache)?;
+    verify_running_md_geometry(pool, &md_dev, set, set.members.len(), false)?;
+    Ok(proof)
+}
+
+/// Runs a full md `check` and collects the proof that it covered everything.
+pub(super) fn observe_md_check(kname: &str) -> Result<ScrubProof> {
     let md_sys = format!("/sys/block/{kname}/md");
 
     let mut kmsg = OpenOptions::new()
@@ -1674,7 +1711,7 @@ fn run_verified_md_check(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> 
     let mut last_progress = Instant::now();
 
     loop {
-        drain_kmsg(&mut kmsg, &kname, &mut raw_buf, &mut st)?;
+        drain_kmsg(&mut kmsg, kname, &mut raw_buf, &mut st)?;
         let action = std::fs::read_to_string(format!("{md_sys}/sync_action"))
             .map_err(unavailable)?
             .trim()
@@ -1710,7 +1747,7 @@ fn run_verified_md_check(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> 
     }
 
     // Final log drain after idle before reading counters.
-    drain_kmsg(&mut kmsg, &kname, &mut raw_buf, &mut st)?;
+    drain_kmsg(&mut kmsg, kname, &mut raw_buf, &mut st)?;
     let started = st.started;
     let done_after_start = st.done_after_start;
     let interrupted = st.interrupted;
@@ -1738,9 +1775,6 @@ fn run_verified_md_check(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> 
         .trim()
         .parse::<u64>()
         .map_err(invalid)?;
-
-    check_source(pool, set, cache)?;
-    verify_running_md_geometry(pool, &md_dev, set, set.members.len(), false)?;
 
     Ok(ScrubProof {
         started_after_observer: started,

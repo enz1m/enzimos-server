@@ -114,6 +114,7 @@
   let maintSet = $state<ParitySetStatus | null>(null);
   const recoveryBanners = $derived(
     buildRecoveryBanners({
+      t,
       quarantinedReason: i?.quarantinedReason ?? null,
       parityQuarantinedReason: i?.parityQuarantinedReason ?? null,
       paritySets: i?.paritySetStatus ?? [],
@@ -147,6 +148,7 @@
     operation: string,
     params: Record<string, unknown>,
     onProgress?: (msg: string) => void,
+    limit = 180_000,
   ): Promise<Record<string, unknown> | null> {
     const planned = await api.plan(operation, params);
     if (!planned?.id || !planned?.planSha256) {
@@ -158,7 +160,7 @@
     const opId = planned.id;
     onProgress?.(t("ui-smart-pool-queued"));
     let op = await api.submit(opId, planned.planSha256);
-    const deadline = Date.now() + 180_000;
+    const deadline = Date.now() + limit;
     while (
       op &&
       (op.state === "planned" || op.state === "queued" || op.state === "running") &&
@@ -242,12 +244,24 @@
     poolNotice = t("ui-smart-pool-parity-set-arg1-verified-and-returned-to", {arg1: String(homeId.slice(0, 8))});
     message = poolNotice;
   }
+  async function checkParitySet(homeId: string) {
+    layoutSubmitting = true;
+    poolNotice = "";
+    try {
+      await runReviewedOp("smart-parity-set-scrub", { pool: pool.pool, homeId }, undefined, Infinity);
+      poolNotice = t("smart-parity-check-done");
+    } catch (e) {
+      poolNotice = e instanceof Error ? e.message : String(e);
+    } finally {
+      layoutSubmitting = false;
+    }
+  }
   async function handleBannerAction(b: { actionKind?: string; homeId?: string }) {
     if (b.actionKind === "maintenance" && b.homeId) {
       maintSet = (i?.paritySetStatus ?? []).find((ps) => ps.homeId === b.homeId) ?? null;
       maintOpen = Boolean(maintSet);
-    } else if (b.actionKind === "scrub") {
-      await begin("scrub");
+    } else if (b.actionKind === "parity-check" && b.homeId) {
+      await checkParitySet(b.homeId);
     } else {
       show("rescue");
     }
@@ -852,7 +866,7 @@
           {/if}
         </div>
         {#if b.actionLabel}
-          <Button size="md" onclick={() => handleBannerAction(b)}>{b.actionLabel}</Button>
+          <Button size="md" disabled={layoutSubmitting} onclick={() => handleBannerAction(b)}>{b.actionLabel}</Button>
         {/if}
       </div>
     {/each}
@@ -1359,7 +1373,7 @@
           {/if}
         </div>
         {#if b.actionLabel}
-          <button class="recovery" onclick={() => handleBannerAction(b)}>
+          <button class="recovery" disabled={layoutSubmitting} onclick={() => handleBannerAction(b)}>
             {b.actionLabel}
           </button>
         {/if}

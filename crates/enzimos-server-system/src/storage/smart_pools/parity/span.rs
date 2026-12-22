@@ -19,7 +19,6 @@ use super::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -312,15 +311,9 @@ pub fn sample_tier_events(pool: &str, home_id: &str, tier: &ParityTier) -> Resul
 }
 
 pub fn tier_events(pool: &str, home_id: &str, tier: &ParityTier) -> Result<Vec<u64>> {
-    let start = Instant::now();
-    loop {
-        match sample_tier_events(pool, home_id, tier) {
-            Err(e) if super::pending(&e) && start.elapsed() < Duration::from_secs(3) => {
-                std::thread::sleep(Duration::from_millis(20))
-            }
-            result => return result,
-        }
-    }
+    super::settled_events(&tier_md_path(pool, home_id, tier.tier_index), || {
+        sample_tier_events(pool, home_id, tier)
+    })
 }
 
 pub fn all_extra_tier_events(pool: &str, set: &ParitySet) -> Result<BTreeMap<String, Vec<u64>>> {

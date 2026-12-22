@@ -691,6 +691,7 @@
         {#if kit}<p>Pool ID · {kit.revision.pool} · {kit.members.length} disks. Old grants won’t be restored.</p>
           <TextField label="Type the original pool name" bind:value={typed} />{/if}
       {/if}
+      {#if kind === "scrub" || kind === "schedule"}<p>{t("smart-check-covers")}</p>{/if}
       {#if kind === "schedule"}<TextField
           label="Check every (days)"
           bind:value={days}

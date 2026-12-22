@@ -375,18 +375,21 @@ test("change layout preview reports before/after bytes, ETA, online/offline mode
 test("recovery banners lead with file access, include affected folders, and map internal job kinds", () => {
   assert.equal(formatJobKind("smart-folder-device-change"), "Moving folder files");
   const banners = buildRecoveryBanners({
+    t: (key) => key,
     quarantinedReason: "forced test fault",
     paritySets: [
       { homeId: "h1", state: "frozen", mounted: true, writable: false, nextAction: null, folders: ["archives"] },
       { homeId: "h2", state: "dirtyDegraded", mounted: false, writable: false, nextAction: null, folders: ["backups"] },
-      { homeId: "h3", state: "ready", mounted: true, writable: false, unresolvedScrub: true, nextAction: null },
+      { homeId: "h3", state: "ready", mounted: true, writable: false, unresolvedScrub: true, paused: "uncleanStop", nextAction: null },
     ],
   });
   assert.equal(banners.length, 4);
   assert.ok(banners.some((b) => b.title.includes("Pool paused") && b.detail === "forced test fault"));
   assert.ok(banners.some((b) => b.title.includes("frozen") && b.affectedFolders?.includes("archives")));
   assert.ok(banners.some((b) => b.title.includes("offline pending recovery") && b.body.includes("cannot be opened")));
-  assert.ok(banners.some((b) => b.title.includes("Full disk check required") && b.actionKind === "scrub"));
+  const check = banners.find((b) => b.homeId === "h3");
+  assert.equal(check.actionKind, "parity-check");
+  assert.match(check.body, /paused-uncleanStop/);
 });
 
 test("parity defaults to the free depth and can use space beyond an older set", () => {

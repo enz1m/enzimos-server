@@ -150,6 +150,8 @@ export interface ParitySetStatus {
   mounted: boolean;
   writable: boolean;
   unresolvedScrub?: boolean;
+  /** Why saving waits for a full check. */
+  paused?: "uncleanStop" | "checkInterrupted" | "fault" | "checking" | null;
   rebuilding?: boolean;
   rebuildProgress?: string | null;
   rebuildBytesPerSecond?: number | null;
@@ -166,7 +168,7 @@ export interface RecoveryBanner {
   detail?: string;
   affectedFolders?: string[];
   actionLabel?: string;
-  actionKind?: "scrub" | "maintenance" | "inspect";
+  actionKind?: "parity-check" | "maintenance" | "inspect";
   homeId?: string;
 }
 
@@ -730,6 +732,7 @@ export function computeLocalPreview(input: {
 
 /** Plain-language recovery banners leading with file access & next steps (Design #9 & Row 9 / 14). */
 export function buildRecoveryBanners(opts: {
+  t: (key: string) => string;
   quarantinedReason?: string | null;
   parityQuarantinedReason?: string | null;
   paritySets?: ParitySetStatus[];
@@ -755,6 +758,7 @@ export function buildRecoveryBanners(opts: {
       actionKind: "inspect",
     });
   }
+  const t = opts.t;
   for (const ps of opts.paritySets ?? []) {
     const folders = ps.folders ?? [];
     if (ps.state === "frozen") {
@@ -777,14 +781,22 @@ export function buildRecoveryBanners(opts: {
         actionKind: "maintenance",
         homeId: ps.homeId,
       });
+    } else if (ps.unresolvedScrub && ps.paused === "checking") {
+      banners.push({
+        tone: "info",
+        title: t("smart-parity-checking"),
+        body: t("smart-parity-checking-body"),
+        affectedFolders: folders,
+        homeId: ps.homeId,
+      });
     } else if (ps.unresolvedScrub) {
       banners.push({
         tone: "warning",
-        title: "Full disk check required before saving resumes",
-        body: "You can open these files, but saving is paused because the previous check did not finish. Start a fresh full disk check to restore saving.",
+        title: t("smart-parity-paused"),
+        body: `${t(`smart-parity-paused-${ps.paused ?? "unknown"}`)} ${t("smart-parity-paused-next")}`,
         affectedFolders: folders,
-        actionLabel: "Start disk check",
-        actionKind: "scrub",
+        actionLabel: t("smart-parity-check-start"),
+        actionKind: "parity-check",
         homeId: ps.homeId,
       });
     } else if (!ps.mounted && ps.state === "ready") {

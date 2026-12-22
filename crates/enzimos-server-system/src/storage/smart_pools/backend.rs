@@ -2294,7 +2294,10 @@ impl Operation {
                 )?;
             }
             "smart-pool-scrub" => {
-                s.schedule_scrub(&base, &layout, &digest)?;
+                drop(s);
+                drop(priority);
+                let checked = super::pool_check::check_pool(&self.mount, id, &digest)?;
+                return Ok(json!({"pool": id, "checked": checked}));
             }
             "smart-pool-destroy" => {
                 s.schedule_destroy(&base, &layout, &digest, &layout.name)?;
@@ -4650,174 +4653,13 @@ impl Operation {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
                 let home_id = params["homeId"]
                     .as_str()
-                    .ok_or_else(|| invalid("missing homeId"))?
-                    .to_owned();
-                let set = layout
-                    .parity_sets
-                    .iter()
-                    .find(|ps| ps.home_id == home_id)
-                    .ok_or_else(|| invalid("unknown parity set"))?
-                    .clone();
-                // Blocker D: check parity admission BEFORE starting scrub!
-                s.check_parity_admitted(id, &home_id)?;
-                // Capture the post-retirement tip without disrupting sibling writers.
-                if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &set.fs_uuid) {
-                    require(c.close_admission()?, "parity writer still executing")?;
-                    super::readiness::stop_area_folders(id, &set.fs_uuid)?;
-                    c.retire(&mut s)?;
-                }
-                let scrub_base = s
-                    .history(id)?
-                    .tip()
-                    .cloned()
-                    .ok_or_else(|| invalid("missing pool tip before parity scrub"))?;
-                // R4/R5: persist unresolved scrub marker BEFORE starting so any crash/interruption
-                // retains the fence across restart until a verified clean scrub completes.
-                let cache = layout
-                    .cache_attachments
-                    .iter()
-                    .find(|ca| ca.home_id == home_id);
-                let journal = super::journal::Journal::pin(self.mount.clone(), false)?;
-                let generation = super::parity::session::begin(&journal, id, &set)?;
-                let wait_dur = std::time::Duration::from_secs(5);
-                // Release Store lock before long md check + btrfs scrub while holding `_lease` (#11, R6).
+                    .ok_or_else(|| invalid("missing homeId"))?;
                 drop(s);
                 drop(priority);
-
-                let md_res = super::parity::session::check(id, &set, cache);
-                let mut damage_reason: Option<String> = None;
-                let mut incomplete_reason: Option<String> = None;
-                let mismatch_cnt: u64;
-                match md_res {
-                    Ok(proof) => {
-                        mismatch_cnt = proof.mismatch_cnt;
-                        if proof.mismatch_cnt > 0 {
-                            damage_reason = Some(format!(
-                                "md parity check reported {} mismatched sectors",
-                                proof.mismatch_cnt
-                            ));
-                        } else if proof.degraded_during_check {
-                            damage_reason =
-                                Some("md array became degraded during parity check".into());
-                        } else if let Err(e) = super::parity::verify_scrub_completion(&proof) {
-                            // R4: incomplete/interrupted/stalled/gap-affected scrub MUST NEVER return clean!
-                            incomplete_reason = Some(format!(
-                                "{e} (started={}, done={}, interrupted={}, log_gap={}, idle={}, last_action={})",
-                                proof.started_after_observer,
-                                proof.done_after_start,
-                                proof.interrupted_line_seen,
-                                proof.log_gap_detected,
-                                proof.drained_idle,
-                                proof.last_sync_action
-                            ));
-                        }
-                    }
-                    Err(e) => {
-                        // Blocker C & R5: never discard withdrawal errors; verify ro/unmounted before failing.
-                        super::parity::session::fence(&journal, id, &set)?;
-                        return Err(e);
-                    }
-                }
-                if damage_reason.is_none() && incomplete_reason.is_none() {
-                    super::pause("parity-after-md-proof");
-                    let dir = super::parity::mount_path(id, &home_id);
-                    let scrub_args = ["scrub", "start", "-B", "-r", &dir];
-                    if let Err(e) = super::parity::check_source(id, &set, cache)
-                        .and_then(|()| super::linux::command("btrfs", &scrub_args).map(|_| ()))
-                    {
-                        damage_reason = Some(format!("btrfs scrub failed: {e}"));
-                    } else {
-                        match super::linux::command("btrfs", &["scrub", "status", &dir]) {
-                            Ok(status) => {
-                                if !super::linux::clean_scrub(&status) {
-                                    damage_reason =
-                                        Some("parity set btrfs scrub found errors".into());
-                                }
-                            }
-                            Err(e) => {
-                                damage_reason = Some(format!("btrfs scrub status unreadable: {e}"));
-                            }
-                        }
-                    }
-                }
-                if let Some(reason) = damage_reason {
-                    // R5: verify mount is RO/unmounted AND durably persist Frozen without suppressing errors.
-                    super::parity::session::fence(&journal, id, &set)?;
-                    let mut st = Store::open_wait(self.mount.clone(), wait_dur)?;
-                    let cur_layout = st.verified_layout(id)?;
-                    let cur_h = st.history(id)?;
-                    let cur_tip = cur_h
-                        .tip()
-                        .cloned()
-                        .ok_or_else(|| invalid("missing pool head while freezing parity set"))?;
-                    let mut frozen = (*cur_layout).clone();
-                    if let Some(ps) = frozen
-                        .parity_sets
-                        .iter_mut()
-                        .find(|ps| ps.home_id == home_id)
-                    {
-                        ps.state = super::records::ParitySetState::Frozen;
-                    }
-                    let disks = frozen
-                        .members
-                        .iter()
-                        .cloned()
-                        .map(RecordDisk::open)
-                        .collect::<Result<Vec<_>>>()?;
-                    st.commit(
-                        id,
-                        Some(&cur_tip),
-                        enzimos_server_protocol::SmartOperation::SmartPoolScrub,
-                        &digest,
-                        &frozen,
-                        &disks,
-                    )?;
-                    return Err(invalid(format!(
-                        "parity set damage detected ({reason}); set frozen read-only"
-                    )));
-                }
-                if let Some(reason) = incomplete_reason {
-                    // R4/R5: retain unresolved scrub marker and withdraw writable mount.
-                    super::parity::session::fence(&journal, id, &set)?;
-                    return Err(invalid(format!(
-                        "parity set scrub incomplete ({reason}); writable mount withdrawn"
-                    )));
-                }
-                let finalize_res: Result<()> = (|| {
-                    let st = Store::open_wait(self.mount.clone(), wait_dur)?;
-                    // Blocker D: re-check parity admission under Store BEFORE remounting rw!
-                    st.check_parity_admitted(id, &home_id)?;
-                    require(
-                        st.history(id)?.tip() == Some(&scrub_base),
-                        "pool revision changed during parity scrub; refusing rw return",
-                    )?;
-                    let cur_layout = st.verified_layout(id)?;
-                    let cur_set = cur_layout
-                        .parity_sets
-                        .iter()
-                        .find(|ps| {
-                            ps.home_id == home_id
-                                && ps.state == super::records::ParitySetState::Ready
-                        })
-                        .ok_or_else(|| {
-                            invalid("parity set no longer Ready during scrub finalization")
-                        })?;
-                    require(
-                        cur_set == &set,
-                        "parity set definition changed during scrub; refusing rw return",
-                    )?;
-                    st.check_loss(id)?;
-                    super::parity::session::finish(&st.journal, id, &set, generation, cache, || {
-                        super::parity::restore(id, &set)?;
-                        Ok(())
-                    })
-                })();
-                if let Err(e) = finalize_res {
-                    super::parity::session::fence(&journal, id, &set)?;
-                    return Err(e);
-                }
+                let mismatch_cnt =
+                    super::pool_check::check_parity_set(&self.mount, id, home_id, &digest)?;
                 return Ok(
-                    json!({"pool": id, "homeId": set.home_id, "mismatchCnt": mismatch_cnt, "scrubClean": true}),
+                    json!({"pool": id, "homeId": home_id, "mismatchCnt": mismatch_cnt, "scrubClean": true}),
                 );
             }
             "smart-pool-calibrate-disks" => {
@@ -5850,6 +5692,7 @@ fn inventory(
             "state": ps.state,
             "mounted": is_mounted,
             "unresolvedScrub": unresolved_scrub,
+            "paused": super::parity::session::paused(id, &ps.home_id).filter(|_| unresolved_scrub),
             "writable": is_rw && !unresolved_scrub && ps.state == super::records::ParitySetState::Ready,
             "nextAction": next_action,
             "folders": parity_folders,

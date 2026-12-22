@@ -142,6 +142,8 @@ enum Change {
     Survivors(String, Box<Revision>, Vec<String>),
     LostFast(String),
     Defer(String, i64),
+    /// A check failed before its job could start.
+    Missed(i64),
     StopRemoval(String),
     AbortTransfer(String),
 }
@@ -241,6 +243,11 @@ impl Log {
             )?;
             self.days = days;
             self.anchor = now;
+            return Ok(());
+        }
+        if let Change::Missed(now) = event {
+            require(self.active.is_none() && now > 0, "invalid scrub time")?;
+            self.scrub_failed(now);
             return Ok(());
         }
         if let Change::Survivors(id, revision, keep) = event {
@@ -362,9 +369,7 @@ impl Log {
                     ) =>
             {
                 if j.operation == SmartOperation::SmartPoolScrub {
-                    self.scrub_revision = None;
-                    self.failed_scrub = Some(now);
-                    self.anchor = now;
+                    self.scrub_failed(now);
                 }
                 // Purge is idempotent. The retained record stays due until
                 // a fresh job observes deletion, syncs and commits it.
@@ -744,7 +749,6 @@ impl Store {
         review: &str,
     ) -> Result<Job> {
         verify_layout(base, layout)?;
-        require(!layout.areas.is_empty(), "no areas")?;
         self.begin_job(
             base,
             layout,
@@ -758,6 +762,14 @@ impl Store {
                 })
                 .collect(),
         )
+    }
+
+    pub(super) fn scrub_missed(&self, pool: &str, now: i64) -> Result<()> {
+        let mut log = self.job_log(pool)?;
+        if log.active.is_some() {
+            return Ok(());
+        }
+        self.record_job(pool, &mut log, Change::Missed(now))
     }
 
     pub fn run_scrub(&mut self, job: &Job, provider: &mut impl Provider) -> Result<()> {
@@ -840,6 +852,12 @@ impl Store {
 }
 
 impl Log {
+    fn scrub_failed(&mut self, now: i64) {
+        self.scrub_revision = None;
+        self.failed_scrub = Some(now);
+        self.anchor = now;
+    }
+
     fn due(&self) -> Option<i64> {
         (self.days > 0).then(|| self.anchor.saturating_add(i64::from(self.days) * 86400))
     }
@@ -858,17 +876,29 @@ impl Store {
         let mut log = self.job_log(pool)?;
         self.record_job(pool, &mut log, Change::Schedule(days, now))
     }
-    pub fn maintenance(&mut self, now: i64) -> Result<()> {
-        let mut failure = None;
+    /// Returns the pools that are due for a check, and whether the other
+    /// maintenance went through.
+    pub fn maintenance(&mut self, now: i64) -> Result<(Vec<String>, Result<()>)> {
+        let mut due = Vec::new();
+        let mut result = Ok(());
         for id in self.enrolled_pools()? {
-            if let Err(e) = self.tick(&id, now) {
-                tracing::warn!(%id,%e,"pool maintenance deferred");
-                failure = Some(e);
+            // A change under a running check would leave saving paused.
+            if super::pool_busy(&id) {
+                continue;
+            }
+            match self.tick(&id, now) {
+                Ok(true) => due.push(id),
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!(%id,%e,"pool maintenance deferred");
+                    result = Err(e);
+                }
             }
         }
-        failure.map_or(Ok(()), Err)
+        Ok((due, result))
     }
-    fn tick(&mut self, id: &str, now: i64) -> Result<()> {
+    /// Whether a check is due.
+    fn tick(&mut self, id: &str, now: i64) -> Result<bool> {
         let log = self.job_log(id)?;
         if let Some(j) = log.active {
             if matches!(
@@ -877,11 +907,11 @@ impl Store {
             ) {
                 self.resume_linux(id)?;
             }
-            return Ok(());
+            return Ok(false);
         }
         let h = self.history(id)?;
         if h.destroyed || !h.settled() || h.tip().is_none() {
-            return Ok(());
+            return Ok(false);
         }
         let layout = self.verified_layout(id)?;
         if layout.writers_active.is_some() {
@@ -893,7 +923,7 @@ impl Store {
             {
                 tracing::warn!(pool = id, "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.");
             }
-            return Ok(());
+            return Ok(false);
         }
         super::activation::writable(id, &layout)?;
         let base = h.tip().ok_or_else(|| invalid("missing head"))?;
@@ -907,14 +937,14 @@ impl Store {
                 super::folders::steps("smart-folder-purge-deleted", &layout, &p, now)?;
             self.begin_job(base, &layout, op, &digest(&encode(f)?), steps)?;
         } else if log.due().is_some_and(|t| t <= now) {
-            self.schedule_scrub(base, &layout, &digest(&encode(base)?))?;
+            return Ok(true);
         } else {
             if self.recent_scan(base, now).is_none() {
                 self.scan(base, &layout, now)?;
             }
-            return Ok(());
+            return Ok(false);
         }
-        self.resume_linux(id)
+        self.resume_linux(id).map(|()| false)
     }
 }
 #[test]

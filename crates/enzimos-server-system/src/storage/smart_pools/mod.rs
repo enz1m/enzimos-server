@@ -27,6 +27,7 @@ pub mod parity;
 mod parity_capacity;
 pub mod placement;
 pub mod policy;
+pub mod pool_check;
 pub mod preview;
 pub mod provision;
 pub mod readiness;

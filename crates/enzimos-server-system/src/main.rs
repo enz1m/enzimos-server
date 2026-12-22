@@ -558,8 +558,10 @@ async fn main() -> ExitCode {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 let mount = mount.clone();
                 let result = tokio::task::spawn_blocking(move || {
-                    enzimos_server_system::storage::smart_pools::Store::open(mount)?
-                        .maintenance(enzimos_server_system::storage::now())
+                    enzimos_server_system::storage::smart_pools::pool_check::maintain(
+                        &mount,
+                        enzimos_server_system::storage::now(),
+                    )
                 })
                 .await;
                 if !matches!(result, Ok(Ok(()))) {

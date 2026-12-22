@@ -15,6 +15,22 @@ struct Session {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     tier_events: BTreeMap<String, Vec<u64>>,
     clean: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    paused: Option<Pause>,
+}
+
+/// Why saving needs a full check first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(in super::super) enum Pause {
+    /// The server stopped without closing the set.
+    UncleanStop,
+    /// A check started and did not finish.
+    CheckInterrupted,
+    /// A problem showed up while the set was in use.
+    Fault,
+    /// A check is running now. Never stored.
+    Checking,
 }
 
 impl Session {
@@ -45,6 +61,8 @@ struct State {
     monitoring: bool,
     retry_incident: bool,
     retry_withdrawal: bool,
+    paused: Option<Pause>,
+    running: bool,
 }
 
 type Homes = BTreeMap<(String, String), Arc<Mutex<State>>>;
@@ -103,6 +121,7 @@ impl State {
             events: self.events.clone(),
             tier_events: self.tier_events.clone(),
             clean: verified,
+            paused: self.paused.filter(|_| !verified),
         };
         j.replace(&path(pool, &set.home_id), &record)?;
         if verified && !open {
@@ -116,6 +135,9 @@ impl State {
     }
 
     fn invalidate(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+        if self.admitted.is_some() {
+            self.paused = Some(Pause::Fault);
+        }
         self.admitted = None;
         self.monitoring = false;
         let first = self.set.is_none();
@@ -163,6 +185,11 @@ impl State {
             return Ok(false);
         };
         self.generation = record.generation;
+        self.paused = if record.open && record.verified.is_some() {
+            Some(Pause::UncleanStop)
+        } else {
+            record.paused
+        };
         if consumed && closed.as_ref() == Some(&record) && !record.open && record.proves(set) {
             self.events.clone_from(&record.events);
             self.tier_events.clone_from(&record.tier_events);
@@ -200,10 +227,20 @@ pub(in super::super) fn unresolved(j: &Journal, pool: &str, id: &str) -> bool {
 }
 
 pub(in super::super) fn fence(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
-    home(pool, &set.home_id)
-        .lock()
-        .map_err(unavailable)?
-        .incident(j, pool, set)
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    s.running = false;
+    s.incident(j, pool, set)
+}
+
+pub(in super::super) fn paused(pool: &str, id: &str) -> Option<Pause> {
+    let h = home(pool, id);
+    let s = h.lock().ok()?;
+    if s.running {
+        Some(Pause::Checking)
+    } else {
+        s.paused
+    }
 }
 
 pub(in super::super) fn activate(
@@ -372,8 +409,11 @@ pub(in super::super) fn reopen(j: &Journal, pool: &str, set: &ParitySet) -> Resu
 pub(in super::super) fn begin(j: &Journal, pool: &str, set: &ParitySet) -> Result<u64> {
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
+    s.admitted = None;
+    s.paused = Some(Pause::CheckInterrupted);
     s.incident(j, pool, set)?;
     s.monitoring = true;
+    s.running = true;
     Ok(s.generation)
 }
 
@@ -430,6 +470,7 @@ pub(in super::super) fn finish<T>(
                 && s.tier_events == span::all_extra_tier_events(pool, set)?,
             "md events changed during filesystem scrub",
         )?;
+        s.running = false;
         s.write(j, pool, set, true, true)?;
         super::super::pause("parity-before-restore");
         let value = restore()?;
