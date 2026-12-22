@@ -664,16 +664,23 @@ impl Store {
         enabled: &BTreeMap<String, String>,
     ) -> Result<()> {
         super::jobs::verify_layout(revision, layout)?;
-        require(
-            matches!(self.reconcile(&revision.pool)?,super::Assembly::Ready{revision:r,..} if r==*revision),
-            "pool not ready",
-        )?;
-        super::activation::writable(&revision.pool, layout)?;
         let f = layout
             .folders
             .iter()
             .find(|f| f.id == id && f.retained_until.is_none())
             .ok_or_else(|| invalid("folder not live"))?;
+        match self.reconcile(&revision.pool)? {
+            super::Assembly::Ready { revision: r, .. } if r == *revision => {
+                super::activation::writable(&revision.pool, layout)?
+            }
+            // An interrupted relocation closes only the areas it moves.
+            super::Assembly::Fenced(_) => require(
+                self.unmoved(&revision.pool)?
+                    .is_some_and(|(r, _, moving)| r == *revision && !moving.contains(&f.area)),
+                "pool not ready",
+            )?,
+            _ => return Err(invalid("pool not ready")),
+        }
         let mut users = BTreeMap::new();
         for grant in &f.grants {
             let uid = &grant.account_uid;
@@ -1175,8 +1182,30 @@ impl Store {
                 continue;
             }
             let result = (|| -> Result<()> {
-                let super::Assembly::Ready { layout, .. } = self.reconcile(&pool)? else {
-                    return Ok(());
+                let layout = match self.reconcile(&pool)? {
+                    super::Assembly::Ready { layout, .. } => layout,
+                    super::Assembly::Fenced(_) => {
+                        let Some((revision, layout, moving)) = self.unmoved(&pool)? else {
+                            return Ok(());
+                        };
+                        if super::activation::degraded(&layout) {
+                            return Ok(());
+                        }
+                        for f in layout.folders.iter().filter(|f| {
+                            f.retained_until.is_none()
+                                && !f.grants.is_empty()
+                                && !moving.contains(&f.area)
+                        }) {
+                            match self.publish(&revision, &layout, &f.id, enabled) {
+                                Ok(()) => {
+                                    keep.insert(f.id.clone());
+                                }
+                                Err(e) => failure = Some(e),
+                            }
+                        }
+                        return Ok(());
+                    }
+                    _ => return Ok(()),
                 };
                 if super::activation::degraded(&layout) {
                     return Ok(());

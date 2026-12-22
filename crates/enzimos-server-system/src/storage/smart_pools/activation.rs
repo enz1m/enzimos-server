@@ -61,7 +61,22 @@ pub(super) fn lv_path(pool: &str, m: &Member, area: &str) -> String {
     format!("/dev/{}/a{area}", vg(pool, m))
 }
 
+pub(super) struct Super {
+    /// Zero marks the target of a btrfs replace that is still copying.
+    pub(super) devid: u64,
+    pub(super) uuid: String,
+    pub(super) generation: u64,
+}
+
 pub(super) fn super_identity(out: &str, area: &str) -> Result<(u64, String)> {
+    let found = read_super(out, area)?;
+    require(found.devid > 0, "wrong btrfs device")?;
+    Ok((found.devid, found.uuid))
+}
+
+/// Accepts the target of an unfinished replace too. Only the relocation that
+/// recorded that target may use it.
+pub(super) fn read_super(out: &str, area: &str) -> Result<Super> {
     let field = |key: &str| -> Result<&str> {
         let mut matches = out.lines().filter_map(|line| {
             let mut f = line.split_whitespace();
@@ -77,13 +92,16 @@ pub(super) fn super_identity(out: &str, area: &str) -> Result<(u64, String)> {
         require(matches.next().is_none(), "ambiguous superblock")?;
         Ok(value)
     };
-    let id = field("dev_item.devid")?.parse::<u64>().map_err(invalid)?;
     let uuid = field("dev_item.uuid")?;
     require(
-        field("fsid")? == area && id > 0 && super::records::guid(uuid),
+        field("fsid")? == area && super::records::guid(uuid),
         "wrong btrfs device",
     )?;
-    Ok((id, uuid.to_owned()))
+    Ok(Super {
+        devid: field("dev_item.devid")?.parse().map_err(invalid)?,
+        uuid: uuid.to_owned(),
+        generation: field("generation")?.parse().map_err(invalid)?,
+    })
 }
 
 pub(super) struct VerifiedArea {
@@ -380,18 +398,19 @@ impl Store {
                                 job.layout == layout,
                                 "relocation job does not match the decision",
                             )?;
-                            super::readiness::stop_pool(pool)?;
-                            protect_areas(pool)?;
-                            for set in &layout.parity_sets {
-                                super::parity::session::fence(&self.journal, pool, set)?;
+                            let moving = job.moving();
+                            for id in &moving {
+                                super::readiness::stop_area_folders(pool, id)?;
+                                protect(&path(pool, id), id)?;
                             }
                             super::crypto::open_members(&self.journal, pool, &layout.members)?;
                             if job.degraded_repair() {
                                 super::topology::mount_maps(&job, true)?;
                             }
-                            // The old layout cannot authorize a normal mount.
-                            // Only the relocation worker may choose a device map.
-                            return Ok(Vec::new());
+                            // The old layout cannot authorize a normal mount of
+                            // a moving area. Only the relocation worker may
+                            // choose its device map.
+                            return self.activate_unmoved(pool, &layout, &moving);
                         }
                     }
                     Box::new(layout)
@@ -2997,11 +3016,15 @@ mod tests {
     }
     #[test]
     fn superblock_requires_an_exact_unique_binding() {
-        let s = "fsid 00000000-0000-0000-0000-000000000001\ndev_item.uuid 00000000-0000-0000-0000-000000000002\ndev_item.devid 2\n";
+        let s = "fsid 00000000-0000-0000-0000-000000000001\ndev_item.uuid 00000000-0000-0000-0000-000000000002\ndev_item.devid 2\ngeneration 7\n";
         let id = "00000000-0000-0000-0000-000000000001";
         assert_eq!(super_identity(s, id).unwrap().0, 2);
         assert!(super_identity(&s.repeat(2), id).is_err());
         assert!(super_identity(s, "other").is_err());
+        // An unfinished replace target is no ordinary leg.
+        let target = s.replace("devid 2", "devid 0");
+        assert!(super_identity(&target, id).is_err());
+        assert_eq!(read_super(&target, id).unwrap().devid, 0);
     }
     #[test]
     fn device_change_decision_matches_requires_exact_decision_txid_or_direct_child_of_base() {

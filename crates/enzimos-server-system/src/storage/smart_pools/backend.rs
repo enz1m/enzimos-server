@@ -6110,6 +6110,16 @@ fn guidance(v: &Value) -> Value {
     } else {
         action
     };
+    let absent = v["job"]["absent"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let reconnect = format!(
+        "Reconnect the disk with serial number {absent}. No files were deleted, and you can resume once it is back."
+    );
     let (reason, prerequisite, effect) = match action {
         "resume-cache-replace" => (
             "Cache SSD replacement stopped.",
@@ -6213,6 +6223,11 @@ fn guidance(v: &Value) -> Value {
             "Rebuild one disk and check the remaining copies.",
         ),
         "none" => ("", "", ""),
+        "inspect" if !absent.is_empty() => (
+            "A disk went missing during a disk change.",
+            reconnect.as_str(),
+            "The pool waits for the disk. Don't erase or reuse any disk of this pool.",
+        ),
         _ if state == "needsReplay" => (
             "Record replay is incomplete.",
             "Check the storage service at the console with the original disks connected.",
@@ -6330,6 +6345,16 @@ impl Query for Status {
                     value["nextAction"] = json!(action);
                     if action == "adjudicate" {
                         value["decision"] = decision_inventory(&s, &id)?;
+                    }
+                    if action == "inspect"
+                        && !j.moving().is_empty()
+                        && let Some(head) = &h.head
+                    {
+                        value["job"]["absent"] = json!(
+                            head.absent()
+                                .map(|m| m.disk.serial.clone())
+                                .collect::<Vec<_>>()
+                        );
                     }
                 }
                 if state == "needsReplay"

@@ -170,6 +170,35 @@ impl Job {
             SmartOperation::SmartPoolGrow | SmartOperation::SmartFolderCreate
         )
     }
+    /// The areas a relocation changes. Empty for any other job.
+    pub(super) fn moving(&self) -> std::collections::BTreeSet<String> {
+        self.steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Reconfigure { area, .. } => Some(area.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+    /// A replacement goes on without its source: the other copies are read
+    /// instead. An area without copies needs the source until its copy ends.
+    fn outlives<'a>(&self, mut lost: impl Iterator<Item = &'a str>) -> bool {
+        let source = self.steps.iter().find_map(|step| match step {
+            Step::Reconfigure { source, .. } => Some(source.as_str()),
+            _ => None,
+        });
+        self.recoverable()
+            || self.operation == SmartOperation::SmartPoolDiskReplace
+                && lost.all(|id| Some(id) == source)
+                && self.steps.iter().all(|step| {
+                    let Step::Reconfigure { area, .. } = step else {
+                        return true;
+                    };
+                    self.layout.areas.iter().any(|a| {
+                        &a.fs_uuid == area && a.preset != enzimos_server_protocol::SmartPreset::Fast
+                    })
+                })
+    }
     pub(super) fn degraded_repair(&self) -> bool {
         self.steps.iter().any(|step| {
             let Step::Reconfigure { source, .. } = step else {
@@ -255,8 +284,14 @@ impl Log {
                 .active
                 .as_mut()
                 .ok_or_else(|| invalid("missing interrupted job"))?;
+            let lost = j
+                .layout
+                .members
+                .iter()
+                .map(|m| m.records_guid.as_str())
+                .filter(|id| !keep.iter().any(|k| k == id));
             require(
-                j.id == id && j.pool == pool && j.recoverable(),
+                j.id == id && j.pool == pool && j.outlives(lost),
                 "wrong recovery job",
             )?;
             j.follow(*revision, &keep)?;
@@ -423,10 +458,19 @@ impl Store {
             return Ok(());
         };
         let h = self.history(pool)?;
-        if !j.recoverable() || j.base.as_ref() == h.tip() || h.decided_job(&j) {
+        if j.base.as_ref() == h.tip() || h.decided_job(&j) {
             return Ok(());
         }
         let head = h.head.ok_or_else(|| invalid("missing adjudication"))?;
+        let lost = j
+            .layout
+            .members
+            .iter()
+            .filter(|m| !head.required.contains(m))
+            .map(|m| m.records_guid.as_str());
+        if !j.outlives(lost) {
+            return Ok(());
+        }
         let keep = head
             .required
             .iter()
@@ -578,13 +622,14 @@ impl Store {
             )?;
             return Ok("resume");
         }
-        let lost = self.check_loss(&job.pool).is_err()
-            || h.head.as_ref().is_some_and(|head| {
-                head.required
-                    .iter()
-                    .any(|m| !std::path::Path::new(&m.disk.by_id).exists())
-            });
-        if lost && job.recoverable() && (job.base.as_ref() == h.tip() || h.decided_job(job)) {
+        let absent = h.head.iter().flat_map(|head| head.absent());
+        let absent = absent.map(|m| m.records_guid.as_str()).collect::<Vec<_>>();
+        let lost = self.check_loss(&job.pool).is_err() || !absent.is_empty();
+        let undecided = job.base.as_ref() == h.tip();
+        if lost
+            && job.outlives(absent.into_iter())
+            && (undecided || job.recoverable() && h.decided_job(job))
+        {
             return Ok("adjudicate");
         }
         if job.base.as_ref() == h.tip() && h.settled() {

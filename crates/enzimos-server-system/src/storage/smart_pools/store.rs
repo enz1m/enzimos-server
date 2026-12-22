@@ -22,6 +22,14 @@ pub(super) struct Decision {
     pub retired: Vec<Member>,
 }
 
+impl Decision {
+    pub(super) fn absent(&self) -> impl Iterator<Item = &Member> {
+        self.required
+            .iter()
+            .filter(|m| !std::path::Path::new(&m.disk.by_id).exists())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Intent {

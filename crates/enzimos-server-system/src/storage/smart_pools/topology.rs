@@ -3,10 +3,10 @@
 use super::jobs::{Job, Observation, Provider, Step};
 use super::linux::{area_path, command, lvm, member, mounted};
 use super::{
-    Area, Layout, RecordDisk, Result, Store, activation, health, invalid, placement, provision,
-    require, unavailable,
+    Area, Layout, RecordDisk, Result, Revision, Store, activation, health, invalid, placement,
+    provision, require, unavailable,
 };
-use enzimos_server_protocol::{SmartOperation, SmartOperation::*, SmartPreset};
+use enzimos_server_protocol::{SmartArea, SmartOperation, SmartOperation::*, SmartPreset};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -282,19 +282,151 @@ fn projected(a: &Area, source: &str, target: Option<&str>) -> Result<Area> {
     health::profiles(a.preset, next.legs.len())?;
     Ok(next)
 }
-fn present(path: &str, fs: &str, devid: u64) -> Result<Option<String>> {
+fn signature(path: &str, fs: &str) -> Result<Option<activation::Super>> {
     if command("wipefs", &["--noheadings", "--output", "TYPE", path])?
         .trim()
         .is_empty()
     {
         return Ok(None);
     }
-    let (id, uuid) = activation::super_identity(
+    activation::read_super(
         &command("btrfs", &["inspect-internal", "dump-super", path])?,
         fs,
+    )
+    .map(Some)
+}
+fn present(path: &str, fs: &str, devid: u64) -> Result<Option<activation::Super>> {
+    let found = signature(path, fs)?;
+    require(
+        found.as_ref().is_none_or(|s| s.devid == devid),
+        "wrong btrfs devid",
     )?;
-    require(id == devid, "wrong btrfs devid")?;
-    Ok(Some(uuid))
+    Ok(found)
+}
+/// The volume this job recorded as its replacement target.
+enum Target {
+    Blank,
+    /// btrfs gives the target device ID 0 until the copy ends.
+    Copying,
+    Done(activation::Super),
+}
+fn target_state(j: &Job, id: &str, target: &str, devid: u64) -> Result<Target> {
+    let lv = activation::lv_path(&j.pool, member(j, target)?, id);
+    if !std::path::Path::new(&lv)
+        .try_exists()
+        .map_err(unavailable)?
+    {
+        return Ok(Target::Blank);
+    }
+    Ok(match signature(&lv, id)? {
+        None => Target::Blank,
+        Some(s) if s.devid == 0 => Target::Copying,
+        Some(s) => {
+            require(s.devid == devid, "wrong btrfs devid")?;
+            Target::Done(s)
+        }
+    })
+}
+/// btrfs clears the signature of the replaced device just before it commits
+/// the switch. A power cut between the two leaves the old device complete but
+/// unrecognised, so put the signature back. Only the recorded device with an
+/// otherwise intact superblock qualifies.
+fn restore_signature(path: &str, fs: &str, recorded: &super::records::Device) -> Result<bool> {
+    use std::os::unix::fs::FileExt;
+    const SUPER: u64 = 64 << 10;
+    const MAGIC: std::ops::Range<usize> = 0x40..0x48;
+    const DEVICE: usize = 0xc9;
+    let disk = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(unavailable)?;
+    let mut head = [0u8; 0x200];
+    disk.read_exact_at(&mut head, SUPER).map_err(unavailable)?;
+    let hex = |from: usize| -> String {
+        head[from..from + 16]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    if head[MAGIC] != [0; 8]
+        || hex(0x20) != fs.replace('-', "")
+        || head[DEVICE..DEVICE + 8] != recorded.devid.to_le_bytes()
+        || hex(DEVICE + 0x42) != recorded.uuid.replace('-', "")
+    {
+        return Ok(false);
+    }
+    let put = |magic: &[u8]| -> Result<()> {
+        disk.write_all_at(magic, SUPER + MAGIC.start as u64)
+            .and_then(|_| disk.sync_all())
+            .map_err(unavailable)
+    };
+    put(b"_BHRfS_M")?;
+    let whole = command("btrfs", &["inspect-internal", "dump-super", path]).is_ok_and(|text| {
+        text.lines()
+            .any(|l| l.starts_with("csum") && l.contains("[match]"))
+    });
+    if !whole {
+        put(&[0; 8])?;
+    }
+    Ok(whole)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Replace {
+    Idle,
+    Running,
+    /// Recorded in the filesystem, but btrfs is not copying.
+    Suspended,
+}
+fn replace_status(text: &str) -> Replace {
+    let text = text.trim();
+    if text.contains("suspended on") {
+        Replace::Suspended
+    } else if text.contains("% done") {
+        Replace::Running
+    } else {
+        Replace::Idle
+    }
+}
+fn replace_state(root: &str) -> Result<Replace> {
+    Ok(replace_status(&command(
+        "btrfs",
+        &["replace", "status", "-1", root],
+    )?))
+}
+/// A writable mount makes btrfs carry on with an interrupted replace by
+/// itself. Without its target it can only be cancelled and started again.
+fn settle_replace(root: &str) -> Result<()> {
+    loop {
+        match replace_state(root)? {
+            Replace::Idle => return Ok(()),
+            Replace::Running => std::thread::sleep(std::time::Duration::from_secs(1)),
+            Replace::Suspended => {
+                command("btrfs", &["replace", "cancel", root])?;
+            }
+        }
+    }
+}
+#[test]
+fn replace_status_tells_a_running_copy_from_one_that_stopped() {
+    for (text, want) in [
+        ("Never started\n", Replace::Idle),
+        (
+            "33.1% done, 0 write errs, 0 uncorr. read errs\n",
+            Replace::Running,
+        ),
+        (
+            "Started on 1.Jan 10:00:00, suspended on 1.Jan 10:00:09 at 33.1%, 0 write errs, 0 uncorr. read errs\n",
+            Replace::Suspended,
+        ),
+        (
+            "Started on 1.Jan 10:00:00, finished on 1.Jan 10:01:09, 0 write errs, 0 uncorr. read errs\n",
+            Replace::Idle,
+        ),
+    ] {
+        assert_eq!(replace_status(text), want, "{text}");
+    }
 }
 fn matching(j: &Job, a: &Area, root: &str) -> Result<bool> {
     let missing = missing_ids(j, a);
@@ -368,22 +500,14 @@ fn outcome(j: &Job, a: &Area, source: &str, target: Option<&str>) -> Result<Opti
         return Ok(None);
     }
     if let Some(t) = target {
-        let m = member(j, t)?;
-        let lv = activation::lv_path(&j.pool, m, &a.fs_uuid);
-        if !std::path::Path::new(&lv)
-            .try_exists()
-            .map_err(unavailable)?
-        {
-            return Ok(None);
-        }
         let d = next
             .devices
             .get_mut(t)
             .ok_or_else(|| invalid("no target"))?;
-        let Some(uuid) = present(&lv, &a.fs_uuid, d.devid)? else {
+        let Target::Done(found) = target_state(j, &a.fs_uuid, t, d.devid)? else {
             return Ok(None);
         };
-        d.uuid = uuid;
+        d.uuid = found.uuid;
     }
     if !matching(j, &next, &dir)? {
         return Ok(None);
@@ -495,12 +619,30 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
     let root = area_path(j, id)?;
     require(mounted(&root, id, 5)?, "area unavailable for relocation")?;
     let next = projected(a, source, target.as_deref())?;
+    let missing = j.layout.retired.iter().any(|m| &m.records_guid == source);
+    if let Some(t) = target {
+        let copying = matches!(
+            target_state(j, id, t, a.devices[source].devid)?,
+            Target::Copying
+        );
+        if copying && missing {
+            let mut legs = activation::probe(&j.pool, &j.layout, a)?;
+            legs.paths
+                .push(activation::lv_path(&j.pool, member(j, t)?, id));
+            command("umount", &[&root])?;
+            legs.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5", &root)?;
+            require(mounted(&root, id, 5)?, "administrative mount failed")?;
+        }
+        // btrfs can also have a replace on record whose target is gone.
+        if copying || !missing {
+            settle_replace(&root)?;
+        }
+    }
     if outcome(j, a, source, target.as_deref())?.is_none() {
         let verified = activation::probe(&j.pool, &j.layout, a)?;
         require(verified.status.readable, "source not readable")?;
         let src = &a.devices[source];
         let devid = src.devid.to_string();
-        let missing = j.layout.retired.iter().any(|m| &m.records_guid == source);
         if !missing {
             require(matching(j, a, &root)?, "source membership differs")?;
         }
@@ -553,6 +695,7 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
                 command("umount", &[&root])?;
                 verified.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5", &root)?;
                 require(mounted(&root, id, 5)?, "administrative mount failed")?;
+                settle_replace(&root)?;
                 super::pause("repair");
             }
             super::pause("before-replace");
@@ -775,6 +918,8 @@ fn relocation_recovery_requires_an_unambiguous_device_map() {
     assert!(!relocation_complete(true, false, false, false).unwrap());
 }
 
+/// With `recovery`, areas that can be read come online read-only and the rest
+/// stay closed for the repair.
 pub(super) fn mount_maps(j: &Job, recovery: bool) -> Result<()> {
     for m in &j.layout.members {
         provision::report(&j.pool, m)?;
@@ -794,62 +939,250 @@ pub(super) fn mount_maps(j: &Job, recovery: bool) -> Result<()> {
             source,
             target,
         } = step
+            && let Err(e) = mount_map(j, id, source, target.as_deref(), recovery)
         {
-            let a = area(j, id)?;
-            let root = area_path(j, id)?;
-            if recovery && mounted(&root, id, 5)? {
-                activation::protect(&root, id)?;
+            if !recovery {
+                return Err(e);
             }
-            if !mounted(&root, id, 5)? {
-                let mut done = projected(a, source, target.as_deref())?;
-                let missing = j.layout.retired.iter().any(|m| &m.records_guid == source);
-                let mut replacement = false;
-                if let Some(t) = target
-                    && let Some(uuid) =
-                        std::path::Path::new(&activation::lv_path(&j.pool, member(j, t)?, id))
-                            .try_exists()
-                            .map_err(unavailable)?
-                            .then(|| {
-                                present(
-                                    &activation::lv_path(&j.pool, member(j, t)?, id),
-                                    id,
-                                    a.devices[source].devid,
-                                )
-                            })
-                            .transpose()?
-                            .flatten()
-                {
-                    replacement = true;
-                    done.devices
-                        .get_mut(t)
-                        .ok_or_else(|| invalid("missing target"))?
-                        .uuid = uuid;
-                }
-                // Never mount the former device when a replacement
-                // carrying the same devid also survived the cut.
-                let old = !missing
-                    && present(
-                        &activation::lv_path(&j.pool, member(j, source)?, id),
-                        id,
-                        a.devices[source].devid,
-                    )?
-                    .is_some();
-                let completed = relocation_complete(old, replacement, missing, target.is_some())?;
-                let v = activation::probe(&j.pool, &j.layout, if completed { &done } else { a })?;
-                require(v.status.readable, "no authoritative source")?;
-                activation::private_dir(&root)?;
-                let opts = if recovery || (missing && !completed) {
-                    "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
-                } else if !missing_ids(j, &done).is_empty() {
-                    "rw,degraded,nodev,nosuid,noexec,subvolid=5"
-                } else {
-                    "rw,nodev,nosuid,noexec,subvolid=5"
-                };
-                v.mount(opts, &root)?;
-            }
+            tracing::warn!(pool = %j.pool, area = %id, %e, "area stays offline until the repair resumes");
         }
     }
     Ok(())
+}
+
+fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bool) -> Result<()> {
+    let a = area(j, id)?;
+    let root = area_path(j, id)?;
+    if mounted(&root, id, 5)? {
+        return if recovery {
+            activation::protect(&root, id)
+        } else {
+            Ok(())
+        };
+    }
+    let recorded = &a.devices[source];
+    let mut done = projected(a, source, target)?;
+    let missing = j.layout.retired.iter().any(|m| m.records_guid == source);
+    let state = match target {
+        Some(t) => target_state(j, id, t, recorded.devid)?,
+        None => Target::Blank,
+    };
+    let mut old = None;
+    if !missing {
+        let lv = activation::lv_path(&j.pool, member(j, source)?, id);
+        old = present(&lv, id, recorded.devid)?;
+        if old.is_none()
+            && matches!(state, Target::Copying)
+            && restore_signature(&lv, id, recorded)?
+        {
+            old = present(&lv, id, recorded.devid)?;
+        }
+        // The copy is complete once the target has a device ID. The cut only
+        // kept the signature on the old device, which gets no more writes.
+        if let (Some(s), Target::Done(t)) = (&old, &state)
+            && t.generation >= s.generation
+        {
+            command("wipefs", &["--all", &lv])?;
+            old = None;
+        }
+    }
+    let copying = matches!(state, Target::Copying);
+    let mut replacement = false;
+    if let (Target::Done(found), Some(t)) = (state, target) {
+        replacement = true;
+        done.devices
+            .get_mut(t)
+            .ok_or_else(|| invalid("missing target"))?
+            .uuid = found.uuid;
+    }
+    // Never mount the former device when a replacement carrying the same
+    // devid also survived the cut.
+    let completed = relocation_complete(old.is_some(), replacement, missing, target.is_some())?;
+    let mut v = activation::probe(&j.pool, &j.layout, if completed { &done } else { a })?;
+    require(v.status.readable, "no authoritative source")?;
+    let readonly = recovery || (missing && !completed);
+    if copying && let Some(t) = target {
+        let lv = activation::lv_path(&j.pool, member(j, t)?, id);
+        if readonly {
+            // Unmounting a replace that never resumed leaves the devices it
+            // copies between busy until the next restart on some kernels.
+            // Keep both out of a read-only mount.
+            require(missing, "the copy has to resume first")?;
+            command("btrfs", &["device", "scan", "--forget", &lv])?;
+        } else {
+            v.paths.push(lv);
+        }
+    }
+    activation::private_dir(&root)?;
+    let opts = if readonly {
+        "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
+    } else if !missing_ids(j, &done).is_empty() {
+        "rw,degraded,nodev,nosuid,noexec,subvolid=5"
+    } else {
+        "rw,nodev,nosuid,noexec,subvolid=5"
+    };
+    let result = v.mount(opts, &root);
+    if result.is_err() && !recovery && !copying && target.is_some() && (completed || !missing) {
+        // btrfs refuses a normal mount while it has a replace on record and
+        // finds no target. The target never got its superblock, or an fsync
+        // already gave it the old device's ID before the switch was committed.
+        // Every leg was verified above, so nothing else can be absent.
+        v.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5", &root)?;
+        settle_replace(&root)?;
+        command("umount", &[&root])?;
+        return v.mount(opts, &root);
+    }
+    result
+}
+
+impl Store {
+    /// Bring the homes an interrupted relocation does not touch online. The
+    /// layout still records their device map. A home behind an SSD cache waits
+    /// for the relocation, and one that fails does not hold back the others.
+    pub(super) fn activate_unmoved(
+        &mut self,
+        pool: &str,
+        layout: &Layout,
+        moving: &BTreeSet<String>,
+    ) -> Result<Vec<SmartArea>> {
+        for m in &layout.members {
+            if let Err(e) = provision::report(pool, m).and_then(|_| {
+                lvm(
+                    "vgchange",
+                    &[
+                        "-ay",
+                        "--activationmode",
+                        "complete",
+                        &provision::vg(pool, m),
+                    ],
+                )
+            }) {
+                tracing::warn!(pool, member = %m.records_guid, %e, "disk volumes not activated");
+            }
+        }
+        let cached = |home: &str| layout.cache_attachments.iter().any(|c| c.home_id == home);
+        let mut statuses = Vec::new();
+        for a in layout.areas.iter().filter(|a| !moving.contains(&a.fs_uuid)) {
+            if cached(&a.fs_uuid) || cached(&a.fs_uuid.replace('-', "")) {
+                activation::protect(&activation::path(pool, &a.fs_uuid), &a.fs_uuid)?;
+                continue;
+            }
+            match mount_unmoved(pool, layout, a) {
+                Ok(status) => statuses.push(status),
+                Err(e) => {
+                    activation::protect(&activation::path(pool, &a.fs_uuid), &a.fs_uuid)?;
+                    tracing::warn!(pool, area = %a.fs_uuid, %e, "area stays offline");
+                }
+            }
+        }
+        for set in &layout.parity_sets {
+            if set.state == super::records::ParitySetState::Initialising {
+                continue;
+            }
+            let opened = if cached(&set.home_id) {
+                Err(unavailable("cached home"))
+            } else {
+                self.check_parity_admitted(pool, &set.home_id)
+                    .and_then(|_| {
+                        let unclean = layout.writer_epoch_for(&set.fs_uuid).is_some()
+                            && super::writers::cohort::Cohort::lookup_home(pool, &set.fs_uuid)
+                                .is_none();
+                        super::parity::session::activate(
+                            &self.journal,
+                            pool,
+                            set,
+                            &layout.members,
+                            unclean,
+                            false,
+                        )
+                    })
+            };
+            if let Err(e) = opened {
+                super::parity::session::fence(&self.journal, pool, set)?;
+                tracing::warn!(pool, home = %set.home_id, %e, "parity set stays offline");
+            }
+        }
+        let ledger = self.admission_ledger().ok();
+        for fm in &layout.fast_mirrors {
+            let charge = format!("{pool}:{}:fast-mirror", fm.home_id);
+            if !ledger
+                .as_ref()
+                .is_some_and(|l| l.fast_mirrors.contains_key(&charge))
+            {
+                continue;
+            }
+            if let Err(e) = super::ssd_tier::assemble_fast_mirror_home(
+                pool,
+                fm,
+                &layout.members,
+                &self.journal,
+                None,
+            ) {
+                tracing::warn!(pool, home = %fm.home_id, %e, "FastMirror stays offline");
+            }
+        }
+        Ok(statuses)
+    }
+
+    /// The layout and moving areas of an interrupted relocation whose result
+    /// is not recorded yet.
+    pub(super) fn unmoved(
+        &self,
+        pool: &str,
+    ) -> Result<Option<(Revision, Layout, BTreeSet<String>)>> {
+        let Some(job) = self.pending_job(pool)? else {
+            return Ok(None);
+        };
+        let moving = job.moving();
+        let Some(base) = job.base else {
+            return Ok(None);
+        };
+        Ok(
+            (!moving.is_empty() && self.history(pool)?.tip() == Some(&base))
+                .then_some((base, job.layout, moving)),
+        )
+    }
+}
+
+fn mount_unmoved(pool: &str, layout: &Layout, a: &Area) -> Result<SmartArea> {
+    let dir = activation::path(pool, &a.fs_uuid);
+    let mut v = activation::probe(pool, layout, a)?;
+    require(
+        v.status.readable && v.devices.len() == a.legs.len(),
+        "unreadable area",
+    )?;
+    let missing = a
+        .legs
+        .iter()
+        .any(|id| layout.retired.iter().any(|m| &m.records_guid == id));
+    let readonly = activation::degraded(layout)
+        || layout.writer_epoch_for(&a.fs_uuid).is_some()
+        || !v.status.writable;
+    if mounted(&dir, &a.fs_uuid, 5)? {
+        let legs = v.paths.iter().map(String::as_str).collect::<Vec<_>>();
+        require(
+            super::readiness::verify_mount_backing_device_in_set(&dir, &legs)?,
+            "reused area backing device mismatch",
+        )?;
+        if readonly {
+            activation::protect(&dir, &a.fs_uuid)?;
+        }
+    } else {
+        activation::private_dir(&dir)?;
+        v.mount(
+            if missing {
+                "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
+            } else if readonly {
+                "ro,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
+            } else {
+                "rw,nodev,nosuid,noexec,subvolid=5"
+            },
+            &dir,
+        )?;
+        require(mounted(&dir, &a.fs_uuid, 5)?, "area mount failed")?;
+    }
+    v.status.writable &= !readonly;
+    Ok(v.status)
 }
 
 #[cfg(test)]
