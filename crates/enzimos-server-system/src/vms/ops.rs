@@ -235,15 +235,16 @@ pub fn secure_boot_enrolled(plain: &str, verbose: &str) -> bool {
 }
 
 fn summary(config: &VmConfig) -> Vec<String> {
+    let cpus = validate::vcpus(config);
     let mut out = vec![format!(
-        "{} virtual CPUs, {} memory",
-        validate::vcpus(config),
+        "{cpus} virtual CPU{}, {} memory",
+        if cpus == 1 { "" } else { "s" },
         gib(config.memory.max_bytes)
     )];
     for d in &config.disks {
         out.push(match &d.source {
             VmDiskSource::Volume { size_bytes, .. } => {
-                format!("{}: a new {} disk", d.id, gib(*size_bytes))
+                format!("{}: a virtual disk of {}", d.id, gib(*size_bytes))
             }
             VmDiskSource::Physical { model, serial, .. } => {
                 format!("{}: the physical disk {model} {serial}", d.id)
