@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { nextTabIndex } from "../ui/tabs";
   import type { TimelineDay } from "./model";
 
   let {
@@ -16,6 +17,19 @@
 
   const hasAnyFailure = $derived(days.some((d) => d.hasFailure));
 
+  const hasSelected = $derived(days.some((d) => d.key === selectedKey));
+  function tabIndexFor(active: boolean, i: number): number {
+    return active || (!hasSelected && i === 0) ? 0 : -1;
+  }
+  function onTabKey(event: KeyboardEvent, i: number) {
+    const next = nextTabIndex(event.key, i, days.length);
+    if (next === null) return;
+    event.preventDefault();
+    choose(days[next].key);
+    const list = (event.currentTarget as HTMLElement).closest("[role=tablist]");
+    const tabs = list?.querySelectorAll<HTMLElement>("[role=tab]");
+    tabs?.[next]?.focus();
+  }
   function choose(key: string) {
     selectedKey = key;
     onselect?.(key);
@@ -66,17 +80,19 @@
   <!-- Desktop horizontal track -->
   <div class="desktop-track" role="tablist" aria-label="Days">
     <div class="rail-line" aria-hidden="true"></div>
-    {#each days as day (day.key)}
+    {#each days as day, i (day.key)}
       {@const active = day.key === selectedKey}
       {@const tone = nodeTone(day)}
       <button
         type="button"
         role="tab"
         aria-selected={active}
+        tabindex={tabIndexFor(active, i)}
         class="day-node"
         class:active
         class:failed={tone === "failed"}
         onclick={() => choose(day.key)}
+        onkeydown={(e) => onTabKey(e, i)}
       >
         <span class="dot-wrap">
           <span class="dot" class:ok={tone === "ok"} class:failed={tone === "failed"} class:active></span>
@@ -94,7 +110,7 @@
 
   <!-- Mobile thumb-friendly horizontally scrollable strip -->
   <div class="mobile-strip" bind:this={stripEl} role="tablist" aria-label="Days">
-    {#each days as day (day.key)}
+    {#each days as day, i (day.key)}
       {@const active = day.key === selectedKey}
       {@const tone = nodeTone(day)}
       <button
@@ -102,10 +118,12 @@
         role="tab"
         data-day={day.key}
         aria-selected={active}
+        tabindex={tabIndexFor(active, i)}
         class="mobile-day"
         class:active
         class:failed={tone === "failed"}
         onclick={() => choose(day.key)}
+        onkeydown={(e) => onTabKey(e, i)}
       >
         <span class="mobile-status">
           <span class="dot-sm" class:ok={tone === "ok"} class:failed={tone === "failed"} class:active></span>

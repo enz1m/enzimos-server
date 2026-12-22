@@ -1,3 +1,4 @@
+import { nextTabIndex } from "../src/lib/ui/tabs.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -228,4 +229,13 @@ test("Smart folder management and restore show all versions newest first without
   assert.deepEqual(smartHistory({ folder: { history } }).map(s => s.name), ["new", "middle", "old"]);
   assert.equal(history[0].name, "old");
   assert.deepEqual(smartHistory({ folder: {} }), []);
+});
+
+test("nextTabIndex handles arrows, Home, End, and wrap-around for timeline tabs", () => {
+  assert.equal(nextTabIndex("ArrowRight", 0, 14), 1);
+  assert.equal(nextTabIndex("ArrowLeft", 0, 14), 13);
+  assert.equal(nextTabIndex("ArrowRight", 13, 14), 0);
+  assert.equal(nextTabIndex("Home", 7, 14), 0);
+  assert.equal(nextTabIndex("End", 2, 14), 13);
+  assert.equal(nextTabIndex("Tab", 2, 14), null);
 });

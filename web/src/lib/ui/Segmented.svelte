@@ -1,15 +1,15 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
+  import { nextTabIndex } from "./tabs";
 
   type Option = { value: string; label: string; icon?: string };
   let { options, value = $bindable(), label }: { options: Option[]; value: string; label: string } = $props();
 
   // A radio group: Tab reaches the chosen option, the arrow keys choose.
   function move(event: KeyboardEvent, i: number) {
-    const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
-    if (!step) return;
+    const next = nextTabIndex(event.key, i, options.length);
+    if (next === null) return;
     event.preventDefault();
-    const next = (i + step + options.length) % options.length;
     value = options[next].value;
     const group = (event.currentTarget as HTMLElement).parentElement;
     (group?.children[next] as HTMLElement | undefined)?.focus();
