@@ -490,7 +490,7 @@
   <div class="dlg-body">
     {#if datasets.length}
       <SelectField
-        label="Dataset"
+        label={t("snapshots-dataset")}
         bind:value={snapDataset}
         options={datasets.map((d) => ({ value: d.name, label: d.name }))}
       />
@@ -585,7 +585,7 @@
     {/if}
 
     {#if !datasets.length && !smartFolders.length}
-      <p class="muted">No snapshot-capable datasets or Smart folders found.</p>
+      <p class="muted">{t("snapshots-no-datasets")}</p>
     {/if}
   </div>
   {#snippet actions()}
