@@ -9,6 +9,7 @@
   import type { Source } from "../settings/cloudRestore";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
   import DatasetActions from "../storage/DatasetActions.svelte";
+  import { targetOptions } from "./targets";
   import Replication from "../../pages/Replication.svelte";
   import { Button, Dialog, SelectField, TextField, showToast } from "../ui";
   import {
@@ -35,6 +36,7 @@
     cloudStatus,
     cloudSources,
     appInventory,
+    initialApp = "",
     appNames,
     peers,
     onchanged,
@@ -50,6 +52,7 @@
     cloudStatus: CloudStatus | null;
     cloudSources: Source[];
     appInventory: AppBackupInventory | null;
+    initialApp?: string;
     appNames: Record<string, string>;
     peers: Peer[];
     onchanged: () => void;
@@ -284,7 +287,7 @@
         if (snapDataset) syncDatasetPolicy(snapDataset);
         takeSnapName = "";
       } else if (kind === "apps") {
-        appItem = allAppItems[0] ?? "";
+        appItem = initialApp || (allAppItems[0] ?? "");
         if (appItem) syncAppSchedule(appItem);
       }
     });
@@ -653,7 +656,8 @@
         <SelectField
           label="Backup target"
           bind:value={appTarget}
-          options={(appInventory?.targets ?? []).map((t) => ({ value: t, label: t }))}
+          options={targetOptions(appInventory)}
+          hint={appInventory?.shared?.[appTarget] ? t("backups-shared-warning") : ""}
         />
       </div>
       <div class="grid three">

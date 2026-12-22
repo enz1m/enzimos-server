@@ -89,12 +89,27 @@ export type AppBackupInventory = {
   customPools: Record<string, string>;
   items: string[];
   targets: string[];
+  /** The shares that reach into a target; targets nobody shares are absent. */
+  shared?: Record<string, string[]>;
   pools: string[];
   settings: {
     schedules: Record<string, AppBackupSchedule>;
     last: Record<string, AppBackupLast>;
   };
 };
+
+/**
+ * Apps whose backups go to a shared folder: by their schedule or, without one,
+ * by where the newest backup was made. Older backups elsewhere don't count.
+ */
+export function sharedAppBackups(inventory: AppBackupInventory | null, points: AppBackupPoint[]) {
+  return (inventory?.items ?? []).flatMap((item) => {
+    const mine = points.filter((p) => p.item === item);
+    const newest = mine.reduce<AppBackupPoint | undefined>((a, b) => (a && a.at >= b.at ? a : b), undefined);
+    const target = inventory?.settings.schedules[item]?.target ?? newest?.target;
+    return target && inventory?.shared?.[target] ? [{ item, target }] : [];
+  });
+}
 
 export type AppBackupPoint = {
   id: string;
@@ -356,12 +371,13 @@ export function isReplicationJobFailing(job: ReplicationJob): boolean {
 
 /**
  * The folders a snapshot schedule is for. Docker's own dataset only holds
- * images that can be downloaded again, and VMs have their own backups.
+ * images that can be downloaded again, VMs have their own backups, and
+ * backups are not copied again.
  */
 export function snapshotFolders(storage: StorageOverview | null) {
   return (storage?.pools ?? [])
     .filter((p) => p.kind !== "array")
-    .flatMap((p) => p.datasets.filter((d) => !["docker", "vms"].includes(d.name.split("/")[1])));
+    .flatMap((p) => p.datasets.filter((d) => !["docker", "vms", "vm-backups", "app-backups"].includes(d.name.split("/")[1])));
 }
 
 export function computeHealth(input: BackupsInput): HealthSummary {

@@ -24,6 +24,7 @@
     type CloudSnapshot,
     type CloudStatus,
     type DayEntry,
+    sharedAppBackups,
     type DestinationKind,
     type ReplicationInventory,
     type SmartFolderSnapshots,
@@ -94,6 +95,7 @@
   let restoreOpen = $state(false);
   let restoreTarget = $state<RestoreTarget | null>(null);
   let manageOpen = $state<ManageKind>(null);
+  let manageApp = $state("");
   let cloudPreset = $state<CloudPreset | null>(null);
   let cloudMode = $state<"manage" | "add">("manage");
   // Keep dialogs mounted after first use so native close and focus restoration run.
@@ -102,6 +104,7 @@
   $effect(() => {
     if (restoreOpen) restoreLoaded = true;
     if (manageOpen) manageLoaded = true;
+    else manageApp = "";
   });
 
   // Inline cloud credential fix state (uses update-credentials — no passwords needed!)
@@ -333,6 +336,7 @@
           : null,
   );
 
+  const sharedBackups = $derived(sharedAppBackups(appInventory, appPoints));
   const scheduledApps = $derived(Object.keys(appInventory?.settings.schedules ?? {}));
   const appVaultSummary = $derived.by(() => {
     if (loadErrors.apps) return "Unavailable";
@@ -611,6 +615,19 @@
       {:else}
         <Button onclick={() => openAddCloud(null)}>Add destination</Button>
       {/if}
+    </div>
+  {/if}
+
+  {#if sharedBackups.length}
+    <div class="warn-bar">
+      <div class="job-info">
+        <Icon name="triangle-alert" size={16} />
+        <span>
+          <strong>{t("backups-shared-title", { folder: [...new Set(sharedBackups.map((b) => b.target))].join(", ") })}</strong>
+          {t("backups-shared-warning")}
+        </span>
+      </div>
+      <Button onclick={() => { manageApp = sharedBackups[0].item; manageOpen = "apps"; }}>{t("backups-shared-change")}</Button>
     </div>
   {/if}
 
@@ -975,6 +992,7 @@
       {cloudStatus}
       {cloudSources}
       {appInventory}
+      initialApp={manageApp}
       {appNames}
       {peers}
       {onopenservers}

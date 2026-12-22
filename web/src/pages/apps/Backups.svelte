@@ -7,11 +7,12 @@
   import { t } from "../../lib/i18n";
   import { Badge, Button, Dialog, Row, Section, SelectField, TextField } from "../../lib/ui";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
+  import { targetOptions } from "../../lib/backups/targets";
   import type { Stack } from "./import";
 
   type Schedule = { target: string; daily: number; weekly: number; hour: number };
   type Last = { at: number; status: string };
-  type Inventory = { customPools: Record<string,string>; items: string[]; targets: string[]; pools: string[]; settings: {
+  type Inventory = { customPools: Record<string,string>; items: string[]; targets: string[]; shared?: Record<string,string[]>; pools: string[]; settings: {
     schedules: Record<string, Schedule>; last: Record<string, Last>;
   }};
   type Point = { id: string; item: string; at: number; scheduled: boolean };
@@ -152,7 +153,7 @@
     <div class="form">
       <div class="grid">
         <SelectField label={t("app-backup-source")} bind:value={item} options={sources(source ? [source] : items)} />
-        <SelectField label={t("app-backup-target")} bind:value={target} options={names(inventory.targets)} />
+        <SelectField label={t("app-backup-target")} bind:value={target} options={targetOptions(inventory, (name) => homeLabel(homes,name))} hint={inventory.shared?.[target] ? t("backups-shared-warning") : ""} />
       </div>
       {#if !inventory.targets.length}<p>{t("app-backup-no-target")}</p>{/if}
       <div class="actions">

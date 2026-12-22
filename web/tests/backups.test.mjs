@@ -6,6 +6,7 @@ import {
   smartHistory,
   cloudProviderLabel,
   computeHealth,
+  sharedAppBackups,
   dayKey,
   defaultSelectedDayKey,
   describeCron,
@@ -267,4 +268,16 @@ test("only a folder with a schedule and a recent automatic snapshot counts as ba
   assert.equal(status({ docs: daily }, { docs: [now - 3 * DAY, true] }), "overdue");
   assert.equal(status({ docs: daily }, { docs: [now - DAY, true] }), "healthy");
   assert.equal(health({ docs: daily }, { docs: [now - DAY, true] }).secondCopy, false);
+});
+
+test("sharedAppBackups follows the schedule, then the newest backup", () => {
+  const inventory = {
+    customPools: {}, pools: ["tank"], items: ["app:a", "app:b", "app:c"],
+    targets: ["tank/app-backups", "tank/photos"], shared: { "tank/photos": ["photos"] },
+    settings: { schedules: { "app:a": { target: "tank/photos" }, "app:c": { target: "tank/app-backups" } }, last: {} },
+  };
+  const point = (item, at, target) => ({ id: item + at, item, at, scheduled: false, target });
+  const old = [point("app:b", 1, "tank/photos"), point("app:c", 1, "tank/photos")];
+  assert.deepEqual(sharedAppBackups(inventory, old).map((b) => b.item), ["app:a", "app:b"]);
+  assert.deepEqual(sharedAppBackups(inventory, [...old, point("app:b", 2, "tank/app-backups")]).map((b) => b.item), ["app:a"]);
 });

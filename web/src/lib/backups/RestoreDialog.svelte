@@ -5,6 +5,7 @@
   import type { StorageOverview } from "../api/generated/StorageOverview";
   import { describe } from "../errors";
   import { bytes } from "../format";
+  import { targetOptions } from "./targets";
   import { restoreChoices, type Source } from "../settings/cloudRestore";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
   import { Badge, Button, Dialog, Icon, Segmented, SelectField, TextField, showToast } from "../ui";
@@ -880,7 +881,7 @@
             <SelectField
               label="Archive dataset"
               bind:value={foreignTarget}
-              options={(appInventory?.targets ?? []).map((t) => ({ value: t, label: t }))}
+              options={targetOptions(appInventory)}
             />
           {/if}
           <TextField

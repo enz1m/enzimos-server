@@ -5,7 +5,7 @@ mod workloads;
 use super::{Apps, boundary, custom, private_dir, write_private};
 use crate::{
     operation::Refusal,
-    storage::{self, POOL_ROOT},
+    storage::{self, POOL_ROOT, state::ShareConfig},
     vms::Vms,
 };
 use data_encoding::HEXLOWER;
@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
@@ -36,6 +36,9 @@ pub(crate) static CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new
 static ACTIVE: Mutex<Option<Arc<Job>>> = Mutex::new(None);
 static SETTINGS: Mutex<()> = Mutex::new(());
 const DAY: i64 = 86400;
+/// The folder on each pool that only administrators reach. Its name is
+/// reserved, so it can never be shared or given to an app.
+const PRIVATE: &str = "app-backups";
 
 #[derive(Default, Serialize, Deserialize)]
 struct Point {
@@ -179,12 +182,14 @@ fn key(apps: &Apps, provided: &str) -> Result<[u8; 32]> {
 }
 fn datasets(apps: &Apps) -> Result<Vec<String>> {
     let state = apps.storage.workloads_checked().map_err(reason)?;
-    let mut names = storage::mounts::destinations(&apps.storage);
+    let pools = || state.pools.iter().filter(|p| p.kind != PoolKind::Array);
+    let mut names: Vec<_> = pools()
+        .filter(|p| !storage::smart_pools::workloads::is_alias(&p.name))
+        .map(|p| format!("{}/{PRIVATE}", p.name))
+        .collect();
+    names.extend(storage::mounts::destinations(&apps.storage));
     names.extend(
-        state
-            .pools
-            .iter()
-            .filter(|p| p.kind != PoolKind::Array)
+        pools()
             .flat_map(|p| &p.datasets)
             .filter(|s| {
                 storage::shares::valid_dataset(s)
@@ -193,16 +198,62 @@ fn datasets(apps: &Apps) -> Result<Vec<String>> {
             })
             .cloned(),
     );
+    names.sort_by_key(|name| !shares_of(&state.shares, name).is_empty());
     Ok(names)
+}
+/// The shares that reach into a destination.
+fn shares_of(shares: &[ShareConfig], target: &str) -> Vec<String> {
+    let path = Path::new(POOL_ROOT).join(target);
+    shares
+        .iter()
+        .filter(|s| path.starts_with(&s.path))
+        .map(|s| s.name.clone())
+        .collect()
+}
+fn open_private(apps: &Apps, pool: &str, create: bool) -> Result<File> {
+    let dataset = format!("{pool}/{PRIVATE}");
+    let path = format!("{POOL_ROOT}/{dataset}");
+    apps.storage.require_unlocked(&dataset).map_err(reason)?;
+    if create && !Path::new(&path).try_exists()? {
+        if !storage::mounted_at(&format!("{POOL_ROOT}/{pool}")) {
+            return Err("Unlock and mount the destination first".into());
+        }
+        let state = apps.storage.workloads_checked().map_err(reason)?;
+        let kind = state.pools.iter().find(|p| p.name == pool).map(|p| p.kind);
+        match kind {
+            Some(PoolKind::Zfs) => storage::run(
+                "command-failed",
+                "zfs",
+                &["create", "-o", "compression=off", &dataset],
+            ),
+            Some(PoolKind::Btrfs) => {
+                storage::run("command-failed", "btrfs", &["subvolume", "create", &path])
+            }
+            _ => return Err("Choose a managed backup dataset".into()),
+        }
+        .map_err(reason)?;
+    }
+    if !storage::mounted_exactly(&apps.storage, &dataset, &path) {
+        return Err("Unlock and mount the destination first".into());
+    }
+    let dir = crate::safe_fs::open_dir(path.as_ref())?;
+    if nix::sys::stat::fstat(&dir)?.st_uid != 0 {
+        return Err("The app backups folder belongs to another account".into());
+    }
+    crate::safe_fs::own(&dir, 0, 0, 0o700)?;
+    Ok(dir.into())
 }
 struct Target(File);
 impl Target {
-    fn open(apps: &Apps, name: &str) -> Result<Self> {
+    fn open(apps: &Apps, name: &str, create: bool) -> Result<Self> {
         if let Some(dir) = storage::mounts::destination(&apps.storage, name)? {
             return Ok(Self(dir));
         }
         if !datasets(apps)?.iter().any(|d| d == name) {
             return Err("Choose a managed backup dataset".into());
+        }
+        if let Some((pool, PRIVATE)) = name.split_once('/') {
+            return Ok(Self(open_private(apps, pool, create)?));
         }
         let path = format!("{POOL_ROOT}/{name}");
         let (file, _) = boundary::check_share(&apps.storage, path.as_ref()).map_err(reason)?;
@@ -299,7 +350,7 @@ fn backup(
         bytes: None,
         config: Value::Null,
     };
-    let write = |config, path: Option<&std::path::Path>| -> Result<()> {
+    let write = |config, path: Option<&Path>| -> Result<()> {
         // An unsuccessful write must release space before the workload
         // restarts. Docker can be using this same pool.
         let mut out = tempfile::Builder::new()
@@ -441,7 +492,7 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
         let _guard = CHANGE.blocking_lock();
         let run = || -> Result<()> {
             job.check()?;
-            let target = Target::open(&apps, &request.target)?;
+            let target = Target::open(&apps, &request.target, request.action == "backup")?;
             if request.action == "restore" {
                 let reader = target.reader(&request.id, &key(&apps, &request.key)?)?;
                 if reader.point.item != job.item {
@@ -503,17 +554,21 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
         "results" => Ok(json!(settings(&apps)?.last)),
         "list" => {
             let settings = settings(&apps)?;
-            let pools: Vec<_> = apps
-                .storage
-                .workloads_checked()
-                .map_err(reason)?
+            let state = apps.storage.workloads_checked().map_err(reason)?;
+            let targets = datasets(&apps)?;
+            let shared: BTreeMap<_, _> = targets
+                .iter()
+                .map(|t| (t, shares_of(&state.shares, t)))
+                .filter(|(_, shares)| !shares.is_empty())
+                .collect();
+            let pools: Vec<_> = state
                 .pools
                 .into_iter()
                 .filter(|p| p.kind != PoolKind::Array)
                 .map(|p| p.name)
                 .collect();
             Ok(
-                json!({"customPools":custom::backup_pools()?,"items":items(&apps)?,"targets":datasets(&apps)?,"pools":pools,"settings":settings}),
+                json!({"customPools":custom::backup_pools()?,"items":items(&apps)?,"targets":targets,"shared":shared,"pools":pools,"settings":settings}),
             )
         }
         "status" => Ok(json!(ACTIVE.lock().unwrap().as_ref().map(|j| j.status()))),
@@ -531,8 +586,14 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
         }
         "key" => Ok(json!({"key":HEXLOWER.encode(&key(&apps,"")?)})),
         "archives" => {
+            // Nothing creates the private folder before the first backup.
+            if req.target.ends_with(&format!("/{PRIVATE}"))
+                && !Path::new(POOL_ROOT).join(&req.target).try_exists()?
+            {
+                return Ok(json!({"points":[],"unreadable":0}));
+            }
             let (points, unreadable) =
-                Target::open(&apps, &req.target)?.points(&key(&apps, &req.key)?)?;
+                Target::open(&apps, &req.target, false)?.points(&key(&apps, &req.key)?)?;
             Ok(json!({"points":points,"unreadable":unreadable}))
         }
         "schedule" => {
@@ -545,7 +606,7 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
                 {
                     return Err("Choose an app, a valid UTC hour and retention".into());
                 }
-                Target::open(&apps, &s.target)?;
+                Target::open(&apps, &s.target, true)?;
             }
             edit(&apps, |s| {
                 if let Some(schedule) = req.schedule {
@@ -560,7 +621,8 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
         "backup" if items(&apps)?.contains(&req.item) => launch(apps, req, now, None),
         "restore" if req.confirm => launch(apps, req, now, None),
         "definition" => {
-            let r = Target::open(&apps, &req.target)?.reader(&req.id, &key(&apps, &req.key)?)?;
+            let r =
+                Target::open(&apps, &req.target, false)?.reader(&req.id, &key(&apps, &req.key)?)?;
             if r.point.item.starts_with("custom:") && req.confirm {
                 return Ok(
                     json!({"stack":r.point.config["stack"],"secrets":r.point.config["secrets"]}),
@@ -729,6 +791,24 @@ mod tests {
         let good = make(3);
         verify_and_retain(&target, &key, &good, Some(&policy)).unwrap();
         assert!(!target.path(&old.id).unwrap().exists());
+    }
+    #[test]
+    fn a_destination_is_shared_when_a_share_covers_it() {
+        let share = |name: &str, path: &str| -> ShareConfig {
+            serde_json::from_value(
+                json!({"name":name,"path":path,"source":"","readOnly":false,"access":[]}),
+            )
+            .unwrap()
+        };
+        let shares = [
+            share("photos", "/srv/pools/tank/photos"),
+            share("trips", "/srv/pools/tank/docs/trips"),
+        ];
+        assert_eq!(shares_of(&shares, "tank/photos"), ["photos"]);
+        assert_eq!(shares_of(&shares, "tank/photos/raw"), ["photos"]);
+        assert!(shares_of(&shares, "tank/docs").is_empty());
+        assert!(shares_of(&shares, "tank/photos-old").is_empty());
+        assert!(boundary::reserved(&format!("tank/{PRIVATE}")));
     }
     #[test]
     fn cancellation_and_backup_names_fail_closed() {
