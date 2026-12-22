@@ -837,22 +837,39 @@ async fn forward(
 
 /// The models the inference service has, by id.
 pub async fn models(state: &AppState) -> Vec<String> {
-    let Some(socket) = state.ai.socket.as_deref() else {
-        return Vec::new();
-    };
-    let Ok(response) = forward(socket, "GET", "/v1/models", None, Bytes::new()).await else {
-        return Vec::new();
-    };
-    let Ok(body) = response.into_body().collect().await else {
-        return Vec::new();
-    };
-    let value: serde_json::Value = serde_json::from_slice(&body.to_bytes()).unwrap_or_default();
-    value["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| m["id"].as_str().map(str::to_owned))
-        .collect()
+    answered_models(state).await.unwrap_or_default()
+}
+
+/// The service's models, or `None` when it does not answer. systemd holds the
+/// socket open while the service is stopped or broken, so only an answer
+/// counts. The connection that starts the service can close before it listens.
+async fn answered_models(state: &AppState) -> Option<Vec<String>> {
+    let socket = state.ai.socket.as_deref()?;
+    for attempt in 0..5 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        if !socket.exists() {
+            return None;
+        }
+        let Ok(response) = forward(socket, "GET", "/v1/models", None, Bytes::new()).await else {
+            continue;
+        };
+        if !response.status().is_success() {
+            return None;
+        }
+        let body = response.into_body().collect().await.ok()?.to_bytes();
+        let value: serde_json::Value = serde_json::from_slice(&body).ok()?;
+        return Some(
+            value["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m["id"].as_str().map(str::to_owned))
+                .collect(),
+        );
+    }
+    None
 }
 
 pub fn routes() -> Router<AppState> {
@@ -893,17 +910,15 @@ pub fn routes() -> Router<AppState> {
 
 async fn status(State(state): State<AppState>, _admin: Admin) -> Json<AiStatus> {
     let cfg = load_config(&state).await.unwrap_or_default();
-    let models = if cfg.enabled {
-        models(&state).await
+    let live = if cfg.enabled {
+        answered_models(&state).await
     } else {
-        Vec::new()
+        None
     };
-    let available = cfg.enabled
-        && match state.ai.socket.as_deref() {
-            Some(socket) => tokio::net::UnixStream::connect(socket).await.is_ok(),
-            None => false,
-        };
-    Json(AiStatus { available, models })
+    Json(AiStatus {
+        available: live.is_some(),
+        models: live.unwrap_or_default(),
+    })
 }
 
 async fn build_overview(state: &AppState) -> Result<AiOverview> {
@@ -912,12 +927,9 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
     let benchmarks = load_benchmarks(state).await?;
     let hw: AiHardware = state.ai.detect_hardware_cached(true).await?;
 
-    let live_models = models(state).await;
-    let socket_ok = match state.ai.socket.as_deref() {
-        Some(socket) => tokio::net::UnixStream::connect(socket).await.is_ok(),
-        None => false,
-    };
-    let available = cfg.enabled && socket_ok;
+    let live = answered_models(state).await;
+    let available = cfg.enabled && live.is_some();
+    let live_models = live.unwrap_or_default();
 
     let downloads_snapshot: HashMap<String, AiDownloadProgress> = state
         .ai
@@ -2979,6 +2991,33 @@ mod container_tests {
             !cfg_path.exists(),
             "rejected config must never be written to disk"
         );
+    }
+
+    #[tokio::test]
+    async fn a_socket_without_an_answering_service_is_not_available() {
+        let root = tempfile::tempdir().unwrap();
+        let sock_path = root.path().join("api.sock");
+        let listener = tokio::net::UnixListener::bind(&sock_path).unwrap();
+        let answers = Arc::new(AtomicBool::new(false));
+        let answers_bg = answers.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                if !answers_bg.load(Ordering::SeqCst) {
+                    continue;
+                }
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"data\":[]}")
+                    .await;
+            }
+        });
+        let (base_state, _) = AppState::for_tests(None);
+        let state = base_state.with_ai_paths(Some(sock_path), None, None);
+        assert!(!build_overview(&state).await.unwrap().available);
+        answers.store(true, Ordering::SeqCst);
+        assert!(build_overview(&state).await.unwrap().available);
     }
 
     #[test]

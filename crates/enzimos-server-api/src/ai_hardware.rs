@@ -446,8 +446,8 @@ pub fn detect_hardware_native(runtimes_dir: &Path) -> AiHardware {
         },
         AiRuntimeStatus {
             id: "cpu".to_owned(),
-            installed: has_rt("cpu") || true,
-            available: true,
+            installed: has_rt("cpu"),
+            available: has_rt("cpu"),
             devices: vec![format!(
                 "{} ({}, {} cores)",
                 cpu.model,
