@@ -330,6 +330,46 @@ pub(crate) async fn end_sessions(state: &AppState, hashes: &[[u8; 32]]) {
     }
 }
 
+/// Names a session by device, browser and address, for its owner to recognise.
+fn format_session_client(ip: &str, user_agent: Option<&str>) -> String {
+    let addr = ip.strip_prefix("::ffff:").unwrap_or(ip);
+    let ua = user_agent.unwrap_or("").trim();
+    if ua.is_empty() {
+        return addr.to_owned();
+    }
+    let device = if ua.contains("iPhone") || (ua.contains("Android") && ua.contains("Mobile")) {
+        Some("Phone")
+    } else if ua.contains("iPad") || ua.contains("Tablet") || ua.contains("Android") {
+        Some("Tablet")
+    } else if ua.contains("Macintosh")
+        || ua.contains("Mac OS X")
+        || ua.contains("Windows")
+        || ua.contains("Linux")
+        || ua.contains("CrOS")
+    {
+        Some("Computer")
+    } else {
+        None
+    };
+    let browser = if ua.contains("Edg/") || ua.contains("EdgA/") || ua.contains("EdgiOS/") {
+        Some("Edge")
+    } else if ua.contains("Firefox/") || ua.contains("FxiOS/") {
+        Some("Firefox")
+    } else if ua.contains("Chrome/") || ua.contains("CriOS/") {
+        Some("Chrome")
+    } else if ua.contains("Safari/") {
+        Some("Safari")
+    } else {
+        None
+    };
+    match (device, browser) {
+        (Some(d), Some(b)) => format!("{d}, {b} ({addr})"),
+        (None, Some(b)) => format!("{b} ({addr})"),
+        (Some(d), None) => format!("{d} ({addr})"),
+        (None, None) => addr.to_owned(),
+    }
+}
+
 /// Creates a session and returns the response that sets its cookie.
 async fn start_session(state: &AppState, account: AccountRow, client: String) -> Result<Response> {
     let token = random::token();
@@ -364,6 +404,7 @@ async fn start_session(state: &AppState, account: AccountRow, client: String) ->
 async fn setup(
     State(state): State<AppState>,
     Client(client): Client,
+    headers: HeaderMap,
     Json(req): Json<SetupRequest>,
 ) -> Result<Response> {
     let keys = vec![format!("client:{client}"), "setup".to_owned()];
@@ -456,7 +497,11 @@ async fn setup(
     };
     let account = work.await.map_err(Error::internal)??;
     audit(&state, Some(req.name), "setup", client.clone(), "ok").await;
-    start_session(&state, account, client).await
+    let label = format_session_client(
+        &client,
+        headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()),
+    );
+    start_session(&state, account, label).await
 }
 
 async fn session(State(state): State<AppState>, signed_in: SignedIn) -> Result<Json<Session>> {
@@ -470,6 +515,7 @@ async fn session(State(state): State<AppState>, signed_in: SignedIn) -> Result<J
 async fn login(
     State(state): State<AppState>,
     Client(client): Client,
+    headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> Result<Response> {
     let name = req.name.trim().to_ascii_lowercase();
@@ -512,7 +558,11 @@ async fn login(
         .into_response());
     }
     state.limiter.succeed(&keys);
-    start_session(&state, account, client).await
+    let label = format_session_client(
+        &client,
+        headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()),
+    );
+    start_session(&state, account, label).await
 }
 
 fn recovery_hash(code: &str) -> [u8; 32] {
@@ -527,6 +577,7 @@ fn recovery_hash(code: &str) -> [u8; 32] {
 async fn login_totp(
     State(state): State<AppState>,
     Client(client): Client,
+    headers: HeaderMap,
     Json(req): Json<TotpLoginRequest>,
 ) -> Result<Response> {
     let now = state.now();
@@ -597,7 +648,11 @@ async fn login_totp(
         .expect("pending lock")
         .remove(&req.pending_token);
     state.limiter.succeed(&keys);
-    start_session(&state, account, client).await
+    let label = format_session_client(
+        &client,
+        headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()),
+    );
+    start_session(&state, account, label).await
 }
 
 async fn logout(
@@ -798,4 +853,28 @@ async fn totp_disable(
     )
     .await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_session_client;
+
+    #[test]
+    fn session_client_label_formats_device_browser_and_ipv4() {
+        assert_eq!(
+            format_session_client(
+                "::ffff:10.0.2.2",
+                Some("Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"),
+            ),
+            "Computer, Firefox (10.0.2.2)"
+        );
+        assert_eq!(
+            format_session_client(
+                "::ffff:192.168.1.25",
+                Some("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"),
+            ),
+            "Phone, Safari (192.168.1.25)"
+        );
+        assert_eq!(format_session_client("::ffff:10.0.2.2", None), "10.0.2.2");
+    }
 }

@@ -66,7 +66,7 @@
   <p role="alert">{loadError}</p>
 {:else}
   {#each sessions as session (session.id)}
-    <Row title={session.client} subtitle={t("user-sessions-seen", { time: time(session.lastSeen) })}
+    <Row title={session.client.replace(/^::ffff:/, "")} subtitle={t("user-sessions-seen", { time: time(session.lastSeen) })}
       detail={t("user-sessions-start", { time: time(session.createdAt) })}>
       {#snippet trailing()}
         {#if session.current}{t("user-sessions-current")}
@@ -80,7 +80,7 @@
 
 <Dialog bind:open dismissible={!busy} title={pending ? t("user-sessions-confirm", { name: user.name }) : t("user-role-confirm", { name: user.name, role: t(`role-${role}`) })}>
   {#if pending}
-    <p>{pending.client} · {t("user-sessions-start", { time: time(pending.createdAt) })}</p>
+    <p>{pending.client.replace(/^::ffff:/, "")} · {t("user-sessions-start", { time: time(pending.createdAt) })}</p>
   {:else}
     <p>{t("user-role-warning")}</p>
   {/if}
