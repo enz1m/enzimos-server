@@ -112,7 +112,7 @@
         if (current.state === "planned") return current;
         if (backgroundOnSteps?.length) {
           let opNow = current;
-          while (opNow.state === "running") {
+          while (opNow.state === "queued" || opNow.state === "running") {
             const step = opNow.progress ?? "";
             stage = { kind: "running", step };
             if (backgroundOnSteps.includes(step)) return opNow;
