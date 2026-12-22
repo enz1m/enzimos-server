@@ -793,7 +793,7 @@
         <div class="totals">
           <span>Requested <strong>{size} GiB</strong></span><span>
             Physical {kind === "grow" ? "increase" : "allocation"} <strong>{summary.total / 2 ** 30} GiB</strong>
-          </span><span>Usable space <strong>Unknown</strong></span>
+          </span>
         </div>
         <p>
           Includes copies and overhead. Each participating disk rounds up in 16 GiB steps. Estimated available space is checked
