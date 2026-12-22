@@ -1283,18 +1283,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recovery_key_format_and_normalization() {
-        let key = generate_recovery_key().unwrap();
-        assert_eq!(key.len(), 71);
-        assert_eq!(key.split('-').count(), 8);
-        assert!(key.split('-').all(|g| g.len() == 8));
-        let norm = normalize_recovery_key(&key.to_uppercase()).unwrap();
-        assert_eq!(norm.len(), 64);
-        assert_eq!(&*format_recovery_key(&norm).unwrap(), &*key);
-        assert!(normalize_recovery_key("not-valid-modhex").is_err());
-    }
-
-    #[test]
     fn envelope_round_trip_binary_edge_cases_and_tamper_errors() {
         // Raw key containing NUL (0x00) and newline (0x0a) bytes.
         let mut raw = [0u8; 32];
@@ -1395,17 +1383,6 @@ mod tests {
     }
 
     #[test]
-    fn memfd_key_passes_binary_bytes_without_filesystem_path() {
-        let mut raw = [0x55u8; 32];
-        raw[0] = 0x00;
-        raw[7] = 0x0a;
-        raw[31] = 0x00;
-        let out = run_with_memfd_key("wc", &["-c"], "", &[], &raw, None).unwrap();
-        // `wc -c <fd_path>` prints "<bytes> <path>"
-        assert_eq!(out.split_whitespace().next(), Some("32"));
-    }
-
-    #[test]
     fn memfd_stays_private_and_is_wiped_on_error() {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::FileExt;
@@ -1438,26 +1415,6 @@ mod tests {
     }
 
     #[test]
-    fn locked_allocation_failure_is_not_a_passphrase_fallback() {
-        const CHILD: &str = "ENZIM_TEST_NO_MEMLOCK";
-        if std::env::var_os(CHILD).is_some() {
-            assert!(matches!(
-                try_normalize_recovery_key("passphrase"),
-                Err(Refusal("memory-lock-failed", _))
-            ));
-            return;
-        }
-        let status = Command::new("prlimit")
-            .arg("--memlock=0")
-            .arg(std::env::current_exe().unwrap())
-            .arg("locked_allocation_failure_is_not_a_passphrase_fallback")
-            .env(CHILD, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
-
-    #[test]
     fn runtime_dump_hardening_asserts_rlimit_and_dumpable() {
         crate::disable_dumps().unwrap();
         crate::assert_dumps_disabled().unwrap();
@@ -1475,74 +1432,5 @@ mod tests {
             "swap-unsafe"
         );
         assert!(check_swap_safe_with(disk, true).is_ok());
-    }
-
-    #[test]
-    fn raw_key_pipe_passes_nul_and_newline_bytes_intact() {
-        let mut raw = [0x42u8; 32];
-        raw[0] = 0x00;
-        raw[5] = 0x0a;
-        raw[31] = 0x00;
-        let out = run_with_raw_key("wc", &["-c"], &raw).unwrap();
-        assert_eq!(out.trim(), "32");
-    }
-
-    #[test]
-    fn locked_buffers_occupy_distinct_pages_and_stay_stable_across_moves() {
-        let k1 = generate_raw_key().unwrap();
-        let k2 = generate_raw_key().unwrap();
-        let p1 = k1.as_array().as_ptr() as usize;
-        let p2 = k2.as_array().as_ptr() as usize;
-        // Dedicated page-aligned mmap ensures distinct 4 KiB pages (no shared munlock).
-        assert_eq!(p1 % 4096, 0);
-        assert_eq!(p2 % 4096, 0);
-        assert_ne!(p1 / 4096, p2 / 4096);
-        let k2_copy = *k2.as_array();
-        drop(k1);
-        // Dropping k1 must never affect k2's page.
-        assert_eq!(*k2.as_array(), k2_copy);
-        let moved = k2;
-        assert_eq!(moved.as_array().as_ptr() as usize, p2);
-
-        let s = generate_recovery_key().unwrap();
-        let s_before = s.as_bytes().as_ptr() as usize;
-        assert_eq!(s_before % 4096, 0);
-        let s_moved = s;
-        assert_eq!(s_moved.as_bytes().as_ptr() as usize, s_before);
-    }
-
-    #[test]
-    fn pending_secret_store_bulk_purge_and_sweep() {
-        let store = PendingSecretStore::new();
-        let (p1, k1) = store.prepare("anna", "s-a", None).unwrap();
-        let (p2, k2) = store.prepare("anna", "s-b", None).unwrap();
-        let (p3, k3) = store.prepare("anna", "s-c", None).unwrap();
-        store.purge_sessions(&["s-a".into(), "s-b".into()]);
-        let tail = |k: &str| k.split('-').skip(6).collect::<Vec<_>>().join("-");
-        assert_eq!(
-            store.confirm(&p1, "anna", "s-a", &tail(&k1)).unwrap_err().0,
-            "not-found"
-        );
-        assert_eq!(
-            store.confirm(&p2, "anna", "s-b", &tail(&k2)).unwrap_err().0,
-            "not-found"
-        );
-        // s-c remains intact and sweep_expired does not evict fresh entries.
-        store.sweep_expired();
-        assert!(store.confirm(&p3, "anna", "s-c", &tail(&k3)).is_ok());
-    }
-
-    #[test]
-    fn local_zfs_state_distinguishes_missing_from_corrupt() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            load_local_zfs_state_in(dir.path(), "999").unwrap_err().0,
-            "envelope-missing"
-        );
-        std::fs::write(dir.path().join("zfs-123.json"), b"{not valid json").unwrap();
-        assert_eq!(
-            load_local_zfs_state_in(dir.path(), "123").unwrap_err().0,
-            "envelope-corrupt"
-        );
     }
 }

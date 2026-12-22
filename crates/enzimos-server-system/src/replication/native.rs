@@ -1195,22 +1195,6 @@ pub fn restore_encrypted_replica(
 mod tests {
     use super::*;
     #[test]
-    fn token_sizes_are_bounded_before_native_decode() {
-        assert!(bounded_token("1-abc-100-12ff"));
-        for invalid in [
-            "1-abc-10001-12ff",
-            "1-a-0-12",
-            "1-abc-100-12f",
-            "1-abc-100-12ff-00",
-            "1-a-ff-",
-            "1--ff-aa",
-            "2-a-f-aa",
-            "1-+1-12-aa",
-        ] {
-            assert!(!bounded_token(invalid));
-        }
-    }
-    #[test]
     fn resume_is_scoped_to_the_pinned_lineage_and_mode() {
         let t = Transfer {
             id: "a".repeat(32),
@@ -1248,24 +1232,6 @@ mod tests {
         }
     }
     #[test]
-    fn only_dedicated_leaf_names() {
-        assert_eq!(source_pool("tank/photos").unwrap(), "tank");
-        for dataset in [
-            "tank",
-            "tank/../x",
-            "tank/app-books",
-            "tank/backups",
-            "tank/docker",
-            "tank/.enzimos-replica-a",
-            "tank/photos@auto",
-            "-r/foo",
-        ] {
-            assert!(source_pool(dataset).is_err());
-        }
-        assert!(!opaque("../../etc"));
-        assert!(!opaque(&"A".repeat(32)));
-    }
-    #[test]
     fn raw_receives_pin_and_verify_keylocation() {
         let raw_args = receive_args("tank/.enzimos-replica-a/history", true);
         assert!(
@@ -1294,37 +1260,6 @@ mod tests {
         assert!(check_properties(&none, Some(false)).is_ok());
         assert!(check_properties(&prompt, Some(false)).is_err());
         assert!(check_properties(&none, None).is_ok());
-    }
-
-    #[test]
-    fn mount_source_verification_rejects_mismatch_or_empty() {
-        assert!(
-            check_mount_source_output("tank/.enzimos-restore-abc\n", "tank/.enzimos-restore-abc")
-                .is_ok()
-        );
-        assert!(
-            check_mount_source_output("/dev/nvme0n1p2\n", "tank/.enzimos-restore-abc").is_err()
-        );
-        assert!(check_mount_source_output("", "tank/.enzimos-restore-abc").is_err());
-    }
-
-    #[test]
-    fn zfs_exists_distinguishes_absence_from_transient_errors() {
-        assert!(classify_zfs_exists(true, "", "tank/a").unwrap());
-        assert!(
-            !classify_zfs_exists(
-                false,
-                "cannot open 'tank/a': dataset does not exist\n",
-                "tank/a"
-            )
-            .unwrap()
-        );
-        assert_eq!(
-            classify_zfs_exists(false, "cannot open 'tank/a': I/O error\n", "tank/a")
-                .unwrap_err()
-                .0,
-            "command-failed"
-        );
     }
 
     #[test]

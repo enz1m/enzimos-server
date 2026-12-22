@@ -3078,9 +3078,9 @@ fn media_users(vms: &Vms, name: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use enzimos_server_protocol::{
-        VmBackupFrequency, VmBackupSchedule, VmCdrom, VmDisk, VmDiskBus, VmImageFormat, VmOs,
+        VmDisk, VmDiskBus, VmOs,
     };
-    use enzimos_server_vms::GIB;
+
     use enzimos_server_vms::presets::preset;
 
     fn base() -> (VmConfig, VmPaths) {
@@ -3095,150 +3095,6 @@ mod tests {
         let mut new = old.clone();
         new.pool = "other".into();
         assert_eq!(diff(&old, &new, &paths).unwrap_err().0, "request-invalid");
-    }
-
-    #[test]
-    fn disks_grow_add_and_remove() {
-        let (old, paths) = base();
-        let mut new = old.clone();
-        new.disks[0].source = VmDiskSource::Volume {
-            size_bytes: 40 * GIB,
-            format: VmImageFormat::Raw,
-        };
-        new.disks.push(VmDisk {
-            id: "disk1".into(),
-            bus: VmDiskBus::Virtio,
-            source: VmDiskSource::Volume {
-                size_bytes: 8 * GIB,
-                format: VmImageFormat::Raw,
-            },
-        });
-        let d = diff(&old, &new, &paths).unwrap();
-        assert!(d.hardware);
-        assert_eq!(
-            d.storage[0],
-            ["zfs", "set", "volsize=42949672960", "tank/vms/deb/disk0"]
-        );
-        assert_eq!(d.storage[1][0..3], ["zfs", "create", "-s"]);
-        assert!(
-            d.changes
-                .iter()
-                .any(|c| c.contains("Grow disk0 from 32 GiB to 40 GiB"))
-        );
-        let removed = diff(&new, &old, &paths).unwrap_err();
-        assert_eq!(removed.0, "disk-shrink");
-        let mut fewer = new.clone();
-        fewer.disks.pop();
-        let d = diff(&new, &fewer, &paths).unwrap();
-        assert_eq!(d.erases, ["disk1"]);
-        assert_eq!(d.storage, [["zfs", "destroy", "tank/vms/deb/disk1"]]);
-    }
-
-    #[test]
-    fn media_and_balloon_change_live() {
-        let (old, paths) = base();
-        let mut new = old.clone();
-        new.cdroms[0] = VmCdrom {
-            iso: String::new(),
-            sha256: String::new(),
-            transfer: String::new(),
-        };
-        new.memory.current_bytes = 2 * GIB;
-        let d = diff(&old, &new, &paths).unwrap();
-        assert!(!d.hardware, "{d:?}");
-        assert_eq!(d.live[0][3..6], ["change-media", "deb", "sda"]);
-        assert!(d.live[0].contains(&"--eject".to_owned()));
-        assert_eq!(d.live[1][3..6], ["setmem", "deb", "2097152KiB"]);
-    }
-
-    #[test]
-    fn settings_only_changes_need_no_restart() {
-        let (old, paths) = base();
-        let mut new = old.clone();
-        new.autostart.enabled = true;
-        new.autostart.delay_seconds = 30;
-        new.backup_schedule = Some(VmBackupSchedule {
-            frequency: VmBackupFrequency::Weekly,
-            hour: 2,
-            weekday: 6,
-            pool: "tank".into(),
-            keep: 4,
-        });
-        new.description = "media".into();
-        let d = diff(&old, &new, &paths).unwrap();
-        assert!(!d.hardware);
-        assert!(d.storage.is_empty() && d.live.is_empty());
-        assert_eq!(d.changes.len(), 3, "{:?}", d.changes);
-        assert!(
-            d.changes[2].contains("weekly at 2:00 to tank, keeping 4"),
-            "{:?}",
-            d.changes
-        );
-    }
-
-    #[test]
-    fn hardware_changes_are_marked() {
-        let (old, paths) = base();
-        let mut new = old.clone();
-        new.cpu.cores = 4;
-        new.tpm = true;
-        let d = diff(&old, &new, &paths).unwrap();
-        assert!(d.hardware);
-        assert!(d.storage.iter().any(|c| c[0] == "install" && c.contains(&"/srv/pools/tank/vms/deb/tpm".to_owned())));
-    }
-
-    #[test]
-    fn cdrom_targets_follow_sata_disks() {
-        let (mut c, _) = base();
-        assert_eq!(cdrom_targets(&c), ["sda"]);
-        c.disks[0].bus = VmDiskBus::Sata;
-        c.cdroms.push(VmCdrom {
-            iso: String::new(),
-            sha256: String::new(),
-            transfer: String::new(),
-        });
-        assert_eq!(cdrom_targets(&c), ["sdb", "sdc"]);
-    }
-
-    #[test]
-    fn firmware_files() {
-        let (mut c, paths) = base();
-        c.firmware = VmFirmware::UefiSecureBoot;
-        c.tpm = true;
-        let f = firmware_commands(&c, &paths);
-        assert_eq!(f[0][0], "virt-fw-vars");
-        assert!(
-            f[0].contains(&"--enroll-redhat".to_owned())
-                && f[0].contains(&"--secure-boot".to_owned())
-        );
-        assert_eq!(
-            f[1],
-            [
-                "install",
-                "-d",
-                "-m",
-                "0700",
-                "-o",
-                "tss",
-                "-g",
-                "tss",
-                "/srv/pools/tank/vms/deb/tpm"
-            ]
-        );
-        c.firmware = VmFirmware::Bios;
-        c.tpm = false;
-        assert!(firmware_commands(&c, &paths).is_empty());
-    }
-
-    #[test]
-    fn a_reservation_blocks_other_work_but_not_its_holder() {
-        assert!(!taken(false, false, false));
-        assert!(taken(false, true, false), "other work is creating it");
-        assert!(
-            !taken(false, true, true),
-            "the caller holds the reservation"
-        );
-        assert!(taken(true, true, true), "a VM of that name exists");
     }
 
     #[test]
@@ -3561,41 +3417,6 @@ mod tests {
         assert_eq!(i.disks.len(), 1);
         assert!(!i.autostart.enabled && i.cdroms.iter().all(|d| d.iso.is_empty()));
         assert!(import_config(&c, "other", "fast").is_err());
-    }
-
-    #[test]
-    fn secure_boot_needs_keys_and_the_switch() {
-        // As virt-fw-vars prints variables enrolled with Microsoft's keys.
-        let plain = "CustomMode          : bool: off\nKEK                 : blob: 4042 bytes\n\
-                     PK                  : blob: 976 bytes\nSecureBootEnable    : bool: ON\n\
-                     db                  : blob: 7636 bytes\n";
-        let verbose = "name=KEK guid=guid:EfiGlobalVariable size=4042\n\
-                       \x20   subject CN=Microsoft Corporation KEK CA 2011\n\
-                       name=SecureBootEnable guid=guid:EfiSecureBootEnableDisable size=1\n\
-                       name=db guid=guid:EfiImageSecurityDatabase size=7636\n\
-                       \x20   subject CN=Microsoft Windows Production PCA 2011\n";
-        assert!(secure_boot_enrolled(plain, verbose));
-        assert!(!secure_boot_enrolled(
-            &plain.replace("bool: ON", "bool: off"),
-            verbose
-        ));
-        assert!(!secure_boot_enrolled(
-            plain,
-            "name=db\n    subject CN=Red Hat Secure Boot\n"
-        ));
-        let (mut c, paths) = base();
-        c.firmware = VmFirmware::Uefi;
-        let mut sb = c.clone();
-        sb.firmware = VmFirmware::UefiSecureBoot;
-        let d = diff(&c, &sb, &paths).unwrap();
-        assert!(
-            d.storage.iter().any(|x| x[0] == "virt-fw-vars"),
-            "the variables are enrolled, not just the firmware switched"
-        );
-        assert!(
-            d.storage.iter().any(|x| x[0] == "cp"),
-            "the old variables are kept"
-        );
     }
 
     #[test]

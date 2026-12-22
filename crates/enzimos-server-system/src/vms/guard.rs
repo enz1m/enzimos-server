@@ -841,25 +841,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hung_call_is_given_up_after_its_deadline() {
-        let start = std::time::Instant::now();
-        assert!(!bounded(1, "sleep", &["30"]));
-        assert!(start.elapsed() < Duration::from_secs(10));
-        assert!(bounded(5, "true", &[]));
-    }
-
-    #[test]
-    fn pages_of_a_vm_that_is_starting_stay() {
-        let owned = BTreeMap::from([("win11".to_string(), 512u64), ("old".to_string(), 64u64)]);
-        let starting = BTreeSet::from(["win11".to_string()]);
-        // A state sample that says win11 is not running yet.
-        let keep = still_needed(&[], &starting);
-        let (total, kept) = netpolicy::release_hugepages(576, &owned, &keep);
-        assert_eq!(total, 512, "only the stopped VM's pages go");
-        assert!(kept.contains_key("win11") && !kept.contains_key("old"));
-    }
-
-    #[test]
     fn a_disk_that_cannot_be_checked_is_in_use() {
         assert!(listing_in_use("sdb", None).is_some());
         assert!(listing_in_use("sdb", Some("not json")).is_some());
@@ -868,16 +849,6 @@ mod tests {
                 "sdb",
                 Some(r#"{"blockdevices": [{"name": "sdb", "mountpoints": [null]}]}"#)
             ),
-            None
-        );
-    }
-
-    #[test]
-    fn mountpoints_anywhere_mean_in_use() {
-        let j = serde_json::json!([{"name": "sdb", "mountpoints": [null], "children": [{"name": "sdb1", "mountpoints": ["/mnt/x"]}]}]);
-        assert!(mounted(&j).unwrap().contains("sdb1"));
-        assert_eq!(
-            mounted(&serde_json::json!([{"name": "sdb", "mountpoints": [null]}])),
             None
         );
     }

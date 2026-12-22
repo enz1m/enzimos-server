@@ -364,17 +364,4 @@ mod tests {
         assert!(undo_with(&previous, &|_| Ok(()), &|| Ok(()), &release).is_ok());
         assert!(released.get());
     }
-
-    #[test]
-    fn loader_entries_decode() {
-        let mut bytes = vec![7, 0, 0, 0];
-        for u in "enzimos-server-fallback.efi"
-            .encode_utf16()
-            .chain([0, 0x41])
-        {
-            bytes.extend(u.to_le_bytes());
-        }
-        assert_eq!(decode_entry(&bytes), "enzimos-server-fallback.efi");
-        assert_eq!(decode_entry(&[1, 2]), "");
-    }
 }

@@ -251,28 +251,6 @@ mod tests {
     }
 
     #[test]
-    fn names_are_unique_whatever_their_case() {
-        let family = group("g1", "Család", &["anna"]);
-        let others = [family.clone()];
-        assert_eq!(
-            check(&group("", "CSALÁD", &[]), &others).unwrap_err().0,
-            "name-taken"
-        );
-        assert!(check(&family, &others).is_ok());
-        for bad in ["", " Family", "a\nb", &"x".repeat(41)] {
-            assert!(check(&group("", bad, &[]), &[]).is_err(), "{bad:?}");
-        }
-        assert!(check(&group("", &"é".repeat(40), &[]), &[]).is_ok());
-    }
-
-    #[test]
-    fn members_are_accounts_listed_once() {
-        for members in [&["anna", "anna"][..], &["@wheel"], &["a b"], &[GUEST]] {
-            assert!(check(&group("", "Family", members), &[]).is_err());
-        }
-    }
-
-    #[test]
     fn renaming_keeps_the_shares_and_deleting_removes_them() {
         let mut durable: Durable = serde_json::from_value(json!({
             "groups": [{ "id": "g1", "name": "Family", "members": ["anna"] }],

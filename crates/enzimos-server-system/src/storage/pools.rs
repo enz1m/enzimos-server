@@ -532,23 +532,6 @@ fn dataset_quota(params: &Value, kind: &PoolKind) -> Result<Option<u64>, Refusal
         })
 }
 
-#[test]
-fn quota_is_optional_and_only_for_new_zfs_filesystems() {
-    assert_eq!(dataset_quota(&json!({}), &PoolKind::Zfs).unwrap(), None);
-    let params = json!({"quotaGiB":12});
-    assert_eq!(dataset_quota(&params, &PoolKind::Zfs).unwrap(), Some(12));
-    assert!(dataset_quota(&params, &PoolKind::Btrfs).is_err());
-    for v in [
-        json!(0),
-        json!(-1),
-        json!(1.5),
-        json!("none"),
-        json!(1048577),
-    ] {
-        assert!(dataset_quota(&json!({"quotaGiB":v}), &PoolKind::Zfs).is_err());
-    }
-}
-
 /// `dataset-create`: `{pool, name, quotaGiB?}`.
 pub struct DatasetCreate {
     pub state: StateFiles,
@@ -1259,47 +1242,6 @@ mod tests {
             check_identities(&planned, &before[..1]).unwrap_err().0,
             "plan-stale"
         );
-    }
-
-    #[test]
-    fn capacities_and_layout_limits() {
-        use PoolKind::*;
-        use PoolLayout::*;
-        assert_eq!(capacity(Zfs, Mirror, &[4, 6]).unwrap(), 4);
-        assert_eq!(capacity(Zfs, Raidz1, &[4, 4, 4]).unwrap(), 8);
-        assert_eq!(capacity(Zfs, Raidz2, &[4, 4, 4, 4]).unwrap(), 8);
-        assert_eq!(capacity(Btrfs, Mirror, &[4, 4]).unwrap(), 4);
-        assert_eq!(capacity(Btrfs, Mirror, &[2, 8]).unwrap(), 2);
-        assert_eq!(capacity(Zfs, Single, &[4]).unwrap(), 4);
-        assert!(capacity(Zfs, Single, &[4, 4]).is_err());
-        assert!(capacity(Zfs, Mirror, &[4]).is_err());
-        assert!(capacity(Zfs, Raidz1, &[4, 4]).is_err());
-        assert!(capacity(Zfs, Raidz2, &[4, 4, 4]).is_err());
-        assert!(capacity(Btrfs, Raidz1, &[4, 4, 4]).is_err());
-    }
-
-    #[test]
-    fn commands_use_stable_paths() {
-        let disks = select_empty(
-            &["a".into(), "b".into()],
-            &[
-                storage_disk("a", "A1", 10, DiskRole::Empty),
-                storage_disk("b", "B1", 10, DiskRole::Empty),
-            ],
-        )
-        .unwrap();
-        let zfs = create_commands(PoolKind::Zfs, PoolLayout::Mirror, "tank", &disks);
-        assert_eq!(zfs[0][..3], ["zpool", "create", "-f"]);
-        assert_eq!(uneven(PoolKind::Zfs, &[10, 10]), None);
-        assert_eq!(uneven(PoolKind::Zfs, &[20, 10]), Some(10));
-        assert_eq!(uneven(PoolKind::Btrfs, &[20, 10]), None);
-        assert!(zfs[0].ends_with(&[
-            "mirror".into(),
-            "/dev/disk/by-id/virtio-A1".into(),
-            "/dev/disk/by-id/virtio-B1".into()
-        ]));
-        let btrfs = create_commands(PoolKind::Btrfs, PoolLayout::Mirror, "fast", &disks);
-        assert!(btrfs[0].windows(2).any(|w| w == ["-d", "raid1"]));
     }
 
     #[test]

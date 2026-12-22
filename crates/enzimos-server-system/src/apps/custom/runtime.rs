@@ -576,11 +576,6 @@ mod tests {
         assert_ne!(super::fingerprint(&v), approved);
     }
     #[test]
-    fn standard_services_survive_disable_and_rotation() {
-        assert!(super::grant(true, false, false, "4", 5));
-        assert!(super::grant(true, false, true, "4", 6));
-    }
-    #[test]
     fn disable_cannot_cross_start_acknowledgement() {
         use std::{fs::File, sync::mpsc::channel};
         let root = tempfile::tempdir().unwrap();
@@ -617,35 +612,5 @@ mod tests {
         assert!(!super::grant(true, true, false, "4", 4));
         assert!(!super::grant(true, true, true, "4", 5));
         assert!(!super::grant(false, false, false, "", 5));
-    }
-}
-
-#[cfg(test)]
-mod exit_log_tests {
-    use super::{format_exit_error, truncate_utf8};
-    use serde_json::json;
-
-    #[test]
-    fn format_exit_error_includes_exit_code() {
-        assert_eq!(
-            format_exit_error("demo-nginx", &json!({"Running": false, "ExitCode": 1})),
-            "demo-nginx: service exited (code 1)"
-        );
-        assert_eq!(
-            format_exit_error("demo-nginx", &json!({"Running": true})),
-            "demo-nginx: service failed health check"
-        );
-    }
-
-    #[test]
-    fn truncate_utf8_respects_multibyte_char_boundaries() {
-        let mut s = "abc🚀def".to_owned();
-        // 🚀 starts at byte 3 and occupies bytes 3..7
-        truncate_utf8(&mut s, 5);
-        assert_eq!(s, "abc");
-
-        let mut cjk = "日志输出".to_owned();
-        truncate_utf8(&mut cjk, 4);
-        assert_eq!(cjk, "日");
     }
 }

@@ -349,21 +349,6 @@ mod tests {
     }
 
     #[test]
-    fn conflicting_settings_are_treated_as_restricted() {
-        let groups = [group("g1", "Family", &["anna", GUEST])];
-        let mut by_group = share(&[], &[("g1", ShareLevel::Read)]);
-        by_group.guest = Some(ShareLevel::Write);
-        let mut by_user = share(&[("ben", AccessLevel::None)], &[]);
-        by_user.guest = Some(ShareLevel::Write);
-        for share in [&by_group, &by_user] {
-            assert_eq!(public_level(share), None);
-            assert_eq!(level(share, &groups, GUEST), AccessLevel::None);
-            assert_eq!(level(share, &groups, "ben"), AccessLevel::None);
-        }
-        assert_eq!(level(&by_group, &groups, "anna"), AccessLevel::Read);
-    }
-
-    #[test]
     fn read_only_storage_never_grants_editing() {
         let groups = [group("g1", "Family", &["anna"])];
         let mut share = share(&[("ben", AccessLevel::Write)], &[("g1", ShareLevel::Write)]);

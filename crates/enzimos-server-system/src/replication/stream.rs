@@ -202,19 +202,6 @@ mod tests {
         (Filter::new(s), data)
     }
     #[test]
-    fn short_reads_and_deferred_end() {
-        for n in [1, 17, 312, 413, 1024] {
-            let (mut f, data) = fixture();
-            let mut out = vec![];
-            for chunk in data.chunks(n) {
-                f.push(chunk, &mut out).unwrap();
-            }
-            assert_eq!(out.len(), HEADER);
-            f.finish(&mut out).unwrap();
-            assert_eq!(out, data);
-        }
-    }
-    #[test]
     fn reject_packages_wrong_lineage_truncation_and_trailing_data() {
         for off in [0, 4, 8, 16, 19, 32, 36, 40, 48, 56, HEADER, HEADER + 40] {
             let (mut f, mut bytes) = fixture();

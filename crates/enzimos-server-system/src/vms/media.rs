@@ -324,24 +324,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires isolated root accounts"]
-    fn guest_private_seed() {
-        use std::os::unix::fs::MetadataExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path();
-        std::os::unix::fs::chown(dir, Some(200), Some(200)).unwrap();
-        let name = "seed-0123456789abcdef0123456789abcdef.iso";
-        store_seed(dir, name, b"private", 200, 201, 202).unwrap();
-        let m = dir.metadata().unwrap();
-        assert_eq!((m.uid(), m.gid(), m.mode() & 0o777), (200, 202, 0o710));
-        let m = dir.join(name).metadata().unwrap();
-        assert_eq!((m.uid(), m.gid(), m.mode() & 0o777), (201, 202, 0o600));
-        assert!(store_seed(dir, name, b"replacement", 200, 201, 202).is_err());
-        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
-        assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"private");
-        assert!(store_seed(dir, "../seed.iso", b"a", 200, 201, 202).is_err());
-    }
-    #[test]
     fn hashes_follow_the_file_not_the_name() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.iso");

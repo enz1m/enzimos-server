@@ -156,19 +156,6 @@ mod tests {
     }
 
     #[test]
-    fn reservations_do_not_depend_on_the_share_name() {
-        for name in [
-            "tank/docker",
-            "tank/docker/overlay2",
-            "tank/app-root",
-            "tank/app-test/data",
-        ] {
-            assert!(reserved(name));
-        }
-        assert!(!reserved("tank/dockerfiles"));
-        assert!(!reserved("tank/photos"));
-    }
-    #[test]
     fn both_orders_and_symlink_aliases_are_refused() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("app-root");

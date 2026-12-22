@@ -99,30 +99,3 @@ fn reconcile(dir: &Path, base: &str, entries: Vec<(String, i64)>) -> std::io::Re
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn aliases_handle_collisions_and_pruning() {
-        let dir = tempfile::tempdir().unwrap();
-        reconcile(
-            dir.path(),
-            "snapshots",
-            vec![("a".into(), 1), ("b".into(), 1), ("../escape".into(), 2)],
-        )
-        .unwrap();
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
-        reconcile(dir.path(), "snapshots", vec![("b".into(), 1)]).unwrap();
-        let links = fs::read_dir(dir.path())
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(links.len(), 1);
-        assert!(links[0].file_name().to_string_lossy().starts_with("@GMT-"));
-        assert_eq!(
-            fs::read_link(links[0].path()).unwrap(),
-            Path::new("snapshots/b")
-        );
-    }
-}

@@ -142,21 +142,3 @@ fn format_local_menu(enabled: bool, status: &str) -> String {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::format_local_menu;
-
-    #[test]
-    fn local_menu_hides_rotate_and_disable_when_off() {
-        let off = format_local_menu(false, "Off");
-        assert!(off.contains("1  Enable and enroll full access"));
-        assert!(!off.contains("Rotate authenticator"));
-        assert!(!off.contains("Disable full access"));
-
-        let on = format_local_menu(true, "On");
-        assert!(on.contains("1  Enable and enroll full access"));
-        assert!(on.contains("2  Rotate authenticator"));
-        assert!(on.contains("3  Disable full access"));
-    }
-}

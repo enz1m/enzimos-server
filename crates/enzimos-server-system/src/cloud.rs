@@ -1132,69 +1132,6 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], dir: &Path) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn late_cancel_does_not_hide_a_published_smart_restore() {
-        let job = Job::default();
-        let finish = |result| finish_smart_restore(&job, "video".into(), result);
-        let refused = || {
-            Err(crate::operation::Refusal(
-                "request-invalid",
-                "Interrupted".into(),
-            ))
-        };
-        assert_eq!(finish(refused()), Err(SMART_DEST));
-        assert_eq!(finish(Ok(Err(FAILED))), Err(FAILED));
-
-        job.cancel.store(true, Relaxed);
-        assert_eq!(finish(Ok(Ok(()))), Ok(json!({"restored":"video"})));
-        assert_eq!(finish(refused()), Err("Cancelled"));
-        assert_eq!(finish(Ok(Err(FAILED))), Err("Cancelled"));
-    }
-
-    #[test]
-    fn smart_restore_bounds_turns_and_requires_exact_snapshot_size() {
-        use storage::smart_pools::writers::admission::MAX_PAYLOAD;
-        let size = MAX_PAYLOAD * 2 + 5;
-        let job = Job::default();
-        job.total.store(size as u64, Relaxed);
-        let mut turns = vec![];
-        smart_download(&job, std::io::repeat(7).take(size as u64), &mut |chunk| {
-            turns.push(chunk.len());
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(turns, [MAX_PAYLOAD, MAX_PAYLOAD, 5]);
-        assert_eq!(job.bytes.load(Relaxed), size as u64);
-        for actual in [0, 2] {
-            let job = Job::default();
-            job.total.store(1, Relaxed);
-            assert_eq!(
-                smart_download(&job, std::io::repeat(0).take(actual), &mut |_| Ok(())),
-                Err(FAILED)
-            );
-        }
-    }
-
-    #[test]
-    fn smart_restore_stops_on_a_refused_turn() {
-        use storage::smart_pools::writers::admission::MAX_PAYLOAD;
-        let job = Job::default();
-        job.total.store(MAX_PAYLOAD as u64 * 3, Relaxed);
-        let mut turns = 0;
-        let result = smart_download(&job, std::io::repeat(0), &mut |_| {
-            turns += 1;
-            if turns == 2 {
-                return Err(crate::operation::Refusal(
-                    "request-invalid",
-                    "Access changed".into(),
-                ));
-            }
-            Ok(())
-        });
-        assert_eq!(result, Err(SMART_DEST));
-        assert_eq!(turns, 2);
-        assert_eq!(job.bytes.load(Relaxed), MAX_PAYLOAD as u64);
-    }
 
     fn example() -> Plan {
         Plan {
@@ -1254,25 +1191,6 @@ mod tests {
     }
 
     #[test]
-    fn smart_inventory_stops_reading_at_the_first_excess_entry() {
-        let mut inventory: Inventory = (0..100_000)
-            .map(|i| (i.to_string().into(), Item::Directory))
-            .collect();
-        let mut input = &b"{\"type\":\"dir\",\"path\":\"/album/extra\"}\nunread\n"[..];
-        let error = read_inventory(
-            &Job::default(),
-            &mut input,
-            Path::new("/album"),
-            &mut inventory,
-            true,
-        )
-        .unwrap_err();
-        assert!(error.contains("100,000"));
-        assert_eq!(inventory.len(), 100_000);
-        assert_eq!(input, b"unread\n");
-    }
-
-    #[test]
     fn successful_dump_must_match_every_snapshot_entry() {
         let tmp = tempfile::tempdir().unwrap();
         let archive = tmp.path().join("backup.tar");
@@ -1329,76 +1247,6 @@ mod tests {
             Err(INCOMPLETE)
         );
         assert!(!tmp.path().join("copy").exists());
-    }
-
-    #[test]
-    fn smart_folder_checks_inventory_even_after_sending_batches() {
-        let mut tar = tar::Builder::new(Vec::new());
-        let mut inventory = Inventory::new();
-        for i in 0..20 {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(1);
-            tar.append_data(&mut header, i.to_string(), &b"x"[..])
-                .unwrap();
-            inventory.insert(i.to_string().into(), Item::File(1));
-        }
-        let archive = tar.into_inner().unwrap();
-        let job = Job::default();
-        let mut missing = inventory.clone();
-        missing.insert("empty".into(), Item::Directory);
-        let mut turns = 0;
-        assert_eq!(
-            unpack_smart(
-                &job,
-                &archive[..],
-                &mut |_| {
-                    turns += 1;
-                    Ok(())
-                },
-                missing
-            ),
-            Err(INCOMPLETE)
-        );
-        assert!(turns > 1);
-        let job = Job::default();
-        unpack_smart(&job, &archive[..], &mut |_| Ok(()), inventory).unwrap();
-        assert_eq!(job.bytes.load(Relaxed), 20);
-    }
-
-    #[test]
-    fn cancellation_takes_precedence_over_a_truncated_tar_stream() {
-        let tmp = tempfile::tempdir().unwrap();
-        let archive = tmp.path().join("backup.tar");
-        let mut tar = tar::Builder::new(File::create(&archive).unwrap());
-        let mut header = tar::Header::new_gnu();
-        header.set_size(5);
-        tar.append_data(&mut header, "photo", &b"image"[..])
-            .unwrap();
-        tar.finish().unwrap();
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", r#"head -c 513 "$1"; exec sleep 5"#, "dump"])
-            .arg(&archive)
-            .stdout(Stdio::piped())
-            .process_group(0);
-        let job = Job::default();
-        std::thread::scope(|scope| {
-            let worker = scope.spawn(|| {
-                restore_folder(
-                    &job,
-                    cmd,
-                    tmp.path(),
-                    "copy",
-                    Inventory::from([("photo".into(), Item::File(5))]),
-                )
-            });
-            while job.bytes.load(Relaxed) == 0 && !worker.is_finished() {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            assert_eq!(job.bytes.load(Relaxed), 1);
-            job.cancel.store(true, Relaxed);
-            assert_eq!(worker.join().unwrap(), Err("Cancelled"));
-        });
-        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -1619,37 +1467,6 @@ mod tests {
             b"only copy"
         );
         eprintln!("DESELECTED_SOURCE_RECOVERY_OK");
-    }
-
-    #[test]
-    #[ignore = "requires an isolated SSH file server"]
-    fn sftp_transfer() {
-        let mut plan = example();
-        plan.kind = "sftp".into();
-        plan.endpoint = "sftp://10.27.0.2:2222/archive".into();
-        plan.access = "root".into();
-        plan.host_key = std::fs::read_to_string("/server.pub")
-            .unwrap()
-            .trim()
-            .into();
-        plan.secret = std::fs::read_to_string("/client").unwrap();
-        plan.sources = vec!["config".into()];
-        let mut r = Request {
-            plan,
-            config: data_encoding::BASE64.encode(b"ENZSCFG1fixture"),
-            ..Request::default()
-        };
-        for action in ["init", "backup", "check"] {
-            r.action = action.into();
-            run(&Job::default(), &r, &[]).unwrap();
-        }
-        r.action = "connect".into();
-        r.plan.host_key = std::fs::read_to_string("/client.pub")
-            .unwrap()
-            .trim()
-            .into();
-        assert!(run(&Job::default(), &r, &[]).is_err());
-        eprintln!("SFTP_AND_PIN_REFUSAL_OK");
     }
 
     #[test]

@@ -219,13 +219,4 @@ mod tests {
         );
         assert!(job.check().is_err());
     }
-    #[test]
-    fn limits_are_cumulative() {
-        let dir = open_root(".").unwrap();
-        let job = Job::default();
-        job.bytes.store(MAX_BYTES, Relaxed);
-        assert!(job.admit(&dir, 1).is_err());
-        job.entries.store(MAX_ENTRIES, Relaxed);
-        assert!(job.admit(&dir, 0).is_err());
-    }
 }

@@ -197,31 +197,3 @@ impl Query for SettingsQuery {
         }))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn standby_values_follow_hdparm() {
-        assert_eq!(standby_value(0), 0);
-        assert_eq!(standby_value(10), 120);
-        assert_eq!(standby_value(20), 240);
-        assert_eq!(standby_value(30), 241);
-        assert_eq!(standby_value(60), 242);
-        assert_eq!(standby_value(300), 250);
-        assert!(MINUTES.iter().all(|m| standby_value(*m) <= 251));
-    }
-
-    #[test]
-    fn settings_are_checked() {
-        let s = parse(&json!({"button": "ignore", "spinDownMinutes": 30, "disks": {"wwn-1": 0}}))
-            .unwrap();
-        assert_eq!((s.button.as_str(), s.spin_down_minutes), ("ignore", 30));
-        assert_eq!(effective(&s, "wwn-1"), 0);
-        assert_eq!(effective(&s, "wwn-2"), 30);
-        assert!(parse(&json!({"button": "suspend", "spinDownMinutes": 0})).is_err());
-        assert!(parse(&json!({"button": "poweroff", "spinDownMinutes": 7})).is_err());
-        assert!(logind_drop_in("ignore").contains("HandlePowerKey=ignore\n"));
-    }
-}

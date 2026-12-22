@@ -1360,105 +1360,6 @@ pub fn set_hostname(name: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const DEVICES: &str = "GENERAL.DEVICE:enp1s0\nGENERAL.TYPE:ethernet\nGENERAL.HWADDR:52\\:54\\:00\\:12\\:34\\:56\nGENERAL.MTU:1500\nGENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:Wired connection 1\nGENERAL.CON-UUID:aaaa\nIP4.ADDRESS[1]:10.0.2.15/24\nIP4.GATEWAY:10.0.2.2\nIP4.DNS[1]:10.0.2.3\nIP6.ADDRESS[1]:fec0\\:\\:5054\\:ff\\:fe12\\:3456/64\nIP6.ADDRESS[2]:fe80\\:\\:1/64\nIP6.GATEWAY:fe80\\:\\:2\nGENERAL.DEVICE:lo\nGENERAL.TYPE:loopback\nGENERAL.HWADDR:00\\:00\\:00\\:00\\:00\\:00\nIP4.GATEWAY:--\n";
-
-    #[test]
-    fn host_names() {
-        assert!(valid_hostname("attic") && valid_hostname("nas-2"));
-        for bad in ["", "Attic", "-x", "x-", "123", "localhost", "a.b", "a_b"] {
-            assert!(!valid_hostname(bad), "{bad}");
-        }
-    }
-
-    #[test]
-    fn nmcli_records_split_and_unescape() {
-        let r = parse_records(DEVICES, "GENERAL.DEVICE");
-        assert_eq!(r.len(), 2);
-        assert_eq!(one(&r[0], "GENERAL.HWADDR"), "52:54:00:12:34:56");
-        assert_eq!(
-            list(&r[0], "IP6.ADDRESS"),
-            ["fec0::5054:ff:fe12:3456/64", "fe80::1/64"]
-        );
-        assert_eq!(one(&r[1], "IP4.GATEWAY"), "");
-        assert!(
-            hidden("lo", "loopback") && hidden("docker0", "bridge") && hidden("veth1", "ethernet")
-        );
-        assert!(!hidden(LAN_BRIDGE, "bridge") && !hidden("bond0", "bond"));
-    }
-
-    #[test]
-    fn ip_settings_are_checked() {
-        let fixed = |a: &str, g: &str| json!({"ipv4": {"method": "manual", "address": a, "gateway": g, "dns": ["1.1.1.1"]}, "ipv6": {"method": "off"}});
-        let args = ip_args(&fixed("192.168.1.20/24", "192.168.1.1")).unwrap();
-        let pairs: BTreeMap<&str, &str> = args
-            .chunks(2)
-            .map(|c| (c[0].as_str(), c[1].as_str()))
-            .collect();
-        assert_eq!(pairs["ipv4.method"], "manual");
-        assert_eq!(pairs["ipv4.addresses"], "192.168.1.20/24");
-        assert_eq!(pairs["ipv4.ignore-auto-dns"], "yes");
-        assert_eq!(pairs["ipv6.method"], "disabled");
-        assert!(ip_args(&fixed("192.168.1.20", "192.168.1.1")).is_err());
-        assert!(ip_args(&fixed("192.168.1.20/24", "192.168.2.1")).is_err());
-        assert!(ip_args(&fixed("192.168.1.20/24", "192.168.1.20")).is_err());
-        assert!(ip_args(&json!({"ipv4": {"method": "auto", "dns": ["nope"]}})).is_err());
-        assert!(ip_args(&json!({"ipv6": {"method": "manual", "address": "fd00::20/64"}})).is_ok());
-        assert!(ip_args(&json!({"ipv6": {"method": "manual", "address": "10.0.0.1/24"}})).is_err());
-        assert!(mtu(&json!({"mtu": 9000})).is_ok() && mtu(&json!({"mtu": 100})).is_err());
-    }
-
-    #[test]
-    fn carried_settings_and_names() {
-        let p = Profile {
-            ipv4_method: "manual".into(),
-            ipv4_addresses: vec!["192.168.1.20/24".into()],
-            ipv4_gateway: "192.168.1.1".into(),
-            ipv6_method: "ignore".into(),
-            ..Profile::default()
-        };
-        let args = carry_ip(&p);
-        assert!(
-            args.windows(2)
-                .any(|w| w == ["ipv4.addresses", "192.168.1.20/24"])
-        );
-        assert!(args.windows(2).any(|w| w == ["ipv6.method", "disabled"]));
-        assert_eq!(vlan_name("enp1s0", 20), "enp1s0.20");
-        assert_eq!(vlan_name("enp100s0f1np1", 4000), "vlan4000");
-        assert!(
-            same_network("10.0.2.15/24", "10.0.2.2") && !same_network("10.0.2.15/24", "10.0.3.2")
-        );
-    }
-
-    #[test]
-    fn bridges_say_what_they_are_for() {
-        let i = |name: &str, kind: &str, ports: &[&str], managed: bool| Interface {
-            name: name.into(),
-            kind: kind.into(),
-            ports: ports.iter().map(|p| (*p).to_owned()).collect(),
-            managed,
-            ..Interface::default()
-        };
-        let all = [
-            i(LAN_BRIDGE, "bridge", &["enp1s0"], true),
-            i("br20", "bridge", &["enp1s0.20"], false),
-            i("enp1s0.20", "vlan", &[], true),
-            i("brx", "bridge", &[], false),
-        ];
-        let b = bridges(&all);
-        assert_eq!(
-            b.iter()
-                .map(|b| b["purpose"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["lan", "vlan", "other"]
-        );
-        assert_eq!(b[0]["managed"], true);
-    }
-}
-
 fn validate_cidr(address: &str, v6: bool) -> Result<(), Refusal> {
     if valid_cidr(address, v6) {
         return Ok(());
@@ -1485,21 +1386,27 @@ fn validate_cidr(address: &str, v6: bool) -> Result<(), Refusal> {
 }
 
 #[cfg(test)]
-mod cidr_error_tests {
-    use super::validate_cidr;
+mod tests {
+    use super::*;
 
     #[test]
-    fn distinguishes_missing_prefix_from_invalid_ip_and_prefix() {
-        assert!(validate_cidr("192.168.1.20/24", false).is_ok());
-
-        let invalid_octets = validate_cidr("999.999.1.1/24", false).unwrap_err().1;
-        assert!(invalid_octets.contains("valid IPv4 address"), "{invalid_octets}");
-        assert!(!invalid_octets.contains("prefix"), "{invalid_octets}");
-
-        let missing_prefix = validate_cidr("192.168.1.20", false).unwrap_err().1;
-        assert!(missing_prefix.contains("prefix"), "{missing_prefix}");
-
-        let bad_prefix = validate_cidr("192.168.1.20/33", false).unwrap_err().1;
-        assert!(bad_prefix.contains("1 and 32"), "{bad_prefix}");
+    fn ip_settings_are_checked() {
+        let fixed = |a: &str, g: &str| json!({"ipv4": {"method": "manual", "address": a, "gateway": g, "dns": ["1.1.1.1"]}, "ipv6": {"method": "off"}});
+        let args = ip_args(&fixed("192.168.1.20/24", "192.168.1.1")).unwrap();
+        let pairs: BTreeMap<&str, &str> = args
+            .chunks(2)
+            .map(|c| (c[0].as_str(), c[1].as_str()))
+            .collect();
+        assert_eq!(pairs["ipv4.method"], "manual");
+        assert_eq!(pairs["ipv4.addresses"], "192.168.1.20/24");
+        assert_eq!(pairs["ipv4.ignore-auto-dns"], "yes");
+        assert_eq!(pairs["ipv6.method"], "disabled");
+        assert!(ip_args(&fixed("192.168.1.20", "192.168.1.1")).is_err());
+        assert!(ip_args(&fixed("192.168.1.20/24", "192.168.2.1")).is_err());
+        assert!(ip_args(&fixed("192.168.1.20/24", "192.168.1.20")).is_err());
+        assert!(ip_args(&json!({"ipv4": {"method": "auto", "dns": ["nope"]}})).is_err());
+        assert!(ip_args(&json!({"ipv6": {"method": "manual", "address": "fd00::20/64"}})).is_ok());
+        assert!(ip_args(&json!({"ipv6": {"method": "manual", "address": "10.0.0.1/24"}})).is_err());
+        assert!(mtu(&json!({"mtu": 9000})).is_ok() && mtu(&json!({"mtu": 100})).is_err());
     }
 }

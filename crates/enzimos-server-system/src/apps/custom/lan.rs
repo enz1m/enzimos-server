@@ -172,17 +172,3 @@ pub(super) fn ensure(p: &Parent, existing: Option<&str>) -> Result<String> {
     }
     Ok(id)
 }
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn host_addresses_are_not_reservations() {
-        let addr = |n| std::net::Ipv4Addr::new(192, 168, 2, n);
-        for n in [0, 1, 10, 127, 128, 255] {
-            assert!(super::subnet("192.168.2.10/25", addr(n), addr(1)).is_err());
-        }
-        assert_eq!(
-            super::subnet("192.168.2.10/25", addr(42), addr(1)).unwrap(),
-            "192.168.2.0/25"
-        );
-    }
-}

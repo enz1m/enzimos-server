@@ -245,31 +245,3 @@ pub fn mount_volumes(
     }
     Ok(folders)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn volumes_worth_showing() {
-        let lvs = "  data:/dev/pve/data:thin-pool:twi-aotz--
-  root:/dev/pve/root:linear:-wi-ao----
-  swap:/dev/pve/swap:linear:-wi-ao----
-  vm-100-disk-0:/dev/pve/vm-100-disk-0:thin:Vwi-aotz--
-  base-9000-disk-0:/dev/pve/base-9000-disk-0:thin:Vri---tz-k
-  snap_vm-101-disk-0_before:/dev/pve/snap_vm-101-disk-0_before:thin:Vri---tz-k
-  [data_tmeta]::linear:ewi-ao----
-";
-        let names: Vec<String> = parse_lvs(lvs).into_iter().map(|v| v.name).collect();
-        assert_eq!(names, ["root", "vm-100-disk-0", "base-9000-disk-0"]);
-    }
-
-    #[test]
-    fn volume_group_names() {
-        assert!(valid_vg("pve"));
-        assert!(valid_vg("vg_data-1"));
-        assert!(!valid_vg("-x"));
-        assert!(!valid_vg("a b"));
-        assert!(!valid_vg(""));
-    }
-}

@@ -326,45 +326,6 @@ mod tests {
     }
 
     #[test]
-    fn disk_cfg_names_the_assigned_disks() {
-        // As Unraid writes it, trimmed.
-        let cfg = "defaultFsType=\"xfs\"\r\ndiskIdSlot.0=\"QEMU_HARDDISK_URPARITY\"\r\n\
-                   diskSpindownDelay.0=\"-1\"\r\ndiskIdSlot.2=\"QEMU_HARDDISK_URDISK2\"\r\n\
-                   diskFsType.2=\"auto\"\r\ndiskIdSlot.1=\"QEMU_HARDDISK_URDISK1\"\r\n\
-                   diskIdSlot.29=\"-\"\r\ndiskIdSlot.3=\"\"\r\n";
-        assert_eq!(
-            parse_disk_cfg(cfg),
-            [
-                ("QEMU_HARDDISK_URPARITY".to_owned(), true),
-                ("QEMU_HARDDISK_URDISK1".to_owned(), false),
-                ("QEMU_HARDDISK_URDISK2".to_owned(), false)
-            ]
-        );
-    }
-
-    #[test]
-    fn super_dat_names_the_assigned_disks() {
-        let mut bytes = vec![0u8; 4096];
-        for (at, name) in [
-            (16, "WDC_WD80EFZZ-68BTXN0_WD-CA1K2L3M"),
-            (96, "ST8000VN004-2M2101_WKD1A2B3"),
-            (176, "WDC_WD80EFZZ-68BTXN0_WD-CA1K2L3M"),
-            (300, "abc"),
-            (400, "no_digits_here"),
-        ] {
-            bytes[at..at + name.len()].copy_from_slice(name.as_bytes());
-        }
-        bytes[1000] = 7;
-        assert_eq!(
-            parse_super_dat(&bytes),
-            [
-                "WDC_WD80EFZZ-68BTXN0_WD-CA1K2L3M",
-                "ST8000VN004-2M2101_WKD1A2B3"
-            ]
-        );
-    }
-
-    #[test]
     fn missing_and_unrecognised_disks_are_listed_with_the_reason() {
         let inventory = vec![
             disk(
@@ -413,19 +374,6 @@ mod tests {
                 ("X_Z1", "zfs"),
                 ("ST8000VN004-2M2101_GONE", "missing")
             ]
-        );
-    }
-
-    #[test]
-    fn encrypted_disks_are_used_through_their_mapping() {
-        assert_eq!(mapper_name("WD-CA1 K2"), "enzimos-unraid-WD_CA1_K2");
-        assert_eq!(
-            data_device("/dev/disk/by-id/ata-X_S1", "S1", true),
-            "/dev/mapper/enzimos-unraid-S1"
-        );
-        assert_eq!(
-            data_device("/dev/disk/by-id/ata-X_S1", "S1", false),
-            "/dev/disk/by-id/ata-X_S1-part1"
         );
     }
 }

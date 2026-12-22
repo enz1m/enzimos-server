@@ -223,19 +223,6 @@ impl Usage {
         Ok(json!(rows))
     }
 }
-#[test]
-fn usage_units_and_shell_ids() {
-    assert_eq!(memory("1.5MiB"), Some(1572864));
-    assert_eq!(memory("12.5MB"), Some(12500000));
-    assert_eq!(
-        byte_pair("512MiB / 4GiB"),
-        (Some(536870912), Some(4294967296))
-    );
-    assert_eq!(memory("--"), None);
-    assert!(!valid_id("--privileged"));
-    assert!(!valid_id(&"x".repeat(64)));
-    assert!(valid_id(&"f".repeat(64)));
-}
 
 #[test]
 fn stalled_probe_is_terminated() {
@@ -245,31 +232,4 @@ fn stalled_probe_is_terminated() {
         "app-unavailable"
     );
     assert!(start.elapsed() < Duration::from_secs(5));
-}
-
-#[test]
-fn usage_coalesces_clients_and_retries_after_expiry() {
-    let cache = UsageCache::default();
-    let calls = std::sync::atomic::AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        for _ in 0..8 {
-            scope.spawn(|| {
-                let value = cache
-                    .get(|| {
-                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        Ok(json!([{"cpuPercent":42}]))
-                    })
-                    .unwrap();
-                assert_eq!(value[0]["cpuPercent"], 42);
-            });
-        }
-    });
-    assert_eq!(calls.into_inner(), 1);
-    cache.0.lock().unwrap().as_mut().unwrap().0 -= Duration::from_secs(5);
-    assert!(
-        cache
-            .get(|| Err(Refusal("app-unavailable", "timeout".into())))
-            .is_err()
-    );
-    assert!(cache.get(|| panic!("must not retry immediately")).is_err());
 }

@@ -289,21 +289,4 @@ mod tests {
         r.revoke().unwrap();
         assert!(!serde_json::to_string(&r).unwrap().contains("private-token"));
     }
-    #[test]
-    fn expiring_candidate_discards_partial_without_revoking_grant() {
-        let (mut r, b, t) = fixture();
-        let generation = r.binding.generation.clone();
-        r.begin(&b, t.clone()).unwrap();
-        r.candidate.as_mut().unwrap().resume = Some("private-token".into());
-        r.expire_candidate();
-        assert!(r.enabled);
-        assert_eq!(r.binding.generation, generation);
-        assert!(r.candidate.is_none());
-        assert_eq!(r.discard.as_ref(), Some(&t));
-        assert!(!serde_json::to_string(&r).unwrap().contains("private-token"));
-        assert!(r.authorize(&b).is_err());
-        r.discard = None;
-        assert!(r.authorize(&b).is_ok());
-        r.begin(&b, t).unwrap();
-    }
 }

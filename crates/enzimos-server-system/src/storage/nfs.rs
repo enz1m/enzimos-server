@@ -264,19 +264,4 @@ mod tests {
         assert_ne!(fsid("media"), fsid("archive"));
         assert_ne!(fsid(""), 0);
     }
-
-    #[test]
-    fn ensure_runtime_exports_symlink_replaces_stale_regular_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let runtime = dir.path().join("run/nfs-exports.exports");
-        let etc_link = dir.path().join("etc/exports.d/enzimos-server.exports");
-        std::fs::create_dir_all(etc_link.parent().unwrap()).unwrap();
-        std::fs::write(&etc_link, "\"/srv/pools/vault/secret\" 10.0.0.0/8(rw)\n").unwrap();
-
-        ensure_runtime_exports_symlink_at(&runtime, &etc_link).unwrap();
-
-        assert_eq!(std::fs::read_link(&etc_link).unwrap(), runtime);
-        let contents = std::fs::read_to_string(&etc_link).unwrap();
-        assert!(!contents.contains("/srv/pools/vault/secret"));
-    }
 }

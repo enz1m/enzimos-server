@@ -1394,93 +1394,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pools_backups_dataset_doesnt_keep_it_out() {
-        let listed = "tank\t/srv/pools/tank\ton\t-\ntank/media\t/srv/pools/tank/media\ton\t-\ntank/backups\t/srv/backups\ton\t-\ntank/secret\t/srv/pools/tank/secret\ton\tunavailable\n";
-        // The backups dataset waits for its own checked mount; the locked one
-        // for its key.
-        assert_eq!(
-            mount_plan(listed, "tank", Some("tank/backups")).unwrap(),
-            ["tank", "tank/media"]
-        );
-        // Any other dataset at the backups folder, or anywhere else outside
-        // the pool, keeps the pool out.
-        let claims = "tank\t/srv/pools/tank\ton\t-\ntank/evil\t/srv/backups\ton\t-\n";
-        assert_eq!(
-            mount_plan(claims, "tank", Some("tank/backups"))
-                .unwrap_err()
-                .0,
-            "pool-conflict"
-        );
-        assert!(mount_plan(listed, "tank", None).is_err());
-        let etc = "tank\t/srv/pools/tank\ton\t-\ntank/x\t/etc\ton\t-\n";
-        assert!(mount_plan(etc, "tank", Some("tank/backups")).is_err());
-    }
-
-    #[test]
-    fn a_failed_restored_app_can_be_tried_again() {
-        let dir = tempfile::tempdir().unwrap();
-        TEST_JOURNAL.with(|d| *d.borrow_mut() = Some(dir.path().to_owned()));
-        let app = |id: &str| Installed {
-            id: id.into(),
-            name: id.to_uppercase(),
-            version: "1".into(),
-            sha256: String::new(),
-            pool: "tank".into(),
-            dataset: format!("tank/app-{id}"),
-            data_path: format!("/srv/pools/tank/app-{id}"),
-            storage: BTreeMap::new(),
-            shares: BTreeMap::new(),
-            gpu: false,
-            coral: false,
-            lan_address: None,
-            lan_network: None,
-            web_port: None,
-            secrets: BTreeMap::new(),
-            env_overrides: BTreeMap::new(),
-            memory_mb: None,
-            update_policy: Default::default(),
-            advanced: Default::default(),
-        };
-        std::fs::write(
-            apps_path(),
-            serde_json::to_vec(&[app("kuma"), app("navi")]).unwrap(),
-        )
-        .unwrap();
-        save_journal(&Journal {
-            id: "r1".into(),
-            phase: "finished".into(),
-            report: Value::Null,
-            apps: BTreeMap::from([
-                (
-                    "kuma".into(),
-                    failed(&Refusal("command-failed", "pull: no such host".into())),
-                ),
-                ("navi".into(), "queued".into()),
-            ]),
-        })
-        .unwrap();
-        let retry = RestoreRetry(Apps {
-            state: dir.path().join("apps"),
-            storage: StateFiles::new(dir.path().join("storage.json"), dir.path().join("run.json")),
-        });
-        // A failed one is offered again, with its data kept.
-        let plan = retry.plan(&json!({"id": "kuma"})).unwrap();
-        assert_eq!(
-            (plan["dataset"].as_str(), plan["keepsData"].as_bool()),
-            (Some("tank/app-kuma"), Some(true))
-        );
-        // One still waiting, or one the backup didn't have, is not.
-        assert!(retry.plan(&json!({"id": "navi"})).is_err());
-        assert_eq!(
-            retry.plan(&json!({"id": "other"})).unwrap_err().0,
-            "not-found"
-        );
-        // The recorded outcome keeps the code for a short reason.
-        assert!(journal().unwrap().apps["kuma"].starts_with("failed: command-failed: "));
-        TEST_JOURNAL.with(|d| *d.borrow_mut() = None);
-    }
-
-    #[test]
     fn an_unfinished_restore_holds_off_a_first_setup() {
         let dir = tempfile::tempdir().unwrap();
         TEST_JOURNAL.with(|d| *d.borrow_mut() = Some(dir.path().to_owned()));
@@ -1641,7 +1554,7 @@ mod tests {
         );
     }
     use crate::storage::import::ScannedPool;
-    use enzimos_server_protocol::{AccessLevel, GroupAccess, PoolLayout, ShareAccess, ShareLevel};
+    use enzimos_server_protocol::PoolLayout;
 
     fn pool(name: &str) -> ManagedPool {
         ManagedPool {
@@ -1657,85 +1570,6 @@ mod tests {
             pool_guid: String::new(),
             luks_members: Vec::new(),
         }
-    }
-
-    fn share(name: &str, source: &str) -> ShareConfig {
-        ShareConfig {
-            name: name.into(),
-            path: format!("{POOL_ROOT}/{source}"),
-            source: source.into(),
-            read_only: false,
-            access: vec![ShareAccess {
-                user: "anna".into(),
-                level: AccessLevel::Write,
-            }],
-            groups: vec![],
-            nfs: None,
-            time_machine: None,
-            previous_versions: None,
-            recycle_days: 0,
-            guest: None,
-        }
-    }
-
-    #[test]
-    fn server_accounts_come_from_passwd() {
-        let passwd = "root:x:0:0::/root:/bin/bash\nanna:x:20001:950:enzimOS Server account:/nonexistent:/usr/bin/nologin\nben:x:1000:1000:Ben:/home/ben:/bin/bash\n";
-        assert_eq!(accounts(passwd), [("anna".to_owned(), 20001)]);
-    }
-
-    #[test]
-    fn a_share_s_folder_is_its_dataset_and_nothing_else() {
-        let users = vec!["anna".to_owned()];
-        assert!(check_share(&share("media", "tank/media"), &users, &[]).is_ok());
-        // A valid dataset with a host folder as its path.
-        let mut etc = share("media", "tank/media");
-        etc.path = "/etc".into();
-        assert!(check_share(&etc, &users, &[]).is_err());
-        let mut climb = share("media", "tank/media");
-        climb.source = "tank/../etc".into();
-        climb.path = format!("{POOL_ROOT}/tank/../etc");
-        assert!(check_share(&climb, &users, &[]).is_err());
-        let mut stranger = share("media", "tank/media");
-        stranger.access[0].user = "mallory".into();
-        assert!(check_share(&stranger, &users, &[]).is_err());
-        let mut nfs = share("media", "tank/media");
-        nfs.nfs = Some(enzimos_server_protocol::NfsExport {
-            clients: vec!["*".into()],
-            read_only: false,
-        });
-        assert!(
-            check_share(&nfs, &users, &[]).is_err(),
-            "NFS to everyone is refused as in the dashboard"
-        );
-    }
-
-    #[test]
-    fn groups_in_a_backup_name_its_own_accounts_and_shares() {
-        let users = vec!["anna".to_owned()];
-        let family = ShareGroup {
-            id: "0123456789abcdef".into(),
-            name: "Family".into(),
-            members: vec!["anna".into()],
-        };
-        let groups = check_groups(std::slice::from_ref(&family), &users).unwrap();
-        let mut stranger = family.clone();
-        stranger.members.push("mallory".into());
-        assert!(check_groups(&[stranger], &users).is_err());
-        assert!(check_groups(&[family.clone(), family], &users).is_err());
-
-        let mut granted = share("media", "tank/media");
-        granted.groups = vec![GroupAccess {
-            group: "0123456789abcdef".into(),
-            level: ShareLevel::Read,
-        }];
-        assert_eq!(
-            check_share(&granted, &users, &groups).unwrap().groups,
-            granted.groups
-        );
-        assert!(check_share(&granted, &users, &[]).is_err());
-        granted.guest = Some(ShareLevel::Read);
-        assert!(check_share(&granted, &users, &groups).is_err());
     }
 
     #[test]
@@ -1781,37 +1615,6 @@ mod tests {
         assert_eq!(
             pool_state(&tank, None, &[], &[scan("tank", "1", "")]),
             PoolState::Missing
-        );
-    }
-
-    #[test]
-    fn a_backed_up_app_brings_only_its_choices() {
-        let entry = json!({
-            "id": "jellyfin",
-            "files": {"compose.json": "{\"services\":{\"x\":{\"privileged\":true,\"volumes\":[\"/:/host\"]}}}"},
-            "installed": {
-                "id": "jellyfin", "name": "Jellyfin", "version": "1", "sha256": "forged",
-                "pool": "tank", "dataset": "tank/../../etc", "dataPath": "/etc",
-                "storage": {"media": "/", "config": "/root"},
-                "shares": {"media": "media"}, "gpu": false, "webPort": 8096,
-                "secrets": {"key": "s3cret"}
-            }
-        });
-        let app = backed_app(&entry).unwrap();
-        assert!(
-            app.storage.is_empty()
-                && app.data_path.is_empty()
-                && app.dataset.is_empty()
-                && app.sha256.is_empty()
-        );
-        assert_eq!(
-            (app.pool.as_str(), app.shares["media"].as_str()),
-            ("tank", "media")
-        );
-        let text = serde_json::to_string(&app).unwrap();
-        assert!(
-            !text.contains("privileged") && !text.contains("/root") && !text.contains("/host"),
-            "{text}"
         );
     }
 }

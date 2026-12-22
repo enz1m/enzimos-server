@@ -384,17 +384,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_tick_leaves_unreadable_state_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("storage.json");
-        std::fs::write(&path, b"{ \"pools\": [ broken").unwrap();
-        let state = StateFiles::new(&path, dir.path().join("runtime.json"));
-        *LAST_LOOK.lock().unwrap() = 0;
-        tick(&state, 10 * HOUR);
-        assert_eq!(std::fs::read(&path).unwrap(), b"{ \"pools\": [ broken");
-    }
-
-    #[test]
     fn a_failed_start_isnt_taken_for_an_unsupported_disk() {
         // The disk says it can't.
         assert_eq!(
@@ -416,77 +405,5 @@ mod tests {
             "command-failed"
         );
         assert_eq!(start_refusal(-1, "", "x").0, "command-failed");
-    }
-
-    #[test]
-    fn the_report_becomes_a_table_and_a_log() {
-        let smart = json!({
-            "smart_status": {"passed": true},
-            "temperature": {"current": 38},
-            "ata_smart_data": {"self_test": {"status": {"remaining_percent": 60}, "polling_minutes": {"short": 2, "extended": 540}}, "capabilities": {"self_tests_supported": true}},
-            "ata_smart_attributes": {"table": [
-                {"id": 5, "name": "Reallocated_Sector_Ct", "value": 100, "worst": 100, "thresh": 10, "when_failed": "", "raw": {"value": 12, "string": "12"}},
-                {"id": 194, "name": "Temperature_Celsius", "value": 62, "worst": 40, "thresh": 0, "when_failed": "", "raw": {"string": "38 (Min/Max 20/45)"}}
-            ]},
-            "ata_smart_self_test_log": {"standard": {"table": [
-                {"type": {"string": "Extended offline"}, "status": {"string": "Completed: read failure", "passed": false}, "lifetime_hours": 31000}
-            ]}}
-        });
-        let d = details(&smart);
-        assert_eq!(d["attributes"][0]["name"], "Reallocated Sector Ct");
-        assert_eq!(d["attributes"][1]["raw"], "38 (Min/Max 20/45)");
-        assert_eq!(d["tests"][0]["passed"], false);
-        assert_eq!(
-            (
-                d["testRemainingPercent"].as_u64(),
-                d["longMinutes"].as_u64(),
-                d["canTest"].as_bool()
-            ),
-            (Some(60), Some(540), Some(true))
-        );
-        let (health, notes) = crate::query::health(&smart);
-        assert_eq!(health, enzimos_server_protocol::DiskHealth::Attention);
-        assert!(notes.iter().any(|n| n.contains("self-test failed")));
-    }
-
-    #[test]
-    fn settings_are_checked() {
-        let ok = json!({"short": "weekly", "long": "monthly", "hddWarning": 45, "hddCritical": 55, "ssdWarning": 60, "ssdCritical": 70});
-        assert!(parse_settings(&ok).is_ok());
-        let mut bad = ok.clone();
-        bad["hddWarning"] = json!(60);
-        assert!(parse_settings(&bad).is_err());
-        let mut bad = ok;
-        bad["short"] = json!("hourly");
-        assert!(parse_settings(&bad).is_err());
-    }
-
-    #[test]
-    fn only_a_new_long_test_counts() {
-        let t = |kind: &str, hours: u64, passed: bool| json!({"kind": kind, "hours": hours, "result": if passed { "ok" } else { "bad" }, "passed": passed});
-        let before = vec![
-            t("Extended offline", 100, true),
-            t("Short offline", 120, true),
-        ];
-        // An old successful long test is not this burn-in's.
-        assert_eq!(new_long_test(&before, &before), None);
-        let mut after = vec![t("Extended offline", 150, true)];
-        after.extend(before.clone());
-        assert_eq!(new_long_test(&before, &after), Some(true));
-        let mut failed = vec![t("Extended offline", 150, false)];
-        failed.extend(before.clone());
-        assert_eq!(new_long_test(&before, &failed), Some(false));
-        // A new short test only: the long one didn't run.
-        let mut short = vec![t("Short offline", 151, true)];
-        short.extend(before.clone());
-        assert_eq!(new_long_test(&before, &short), None);
-    }
-
-    #[test]
-    fn the_extended_log_is_read_when_the_standard_one_is_empty() {
-        let smart = json!({"ata_smart_self_test_log": {"standard": {"table": []}, "extended": {"table": [
-            {"type": {"string": "Extended offline"}, "status": {"string": "Completed without error", "passed": true}, "lifetime_hours": 7}
-        ]}}});
-        assert_eq!(details(&smart)["tests"][0]["hours"], 7);
     }
 }

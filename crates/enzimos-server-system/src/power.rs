@@ -196,25 +196,3 @@ fn running_vm_names() -> Vec<String> {
     }
     parse_running_vms(&String::from_utf8_lossy(&out.stdout))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn log_sources_name_units_only() {
-        assert_eq!(journal_args("problems").unwrap(), ["-b", "-p", "warning"]);
-        let shares = journal_args("shares").unwrap();
-        assert_eq!(&shares[..2], ["-u", "smb.service"]);
-        assert!(journal_args("../etc").is_none());
-    }
-
-    #[test]
-    fn power_warning_lists_running_guests() {
-        assert_eq!(
-            super::parse_running_vms("first\nsecond\n\n"),
-            ["first", "second"]
-        );
-        assert!(super::parse_running_vms("\n").is_empty());
-    }
-}

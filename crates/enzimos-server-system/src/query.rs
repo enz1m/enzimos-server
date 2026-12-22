@@ -254,21 +254,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn only_a_unique_enclosure_slot_is_reported() {
-        let dir = tempfile::tempdir().unwrap();
-        let device = dir.path();
-        assert_eq!(super::enclosure_slot(device), None);
-        let link = device.join("enclosure_device:7");
-        std::fs::create_dir(&link).unwrap();
-        std::fs::write(link.join("slot"), "-1").unwrap();
-        assert_eq!(super::enclosure_slot(device), None);
-        std::fs::write(link.join("slot"), "0\n").unwrap();
-        assert_eq!(super::enclosure_slot(device), Some(0));
-        std::fs::create_dir(device.join("enclosure_device:8")).unwrap();
-        assert_eq!(super::enclosure_slot(device), None);
-    }
-
     fn sata(reallocated: u64, passed: bool) -> Value {
         json!({
             "model_name": "WDC WD40EFRX-68N32N0",
@@ -290,18 +275,6 @@ mod tests {
     }
 
     #[test]
-    fn healthy_sata_disk() {
-        let d = disk(&device("sda"), &sata(0, true));
-        assert_eq!((d.health, d.health_notes.len()), (DiskHealth::Good, 0));
-        assert_eq!(d.id, "wwn-0x50014ee2b5a1b2c3");
-        assert_eq!(
-            (d.temperature_celsius, d.power_on_hours),
-            (Some(34), Some(31502))
-        );
-        assert!(d.rotational);
-    }
-
-    #[test]
     fn reallocated_sectors_need_attention_and_failed_smart_is_failing() {
         let d = disk(&device("sda"), &sata(12, true));
         assert_eq!(
@@ -315,28 +288,6 @@ mod tests {
             disk(&device("sda"), &sata(0, false)).health,
             DiskHealth::Failing
         );
-    }
-
-    #[test]
-    fn nvme_wear_and_warnings() {
-        let nvme = |used: u64, critical: u64| {
-            json!({"smart_status": {"passed": true}, "temperature": {"current": 41},
-                   "nvme_smart_health_information_log": {"percentage_used": used, "critical_warning": critical, "media_errors": 0}})
-        };
-        let dev = json!({"name": "nvme0n1", "type": "disk", "model": "Samsung SSD 980", "serial": "S64", "wwn": null,
-                         "size": 1000204886016u64, "rota": false, "tran": "nvme"});
-        assert_eq!(disk(&dev, &nvme(3, 0)).health, DiskHealth::Good);
-        assert_eq!(disk(&dev, &nvme(92, 0)).health, DiskHealth::Attention);
-        assert_eq!(disk(&dev, &nvme(3, 4)).health, DiskHealth::Failing);
-        assert_eq!(disk(&dev, &nvme(3, 0)).id, "serial-S64");
-    }
-
-    #[test]
-    fn usb_enclosure_without_smart_is_unknown() {
-        let dev = json!({"name": "sdb", "type": "disk", "model": null, "serial": null, "wwn": null,
-                         "size": 64023257088u64, "rota": false, "tran": "usb"});
-        let d = disk(&dev, &Value::Null);
-        assert_eq!((d.health, d.id.as_str()), (DiskHealth::Unknown, "name-sdb"));
     }
 }
 

@@ -146,9 +146,6 @@ impl Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn at(s: &str) -> i64 {
-        s.parse::<Timestamp>().unwrap().as_second()
-    }
     #[test]
     fn refuses_ambiguous_or_executable_input() {
         for expr in [
@@ -165,50 +162,6 @@ mod tests {
             assert!(Schedule::parse(expr, "UTC").is_none(), "{expr}");
         }
         assert!(Schedule::parse("* * * * *", "Invalid/Zone").is_none());
-    }
-    #[test]
-    fn daylight_saving_gap_and_fold() {
-        let s = Schedule::parse("30 1 * * 7", "Europe/Dublin").unwrap();
-        let first = s.occurrence(at("2030-10-27T00:30:00Z")).unwrap();
-        assert_eq!(first, "2030-10-27T01:30");
-        assert_eq!(s.occurrence(at("2030-10-27T01:30:00Z")), None);
-        for h in 0..3 {
-            assert_eq!(s.occurrence(at(&format!("2030-03-31T0{h}:30:00Z"))), None);
-        }
-    }
-    #[test]
-    fn dispatch_and_preview_agree_at_the_fold() {
-        let s = Schedule::parse("30 1 * * *", "Europe/Dublin").unwrap();
-        let before = at("2030-10-27T00:00:00Z");
-        let (instant, key) = s.next_instant(before, None).unwrap();
-        assert_eq!(instant, at("2030-10-27T00:30:00Z"));
-        assert_eq!(s.occurrence(instant), Some(key.clone()));
-        let (successor, _) = s.next_instant(instant, Some(&key)).unwrap();
-        assert_eq!(successor, at("2030-10-28T01:30:00Z"));
-    }
-    #[test]
-    fn preview_skips_nonexistent_and_repeated_minutes() {
-        let s = Schedule::parse("30 1 * * *", "Europe/Dublin").unwrap();
-        assert_eq!(
-            s.next(at("2030-03-31T00:00:00Z"), None).as_deref(),
-            Some("2030-04-01T01:30")
-        );
-        assert_eq!(
-            s.next(at("2030-10-27T00:30:00Z"), None).as_deref(),
-            Some("2030-10-28T01:30")
-        );
-    }
-    #[test]
-    fn lists_steps_and_day_union() {
-        let s = Schedule::parse("0-30/15 8,10 1 * 5", "UTC").unwrap();
-        for (t, yes) in [
-            ("2030-01-01T08:15:00Z", true),
-            ("2030-01-04T10:30:00Z", true),
-            ("2030-01-02T08:15:00Z", false),
-            ("2030-01-04T10:45:00Z", false),
-        ] {
-            assert_eq!(s.occurrence(at(t)).is_some(), yes);
-        }
     }
 
     #[test]

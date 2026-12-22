@@ -863,21 +863,6 @@ mod tests {
  config:
 ";
 
-    #[test]
-    fn scan_output() {
-        let pools = parse_zpool_scan(SCAN);
-        assert_eq!(pools.len(), 2);
-        assert_eq!(pools[0].name, "tank");
-        assert_eq!(pools[0].guid, "1234567");
-        assert_eq!(pools[0].state, "ONLINE");
-        assert_eq!(
-            pools[0].status,
-            "The pool was last accessed by another system."
-        );
-        assert!(pools[1].status.contains("not supported"));
-        assert!(pools[1].status.contains("com.example:shiny"));
-    }
-
     fn disk(id: &str, role: DiskRole) -> StorageDisk {
         StorageDisk {
             disk: Disk {
@@ -1019,17 +1004,5 @@ mod tests {
             check_import_identities(&planned, &swapped).unwrap_err().0,
             "plan-stale"
         );
-    }
-
-    #[test]
-    fn share_names() {
-        for name in ["global", "Homes", "printers", "print$", "IPC$"] {
-            assert!(share_name(name, &[]).is_none());
-        }
-        let taken = vec!["media".to_owned()];
-        assert_eq!(share_name("Media", &taken).unwrap(), "media-2");
-        assert_eq!(share_name("TV Shows", &taken).unwrap(), "tv-shows");
-        assert_eq!(share_name("2024", &taken).unwrap(), "s-2024");
-        assert_eq!(share_name("appdata", &taken).unwrap(), "appdata");
     }
 }

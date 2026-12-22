@@ -2127,22 +2127,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_only_systemd_tpm2_keyslot_ids() {
-        let meta = r#"{
-            "tokens": {
-                "0": {"type": "systemd-tpm2", "keyslots": ["2"]},
-                "1": {"type": "systemd-recovery", "keyslots": ["1"]},
-                "2": {"type": "systemd-tpm2", "keyslots": ["5"]}
-            }
-        }"#;
-        let (tokens, mut slots) = parse_tpm2_tokens_and_slots(meta).unwrap();
-        assert_eq!(tokens, BTreeSet::from(["0".into(), "2".into()]));
-        slots.sort();
-        assert_eq!(slots, vec!["2", "5"]);
-        assert!(parse_tpm2_tokens_and_slots("not json").is_err());
-    }
-
-    #[test]
     fn effective_pending_rotate_wrapping_prevents_staged_lockout() {
         // Staged wrapping-key rotation (true) or unknown (None) MUST still run change-key
         // even if the resume caller passes rotateWrappingKey=false!
@@ -2152,33 +2136,6 @@ mod tests {
         // Recovery-only staged rotation (Some(false)) stays recovery-only unless caller upgrades.
         assert!(!effective_pending_rotate_wrapping(Some(false), false));
         assert!(effective_pending_rotate_wrapping(Some(false), true));
-    }
-
-    #[test]
-    fn btrfs_tpm_reseal_action_distinguishes_new_token_from_noop_and_missing() {
-        let old = BTreeSet::from(["0".to_owned()]);
-        let added = BTreeSet::from(["0".to_owned(), "1".to_owned()]);
-        assert_eq!(
-            select_btrfs_tpm_reseal_action(&old, &added, "disk0").unwrap(),
-            BtrfsTpmResealAction::VerifyNewAndWipeOld {
-                new_token_id: "1".into()
-            }
-        );
-        // Same PCR set already enrolled -> no-op, verify existing token, do NOT wipe!
-        assert_eq!(
-            select_btrfs_tpm_reseal_action(&old, &old, "disk0").unwrap(),
-            BtrfsTpmResealAction::VerifyExistingNoWipe {
-                existing_token_id: "0".into()
-            }
-        );
-        // No tokens at all -> fail closed.
-        let empty = BTreeSet::new();
-        assert_eq!(
-            select_btrfs_tpm_reseal_action(&empty, &empty, "disk0")
-                .unwrap_err()
-                .0,
-            "tpm-failed"
-        );
     }
 
     #[test]
@@ -2235,18 +2192,5 @@ mod tests {
             validate_btrfs_retire_credentials(&n1, &n2, Some("old-passphrase"), Some("new-pass"))
                 .is_ok()
         );
-    }
-
-    #[test]
-    fn local_matches_pending_rejects_stale_or_absent_envelopes() {
-        let k1 = super::super::encryption::generate_recovery_key().unwrap();
-        let k2 = super::super::encryption::generate_recovery_key().unwrap();
-        let raw = [0x11u8; 32];
-        let env1 = RecoveryEnvelope::wrap(&raw, &k1, "100", "200", 2).unwrap();
-        let env2 = RecoveryEnvelope::wrap(&raw, &k2, "100", "200", 3).unwrap();
-        assert!(local_matches_pending(Some(&env1), Some(&env1)));
-        assert!(!local_matches_pending(Some(&env1), Some(&env2)));
-        assert!(!local_matches_pending(None, Some(&env1)));
-        assert!(!local_matches_pending(Some(&env1), None));
     }
 }

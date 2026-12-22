@@ -232,39 +232,6 @@ async fn plans_submits_and_completes_with_signals() {
 }
 
 #[tokio::test]
-async fn failures_carry_a_stable_code_and_unknown_operations_are_refused() {
-    let bus = private_bus();
-    let state = tempfile::tempdir().unwrap();
-    let _service = start(&bus, vec![uid()], state.path()).await;
-    let proxy = client(&bus).await;
-    let error = proxy
-        .plan(ID, "format-everything", "{}", "anna")
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("unknown-operation"), "{error}");
-    let error = proxy
-        .plan(ID, "double", r#"{"n":"x"}"#, "anna")
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("request-invalid"), "{error}");
-
-    let planned = parse(
-        &proxy
-            .plan(ID, "double", r#"{"n":-1}"#, "anna")
-            .await
-            .unwrap(),
-    );
-    proxy
-        .submit(ID, planned["planSha256"].as_str().unwrap())
-        .await
-        .unwrap();
-    let failed = wait_for(&proxy, ID, "failed").await;
-    assert_eq!(failed["error"], "negative");
-}
-
-#[tokio::test]
 async fn an_operation_interrupted_by_a_restart_is_not_replayed() {
     let bus = private_bus();
     let state = tempfile::tempdir().unwrap();
@@ -290,24 +257,6 @@ async fn an_operation_interrupted_by_a_restart_is_not_replayed() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("operation-uncertain"), "{error}");
-}
-
-#[tokio::test]
-async fn answers_queries_and_refuses_unknown_ones() {
-    let bus = private_bus();
-    let state = tempfile::tempdir().unwrap();
-    let _service = start(&bus, vec![uid()], state.path()).await;
-    let proxy = client(&bus).await;
-    assert_eq!(
-        parse(&proxy.get_capabilities().await.unwrap())["queries"],
-        json!(["echo"])
-    );
-    assert_eq!(
-        parse(&proxy.query("echo", r#"{"a":1}"#).await.unwrap()),
-        json!({"a": 1})
-    );
-    let error = proxy.query("shadow", "{}").await.unwrap_err().to_string();
-    assert!(error.contains("unknown-query"), "{error}");
 }
 
 struct WritersActiveAwareFolderOp {

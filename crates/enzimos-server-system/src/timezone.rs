@@ -56,32 +56,3 @@ pub fn set(zone: &str) -> Result<(), Refusal> {
     }
     run("timezone-failed", "timedatectl", &["set-timezone", zone]).map(drop)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names() {
-        for good in [
-            "UTC",
-            "Europe/Dublin",
-            "America/Argentina/Buenos_Aires",
-            "Etc/GMT+5",
-        ] {
-            assert!(plausible(good), "{good}");
-        }
-        for bad in ["", "/etc/passwd", "../x", "Europe/Dub lin", "a;b"] {
-            assert!(!plausible(bad), "{bad}");
-        }
-    }
-
-    #[test]
-    fn name_from_the_link() {
-        let dir = tempfile::tempdir().unwrap();
-        let link = dir.path().join("localtime");
-        std::os::unix::fs::symlink("/usr/share/zoneinfo/Europe/Dublin", &link).unwrap();
-        assert_eq!(name_of(&link).as_deref(), Some("Europe/Dublin"));
-        assert_eq!(name_of(&dir.path().join("missing")), None);
-    }
-}

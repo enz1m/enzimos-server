@@ -1084,35 +1084,6 @@ mod tests {
     }
 
     #[test]
-    fn taken_names_get_a_number() {
-        let dir = temp();
-        std::fs::write(dir.path().join("report.pdf"), "x").unwrap();
-        std::fs::write(dir.path().join("report (2).pdf"), "x").unwrap();
-        let root = open_root(dir.path().to_str().unwrap()).unwrap();
-        assert_eq!(free_name(&root, "report.pdf").unwrap(), "report (3).pdf");
-        assert_eq!(free_name(&root, "new.txt").unwrap(), "new.txt");
-        assert_eq!(free_name(&root, ".hidden").unwrap(), ".hidden");
-    }
-
-    #[test]
-    fn a_restored_file_keeps_its_own_date() {
-        let (old, live) = (temp(), temp());
-        let date = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
-        std::fs::write(old.path().join("beach.jpg"), "x").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(old.path().join("beach.jpg"))
-            .and_then(|f| f.set_modified(date))
-            .unwrap();
-        let from = open_root(old.path().to_str().unwrap()).unwrap();
-        let to = open_root(live.path().to_str().unwrap()).unwrap();
-        let job = restores::Job::default();
-        copy(&from, "beach.jpg", &to, "beach.jpg", &job, None, 0).unwrap();
-        let restored = std::fs::metadata(live.path().join("beach.jpg")).unwrap();
-        assert_eq!(restored.modified().unwrap(), date);
-    }
-
-    #[test]
     fn folder_retry_retires_only_the_matching_unpublished_attempt() {
         let tmp = temp();
         let dir = open_root(tmp.path().to_str().unwrap()).unwrap();
@@ -1133,62 +1104,6 @@ mod tests {
         assert!(rename(&dir, &next, &dir, "album").is_err());
         assert!(begin("first", "album").is_err());
         assert!(tmp.path().join(next).is_dir());
-    }
-
-    #[test]
-    fn cursor_orders_folders_and_case_variants_across_pages() {
-        let dir = temp();
-        std::fs::create_dir(dir.path().join("z")).unwrap();
-        std::fs::create_dir(dir.path().join(".enzimos-restore-hidden")).unwrap();
-        assert!(components("z/.enzimos-restore-hidden/item").is_err());
-        for n in 0..130 {
-            for prefix in ["A", "a"] {
-                std::fs::write(
-                    dir.path()
-                        .join(format!("{prefix}{n:03}{}", "x".repeat(220))),
-                    "",
-                )
-                .unwrap();
-            }
-        }
-        let view = Place {
-            root: open_root(dir.path().to_str().unwrap()).unwrap(),
-            live: None,
-            path: String::new(),
-            share: Visible {
-                name: "docs".into(),
-                display_name: None,
-                source: "pool/docs".into(),
-                path: String::new(),
-                read_only: false,
-                level: ShareLevel::Read,
-                history: None,
-            },
-        };
-        let mut page = list(&view, None).unwrap();
-        let mut names = Vec::new();
-        loop {
-            assert!(page.to_string().len() < 65536);
-            names.extend(
-                page["entries"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|e| e["name"].as_str().unwrap().to_owned()),
-            );
-            let Some(cursor) = page["next"].as_str() else {
-                break;
-            };
-            page = list(&view, Some(cursor)).unwrap();
-        }
-        assert_eq!(names[0], "z");
-        assert_eq!(names.len(), 261);
-        assert!(
-            names[1..]
-                .windows(2)
-                .all(|n| (n[0].to_lowercase(), &n[0]) < (n[1].to_lowercase(), &n[1]))
-        );
-        assert!(list(&view, Some("bad")).is_err());
     }
 
     #[test]

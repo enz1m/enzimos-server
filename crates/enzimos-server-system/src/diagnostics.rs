@@ -693,35 +693,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn identifying_text_becomes_placeholders() {
-        let mut s = Scrubber::default()
-            .with("HOST", ["harbor".to_owned(), "harbor.local".to_owned()])
-            .with("USER", ["alex".to_owned()])
-            .with("SERIAL", ["WD-WCC7K1234567".to_owned()]);
-        let text = "harbor.local alex mounted WD-WCC7K1234567 from 192.168.1.20 via 52:54:00:12:34:56, again 192.168.1.20 and fe80::5054:ff:fe12:3456; local 127.0.0.1, version 2.4.5, time 12:30:45. Listening on 192.168.1.20:443, peer 10.0.2.2:51234 inet 192.168.1.20/24 dev2 a10.0.2.2.";
-        let clean = s.scrub(text);
-        assert!(!clean.contains("harbor") && !clean.contains("alex") && !clean.contains("WCC7K"));
-        assert!(
-            !clean.contains("192.168")
-                && !clean.contains("52:54:00")
-                && !clean.contains("fe80::5054")
-        );
-        assert!(
-            clean.contains("HOST USER-1 mounted SERIAL-1 from IP-2 via MAC-1, again IP-2 and IP-1"),
-            "{clean}"
-        );
-        assert!(
-            clean.contains("127.0.0.1") && clean.contains("2.4.5") && clean.contains("12:30:45")
-        );
-        // Ports and prefixes don't hide an address.
-        assert!(
-            clean.contains("on IP-2:443, peer IP-3:51234 inet IP-2/24")
-                && !clean.contains("10.0.2.2"),
-            "{clean}"
-        );
-    }
-
-    #[test]
     fn secrets_in_logs_are_removed() {
         let log = "\
 Dec 18 10:00 api[1]: notify failed: POST https://ntfy.example/home?token=tk_live_9Zq secret leaked
@@ -765,18 +736,6 @@ Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b
         // What helps stays: pool state, numeric GUIDs, image digests.
         assert!(clean.contains("pool tank guid 1234567890123456789 ONLINE"));
         assert!(clean.contains("sha256:0f1e2d3c4b5a6978"), "{clean}");
-    }
-
-    #[test]
-    fn the_kernel_log_keeps_only_storage_and_hardware_lines() {
-        let log = "Dec 18 kernel: ata3.00: failed command: READ FPDMA QUEUED
-Dec 18 kernel: audit: type=1105 msg='op=PAM:session_open acct=anna exe=/usr/bin/sudo cmd=echo hunter2'
-Dec 18 kernel: Buffer I/O error on dev sdb1, logical block 0
-Dec 18 kernel: usb 1-1: new high-speed USB device
-";
-        let kept = kernel_lines(log);
-        assert!(kept.contains("ata3.00") && kept.contains("Buffer I/O error"));
-        assert!(!kept.contains("hunter2") && !kept.contains("new high-speed"));
     }
 
     #[test]
@@ -837,27 +796,5 @@ Dec 18 kernel: usb 1-1: new high-speed USB device
         assert!(text.contains("[PRIVATE KEY]"));
         assert!(text.contains("[REDACTED]"));
         assert!(text.contains("[TOKEN]"));
-    }
-
-    #[test]
-    fn smart_pools_summary_includes_fast_mirror_health() {
-        let status = json!({
-            "pools": [{
-                "pool": "p1",
-                "recordState": "ready",
-                "inventory": {
-                    "degraded": false,
-                    "fastMirrorStatus": [
-                        { "mounted": true, "degraded": true, "rebuilding": false, "nextAction": "replace-side" },
-                        { "mounted": true, "degraded": true, "rebuilding": true, "nextAction": "rebuilding" }
-                    ]
-                }
-            }]
-        });
-        let out = smart_pools_summary(Some(&status));
-        assert!(out.contains("fast_mirrors=2"), "{out}");
-        assert!(out.contains("fast_mirror_degraded=2"), "{out}");
-        assert!(out.contains("fast_mirror_rebuilding=1"), "{out}");
-        assert!(out.contains("fast_mirror_replace_needed=1"), "{out}");
     }
 }

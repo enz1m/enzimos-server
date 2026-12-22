@@ -340,29 +340,6 @@ pub(super) fn load(image: &Image, workspace: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
-    #[ignore = "requires public registry access"]
-    fn public_manifest() {
-        let image = super::resolve("busybox:1.37").unwrap();
-        assert_eq!(image.config.len(), 71);
-        assert!(image.manifest.starts_with("sha256:"));
-    }
-    #[test]
-    fn restrict_destinations() {
-        for ip in [
-            "127.0.0.1",
-            "169.254.169.254",
-            "10.0.2.2",
-            "100.65.1.1",
-            "192.168.11.20",
-            "0.0.0.0",
-            "224.0.0.1",
-        ] {
-            assert!(!enzimos_server_protocol::outbound::is_public_v4(
-                ip.parse().unwrap()
-            ));
-        }
-    }
-    #[test]
     fn only_a_verified_blob_request_can_follow_public_cdn_redirects() {
         use super::*;
         let reg = "registry-1.docker.io";

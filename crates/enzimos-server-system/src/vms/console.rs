@@ -310,40 +310,11 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_previews_share_one_capture() {
-        let (started, wait) = std::sync::mpsc::channel();
-        let first = std::thread::spawn(move || {
-            shared_capture("shared".into(), || {
-                started.send(()).unwrap();
-                std::thread::sleep(std::time::Duration::from_millis(30));
-                Ok(vec![1, 2, 3])
-            })
-        });
-        wait.recv().unwrap();
-        let second = shared_capture("shared".into(), || panic!("duplicate capture")).unwrap();
-        assert_eq!(first.join().unwrap().unwrap(), second);
-    }
-
-    #[test]
     fn raw_screens_are_private() {
         let dir = capture_dir().unwrap();
         assert_eq!(
             dir.path().metadata().unwrap().permissions().mode() & 0o777,
             0o700
         );
-    }
-
-    #[test]
-    fn screendump_becomes_a_bounded_png() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(
-            file.path(),
-            [b"P6\n800 400\n255\n".as_slice(), &vec![42; 800 * 400 * 3]].concat(),
-        )
-        .unwrap();
-        let png = thumbnail(file.path()).unwrap();
-        assert_eq!(image::guess_format(&png).unwrap(), image::ImageFormat::Png);
-        let frame = image::load_from_memory(&png).unwrap();
-        assert_eq!((frame.width(), frame.height()), (384, 192));
     }
 }

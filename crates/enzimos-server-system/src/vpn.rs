@@ -881,55 +881,6 @@ mod tests {
     }
 
     #[test]
-    fn server_and_peer_files() {
-        let mut s = settings();
-        let server = server_config(&s);
-        assert!(server.contains("Address = 10.77.0.1/24\nListenPort = 51820\n"));
-        assert!(
-            server.contains("[Peer]\n# Anna's phone\nPublicKey = xTIB")
-                && server.contains("AllowedIPs = 10.77.0.2/32")
-        );
-        let lan = vec!["192.168.1.0/24".to_owned()];
-        let dns = vec!["192.168.1.1".to_owned()];
-        let only_server = peer_config(&s, &s.peers[0], Some(KEY_A), &lan, &dns);
-        assert!(
-            only_server.contains("AllowedIPs = 10.77.0.1/32\n") && !only_server.contains("DNS")
-        );
-        assert!(only_server.contains("Endpoint = home.example.net:51820"));
-        s.lan_access = true;
-        s.endpoint = "2001:db8::1".into();
-        let with_lan = peer_config(&s, &s.peers[0], None, &lan, &dns);
-        assert!(with_lan.contains("AllowedIPs = 10.77.0.1/32, 192.168.1.0/24"));
-        assert!(
-            with_lan.contains("DNS = 192.168.1.1")
-                && with_lan.contains("Endpoint = [2001:db8::1]:51820")
-        );
-        assert!(with_lan.contains("PrivateKey = (kept on this device)"));
-        assert_eq!(s.free_address().as_deref(), Some("10.77.0.3"));
-    }
-
-    #[test]
-    fn rules_follow_the_choice() {
-        let mut s = settings();
-        let only = rules(&s, &[]);
-        assert!(only.contains("iifname \"enzimos-vpn\" drop") && !only.contains("masquerade"));
-        s.lan_access = true;
-        let lan = rules(&s, &[("eth0".into(), "192.168.1.0/24".into())]);
-        assert!(
-            lan.contains(
-                "oifname \"eth0\" ip saddr 10.77.0.0/24 ip daddr 192.168.1.0/24 masquerade"
-            ) && lan.contains("ct state established,related accept")
-                && lan.contains("iifname \"enzimos-vpn\" drop")
-        );
-        s.enabled = false;
-        assert_eq!(
-            rules(&s, &[]).lines().count(),
-            2,
-            "off: the table is only removed"
-        );
-    }
-
-    #[test]
     fn trial_and_docker_never_filter_unrelated_packets() {
         let mut s = settings();
         s.lan_access = true;

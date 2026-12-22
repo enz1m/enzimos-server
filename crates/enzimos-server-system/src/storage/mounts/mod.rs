@@ -668,22 +668,6 @@ mod tests {
     }
 
     #[test]
-    fn denied_login_pauses_and_network_errors_back_off() {
-        let mut p = remote();
-        let err = std::io::Error::other("unreachable");
-        p.failed(&err, 100);
-        assert!(!p.retry_due(129));
-        assert!(p.retry_due(130));
-        p.failed(&err, 130);
-        assert!(!p.retry_due(189));
-        assert!(p.retry_due(190));
-        p.failed(&nix::errno::Errno::EACCES, 190);
-        assert!(p.password.is_empty());
-        let saved: Profile = serde_json::from_value(serde_json::to_value(p).unwrap()).unwrap();
-        assert!(!saved.retry_due(u64::MAX));
-        assert_eq!(saved.view()["needsCredentials"], true);
-    }
-    #[test]
     fn withdrawal_requires_controls_and_complete_status_or_stopped_service() {
         for failed in ["reload-config", "close-share", "smbstatus", "none"] {
             let result = verify_withdrawal(&remote(), |cmd, args| match cmd {

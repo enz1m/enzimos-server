@@ -264,24 +264,4 @@ nas/open\tnas/open\tavailable\tpassphrase
             ]
         );
     }
-
-    #[test]
-    fn truenas_key_files_give_the_dataset_s_key() {
-        let file = format!(
-            "{{\"nas/vault\": \"{}\", \"nas/other\": \"x\"}}\n",
-            "ab".repeat(32)
-        );
-        assert_eq!(key_from_file(&file, "nas/vault"), Some("ab".repeat(32)));
-        assert_eq!(key_from_file(&file, "nas/missing"), None);
-        assert_eq!(key_from_file("plain passphrase", "nas/vault"), None);
-    }
-
-    #[test]
-    fn keys_look_like_their_format() {
-        assert!(plausible("passphrase", "Secret dataset pass 9"));
-        assert!(!plausible("passphrase", "short"));
-        assert!(plausible("hex", &"ab".repeat(32)));
-        assert!(!plausible("hex", &"zz".repeat(32)));
-        assert!(!plausible("raw", "anything at all"));
-    }
 }

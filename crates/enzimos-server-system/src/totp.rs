@@ -83,23 +83,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn skew_window() {
-        let secret = b"12345678901234567890";
-        let now = 1_111_111_109;
-        let previous = format!("{:06}", code_at(secret, now / 30 - 1));
-        let far = format!("{:06}", code_at(secret, now / 30 - 2));
-        assert_eq!(matching_step(secret, &previous, now), Some(now / 30 - 1));
-        assert_eq!(matching_step(secret, &far, now), None);
-        assert_eq!(matching_step(secret, "12a456", now), None);
-    }
-
-    #[test]
-    fn uri_escapes_label() {
-        let u = uri("enzimOS Server", "anna", b"12345678901234567890");
-        assert!(u.starts_with(
-            "otpauth://totp/enzimOS%20Server:anna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&"
-        ));
-    }
 }

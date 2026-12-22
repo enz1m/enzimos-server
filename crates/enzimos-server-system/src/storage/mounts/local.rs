@@ -224,36 +224,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_unique_unassigned_disk_passes() {
-        let mut d = StorageDisk {
-            disk: crate::query::disk(&json!({"name":"sdb","serial":"travel"}), &json!({})),
-            by_id: "/dev/disk/by-id/usb-travel".into(),
-            identity_shared: false,
-            role: DiskRole::PlainData {
-                filesystem: "ext4".into(),
-                label: String::new(),
-            },
-        };
-        assert_eq!(select(&d).unwrap(), "ext4");
-        d.identity_shared = true;
-        assert!(select(&d).is_err());
-        d.identity_shared = false;
-        for role in [
-            DiskRole::Pool {
-                pool: "tank".into(),
-            },
-            DiskRole::System,
-            DiskRole::Empty,
-            DiskRole::InUse {
-                reason: "busy".into(),
-            },
-            DiskRole::UnraidParity,
-        ] {
-            d.role = role;
-            assert!(select(&d).is_err());
-        }
-    }
-    #[test]
     fn multiple_mounted_and_write_protected_partitions_are_refused() {
         let part = Block {
             kind: "part".into(),

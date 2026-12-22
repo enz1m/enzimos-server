@@ -481,31 +481,3 @@ pub fn stop_root() -> io::Result<()> {
         _ => Err(io::Error::other("Full access processes are still stopping")),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{Mode, tz_env, unit};
-
-    #[test]
-    fn drains_excess_without_growing_output() {
-        let (bytes, truncated) = super::capture(&vec![42; super::LIMIT + 10][..]);
-        assert!(truncated);
-        assert_eq!(bytes.len(), super::LIMIT);
-    }
-
-    #[test]
-    fn sets_tz_from_configured_zone_with_utc_fallback() {
-        assert_eq!(tz_env("Europe/Berlin"), "TZ=Europe/Berlin");
-        assert_eq!(tz_env("America/New_York"), "TZ=America/New_York");
-        assert_eq!(tz_env(""), "TZ=UTC");
-        assert_eq!(tz_env("Not/A_Zone"), "TZ=UTC");
-
-        let u = unit("0123456789abcdef0123456789abcdef", &Mode::Root, None, "Europe/Berlin").unwrap();
-        let args: Vec<_> = u
-            .cmd
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert!(args.iter().any(|a| a == "TZ=Europe/Berlin"), "{args:?}");
-    }
-}

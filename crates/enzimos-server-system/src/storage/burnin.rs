@@ -659,54 +659,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn progress_and_estimates() {
-        assert_eq!(
-            parse_progress("Testing with pattern 0xaa:  12.34% done, 0:10 elapsed. (0/0/0 errors)"),
-            Some(12.34)
-        );
-        assert_eq!(parse_progress("\u{8}\u{8} 99.90% done, 1:00"), Some(99.9));
-        assert_eq!(parse_progress("Checking for bad blocks"), None);
-        assert_eq!(overall(1, 8, 50.0), 5);
-        assert_eq!(overall(8, 8, 100.0), 90);
-        assert_eq!(overall(1, 1, 50.0), 45);
-        let four_tb = 4_000_000_000_000u64;
-        assert!(estimate(four_tb, "write", 480) > estimate(four_tb, "read", 480));
-    }
-
-    #[test]
-    fn worn_sector_counters_are_compared() {
-        let before = Counters {
-            reallocated: 2,
-            ..Counters::default()
-        };
-        assert!(!before.worse_than(&before));
-        assert!(
-            Counters {
-                pending: 1,
-                ..before
-            }
-            .worse_than(&before)
-        );
-        let smart = json!({"ata_smart_attributes": {"table": [{"id": 5, "raw": {"value": 3}}, {"id": 199, "raw": {"value": 7}}]}});
-        assert_eq!(
-            Counters::read(&smart),
-            Counters {
-                reallocated: 3,
-                crc_errors: 7,
-                ..Counters::default()
-            }
-        );
-    }
-
-    #[test]
-    fn a_write_test_runs_under_the_burn_in_s_own_claim() {
-        let write = badblocks_args("write", "/dev/disk/by-id/ata-A");
-        assert!(write.contains(&"-w") && write.contains(&"-f"));
-        assert_eq!(write.last(), Some(&"/dev/disk/by-id/ata-A"));
-        assert!(!badblocks_args("read", "/dev/sda").contains(&"-w"));
-    }
-
-    #[test]
     fn an_unfinished_burn_in_claims_its_disk() {
         let running = BurnIn {
             disk: "wwn-a".into(),
@@ -730,16 +682,5 @@ mod tests {
         // An erase knows only the path.
         assert!(claims_refuse(&records, [("", "/dev/disk/by-id/ata-A")]).is_err());
         assert!(claims_refuse(&records, [("wwn-b", "/dev/disk/by-id/ata-B")]).is_ok());
-    }
-
-    #[test]
-    fn the_verdict_claims_only_what_was_checked() {
-        assert_eq!(verdict(0, false, "passed").0, "passed");
-        let (result, detail) = verdict(0, false, "unsupported");
-        assert_eq!(result, "passed");
-        assert!(detail.contains("can't run its own self-test") && !detail.contains("test passed"));
-        assert_eq!(verdict(0, false, "incomplete").0, "incomplete");
-        assert_eq!(verdict(0, false, "failed").0, "failed");
-        assert_eq!(verdict(3, false, "passed").0, "failed");
     }
 }

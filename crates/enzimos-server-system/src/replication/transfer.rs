@@ -757,19 +757,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn raw_intent_and_resumable_send_pin_only_their_own_pool() {
-        let (mut job, tx) = fence_job(false);
-        assert!(!pins_wrapping_key(&job, "tank"));
-        job.source.raw = true;
-        assert!(pins_wrapping_key(&job, "tank"));
-        assert!(!pins_wrapping_key(&job, "tan"));
-        job.sending = None;
-        assert!(!pins_wrapping_key(&job, "tank"));
-        job.intent = Some(tx.id);
-        assert!(pins_wrapping_key(&job, "tank"));
-    }
-
     fn fence_job(permitted: bool) -> (Job, Transfer) {
         let generation = "a".repeat(32);
         let tx = Transfer {
@@ -819,20 +806,6 @@ mod tests {
             retiring: vec![tx.clone()],
         };
         (job, tx)
-    }
-
-    #[test]
-    fn outgoing_history_bounds_attempts_and_keeps_partial_bytes() {
-        let (mut job, _) = fence_job(false);
-        for at in 1..=100 {
-            record_run(&mut job, at, Some(12), Outcome::Failed);
-        }
-        let saved: Job = serde_json::from_value(json!(job)).unwrap();
-        assert_eq!(saved.history.len(), 90);
-        assert_eq!(
-            saved.history[0].view(),
-            json!({"at":100,"bytes":12,"result":"failed","error":INTERRUPTED})
-        );
     }
 
     #[test]

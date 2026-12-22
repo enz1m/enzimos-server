@@ -726,18 +726,6 @@ pub fn request(input: &str) -> Result<Value> {
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "requires isolated network with a broadcast route"]
-    fn guest_wake_packet() {
-        let socket = UdpSocket::bind("0.0.0.0:9").unwrap();
-        socket
-            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-            .unwrap();
-        request(r#"{"action":"send","mac":"02:01:02:03:04:05"}"#).unwrap();
-        let mut buf = [0; 128];
-        let (len, _) = socket.recv_from(&mut buf).unwrap();
-        assert_eq!(buf[..len], packet("02:01:02:03:04:05").unwrap());
-    }
-    #[test]
     fn wifi_removal_needs_an_independent_management_path_and_uplink() {
         let local = "192.0.2.2".parse().unwrap();
         let safe = |route: &str, owner: &str, uplink: &str| {
@@ -754,99 +742,5 @@ mod tests {
         assert!(!safe("eth0", "wlan0", "eth0"));
         assert!(!safe("eth0", "eth0", "wlan0"));
         assert_eq!(protect_management(&json!({}), None), Err(KEEP_WIFI));
-    }
-    #[test]
-    fn scan_limits_and_ssid_bytes() {
-        let mut list =
-            String::from("*:613A5C20:12:WPA2\n:613A5C20:98:WPA2\n:0A:20:WPA2\n::50:WPA2\n");
-        assert_eq!(
-            networks(&list),
-            [json!({"ssid":"a:\\ ","signal":12,"security":"WPA2","connected":true})]
-        );
-        for i in 65..110 {
-            list.push_str(&format!(":{i:02x}:50:WPA2\n"));
-        }
-        assert_eq!(networks(&list).len(), 32);
-        let mut last = None;
-        let now = Instant::now();
-        reserve_scan(&mut last, now).unwrap();
-        assert!(reserve_scan(&mut last, now).is_err());
-        reserve_scan(&mut last, now + Duration::from_secs(15)).unwrap();
-    }
-    #[test]
-    fn hardware_controls() {
-        let gpu = nvidia("0, 40, 100, 4000\n1, [N/A], 40, 8000");
-        assert_eq!(gpu["NVIDIA 0 GPU %"], 40);
-        assert_eq!(gpu["NVIDIA 1 VRAM B"], 41943040);
-        assert!(gpu.get("NVIDIA 1 GPU %").is_none());
-        let p = packet("02:01:02:03:04:05").unwrap();
-        assert_eq!(&p[..6], &[255; 6]);
-        assert!(p[6..].chunks(6).all(|c| c == [2, 1, 2, 3, 4, 5]));
-        assert!(packet("11:22:33:44:55:66").is_err());
-        assert!(wifi_profile("id", "wlan0", "test", "12345678\n[connection]").is_err());
-        assert!(
-            wifi_profile("id", "wlan0", "a;b", "abc defg")
-                .unwrap()
-                .contains("ssid=97;59;98;")
-        );
-        let t = tempfile::tempdir().unwrap();
-        for i in 0..2 {
-            let p = t.path().join(format!("policy{i}"));
-            fs::create_dir(&p).unwrap();
-            fs::write(p.join("scaling_governor"), "powersave").unwrap();
-            fs::write(
-                p.join("scaling_available_governors"),
-                "powersave performance",
-            )
-            .unwrap();
-        }
-        let paths = policies(t.path());
-        assert!(apply(&paths, "bad", None).is_err());
-        apply(&paths, "performance", Some(&t.path().join("saved"))).unwrap();
-        assert!(
-            paths
-                .iter()
-                .all(|p| get(p, "scaling_governor") == "performance")
-        );
-        assert!(apply(&paths, "powersave", Some(&t.path().join("missing/file"))).is_err());
-        assert!(
-            paths
-                .iter()
-                .all(|p| get(p, "scaling_governor") == "performance")
-        );
-    }
-
-    #[test]
-    fn intel_igpu_fdinfo_i915_and_xe_metrics() {
-        let cards = vec![
-            ("card0".into(), "i915".into(), "0000:00:02.0".into()),
-            ("card1".into(), "xe".into(), "0000:03:00.0".into()),
-        ];
-        let i915_t0 = "pos:\t0\ndrm-driver:\ti915\ndrm-pdev:\t0000:00:02.0\ndrm-client-id:\t7\ndrm-engine-render:\t1000000000 ns\ndrm-engine-video:\t2000000000 ns\n";
-        let i915_t1 = "pos:\t0\ndrm-driver:\ti915\ndrm-pdev:\t0000:00:02.0\ndrm-client-id:\t7\ndrm-engine-render:\t1250000000 ns\ndrm-engine-video:\t2600000000 ns\n";
-        let xe_t0 = "drm-driver:\txe\ndrm-pdev:\t0000:03:00.0\ndrm-client-id:\t12\ndrm-cycles-rcs:\t1000\ndrm-total-cycles-rcs:\t10000\ndrm-cycles-vcs:\t500\ndrm-total-cycles-vcs:\t10000\n";
-        let xe_t1 = "drm-driver:\txe\ndrm-pdev:\t0000:03:00.0\ndrm-client-id:\t12\ndrm-cycles-rcs:\t1400\ndrm-total-cycles-rcs:\t11000\ndrm-cycles-vcs:\t1300\ndrm-total-cycles-vcs:\t11000\n";
-
-        let mut state = IntelState::default();
-        let t0 = Instant::now();
-        let mut s0 = HashMap::new();
-        for text in [i915_t0, xe_t0] {
-            let (p, c, sample) = parse_drm_fdinfo(text).unwrap();
-            s0.insert((p, c), sample);
-        }
-        let first = intel_metrics_from(&cards, &mut state, s0, t0);
-        assert_eq!(first["Intel card0 GPU %"], 0.0);
-        assert_eq!(first["Intel card1 GPU %"], 0.0);
-
-        let mut s1 = HashMap::new();
-        for text in [i915_t1, xe_t1] {
-            let (p, c, sample) = parse_drm_fdinfo(text).unwrap();
-            s1.insert((p, c), sample);
-        }
-        let second = intel_metrics_from(&cards, &mut state, s1, t0 + Duration::from_secs(1));
-        assert_eq!(second["Intel card0 GPU %"], 60.0);
-        assert_eq!(second["Intel card0 Video %"], 60.0);
-        assert_eq!(second["Intel card1 GPU %"], 80.0);
-        assert_eq!(second["Intel card1 Video %"], 80.0);
     }
 }

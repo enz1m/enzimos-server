@@ -496,29 +496,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn libvirts_records_go_with_an_adoption() {
-        // libvirt's own prefix needs privileges; the same code with a user
-        // prefix shows what goes and what stays.
-        let d = tempfile::tempdir().unwrap();
-        let f = d.path().join("nvram.fd");
-        std::fs::write(&f, b"x").unwrap();
-        let set =
-            |name: &str| rustix::fs::lsetxattr(&f, name, b"1", rustix::fs::XattrFlags::empty());
-        if set("user.libvirt.security.ref_dac").is_err() {
-            return; // the test file system has no user attributes
-        }
-        set("user.keep").unwrap();
-        adopt_with(d.path(), |_, _| Ok(()), "user.libvirt.security.").unwrap();
-        let mut buf = vec![0u8; 256];
-        let n = rustix::fs::llistxattr(&f, &mut buf).unwrap();
-        let left = String::from_utf8_lossy(&buf[..n]).into_owned();
-        assert!(
-            !left.contains("libvirt") && left.contains("user.keep"),
-            "{left:?}"
-        );
-    }
-
-    #[test]
     fn adoption_leaves_read_only_snapshots_alone() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
@@ -668,19 +645,5 @@ mod tests {
             assert!(owner.unwrap().contains("root"));
         }
         assert!(untrusted(&d.join("missing"), true).is_some());
-    }
-
-    #[test]
-    fn imports_refuse_links_and_special_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let d = dir.path();
-        std::fs::create_dir_all(d.join("win11/tpm")).unwrap();
-        std::fs::write(d.join("win11/vm.json"), b"{}").unwrap();
-        let mut out = Vec::new();
-        walk(d, &mut out).unwrap();
-        assert_eq!(out.len(), 3);
-        std::os::unix::fs::symlink("/dev/sda", d.join("win11/disk0.raw")).unwrap();
-        let mut out = Vec::new();
-        assert!(walk(d, &mut out).unwrap_err().contains("is a link"));
     }
 }

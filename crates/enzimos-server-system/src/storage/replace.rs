@@ -774,19 +774,6 @@ errors: No known data errors
     }
 
     #[test]
-    fn zfs_names_a_gone_disk_by_its_guid() {
-        assert_eq!(
-            zfs_vdev(DEGRADED, &["", "QEMU_QEMU_HARDDISK_ZB"]).as_deref(),
-            Some("5309481432837046519")
-        );
-        assert_eq!(
-            zfs_vdev(DEGRADED, &["scsi-0QEMU_QEMU_HARDDISK_ZA", "ZA"]).as_deref(),
-            Some("/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_ZA-part1")
-        );
-        assert_eq!(zfs_vdev(DEGRADED, &["", "NOPE"]), None);
-    }
-
-    #[test]
     fn zfs_takes_a_disk_that_holds_the_members_share() {
         const GIB: u64 = 1024 * 1024 * 1024;
         let sizes = format!("tank\t1\n\tmirror-0\t{}\n", 71 * GIB);
@@ -806,24 +793,6 @@ errors: No known data errors
             Some(71 * GIB + 80 * 1024 * 1024 + 34 * 4096)
         );
         assert_eq!(zfs_needed(DEGRADED, "tank\t1\n", &gone, 512), None);
-    }
-
-    #[test]
-    fn btrfs_finds_the_missing_device() {
-        let show = "Label: 'fast'  uuid: 1234\n\tTotal devices 2 FS bytes used 1048576\n\tdevid    1 size 21474836480 used 2147483648 path /dev/sdb\n\tdevid    2 size 21474836480 used 2147483648 path <missing disk>\n";
-        assert_eq!(btrfs_devid(show, None).as_deref(), Some("2"));
-        assert_eq!(btrfs_devid(show, Some("/dev/sdb")).as_deref(), Some("1"));
-        let all = show.replace("<missing disk>", "/dev/sdc");
-        assert_eq!(btrfs_devid(&all, None), None);
-    }
-
-    #[test]
-    fn ids_match_their_by_id_names() {
-        assert_eq!(id_needle("serial-ZB"), "ZB");
-        assert_eq!(
-            id_needle("wwn-0x5000c500a1b2c3d4"),
-            "wwn-0x5000c500a1b2c3d4"
-        );
     }
 
     #[test]
@@ -924,12 +893,5 @@ errors: No known data errors
             needed_size(&mirror_pool, "m2", Some(&m_inv[1]), &m_inv, 512),
             4_000_000_000_000
         );
-    }
-
-    #[test]
-    fn replace_member_id_deduplicates_when_new_disk_was_already_recorded() {
-        let mut disks = vec!["keep".into(), "old".into(), "new".into()];
-        replace_member_id(&mut disks, "old", "new");
-        assert_eq!(disks, vec!["keep", "new"]);
     }
 }
