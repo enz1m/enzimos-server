@@ -283,8 +283,8 @@
     let timer: ReturnType<typeof setTimeout>;
     let stopped = false;
     const poll = async () => {
-      await refresh(!!draft || !!pending || creating || replaceOpen || changeOpen || tab === "disks");
-      if (!stopped) timer = setTimeout(poll, pending || smart?.activity ? 2000 : 8000);
+      await refresh(!!draft || !!pending || creating || replaceOpen || changeOpen || tab === "disks" || !!classicRebuild);
+      if (!stopped) timer = setTimeout(poll, pending || smart?.activity || classicRebuild ? 2000 : 8000);
     };
     void poll();
     const sync = (event: StorageEvent) => {
@@ -1865,6 +1865,8 @@
   confirm={t("pool-replace-confirm")}
   destructive
   done={t("pool-replaced", { name: replacePool?.name ?? "" })}
+  backgroundOnSteps={["resilvering", "balancing", "replace-rebuild"]}
+  backgroundNotice="Disk replacement started. You can keep using the server while the pool rebuilds."
   request={() =>
     replacePool && replaceOld && replaceCandidates.some((d) => d.disk.id === replaceNew)
       ? { operation: "disk-replace", params: { pool: replacePool.name, old: replaceOld, new: replaceNew } }

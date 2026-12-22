@@ -24,6 +24,8 @@
     request,
     ondone,
     datasetName,
+    backgroundOnSteps,
+    backgroundNotice,
   }: {
     open?: boolean;
     guard?:string;
@@ -45,6 +47,9 @@
     ondone?: (op: Operation) => void;
     /** How to name a dataset whose pool has only an internal name. */
     datasetName?: (dataset: string) => string;
+    /** Close the dialog and continue in the background once one of these steps starts. */
+    backgroundOnSteps?: string[];
+    backgroundNotice?: string;
   } = $props();
 
   type Stage = { kind: "form" } | { kind: "planning" } | { kind: "review"; op: Operation } | { kind: "running"; step: string };
@@ -105,6 +110,17 @@
         const current = submit ? await api.submit(op.id, op.planSha256) : await api.operation(op.id);
         reconnecting = "";
         if (current.state === "planned") return current;
+        if (backgroundOnSteps?.length) {
+          let opNow = current;
+          while (opNow.state === "running") {
+            const step = opNow.progress ?? "";
+            stage = { kind: "running", step };
+            if (backgroundOnSteps.includes(step)) return opNow;
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            opNow = await api.operation(opNow.id);
+          }
+          return opNow;
+        }
         return await finished(current, (step) => (stage = { kind: "running", step }));
       } catch (e) {
         if (op.operation !== "network-change" || !(e instanceof ApiFailure && e.status === 0) || performance.now() >= until) throw e;
@@ -127,6 +143,12 @@
       if (result.state === "completed") {
         open = false;
         showToast("success", doneMessage);
+        ondone?.(result);
+        return;
+      }
+      if (result.state === "running" && backgroundOnSteps?.includes(result.progress ?? "")) {
+        open = false;
+        showToast("info", backgroundNotice || doneMessage);
         ondone?.(result);
         return;
       }

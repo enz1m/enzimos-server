@@ -109,6 +109,7 @@
     disks: t("ui-smart-pool-pool-disks"),
   };
   let newFolderName = $state("");
+  let panelSession = $state(0);
   let maintOpen = $state(false);
   let maintSet = $state<ParitySetStatus | null>(null);
   const recoveryBanners = $derived(
@@ -588,6 +589,8 @@
     invalidatePreview();
     selected = target;
     panel = which;
+    panelSession += 1;
+    if (which === "newFolder") newFolderName = "";
     open = true;
     message = "";
     forecast = [];
@@ -1365,7 +1368,8 @@
       {/if}
     {/each}
     {#if blocked}<p class="notice">{t("ui-smart-pool-changes-are-blocked-for")} {name}. {r.reason}</p>{/if}
-    {#if panel === "newFolder" && i}
+    {#if open && panel === "newFolder" && i}
+      {#key panelSession}
       <LayoutBuilder
         mode="create"
         poolId={pool.pool}
@@ -1383,7 +1387,9 @@
         onCancel={() => (open = false)}
         onCalibrate={calibratePoolDisks}
       />
-    {:else if panel === "changeLayout" && i && folder}
+      {/key}
+    {:else if open && panel === "changeLayout" && i && folder}
+      {#key panelSession}
       {@const curArea = i.areas.find((a) => a.id === folder.area)}
       {@const curBinding = i.bindings.find((b) => b.fs_uuid === folder.area)}
       <LayoutBuilder
@@ -1416,6 +1422,7 @@
         onCancel={() => (open = false)}
         onCalibrate={calibratePoolDisks}
       />
+      {/key}
     {:else if panel === "change" && can}
       {#each ["add", "area", "grow", "replace", "remove", "scrub", "schedule", "audit", "destroy"] as kind}
         {#if i}
