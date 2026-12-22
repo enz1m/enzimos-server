@@ -100,14 +100,18 @@ impl Priority {
         })
     }
 
-    fn turn(&self, budget: Duration) -> Result<Turn<'_>> {
+    fn turn(&self, budget: Duration, first: bool) -> Result<Turn<'_>> {
         let mut state = self
             .state
             .lock()
             .map_err(|_| unavailable("policy gate unavailable"))?;
         state.last += 1;
         let ticket = state.last;
-        state.waiting.push_back(ticket);
+        if first {
+            state.waiting.push_front(ticket);
+        } else {
+            state.waiting.push_back(ticket);
+        }
         let (mut state, late) = self
             .changed
             .wait_timeout_while(state, budget, |s| {
@@ -157,8 +161,8 @@ impl Drop for Turn<'_> {
     }
 }
 
-pub(in super::super) fn turn(budget: Duration) -> Result<Turn<'static>> {
-    PRIORITY.turn(budget)
+pub(in super::super) fn turn(budget: Duration, first: bool) -> Result<Turn<'static>> {
+    PRIORITY.turn(budget, first)
 }
 
 pub(in super::super) fn policy(kind: &str) -> Result<Option<Lease<'static>>> {
@@ -186,7 +190,7 @@ fn a_timed_out_change_does_not_strand_the_dispatcher() {
 #[test]
 fn a_waiting_write_goes_ahead_of_constant_readers() {
     let gate = Priority::default();
-    let first = gate.turn(Duration::ZERO).unwrap();
+    let first = gate.turn(Duration::ZERO, false).unwrap();
     std::thread::scope(|s| {
         let write = s.spawn(|| gate.dispatch(Duration::from_secs(5)).unwrap());
         while !gate.state.lock().unwrap().writer {
@@ -195,13 +199,13 @@ fn a_waiting_write_goes_ahead_of_constant_readers() {
         drop(first);
         for _ in 0..AHEAD {
             // The write may already have found a gap and been served.
-            let Ok(turn) = gate.turn(Duration::ZERO) else {
+            let Ok(turn) = gate.turn(Duration::ZERO, false) else {
                 break;
             };
             drop(turn);
         }
-        assert!(gate.turn(Duration::ZERO).is_err());
+        assert!(gate.turn(Duration::ZERO, false).is_err());
         drop(write.join().unwrap());
-        assert!(gate.turn(Duration::ZERO).is_ok());
+        assert!(gate.turn(Duration::ZERO, false).is_ok());
     });
 }

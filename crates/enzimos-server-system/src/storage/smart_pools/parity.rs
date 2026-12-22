@@ -1150,6 +1150,27 @@ fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result
     Ok(())
 }
 
+/// Every array of the set still has all its disks. Asks the kernel only.
+pub(super) fn protected_now(pool: &str, set: &ParitySet) -> Result<()> {
+    for dev in span::all_tier_md_paths(pool, set) {
+        let real = std::fs::canonicalize(&dev).map_err(unavailable)?;
+        let name = real
+            .file_name()
+            .ok_or_else(|| invalid("invalid md device name"))?;
+        let md = Path::new("/sys/block").join(name).join("md");
+        let field = |key| std::fs::read_to_string(md.join(key)).map_err(unavailable);
+        require(
+            field("degraded")?.trim() == "0"
+                && matches!(
+                    field("array_state")?.trim(),
+                    "clean" | "active" | "active-idle" | "write-pending"
+                ),
+            "parity set lost a disk",
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn validate_parity_for_smb(
     store: &super::Store,
     pool: &str,

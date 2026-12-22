@@ -273,31 +273,6 @@ pub(super) fn reassign(j: &Job, step: &Step, apply: bool) -> Result<Observation>
     })
 }
 
-/// Namespace operations can displace an existing file. Count all possible
-/// targets while the dispatcher excludes new mutations.
-pub(super) fn displacement(
-    pool: &str,
-    layout: &super::Layout,
-    folder: &super::Folder,
-) -> Result<u64> {
-    let dir = root_in_layout(pool, Some(layout), folder)?;
-    fs::syncfs(&dir).map_err(unavailable)?;
-    let mut total = 0u64;
-    walk(&dir, 0, &mut BTreeSet::new(), &mut |file, meta| {
-        let paths = if meta.is_file() {
-            super::writers::extents::paths(file, meta.ino())?
-        } else {
-            0
-        };
-        total = total
-            .checked_add(1)
-            .and_then(|v| v.checked_add(paths))
-            .ok_or_else(|| invalid("folder extent bound overflow"))?;
-        Ok(())
-    })?;
-    Ok(total)
-}
-
 /// Only initialize a fresh managed folder. Existing user restrictions must
 /// not be broadened by changing an inherited ACL. The caller has stopped the
 /// share and committed the open epoch, so no client can race initialization.

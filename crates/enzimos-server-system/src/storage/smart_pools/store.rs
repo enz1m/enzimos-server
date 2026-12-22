@@ -417,6 +417,14 @@ impl Store {
         Self::load(Journal::for_dispatch(mount)?)
     }
 
+    pub(super) fn for_permits(mount: IntentMount) -> Result<Self> {
+        Self::load(Journal::for_permits(mount)?)
+    }
+
+    pub(super) fn for_writers(mount: IntentMount) -> Result<Self> {
+        Self::load(Journal::for_writers(mount)?)
+    }
+
     pub fn open(mount: IntentMount) -> Result<Self> {
         Self::load(Journal::open(mount)?)
     }
@@ -448,9 +456,7 @@ impl Store {
     }
 
     pub(super) fn review_within(mount: IntentMount, budget: std::time::Duration) -> Result<Self> {
-        let mut journal = Journal::open_wait(mount, budget)?;
-        journal.review = true;
-        Self::load(journal)
+        Self::load(Journal::for_review(mount, budget)?)
     }
 
     fn load(journal: Journal) -> Result<Self> {

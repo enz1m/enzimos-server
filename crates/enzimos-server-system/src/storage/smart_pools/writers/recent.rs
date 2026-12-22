@@ -1,0 +1,296 @@
+//! A verification stays true until the records change, a disk reports an error
+//! or the mount goes away. All three are checked on every request. The slower
+//! check of each device's identity is only repeated once a minute.
+use super::super::{Layout, Result, Revision, growth, invalid, journal, require, unavailable};
+use super::budget::Charge;
+use linux_raw_sys::btrfs::{
+    btrfs_ioctl_fs_info_args as FsInfo, btrfs_ioctl_get_dev_stats as DevStats,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const VALID: Duration = Duration::from_secs(60);
+const DATA: u64 = 1 << 30;
+const METADATA: u64 = 512 << 20;
+
+/// Room left on the filesystem.
+pub(super) struct Free {
+    data: u64,
+    metadata: u64,
+}
+
+impl Free {
+    /// Data and metadata used up between this and `now`.
+    pub(super) fn spent(&self, now: &Self) -> (u64, u64) {
+        (
+            self.data.saturating_sub(now.data),
+            self.metadata.saturating_sub(now.metadata),
+        )
+    }
+}
+
+/// The mirrors below a home, which Btrfs sees as one disk, and how many
+/// sides each had lost when the home was last verified.
+#[derive(Clone, Default)]
+pub(super) struct Mirrors(Vec<(PathBuf, String)>);
+
+impl Mirrors {
+    pub(super) fn read(pool: &str, layout: &Layout, area: &str) -> Result<Self> {
+        use super::super::ssd_tier::{CacheOwnership, cache_md_path, fast_mirror_md_path};
+        let cache = super::cache_attachment_for_home(layout, area)
+            .filter(|c| matches!(c.ownership, CacheOwnership::Attached { .. }))
+            .map(|c| cache_md_path(pool, &c.home_id))
+            // A cache on one SSD has no mirror.
+            .filter(|p| Path::new(p).exists());
+        let fast = layout.fast_mirrors.iter().filter(|m| m.fs_uuid == area);
+        fast.map(|m| fast_mirror_md_path(pool, &m.home_id))
+            .chain(cache)
+            .map(|dev| {
+                let real = std::fs::canonicalize(dev).map_err(unavailable)?;
+                let name = real
+                    .file_name()
+                    .ok_or_else(|| invalid("invalid md device name"))?;
+                let degraded = Path::new("/sys/block").join(name).join("md/degraded");
+                let lost = std::fs::read_to_string(&degraded).map_err(unavailable)?;
+                Ok((degraded, lost))
+            })
+            .collect::<Result<_>>()
+            .map(Self)
+    }
+
+    pub(super) fn complete(&self) -> bool {
+        self.0.iter().all(|(_, lost)| lost.trim() == "0")
+    }
+
+    pub(super) fn unchanged(&self) -> Result<()> {
+        require(
+            self.0
+                .iter()
+                .all(|(file, lost)| std::fs::read_to_string(file).is_ok_and(|now| now == *lost)),
+            "a mirror lost or regained a side",
+        )
+    }
+}
+
+pub(in super::super) struct Recent {
+    pub(super) mirrors: Mirrors,
+    changes: u64,
+    at: Instant,
+    head: Revision,
+    layout: Box<Layout>,
+    root: String,
+    dev: u64,
+    pub(super) known: Known,
+    credit: Option<Free>,
+}
+
+/// Accounts and exports matched against the system since the last full check.
+#[derive(Default)]
+pub(in super::super) struct Known {
+    pub(in super::super) accounts: BTreeSet<(u32, String, String)>,
+    pub(in super::super) exports: BTreeMap<String, Export>,
+}
+
+/// An export that was found to be the recorded folder, mounted as recorded.
+#[derive(PartialEq, Eq)]
+pub(in super::super) struct Export {
+    dev: u64,
+    mount: u64,
+    writable: bool,
+}
+
+impl Export {
+    pub(in super::super) fn read(path: &str) -> Result<Self> {
+        use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+        let s = statx(
+            CWD,
+            path,
+            AtFlags::SYMLINK_NOFOLLOW,
+            StatxFlags::BASIC_STATS | StatxFlags::MNT_ID,
+        )
+        .map_err(unavailable)?;
+        require(
+            s.stx_mask & StatxFlags::MNT_ID.bits() != 0,
+            "missing mount id",
+        )?;
+        Ok(Self {
+            dev: rustix::fs::makedev(s.stx_dev_major, s.stx_dev_minor),
+            mount: s.stx_mnt_id,
+            writable: !rustix::fs::statvfs(path)
+                .map_err(unavailable)?
+                .f_flag
+                .contains(rustix::fs::StatVfsMountFlags::RDONLY),
+        })
+    }
+    pub(in super::super) fn mount(&self) -> u64 {
+        self.mount
+    }
+}
+
+impl Recent {
+    /// `changes` was read before the check that produced `layout`.
+    pub(super) fn new(
+        changes: u64,
+        head: Revision,
+        layout: Box<Layout>,
+        root: String,
+        mirrors: Mirrors,
+    ) -> Result<Self> {
+        let dev = intact(&open(&root)?)?;
+        Ok(Self {
+            mirrors,
+            changes,
+            at: Instant::now(),
+            head,
+            layout,
+            root,
+            dev,
+            known: Known::default(),
+            credit: None,
+        })
+    }
+
+    pub(super) fn layout(&self, head: &Revision) -> Option<Box<Layout>> {
+        (self.at.elapsed() < VALID
+            && self.changes == journal::changes()
+            && self.head == *head
+            && self.mirrors.unchanged().is_ok()
+            && open(&self.root)
+                .and_then(|r| intact(&r))
+                .is_ok_and(|dev| dev == self.dev))
+        .then(|| self.layout.clone())
+    }
+
+    /// The charge to assess so that the writes after this one are covered too.
+    pub(in super::super) fn ahead(charge: Charge) -> Charge {
+        Charge {
+            data: charge.data.saturating_add(DATA),
+            metadata: charge.metadata.saturating_add(METADATA),
+            allocate: true,
+        }
+    }
+
+    pub(super) fn grant(&mut self, area: &str) -> Result<()> {
+        self.credit = Some(free(&self.root, area)?);
+        Ok(())
+    }
+
+    /// Whether space assessed earlier still covers this write, whoever used
+    /// some of it since.
+    pub(super) fn covers(&self, area: &str, charge: Charge) -> bool {
+        self.credit
+            .as_ref()
+            .zip(free(&self.root, area).ok())
+            .is_some_and(|(then, now)| within(then, &now, charge))
+    }
+}
+
+fn within(then: &Free, now: &Free, charge: Charge) -> bool {
+    let (data, metadata) = then.spent(now);
+    data.saturating_add(charge.data) <= DATA && metadata.saturating_add(charge.metadata) <= METADATA
+}
+
+pub(super) fn free(root: &str, area: &str) -> Result<Free> {
+    let fs = rustix::fs::statvfs(root).map_err(unavailable)?;
+    Ok(Free {
+        data: fs
+            .f_bavail
+            .checked_mul(fs.f_frsize)
+            .ok_or_else(|| invalid("statfs overflow"))?,
+        metadata: growth::chunk_headroom(area, "metadata")?,
+    })
+}
+
+fn open(root: &str) -> Result<File> {
+    File::open(root).map_err(unavailable)
+}
+
+/// Commit everything written so far on every device of the home.
+pub(super) fn sync(root: &str) -> Result<()> {
+    let dir = File::open(root).map_err(unavailable)?;
+    rustix::fs::syncfs(&dir).map_err(unavailable)
+}
+
+/// Asks the mounted Btrfs filesystem itself, not the mount table.
+#[allow(
+    unsafe_code,
+    reason = "Linux Btrfs filesystem query uses a fixed-size in/out buffer"
+)]
+pub(in super::super) fn fs_info(dir: &File) -> Result<FsInfo> {
+    // SAFETY: The argument is a kernel UAPI structure made of integers, so zero
+    // is valid. The kernel writes only this exclusively borrowed argument of
+    // the size encoded in the request, and the directory stays open.
+    let mut info: FsInfo = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::ioctl(
+            dir.as_raw_fd(),
+            linux_raw_sys::ioctl::BTRFS_IOC_FS_INFO as _,
+            &mut info,
+        )
+    };
+    if rc != 0 {
+        return Err(unavailable(std::io::Error::last_os_error()));
+    }
+    Ok(info)
+}
+
+/// The mounted filesystem accepts writes and none of its devices is missing or
+/// has reported an error. Returns the identity of the mount.
+#[allow(
+    unsafe_code,
+    reason = "Linux Btrfs device query uses a fixed-size in/out buffer"
+)]
+pub(super) fn intact(dir: &File) -> Result<u64> {
+    require(
+        !rustix::fs::fstatvfs(dir)
+            .map_err(unavailable)?
+            .f_flag
+            .contains(rustix::fs::StatVfsMountFlags::RDONLY),
+        "writer home became read-only",
+    )?;
+    let info = fs_info(dir)?;
+    let mut present = 0;
+    for devid in 1..=info.max_id {
+        // SAFETY: The argument is a kernel UAPI structure made of integers, so
+        // zero is valid. The kernel writes only this exclusively borrowed
+        // argument of the size encoded in the request.
+        let mut stats: DevStats = unsafe { std::mem::zeroed() };
+        stats.devid = devid;
+        stats.nr_items = stats.values.len() as u64;
+        let rc = unsafe {
+            libc::ioctl(
+                dir.as_raw_fd(),
+                linux_raw_sys::ioctl::BTRFS_IOC_GET_DEV_STATS as _,
+                &mut stats,
+            )
+        };
+        if rc == 0 {
+            present += 1;
+            require(
+                stats.values.iter().all(|v| *v == 0),
+                "writer device reported errors",
+            )?;
+        }
+    }
+    require(present == info.num_devices, "writer device missing")?;
+    Ok(dir.metadata().map_err(unavailable)?.dev())
+}
+
+#[test]
+fn assessed_space_is_not_spent_twice() {
+    let at = |data, metadata| Free { data, metadata };
+    let write = Charge {
+        data: 1 << 20,
+        metadata: 1 << 20,
+        allocate: true,
+    };
+    let then = at(10 << 30, 1 << 30);
+    assert!(within(&then, &at(10 << 30, 1 << 30), write));
+    assert!(within(&then, &at(11 << 30, 2 << 30), write));
+    assert!(!within(&then, &at(9 << 30, 1 << 30), write));
+    assert!(!within(&then, &at(10 << 30, (1 << 30) - METADATA), write));
+}

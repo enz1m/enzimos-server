@@ -89,12 +89,18 @@ impl RecordDisk {
     pub(super) fn body(&self, index: usize, h: &Header) -> Result<Vec<u8>> {
         let n = h.length as usize;
         require((1..=MAX_BODY).contains(&n), "invalid body length")?;
-        let mut bytes = Vec::with_capacity(n);
-        for pos in (0..n).step_by(BLOCK) {
-            let b = self.read_block(OFFSETS[index] + (BLOCK + pos) as u64)?;
-            bytes.extend_from_slice(&b.0[..BLOCK.min(n - pos)]);
-        }
-        Ok(bytes)
+        // Direct I/O needs an aligned buffer. One transfer matters on a busy
+        // disk, where every request waits its turn.
+        let len = n.next_multiple_of(BLOCK);
+        let mut bytes = vec![0; len + BLOCK];
+        let start = bytes.as_ptr().align_offset(BLOCK);
+        self.file
+            .read_exact_at(
+                &mut bytes[start..start + len],
+                OFFSETS[index] + BLOCK as u64,
+            )
+            .map_err(unavailable)?;
+        Ok(bytes[start..start + n].to_vec())
     }
 
     pub(super) fn slot(&self, index: usize) -> Result<Slot> {

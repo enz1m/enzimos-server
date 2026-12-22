@@ -22,6 +22,27 @@ pub struct IntentMount {
     pub subvolume_id: u64,
 }
 
+/// Counts the changes this service made to the records, including attempts
+/// that failed halfway. Only the holder of the lock and the loss watcher write.
+static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(super) fn changes() -> u64 {
+    CHANGES.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub(super) fn uuid_bytes(uuid: &str) -> Result<[u8; 16]> {
+    u128::from_str_radix(&uuid.replace('-', ""), 16)
+        .map(u128::to_be_bytes)
+        .map_err(unavailable)
+}
+
+struct Change;
+impl Drop for Change {
+    fn drop(&mut self) {
+        CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 fn matches_mount(text: &str, id: &str, subvolume: u64, rescue: bool) -> bool {
     text.lines().any(|line| {
         let Some((before, after)) = line.split_once(" - ") else {
@@ -84,6 +105,7 @@ pub(super) struct Journal {
     pub(super) rescue: bool,
     // Released after the lock on `root`.
     turn: Option<super::writers::priority::Turn<'static>>,
+    quiet: Option<super::writers::permits::Quiet>,
 }
 
 #[cfg(test)]
@@ -104,13 +126,34 @@ impl Journal {
     }
 
     pub(super) fn open_mode(mount: IntentMount, rescue: bool) -> Result<Self> {
-        Self::take(mount, rescue, std::time::Duration::from_secs(20))
+        let mut journal = Self::take(mount, rescue, std::time::Duration::from_secs(20))?;
+        journal.hush()?;
+        Ok(journal)
+    }
+
+    /// Edits wait until this journal is closed. They do not take its lock.
+    fn hush(&mut self) -> Result<()> {
+        self.quiet = Some(super::writers::permits::quiet(
+            std::time::Duration::from_secs(10),
+        )?);
+        Ok(())
     }
 
     /// Dispatch and shutdown can wait here before taking any gate or home
     /// mutex. Short status reads must not
     /// abort an in-progress client upload. Recheck the mount after waiting.
     pub(super) fn for_dispatch(mount: IntentMount) -> Result<Self> {
+        Self::open_mode(mount, false)
+    }
+
+    /// For the checks of open permits. Edits may be waiting for them, so they
+    /// go ahead of everyone else in line.
+    pub(super) fn for_permits(mount: IntentMount) -> Result<Self> {
+        Self::take_turn(mount, false, std::time::Duration::from_secs(20), true)
+    }
+
+    /// Only for the dispatcher, which already has its turn.
+    pub(super) fn for_writers(mount: IntentMount) -> Result<Self> {
         let journal = Self::pin(mount, false)?;
         lock_journal(&journal.root, std::time::Duration::from_secs(10))?;
         journal.check()?;
@@ -121,13 +164,31 @@ impl Journal {
     /// status queries (e.g. storage overview + smart-pool-status) do not fail
     /// with transient 409 conflicts.
     pub(super) fn open_wait(mount: IntentMount, budget: std::time::Duration) -> Result<Self> {
-        Self::take(mount, false, budget)
+        let mut journal = Self::take(mount, false, budget)?;
+        journal.hush()?;
+        Ok(journal)
+    }
+
+    /// Changes nothing, so edits go on.
+    pub(super) fn for_review(mount: IntentMount, budget: std::time::Duration) -> Result<Self> {
+        let mut journal = Self::take(mount, false, budget)?;
+        journal.review = true;
+        Ok(journal)
     }
 
     fn take(mount: IntentMount, rescue: bool, budget: std::time::Duration) -> Result<Self> {
+        Self::take_turn(mount, rescue, budget, false)
+    }
+
+    fn take_turn(
+        mount: IntentMount,
+        rescue: bool,
+        budget: std::time::Duration,
+        first: bool,
+    ) -> Result<Self> {
         let start = std::time::Instant::now();
         let mut journal = Self::pin(mount, rescue)?;
-        journal.turn = Some(super::writers::priority::turn(budget)?);
+        journal.turn = Some(super::writers::priority::turn(budget, first)?);
         lock_journal(&journal.root, budget.saturating_sub(start.elapsed()))?;
         journal.check()?;
         Ok(journal)
@@ -149,6 +210,7 @@ impl Journal {
             review: rescue,
             rescue,
             turn: None,
+            quiet: None,
         };
         journal.check()?;
         Ok(journal)
@@ -165,6 +227,7 @@ impl Journal {
             review: false,
             rescue: false,
             turn: None,
+            quiet: None,
         }
     }
 
@@ -189,25 +252,15 @@ impl Journal {
         {
             return Err(unavailable("wrong or absent storage intents mount"));
         }
-        let uuid = crate::storage::run(
-            "storage-state-unavailable",
-            "findmnt",
-            &[
-                "--noheadings",
-                "--raw",
-                "--output",
-                "UUID",
-                "--mountpoint",
-                MOUNT,
-            ],
-        )?;
-        if uuid.trim() != m.filesystem_uuid {
+        let fsid = super::writers::recent::fs_info(&self.root)?.fsid;
+        if fsid[..] != uuid_bytes(&m.filesystem_uuid)?[..] {
             return Err(unavailable("storage filesystem changed"));
         }
         Ok(())
     }
 
     pub(super) fn consume(&self, name: &str) -> Result<bool> {
+        let _change = Change;
         self.check()?;
         let path = self.path(name);
         match std::fs::remove_file(&path) {
@@ -258,12 +311,14 @@ impl Journal {
             review: false,
             rescue: false,
             turn: None,
+            quiet: None,
         };
         staged.mkdir("pools")?;
         staged.mkdir(&format!("pools/{pool}"))?;
         Ok(staged)
     }
     pub(super) fn quarantine(&self, pool: &str) -> Result<()> {
+        let _change = Change;
         self.check()?;
         let from = self.path(&format!("pools/{pool}"));
         let to = self.path(&format!("abandoned-{pool}"));
@@ -280,6 +335,7 @@ impl Journal {
     }
 
     pub(super) fn publish(&self, staged: &Self, pool: &str) -> Result<()> {
+        let _change = Change;
         self.check()?;
         let name = format!("pools/{pool}");
         let from = staged.path(&name);
@@ -486,6 +542,7 @@ impl Journal {
     }
 
     pub fn replace<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+        let _change = Change;
         self.check()?;
         let bytes = frame(value)?;
         let path = self.path(name);
@@ -538,6 +595,7 @@ impl Journal {
     }
 
     pub fn append<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+        let _change = Change;
         self.check()?;
         let bytes = frame(value)?;
         let f = OpenOptions::new()

@@ -6417,16 +6417,52 @@ fn pool_space_counts_whole_disks_and_only_verified_ones_without_an_inventory() {
     );
 }
 
+/// What a pool's answer was based on, when it was read, and the answer.
+type Answer = (Basis, std::time::Instant, Value);
+type Basis = (u64, Option<std::time::SystemTime>);
+
+fn basis() -> Basis {
+    (super::journal::changes(), super::readiness::stamp())
+}
+static ANSWERS: std::sync::Mutex<BTreeMap<String, Answer>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Open pages ask every few seconds. Until a record or share changes, only
+/// figures such as free space can differ, and those may be a little old.
+fn answered(pool: &str) -> Option<Value> {
+    let answers = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    answers
+        .get(pool)
+        .filter(|(then, at, _)| {
+            *then == basis() && at.elapsed() < std::time::Duration::from_secs(15)
+        })
+        .map(|(_, _, value)| value.clone())
+}
+
 struct Status(IntentMount, StateFiles);
 impl Query for Status {
     fn name(&self) -> &'static str {
         "smart-pool-status"
     }
     fn run(&self, params: &Value) -> Result<Value> {
-        let wait = params["waitSeconds"].as_u64().unwrap_or(20).min(20);
-        let s = Store::review_within(self.0.clone(), std::time::Duration::from_secs(wait))?;
+        let mut wait = std::time::Duration::from_secs(
+            params["waitSeconds"].as_u64().unwrap_or(20).min(20),
+        );
+        // Let waiting writes go first between pools. All waits share one limit.
+        let mut review = || {
+            let start = std::time::Instant::now();
+            let store = Store::review_within(self.0.clone(), wait);
+            wait = wait.saturating_sub(start.elapsed());
+            store
+        };
+        let enrolled = review()?.enrolled_pools()?;
         let mut pools = Vec::new();
-        for id in s.enrolled_pools()? {
+        for id in enrolled {
+            if let Some(value) = answered(&id) {
+                pools.push(value);
+                continue;
+            }
+            let s = review()?;
+            let read_from = basis();
             let entry = (|| -> Result<Value> {
                 let h = s.history(&id)?;
                 let job = s.pending_job(&id)?;
@@ -6542,8 +6578,15 @@ impl Query for Status {
             });
             item["recovery"] = guidance(&item);
             item["space"] = pool_space(&item);
+            if item["recordState"] == "enrolled" {
+                ANSWERS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(id, (read_from, std::time::Instant::now(), item.clone()));
+            }
             pools.push(item);
         }
+        let s = review()?;
         let host_budget = s.host_budget().ok();
         Ok(
             json!({"version":2,"supported":true,"pools":pools,"protected":s.protected_disks().ok(),"hostBudget":host_budget}),

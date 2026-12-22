@@ -344,17 +344,22 @@ fn validate(store: &Store, home: &Home, cohort: &Cohort) -> Result<()> {
     store.check_loss(&home.pool)?;
     let layout = cohort.validate(store)?;
     require(
-        headroom(home, &layout, 0)? == writers::Capacity::Ready,
+        headroom(home, &layout, RESERVE, 0)? == writers::Capacity::Ready,
         "insufficient workload headroom",
     )
 }
 
-fn headroom(home: &Home, layout: &Layout, preferred: u64) -> Result<writers::Capacity> {
+fn headroom(
+    home: &Home,
+    layout: &Layout,
+    charge: writers::budget::Charge,
+    preferred: u64,
+) -> Result<writers::Capacity> {
     writers::budget::assess(
         &home.pool,
         layout,
         &home.area,
-        RESERVE,
+        charge,
         preferred,
         &BTreeMap::new(),
     )
@@ -365,9 +370,16 @@ fn headroom(home: &Home, layout: &Layout, preferred: u64) -> Result<writers::Cap
 fn keep_ahead(store: &mut Store, home: &Home, cohort: &Cohort) -> Result<()> {
     store.check_loss(&home.pool)?;
     let layout = cohort.validate(store)?;
+    if cohort.covers(RESERVE) {
+        return Ok(());
+    }
     let target = writers::budget::Load::default().target()?;
+    let ahead = writers::recent::Recent::ahead(RESERVE);
+    if headroom(home, &layout, ahead, target)? == writers::Capacity::Ready {
+        return cohort.assessed();
+    }
     // Holding Store means no SMB write is in flight, so nothing is held.
-    if let writers::Capacity::Grow(delta) = headroom(home, &layout, target)?
+    if let writers::Capacity::Grow(delta) = headroom(home, &layout, RESERVE, target)?
         && let Err(e) = cohort.extend(store, &layout, delta, &BTreeMap::new())
     {
         tracing::warn!(name=%home.name, %e, "home not extended, trying again");

@@ -134,6 +134,13 @@ impl VerifiedArea {
 
 pub(super) use super::parity::session::unresolved as parity_unresolved_scrub;
 
+/// The root of this area if it is mounted, by filesystem identity.
+fn mounted_area(pool: &str, a: &Area) -> Option<std::fs::File> {
+    let root = std::fs::File::open(path(pool, &a.fs_uuid)).ok()?;
+    let info = super::writers::recent::fs_info(&root).ok()?;
+    (super::journal::uuid_bytes(&a.fs_uuid).ok()? == info.fsid).then_some(root)
+}
+
 pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedArea> {
     let mut bindings = BTreeMap::new();
     let mut devices = BTreeMap::new();
@@ -214,10 +221,13 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
         paths.push(lv);
     }
     let source = paths.first().ok_or_else(|| invalid("empty area"))?.clone();
-    let tree = command(
-        "btrfs",
-        &["inspect-internal", "dump-tree", "-t", "chunk", &source],
-    )?;
+    let tree = match mounted_area(pool, a) {
+        Some(root) => super::writers::extents::chunks(&root)?,
+        None => command(
+            "btrfs",
+            &["inspect-internal", "dump-tree", "-t", "chunk", &source],
+        )?,
+    };
     let present = layout
         .members
         .iter()

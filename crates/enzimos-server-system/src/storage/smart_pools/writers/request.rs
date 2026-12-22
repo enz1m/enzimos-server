@@ -11,6 +11,8 @@ pub struct Request {
     pub uid: u32,
     pub sid: String,
     data_write: bool,
+    /// The connection stays open for many edits and reads.
+    pub(super) standing: bool,
     pub commands: u32,
     pub edits: u32,
     pub bytes: usize,
@@ -72,9 +74,13 @@ impl Request {
         let [kind, folder, session, uid, sid, commands, edits, bytes] = parts.as_slice() else {
             return Err(invalid("invalid Smart fields"));
         };
-        require(matches!(*kind, "SP1" | "SPW"), "invalid Smart opcode")?;
+        require(
+            matches!(*kind, "SP1" | "SPW" | "SPL"),
+            "invalid Smart opcode",
+        )?;
         let request = Self {
             data_write: *kind == "SPW",
+            standing: *kind == "SPL",
             folder: folder.to_string(),
             session: session.parse().map_err(invalid)?,
             uid: uid.parse().map_err(invalid)?,
@@ -98,22 +104,23 @@ impl Request {
         Ok(request)
     }
 
-    /// A single WRITE cannot replace a directory entry or truncate a file.
-    /// Include both partially covered 128 KiB compression clusters even
-    /// on a one-byte overwrite. Compound and namespace edits require a
-    /// separate inclusive displacement bound from the provider.
-    pub(super) fn displacement(&self, scan: impl FnOnce() -> Result<u64>) -> Result<u64> {
+    /// Extent paths one request can change besides the data it writes. Include
+    /// both partially covered 128 KiB compression clusters, even on a one-byte
+    /// overwrite. Btrfs removes a replaced or deleted file in bounded steps
+    /// that refill from the global reserve, so its size does not matter here.
+    pub(super) fn displacement(&self) -> u64 {
         if self.edits == 0 {
-            Ok(0)
-        } else if self.data_write {
-            // Preserve a path to deleting the file after the write. Existing
-            // extents remain charged even when a write only appends.
-            let pages = ((self.bytes as u64).div_ceil(128 << 10) + 2) * 32;
-            scan()?
-                .checked_add(pages)
-                .ok_or_else(|| invalid("reclaim charge overflow"))
+            0
         } else {
-            scan()
+            ((self.bytes as u64).div_ceil(128 << 10) + 2) * 32
+        }
+    }
+
+    /// The same person, asking to change files.
+    pub(super) fn editing(&self) -> Self {
+        Self {
+            edits: 1,
+            ..self.clone()
         }
     }
 
@@ -147,6 +154,7 @@ impl Request {
             sid,
             session: u64::MAX,
             data_write: true,
+            standing: false,
             commands: 32,
             edits: 32,
             bytes: super::admission::MAX_PAYLOAD,
@@ -165,15 +173,7 @@ mod tests {
         assert!(Request::parse(&wire).is_err());
         assert!(Request::parse(&wire.replace("3 2 ", "1 0 ")).is_err());
         let w = Request::parse(&wire.replace("3 2 8388608", "1 1 1")).unwrap();
-        assert_eq!(w.displacement(|| Ok(77)).unwrap(), 173);
-        assert!(w.displacement(|| Ok(u64::MAX)).is_err());
-        assert_eq!(
-            Request::parse(FRAME)
-                .unwrap()
-                .displacement(|| Ok(7000))
-                .unwrap(),
-            7000
-        );
+        assert_eq!(w.displacement(), 96);
     }
     #[test]
     fn reject_ambiguous_frames_and_unbounded_compounds() {

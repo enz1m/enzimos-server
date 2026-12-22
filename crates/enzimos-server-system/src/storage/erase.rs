@@ -1362,6 +1362,13 @@ pub(super) fn resume_wipe(
     finish_erase(disk, held).map(drop)
 }
 
+/// Partitions whose type and contents were read from the disk lately. The
+/// kernel numbers every disk it attaches anew, so a number never comes back.
+static PROBED: std::sync::Mutex<
+    std::collections::BTreeMap<(String, u64, String, bool), std::time::Instant>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+const PROBE_VALID: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// Records are updated while the data partition may already be in use.
 /// Hold only the records partition exclusively. Whole-disk preparation
 /// continues to use the normal erase claim and handoff.
@@ -1404,6 +1411,8 @@ pub(super) fn records_partition(
     {
         return Err(unknown("unexpected records partition geometry".into()));
     }
+    let sequence = sys.join("diskseq");
+    let sequence = std::fs::read_to_string(&sequence).map_err(io(&sequence.to_string_lossy()))?;
     for (part, guid, label, kind) in [
         (
             a,
@@ -1422,6 +1431,15 @@ pub(super) fn records_partition(
             },
         ),
     ] {
+        let key = (sequence.clone(), part.rdev, guid.to_owned(), encrypted);
+        let probed = PROBED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .copied();
+        if probed.is_some_and(|at| at.elapsed() < PROBE_VALID) {
+            continue;
+        }
         let probe = super::run(
             "probe-failed",
             "blkid",
@@ -1443,6 +1461,9 @@ pub(super) fn records_partition(
         if part.rdev == rdev && !parse_probe(&probe).is_empty() {
             return Err(unknown("unexpected signature on records partition".into()));
         }
+        let mut probed = PROBED.lock().unwrap_or_else(|e| e.into_inner());
+        probed.retain(|_, at| at.elapsed() < PROBE_VALID);
+        probed.insert(key, std::time::Instant::now());
     }
     let found = device_identity(whole.rdev(), path)?;
     if let Some(why) = identity_mismatch(disk, &found) {

@@ -63,6 +63,27 @@ impl Channel {
             })
             .map_err(unavailable)
     }
+    pub(super) fn stream(&self) -> Result<UnixStream> {
+        self.stream.try_clone().map_err(unavailable)
+    }
+    /// Admit a connection that stays open, with its shared pages.
+    pub(super) fn hand_over(&self, pages: &[std::os::fd::BorrowedFd<'_>]) -> Result<()> {
+        use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+        let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
+        let mut rights = SendAncillaryBuffer::new(&mut space);
+        require(
+            rights.push(SendAncillaryMessage::ScmRights(pages)),
+            "too many shared pages",
+        )?;
+        let sent = sendmsg(
+            &self.stream,
+            &[std::io::IoSlice::new(b"A")],
+            &mut rights,
+            SendFlags::NOSIGNAL,
+        )
+        .map_err(unavailable)?;
+        require(sent == 1, "Samba did not take its permit")
+    }
     pub(super) fn permit(mut self) -> Result<Flight> {
         self.stream.set_nonblocking(true).map_err(unavailable)?;
         self.stream.write_all(b"A").map_err(unavailable)?;

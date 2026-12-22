@@ -4,6 +4,8 @@ use super::super::{
     Layout, Result, Revision, Store, activation, invalid, linux::command, require, unavailable,
 };
 use super::admission::{Gate, Refused, Ticket};
+use super::permits::Permits;
+use super::recent::{self, Recent};
 use super::request::Request;
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -158,8 +160,10 @@ pub struct Cohort {
     load: Mutex<super::budget::Load>,
     pub area: String,
     epoch: String,
+    recent: Mutex<Option<Recent>>,
     gate: Mutex<Gate>,
     worker: Mutex<Option<Arc<super::channel::Worker>>>,
+    pub(super) permits: Arc<Permits>,
 }
 
 pub(crate) fn fence(pool: &str) {
@@ -222,7 +226,9 @@ impl Store {
             .writer_epoch_for(area)
             .ok_or_else(|| invalid("missing writer epoch"))?
             .to_owned();
+        let permits = Permits::new();
         let mut gate = Gate::default();
+        gate.permits = Some(permits.clone());
         gate.open(&epoch)
             .map_err(|_| invalid("invalid writer epoch"))?;
         let cohort = Arc::new(Cohort {
@@ -231,8 +237,10 @@ impl Store {
             revision: revision.clone(),
             area: area.into(),
             epoch,
+            recent: Mutex::default(),
             gate: Mutex::new(gate),
             worker: Mutex::default(),
+            permits,
         });
         // A loss observed while opening must also invalidate the pending
         // gate, even if its incident write fails and both paths return.
@@ -277,6 +285,7 @@ pub(crate) fn stop_worker(pool: &str) -> Result<()> {
             w.terminate()?;
             tracing::warn!(pool, area = %c.area, "isolated outstanding Samba worker");
         }
+        c.permits.stop()?;
     }
     Ok(())
 }
@@ -386,7 +395,44 @@ impl Cohort {
             .map(|h| h.clone())
             .map_err(|_| unavailable("writer head unavailable"))
     }
+    fn recent(&self) -> std::sync::MutexGuard<'_, Option<Recent>> {
+        self.recent.lock().unwrap_or_else(|e| e.into_inner())
+    }
     pub fn validate(&self, store: &Store) -> Result<Box<Layout>> {
+        Ok(self.check(store)?.0)
+    }
+    /// Whether space assessed earlier still covers this charge.
+    pub(in super::super) fn covers(&self, charge: super::budget::Charge) -> bool {
+        self.recent()
+            .as_ref()
+            .is_some_and(|r| r.covers(&self.area, charge))
+    }
+    /// Call after `Recent::ahead` of a charge was found to fit.
+    pub(in super::super) fn assessed(&self) -> Result<()> {
+        self.recent()
+            .as_mut()
+            .map_or(Ok(()), |r| r.grant(&self.area))
+    }
+    /// Also tells whether every device was looked at again.
+    fn check(&self, store: &Store) -> Result<(Box<Layout>, bool)> {
+        let head = self.head()?;
+        if let Some(layout) = self.recent().as_ref().and_then(|r| r.layout(&head)) {
+            return Ok((layout, false));
+        }
+        let changes = super::super::journal::changes();
+        let pool = &self.revision.pool;
+        let mut layout = self.verify(store)?;
+        let mirrors = recent::Mirrors::read(pool, &layout, &self.area)?;
+        if !mirrors.complete() {
+            // It may have lost that side after it was verified.
+            layout = self.verify(store)?;
+        }
+        let root = super::home_mount_path(pool, &layout, &self.area)?;
+        let checked = Recent::new(changes, head, layout.clone(), root, mirrors)?;
+        *self.recent() = Some(checked);
+        Ok((layout, true))
+    }
+    fn verify(&self, store: &Store) -> Result<Box<Layout>> {
         let pool = &self.revision.pool;
         check_no_blocking_intent_jobs(store, pool)?;
         let l = store.verified_layout(pool)?;
@@ -453,31 +499,62 @@ impl Cohort {
         command("btrfs", &["device", "stats", "-c", &root])?;
         Ok(l)
     }
+    fn unchanged(&self, store: &Store, layout: &Layout) -> Result<()> {
+        let pool = &self.revision.pool;
+        match super::WriterHome::resolve(layout, &self.area) {
+            Some(super::WriterHome::Area { .. }) => {
+                if !super::home_has_attached_cache(layout, &self.area) {
+                    let a = layout
+                        .areas
+                        .iter()
+                        .find(|a| a.fs_uuid == self.area)
+                        .ok_or_else(|| invalid("missing completion area"))?;
+                    growth_check(pool, layout, a)?;
+                }
+                store.check_loss(pool)
+            }
+            Some(super::WriterHome::ParitySet { .. }) => store.check_loss(pool),
+            Some(super::WriterHome::FastMirror { .. }) => Ok(()),
+            None => Err(invalid("missing completion writer home")),
+        }
+    }
+    /// Every check there is, whatever was found a moment ago.
+    pub(super) fn check_all(&self, store: &Store) -> Result<(Box<Layout>, recent::Mirrors)> {
+        *self.recent() = None;
+        let (layout, _) = self.check(store)?;
+        self.unchanged(store, &layout)?;
+        let mirrors = self.recent().as_ref().map(|r| r.mirrors.clone());
+        Ok((layout, mirrors.unwrap_or_default()))
+    }
+    pub(super) fn watermark(&self, bytes: u64) -> Result<u64> {
+        self.load
+            .lock()
+            .map_err(|_| unavailable("load accounting unavailable"))?
+            .observe(std::time::Instant::now(), bytes)
+    }
     /// Hold Store through durable verification and the nonblocking release
     /// of the VFS callback. Samba alone controls subsequent reply delivery.
-    pub fn complete(&self, store: &Store, ticket: Ticket, release: impl FnOnce()) -> Result<()> {
+    pub fn complete(
+        &self,
+        store: &Store,
+        ticket: Ticket,
+        edited: bool,
+        release: impl FnOnce(),
+    ) -> Result<()> {
         let pool = &self.revision.pool;
         let verified = (|| {
-            let pre_layout = store.verified_layout(pool)?;
-            let root = super::home_mount_path(pool, &pre_layout, &self.area)?;
-            command("btrfs", &["filesystem", "sync", &root])?;
-            let layout = self.validate(store)?;
-            match super::WriterHome::resolve(&layout, &self.area) {
-                Some(super::WriterHome::Area { .. }) => {
-                    if !super::home_has_attached_cache(&layout, &self.area) {
-                        let a = layout
-                            .areas
-                            .iter()
-                            .find(|a| a.fs_uuid == self.area)
-                            .ok_or_else(|| invalid("missing completion area"))?;
-                        growth_check(pool, &layout, a)?;
-                    }
-                    store.check_loss(pool)
-                }
-                Some(super::WriterHome::ParitySet { .. }) => store.check_loss(pool),
-                Some(super::WriterHome::FastMirror { .. }) => Ok(()),
-                None => Err(invalid("missing completion writer home")),
+            let head = self.head()?;
+            if edited {
+                let known = self.recent().as_ref().and_then(|r| r.layout(&head));
+                let layout = known.map_or_else(|| store.verified_layout(pool), Ok)?;
+                recent::sync(&super::home_mount_path(pool, &layout, &self.area)?)?;
             }
+            // Read the device errors after the sync that could have caused them.
+            let (layout, looked) = self.check(store)?;
+            if looked {
+                self.unchanged(store, &layout)?;
+            }
+            Ok(())
         })();
         let mut gate = self
             .gate
@@ -499,11 +576,21 @@ impl Cohort {
         &self,
         _lease: &super::priority::Lease<'_>,
     ) -> Result<bool> {
-        Ok(self
-            .gate
-            .lock()
-            .map_err(|_| unavailable("writer gate unavailable"))?
-            .close_for_maintenance())
+        self.close(Gate::close_for_maintenance)
+    }
+    /// Refuses, and lets the edits go on, unless they finish soon.
+    fn close(&self, close: impl FnOnce(&mut Gate) -> bool) -> Result<bool> {
+        const SOON: std::time::Duration = std::time::Duration::from_secs(3);
+        let still = self.permits.pause(SOON);
+        let closed = still
+            && close(
+                &mut *self
+                    .gate
+                    .lock()
+                    .map_err(|_| unavailable("writer gate unavailable"))?,
+            );
+        self.permits.resume();
+        Ok(closed)
     }
     pub(in super::super) fn recorded_in(&self, layout: &Layout) -> bool {
         layout.writer_epoch_for(&self.area) == Some(self.epoch.as_str())
@@ -512,15 +599,13 @@ impl Cohort {
         self.gate.lock().is_ok_and(|gate| gate.open_for_workloads())
     }
     pub fn close_admission(&self) -> Result<bool> {
-        let mut gate = self
-            .gate
-            .lock()
-            .map_err(|_| unavailable("writer gate unavailable"))?;
-        if !gate.drained() && gate.open_for_workloads() {
-            return Ok(false);
-        }
-        gate.fence();
-        Ok(gate.drained())
+        self.close(|gate| {
+            if !gate.drained() && gate.open_for_workloads() {
+                return false;
+            }
+            gate.fence();
+            gate.drained()
+        })
     }
     /// Home-scoped cohort retirement: verifies ONLY this home's replicas before clearing ONLY
     /// this home's durable epoch when siblings remain active, preserving all sibling epochs & shares.
@@ -664,7 +749,13 @@ impl Cohort {
             "folder permissions unverified",
         )?;
         let layout = self.validate(store)?;
-        super::super::readiness::writer_binding(store, &self.head()?, &layout, r)
+        let head = self.head()?;
+        let mut recent = self.recent();
+        let known = recent
+            .as_mut()
+            .map(|r| &mut r.known)
+            .ok_or_else(|| invalid("writer home not verified"))?;
+        super::super::readiness::writer_binding(store, &head, &layout, r, known)
     }
 }
 
@@ -677,6 +768,8 @@ impl Cohort {
         delta: u64,
         held: &BTreeMap<String, u64>,
     ) -> Result<Box<Layout>> {
+        // Edits with a permit do not wait for Store.
+        let _quiet = super::permits::quiet(std::time::Duration::from_secs(10))?;
         let pool = &self.revision.pool;
         let current = self.head()?;
         let head = store.extend_home(&current, &self.area, delta, held, layout)?;
@@ -698,14 +791,12 @@ impl Cohort {
         Ok(next)
     }
 
-    /// Serve an already scheduled request under Store. No client chooses
-    /// displacement cost. The provider must supply a verified upper bound.
+    /// Serve an already scheduled request under Store.
     pub fn serve(
         &self,
         store: &mut Store,
         ticket: Ticket,
         channel: super::channel::Channel,
-        displaced: Option<u64>,
     ) -> Result<()> {
         use super::{Capacity, budget, channel::Refusal};
         let request = channel.request().clone();
@@ -715,7 +806,10 @@ impl Cohort {
                 return Ok((binding, Capacity::Ready));
             }
             let layout = self.validate(store)?;
-            let charge = budget::reserve(&request, displaced)?;
+            let mut charge = budget::reserve(&request, Some(request.displacement()))?;
+            let (metadata, data) = self.permits.outstanding();
+            charge.metadata = charge.metadata.saturating_add(metadata);
+            charge.data = charge.data.saturating_add(data);
             let pool = &self.revision.pool;
             let held = BTreeMap::new();
             let mut preferred = self
@@ -729,8 +823,17 @@ impl Cohort {
             {
                 preferred = preferred.saturating_add(super::growth::QUANTUM);
             }
-            let mut decision =
-                budget::checked_assess(store, pool, &layout, &self.area, charge, preferred, &held)?;
+            if self.covers(charge) {
+                return Ok((binding, Capacity::Ready));
+            }
+            let assess = |charge| {
+                budget::checked_assess(store, pool, &layout, &self.area, charge, preferred, &held)
+            };
+            if assess(Recent::ahead(charge))? == Capacity::Ready {
+                self.assessed()?;
+                return Ok((binding, Capacity::Ready));
+            }
+            let mut decision = assess(charge)?;
             if let Capacity::Grow(delta) = decision {
                 // A scheduled turn has no permit yet. All earlier completions
                 // have completed their VFS callbacks. No waiting under Store.
@@ -812,7 +915,7 @@ impl Cohort {
             // verified for the other folders, but nobody is told it was saved.
             let same = self.authorize(store, &request).is_ok_and(|b| b == binding);
             let mut receipt = None;
-            self.complete(store, ticket, || {
+            self.complete(store, ticket, request.edits > 0, || {
                 receipt = Some(if same {
                     completion.complete()
                 } else {
@@ -874,16 +977,12 @@ impl Pending {
         let pool = &cohort.revision.pool;
         // Never hold the queue or registry lock while acquiring Store.
         let prepared = (|| {
-            let store = Store::for_dispatch(mount)?;
-            let (id, folder) = readiness::bound_folder(&client.request().folder)?;
+            let store = Store::for_writers(mount)?;
+            let (id, _) = readiness::bound_folder(&client.request().folder)?;
             require(&id == pool, "folder moved while queued")?;
-            let layout = store.verified_layout(pool)?;
-            let cost = client
-                .request()
-                .displacement(|| super::super::audit::displacement(pool, &layout, &folder))?;
-            Ok((store, cost))
+            Ok(store)
         })();
-        let (mut store, cost) = match prepared {
+        let mut store = match prepared {
             Ok(v) => v,
             Err(e) => {
                 Self {
@@ -895,7 +994,7 @@ impl Pending {
                 return Err(e);
             }
         };
-        cohort.serve(&mut store, ticket, client, Some(cost))?;
+        cohort.serve(&mut store, ticket, client)?;
         super::super::boundary("writer-handoff", cohort.head()?.generation);
         Ok(())
     }
@@ -930,8 +1029,18 @@ pub(in super::super) fn listening() -> bool {
         .is_some_and(|workers| workers.iter().all(|w| !w.is_finished()))
 }
 
+static MOUNT: std::sync::OnceLock<IntentMount> = std::sync::OnceLock::new();
+
+pub(super) fn mount() -> Result<IntentMount> {
+    MOUNT
+        .get()
+        .cloned()
+        .ok_or_else(|| unavailable("writer service not started"))
+}
+
 pub fn start(mount: IntentMount) -> Result<()> {
     require(readiness::writer_build(), "unqualified writer build")?;
+    let _ = MOUNT.set(mount.clone());
     let socket = readiness::socket()?;
     let queue = Arc::new(Mutex::new(Queue::default()));
     let dispatch = queue.clone();
@@ -968,6 +1077,10 @@ pub fn start(mount: IntentMount) -> Result<()> {
                     let (pool, folder) = readiness::bound_folder(&client.request().folder)?;
                     let cohort = Cohort::lookup_home(&pool, &folder.area)
                         .ok_or_else(|| invalid("no active writers"))?;
+                    if client.request().standing {
+                        cohort.open_permit(client);
+                        return Ok(());
+                    }
                     let mut q = queue
                         .lock()
                         .map_err(|_| unavailable("writer queue unavailable"))?;
@@ -1003,6 +1116,7 @@ pub fn start(mount: IntentMount) -> Result<()> {
             }
         })
         .map_err(unavailable)?;
+    super::permits::listen()?;
     WORKERS
         .set([dispatcher, listener])
         .map_err(|_| invalid("duplicate writer service"))
@@ -1055,7 +1169,7 @@ impl Cohort {
         };
         let copied = copy();
         let same = self.authorize(store, &r).is_ok_and(|v| v == binding);
-        self.complete(store, ticket, || {})?;
+        self.complete(store, ticket, true, || {})?;
         require(same, "restore access changed")?;
         copied
     }
@@ -1091,7 +1205,7 @@ pub(in super::super) fn cleanup_turn<T>(
             gate.dispatch().ok_or_else(|| invalid("writer fenced"))?
         };
         let result = action();
-        cohort.complete(store, ticket, || {})?;
+        cohort.complete(store, ticket, true, || {})?;
         return result;
     }
     // Before exports resume, Store serializes maintenance on the private
@@ -1136,8 +1250,10 @@ mod tests {
             revision: rev,
             area: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
             epoch: epoch.clone(),
+            recent: Mutex::default(),
             gate: Mutex::new(gate),
             worker: Mutex::default(),
+            permits: Permits::new(),
         };
         let folder_id = u128::from_str_radix(&folder, 16).unwrap();
         // Enqueue and dispatch a real in-flight write.

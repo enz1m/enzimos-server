@@ -857,7 +857,7 @@ fn truncate_reserves_a_data_chunk_but_unlink_can_reclaim_the_tail() {
             "{op} 0123456789abcdef0123456789abcdef 11 20000 S-1-5-21-3-4-5-6 1 1 {bytes}\n"
         );
         let req = Request::parse(&wire).unwrap();
-        reserve(&req, Some(req.displacement(|| Ok(8)).unwrap())).unwrap()
+        reserve(&req, Some(req.displacement())).unwrap()
     };
     let truncate = parse("SPW", CLUSTER);
     let unlink = parse("SP1", 0);

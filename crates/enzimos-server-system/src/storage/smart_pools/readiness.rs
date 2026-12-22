@@ -47,6 +47,11 @@ fn runtime() -> Result<File> {
     Ok(dir)
 }
 
+/// Moves whenever a share is published, withdrawn or bound again.
+pub(super) fn stamp() -> Option<std::time::SystemTime> {
+    std::fs::metadata(ROOT).ok()?.modified().ok()
+}
+
 fn replace(path: &str, bytes: &[u8]) -> Result<()> {
     let temp = format!("{path}.{}", super::nonce()?);
     let mut f = OpenOptions::new()
@@ -134,7 +139,7 @@ impl Binding {
             String::new()
         } else {
             format!(
-                "\tenzimos:folder = {}\n\twrite list = {}\n\tvfs objects = enzim_smart\n\toplocks = yes\n\tkernel oplocks = no\n\tkernel share modes = no\n\tposix locking = no\n\tstrict allocate = no\n\tea support = no\n\taio write size = 0\n\taio read size = 0\n\tuse sendfile = no\n\tstrict sync = yes\n\tsync always = yes\n\tinherit acls = yes\n\tmap archive = no\n\tcreate mask = 0660\n\tforce create mode = 0660\n\tdirectory mask = 0770\n\tforce directory mode = 0770\n\tstore dos attributes = no\n\tnt acl support = no\n\tdurable handles = yes\n",
+                "\tenzimos:folder = {}\n\twrite list = {}\n\tvfs objects = enzim_smart\n\toplocks = yes\n\tkernel oplocks = no\n\tkernel share modes = no\n\tposix locking = no\n\tstrict allocate = no\n\tea support = no\n\taio write size = 1\n\taio read size = 1\n\tuse sendfile = no\n\tstrict sync = yes\n\tsync always = yes\n\tinherit acls = yes\n\tmap archive = no\n\tcreate mask = 0660\n\tforce create mode = 0660\n\tdirectory mask = 0770\n\tforce directory mode = 0770\n\tstore dos attributes = no\n\tnt acl support = no\n\tdurable handles = yes\n",
                 self.folder.id,
                 self.editors.join(" ")
             )
@@ -612,6 +617,7 @@ fn mark_closing(id: &str) -> Result<()> {
     if Path::new(&ready).try_exists().map_err(unavailable)? {
         std::fs::rename(ready, format!("{ROOT}/{id}.closing")).map_err(unavailable)?;
     }
+    super::writers::permits::withdraw_folder(id);
     Ok(())
 }
 
@@ -666,6 +672,14 @@ fn guard_mountpoint(path: &str) -> Result<()> {
     )
 }
 
+fn live<'a>(layout: &'a Layout, id: &str) -> Result<&'a Folder> {
+    layout
+        .folders
+        .iter()
+        .find(|f| f.id == id && f.retained_until.is_none())
+        .ok_or_else(|| invalid("folder not live"))
+}
+
 impl Store {
     pub fn publish(
         &mut self,
@@ -675,32 +689,56 @@ impl Store {
         enabled: &BTreeMap<String, String>,
     ) -> Result<()> {
         super::jobs::verify_layout(revision, layout)?;
-        let f = layout
-            .folders
-            .iter()
-            .find(|f| f.id == id && f.retained_until.is_none())
-            .ok_or_else(|| invalid("folder not live"))?;
         match self.reconcile(&revision.pool)? {
             super::Assembly::Ready { revision: r, .. } if r == *revision => {
-                super::activation::writable(&revision.pool, layout)?
+                self.publish_ready(revision, layout, id, enabled, &mut BTreeMap::new())
             }
             // An interrupted relocation closes only the areas it moves.
-            super::Assembly::Fenced(_) => require(
-                self.unmoved(&revision.pool)?
-                    .is_some_and(|(r, _, moving)| r == *revision && !moving.contains(&f.area)),
-                "pool not ready",
-            )?,
-            _ => return Err(invalid("pool not ready")),
+            super::Assembly::Fenced(_) => {
+                let f = live(layout, id)?;
+                require(
+                    self.unmoved(&revision.pool)?
+                        .is_some_and(|(r, _, moving)| r == *revision && !moving.contains(&f.area)),
+                    "pool not ready",
+                )?;
+                self.publish_folder(revision, layout, f, enabled, &mut BTreeMap::new())
+            }
+            _ => Err(invalid("pool not ready")),
         }
+    }
+
+    /// The pool's records were verified since Store was taken, and the devices
+    /// of `areas` as well.
+    fn publish_ready(
+        &self,
+        revision: &Revision,
+        layout: &Layout,
+        id: &str,
+        enabled: &BTreeMap<String, String>,
+        areas: &mut BTreeMap<String, Vec<String>>,
+    ) -> Result<()> {
+        self.check_loss(&revision.pool)?;
+        super::activation::writable(&revision.pool, layout)?;
+        self.publish_folder(revision, layout, live(layout, id)?, enabled, areas)
+    }
+
+    fn publish_folder(
+        &self,
+        revision: &Revision,
+        layout: &Layout,
+        f: &Folder,
+        enabled: &BTreeMap<String, String>,
+        areas: &mut BTreeMap<String, Vec<String>>,
+    ) -> Result<()> {
         let mut users = BTreeMap::new();
         for grant in &f.grants {
             let uid = &grant.account_uid;
             let current = enabled.get(uid).map(|name| (uid.as_str(), name.as_str()));
-            if self.permits(id, grant, current)? {
+            if self.permits(&f.id, grant, current)? {
                 users.insert(uid.clone(), grant.name_at_grant.clone());
             }
         }
-        let publish = || self.publish_home(revision, layout, f, users);
+        let publish = || self.publish_home(revision, layout, f, users, areas);
         if let Some(ps) = layout.parity_sets.iter().find(|p| p.fs_uuid == f.area) {
             // A client that keeps a file open says nothing about the array.
             super::parity::session::validate(&self.journal, &revision.pool, ps, || Ok(publish()))?
@@ -715,6 +753,7 @@ impl Store {
         layout: &Layout,
         f: &Folder,
         users: BTreeMap<String, String>,
+        areas: &mut BTreeMap<String, Vec<String>>,
     ) -> Result<()> {
         let id = f.id.as_str();
         let (source, allowed_devs) = if let Some(a) =
@@ -740,14 +779,13 @@ impl Store {
                 )?;
                 (dm.clone(), vec![dm])
             } else {
-                let verified = super::activation::probe(&revision.pool, layout, a)?;
-                require(verified.status.readable, "unreadable folder")?;
-                let allowed_refs: Vec<&str> = verified.paths.iter().map(String::as_str).collect();
+                let paths = area_devices(&revision.pool, layout, a, areas)?;
+                let allowed_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
                 require(
                     verify_mount_backing_device_in_set(&home, &allowed_refs)?,
                     "area root backing device mismatch",
                 )?;
-                (verified.source, verified.paths)
+                (paths[0].clone(), paths)
             }
         } else if let Some(ps) = layout.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
             let home = super::parity::mount_path(&revision.pool, &ps.home_id);
@@ -1164,7 +1202,7 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
         "kernel oplocks = no",
         "kernel share modes = no",
         "posix locking = no",
-        "aio write size = 0",
+        "aio write size = 1",
     ] {
         assert!(conf.lines().any(|l| l.trim() == directive), "{directive}");
     }
@@ -1174,6 +1212,69 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
     b.users = BTreeMap::from([(uid, "anna".into())]);
     b.folder.retained_until = Some(500);
     assert!(b.validate(&id).is_err());
+}
+
+/// The verified devices of an area, looked up once per refresh.
+fn area_devices(
+    pool: &str,
+    layout: &Layout,
+    a: &super::Area,
+    known: &mut BTreeMap<String, Vec<String>>,
+) -> Result<Vec<String>> {
+    if let Some(paths) = known.get(&a.fs_uuid) {
+        return Ok(paths.clone());
+    }
+    let verified = super::activation::probe(pool, layout, a)?;
+    require(verified.status.readable, "unreadable folder")?;
+    require(!verified.paths.is_empty(), "empty area")?;
+    known.insert(a.fs_uuid.clone(), verified.paths.clone());
+    Ok(verified.paths)
+}
+
+/// What the last refresh of a pool left behind. Until something in it changes,
+/// another refresh would find the same shares.
+struct Refreshed {
+    changes: u64,
+    at: std::time::Instant,
+    enabled: BTreeMap<String, String>,
+    shares: BTreeSet<String>,
+}
+static REFRESHED: std::sync::Mutex<BTreeMap<String, Refreshed>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+impl Refreshed {
+    fn current(pool: &str, enabled: &BTreeMap<String, String>) -> Result<bool> {
+        let shares = pool_shares(pool)?;
+        Ok(REFRESHED
+            .lock()
+            .map_err(unavailable)?
+            .get(pool)
+            .is_some_and(|r| {
+                r.changes == super::journal::changes()
+                    && r.at.elapsed() < std::time::Duration::from_secs(600)
+                    && r.enabled == *enabled
+                    && r.shares == shares
+            })
+            && super::writers::cohort::Cohort::lookup_all(pool)
+                .iter()
+                .all(|c| c.admitting()))
+    }
+}
+
+/// Every export must still be the mount it was published from.
+fn pool_shares(pool: &str) -> Result<BTreeSet<String>> {
+    use super::writers::recent::Export;
+    let _lock = runtime()?;
+    Ok(tracked()?
+        .into_iter()
+        .filter(|id| {
+            read(id).is_ok_and(|b| {
+                b.pool_id == pool
+                    && Export::read(&target(&b.pool, &b.folder.name))
+                        .is_ok_and(|e| e.mount() == b.mount_id)
+            })
+        })
+        .collect())
 }
 
 /// Publish the shares each pool's recorded grants call for. Storage is let go
@@ -1188,22 +1289,44 @@ pub fn refresh_shares(mount: super::IntentMount, enabled: &BTreeMap<String, Stri
     let pools = Store::open(mount.clone())?.enrolled_pools()?;
     let mut failure = None;
     for pool in &pools {
+        if Refreshed::current(pool, enabled)? {
+            continue;
+        }
         let mut store = Store::open(mount.clone())?;
         require(
             !super::writers::cohort::stopping(),
             "the server is stopping",
         )?;
-        if let Err(e) = store.refresh_pool_shares(pool, enabled) {
-            failure = Some(e);
+        let changes = super::journal::changes();
+        let refreshed = store.refresh_pool_shares(pool, enabled);
+        let mut last = REFRESHED.lock().map_err(unavailable)?;
+        last.remove(pool);
+        match refreshed {
+            Err(e) => failure = Some(e),
+            Ok(()) if store.settled_shares(pool) => {
+                last.insert(
+                    pool.clone(),
+                    Refreshed {
+                        changes,
+                        at: std::time::Instant::now(),
+                        enabled: enabled.clone(),
+                        shares: pool_shares(pool)?,
+                    },
+                );
+            }
+            Ok(()) => {}
         }
     }
-    let _store = Store::open(mount)?;
-    let current = {
+    let foreign = || -> Result<Vec<String>> {
         let _lock = runtime()?;
-        tracked()?
+        Ok(tracked()?
+            .into_iter()
+            .filter(|id| !read(id).is_ok_and(|b| pools.contains(&b.pool_id)))
+            .collect())
     };
-    for id in current {
-        if !read(&id).is_ok_and(|b| pools.contains(&b.pool_id)) {
+    if !foreign()?.is_empty() {
+        let _store = Store::open(mount)?;
+        for id in foreign()? {
             stop(&id)?;
         }
     }
@@ -1219,16 +1342,16 @@ impl Store {
         if super::access::Changing::active(pool) {
             return Ok(());
         }
-        let current = {
+        let current: BTreeSet<_> = {
             let _lock = runtime()?;
             tracked()?
                 .into_iter()
                 .filter(|id| read(id).is_ok_and(|b| b.pool_id == pool))
-                .collect::<Vec<_>>()
+                .collect()
         };
         let mut keep = BTreeSet::new();
         let result = self.publish_pool(pool, enabled, &mut keep);
-        for id in current.iter().filter(|id| !keep.contains(*id)) {
+        for id in current.difference(&keep) {
             stop(id)?;
         }
         result
@@ -1254,6 +1377,7 @@ impl Store {
         if super::activation::degraded(&layout) {
             return Ok(());
         }
+        let fenced = unmoved.is_some();
         let (revision, layout) = if let Some(revision) = unmoved {
             (revision, layout)
         } else {
@@ -1263,11 +1387,21 @@ impl Store {
             self.reopen_writers(pool, enabled)?
         };
         let mut failure = None;
+        let mut areas = BTreeMap::new();
         for f in &layout.folders {
-            if f.retained_until.is_some() || f.grants.is_empty() || moving.contains(&f.area) {
+            if f.retained_until.is_some()
+                || f.grants.is_empty()
+                || moving.contains(&f.area)
+                || super::home_checking(pool, &layout, &f.area)
+            {
                 continue;
             }
-            match self.publish(&revision, &layout, &f.id, enabled) {
+            let published = if fenced {
+                self.publish(&revision, &layout, &f.id, enabled)
+            } else {
+                self.publish_ready(&revision, &layout, &f.id, enabled, &mut areas)
+            };
+            match published {
                 Ok(()) => {
                     keep.insert(f.id.clone());
                 }
@@ -1285,13 +1419,14 @@ pub(super) fn writer_binding(
     head: &Revision,
     layout: &Layout,
     request: &super::writers::request::Request,
+    known: &mut super::writers::recent::Known,
 ) -> Result<(String, u64)> {
     let b = {
         let _lock = runtime()?;
         require(active()?.contains(&request.folder), "share withdrawn")?;
         read(&request.folder)?
     };
-    b.verify(&request.folder)?;
+    b.validate(&request.folder)?;
     let f = &b.folder;
     require(
         b.pool_id == head.pool
@@ -1301,21 +1436,30 @@ pub(super) fn writer_binding(
             && layout.writer_epoch_for(&f.area).is_some(),
         "stale writer binding",
     )?;
-    let allowed = super::writers::home_expected_backing_devs(&head.pool, layout, &f.area)?;
-    let allowed_refs = allowed.iter().map(String::as_str).collect::<Vec<_>>();
-    require(
-        verify_mount_backing_device_in_set(&target(&layout.name, &f.name), &allowed_refs)?,
-        "export backing device mismatch",
-    )?;
+    let export = target(&layout.name, &f.name);
+    let live = super::writers::recent::Export::read(&export)?;
+    require(live.mount() == b.mount_id, "mount or subvolume changed")?;
+    if known.exports.get(&export) != Some(&live) {
+        b.verify(&request.folder)?;
+        let allowed = super::writers::home_expected_backing_devs(&head.pool, layout, &f.area)?;
+        let allowed_refs = allowed.iter().map(String::as_str).collect::<Vec<_>>();
+        require(
+            verify_mount_backing_device_in_set(&export, &allowed_refs)?,
+            "export backing device mismatch",
+        )?;
+        known.exports.insert(export, live);
+    }
     let account = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(request.uid))
         .map_err(unavailable)?
         .ok_or_else(|| invalid("missing Unix identity"))?;
     let mut matched = b.users.iter().filter(|(_, name)| **name == account.name);
     let (uid, name) = matched.next().ok_or_else(|| invalid("no active grant"))?;
-    require(
-        matched.next().is_none() && request.matches_account(name)?,
-        "Samba identity changed",
-    )?;
+    require(matched.next().is_none(), "Samba identity changed")?;
+    let identity = (request.uid, request.sid.clone(), name.clone());
+    if !known.accounts.contains(&identity) {
+        require(request.matches_account(name)?, "Samba identity changed")?;
+        known.accounts.insert(identity);
+    }
     let grant = f
         .grants
         .iter()

@@ -1,6 +1,6 @@
 pkgname=enzimos-smart-vfs
 pkgver=4.25.3
-pkgrel=4
+pkgrel=5
 arch=(x86_64)
 pkgdesc='Smart pool admission filter for stock Samba'
 license=('GPL-3.0-or-later')
@@ -20,7 +20,7 @@ build() {
   cc $CFLAGS -fPIC -shared "${flags[@]}" \
     "$startdir/enzim_smart.c" $LDFLAGS -Wl,-z,defs,-rpath,/usr/lib/samba \
     -L"$lib/samba" -L"$lib" -l:libsmbd-base-private-samba.so -l:libsmbconf.so.0 \
-    -l:libsamba-util.so.0 -l:libsamba-security-private-samba.so -l:libsmbd-shim-private-samba.so -ltevent -ltalloc \
+    -l:libsamba-util.so.0 -l:libsamba-security-private-samba.so -l:libsmbd-shim-private-samba.so -l:libtevent-util.so.0 -ltevent -ltalloc \
     -o "$srcdir/enzim_smart.so"
   cc $CFLAGS "${flags[@]}" -fvisibility=hidden -ffunction-sections -fdata-sections -Wl,--gc-sections \
     "$startdir/permissions.c" -o "$srcdir/permissions"

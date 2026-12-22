@@ -5,7 +5,9 @@ pub mod channel;
 pub mod cohort;
 pub(super) mod extents;
 pub mod package;
+pub(super) mod permits;
 pub(super) mod priority;
+pub(super) mod recent;
 pub mod request;
 use super::{Area, Folder, Layout, Result, Revision, Store, activation, growth, invalid, require};
 use enzimos_server_protocol::{SmartGrant, SmartOperation};
@@ -1077,6 +1079,15 @@ impl Store {
         } else {
             EditingHold::Checking
         })
+    }
+
+    /// Whether every home that should be open is, so that nothing is due again.
+    pub(super) fn settled_shares(&self, pool: &str) -> bool {
+        super::readiness::editing_available()
+            && !super::pool_held(pool)
+            && !super::access::Changing::active(pool)
+            && !attempts().keys().any(|(p, _)| p == pool)
+            && self.verified_layout(pool).is_ok_and(|l| !activation::degraded(&l))
     }
 
     /// Who may edit is recorded with each folder. Open the writers of every

@@ -34,6 +34,7 @@ pub struct Gate {
     pub(super) restore_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     serial: u64,
     epoch: Option<String>,
+    pub(super) permits: Option<std::sync::Arc<super::permits::Permits>>,
     verified_folders: std::collections::BTreeSet<String>,
     active: Option<Ticket>,
     shares: BTreeMap<u128, Share>,
@@ -69,6 +70,9 @@ impl Gate {
 
     pub(super) fn unverify(&mut self, folder: &str) {
         self.verified_folders.remove(folder);
+        if let Some(permits) = &self.permits {
+            permits.withdraw_folder(folder);
+        }
     }
 
     pub(super) fn idle(&self) -> bool {
@@ -148,6 +152,9 @@ impl Gate {
     /// executing request stays charged until completion or proven teardown.
     pub fn fence(&mut self) {
         self.epoch = None;
+        if let Some(permits) = &self.permits {
+            permits.withdraw();
+        }
         if let Some(cancelled) = self.restore_cancel.take() {
             cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
         }
