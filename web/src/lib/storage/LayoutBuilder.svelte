@@ -39,6 +39,7 @@
     prereqError,
     needsNewAllocation,
     submitting = false,
+    takenNames = [],
     canCalibrate = true,
     onSubmit,
     onCancel,
@@ -63,6 +64,8 @@
     prereqError?: (policy: LayoutPolicySpec, participatingMembers: string[]) => string | null;
     needsNewAllocation?: (policy: LayoutPolicySpec, participatingMembers: string[]) => boolean;
     submitting?: boolean;
+    /** Names of the folders already in this pool. */
+    takenNames?: string[];
     canCalibrate?: boolean;
     onSubmit?: (
       policy: LayoutPolicySpec,
@@ -192,7 +195,12 @@
     if (!/^[a-z][a-z0-9_-]{0,31}$/.test(trimmed)) {
       return "Use only lowercase letters, numbers, hyphens, or underscores (up to 32 characters).";
     }
+    if (takenNames.includes(trimmed)) return `This pool already has a folder called ${trimmed}. Choose another name.`;
     return "";
+  });
+  // Another person can take the name while this one is being reviewed.
+  $effect(() => {
+    if (nameError && !submitting) step = "edit";
   });
   const activePrereq = $derived(
     prereqError && previewState === "verified" && serverPreview

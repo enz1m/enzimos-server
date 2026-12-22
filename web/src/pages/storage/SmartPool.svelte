@@ -1447,6 +1447,7 @@
         mode="create"
         poolId={pool.pool}
         bind:folderName={newFolderName}
+        takenNames={folders.map((f) => f.name)}
         disks={diskInfos}
         budget={hostBudget}
         prereqError={createPrereqError}
