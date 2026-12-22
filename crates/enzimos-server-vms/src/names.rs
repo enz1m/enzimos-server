@@ -154,6 +154,13 @@ pub fn valid_iso_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
 }
 
+/// A graphics card's option ROM, in the library's own folder for them.
+pub fn valid_rom_name(name: &str) -> bool {
+    name.len() > 4
+        && name.to_ascii_lowercase().ends_with(".rom")
+        && valid_iso_name(&format!("{}.iso", &name[..name.len() - 4]))
+}
+
 /// Standalone disk images are library files, never CD media.
 pub fn disk_format(name: &str) -> Option<&'static str> {
     let (stem, ext) = name.rsplit_once('.')?;
@@ -272,6 +279,17 @@ mod tests {
         assert!(valid_iso_name("Win11_25H2_English_x64.ISO"));
         for bad in ["../x.iso", ".hidden.iso", "a.img", "a b.iso", ".iso"] {
             assert!(!valid_iso_name(bad), "{bad}");
+        }
+        assert!(valid_rom_name("RTX-3060.rom") && valid_rom_name("a.ROM"));
+        for bad in [
+            "../../etc/x.rom",
+            "a/b.rom",
+            ".hidden.rom",
+            ".rom",
+            "x.iso",
+            "",
+        ] {
+            assert!(!valid_rom_name(bad), "{bad}");
         }
         assert!(valid_pci_address("0000:01:00.0"));
         assert!(valid_pci_address("0000:0a:1f.7"));

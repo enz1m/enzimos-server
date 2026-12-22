@@ -1,14 +1,13 @@
 //! Only the reviewed input inode and the new, unpublished disk enter the converter.
-use super::{guard::library_file, media};
+use super::media;
 use crate::operation::Refusal;
 use enzimos_server_protocol::{VmConfig, VmDiskSource, VmImageFormat};
 use enzimos_server_vms::{layout::VmPaths, names::disk_format};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::Read,
-    os::unix::fs::OpenOptionsExt,
     process::{Command, Stdio},
 };
 
@@ -90,11 +89,7 @@ pub(super) fn run(plan: &Value, config: &VmConfig, stage: &VmPaths) -> Result<()
     let name = plan["name"].as_str().ok_or_else(invalid)?;
     let format = disk_format(name).ok_or_else(invalid)?;
     let (id, capacity, out) = target(config)?;
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-        .open(library_file(name))
-        .map_err(|_| invalid())?;
+    let mut file = media::open(name).map_err(|_| invalid())?;
     if !valid_source(&file) {
         return Err(invalid());
     }

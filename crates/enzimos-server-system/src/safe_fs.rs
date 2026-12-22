@@ -63,13 +63,53 @@ pub fn open_dir(path: &Path) -> io::Result<OwnedFd> {
 /// any symlink or magic link, refusing non-directories and escapes.
 pub fn open_dir_beneath(base: &OwnedFd, rel: &Path) -> io::Result<OwnedFd> {
     let parts = names(rel)?;
-    let mut current =
-        nix::fcntl::openat2(base, ".", how(OFlag::O_DIRECTORY | OFlag::O_RDONLY, 0))?;
+    let mut current = nix::fcntl::openat2(base, ".", how(OFlag::O_DIRECTORY | OFlag::O_RDONLY, 0))?;
     for name in parts {
         current =
             nix::fcntl::openat2(&current, name, how(OFlag::O_DIRECTORY | OFlag::O_RDONLY, 0))?;
     }
     Ok(current)
+}
+
+/// The folder that holds `rel` beneath `base`, and the file's name in it.
+fn parent<'a>(base: &OwnedFd, rel: &'a Path) -> io::Result<(OwnedFd, &'a std::ffi::OsStr)> {
+    let mut parts = names(rel)?;
+    let name = parts.pop().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a file name is missing".to_owned(),
+        )
+    })?;
+    let dir = open_dir_beneath(base, &parts.iter().collect::<std::path::PathBuf>())?;
+    Ok((dir, name))
+}
+
+/// Opens the regular file `rel` beneath `base` to read it, never through a link.
+pub fn open_file_beneath(base: &OwnedFd, rel: &Path) -> io::Result<std::fs::File> {
+    let (dir, name) = parent(base, rel)?;
+    // Without O_NONBLOCK, opening a pipe someone put there would wait forever.
+    let file = std::fs::File::from(nix::fcntl::openat2(
+        &dir,
+        name,
+        how(OFlag::O_RDONLY | OFlag::O_NONBLOCK, 0),
+    )?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", rel.display()),
+        ));
+    }
+    Ok(file)
+}
+
+/// Removes the file `rel` beneath `base`; a link itself, never its target.
+pub fn remove_file_beneath(base: &OwnedFd, rel: &Path) -> io::Result<()> {
+    let (dir, name) = parent(base, rel)?;
+    Ok(nix::unistd::unlinkat(
+        &dir,
+        name,
+        nix::unistd::UnlinkatFlags::NoRemoveDir,
+    )?)
 }
 
 /// The folder `rel` beneath `base`, made where missing (with `mode`), each
@@ -149,6 +189,15 @@ mod tests {
                 .unwrap()
                 .is_file()
         );
+        // Files are neither opened nor removed through a link in their path.
+        let file = Path::new("data/sentinel");
+        assert!(open_file_beneath(&dir, file).is_err());
+        assert!(remove_file_beneath(&dir, file).is_err());
+        assert!(open_file_beneath(&dir, Path::new("../sentinel")).is_err());
+        assert!(outside.path().join("sentinel").exists());
+        assert!(open_file_beneath(&dir, Path::new("marker")).is_ok());
+        remove_file_beneath(&dir, Path::new("marker")).unwrap();
+        assert!(!base.path().join("marker").exists());
         // Ordinary folders are made.
         let made = ensure_dirs(&dir, Path::new("app/config/x"), 0o2770).unwrap();
         drop(made);

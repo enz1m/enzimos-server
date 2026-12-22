@@ -273,8 +273,15 @@ impl Vms {
 
     /// Library images by name, including ones still arriving.
     pub fn library(&self) -> (Vec<String>, Vec<String>) {
-        let list = |dir: &Path, ext: &str| -> Vec<String> {
-            let mut out: Vec<String> = std::fs::read_dir(dir)
+        use std::os::fd::AsRawFd;
+        let base = crate::safe_fs::open_dir(Path::new(LIBRARY_PATH));
+        let list = |dir: &str, ext: &str| -> Vec<String> {
+            let folder = base
+                .as_ref()
+                .ok()
+                .and_then(|b| crate::safe_fs::open_dir_beneath(b, Path::new(dir)).ok());
+            let mut out: Vec<String> = folder
+                .and_then(|f| std::fs::read_dir(format!("/proc/self/fd/{}", f.as_raw_fd())).ok())
                 .map(|rd| {
                     rd.flatten()
                         .filter_map(|e| e.file_name().into_string().ok())
@@ -285,15 +292,14 @@ impl Vms {
             out.sort();
             out
         };
-        let base = Path::new(LIBRARY_PATH);
-        let mut isos = list(base, ".iso");
-        for pending in list(&base.join(".transfers"), ".iso.partial") {
+        let mut isos = list("", ".iso");
+        for pending in list(".transfers", ".iso.partial") {
             let name = pending.trim_end_matches(".partial").to_owned();
             if !isos.contains(&name) {
                 isos.push(name);
             }
         }
-        (isos, list(&base.join("vbios"), ".rom"))
+        (isos, list("vbios", ".rom"))
     }
 
     fn shares(&self) -> Vec<enzimos_server_protocol::Share> {

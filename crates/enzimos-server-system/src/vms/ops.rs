@@ -793,7 +793,7 @@ impl Provider for VmUpdate {
                     .iter()
                     .filter(|c| !c.iso.is_empty() && !c.sha256.is_empty())
                 {
-                    if media::sha256_of(&guard::library_file(&drive.iso))? != drive.sha256 {
+                    if media::sha256_of(&drive.iso)? != drive.sha256 {
                         return Err(Refusal(
                             "iso-changed",
                             format!("{} changed since it was chosen", drive.iso),
@@ -922,9 +922,9 @@ pub fn start_checks(vms: &Vms, config: &VmConfig, paths: &VmPaths) -> Result<(),
         } else if !h.graphics.accel3d_available {
             return Err(Refusal(
                 "graphics-unavailable",
-                h.graphics.problem.unwrap_or_else(|| {
-                    "3D acceleration is not available on this server".into()
-                }),
+                h.graphics
+                    .problem
+                    .unwrap_or_else(|| "3D acceleration is not available on this server".into()),
             ));
         }
         if config.graphics.vulkan && !h.graphics.venus_available {
@@ -978,7 +978,10 @@ pub fn start(vms: &Vms, name: &str) -> Result<(), Refusal> {
             std::fs::write(&create, format!("{}\n", m.uuid)).map_err(|e| {
                 Refusal(
                     "vm-start-failed",
-                    format!("cannot create mediated GPU {} ({}): {e}", m.type_name, m.uuid),
+                    format!(
+                        "cannot create mediated GPU {} ({}): {e}",
+                        m.type_name, m.uuid
+                    ),
                 )
             })?;
         }
@@ -2370,7 +2373,13 @@ impl Provider for VmLibrarySetup {
                 .flatten()
                 .ok_or_else(|| Refusal("user-not-found", API_USER.into()))?;
             let fail = |e: std::io::Error| Refusal("command-failed", e.to_string());
-            for sub in ["", "vbios", ".transfers", ".meta"] {
+            let marker = Path::new(LIBRARY_PATH).join(LIBRARY_MARKER);
+            std::fs::write(&marker, dataset.as_bytes()).map_err(fail)?;
+            std::os::unix::fs::chown(&marker, Some(user.uid.as_raw()), Some(user.gid.as_raw()))
+                .map_err(fail)?;
+            // The library itself goes to the account last: from then on it
+            // could put links in the way of the other names.
+            for sub in ["vbios", ".transfers", ".meta", ""] {
                 let dir = Path::new(LIBRARY_PATH).join(sub);
                 std::fs::create_dir_all(&dir).map_err(fail)?;
                 let group = if sub.is_empty() {
@@ -2392,10 +2401,6 @@ impl Provider for VmLibrarySetup {
                 std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode))
                     .map_err(fail)?;
             }
-            let marker = Path::new(LIBRARY_PATH).join(LIBRARY_MARKER);
-            std::fs::write(&marker, dataset.as_bytes()).map_err(fail)?;
-            std::os::unix::fs::chown(&marker, Some(user.uid.as_raw()), Some(user.gid.as_raw()))
-                .map_err(fail)?;
             vms.storage.update_durable(|s| {
                 if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool)
                     && !p.datasets.contains(&dataset)
@@ -3005,12 +3010,9 @@ pub struct VmMediaDelete(pub Vms);
 fn media_key(params: &Value) -> Result<(String, String), Refusal> {
     let name = param_str(params, "name")?.to_owned();
     let kind = param_str(params, "kind")?;
-    let safe = !name.starts_with('.') && !name.contains('/') && name.len() <= 132;
     match kind {
-        "iso" if safe && enzimos_server_vms::names::valid_iso_name(&name) => {
-            Ok((name.clone(), name))
-        }
-        "rom" if safe && name.to_ascii_lowercase().ends_with(".rom") => {
+        "iso" if enzimos_server_vms::names::valid_iso_name(&name) => Ok((name.clone(), name)),
+        "rom" if enzimos_server_vms::names::valid_rom_name(&name) => {
             Ok((name.clone(), format!("vbios/{name}")))
         }
         _ => Err(Refusal("request-invalid", "not a library file".into())),
@@ -3034,7 +3036,7 @@ impl Provider for VmMediaDelete {
                 ),
             ));
         }
-        if !Path::new(LIBRARY_PATH).join(&key).is_file() {
+        if media::open(&key).is_err() {
             return Err(Refusal(
                 "not-found",
                 format!("{name} is not in the library"),
@@ -3056,13 +3058,7 @@ impl Provider for VmMediaDelete {
                     format!("{name} is used by {}", users.join(", ")),
                 ));
             }
-            std::fs::remove_file(Path::new(LIBRARY_PATH).join(&key))
-                .map_err(|e| Refusal("command-failed", e.to_string()))?;
-            let _ = std::fs::remove_file(
-                Path::new(LIBRARY_PATH)
-                    .join(".meta")
-                    .join(format!("{key}.json")),
-            );
+            media::remove(&key).map_err(|e| Refusal("command-failed", e.to_string()))?;
             Ok(json!({ "deleted": name }))
         })
     }
@@ -3635,7 +3631,10 @@ mod tests {
             .join(format!("sys/bus/mdev/devices/{uuid}/remove"));
         std::fs::create_dir_all(remove.parent().unwrap()).unwrap();
         std::fs::write(&remove, "").unwrap();
-        remove_mdev_instances(dir.path(), &[uuid.into(), "../escape".into(), String::new()]);
+        remove_mdev_instances(
+            dir.path(),
+            &[uuid.into(), "../escape".into(), String::new()],
+        );
         assert_eq!(std::fs::read_to_string(&remove).unwrap(), "1\n");
     }
 }

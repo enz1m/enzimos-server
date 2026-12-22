@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use enzimos_server_protocol::PoolKind;
-use enzimos_server_vms::layout::{self, VmPaths};
+use enzimos_server_vms::layout::VmPaths;
 use enzimos_server_vms::netpolicy::{self, Forwarding};
 use sha2::{Digest, Sha256};
 
@@ -597,11 +597,6 @@ fn mounted(devices: &serde_json::Value) -> Option<String> {
 /// runs, so an interrupted one is noticed before the VM starts again.
 pub fn rollback_journal(paths: &VmPaths) -> String {
     format!("{}/.snapshots/{}.rollback", paths.parent_dir(), paths.name)
-}
-
-/// The library file a VM's drive refers to.
-pub fn library_file(name: &str) -> String {
-    format!("{}/{name}", layout::LIBRARY_PATH)
 }
 
 #[cfg(test)]

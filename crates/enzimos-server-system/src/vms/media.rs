@@ -8,17 +8,18 @@
 //! replaced file never boots.
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Mutex;
 
 use enzimos_server_protocol::{VmCdrom, VmConfig, VmPci};
-use enzimos_server_vms::layout::LIBRARY_PATH;
+use enzimos_server_vms::{layout::LIBRARY_PATH, names::valid_rom_name};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::operation::Refusal;
+use crate::{operation::Refusal, safe_fs};
 
 /// What the dashboard records about a library file in `.meta/NAME.json`.
 #[derive(Debug, Default, Deserialize)]
@@ -28,15 +29,44 @@ pub struct Meta {
     pub transfer: String,
 }
 
+/// Opens a library file. The API's account owns the library, so no part of
+/// the path below it may be a link.
+pub fn open(key: &str) -> std::io::Result<File> {
+    let base = safe_fs::open_dir(Path::new(LIBRARY_PATH))?;
+    safe_fs::open_file_beneath(&base, Path::new(key))
+}
+
+/// Removes a library file and what was recorded about it.
+pub fn remove(key: &str) -> std::io::Result<()> {
+    let base = safe_fs::open_dir(Path::new(LIBRARY_PATH))?;
+    safe_fs::remove_file_beneath(&base, Path::new(key))?;
+    let _ = safe_fs::remove_file_beneath(&base, Path::new(&format!(".meta/{key}.json")));
+    Ok(())
+}
+
 pub fn meta(key: &str) -> Meta {
-    std::fs::read(format!("{LIBRARY_PATH}/.meta/{key}.json"))
+    open(&format!(".meta/{key}.json"))
         .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+        .and_then(|f| serde_json::from_reader(f.take(64 * 1024)).ok())
         .unwrap_or_default()
 }
 
 fn pending(name: &str) -> bool {
-    Path::new(&format!("{LIBRARY_PATH}/.transfers/{name}.partial")).exists()
+    open(&format!(".transfers/{name}.partial")).is_ok()
+}
+
+/// The content of a ROM in the vBIOS library.
+fn rom_sha256(name: &str) -> Result<String, Refusal> {
+    let missing = |_| {
+        Refusal(
+            "rom-not-found",
+            format!("{name} is not in the vBIOS library"),
+        )
+    };
+    if !valid_rom_name(name) {
+        return Err(Refusal("request-invalid", "not a vBIOS file name".into()));
+    }
+    sha256_of(&format!("vbios/{name}")).map_err(missing)
 }
 
 /// Fills in what each drive is bound to when it is given an image. An image
@@ -66,8 +96,8 @@ pub fn bind_drives(drives: &mut [VmCdrom], before: &[VmCdrom]) -> Result<(), Ref
             }
             d.sha256.clear();
             d.transfer = m.transfer;
-        } else if Path::new(&format!("{LIBRARY_PATH}/{}", d.iso)).is_file() {
-            d.sha256 = sha256_of(&format!("{LIBRARY_PATH}/{}", d.iso))?;
+        } else if open(&d.iso).is_ok() {
+            d.sha256 = sha256_of(&d.iso)?;
             d.transfer.clear();
         } else {
             return Err(Refusal(
@@ -93,12 +123,7 @@ pub fn bind_roms(devices: &mut [VmPci], before: &[VmPci]) -> Result<(), Refusal>
             d.rom_sha256 = old.rom_sha256.clone();
             continue;
         }
-        d.rom_sha256 = sha256_of(&format!("{LIBRARY_PATH}/vbios/{}", d.rom)).map_err(|_| {
-            Refusal(
-                "rom-not-found",
-                format!("{} is not in the vBIOS library", d.rom),
-            )
-        })?;
+        d.rom_sha256 = rom_sha256(&d.rom)?;
     }
     Ok(())
 }
@@ -109,25 +134,17 @@ type FileKey = (u64, u64, u64, i64, i64, i64, i64);
 
 static HASHES: Mutex<Option<HashMap<FileKey, String>>> = Mutex::new(None);
 
-/// The SHA-256 of a file, cached by its identity and change time.
-pub fn sha256_of(path: &str) -> Result<String, Refusal> {
-    use std::os::unix::fs::OpenOptionsExt;
-    // The file is opened first and described from that open file, so the
-    // bytes hashed are those of the file the key names.
-    let mut f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|e| Refusal("iso-not-found", format!("{path}: {e}")))?;
-    let m = f
-        .metadata()
-        .map_err(|e| Refusal("iso-not-found", format!("{path}: {e}")))?;
-    if !m.file_type().is_file() {
-        return Err(Refusal(
-            "iso-not-found",
-            format!("{path} is not a regular file"),
-        ));
-    }
+/// The SHA-256 of a library file, cached by its identity and change time.
+pub fn sha256_of(key: &str) -> Result<String, Refusal> {
+    open(key)
+        .and_then(hash)
+        .map_err(|e| Refusal("iso-not-found", format!("{key}: {e}")))
+}
+
+/// Describes the file from the open file, so the bytes hashed are those of
+/// the file the cache names.
+fn hash(mut f: File) -> std::io::Result<String> {
+    let m = f.metadata()?;
     let key = (
         m.dev(),
         m.ino(),
@@ -149,9 +166,7 @@ pub fn sha256_of(path: &str) -> Result<String, Refusal> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
-        let n = f
-            .read(&mut buf)
-            .map_err(|e| Refusal("iso-not-found", e.to_string()))?;
+        let n = f.read(&mut buf)?;
         if n == 0 {
             break;
         }
@@ -182,8 +197,7 @@ pub fn verify(config: &mut VmConfig) -> Result<bool, Refusal> {
                 format!("{} is still downloading", d.iso),
             ));
         }
-        let path = format!("{LIBRARY_PATH}/{}", d.iso);
-        if !Path::new(&path).is_file() {
+        if open(&d.iso).is_err() {
             return Err(Refusal(
                 "iso-not-found",
                 format!("{} is not in the ISO library; eject it or add it", d.iso),
@@ -200,7 +214,7 @@ pub fn verify(config: &mut VmConfig) -> Result<bool, Refusal> {
                     ),
                 ));
             }
-            d.sha256 = sha256_of(&path)?;
+            d.sha256 = sha256_of(&d.iso)?;
             if !m.sha256.is_empty() && m.sha256 != d.sha256 {
                 return Err(Refusal(
                     "iso-changed",
@@ -209,7 +223,7 @@ pub fn verify(config: &mut VmConfig) -> Result<bool, Refusal> {
             }
             d.transfer.clear();
             changed = true;
-        } else if sha256_of(&path)? != d.sha256 {
+        } else if sha256_of(&d.iso)? != d.sha256 {
             return Err(Refusal(
                 "iso-changed",
                 format!(
@@ -220,13 +234,7 @@ pub fn verify(config: &mut VmConfig) -> Result<bool, Refusal> {
         }
     }
     for p in config.pci.iter().filter(|p| !p.rom.is_empty()) {
-        let sum = sha256_of(&format!("{LIBRARY_PATH}/vbios/{}", p.rom)).map_err(|_| {
-            Refusal(
-                "rom-not-found",
-                format!("{} is not in the vBIOS library", p.rom),
-            )
-        })?;
-        if sum != p.rom_sha256 {
+        if rom_sha256(&p.rom)? != p.rom_sha256 {
             return Err(Refusal(
                 "rom-changed",
                 format!("{} changed since it was chosen; choose it again", p.rom),
@@ -338,27 +346,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.iso");
         std::fs::write(&p, b"abc").unwrap();
-        let path = p.to_str().unwrap();
+        let sum = || hash(File::open(&p).unwrap()).unwrap();
         assert_eq!(
-            sha256_of(path).unwrap(),
+            sum(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         // A replacement under the same name has another inode and hash.
         std::fs::remove_file(&p).unwrap();
         std::fs::write(&p, b"abd").unwrap();
         assert_ne!(
-            sha256_of(path).unwrap(),
+            sum(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        std::os::unix::fs::symlink(&p, dir.path().join("l.iso")).unwrap();
-        assert!(sha256_of(dir.path().join("l.iso").to_str().unwrap()).is_err());
         // The same file rewritten in place, same size, within the same second.
-        let first = sha256_of(path).unwrap();
+        let first = sum();
         std::fs::OpenOptions::new()
             .write(true)
             .open(&p)
             .and_then(|mut f| std::io::Write::write_all(&mut f, b"xyz"))
             .unwrap();
-        assert_ne!(sha256_of(path).unwrap(), first);
+        assert_ne!(sum(), first);
     }
 }

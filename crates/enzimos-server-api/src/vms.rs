@@ -1196,12 +1196,7 @@ async fn upload_rom(
     UrlPath(file): UrlPath<String>,
     body: Body,
 ) -> Result<Json<IsoImage>> {
-    let stem_ok = file.to_ascii_lowercase().ends_with(".rom")
-        && valid_iso_name(&format!(
-            "{}.iso",
-            file.trim_end_matches(".rom").trim_end_matches(".ROM")
-        ));
-    if !stem_ok {
+    if !enzimos_server_vms::names::valid_rom_name(&file) {
         return Err(Error::bad_request(
             "request-invalid",
             "ROM names end in .rom and use letters, digits, ., -, _ and +",
