@@ -148,7 +148,7 @@ impl Store {
         published
     }
 
-    fn ready(&mut self, pool: &str) -> Result<(Revision, Box<Layout>)> {
+    pub(super) fn ready(&mut self, pool: &str) -> Result<(Revision, Box<Layout>)> {
         if !matches!(self.reconcile(pool)?, Assembly::Ready { .. }) {
             self.activate(pool, false)?;
         }
@@ -161,7 +161,8 @@ impl Store {
     fn revert_access(&mut self, pool: &str, earlier: &Earlier) -> Result<()> {
         let area = &earlier.folder.area;
         let (mut revision, mut layout) = self.ready(pool)?;
-        if layout.writer_epoch_for(area).is_some() {
+        let live = Cohort::lookup_home(pool, area).filter(|c| c.admitting());
+        if layout.writer_epoch_for(area).is_some() && live.is_none() {
             if let Some(cohort) = Cohort::lookup_home(pool, area) {
                 readiness::stop_area_folders(pool, area)?;
                 readiness::catch_up_writers(&revision, &layout)?;
@@ -196,6 +197,22 @@ impl Store {
                 Cohort::advance_pool_heads(pool, &next);
             }
             revision = next;
+            layout = Box::new(reverted);
+        }
+        if let Some(cohort) = live {
+            let id = &earlier.folder.id;
+            if earlier.editing.contains(id) && !cohort.permits_folder(id) {
+                let folder = layout
+                    .folders
+                    .iter()
+                    .find(|f| f.id == *id)
+                    .ok_or_else(|| invalid("missing folder"))?;
+                cohort.prepare_folder(self, folder)?;
+            } else if cohort.idle() {
+                readiness::stop_area_folders(pool, area)?;
+                cohort.retire(self)?;
+            }
+            return Ok(());
         }
         // Writers were drained before the change was recorded and the home
         // has been verified since, so editing resumes as after a clean stop.

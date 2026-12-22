@@ -431,6 +431,10 @@ impl Cohort {
             gate.unverify(folder);
         }
     }
+    /// No folder is editable and no application uses the home.
+    pub(in super::super) fn idle(&self) -> bool {
+        self.gate.lock().is_ok_and(|gate| gate.idle())
+    }
     pub(in super::super) fn permits_folder(&self, folder: &str) -> bool {
         self.gate
             .lock()
@@ -820,7 +824,10 @@ impl Cohort {
         let mut homes: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
         for (area, folders) in &closed_folders {
             if !folders.is_empty() {
-                homes.entry(area.clone()).or_default().extend(folders.iter().cloned());
+                homes
+                    .entry(area.clone())
+                    .or_default()
+                    .extend(folders.iter().cloned());
             }
         }
         let resume = if !cohorts.is_empty()
@@ -1046,6 +1053,7 @@ impl Cohort {
             }
         };
         let mut returned = false;
+        let pool = &self.revision.pool;
         let outcome = (|| {
             let flight = {
                 let gate = self
@@ -1068,16 +1076,21 @@ impl Cohort {
                 .take();
             super::super::pause("in-flight");
             super::super::failpoint("post-permit-health")?;
-            require(
-                self.authorize(store, &request)? == binding,
-                "share or account changed",
-            )?;
+            // The share can be withdrawn while Samba writes. The data is still
+            // verified for the other folders, but nobody is told it was saved.
+            let same = self.authorize(store, &request).is_ok_and(|b| b == binding);
             let mut receipt = None;
-            self.complete(store, ticket, || receipt = Some(completion.complete()))?;
+            self.complete(store, ticket, || {
+                receipt = Some(if same {
+                    completion.complete()
+                } else {
+                    tracing::warn!(%pool, folder = %request.folder, "share withdrawn during a write");
+                    Ok(())
+                });
+            })?;
             receipt.ok_or_else(|| invalid("missing VFS decision"))?
         })();
         if let Err(e) = &outcome {
-            let pool = &self.revision.pool;
             let pending = returned && super::super::parity::pending(e);
             if !pending {
                 fence_home(pool, &self.area);

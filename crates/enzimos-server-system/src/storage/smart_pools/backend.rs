@@ -1632,47 +1632,53 @@ impl Operation {
         super::audit::check_people(pool, layout, home, &accounts, editors.as_ref())
     }
 
-    // Store excludes the VFS release. Never wait here for a dispatched
-    // worker that may itself need Store.
-    #[allow(clippy::too_many_arguments)]
+    /// Other folders of the same home stay shared and writable. Only the
+    /// changed folder is withdrawn, and its editors join the running writers.
     fn change_people(
         &self,
         mut s: Store,
         priority: Option<super::writers::priority::Lease<'static>>,
         plan: &Value,
-        (base, layout): (&super::Revision, super::Layout),
-        (folder, accounts): (&str, &BTreeMap<String, String>),
-        retiring: Option<std::sync::Arc<super::writers::cohort::Cohort>>,
+        folder: &str,
+        accounts: &BTreeMap<String, String>,
         change: &mut super::access::AccessChange,
     ) -> Result<Value> {
-        let id = base.pool.as_str();
+        use super::writers::cohort::Cohort;
         let params = &plan["params"];
+        let id = pool(params)?;
         let digest = plan_digest(plan);
-        let area = layout
-            .folders
-            .iter()
-            .find(|f| f.id == folder)
-            .map(|f| f.area.clone())
-            .ok_or_else(|| invalid("missing folder"))?;
-        let has_siblings = super::writers::cohort::Cohort::lookup_all(id)
-            .iter()
-            .any(|c| c.area != area);
-        if let Some(c) = &retiring {
-            // Fenced tickets must now be dropped so withdrawal can
-            // disconnect workers waiting for an admission response.
-            drop(s);
-            drop(priority);
-            if has_siblings {
-                super::readiness::stop_area_folders(id, &area)?;
-            } else {
-                super::readiness::stop_pool(id)?;
-            }
-            s = Store::for_dispatch(self.mount.clone())?;
-            require(
-                c.head()? == *base && self.review(&s, params)? == *plan,
-                "pool changed during withdrawal",
-            )?;
+        let edit = params.get("editors").is_some();
+        let (_, layout) = s.ready(id)?;
+        let home = |layout: &super::Layout| {
+            layout
+                .folders
+                .iter()
+                .find(|f| f.id == folder && f.retained_until.is_none())
+                .cloned()
+                .ok_or_else(|| invalid("missing folder"))
+        };
+        let reviewed = home(&layout)?;
+        let area = reviewed.area.clone();
+        // Samba drains while its workers may still wait for Store.
+        drop(s);
+        drop(priority);
+        super::readiness::stop(folder)?;
+        let fenced = Cohort::lookup_home(id, &area).filter(|c| !c.admitting());
+        if fenced.is_some() {
+            super::readiness::stop_area_folders(id, &area)?;
         }
+        let _priority = super::writers::priority::policy(self.kind)?;
+        s = Store::for_dispatch(self.mount.clone())?;
+        if let Some(c) = fenced {
+            c.retire(&mut s)?;
+        }
+        // Another folder's writes may have extended the home meanwhile.
+        let (base, layout) = s.ready(id)?;
+        require(
+            home(&layout)? == reviewed,
+            "folder changed during withdrawal",
+        )?;
+        super::readiness::validate(&layout, params)?;
         let disks = layout
             .members
             .iter()
@@ -1680,50 +1686,49 @@ impl Operation {
             .map(RecordDisk::open)
             .collect::<Result<Vec<_>>>()?;
         let (next, r) =
-            s.set_folder_access(base, layout, folder, accounts, params, &digest, &disks)?;
+            s.set_folder_access(&base, *layout, folder, accounts, params, &digest, &disks)?;
         super::pause("access-change");
         super::failpoint("access-change")?;
         drop(disks);
-        if has_siblings {
-            super::readiness::advance_writers(base, &r, &next)?;
-        } else {
-            let _ = super::readiness::advance_writers(base, &r, &next);
+        if !Cohort::lookup_all(id).is_empty() {
+            super::readiness::advance_writers(&base, &r, &next)?;
+            Cohort::advance_pool_heads(id, &r);
         }
-        super::writers::cohort::Cohort::advance_pool_heads(id, &r);
-        let edit = params.get("editors").is_some();
-        let (next, r) = if let Some(c) = retiring {
-            c.retire(&mut s)?;
-            let super::Assembly::Ready { revision, layout } = s.reconcile(id)? else {
-                return Err(invalid("writer retirement incomplete"));
-            };
-            (*layout, revision)
-        } else if edit {
-            let home = next
-                .folders
-                .iter()
-                .find(|f| f.id == folder)
-                .ok_or_else(|| invalid("lost folder"))?;
-            use super::writers::budget::{Charge, Load, Preparation};
-            let target = Load::default().target()?;
-            let Preparation::Ready(head) = s.prepare_writers(
-                &r,
-                &home.area,
-                Charge {
-                    data: 0,
-                    metadata: 4 << 20,
-                    allocate: false,
-                },
-                target,
-                &Default::default(),
-            )?
-            else {
-                return Err(invalid("insufficient initial writer headroom"));
-            };
-            let c = s.begin_writers(&head, &home.area)?;
-            c.prepare_folder(&s, home)?;
-            (*c.validate(&s)?, c.revision.clone())
-        } else {
-            (next, r)
+        let changed = home(&next)?;
+        let (next, r) = match Cohort::lookup_home(id, &area) {
+            Some(c) => {
+                c.unprepare_folder(folder);
+                if edit {
+                    c.prepare_folder(&s, &changed)?;
+                } else if c.idle() {
+                    super::readiness::stop_area_folders(id, &area)?;
+                    c.retire(&mut s)?;
+                }
+                let (r, layout) = s.ready(id)?;
+                (*layout, r)
+            }
+            None if edit => {
+                use super::writers::budget::{Charge, Load, Preparation};
+                let target = Load::default().target()?;
+                let Preparation::Ready(head) = s.prepare_writers(
+                    &r,
+                    &area,
+                    Charge {
+                        data: 0,
+                        metadata: 4 << 20,
+                        allocate: false,
+                    },
+                    target,
+                    &Default::default(),
+                )?
+                else {
+                    return Err(invalid("insufficient initial writer headroom"));
+                };
+                let c = s.begin_writers(&head, &area)?;
+                c.prepare_folder(&s, &changed)?;
+                (*c.validate(&s)?, c.revision.clone())
+            }
+            None => (next, r),
         };
         s.publish(&r, &next, folder, accounts)?;
         change.earlier = None;
@@ -2321,39 +2326,11 @@ impl Operation {
                     return Err(invalid("pool changed, review the change again"));
                 }
                 Self::check_people(id, &layout, params)?;
-                let folder_area = layout
-                    .folders
-                    .iter()
-                    .find(|f| f.id == folder)
-                    .map(|f| f.area.clone())
-                    .ok_or_else(|| invalid("missing folder"))?;
-                let retiring = super::writers::cohort::Cohort::lookup_home(id, &folder_area);
-                if let Some(c) = &retiring {
-                    require(c.head()? == base, "writer policy changed")?;
-                }
                 let mut change = super::access::AccessChange::capture(&s, id, &layout, &folder)?;
                 let _changing = super::access::Changing::begin(id)?;
-                if let Some(c) = &retiring {
-                    require(c.close_admission()?, "writer still executing")?;
-                }
                 let result = s.record_access_change(&change).and_then(|()| {
-                    self.change_people(
-                        s,
-                        priority,
-                        plan,
-                        (&base, layout),
-                        (&folder, &accounts),
-                        retiring,
-                        &mut change,
-                    )
+                    self.change_people(s, priority, plan, &folder, &accounts, &mut change)
                 });
-                if result.is_err()
-                    && super::writers::cohort::Cohort::lookup_home(id, &folder_area)
-                        .is_some_and(|c| !c.admitting())
-                    && let Err(e) = super::readiness::stop_area_folders(id, &folder_area)
-                {
-                    tracing::warn!(pool = id, %e, "share withdrawal incomplete");
-                }
                 // The record outlives a failure here and the next refresh or
                 // service start settles it.
                 if let Err(e) = Store::for_dispatch(self.mount.clone())
@@ -3014,10 +2991,9 @@ impl Operation {
                 let live_h = s.history(id)?;
                 if live_h.tip() != Some(&base) {
                     if super::ssd_tier::teardown_aborted_fast_mirror(id, &fmjob, &layout).is_ok() {
-                        let _ = s.journal.replace(
-                            &fmjob_path,
-                            &None::<super::ssd_tier::FastMirrorCreateJob>,
-                        );
+                        let _ = s
+                            .journal
+                            .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>);
                         if let Ok(mut l) = s.admission_ledger() {
                             l.fast_mirrors.remove(&charge_key);
                             l.dedicated_homes.remove(&home_id);
@@ -5760,7 +5736,7 @@ fn inventory(
                 });
             let can_edit = health == SmartHealth::Ok
                 && super::readiness::editing_available()
-                && layout.writer_epoch_for(&f.area).is_none()
+                && super::readiness::accepts_editors(id, layout, &f.area)
                 && super::writers::home_eligible(s, id, layout, &f.area);
             let renewal_reason =
                 s.renewal_reason(id, revision, layout, f, published.as_ref(), &grants);
@@ -5913,38 +5889,36 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
             .iter()
             .filter(|f| f.retained_until.is_none())
             .map(|f| {
-                let grants: Vec<_> = f
-                    .grants
-                    .iter()
-                    .filter(|g| issued(&f.id, g))
-                    .collect();
-                let (layout_kind, preset, legs, parity_p, affected) = if let Some(fm) =
-                    l.fast_mirrors.iter().find(|fm| fm.fs_uuid == f.area)
-                {
-                    let missing = fm
-                        .ssd_side
-                        .iter()
-                        .chain(fm.hdd_side.iter())
-                        .any(|leg| !keep.contains(&leg));
-                    (Some("fastMirror"), None, fm.ssd_side.len() + fm.hdd_side.len(), None, missing)
-                } else if let Some(ps) = l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
-                    let missing = ps
-                        .members
-                        .iter()
-                        .any(|pm| !keep.contains(&&pm.member_guid));
-                    let p = match ps.policy.recipe {
-                        super::policy::Recipe::Parity { p } => Some(p),
-                        _ => Some(1),
+                let grants: Vec<_> = f.grants.iter().filter(|g| issued(&f.id, g)).collect();
+                let (layout_kind, preset, legs, parity_p, affected) =
+                    if let Some(fm) = l.fast_mirrors.iter().find(|fm| fm.fs_uuid == f.area) {
+                        let missing = fm
+                            .ssd_side
+                            .iter()
+                            .chain(fm.hdd_side.iter())
+                            .any(|leg| !keep.contains(&leg));
+                        (
+                            Some("fastMirror"),
+                            None,
+                            fm.ssd_side.len() + fm.hdd_side.len(),
+                            None,
+                            missing,
+                        )
+                    } else if let Some(ps) = l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
+                        let missing = ps.members.iter().any(|pm| !keep.contains(&&pm.member_guid));
+                        let p = match ps.policy.recipe {
+                            super::policy::Recipe::Parity { p } => Some(p),
+                            _ => Some(1),
+                        };
+                        (Some("parity"), None, ps.members.len(), p, missing)
+                    } else {
+                        let area = l.areas.iter().find(|a| a.fs_uuid == f.area);
+                        let preset = area.map(|a| a.preset);
+                        let legs = area.map_or(0, |a| a.legs.len());
+                        let missing =
+                            area.is_some_and(|a| a.legs.iter().any(|leg| !keep.contains(&leg)));
+                        (None, preset, legs, None, missing)
                     };
-                    (Some("parity"), None, ps.members.len(), p, missing)
-                } else {
-                    let area = l.areas.iter().find(|a| a.fs_uuid == f.area);
-                    let preset = area.map(|a| a.preset);
-                    let legs = area.map_or(0, |a| a.legs.len());
-                    let missing =
-                        area.is_some_and(|a| a.legs.iter().any(|leg| !keep.contains(&leg)));
-                    (None, preset, legs, None, missing)
-                };
                 json!({
                     "id": f.id,
                     "name": f.name,

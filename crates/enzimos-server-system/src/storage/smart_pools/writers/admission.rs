@@ -71,6 +71,10 @@ impl Gate {
         self.verified_folders.remove(folder);
     }
 
+    pub(super) fn idle(&self) -> bool {
+        self.verified_folders.is_empty() && self.workload.is_none()
+    }
+
     pub(super) fn permits_folder(&self, folder: &str) -> bool {
         self.epoch.is_some() && self.verified_folders.contains(folder)
     }

@@ -988,6 +988,12 @@ pub(super) fn published(id: &str) -> Result<bool> {
     Ok(tracked()?.contains(id))
 }
 
+/// An epoch without its writers still has to be verified.
+pub(super) fn accepts_editors(pool: &str, layout: &Layout, area: &str) -> bool {
+    layout.writer_epoch_for(area).is_none()
+        || super::writers::cohort::Cohort::lookup_home(pool, area)
+            .is_some_and(|c| c.recorded_in(layout))
+}
 pub(super) fn validate(
     layout: &Layout,
     p: &serde_json::Value,
@@ -1026,7 +1032,7 @@ pub(super) fn validate(
         let names: Vec<String> = serde_json::from_value(value.clone()).map_err(invalid)?;
         require(
             editing_available()
-                && layout.writer_epoch_for(&folder.area).is_none()
+                && accepts_editors(p["pool"].as_str().unwrap_or_default(), layout, &folder.area)
                 && !names.is_empty()
                 && names.iter().all(|name| users.values().any(|n| n == name))
                 && super::writers::home_eligible_static(layout, &folder.area),
