@@ -196,7 +196,9 @@ fn tracked() -> Result<BTreeSet<String>> {
     Ok(ids)
 }
 fn rewrite_include() -> Result<bool> {
-    let _lock = runtime()?;
+    include(&runtime()?)
+}
+fn include(_lock: &File) -> Result<bool> {
     let mut config = String::new();
     for id in active()? {
         let b = read(&id)?;
@@ -384,6 +386,37 @@ pub fn check(id: &str) -> Result<()> {
     read(id)?.verify(id)
 }
 
+/// True once only these Unix accounts are still in the share.
+fn only_open_for(report: &str, service: &str, path: &str, uids: &BTreeSet<u64>) -> Result<bool> {
+    let v: serde_json::Value = serde_json::from_str(report).map_err(invalid)?;
+    let rows = |v: &serde_json::Value| {
+        v.as_object()
+            .cloned()
+            .ok_or_else(|| invalid("missing SMB status section"))
+    };
+    let text = |v: &serde_json::Value| {
+        v.as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| invalid("unknown SMB entry"))
+    };
+    let allowed = |v: &serde_json::Value| v.as_u64().is_some_and(|uid| uids.contains(&uid));
+    for row in rows(&v["tcons"])?.values() {
+        if text(&row["service"])?.eq_ignore_ascii_case(service)
+            && !allowed(&v["sessions"][text(&row["session_id"])?]["uid"])
+        {
+            return Ok(false);
+        }
+    }
+    for row in rows(&v["open_files"])?.values() {
+        if Path::new(&text(&row["service_path"])?).starts_with(path)
+            && !rows(&row["opens"])?.values().all(|o| allowed(&o["uid"]))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) fn drained(report: &str, service: &str, path: &str) -> Result<bool> {
     let v: serde_json::Value = serde_json::from_str(report).map_err(invalid)?;
     let rows = |section: &str| {
@@ -411,12 +444,16 @@ pub(crate) fn drained(report: &str, service: &str, path: &str) -> Result<bool> {
 }
 
 fn await_close(id: &str) -> Result<()> {
+    await_smb(id, drained)
+}
+
+fn await_smb(id: &str, closed: impl Fn(&str, &str, &str) -> Result<bool>) -> Result<()> {
     let b = read(id)?;
     b.validate(id)?;
     let path = target(&b.pool, &b.folder.name);
     let name = format!("sp-{id}");
     for _ in 0..50 {
-        if drained(
+        if closed(
             &command("smbstatus", &["--json", "--numeric"])?,
             &name,
             &path,
@@ -426,6 +463,27 @@ fn await_close(id: &str) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     Err(invalid("SMB handles still open"))
+}
+
+#[test]
+fn a_removed_person_must_hold_no_connection_or_file() {
+    let check = |tcon: &str, uid: u64| {
+        let report = format!(
+            r#"{{"sessions":{{"7":{{"uid":1001}},"8":{{"uid":1002}}}},
+            "tcons":{{"1":{{"service":"SP-A","session_id":"7"}},"2":{{"service":"{tcon}","session_id":"8"}}}},
+            "open_files":{{"x":{{"service_path":"/srv/pools/p/docs","opens":{{"1":{{"uid":{uid}}}}}}}}}}}"#
+        );
+        only_open_for(
+            &report,
+            "sp-a",
+            "/srv/pools/p/docs",
+            &BTreeSet::from([1001]),
+        )
+        .unwrap()
+    };
+    assert!(check("sp-b", 1001));
+    assert!(!check("sp-a", 1001));
+    assert!(!check("sp-b", 1002));
 }
 
 #[test]
@@ -508,7 +566,91 @@ pub fn withdraw(id: &str) -> Result<()> {
             "binding changed during withdrawal",
         )?;
         detach_history(id)?;
+        let _ = std::fs::remove_file(format!("{ROOT}/{id}.people"));
         std::fs::remove_file(closing).map_err(unavailable)?;
+    }
+    Ok(())
+}
+
+/// Change who may use a published share without closing it for the others.
+/// The marker stays until Samba let go of everybody else, so that an
+/// interrupted change is finished by the next publication.
+fn set_people(
+    lock: &File,
+    id: &str,
+    mut b: Binding,
+    users: BTreeMap<String, String>,
+    editors: Vec<String>,
+) -> Result<()> {
+    require(
+        !users.is_empty() && b.editors.is_empty() == editors.is_empty(),
+        "share needs another mount",
+    )?;
+    replace(&format!("{ROOT}/{id}.people"), b"")?;
+    b.users = users;
+    b.editors = editors;
+    replace(&format!("{ROOT}/{id}.json"), &super::records::encode(&b)?)?;
+    include(lock)?;
+    super::writers::permits::withdraw_others(id, &b.users);
+    Ok(())
+}
+
+/// Shares whose removed people are being disconnected without Store. Whoever
+/// holds Store must not wait for that, because Samba may be waiting for Store.
+static SETTLING: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+struct Settling(String);
+
+impl Settling {
+    fn list() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
+        SETTLING.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn begin(id: &str) -> Option<Self> {
+        Self::list()
+            .insert(id.to_owned())
+            .then(|| Self(id.to_owned()))
+    }
+}
+
+impl Drop for Settling {
+    fn drop(&mut self) {
+        Self::list().remove(&self.0);
+    }
+}
+
+/// Samba closes only the connections that the new list no longer allows.
+fn settle_people(id: &str) -> Result<()> {
+    let marker = format!("{ROOT}/{id}.people");
+    let (token, uids) = {
+        let _lock = runtime()?;
+        if active()?.contains(id) && !markers(".people")?.contains(id) {
+            return Ok(());
+        }
+        let token = File::open(&marker).map_err(unavailable)?;
+        let mut uids = BTreeSet::new();
+        for name in read(id)?.users.values() {
+            if let Some(user) = nix::unistd::User::from_name(name).map_err(unavailable)? {
+                uids.insert(user.uid.as_raw().into());
+            }
+        }
+        (token, uids)
+    };
+    reload()?;
+    command("smbcontrol", &["smbd", "reload-config"])?;
+    super::failpoint("share-people")?;
+    command(
+        "smbcontrol",
+        &["smbd", "close-denied-share", &format!("sp-{id}")],
+    )?;
+    await_smb(id, |report, name, path| {
+        only_open_for(report, name, path, &uids)
+    })?;
+    let _lock = runtime()?;
+    require(active()?.contains(id), "share closed meanwhile")?;
+    // A later change has its own marker and finishes itself.
+    if std::fs::metadata(&marker).is_ok_and(|m| token.metadata().is_ok_and(|t| t.ino() == m.ino()))
+    {
+        std::fs::remove_file(marker).map_err(unavailable)?;
     }
     Ok(())
 }
@@ -628,18 +770,37 @@ pub(crate) fn revoke_account(mount: super::IntentMount, uid: &str) -> Result<()>
         let _turn = super::writers::priority::policy("smart-folder-share")?;
         let mut store = Store::for_dispatch(mount)?;
         store.revoke(uid, super::AccountEvent::Deleted)?;
-        let _lock = runtime()?;
+        let lock = runtime()?;
         let mut list = Vec::new();
         for id in tracked()? {
-            if read(&id)?.users.contains_key(uid) {
-                mark_closing(&id)?;
-                list.push(id);
+            let b = read(&id)?;
+            if b.users.contains_key(uid) {
+                let mut users = b.users.clone();
+                let name = users.remove(uid);
+                let mut editors = b.editors.clone();
+                editors.retain(|e| Some(e) != name.as_ref());
+                let open = Settling::begin(&id).filter(|_| {
+                    active().is_ok_and(|a| a.contains(&id))
+                        && set_people(&lock, &id, b, users, editors).is_ok()
+                });
+                if open.is_none() {
+                    mark_closing(&id)?;
+                }
+                list.push((id, open));
             }
         }
         list
     };
     let mut result = Ok(());
-    for id in list {
+    for (id, open) in list {
+        if open.is_some() {
+            match settle_people(&id) {
+                Ok(()) => continue,
+                Err(e) => tracing::warn!(folder = id, %e, "Share closed to remove a person"),
+            }
+            let _lock = runtime()?;
+            mark_closing(&id)?;
+        }
         if let Err(e) = stop(&id) {
             result = Err(e);
         }
@@ -844,18 +1005,34 @@ impl Store {
             active()?.contains(id)
         };
         if ready
+            && !users.is_empty()
             && let Ok(current) = read(id)
             && current.pool_id == revision.pool
             && current.generation == revision.generation
             && current.pool == layout.name
             && current.folder == *f
-            && current.editors == editors
-            && current.users == users
+            && current.editors.is_empty() == editors.is_empty()
             && current.verify(id).is_ok()
             && verify_mount_backing_device_in_set(&path, &allowed_refs).unwrap_or(false)
             && command("systemctl", &["is-active", "--quiet", &unit(id)]).is_ok()
         {
-            return Ok(());
+            let same = current.editors == editors && current.users == users;
+            if same && (!markers(".people")?.contains(id) || Settling::list().contains(id)) {
+                return Ok(());
+            }
+            if editors.is_empty() && !same {
+                super::audit::check_readers(&revision.pool, layout, f, &users)?;
+            }
+            let settled = {
+                let lock = runtime()?;
+                require(active()?.contains(id), "withdrawal in progress")
+                    .and_then(|()| set_people(&lock, id, current, users.clone(), editors.clone()))
+            }
+            .and_then(|()| settle_people(id));
+            match settled {
+                Ok(()) => return Ok(()),
+                Err(e) => tracing::warn!(folder = id, %e, "Share closed to change its people"),
+            }
         }
         stop(id)?;
         if users.is_empty() {
@@ -1503,11 +1680,19 @@ pub(super) fn socket() -> Result<std::os::unix::net::UnixListener> {
     }
     std::os::unix::net::UnixListener::bind(path).map_err(unavailable)
 }
-pub(super) fn bound_folder(id: &str) -> Result<(String, Folder)> {
+/// Needs no Store: Samba must learn quickly that somebody was removed.
+pub(super) fn bound_folder(id: &str, uid: u32) -> Result<(String, Folder)> {
+    let account = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))
+        .map_err(unavailable)?
+        .ok_or_else(|| invalid("missing Unix identity"))?;
     let _lock = runtime()?;
     require(active()?.contains(id), "unpublished Smart share")?;
     let binding = read(id)?;
     binding.validate(id)?;
+    require(
+        binding.users.values().any(|name| *name == account.name),
+        "no active grant",
+    )?;
     Ok((binding.pool_id, binding.folder))
 }
 

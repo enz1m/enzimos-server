@@ -978,7 +978,7 @@ impl Pending {
         // Never hold the queue or registry lock while acquiring Store.
         let prepared = (|| {
             let store = Store::for_writers(mount)?;
-            let (id, _) = readiness::bound_folder(&client.request().folder)?;
+            let (id, _) = readiness::bound_folder(&client.request().folder, client.request().uid)?;
             require(&id == pool, "folder moved while queued")?;
             Ok(store)
         })();
@@ -1074,7 +1074,8 @@ pub fn start(mount: IntentMount) -> Result<()> {
             for connection in socket.incoming() {
                 let result = (|| -> Result<()> {
                     let client = Channel::accept(connection.map_err(unavailable)?)?;
-                    let (pool, folder) = readiness::bound_folder(&client.request().folder)?;
+                    let (pool, folder) =
+                        readiness::bound_folder(&client.request().folder, client.request().uid)?;
                     let cohort = Cohort::lookup_home(&pool, &folder.area)
                         .ok_or_else(|| invalid("no active writers"))?;
                     if client.request().standing {

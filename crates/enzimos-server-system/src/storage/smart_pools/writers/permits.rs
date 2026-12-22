@@ -308,9 +308,13 @@ impl Permits {
     }
 
     pub(super) fn withdraw_folder(&self, folder: &str) {
+        self.withdraw_where(|p| p.request.folder == folder);
+    }
+
+    fn withdraw_where(&self, ended: impl Fn(&Permit) -> bool) {
         let mut any = false;
         for p in &self.inner().list {
-            if p.request.folder == folder {
+            if ended(p) {
                 p.withdraw();
                 any = true;
             }
@@ -447,6 +451,16 @@ fn disk_event(message: &[u8]) -> bool {
 
 pub(in super::super) fn withdraw_folder(folder: &str) {
     homes().iter().for_each(|h| h.withdraw_folder(folder));
+}
+
+/// Ends the permits of everybody who is not in this list any more.
+pub(in super::super) fn withdraw_others(
+    folder: &str,
+    users: &std::collections::BTreeMap<String, String>,
+) {
+    homes().iter().for_each(|h| {
+        h.withdraw_where(|p| p.request.folder == folder && !users.contains_key(&p.binding.0));
+    });
 }
 
 /// No edit runs while this is held. Copies wait and then go on, unless the
