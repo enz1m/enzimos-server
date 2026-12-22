@@ -407,6 +407,7 @@ fn install(plan: &Plan, media: &Value) -> Result<(), String> {
         ),
         0o644,
     )?;
+    write("/etc/issue", "enzimOS Server \\r (\\l)\n\n", 0o644)?;
     write("/etc/locale.conf", "LANG=C.UTF-8\n", 0o644)?;
     let _ = std::fs::remove_file(format!("{TARGET}/etc/localtime"));
     std::os::unix::fs::symlink("/usr/share/zoneinfo/UTC", format!("{TARGET}/etc/localtime"))

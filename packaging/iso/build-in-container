@@ -185,8 +185,9 @@ CONF
     fi
     grep -rl 'vmlinuz-linux' "$profile/efiboot" "$profile/syslinux" "$profile/grub" | xargs sed -i \
         -e 's/\(archisosearchuuid=%ARCHISO_UUID%\)/\1 console=tty0 console=ttyS0,115200/'
-    # The live system never assembles RAID arrays or activates LVM volumes on
-    # the disks it leaves untouched (rules masked in /iso/airootfs).
+    # /iso/airootfs names the live system enzimOS Server and masks the rules
+    # that would assemble RAID arrays or activate LVM volumes on the disks it
+    # leaves untouched.
     cp -r /iso/airootfs/. "$profile/airootfs/"
     # The installer puts shim on the server's own disk.
     install -Dm644 -t "$profile/airootfs/opt/enzimos-server/shim" /shim/shimx64.efi.signed /shim/mmx64.efi.signed
