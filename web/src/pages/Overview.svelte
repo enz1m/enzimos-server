@@ -523,7 +523,7 @@
         <div class="kpi">
           <span class="kpi-label">{t("overview-kpi-network")}</span>
           <div class="kpi-val">
-            <strong class="tone-accent">{stats ? bytes(network.down) : "–"}</strong>
+            <strong class="tone-accent">{stats ? `${bytes(network.down)}/s` : "–"}</strong>
             {#if stats}<span class="kpi-sub">/ {bytes(network.up)}/s</span>{/if}
           </div>
         </div>

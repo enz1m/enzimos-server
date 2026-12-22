@@ -303,6 +303,16 @@
 
   const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
   const empty = $derived(storage.disks.filter((d) => eligible(d)));
+  // Every disk counts as in use while a change runs or its state is unread.
+  const noPoolsHint = $derived(
+    empty.length
+      ? t("pools-none-hint", { count: empty.length })
+      : pending || smart?.activity
+        ? t("ui-pools-storage-change-in-progress")
+        : !smart || !burnIns
+          ? t("ui-pools-checking-burn-in-status")
+          : t("pools-none-no-disks"),
+  );
 
   // Filtered pools & disks.
   const totalPools = $derived(items.length + storage.pools.length);
@@ -1569,7 +1579,7 @@
       <div class="empty-state">
         <Icon name="database" size={28} />
         <h2>{t("pools-none")}</h2>
-        <p class="muted">{empty.length ? t("pools-none-hint", { count: empty.length }) : t("pools-none-no-disks")}</p>
+        <p class="muted">{noPoolsHint}</p>
         {#if empty.length > 0 || enabled}
           <Button variant="primary" size="lg" icon="plus" onclick={() => triggerNewPool()}>{t("pools-new")}</Button>
         {/if}
