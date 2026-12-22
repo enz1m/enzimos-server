@@ -508,6 +508,7 @@ snapshots-schedule-for = { $dataset } のスナップショット
 snapshots-change = 変化
 snapshots-off = 自動スナップショットはありません
 snapshots-keep-hint = それぞれ何個保持するか。 0 はその種類をオフにし、自動スナップショットを削除します。
+snapshots-suggested = このフォルダにはまだスケジュールがありません。これらの数は提案です。保存すると有効になります。
 snapshots-save = 保存
 snapshots-saved = スケジュールを保存しました
 snapshots-list = { $count ->

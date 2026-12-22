@@ -544,6 +544,7 @@ snapshots-schedule-for = Snapshots of { $dataset }
 snapshots-change = Change
 snapshots-off = No automatic snapshots
 snapshots-keep-hint = How many of each to keep. 0 turns that kind off and removes its automatic snapshots.
+snapshots-suggested = This folder has no schedule yet. These numbers are a suggestion; save to turn it on.
 snapshots-save = Save
 snapshots-saved = Schedule saved
 snapshots-list = { $count ->

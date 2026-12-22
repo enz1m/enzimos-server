@@ -508,6 +508,7 @@ snapshots-schedule-for = Cuplikan { $dataset }
 snapshots-change = Mengubah
 snapshots-off = Tidak ada snapshot otomatis
 snapshots-keep-hint = Berapa banyak masing-masing yang harus disimpan. 0 mematikan jenis itu dan menghapus snapshot otomatisnya.
+snapshots-suggested = Folder ini belum punya jadwal. Angka-angka ini hanya saran; simpan untuk mengaktifkannya.
 snapshots-save = Simpan
 snapshots-saved = Jadwal disimpan
 snapshots-list = { $count ->

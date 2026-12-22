@@ -511,6 +511,7 @@ snapshots-schedule-for = { $dataset } এর স্ন্যাপশট
 snapshots-change = পরিবর্তন
 snapshots-off = কোনো স্বয়ংক্রিয় স্ন্যাপশট নেই
 snapshots-keep-hint = একেকটা কতগুলো রাখতে হবে। 0 এই ধরনের বন্ধ করে এবং এর স্বয়ংক্রিয় স্ন্যাপশটগুলি সরিয়ে দেয়।
+snapshots-suggested = এই ফোল্ডারের এখনও কোনো সময়সূচি নেই। এই সংখ্যাগুলি একটি পরামর্শ; চালু করতে সংরক্ষণ করুন।
 snapshots-save = সংরক্ষণ করুন
 snapshots-saved = সময়সূচী সংরক্ষিত
 snapshots-list = { $count ->

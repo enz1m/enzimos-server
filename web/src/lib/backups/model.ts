@@ -1,5 +1,6 @@
 import type { SnapshotWithSize } from "../api/client";
 import type { Peer } from "../api/generated/Peer";
+import type { SnapshotPolicy } from "../api/generated/SnapshotPolicy";
 import type { StorageOverview } from "../api/generated/StorageOverview";
 import type { Source } from "../settings/cloudRestore";
 import type { Folder } from "../storage/smart";
@@ -419,6 +420,16 @@ export function isReplicationJobFailing(job: ReplicationJob): boolean {
     s.includes("unreachable") ||
     s.includes("stalled")
   );
+}
+
+export function hasSchedule(policy?: SnapshotPolicy | null): policy is SnapshotPolicy {
+  return !!policy && Object.values(policy).some((count) => count > 0);
+}
+
+/** How many of each kind to keep, as text for the form. A folder without a schedule gets suggested numbers. */
+export function snapshotKeep(policy?: SnapshotPolicy | null): Record<string, string> {
+  const keep = hasSchedule(policy) ? policy : { hourly: 24, daily: 7, weekly: 4, monthly: 6 };
+  return { hourly: String(keep.hourly), daily: String(keep.daily), weekly: String(keep.weekly), monthly: String(keep.monthly) };
 }
 
 /**

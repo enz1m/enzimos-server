@@ -517,6 +517,7 @@ snapshots-schedule-for = Снимки { $dataset }
 snapshots-change = Изменять
 snapshots-off = Нет автоматических снимков
 snapshots-keep-hint = Сколько каждого держать. 0 отключает этот тип и удаляет автоматические снимки.
+snapshots-suggested = У этой папки ещё нет расписания. Эти числа — рекомендация; сохраните, чтобы включить его.
 snapshots-save = Сохранить
 snapshots-saved = Расписание сохранено.
 snapshots-list = { $count ->

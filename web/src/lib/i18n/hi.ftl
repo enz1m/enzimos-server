@@ -511,6 +511,7 @@ snapshots-schedule-for = { $dataset } के स्नैपशॉट
 snapshots-change = परिवर्तन
 snapshots-off = कोई स्वचालित स्नैपशॉट नहीं
 snapshots-keep-hint = प्रत्येक को कितने रखने हैं. 0 उस प्रकार को बंद कर देता है और उसके स्वचालित स्नैपशॉट को हटा देता है।
+snapshots-suggested = इस फ़ोल्डर की अभी कोई समय-सारणी नहीं है। ये संख्याएँ एक सुझाव हैं; चालू करने के लिए सहेजें।
 snapshots-save = सहेजें
 snapshots-saved = शेड्यूल सहेजा गया
 snapshots-list = { $count ->

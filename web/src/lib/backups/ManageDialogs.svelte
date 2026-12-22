@@ -16,7 +16,9 @@
   import {
     appDisplayName,
     smartHistory,
+    hasSchedule,
     snapshotFolders,
+    snapshotKeep,
     cloudTitle,
     defaultSources,
     type AppBackupInventory,
@@ -182,7 +184,7 @@
   const KINDS = ["hourly", "daily", "weekly", "monthly"] as const;
   const datasets = $derived(snapshotFolders(storage));
   let snapDataset = $state("");
-  let keep = $state<Record<string, string>>({ hourly: "24", daily: "14", weekly: "4", monthly: "0" });
+  let keep = $state<Record<string, string>>(snapshotKeep());
   let policyReviewOpen = $state(false);
   let policyAllOpen = $state(false);
   let takeSnapName = $state("");
@@ -197,8 +199,7 @@
 
   function syncDatasetPolicy(name: string) {
     const ds = datasets.find((d) => d.name === name);
-    const p = ds?.snapshotPolicy;
-    keep = Object.fromEntries(KINDS.map((k) => [k, String(p?.[k] ?? 0)]));
+    keep = snapshotKeep(ds?.snapshotPolicy);
   }
 
   // --- App Vault state ---
@@ -310,7 +311,7 @@
           void loadLocalDisks();
         }
       } else if (kind === "snapshots") {
-        snapDataset = datasets[0]?.name ?? "";
+        snapDataset = (datasets.find((d) => !hasSchedule(d.snapshotPolicy)) ?? datasets[0])?.name ?? "";
         if (snapDataset) syncDatasetPolicy(snapDataset);
         takeSnapName = "";
       } else if (kind === "apps") {
@@ -523,6 +524,7 @@
           />
         {/each}
       </div>
+      {#if !hasSchedule(datasets.find((d) => d.name === snapDataset)?.snapshotPolicy)}<p class="muted">{t("snapshots-suggested")}</p>{/if}
       <div class="row-actions">
         <Button variant="primary" disabled={!snapCountsOk} onclick={() => (policyReviewOpen = true)}>
           Save schedule

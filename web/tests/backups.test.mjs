@@ -5,6 +5,7 @@ import {
   formatSnapshotScheduleSummary,
   isCloudAuthError,
   isReplicationJobFailing,
+  snapshotKeep,
 } from "../src/lib/backups/model.ts";
 
 const DAY = 86400;
@@ -15,6 +16,11 @@ test("isCloudAuthError identifies expired keys and 401/403 responses", () => {
   assert.equal(isCloudAuthError("Permission denied (publickey)"), true);
   assert.equal(isCloudAuthError("connection timed out"), false);
   assert.equal(isCloudAuthError(""), false);
+});
+
+test("a folder without a schedule gets suggested numbers, a scheduled one keeps its own", () => {
+  assert.deepEqual(snapshotKeep({ hourly: 0, daily: 0, weekly: 0, monthly: 0 }), { hourly: "24", daily: "7", weekly: "4", monthly: "6" });
+  assert.deepEqual(snapshotKeep({ hourly: 0, daily: 3, weekly: 0, monthly: 0 }), { hourly: "0", daily: "3", weekly: "0", monthly: "0" });
 });
 
 test("isReplicationJobFailing detects interrupted transfers and failed history", () => {

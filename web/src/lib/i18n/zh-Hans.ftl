@@ -508,6 +508,7 @@ snapshots-schedule-for = { $dataset } 的快照
 snapshots-change = 改变
 snapshots-off = 没有自动快照
 snapshots-keep-hint = 各保留多少个。 0 关闭该类型并删除其自动快照。
+snapshots-suggested = 此文件夹还没有计划。这些数字仅为建议；保存后即可启用。
 snapshots-save = 保存
 snapshots-saved = 日程已保存
 snapshots-list = { $count ->

@@ -4,6 +4,7 @@
   import type { Snapshot } from "../../lib/api/generated/Snapshot";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
 
+  import { hasSchedule, snapshotKeep } from "../../lib/backups/model";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import SmartHistory from "../../lib/storage/SmartHistory.svelte";
@@ -42,10 +43,9 @@
 
   const KINDS = ["hourly", "daily", "weekly", "monthly"] as const;
   let policyOpen = $state(false);
-  let keep = $state<Record<string, string>>({ hourly: "0", daily: "0", weekly: "0", monthly: "0" });
+  let keep = $state<Record<string, string>>(snapshotKeep());
   function editPolicy() {
-    const policy = dataset?.snapshotPolicy;
-    keep = Object.fromEntries(KINDS.map((k) => [k, String(policy?.[k] ?? 0)]));
+    keep = snapshotKeep(dataset?.snapshotPolicy);
     policyOpen = true;
   }
   const counts = $derived(Object.fromEntries(KINDS.map((k) => [k, Number(keep[k])])));
@@ -113,6 +113,7 @@
   {#snippet form()}
     <div class="form">
       <p class="hint">{t("snapshots-keep-hint")}</p>
+      {#if !hasSchedule(dataset?.snapshotPolicy)}<p class="hint">{t("snapshots-suggested")}</p>{/if}
       <div class="grid">
         {#each KINDS as kind (kind)}
           <TextField type="number" label={t(`kind-label-${kind}`)} bind:value={keep[kind]} />
