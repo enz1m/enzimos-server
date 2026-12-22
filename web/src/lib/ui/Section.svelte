@@ -31,4 +31,8 @@
     border-radius: var(--enz-shape-card);
     background: var(--enz-surface);
   }
+  @media (max-width: 640px) {
+    header { flex-wrap: wrap; }
+    .actions { flex: 0 1 auto; flex-wrap: wrap; }
+  }
 </style>
