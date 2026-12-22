@@ -275,7 +275,9 @@ pub(in super::super) fn activate(
             pool,
             set,
             members,
-            eligible.then_some(s.events.as_slice()),
+            eligible
+                .then(|| (s.events.clone(), s.tier_events.clone()))
+                .as_ref(),
             cached,
             live,
         )?;

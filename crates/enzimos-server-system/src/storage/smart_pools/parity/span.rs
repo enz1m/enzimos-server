@@ -338,6 +338,26 @@ pub fn sample_all_extra_tier_events(
     Ok(out)
 }
 
+/// The running array is this tier's own, built from its recorded mappings.
+pub fn verify_tier_identity(pool: &str, home_id: &str, tier: &ParityTier) -> Result<()> {
+    let dev = tier_md_path(pool, home_id, tier.tier_index);
+    let detail = command("mdadm", &["--detail", &dev])?;
+    let name = |pm: &ParityMember| tier_dm_name(pool, &pm.member_guid, home_id, tier.tier_index);
+    super::super::guard::validate_md_components(
+        &dev,
+        &detail,
+        Some(&tier.md_uuid),
+        &tier.members.iter().map(name).collect(),
+    )?;
+    for pm in &tier.members {
+        require(
+            super::super::guard::verify_dm_identity(&name(pm), Some(&pm.dm_uuid), None)?,
+            "tier dm-integrity mapping identity mismatch",
+        )?;
+    }
+    Ok(())
+}
+
 pub fn verify_tier_healthy(
     pool: &str,
     home_id: &str,

@@ -16,7 +16,7 @@ use super::provision::vg;
 use super::records::{Member, ParityMember, ParitySet, ParitySetState};
 use super::{Result, invalid, require, unavailable};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
@@ -997,7 +997,12 @@ fn check_sync(policy: &str, read: impl Fn(&str) -> Result<String>, checking: boo
         "unexpected parity sync action",
     )?;
     let mismatches = read("mismatch_cnt")?.parse::<u64>().map_err(invalid)?;
-    require(mismatches == 0, "parity mismatch count is nonzero")
+    // A group keeps the count of its previous check until its turn comes. The
+    // running check judges its own result.
+    require(
+        mismatches == 0 || checking,
+        "parity mismatch count is nonzero",
+    )
 }
 
 fn check_running_events(
@@ -1225,12 +1230,15 @@ pub(super) fn assemble_readonly(pool: &str, set: &ParitySet, members: &[Member])
     assemble_parity_set_ex(pool, set, members, None, false, false).map(|_| ())
 }
 
+/// The md event counts of the first group, and of the others by array UUID.
+type EventProof = (Vec<u64>, BTreeMap<String, Vec<u64>>);
+
 // The session guard is the only caller allowed to request writable assembly.
 fn assemble_parity_set_ex(
     pool: &str,
     set: &ParitySet,
     present_members: &[Member],
-    proof: Option<&[u64]>,
+    proof: Option<&EventProof>,
     skip_mount: bool,
     live: bool,
 ) -> Result<bool> {
@@ -1264,7 +1272,10 @@ fn assemble_parity_set_ex(
             };
             match sample {
                 Err(e) if !live && pending(&e) => true,
-                sample => Some(sample?.as_slice()) != proof,
+                sample => {
+                    let now = sample?;
+                    proof.is_none_or(|p| now != p.0)
+                }
             }
         };
         if ro {
@@ -1423,7 +1434,7 @@ fn assemble_parity_set_ex(
             },
         );
         match captured {
-            Ok(counts) => effective_ro = Some(counts.as_slice()) != proof,
+            Ok(counts) => effective_ro = proof.is_none_or(|p| counts != p.0),
             Err(e) => {
                 close_opened(&opened_names);
                 return Err(e);
@@ -1492,7 +1503,8 @@ fn assemble_parity_set_ex(
 
     if !effective_ro {
         healthy(pool, set, false, false)?;
-        effective_ro = Some(events(pool, set)?.as_slice()) != proof;
+        let now = (events(pool, set)?, span::all_extra_tier_events(pool, set)?);
+        effective_ro = Some(&now) != proof;
     }
     if !skip_mount {
         if missing_tier {
@@ -1599,20 +1611,34 @@ pub(super) fn check_source(pool: &str, set: &ParitySet, cache: Option<&Cache>) -
     )
 }
 
+/// Checks every group of the set, one after the other. Stops at the first group
+/// that is not proven clean and returns its result.
 fn run_verified_md_check(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> Result<ScrubProof> {
-    let home_id = &set.home_id;
-    let md_dev = md_device_path(pool, home_id);
-    check_source(pool, set, cache)?;
-    verify_running_md_geometry(pool, &md_dev, set, set.members.len(), false)?;
-    let real = std::fs::canonicalize(&md_dev).map_err(unavailable)?;
-    let kname = real
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| invalid("invalid md device name"))?
-        .to_owned();
-    let proof = observe_md_check(&kname)?;
-    check_source(pool, set, cache)?;
-    verify_running_md_geometry(pool, &md_dev, set, set.members.len(), false)?;
+    let md_dev = md_device_path(pool, &set.home_id);
+    let geometry = || {
+        check_source(pool, set, cache)?;
+        verify_running_md_geometry(pool, &md_dev, set, set.members.len(), false)
+    };
+    geometry()?;
+    let check = |dev: &str| {
+        let real = std::fs::canonicalize(dev).map_err(unavailable)?;
+        let kname = real
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| invalid("invalid md device name"))?;
+        observe_md_check(kname)
+    };
+    let mut proof = check(&md_dev)?;
+    geometry()?;
+    for tier in &set.extra_tiers {
+        if verify_scrub_completion(&proof).is_err() {
+            break;
+        }
+        span::verify_tier_identity(pool, &set.home_id, tier)?;
+        proof = check(&span::tier_md_path(pool, &set.home_id, tier.tier_index))?;
+        span::verify_tier_identity(pool, &set.home_id, tier)?;
+        geometry()?;
+    }
     Ok(proof)
 }
 
@@ -1822,18 +1848,21 @@ pub fn verify_parity_mappings_closed(pool: &str, set: &ParitySet) -> bool {
 pub fn withdraw_and_close_parity_set(pool: &str, set: &ParitySet) -> Result<()> {
     let dir = mount_path(pool, &set.home_id);
     let md_dev = md_device_path(pool, &set.home_id);
-    let allowed_dm_names: BTreeSet<String> = set
-        .members
-        .iter()
-        .map(|pm| dm_name(pool, &pm.member_guid, &set.home_id))
-        .collect();
     // Always attempt RO freeze first so even if unmount is busy, writes are withdrawn.
     let _ = freeze_mount_readonly(pool, set);
     super::guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), Some(&md_dev))?;
-    super::guard::verified_md_stop(&md_dev, Some(&set.md_uuid), &allowed_dm_names)?;
-    for pm in &set.members {
-        let name = dm_name(pool, &pm.member_guid, &set.home_id);
-        super::guard::verified_dm_close(&name, Some(&pm.dm_uuid), None)?;
+    let uuids =
+        std::iter::once(&set.md_uuid).chain(set.extra_tiers.iter().map(|tier| &tier.md_uuid));
+    for ((tier, members), uuid) in set.groups().zip(uuids) {
+        let name = |pm: &ParityMember| span::tier_dm_name(pool, &pm.member_guid, &set.home_id, tier);
+        super::guard::verified_md_stop(
+            &span::tier_md_path(pool, &set.home_id, tier),
+            Some(uuid),
+            &members.iter().map(name).collect(),
+        )?;
+        for pm in members {
+            super::guard::verified_dm_close(&name(pm), Some(&pm.dm_uuid), None)?;
+        }
     }
     require(
         verify_parity_mappings_closed(pool, set),
@@ -2466,6 +2495,7 @@ Consistency Policy : ppl
         };
         assert!(probe("idle", "0", false).is_ok());
         assert!(probe("check", "0", true).is_ok());
+        assert!(probe("idle", "1", true).is_ok());
         for (action, count) in [
             ("", "0"),
             ("recover", "0"),

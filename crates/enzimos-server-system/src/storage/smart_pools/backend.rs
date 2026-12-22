@@ -438,7 +438,8 @@ impl Operation {
                     }
                     "smart-fast-mirror-replace"
                     | "smart-cache-detach"
-                    | "smart-parity-set-scrub" => true,
+                    | "smart-parity-set-scrub"
+                    | "smart-parity-set-maintenance" => true,
                     _ => false,
                 };
                 require(allowed, "repair the degraded pool before ordinary changes")?;
@@ -4805,43 +4806,42 @@ impl Operation {
                 if action == "evidence" {
                     let mut member_evidence = Vec::new();
                     let mut complete = true;
-                    for pm in &set.members {
-                        let name = super::parity::dm_name(id, &pm.member_guid, &home_id);
-                        let mapper = format!("/dev/mapper/{name}");
-                        let (dm_ok, dm_status) =
-                            match super::linux::command("dmsetup", &["status", &name]) {
-                                Ok(s) => (true, s),
-                                Err(e) => {
-                                    complete = false;
-                                    (false, format!("unavailable: {e}"))
-                                }
-                            };
-                        let (md_ok, md_exam) =
-                            match super::linux::command("mdadm", &["--examine", &mapper]) {
-                                Ok(s) => (true, s),
-                                Err(e) => {
-                                    complete = false;
-                                    (false, format!("unavailable: {e}"))
-                                }
-                            };
-                        member_evidence.push(json!({
-                            "memberGuid": pm.member_guid,
-                            "dmName": name,
-                            "dmStatusAvailable": dm_ok,
-                            "dmStatus": dm_status.trim(),
-                            "mdExamineAvailable": md_ok,
-                            "mdExamine": md_exam.trim(),
-                        }));
-                    }
-                    let md_dev = super::parity::md_device_path(id, &home_id);
-                    let (detail_ok, md_detail) =
-                        match super::linux::command("mdadm", &["--detail", &md_dev]) {
-                            Ok(s) => (true, s),
-                            Err(e) => {
+                    let mut detail_ok = true;
+                    let mut md_detail = String::new();
+                    let mut probe = |program: &str, args: &[&str]| {
+                        super::linux::command(program, args).map_or_else(
+                            |e| {
                                 complete = false;
                                 (false, format!("unavailable: {e}"))
-                            }
-                        };
+                            },
+                            |out| (true, out),
+                        )
+                    };
+                    for (tier, members) in set.groups() {
+                        for pm in members {
+                            let name = super::parity::span::tier_dm_name(
+                                id,
+                                &pm.member_guid,
+                                &home_id,
+                                tier,
+                            );
+                            let mapper = format!("/dev/mapper/{name}");
+                            let (dm_ok, dm_status) = probe("dmsetup", &["status", &name]);
+                            let (md_ok, md_exam) = probe("mdadm", &["--examine", &mapper]);
+                            member_evidence.push(json!({
+                                "memberGuid": pm.member_guid,
+                                "dmName": name,
+                                "dmStatusAvailable": dm_ok,
+                                "dmStatus": dm_status.trim(),
+                                "mdExamineAvailable": md_ok,
+                                "mdExamine": md_exam.trim(),
+                            }));
+                        }
+                        let md_dev = super::parity::span::tier_md_path(id, &home_id, tier);
+                        let (ok, detail) = probe("mdadm", &["--detail", &md_dev]);
+                        detail_ok &= ok;
+                        md_detail.push_str(&detail);
+                    }
                     let bundle = json!({
                         "pool": id,
                         "homeId": home_id,
@@ -5033,6 +5033,7 @@ impl Operation {
                         return Err(e);
                     }
                 };
+                Store::open_wait(self.mount.clone(), wait_dur)?.after_repair(id)?;
                 return Ok(json!({
                     "pool": id,
                     "homeId": home_id,

@@ -184,12 +184,7 @@ impl ParitySet {
     }
 
     pub fn total_slice_count(&self) -> usize {
-        self.members.len()
-            + self
-                .extra_tiers
-                .iter()
-                .map(|t| t.members.len())
-                .sum::<usize>()
+        self.groups().map(|(_, g)| g.len()).sum()
     }
 
     pub fn supports_spanning(&self) -> bool {
@@ -205,20 +200,24 @@ impl ParitySet {
             + 1
     }
 
-    pub fn has_member(&self, member_guid: &str) -> bool {
-        self.members.iter().any(|m| m.member_guid == member_guid)
-            || self
-                .extra_tiers
+    /// Every disk group of the set with its tier index. `members` alone is
+    /// only the first one.
+    pub fn groups(&self) -> impl Iterator<Item = (u32, &[ParityMember])> {
+        std::iter::once((0, self.members.as_slice())).chain(
+            self.extra_tiers
                 .iter()
-                .any(|t| t.members.iter().any(|m| m.member_guid == member_guid))
+                .map(|t| (t.tier_index, t.members.as_slice())),
+        )
+    }
+
+    pub fn has_member(&self, member_guid: &str) -> bool {
+        self.groups()
+            .any(|(_, g)| g.iter().any(|m| m.member_guid == member_guid))
     }
 
     pub fn has_member_in(&self, lost: &[String]) -> bool {
-        self.members.iter().any(|m| lost.contains(&m.member_guid))
-            || self
-                .extra_tiers
-                .iter()
-                .any(|t| t.members.iter().any(|m| lost.contains(&m.member_guid)))
+        self.groups()
+            .any(|(_, g)| g.iter().any(|m| lost.contains(&m.member_guid)))
     }
 }
 
