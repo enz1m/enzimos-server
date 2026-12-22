@@ -89,3 +89,13 @@ test("validateAdvancedDraft validates Docker overrides and enforces policy", () 
   assert.ok(res.errors.some((e) => e.includes("/dev/sda")));
   assert.ok(res.errors.some((e) => e.includes("conflicts with the app's web port")));
 });
+
+test("a pinned image shows its tag and keeps its version until asked for a newer one", () => {
+  const image = `docker.io/org/app:latest@sha256:${"a".repeat(64)}`;
+  const draft = advancedConfigToDraft({ image });
+  const saved = (d) => validateAdvancedDraft(d, { usedPorts: [] }).config.image;
+  assert.equal(draft.image, "docker.io/org/app:latest");
+  assert.equal(saved(draft), image);
+  assert.equal(saved({ ...draft, imagePinned: "" }), "docker.io/org/app:latest");
+  assert.equal(saved({ ...draft, image: "docker.io/org/app:2" }), "docker.io/org/app:2");
+});

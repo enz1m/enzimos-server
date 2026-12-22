@@ -6,6 +6,7 @@
     MEDIA_PRESETS,
     availableMediaPresets,
     claimedTemplateMountTargets,
+    imageTag,
     type AdvancedDraft,
     type AdvancedValidation,
   } from "../../lib/apps/apps";
@@ -19,6 +20,7 @@
     validation,
     createShares = $bindable([]),
     allowCreateShares = false,
+    oncheckimage,
   }: {
     draft: AdvancedDraft;
     details: AppDetails | null;
@@ -26,10 +28,13 @@
     validation: AdvancedValidation;
     createShares?: string[];
     allowCreateShares?: boolean;
+    /** Looks for a newer image of the tag the app has. */
+    oncheckimage?: () => void;
   } = $props();
 
   let tab = $state<"folders" | "network" | "env" | "resources" | "devices">("folders");
 
+  const keepsImage = $derived(Boolean(oncheckimage && draft.imagePinned && draft.image.trim() === imageTag(draft.imagePinned)));
   const allowedCaps = $derived(details?.allowedCapabilities ?? [...ALLOWED_CAPABILITIES]);
   const vpnApps = $derived(details?.vpnApps ?? []);
   const externalMounts = $derived(details?.externalMounts ?? []);
@@ -386,7 +391,7 @@
       <div class="aligned-grid">
         <label class="field-label" for="adv-image">
           <span>{t("apps-adv-image")}</span>
-          <span class="hint">{t("apps-adv-image-hint")}</span>
+          <span class="hint">{t(keepsImage ? "apps-adv-image-kept" : "apps-adv-image-hint")}</span>
         </label>
         <div class="field-control">
           <input
@@ -394,8 +399,11 @@
             class="grid-input mono"
             type="text"
             bind:value={draft.image}
-            placeholder={details?.defaultImage ?? "registry/repo:tag"}
+            placeholder={imageTag(details?.defaultImage ?? "registry/repo:tag")}
           />
+          {#if keepsImage}
+            <div><Button onclick={oncheckimage}>{t("apps-adv-image-check")}</Button></div>
+          {/if}
         </div>
 
         <label class="field-label" for="adv-command">

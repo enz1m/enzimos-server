@@ -92,6 +92,8 @@ export interface AdvancedDraft {
   healthRetries: number | null;
   healthStartPeriod: number | null;
   image: string;
+  /** The exact image the app has now, kept while `image` shows the same tag. */
+  imagePinned: string;
   command: string;
   extraArgs: string;
 }
@@ -168,9 +170,15 @@ export function emptyAdvancedDraft(): AdvancedDraft {
     healthRetries: null,
     healthStartPeriod: null,
     image: "",
+    imagePinned: "",
     command: "",
     extraArgs: "",
   };
+}
+
+/** An image without the digest behind its tag. An image named only by its digest stays whole. */
+export function imageTag(image: string): string {
+  return image.replace(/(:[\w.-]+)@sha256:[0-9a-f]{64}$/, "$1");
 }
 
 export function advancedConfigToDraft(cfg?: Record<string, unknown> | null): AdvancedDraft {
@@ -222,7 +230,10 @@ export function advancedConfigToDraft(cfg?: Record<string, unknown> | null): Adv
       d.healthStartPeriod = a.healthcheck.startPeriodSeconds ?? null;
     }
   }
-  if (a.image) d.image = a.image;
+  if (a.image) {
+    d.image = imageTag(a.image);
+    if (d.image !== a.image) d.imagePinned = a.image;
+  }
   if (Array.isArray(a.command)) d.command = a.command.join(" ");
   if (Array.isArray(a.extraArgs)) d.extraArgs = a.extraArgs.join(" ");
   return d;
@@ -490,7 +501,7 @@ export function validateAdvancedDraft(
     if (!img.includes("/") || (!img.includes(":") && !img.includes("@sha256:"))) {
       errors.push(tr("apps-err-image"));
     } else {
-      config.image = img;
+      config.image = draft.imagePinned && img === imageTag(draft.imagePinned) ? draft.imagePinned : img;
     }
   }
   const cmdParts = draft.command.trim().split(/\s+/).filter(Boolean);

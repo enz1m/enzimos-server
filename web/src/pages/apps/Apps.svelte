@@ -355,16 +355,32 @@
       .map((a) => a.webPort)
       .filter((p): p is number => typeof p === "number"),
   );
-  const configureValidation = $derived(
-    validateAdvancedDraft(configureDraft, {
-      lanPorts: configureDetails?.permissions.lanPorts,
-      usedPorts: configureUsedPorts,
-      hostNetworkAllowed: configureDetails?.permissions.hostNetwork,
-      macvlanAllowed: configureDetails?.permissions.macvlan,
-      vpnApps: configureDetails?.vpnApps,
-      tr: t,
-    }),
-  );
+  const configureLimits = $derived({
+    lanPorts: configureDetails?.permissions.lanPorts,
+    usedPorts: configureUsedPorts,
+    hostNetworkAllowed: configureDetails?.permissions.hostNetwork,
+    macvlanAllowed: configureDetails?.permissions.macvlan,
+    vpnApps: configureDetails?.vpnApps,
+    tr: t,
+  });
+  const configureValidation = $derived(validateAdvancedDraft(configureDraft, configureLimits));
+  let imageCheckOpen = $state(false);
+  /** The saved settings with the bare tag, which the server resolves again. */
+  function imageCheckRequest() {
+    if (!selected) return null;
+    const saved = { ...advancedConfigToDraft(selected.advanced), imagePinned: "" };
+    return {
+      operation: "app-configure",
+      params: {
+        id: selected.id,
+        storage: Object.fromEntries(selected.storage),
+        gpu: selected.gpu,
+        coral: selected.coral ?? false,
+        lanAddress: selected.lanAddress ?? "",
+        advanced: validateAdvancedDraft(saved, configureLimits).config,
+      },
+    };
+  }
   function configureRequest() {
     if (
       !selected ||
@@ -1182,6 +1198,7 @@
                             details={configureDetails}
                             shares={storage.shares}
                             validation={configureValidation}
+                            oncheckimage={() => (imageCheckOpen = true)}
                           />
                         </div>
                       {/if}
@@ -1565,6 +1582,16 @@
   confirm={t("apps-settings-confirm")}
   done={t("apps-settings-done", { name: selected?.name ?? "" })}
   request={configureRequest}
+  ondone={() => onchanged()}
+/>
+
+<ChangeDialog
+  bind:open={imageCheckOpen}
+  title={t("apps-adv-image-check")}
+  confirm={t("apps-settings-confirm")}
+  done={t("apps-settings-done", { name: selected?.name ?? "" })}
+  nothingToChange={t("apps-adv-image-newest")}
+  request={imageCheckRequest}
   ondone={() => onchanged()}
 />
 

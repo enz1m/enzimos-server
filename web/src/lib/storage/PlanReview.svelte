@@ -71,6 +71,8 @@
   type ConfigDiff = { field: string; from: string; to: string };
   const configDiff = $derived(Array.isArray(plan.diff) ? (plan.diff as ConfigDiff[]) : []);
   const createShares = $derived(Array.isArray(plan.createShares) ? (plan.createShares as string[]) : []);
+  // Two versions of one tag differ only in their digest; its start tells them apart.
+  const shortDigest = (text: string) => text.replace(/(:[\w.-]+)?@sha256:([0-9a-f]{12})[0-9a-f]{52}/g, "$1 ($2)");
   const diffLabel = (field: string) => t(`apps-diff-${field}`);
   type GroupPlan = { name: string; id?: string | null; from?: string | null; members: string[]; added?: string[]; removed?: string[]; deleted?: boolean };
   const group = $derived(plan.group && typeof plan.group === "object" ? (plan.group as GroupPlan) : undefined);
@@ -85,7 +87,7 @@
     ...(lan && lan.from!==lan.to ? [t("apps-macvlan-address")+" · "+(lan.from??"–")+" → "+(lan.to??"–")] : []),
     ...shareChanges.map((c) => t("plan-app-share-change", { label: c.label, from: c.from ?? "–", to: c.to ?? "–" })),
     ...(gpu && gpu.from !== gpu.to ? [t(gpu.to ? "plan-app-gpu-on" : "plan-app-gpu-off")] : []),
-    ...configDiff.map((d) => `${diffLabel(d.field)}: ${d.from} → ${d.to}`),
+    ...configDiff.map((d) => `${diffLabel(d.field)}: ${shortDigest(d.from)} → ${shortDigest(d.to)}`),
   ]);
   // Deleting a VM or something of it names what goes; no physical disk is erased.
   const vmDelete = $derived(/(^|-)delete$/.test((plan.vm as { action?: string } | undefined)?.action ?? ""));
@@ -464,7 +466,7 @@
   .disks { list-style: none; display: flex; flex-direction: column; gap: var(--enz-space-3); }
   .disks li { display: grid; grid-template-columns: 20px 1fr; column-gap: var(--enz-space-3); align-items: center; }
   .disks strong { font-weight: var(--enz-weight-semibold); }
-  .allowed { padding-inline-start: var(--enz-space-8); display: flex; flex-direction: column; gap: var(--enz-space-2); }
+  .allowed { overflow-wrap: anywhere; padding-inline-start: var(--enz-space-8); display: flex; flex-direction: column; gap: var(--enz-space-2); }
   .note ul { margin: var(--enz-space-2) 0 0; padding-inline-start: var(--enz-space-7); }
   .disks .detail { grid-column: 2; font-size: var(--enz-text-label); color: var(--enz-text-muted); }
   .steps { padding-inline-start: var(--enz-space-8); display: flex; flex-direction: column; gap: var(--enz-space-2); }

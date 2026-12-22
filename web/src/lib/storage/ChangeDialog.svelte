@@ -26,6 +26,7 @@
     datasetName,
     backgroundOnSteps,
     backgroundNotice,
+    nothingToChange,
   }: {
     open?: boolean;
     guard?:string;
@@ -50,11 +51,14 @@
     /** Close the dialog and continue in the background once one of these steps starts. */
     backgroundOnSteps?: string[];
     backgroundNotice?: string;
+    /** What to say when the server finds everything as asked already. */
+    nothingToChange?: string;
   } = $props();
 
   type Stage = { kind: "form" } | { kind: "planning" } | { kind: "review"; op: Operation } | { kind: "running"; step: string };
   let stage = $state<Stage>({ kind: "form" });
   let error = $state("");
+  let nothing = $state(false);
   // After a failed run: what it left behind, and the button reviews again
   // instead of resubmitting a finished operation.
   let outcome = $state<"" | "unchanged" | "partial" | "unknown">("");
@@ -91,12 +95,14 @@
     const req = request();
     if (!req) return;
     error = "";
+    nothing = false;
     outcome = "";
     stage = { kind: "planning" };
     try {
       stage = { kind: "review", op: await api.plan(req.operation, req.params) };
     } catch (e) {
-      error = describe(e);
+      nothing = Boolean(nothingToChange) && e instanceof ApiFailure && e.message.startsWith("unchanged:");
+      if (!nothing) error = describe(e);
       stage = { kind: "form" };
     }
   }
@@ -186,6 +192,7 @@
     {:else if form}
       {@render form()}
     {/if}
+    {#if nothing}<p class="status" role="status">{nothingToChange}</p>{/if}
     {#if outcome}<p class="outcome">{t(`change-failed-${outcome}`)}</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>
