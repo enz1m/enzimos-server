@@ -250,7 +250,27 @@ fn review(plan: &Plan) -> bool {
             disk.model, disk.serial, disk.holds
         ));
     }
-    ask("\nType INSTALL to begin: ") == "INSTALL"
+    loop {
+        match parse_confirm(&ask("\nType INSTALL to begin (or CANCEL to stop): ")) {
+            Some(go) => return go,
+            None => say("  Please type INSTALL to begin, or CANCEL to stop."),
+        }
+    }
+}
+
+fn parse_confirm(answer: &str) -> Option<bool> {
+    let trimmed = answer.trim();
+    if trimmed.eq_ignore_ascii_case("install") {
+        Some(true)
+    } else if trimmed.eq_ignore_ascii_case("cancel")
+        || trimmed.eq_ignore_ascii_case("quit")
+        || trimmed.eq_ignore_ascii_case("no")
+        || trimmed.eq_ignore_ascii_case("n")
+    {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// The disk at `plan.by_id` is still the reviewed one and nothing on it is
@@ -854,4 +874,20 @@ fn effective_root() -> bool {
                 .and_then(|l| l.split_whitespace().nth(2).map(|u| u == "0"))
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod confirm_tests {
+    use super::parse_confirm;
+
+    #[test]
+    fn confirm_accepts_case_insensitive_install_and_retries_other_input() {
+        assert_eq!(parse_confirm("INSTALL"), Some(true));
+        assert_eq!(parse_confirm("install"), Some(true));
+        assert_eq!(parse_confirm("  Install  "), Some(true));
+        assert_eq!(parse_confirm("cancel"), Some(false));
+        assert_eq!(parse_confirm("NO"), Some(false));
+        assert_eq!(parse_confirm("instal"), None);
+        assert_eq!(parse_confirm(""), None);
+    }
 }
