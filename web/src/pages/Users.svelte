@@ -46,6 +46,8 @@
     accounts = [],
     shares = [],
     groups = [],
+    storageError = "",
+    onretrystorage,
     onchanged,
     open: initiallyOpen,
     preview,
@@ -55,6 +57,8 @@
     accounts?: Account[];
     shares?: Share[];
     groups?: ShareGroup[];
+    storageError?: string;
+    onretrystorage?: () => void;
     onchanged: () => void;
     open?: string;
     preview?: "generated" | "change" | "off";
@@ -290,7 +294,14 @@
               <span class="item-count">{t("groups-share-count", { count: used })}</span>
             </button>
           {:else}
-            <div class="no-matches">{t(groups.length ? "groups-no-matches" : "groups-none")}</div>
+            {#if storageError}
+              <div class="no-matches" role="alert">
+                <p>{t("storage-unavailable")}: {storageError}</p>
+                {#if onretrystorage}<Button onclick={onretrystorage}>{t("startup-retry")}</Button>{/if}
+              </div>
+            {:else}
+              <div class="no-matches">{t(groups.length ? "groups-no-matches" : "groups-none")}</div>
+            {/if}
           {/each}
         </div>
       {:else}
@@ -460,7 +471,15 @@
           </div>
         {/if}
 
-        {#if shares.length > 0}
+        {#if storageError}
+          <div class="card" role="alert">
+            <Row icon="triangle-alert" title={t("storage-unavailable")} subtitle={storageError}>
+              {#snippet trailing()}
+                {#if onretrystorage}<Button onclick={onretrystorage}>{t("startup-retry")}</Button>{/if}
+              {/snippet}
+            </Row>
+          </div>
+        {:else if shares.length > 0}
           <div class="card">
             <div class="card-head">
               <h3>{t("shares-title")}</h3>

@@ -82,6 +82,8 @@
 
   let storage = $state<StorageOverview | null>(null);
   let accounts = $state<Account[]>([]);
+  let accountsLoaded = $state(false);
+  let accountsError = $state("");
   let error = $state("");
   let apps = $state<AppsOverview | null>(null);
   let appsError = $state("");
@@ -105,13 +107,20 @@
   async function refresh(attempt = 0) {
     cancelRefresh();
     const request = generation;
-    try {
-      const result = await Promise.all([loadStorage(), loadAccounts()]);
-      if (request !== generation) return;
-      [storage, accounts] = result;
+    const [storageRes, accountsRes] = await Promise.allSettled([loadStorage(), loadAccounts()]);
+    if (request !== generation) return;
+    if (accountsRes.status === "fulfilled") {
+      accounts = accountsRes.value;
+      accountsLoaded = true;
+      accountsError = "";
+    } else {
+      accountsError = describe(accountsRes.reason);
+    }
+    if (storageRes.status === "fulfilled") {
+      storage = storageRes.value;
       error = "";
-    } catch (e) {
-      if (request !== generation) return;
+    } else {
+      const e = storageRes.reason;
       // A Smart pool change briefly locks the inventory. Retry reads only.
       if (e instanceof ApiFailure && e.code === "storage-state-unavailable" && attempt < 60) {
         retry = setTimeout(() => refresh(attempt + 1), Math.min(500 * 2 ** attempt, 10000));
@@ -156,20 +165,40 @@
   {:catch}
     <LoadError />
   {/await}
+{:else if page === "users"}
+  {#if accountsError && !accountsLoaded}
+    <Section>
+      <Row icon="triangle-alert" title={t("users-unavailable")} subtitle={accountsError}>
+        {#snippet trailing()}<Button onclick={() => refresh()}>{t("startup-retry")}</Button>{/snippet}
+      </Row>
+    </Section>
+  {:else if !accountsLoaded}
+    <p class="loading" role="status">{t("loading")}</p>
+  {:else}
+    {#await pages.users()}
+      <p class="loading" role="status">{t("loading")}</p>
+    {:then { default: Users }}
+      <Users
+        {account}
+        admin
+        {accounts}
+        shares={storage?.shares ?? []}
+        groups={storage?.groups ?? []}
+        storageError={!storage ? error : ""}
+        onretrystorage={() => refresh()}
+        onchanged={() => { refresh(); onaccount?.(); }}
+        open={openUser}
+      />
+    {:catch}
+      <LoadError />
+    {/await}
+  {/if}
 {:else if error && !storage}
   <Section>
     <Row icon="triangle-alert" title={t("storage-unavailable")} subtitle={error}>
       {#snippet trailing()}<Button onclick={() => refresh()}>{t("startup-retry")}</Button>{/snippet}
     </Row>
   </Section>
-{:else if page === "users"}
-  {#await pages.users()}
-    <p class="loading" role="status">{t("loading")}</p>
-  {:then { default: Users }}
-    <Users {account} admin {accounts} shares={storage?.shares ?? []} groups={storage?.groups ?? []} onchanged={() => { refresh(); onaccount?.(); }} open={openUser} />
-  {:catch}
-    <LoadError />
-  {/await}
 {:else if !storage}
   <p class="loading">{t("loading")}</p>
 {:else if page === "apps" || page === "app-store"}

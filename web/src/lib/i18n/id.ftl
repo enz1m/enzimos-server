@@ -633,6 +633,7 @@ plan-missing-disks = { $count ->
 ## Users
 
 users-title = Pengguna
+users-unavailable = Pengguna tidak dapat dimuat
 users-description = Akun Anda, dan semua orang yang dapat menggunakan server ini.
 users-everyone = Setiap orang
 users-add = Pengguna baru

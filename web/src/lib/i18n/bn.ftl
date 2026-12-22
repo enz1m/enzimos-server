@@ -636,6 +636,7 @@ plan-missing-disks = { $count ->
 ## Users
 
 users-title = ব্যবহারকারীদের
+users-unavailable = ব্যবহারকারীর তালিকা লোড করা যায়নি
 users-description = আপনার অ্যাকাউন্ট, এবং যারা এই সার্ভার ব্যবহার করতে পারেন।
 users-everyone = সবাই
 users-add = নতুন ব্যবহারকারী

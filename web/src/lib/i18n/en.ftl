@@ -669,6 +669,7 @@ plan-missing-disks = { $count ->
 ## Users
 
 users-title = Users
+users-unavailable = Users could not be loaded
 users-description = Your account, and everyone who can use this server.
 users-everyone = Everyone
 users-add = New user

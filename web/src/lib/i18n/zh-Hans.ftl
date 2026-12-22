@@ -633,6 +633,7 @@ plan-missing-disks = { $count ->
 ## Users
 
 users-title = 用户
+users-unavailable = 无法加载用户
 users-description = 您的账户以及可以使用此服务器的每个人。
 users-everyone = 每个人
 users-add = 新用户

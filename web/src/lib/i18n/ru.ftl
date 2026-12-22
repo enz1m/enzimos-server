@@ -642,6 +642,7 @@ plan-missing-disks = { $count ->
 ## Users
 
 users-title = Пользователи
+users-unavailable = Не удалось загрузить пользователей
 users-description = Ваша учетная запись и все, кто может использовать этот сервер.
 users-everyone = Каждый
 users-add = Новый пользователь

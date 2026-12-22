@@ -633,6 +633,7 @@ plan-missing-disks = { $count ->
 ## Users
 
 users-title = ユーザー
+users-unavailable = ユーザーを読み込めませんでした
 users-description = あなたのアカウント、およびこのサーバーを使用できるすべてのユーザー。
 users-everyone = みんな
 users-add = 新規ユーザー
