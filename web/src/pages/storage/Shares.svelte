@@ -226,7 +226,7 @@
       </Button>
     </div>
 
-    <Button variant="ghost" onclick={()=>smbOpen=true}>{t("ui-shares-smb-multichannel")} {t(storage.multichannel?"boot-on":"boot-off")}</Button>
+    <div class="multichannel"><Button variant="ghost" onclick={()=>smbOpen=true}>{t("ui-shares-smb-multichannel")} {t(storage.multichannel?"boot-on":"boot-off")}</Button></div>
     {#if smart && openPools}
       <Section>
         <Row
@@ -271,7 +271,7 @@
           </Button>
         </div>
 
-        <Button variant="ghost" onclick={()=>smbOpen=true}>{t("ui-shares-smb-multichannel")} {t(storage.multichannel?"boot-on":"boot-off")}</Button>
+        <div class="multichannel"><Button variant="ghost" onclick={()=>smbOpen=true}>{t("ui-shares-smb-multichannel")} {t(storage.multichannel?"boot-on":"boot-off")}</Button></div>
         <SearchField bind:value={query} placeholder={t("ui-shares-filter-shares")} />
 
         <div class="filters" role="group" aria-label={t("ui-shares-filter-shares-by-type")}>
@@ -699,6 +699,7 @@
   /* ── Split Workspace ───────────────────────────────────────────────── */
 
 
+  .multichannel { margin-inline-start: calc(-1 * var(--enz-space-4)); }
   .list-head {
     padding: var(--enz-space-8) var(--enz-space-8) var(--enz-space-6);
     display: flex;
