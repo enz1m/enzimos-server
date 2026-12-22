@@ -63,7 +63,7 @@ async fn rename(
 ) -> Result<Json<serde_json::Value>> {
     let name = req.name.trim().to_ascii_lowercase();
     if !enzimos_server_system::network::valid_hostname(&name) {
-        return Err(Error::bad_request("request-invalid", "Invalid host name"));
+        return Err(Error::bad_request("request-invalid", "Use lowercase letters, digits and hyphens, such as attic."));
     }
     // The client may disconnect as soon as the hostname changes.
     tokio::spawn(async move {

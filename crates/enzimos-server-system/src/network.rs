@@ -396,7 +396,9 @@ pub fn ip_args(params: &Value) -> Result<Vec<String>, Refusal> {
         })
         .unwrap_or_default();
     if dns.len() > 3 || dns.iter().any(|d| !d.parse::<IpAddr>().is_ok()) {
-        return Err(bad("up to three DNS servers, as addresses"));
+        return Err(bad(
+            "Enter up to three DNS servers as addresses, such as 1.1.1.1.",
+        ));
     }
     match v4["method"].as_str().unwrap_or("auto") {
         "auto" => {
@@ -410,7 +412,7 @@ pub fn ip_args(params: &Value) -> Result<Vec<String>, Refusal> {
             validate_cidr(address, false)?;
             if !gateway.is_empty() && !same_network(address, gateway) {
                 return Err(bad(
-                    "the gateway must be another address in the same network",
+                    "The gateway must be another address in the same network.",
                 ));
             }
             set("ipv4.method", "manual".into());
@@ -458,7 +460,7 @@ fn mtu(params: &Value) -> Result<Option<u32>, Refusal> {
         Some(0) => Ok(Some(0)),
         Some(m) if (1280..=9000).contains(&m) => Ok(Some(m as u32)),
         Some(_) => Err(bad(
-            "the MTU is between 1280 and 9000 (1500 is usual; 9000 for jumbo frames)",
+            "The MTU is between 1280 and 9000. 1500 is usual, 9000 is for jumbo frames.",
         )),
     }
 }
@@ -725,7 +727,7 @@ pub fn plan_change(params: &Value) -> Result<Value, Refusal> {
     if let Some(p) = pending()? {
         return Err(Refusal(
             "network-pending",
-            format!("confirm or undo the last change first ({})", p.what),
+            format!("Keep or undo the last change first: {}.", p.what),
         ));
     }
     let all = interfaces();
@@ -755,12 +757,14 @@ pub fn plan_change(params: &Value) -> Result<Value, Refusal> {
                     .is_empty()
             {
                 return Err(bad(
-                    "a gateway is required on the primary interface so the server keeps its default route",
+                    "The main connection needs a gateway, or the server loses its way to the internet.",
                 ));
             }
             let mtu = mtu(params)?;
             if mtu.is_some() && !["ethernet", "bond"].contains(&i.kind.as_str()) {
-                return Err(bad("the MTU can be set on wired connections and bonds"));
+                return Err(bad(
+                    "The MTU can only be set on wired connections and bonds.",
+                ));
             }
             plan["interface"] = json!(name);
             plan["ipv4"] = params["ipv4"].clone();
@@ -793,7 +797,7 @@ pub fn plan_change(params: &Value) -> Result<Value, Refusal> {
                 })
                 .unwrap_or_default();
             if members.len() < 2 {
-                return Err(bad("a bond needs two wired interfaces"));
+                return Err(bad("A bond needs two wired connections."));
             }
             for m in &members {
                 let i = find(&all, m)?;
@@ -816,10 +820,11 @@ pub fn plan_change(params: &Value) -> Result<Value, Refusal> {
             let id = params["id"]
                 .as_u64()
                 .filter(|i| (1..=4094).contains(i))
-                .ok_or_else(|| bad("the VLAN id is 1 to 4094"))? as u32;
+                .ok_or_else(|| bad("The VLAN ID is a number from 1 to 4094."))?
+                as u32;
             let p = find(&all, parent)?;
             if !["ethernet", "bond", "bridge"].contains(&p.kind.as_str()) || !p.port_of.is_empty() {
-                return Err(bad(format!("a VLAN can't go on {parent}")));
+                return Err(bad(format!("A VLAN can't be added on {parent}.")));
             }
             let name = vlan_name(parent, id);
             if all.iter().any(|i| i.name == name) {
@@ -837,13 +842,13 @@ pub fn plan_change(params: &Value) -> Result<Value, Refusal> {
             if all.iter().any(|i| i.name == LAN_BRIDGE) {
                 return Err(Refusal(
                     "already-set-up",
-                    "the network connection is already shared".into(),
+                    "The network connection is already shared.".into(),
                 ));
             }
             let primary = all
                 .iter()
                 .find(|i| i.primary)
-                .ok_or_else(|| bad("no connection carries the default route"))?;
+                .ok_or_else(|| bad("No connection leads to the internet right now."))?;
             if !["ethernet", "bond"].contains(&primary.kind.as_str()) {
                 return Err(bad(format!(
                     "{} is not wired; Wi-Fi can't be shared with a bridge",
@@ -1104,7 +1109,7 @@ fn apply(plan: &Value) -> Result<Saved, Refusal> {
             if name == LAN_BRIDGE {
                 for uuid in originals.values() {
                     let profile = load_profile(uuid)
-                        .ok_or_else(|| bad("the original connection no longer exists"))?;
+                        .ok_or_else(|| bad("The original connection no longer exists."))?;
                     if profile.kind == "bond" {
                         nmcli(&s(&[
                             "connection",
@@ -1201,7 +1206,7 @@ impl Provider for Change {
             if pending()?.is_some() {
                 return Err(Refusal(
                     "network-pending",
-                    "another network change is waiting".into(),
+                    "Another network change is waiting to be kept or undone.".into(),
                 ));
             }
             let mut p = Pending {

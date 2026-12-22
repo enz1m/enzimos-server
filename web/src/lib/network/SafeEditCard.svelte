@@ -31,7 +31,7 @@
   const canMtu = $derived(current?.kind === "ethernet" || current?.kind === "bond");
   const currentIpv4 = $derived(primaryIpv4(current, true) || "Assigned by router");
   const noPrimaryGw = $derived(missingPrimaryGateway(current, ip));
-  const invalidStatic = $derived((ip.v4 === "manual" && !ip.address.includes("/")) || noPrimaryGw);
+  const invalidStatic = $derived((ip.v4 === "manual" && !ip.address.trim()) || noPrimaryGw);
 </script>
 
 <section class:rail-card={!embedded} class:embedded aria-label="Edit IP and DNS safely">
