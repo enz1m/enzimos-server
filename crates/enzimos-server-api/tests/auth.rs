@@ -456,6 +456,11 @@ async fn two_factor_sign_in_with_replay_protection_and_recovery_codes() {
         last = server.post("/auth/totp/disable", guess, &auth).await.status;
     }
     assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    // Without the phone, a recovery code turns it off.
+    server.advance(3600);
+    let code = json!({"code": recovery[1]});
+    let off = server.post("/auth/totp/disable", code, &auth).await;
+    assert_eq!(off.status, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]

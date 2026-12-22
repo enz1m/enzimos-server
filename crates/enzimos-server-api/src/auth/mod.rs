@@ -868,7 +868,8 @@ async fn totp_disable(
         .store
         .run(move |conn| match totp::matching_step(&secret, &code, now) {
             Some(step) => store::claim_totp_step(conn, id, step),
-            None => Ok(false),
+            // Whoever lost the phone has only these left.
+            None => store::consume_recovery_code(conn, id, &recovery_hash(&code)),
         })
         .await?;
     if !accepted {
