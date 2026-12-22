@@ -369,6 +369,9 @@ impl Cohort {
     }
     pub fn enqueue(&self, r: &Request) -> std::result::Result<Ticket, Refused> {
         let id = u128::from_str_radix(&r.folder, 16).map_err(|_| Refused::Invalid)?;
+        if stopping() {
+            return Err(Refused::Closed);
+        }
         self.gate
             .lock()
             .map_err(|_| Refused::Closed)?
@@ -577,36 +580,54 @@ impl Cohort {
     }
 }
 
+static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Background work must not open homes again while they are being closed.
+pub(crate) fn stopping() -> bool {
+    STOPPING.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Finish the writes in flight and close every home. The epochs stay open and
 /// the next start verifies the disks before anyone may edit again.
 pub fn shutdown(mount: IntentMount) {
+    STOPPING.store(true, std::sync::atomic::Ordering::Release);
     let cohorts: Vec<_> = POOLS
         .lock()
         .map(|pools| pools.active.values().cloned().collect())
         .unwrap_or_default();
-    for c in &cohorts {
-        let drained = (0..50).any(|_| {
-            c.close_admission().unwrap_or(false) || {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                false
-            }
-        });
-        let pool = &c.revision.pool;
-        if !drained {
-            tracing::warn!(%pool, area = %c.area, "writes still running at shutdown");
+    // Outlasts a write that waits its full turn.
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut open = cohorts.clone();
+    loop {
+        open.retain(|c| !c.close_admission().unwrap_or(false));
+        if open.is_empty() || std::time::Instant::now() > limit {
+            break;
         }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    for c in &open {
+        tracing::warn!(pool = %c.revision.pool, area = %c.area, "writes still running at shutdown");
+    }
+    for c in &cohorts {
+        let pool = &c.revision.pool;
         if let Err(e) = super::super::readiness::stop_area_folders(pool, &c.area) {
             tracing::warn!(%pool, area = %c.area, %e, "shares not closed at shutdown");
         }
     }
-    // A scheduled task may still hold the store for a moment.
     let start = std::time::Instant::now();
-    while let Err(e) = super::super::parity::session::shutdown(mount.clone()) {
-        if start.elapsed() > std::time::Duration::from_secs(10) {
-            tracing::warn!(%e,"parity session close incomplete");
-            break;
+    loop {
+        let last = start.elapsed() > std::time::Duration::from_secs(45);
+        match super::super::parity::session::shutdown(mount.clone(), last) {
+            Err(e) if last => {
+                tracing::warn!(%e, "parity homes not closed, they need a check at the next start");
+            }
+            Err(_) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                continue;
+            }
+            Ok(()) => {}
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        break;
     }
 }
 

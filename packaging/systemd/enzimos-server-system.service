@@ -16,6 +16,9 @@ ExecStopPost=/usr/lib/enzimos-server/enzimos-server-system --stop-smart-workload
 StateDirectory=enzimos-server-system
 StateDirectoryMode=0700
 Restart=on-failure
+# A stop must not kill a disk probe or a mount that the service still waits
+# for: it would look like a fault in the disks.
+KillMode=mixed
 # Operations change disks, accounts and services, so the service keeps root's
 # reach; it accepts calls only from root and the API's account. It must not
 # get a mount namespace (PrivateTmp=, Protect*=): the pools and imports it

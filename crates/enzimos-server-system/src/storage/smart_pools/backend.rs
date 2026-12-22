@@ -3748,10 +3748,12 @@ impl Operation {
                                 id,
                                 ps,
                                 &next.members,
-                                next.writer_epoch_for(&ps.fs_uuid).is_some(),
                                 true,
                             )?
-                            .map(|ro| ro || super::activation::degraded(&next))
+                            .map(|ro| {
+                                ro || next.writer_epoch_for(&ps.fs_uuid).is_some()
+                                    || super::activation::degraded(&next)
+                            })
                         } else {
                             None
                         }

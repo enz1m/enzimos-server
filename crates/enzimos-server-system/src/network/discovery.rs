@@ -34,7 +34,6 @@ pub fn refresh(sharing: bool) -> Result<(), Refusal> {
         return Ok(());
     }
     *current = None;
-    run("network-failed", "systemctl", &["stop", "wsdd.service"])?;
     if std::path::Path::new(ENV).exists() {
         std::fs::remove_file(ENV).map_err(|e| bad(e.to_string()))?;
     }
@@ -43,8 +42,14 @@ pub fn refresh(sharing: bool) -> Result<(), Refusal> {
         std::fs::create_dir_all("/run/enzimos-server-system").map_err(|e| bad(e.to_string()))?;
         std::fs::write(ENV, format!("WSDD_PARAMS=-4 -i {dev}\n"))
             .map_err(|e| bad(e.to_string()))?;
-        run("network-failed", "systemctl", &["start", "wsdd.service"])?;
     }
+    // It starts after Samba, which may be waiting for this service to stop.
+    let verb = if links.is_empty() { "stop" } else { "restart" };
+    run(
+        "network-failed",
+        "systemctl",
+        &[verb, "--no-block", "wsdd.service"],
+    )?;
     *current = Some(links);
     Ok(())
 }

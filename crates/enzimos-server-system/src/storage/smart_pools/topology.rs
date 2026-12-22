@@ -1084,15 +1084,11 @@ impl Store {
             } else {
                 self.check_parity_admitted(pool, &set.home_id)
                     .and_then(|_| {
-                        let unclean = layout.writer_epoch_for(&set.fs_uuid).is_some()
-                            && super::writers::cohort::Cohort::lookup_home(pool, &set.fs_uuid)
-                                .is_none();
                         super::parity::session::activate(
                             &self.journal,
                             pool,
                             set,
                             &layout.members,
-                            unclean,
                             false,
                         )
                     })

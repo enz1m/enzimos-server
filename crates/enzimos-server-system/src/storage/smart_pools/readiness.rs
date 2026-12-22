@@ -702,7 +702,8 @@ impl Store {
         }
         let publish = || self.publish_home(revision, layout, f, users);
         if let Some(ps) = layout.parity_sets.iter().find(|p| p.fs_uuid == f.area) {
-            super::parity::session::validate(&self.journal, &revision.pool, ps, publish)
+            // A client that keeps a file open says nothing about the array.
+            super::parity::session::validate(&self.journal, &revision.pool, ps, || Ok(publish()))?
         } else {
             publish()
         }
@@ -1187,7 +1188,12 @@ pub fn refresh_shares(mount: super::IntentMount, enabled: &BTreeMap<String, Stri
     let pools = Store::open(mount.clone())?.enrolled_pools()?;
     let mut failure = None;
     for pool in &pools {
-        if let Err(e) = Store::open(mount.clone())?.refresh_pool_shares(pool, enabled) {
+        let mut store = Store::open(mount.clone())?;
+        require(
+            !super::writers::cohort::stopping(),
+            "the server is stopping",
+        )?;
+        if let Err(e) = store.refresh_pool_shares(pool, enabled) {
             failure = Some(e);
         }
     }

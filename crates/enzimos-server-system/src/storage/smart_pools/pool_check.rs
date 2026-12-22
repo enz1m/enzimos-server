@@ -13,7 +13,13 @@ const STORE_WAIT: Duration = Duration::from_secs(15 * 60);
 /// Runs what is due on every pool. Checks take hours and get their own
 /// threads, so other pools stay maintained.
 pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
-    let (due, result) = Store::open(mount.clone())?.maintenance(now)?;
+    let mut store = Store::open(mount.clone())?;
+    require(
+        !super::writers::cohort::stopping(),
+        "the server is stopping",
+    )?;
+    let (due, result) = store.maintenance(now)?;
+    drop(store);
     for pool in due {
         let review = hash(&encode(&(&pool, now))?);
         let mount = mount.clone();

@@ -168,6 +168,19 @@ impl State {
         withdraw(saved, result)
     }
 
+    fn close(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+        require(self.admitted(j, pool, set), "parity proof unavailable")?;
+        healthy(pool, set, false, false)?;
+        let (now, tiers) = (events(pool, set)?, span::all_extra_tier_events(pool, set)?);
+        require(
+            now == self.events && tiers == self.tier_events,
+            &format!("md events went from {:?} to {now:?}", self.events),
+        )?;
+        self.write(j, pool, set, true, false)?;
+        self.set = None;
+        Ok(())
+    }
+
     fn open(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
         if self.set.is_some() {
             return Ok(self.admitted(j, pool, set));
@@ -230,6 +243,9 @@ pub(in super::super) fn fence(j: &Journal, pool: &str, set: &ParitySet) -> Resul
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
     s.running = false;
+    if s.admitted.is_some() {
+        tracing::warn!(pool, home = %set.home_id, "parity saving stopped for a change or a repair");
+    }
     s.incident(j, pool, set)
 }
 
@@ -248,14 +264,13 @@ pub(in super::super) fn activate(
     pool: &str,
     set: &ParitySet,
     members: &[Member],
-    unclean: bool,
     cached: bool,
 ) -> Result<Option<bool>> {
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
     let live = s.admitted.is_some();
     let result: Result<bool> = (|| {
-        let eligible = s.open(j, pool, set)? && !unclean && set.state == ParitySetState::Ready;
+        let eligible = s.open(j, pool, set)? && set.state == ParitySetState::Ready;
         let ro = assemble_parity_set_ex(
             pool,
             set,
@@ -306,7 +321,10 @@ pub(in super::super) fn inspect<T>(
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
     let result = probe();
-    if result.is_err() && s.monitoring {
+    if let Err(e) = &result
+        && s.monitoring
+    {
+        tracing::warn!(pool, home = %set.home_id, %e, "parity saving stopped");
         s.incident(j, pool, set)?;
     }
     result
@@ -335,7 +353,12 @@ pub(in super::super) fn validate<T>(
         )?;
         check()
     })();
-    if result.as_ref().is_err_and(|e| !pending(e)) {
+    if let Err(e) = &result
+        && !pending(e)
+    {
+        if s.admitted.is_some() {
+            tracing::warn!(pool, home = %set.home_id, %e, "parity saving stopped");
+        }
         s.incident(j, pool, set)?;
     }
     result
@@ -648,36 +671,50 @@ pub(in super::super) fn watch(j: Option<&Journal>) -> Result<()> {
     result
 }
 
-pub(in super::super) fn shutdown(mount: IntentMount) -> Result<()> {
+/// Closes every home with a proof that nothing wrote to it afterwards, so that
+/// the next start needs no check. An error means that nothing was closed yet
+/// and trying again may help. The last try closes what it can.
+pub(in super::super) fn shutdown(mount: IntentMount, last: bool) -> Result<()> {
     // No home mutex is held here. Allow a short status read or withdrawal
     // to finish, then revalidate the pinned mount before closing sessions.
     let j = Journal::for_dispatch(mount)?;
+    let mut ready = Vec::new();
     for ((pool, _), h) in snapshot() {
-        let mut s = h.lock().map_err(unavailable)?;
-        let Some(set) = s.set.clone() else { continue };
-        if !s.admitted(&j, &pool, &set) {
-            if s.admitted.is_some() {
-                s.incident(&j, &pool, &set)?;
-            }
+        let s = h.lock().map_err(unavailable)?;
+        let Some(set) = s.set.clone().filter(|_| s.admitted.is_some()) else {
             continue;
-        }
-        let close = (|| {
+        };
+        let settled = (|| {
             super::super::readiness::withdraw_home(&pool, &set.fs_uuid)?;
+            // This writes the last data. The md headers have to be clean
+            // again before their counters say anything.
             freeze_mount_readonly(&pool, &set)?;
-            healthy(&pool, &set, false, false)?;
-            require(
-                events(&pool, &set)? == s.events
-                    && span::all_extra_tier_events(&pool, &set)? == s.tier_events,
-                "parity events changed before shutdown",
-            )?;
-            s.write(&j, &pool, &set, true, false)
+            events(&pool, &set)
+                .map(drop)
+                .or_else(|e| if pending(&e) { Err(e) } else { Ok(()) })
         })();
-        if let Err(e) = close {
-            s.incident(&j, &pool, &set)?;
-            return Err(e);
+        drop(s);
+        match settled {
+            Err(e) if last => {
+                tracing::warn!(pool, home = %set.home_id, %e, "parity home not closed, it needs a check at the next start");
+            }
+            settled => {
+                settled?;
+                ready.push((pool, set, h));
+            }
         }
-        s.set = None;
     }
+    for (pool, set, h) in ready {
+        let mut s = h.lock().map_err(unavailable)?;
+        if let Err(e) = s.close(&j, &pool, &set) {
+            tracing::warn!(pool, home = %set.home_id, %e, "parity home needs a check at the next start");
+            if let Err(e) = s.incident(&j, &pool, &set) {
+                tracing::warn!(pool, home = %set.home_id, %e, "parity incident not recorded");
+            }
+        }
+    }
+    // Nothing may open a closed home again before this process has ended.
+    std::mem::forget(j);
     Ok(())
 }
 

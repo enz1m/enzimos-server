@@ -498,7 +498,7 @@ fn pending() -> MutexGuard<'static, (Vec<PathBuf>, bool)> {
 fn configure_or_stop(state: &StateFiles) -> Result<Applied, Refusal> {
     configure(state).map_err(|e| {
         pending().1 = true;
-        let stopped = try_run("systemctl", &["stop", "smb.service"]).is_some();
+        let stopped = drive_samba(false).is_ok();
         tracing::error!(error = %e.1, stopped, "SMB configuration not applied");
         let then = if stopped {
             "SMB was stopped so that nobody keeps the old access. It starts again once the problem is fixed"
@@ -637,13 +637,15 @@ fn configure(state: &StateFiles) -> Result<Applied, Refusal> {
     }
     let discovery = crate::network::discovery::refresh(!shares.is_empty() || smart);
     if shares.is_empty() && !smart {
-        let _ = try_run("systemctl", &["disable", "--now", "smb.service"]);
+        let _ = try_run("systemctl", &["disable", "smb.service"]);
+        let _ = drive_samba(false);
     } else {
         run(
             "share-config-failed",
             "systemctl",
-            &["enable", "--now", "smb.service"],
+            &["enable", "smb.service"],
         )?;
+        drive_samba(true)?;
         let _ = try_run("smbcontrol", &["smbd", "reload-config"]);
     }
     // avahi-daemon reloads service files when they change. Replace the file
@@ -668,6 +670,28 @@ fn configure(state: &StateFiles) -> Result<Applied, Refusal> {
         shares,
         other: super::nfs::apply(&nfs_shares).and(discovery),
     })
+}
+
+/// This service starts after Samba and stops before it. Once this service is
+/// stopping, systemd holds changes to Samba back until it is gone, so waiting
+/// for them would never end.
+fn drive_samba(on: bool) -> Result<(), Refusal> {
+    const UNIT: &str = "smb.service";
+    let systemctl = |args: &[&str]| run("share-config-failed", "systemctl", args);
+    systemctl(&[if on { "start" } else { "stop" }, "--no-block", UNIT])?;
+    for _ in 0..600 {
+        let state = systemctl(&["show", "--property=ActiveState", "--value", UNIT])?;
+        match (state.trim(), on) {
+            ("active", true) | ("inactive" | "failed", false) => return Ok(()),
+            ("failed", true) => break,
+            _ if super::smart_pools::writers::cohort::stopping() => break,
+            _ => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+    Err(Refusal(
+        "share-config-failed",
+        "File sharing could not be started or stopped. Try again.".into(),
+    ))
 }
 
 /// Disconnects open SMB connections to shares their user may no longer open,

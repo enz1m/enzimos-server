@@ -1347,8 +1347,6 @@ impl Store {
                     tracing::warn!(pool, home = %set.home_id, %e, "parity set blocked by admission fence");
                     continue;
                 }
-                let unclean = layout.writer_epoch_for(&set.fs_uuid).is_some()
-                    && super::writers::cohort::Cohort::lookup_home(pool, &set.fs_uuid).is_none();
                 let cached = layout
                     .cache_attachments
                     .iter()
@@ -1358,7 +1356,6 @@ impl Store {
                     pool,
                     set,
                     &layout.members,
-                    unclean,
                     cached,
                 )? {
                     parity_ro_homes.insert(set.home_id.clone(), ro);
