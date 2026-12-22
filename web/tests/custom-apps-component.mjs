@@ -15,7 +15,7 @@ try {
   const entry = path.join(outDir, "entry.js");
   fs.writeFileSync(
     entry,
-    `export { mount, unmount, flushSync } from "svelte";\nexport { default as CustomApps } from ${JSON.stringify(path.join(root, "src/pages/apps/CustomApps.svelte"))};\n`
+    `export { mount, unmount, flushSync } from "svelte";\nexport { default as CustomApps } from ${JSON.stringify(path.join(root, "src/pages/apps/CustomApps.svelte"))};\nexport { default as CustomDetail } from ${JSON.stringify(path.join(root, "src/pages/apps/CustomDetail.svelte"))};\n`
   );
   await build({
     configFile: false,
@@ -156,12 +156,7 @@ try {
           text: async () => JSON.stringify(ok),
         };
       }
-      const list = String(_url).endsWith("/apps/usage") ? [] : {
-        apps: [sampleApp, { ...sampleApp, id: "c124", previousDefinition: false, state: { code: "stopped" } }],
-        pools: ["tank"],
-        shares: ["media"],
-        enabled: true,
-      };
+      const list = [];
       return {
         ok: true,
         status: 200,
@@ -176,10 +171,12 @@ try {
   }
 
   const mod = await import(pathToFileURL(path.join(outDir, "dist/bundle.mjs")).href);
-  const { mount, unmount, flushSync, CustomApps } = mod;
+  const { mount, unmount, flushSync, CustomApps, CustomDetail } = mod;
   const target = win.document.createElement("div");
   win.document.body.appendChild(target);
-  const app = mount(CustomApps, { target });
+  const inventory = { apps: [sampleApp], pools: ["tank"], shares: ["media"], enabled: true };
+  const open = (task) => mount(CustomApps, { target, props: { inventory, task, onclose: () => {} } });
+  let app = open({ kind: "add" });
   await new Promise((r) => setTimeout(r, 20));
   flushSync();
 
@@ -206,13 +203,22 @@ try {
     flushSync();
   };
 
-  // A running app opens. A stopped one says why it can't.
-  const openLinks = () => [...target.querySelectorAll(".open-link")].map((e) => [e.tagName, e.title]);
-  assert.deepEqual(openLinks(), [["A", ""], ["SPAN", "The app isn't running."]]);
+  // Only a running app can be opened.
+  const facts = (state) => {
+    const at = win.document.createElement("div");
+    const view = mount(CustomDetail, {
+      target: at,
+      props: { app: { ...sampleApp, state }, homes: [], part: "facts", onreview() {}, onreplace() {}, onlogs() {} },
+    });
+    flushSync();
+    const link = at.querySelector("a")?.getAttribute("href");
+    unmount(view);
+    return link;
+  };
+  assert.ok(facts({ code: "running" }));
+  assert.equal(facts({ code: "stopped" }), undefined);
 
   // Import the example via the UI with a custom data quota.
-  button("Paste from README").click();
-  flushSync();
   setVal(inputByLabel("Data limit (GiB)"), "42");
   button("Use example").click();
   flushSync();
@@ -276,10 +282,9 @@ try {
     "Changing back to default registry must clear derived registry list"
   );
 
-  // Return to list mode and test rollback confirmation for a retained folder.
-  button("Cancel").click();
-  flushSync();
-  button("Go back to the previous version").click();
+  // Test rollback confirmation for a retained folder.
+  unmount(app);
+  app = open({ kind: "review", app: sampleApp, prior: true });
   await new Promise((r) => setTimeout(r, 20));
   flushSync();
   assert.equal(reviewRequests.length, 1);
@@ -288,7 +293,7 @@ try {
   assert.equal("secrets" in reviewRequests[0], false);
   assert.ok(
     target.textContent.includes("Use the data that is still there from before: uploads"),
-    "Rollback refusal must offer retained-folder confirmation on the app card"
+    "Rollback refusal must offer retained-folder confirmation"
   );
   const rbCheckbox = inputByLabel("Use the data that is still there from before");
   rbCheckbox.checked = true;

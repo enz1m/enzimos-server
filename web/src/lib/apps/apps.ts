@@ -1,11 +1,10 @@
 import type { AppDetails } from "../api/generated/AppDetails";
 import type { AppStorage } from "../api/generated/AppStorage";
 import type { CatalogueApp } from "../api/generated/CatalogueApp";
-import type { InstalledApp } from "../api/generated/InstalledApp";
 import type { Share } from "../api/generated/Share";
 import type { HistorySample } from "../api/client";
 
-export type InstalledFilter = "all" | "running" | "updates" | "issues";
+export type InstalledFilter = "all" | "running" | "updates" | "issues" | "custom";
 
 export interface EnvRow {
   key: string;
@@ -536,16 +535,17 @@ const FORBIDDEN_ENV = new Set([
 ]);
 const ENV_KEY_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
-export function filterInstalled(
-  installed: InstalledApp[],
+export function filterInstalled<T extends { id: string; name: string; version: string; dataset: string; tone: string; update: boolean; custom?: unknown }>(
+  installed: T[],
   query: string,
   filter: InstalledFilter,
-): InstalledApp[] {
+): T[] {
   const q = query.trim().toLowerCase();
   return installed.filter((app) => {
-    if (filter === "running" && app.status !== "running") return false;
+    if (filter === "running" && app.tone !== "success") return false;
     if (filter === "updates" && !app.update) return false;
-    if (filter === "issues" && app.status !== "unhealthy") return false;
+    if (filter === "issues" && app.tone !== "error") return false;
+    if (filter === "custom" && !app.custom) return false;
     if (!q) return true;
     return `${app.name} ${app.id} ${app.version} ${app.dataset}`.toLowerCase().includes(q);
   });

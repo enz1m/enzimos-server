@@ -2,11 +2,12 @@
   import { untrack } from "svelte";
   import ContainerTools from "./ContainerTools.svelte";
   import { usage, totals } from "./usage";
-  import WorkloadHomes, { type Home } from "../../lib/storage/WorkloadHomes.svelte";
+  import WorkloadHomes, { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import Backups from "./Backups.svelte";
   import AdvancedDockerSettings from "./AdvancedDockerSettings.svelte";
-  import type { Stack } from "./import";
   import CustomApps from "./CustomApps.svelte";
+  import CustomDetail from "./CustomDetail.svelte";
+  import { mainImage, pages, publisher, send, stateTone, type CustomApp, type Inventory, type Task } from "./custom";
   import { api, screenshotUrl, type HistoryReply } from "../../lib/api/client";
   import type { AppDetails } from "../../lib/api/generated/AppDetails";
   import type { AppsOverview } from "../../lib/api/generated/AppsOverview";
@@ -85,8 +86,62 @@
   } = $props();
 
   let homes = $state<Home[]>([]);
-  let recovered = $state<{ stack: Stack; secrets: Record<string, Record<string, string>> }>();
-  let subview = $state<"list" | "backups" | "custom">("list");
+  let subview = $state<"list" | "backups">("list");
+
+  // Apps people added themselves, shown in the same list.
+  let inventory = $state<Inventory>();
+  let customError = $state(false);
+  let task = $state.raw<Task>();
+  async function refreshCustom() {
+    try {
+      inventory = await send<Inventory>("list");
+      customError = false;
+    } catch {
+      customError = true;
+    }
+  }
+  $effect(() => {
+    if (mode !== "installed") return;
+    void untrack(refreshCustom);
+    const timer = setInterval(() => { if (!document.hidden) void refreshCustom(); }, 5000);
+    return () => clearInterval(timer);
+  });
+  function startTask(next: Task) {
+    subview = "list";
+    task = next;
+    mobileDetailOpen = true;
+  }
+  async function endTask(id?: string) {
+    if (!id) {
+      if (task?.kind === "add") mobileDetailOpen = false;
+      task = undefined;
+      return;
+    }
+    task = undefined;
+    await refreshCustom();
+    selectApp(id);
+  }
+  let stopOpen = $state(false);
+  let removeCustomOpen = $state(false);
+  let keepCustomData = $state(true);
+  let changing = $state(false);
+  let changeError = $state("");
+  async function changeCustom(action: "stop" | "remove") {
+    if (!customApp || changing) return;
+    const { id, revision, plan } = customApp;
+    changing = true;
+    changeError = "";
+    try {
+      await send(action, { id, revision, delete_data: action === "remove" && !keepCustomData });
+      stopOpen = removeCustomOpen = false;
+      showToast("success", t(action === "stop" ? "apps-stop-done" : "apps-removed", { name: plan.stack.name }));
+    } catch (e) {
+      changeError = describe(e);
+    } finally {
+      changing = false;
+      await refreshCustom();
+    }
+  }
   let backgroundInstalls = $state<Record<string, string>>({});
   $effect(() => {
     const tracked = Object.entries(backgroundInstalls);
@@ -116,7 +171,10 @@
     return () => clearInterval(timer);
   });
   $effect(() => {
-    if (resetTick > 0) subview = "list";
+    if (resetTick > 0) {
+      subview = "list";
+      task = undefined;
+    }
   });
   $effect(() => {
     void mode;
@@ -190,27 +248,56 @@
   // Installed workspace state (V1 Clean Tabbed Inspector)
   let installedQuery = $state("");
   let installedFilter = $state<InstalledFilter>("all");
-  const filteredInstalled = $derived(filterInstalled(apps.installed, installedQuery, installedFilter));
-  let selectedId = $state<string | null>(untrack(() => manageId ?? apps.installed[0]?.id ?? null));
+  const statusTone = { running: "success", installing: "accent", starting: "accent", unhealthy: "error", stopped: "neutral" } as const;
+  const entries = $derived(
+    [
+      ...apps.installed.map((app) => ({
+        id: app.id,
+        name: app.name,
+        version: app.version,
+        dataset: app.dataset,
+        hasIcon: app.hasIcon,
+        tone: statusTone[app.status as keyof typeof statusTone] ?? ("neutral" as const),
+        status: t(`apps-status-${app.status}`),
+        update: Boolean(app.update),
+        custom: undefined as CustomApp | undefined,
+      })),
+      ...(inventory?.apps ?? []).map((app) => ({
+        id: app.id,
+        name: app.plan.stack.name,
+        version: mainImage(app).reference,
+        dataset: app.plan.stack.pool,
+        hasIcon: false,
+        tone: stateTone(app.state),
+        status: t("ui-custom-state-" + app.state.code),
+        update: false,
+        custom: app,
+      })),
+    ].sort((a, b) => a.name.localeCompare(b.name)),
+  );
+  const filteredInstalled = $derived(filterInstalled(entries, installedQuery, installedFilter));
+  let selectedId = $state<string | null>(untrack(() => manageId ?? entries[0]?.id ?? null));
   const focusId = $derived(filteredInstalled.find((a) => a.id === selectedId)?.id ?? filteredInstalled[0]?.id);
   let mobileDetailOpen = $state(untrack(() => Boolean(manageId)));
   let activeTab = $state<"overview" | "logs" | "settings" | "backups">("overview");
 
   $effect(() => {
-    if (manageId && apps.installed.some((a) => a.id === manageId)) {
+    if (manageId && entries.some((a) => a.id === manageId)) {
       selectedId = manageId;
       mobileDetailOpen = true;
-    } else if (!selectedId || !apps.installed.some((a) => a.id === selectedId)) {
-      selectedId = apps.installed[0]?.id ?? null;
+    } else if (!selectedId || !entries.some((a) => a.id === selectedId)) {
+      selectedId = entries[0]?.id ?? null;
       if (!selectedId) mobileDetailOpen = false;
     }
   });
 
   const selected = $derived(apps.installed.find((a) => a.id === selectedId) ?? null);
-  const statusTone = { running: "success", installing: "accent", starting: "accent", unhealthy: "error", stopped: "neutral" } as const;
+  const customApp = $derived(inventory?.apps.find((a) => a.id === selectedId) ?? null);
+  const customPages = $derived(customApp?.state.code === "running" ? pages(customApp.plan.stack) : []);
 
   function selectApp(id: string) {
     subview = "list";
+    task = undefined;
     selectedId = id;
     mobileDetailOpen = true;
     activeTab = "overview";
@@ -313,7 +400,7 @@
   let movePool = $state("");
   let moveOpen = $state(false);
 
-  const selectedPool = $derived(selected ? selected.dataset.split("/")[0] ?? "" : "");
+  const selectedPool = $derived(selected ? selected.dataset.split("/")[0] ?? "" : customApp?.plan.stack.pool ?? "");
   const moveTargets = $derived(targets.filter((target) => target.name !== selectedPool));
   const updatePolicyOptions = $derived([
     { value: "off", label: t("apps-auto-updates-off") },
@@ -591,13 +678,217 @@
     }
   });
 
-  const liveCounts = $derived({
-    all: apps.installed.length,
-    running: apps.installed.filter((a) => a.status === "running").length,
-    updates: apps.installed.filter((a) => Boolean(a.update)).length,
-    issues: filterInstalled(apps.installed, "", "issues").length,
-  });
+  const filters = $derived(
+    [
+      { id: "all", key: "vms-filter-all" },
+      { id: "running", key: "vms-filter-running" },
+      { id: "updates", key: "apps-filter-updates" },
+      { id: "issues", key: "apps-filter-issues" },
+      { id: "custom", key: "apps-filter-custom" },
+    ]
+      .map(({ id, key }) => ({ id: id as InstalledFilter, key, count: filterInstalled(entries, "", id as InstalledFilter).length }))
+      .filter(({ id, count }) => count > 0 || id === "all" || id === "running" || id === installedFilter),
+  );
 </script>
+
+{#snippet tabBar()}
+  <div class="tab-bar" role="tablist" aria-label={t("apps-details-label")}>
+    {#each [
+      { id: "overview", label: t("vm-tab-overview") },
+      { id: "logs", label: t("apps-logs") },
+      { id: "settings", label: t("apps-settings") },
+      { id: "backups", label: t("app-backups") },
+    ] as tab (tab.id)}
+      <button
+        type="button"
+        role="tab"
+        class="tab-btn"
+        class:active={activeTab === tab.id}
+        aria-selected={activeTab === tab.id}
+        onclick={() => (activeTab = tab.id as "overview" | "logs" | "settings" | "backups")}
+      >
+        {tab.label}
+      </button>
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet usageSection(stopped: boolean)}
+  <div class="inspector-section">
+    <div class="section-head">
+      <h3>{t("apps-usage")}</h3>
+      <div class="window-pills" role="group" aria-label={t("overview-range-label")}>
+        {#each ["24h", "7d", "30d"] as w (w)}
+          <button
+            type="button"
+            class="win-pill"
+            class:active={historyWindow === w}
+            aria-pressed={historyWindow === w}
+            onclick={() => (historyWindow = w as "24h" | "7d" | "30d")}
+          >
+            {w}
+          </button>
+        {/each}
+      </div>
+    </div>
+    {#if historyError}
+      <p class="meta">{historyError}</p>
+    {:else}
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <div class="metric-top">
+            <span class="metric-label"><Icon name="cpu" size={16} /> {t("vm-stat-cpu")}</span>
+            <strong class="metric-value">
+              {stopped
+                ? "—"
+                : activeSeries?.latestCpu !== null && activeSeries?.latestCpu !== undefined
+                  ? `${activeSeries.latestCpu.toFixed(1)}%`
+                  : historyLoading
+                    ? "…"
+                    : "—"}
+            </strong>
+          </div>
+          <div class="metric-spark">
+            {#if activeSeries && activeSeries.cpu.length > 1}
+              <Sparkline values={activeSeries.cpu} max={Math.max(100, activeSeries.peakCpu ?? 100)} label={t("apps-usage-history", { name: t("vm-stat-cpu") })} />
+            {:else}
+              <span class="spark-empty">{historyLoading ? t("loading") : t("apps-usage-empty")}</span>
+            {/if}
+          </div>
+          <div class="metric-foot">
+            <span>{historyWindow}</span>
+            {#if activeSeries?.peakCpu !== null && activeSeries?.peakCpu !== undefined}
+              <span>{t("vm-stat-peak", { value: `${activeSeries.peakCpu.toFixed(1)}%` })}</span>
+            {/if}
+          </div>
+        </div>
+
+        <div class="metric-card">
+          <div class="metric-top">
+            <span class="metric-label"><Icon name="memory-stick" size={16} /> {t("overview-tab-memory")}</span>
+            <strong class="metric-value">
+              {stopped
+                ? "—"
+                : activeSeries?.latestRam !== null && activeSeries?.latestRam !== undefined
+                  ? binaryBytes(activeSeries.latestRam)
+                  : historyLoading
+                    ? "…"
+                    : "—"}
+            </strong>
+          </div>
+          <div class="metric-spark">
+            {#if activeSeries && activeSeries.ram.length > 1}
+              <Sparkline
+                values={activeSeries.ram}
+                max={Math.max(activeSeries.ramLimit ?? 0, activeSeries.peakRam ?? 1, 1)}
+                label={t("apps-usage-history", { name: t("overview-tab-memory") })}
+              />
+            {:else}
+              <span class="spark-empty">{historyLoading ? t("loading") : t("apps-usage-empty")}</span>
+            {/if}
+          </div>
+          <div class="metric-foot">
+            <span>{activeSeries?.ramLimit ? t("apps-usage-limit", { size: binaryBytes(activeSeries.ramLimit) }) : historyWindow}</span>
+            {#if activeSeries?.peakRam !== null && activeSeries?.peakRam !== undefined}
+              <span>{t("vm-stat-peak", { value: binaryBytes(activeSeries.peakRam) })}</span>
+            {/if}
+          </div>
+        </div>
+
+        <div class="metric-card">
+          <div class="metric-top">
+            <span class="metric-label"><Icon name="network" size={16} /> {t("stat-network")}</span>
+            <strong class="metric-value">
+              {stopped
+                ? "—"
+                : activeSeries?.latestNet !== null && activeSeries?.latestNet !== undefined
+                  ? bytes(activeSeries.latestNet)
+                  : historyLoading
+                    ? "…"
+                    : "—"}
+            </strong>
+          </div>
+          <div class="metric-spark">
+            {#if activeSeries && activeSeries.net.length > 1}
+              <Sparkline values={activeSeries.net} max={Math.max(activeSeries.peakNet ?? 1, 1)} label={t("apps-usage-history", { name: t("stat-network") })} />
+            {:else}
+              <span class="spark-empty">{historyLoading ? t("loading") : t("apps-usage-empty")}</span>
+            {/if}
+          </div>
+          <div class="metric-foot">
+            <span>{t("apps-usage-network")}</span>
+            {#if activeSeries?.peakNet !== null && activeSeries?.peakNet !== undefined}
+              <span>{t("vm-stat-peak", { value: bytes(activeSeries.peakNet) })}</span>
+            {/if}
+          </div>
+        </div>
+
+        <div class="metric-card">
+          <div class="metric-top">
+            <span class="metric-label"><Icon name="hard-drive" size={16} /> {t("overview-tab-disk")}</span>
+            <strong class="metric-value">
+              {activeSeries?.latestDisk !== null && activeSeries?.latestDisk !== undefined
+                ? bytes(activeSeries.latestDisk)
+                : historyLoading
+                  ? "…"
+                  : "—"}
+            </strong>
+          </div>
+          <div class="metric-spark">
+            {#if activeSeries && activeSeries.disk.length > 1}
+              <Sparkline values={activeSeries.disk} max={Math.max(activeSeries.peakDisk ?? 1, 1)} label={t("apps-usage-history", { name: t("overview-tab-disk") })} />
+            {:else}
+              <span class="spark-empty">{historyLoading ? t("loading") : t("apps-usage-empty")}</span>
+            {/if}
+          </div>
+          <div class="metric-foot">
+            <span>{t("apps-usage-disk")}</span>
+            {#if activeSeries?.peakDisk !== null && activeSeries?.peakDisk !== undefined}
+              <span>{t("vm-stat-peak", { value: bytes(activeSeries.peakDisk) })}</span>
+            {/if}
+          </div>
+        </div>
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet logsSection(id: string)}
+  <div class="inspector-section">
+    <div class="section-head">
+      <h3>{t("apps-logs")}</h3>
+      <Button icon="refresh-cw" onclick={() => refreshLogs(id)} disabled={logsLoading}>{t("vm-logs-refresh")}</Button>
+    </div>
+    <pre class="logs" bind:this={logsBox}>{logsLoading && !logsText ? t("loading") : logsText}</pre>
+  </div>
+{/snippet}
+
+{#snippet backupsSection(source: string)}
+  {#key source}
+    <Backups
+      {source}
+      {homes}
+      catalogue={apps.catalogue}
+      {onnavigate}
+      {onchanged}
+      onreview={(recovered) => startTask({ kind: "add", recovered })}
+    />
+  {/key}
+{/snippet}
+
+{#snippet customPart(part: "problem" | "facts" | "settings")}
+  {#if customApp}
+    {@const app = customApp}
+    <CustomDetail
+      {app}
+      {homes}
+      {part}
+      onreview={(change) => startTask({ kind: "review", app, ...change })}
+      onreplace={() => startTask({ kind: "replace", app })}
+      onlogs={() => (activeTab = "logs")}
+    />
+  {/if}
+{/snippet}
 
 {#if mode === "store"}
   <PageHeader title={t("apps-store")} description={t("apps-store-description")}>
@@ -712,20 +1003,13 @@
         <Button icon="chevron-left" onclick={() => (subview = "list")}>{t("apps-back")}</Button>
       </div>
       <WorkloadHomes onchange={(next) => (homes = next)} />
-      {#if subview === "backups"}
         <Backups
           {homes}
           catalogue={apps.catalogue}
           {onnavigate}
           {onchanged}
-          onreview={(definition) => {
-            recovered = definition;
-            subview = "custom";
-          }}
+          onreview={(recovered) => startTask({ kind: "add", recovered })}
         />
-      {:else}
-        <CustomApps {homes} {recovered} onconsume={() => (recovered = undefined)} />
-      {/if}
     </div>
   {:else}
     <div class="split-workspace" class:mobile-detail={mobileDetailOpen}>
@@ -734,32 +1018,29 @@
           <div class="master-title-row">
             <div>
               <h1 class="workspace-title">{t("apps-title")}</h1>
-              <p class="workspace-sub">{t("apps-installed-count", { count: apps.installed.length })}</p>
+              <p class="workspace-sub">{inventory?.apps.length
+                ? t("apps-installed-count-custom", { count: entries.length, custom: inventory.apps.length })
+                : t("apps-installed-count", { count: entries.length })}</p>
             </div>
             <Button variant="primary" icon="sparkles" onclick={() => onnavigate?.("app-store")}>
               {t("apps-store")}
             </Button>
           </div>
           <div class="master-links">
-            <button type="button" class="link-pill" onclick={() => (subview = "backups")}>{t("app-backups")}</button>
-            <button type="button" class="link-pill" onclick={() => (subview = "custom")}>{t("ops-custom")}</button>
+            <Button icon="plus" disabled={!inventory} onclick={() => startTask({ kind: "add" })}>{t("ui-custom-apps-add-container")}</Button>
+            <Button icon="archive" onclick={() => { task = undefined; subview = "backups"; }}>{t("app-backups")}</Button>
           </div>
           <SearchField bind:value={installedQuery} placeholder={t("apps-filter")} />
           <div class="filter-pills" role="group" aria-label={t("apps-filter-status")}>
-            {#each [
-              { id: "all", label: t("vms-filter-all", { count: liveCounts.all }) },
-              { id: "running", label: t("vms-filter-running", { count: liveCounts.running }) },
-              { id: "updates", label: t("apps-filter-updates", { count: liveCounts.updates }) },
-              { id: "issues", label: t("apps-filter-issues", { count: liveCounts.issues }) },
-            ] as pill (pill.id)}
+            {#each filters as pill (pill.id)}
               <button
                 type="button"
                 class="filter-pill"
                 class:active={installedFilter === pill.id}
                 aria-pressed={installedFilter === pill.id}
-                onclick={() => (installedFilter = pill.id as InstalledFilter)}
+                onclick={() => (installedFilter = pill.id)}
               >
-                {pill.label}
+                {t(pill.key, { count: pill.count })}
               </button>
             {/each}
           </div>
@@ -803,7 +1084,18 @@
             </div>
           {/if}
 
-          {#if apps.installed.length === 0 && coming.length === 0}
+          {#if customError}
+            <div class="custom-error" role="alert">
+              <Icon name="triangle-alert" size={16} />
+              <div>
+                <strong>{t("custom-app-list-failed")}</strong>
+                <span>{t("custom-app-list-failed-hint")}</span>
+                <Button onclick={refreshCustom}>{t("startup-retry")}</Button>
+              </div>
+            </div>
+          {/if}
+
+          {#if entries.length === 0 && coming.length === 0}
             <div class="empty-rail">
               <Icon name="package" size={28} />
               <p class="empty-title">{t("apps-none-installed")}</p>
@@ -825,8 +1117,8 @@
               onkeydown={handleListKeydown}
             >
               {#each filteredInstalled as app (app.id)}
-                {@const isSelected = app.id === selectedId}
-                {@const liveUsage = app.status === "stopped" ? "" : totals($usage, app.id)}
+                {@const isSelected = !task && app.id === selectedId}
+                {@const liveUsage = app.tone === "neutral" ? "" : totals($usage, app.id)}
                 <button
                   type="button"
                   role="option"
@@ -840,16 +1132,16 @@
                   <div class="row-copy">
                     <div class="row-top">
                       <span class="row-name">{app.name}</span>
-                      <span class="status-dot status-{app.status}" aria-hidden="true"></span>
+                      <span class="status-dot dot-{app.tone}" aria-hidden="true"></span>
                     </div>
                     <span class="row-meta">
                       {[shownVersion(app.version), liveUsage].filter(Boolean).join(" · ")}
                     </span>
                     <div class="row-badges">
-                      <Badge tone={statusTone[app.status as keyof typeof statusTone] ?? "neutral"}>
-                        {t(`apps-status-${app.status}`)}
-                      </Badge>
+                      <Badge tone={app.tone}>{app.status}</Badge>
                       {#if app.update}<Badge tone="accent">{t("apps-badge-update")}</Badge>{/if}
+                      {#if app.custom}<Badge>{t("ui-custom-apps-custom-supplied-by-you")}</Badge>{/if}
+                      {#if app.custom?.plan.full}<Badge tone="warning">{t("custom-app-full")}</Badge>{/if}
                     </div>
                   </div>
                 </button>
@@ -860,7 +1152,60 @@
       </aside>
 
       <section class="detail-pane" aria-label={t("apps-details-label")}>
-        {#if selected}
+        {#if task && inventory}
+          {#key task}<CustomApps {homes} {inventory} {task} onclose={endTask} />{/key}
+        {:else if customApp}
+          {@const app = customApp}
+          <div class="mobile-back">
+            <Button icon="chevron-left" onclick={() => (mobileDetailOpen = false)}>{t("overview-apps-all")}</Button>
+          </div>
+
+          <WorkloadHomes pausedPool={selectedPool} onchange={(next) => (homes = next)} />
+          <header class="detail-header">
+            <div class="detail-identity">
+              <AppTile id={app.id} name={app.plan.stack.name} size={48} />
+              <div class="detail-heading">
+                <div class="detail-title-row">
+                  <h2>{app.plan.stack.name}</h2>
+                  <Badge tone={stateTone(app.state)}>{t("ui-custom-state-" + app.state.code)}</Badge>
+                  <Badge>{t("ui-custom-apps-custom-supplied-by-you")}</Badge>
+                  {#if app.plan.full}<Badge tone="warning">{t("custom-app-full")}</Badge>{/if}
+                </div>
+                <p class="meta">{[labelled(mainImage(app).reference), publisher(mainImage(app))].filter(Boolean).join(" · ")}</p>
+              </div>
+            </div>
+            <div class="detail-actions">
+              {#if customPages.length}
+                <Button variant="primary" icon="external-link" onclick={() => window.open(customPages[0].url, "_blank", "noopener,noreferrer")}>
+                  {t("apps-open")}
+                </Button>
+              {/if}
+              {#if app.desired}
+                <Button icon="power" onclick={() => { changeError = ""; stopOpen = true; }}>{t("apps-stop")}</Button>
+              {:else}
+                <Button icon="play" onclick={() => startTask({ kind: "review", app })}>{t("apps-start")}</Button>
+              {/if}
+              <Button variant="destructive" icon="trash-2" onclick={() => { changeError = ""; keepCustomData = true; removeCustomOpen = true; }}>
+                {t("apps-remove")}
+              </Button>
+            </div>
+          </header>
+          {@render customPart("problem")}
+          {@render tabBar()}
+          <div class="detail-body">
+            {#if activeTab === "overview"}
+              {#if app.state.code === "running"}{@render usageSection(false)}{/if}
+              {@render customPart("facts")}
+            {:else if activeTab === "logs"}
+              {@render logsSection(app.id)}
+              {#if app.state.code === "running"}<ContainerTools id={app.id} />{/if}
+            {:else if activeTab === "settings"}
+              {@render customPart("settings")}
+            {:else}
+              {@render backupsSection("custom:" + app.id)}
+            {/if}
+          </div>
+        {:else if selected}
           <div class="mobile-back">
             <Button icon="chevron-left" onclick={() => (mobileDetailOpen = false)}>{t("overview-apps-all")}</Button>
           </div>
@@ -921,166 +1266,11 @@
             </div>
           {/if}
 
-          <div class="tab-bar" role="tablist" aria-label={t("apps-details-label")}>
-            {#each [
-              { id: "overview", label: t("vm-tab-overview") },
-              { id: "logs", label: t("apps-logs") },
-              { id: "settings", label: t("apps-settings") },
-              { id: "backups", label: t("app-backups") },
-            ] as tab (tab.id)}
-              <button
-                type="button"
-                role="tab"
-                class="tab-btn"
-                class:active={activeTab === tab.id}
-                aria-selected={activeTab === tab.id}
-                onclick={() => (activeTab = tab.id as "overview" | "logs" | "settings" | "backups")}
-              >
-                {tab.label}
-              </button>
-            {/each}
-          </div>
+          {@render tabBar()}
 
           <div class="detail-body">
             {#if activeTab === "overview"}
-              <!-- Resource usage sparklines backed by B29 /api/v1/history -->
-              <div class="inspector-section">
-                <div class="section-head">
-                  <h3>{t("apps-usage")}</h3>
-                  <div class="window-pills" role="group" aria-label={t("overview-range-label")}>
-                    {#each ["24h", "7d", "30d"] as w (w)}
-                      <button
-                        type="button"
-                        class="win-pill"
-                        class:active={historyWindow === w}
-                        aria-pressed={historyWindow === w}
-                        onclick={() => (historyWindow = w as "24h" | "7d" | "30d")}
-                      >
-                        {w}
-                      </button>
-                    {/each}
-                  </div>
-                </div>
-                {#if historyError}
-                  <p class="meta">{historyError}</p>
-                {:else}
-                  <div class="metrics-grid">
-                    <div class="metric-card">
-                      <div class="metric-top">
-                        <span class="metric-label"><Icon name="cpu" size={16} /> {t("vm-stat-cpu")}</span>
-                        <strong class="metric-value">
-                          {selected.status === "stopped"
-                            ? "—"
-                            : activeSeries?.latestCpu !== null && activeSeries?.latestCpu !== undefined
-                              ? `${activeSeries.latestCpu.toFixed(1)}%`
-                              : historyLoading
-                                ? "…"
-                                : "—"}
-                        </strong>
-                      </div>
-                      <div class="metric-spark">
-                        {#if activeSeries && activeSeries.cpu.length > 1}
-                          <Sparkline values={activeSeries.cpu} max={Math.max(100, activeSeries.peakCpu ?? 100)} label={t("apps-usage-history", { name: t("vm-stat-cpu") })} />
-                        {:else}
-                          <span class="spark-empty">{historyLoading ? t("loading") : t("apps-usage-empty")}</span>
-                        {/if}
-                      </div>
-                      <div class="metric-foot">
-                        <span>{historyWindow}</span>
-                        {#if activeSeries?.peakCpu !== null && activeSeries?.peakCpu !== undefined}
-                          <span>{t("vm-stat-peak", { value: `${activeSeries.peakCpu.toFixed(1)}%` })}</span>
-                        {/if}
-                      </div>
-                    </div>
-
-                    <div class="metric-card">
-                      <div class="metric-top">
-                        <span class="metric-label"><Icon name="memory-stick" size={16} /> {t("overview-tab-memory")}</span>
-                        <strong class="metric-value">
-                          {selected.status === "stopped"
-                            ? "—"
-                            : activeSeries?.latestRam !== null && activeSeries?.latestRam !== undefined
-                              ? binaryBytes(activeSeries.latestRam)
-                              : historyLoading
-                                ? "…"
-                                : "—"}
-                        </strong>
-                      </div>
-                      <div class="metric-spark">
-                        {#if activeSeries && activeSeries.ram.length > 1}
-                          <Sparkline
-                            values={activeSeries.ram}
-                            max={Math.max(activeSeries.ramLimit ?? 0, activeSeries.peakRam ?? 1, 1)}
-                            label={t("apps-usage-history", { name: t("overview-tab-memory") })}
-                          />
-                        {:else}
-                          <span class="spark-empty">{historyLoading ? t("loading") : t("apps-usage-empty")}</span>
-                        {/if}
-                      </div>
-                      <div class="metric-foot">
-                        <span>{activeSeries?.ramLimit ? t("apps-usage-limit", { size: binaryBytes(activeSeries.ramLimit) }) : historyWindow}</span>
-                        {#if activeSeries?.peakRam !== null && activeSeries?.peakRam !== undefined}
-                          <span>{t("vm-stat-peak", { value: binaryBytes(activeSeries.peakRam) })}</span>
-                        {/if}
-                      </div>
-                    </div>
-
-                    <div class="metric-card">
-                      <div class="metric-top">
-                        <span class="metric-label"><Icon name="network" size={16} /> {t("stat-network")}</span>
-                        <strong class="metric-value">
-                          {selected.status === "stopped"
-                            ? "—"
-                            : activeSeries?.latestNet !== null && activeSeries?.latestNet !== undefined
-                              ? bytes(activeSeries.latestNet)
-                              : historyLoading
-                                ? "…"
-                                : "—"}
-                        </strong>
-                      </div>
-                      <div class="metric-spark">
-                        {#if activeSeries && activeSeries.net.length > 1}
-                          <Sparkline values={activeSeries.net} max={Math.max(activeSeries.peakNet ?? 1, 1)} label={t("apps-usage-history", { name: t("stat-network") })} />
-                        {:else}
-                          <span class="spark-empty">{historyLoading ? t("loading") : t("apps-usage-empty")}</span>
-                        {/if}
-                      </div>
-                      <div class="metric-foot">
-                        <span>{t("apps-usage-network")}</span>
-                        {#if activeSeries?.peakNet !== null && activeSeries?.peakNet !== undefined}
-                          <span>{t("vm-stat-peak", { value: bytes(activeSeries.peakNet) })}</span>
-                        {/if}
-                      </div>
-                    </div>
-
-                    <div class="metric-card">
-                      <div class="metric-top">
-                        <span class="metric-label"><Icon name="hard-drive" size={16} /> {t("overview-tab-disk")}</span>
-                        <strong class="metric-value">
-                          {activeSeries?.latestDisk !== null && activeSeries?.latestDisk !== undefined
-                            ? bytes(activeSeries.latestDisk)
-                            : historyLoading
-                              ? "…"
-                              : "—"}
-                        </strong>
-                      </div>
-                      <div class="metric-spark">
-                        {#if activeSeries && activeSeries.disk.length > 1}
-                          <Sparkline values={activeSeries.disk} max={Math.max(activeSeries.peakDisk ?? 1, 1)} label={t("apps-usage-history", { name: t("overview-tab-disk") })} />
-                        {:else}
-                          <span class="spark-empty">{historyLoading ? t("loading") : t("apps-usage-empty")}</span>
-                        {/if}
-                      </div>
-                      <div class="metric-foot">
-                        <span>{t("apps-usage-disk")}</span>
-                        {#if activeSeries?.peakDisk !== null && activeSeries?.peakDisk !== undefined}
-                          <span>{t("vm-stat-peak", { value: bytes(activeSeries.peakDisk) })}</span>
-                        {/if}
-                      </div>
-                    </div>
-                  </div>
-                {/if}
-              </div>
+              {@render usageSection(selected.status === "stopped")}
 
               <!-- Web & Network -->
               <div class="inspector-section">
@@ -1136,13 +1326,7 @@
                 </div>
               </div>
             {:else if activeTab === "logs"}
-              <div class="inspector-section">
-                <div class="section-head">
-                  <h3>{t("apps-logs")}</h3>
-                  <Button icon="refresh-cw" onclick={() => refreshLogs(selected.id)} disabled={logsLoading}>{t("vm-logs-refresh")}</Button>
-                </div>
-                <pre class="logs" bind:this={logsBox}>{logsLoading && !logsText ? t("loading") : logsText}</pre>
-              </div>
+              {@render logsSection(selected.id)}
             {:else if activeTab === "settings"}
               <div class="inspector-section">
                 <h3>{t("apps-settings")}</h3>
@@ -1252,26 +1436,14 @@
                 </div>
               {/if}
             {:else if activeTab === "backups"}
-              {#key selected.id}
-                <Backups
-                  source={`app:${selected.id}`}
-                  {homes}
-                  catalogue={apps.catalogue}
-                  {onnavigate}
-                  {onchanged}
-                  onreview={(definition) => {
-                    recovered = definition;
-                    subview = "custom";
-                  }}
-                />
-              {/key}
+              {@render backupsSection("app:" + selected.id)}
             {/if}
           </div>
         {:else}
           <div class="empty-detail">
             <Icon name="package" size={32} />
             <p class="empty-title">{t("apps-none-selected")}</p>
-            <p class="meta">{t("apps-choose-app-hint")}</p>
+            <p class="meta">{t(entries.length ? "apps-choose-app-hint" : "custom-app-missing")}</p>
           </div>
         {/if}
       </section>
@@ -1576,6 +1748,32 @@
   {/snippet}
 </ChangeDialog>
 
+<Dialog bind:open={stopOpen} title={t("apps-stop-title", { name: customApp?.plan.stack.name ?? "" })} dismissible={!changing}>
+  <p>{t("custom-app-stop-hint")}</p>
+  {#if changeError}<p class="error" role="alert">{changeError}</p>{/if}
+  {#snippet actions()}
+    <Button autofocus disabled={changing} onclick={() => (stopOpen = false)}>{t("cancel")}</Button>
+    <Button variant="primary" disabled={changing} onclick={() => changeCustom("stop")}>{t("apps-stop")}</Button>
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={removeCustomOpen} title={t("apps-remove-title", { name: customApp?.plan.stack.name ?? "" })} dismissible={!changing}>
+  <p>{t("ui-custom-apps-stop-and-remove-the-containers-and")}</p>
+  {#if customApp?.plan.full}
+    <p>{t("ui-custom-apps-full-access-data-stays-on-the")}</p>
+  {:else if customApp}
+    <div class="line">
+      <span>{t("apps-keep-data")}<span class="hint">{keepCustomData ? t("custom-app-keep-data-hint", { pool: homeLabel(homes, customApp.plan.stack.pool) }) : t("custom-app-delete-data-hint")}</span></span>
+      <Switch label={t("apps-keep-data")} bind:checked={keepCustomData} disabled={changing} />
+    </div>
+  {/if}
+  {#if changeError}<p class="error" role="alert">{changeError}</p>{/if}
+  {#snippet actions()}
+    <Button autofocus disabled={changing} onclick={() => (removeCustomOpen = false)}>{t("cancel")}</Button>
+    <Button variant="destructive" disabled={changing} onclick={() => changeCustom("remove")}>{t("apps-remove")}</Button>
+  {/snippet}
+</Dialog>
+
 <ChangeDialog
   bind:open={configureConfirmOpen}
   title={t("apps-settings-title", { name: selected?.name ?? "" })}
@@ -1680,20 +1878,6 @@
     display: flex;
     gap: var(--enz-space-2);
   }
-  .link-pill {
-    border: var(--enz-stroke-hairline) solid var(--enz-border);
-    background: var(--enz-surface);
-    color: var(--enz-text-muted);
-    border-radius: var(--enz-shape-badge);
-    padding: 3px 10px;
-    font: inherit;
-    font-size: var(--enz-text-footnote);
-    cursor: pointer;
-  }
-  .link-pill:hover {
-    background: var(--enz-surface-hover);
-    color: var(--enz-text);
-  }
   .filter-pills {
     display: flex;
     flex-wrap: wrap;
@@ -1790,9 +1974,19 @@
     flex: none;
     background: var(--enz-text-muted);
   }
-  .status-running { background: var(--enz-success, #22c55e); }
-  .status-unhealthy { background: var(--enz-error, #ef4444); }
-  .status-starting { background: var(--enz-accent); }
+  .dot-success { background: var(--enz-success, #22c55e); }
+  .dot-error { background: var(--enz-error, #ef4444); }
+  .dot-accent { background: var(--enz-accent); }
+  .master-pane .row-badges :global(.badge.neutral) { background: var(--enz-overlay-hover); }
+  .custom-error {
+    display: flex;
+    gap: var(--enz-space-4);
+    margin-bottom: var(--enz-space-4);
+    padding: var(--enz-space-5);
+    border-radius: var(--enz-shape-card);
+    background: var(--enz-danger-soft);
+  }
+  .custom-error > div { display: flex; flex-direction: column; align-items: flex-start; gap: var(--enz-space-2); }
   .restore-group {
     margin-bottom: var(--enz-space-5);
   }
@@ -1914,7 +2108,7 @@
     gap: var(--enz-space-8);
     max-width: 920px;
   }
-  .inspector-section {
+  .detail-pane :global(.inspector-section) {
     display: flex;
     flex-direction: column;
     gap: var(--enz-space-4);
@@ -1996,7 +2190,7 @@
     color: var(--enz-text-muted);
     font-variant-numeric: tabular-nums;
   }
-  .kv-card {
+  .detail-pane :global(.kv-card) {
     display: flex;
     flex-direction: column;
     border-radius: var(--enz-shape-card);
@@ -2004,7 +2198,7 @@
     border: var(--enz-stroke-hairline) solid var(--enz-border);
     overflow: hidden;
   }
-  .kv-row {
+  .detail-pane :global(.kv-row) {
     display: grid;
     grid-template-columns: 150px minmax(0, 1fr);
     align-items: center;
@@ -2012,14 +2206,14 @@
     padding: var(--enz-space-4) var(--enz-space-5);
     border-bottom: var(--enz-stroke-hairline) solid var(--enz-border);
   }
-  .kv-row:last-child {
+  .detail-pane :global(.kv-row:last-child) {
     border-bottom: 0;
   }
-  .kv-key {
+  .detail-pane :global(.kv-key) {
     font-size: var(--enz-text-label);
     color: var(--enz-text-muted);
   }
-  .kv-val {
+  .detail-pane :global(.kv-val) {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -2027,11 +2221,11 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  .kv-val a {
+  .detail-pane :global(.kv-val a) {
     color: var(--enz-accent);
     text-decoration: none;
   }
-  .kv-val a:hover {
+  .detail-pane :global(.kv-val a:hover) {
     text-decoration: underline;
   }
   .copy-btn {
@@ -2387,7 +2581,7 @@
     .field-label {
       padding-top: var(--enz-space-3);
     }
-    .kv-row {
+    .detail-pane :global(.kv-row) {
       grid-template-columns: 1fr;
       gap: 4px;
     }

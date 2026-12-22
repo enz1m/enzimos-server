@@ -1,0 +1,63 @@
+import { api } from "../../lib/api/client";
+import { t } from "../../lib/i18n";
+import { readOnlySystem, type Stack } from "./import";
+
+export type Image = { registry: string; repository: string; reference: string; config: string; manifest: string; index: string; entrypoint: string[]; command: string[]; health: boolean };
+export type Plan = { id: string; stack: Stack; images: Record<string, Image>; users: Record<string, number>; full: boolean; secret_versions: Record<string, Record<string, string>>; confirmed_reuse?: string[] };
+export type AppState = { code: string; service?: string; exit?: number | null; detail?: string };
+export type CustomApp = { id: string; revision: string; plan: Plan; desired: boolean; previousDefinition: boolean; state: AppState; snapshot?: string; log?: string | null };
+export type Inventory = { apps: CustomApp[]; pools: string[]; shares: string[]; enabled: boolean };
+
+/** Adding an app, giving one a new definition, or reviewing a saved one. */
+export type Task =
+  | { kind: "add"; recovered?: { stack: Stack; secrets: Record<string, Record<string, string>> } }
+  | { kind: "replace"; app: CustomApp }
+  | { kind: "review"; app: CustomApp; prior?: boolean; writable?: string[] };
+
+export const send = <T,>(action: string, body = {}) => api.automation<T>({ action: "custom-" + action, ...body });
+
+export function stateTone({ code }: AppState): "success" | "accent" | "neutral" | "error" {
+  if (code === "running") return "success";
+  if (["starting", "downloading", "stopping"].includes(code)) return "accent";
+  return code === "stopped" || code === "paused" ? "neutral" : "error";
+}
+
+/** What went wrong, with the part of the app it is about when there are several. */
+export function stateText({ state, plan }: CustomApp) {
+  const text = [
+    t("ui-custom-state-" + state.code),
+    state.detail,
+    state.exit == null ? "" : t("ui-custom-state-exit", { code: String(state.exit) }),
+  ].filter(Boolean).join(" · ");
+  return state.service && Object.keys(plan.stack.services).length > 1 ? state.service + ": " + text : text;
+}
+
+export function pages(stack: Stack) {
+  return Object.entries(stack.services).flatMap(([service, s]) =>
+    s.ports
+      .filter((p) => p.protocol === "tcp" && !p.hostIp.startsWith("127.") && p.hostIp !== "::1")
+      .map((p) => {
+        const host = ["", "0.0.0.0", "::"].includes(p.hostIp) ? location.hostname : p.hostIp;
+        const scheme = [443, 8443, 9443].includes(p.target) ? "https" : "http";
+        return { service, url: `${scheme}://${host}:${p.published}/` };
+      }),
+  );
+}
+
+/** The part people see: the one with a web page, or else the first. */
+export function mainImage({ plan }: CustomApp) {
+  return plan.images[pages(plan.stack)[0]?.service] ?? Object.values(plan.images)[0];
+}
+
+export function publisher(image: Image) {
+  const [owner, ...rest] = image.repository.split("/");
+  return rest.length && owner !== "library" ? t("custom-app-publisher", { name: owner, registry: image.registry }) : image.registry;
+}
+
+/** Parts that stopped on a write to a read-only place while their system files are kept read-only. */
+export function blockedWrites({ log, state, plan }: CustomApp) {
+  if (state.code !== "exited" || !log || !/read-only file system/i.test(log)) return [];
+  return Object.entries(plan.stack.services)
+    .filter(([key, s]) => key === state.service && readOnlySystem(s))
+    .map(([key]) => key);
+}
