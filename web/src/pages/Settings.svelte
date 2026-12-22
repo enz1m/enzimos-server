@@ -210,6 +210,32 @@
   // Power actions (restart/shutdown).
   let powerAction = $state<"restart" | "shutdown">("restart");
   let powerOpen = $state(false);
+  let powerState = $state<"idle" | "restarting" | "shutting-down">("idle");
+  let powerPollTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function startPowerWatch(action: "restart" | "shutdown") {
+    clearTimeout(powerPollTimer);
+    powerState = action === "restart" ? "restarting" : "shutting-down";
+    if (action !== "restart") return;
+    let sawDown = false;
+    const startedAt = Date.now();
+    const check = async () => {
+      if (powerState !== "restarting") return;
+      try {
+        await api.health();
+        if (sawDown || Date.now() - startedAt > 20_000) {
+          showToast("success", t("settings-back-online"));
+          location.reload();
+          return;
+        }
+      } catch {
+        sawDown = true;
+      }
+      powerPollTimer = setTimeout(check, 2000);
+    };
+    powerPollTimer = setTimeout(check, 3000);
+  }
+  $effect(() => () => clearTimeout(powerPollTimer));
 
   // Logs dialog.
   const logSources = ["problems", "server", "storage", "shares", "network", "apps", "vms", "updates"];
@@ -1093,6 +1119,7 @@
               <Row icon="refresh-cw" title={t("settings-power-actions-row")} subtitle={t("settings-power-actions-hint")}>
                 {#snippet trailing()}
                   <Button
+                    disabled={powerState !== "idle"}
                     onclick={() => {
                       powerAction = "restart";
                       powerOpen = true;
@@ -1102,6 +1129,7 @@
                   </Button>
                   <Button
                     variant="destructive"
+                    disabled={powerState !== "idle"}
                     onclick={() => {
                       powerAction = "shutdown";
                       powerOpen = true;
@@ -1363,7 +1391,18 @@
   destructive={powerAction === "shutdown"}
   done={t(`settings-${powerAction}-done`)}
   request={() => ({ operation: "system-power", params: { action: powerAction } })}
+  ondone={() => startPowerWatch(powerAction)}
 />
+
+<Dialog
+  open={powerState !== "idle"}
+  dismissible={false}
+  title={t(powerState === "restarting" ? "settings-restarting-title" : "settings-shutting-down-title")}
+>
+  <p role="status" aria-live="polite">
+    {t(powerState === "restarting" ? "settings-restarting-body" : "settings-shutting-down-body")}
+  </p>
+</Dialog>
 
 <Dialog bind:open={logsOpen} title={t(`settings-logs-${logSource}`)} wide>
   <div class="log-tools">
