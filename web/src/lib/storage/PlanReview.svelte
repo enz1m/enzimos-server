@@ -87,6 +87,16 @@
     ...(gpu && gpu.from !== gpu.to ? [t(gpu.to ? "plan-app-gpu-on" : "plan-app-gpu-off")] : []),
     ...configDiff.map((d) => `${diffLabel(d.field)}: ${d.from} → ${d.to}`),
   ]);
+  type Policy = Record<"hourly" | "daily" | "weekly" | "monthly", number>;
+  const KINDS = ["hourly", "daily", "weekly", "monthly"] as const;
+  const keeps = (p: Policy) => KINDS.filter((k) => p[k]).map((k) => t(`keep-${k}`, { count: p[k] })).join(", ") || t("snapshots-off");
+  // A snapshot schedule, for one folder or several.
+  const schedule = $derived.by(() => {
+    if (!plan.previous || !plan.policy || !Array.isArray(plan.datasets)) return null;
+    const policy = plan.policy as Policy;
+    const replaced = Object.entries(plan.previous as Record<string, Policy>).filter(([, old]) => KINDS.some((k) => old[k] !== policy[k]));
+    return { policy, folders: plan.datasets as string[], replaced, prunes: replaced.some(([, old]) => KINDS.some((k) => old[k] > policy[k])) };
+  });
 </script>
 
 {#snippet accessList(title: string, changes: AccessChange[])}
@@ -146,6 +156,17 @@
     </dl>
   {/if}
   {#if plan.vm}<VmPlan {plan} />{/if}
+  {#if schedule}
+    <dl><dt>{t("snapshots-schedule")}</dt><dd>{keeps(schedule.policy)}</dd></dl>
+    <dl><dt>{t("plan-schedule-folders")}</dt><dd>{schedule.folders.map(datasetName).join(", ")}</dd></dl>
+    {#if schedule.replaced.length}
+      <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-schedule-replaces")}</span></p>
+      <ul class="packages">
+        {#each schedule.replaced as [name, old] (name)}<li><span>{datasetName(name)}</span><span class="detail">{keeps(old)}</span></li>{/each}
+      </ul>
+      {#if schedule.prunes}<p class="note warning"><Icon name="trash-2" size={16} /><span>{t("plan-schedule-prunes")}</span></p>{/if}
+    {/if}
+  {/if}
   {#if textChanges.length && !plan.vm}
     <ul class="allowed">
       {#each textChanges as item, i (i)}<li>{item}</li>{/each}

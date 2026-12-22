@@ -1913,6 +1913,9 @@ plan-net-bridge-detail = { $port } 上的服务器连接移至共享桥 ({ $name
 plan-net-remove = 删除
 plan-net-ports-back = { $ports } 恢复自己的连接
 plan-net-cuts-off = 该连接承载着仪表板：在进行更改时它会暂时断开。
+plan-schedule-folders = 文件夹
+plan-schedule-replaces = 以下计划将被替换：
+plan-schedule-prunes = 超出新保留数量的旧自动快照将被删除。
 plan-net-revert = 如果仪表板随后无法到达服务器，旧设置将在 { $seconds } 秒后恢复。
 
 ## VPN

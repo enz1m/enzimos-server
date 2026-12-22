@@ -1913,6 +1913,9 @@ plan-net-bridge-detail = { $port } 上のサーバーの接続は、共有ブリ
 plan-net-remove = 削除します
 plan-net-ports-back = { $ports } 独自の接続を取得します
 plan-net-cuts-off = この接続はダッシュボードを伝送します。変更が行われる間、ダッシュボードは一時的に切断されます。
+plan-schedule-folders = フォルダー
+plan-schedule-replaces = 次のスケジュールは置き換えられます:
+plan-schedule-prunes = 新しい保持数を超える古い自動スナップショットは削除されます。
 plan-net-revert = その後ダッシュボードがサーバーにアクセスできない場合は、{ $seconds } 秒後に古い設定が戻ります。
 
 ## VPN

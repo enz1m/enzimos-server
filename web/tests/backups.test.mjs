@@ -255,7 +255,7 @@ test("only a folder with a schedule and a recent automatic snapshot counts as ba
       replication: null,
     });
 
-  const manual = health({ docs: {}, docker: {} }, { docs: [now - 60, false] });
+  const manual = health({ docs: {}, docker: {}, vms: {}, "vms/testpc": {} }, { docs: [now - 60, false] });
   assert.deepEqual(manual.snapshotCoverage, { covered: 0, total: 1, status: "off", lastManual: now - 60 });
   assert.equal(manual.total, 0);
   assert.equal(manual.automatic, false);

@@ -9,6 +9,9 @@
 //! counts as its own hour.
 
 mod lifecycle;
+
+use std::collections::BTreeSet;
+
 use enzimos_server_protocol::{PoolKind, Snapshot, SnapshotPolicy, SnapshotSize};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
@@ -413,7 +416,8 @@ fn known_dataset(durable: &Durable, dataset: &str) -> Result<PoolKind, Refusal> 
     Ok(managed.kind)
 }
 
-/// `snapshot-policy-set`: `{dataset, policy: {hourly, daily, weekly, monthly}}`.
+/// `snapshot-policy-set`: `{dataset, policy: {hourly, daily, weekly, monthly}}`,
+/// or `datasets` for the same policy on several at once.
 pub struct PolicySet {
     pub state: StateFiles,
 }
@@ -424,7 +428,14 @@ impl Provider for PolicySet {
     }
 
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
-        let dataset = param_str(params, "dataset")?;
+        let datasets: BTreeSet<String> = if params["datasets"].is_null() {
+            [param_str(params, "dataset")?.to_owned()].into()
+        } else {
+            serde_json::from_value(params["datasets"].clone())
+                .ok()
+                .filter(|d: &BTreeSet<String>| !d.is_empty())
+                .ok_or_else(|| Refusal("request-invalid", "datasets is a list of names".into()))?
+        };
         let policy: SnapshotPolicy =
             serde_json::from_value(params["policy"].clone()).map_err(|_| {
                 Refusal(
@@ -442,30 +453,35 @@ impl Provider for PolicySet {
             ));
         }
         let durable = self.state.durable();
-        known_dataset(&durable, dataset)?;
-        let previous = durable
-            .snapshot_policies
-            .get(dataset)
-            .copied()
-            .unwrap_or_default();
-        Ok(json!({ "dataset": dataset, "policy": policy, "previous": previous }))
+        let mut previous = serde_json::Map::new();
+        for dataset in &datasets {
+            known_dataset(&durable, dataset)?;
+            if let Some(old) = durable.snapshot_policies.get(dataset) {
+                previous.insert(dataset.clone(), json!(old));
+            }
+        }
+        Ok(json!({ "datasets": datasets, "policy": policy, "previous": previous }))
     }
 
     fn run(&self, plan: Value, _progress: ProgressFn) -> RunFuture {
         let state = self.state.clone();
         Box::pin(async move {
-            let dataset = param_str(&plan, "dataset")?.to_owned();
-            let policy: SnapshotPolicy = serde_json::from_value(plan["policy"].clone())
-                .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
+            let invalid = |e: serde_json::Error| Refusal("plan-invalid", e.to_string());
+            let datasets: BTreeSet<String> =
+                serde_json::from_value(plan["datasets"].clone()).map_err(invalid)?;
+            let policy: SnapshotPolicy =
+                serde_json::from_value(plan["policy"].clone()).map_err(invalid)?;
             state.update_durable(|s| {
-                if policy == SnapshotPolicy::default() {
-                    s.snapshot_policies.remove(&dataset);
-                } else {
-                    s.snapshot_policies.insert(dataset.clone(), policy);
+                for dataset in &datasets {
+                    if policy == SnapshotPolicy::default() {
+                        s.snapshot_policies.remove(dataset);
+                    } else {
+                        s.snapshot_policies.insert(dataset.clone(), policy);
+                    }
                 }
                 Ok(())
             })?;
-            Ok(json!({ "dataset": dataset, "policy": policy }))
+            Ok(json!({ "datasets": datasets, "policy": policy }))
         })
     }
 }
@@ -804,6 +820,40 @@ mod tests {
         let plan = plan_tick(T - 365 * DAY, &TimeZone::UTC, &policy, &existing);
         assert_eq!(plan.create.len(), 1);
         assert_eq!(plan.destroy, [auto_name(Kind::Daily, T)]);
+    }
+
+    #[tokio::test]
+    async fn one_schedule_is_set_on_several_folders_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateFiles::new(dir.path().join("storage.json"), dir.path().join("run.json"));
+        state
+            .update_durable(|s| {
+                s.pools = serde_json::from_value(json!([{
+                    "name": "tank", "kind": "btrfs", "layout": "single", "disks": [],
+                    "datasets": ["tank/docs", "tank/photos"],
+                }]))
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let set = PolicySet {
+            state: state.clone(),
+        };
+        let policy = |daily| json!({"hourly": 0, "daily": daily, "weekly": 0, "monthly": 0});
+        let one = set
+            .plan(&json!({"dataset": "tank/docs", "policy": policy(30)}))
+            .unwrap();
+        set.run(one, std::sync::Arc::new(|_| {})).await.unwrap();
+
+        let params = |folders: &[&str]| json!({"datasets": folders, "policy": policy(7)});
+        assert!(set.plan(&params(&[])).is_err());
+        assert!(set.plan(&params(&["tank/docs", "tank/gone"])).is_err());
+        let all = set.plan(&params(&["tank/docs", "tank/photos"])).unwrap();
+        assert_eq!(all["previous"], json!({"tank/docs": policy(30)}));
+        set.run(all, std::sync::Arc::new(|_| {})).await.unwrap();
+        let policies = state.durable().snapshot_policies;
+        assert_eq!(policies.len(), 2);
+        assert!(policies.values().all(|p| p.daily == 7));
     }
 
     /// Runs the schedule every 10 minutes from `from` to `to` in `zone` and

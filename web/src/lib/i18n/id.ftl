@@ -1913,6 +1913,9 @@ plan-net-bridge-detail = Koneksi server di { $port } berpindah ke jembatan bersa
 plan-net-remove = Menghapus
 plan-net-ports-back = { $ports } mendapatkan kembali koneksinya
 plan-net-cuts-off = Koneksi ini membawa dashboard: terputus sesaat saat perubahan dilakukan.
+plan-schedule-folders = Folder
+plan-schedule-replaces = Jadwal ini akan diganti:
+plan-schedule-prunes = Snapshot otomatis lama yang melebihi jumlah baru akan dihapus.
 plan-net-revert = Jika dasbor tidak dapat menjangkau server setelahnya, pengaturan lama akan muncul kembali setelah { $seconds } detik.
 
 ## VPN

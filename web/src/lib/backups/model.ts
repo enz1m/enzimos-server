@@ -354,13 +354,20 @@ export function isReplicationJobFailing(job: ReplicationJob): boolean {
   );
 }
 
+/**
+ * The folders a snapshot schedule is for. Docker's own dataset only holds
+ * images that can be downloaded again, and VMs have their own backups.
+ */
+export function snapshotFolders(storage: StorageOverview | null) {
+  return (storage?.pools ?? [])
+    .filter((p) => p.kind !== "array")
+    .flatMap((p) => p.datasets.filter((d) => !["docker", "vms"].includes(d.name.split("/")[1])));
+}
+
 export function computeHealth(input: BackupsInput): HealthSummary {
   const errs = input.loadErrors ?? {};
 
-  // Docker's own dataset only holds images that can be downloaded again.
-  const datasets = (input.storage?.pools ?? [])
-    .filter((p) => p.kind !== "array")
-    .flatMap((p) => p.datasets.filter((d) => d.name !== `${p.name}/docker`));
+  const datasets = snapshotFolders(input.storage);
   const scheduledDatasets = datasets.flatMap((d) => {
     const grace = SNAPSHOT_GRACE.find(([kind]) => d.snapshotPolicy?.[kind])?.[1];
     if (!grace) return [];

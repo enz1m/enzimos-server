@@ -16,6 +16,7 @@
     formatDayLabel,
     dayKey,
     formatSnapshotScheduleSummary,
+    snapshotFolders,
     type AppBackupInventory,
     type AppBackupJob,
     type AppBackupPoint,
@@ -110,7 +111,7 @@
   let fixBusy = $state(false);
   let fixError = $state("");
 
-  const datasets = $derived(storage.pools.filter((p) => p.kind !== "array").flatMap((p) => p.datasets));
+  const datasets = $derived(snapshotFolders(storage));
 
   async function loadAll() {
     if (demoData) {
@@ -318,7 +319,7 @@
     if (status === "off") return lastManual ? `Last taken by hand: ${formatDayLabel(lastManual * 1000, dayKey(nowSec * 1000)).shortLabel}, ${formatShortTime(lastManual)}` : base;
     const summary = covered < total ? `${covered} of ${total} folders scheduled` : base;
     if (status === "overdue") return `${summary} · a scheduled snapshot is missing`;
-    return status === "scheduled" ? `${summary} · No snapshots yet` : summary;
+    return status === "scheduled" ? `No snapshots yet · ${summary}` : summary;
   });
   const cloudAutomatic = $derived(typeof cloudStatus?.plan?.policy.hour === "number");
   // Says nothing while a part of the answer is unknown.

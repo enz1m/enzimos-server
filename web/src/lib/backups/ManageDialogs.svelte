@@ -14,6 +14,7 @@
   import {
     appDisplayName,
     smartHistory,
+    snapshotFolders,
     cloudProviderLabel,
     type AppBackupInventory,
     type CloudPolicy,
@@ -150,10 +151,11 @@
 
   // --- Local Snapshots state ---
   const KINDS = ["hourly", "daily", "weekly", "monthly"] as const;
-  const datasets = $derived(storage?.pools.filter((p) => p.kind !== "array").flatMap((p) => p.datasets) ?? []);
+  const datasets = $derived(snapshotFolders(storage));
   let snapDataset = $state("");
   let keep = $state<Record<string, string>>({ hourly: "24", daily: "14", weekly: "4", monthly: "0" });
   let policyReviewOpen = $state(false);
+  let policyAllOpen = $state(false);
   let takeSnapName = $state("");
   let takeReviewOpen = $state(false);
   let smartSnapTarget = $state<SmartFolderSnapshots | null>(null);
@@ -502,6 +504,11 @@
         <Button variant="primary" disabled={!snapCountsOk} onclick={() => (policyReviewOpen = true)}>
           Save schedule
         </Button>
+        {#if datasets.length > 1}
+          <Button disabled={!snapCountsOk || KINDS.every((k) => !snapCounts[k])} onclick={() => (policyAllOpen = true)}>
+            Use for all folders…
+          </Button>
+        {/if}
       </div>
 
       <div class="divider"></div>
@@ -589,6 +596,15 @@
   confirm="Save schedule"
   done="Snapshot schedule saved."
   request={() => (snapCountsOk && snapDataset ? { operation: "snapshot-policy-set", params: { dataset: snapDataset, policy: snapCounts } } : null)}
+  ondone={onchanged}
+/>
+
+<ChangeDialog
+  bind:open={policyAllOpen}
+  title={`Use this schedule for all ${datasets.length} folders?`}
+  confirm="Use for all folders"
+  done={`Snapshot schedule saved for ${datasets.length} folders.`}
+  request={() => (snapCountsOk ? { operation: "snapshot-policy-set", params: { datasets: datasets.map((d) => d.name), policy: snapCounts } } : null)}
   ondone={onchanged}
 />
 

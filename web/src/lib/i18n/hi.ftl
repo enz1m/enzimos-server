@@ -1916,6 +1916,9 @@ plan-net-bridge-detail = { $port } पर सर्वर का कनेक्
 plan-net-remove = निकालता है
 plan-net-ports-back = { $ports } अपने स्वयं के कनेक्शन वापस प्राप्त करें
 plan-net-cuts-off = यह कनेक्शन डैशबोर्ड को ले जाता है: परिवर्तन किए जाने पर यह एक पल के लिए गिर जाता है।
+plan-schedule-folders = फ़ोल्डर
+plan-schedule-replaces = ये शेड्यूल बदल दिए जाएँगे:
+plan-schedule-prunes = नई संख्या से ज़्यादा पुराने स्वचालित स्नैपशॉट हटा दिए जाएँगे।
 plan-net-revert = यदि डैशबोर्ड बाद में सर्वर तक नहीं पहुंच पाता है, तो पुरानी सेटिंग्स { $seconds } सेकंड के बाद वापस आ जाती हैं।
 
 ## VPN

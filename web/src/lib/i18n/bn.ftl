@@ -1916,6 +1916,9 @@ plan-net-bridge-detail = { $port }-এ সার্ভারের সংযো�
 plan-net-remove = সরিয়ে দেয়
 plan-net-ports-back = { $ports } তাদের নিজস্ব সংযোগ ফিরে পান
 plan-net-cuts-off = এই সংযোগটি ড্যাশবোর্ড বহন করে: পরিবর্তন করার সময় এটি একটি মুহুর্তের জন্য নেমে যায়।
+plan-schedule-folders = ফোল্ডার
+plan-schedule-replaces = এই সময়সূচিগুলো প্রতিস্থাপিত হবে:
+plan-schedule-prunes = নতুন সংখ্যার অতিরিক্ত পুরোনো স্বয়ংক্রিয় স্ন্যাপশট মুছে ফেলা হবে।
 plan-net-revert = যদি পরে ড্যাশবোর্ড সার্ভারে পৌঁছাতে না পারে, তাহলে পুরানো সেটিংস { $seconds } সেকেন্ড পরে ফিরে আসবে।
 
 ## VPN

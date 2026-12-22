@@ -1973,6 +1973,9 @@ plan-net-bridge-detail = The server's connection on { $port } moves onto a share
 plan-net-remove = Removes
 plan-net-ports-back = { $ports } get their own connections back
 plan-net-cuts-off = This connection carries the dashboard: it drops for a moment while the change is made.
+plan-schedule-folders = Folders
+plan-schedule-replaces = These schedules are replaced:
+plan-schedule-prunes = Older automatic snapshots beyond the new numbers will be deleted.
 plan-net-revert = If the dashboard can't reach the server afterwards, the old settings come back after { $seconds } seconds.
 
 ## VPN
