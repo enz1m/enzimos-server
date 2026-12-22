@@ -122,6 +122,21 @@ pub(in super::super) fn findings(j: &Journal, pool: &str) -> Result<Option<Findi
     Ok((sum.worth_a_look() || sum.unsaved).then_some(sum))
 }
 
+/// Records whether the newest saves in this storage could not be read.
+pub(in super::super) fn note_unsaved(
+    j: &Journal,
+    pool: &str,
+    home: &str,
+    unsaved: bool,
+) -> Result<()> {
+    let mut all = all_findings(j, pool)?;
+    if all.get(home).is_some_and(|f| f.unsaved) == unsaved {
+        return Ok(());
+    }
+    all.entry(home.to_owned()).or_default().unsaved = unsaved;
+    j.replace(&findings_path(pool), &all)
+}
+
 pub(in super::super) fn forget_findings(j: &Journal, pool: &str) -> Result<()> {
     j.replace(&findings_path(pool), &BTreeMap::<String, Findings>::new())
 }

@@ -182,7 +182,7 @@ export type Pool = {
   pool: string;
   rebuild?: unknown;
   /** Files that a repair found damaged, or could not check. */
-  findings?: { damaged: number; unchecked: number; unlisted: number };
+  findings?: { damaged: number; unchecked: number; unlisted: number; unsaved: boolean };
   recordState: string;
   canAbortCacheReplacement?: boolean;
   revision: Revision | null;

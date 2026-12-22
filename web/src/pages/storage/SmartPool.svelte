@@ -973,6 +973,18 @@
         {/if}
       </div>
     {/each}
+    {#if pool.findings?.unsaved && !pool.rebuild}
+      <div class="callout warning">
+        <Icon name="triangle-alert" size={16} />
+        <div class="callout-body">
+          <strong>{t("smart-unsaved-title")}</strong>
+          <span>{t("smart-unsaved-body")}</span>
+        </div>
+        {#if !(pool.findings.damaged + pool.findings.unchecked + pool.findings.unlisted)}
+          <Button size="md" disabled={!enabled} onclick={forgetFindings}>{t("notifications-dismiss-short")}</Button>
+        {/if}
+      </div>
+    {/if}
     {#if pool.findings && pool.findings.damaged + pool.findings.unchecked + pool.findings.unlisted}
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />

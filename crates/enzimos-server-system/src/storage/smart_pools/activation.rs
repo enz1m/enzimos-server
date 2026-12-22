@@ -1274,18 +1274,18 @@ impl Store {
                         .is_none(),
                     "area path occupied",
                 )?;
+                // Without the lost disk nobody else replays the log that holds
+                // the newest saves. The kernel does it before it stays read-only.
+                let replay = pool_degraded
+                    && !rescue
+                    && !interrupted_device_change_areas.contains(&a.fs_uuid);
                 let opts = if degraded {
                     "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
                 } else if !rescue
                     && !pool_degraded
                     && verified.status.writable
                     && layout.writer_epoch_for(&a.fs_uuid).is_some()
-                    && verified.paths.iter().all(|lv| {
-                        command("btrfs", &["inspect-internal", "dump-super", lv])
-                            .and_then(|sb| super::growth::field(&sb, "log_root"))
-                            .ok()
-                            == Some(0)
-                    })
+                    && !unreplayed(&verified.paths)
                 {
                     // A rescue mount can reject even a read-only scrub.
                     // Ordinary ro is safe here only with no log to replay.
@@ -1299,7 +1299,29 @@ impl Store {
                     require(!degraded, "recovered view requires every leg")?;
                     super::overlay::mount(&verified.paths, &dir, &a.fs_uuid)?;
                 } else {
-                    verified.mount(opts, &dir)?;
+                    let logged = unreplayed(&verified.paths);
+                    let mut replayed = !opts.contains("nologreplay");
+                    if replay {
+                        let opts = opts.replace("rescue=nologreplay,", "");
+                        replayed = verified
+                            .mount(&opts, &dir)
+                            .inspect_err(|e| {
+                                tracing::warn!(pool, area = %a.fs_uuid, %e, "mounting without the newest saves");
+                            })
+                            .is_ok();
+                    }
+                    if !replay || !replayed {
+                        verified.mount(opts, &dir)?;
+                    }
+                    // A log only goes away once a mount has replayed it.
+                    if !rescue && (replay || replayed || !logged) {
+                        super::parity::rebuild::note_unsaved(
+                            &self.journal,
+                            pool,
+                            &a.fs_uuid,
+                            logged && !replayed,
+                        )?;
+                    }
                 }
             } else {
                 require(!rescue, "rescue requires an unmounted area")?;
@@ -2442,6 +2464,16 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// Whether a log on these disks holds saves that a mount still has to replay.
+fn unreplayed(paths: &[String]) -> bool {
+    paths.iter().any(|lv| {
+        command("btrfs", &["inspect-internal", "dump-super", lv])
+            .and_then(|sb| super::growth::field(&sb, "log_root"))
+            .ok()
+            != Some(0)
+    })
 }
 
 fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
