@@ -436,6 +436,26 @@ async fn two_factor_sign_in_with_replay_protection_and_recovery_codes() {
         )
         .await;
     assert_eq!(expired.json["code"], "sign-in-expired");
+
+    // A password change ends a sign-in that waits for its code.
+    let started = server.login("anna", PASSWORD).await;
+    let pending = started.json["pendingToken"].as_str().unwrap().to_owned();
+    let change = json!({"currentPassword": PASSWORD, "newPassword": "a new long password"});
+    let changed = server.post("/auth/password", change, &auth).await;
+    assert_eq!(changed.status, StatusCode::NO_CONTENT);
+    let late = json!({"pendingToken": pending, "code": recovery[1]});
+    let late = server
+        .post("/auth/login/totp", late, &Auth::default())
+        .await;
+    assert_eq!(late.status, StatusCode::UNAUTHORIZED);
+
+    // Guessing the code to turn the second factor off is slowed down.
+    let mut last = StatusCode::OK;
+    for _ in 0..6 {
+        let guess = json!({"code": "000000"});
+        last = server.post("/auth/totp/disable", guess, &auth).await.status;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[tokio::test]

@@ -499,7 +499,9 @@ async fn setup(
     audit(&state, Some(req.name), "setup", client.clone(), "ok").await;
     let label = format_session_client(
         &client,
-        headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()),
+        headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok()),
     );
     start_session(&state, account, label).await
 }
@@ -547,11 +549,11 @@ async fn login(
     };
     if account.totp_secret.is_some() {
         let pending = random::token();
-        state
-            .pending
-            .lock()
-            .expect("pending lock")
-            .insert(pending.clone(), (account.id, now, 0));
+        let password = sha256(account.password_hash.as_bytes());
+        let mut waiting = state.pending.lock().expect("pending lock");
+        waiting.retain(|_, (_, at, ..)| now - *at < PENDING_SECONDS);
+        waiting.insert(pending.clone(), (account.id, now, 0, password));
+        drop(waiting);
         return Ok(Json(LoginResponse::TotpRequired {
             pending_token: pending,
         })
@@ -560,7 +562,9 @@ async fn login(
     state.limiter.succeed(&keys);
     let label = format_session_client(
         &client,
-        headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()),
+        headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok()),
     );
     start_session(&state, account, label).await
 }
@@ -583,10 +587,10 @@ async fn login_totp(
     let now = state.now();
     let entry = {
         let mut pending = state.pending.lock().expect("pending lock");
-        pending.retain(|_, (_, at, _)| now - *at < PENDING_SECONDS);
+        pending.retain(|_, (_, at, ..)| now - *at < PENDING_SECONDS);
         pending.get(&req.pending_token).copied()
     };
-    let Some((account_id, _, attempts)) = entry else {
+    let Some((account_id, _, attempts, password)) = entry else {
         return Err(Error::new(
             StatusCode::UNAUTHORIZED,
             "sign-in-expired",
@@ -597,7 +601,8 @@ async fn login_totp(
         .store
         .run(move |conn| store::account_by_id(conn, account_id))
         .await?
-        .filter(|a| !a.disabled)
+        // A password changed since the first step ends this sign-in.
+        .filter(|a| !a.disabled && sha256(a.password_hash.as_bytes()) == password)
         .ok_or_else(Error::unauthorized)?;
     let keys = vec![
         format!("account:{}", account.name),
@@ -650,7 +655,9 @@ async fn login_totp(
     state.limiter.succeed(&keys);
     let label = format_session_client(
         &client,
-        headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()),
+        headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok()),
     );
     start_session(&state, account, label).await
 }
@@ -828,7 +835,15 @@ async fn totp_disable(
         return Ok(StatusCode::NO_CONTENT);
     };
     let id = signed_in.account.id;
+    let keys = vec![
+        format!("account:{}", signed_in.account.name),
+        format!("client:{client}"),
+    ];
     let now = state.now();
+    let wait = state.limiter.wait(&keys, now);
+    if wait > 0 {
+        return Err(Error::too_many(wait as u64));
+    }
     let code = req.code.clone();
     let accepted = state
         .store
@@ -838,6 +853,7 @@ async fn totp_disable(
         })
         .await?;
     if !accepted {
+        state.limiter.fail(&keys, now);
         return Err(Error::bad_request("wrong-code", "wrong code"));
     }
     state
@@ -871,7 +887,9 @@ mod tests {
         assert_eq!(
             format_session_client(
                 "::ffff:192.168.1.25",
-                Some("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"),
+                Some(
+                    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+                ),
             ),
             "Phone, Safari (192.168.1.25)"
         );

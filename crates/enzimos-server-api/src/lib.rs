@@ -109,7 +109,7 @@ impl Clock {
 
 /// A password step waiting for its second factor: account id, start time,
 /// wrong codes so far.
-type Pending = HashMap<String, (i64, i64, u32)>;
+type Pending = HashMap<String, (i64, i64, u32, [u8; 32])>;
 
 /// State shared by every request.
 #[derive(Clone)]
