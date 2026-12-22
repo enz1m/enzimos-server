@@ -2253,24 +2253,20 @@ async fn app_for(state: &AppState, headers: &HeaderMap) -> Result<String> {
     };
     let now = state.now();
     {
+        // Known tokens are asked for again too, so a removed app's token ends.
         let cached = state.ai.app_tokens.lock().expect("ai lock");
-        if let Some(id) = find(&cached.1) {
-            return Ok(id);
-        }
-        if now - cached.0 < 10 {
-            return Err(Error::unauthorized());
+        if (0..10).contains(&(now - cached.0)) {
+            return find(&cached.1).ok_or_else(Error::unauthorized);
         }
     }
-    let fresh: HashMap<String, String> = state
-        .system
-        .query("app-ai-tokens")
-        .await
-        .ok()
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default();
-    let found = find(&fresh);
-    *state.ai.app_tokens.lock().expect("ai lock") = (now, fresh);
-    found.ok_or_else(Error::unauthorized)
+    let fresh = state.system.query("app-ai-tokens").await;
+    let mut cached = state.ai.app_tokens.lock().expect("ai lock");
+    cached.0 = now;
+    // While the root service cannot answer, no app is removed either.
+    if let Some(tokens) = fresh.ok().and_then(|v| serde_json::from_value(v).ok()) {
+        cached.1 = tokens;
+    }
+    find(&cached.1).ok_or_else(Error::unauthorized)
 }
 
 async fn app_models(State(state): State<AppState>, headers: HeaderMap) -> Result<Response> {

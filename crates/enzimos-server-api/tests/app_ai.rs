@@ -25,10 +25,8 @@ async fn apps_use_their_own_token() {
         .collect();
     let system = Arc::new(FixedSystem::default());
     system.set("app-ai-tokens", json!({ "open-webui": digest }));
-    let state = AppState::for_tests(None)
-        .0
-        .with_system(system)
-        .with_ai(socket);
+    let (state, time) = AppState::for_tests(None);
+    let state = state.with_system(system.clone()).with_ai(socket);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -62,4 +60,9 @@ async fn apps_use_their_own_token() {
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("hello app"));
     assert_eq!(ask("another-token").await.0, 401);
+
+    // A removed app's token ends, although it was in use.
+    system.set("app-ai-tokens", json!({}));
+    time.fetch_add(10, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(ask("app-token").await.0, 401);
 }
