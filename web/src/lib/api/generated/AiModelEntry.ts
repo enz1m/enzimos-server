@@ -13,7 +13,11 @@ kind: string,
 /**
  * `catalogue` or `custom`.
  */
-source: string, installed: boolean, isDefault: boolean, license: string, architecture: string, sizeBytes: number, estimatedMemoryMib: number, contextLength: number, supportsReasoning: boolean, supportsVision: boolean, decision: AiBackendDecision, 
+source: string, installed: boolean, 
+/**
+ * Set up on this server, but its file is gone.
+ */
+missing: boolean, isDefault: boolean, license: string, architecture: string, sizeBytes: number, estimatedMemoryMib: number, contextLength: number, supportsReasoning: boolean, supportsVision: boolean, decision: AiBackendDecision, 
 /**
  * `auto` or an explicit backend override (`cuda`, `rocm`, `sycl`, `vulkan`, `cpu`).
  */

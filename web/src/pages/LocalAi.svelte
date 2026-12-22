@@ -107,7 +107,8 @@
   const activeDefaultModel = $derived(data ? effectiveDefaultModel(data) : null);
   const benchReady = $derived(canRunBenchmark(data));
   const settingsReady = $derived(canSaveAiSettings(data));
-  const catalogueModels = $derived(data ? data.models.filter((m) => !m.installed) : []);
+  const missingModels = $derived(data ? data.models.filter((m) => m.missing) : []);
+  const catalogueModels = $derived(data ? data.models.filter((m) => !m.installed && !m.missing) : []);
   const maxBenchTps = $derived(
     data && data.benchmarks.length ? Math.max(...data.benchmarks.map((b) => b.generationTps), 1) : 1,
   );
@@ -120,6 +121,11 @@
     { value: "vulkan", label: "Vulkan" },
     { value: "cpu", label: "CPU" },
   ]);
+
+  function downloading(model: AiModelEntry): boolean {
+    const status = model.downloadProgress?.status;
+    return status === "downloading" || status === "verifying";
+  }
 
   const idleOptions = $derived([
     { value: "0", label: t("local-ai-idle-never") },
@@ -378,6 +384,33 @@
   );
 </script>
 
+{#snippet progress(model: AiModelEntry)}
+  {#if model.downloadProgress}
+    <div class="meter-pad">
+      <div class="dl-meta">
+        <span>
+          {model.downloadProgress.status === "verifying"
+            ? t("local-ai-dl-verifying")
+            : model.downloadProgress.status === "failed"
+              ? model.downloadProgress.error ?? t("local-ai-download-failed")
+              : `${bytes(model.downloadProgress.downloadedBytes)} / ${bytes(model.downloadProgress.totalBytes)}`}
+        </span>
+        <span>
+          {model.downloadProgress.totalBytes > 0
+            ? `${Math.round((model.downloadProgress.downloadedBytes / model.downloadProgress.totalBytes) * 100)}%`
+            : ""}
+        </span>
+      </div>
+      <Meter
+        value={model.downloadProgress.downloadedBytes}
+        max={Math.max(model.downloadProgress.totalBytes, 1)}
+        label={model.title}
+        tone={model.downloadProgress.status === "failed" ? "error" : "accent"}
+      />
+    </div>
+  {/if}
+{/snippet}
+
 <PageHeader title={t("local-ai-title")} description={t("local-ai-description")}>
   {#snippet actions()}
     <Button disabled={!data || (data.enabled && !data.available)} onclick={() => (importOpen = true)}>{t("local-ai-import-gguf")}</Button>
@@ -520,6 +553,37 @@
 
   <!-- 3. Installed Models -->
   <Section title={t("local-ai-models-installed-title")} description={t("local-ai-models-installed-desc")}>
+    {#each missingModels as model (model.id)}
+      <Row
+        icon="triangle-alert"
+        title={model.title}
+        subtitle={model.source === "custom" ? t("local-ai-missing-hint-custom") : t("local-ai-missing-hint")}
+      >
+        {#snippet trailing()}
+          <div class="model-controls">
+            <Badge tone="warning">{t("local-ai-missing")}</Badge>
+            {#if downloading(model)}
+              <Button onclick={() => cancelDownload(model.id)}>{t("cancel")}</Button>
+            {:else}
+              {#if model.source !== "custom"}
+                <Button variant="primary" onclick={() => downloadModel(model.id)}>{t("local-ai-download-again")}</Button>
+              {/if}
+              <Button
+                variant="destructive"
+                disabled={saving}
+                onclick={() => {
+                  removing = model;
+                  removeOpen = true;
+                }}
+              >
+                {t("local-ai-remove")}
+              </Button>
+            {/if}
+          </div>
+        {/snippet}
+      </Row>
+      {@render progress(model)}
+    {/each}
     {#each installedModels as model (model.id)}
       <Row
         icon="box"
@@ -555,7 +619,9 @@
         {/snippet}
       </Row>
     {:else}
-      <Row icon="box" title={t("local-ai-models-none")} subtitle={t("local-ai-models-none-hint")} />
+      {#if !missingModels.length}
+        <Row icon="box" title={t("local-ai-models-none")} subtitle={t("local-ai-models-none-hint")} />
+      {/if}
     {/each}
   </Section>
 
@@ -576,7 +642,7 @@
               <Badge tone="neutral">{t("local-ai-cap-vision")}</Badge>
             {/if}
             <Badge tone={fitTone(model.decision.fitStatus)}>{fitLabel(model.decision.fitStatus)}</Badge>
-            {#if model.downloadProgress && (model.downloadProgress.status === "downloading" || model.downloadProgress.status === "verifying")}
+            {#if downloading(model)}
               <Button onclick={() => cancelDownload(model.id)}>{t("cancel")}</Button>
             {:else}
               <Button variant="primary" disabled={data?.enabled && !data.available} onclick={() => downloadModel(model.id)}>{t("local-ai-download")}</Button>
@@ -584,30 +650,7 @@
           </div>
         {/snippet}
       </Row>
-      {#if model.downloadProgress}
-        <div class="meter-pad">
-          <div class="dl-meta">
-            <span>
-              {model.downloadProgress.status === "verifying"
-                ? t("local-ai-dl-verifying")
-                : model.downloadProgress.status === "failed"
-                  ? model.downloadProgress.error ?? t("local-ai-download-failed")
-                  : `${bytes(model.downloadProgress.downloadedBytes)} / ${bytes(model.downloadProgress.totalBytes)}`}
-            </span>
-            <span>
-              {model.downloadProgress.totalBytes > 0
-                ? `${Math.round((model.downloadProgress.downloadedBytes / model.downloadProgress.totalBytes) * 100)}%`
-                : ""}
-            </span>
-          </div>
-          <Meter
-            value={model.downloadProgress.downloadedBytes}
-            max={Math.max(model.downloadProgress.totalBytes, 1)}
-            label={model.title}
-            tone={model.downloadProgress.status === "failed" ? "error" : "accent"}
-          />
-        </div>
-      {/if}
+      {@render progress(model)}
     {/each}
   </Section>
 

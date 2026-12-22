@@ -964,8 +964,9 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
     let mut model_entries = Vec::new();
 
     for spec in CATALOGUE {
-        let installed = live_models.iter().any(|m| m.id == spec.id)
-            || cfg.installed_catalogue.contains_key(spec.id);
+        let path = cfg.installed_catalogue.get(spec.id);
+        let missing = path.is_some_and(|path| !Path::new(path).is_file());
+        let installed = !missing && (path.is_some() || live_models.iter().any(|m| m.id == spec.id));
         let override_str = cfg
             .model_backends
             .get(spec.id)
@@ -990,6 +991,7 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
             kind: spec.kind.to_owned(),
             source: "catalogue".to_owned(),
             installed,
+            missing,
             is_default: false,
             license: spec.license.to_owned(),
             architecture: spec.architecture.to_owned(),
@@ -1022,13 +1024,15 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
             cfg.ram_cap_mib,
             cfg.vram_cap_mib,
         );
+        let missing = !Path::new(&custom.path).is_file();
         model_entries.push(AiModelEntry {
             id: custom.id.clone(),
             title: custom.title.clone(),
             description: format!("Custom GGUF ({})", custom.architecture),
             kind: "text".to_owned(),
             source: "custom".to_owned(),
-            installed: true,
+            installed: !missing,
+            missing,
             is_default: false,
             license: "Custom".to_owned(),
             architecture: custom.architecture.clone(),

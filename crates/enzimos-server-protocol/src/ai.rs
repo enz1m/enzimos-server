@@ -133,6 +133,8 @@ pub struct AiModelEntry {
     /// `catalogue` or `custom`.
     pub source: String,
     pub installed: bool,
+    /// Set up on this server, but its file is gone.
+    pub missing: bool,
     pub is_default: bool,
     pub license: String,
     pub architecture: String,
