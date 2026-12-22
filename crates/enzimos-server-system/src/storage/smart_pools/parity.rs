@@ -21,6 +21,7 @@ use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// Default journal size (8 MiB, ≤ 16 sellable slices + 4 recovery reserve per B-07).
@@ -320,6 +321,8 @@ pub struct ScrubProof {
     pub sync_min: u64,
     pub sync_max_is_max: bool,
     pub mismatch_cnt: u64,
+    /// Damaged blocks of each member that md replaced from the other disks.
+    pub repaired: BTreeMap<String, u64>,
 }
 
 /// Exact device token matching on a kernel log line so `md1` never matches `md10`.
@@ -1121,6 +1124,76 @@ fn clean_events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
     )
 }
 
+/// Checksum errors that a later full check proved repaired. Kept outside the
+/// process, because the mappings and their counts survive a service restart.
+static REPAIRED: LazyLock<Mutex<Repaired>> = LazyLock::new(|| {
+    let saved = std::fs::read(REPAIRED_FILE)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    Mutex::new(saved.unwrap_or_default())
+});
+const REPAIRED_FILE: &str = "/run/enzimos-server/parity-repaired.json";
+
+/// The count of each mapping, and the sequence number of its device. A mapping
+/// that is opened again counts from zero and gets a new number.
+#[derive(Default, Serialize, Deserialize)]
+struct Repaired(BTreeMap<String, (u64, u64)>);
+
+impl Repaired {
+    fn of(&self, dm: &str) -> Result<u64> {
+        let seq = Self::sequence(dm)?;
+        Ok(self.0.get(dm).filter(|e| e.0 == seq).map_or(0, |e| e.1))
+    }
+    fn set(&mut self, dm: String, count: u64) -> Result<()> {
+        self.0.insert(dm.clone(), (Self::sequence(&dm)?, count));
+        Ok(())
+    }
+    fn save(&self) -> Result<()> {
+        let tmp = format!("{REPAIRED_FILE}.new");
+        std::fs::write(&tmp, serde_json::to_vec(self).map_err(invalid)?)
+            .and_then(|()| std::fs::rename(&tmp, REPAIRED_FILE))
+            .map_err(unavailable)
+    }
+    fn sequence(dm: &str) -> Result<u64> {
+        let real = std::fs::canonicalize(format!("/dev/mapper/{dm}")).map_err(unavailable)?;
+        let name = real.file_name().ok_or_else(|| invalid("invalid mapping"))?;
+        std::fs::read_to_string(Path::new("/sys/block").join(name).join("diskseq"))
+            .map_err(unavailable)?
+            .trim()
+            .parse()
+            .map_err(invalid)
+    }
+}
+
+/// Refuses a mapping with checksum errors that no full check has covered. The
+/// kernel keeps counting them after md has written the blocks again.
+fn verify_checksums(dm: &str) -> Result<()> {
+    let n = super::ssd_tier::dm_integrity_mismatches(dm)?;
+    if n == 0 {
+        return Ok(());
+    }
+    let known = REPAIRED.lock().map_err(unavailable)?.of(dm)?;
+    require(
+        n == known,
+        &format!("dm-integrity {dm} has {n} mismatches, {known} of them repaired"),
+    )
+}
+
+/// The mapping of every slice, and the member that holds it.
+fn mappings(pool: &str, set: &ParitySet) -> Vec<(String, String)> {
+    let base = set
+        .members
+        .iter()
+        .map(|m| (dm_name(pool, &m.member_guid, &set.home_id), &m.member_guid));
+    let extra = set.extra_tiers.iter().flat_map(|t| {
+        t.members.iter().map(|m| {
+            let dm = span::tier_dm_name(pool, &m.member_guid, &set.home_id, t.tier_index);
+            (dm, &m.member_guid)
+        })
+    });
+    base.chain(extra).map(|(dm, m)| (dm, m.clone())).collect()
+}
+
 fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result<()> {
     let dev = md_device_path(pool, &set.home_id);
     verify_running_md_geometry(pool, &dev, set, set.members.len(), true)?;
@@ -1135,12 +1208,11 @@ fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result
             .map_err(unavailable)
     };
     check_sync(protection(set), field, checking)?;
-    for pm in &set.members {
-        super::ssd_tier::verify_dm_integrity_zero_mismatches(&dm_name(
-            pool,
-            &pm.member_guid,
-            &set.home_id,
-        ))?;
+    // A check finds errors and repairs them, and judges them at its end.
+    if !checking {
+        for pm in &set.members {
+            verify_checksums(&dm_name(pool, &pm.member_guid, &set.home_id))?;
+        }
     }
     for tier in &set.extra_tiers {
         span::verify_tier_healthy(pool, &set.home_id, tier, examine, checking)?;
@@ -1839,6 +1911,7 @@ pub(super) fn observe_md_check(kname: &str) -> Result<ScrubProof> {
         sync_min,
         sync_max_is_max: sync_max == "max",
         mismatch_cnt,
+        repaired: BTreeMap::new(),
     })
 }
 
@@ -2409,6 +2482,7 @@ Consistency Policy : ppl
             sync_min: 0,
             sync_max_is_max: true,
             mismatch_cnt: 0,
+            repaired: BTreeMap::new(),
         };
         assert!(verify_scrub_completion(&ok).is_ok());
 

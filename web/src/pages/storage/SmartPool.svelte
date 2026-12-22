@@ -973,6 +973,24 @@
         {/if}
       </div>
     {/each}
+    {#if pool.checkFindings?.problem}
+      <div class="callout warning">
+        <Icon name="triangle-alert" size={16} />
+        <div class="callout-body">
+          <strong>{t("smart-check-problem")}</strong>
+          <span>{pool.checkFindings.problem}</span>
+        </div>
+      </div>
+    {/if}
+    {#if pool.checkFindings?.repaired.length}
+      <div class="callout warning">
+        <Icon name="triangle-alert" size={16} />
+        <div class="callout-body">
+          <strong>{t("smart-check-repaired")}</strong>
+          <span>{t("smart-check-repaired-body", { disks: pool.checkFindings.repaired.map((d) => `${d.model} (${d.serial})`).join(", ") })}</span>
+        </div>
+      </div>
+    {/if}
     {#if pool.findings?.unsaved && !pool.rebuild}
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />

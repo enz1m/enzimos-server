@@ -1264,8 +1264,32 @@ pub fn assess_smart_pool_with_name(
                         "The SSD cache on {name} is degraded, bypassed, or fenced. Open Pools to inspect or replace the cache drive."
                     ),
                 ))
+            } else if let Some(problem) = pool["checkFindings"]["problem"].as_str() {
+                Some((
+                    NotificationLevel::Error,
+                    format!("The check of Smart pool {name} did not pass"),
+                    format!("{problem}. Open Pools to see the affected folders."),
+                ))
             } else {
-                None
+                let disks: Vec<String> = pool["checkFindings"]["repaired"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|d| {
+                        let text = |key: &str| d[key].as_str().unwrap_or_default();
+                        disk_label(text("model"), text("serial"), "", "a disk")
+                    })
+                    .collect();
+                (!disks.is_empty()).then(|| {
+                    (
+                        NotificationLevel::Warning,
+                        format!("A disk in Smart pool {name} returned damaged data"),
+                        format!(
+                            "The check repaired it from the other disks, and no files were lost. If this happens again, replace the disk: {}.",
+                            disks.join(", ")
+                        ),
+                    )
+                })
             }
         }
     };

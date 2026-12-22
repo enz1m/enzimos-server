@@ -407,7 +407,9 @@ pub fn verify_tier_healthy(
             super::super::guard::verify_dm_identity(&dm, Some(&pm.dm_uuid), None)?,
             "tier dm-integrity mapping identity mismatch",
         )?;
-        super::super::ssd_tier::verify_dm_integrity_zero_mismatches(&dm)?;
+        if !checking {
+            super::verify_checksums(&dm)?;
+        }
     }
     if examine {
         tier_events(pool, home_id, tier)?;

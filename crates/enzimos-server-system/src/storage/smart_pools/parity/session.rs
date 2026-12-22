@@ -451,7 +451,7 @@ pub(in super::super) fn check(
 ) -> Result<ScrubProof> {
     let h = home(pool, &set.home_id);
     h.lock().map_err(unavailable)?.checking = true;
-    let result = run_verified_md_check(pool, set, cache);
+    let result = check_twice(pool, set, cache);
     let mut s = h.lock().map_err(unavailable)?;
     s.checking = false;
     if result
@@ -462,6 +462,55 @@ pub(in super::super) fn check(
         s.tier_events = span::all_extra_tier_events(pool, set)?;
     }
     result
+}
+
+/// md writes a block that fails its checksum again. Only a second check that
+/// finds no more of them shows that the disk kept the new contents.
+fn check_twice(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> Result<ScrubProof> {
+    let count = || {
+        mappings(pool, set)
+            .into_iter()
+            .map(|(dm, _)| {
+                Ok((
+                    dm.clone(),
+                    super::super::ssd_tier::dm_integrity_mismatches(&dm)?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()
+    };
+    let mut before = count()?;
+    let mut proof = run_verified_md_check(pool, set, cache)?;
+    let mut after = count()?;
+    // Wrong parity or a lost disk is worse than a bad block, and the caller
+    // locks the set for it.
+    let damaged = |proof: &ScrubProof| proof.mismatch_cnt > 0 || proof.degraded_during_check;
+    if after != before && !damaged(&proof) {
+        before = after;
+        proof = run_verified_md_check(pool, set, cache)?;
+        after = count()?;
+    }
+    if damaged(&proof) {
+        return Ok(proof);
+    }
+    require(
+        after == before,
+        "a disk keeps returning damaged data. Replace the disk that reports errors",
+    )?;
+    if verify_scrub_completion(&proof).is_ok() {
+        let mut known = REPAIRED.lock().map_err(unavailable)?;
+        for (dm, member) in mappings(pool, set) {
+            let n = after[&dm];
+            let news = n.saturating_sub(known.of(&dm)?);
+            if news > 0 {
+                *proof.repaired.entry(member).or_default() += news;
+            }
+            known.set(dm, n)?;
+        }
+        if let Err(e) = known.save() {
+            tracing::warn!(%e, "a restart of the service will ask for another check");
+        }
+    }
+    Ok(proof)
 }
 
 fn unchanged(s: &State, j: &Journal, pool: &str, set: &ParitySet, generation: u64) -> Result<()> {
@@ -509,6 +558,9 @@ pub(in super::super) fn finish<T>(
                 && span::all_extra_tier_events(pool, set)? == s.tier_events,
             "md events changed during restore",
         )?;
+        if let Err(e) = super::super::pool_check::passed(j, pool, &set.fs_uuid) {
+            tracing::warn!(pool, %e, "an old check result stays");
+        }
         Ok(value)
     })();
     if result.is_err() {

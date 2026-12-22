@@ -6965,6 +6965,9 @@ impl Query for Status {
                     let layout = s.verified_layout(&id)?;
                     let revision = h.tip().ok_or_else(|| invalid("missing head"))?;
                     value["inventory"] = inventory(&s, &id, &layout, revision)?;
+                    if let Some(found) = super::pool_check::findings(&s.journal, &id, &layout)? {
+                        value["checkFindings"] = found;
+                    }
                     if let Some(found) = super::parity::rebuild::findings(&s.journal, &id)? {
                         value["findings"] = found.summary();
                     }

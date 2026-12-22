@@ -382,7 +382,7 @@ fn open_member(pool: &str, layout: &Layout, set: &ParitySet, m: &ParityMember) -
             "missing integrity mapping",
         )?;
     }
-    super::super::ssd_tier::verify_dm_integrity_zero_mismatches(&name)
+    super::verify_checksums(&name)
 }
 
 fn wait(md: &str) -> Result<()> {

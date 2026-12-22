@@ -1,9 +1,13 @@
 //! Checks everything a pool stores: parity sets, FastMirrors and areas. A
 //! check that leaves something out never counts as completed.
+use super::journal::Journal;
 use super::media::RecordDisk;
 use super::records::{ParitySetState, digest as hash, encode};
 use super::store::IntentMount;
 use super::{Layout, Result, Store, invalid, require, unavailable};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 /// Giving up on a busy store wastes hours of checking and leaves parity
@@ -42,11 +46,100 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
     result
 }
 
+/// What the last check of a pool means for its owner.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Findings {
+    /// Why an area did not pass, or the whole check under an empty key.
+    problems: BTreeMap<String, String>,
+    /// Damaged blocks of each member, repaired from the other disks.
+    repaired: BTreeMap<String, u64>,
+}
+
+impl Findings {
+    fn path(pool: &str) -> String {
+        format!("pools/{pool}/check-findings")
+    }
+    fn read(j: &Journal, pool: &str) -> Result<Self> {
+        let key = Self::path(pool);
+        if j.exists(&key)? {
+            j.single(&key)
+        } else {
+            Ok(Self::default())
+        }
+    }
+    fn save(&self, j: &Journal, pool: &str) -> Result<()> {
+        j.replace(&Self::path(pool), self)
+    }
+}
+
+fn summary(problems: &BTreeMap<String, String>) -> Option<String> {
+    if problems.is_empty() {
+        return None;
+    }
+    Some(problems.get("").cloned().unwrap_or_else(|| {
+        let all: Vec<&str> = problems.values().map(String::as_str).collect();
+        format!(
+            "The check did not pass for all files. {}. Everything else was checked and is fine",
+            all.join("; ")
+        )
+    }))
+}
+
+/// Drops what an earlier check said about an area that has now passed one.
+pub(super) fn passed(j: &Journal, pool: &str, area: &str) -> Result<()> {
+    let mut found = Findings::read(j, pool)?;
+    if found.problems.remove(area).is_none() {
+        return Ok(());
+    }
+    found.save(j, pool)
+}
+
+/// The findings of the last check for the status of the pool.
+pub(super) fn findings(j: &Journal, pool: &str, layout: &Layout) -> Result<Option<Value>> {
+    let mut found = Findings::read(j, pool)?;
+    let areas = layout.areas.iter().map(|a| &a.fs_uuid);
+    let sets = layout.parity_sets.iter().map(|s| &s.fs_uuid);
+    let mirrors = layout.fast_mirrors.iter().map(|m| &m.fs_uuid);
+    let known: BTreeSet<&String> = areas.chain(sets).chain(mirrors).collect();
+    found
+        .problems
+        .retain(|area, _| area.is_empty() || known.contains(area));
+    if found == Findings::default() {
+        return Ok(None);
+    }
+    let disks: Vec<Value> = layout
+        .members
+        .iter()
+        .filter_map(|m| {
+            let blocks = found.repaired.get(&m.records_guid)?;
+            Some(json!({"model": m.disk.model, "serial": m.disk.serial, "blocks": blocks}))
+        })
+        .collect();
+    Ok(Some(
+        json!({"problem": summary(&found.problems), "repaired": disks}),
+    ))
+}
+
 /// Returns the names of the folders it checked. Fails when anything was
 /// left out or damaged, and names it.
 pub(super) fn check_pool(mount: &IntentMount, pool: &str, review: &str) -> Result<Vec<String>> {
     let _lease = super::acquire_pool_lease(pool, "smart-pool-scrub")?;
-    let result = check_everything(mount, pool, review);
+    let journal = Journal::pin(mount.clone(), false)?;
+    let before = Findings::read(&journal, pool)?;
+    let mut problems = BTreeMap::new();
+    let result = check_everything(mount, pool, review, &mut problems);
+    if let Err(e) = &result
+        && problems.is_empty()
+    {
+        problems.insert(String::new(), e.1.clone());
+    }
+    let mut found = Findings::read(&journal, pool)?;
+    found.problems = problems;
+    if result.is_ok() && found.repaired == before.repaired {
+        found.repaired.clear();
+    }
+    found.save(&journal, pool)?;
     if result.is_err() {
         // Also stops a failing scheduled check from starting over at once.
         Store::open_wait(mount.clone(), STORE_WAIT)?.scrub_missed(pool, crate::storage::now())?;
@@ -54,40 +147,40 @@ pub(super) fn check_pool(mount: &IntentMount, pool: &str, review: &str) -> Resul
     result
 }
 
-fn check_everything(mount: &IntentMount, pool: &str, review: &str) -> Result<Vec<String>> {
+fn check_everything(
+    mount: &IntentMount,
+    pool: &str,
+    review: &str,
+    problems: &mut BTreeMap<String, String>,
+) -> Result<Vec<String>> {
     let layout = {
         let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
         s.check_pool_admitted(pool)?;
         s.verified_layout(pool)?
     };
-    let mut problems = Vec::new();
     for set in &layout.parity_sets {
         let checked = match set.state {
             ParitySetState::Ready => check_parity_set(mount, pool, &set.home_id, review).map(drop),
             _ => Err(invalid("not checked, this storage needs repair first")),
         };
-        note(&mut problems, &layout, &set.fs_uuid, checked);
+        note(problems, &layout, &set.fs_uuid, checked);
     }
     for mirror in &layout.fast_mirrors {
         let checked = check_fast_mirror(mount, pool, mirror);
-        note(&mut problems, &layout, &mirror.fs_uuid, checked);
+        note(problems, &layout, &mirror.fs_uuid, checked);
     }
-    let mut scrubbed = std::collections::BTreeSet::new();
+    let mut scrubbed = BTreeSet::new();
     for area in &layout.areas {
         // Homes grow while people save.
         let checked = Store::open_wait(mount.clone(), STORE_WAIT)
             .and_then(|s| super::activation::writable(pool, &*s.verified_layout(pool)?))
             .and_then(|()| super::linux::scrub(&super::activation::path(pool, &area.fs_uuid)));
-        note(&mut problems, &layout, &area.fs_uuid, checked);
+        note(problems, &layout, &area.fs_uuid, checked);
         scrubbed.insert(area.fs_uuid.clone());
     }
-    require(
-        problems.is_empty(),
-        &format!(
-            "The check did not pass for all files. {}. Everything else was checked and is fine",
-            problems.join("; ")
-        ),
-    )?;
+    if let Some(problem) = summary(problems) {
+        return Err(invalid(problem));
+    }
     let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
     let base = s
         .history(pool)?
@@ -109,7 +202,7 @@ fn check_everything(mount: &IntentMount, pool: &str, review: &str) -> Result<Vec
         .collect())
 }
 
-fn note(problems: &mut Vec<String>, layout: &Layout, area: &str, checked: Result<()>) {
+fn note(problems: &mut BTreeMap<String, String>, layout: &Layout, area: &str, checked: Result<()>) {
     let Err(e) = checked else { return };
     let names: Vec<&str> = layout
         .folders
@@ -122,7 +215,11 @@ fn note(problems: &mut Vec<String>, layout: &Layout, area: &str, checked: Result
     } else {
         names.join(", ")
     };
-    problems.push(format!("{what}: {e}"));
+    let problem = format!("{what}: {e}");
+    problems
+        .entry(area.to_owned())
+        .and_modify(|p| *p = format!("{p}; {problem}"))
+        .or_insert(problem);
 }
 
 fn check_fast_mirror(
@@ -130,7 +227,7 @@ fn check_fast_mirror(
     pool: &str,
     mirror: &super::ssd_tier::FastMirrorRecord,
 ) -> Result<()> {
-    let journal = super::journal::Journal::pin(mount.clone(), false)?;
+    let journal = Journal::pin(mount.clone(), false)?;
     super::ssd_tier::check_fast_mirror(pool, mirror, &journal)
 }
 
@@ -194,7 +291,7 @@ pub(super) fn check_parity_set(
         .cache_attachments
         .iter()
         .find(|ca| ca.home_id == home_id);
-    let journal = super::journal::Journal::pin(mount.clone(), false)?;
+    let journal = Journal::pin(mount.clone(), false)?;
     let generation = super::parity::session::begin(&journal, id, &set)?;
     // Release Store lock before long md check + btrfs scrub while holding `_lease`.
     drop(s);
@@ -206,6 +303,13 @@ pub(super) fn check_parity_set(
     match md_res {
         Ok(proof) => {
             mismatch_cnt = proof.mismatch_cnt;
+            if !proof.repaired.is_empty() {
+                let mut found = Findings::read(&journal, id)?;
+                for (member, blocks) in &proof.repaired {
+                    *found.repaired.entry(member.clone()).or_default() += blocks;
+                }
+                found.save(&journal, id)?;
+            }
             if proof.mismatch_cnt > 0 {
                 damage_reason = Some(format!(
                     "md parity check reported {} mismatched sectors",

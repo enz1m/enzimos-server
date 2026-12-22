@@ -2890,21 +2890,23 @@ pub(super) fn record_live_cache_mirror_authority(
     Ok(Some(new_auth))
 }
 
-pub(super) fn verify_dm_integrity_zero_mismatches(dm_name: &str) -> Result<()> {
+/// How many blocks failed their checksum since the mapping was opened.
+pub(super) fn dm_integrity_mismatches(dm_name: &str) -> Result<u64> {
     let out = super::linux::command("dmsetup", &["status", dm_name])?;
-    let line = out
-        .lines()
-        .next()
-        .ok_or_else(|| unavailable(format!("empty dmsetup status for {dm_name}")))?;
     // Format: `<start> <len> integrity <number_of_mismatches> ...`
-    let mut parts = line.split_whitespace();
-    let _start = parts.next();
-    let _len = parts.next();
+    let mut parts = out.split_whitespace().skip(2);
     let target = parts.next();
-    let mismatches = parts.next().and_then(|v| v.parse::<u64>().ok());
+    let mismatches = parts.next().and_then(|v| v.parse().ok());
+    mismatches
+        .filter(|_| target == Some("integrity"))
+        .ok_or_else(|| unavailable(format!("unexpected dmsetup status for {dm_name}: {out}")))
+}
+
+pub(super) fn verify_dm_integrity_zero_mismatches(dm_name: &str) -> Result<()> {
+    let n = dm_integrity_mismatches(dm_name)?;
     require(
-        target == Some("integrity") && mismatches == Some(0),
-        &format!("dm-integrity {dm_name} unhealthy or has mismatches: {line}"),
+        n == 0,
+        &format!("dm-integrity {dm_name} has {n} mismatches"),
     )
 }
 
