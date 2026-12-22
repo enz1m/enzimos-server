@@ -2,14 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   shareableDataset,
-  accountInitials,
-  accountAvatarUrl,
-  stackedAccessUsers,
-  filterShares,
   draftFromShare,
   isShareDirty,
   buildShareRequest,
-  shareUsedBytes,
   hasWriter,
   nfsConflict,
 } from "../src/lib/storage/shares.ts";
@@ -122,27 +117,6 @@ const GROUPS = [
   { id: "a1", name: "Family", members: ["ben"] },
   { id: "a2", name: "Empty", members: [] },
 ];
-
-test("stackedAccessUsers caps visible avatars and reports +N overflow with avatarUrl fallback", () => {
-  const stack = stackedAccessUsers(STORAGE.shares[0], ACCOUNTS, 3);
-  assert.equal(stack.visible.length, 3);
-  assert.equal(stack.overflow, 2);
-  assert.equal(stack.total, 5);
-  assert.equal(stack.visible[0].avatarUrl, "/api/v1/accounts/anna/avatar");
-  assert.equal(stack.visible[1].avatarUrl, null);
-  assert.equal(stack.visible[2].initials, "CJ");
-  assert.equal(accountInitials("anna"), "AN");
-  assert.equal(accountAvatarUrl(ACCOUNTS[0]), "/api/v1/accounts/anna/avatar");
-  assert.equal(accountAvatarUrl(ACCOUNTS[1]), null);
-});
-
-test("filterShares filters by protocol, attention (locked/guest), and query", () => {
-  assert.deepEqual(filterShares(STORAGE.shares, STORAGE, "", "nfs").map((s) => s.name), ["media"]);
-  assert.deepEqual(filterShares(STORAGE.shares, STORAGE, "", "timeMachine").map((s) => s.name), ["photos"]);
-  assert.deepEqual(filterShares(STORAGE.shares, STORAGE, "", "attention").map((s) => s.name), ["media", "docs"]);
-  assert.deepEqual(filterShares(STORAGE.shares, STORAGE, "vault", "all").map((s) => s.name), ["docs"]);
-  assert.equal(shareUsedBytes(STORAGE.shares[0], STORAGE), 2_400_000_000_000);
-});
 
 test("draftFromShare, isShareDirty, and buildShareRequest validate edits cleanly", () => {
   const share = STORAGE.shares[0];

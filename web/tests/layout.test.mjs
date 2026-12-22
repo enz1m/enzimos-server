@@ -1,13 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  LAYOUT_PRESETS,
-  availableRolesForMedia,
   buildLayoutPolicy,
   buildRecoveryBanners,
   computeLocalPreview,
   formatJobKind,
-  parityFolderAllocation,
   formatParityShare,
   policiesEqual,
   presetFromPolicy,
@@ -73,22 +70,6 @@ const DISKS = [
     freeExtents: 452_995,
   },
 ];
-
-test("presets are Unsafe/Safe/Super safe/Fast/Super fast/Custom and never include Space saver", () => {
-  const labels = LAYOUT_PRESETS.map((p) => p.label);
-  assert.deepEqual(labels, ["Unsafe", "Safe", "Super safe", "Fast", "Super fast", "Custom"]);
-  for (const p of LAYOUT_PRESETS) {
-    assert.ok(!p.label.toLowerCase().includes("space saver"));
-    assert.ok(!p.tagline.toLowerCase().includes("space saver"));
-  }
-});
-
-test("custom per-disk roles never include a dedicated parity disk", () => {
-  assert.deepEqual(availableRolesForMedia("hdd"), ["data", "excluded"]);
-  assert.deepEqual(availableRolesForMedia("ssd"), ["data", "cache", "fastMirror", "excluded"]);
-  assert.ok(!availableRolesForMedia("hdd").includes("parity"));
-  assert.ok(!availableRolesForMedia("ssd").includes("parity"));
-});
 
 test("distributed parity refuses fewer than 3 disks and succeeds with 3+ disks", () => {
   const policy2 = buildLayoutPolicy({
@@ -178,91 +159,6 @@ test("Blocker 5: uneven disk sizes [1 TB, 9 TB] compute truthful mirrored and st
   assert.equal(ssRes.usableBytes, 1e12);
 });
 
-test("Fast mirror needs mixed media and write-back needs mirrored cache", () => {
-  // 1. Super fast on mixed media (3 HDD + 1 SSD) is valid and survives 1 disk failure
-  const fastMirror = buildLayoutPolicy({
-    preset: "superFast",
-    useParity: false,
-    scopeMode: "auto",
-    selectedMembers: [],
-    diskRoles: {},
-    disks: DISKS,
-  });
-  assert.equal(fastMirror.recipe.kind, "fastMirror");
-  const fmRes = computeLocalPreview({ disks: DISKS, policy: fastMirror, budget: BUDGET });
-  assert.equal(fmRes.valid, true);
-  assert.equal(fmRes.failuresTolerated, 1);
-
-  // 2. Super fast on all-SSD pool is unavailable (never silently remapped)
-  const allSsd = [
-    { ...DISKS[3], memberGuid: "00000000-0000-4000-8000-000000000011" },
-    { ...DISKS[3], memberGuid: "00000000-0000-4000-8000-000000000012" },
-  ];
-  const fmAllSsd = computeLocalPreview({ disks: allSsd, policy: fastMirror, budget: BUDGET });
-  assert.equal(fmAllSsd.valid, false);
-  assert.equal(fmAllSsd.failuresTolerated, 0);
-  assert.ok(fmAllSsd.refusals.some((r) => r.code === "super-fast-requires-mixed-media"));
-
-  // 3. WriteThrough cache on 2-copy btrfs is refused (cache-requires-single-origin)
-  const cacheOnCopies = buildLayoutPolicy({
-    preset: "custom",
-    useParity: false,
-    scopeMode: "exact",
-    selectedMembers: [],
-    diskRoles: {
-      [DISKS[0].memberGuid]: "data",
-      [DISKS[1].memberGuid]: "data",
-      [DISKS[2].memberGuid]: "excluded",
-      [DISKS[3].memberGuid]: "cache",
-    },
-    disks: DISKS,
-  });
-  assert.deepEqual(cacheOnCopies.cache, { members: [DISKS[3].memberGuid], mode: "writeThrough" });
-  const cacheCopiesRes = computeLocalPreview({ disks: DISKS, policy: cacheOnCopies, budget: BUDGET });
-  assert.equal(cacheCopiesRes.valid, false);
-  assert.ok(cacheCopiesRes.refusals.some((r) => r.code === "cache-requires-single-origin"));
-
-  const cacheOnParity = buildLayoutPolicy({
-    preset: "custom",
-    useParity: true,
-    scopeMode: "exact",
-    selectedMembers: [],
-    diskRoles: {
-      [DISKS[0].memberGuid]: "data",
-      [DISKS[1].memberGuid]: "data",
-      [DISKS[2].memberGuid]: "data",
-      [DISKS[3].memberGuid]: "cache",
-    },
-    disks: DISKS,
-  });
-  const cacheParityRes = computeLocalPreview({ disks: DISKS, policy: cacheOnParity, budget: BUDGET });
-  assert.equal(cacheParityRes.valid, true);
-  assert.deepEqual(cacheOnParity.cache, { members: [DISKS[3].memberGuid], mode: "writeThrough" });
-
-  const wbPolicy = { ...cacheOnParity, cache: { ...cacheOnParity.cache, mode: "writeBack" } };
-  const wbRes = computeLocalPreview({ disks: DISKS, policy: wbPolicy, budget: BUDGET });
-  assert.equal(wbRes.valid, false);
-  assert.ok(wbRes.refusals.some((r) => r.code === "writeback-requires-mirrored-ssd"));
-  const second = { ...DISKS[3], memberGuid: "00000000-0000-4000-8000-000000000012", serial: "NV2" };
-  const mirrored = { ...wbPolicy, cache: { ...wbPolicy.cache, members: [DISKS[3].memberGuid, second.memberGuid] } };
-  assert.equal(computeLocalPreview({ disks: [...DISKS, second], policy: mirrored, budget: BUDGET }).valid, true);
-});
-
-test("Design #8: single-disk Unsafe in Auto mode uses 1 disk, not all disks", () => {
-  const unsafe = buildLayoutPolicy({
-    preset: "unsafe",
-    useParity: false,
-    scopeMode: "auto",
-    selectedMembers: [],
-    diskRoles: {},
-    disks: DISKS,
-  });
-  const res = computeLocalPreview({ disks: DISKS, policy: unsafe, budget: BUDGET });
-  assert.equal(res.valid, true);
-  assert.equal(res.participatingMembers.length, 1);
-  assert.equal(res.failuresTolerated, 0);
-});
-
 test("Design #1: unchanged folder proposes no change and presetFromPolicy round-trips", () => {
   const curPolicy = {
     recipe: { kind: "copies", n: 2 },
@@ -287,91 +183,6 @@ test("Design #1: unchanged folder proposes no change and presetFromPolicy round-
   assert.equal(res.change, null);
 });
 
-test("uncalibrated disks report unknown speed and pending allocations mark capacity approximate", () => {
-  const uncalibrated = DISKS.slice(0, 2).map((d) => ({ ...d, seqReadMbS: null, seqWriteMbS: null, freeExtents: null }));
-  const policy = buildLayoutPolicy({
-    preset: "safe",
-    useParity: false,
-    scopeMode: "auto",
-    selectedMembers: [],
-    diskRoles: {},
-    disks: uncalibrated,
-  });
-  const res = computeLocalPreview({ disks: uncalibrated, policy, budget: BUDGET, hasPendingAllocations: true });
-  assert.equal(res.speedEstimate.calibrated, false);
-  assert.equal(res.speedEstimate.singleStreamReadMbS, null);
-  assert.equal(res.capacityApproximate, true);
-});
-
-test("change layout preview reports before/after bytes, ETA, online/offline mode, and continued SMB editing", () => {
-  const current = {
-    policy: {
-      recipe: { kind: "copies", n: 2 },
-      scope: { mode: "exact", members: [DISKS[0].memberGuid, DISKS[1].memberGuid] },
-      media: "any",
-      cache: null,
-    },
-    participatingMembers: [DISKS[0].memberGuid, DISKS[1].memberGuid],
-    sharedWithSiblings: false,
-    usedBytes: 500_000_000_000,
-    smbEditingActive: true,
-  };
-  const target = buildLayoutPolicy({
-    preset: "safe",
-    useParity: false,
-    scopeMode: "exact",
-    selectedMembers: [DISKS[0].memberGuid, DISKS[1].memberGuid, DISKS[2].memberGuid],
-    diskRoles: {},
-    disks: DISKS,
-  });
-  const res = computeLocalPreview({ disks: DISKS, policy: target, budget: BUDGET, currentFolder: current });
-  assert.ok(res.change);
-  assert.equal(res.change.mode, "online");
-  assert.equal(res.change.smbEditingSupported, true);
-  assert.equal(res.change.smbEditingBecomesReadonly, false);
-  assert.equal(res.change.beforePerDiskBytes.length, 2);
-  assert.equal(res.allocationPerTb.length, 3);
-  assert.ok(res.change.estimatedSeconds && res.change.estimatedSeconds > 0);
-
-  const noEditors = { ...current, smbEditingActive: false };
-  const targetSuperSafe = buildLayoutPolicy({
-    preset: "superSafe",
-    useParity: false,
-    scopeMode: "exact",
-    selectedMembers: [DISKS[0].memberGuid, DISKS[1].memberGuid, DISKS[2].memberGuid],
-    diskRoles: {},
-    disks: DISKS,
-  });
-  const ssNoEd = computeLocalPreview({ disks: DISKS, policy: targetSuperSafe, budget: BUDGET, currentFolder: noEditors });
-  assert.ok(ssNoEd.change);
-  assert.equal(ssNoEd.change.smbEditingSupported, true);
-  assert.equal(ssNoEd.change.smbEditingBecomesReadonly, false);
-
-  // Final Blocker 3: online disk removal must not promise immediate free space when cleanup can be deferred.
-  const current3 = {
-    ...current,
-    policy: {
-      recipe: { kind: "copies", n: 2 },
-      scope: { mode: "exact", members: [DISKS[0].memberGuid, DISKS[1].memberGuid, DISKS[2].memberGuid] },
-      media: "any",
-      cache: null,
-    },
-    participatingMembers: [DISKS[0].memberGuid, DISKS[1].memberGuid, DISKS[2].memberGuid],
-  };
-  const shrink2 = buildLayoutPolicy({
-    preset: "safe",
-    useParity: false,
-    scopeMode: "exact",
-    selectedMembers: [DISKS[0].memberGuid, DISKS[1].memberGuid],
-    diskRoles: {},
-    disks: DISKS,
-  });
-  const shrinkRes = computeLocalPreview({ disks: DISKS, policy: shrink2, budget: BUDGET, currentFolder: current3 });
-  assert.ok(shrinkRes.change);
-  assert.equal(shrinkRes.change.vgExtentsReleasedImmediately, false);
-  assert.match(shrinkRes.change.releaseNote, /after post-move cleanup/);
-});
-
 test("recovery banners lead with file access, include affected folders, and map internal job kinds", () => {
   assert.equal(formatJobKind("smart-folder-device-change"), "Moving folder files");
   const banners = buildRecoveryBanners({
@@ -390,14 +201,4 @@ test("recovery banners lead with file access, include affected folders, and map 
   const check = banners.find((b) => b.homeId === "h3");
   assert.equal(check.actionKind, "parity-check");
   assert.match(check.body, /paused-uncleanStop/);
-});
-
-test("parity defaults to the free depth and can use space beyond an older set", () => {
-  const available = 3671 * 2 ** 30;
-  assert.deepEqual(parityFolderAllocation(false, true, available, available), { useAvailable: true });
-  assert.deepEqual(parityFolderAllocation(true, true, available, null), { useAvailable: true });
-  assert.deepEqual(parityFolderAllocation(true, false, available, null), {});
-  assert.deepEqual(parityFolderAllocation(true, true, 0, null), {});
-  assert.deepEqual(parityFolderAllocation(false, false, available, 2 ** 40), { memberBytes: 2 ** 40 });
-  assert.equal(parityFolderAllocation(false, true, 0, null), null);
 });

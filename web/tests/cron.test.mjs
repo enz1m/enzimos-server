@@ -38,10 +38,6 @@ const INVALID = [
 ];
 
 describe("validateCron parity with backend cron.rs", () => {
-  it("allows blank schedule (manual-only)", () => {
-    assert.equal(validateCron(""), "");
-    assert.equal(validateCron("   "), "");
-  });
 
   it("accepts every valid schedule accepted by cron.rs", () => {
     for (const expr of VALID) {

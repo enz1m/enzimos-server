@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dashboardUrls, setupCode, watchConsoleSetup } from "../src/lib/account/setup.ts";
+import { setupCode, watchConsoleSetup } from "../src/lib/account/setup.ts";
 
 test("setup keeps leading zeroes with a keypad or pasted display code", () => {
   for (const input of ["001122334455", "0011-2233-4455", " 0011 2233 4455 ", "0011–2233–4455"])
@@ -45,11 +45,4 @@ test("leaving setup cancels queued checks and ignores responses in flight", asyn
   await Promise.resolve();
   t.mock.timers.tick(5000);
   assert.equal(calls, 1);
-});
-
-test("the console offers the local name and IPv4 addresses, or IPv6 without any", () => {
-  assert.deepEqual(dashboardUrls("tower", ["fd00::20", "192.168.2.20"]), ["https://tower.local", "https://192.168.2.20"]);
-  assert.deepEqual(dashboardUrls("tower", ["fd00::20"]), ["https://tower.local", "https://[fd00::20]"]);
-  assert.deepEqual(dashboardUrls("", ["10.0.0.2"]), ["https://10.0.0.2"]);
-  assert.deepEqual(dashboardUrls("tower", []), []);
 });

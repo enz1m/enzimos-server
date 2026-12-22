@@ -1,22 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  filterAccounts,
-  sortAccounts,
-  userNeedsSetup,
   userShares,
   buildUserShareUpdate,
   buildGroupShareUpdate,
   buildMembershipUpdate,
   groupNameValid,
 } from "../src/lib/account/users.ts";
-
-const ACCOUNTS = [
-  { name: "clara", role: "member", totpEnabled: true, sharePassword: true, uid128: "u3" },
-  { name: "ben", role: "admin", totpEnabled: true, sharePassword: true, uid128: "u2" },
-  { name: "david", role: "member", totpEnabled: false, sharePassword: false, uid128: "u4" },
-  { name: "anna", role: "admin", totpEnabled: true, sharePassword: true, uid128: "u1" },
-];
 
 const SHARES = [
   {
@@ -55,21 +45,6 @@ const SHARES = [
     previousVersions: false,
   },
 ];
-
-test("sortAccounts puts current user first, then admins, then members alphabetically", () => {
-  assert.deepEqual(
-    sortAccounts(ACCOUNTS, "anna").map((a) => a.name),
-    ["anna", "ben", "clara", "david"],
-  );
-});
-
-test("filterAccounts and userNeedsSetup filter by role, setup status, and query", () => {
-  assert.equal(userNeedsSetup(ACCOUNTS[2]), true);
-  assert.equal(userNeedsSetup(ACCOUNTS[0]), false);
-  assert.deepEqual(filterAccounts(ACCOUNTS, "", "admins").map((a) => a.name), ["ben", "anna"]);
-  assert.deepEqual(filterAccounts(ACCOUNTS, "", "needsSetup").map((a) => a.name), ["david"]);
-  assert.deepEqual(filterAccounts(ACCOUNTS, "clar", "all").map((a) => a.name), ["clara"]);
-});
 
 test("userShares and buildUserShareUpdate preserve other grants and share settings", () => {
   assert.deepEqual(

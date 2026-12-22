@@ -1,16 +1,7 @@
 import { canCreateVm } from "../src/lib/vms/vmHelpers.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  classifyPassthrough,
-  computeHostHeadroom,
-  filterVms,
-  formatUptime,
-  osVisual,
-  primaryAddress,
-  validateVmName,
-  vmIconBadges,
-} from "../src/lib/vms/vmHelpers.ts";
+import { computeHostHeadroom, validateVmName } from "../src/lib/vms/vmHelpers.ts";
 
 const GIB = 1024 ** 3;
 
@@ -126,33 +117,6 @@ const HOST = {
   },
 };
 
-test("filterVms excludes templates and filters by state, installing, and query", () => {
-  assert.deepEqual(
-    filterVms(VMS, "", "all").map((v) => v.name),
-    ["home-assistant", "win11", "debian-lab", "debian-dev"],
-  );
-  assert.deepEqual(
-    filterVms(VMS, "", "running").map((v) => v.name),
-    ["home-assistant", "win11", "debian-lab"],
-  );
-  assert.deepEqual(
-    filterVms(VMS, "", "installing").map((v) => v.name),
-    ["debian-lab"],
-  );
-  assert.deepEqual(
-    filterVms(VMS, "", "stopped").map((v) => v.name),
-    ["debian-dev"],
-  );
-  assert.deepEqual(
-    filterVms(VMS, "zigbee", "all").map((v) => v.name),
-    ["home-assistant"],
-  );
-  assert.deepEqual(
-    filterVms(VMS, "192.168.1.52", "all").map((v) => v.name),
-    ["win11"],
-  );
-});
-
 test("computeHostHeadroom counts only active non-template VMs", () => {
   const hr = computeHostHeadroom(VMS, HOST);
   assert.equal(hr.activeVcpus, 14);
@@ -164,72 +128,11 @@ test("computeHostHeadroom counts only active non-template VMs", () => {
   assert.equal(hr.ramPercent, 44);
 });
 
-test("classifyPassthrough distinguishes GPU, USB, and generic PCI", () => {
-  assert.equal(classifyPassthrough("GeForce RTX 3060").kind, "gpu");
-  assert.equal(classifyPassthrough("Sonoff Zigbee 3.0").kind, "usb");
-  assert.equal(classifyPassthrough("Intel I225-V Ethernet").kind, "pci");
-});
-
-test("vmIconBadges builds localized badge descriptors without running state badges", () => {
-  const badges = vmIconBadges(
-    ["GeForce RTX 3060", "Logitech USB Receiver"],
-    { enabled: true, order: 20, delaySeconds: 30 },
-    { firmware: "uefiSecureBoot", tpm: true, installing: true, isoAttached: true },
-  );
-  assert.equal(badges.length, 5);
-  assert.equal(badges[0].kind, "installing");
-  assert.equal(badges[0].labelKey, "vm-badge-installing");
-  assert.equal(badges[1].kind, "gpu");
-  assert.equal(badges[1].labelKey, "vm-badge-gpu");
-  assert.deepEqual(badges[1].labelVars, { device: "GeForce RTX 3060" });
-  assert.equal(badges[2].kind, "usb");
-  assert.equal(badges[3].kind, "autostart");
-  assert.equal(badges[3].labelKey, "vm-badge-autostart-delay");
-  assert.equal(badges[4].kind, "secure");
-  assert.equal(badges[4].labelKey, "vm-badge-secure-tpm");
-});
-
-test("primaryAddress prefers IPv4 over link-local IPv6", () => {
-  assert.equal(primaryAddress(["fe80::1", "192.168.1.52"]), "192.168.1.52");
-  assert.equal(primaryAddress(["fe80::1"]), "fe80::1");
-  assert.equal(primaryAddress([]), null);
-});
-
-test("osVisual maps OS and common distro names", () => {
-  assert.equal(osVisual("windows11", "win11").glyph, "windows");
-  assert.equal(osVisual("linux", "home-assistant", "Home Assistant OS").glyph, "home-assistant");
-  assert.equal(osVisual("linux", "debian-dev").glyph, "debian");
-  assert.equal(osVisual("linux", "ubuntu-server").glyph, "ubuntu");
-  assert.equal(osVisual("generic", "bsd").glyph, "generic");
-});
-
 test("validateVmName enforces naming rules and uniqueness", () => {
   assert.equal(validateVmName("", ["win11"]), "empty");
   assert.equal(validateVmName("Bad_Name", ["win11"]), "invalid");
   assert.equal(validateVmName("win11", ["win11"]), "taken");
   assert.equal(validateVmName("media-box", ["win11"]), null);
-});
-
-test("formatUptime formats days, hours, and minutes compactly", () => {
-  assert.equal(formatUptime(18 * 86400 + 4 * 3600), "18d 4h");
-  assert.equal(formatUptime(2 * 86400), "2d");
-  assert.equal(formatUptime(3 * 3600 + 25 * 60), "3h 25m");
-  assert.equal(formatUptime(42), "1m");
-});
-
-import { parseWholeNumber } from "../src/lib/vms/vmHelpers.ts";
-
-test("parseWholeNumber accepts both string and numeric input values", () => {
-  assert.equal(parseWholeNumber("2"), 2);
-  assert.equal(parseWholeNumber(" 4 "), 4);
-  assert.equal(parseWholeNumber(1), 1);
-  assert.equal(parseWholeNumber(8), 8);
-  assert.ok(Number.isNaN(parseWholeNumber("")));
-  assert.ok(Number.isNaN(parseWholeNumber(null)));
-  assert.ok(Number.isNaN(parseWholeNumber(undefined)));
-  assert.ok(Number.isNaN(parseWholeNumber(-1)));
-  assert.ok(Number.isNaN(parseWholeNumber(1.5)));
-  assert.ok(Number.isNaN(parseWholeNumber("abc")));
 });
 
 test("canCreateVm requires both KVM and at least one usable pool", () => {

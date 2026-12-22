@@ -63,7 +63,6 @@ test("a drop consumes every directory batch including empty folders and loose fi
   ]);
 });
 
-
 test("a failed file discards its staged tree and a retry publishes only at the end", async () => {
   const items = picked(["trip/a", "trip/b", "trip/c", "loose"].map(file));
   const result = await run(items, undefined, "b");
