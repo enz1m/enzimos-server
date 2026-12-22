@@ -30,7 +30,7 @@
   onMount(() => { load(); });
 </script>
 {#if selected}
-  <Button icon="arrow-left" onclick={() => selected = undefined}>{t("smart-history-back")}</Button>
+  <Button icon="chevron-left" onclick={() => selected = undefined}>{t("smart-history-back")}</Button>
   <Files initialShare={selected.row.share} initialSnapshot={selected.snapshot} />
 {:else if rows.length}
   {#each rows as row (row.folder.id)}

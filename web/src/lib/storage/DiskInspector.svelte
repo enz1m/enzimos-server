@@ -275,6 +275,7 @@
 />
 
 <ChangeDialog
+  icon="hard-drive"
   bind:open={stopOpen}
   title={t("burn-in-stop-title")}
   confirm={t("burn-in-stop")}

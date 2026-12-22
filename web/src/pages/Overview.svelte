@@ -942,6 +942,7 @@
 </div>
 
 <ChangeDialog
+  icon={controlAction === "stop" ? "square" : controlAction === "start" ? "play" : "refresh-cw"}
   bind:open={controlOpen}
   title={t(`apps-${controlAction}-title`, { name: controlled?.name ?? "" })}
   confirm={t(`apps-${controlAction}`)}

@@ -15,7 +15,7 @@
     type NotificationStateFilter,
     type NotificationsClient,
   } from "../lib/notifications/types";
-  import { Badge, Button, Dialog, Icon, Segmented } from "../lib/ui";
+  import { Badge, Button, Icon, Question, Segmented } from "../lib/ui";
 
   let {
     refreshSignal = 0,
@@ -276,21 +276,21 @@
   {/if}
 </div>
 
-<Dialog bind:open={forgetOpen} title={t("disk-forget-title")}>
-  <p class="forget-text">{forgetting?.title}</p>
-  <p class="forget-text">{t("disk-forget-body")}</p>
-  {#if forgetError}<p class="action-error" role="alert">{forgetError}</p>{/if}
-  {#snippet actions()}
-    <Button onclick={() => (forgetOpen = false)}>{t("cancel")}</Button>
-    <Button variant="destructive" disabled={forgetBusy} onclick={forgetDisk}>{t("disk-forget")}</Button>
-  {/snippet}
-</Dialog>
+<Question
+  bind:open={forgetOpen}
+  icon="hard-drive"
+  title={t("disk-forget-title")}
+  text={t("disk-forget-body")}
+  confirm={t("disk-forget")}
+  destructive
+  busy={forgetBusy}
+  error={forgetError}
+  onconfirm={forgetDisk}
+>
+  <strong>{forgetting?.title}</strong>
+</Question>
 
 <style>
-  .forget-text {
-    margin: 0 0 var(--enz-space-3);
-    overflow-wrap: anywhere;
-  }
 
   .action-error {
     color: var(--enz-tone-error-fg);

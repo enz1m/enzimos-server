@@ -11,20 +11,7 @@
   import { bytes } from "../lib/format";
   import { t } from "../lib/i18n";
   import { canRunBenchmark, canSaveAiSettings, effectiveDefaultModel, serviceStatusKey } from "../lib/local-ai";
-  import {
-    Badge,
-    Button,
-    Dialog,
-    Meter,
-    PageHeader,
-    Row,
-    Section,
-    Select,
-    Stat,
-    Switch,
-    TextField,
-    showToast,
-  } from "../lib/ui";
+  import { Badge, Button, Dialog, Meter, PageHeader, Question, Row, Section, Select, Stat, Switch, TextField, showToast } from "../lib/ui";
   import { pollVisible } from "../lib/poll";
 
   let {
@@ -813,7 +800,7 @@
 {/if}
 
 <!-- Import custom GGUF dialog -->
-<Dialog bind:open={importOpen} title={t("local-ai-import-title")}>
+<Dialog bind:open={importOpen} icon="upload" title={t("local-ai-import-title")}>
   <div class="dialog-stack">
     <p class="muted">{t("local-ai-import-hint")}</p>
     <label class="file-drop">
@@ -842,18 +829,19 @@
 </Dialog>
 
 <!-- Confirm remove model dialog -->
-<Dialog bind:open={removeOpen} title={t("local-ai-remove-confirm-title")}>
-  <div class="dialog-stack">
-    <p class="muted">{t("local-ai-remove-confirm-body", { name: removing?.title ?? "" })}</p>
-  </div>
-  {#snippet actions()}
-    <Button onclick={() => (removeOpen = false)}>{t("cancel")}</Button>
-    <Button variant="destructive" disabled={saving} onclick={confirmRemove}>{t("local-ai-remove")}</Button>
-  {/snippet}
-</Dialog>
+<Question
+  bind:open={removeOpen}
+  icon="trash-2"
+  title={t("apps-remove-title", { name: removing?.title ?? "" })}
+  text={t("local-ai-remove-confirm-body")}
+  confirm={t("local-ai-remove")}
+  destructive
+  busy={saving}
+  onconfirm={confirmRemove}
+/>
 
 <!-- One-time LAN API key reveal dialog -->
-<Dialog bind:open={keyDialogOpen} dismissible={false} title={t("local-ai-lan-created-title")}>
+<Dialog bind:open={keyDialogOpen} icon="key-round" dismissible={false} title={t("local-ai-lan-created-title")}>
   <div class="dialog-stack">
     <p class="muted">{t("local-ai-lan-created-hint")}</p>
     <code class="key-box">{revealedKey}</code>

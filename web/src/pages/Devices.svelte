@@ -12,7 +12,7 @@
   import { t } from "../lib/i18n";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import { status as parseSmartPools, type Pool as SmartPool } from "../lib/storage/smart";
-  import { Button, Dialog, PageHeader, Row, Section, Select, TextField, showToast } from "../lib/ui";
+  import { Button, Dialog, PageHeader, Question, Row, Section, Select, TextField, showToast } from "../lib/ui";
 
   let {
     admin,
@@ -210,17 +210,21 @@
   {/snippet}
 </ChangeDialog>
 
-<Dialog bind:open={removeOpen} title={t("device-remove-title", { name: removing?.name ?? "" })} dismissible={!busy}>
-  <p class="body">{t("device-remove-body", { server })}</p>
-  {#if removing?.features.includes("backups")}<p class="body">{t("device-remove-backups", { account: removing.account })}</p>{/if}
-  {#if removing?.features.includes("files")}<p class="body">{t("device-remove-files", { account: removing.account })}</p>{/if}
-  {#snippet actions()}
-    <Button autofocus disabled={busy} onclick={() => (removeOpen = false)}>{t("cancel")}</Button>
-    <Button variant="destructive" disabled={busy} onclick={remove}>{t("device-remove-confirm")}</Button>
-  {/snippet}
-</Dialog>
+<Question
+  bind:open={removeOpen}
+  icon="laptop"
+  title={t("device-remove-title", { name: removing?.name ?? "" })}
+  text={t("device-remove-body", { server })}
+  confirm={t("device-remove-confirm")}
+  destructive
+  {busy}
+  onconfirm={remove}
+>
+  {#if removing?.features.includes("backups")}<p>{t("device-remove-backups", { account: removing.account })}</p>{/if}
+  {#if removing?.features.includes("files")}<p>{t("device-remove-files", { account: removing.account })}</p>{/if}
+</Question>
 
-<Dialog bind:open={quotaOpen} title={t("device-quota-title", { name: quotaFor?.name ?? "" })} dismissible={!busy}>
+<Dialog bind:open={quotaOpen} icon="hard-drive" title={t("device-quota-title", { name: quotaFor?.name ?? "" })} dismissible={!busy}>
   <div class="form">
     <TextField label={t("device-quota-label")} bind:value={quotaGb} hint={t("device-quota-hint")} error={quotaValid ? undefined : t("device-quota-invalid")} />
   </div>
@@ -236,5 +240,4 @@
   .form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
   .hint { margin: 0; color: var(--enz-text-muted); }
-  .body { margin: 0 0 var(--enz-space-4); color: var(--enz-text); }
 </style>

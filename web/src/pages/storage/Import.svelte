@@ -221,6 +221,7 @@
   </div>
 {/snippet}
 <ChangeDialog
+  icon="hard-drive"
   bind:open={releaseOpen}
   title={t("import-release-title", { name: chosen?.name ?? "" })}
   confirm={t("import-release")}

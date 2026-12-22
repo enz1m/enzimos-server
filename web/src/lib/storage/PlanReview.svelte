@@ -212,7 +212,7 @@
   {#if plan.power === "restart" || plan.power === "shutdown"}
     {@const apps = (plan.apps as string[] | undefined) ?? []}
     {@const vms = (plan.vms as string[] | undefined) ?? []}
-    <p class="note warning"><Icon name="power" size={16} /><span>{t(`plan-power-${plan.power}`)}</span></p>
+    <p class="note safe"><Icon name="power" size={16} /><span>{t(`plan-power-${plan.power}`)}</span></p>
     {#if apps.length}<p class="hint">{t(`plan-power-apps-${plan.power}`, { apps: apps.join(", ") })}</p>{/if}
     {#if vms.length}<p class="hint">{t(`plan-power-vms-${plan.power}`, { vms: vms.join(", ") })}</p>{/if}
   {/if}
@@ -434,7 +434,7 @@
       {/each}
     </ul>
   {/if}
-  {#if steps.length}
+  {#if steps.length && !plan.power}
     <ol class="steps">{#each steps as step (step)}<li>{t(`plan-step-${step}`)}</li>{/each}</ol>
   {/if}
   {#if images.length}

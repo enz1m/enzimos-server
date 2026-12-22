@@ -7,7 +7,7 @@
   import type { NotificationLevel } from "../api/generated/NotificationLevel";
   import { describe } from "../errors";
   import { t } from "../i18n";
-  import { Badge, Button, Dialog, Row, Section, Select, Switch, TextField, showToast } from "../ui";
+  import { Badge, Button, Dialog, Question, Row, Section, Select, Switch, TextField, showToast } from "../ui";
   import { AGENT_FIELDS as FIELDS, AGENT_KINDS as KINDS, LAN_AGENT_KINDS as LAN_KINDS, buildAgentConfig } from "./notifications";
   const EVENTS = ["disks", "temperature", "smart", "burn-in", "pools", "checks", "power", "network", "apps", "automation", "replication", "vms", "updates", "backups", "devices", "system", "summary"];
   const DEFAULT_EVENTS = EVENTS.filter((e) => e !== "summary");
@@ -237,13 +237,15 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={confirmRemove} title={t("alerts-remove-title", { name: editing?.name ?? "" })}>
-  <p class="muted">{t("alerts-remove-body")}</p>
-  {#snippet actions()}
-    <Button autofocus onclick={() => (confirmRemove = false)}>{t("cancel")}</Button>
-    <Button variant="destructive" onclick={remove}>{t("alerts-remove")}</Button>
-  {/snippet}
-</Dialog>
+<Question
+  bind:open={confirmRemove}
+  icon="bell"
+  title={t("alerts-remove-title", { name: editing?.name ?? "" })}
+  text={t("alerts-remove-body")}
+  confirm={t("alerts-remove")}
+  destructive
+  onconfirm={remove}
+/>
 
 <style>
   .form { display: flex; flex-direction: column; gap: var(--enz-space-5); color: var(--enz-text); }

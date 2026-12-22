@@ -619,6 +619,7 @@
 
 <!-- Stop sharing confirmation -->
 <ChangeDialog
+  icon="share-2"
   bind:open={removeOpen}
   title={t("share-remove-title", { name: removing?.name ?? "" })}
   confirm={t("share-remove")}
@@ -632,7 +633,7 @@
   }}
 />
 
-<ChangeDialog bind:open={smbOpen} title="SMB Multichannel" confirm={t(storage.multichannel?"ops-off":"ops-on")} done={t("ops-done")} request={()=>({operation:"smb-options",params:{multichannel:!storage.multichannel}})} ondone={onchanged} />
+<ChangeDialog icon="network" bind:open={smbOpen} title="SMB Multichannel" confirm={t(storage.multichannel?"ops-off":"ops-on")} done={t("ops-done")} request={()=>({operation:"smb-options",params:{multichannel:!storage.multichannel}})} ondone={onchanged} />
 <style>
   /* ── Empty state ───────────────────────────────────────────────────── */
   .empty-wrap {

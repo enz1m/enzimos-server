@@ -222,7 +222,7 @@
   {/if}
 </section>
 
-<Dialog bind:open title={dialogTitle} dismissible={!busy}>
+<Dialog bind:open icon="globe" title={dialogTitle} dismissible={!busy}>
   <div class="dialog-body">
     {#if targetMode === "home"}
       <p>{t("ui-app-access-stop-new-connections-to-this-app")}</p>

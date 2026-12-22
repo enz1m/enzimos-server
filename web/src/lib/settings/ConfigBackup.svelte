@@ -67,7 +67,7 @@
   {#snippet trailing()}<Button icon="download" onclick={start}>{t("config-backup-download")}</Button>{/snippet}
 </Row>
 
-<Dialog bind:open title={t("config-backup-title")}>
+<Dialog bind:open icon="file-lock" title={t("config-backup-title")}>
   {#if done}
     <div class="done" role="status">
       <strong>{t("config-backup-done")}</strong>

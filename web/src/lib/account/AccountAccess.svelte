@@ -4,7 +4,7 @@
   import type { Account } from "../api/generated/Account";
   import { describe } from "../errors";
   import { t } from "../i18n";
-  import { Button, Dialog, Row } from "../ui";
+  import { Button, Question, Row } from "../ui";
 
   let { user, self, onchanged }: { user: Account; self: boolean; onchanged: () => void } = $props();
   let sessions = $state<AccountSession[]>([]);
@@ -78,15 +78,13 @@
   {/each}
 {/if}
 
-<Dialog bind:open dismissible={!busy} title={pending ? t("user-sessions-confirm", { name: user.name }) : t("user-role-confirm", { name: user.name, role: t(`role-${role}`) })}>
-  {#if pending}
-    <p>{pending.client.replace(/^::ffff:/, "")} · {t("user-sessions-start", { time: time(pending.createdAt) })}</p>
-  {:else}
-    <p>{t("user-role-warning")}</p>
-  {/if}
-  {#if error}<p role="alert">{error}</p>{/if}
-  {#snippet actions()}
-    <Button autofocus disabled={busy} onclick={() => open = false}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={busy} onclick={save}>{t(pending ? "user-sessions-end" : "user-role-save")}</Button>
-  {/snippet}
-</Dialog>
+<Question
+  bind:open
+  icon={pending ? "log-out" : "user"}
+  title={pending ? t("user-sessions-confirm", { name: user.name }) : t("user-role-confirm", { name: user.name, role: t(`role-${role}`) })}
+  text={pending ? `${pending.client.replace(/^::ffff:/, "")} · ${t("user-sessions-start", { time: time(pending.createdAt) })}` : t("user-role-warning")}
+  confirm={t(pending ? "user-sessions-end" : "user-role-save")}
+  {busy}
+  {error}
+  onconfirm={save}
+/>

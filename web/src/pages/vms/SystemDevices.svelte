@@ -9,7 +9,7 @@
   import { describe } from "../../lib/errors";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
-  import { Badge, Button, Dialog, Icon, PageHeader, Row, Section, Switch } from "../../lib/ui";
+  import { Badge, Button, Icon, PageHeader, Question, Row, Section, Switch } from "../../lib/ui";
   import { companions, hostNeeds, pciGroups } from "../../lib/vms/groups";
   import { source } from "../../lib/vms/source";
   import "../../lib/vms/vms.css";
@@ -244,13 +244,15 @@
   </details>
 {/if}
 
-<Dialog bind:open={screenOpen} title={t("devices-sys-screen-title")}>
-  <p class="text">{t("devices-sys-screen-warning")}</p>
-  {#snippet actions()}
-    <Button autofocus onclick={() => { screenAsk = null; screenOpen = false; }}>{t("cancel")}</Button>
-    <Button variant="destructive" onclick={() => { if (screenAsk) toggleVfio(screenAsk, true, true); screenAsk = null; screenOpen = false; }}>{t("devices-sys-screen-confirm")}</Button>
-  {/snippet}
-</Dialog>
+<Question
+  bind:open={() => screenOpen, (open) => { screenOpen = open; if (!open) screenAsk = null; }}
+  icon="monitor"
+  title={t("devices-sys-screen-title")}
+  text={t("devices-sys-screen-warning")}
+  confirm={t("devices-sys-screen-confirm")}
+  destructive
+  onconfirm={() => { if (screenAsk) toggleVfio(screenAsk, true, true); screenAsk = null; screenOpen = false; }}
+/>
 
 <ChangeDialog
   bind:open={saveOpen}
@@ -265,7 +267,6 @@
   .loading { color: var(--enz-text-muted); }
   .pad { padding: var(--enz-space-3) var(--enz-space-5); display: flex; flex-direction: column; gap: var(--enz-space-4); }
   .params { font-family: var(--enz-font-mono); font-size: var(--enz-text-label); color: var(--enz-text-muted); }
-  .text { margin: 0; color: var(--enz-text); }
   .inset { padding: var(--enz-space-3) var(--enz-space-5); }
   .group { display: flex; flex-direction: column; gap: var(--enz-space-3); padding: var(--enz-space-4) var(--enz-space-5); }
   .group + .group { border-top: 1px solid var(--enz-border); }

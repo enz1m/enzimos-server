@@ -3,7 +3,7 @@
   import { t } from "../../lib/i18n";
   import { customReason, customReasonText, describe } from "../../lib/errors";
   import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
-  import { Button, Dialog, Icon, IconButton, Segmented, SelectField, Switch, TextArea, TextField } from "../../lib/ui";
+  import { Button, Icon, IconButton, Question, Segmented, SelectField, Switch, TextArea, TextField } from "../../lib/ui";
   import { full, ImportError, parse, service, type Mount, type Port, type Remark, type Service, type Stack } from "./import";
   import { send, type Inventory, type Review, type Task } from "./custom";
   import CustomReview from "./CustomReview.svelte";
@@ -435,14 +435,16 @@
 
 {#if retained.length}
   {@const leave = () => { retained = []; if (task.kind === "review") onclose(); }}
-  <Dialog bind:open={() => true, (open) => { if (!open) leave(); }} dismissible={!busy} title={t("custom-reuse-title")}>
-    <p>{t("custom-reuse-text", { folders: retained.join(", ") })}</p>
-    {#if error}<p class="failed" role="alert">{error}</p>{/if}
-    {#snippet actions()}
-      <Button disabled={busy} onclick={leave}>{t("ui-certificate-cancel")}</Button>
-      <Button variant="primary" disabled={busy} onclick={() => run(() => inspect(retained))}>{t("custom-reuse-button")}</Button>
-    {/snippet}
-  </Dialog>
+  <Question
+    bind:open={() => true, (open) => { if (!open) leave(); }}
+    icon="folder"
+    title={t("custom-reuse-title")}
+    text={t("custom-reuse-text", { folders: retained.join(", ") })}
+    confirm={t("custom-reuse-button")}
+    {busy}
+    {error}
+    onconfirm={() => run(() => inspect(retained))}
+  />
 {/if}
 
 <style>
@@ -453,7 +455,6 @@
   h3 { font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-semibold); color: var(--enz-text-muted); text-transform: uppercase; letter-spacing: 0.03em; }
   .service { margin-top: var(--enz-space-4); font-size: var(--enz-text-body); }
   .hint { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); line-height: 1.4; }
-  .failed { margin-top: var(--enz-space-4); color: var(--enz-error); }
   .part { display: flex; flex-direction: column; gap: var(--enz-space-4); min-width: 0; }
   .head { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-4); }
   .buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--enz-space-3); }

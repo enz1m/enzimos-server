@@ -156,6 +156,7 @@
 </ChangeDialog>
 
 <ChangeDialog
+  icon="trash-2"
   bind:open={deleteOpen}
   title={t("vm-backup-delete-title")}
   confirm={t("vm-remove")}

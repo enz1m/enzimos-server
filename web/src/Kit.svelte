@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    AppShell, Badge, Button, Dialog, IconButton, Meter, PageHeader, Row, SearchField, Section, Segmented, Select, Sidebar,
+    AppShell, Badge, Button, Dialog, IconButton, Meter, PageHeader, Question, Row, SearchField, Section, Segmented, Select, Sidebar,
     SplitView, Switch, TextField, Toasts, showToast, type SidebarGroup,
   } from "./lib/ui";
 
@@ -38,6 +38,9 @@
   let schedule = $state("daily");
   let name = $state("tower");
   let password = $state("");
+  let restartOpen = $state(false);
+  let removeOpen = $state(false);
+  let step = $state(0);
   let search = $state("");
   let dialogOpen = $state(false);
   let picked = $state("");
@@ -139,7 +142,8 @@
       <TextField label="Admin password" type="password" bind:value={password} error="Use at least 12 characters." />
       <div class="buttons">
         <Button>Cancel</Button>
-        <Button variant="destructive">Restart</Button>
+        <Button variant="destructive" onclick={() => (removeOpen = true)}>Remove share</Button>
+        <Button onclick={() => (restartOpen = true)}>Restart</Button>
         <Button variant="primary">Save</Button>
         <Button disabled>Disabled</Button>
       </div>
@@ -148,11 +152,27 @@
   {/if}
 </AppShell>
 
-<Dialog bind:open={dialogOpen} title="Replace disk D3?">
-  The disk is still working. Replacing it now keeps your data protected.
+<!-- A question: one icon, one sentence. -->
+<Question bind:open={restartOpen} icon="refresh-cw" title="Restart tower?" text="Apps and shares are away for about two minutes." confirm="Restart" onconfirm={() => (restartOpen = false)} />
+<Question bind:open={removeOpen} icon="share-2" title="Remove the share media?" text="People can no longer open it. The files stay on the pool." confirm="Remove share" destructive onconfirm={() => (removeOpen = false)} />
+
+<!-- A change with steps: the left half keeps showing what it is about. -->
+<Dialog
+  bind:open={dialogOpen}
+  icon="hard-drive"
+  title={step ? "Erase the new disk?" : "Choose the new disk"}
+  steps={["Choose disk", "Review"]}
+  {step}
+  facts={[{ label: "Pool", value: "tank" }, { label: "Old disk", value: "Disk D3 · 4 TB" }]}
+>
+  {#if step}
+    <p>Everything on WDC WD40EFRX (4 TB) is erased. Your files stay on tank.</p>
+  {:else}
+    <TextField label="Search disks" bind:value={name} />
+  {/if}
   {#snippet actions()}
-    <Button onclick={() => (dialogOpen = false)}>Later</Button>
-    <Button variant="primary" onclick={() => (dialogOpen = false)}>Plan replacement</Button>
+    <Button autofocus onclick={() => (step ? (step = 0) : (dialogOpen = false))}>{step ? "Back" : "Cancel"}</Button>
+    <Button variant={step ? "destructive" : "primary"} onclick={() => (step ? (dialogOpen = false) : (step = 1))}>{step ? "Erase and replace" : "Review"}</Button>
   {/snippet}
 </Dialog>
 <Toasts />

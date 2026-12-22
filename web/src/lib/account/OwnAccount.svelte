@@ -115,7 +115,7 @@
   <SharePassword name={account.name} has={account.sharePassword} self {onchanged} {preview} />
 </Section>
 
-<Dialog bind:open {title} dismissible={mode?.kind !== "totp-codes"}>
+<Dialog bind:open icon={mode?.kind === "password" ? "lock" : mode?.kind === "totp-codes" ? "key-round" : "shield-check"} {title} dismissible={mode?.kind !== "totp-codes"}>
   <div class="form">
     {#if mode?.kind === "password"}
       <TextField label={t("account-password-current")} type="password" autocomplete="current-password" bind:value={current} />

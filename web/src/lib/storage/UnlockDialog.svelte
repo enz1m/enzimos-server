@@ -74,7 +74,7 @@
   }
 </script>
 
-<Dialog bind:open {title} dismissible={!busy}>
+<Dialog bind:open icon="lock-open" {title} dismissible={!busy}>
   <form class="form" onsubmit={submit}>
     <p class="intro">{body}</p>
     {#if keyFile}

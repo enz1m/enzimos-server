@@ -77,7 +77,7 @@
   {/snippet}
 </ChangeDialog>
 
-<ChangeDialog bind:open={templateOpen} title={config.template ? t("vm-settings-template-undo-title", { name: config.name }) : t("vm-settings-template-do-title", { name: config.name })} confirm={config.template ? t("vm-settings-template-undo") : t("vm-settings-template-do")} done={t("vm-saved")} request={() => update((c) => { c.template = !c.template; c.autostart.enabled = false; })} ondone={onchanged} />
+<ChangeDialog icon="monitor" bind:open={templateOpen} title={config.template ? t("vm-settings-template-undo-title", { name: config.name }) : t("vm-settings-template-do-title", { name: config.name })} confirm={config.template ? t("vm-settings-template-undo") : t("vm-settings-template-do")} done={t("vm-saved")} request={() => update((c) => { c.template = !c.template; c.autostart.enabled = false; })} ondone={onchanged} />
 
 <ChangeDialog bind:open={deleteOpen} title={t("vm-settings-delete-title", { name: config.name })} confirm={t("vm-settings-delete-button")} destructive done={t("vm-deleted", { name: config.name })} request={() => (typed === config.name ? { operation: "vm-delete", params: { name: config.name } } : null)} ondone={ondeleted}>
   {#snippet form()}

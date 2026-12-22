@@ -18,6 +18,7 @@
     confirm,
     destructive = false,
     size,
+    icon,
     confirmFor,
     done,
     form,
@@ -37,6 +38,8 @@
     confirm: string;
     destructive?: boolean;
     size?: "sm" | "md" | "lg";
+    /** Shows a short question as one, see Dialog. For a plan with few details. */
+    icon?: string;
     /** The confirm label for a particular plan, such as "Allow and update". */
     confirmFor?: (op: Operation) => string | undefined;
     /** The toast shown when it worked. */
@@ -181,6 +184,7 @@
   dismissible={!busy}
   wide={stage.kind !== "form" && !size}
   {size}
+  {icon}
 >
   <div class="content">
     {#if stage.kind === "review"}

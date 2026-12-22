@@ -13,7 +13,7 @@
   import { describe, describeOperationError } from "../../lib/errors";
   import { binaryBytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
-  import { Badge, Button, Dialog, Icon, Row, Section, Select, showToast } from "../../lib/ui";
+  import { Badge, Button, Icon, Question, Row, Section, Select, showToast } from "../../lib/ui";
   import Backups from "../../lib/vms/Backups.svelte";
   import Hardware from "../../lib/vms/Hardware.svelte";
   import { stateLabel } from "../../lib/vms/labels";
@@ -562,13 +562,15 @@
   {/if}
 {/if}
 
-<Dialog bind:open={forceOffOpen} title={t("vm-force-off-title", { name })}>
-  <p class="dlg-text">{t("vm-force-off-body")}</p>
-  {#snippet actions()}
-    <Button autofocus onclick={() => (forceOffOpen = false)}>{t("cancel")}</Button>
-    <Button variant="destructive" onclick={() => runPower("force-off")}>{t("vm-action-force-off")}</Button>
-  {/snippet}
-</Dialog>
+<Question
+  bind:open={forceOffOpen}
+  icon="power"
+  title={t("vm-force-off-title", { name })}
+  text={t("vm-force-off-body")}
+  confirm={t("vm-action-force-off")}
+  destructive
+  onconfirm={() => runPower("force-off")}
+/>
 
 <style>
   .mobile-back {

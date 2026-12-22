@@ -10,7 +10,7 @@
   import { binaryBytes, relativeTime } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
-  import { Badge, Button, Dialog, Icon, Meter, Row, Section, SelectField, TextField, showToast } from "../../lib/ui";
+  import { Badge, Button, Dialog, Meter, Question, Row, Section, SelectField, TextField, showToast } from "../../lib/ui";
   import { source } from "../../lib/vms/source";
   import "../../lib/vms/vms.css";
   import { pollVisible } from "../../lib/poll";
@@ -190,7 +190,7 @@
   {/snippet}
 </ChangeDialog>
 
-<Dialog bind:open={downloadOpen} title={t("vm-lib-download-title")}>
+<Dialog bind:open={downloadOpen} icon="download" title={t("vm-lib-download-title")}>
   <div class="vm-form">
     <TextField type="url" label={t("vm-lib-url")} bind:value={url} placeholder="https://…" />
     <TextField label={t("vm-lib-file-name")} bind:value={fileName} hint={t("vm-lib-file-name-hint")} />
@@ -203,13 +203,15 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={removeOpen} title={t("vm-lib-remove-title", { name: removing?.image.name ?? "" })}>
-  <p class="text"><Icon name="trash-2" size={16} /> {t("vm-lib-remove-body")}</p>
-  {#snippet actions()}
-    <Button autofocus onclick={() => (removeOpen = false)}>{t("cancel")}</Button>
-    <Button variant="destructive" onclick={remove}>{t("vm-remove")}</Button>
-  {/snippet}
-</Dialog>
+<Question
+  bind:open={removeOpen}
+  icon="trash-2"
+  title={t("vm-lib-remove-title", { name: removing?.image.name ?? "" })}
+  text={t("vm-lib-remove-body")}
+  confirm={t("vm-remove")}
+  destructive
+  onconfirm={remove}
+/>
 
 <style>
   .meter { width: 120px; }
@@ -217,6 +219,5 @@
   .sha summary { cursor: pointer; width: fit-content; }
   .sha p { margin: var(--enz-space-2) 0 0; }
   .label { color: var(--enz-text-subtle); }
-  .text { margin: 0; color: var(--enz-text); }
   @media (max-width: 720px) { .sha { padding-inline-start: var(--enz-space-5); } }
 </style>

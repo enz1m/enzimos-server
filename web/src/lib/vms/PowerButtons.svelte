@@ -5,7 +5,7 @@
   import type { VmState } from "../api/generated/VmState";
   import { describe, describeOperationError } from "../errors";
   import { t } from "../i18n";
-  import { Button, Dialog, IconButton, showToast } from "../ui";
+  import { Button, IconButton, Question, showToast } from "../ui";
   import { actionIcon, actionsFor } from "./labels";
   import { source } from "./source";
 
@@ -63,15 +63,16 @@
   </div>
 {/if}
 
-<Dialog bind:open={confirmOpen} title={t(asking === "force-off" ? "vm-force-off-title" : `vm-confirm-${asking || "shutdown"}`, { name })}>
-  <p class="text">{t(asking === "force-off" ? "vm-force-off-body" : "vm-confirm-body")}</p>
-  {#snippet actions()}
-    <Button autofocus onclick={() => { confirmOpen = false; asking = ""; }}>{t("cancel")}</Button>
-    <Button variant={asking === "force-off" ? "destructive" : "primary"} onclick={() => run(asking)}>{t(`vm-action-${asking || "shutdown"}`)}</Button>
-  {/snippet}
-</Dialog>
+<Question
+  bind:open={() => confirmOpen, (open) => { confirmOpen = open; if (!open) asking = ""; }}
+  icon={asking === "force-off" ? "power" : actionIcon[asking] ?? "power"}
+  title={t(asking === "force-off" ? "vm-force-off-title" : `vm-confirm-${asking || "shutdown"}`, { name })}
+  text={t(asking === "force-off" ? "vm-force-off-body" : "vm-confirm-body")}
+  confirm={t(`vm-action-${asking || "shutdown"}`)}
+  destructive={asking === "force-off"}
+  onconfirm={() => run(asking)}
+/>
 
 <style>
   .buttons { display: flex; flex-wrap: wrap; gap: var(--enz-space-3); }
-  .text { margin: 0; color: var(--enz-text); }
 </style>

@@ -118,6 +118,7 @@
   ondone={onchanged}
 />
 <ChangeDialog
+  icon="users"
   bind:open={deleteOpen}
   title={t("groups-delete-title", { name: group.name })}
   confirm={t("groups-delete")}

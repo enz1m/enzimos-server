@@ -5,7 +5,7 @@
   import { validateCron } from "../lib/automation/cron";
   import { describe } from "../lib/errors";
   import { browserTimeZones, zoneLabel } from "../lib/timezones";
-  import { Badge, Button, Dialog, PageHeader, Row, Section } from "../lib/ui";
+  import { Badge, Button, Dialog, PageHeader, Question, Row, Section } from "../lib/ui";
   import Terminal from "./Terminal.svelte";
   import { pollVisible } from "../lib/poll";
 
@@ -159,16 +159,15 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
     <Button variant={needsCode || pending === "delete" ? "destructive" : "primary"} disabled={busy || (needsCode && code.length !== 6)} onclick={() => act(pending)}>{t("ui-automation-confirm")}</Button>
   {/snippet}
 </Dialog>
-<Dialog
+<Question
   bind:open={() => !!pendingSwitch, (v) => { if (!v) pendingSwitch = null; }}
+  icon="file-text"
   title={t("ui-automation-discard-title")}
->
-  <p>{t("ui-automation-discard-body")}</p>
-  {#snippet actions()}
-    <Button autofocus onclick={() => (pendingSwitch = null)}>{t("ui-certificate-cancel")}</Button>
-    <Button variant="destructive" onclick={() => { const fn = pendingSwitch; pendingSwitch = null; fn?.(); }}>{t("ui-automation-discard-confirm")}</Button>
-  {/snippet}
-</Dialog>
+  text={t("ui-automation-discard-body")}
+  confirm={t("ui-automation-discard-confirm")}
+  destructive
+  onconfirm={() => { const fn = pendingSwitch; pendingSwitch = null; fn?.(); }}
+/>
 {#if terminal}
   <Terminal id={terminal.id} root={terminal.root} close={() => {terminal = undefined; terminalMode = "sandbox";}} />
 {:else}

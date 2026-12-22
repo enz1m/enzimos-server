@@ -5,7 +5,7 @@
   import { api } from "../api/client";
   import { describe } from "../errors";
   import { t } from "../i18n";
-  import { Button, Dialog, Row, TextField, showToast } from "../ui";
+  import { Button, Dialog, Question, Row, TextField, showToast } from "../ui";
 
   let {
     name,
@@ -98,7 +98,7 @@
 </Row>
 {#if explain}<p class="why">{t("share-password-why")}</p>{/if}
 
-<Dialog bind:open={changing} title={t("share-password-change-title")}>
+<Dialog bind:open={changing} icon="lock" title={t("share-password-change-title")}>
   <p class="body">{t("share-password-change-body")}</p>
   {#snippet actions()}
     <Button autofocus onclick={() => (changing = false)}>{t("cancel")}</Button>
@@ -107,7 +107,7 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={showGenerated} dismissible={false} title={t("share-password-generated-title")}>
+<Dialog bind:open={showGenerated} icon="key-round" dismissible={false} title={t("share-password-generated-title")}>
   <div class="generated">
     <code>{generated}</code>
     <p>{t("share-password-generated-body", { name })}</p>
@@ -118,7 +118,7 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={choosing} title={t("share-password-choose-title")}>
+<Dialog bind:open={choosing} icon="lock" title={t("share-password-choose-title")}>
   <div class="form">
     <TextField label={t("share-password")} type="password" autocomplete="new-password" bind:value={chosen} hint={t("user-password-hint")} />
     {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -129,13 +129,16 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={turningOff} title={t("share-password-off-title", { name })}>
-  <p class="body">{t("share-password-off-body")}</p>
-  {#snippet actions()}
-    <Button autofocus onclick={() => (turningOff = false)}>{t("cancel")}</Button>
-    <Button variant="destructive" disabled={busy} onclick={turnOff}>{t("share-password-turn-off")}</Button>
-  {/snippet}
-</Dialog>
+<Question
+  bind:open={turningOff}
+  icon="lock"
+  title={t("share-password-off-title", { name })}
+  text={t("share-password-off-body")}
+  confirm={t("share-password-turn-off")}
+  destructive
+  {busy}
+  onconfirm={turnOff}
+/>
 
 <style>
   .why { margin: 0; padding: 0 var(--enz-space-5) var(--enz-space-3) calc(var(--enz-space-5) * 2 + 24px); font-size: var(--enz-text-label); color: var(--enz-text-muted); }

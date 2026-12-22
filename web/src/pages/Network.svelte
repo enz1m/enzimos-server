@@ -1268,7 +1268,7 @@
   ondone={refresh}
 />
 
-<Dialog bind:open={birdOpen} title={birdEnable ? t("ui-netbird-connect") : t("ui-netbird-disconnect")} dismissible={!birdBusy}>
+<Dialog bind:open={birdOpen} icon="network" title={birdEnable ? t("ui-netbird-connect") : t("ui-netbird-disconnect")} dismissible={!birdBusy}>
   <div class="dialog-stack">
     {#if birdEnable}
       <TextField label={t("ui-netbird-url")} placeholder="https://api.netbird.io" type="url" autocomplete="off" bind:value={birdControl} />
@@ -1288,6 +1288,7 @@
 
 <Dialog
   bind:open={tailscaleOpen}
+  icon="network"
   title={tailscaleEnable ? t("ui-app-access-connect-tailscale") : t("ui-app-access-disconnect-tailscale")}
   dismissible={!tailscaleBusy}
 >
@@ -1389,7 +1390,7 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={wolSendOpen} title={t("net-wake-another-machine")} dismissible={!hardwareBusy}>
+<Dialog bind:open={wolSendOpen} icon="power" title={t("net-wake-another-machine")} dismissible={!hardwareBusy}>
   <form onsubmit={(e) => { e.preventDefault(); void sendWolPacket(); }}>
     <TextField label="MAC address" placeholder="00:11:22:33:44:55" bind:value={wolMac} autocomplete="off" />
     {#if wolError}<p class="error" role="alert">{wolError}</p>{/if}
@@ -1400,7 +1401,7 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={renameOpen} title={renamed ? t("net-renamed-title", { name: renamed.name }) : t("net-rename-title")}>
+<Dialog bind:open={renameOpen} icon={renamed ? "check" : "pencil"} title={renamed ? t("net-renamed-title", { name: renamed.name }) : t("net-rename-title")}>
   {#if renamed}
     <div class="renamed">
       <p>{t("net-renamed-body", { host: renamed.host })}</p>

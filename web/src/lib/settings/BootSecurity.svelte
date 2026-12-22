@@ -113,7 +113,7 @@
   {/if}
 </Section>
 
-<Dialog bind:open={binding} title={t("boot-rebind-title")}>
+<Dialog bind:open={binding} icon="shield" title={t("boot-rebind-title")}>
   <div class="form">
     <p>{t("boot-rebind-body")}</p>
     <TextField label={t("boot-recovery-key")} autocomplete="off" bind:value={recoveryKey} />

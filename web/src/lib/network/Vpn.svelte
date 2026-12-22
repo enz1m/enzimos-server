@@ -218,6 +218,7 @@
 </ChangeDialog>
 
 <ChangeDialog
+  icon="smartphone"
   bind:open={removeOpen}
   title={t("vpn-peer-remove-title", { name: removing?.name ?? "" })}
   confirm={t("vpn-peer-remove")}

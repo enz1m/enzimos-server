@@ -3,7 +3,7 @@
   import {onMount} from "svelte";
   import {api} from "../lib/api/client";
   import type {Peer} from "../lib/api/generated/Peer";
-  import {Button,Section,Badge,Dialog,SelectField} from "../lib/ui";
+  import { Badge, Button, Question, Section, SelectField } from "../lib/ui";
   import { pollVisible } from "../lib/poll";
   let {peers, onopenservers}:{peers:Peer[]; onopenservers?: () => void}=$props();
   type Ref={id:string;peer:string};
@@ -135,17 +135,20 @@
   {/if}
  </div>
 </Section>
-<Dialog bind:open={asking} title={t("ops-review")}>
-  {#if pending}<p>{t("ops-"+pending.a,{point:pending.p?.guid??""})}</p>{/if}
-  {#snippet actions()}
-    <Button autofocus onclick={()=>asking=false}>{t("cancel")}</Button>
-    <Button variant="destructive" disabled={busy} onclick={()=>{
-      const choice=pending;
-      asking=false;
-      if(choice)void run(()=>action(choice.a,choice.r,choice.p,true));
-    }}>{t("ops-confirm")}</Button>
-  {/snippet}
-</Dialog>
+<Question
+  bind:open={asking}
+  icon="copy"
+  title={t("ops-review")}
+  text={pending ? t("ops-" + pending.a, { point: pending.p?.guid ?? "" }) : ""}
+  confirm={t("ops-confirm")}
+  destructive
+  {busy}
+  onconfirm={() => {
+    const choice = pending;
+    asking = false;
+    if (choice) void run(() => action(choice.a, choice.r, choice.p, true));
+  }}
+/>
 <style>
  .panel{padding:var(--enz-space-4);display:grid;gap:var(--enz-space-3)}
  .line{display:flex;align-items:center;gap:var(--enz-space-3);flex-wrap:wrap}

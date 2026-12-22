@@ -41,7 +41,7 @@
 </script>
 
 {#if shown}
-  <Dialog bind:open title={t(shown.serverLink ? "pairing-link-title" : "pairing-code-title", { device: shown.deviceName })} dismissible>
+  <Dialog bind:open icon="laptop" title={t(shown.serverLink ? "pairing-link-title" : "pairing-code-title", { device: shown.deviceName })} dismissible>
     <p class="body">{t(shown.serverLink ? "pairing-link-body" : "pairing-code-body", { account: shown.account, device: shown.deviceName })}</p>
     <p class="code" aria-label={t("pairing-code-label")}>{shown.code}</p>
     <p class="expires">{t("pairing-code-expires", { time: minutes })}</p>

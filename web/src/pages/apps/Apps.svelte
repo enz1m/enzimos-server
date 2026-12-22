@@ -33,22 +33,7 @@
   import { binaryBytes, bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
-  import {
-    Badge,
-    Button,
-    Dialog,
-    Icon,
-    PageHeader,
-    Row,
-    SearchField,
-    Section,
-    SelectField,
-    Sparkline,
-    SplitView,
-    Switch,
-    TextField,
-    showToast,
-  } from "../../lib/ui";
+  import { Badge, Button, Dialog, Icon, PageHeader, Question, Row, SearchField, Section, SelectField, Sparkline, SplitView, Switch, TextField, showToast } from "../../lib/ui";
   import { pollVisible } from "../../lib/poll";
 
   let {
@@ -1674,7 +1659,7 @@
 </ChangeDialog>
 
 <!-- Restore failure dialogs -->
-<Dialog bind:open={failedOpen} title={t("apps-restore-failed-title", { name: failedApp?.name ?? "" })}>
+<Dialog bind:open={failedOpen} icon="triangle-alert" title={t("apps-restore-failed-title", { name: failedApp?.name ?? "" })}>
   {#if failedApp}
     <p>{t("apps-restore-failed-because", { name: failedApp.name, reason: failedApp.reason })}</p>
     <p class="hint-line">{t("apps-restore-kept")}{#if failedApp.pool} {t("apps-restore-kept-pool")}{/if}</p>
@@ -1696,6 +1681,7 @@
 </Dialog>
 
 <ChangeDialog
+  icon="rotate-ccw"
   bind:open={retryOpen}
   title={t("apps-restore-retry-title", { name: failedApp?.name ?? "" })}
   confirm={t("apps-restore-retry")}
@@ -1708,6 +1694,7 @@
 />
 
 <ChangeDialog
+  icon={action === "stop" ? "square" : action === "start" ? "play" : "refresh-cw"}
   bind:open={controlOpen}
   title={t(`apps-${action}-title`, { name: selected?.name ?? "" })}
   confirm={t(`apps-${action}`)}
@@ -1748,17 +1735,28 @@
   {/snippet}
 </ChangeDialog>
 
-<Dialog bind:open={stopOpen} title={t("apps-stop-title", { name: customApp?.plan.stack.name ?? "" })} dismissible={!changing}>
-  <p>{t("custom-app-stop-hint")}</p>
-  {#if changeError}<p class="error" role="alert">{changeError}</p>{/if}
-  {#snippet actions()}
-    <Button autofocus disabled={changing} onclick={() => (stopOpen = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={changing} onclick={() => changeCustom("stop")}>{t("apps-stop")}</Button>
-  {/snippet}
-</Dialog>
+<Question
+  bind:open={stopOpen}
+  icon="square"
+  title={t("apps-stop-title", { name: customApp?.plan.stack.name ?? "" })}
+  text={t("custom-app-stop-hint")}
+  confirm={t("apps-stop")}
+  busy={changing}
+  error={changeError}
+  onconfirm={() => changeCustom("stop")}
+/>
 
-<Dialog bind:open={removeCustomOpen} title={t("apps-remove-title", { name: customApp?.plan.stack.name ?? "" })} dismissible={!changing}>
-  <p>{t("ui-custom-apps-stop-and-remove-the-containers-and")}</p>
+<Question
+  bind:open={removeCustomOpen}
+  icon="trash-2"
+  title={t("apps-remove-title", { name: customApp?.plan.stack.name ?? "" })}
+  text={t("ui-custom-apps-stop-and-remove-the-containers-and")}
+  confirm={t("apps-remove")}
+  destructive
+  busy={changing}
+  error={changeError}
+  onconfirm={() => changeCustom("remove")}
+>
   {#if customApp?.plan.full}
     <p>{t("ui-custom-apps-full-access-data-stays-on-the")}</p>
   {:else if customApp}
@@ -1767,12 +1765,7 @@
       <Switch label={t("apps-keep-data")} bind:checked={keepCustomData} disabled={changing} />
     </div>
   {/if}
-  {#if changeError}<p class="error" role="alert">{changeError}</p>{/if}
-  {#snippet actions()}
-    <Button autofocus disabled={changing} onclick={() => (removeCustomOpen = false)}>{t("cancel")}</Button>
-    <Button variant="destructive" disabled={changing} onclick={() => changeCustom("remove")}>{t("apps-remove")}</Button>
-  {/snippet}
-</Dialog>
+</Question>
 
 <ChangeDialog
   bind:open={configureConfirmOpen}
@@ -1794,6 +1787,7 @@
 />
 
 <ChangeDialog
+  icon="refresh-cw"
   bind:open={policyOpen}
   title={t("apps-auto-updates-title", { name: selected?.name ?? "" })}
   confirm={t("apps-auto-updates-save")}

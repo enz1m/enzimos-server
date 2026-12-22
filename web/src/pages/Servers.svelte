@@ -14,7 +14,7 @@
   import LinkDialog from "../lib/servers/LinkDialog.svelte";
   import ServerCard from "../lib/servers/ServerCard.svelte";
   import Replication from "./Replication.svelte";
-  import { Button, Dialog, PageHeader, Row, Section, showToast } from "../lib/ui";
+  import { Button, PageHeader, Question, Row, Section, showToast } from "../lib/ui";
 
   let {
     server,
@@ -137,16 +137,18 @@
 
 <LinkDialog bind:open={linking} {server} {loadNearby} {start} {finish} onlinked={(peer) => { showToast("success", t("servers-linked", { name: peer.name })); refresh(); }} />
 
-<Dialog bind:open={unlinkOpen} title={t("servers-unlink-title", { name: unlinking?.name ?? "" })} dismissible={!busy}>
-  <p class="body">{t("servers-unlink-body", { name: unlinking?.name ?? "", server })}</p>
-  {#snippet actions()}
-    <Button autofocus disabled={busy} onclick={() => (unlinkOpen = false)}>{t("cancel")}</Button>
-    <Button variant="destructive" disabled={busy} onclick={unlink}>{t("servers-unlink-confirm")}</Button>
-  {/snippet}
-</Dialog>
+<Question
+  bind:open={unlinkOpen}
+  icon="server"
+  title={t("servers-unlink-title", { name: unlinking?.name ?? "" })}
+  text={t("servers-unlink-body", { name: unlinking?.name ?? "", server })}
+  confirm={t("servers-unlink-confirm")}
+  destructive
+  {busy}
+  onconfirm={unlink}
+/>
 
 <style>
   .servers { display: flex; flex-direction: column; gap: var(--enz-space-8); }
   .loading { color: var(--enz-text-muted); }
-  .body { margin: 0; color: var(--enz-text); }
 </style>

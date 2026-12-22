@@ -1412,6 +1412,7 @@
 </Dialog>
 
 <ChangeDialog
+  icon={powerAction === "shutdown" ? "power" : "refresh-cw"}
   bind:open={powerOpen}
   title={t(`settings-${powerAction}-title`, { server: activeServerName || "server" })}
   confirm={t(`settings-${powerAction}-button`)}
@@ -1423,6 +1424,7 @@
 
 <Dialog
   open={powerState !== "idle"}
+  icon={powerState === "restarting" ? "refresh-cw" : "power"}
   dismissible={false}
   title={t(powerState === "restarting" ? "settings-restarting-title" : "settings-shutting-down-title")}
 >
@@ -1466,7 +1468,7 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={renamedOpen} title={renamed ? t("net-renamed-title", { name: renamed.name }) : t("net-rename-title")}>
+<Dialog bind:open={renamedOpen} icon="check" title={renamed ? t("net-renamed-title", { name: renamed.name }) : t("net-rename-title")}>
   {#if renamed}
     <div class="notes-body">
       <p>{t("net-renamed-body", { host: renamed.host })}</p>
@@ -1487,6 +1489,7 @@
 </Dialog>
 
 <ChangeDialog
+  icon="network"
   bind:open={switchingPorts}
   title={wantedPorts ? t("settings-plain-ports-open-title") : t("settings-plain-ports-close-title")}
   confirm={wantedPorts ? t("settings-plain-ports-open") : t("settings-plain-ports-close")}

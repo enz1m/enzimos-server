@@ -175,6 +175,7 @@
   // Changes.
   type Change = "mkdir" | "rename" | "delete" | "move" | "restore";
   let change = $state<Change | null>(null);
+  const changeIcon: Record<Change, string> = { mkdir: "folder-plus", rename: "pencil", delete: "trash-2", move: "folder-input", restore: "history" };
   let changeOpen = $state(false);
   let deleteHasSnapshots = $state(false);
   let newName = $state("");
@@ -509,16 +510,16 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={changeOpen} dismissible={!busy} title={change ? t(`files-${change}-title`, { count: selected.length, name: selected[0] ?? "" }) : ""}>
+<Dialog bind:open={changeOpen} icon={changeIcon[change || "rename"]} dismissible={!busy} title={change ? t(`files-${change}-title`, { count: selected.length, name: selected[0] ?? "" }) : ""}>
   <div class="form">
     {#if change === "mkdir" || change === "rename"}
       <TextField label={t("files-name")} bind:value={newName} autocomplete="off" error={badName ? t("files-name-bad") : undefined} />
     {:else if change === "delete"}
       <p>{deleteHasSnapshots ? t("files-delete-body-snapshots") : t("files-delete-body")}</p>
-      <ul>{#each selected.slice(0, 8) as n (n)}<li>{n}</li>{/each}{#if selected.length > 8}<li>…</li>{/if}</ul>
+      {#if selected.length > 1}<ul>{#each selected.slice(0, 8) as n (n)}<li>{n}</li>{/each}{#if selected.length > 8}<li>…</li>{/if}</ul>{/if}
     {:else if change === "restore" && snapshot}
       <p>{t("files-restore-body", { when: when(snapshot.createdAt) })}</p>
-      <ul>{#each selected.slice(0, 8) as n (n)}<li>{n}</li>{/each}{#if selected.length > 8}<li>…</li>{/if}</ul>
+      {#if selected.length > 1}<ul>{#each selected.slice(0, 8) as n (n)}<li>{n}</li>{/each}{#if selected.length > 8}<li>…</li>{/if}</ul>{/if}
     {:else if change === "move"}
       <nav class="crumbs small" aria-label={t("files-move-to")}>
         <button type="button" onclick={() => browse("")}><Icon name="share-2" size={14} />{share}</button>

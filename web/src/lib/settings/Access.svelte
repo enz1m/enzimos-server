@@ -89,11 +89,11 @@
         {/snippet}
       </Row>
     {/if}
-    <Row icon="key" title="Your API keys" subtitle="Give each automation its own expiring key. Revoke it when it’s no longer needed.">
+    <Row icon="key-round" title="Your API keys" subtitle="Give each automation its own expiring key. Revoke it when it’s no longer needed.">
       {#snippet trailing()}<Button onclick={() => begin("create")}>Create key</Button>{/snippet}
     </Row>
     {#each keys as key (key.id)}
-      <Row icon="terminal" title={key.label} subtitle={(key.expires <= Date.now() / 1000 ? "Expired " : "Expires ") + date(key.expires) + " · " + (key.lastUsed ? "Last used " + date(key.lastUsed) : "Never used")}>
+      <Row icon="key-round" title={key.label} subtitle={(key.expires <= Date.now() / 1000 ? "Expired " : "Expires ") + date(key.expires) + " · " + (key.lastUsed ? "Last used " + date(key.lastUsed) : "Never used")}>
         {#snippet trailing()}
           <Badge tone={key.scope === "read" ? "neutral" : "warning"}>{key.scope === "read" ? "Read only" : "Admin"}</Badge>
           <Button onclick={() => begin("revoke", key)}>Revoke</Button>
@@ -104,7 +104,7 @@
     <Row icon="lock" title="Sign in locally to manage credentials" />
   {/if}
 </Section>
-<Dialog bind:open title={titles[mode]} wide={mode === "configure"} dismissible={!busy && mode !== "show"}>
+<Dialog bind:open icon={mode === "configure" ? undefined : mode === "disable" ? "shield" : "key-round"} title={titles[mode]} wide={mode === "configure"} dismissible={!busy && mode !== "show"}>
   <div class="form">
     {#if mode === "create"}
       <TextField label="Key name" bind:value={label} placeholder="Backup monitor" />
