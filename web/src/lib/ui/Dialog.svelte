@@ -72,5 +72,5 @@
   dialog::backdrop { background: var(--enz-overlay); }
   h2 { margin: 0 0 var(--enz-space-4); font-size: var(--enz-text-title3); font-weight: var(--enz-weight-semibold); }
   .body { color: var(--enz-text-muted); }
-  .actions { display: flex; justify-content: flex-end; gap: var(--enz-space-4); margin-top: var(--enz-space-10); }
+  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--enz-space-4); margin-top: var(--enz-space-10); }
 </style>
