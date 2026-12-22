@@ -976,6 +976,10 @@ impl Store {
             let (_, members) = self.initial_geometry(pool)?;
             return super::crypto::open_members(&self.journal, pool, &members);
         }
+        if stopped.is_ok() && self.pending_job(pool)?.is_none() && self.check_loss(pool).is_ok() {
+            // A missing disk is reported by the activation itself.
+            let _ = self.unmount_readonly(pool);
+        }
         self.activate(pool, false)?;
         stopped?;
         let observed = observed?;

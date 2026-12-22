@@ -307,6 +307,14 @@ impl Store {
     // Only a completed recovery can retire the read-only mounts it left
     // behind. Never promote a read-only mount during ordinary discovery.
     pub(super) fn after_repair(&mut self, pool: &str) -> Result<()> {
+        self.unmount_readonly(pool)?;
+        self.activate(pool, false)?;
+        Ok(())
+    }
+
+    /// Close what an earlier isolation left mounted, so the disks are checked
+    /// again before anything can be written.
+    pub(super) fn unmount_readonly(&mut self, pool: &str) -> Result<()> {
         let layout = self.verified_layout(pool)?;
         if !degraded(&layout) {
             for a in &layout.areas {
@@ -317,7 +325,6 @@ impl Store {
                 }
             }
         }
-        self.activate(pool, false)?;
         Ok(())
     }
 
