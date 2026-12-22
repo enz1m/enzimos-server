@@ -5,7 +5,7 @@
   import { api } from "../api/client";
   import type { UpdateSchedule } from "../api/generated/UpdateSchedule";
   import type { UpdateStatus } from "../api/generated/UpdateStatus";
-  import { describe } from "../errors";
+  import { describe, describeOperationError } from "../errors";
   import { day, relativeTime } from "../format";
   import { t } from "../i18n";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
@@ -62,7 +62,7 @@
     const c = status?.lastCheck;
     if (status?.checking) return t("updates-checking");
     if (!c) return t("updates-never-checked");
-    if (c.error) return t("updates-check-error", { error: c.error });
+    if (c.error) return t("updates-check-error", { error: describeOperationError(c.error) });
     if (available && offered) return t("updates-available", { sequence: offered.sequence });
     return t("updates-up-to-date", { when: relativeTime(c.at) });
   });

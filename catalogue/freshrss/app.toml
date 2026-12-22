@@ -1,6 +1,6 @@
 id = "freshrss"
 name = "FreshRSS"
-version = "50a3e1002b86"
+version = "1.31.0"
 summary = "Collect news feeds and read articles across devices"
 description = "Collect news feeds and read articles across devices. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
 categories = ["productivity"]

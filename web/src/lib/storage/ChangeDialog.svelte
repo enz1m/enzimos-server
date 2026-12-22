@@ -23,6 +23,7 @@
     form,
     request,
     ondone,
+    datasetName,
   }: {
     open?: boolean;
     guard?:string;
@@ -42,6 +43,8 @@
     /** The change to plan, or null while the form is incomplete. */
     request: () => Request | null;
     ondone?: (op: Operation) => void;
+    /** How to name a dataset whose pool has only an internal name. */
+    datasetName?: (dataset: string) => string;
   } = $props();
 
   type Stage = { kind: "form" } | { kind: "planning" } | { kind: "review"; op: Operation } | { kind: "running"; step: string };
@@ -148,7 +151,7 @@
   <div class="content">
     {#if stage.kind === "review"}
       <svelte:boundary>
-        <PlanReview plan={stage.op.plan} />
+        <PlanReview plan={stage.op.plan} {datasetName} />
         {#snippet failed(err)}
           <p class="error" role="alert">{describe(err)}</p>
         {/snippet}

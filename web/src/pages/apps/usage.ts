@@ -1,6 +1,6 @@
 import { readable } from "svelte/store";
 import { api, type AppSample as Sample } from "../../lib/api/client";
-import { bytes } from "../../lib/format";
+import { binaryBytes } from "../../lib/format";
 import { t } from "../../lib/i18n";
 
 // Share one Docker sample across the installed list and the open inspector.
@@ -30,6 +30,6 @@ export function totals(rows: Sample[], id: string) {
   if (!values.length || values.some((r) => r.cpuPercent == null || r.memoryBytes == null)) return "";
   return t("ops-totals", {
     cpu: values.reduce((n, r) => n + Number(r.cpuPercent), 0).toFixed(1),
-    ram: bytes(values.reduce((n, r) => n + Number(r.memoryBytes), 0)),
+    ram: binaryBytes(values.reduce((n, r) => n + Number(r.memoryBytes), 0)),
   });
 }

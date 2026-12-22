@@ -1,6 +1,6 @@
 id = "zigbee2mqtt"
 name = "Zigbee2MQTT"
-version = "c8148d9f8156"
+version = "2.14.4"
 summary = "Bridge a network Zigbee coordinator to an MQTT broker"
 description = "Bridge a network Zigbee coordinator to an MQTT broker. Use onboarding to enter the MQTT address and TCP coordinator URL. USB passthrough is unavailable."
 categories = ["home"]

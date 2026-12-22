@@ -935,7 +935,7 @@
               {/if}
             </div>
             <div class="pool-card-sub">
-              Smart Pool · {verifiedMembers.length} disks
+              Smart Pool · {t("plan-disks", { count: verifiedMembers.length })}
             </div>
             {#if pct != null}
               <div class="mini-bar" aria-hidden="true">
@@ -978,7 +978,7 @@
               {/if}
             </div>
             <div class="pool-card-sub">
-              <span>{t(`kind-${pool.kind}`)} {t(`layout-${pool.layout}`)} · {dataDisks(pool)} disks</span>
+              <span>{t(`kind-${pool.kind}`)} {t(`layout-${pool.layout}`)} · {t("plan-disks", { count: dataDisks(pool) })}</span>
               {#if pool.encrypted}
                 <span class="enc-tag"><Icon name="lock" size={11} /></span>
               {/if}

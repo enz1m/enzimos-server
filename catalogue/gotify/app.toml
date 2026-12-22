@@ -1,6 +1,6 @@
 id = "gotify"
 name = "Gotify"
-version = "0d136716127c"
+version = "3.2.0"
 summary = "Deliver push notifications to your phone and browser"
 description = "Deliver push notifications to your phone and browser. Sign in as admin with the generated password."
 categories = ["monitoring"]

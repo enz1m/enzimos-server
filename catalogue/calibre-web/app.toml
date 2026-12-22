@@ -1,6 +1,6 @@
 id = "calibre-web"
 name = "Calibre-Web"
-version = "39dd1ddce2d6"
+version = "0.6.28"
 summary = "Browse an existing Calibre library with metadata.db under /books"
 description = "Browse an existing Calibre library with metadata.db under /books. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
 categories = ["documents"]

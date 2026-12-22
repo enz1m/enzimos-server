@@ -1,6 +1,6 @@
 id = "nzbget"
 name = "NZBGet"
-version = "e9e77ee1f651"
+version = "26.3"
 summary = "Schedule Usenet downloads and post-processing"
 description = "Schedule Usenet downloads and post-processing. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
 categories = ["files"]

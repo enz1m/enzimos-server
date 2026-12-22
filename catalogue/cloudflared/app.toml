@@ -1,6 +1,6 @@
 id = "cloudflared"
 name = "Cloudflare Tunnel"
-version = "1984c699f486"
+version = "2026.12.2"
 summary = "Connect a locally managed tunnel to Cloudflare"
 description = "Connect a locally managed tunnel to Cloudflare. Provide config.yml and a tunnel credentials file under /etc/cloudflared in a private read-only share. Route only the services you intend to publish."
 categories = ["network"]

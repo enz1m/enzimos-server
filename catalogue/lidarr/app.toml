@@ -1,6 +1,6 @@
 id = "lidarr"
 name = "Lidarr"
-version = "840da67c4cb3"
+version = "3.1.6.5079"
 summary = "Organise album releases and manage your music library"
 description = "Organise album releases and manage your music library. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
 categories = ["music"]

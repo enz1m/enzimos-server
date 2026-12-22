@@ -5,6 +5,7 @@
   import type { SystemStats } from "../api/generated/SystemStats";
   import type { UpdateStatus } from "../api/generated/UpdateStatus";
   import type { VmHost } from "../api/generated/VmHost";
+  import { describeOperationError } from "../errors";
   import { binaryBytes, bytes, relativeTime } from "../format";
   import { t } from "../i18n";
   import { Badge, Button, Icon, TextField } from "../ui";
@@ -356,7 +357,7 @@
             </div>
           {/if}
         {:else if checkFailed && updates.lastCheck?.error}
-          <p class="meta">{t("updates-check-error", { error: updates.lastCheck.error })}</p>
+          <p class="meta">{t("updates-check-error", { error: describeOperationError(updates.lastCheck.error) })}</p>
           <div class="card-actions">
             <Button disabled={updates.checking} onclick={onCheckUpdates}>
               {updates.checking ? t("updates-checking-short") : t("updates-check")}

@@ -1,6 +1,6 @@
 id = "deluge"
 name = "Deluge"
-version = "9ec59d3d46e5"
+version = "2.2.0"
 summary = "Queue torrents and control bandwidth from a web browser"
 description = "Queue torrents and control bandwidth from a web browser. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
 categories = ["files"]

@@ -4,6 +4,7 @@
   import { bytes, day, relativeTime } from "../format";
   import { t } from "../i18n";
   import type { AppExpansion } from "../api/generated/AppExpansion";
+  import { shownVersion } from "../apps/apps";
   import { describeExpansion } from "../apps/permissions";
   import { Icon } from "../ui";
   import VmPlan from "../vms/VmPlan.svelte";
@@ -17,7 +18,7 @@
     const wwn = d.id?.startsWith("wwn-") ? d.id.slice(4) : "";
     return [d.serial, wwn].filter(Boolean).join(" · ");
   };
-  let { plan }: { plan: Record<string, unknown> } = $props();
+  let { plan, datasetName = (d) => d }: { plan: Record<string, unknown>; datasetName?: (dataset: string) => string } = $props();
   const disks = $derived((plan.disks as PlanDisk[] | undefined) ?? []);
   const untouched = $derived((plan.untouchedDisks as PlanDisk[] | undefined) ?? []);
   const steps = $derived((plan.stepIds as string[] | undefined) ?? []);
@@ -36,7 +37,7 @@
   const allowed = $derived.by(() => {
     if (!isApp) return [];
     const out = appStorage.map((s) =>
-      s.kind === "share" ? t(`plan-app-share-${s.access}`, { label: s.label, share: s.share ?? "" }) : t("plan-app-data", { label: s.label, dataset: String(plan.dataset ?? "") }),
+      s.kind === "share" ? t(`plan-app-share-${s.access}`, { label: s.label, share: s.share ?? "" }) : t("plan-app-data", { label: s.label, dataset: datasetName(String(plan.dataset ?? "")) }),
     );
     if (plan.gpu === true) out.push(t("permission-gpu-required"));
     if (lanPorts.length) out.push(t("permission-lan-ports", { ports: lanPorts.join(", ") }));
@@ -250,9 +251,9 @@
     <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-keeps-files")}</span></p>
   {/if}
   {#if plan.keepData === false}
-    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-app-delete-data", { dataset: String(plan.dataset ?? "") })}</span></p>
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-app-delete-data", { dataset: datasetName(String(plan.dataset ?? "")) })}</span></p>
   {:else if plan.keepData === true}
-    <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-app-keep-data", { dataset: String(plan.dataset ?? "") })}</span></p>
+    <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-app-keep-data", { dataset: datasetName(String(plan.dataset ?? "")) })}</span></p>
   {/if}
   {#if typeof plan.hostNetwork === "string"}
     <p class="note warning"><Icon name="network" size={16} /><span>{t("plan-app-host-network", { reason: plan.hostNetwork })}</span></p>
@@ -278,14 +279,15 @@
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-app-move-less-protected")}</span></p>
   {/if}
   {#if typeof plan.fromDataset === "string" && typeof plan.toDataset === "string"}
-    <dl><dt>{t("plan-app-move-storage")}</dt><dd class="mono">{plan.fromDataset} → {plan.toDataset}</dd></dl>
+    <dl><dt>{t("plan-app-move-storage")}</dt><dd class="mono">{datasetName(plan.fromDataset)} → {datasetName(plan.toDataset)}</dd></dl>
   {/if}
   {#if typeof plan.from === "string" && typeof plan.to === "string" && typeof plan.dataset === "string"}
-    <dl><dt>{t("plan-app-version")}</dt><dd>{plan.from} → {plan.to}</dd></dl>
+    {@const versions = [plan.from, plan.to].map(shownVersion).filter(Boolean)}
+    {#if versions.length}<dl><dt>{t("plan-app-version")}</dt><dd>{versions.join(" → ")}</dd></dl>{/if}
   {:else if typeof plan.from === "string" && typeof plan.to === "string"}
     <dl><dt>{t("plan-app-update-policy")}</dt><dd>{plan.from} → {plan.to}</dd></dl>
-  {:else if typeof plan.version === "string"}
-    <dl><dt>{t("plan-app-version")}</dt><dd>{plan.version}</dd></dl>
+  {:else if typeof plan.version === "string" && shownVersion(plan.version)}
+    <dl><dt>{t("plan-app-version")}</dt><dd>{shownVersion(plan.version)}</dd></dl>
   {/if}
   {#if typeof plan.webUrl === "string"}
     <dl><dt>{t("plan-app-web")}</dt><dd>{plan.webUrl}</dd></dl>

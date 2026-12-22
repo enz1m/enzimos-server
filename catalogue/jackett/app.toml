@@ -1,6 +1,6 @@
 id = "jackett"
 name = "Jackett"
-version = "3ded5bff72cc"
+version = "0.25.221"
 summary = "Connect media managers to a searchable indexer gateway"
 description = "Connect media managers to a searchable indexer gateway. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
 categories = ["media"]

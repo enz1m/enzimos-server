@@ -1,6 +1,6 @@
 id = "transmission"
 name = "Transmission"
-version = "1e4550fd5a2a"
+version = "4.1.5"
 summary = "Run a lightweight BitTorrent client with a remote queue"
 description = "Run a lightweight BitTorrent client with a remote queue. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
 categories = ["files"]

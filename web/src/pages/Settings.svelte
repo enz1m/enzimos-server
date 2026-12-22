@@ -21,7 +21,7 @@
   import type { UpdateStatus } from "../lib/api/generated/UpdateStatus";
   import type { VmHost } from "../lib/api/generated/VmHost";
   import { describe, describeOperationError } from "../lib/errors";
-  import { bytes, relativeTime } from "../lib/format";
+  import { binaryBytes, relativeTime } from "../lib/format";
   import { availableLocales, canonicalLocale, currentLocale, setLocale, t } from "../lib/i18n";
   import Access from "../lib/settings/Access.svelte";
   import AutomationAccess from "../lib/settings/AutomationAccess.svelte";
@@ -254,7 +254,7 @@
       if (compact) parts.push(compact);
     }
     const mem = stats?.memoryTotalBytes ?? host?.memoryTotalBytes;
-    if (mem) parts.push(bytes(mem));
+    if (mem) parts.push(binaryBytes(mem));
     return parts.join(" · ");
   });
 

@@ -1,6 +1,6 @@
 id = "pyload-ng"
 name = "pyLoad"
-version = "a93162d1e940"
+version = "0.5.0b3.dev102"
 summary = "Manage direct downloads and file-host queues"
 description = "Manage direct downloads and file-host queues. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
 categories = ["files"]

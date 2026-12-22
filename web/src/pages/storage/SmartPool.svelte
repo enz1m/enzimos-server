@@ -901,7 +901,7 @@
             {#if i.usedBytes != null && totalRawBytes > 0}
               <span class="kicker-meta">{Math.min(100, Math.round((i.usedBytes / totalRawBytes) * 100))}% of raw</span>
             {:else}
-              <span class="kicker-meta">{i.members.length} disks</span>
+              <span class="kicker-meta">{t("plan-disks", { count: i.members.length })}</span>
             {/if}
           </div>
         </div>
@@ -1270,7 +1270,7 @@
 <Dialog
   bind:open
   wide
-  title={(panel === "folder" ? folder?.name : panel === "changeLayout" && folder ? t("ui-smart-pool-change-layout-arg1", {arg1: String(folder.name)}) : titles[panel]) + " · " + name}
+  title={(panel === "folder" ? folder?.name : panel === "changeLayout" && folder ? t("ui-smart-pool-change-layout-arg1", {arg1: String(folder.name)}) : titles[panel] ?? "") + (panel ? " · " : "") + name}
 >
   <div class="stack">
     {#if i?.activeIntentJob}

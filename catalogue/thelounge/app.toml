@@ -1,6 +1,6 @@
 id = "thelounge"
 name = "The Lounge"
-version = "2c5ac74ceb2b"
+version = "4.5.2"
 summary = "Keep IRC sessions connected between browser visits"
 description = "Keep IRC sessions connected between browser visits. Use the app console to add the first user with thelounge add."
 categories = ["network"]

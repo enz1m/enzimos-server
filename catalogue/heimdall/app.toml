@@ -1,6 +1,6 @@
 id = "heimdall"
 name = "Heimdall"
-version = "172e2b8aee7f"
+version = "2.8.6"
 summary = "Build a personal start page with shortcuts to local services"
 description = "Build a personal start page with shortcuts to local services. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
 categories = ["home"]

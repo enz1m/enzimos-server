@@ -1,6 +1,6 @@
 id = "it-tools"
 name = "IT Tools"
-version = "8b8128748339"
+version = "2024.10.22"
 summary = "Format JSON and convert encodings locally in the browser"
 description = "Format JSON and convert encodings locally in the browser. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
 categories = ["development"]

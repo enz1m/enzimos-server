@@ -1,6 +1,6 @@
 id = "sabnzbd"
 name = "SABnzbd"
-version = "21977cca8cc4"
+version = "5.2.0"
 summary = "Download and unpack Usenet jobs in your downloads folder"
 description = "Download and unpack Usenet jobs in your downloads folder. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
 categories = ["files"]

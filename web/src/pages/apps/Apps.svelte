@@ -21,6 +21,7 @@
     featuredApp,
     filterCatalogue,
     filterInstalled,
+    shownVersion,
     suggestShareForStorage,
     validateAdvancedDraft,
     type AdvancedDraft,
@@ -28,7 +29,7 @@
   } from "../../lib/apps/apps";
   import { describeExpansion, describePermissions } from "../../lib/apps/permissions";
   import { describe } from "../../lib/errors";
-  import { bytes } from "../../lib/format";
+  import { binaryBytes, bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import {
@@ -365,21 +366,10 @@
     controlOpen = true;
   }
 
-  function displayVersion(version: string, id: string): string {
-    const v = version.trim();
-    if (/^[0-9a-f]{10,}$/i.test(v)) {
-      const cat = apps?.catalogue.find((c) => c.id === id)?.version?.trim();
-      if (cat && !/^[0-9a-f]{10,}$/i.test(cat)) return cat;
-      return v.slice(0, 7);
-    }
-    return v;
-  }
-
-  function formatVersionBadge(version: string, id: string): string {
-    const v = displayVersion(version, id);
-    if (!v) return "";
-    return /^v/i.test(v) || /^[0-9a-f]{7}$/i.test(v) ? v : `v${v}`;
-  }
+  const labelled = (version: string) => {
+    const shown = shownVersion(version);
+    return shown && t("apps-version", { version: shown });
+  };
 
   function displayDataset(dataset: string): string {
     const slash = dataset.indexOf("/");
@@ -603,7 +593,7 @@
             <AppTile id={spotlight.id} name={spotlight.name} hasIcon={spotlight.hasIcon} size={48} />
             <div>
               <h2>{spotlight.name}</h2>
-              <p class="meta">{t("apps-version", { version: spotlight.version })} · {spotlight.license}</p>
+              <p class="meta">{[labelled(spotlight.version), spotlight.license].filter(Boolean).join(" · ")}</p>
             </div>
           </div>
           <p class="spotlight-summary">{spotlight.summary}</p>
@@ -804,7 +794,7 @@
                       <span class="status-dot status-{app.status}" aria-hidden="true"></span>
                     </div>
                     <span class="row-meta">
-                      {displayVersion(app.version, app.id)}{#if liveUsage}{" · "}{liveUsage}{/if}
+                      {[shownVersion(app.version), liveUsage].filter(Boolean).join(" · ")}
                     </span>
                     <div class="row-badges">
                       <Badge tone={statusTone[app.status as keyof typeof statusTone] ?? "neutral"}>
@@ -837,7 +827,7 @@
                     {t(`apps-status-${selected.status}`)}
                   </Badge>
                 </div>
-                <p class="meta">{formatVersionBadge(selected.version, selected.id)} · {displayDataset(selected.dataset)}</p>
+                <p class="meta">{[labelled(selected.version), displayDataset(selected.dataset)].filter(Boolean).join(" · ")}</p>
               </div>
             </div>
             <div class="detail-actions">
@@ -862,7 +852,7 @@
           {#if selected.update}
             <div class="update-banner">
               <div class="update-copy">
-                <strong>{t("apps-update-to", { version: selected.update })}</strong>
+                <strong>{shownVersion(selected.update) ? t("apps-update-to", { version: shownVersion(selected.update) }) : t("apps-badge-update")}</strong>
                 <span class="meta">{t("apps-update-snapshot")}</span>
                 {#if selected.updateExpansions.length}
                   <ul class="expansion-list">
@@ -957,7 +947,7 @@
                           {selected.status === "stopped"
                             ? "—"
                             : activeSeries?.latestRam !== null && activeSeries?.latestRam !== undefined
-                              ? bytes(activeSeries.latestRam)
+                              ? binaryBytes(activeSeries.latestRam)
                               : historyLoading
                                 ? "…"
                                 : "—"}
@@ -975,9 +965,9 @@
                         {/if}
                       </div>
                       <div class="metric-foot">
-                        <span>{activeSeries?.ramLimit ? `Limit ${bytes(activeSeries.ramLimit)}` : historyWindow}</span>
+                        <span>{activeSeries?.ramLimit ? `Limit ${binaryBytes(activeSeries.ramLimit)}` : historyWindow}</span>
                         {#if activeSeries?.peakRam !== null && activeSeries?.peakRam !== undefined}
-                          <span>Peak {bytes(activeSeries.peakRam)}</span>
+                          <span>Peak {binaryBytes(activeSeries.peakRam)}</span>
                         {/if}
                       </div>
                     </div>
@@ -1243,7 +1233,7 @@
         <AppTile id={chosen.id} name={chosen.name} hasIcon={chosen.hasIcon} size={48} />
         <div>
           <h2>{chosen.name}</h2>
-          <p class="meta">{chosen.summary} · {t("apps-version", { version: chosen.version })}</p>
+          <p class="meta">{[chosen.summary, labelled(chosen.version)].filter(Boolean).join(" · ")}</p>
         </div>
       </div>
     {/if}
@@ -1314,6 +1304,7 @@
 <!-- Step 2: Install Dialog with Tidy Aligned Advanced Settings -->
 <ChangeDialog
   bind:open={installOpen}
+  datasetName={displayDataset}
   size="lg"
   title={t("apps-install-title", { name: chosen?.name ?? "" })}
   reviewTitle={t("apps-install-review", { name: chosen?.name ?? "" })}
@@ -1495,6 +1486,7 @@
 
 <ChangeDialog
   bind:open={updateOpen}
+  datasetName={displayDataset}
   title={t("apps-update-title", { name: selected?.name ?? "" })}
   confirm={t("apps-update")}
   confirmFor={(op) => ((op.plan.expansions as unknown[] | undefined)?.length ? t("apps-update-allow") : undefined)}
@@ -1508,6 +1500,7 @@
 
 <ChangeDialog
   bind:open={removeOpen}
+  datasetName={displayDataset}
   title={t("apps-remove-title", { name: selected?.name ?? "" })}
   confirm={t("apps-remove")}
   destructive
@@ -1543,6 +1536,7 @@
 
 <ChangeDialog
   bind:open={moveOpen}
+  datasetName={displayDataset}
   title={t("apps-move-title", { name: selected?.name ?? "" })}
   confirm={t("apps-move-confirm")}
   done={t("apps-move-done", { name: selected?.name ?? "" })}

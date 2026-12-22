@@ -5,6 +5,7 @@ import {
   emptyAdvancedDraft,
   extractAppSeries,
   featuredApp,
+  shownVersion,
   filterCatalogue,
   filterInstalled,
   suggestShareForStorage,
@@ -183,4 +184,9 @@ test("availableMediaPresets excludes container paths already bound by the app te
   });
   assert.equal(byStorageRole.some((p) => p.target === "/music"), false);
   assert.equal(claimedTemplateMountTargets({ templateMounts: ["/tv/"], permissions: { storage: [] } }).has("/tv"), true);
+});
+
+test("shownVersion hides digests and keeps real versions", () => {
+  assert.equal(shownVersion("a3d8aaa63ed8"), "");
+  assert.deepEqual(["2.8.3", "2026.12.2", "main"].map(shownVersion), ["2.8.3", "2026.12.2", "main"]);
 });

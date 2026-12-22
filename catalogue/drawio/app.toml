@@ -1,6 +1,6 @@
 id = "drawio"
 name = "draw.io"
-version = "f9ef8906a807"
+version = "33.0.3"
 summary = "Design flowcharts and diagrams with a browser editor"
 description = "Design flowcharts and diagrams with a browser editor. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
 categories = ["productivity"]

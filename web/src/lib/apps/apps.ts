@@ -688,3 +688,9 @@ export function extractAppSeries(samples: HistorySample[]): AppMetricSeries {
     peakDisk: peak(disk),
   };
 }
+
+/** An image pinned only by its digest has no version to show. */
+export function shownVersion(version: string): string {
+  const v = version.trim();
+  return /^[0-9a-f]{10,}$/i.test(v) && /[a-f]/i.test(v) ? "" : v;
+}

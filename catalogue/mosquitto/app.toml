@@ -1,6 +1,6 @@
 id = "mosquitto"
 name = "Eclipse Mosquitto"
-version = "fa12172a0513"
+version = "2.1.4"
 summary = "Run an MQTT broker for sensors and home automation"
 description = "Run an MQTT broker for sensors and home automation. Supply mosquitto.conf with a listener on 1883 and authentication in the configuration share. Use /mosquitto/data for persistence."
 categories = ["home"]

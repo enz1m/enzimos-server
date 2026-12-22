@@ -1,6 +1,6 @@
 id = "registry"
 name = "Distribution Registry"
-version = "a3d8aaa63ed8"
+version = "2.8.3"
 summary = "Store container images for development on a trusted LAN"
 description = "Store container images for development on a trusted LAN. Requires a private configuration share with config.yml, TLS and authentication on port 5000. Store images in /var/lib/registry."
 categories = ["development"]

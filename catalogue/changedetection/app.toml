@@ -1,6 +1,6 @@
 id = "changedetection"
 name = "Changedetection.io"
-version = "444db9ddda32"
+version = "0.71.4"
 summary = "Watch web pages and receive notifications when text changes"
 description = "Watch web pages and receive notifications when text changes. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
 categories = ["monitoring"]
