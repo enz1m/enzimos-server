@@ -10,7 +10,11 @@ export type PeerSummary = { name: string, version: string, uptimeSeconds: number
 /**
  * Why the condition is not good, one short line each.
  */
-attention: Array<string>, pools: Array<PeerPool>, appsInstalled: number, appsRunning: number, devices: number, 
+attention: Array<string>, pools: Array<PeerPool>, 
+/**
+ * True while a storage change is running so empty `pools` does not mean none exist.
+ */
+poolsBusy: boolean, appsInstalled: number, appsRunning: number, devices: number, 
 /**
  * Whole percent.
  */

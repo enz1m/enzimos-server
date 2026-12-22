@@ -40,9 +40,26 @@
   let error = $state("");
   let linking = $state(untrack(() => linkOpen));
 
+  function keepKnownPools(next: PeerList, previous: PeerList | null): PeerList {
+    if (!previous) return next;
+    const keepThis =
+      next.this.poolsBusy && next.this.pools.length === 0 && previous.this.pools.length > 0
+        ? { ...next.this, pools: previous.this.pools }
+        : next.this;
+    const prevPeers = new Map(previous.peers.map((p) => [p.id, p.summary]));
+    const peers = next.peers.map((peer) => {
+      const prev = prevPeers.get(peer.id);
+      if (peer.summary?.poolsBusy && peer.summary.pools.length === 0 && prev?.pools.length) {
+        return { ...peer, summary: { ...peer.summary, pools: prev.pools } };
+      }
+      return peer;
+    });
+    return { this: keepThis, peers };
+  }
+
   async function refresh() {
     try {
-      list = await load();
+      list = keepKnownPools(await load(), list);
       error = "";
     } catch (e) {
       error = describe(e);

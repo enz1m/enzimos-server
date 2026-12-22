@@ -106,6 +106,9 @@ pub struct PeerSummary {
     /// Why the condition is not good, one short line each.
     pub attention: Vec<String>,
     pub pools: Vec<PeerPool>,
+    /// True while a storage change is running so empty `pools` does not mean none exist.
+    #[serde(default)]
+    pub pools_busy: bool,
     pub apps_installed: u32,
     pub apps_running: u32,
     pub devices: u32,

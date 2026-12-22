@@ -496,6 +496,33 @@ fn smart_peer_pools(status: &serde_json::Value) -> (Vec<PeerPool>, Vec<String>) 
     (pools, attention)
 }
 
+static LAST_SMART_POOLS: std::sync::LazyLock<std::sync::Mutex<Vec<PeerPool>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+/// Resolves Smart Pools for a peer summary, keeping the last known pools while
+/// a storage change is running or status cannot be read.
+fn resolve_smart_peer_pools(
+    status: Option<&serde_json::Value>,
+    cached: &mut Vec<PeerPool>,
+) -> (Vec<PeerPool>, Vec<String>, bool) {
+    let Some(status) = status else {
+        return (cached.clone(), Vec::new(), false);
+    };
+    let busy = !status["activity"].is_null();
+    let (pools, attention) = smart_peer_pools(status);
+    if !pools.is_empty() {
+        *cached = pools.clone();
+        (pools, attention, busy)
+    } else if busy && !cached.is_empty() {
+        (cached.clone(), attention, true)
+    } else if !busy {
+        cached.clear();
+        (Vec::new(), attention, false)
+    } else {
+        (Vec::new(), attention, true)
+    }
+}
+
 fn pool_is_well(health: &str) -> bool {
     matches!(health.to_ascii_lowercase().as_str(), "online" | "healthy")
 }
@@ -524,15 +551,17 @@ pub async fn this_summary(state: &AppState) -> PeerSummary {
             });
         }
     }
-    if let Ok(answer) = state.system.query("smart-pool-status").await {
-        let (smart_pools, smart_attention) = smart_peer_pools(&answer);
-        for sp in smart_pools {
-            if !pools.iter().any(|p| p.name == sp.name) {
-                pools.push(sp);
-            }
+    let smart_answer = state.system.query("smart-pool-status").await.ok();
+    let (smart_pools, smart_attention, pools_busy) = {
+        let mut cached = LAST_SMART_POOLS.lock().expect("smart pools cache lock");
+        resolve_smart_peer_pools(smart_answer.as_ref(), &mut cached)
+    };
+    for sp in smart_pools {
+        if !pools.iter().any(|p| p.name == sp.name) {
+            pools.push(sp);
         }
-        attention.extend(smart_attention);
     }
+    attention.extend(smart_attention);
     if let Ok(answer) = state.system.query("disks").await
         && let Ok(disks) = serde_json::from_value::<Vec<enzimos_server_protocol::Disk>>(answer)
     {
@@ -582,6 +611,7 @@ pub async fn this_summary(state: &AppState) -> PeerSummary {
         },
         attention,
         pools,
+        pools_busy,
         apps_installed: installed,
         apps_running: running,
         devices,
@@ -786,5 +816,41 @@ mod smart_pool_summary_tests {
         assert_eq!(pools[1].size_bytes, Some(1_000_000));
         assert_eq!(pools[1].used_bytes, None);
         assert_eq!(attention, vec!["Pool archive needs attention"]);
+    }
+
+    #[test]
+    fn resolve_smart_peer_pools_keeps_last_known_while_busy() {
+        let mut cache = Vec::new();
+        let active_empty = json!({
+            "activity": { "progress": "smart-pool-create" },
+            "pools": []
+        });
+        let (pools, _, busy) = resolve_smart_peer_pools(Some(&active_empty), &mut cache);
+        assert!(pools.is_empty());
+        assert!(busy);
+
+        let ready = json!({
+            "activity": null,
+            "pools": [{
+                "pool": "sp-1",
+                "recordState": "current",
+                "inventory": { "name": "vault", "health": "ok" },
+                "space": { "sizeBytes": 2_000_000, "usedBytes": 123456 }
+            }]
+        });
+        let (pools, _, busy) = resolve_smart_peer_pools(Some(&ready), &mut cache);
+        assert_eq!(pools.len(), 1);
+        assert_eq!(pools[0].name, "vault");
+        assert!(!busy);
+
+        let (pools, _, busy) = resolve_smart_peer_pools(Some(&active_empty), &mut cache);
+        assert_eq!(pools.len(), 1);
+        assert_eq!(pools[0].name, "vault");
+        assert!(busy);
+
+        let confirmed_empty = json!({ "activity": null, "pools": [] });
+        let (pools, _, busy) = resolve_smart_peer_pools(Some(&confirmed_empty), &mut cache);
+        assert!(pools.is_empty());
+        assert!(!busy);
     }
 }

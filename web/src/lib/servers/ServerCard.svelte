@@ -93,6 +93,8 @@
           </div>
         {/each}
       </div>
+    {:else if summary.poolsBusy}
+      <p class="note">{t("ui-pools-storage-change-in-progress")}</p>
     {:else}
       <p class="note">{t("servers-no-pools")}</p>
     {/if}
