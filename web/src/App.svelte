@@ -2,7 +2,7 @@
   import { clearTransientToasts } from "./lib/ui/toast.svelte";
   import LoadError from "./lib/LoadError.svelte";
   import { pages, parseLocation, preload, routePath } from "./pages/routes";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { ApiFailure, api, setCsrfToken } from "./lib/api/client";
   import type { Session } from "./lib/api/generated/Session";
   import type { SystemStats } from "./lib/api/generated/SystemStats";
@@ -25,7 +25,8 @@
       : parseLocation(location.pathname, location.hash);
   let page = $state(initialRoute.page);
   let fileTarget = $state<{share:string;snapshot:import("./lib/api/client").FileSnapshot}>();
-  $effect(()=>{const _p = page; clearTransientToasts(); if(_p!=="files") fileTarget=undefined;});
+  // Untracked: reading the messages here would clear each one as it appears.
+  $effect(()=>{const _p = page; untrack(clearTransientToasts); if(_p!=="files") fileTarget=undefined;});
   let poolTab = $state(initialRoute.poolTab);
   $effect(() => {
     if (view.kind !== "app" || page !== "pools" || typeof history === "undefined" || typeof location === "undefined") return;
