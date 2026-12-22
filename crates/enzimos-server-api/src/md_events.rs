@@ -14,10 +14,11 @@ async fn report(state: &AppState, record: &str) -> Result<()> {
     // degraded array are independent, even when both refer to the same UUID.
     let key = format!("md:{uuid}");
     let spare = format!("md-spare:{uuid}");
+    let event_text = describe_event(event);
     let detail = if member.is_empty() {
-        format!("{array}: {event}")
+        format!("{event_text} ({array})")
     } else {
-        format!("{array}: {event} ({member})")
+        format!("{event_text} ({array}, {member})")
     };
     match *event {
         "SpareAvailable" if *degraded == "0" && inbox::active(state, &spare).await? => {
@@ -79,7 +80,7 @@ async fn report(state: &AppState, record: &str) -> Result<()> {
                     state,
                     "pools",
                     Info,
-                    format!("RAID event on {array}"),
+                    describe_event(event).to_owned(),
                     detail,
                 )
                 .await?;
@@ -121,8 +122,28 @@ pub(crate) fn spawn(state: AppState) {
     });
 }
 
+fn describe_event(event: &str) -> &str {
+    match event {
+        "SpareAvailable" => "Spare disk is available",
+        "FailSpare" | "SparesMissing" => "Spare disk is unavailable",
+        "Fail" | "DegradedArray" => "Storage array is degraded",
+        "RebuildStarted" => "Storage array rebuild started",
+        "RebuildFinished" => "Storage array rebuild finished",
+        "SpareActive" => "Spare disk activated",
+        "NewArray" => "Storage array assembled",
+        _ => "Storage array updated",
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn md_events_use_plain_english() {
+        assert_eq!(describe_event("RebuildStarted"), "Storage array rebuild started");
+        assert_eq!(describe_event("RebuildFinished"), "Storage array rebuild finished");
+        assert_eq!(describe_event("SpareActive"), "Spare disk activated");
+    }
+
     use super::*;
 
     #[tokio::test]

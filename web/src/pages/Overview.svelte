@@ -353,13 +353,25 @@
       });
     }
     if (list.length < 3 && recentActivity.length > 0) {
+      const actionKeys: Record<string, string> = {
+        "sign-in": "overview-activity-action-sign-in",
+        "sign-out": "overview-activity-action-sign-out",
+        setup: "overview-activity-action-setup",
+        "operation-submit": "overview-activity-action-change",
+        "password-change": "overview-activity-action-password",
+        "two-factor-enable": "overview-activity-action-totp-on",
+        "two-factor-disable": "overview-activity-action-totp-off",
+      };
       for (const entry of recentActivity.slice(0, 3 - list.length)) {
         const ok = entry.outcome === "ok" || entry.outcome === "success";
+        const key = actionKeys[entry.action];
+        const fallback = entry.action.replace(/[-_]/g, " ");
+        const title = key ? t(key) : fallback.charAt(0).toUpperCase() + fallback.slice(1);
         list.push({
           id: `audit-${entry.at}-${entry.action}`,
           icon: ok ? "history" : "triangle-alert",
           tone: ok ? "info" : "warning",
-          title: entry.action.replace(/[-_]/g, " "),
+          title,
           detail: [entry.actor, fmtRelative(entry.at)].filter(Boolean).join(" · "),
           route: "notifications",
         });

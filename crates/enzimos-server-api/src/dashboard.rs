@@ -1202,12 +1202,19 @@ pub fn assess_smart_pool_with_name(
     })
 }
 
-fn disk_label(model: &str, name: &str, id: &str) -> String {
+fn disk_label(model: &str, serial: &str, name: &str, id: &str) -> String {
     let model = model.trim();
+    let serial = serial.trim();
     let name = name.trim();
-    match (model.is_empty(), name.is_empty()) {
-        (false, false) => format!("{model} ({name})"),
+    let base = match (model.is_empty(), serial.is_empty()) {
+        (false, false) => format!("{model} · {serial}"),
         (false, true) => model.to_owned(),
+        (true, false) => serial.to_owned(),
+        (true, true) => String::new(),
+    };
+    match (base.is_empty(), name.is_empty()) {
+        (false, false) => format!("{base} ({name})"),
+        (false, true) => base,
         (true, false) => name.to_owned(),
         (true, true) => id.to_owned(),
     }
@@ -1373,7 +1380,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
     let mut present_ids = std::collections::HashSet::with_capacity(disks.len());
     for disk in disks {
         present_ids.insert(disk.id.clone());
-        let label = disk_label(&disk.model, &disk.name, &disk.id);
+        let label = disk_label(&disk.model, &disk.serial, &disk.name, &disk.id);
         let expect_key = format!("disk_expect:{}", disk.id);
         let opted_in = state
             .store
@@ -1559,6 +1566,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
         }
         let label = disk_label(
             meta["model"].as_str().unwrap_or_default(),
+            meta["serial"].as_str().unwrap_or_default(),
             meta["name"].as_str().unwrap_or_default(),
             disk_id,
         );
