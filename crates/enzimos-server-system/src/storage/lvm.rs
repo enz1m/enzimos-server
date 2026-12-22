@@ -9,6 +9,8 @@
 //! partition table goes through a read-only loop device and each partition's
 //! file system is mounted the same way.
 
+use std::collections::BTreeSet;
+
 use enzimos_server_protocol::{DiskRole, ImportCandidate, ImportKind, ImportNote, StorageDisk};
 
 use super::state::{ActiveImport, Runtime};
@@ -25,8 +27,32 @@ pub fn valid_vg(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"+_.-".contains(&b))
 }
 
+/// Names more than one connected volume group has. LVM keeps the name in the
+/// group's metadata and names its devices after it, so such a group can't be
+/// activated under another name without writing to its disks.
+pub fn shared_names(inventory: &[StorageDisk]) -> BTreeSet<String> {
+    if !inventory
+        .iter()
+        .any(|d| matches!(d.role, DiskRole::ProxmoxLvmThin { .. }))
+    {
+        return BTreeSet::new();
+    }
+    let listing = try_run("vgs", &["--noheadings", "-o", "vg_name,vg_uuid"]).unwrap_or_default();
+    let mut seen = BTreeSet::new();
+    listing
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|name| !seen.insert(*name))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// One candidate per Proxmox volume group found on the disks.
-pub fn candidates(inventory: &[StorageDisk], runtime: &Runtime) -> Vec<ImportCandidate> {
+pub fn candidates(
+    inventory: &[StorageDisk],
+    runtime: &Runtime,
+    shared: &BTreeSet<String>,
+) -> Vec<ImportCandidate> {
     let mut groups: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     for disk in inventory {
         if let DiskRole::ProxmoxLvmThin { volume_group } = &disk.role {
@@ -41,9 +67,14 @@ pub fn candidates(inventory: &[StorageDisk], runtime: &Runtime) -> Vec<ImportCan
         .map(|(vg, disks)| {
             let id = format!("lvm-{vg}");
             let active = runtime.imports.iter().find(|i| i.id == id);
+            let clash = active.is_none() && shared.contains(&vg);
+            let mut notes = vec![ImportNote::new("lvm-volumes", "")];
+            if clash {
+                notes.insert(0, ImportNote::new("lvm-name-shared", vg.clone()));
+            }
             ImportCandidate {
-                importable: active.is_none() && valid_vg(&vg),
-                notes: vec![ImportNote::new("lvm-volumes", "")],
+                importable: active.is_none() && valid_vg(&vg) && !clash,
+                notes,
                 imported: active.is_some(),
                 shares: active
                     .map(|a| a.shares.iter().map(|s| s.name.clone()).collect())
@@ -51,6 +82,7 @@ pub fn candidates(inventory: &[StorageDisk], runtime: &Runtime) -> Vec<ImportCan
                 id,
                 kind: ImportKind::LvmVolumeGroup,
                 name: vg,
+                import_name: String::new(),
                 disks,
                 untouched_disks: Vec::new(),
                 missing: Vec::new(),

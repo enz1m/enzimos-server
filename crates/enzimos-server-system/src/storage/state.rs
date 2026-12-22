@@ -212,6 +212,9 @@ pub struct ActiveImport {
     /// ZFS pool name, or empty for Unraid.
     #[serde(default)]
     pub zfs_pool: String,
+    /// The name the ZFS pool has on its disks, when imported under another.
+    #[serde(default)]
+    pub zfs_original: String,
     /// Mount points, innermost last; released in reverse.
     pub mounts: Vec<String>,
     /// Read-only loop devices over volumes with a partition table.

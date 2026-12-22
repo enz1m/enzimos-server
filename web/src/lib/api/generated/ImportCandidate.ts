@@ -13,6 +13,11 @@ export type ImportCandidate = {
  */
 id: string, kind: ImportKind, name: string, 
 /**
+ * The pool name it is imported under now, or a free one to suggest.
+ * Empty for an LVM volume group, which becomes no pool.
+ */
+importName: string, 
+/**
  * Data disk ids.
  */
 disks: Array<string>, 

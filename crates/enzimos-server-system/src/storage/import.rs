@@ -1,11 +1,12 @@
 //! Read-only imports of storage from another system: ZFS pools (TrueNAS,
 //! Proxmox) and Unraid arrays. Nothing here writes to the imported disks:
-//! ZFS imports with `readonly=on` and no cache file, XFS mounts with
+//! ZFS imports with `readonly=on` and no cache file (another name is ZFS's
+//! temporary one, which stays off the disks), XFS mounts with
 //! `norecovery`, btrfs with `rescue=nologreplay`, and the merged Unraid share
 //! view is an overlay with no upper layer. Unraid parity disks are never
 //! opened, so the array's parity stays valid.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use enzimos_server_protocol::{
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::state::{ActiveImport, Durable, Runtime, ShareConfig, StateFiles};
-use super::{IMPORT_ROOT, inventory, param_str, run, shares, try_run};
+use super::{IMPORT_ROOT, inventory, param_str, pools, run, shares, try_run};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 
@@ -110,8 +111,51 @@ pub fn parse_zpool_scan(output: &str) -> Vec<ScannedPool> {
     pools
 }
 
+/// What is known here beyond the disks: what `zpool import` sees, and which
+/// names are in use.
+#[derive(Debug, Default)]
+pub struct Scan {
+    pub pools: Vec<ScannedPool>,
+    /// Names a pool can't be imported under.
+    pub taken: BTreeSet<String>,
+    /// LVM volume groups whose name more than one group has.
+    pub shared_groups: BTreeSet<String>,
+}
+
+/// Reads labels only; it imports nothing.
+pub fn scan(durable: &Durable, inventory: &[StorageDisk]) -> Scan {
+    Scan {
+        pools: try_run("zpool", &["import", "-d", "/dev/disk/by-id"])
+            .map(|o| parse_zpool_scan(&o))
+            .unwrap_or_default(),
+        taken: pools::taken_names(durable),
+        shared_groups: super::lvm::shared_names(inventory),
+    }
+}
+
+/// `name` when it is free, or the first free one of `name-2`, `name-3`, ….
+/// A name the server's rules don't allow is only kept with `keep`.
+fn free_name(name: &str, keep: bool, taken: &BTreeSet<String>) -> String {
+    if (keep || pools::check_name(name).is_ok()) && !taken.contains(name) {
+        return name.to_owned();
+    }
+    let mut base: String = name
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c))
+        .collect();
+    base.truncate(28);
+    if pools::check_name(&base).is_err() {
+        base = "pool".into();
+    }
+    std::iter::once(base.clone())
+        .chain((2..).map(|n| format!("{base}-{n}")))
+        .find(|n| !taken.contains(n))
+        .expect("endless names")
+}
+
 /// Why a scanned pool cannot be imported read-only here, if it cannot.
-fn zfs_blockers(scan: Option<&ScannedPool>, name: &str, durable: &Durable) -> Vec<ImportNote> {
+fn zfs_blockers(scan: Option<&ScannedPool>) -> Vec<ImportNote> {
     let mut notes = Vec::new();
     match scan {
         None => notes.push(ImportNote::new("incomplete", "")),
@@ -124,18 +168,14 @@ fn zfs_blockers(scan: Option<&ScannedPool>, name: &str, durable: &Durable) -> Ve
             }
         }
     }
-    if durable.pools.iter().any(|p| p.name == name) {
-        notes.push(ImportNote::new("name-taken", name));
-    }
     notes
 }
 
 /// Everything that could be imported, and what is imported now.
 pub fn candidates(
     inventory: &[StorageDisk],
-    durable: &Durable,
     runtime: &Runtime,
-    scan: &[ScannedPool],
+    scan: &Scan,
 ) -> Vec<ImportCandidate> {
     let mut out = Vec::new();
     let mut zfs: BTreeMap<String, (String, String, Vec<String>)> = BTreeMap::new();
@@ -155,13 +195,23 @@ pub fn candidates(
     for (guid, (name, host, disks)) in zfs {
         let id = format!("zfs-{guid}");
         let active = runtime.imports.iter().find(|i| i.id == id);
-        let scanned = scan.iter().find(|p| p.guid == guid);
+        let scanned = scan.pools.iter().find(|p| p.guid == guid);
         let blockers = if active.is_some() {
             Vec::new()
         } else {
-            zfs_blockers(scanned, &name, durable)
+            zfs_blockers(scanned)
         };
         let mut notes = blockers.clone();
+        let import_name = match active {
+            Some(a) => a.zfs_pool.clone(),
+            None => free_name(&name, true, &scan.taken),
+        };
+        if import_name != name {
+            notes.push(match active {
+                Some(_) => ImportNote::new("imported-as", import_name.clone()),
+                None => ImportNote::new("name-taken", name.clone()),
+            });
+        }
         if !host.is_empty() {
             notes.insert(0, ImportNote::new("last-used-by", host));
         }
@@ -180,6 +230,7 @@ pub fn candidates(
             id,
             kind: ImportKind::ZfsPool,
             name,
+            import_name,
             disks,
             untouched_disks: Vec::new(),
             importable: active.is_none() && blockers.is_empty(),
@@ -251,13 +302,12 @@ pub fn candidates(
         {
             notes.push(ImportNote::new("flash-shares", shares.join(", ")));
         }
+        let server = flash.map(|f| f.0).filter(|n| !n.is_empty());
         out.push(ImportCandidate {
             id: "unraid".into(),
             kind: ImportKind::UnraidArray,
-            name: flash
-                .map(|f| f.0)
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| "Unraid array".into()),
+            import_name: free_name(server.as_deref().unwrap_or("array"), false, &scan.taken),
+            name: server.unwrap_or_else(|| "Unraid array".into()),
             disks: data,
             untouched_disks: parity,
             importable: active.is_none(),
@@ -272,7 +322,11 @@ pub fn candidates(
             locked_datasets: Vec::new(),
         });
     }
-    out.extend(super::lvm::candidates(inventory, runtime));
+    out.extend(super::lvm::candidates(
+        inventory,
+        runtime,
+        &scan.shared_groups,
+    ));
     out
 }
 
@@ -338,13 +392,6 @@ pub fn check_import_identities(
     Ok(())
 }
 
-fn scan() -> Vec<ScannedPool> {
-    // The scan reads labels only; it imports nothing.
-    try_run("zpool", &["import", "-d", "/dev/disk/by-id"])
-        .map(|o| parse_zpool_scan(&o))
-        .unwrap_or_default()
-}
-
 /// The share name for an imported folder: sanitised, and distinct from the
 /// shares that exist.
 pub fn share_name(folder: &str, taken: &[String]) -> Option<String> {
@@ -379,7 +426,8 @@ pub fn share_name(folder: &str, taken: &[String]) -> Option<String> {
     Some(candidate)
 }
 
-/// `import-readonly`: `{candidate, readers: [user]}`.
+/// `import-readonly`: `{candidate, readers: [user], name?}`. `name` is a ZFS
+/// pool's name on this server while it is imported.
 pub struct ImportReadOnly {
     pub state: StateFiles,
 }
@@ -402,7 +450,7 @@ impl Provider for ImportReadOnly {
         let durable = self.state.durable();
         let runtime = self.state.runtime();
         let inventory = inventory::gather(&durable)?;
-        let found = candidates(&inventory, &durable, &runtime, &scan());
+        let found = candidates(&inventory, &runtime, &scan(&durable, &inventory));
         let candidate = found
             .iter()
             .find(|c| c.id == id)
@@ -421,6 +469,17 @@ impl Provider for ImportReadOnly {
                 .collect();
             return Err(Refusal("not-importable", why.join("; ")));
         }
+        let mut import_name = String::new();
+        if candidate.kind == ImportKind::ZfsPool {
+            import_name = match params["name"].as_str() {
+                Some(name) => name.to_owned(),
+                None => candidate.import_name.clone(),
+            };
+            if import_name != candidate.name {
+                pools::check_name(&import_name)?;
+            }
+            pools::check_name_free(&durable, &import_name)?;
+        }
         let disks: Vec<ImportDisk> = inventory
             .iter()
             .filter(|d| candidate.disks.contains(&d.disk.id))
@@ -431,23 +490,24 @@ impl Provider for ImportReadOnly {
             .filter(|d| candidate.untouched_disks.contains(&d.disk.id))
             .map(import_disk)
             .collect();
+        let mut import = vec![
+            "zpool",
+            "import",
+            "-f",
+            "-o",
+            "readonly=on",
+            "-o",
+            "cachefile=none",
+            "-N",
+        ];
+        if import_name != candidate.name {
+            import.push("-t");
+        }
         // Step ids the UI words; the mount options are in `commands`.
         let (steps, commands): (Vec<&str>, Vec<Vec<&str>>) = match candidate.kind {
             ImportKind::ZfsPool => (
                 vec!["zfs-import", "zfs-mount", "share-folders"],
-                vec![
-                    vec![
-                        "zpool",
-                        "import",
-                        "-f",
-                        "-o",
-                        "readonly=on",
-                        "-o",
-                        "cachefile=none",
-                        "-N",
-                    ],
-                    vec!["zfs", "mount"],
-                ],
+                vec![import, vec!["zfs", "mount"]],
             ),
             ImportKind::LvmVolumeGroup => (
                 vec!["lvm-activate", "lvm-mount", "share-folders"],
@@ -480,6 +540,7 @@ impl Provider for ImportReadOnly {
             "candidate": candidate.id,
             "kind": candidate.kind,
             "name": candidate.name,
+            "importName": import_name,
             "disks": disks,
             "untouchedDisks": untouched,
             "missing": candidate.missing,
@@ -520,6 +581,7 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
     let mut active = ActiveImport {
         id: id.clone(),
         zfs_pool: String::new(),
+        zfs_original: String::new(),
         mounts: Vec::new(),
         loops: Vec::new(),
         volume_group: String::new(),
@@ -548,27 +610,39 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
             if !guid.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(Refusal("plan-invalid", id.clone()));
             }
+            let original = param_str(plan, "name")?;
+            let name = param_str(plan, "importName")?;
+            let renamed = name != original;
+            if renamed {
+                pools::check_name(name).map_err(|e| Refusal("plan-invalid", e.1))?;
+            }
+            pools::check_name_free(&durable, name)?;
             progress("importing");
-            run(
-                "import-failed",
-                "zpool",
-                &[
-                    "import",
-                    // Pools come from another host that never exported
-                    // them; read-only, forcing writes nothing.
-                    "-f",
-                    "-o",
-                    "readonly=on",
-                    "-o",
-                    "cachefile=none",
-                    "-N",
-                    "-R",
-                    &root,
-                    "-d",
-                    "/dev/disk/by-id",
-                    guid,
-                ],
-            )?;
+            let mut args = vec![
+                "import",
+                // Pools come from another host that never exported them;
+                // read-only, forcing writes nothing.
+                "-f",
+                "-o",
+                "readonly=on",
+                "-o",
+                "cachefile=none",
+                "-N",
+                "-R",
+                &root,
+                "-d",
+                "/dev/disk/by-id",
+            ];
+            // The disks keep their own name: this one is temporary and lasts
+            // until the pool is exported.
+            if renamed {
+                args.push("-t");
+            }
+            args.push(guid);
+            if renamed {
+                args.push(name);
+            }
+            run("import-failed", "zpool", &args)?;
             let pool = run("import-failed", "zpool", &["list", "-H", "-o", "name,guid"])?
                 .lines()
                 .find_map(|l| {
@@ -578,6 +652,7 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
                 })
                 .ok_or_else(|| Refusal("import-failed", "the pool did not appear".into()))?;
             active.zfs_pool = pool.clone();
+            active.zfs_original = original.to_owned();
             active.locked = super::zfs_keys::locked(&pool)?;
             progress("mounting");
             let listing = run(
@@ -927,14 +1002,18 @@ mod tests {
         ];
         let found = candidates(
             &inventory,
-            &Durable::default(),
             &Runtime::default(),
-            &parse_zpool_scan(SCAN),
+            &Scan {
+                pools: parse_zpool_scan(SCAN),
+                taken: ["tank", "tank-2", "tower"].map(str::to_owned).into(),
+                shared_groups: BTreeSet::new(),
+            },
         );
         assert_eq!(found.len(), 3);
         let tank = &found[0];
         assert_eq!((tank.id.as_str(), tank.importable), ("zfs-1234567", true));
         assert_eq!(tank.disks, ["a", "b"]);
+        assert_eq!(tank.import_name, "tank-3");
         assert_eq!(tank.notes[0], ImportNote::new("last-used-by", "truenas"));
         let newer = found.iter().find(|c| c.id == "zfs-99").unwrap();
         assert!(!newer.importable);
@@ -945,6 +1024,7 @@ mod tests {
         );
         let unraid = found.iter().find(|c| c.id == "unraid").unwrap();
         assert_eq!(unraid.name, "tower");
+        assert_eq!(unraid.import_name, "tower-2");
         assert_eq!(unraid.disks, ["d", "e"]);
         assert_eq!(unraid.untouched_disks, ["f"]);
         assert!(unraid.importable);
@@ -954,6 +1034,7 @@ mod tests {
             imports: vec![ActiveImport {
                 id: "unraid".into(),
                 zfs_pool: String::new(),
+                zfs_original: String::new(),
                 mounts: vec![],
                 loops: vec![],
                 volume_group: String::new(),
@@ -963,7 +1044,7 @@ mod tests {
             }],
             locked_pools: Default::default(),
         };
-        let found = candidates(&inventory, &Durable::default(), &runtime, &[]);
+        let found = candidates(&inventory, &runtime, &Scan::default());
         let unraid = found.iter().find(|c| c.id == "unraid").unwrap();
         assert!(unraid.imported && !unraid.importable);
         // A pool ZFS cannot see whole is not importable.

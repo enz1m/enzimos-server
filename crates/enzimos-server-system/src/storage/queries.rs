@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::encryption::PENDING_SECRETS;
 use super::pool_crypto;
 use super::state::StateFiles;
-use super::{import, inventory, pools, shares, snapshots, try_run};
+use super::{import, inventory, pools, shares, snapshots};
 use crate::operation::Refusal;
 use crate::query::Query;
 
@@ -24,9 +24,7 @@ impl Query for Storage {
         let durable = self.state.durable();
         let runtime = self.state.runtime();
         let disks = inventory::gather(&durable)?;
-        let scan = try_run("zpool", &["import", "-d", "/dev/disk/by-id"])
-            .map(|o| import::parse_zpool_scan(&o))
-            .unwrap_or_default();
+        let scan = import::scan(&durable, &disks);
         let mut listed = pools::list(&durable);
         for pool in &mut listed {
             if pool.locked == Some(true)
@@ -38,7 +36,7 @@ impl Query for Storage {
         super::health::annotate(&mut listed, &durable, &disks, super::now());
         let overview = StorageOverview {
             multichannel: durable.multichannel,
-            imports: import::candidates(&disks, &durable, &runtime, &scan),
+            imports: import::candidates(&disks, &runtime, &scan),
             pools: listed,
             shares: shares::list(&self.state),
             groups: durable.groups.clone(),

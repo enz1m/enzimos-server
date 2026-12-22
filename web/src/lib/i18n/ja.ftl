@@ -127,6 +127,7 @@ close = 閉じる
 loading = 読み込み中…
 name-hint = 小文字、数字、-、_
 name-invalid = 小文字で始めてください。その場合は、小文字、数字、-、_ を使用してください。
+pool-name-taken = このサーバーではすでに { $name } という名前が使われています。
 
 ## Storage and users navigation
 
@@ -581,7 +582,10 @@ import-note-flash-shares = フラッシュ ドライブには共有 { $value } �
 import-note-incomplete = プールのすべてのディスクが接続されているわけではありません。
 import-note-pool-state = ZFS はプールを { $value } として報告します。
 import-note-unsupported-features = プールは、このサーバーがまだサポートしていない ZFS 機能を使用しています。
-import-note-name-taken = このサーバーにはすでに { $value } という名前のプールがあります。
+import-note-name-taken = このサーバーにはすでに { $value } という名前のプールがあります。このプールは別の名前でインポートできます。
+import-note-imported-as = ここでは { $value } としてインポートされています。ディスク上のプール名は元のままです。
+import-note-lvm-name-shared = { $value } という名前のボリュームグループがもう 1 つ接続されています。LVM は名前をディスクに保存するため、ディスクを変更せずに別の名前でインポートすることはできません。一度に 1 つだけ接続するか、先に元のシステムで一方の名前を変更してください。
+import-name-temporary = この名前は、プールをインポートしている間、このサーバーだけで使われます。ディスクは何も変わりません。ディスク上の名前は { $name } のままで、ほかのサーバーにもその名前で表示されます。
 import-note-zfs-status = { $value }
 import-note-lvm-volumes = 各ボリュームは独自の読み取り専用共有になります。ルートは Proxmox システム自体であり、VM またはコンテナー ディスクごとに 1 つあります。 vm-101 の番号は、Proxmox の VM の ID です。 part2 は 2 番目のパーティションです。
 import-note-system-pool = これは TrueNAS 自身のシステム ディスクであり、ファイルではありません。ファイルは他のプールにあるため、通常はこれをインポートする必要はありません。

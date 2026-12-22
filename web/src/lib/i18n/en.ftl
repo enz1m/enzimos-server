@@ -127,6 +127,7 @@ close = Close
 loading = Loading…
 name-hint = Lowercase letters, digits, - and _
 name-invalid = Start with a lowercase letter; then use lowercase letters, digits, - and _.
+pool-name-taken = This server already uses the name { $name }.
 
 ## Storage and users navigation
 
@@ -617,7 +618,10 @@ import-note-flash-shares = The flash drive lists the shares { $value }.
 import-note-incomplete = Not all of the pool's disks are connected.
 import-note-pool-state = ZFS reports the pool as { $value }.
 import-note-unsupported-features = The pool uses ZFS features this server does not support yet.
-import-note-name-taken = This server already has a pool named { $value }.
+import-note-name-taken = This server already has a pool named { $value }. You can import this one under another name.
+import-note-imported-as = Imported here as { $value }. The disks keep the pool's own name.
+import-note-lvm-name-shared = Another volume group named { $value } is connected. LVM stores the name on the disks, so this one can't be imported under another name without changing them. Connect only one of them at a time, or rename one in its old system first.
+import-name-temporary = Only this server uses this name while the pool is imported. Nothing changes on the disks: they keep the name { $name }, and other servers still see that.
 import-note-zfs-status = { $value }
 import-note-lvm-volumes = Each volume becomes its own read-only share: root is the Proxmox system itself, and there is one per VM or container disk. The number in vm-101 is the VM's ID in Proxmox; part2 is its second partition.
 import-note-system-pool = This is TrueNAS's own system disk, not your files. Your files are on the other pools, so you usually don't need to import this one.

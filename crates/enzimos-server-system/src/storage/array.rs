@@ -496,7 +496,7 @@ impl Provider for ImportAdopt {
             ));
         }
         let inventory = inventory::gather(&durable)?;
-        let found = candidates(&inventory, &durable, &runtime, &[]);
+        let found = candidates(&inventory, &runtime, &Default::default());
         let candidate = found
             .iter()
             .find(|c| c.id == id && c.kind == ImportKind::UnraidArray)

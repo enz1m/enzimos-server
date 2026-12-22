@@ -1,5 +1,7 @@
 //! Pools (ZFS or btrfs) built from empty disks, and datasets inside them.
 
+use std::collections::BTreeSet;
+
 use enzimos_server_protocol::{
     Dataset, DiskRole, Pool, PoolKind, PoolLayout, SnapshotPolicy, StorageDisk,
 };
@@ -255,13 +257,37 @@ pub fn rehearse(command: &[String]) -> Result<(), Refusal> {
     }
 }
 
-fn check_name_free(durable: &Durable, name: &str) -> Result<(), Refusal> {
-    if durable.pools.iter().any(|p| p.name == name)
-        || try_run("zpool", &["list", "-H", "-o", "name"])
-            .is_some_and(|l| l.lines().any(|p| p == name))
-        || std::path::Path::new(POOL_ROOT).join(name).exists()
-    {
+/// Every name a new pool can't have because something here uses it.
+pub fn taken_names(durable: &Durable) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = durable.pools.iter().map(|p| p.name.clone()).collect();
+    if let Some(listing) = try_run("zpool", &["list", "-H", "-o", "name"]) {
+        names.extend(listing.lines().map(str::to_owned));
+    }
+    for entry in std::fs::read_dir(POOL_ROOT).into_iter().flatten().flatten() {
+        names.insert(entry.file_name().to_string_lossy().into_owned());
+    }
+    names
+}
+
+pub fn check_name_free(durable: &Durable, name: &str) -> Result<(), Refusal> {
+    if taken_names(durable).contains(name) {
         return Err(Refusal("name-taken", format!("a pool named {name} exists")));
+    }
+    Ok(())
+}
+
+pub fn check_name(name: &str) -> Result<(), Refusal> {
+    if !valid_name(name) {
+        return Err(Refusal(
+            "request-invalid",
+            "pool names are lowercase letters, digits, - and _".into(),
+        ));
+    }
+    if super::reserved_pool_name(name) {
+        return Err(Refusal(
+            "request-invalid",
+            format!("{name} is a name ZFS keeps for itself; choose another"),
+        ));
     }
     Ok(())
 }
@@ -295,18 +321,7 @@ impl Provider for PoolCreate {
 
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let name = param_str(params, "name")?;
-        if !valid_name(name) {
-            return Err(Refusal(
-                "request-invalid",
-                "pool names are lowercase letters, digits, - and _".into(),
-            ));
-        }
-        if super::reserved_pool_name(name) {
-            return Err(Refusal(
-                "request-invalid",
-                format!("{name} is a name ZFS keeps for itself; choose another"),
-            ));
-        }
+        check_name(name)?;
         let (kind, layout) = param_layout(params)?;
         let durable = self.state.durable_checked()?;
         check_name_free(&durable, name)?;
@@ -878,10 +893,7 @@ fn select_known_import<'a>(
             .collect();
         if !pool.pool_guid.is_empty() {
             candidate.guid == pool.pool_guid
-                && resolved
-                    .iter()
-                    .flatten()
-                    .any(|id| pool.disks.contains(id))
+                && resolved.iter().flatten().any(|id| pool.disks.contains(id))
         } else {
             // Pools saved without a GUID still require every present member
             // to match a recorded disk identity.
@@ -1041,9 +1053,14 @@ pub fn reconnect(state: &StateFiles) {
     let present_disks: std::collections::BTreeSet<String> =
         disks.iter().map(|d| d.id.clone()).collect();
     let ready: std::collections::BTreeSet<String> = match RECONNECT_STATE.lock() {
-        Ok(mut guard) => plan_reconnect(&mut guard, &offline, &present_disks, std::time::Instant::now())
-            .into_iter()
-            .collect(),
+        Ok(mut guard) => plan_reconnect(
+            &mut guard,
+            &offline,
+            &present_disks,
+            std::time::Instant::now(),
+        )
+        .into_iter()
+        .collect(),
         Err(_) => return,
     };
     if ready.is_empty() {
@@ -1068,7 +1085,10 @@ pub fn reconnect(state: &StateFiles) {
             }
         };
         let kernel = super::layout::kernel_disk(&path)?;
-        disks.iter().find(|d| d.name == kernel).map(|d| d.id.clone())
+        disks
+            .iter()
+            .find(|d| d.name == kernel)
+            .map(|d| d.id.clone())
     };
 
     let mut imported_any = false;
@@ -1129,9 +1149,7 @@ pub fn reconnect(state: &StateFiles) {
             }
         }
     }
-    if imported_any
-        && let Err(e) = super::shares::apply(state)
-    {
+    if imported_any && let Err(e) = super::shares::apply(state) {
         tracing::warn!(error = %e.1, "cannot apply shares after pool reconnect");
     }
 }
@@ -1345,7 +1363,15 @@ mod tests {
             )
             .is_empty()
         );
-        assert!(plan_reconnect(&mut rstate, &[], &both, t0 + std::time::Duration::from_secs(730)).is_empty());
+        assert!(
+            plan_reconnect(
+                &mut rstate,
+                &[],
+                &both,
+                t0 + std::time::Duration::from_secs(730)
+            )
+            .is_empty()
+        );
         assert!(rstate.pools.is_empty());
     }
 }

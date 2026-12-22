@@ -21,9 +21,20 @@
   const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
   function startAdopt(candidate: ImportCandidate) {
     chosen = candidate;
-    const base = candidate.name.toLowerCase().replace(/[^a-z0-9_-]/g, "");
-    adoptName = NAME.test(base) && !storage.pools.some((p) => p.name === base) ? base : "array";
+    adoptName = candidate.importName;
     adoptOpen = true;
+  }
+  let importName = $state("");
+  const taken = $derived(new Set([...storage.pools.map((p) => p.name), ...storage.imports.filter((c) => c.imported).map((c) => c.importName)]));
+  // The pool's own name may break the rules for new names; it still fits.
+  function nameError(name: string, own?: string): string | undefined {
+    if (!name) return undefined;
+    if (taken.has(name)) return t("pool-name-taken", { name });
+    return name === own || NAME.test(name) ? undefined : t("name-invalid");
+  }
+  function openImport(candidate: ImportCandidate) {
+    importName = candidate.importName;
+    importOpen = true;
   }
   const disk = (id: string) => storage.disks.find((d) => d.disk.id === id);
 
@@ -39,7 +50,7 @@
     if (needsUnlock(candidate, false)) {
       unlockWritable = false;
       unlockOpen = true;
-    } else importOpen = true;
+    } else openImport(candidate);
   }
   function beginAdopt(candidate: ImportCandidate) {
     if (needsUnlock(candidate, true)) {
@@ -52,7 +63,7 @@
     onchanged();
     if (!chosen) return;
     if (unlockWritable) startAdopt(chosen);
-    else importOpen = true;
+    else openImport(chosen);
   }
   async function lock() {
     try {
@@ -66,6 +77,8 @@
   // An encrypted dataset of an imported ZFS pool.
   let datasetOpen = $state(false);
   let lockedDataset = $state<LockedDataset | null>(null);
+  // Its name on the pool's own system, which a key file from there uses.
+  const originalDataset = $derived((chosen?.name ?? "") + (lockedDataset?.name.replace(/^[^/]*/, "") ?? ""));
   const missingReason = (reason: string, detail: string) => t(`import-missing-${reason}`, { detail: detail || "none" });
   // Unraid names a disk MODEL_SERIAL.
   function splitName(name: string): [string, string] {
@@ -161,7 +174,7 @@
         subtitle={t(locked.children ? "import-dataset-locked-children" : "import-dataset-locked", { children: locked.children })}
       >
         {#snippet trailing()}
-          <Button onclick={() => { lockedDataset = locked; datasetOpen = true; }}>{t("import-dataset-unlock")}</Button>
+          <Button onclick={() => { chosen = candidate; lockedDataset = locked; datasetOpen = true; }}>{t("import-dataset-unlock")}</Button>
         {/snippet}
       </Row>
     {/each}
@@ -192,9 +205,21 @@
   reviewTitle={t("import-show-title", { name: chosen?.name ?? "" })}
   confirm={t("import-show")}
   done={t("import-shown", { name: chosen?.name ?? "" })}
-  request={() => (chosen ? { operation: "import-readonly", params: { candidate: chosen.id, readers: [account] } } : null)}
+  form={chosen?.kind === "zfsPool" ? nameForm : undefined}
+  request={() => {
+    if (!chosen) return null;
+    const params = { candidate: chosen.id, readers: [account] };
+    if (chosen.kind !== "zfsPool") return { operation: "import-readonly", params };
+    return importName && !nameError(importName, chosen.name) ? { operation: "import-readonly", params: { ...params, name: importName } } : null;
+  }}
   ondone={onchanged}
 />
+{#snippet nameForm()}
+  <div class="form">
+    <TextField label={t("pool-name")} bind:value={importName} hint={t("name-hint")} error={nameError(importName, chosen?.name)} />
+    <p class="intro">{t("import-name-temporary", { name: chosen?.name ?? "" })}</p>
+  </div>
+{/snippet}
 <ChangeDialog
   bind:open={releaseOpen}
   title={t("import-release-title", { name: chosen?.name ?? "" })}
@@ -211,7 +236,7 @@
   confirm={t("import-adopt-confirm")}
   done={t("import-adopted", { name: adoptName })}
   request={() =>
-    chosen && NAME.test(adoptName)
+    chosen && adoptName && !nameError(adoptName)
       ? { operation: "import-adopt", params: { candidate: chosen.id, name: adoptName, access: [{ user: account, level: "write" }] } }
       : null}
   ondone={onchanged}
@@ -222,7 +247,7 @@
       {#if unwell.length}
         <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t("import-adopt-unwell", { disks: unwell.join(", "), count: unwell.length })}</span></p>
       {/if}
-      <TextField label={t("pool-name")} bind:value={adoptName} hint={t("name-hint")} error={adoptName && !NAME.test(adoptName) ? t("name-invalid") : undefined} />
+      <TextField label={t("pool-name")} bind:value={adoptName} hint={t("name-hint")} error={nameError(adoptName)} />
     </div>
   {/snippet}
 </ChangeDialog>
@@ -240,7 +265,7 @@
     if (!secret.trim().startsWith("{")) return null;
     try {
       const keys = JSON.parse(secret);
-      return lockedDataset && typeof keys[lockedDataset.name] === "string" ? null : t("unlock-key-file-wrong", { name: lockedDataset?.name ?? "" });
+      return lockedDataset && typeof (keys[lockedDataset.name] ?? keys[originalDataset]) === "string" ? null : t("unlock-key-file-wrong", { name: lockedDataset?.name ?? "" });
     } catch {
       return t("unlock-key-file-unreadable");
     }

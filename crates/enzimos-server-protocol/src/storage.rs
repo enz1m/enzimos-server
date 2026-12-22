@@ -281,7 +281,8 @@ pub enum ImportKind {
 #[serde(rename_all = "camelCase")]
 pub struct ImportNote {
     /// `last-used-by`, `parity-untouched`, `flash-shares`, `incomplete`,
-    /// `pool-state`, `unsupported-features`, `name-taken` or `zfs-status`.
+    /// `pool-state`, `unsupported-features`, `name-taken`, `imported-as`,
+    /// `lvm-name-shared` or `zfs-status`.
     pub id: String,
     #[serde(default)]
     pub value: String,
@@ -305,6 +306,10 @@ pub struct ImportCandidate {
     pub id: String,
     pub kind: ImportKind,
     pub name: String,
+    /// The pool name it is imported under now, or a free one to suggest.
+    /// Empty for an LVM volume group, which becomes no pool.
+    #[serde(default)]
+    pub import_name: String,
     /// Data disk ids.
     pub disks: Vec<String>,
     /// Disks that are part of it but are never touched (Unraid parity).

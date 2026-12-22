@@ -319,6 +319,10 @@
   {#if plan.fromParity === true && plan.encrypted === true}
     <p class="note safe"><Icon name="lock" size={16} /><span>{t("plan-replace-encrypted")}</span></p>
   {/if}
+  {#if typeof plan.importName === "string" && plan.importName && plan.importName !== plan.name}
+    <dl><dt>{t("plan-name")}</dt><dd>{plan.importName}</dd></dl>
+    <p class="hint">{t("import-name-temporary", { name: String(plan.name) })}</p>
+  {/if}
   {#if typeof plan.writes === "string"}
     <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-writes-nothing")}</span></p>
   {/if}

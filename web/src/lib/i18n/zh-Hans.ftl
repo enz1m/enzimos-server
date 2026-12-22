@@ -127,6 +127,7 @@ close = 关闭
 loading = 正在加载…
 name-hint = 小写字母、数字、- 和 _
 name-invalid = 以小写字母开头；然后使用小写字母、数字、- 和 _。
+pool-name-taken = 此服务器已在使用名称 { $name }。
 
 ## Storage and users navigation
 
@@ -581,7 +582,10 @@ import-note-flash-shares = 闪存驱动器列出了共享 { $value }。
 import-note-incomplete = 并非所有池磁盘都已连接。
 import-note-pool-state = ZFS 将池报告为 { $value }。
 import-note-unsupported-features = 该池使用该服务器尚不支持的 ZFS 功能。
-import-note-name-taken = 该服务器已有一个名为 { $value } 的池。
+import-note-name-taken = 此服务器已有一个名为 { $value } 的存储池。您可以用其他名称导入这个存储池。
+import-note-imported-as = 在此处以 { $value } 的名称导入。磁盘上仍保留存储池原来的名称。
+import-note-lvm-name-shared = 还连接了另一个名为 { $value } 的卷组。LVM 将名称保存在磁盘上，因此不更改磁盘就无法用其他名称导入。请一次只连接其中一个，或先在原系统中重命名其中一个。
+import-name-temporary = 导入期间只有此服务器使用这个名称。磁盘上没有任何更改：磁盘仍保留名称 { $name }，其他服务器看到的也是它。
 import-note-zfs-status = { $value }
 import-note-lvm-volumes = 每个卷都成为自己的只读共享：根目录是 Proxmox 系统本身，每个虚拟机或容器磁盘都有一个。 vm-101中的数字是Proxmox中VM的ID； part2 是它的第二个分区。
 import-note-system-pool = 这是TrueNAS自己的系统盘，不是你的文件。您的文件位于其他池中，因此您通常不需要导入此文件。

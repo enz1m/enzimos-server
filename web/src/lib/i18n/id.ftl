@@ -127,6 +127,7 @@ close = Tutup
 loading = Memuat…
 name-hint = Huruf kecil, angka, - dan _
 name-invalid = Mulailah dengan huruf kecil; lalu gunakan huruf kecil, angka, - dan _.
+pool-name-taken = Server ini sudah memakai nama { $name }.
 
 ## Storage and users navigation
 
@@ -581,7 +582,10 @@ import-note-flash-shares = Flash drive mencantumkan bagian { $value }.
 import-note-incomplete = Tidak semua disk kumpulan terhubung.
 import-note-pool-state = ZFS melaporkan kumpulan sebagai { $value }.
 import-note-unsupported-features = Kumpulan ini menggunakan fitur ZFS yang belum didukung server ini.
-import-note-name-taken = Server ini sudah memiliki kumpulan bernama { $value }.
+import-note-name-taken = Server ini sudah memiliki pool bernama { $value }. Anda dapat mengimpor yang ini dengan nama lain.
+import-note-imported-as = Diimpor di sini sebagai { $value }. Disk tetap memakai nama asli pool.
+import-note-lvm-name-shared = Grup volume lain bernama { $value } juga terhubung. LVM menyimpan nama itu di disk, jadi grup ini tidak dapat diimpor dengan nama lain tanpa mengubah disk. Hubungkan satu saja pada satu waktu, atau ganti nama salah satunya di sistem lamanya dulu.
+import-name-temporary = Hanya server ini yang memakai nama ini selama pool diimpor. Tidak ada yang berubah di disk: namanya tetap { $name }, dan itulah yang dilihat server lain.
 import-note-zfs-status = { $value }
 import-note-lvm-volumes = Setiap volume menjadi bagian baca-sajanya sendiri: root adalah sistem Proxmox itu sendiri, dan ada satu volume untuk setiap VM atau disk kontainer. Nomor di vm-101 adalah ID VM di Proxmox; part2 adalah partisi kedua.
 import-note-system-pool = Ini adalah disk sistem TrueNAS sendiri, bukan file Anda. File Anda ada di kumpulan lain, jadi biasanya Anda tidak perlu mengimpor yang ini.

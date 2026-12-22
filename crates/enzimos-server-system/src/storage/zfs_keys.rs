@@ -135,7 +135,11 @@ pub fn unlock(state: &StateFiles, dataset: &str, secret: &str) -> Result<Value, 
         .find(|l| l.name == dataset)
         .cloned()
         .expect("found above");
-    let from_file = key_from_file(secret, dataset);
+    let from_file = key_from_file(secret, dataset).or_else(|| {
+        // The key file has the pool's own name, not the one it has here.
+        let (_, rest) = dataset.split_once('/')?;
+        key_from_file(secret, &format!("{}/{rest}", active.zfs_original))
+    });
     let secret = from_file.as_deref().unwrap_or(secret);
     if !plausible(&locked.key_format, secret) {
         return Err(Refusal(
