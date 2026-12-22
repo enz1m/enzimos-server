@@ -6378,6 +6378,44 @@ fn fast_mirror<'a>(
         .ok_or_else(|| invalid("unknown FastMirror home"))
 }
 
+/// How many lost disks a new disk can still replace, and how many of them have
+/// no spare of their own in the pool.
+fn disks_needed(pool: &str, l: &super::Layout) -> Result<(usize, usize)> {
+    let mut lost: Vec<Vec<u64>> = l
+        .retired
+        .iter()
+        .filter(|m| super::parity::rebuild::refusal(l, &m.records_guid).is_none())
+        .filter_map(|m| super::topology::replacement_legs(pool, l, &m.records_guid).ok())
+        .collect();
+    let mut spares = Vec::new();
+    for m in l
+        .members
+        .iter()
+        .filter(|m| !super::topology::member_in_use(l, &m.records_guid))
+    {
+        let (_, free) = super::provision::report(pool, m)?;
+        spares.push(super::placement::Space {
+            member: m.records_guid.clone(),
+            disk_bytes: m.disk.size_bytes,
+            free_extents: free,
+            reserved_extents: 0,
+        });
+    }
+    // The largest first, because few spares have room for it.
+    lost.sort_by_key(|legs| std::cmp::Reverse(legs.iter().sum::<u64>()));
+    let needed = lost
+        .iter()
+        .filter(|legs| {
+            let fits = |s: &super::placement::Space| {
+                super::topology::fits(s, legs.iter().copied()).is_ok()
+            };
+            let spare = spares.iter().position(fits);
+            spare.map(|i| spares.remove(i)).is_none()
+        })
+        .count();
+    Ok((lost.len(), needed))
+}
+
 fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -> Result<Value> {
     use super::parity::rebuild;
     use enzimos_server_protocol::SmartPreset;
@@ -6451,6 +6489,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         }
     }
     let mut candidates = Vec::new();
+    let mut needed = None;
     let action = if !rejoin.is_empty() {
         targets = rejoin;
         "rejoin"
@@ -6486,10 +6525,13 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
                 candidates.push(disk.id.clone());
             }
         }
+        needed = Some(disks_needed(pool, l)?);
         if candidates.is_empty() {
-            return inspect(
-                "No suitable disk is available. Connect an unused disk with a unique identity, a serial and enough capacity for all copies and reserves.",
-            );
+            return Ok(json!({
+                "action": "inspect",
+                "needed": needed,
+                "reason": "No suitable disk is available. Connect an unused disk with a unique identity, a serial and enough capacity for all copies and reserves.",
+            }));
         }
         "add"
     };
@@ -6508,6 +6550,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
     Ok(json!({
         "action": action,
         "candidates": candidates,
+        "needed": needed,
         "member": m.records_guid,
         "targets": targets,
         "single": single,
@@ -6788,6 +6831,14 @@ fn guidance(v: &Value) -> Value {
             "Check disk identities and the intent mount at the server console.",
             "Use read-only rescue before attempting any repair.",
         ),
+    };
+    let needed = &v["repair"]["needed"];
+    let prerequisite = match (needed[0].as_u64(), needed[1].as_u64()) {
+        (Some(lost), Some(n)) if n > 1 => {
+            let each = if n == lost { ", one for each" } else { "" };
+            format!("This pool has lost {lost} disks and needs {n} new ones{each}. {prerequisite}")
+        }
+        _ => prerequisite.to_owned(),
     };
     json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect})
 }

@@ -194,7 +194,7 @@ export type Pool = {
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string };
   provision?: { action: string; confirm: string; revision?: Revision; members?: Member[] };
-  repair?: { action: string; area?: string; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; mayBeDamaged?: boolean; offline?: string[] };
+  repair?: { action: string; area?: string; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
   recovery: {
     action: string;
     pool: string;
