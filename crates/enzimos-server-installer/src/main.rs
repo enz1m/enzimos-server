@@ -850,7 +850,7 @@ fn main() -> ExitCode {
                     let _ = Command::new("systemctl").arg("reboot").status();
                 }
                 _ => {
-                    ask("Remove the installer medium, then press Enter to restart.");
+                    ask("Press Enter to restart. Remove the installer medium once the screen goes dark.");
                     let _ = Command::new("systemctl").arg("reboot").status();
                 }
             }
