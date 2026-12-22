@@ -391,6 +391,35 @@ fn replace_state(root: &str) -> Result<Replace> {
         &["replace", "status", "-1", root],
     )?))
 }
+/// Cancels a replace that btrfs still has on record, without its target.
+fn forget_replace(legs: &activation::VerifiedArea, root: &str) -> Result<()> {
+    legs.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5", root)?;
+    settle_replace(root)?;
+    command("umount", &[root])?;
+    Ok(())
+}
+/// Discards an unfinished copy. btrfs would carry on with it as soon as it
+/// sees the target, from a position that can be ahead of what was copied.
+fn drop_copy(
+    j: &Job,
+    id: &str,
+    target: &str,
+    devid: u64,
+    legs: &activation::VerifiedArea,
+    root: &str,
+) -> Result<()> {
+    let lv = activation::lv_path(&j.pool, member(j, target)?, id);
+    command("udevadm", &["settle", "--timeout=15"])?;
+    command("btrfs", &["device", "scan", &lv])?;
+    command("btrfs", &["device", "scan", "--forget", &lv])?;
+    forget_replace(legs, root)?;
+    require(
+        matches!(target_state(j, id, target, devid)?, Target::Copying),
+        "replacement target changed",
+    )?;
+    command("wipefs", &["--all", &lv])?;
+    Ok(())
+}
 /// A writable mount makes btrfs carry on with an interrupted replace by
 /// itself. The position it kept can be ahead of what was copied, so the copy
 /// has to start again while the source is still complete.
@@ -626,10 +655,9 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
             Target::Copying
         );
         if copying && missing {
-            let mut legs = activation::probe(&j.pool, &j.layout, a)?;
-            legs.paths
-                .push(activation::lv_path(&j.pool, member(j, t)?, id));
+            let legs = activation::probe(&j.pool, &j.layout, a)?;
             command("umount", &[&root])?;
+            drop_copy(j, id, t, a.devices[source].devid, &legs, &root)?;
             legs.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5", &root)?;
             require(mounted(&root, id, 5)?, "administrative mount failed")?;
         }
@@ -1049,7 +1077,7 @@ fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bo
     // Never mount the former device when a replacement carrying the same
     // devid also survived the cut.
     let completed = relocation_complete(old.is_some(), replacement, missing, target.is_some())?;
-    let mut v = activation::probe(&j.pool, &j.layout, if completed { &done } else { a })?;
+    let v = activation::probe(&j.pool, &j.layout, if completed { &done } else { a })?;
     require(v.status.readable, "no authoritative source")?;
     let readonly = recovery || (missing && !completed);
     if held {
@@ -1066,6 +1094,7 @@ fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bo
         }
         return Ok(());
     }
+    activation::private_dir(&root)?;
     if copying && let Some(t) = target {
         let lv = activation::lv_path(&j.pool, member(j, t)?, id);
         if readonly {
@@ -1075,10 +1104,9 @@ fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bo
             require(missing, "the copy has to resume first")?;
             command("btrfs", &["device", "scan", "--forget", &lv])?;
         } else {
-            v.paths.push(lv);
+            drop_copy(j, id, t, recorded.devid, &v, &root)?;
         }
     }
-    activation::private_dir(&root)?;
     let opts = if readonly {
         "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
     } else if !missing_ids(j, &done).is_empty() {
@@ -1087,30 +1115,12 @@ fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bo
         "rw,nodev,nosuid,noexec,subvolid=5"
     };
     let result = v.mount(opts, &root);
-    if result.is_err() && copying && !readonly {
-        // A cancelled replace can leave its mark on the target. btrfs mounts
-        // without the target only when no replace is on record.
-        if let Some(lv) = v.paths.pop() {
-            command("btrfs", &["device", "scan", "--forget", &lv])?;
-            if v.mount(opts, &root).is_err() {
-                return result;
-            }
-            require(
-                matches!(replace_state(&root)?, Replace::Idle),
-                "replacement still on record",
-            )?;
-            command("wipefs", &["--all", &lv])?;
-            return Ok(());
-        }
-    }
     if result.is_err() && !recovery && !copying && target.is_some() && (completed || !missing) {
         // btrfs refuses a normal mount while it has a replace on record and
         // finds no target. The target never got its superblock, or an fsync
         // already gave it the old device's ID before the switch was committed.
         // Every leg was verified above, so nothing else can be absent.
-        v.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5", &root)?;
-        settle_replace(&root)?;
-        command("umount", &[&root])?;
+        forget_replace(&v, &root)?;
         return v.mount(opts, &root);
     }
     result
