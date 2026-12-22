@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { request } from "../lib/api/client";
   import { describe } from "../lib/errors";
   import { relativeTime } from "../lib/format";
   import { t } from "../lib/i18n";
@@ -14,7 +15,7 @@
     type NotificationStateFilter,
     type NotificationsClient,
   } from "../lib/notifications/types";
-  import { Badge, Button, Icon, Segmented } from "../lib/ui";
+  import { Badge, Button, Dialog, Icon, Segmented } from "../lib/ui";
 
   let {
     refreshSignal = 0,
@@ -76,6 +77,33 @@
     if (!(await actions.read(item))) return;
     if (item.action?.route && onnavigate) {
       onnavigate(routeToPage(item.action.route));
+    }
+  }
+
+  let forgetting = $state<InboxNotification | null>(null);
+  let forgetOpen = $state(false);
+  let forgetBusy = $state(false);
+  let forgetError = $state("");
+
+  function askForget(item: InboxNotification) {
+    forgetting = item;
+    forgetError = "";
+    forgetOpen = true;
+  }
+
+  async function forgetDisk() {
+    if (!forgetting?.missing_disk || forgetBusy) return;
+    forgetBusy = true;
+    forgetError = "";
+    try {
+      await request<unknown>("POST", `/disks/${encodeURIComponent(forgetting.missing_disk)}/forget`, {});
+      forgetOpen = false;
+      if (onchanged) onchanged();
+      else void load();
+    } catch (e) {
+      forgetError = describe(e);
+    } finally {
+      forgetBusy = false;
     }
   }
 
@@ -218,6 +246,9 @@
                         {item.action.label}
                       </Button>
                     {/if}
+                    {#if item.missing_disk}
+                      <Button onclick={() => askForget(item)}>{t("disk-forget")}</Button>
+                    {/if}
                     {#if !item.read && !item.dismissed}
                       <Button variant="ghost" onclick={() => actions.read(item)}>
                         {t("notifications-mark-one-read")}
@@ -245,7 +276,22 @@
   {/if}
 </div>
 
+<Dialog bind:open={forgetOpen} title={t("disk-forget-title")}>
+  <p class="forget-text">{forgetting?.title}</p>
+  <p class="forget-text">{t("disk-forget-body")}</p>
+  {#if forgetError}<p class="action-error" role="alert">{forgetError}</p>{/if}
+  {#snippet actions()}
+    <Button onclick={() => (forgetOpen = false)}>{t("cancel")}</Button>
+    <Button variant="destructive" disabled={forgetBusy} onclick={forgetDisk}>{t("disk-forget")}</Button>
+  {/snippet}
+</Dialog>
+
 <style>
+  .forget-text {
+    margin: 0 0 var(--enz-space-3);
+    overflow-wrap: anywhere;
+  }
+
   .action-error {
     color: var(--enz-tone-error-fg);
     margin: var(--enz-space-3);

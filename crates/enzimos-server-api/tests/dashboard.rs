@@ -821,6 +821,20 @@ async fn standalone_usb_disks_ignored_replaced_retired_and_forget_clears_baselin
         1
     );
 
+    // A pool still needs the missing member, so it can't be forgotten.
+    assert_eq!(active["items"][0]["missing_disk"], "wwn-2");
+    let forget = router(state.clone())
+        .oneshot(
+            Request::post("/api/v1/disks/wwn-2/forget")
+                .header(header::COOKIE, &session.0)
+                .header("x-csrf-token", &session.1)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forget.status(), StatusCode::CONFLICT);
+
     system.set("disks", json!([disk("wwn-1", "good", &[]), disk("wwn-3", "good", &[])]));
     system.set("storage", pool_with(&["wwn-1", "wwn-3"]));
     check_disks(&state).await.unwrap();

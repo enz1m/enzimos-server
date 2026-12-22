@@ -42,6 +42,8 @@ export type InboxNotification = {
   body: string;
   source?: NotificationSource | null;
   action?: NotificationAction | null;
+  /** The disk an active notice reports missing. */
+  missing_disk?: string | null;
   created_at: string;
   updated_at: string;
   active: boolean;

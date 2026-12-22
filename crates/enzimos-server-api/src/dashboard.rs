@@ -122,6 +122,60 @@ pub async fn forget_disk(state: &AppState, disk_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Disks that belong to any pool, and whether every pool could be read.
+fn pool_disks(
+    inventory: Option<&serde_json::Value>,
+    storage: Option<&serde_json::Value>,
+) -> (std::collections::HashSet<String>, bool) {
+    let mut pool_member_ids = std::collections::HashSet::<String>::new();
+    let mut smart_known = false;
+    if let Some(pools) = inventory.and_then(|v| v["pools"].as_array()) {
+        smart_known = true;
+        for pool in pools {
+            if matches!(
+                pool["recordState"].as_str(),
+                Some("destroyed" | "uncommitted" | "adopting")
+            ) {
+                continue;
+            }
+            let mut observed = false;
+            if let Some(members) = pool["inventory"]["members"].as_array() {
+                observed = true;
+                for m in members {
+                    if let Some(id) = m["disk"]["id"].as_str() {
+                        pool_member_ids.insert(id.to_owned());
+                    }
+                }
+            }
+            if let Some(expected) = pool["decision"]["expected"].as_array() {
+                observed = true;
+                for item in expected {
+                    if let Some(id) = item["expected"]["disk"]["id"].as_str() {
+                        pool_member_ids.insert(id.to_owned());
+                    }
+                }
+            }
+            if !observed {
+                smart_known = false;
+            }
+        }
+    }
+    let overview: Option<StorageOverview> =
+        storage.and_then(|v| serde_json::from_value(v.clone()).ok());
+    let classic_known = overview.is_some();
+    if let Some(overview) = &overview {
+        for pool in &overview.pools {
+            for id in &pool.disks {
+                pool_member_ids.insert(id.clone());
+            }
+            for id in &pool.replaceable {
+                pool_member_ids.insert(id.clone());
+            }
+        }
+    }
+    (pool_member_ids, smart_known && classic_known)
+}
+
 fn validate_disk_id(id: &str) -> Result<()> {
     if id.is_empty()
         || id.len() > 200
@@ -140,6 +194,23 @@ async fn forget_disk_route(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>> {
     validate_disk_id(&id)?;
+    let inventory = state.system.query("smart-pool-status").await.ok();
+    let storage = state.system.query("storage").await.ok();
+    let (members, known) = pool_disks(inventory.as_ref(), storage.as_ref());
+    if members.contains(&id) {
+        return Err(Error::new(
+            axum::http::StatusCode::CONFLICT,
+            "disk-in-pool",
+            "a pool still uses this disk",
+        ));
+    }
+    if !known {
+        return Err(Error::new(
+            axum::http::StatusCode::CONFLICT,
+            "disk-pools-unknown",
+            "the pools can't be checked right now",
+        ));
+    }
     forget_disk(&state, &id).await?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -1080,58 +1151,8 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
         }
     }
 
-    // Collect disk IDs currently belonging to any Smart or Classic pool.
-    let mut pool_member_ids = std::collections::HashSet::<String>::new();
-    let mut smart_known = false;
-    if let Some(pools) = inventory.as_ref().and_then(|v| v["pools"].as_array()) {
-        smart_known = true;
-        for pool in pools {
-            if matches!(
-                pool["recordState"].as_str(),
-                Some("destroyed" | "uncommitted" | "adopting")
-            ) {
-                continue;
-            }
-            let mut observed = false;
-            if let Some(members) = pool["inventory"]["members"].as_array() {
-                observed = true;
-                for m in members {
-                    if let Some(id) = m["disk"]["id"].as_str() {
-                        pool_member_ids.insert(id.to_owned());
-                    }
-                }
-            }
-            if let Some(expected) = pool["decision"]["expected"].as_array() {
-                observed = true;
-                for item in expected {
-                    if let Some(id) = item["expected"]["disk"]["id"].as_str() {
-                        pool_member_ids.insert(id.to_owned());
-                    }
-                }
-            }
-            if !observed {
-                smart_known = false;
-            }
-        }
-    }
-    let storage_overview: Option<StorageOverview> = state
-        .system
-        .query("storage")
-        .await
-        .ok()
-        .and_then(|v| serde_json::from_value(v).ok());
-    let classic_known = storage_overview.is_some();
-    if let Some(overview) = &storage_overview {
-        for pool in &overview.pools {
-            for id in &pool.disks {
-                pool_member_ids.insert(id.clone());
-            }
-            for id in &pool.replaceable {
-                pool_member_ids.insert(id.clone());
-            }
-        }
-    }
-    let pools_known = smart_known && classic_known;
+    let storage_overview = state.system.query("storage").await.ok();
+    let (pool_member_ids, pools_known) = pool_disks(inventory.as_ref(), storage_overview.as_ref());
 
     let mut present_ids = std::collections::HashSet::with_capacity(disks.len());
     for disk in disks {

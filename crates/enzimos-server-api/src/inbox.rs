@@ -344,7 +344,7 @@ fn page(db: &Connection, user: &SignedIn, now: i64, q: Options) -> Result<Value>
     let sql = format!(
         "{INBOX}
     SELECT id,at,level,title,body,seen,category,condition IS NOT NULL,
-           hidden,pinned,coalesce(updated,at),critical
+           hidden,pinned,coalesce(updated,at),critical,condition
     FROM inbox WHERE ?4 OR NOT hidden
     ORDER BY CASE WHEN ?5 THEN 0 ELSE pinned END DESC,
              CASE WHEN ?5 THEN id ELSE coalesce(updated,at) END DESC, id DESC LIMIT ?6"
@@ -389,8 +389,12 @@ fn page(db: &Connection, user: &SignedIn, now: i64, q: Options) -> Result<Value>
         } else {
             "info"
         };
+        let condition: Option<String> = r.get(12)?;
+        let missing_disk = condition
+            .as_deref()
+            .and_then(|c| c.strip_prefix("disk-missing:"));
         items.push(json!({
-            "id": id.to_string(), "title": title, "body": body, "read": read,
+            "id": id.to_string(), "missing_disk": missing_disk, "title": title, "body": body, "read": read,
             "severity": severity, "category": r.get::<_,String>(6)?,
             "active": r.get::<_,bool>(7)?, "dismissed": r.get::<_,bool>(8)?,
             "pinned": r.get::<_,bool>(9)?, "created_at": timestamp(at)?,

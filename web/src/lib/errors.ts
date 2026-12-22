@@ -12,6 +12,8 @@ const KNOWN = new Set([
   "unreachable",
   "channel-unreachable",
   "smart-folder-people",
+  "disk-in-pool",
+  "disk-pools-unknown",
 ]);
 
 /** A sentence for the person, from an API failure or anything else thrown. */

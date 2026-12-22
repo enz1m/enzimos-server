@@ -3314,6 +3314,11 @@ notifications-showing-count = { $count ->
    *[other] Showing { $count } notifications
 }
 notifications-mark-one-read = Mark read
+disk-forget = Forget disk
+disk-forget-title = Forget this disk?
+disk-forget-body = The server stops expecting this disk and clears the notice. Nothing on the disk changes, and you can connect it again later.
+error-disk-in-pool = A pool still needs this disk. Replace it on the Pools page first.
+error-disk-pools-unknown = The pools can't be checked right now, so the disk wasn't forgotten. Try again in a moment.
 notifications-cat-disks = Disks & SMART
 notifications-cat-storage = Storage pools
 notifications-cat-backups = Backups

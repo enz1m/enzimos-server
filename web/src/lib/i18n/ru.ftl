@@ -3284,6 +3284,11 @@ notifications-showing-count = { $count ->
    *[other] Показано { $count } уведомлений
 }
 notifications-mark-one-read = Отметить как прочитанное
+disk-forget = Забыть диск
+disk-forget-title = Забыть этот диск?
+disk-forget-body = Сервер перестанет ждать этот диск и уберёт уведомление. На диске ничего не изменится, его можно подключить снова.
+error-disk-in-pool = Этот диск ещё нужен пулу. Сначала замените его на странице «Пулы».
+error-disk-pools-unknown = Сейчас не удаётся проверить пулы, поэтому диск не забыт. Повторите попытку чуть позже.
 notifications-cat-disks = Диски и SMART
 notifications-cat-storage = Пулы хранения
 notifications-cat-backups = Резервные копии
