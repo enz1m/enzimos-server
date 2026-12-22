@@ -344,6 +344,83 @@ fn destroy_snapshot(kind: PoolKind, dataset: &str, name: &str) -> Result<(), Ref
     }
 }
 
+/// A snapshot of one dataset that lasts as long as this value, for copying
+/// data that is in use. Only one can exist per dataset.
+pub(crate) struct Frozen {
+    kind: PoolKind,
+    dataset: String,
+}
+
+impl Frozen {
+    const NAME: &str = "enzimos-offsite";
+
+    pub(crate) fn take(kind: PoolKind, dataset: &str) -> Result<Self, Refusal> {
+        let frozen = Self {
+            kind,
+            dataset: dataset.into(),
+        };
+        // A crash can leave the last one behind.
+        frozen.remove();
+        create_snapshot(kind, dataset, Self::NAME)?;
+        Ok(frozen)
+    }
+
+    /// Shows the snapshot in place of the dataset. For a thread with a mount
+    /// namespace of its own.
+    pub(crate) fn cover(&self) -> Result<(), Refusal> {
+        use nix::mount::{MsFlags, mount};
+        let at = format!("{POOL_ROOT}/{}", self.dataset);
+        // The mount tool refuses ZFS on a folder that isn't empty.
+        let (from, kind, flags) = match self.kind {
+            PoolKind::Zfs => (
+                format!("{}@{}", self.dataset, Self::NAME),
+                Some("zfs"),
+                MsFlags::MS_RDONLY,
+            ),
+            _ => (
+                format!("{}/{}", btrfs_snapshot_dir(&self.dataset), Self::NAME),
+                None,
+                MsFlags::MS_BIND,
+            ),
+        };
+        mount(Some(from.as_str()), at.as_str(), kind, flags, None::<&str>)
+            .map_err(|e| Refusal("snapshot-failed", format!("{from}: {e}")))
+    }
+
+    fn remove(&self) {
+        let (tool, args) = match self.kind {
+            PoolKind::Zfs => (
+                "zfs",
+                vec!["destroy".into(), format!("{}@{}", self.dataset, Self::NAME)],
+            ),
+            _ => {
+                let path = format!("{}/{}", btrfs_snapshot_dir(&self.dataset), Self::NAME);
+                if !std::path::Path::new(&path).exists() {
+                    return;
+                }
+                ("btrfs", vec!["subvolume".into(), "delete".into(), path])
+            }
+        };
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        // Its last mount can take a moment to go.
+        for _ in 0..5 {
+            if try_run(tool, &args).is_some()
+                || self.kind == PoolKind::Zfs && try_run("zfs", &["list", "-H", args[1]]).is_none()
+            {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        tracing::warn!(self.dataset, "a temporary snapshot is left over");
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
 /// An array's disks are plain file systems without snapshots.
 fn array_refusal() -> Refusal {
     Refusal(

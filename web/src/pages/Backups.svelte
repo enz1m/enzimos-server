@@ -729,6 +729,16 @@
     </div>
   {/if}
 
+  {#if appInventory && !appInventory.keySaved && (scheduledApps.length || appPoints.length)}
+    <div class="warn-bar">
+      <div class="job-info">
+        <Icon name="triangle-alert" size={16} />
+        <span><strong>{t("app-key-missing")}</strong> {t("app-key-body")}</span>
+      </div>
+      <Button onclick={() => (manageOpen = "apps")}>{t("app-key-save")}</Button>
+    </div>
+  {/if}
+
   {#if sharedBackups.length}
     <div class="warn-bar">
       <div class="job-info">

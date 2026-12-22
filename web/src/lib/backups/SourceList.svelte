@@ -34,6 +34,7 @@
   {:else if !selected.some((id) => id !== "config")}
     <p role="status">{t("backups-only-settings")}</p>
   {/if}
+  {#if selected.some((id) => id.startsWith("app:"))}<p>{t("backups-apps-live")}</p>{/if}
 </fieldset>
 
 <style>

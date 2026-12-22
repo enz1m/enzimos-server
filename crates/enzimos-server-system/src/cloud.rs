@@ -1,6 +1,7 @@
 //! One bounded restic worker. Only the local inventory can supply filesystem
 //! roots. Never return backend output or command errors containing secrets.
 use crate::{apps::Apps, files::smart_tree, safe_fs, storage};
+use enzimos_server_protocol::PoolKind;
 use rustix::{
     fs::{self, AtFlags, Mode, OFlags},
     process::{Pid, Signal, kill_process_group},
@@ -29,6 +30,8 @@ const FAILED: &str =
 const UNAVAILABLE: &str = "A selected location is unavailable or no longer mounted.";
 const NO_DISK: &str = "The backup disk is not connected, or it is shared or read-only. Connect it under Disks. Nothing was saved.";
 const NO_POOL: &str = "The pool or folder for this backup is not available. Nothing was saved.";
+const SNAPSHOT: &str =
+    "Could not take a snapshot of an app's data. Check the free space on its pool.";
 const PLACE: &str = "Choose a folder on a pool or on a disk connected under Disks.";
 const INSIDE: &str = "The backup folder is inside a folder it would save. Choose another place.";
 const DEST: &str = "Choose a writable location and a new name. Existing files are never replaced.";
@@ -75,6 +78,8 @@ struct Source {
     path: PathBuf,
     writable: bool,
     smart: Option<storage::smart_pools::Folder>,
+    /// An app's dataset, which is in use while it is copied.
+    live: Option<(PoolKind, String)>,
 }
 fn inventory(apps: &Apps, req: &Request) -> Result<Vec<Source>> {
     let mut sources = Vec::new();
@@ -87,16 +92,19 @@ fn inventory(apps: &Apps, req: &Request) -> Result<Vec<Source>> {
                 path: s.path.into(),
                 writable: !s.read_only,
                 smart: None,
+                live: None,
             });
         }
     }
     for (app, _) in apps.installed() {
         if storage::mounted_exactly_in(&pools.pools, &app.dataset, &app.data_path) {
+            let kind = pools.pools.iter().find(|p| p.name == app.pool);
             sources.push(Source {
                 id: format!("app:{}", app.id),
                 path: app.data_path.into(),
                 writable: true,
                 smart: None,
+                live: kind.map(|p| (p.kind, app.dataset)),
             });
         }
     }
@@ -108,6 +116,7 @@ fn inventory(apps: &Apps, req: &Request) -> Result<Vec<Source>> {
             path: path.into(),
             writable: storage::smart_pools::readiness::can_restore(&folder, &req.uid, &req.account),
             smart: Some(folder),
+            live: None,
         });
     }
     Ok(sources)
@@ -1103,6 +1112,43 @@ fn run(job: &Job, r: &Request, sources: &[Source]) -> Result<Value> {
     res
 }
 
+/// Copies app data from snapshots, as one moment of an app that keeps
+/// running. They appear in place of the live data, for this copy only, so
+/// that paths in the backup stay the same.
+fn copy_frozen(job: &Job, cmd: Command, live: &[&(PoolKind, String)]) -> Result<()> {
+    use nix::{mount, sched};
+    if live.is_empty() {
+        return execute(job, cmd, "backup", None).map(drop);
+    }
+    let frozen = live
+        .iter()
+        .map(|(kind, dataset)| storage::snapshots::Frozen::take(*kind, dataset))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|e| {
+            tracing::error!(%e, "off-site backup");
+            SNAPSHOT
+        })?;
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                sched::unshare(sched::CloneFlags::CLONE_NEWNS).map_err(|_| FAILED)?;
+                // Pools that are unmounted meanwhile must go here too.
+                let flags = mount::MsFlags::MS_REC | mount::MsFlags::MS_SLAVE;
+                let none = None::<&str>;
+                mount::mount(none, "/", none, flags, none).map_err(|_| FAILED)?;
+                for snapshot in &frozen {
+                    snapshot.cover().map_err(|e| {
+                        tracing::error!(%e, "off-site backup");
+                        SNAPSHOT
+                    })?;
+                }
+                execute(job, cmd, "backup", None).map(drop)
+            })
+            .join()
+            .map_err(|_| FAILED)?
+    })
+}
+
 fn run_in_dir(job: &Job, r: &Request, sources: &[Source], dir: &Path) -> Result<Value> {
     let p = &r.plan;
     let mut cmd = repository(p, dir)?;
@@ -1158,7 +1204,12 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], dir: &Path) -> Result<
                     cmd.arg(&source.path);
                 }
             }
-            execute(job, cmd, "backup", None)?;
+            let live: Vec<_> = sources
+                .iter()
+                .filter(|s| p.sources.contains(&s.id))
+                .filter_map(|s| s.live.as_ref())
+                .collect();
+            copy_frozen(job, cmd, &live)?;
             for (path, fd) in pinned {
                 let before = fs::fstat(fd).map_err(|_| UNAVAILABLE)?;
                 let after = fs::fstat(safe_fs::open_dir(path).map_err(|_| UNAVAILABLE)?)
@@ -1432,12 +1483,14 @@ mod tests {
                 path: photos,
                 writable: true,
                 smart: None,
+                live: None,
             },
             Source {
                 id: "share:Docs".into(),
                 path: path.clone(),
                 writable: true,
                 smart: None,
+                live: None,
             },
         ];
         let mut req = Request {

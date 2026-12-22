@@ -123,6 +123,19 @@ struct Schedule {
 struct Settings {
     schedules: BTreeMap<String, Schedule>,
     last: BTreeMap<String, Value>,
+    /// The fingerprint of the recovery key that somebody downloaded.
+    #[serde(default)]
+    saved_key: Option<String>,
+}
+/// Identifies the recovery key, if there is one yet.
+fn key_print(apps: &Apps) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let key = fs::read(apps.state.join("backup.key")).ok()?;
+    Some(HEXLOWER.encode(&Sha256::digest(key)))
+}
+/// Whether somebody has a copy of the recovery key in use.
+fn key_saved(apps: &Apps, settings: &Settings) -> bool {
+    key_print(apps).is_some_and(|print| settings.saved_key == Some(print))
 }
 fn record_run(last: &mut Value, at: i64, action: &str, status: &str, scheduled: bool) {
     let result = match status {
@@ -583,8 +596,9 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
                 .filter(|p| p.kind != PoolKind::Array)
                 .map(|p| p.name)
                 .collect();
+            let key_saved = key_saved(&apps, &settings);
             Ok(
-                json!({"customPools":custom::backup_pools()?,"items":items(&apps)?,"targets":targets,"shared":shared,"pools":pools,"settings":settings}),
+                json!({"keySaved":key_saved,"customPools":custom::backup_pools()?,"items":items(&apps)?,"targets":targets,"shared":shared,"pools":pools,"settings":settings}),
             )
         }
         "status" => Ok(json!(ACTIVE.lock().unwrap().as_ref().map(|j| j.status()))),
@@ -601,6 +615,11 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
             Ok(job.status())
         }
         "key" => Ok(json!({"key":HEXLOWER.encode(&key(&apps,"")?)})),
+        "key-saved" => {
+            let print = key_print(&apps);
+            edit(&apps, |s| s.saved_key = print)?;
+            Ok(json!({}))
+        }
         "archives" => {
             // Nothing creates the private folder before the first backup.
             if req.target.ends_with(&format!("/{PRIVATE}"))
@@ -916,9 +935,15 @@ mod tests {
         apps.state = dir.path().join("first");
         let first = key(&apps, "").unwrap();
         assert_eq!(key(&apps, "").unwrap(), first);
+        let saved = Settings {
+            saved_key: key_print(&apps),
+            ..Settings::default()
+        };
+        assert!(key_saved(&apps, &saved));
         apps.state = dir.path().join("second");
         let second = key(&apps, "").unwrap();
         assert_ne!(first, second);
+        assert!(!key_saved(&apps, &saved));
         assert_eq!(key(&apps, &HEXLOWER.encode(&first)).unwrap(), first);
         assert_eq!(key(&apps, "").unwrap(), second);
     }

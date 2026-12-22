@@ -100,6 +100,8 @@ export type AppBackupLast = {
 };
 
 export type AppBackupInventory = {
+  /** Somebody downloaded the recovery key that is in use now. */
+  keySaved?: boolean;
   customPools: Record<string, string>;
   items: string[];
   targets: string[];

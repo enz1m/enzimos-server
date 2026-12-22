@@ -9,6 +9,7 @@
   import type { Source } from "../settings/cloudRestore";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
   import DatasetActions from "../storage/DatasetActions.svelte";
+  import AppKey from "./AppKey.svelte";
   import SourceList from "./SourceList.svelte";
   import { targetOptions } from "./targets";
   import Replication from "../../pages/Replication.svelte";
@@ -250,24 +251,6 @@
       await api.appBackup("backup", { item: appItem, target: appTarget });
       showToast("success", `Started backup for ${appDisplayName(appItem, appNames)}.`);
       onchanged();
-    } catch (e) {
-      error = describe(e);
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function downloadAppKey() {
-    if (busy) return;
-    busy = true;
-    error = "";
-    try {
-      const reply = await api.appBackup<{ key: string }>("key");
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(new Blob([reply.key + "\n"], { type: "text/plain" }));
-      link.download = "enzimos-app-backup-key.txt";
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     } catch (e) {
       error = describe(e);
     } finally {
@@ -682,22 +665,23 @@
           hint={appInventory?.shared?.[appTarget] ? t("backups-shared-warning") : ""}
         />
       </div>
+      {#if appInventory && !appInventory.keySaved}{@render appKey(false)}{/if}
       <div class="grid three">
         <SelectField label="Daily time" bind:value={appHour} options={appHours} />
         <TextField label="Keep daily" type="number" bind:value={appDaily} />
         <TextField label="Keep weekly" type="number" bind:value={appWeekly} />
       </div>
       <div class="row-actions">
-        <Button variant="primary" disabled={busy || !appTarget} onclick={() => saveAppSchedule(true)}>Save schedule</Button>
-        <Button disabled={busy || !appTarget} onclick={runAppBackupNow}>Back up now</Button>
+        <Button variant="primary" disabled={busy || !appTarget || !appInventory?.keySaved} onclick={() => saveAppSchedule(true)}>Save schedule</Button>
+        <Button disabled={busy || !appTarget || !appInventory?.keySaved} onclick={runAppBackupNow}>Back up now</Button>
         {#if appInventory?.settings.schedules[appItem]}
           <Button variant="ghost" disabled={busy} onclick={() => saveAppSchedule(false)}>Disable</Button>
         {/if}
       </div>
-      <div class="divider"></div>
-      <div class="row-actions">
-        <Button icon="download" disabled={busy} onclick={downloadAppKey}>Download recovery key</Button>
-      </div>
+      {#if appInventory?.keySaved}
+        <div class="divider"></div>
+        {@render appKey(true)}
+      {/if}
     {:else}
       <p class="muted">No apps are available for backup yet.</p>
     {/if}
@@ -710,6 +694,10 @@
     <Button onclick={() => (active = null)}>Close</Button>
   {/snippet}
 </Dialog>
+
+{#snippet appKey(saved: boolean)}
+  <AppKey {saved} disabled={busy} onsaved={onchanged} onerror={(e) => (error = describe(e))} />
+{/snippet}
 
 <!-- 4. REPLICATION DIALOG -->
 <Dialog bind:open={replOpen} title="Server replication" wide>

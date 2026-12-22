@@ -7,12 +7,13 @@
   import { t } from "../../lib/i18n";
   import { Badge, Button, Dialog, Row, Section, SelectField, TextField } from "../../lib/ui";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
+  import AppKey from "../../lib/backups/AppKey.svelte";
   import { targetOptions } from "../../lib/backups/targets";
   import type { Stack } from "./import";
 
   type Schedule = { target: string; daily: number; weekly: number; hour: number };
   type Last = { at: number; status: string };
-  type Inventory = { customPools: Record<string,string>; items: string[]; targets: string[]; shared?: Record<string,string[]>; pools: string[]; settings: {
+  type Inventory = { keySaved?: boolean; customPools: Record<string,string>; items: string[]; targets: string[]; shared?: Record<string,string[]>; pools: string[]; settings: {
     schedules: Record<string, Schedule>; last: Record<string, Last>;
   }};
   type Point = { id: string; item: string; at: number; scheduled: boolean };
@@ -116,14 +117,6 @@
     await load();
     notice = t(enable ? "app-backup-saved" : "app-backup-disabled");
   }
-  async function downloadKey() {
-    const reply = await send<{key: string}>("key");
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([reply.key + "\n"], { type: "text/plain" }));
-    link.download = "enzimos-app-backup-key.txt";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  }
   function review(point: Point) {
     selected = point; custom = point.item;
     if (point.item.startsWith("custom:") && installedPool && inventory?.pools.includes(installedPool)) pool = installedPool;
@@ -157,11 +150,10 @@
       </div>
       {#if !inventory.targets.length}<p>{t("app-backup-no-target")}</p>{/if}
       <div class="actions">
-        <Button variant="primary" disabled={busy || active || !target || !inventory.items.includes(item)} onclick={() => run(async () => { job = await send<Job>("backup", {item, target}); })}>{t("app-backup-now")}</Button>
-        <Button icon="download" disabled={busy} onclick={() => run(downloadKey)}>{t("app-backup-key")}</Button>
+        <Button variant="primary" disabled={busy || active || !target || !inventory.keySaved || !inventory.items.includes(item)} onclick={() => run(async () => { job = await send<Job>("backup", {item, target}); })}>{t("app-backup-now")}</Button>
         {#if onnavigate}<Button variant="ghost" onclick={() => onnavigate?.("servers")}>{t("app-backup-link")}</Button>{/if}
       </div>
-      <p>{t("app-backup-key-help")}</p>
+      <AppKey saved={!!inventory.keySaved} disabled={busy} onsaved={() => run(load)} onerror={(e) => (error = describe(e))} />
       <div class="actions">
         <p>{t("backups-vms-own")}</p>
         {#if onnavigate}<Button variant="ghost" onclick={() => onnavigate?.("vms")}>{t("backups-vms-open")}</Button>{/if}
@@ -186,7 +178,7 @@
           <TextField label={t("app-backup-weekly")} type="number" bind:value={weekly}/>
         </div>
         <div class="actions">
-          <Button disabled={busy || !target || !inventory.items.includes(item)} onclick={() => run(() => schedule(true))}>{t("app-backup-save")}</Button>
+          <Button disabled={busy || !target || !inventory.keySaved || !inventory.items.includes(item)} onclick={() => run(() => schedule(true))}>{t("app-backup-save")}</Button>
           {#if configured}<Button disabled={busy} onclick={() => run(() => schedule(false))}>{t("app-backup-stop")}</Button>{/if}
           {#if last}<p>{time(last.at)} · {phase(last.status)}</p>{/if}
         </div>
