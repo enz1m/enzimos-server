@@ -48,6 +48,23 @@ pub(super) fn filling(dir: Option<&Path>) -> bool {
         .is_some_and(|action| action.trim() == "recover")
 }
 
+/// Seconds until md has compared the disks in a running check.
+pub(super) fn check_eta(dir: Option<&Path>) -> Option<u64> {
+    let read = |key| std::fs::read_to_string(dir?.join(key)).ok();
+    if read("sync_action")?.trim() != "check" {
+        return None;
+    }
+    let completed = read("sync_completed")?;
+    let (done, total) = completed.split_once('/')?;
+    let done = done.trim().parse::<u64>().ok()?;
+    let total = total.trim().parse::<u64>().ok()?;
+    let speed = read("sync_speed")?.trim().parse::<u64>().ok()?;
+    total
+        .checked_sub(done)?
+        .checked_mul(512)?
+        .checked_div(speed.checked_mul(1024)?)
+}
+
 pub(super) fn sample(dir: Option<&Path>, uuid: &str) -> Rebuild {
     let read = |key| {
         std::fs::read_to_string(dir?.join(key))
@@ -184,6 +201,9 @@ mod tests {
         assert_eq!(sample(Some(dir), "test-md").rebuild_eta_seconds, None);
         std::fs::write(dir.join("sync_action"), "idle").unwrap();
         assert_eq!(sample(Some(dir), "test-md"), Rebuild::default());
+        std::fs::write(dir.join("sync_action"), "check\n").unwrap();
+        std::fs::write(dir.join("sync_completed"), "2048 / 14336\n").unwrap();
+        assert_eq!(check_eta(Some(dir)), Some(3072));
     }
 
     #[test]

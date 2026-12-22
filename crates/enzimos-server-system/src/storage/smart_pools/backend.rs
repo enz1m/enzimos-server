@@ -6384,6 +6384,11 @@ fn inventory(
         if let (Some(fields), Value::Object(extra)) = (status.as_object_mut(), json!(rebuild)) {
             fields.extend(extra);
         }
+        status["checkEtaSeconds"] = json!(
+            (ps.extra_tiers.is_empty() && status["paused"] == "checking")
+                .then(|| telemetry::check_eta(md.as_deref()))
+                .flatten()
+        );
         // md drops a failed disk long before a person records it as lost, and
         // notices an unplugged one only at the next write.
         status["groups"] = ps

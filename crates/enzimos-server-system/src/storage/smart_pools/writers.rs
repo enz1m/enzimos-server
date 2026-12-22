@@ -1193,6 +1193,9 @@ impl Store {
         if super::disk_move::moves(self, pool, &folder.area) {
             return Some(EditingHold::Moving);
         }
+        if awaits_check(pool, layout, &folder.area) {
+            return Some(EditingHold::Checking);
+        }
         let failed = attempts().iter().any(|((p, area), a)| {
             p == pool && (area.is_empty() || *area == folder.area) && a.failures > 1
         });
@@ -1282,7 +1285,7 @@ impl Store {
         for (area, folders) in wanted {
             let key = (pool.to_owned(), area.clone());
             if layout.home_closed(&area)
-                || super::home_checking(pool, &layout, &area)
+                || awaits_check(pool, &layout, &area)
                 || super::disk_move::moves(self, pool, &area)
                 || self.being_repaired(pool, &layout, &area)?
             {
@@ -1371,6 +1374,15 @@ impl Store {
         }
         result
     }
+}
+
+fn awaits_check(pool: &str, layout: &Layout, area: &str) -> bool {
+    super::home_checking(pool, layout, area)
+        // Without one of its disks a set can't be checked.
+        || !layout.home_degraded(area)
+            && layout.parity_sets.iter().any(|set| {
+                set.fs_uuid == area && super::parity::session::awaits_check(pool, &set.home_id)
+            })
 }
 
 /// Folders with at least one editor who still has access, by home.

@@ -152,6 +152,9 @@ export interface ParitySetStatus {
   unresolvedScrub?: boolean;
   /** Why saving waits for a full check. */
   paused?: "uncleanStop" | "checkInterrupted" | "fault" | "checking" | null;
+  /** Seconds until a running check has compared the disks. */
+  checkEtaSeconds?: number | null;
+  checkTimeLeft?: string | null;
   /** Disks each group runs without, the one being filled included. Null when unknown. */
   groups?: { missing: number | null; filling: boolean }[];
   rebuilding?: boolean;
@@ -734,7 +737,7 @@ export function computeLocalPreview(input: {
 
 /** Plain-language recovery banners leading with file access & next steps (Design #9 & Row 9 / 14). */
 export function buildRecoveryBanners(opts: {
-  t: (key: string) => string;
+  t: (key: string, args?: Record<string, string>) => string;
   quarantinedReason?: string | null;
   parityQuarantinedReason?: string | null;
   paritySets?: ParitySetStatus[];
@@ -787,7 +790,7 @@ export function buildRecoveryBanners(opts: {
       banners.push({
         tone: "info",
         title: t("smart-parity-checking"),
-        body: t("smart-parity-checking-body"),
+        body: `${t("smart-parity-checking-body")} ${ps.checkTimeLeft ? t("smart-parity-checking-left", { time: ps.checkTimeLeft }) : t("smart-parity-checking-long")}`,
         affectedFolders: folders,
         homeId: ps.homeId,
       });

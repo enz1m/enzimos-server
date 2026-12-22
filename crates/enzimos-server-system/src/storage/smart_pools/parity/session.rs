@@ -461,6 +461,11 @@ pub(in super::super) fn paused(pool: &str, id: &str) -> Option<Pause> {
     }
 }
 
+/// Whether a change of the pool other than the check of this set goes on.
+pub(in super::super) fn changing(pool: &str, id: &str) -> bool {
+    super::super::pool_held(pool) && !home(pool, id).lock().is_ok_and(|s| s.running)
+}
+
 /// Whether only a stop of the server keeps the home from saving. A check that
 /// already failed since then needs the owner.
 pub(in super::super) fn interrupted(pool: &str, id: &str) -> bool {
@@ -470,6 +475,11 @@ pub(in super::super) fn interrupted(pool: &str, id: &str) -> bool {
             && s.admitted.is_none()
             && matches!(s.paused, Some(Pause::UncleanStop | Pause::CheckInterrupted))
     })
+}
+
+/// Saving returns by itself once the check has passed.
+pub(in super::super) fn awaits_check(pool: &str, id: &str) -> bool {
+    interrupted(pool, id) || home(pool, id).lock().is_ok_and(|s| s.running)
 }
 
 pub(in super::super) fn activate(

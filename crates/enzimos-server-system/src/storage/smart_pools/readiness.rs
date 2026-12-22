@@ -1091,9 +1091,18 @@ impl Store {
         // Storage that nobody may write to can still be read.
         let saving = super::activation::home_writable(&revision.pool, layout, &f.area).is_ok();
         let publish = || self.publish_home(revision, layout, f, users, areas, saving);
+        let parity = layout.parity_sets.iter().find(|p| p.fs_uuid == f.area);
         if !saving {
+            // A change of the disks closes these shares and takes the set offline.
+            require(
+                layout.home_degraded(&f.area)
+                    || !parity.is_some_and(|ps| {
+                        super::parity::session::changing(&revision.pool, &ps.home_id)
+                    }),
+                "the disks of this folder are being changed",
+            )?;
             publish()
-        } else if let Some(ps) = layout.parity_sets.iter().find(|p| p.fs_uuid == f.area) {
+        } else if let Some(ps) = parity {
             // A client that keeps a file open says nothing about the array.
             super::parity::session::validate(&self.journal, &revision.pool, ps, || Ok(publish()))?
         } else {
@@ -1926,7 +1935,6 @@ impl Store {
                 || f.grants.is_empty()
                 || moving.contains(&f.area)
                 || closed.as_ref() == Some(&f.area)
-                || super::home_checking(pool, &layout, &f.area)
                 || !layout.home_readable(&f.area, |id| layout.lost(id))
             {
                 continue;

@@ -12,7 +12,7 @@
   import LayoutBuilder from "../../lib/storage/LayoutBuilder.svelte";
   import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
   import ParityMaintenanceDialog from "../../lib/storage/ParityMaintenanceDialog.svelte";
-  import { formatDiskSlot, formatPowerOnHours, smartNeedsAttention, smartRebuildInfo } from "../../lib/storage/pools";
+  import { formatDurationSeconds, formatDiskSlot, formatPowerOnHours, smartNeedsAttention, smartRebuildInfo } from "../../lib/storage/pools";
   import { transportName } from "../../lib/storage/roles";
   import {
     buildRecoveryBanners,
@@ -142,9 +142,9 @@
       quarantinedReason: i?.quarantinedReason ?? null,
       parityQuarantinedReason: i?.parityQuarantinedReason ?? null,
       // A missing disk has to be repaired before a disk check can help.
-      paritySets: (i?.paritySetStatus ?? []).filter(
-        (s) => s.state !== "ready" || !(repairFirst || disksOut.has(s.homeId)),
-      ),
+      paritySets: (i?.paritySetStatus ?? [])
+        .filter((s) => s.state !== "ready" || !(repairFirst || disksOut.has(s.homeId)))
+        .map((s) => ({ ...s, checkTimeLeft: formatDurationSeconds(s.checkEtaSeconds) })),
     }),
   );
   const diskInfos = $derived<DiskInfo[]>(
