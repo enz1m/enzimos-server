@@ -34,6 +34,9 @@ struct Home {
     withdrawal: Option<Withdrawal>,
     #[serde(skip)]
     root: String,
+    /// Whether every file survives losing a disk.
+    #[serde(skip)]
+    copies: bool,
 }
 #[derive(Clone, Serialize)]
 struct Withdrawal {
@@ -227,6 +230,11 @@ fn homes(store: &Store, pool: &str, l: &Layout) -> Vec<Home> {
             withdrawal: None,
             active: false,
             available: true,
+            copies: kind == "FastMirror"
+                || l.areas.iter().any(|a| {
+                    a.fs_uuid == *area
+                        && matches!(a.preset, SmartPreset::Safe | SmartPreset::SuperSafe)
+                }),
         });
     }
     result
@@ -292,7 +300,11 @@ impl Home {
         ManagedPool {
             name: self.name.clone(),
             kind: PoolKind::Btrfs,
-            layout: PoolLayout::Single,
+            layout: if self.copies {
+                PoolLayout::Mirror
+            } else {
+                PoolLayout::Single
+            },
             disks: vec![],
             uuid: self.area.clone(),
             datasets: vec![format!("{}/archives", self.name)],
@@ -492,6 +504,7 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
                 available: false,
                 withdrawal: None,
                 active: false,
+                copies: false,
             });
         }
         for mut h in choices {
@@ -788,6 +801,7 @@ mod tests {
         let choices = homes(&store, &pool, &layout);
         assert_eq!(choices.len(), 1);
         assert!(choices[0].label.contains(" · Mirror · "));
+        assert_eq!(choices[0].managed().layout, PoolLayout::Mirror);
         layout.areas[0].preset = SmartPreset::Fast;
         assert!(writers::eligible(&layout, &layout.areas[0]));
         assert!(homes(&store, &pool, &layout).is_empty());
@@ -842,6 +856,7 @@ mod tests {
     #[test]
     fn projection_stays_private_and_never_admits_a_plain_directory() {
         let home = Home {
+            copies: true,
             pool: "pool".into(),
             area: "area".into(),
             name: alias("pool", "area"),
