@@ -104,3 +104,28 @@ test("only a folder with a schedule and a recent automatic snapshot counts as ba
   assert.equal(status({ docs: daily }, { docs: [now - DAY, true] }), "healthy");
   assert.equal(health({ docs: daily }, { docs: [now - DAY, true] }).secondCopy, false);
 });
+
+test("each off-site destination has its own state, and settings alone are no second copy", () => {
+  const health = (...destinations) =>
+    computeHealth({
+      nowSec: 1_800_000_000,
+      storage: { pools: [] },
+      datasetSnapshots: {},
+      smartFolders: [],
+      appInventory: null,
+      appPoints: [],
+      cloudStatus: { ...destinations[0], destinations },
+      cloudSnapshots: [],
+      replication: null,
+    });
+  const dest = (id, endpoint, sources, extra) => ({ id, plan: { kind: "s3", endpoint, policy: { sources, keep: 7, limit: 0, hour: 3 } }, ...extra });
+  const good = dest("default", "https://s3.example.com/a", ["config"], { last: 1 });
+  const bad = dest("dest-1", "/srv/enzimos-mounts/usb/server", ["share:photos"], { job: { done: true, error: "No disk" } });
+
+  assert.equal(health(good).secondCopy, false);
+  assert.equal(health({ ...bad, plan: { ...bad.plan, endpoint: "/srv/pools/tank/server" } }).secondCopy, false);
+  const both = health(good, bad);
+  assert.equal(both.secondCopy, true);
+  assert.deepEqual(both.clouds.map((c) => c.failed), [false, true]);
+  assert.deepEqual([both.healthy, both.issues], [1, 1]);
+});

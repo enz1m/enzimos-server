@@ -2,6 +2,9 @@
   import { onMount } from "svelte";
   import { t } from "../i18n";
   import { api } from "../api/client";
+  import type { Share } from "../api/generated/Share";
+  import SourceList from "../backups/SourceList.svelte";
+  import { defaultSources } from "../backups/model";
   import { Button, Row, Section, Select, TextField } from "../ui";
 
   import { restoreChoices, type Source } from "./cloudRestore";
@@ -32,7 +35,8 @@
   let destinations = $derived(status.destinations ?? []);
   let activeDest = $state("default");
   let adding = $state(false);
-  let sources = $state<Source[]>([]);
+  let sources = $state<Source[]>([]), sourcesFailed = $state(false);
+  let shares: Share[] = [];
   let open = $state(false), busy = $state(false), error = $state(""), notice = $state("");
   let kind = $state("s3"), endpoint = $state(""), region = $state(""), access = $state(""), destLabel = $state("");
   let confirmPassword = $state("");
@@ -120,7 +124,7 @@
       if (action==="disconnect") {
         disconnecting=false; adding=false; snapshots=[]; snapshot=file=""; entries=[];
         if (!status.plan) {
-          selected=["config"]; keep="14"; limit="0"; hour="off";
+          selected=defaultSources(sources, shares); keep="14"; limit="0"; hour="off";
         }
       }
     } catch (e) { error = e instanceof Error ? e.message : t("ui-cloud-unreachable"); }
@@ -180,8 +184,11 @@
     adding=false;
     if (open) {
       await send("status",{},true);
-      try { sources=await api.cloudBackup<Source[]>("sources"); }
-      catch { error=t("ui-cloud-sources-failed"); }
+      try {
+        [sources, { shares }] = await Promise.all([api.cloudBackup<Source[]>("sources"), api.storage()]);
+        sourcesFailed = false;
+        if (!status.plan) selected = defaultSources(sources, shares);
+      } catch { sourcesFailed = true; }
     }
   }
   function selectDestination(id: string) {
@@ -197,7 +204,7 @@
     adding = true;
     disconnecting = false;
     clearForm();
-    selected = ["config"];
+    selected = defaultSources(sources, shares);
     keep = "14";
     limit = "0";
     hour = "off";
@@ -270,7 +277,7 @@
           <TextField
             label={isOAuth ? t("ui-cloud-remote-folder") : kind === "local" ? t("ui-cloud-local-path") : t("ui-cloud-repo-url")}
             bind:value={endpoint}
-            placeholder={kind==="s3" ? "https://s3.example.com/bucket/server" : kind==="sftp" ? "sftp://host:22/absolute/path" : kind==="local" ? "/srv/mounts/backup-drive/server" : "enzimos-backup"}
+            placeholder={kind==="s3" ? "https://s3.example.com/bucket/server" : kind==="sftp" ? "sftp://host:22/absolute/path" : kind==="local" ? "/srv/enzimos-mounts/backup-disk/server" : "enzimos-backup"}
           />
           {#if kind==="s3"}
             <TextField label={t("ui-cloud-region")} bind:value={region} />
@@ -311,12 +318,13 @@
           <TextField label={t("ui-cloud-repeat-password")} type="password" bind:value={confirmPassword} autocomplete="new-password" />
           <TextField label={t("ui-cloud-current-password")} type="password" bind:value={currentPassword} autocomplete="current-password" />
         </div>
+        <SourceList bind:selected {sources} failed={sourcesFailed} />
         <div class="actions">
           {#if adding}
             <Button disabled={busy} onclick={() => { adding = false; activeDest = status.id || "default"; }}>{t("ui-cloud-cancel")}</Button>
           {/if}
-          <Button disabled={locked || password.length<12 || !currentPassword || (isOAuth && !oauthTokenId && !secret.trim())} onclick={()=>setup("connect")}>{t("ui-cloud-connect-existing")}</Button>
-          <Button variant="primary" disabled={locked || password.length<12 || !currentPassword || confirmPassword!==password || (isOAuth && !oauthTokenId && !secret.trim())} onclick={()=>setup("init")}>{t("ui-cloud-create-new")}</Button>
+          <Button disabled={locked || !selected.length || password.length<12 || !currentPassword || (isOAuth && !oauthTokenId && !secret.trim())} onclick={()=>setup("connect")}>{t("ui-cloud-connect-existing")}</Button>
+          <Button variant="primary" disabled={locked || !selected.length || password.length<12 || !currentPassword || confirmPassword!==password || (isOAuth && !oauthTokenId && !secret.trim())} onclick={()=>setup("init")}>{t("ui-cloud-create-new")}</Button>
         </div>
       {:else}
         <div class="actions">
@@ -361,15 +369,7 @@
         {/if}
         <strong>{t("ui-cloud-plan-heading")}</strong>
         <p>{t("ui-cloud-live-files-hint")}</p>
-        <div class="grid">
-          <label><input type="checkbox" value="config" bind:group={selected} />{t("ui-cloud-encrypted-settings")}</label>
-          {#each sources as source}
-            <label><input type="checkbox" value={source.id} bind:group={selected} />{source.id.startsWith("smart:") ? "Smart · "+source.path : source.id.replace("share:", t("ui-cloud-share-prefix") + " · ").replace("app:", t("ui-cloud-app-prefix") + " · ")}</label>
-          {/each}
-          {#each selected.filter(id=>id!=="config" && !sources.some(s=>s.id===id)) as id}
-            <label><input type="checkbox" value={id} bind:group={selected} />{id} · {t("ui-cloud-unavailable")}</label>
-          {/each}
-        </div>
+        <SourceList bind:selected {sources} failed={sourcesFailed} />
         <div class="grid">
           <div>{t("ui-cloud-daily-utc")} · <Select label={t("ui-cloud-daily-utc")} bind:value={hour} options={[{label:t("ui-cloud-manual-only"),value:"off"},...Array.from({length:24},(_,i)=>({label:String(i).padStart(2,"0")+":00",value:String(i)}))]} /></div>
           <TextField inputmode="numeric" label={t("ui-cloud-keep-snapshots")} bind:value={keep} />
@@ -394,7 +394,6 @@
   .grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
   .actions{display:flex;flex-wrap:wrap;gap:8px}
   .list{justify-items:start;max-height:260px;overflow:auto;gap:6px}
-  label:has(input){display:flex;align-items:center;gap:7px}
   p,label{margin:0;color:var(--enz-text-muted);font-size:var(--enz-text-footnote);line-height:1.55}
   textarea{background:var(--enz-field);color:var(--enz-text);border:1px solid var(--enz-field-border);border-radius:var(--enz-shape-field);resize:vertical}
   .error{color:var(--enz-error)}

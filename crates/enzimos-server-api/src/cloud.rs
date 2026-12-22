@@ -91,6 +91,24 @@ impl Record {
             &self.id
         }
     }
+    /// Each destination reports for itself, so that one that works never
+    /// hides one that fails. A destination that could not be added is gone, so
+    /// setup has one notice, which the next setup replaces.
+    fn notice(&self, event: &str) -> String {
+        match self.dest_id() {
+            _ if matches!(event, "init" | "connect") => format!("cloud:{event}"),
+            "default" => format!("cloud:{event}"),
+            id => format!("cloud:{event}:{id}"),
+        }
+    }
+    fn name(&self) -> String {
+        let plan = self.plan.as_ref().or(self.pending.as_ref());
+        match (self.label.is_empty(), plan) {
+            (false, _) => self.label.clone(),
+            (true, Some(p)) => p.endpoint.clone(),
+            (true, None) => "the off-site destination".into(),
+        }
+    }
     fn rotation(&self, args: &Value) -> Result<Plan> {
         let field = |key: &str| {
             args[key]
@@ -403,8 +421,9 @@ impl Service {
             t.record_backup(&job, now);
             t.started = None;
         }
+        let key = t.notice(job["action"].as_str().ok_or_else(invalid)?);
+        let name = t.name();
         let pending = t.pending.take();
-        let key = format!("cloud:{}", job["action"].as_str().ok_or_else(invalid)?);
         let success_notify = if job["error"].is_null() {
             if let Some(plan) = pending {
                 t.due = plan.policy.next(now);
@@ -457,7 +476,7 @@ impl Service {
                     &key,
                     NotificationLevel::Success,
                     "Cloud backup completed".into(),
-                    "The off-site recovery point is ready.".into(),
+                    format!("A new recovery point is ready on {name}."),
                 )
                 .await?;
             }
@@ -468,7 +487,7 @@ impl Service {
                 warn(
                     state,
                     &key,
-                    "Cloud backup job failed. Open Backups to check the repository and job status.",
+                    &format!("The job for {name} failed. Open Backups to see why."),
                 )
                 .await?;
             }
@@ -488,16 +507,16 @@ impl Service {
                 let t = r.target_mut(Some(id))?;
                 if t.due.is_some_and(|at| now >= at + 3600) && !t.missed {
                     t.missed = true;
-                    true
+                    Some((t.notice("missed"), t.name()))
                 } else {
-                    false
+                    None
                 }
             };
-            if missed_now {
+            if let Some((key, name)) = missed_now {
                 warn(
                     state,
-                    "cloud:missed",
-                    "A scheduled cloud backup was missed. The server will catch up when available.",
+                    &key,
+                    &format!("The scheduled backup to {name} was missed. The server will catch up when it can."),
                 )
                 .await?;
                 self.save(&state.sealer, &r)?;
@@ -552,13 +571,13 @@ impl Service {
                     if t.due.is_some_and(|at| now >= at) {
                         t.due = t.plan.as_ref().and_then(|p| p.policy.next(now));
                         t.missed = false;
-                        true
+                        Some(t.notice("missed"))
                     } else {
-                        false
+                        None
                     }
                 };
-                if due_now {
-                    crate::inbox::clear(state, "cloud:missed".into()).await?;
+                if let Some(key) = due_now {
+                    crate::inbox::clear(state, key).await?;
                     self.begin_target(
                         state,
                         &mut r,
@@ -806,6 +825,7 @@ async fn handle(
             "cloud-update-credentials"
         }
         "disconnect" => {
+            let gone = r.target_mut(dest_id)?.clone();
             match dest_id {
                 Some(id) if id != "default" && id != r.dest_id() => {
                     let before = r.extra.len();
@@ -827,6 +847,17 @@ async fn handle(
                 }
             }
             svc.save(&state.sealer, &r)?;
+            for event in [
+                "backup",
+                "check",
+                "missed",
+                "snapshots",
+                "browse",
+                "restore",
+                "update-credentials",
+            ] {
+                crate::inbox::clear(&state, gone.notice(event)).await?;
+            }
             "cloud-disconnect"
         }
         "policy" => {
@@ -1036,7 +1067,7 @@ mod tests {
 
         let mut local = example();
         local.kind = "local".into();
-        local.endpoint = "/srv/mounts/usb-disk/repo".into();
+        local.endpoint = "/srv/enzimos-mounts/usb-disk/repo".into();
         local.access.clear();
         local.secret.clear();
 

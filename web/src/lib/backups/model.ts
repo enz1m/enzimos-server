@@ -58,12 +58,25 @@ export type CloudHistoryEntry = {
 
 export type CloudStatus = {
   id?: string;
+  label?: string;
   plan?: { kind: string; endpoint: string; region?: string; policy: CloudPolicy };
   last?: number;
   due?: number;
   job?: CloudJob;
   history?: CloudHistoryEntry[];
   repositoryBytes?: number | null;
+  /** Every destination, on the reply for one of them. */
+  destinations?: CloudStatus[];
+};
+
+/** How one off-site destination is doing. */
+export type CloudHealth = {
+  dest: CloudStatus;
+  failed: boolean;
+  authError: boolean;
+  message: string;
+  hasRun: boolean;
+  automatic: boolean;
 };
 
 export type AppBackupSchedule = {
@@ -258,10 +271,7 @@ export type HealthSummary = {
   scheduled: number;
   issues: number;
   total: number;
-  cloudFailed: boolean;
-  cloudAuthError: boolean;
-  cloudErrorMessage: string;
-  cloudHasRun: boolean;
+  clouds: CloudHealth[];
   appsHasRun: boolean;
   replicationHasRun: boolean;
   /** Only folders with a schedule are covered. */
@@ -335,6 +345,40 @@ export function isCloudAuthError(error?: string | null): boolean {
   return /\b(401|403|unauthorized|forbidden|invalidaccesskeyid|signaturedoesnotmatch|expired|auth|credential|access denied|permission denied|application key|publickey)\b/i.test(
     error,
   );
+}
+
+/** The configured destinations. */
+export function cloudDestinations(status: CloudStatus | null): CloudStatus[] {
+  return (status?.destinations?.length ? status.destinations : status ? [status] : []).filter((d) => d.plan);
+}
+
+export function cloudTitle(dest: CloudStatus): string {
+  return dest.label || cloudProviderLabel(dest.plan);
+}
+
+/** Settings and the people's folders. Macs already keep their files elsewhere, and apps have the App Vault. */
+export function defaultSources(sources: Source[], shares: { name: string; timeMachine: unknown }[] = []): string[] {
+  const macs = new Set(shares.filter((s) => s.timeMachine).map((s) => `share:${s.name}`));
+  return ["config", ...sources.map((s) => s.id).filter((id) => !id.startsWith("app:") && !macs.has(id))];
+}
+
+function cloudHealth(dest: CloudStatus, snapshots: CloudSnapshot[]): CloudHealth {
+  const latest = dest.history?.[0];
+  const jobError = dest.job?.done ? (dest.job.error ?? "") : "";
+  const message =
+    jobError && jobError !== "Cancelled"
+      ? jobError
+      : latest?.result === "failed"
+        ? (latest.error ?? "Cloud backup failed")
+        : "";
+  return {
+    dest,
+    failed: !!message,
+    authError: isCloudAuthError(message),
+    message,
+    hasRun: Boolean(dest.last) || snapshots.length > 0 || (dest.history ?? []).some((h) => h.result === "success"),
+    automatic: typeof dest.plan?.policy.hour === "number",
+  };
 }
 
 /** Extracts a short provider label from a cloud endpoint URL. */
@@ -439,23 +483,8 @@ export function computeHealth(input: BackupsInput): HealthSummary {
     (input.replication?.jobs ?? []).some((j) => j.lastSuccess !== null) ||
     (input.replication?.targets ?? []).some((t) => t.points.length > 0);
 
-  const hasCloud = !!input.cloudStatus?.plan;
-  const cloudAutomatic = typeof input.cloudStatus?.plan?.policy.hour === "number";
-  const cloudHasRun =
-    Boolean(input.cloudStatus?.last) ||
-    input.cloudSnapshots.length > 0 ||
-    (input.cloudStatus?.history ?? []).some((h) => h.result === "success");
-
-  const latestCloudRun = input.cloudStatus?.history?.[0];
-  const jobError = input.cloudStatus?.job?.done ? (input.cloudStatus.job.error ?? "") : "";
-  const cloudErrorMessage =
-    jobError && jobError !== "Cancelled"
-      ? jobError
-      : latestCloudRun?.result === "failed"
-        ? (latestCloudRun.error ?? "Cloud backup failed")
-        : "";
-  const cloudFailed = hasCloud && !!cloudErrorMessage;
-  const cloudAuthError = cloudFailed && isCloudAuthError(cloudErrorMessage);
+  // The loaded snapshots are those of the first destination.
+  const clouds = cloudDestinations(input.cloudStatus).map((d, i) => cloudHealth(d, i ? [] : input.cloudSnapshots));
 
   const failedAppItems = Object.entries(input.appInventory?.settings.last ?? {})
     // A removed app can't be backed up again, so its last failure no longer counts.
@@ -491,10 +520,12 @@ export function computeHealth(input: BackupsInput): HealthSummary {
   }
 
   if (errs.cloud) issues++;
-  else if (hasCloud) {
-    if (cloudFailed) issues++;
-    else if (cloudAutomatic && cloudHasRun) healthy++;
-    else if (cloudAutomatic) scheduled++;
+  else {
+    for (const cloud of clouds) {
+      if (cloud.failed) issues++;
+      else if (cloud.automatic && cloud.hasRun) healthy++;
+      else if (cloud.automatic) scheduled++;
+    }
   }
 
   return {
@@ -502,10 +533,7 @@ export function computeHealth(input: BackupsInput): HealthSummary {
     scheduled,
     issues,
     total: healthy + scheduled + issues,
-    cloudFailed,
-    cloudAuthError,
-    cloudErrorMessage,
-    cloudHasRun,
+    clouds,
     appsHasRun,
     replicationHasRun,
     snapshotCoverage: {
@@ -515,9 +543,13 @@ export function computeHealth(input: BackupsInput): HealthSummary {
       lastManual: manualTimes.length ? Math.max(...manualTimes) : null,
     },
     automatic:
-      coveredFolders > 0 || hasAppSchedules || cloudAutomatic || !!input.replication?.jobs.some((j) => j.enabled),
-    // A repository on one of this server's own pools is lost with the server.
-    secondCopy: (hasCloud && !input.cloudStatus?.plan?.endpoint.startsWith("/srv/pools/")) || !!input.replication?.jobs.length,
+      coveredFolders > 0 || hasAppSchedules || clouds.some((c) => c.automatic) || !!input.replication?.jobs.some((j) => j.enabled),
+    // A repository on one of this server's own pools is lost with the server,
+    // and the settings alone bring no file back.
+    secondCopy:
+      clouds.some(
+        ({ dest }) => !dest.plan?.endpoint.startsWith("/srv/pools/") && dest.plan?.policy.sources.some((id) => id !== "config"),
+      ) || !!input.replication?.jobs.length,
     failedAppItems,
     newAppItems,
     overdueAppItems,

@@ -18,8 +18,8 @@ use std::path::Path;
 use std::time::Duration;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-const ROOT: &str = "/srv/enzimos-mounts";
-const PREFIX: &str = "mount:";
+pub(crate) const ROOT: &str = "/srv/enzimos-mounts";
+pub(crate) const PREFIX: &str = "mount:";
 #[derive(Default, Serialize, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 struct Profile {

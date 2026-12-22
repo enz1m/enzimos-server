@@ -9,6 +9,7 @@
   import type { Source } from "../settings/cloudRestore";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
   import DatasetActions from "../storage/DatasetActions.svelte";
+  import SourceList from "./SourceList.svelte";
   import { targetOptions } from "./targets";
   import Replication from "../../pages/Replication.svelte";
   import { Button, Dialog, SelectField, TextField, showToast } from "../ui";
@@ -16,7 +17,8 @@
     appDisplayName,
     smartHistory,
     snapshotFolders,
-    cloudProviderLabel,
+    cloudTitle,
+    defaultSources,
     type AppBackupInventory,
     type CloudPolicy,
     type CloudStatus,
@@ -35,6 +37,7 @@
     smartFolders,
     cloudStatus,
     cloudSources,
+    cloudSourcesFailed = false,
     appInventory,
     initialApp = "",
     appNames,
@@ -51,6 +54,7 @@
     smartFolders: SmartFolderSnapshots[];
     cloudStatus: CloudStatus | null;
     cloudSources: Source[];
+    cloudSourcesFailed?: boolean;
     appInventory: AppBackupInventory | null;
     initialApp?: string;
     appNames: Record<string, string>;
@@ -74,7 +78,10 @@
   let cPassword = $state("");
   let cConfirmPassword = $state("");
   let cCurrentPassword = $state("");
-  let cSelected = $state<string[]>(["config"]);
+  // Until someone changes the ticks, they follow the loaded folders.
+  let cPicked = $state<string[] | null>(null);
+  const cSelected = $derived(cPicked ?? defaultSources(cloudSources, storage?.shares));
+  let localDisks = $state<string[]>([]);
   let cKeep = $state("14");
   let cLimit = $state("0");
   let cHour = $state("3");
@@ -113,7 +120,24 @@
     };
   }
 
-  async function cloudSend(action: string, params: object = {}) {
+  function useKind(kind: string) {
+    cKind = kind;
+    cEndpoint = cKind === "local" && localDisks.length ? `${localDisks[0]}/server` : "";
+    cAccess = cSecret = cHostKey = "";
+  }
+
+  async function loadLocalDisks() {
+    localDisks = [];
+    try {
+      const { mounts } = await api.mounts<{ mounts: { path: string; write: boolean; online: boolean; smb?: string; nfs?: string }[] }>("list");
+      localDisks = mounts.filter((m) => m.write && m.online && !m.smb && !m.nfs).map((m) => m.path);
+    } catch {
+      // The path can still be typed.
+    }
+  }
+
+  async function cloudSend(action: string, args: object = {}) {
+    const params = addingCloud ? args : { destinationId: cloudStatus?.id, ...args };
     if (busy) return;
     busy = true;
     error = "";
@@ -261,7 +285,7 @@
           cKind = cloudStatus.plan.kind;
           cEndpoint = cloudStatus.plan.endpoint;
           cRegion = cloudStatus.plan.region ?? "";
-          cSelected = [...cloudStatus.plan.policy.sources];
+          cPicked = [...cloudStatus.plan.policy.sources];
           cKeep = String(cloudStatus.plan.policy.keep);
           cLimit = String(cloudStatus.plan.policy.limit);
           cHour = String(cloudStatus.plan.policy.hour ?? "off");
@@ -277,10 +301,11 @@
                   : "";
           cRegion = "";
           cAccess = cSecret = cHostKey = cPassword = cConfirmPassword = cCurrentPassword = "";
-          cSelected = ["config"];
+          cPicked = null;
           cKeep = "14";
           cLimit = "0";
           cHour = "3";
+          void loadLocalDisks();
         }
       } else if (kind === "snapshots") {
         snapDataset = datasets[0]?.name ?? "";
@@ -342,7 +367,7 @@
         : cloudStatus?.plan
           ? "Add off-site backup"
           : "Connect off-site backup"
-      : `Manage ${cloudProviderLabel(cloudStatus!.plan!)}`,
+      : `Manage ${cloudTitle(cloudStatus!)}`,
   );
 </script>
 
@@ -359,22 +384,24 @@
       <div class="grid">
         <SelectField
           label="Protocol"
-          bind:value={cKind}
+          bind:value={() => cKind, useKind}
           options={[
             { value: "s3", label: "S3-compatible (B2, R2, S3, MinIO)" },
             { value: "sftp", label: "SFTP server" },
+            { value: "local", label: t("ui-cloud-kind-local") },
           ]}
         />
         <TextField
-          label="Repository URL"
+          label={cKind === "local" ? t("ui-cloud-local-path") : "Repository URL"}
           bind:value={cEndpoint}
-          placeholder={cKind === "s3" ? "https://s3.example.com/bucket/server" : "sftp://host:22/path"}
+          placeholder={cKind === "s3" ? "https://s3.example.com/bucket/server" : cKind === "local" ? "/srv/enzimos-mounts/backup-disk/server" : "sftp://host:22/path"}
+          hint={cKind !== "local" ? "" : localDisks.length ? t("backups-local-disks", { paths: localDisks.join(", ") }) : t("backups-local-no-disk")}
         />
         {#if cKind === "s3"}
           <TextField label="Region (optional)" bind:value={cRegion} />
           <TextField label="Access key ID" bind:value={cAccess} />
           <TextField label="Secret access key" type="password" autocomplete="off" bind:value={cSecret} />
-        {:else}
+        {:else if cKind === "sftp"}
           <TextField label="SSH username" bind:value={cAccess} />
           <TextField label="Host public key" placeholder="ssh-ed25519 …" bind:value={cHostKey} />
           <label class="textarea-field">
@@ -386,20 +413,10 @@
         <TextField label="Repeat password (for new repo)" type="password" autocomplete="new-password" error={cConfirmError} bind:value={cConfirmPassword} />
         <TextField label="Dashboard password" type="password" autocomplete="current-password" bind:value={cCurrentPassword} />
       </div>
+      <SourceList bind:selected={() => cSelected, (ids) => (cPicked = ids)} sources={cloudSources} failed={cloudSourcesFailed} />
     {:else if cloudStatus?.plan}
       <div class="endpoint-pill">{cloudStatus.plan.endpoint}</div>
-      <div class="section-label">Protected sources</div>
-      <div class="checks">
-        <label class="check-item"><input type="checkbox" value="config" bind:group={cSelected} /> Encrypted server settings</label>
-        {#each cloudSources as src (src.id)}
-          <label class="check-item">
-            <input type="checkbox" value={src.id} bind:group={cSelected} />
-            {src.id.startsWith("smart:")
-              ? `Smart · ${src.path}`
-              : src.id.replace("share:", "Share · ").replace("app:", "App · ")}
-          </label>
-        {/each}
-      </div>
+      <SourceList bind:selected={() => cSelected, (ids) => (cPicked = ids)} sources={cloudSources} failed={cloudSourcesFailed} />
 
       <div class="grid three">
         <SelectField label="Daily schedule" bind:value={cHour} options={cloudHours} />
@@ -408,6 +425,7 @@
       </div>
 
       <div class="row-actions">
+        <Button disabled={busy || !cloudStatus.plan.policy.sources.length} onclick={() => cloudSend("backup")}>{t("ui-cloud-backup-now")}</Button>
         <Button disabled={busy} onclick={() => cloudSend("check")}>Verify repository</Button>
         <Button variant="ghost" disabled={busy} onclick={() => { cDisconnecting = !cDisconnecting; cCurrentPassword = ""; }}>
           {cDisconnecting ? "Cancel disconnect" : "Disconnect…"}
@@ -437,7 +455,7 @@
     <Button onclick={() => (active = null)}>Close</Button>
     {#if addingCloud}
       <Button
-        disabled={busy || cPassword.length < 12 || !cCurrentPassword || !cEndpoint}
+        disabled={busy || !cSelected.length || cPassword.length < 12 || !cCurrentPassword || !cEndpoint}
         onclick={() =>
           cloudSend("connect", {
             ...(cloudStatus?.plan ? { addDestination: true } : {}),
@@ -458,7 +476,7 @@
       </Button>
       <Button
         variant="primary"
-        disabled={busy || cPassword.length < 12 || cConfirmPassword !== cPassword || !cCurrentPassword || !cEndpoint}
+        disabled={busy || !cSelected.length || cPassword.length < 12 || cConfirmPassword !== cPassword || !cCurrentPassword || !cEndpoint}
         onclick={() =>
           cloudSend("init", {
             ...(cloudStatus?.plan ? { addDestination: true } : {}),
@@ -728,21 +746,6 @@
     color: var(--enz-text-muted);
     text-transform: uppercase;
     letter-spacing: 0.03em;
-  }
-
-  .checks {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
-    gap: 8px 12px;
-  }
-
-  .check-item {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: var(--enz-text-body);
-    color: var(--enz-text);
-    cursor: pointer;
   }
 
   .row-actions {

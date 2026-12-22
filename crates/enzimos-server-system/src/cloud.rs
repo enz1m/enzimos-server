@@ -27,6 +27,10 @@ const INVALID: &str = "Check the repository, credentials and backup options.";
 const FAILED: &str =
     "Restic failed. Check connectivity, repository password, permissions and available space.";
 const UNAVAILABLE: &str = "A selected location is unavailable or no longer mounted.";
+const NO_DISK: &str = "The backup disk is not connected, or it is shared or read-only. Connect it under Disks. Nothing was saved.";
+const NO_POOL: &str = "The pool or folder for this backup is not available. Nothing was saved.";
+const PLACE: &str = "Choose a folder on a pool or on a disk connected under Disks.";
+const INSIDE: &str = "The backup folder is inside a folder it would save. Choose another place.";
 const DEST: &str = "Choose a writable location and a new name. Existing files are never replaced.";
 const TAG: &str = "enzimos-cloud";
 const CONFIG: &str = "settings.enzimos-backup";
@@ -192,7 +196,17 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
     *active = Some(job.clone());
     std::thread::spawn(move || {
         let result = (|| {
-            let sources = if matches!(req.action.as_str(), "backup" | "restore") {
+            let local = req.plan.kind == "local";
+            let _held = if local {
+                let (folder, pool) = hold_destination(&apps, &req.plan.endpoint)?;
+                job.homes.lock().unwrap().extend(pool);
+                Some(folder)
+            } else {
+                None
+            };
+            let sources = if matches!(req.action.as_str(), "backup" | "restore")
+                || local && matches!(req.action.as_str(), "init" | "connect")
+            {
                 inventory(&apps, &req)?
             } else {
                 vec![]
@@ -208,6 +222,15 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
                 {
                     job.homes.lock().unwrap().push(home.into());
                 }
+            }
+            if matches!(req.action.as_str(), "init" | "connect" | "backup")
+                && local
+                && sources.iter().any(|s| {
+                    req.plan.sources.contains(&s.id)
+                        && Path::new(&req.plan.endpoint).starts_with(&s.path)
+                })
+            {
+                return Err(INSIDE);
             }
             run(&job, &req, &sources)
         })();
@@ -234,14 +257,73 @@ fn valid_rclone_path(s: &str) -> bool {
             .any(|seg| seg.is_empty() || seg == "." || seg == "..")
 }
 
+/// Splits a repository folder into the external disk or pool that holds it
+/// and the rest of the path.
+fn local_root(s: &str) -> Option<(bool, &str)> {
+    let external = s
+        .strip_prefix(storage::mounts::ROOT)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .map(|rest| (true, rest));
+    external
+        .or_else(|| s.strip_prefix("/srv/pools/").map(|rest| (false, rest)))
+        .filter(|(_, rest)| !rest.is_empty() && !rest.starts_with('/'))
+}
+
 fn valid_local_repo(s: &str) -> bool {
-    let allowed_root = s.starts_with("/srv/pools/") || s.starts_with("/srv/mounts/");
-    allowed_root
+    local_root(s).is_some()
         && s.len() <= 512
         && !s.contains(['\n', '\r', '\0'])
         && !s.split('/').any(|seg| seg == "." || seg == "..")
         && s.strip_prefix("/srv/pools/")
             .is_none_or(|rel| !crate::apps::boundary::reserved(rel))
+}
+
+/// Opens the disk or dataset a local repository is on, so that it can't be
+/// unmounted while restic runs, and returns its pool. restic creates missing
+/// folders: without the mount it would fill the system disk instead.
+fn hold_destination(apps: &Apps, endpoint: &str) -> Result<(File, Option<String>)> {
+    if !valid_local_repo(endpoint) {
+        return Err(PLACE);
+    }
+    let (external, rest) = local_root(endpoint).ok_or(INVALID)?;
+    let name = rest.split('/').next().unwrap_or_default();
+    let state = &apps.storage;
+    let held = if external {
+        let mount = format!("{}{name}", storage::mounts::PREFIX);
+        let folder = storage::mounts::destination(state, &mount)
+            .ok()
+            .flatten()
+            .ok_or(NO_DISK)?;
+        (folder, None)
+    } else {
+        let pools = state.workloads_checked().map_err(|_| NO_POOL)?.pools;
+        let pool = pools.iter().find(|p| p.name == name).ok_or(NO_POOL)?;
+        state.require_unlocked(name).map_err(|_| NO_POOL)?;
+        if !storage::mounted_at(&format!("{}/{name}", storage::POOL_ROOT)) {
+            return Err(NO_POOL);
+        }
+        let dataset = pool
+            .datasets
+            .iter()
+            .filter(|d| Path::new(rest).starts_with(d))
+            .max_by_key(|d| d.len())
+            .map_or(name, String::as_str);
+        let path = format!("{}/{dataset}", storage::POOL_ROOT);
+        if dataset != name && !storage::mounted_exactly_in(&pools, dataset, &path) {
+            return Err(NO_POOL);
+        }
+        let folder = safe_fs::open_dir(Path::new(&path)).map_err(|_| NO_POOL)?;
+        (folder.into(), Some(name.to_owned()))
+    };
+    // A link in the path could lead off the disk.
+    let existing = Path::new(endpoint)
+        .ancestors()
+        .find(|p| p.symlink_metadata().is_ok())
+        .ok_or(INVALID)?;
+    if std::fs::canonicalize(existing).ok().as_deref() != Some(existing) {
+        return Err(PLACE);
+    }
+    Ok(held)
 }
 
 fn valid_rclone_token(s: &str) -> bool {
@@ -1539,10 +1621,26 @@ mod tests {
         // Local disk / pool destination.
         let mut local = example();
         local.kind = "local".into();
-        local.endpoint = "/srv/mounts/usb-backup/server-repo".into();
+        local.endpoint = "/srv/enzimos-mounts/usb-backup/server-repo".into();
         local.access.clear();
         local.secret.clear();
         assert!(repository(&local, dir.path()).is_ok());
+        // Nothing is mounted there, so restic must not start.
+        let apps = Apps::system(storage::state::StateFiles::new(
+            dir.path().join("storage.json"),
+            dir.path().join("imports.json"),
+        ));
+        assert_eq!(
+            hold_destination(&apps, &local.endpoint).err(),
+            Some(NO_DISK)
+        );
+        assert_eq!(
+            hold_destination(&apps, "/srv/pools/tank/backup").err(),
+            Some(NO_POOL)
+        );
+
+        local.endpoint = "/srv/mounts/usb-backup/server-repo".into();
+        assert!(repository(&local, dir.path()).is_err());
 
         local.endpoint = "/srv/pools/tank/app-immich".into();
         assert!(repository(&local, dir.path()).is_err());

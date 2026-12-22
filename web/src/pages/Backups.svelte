@@ -8,7 +8,8 @@
   import {
     appDisplayName,
     buildTimeline,
-    cloudProviderLabel,
+    cloudDestinations,
+    cloudTitle,
     computeHealth,
     defaultSelectedDayKey,
     describeCron,
@@ -20,6 +21,7 @@
     type AppBackupInventory,
     type AppBackupJob,
     type AppBackupPoint,
+    type CloudHealth,
     type CloudEntry,
     type CloudSnapshot,
     type CloudStatus,
@@ -83,6 +85,7 @@
   let cloudStatus = $state<CloudStatus | null>(null);
   let cloudSnapshots = $state<CloudSnapshot[]>([]);
   let cloudSources = $state<Source[]>([]);
+  let cloudSourcesFailed = $state(false);
   let replication = $state<ReplicationInventory | null>(null);
   let peers = $state<Peer[]>([]);
   let loadErrors = $state<Partial<Record<DestinationKind, string>>>({});
@@ -98,6 +101,7 @@
   let manageApp = $state("");
   let cloudPreset = $state<CloudPreset | null>(null);
   let cloudMode = $state<"manage" | "add">("manage");
+  let cloudManaged = $state("");
   // Keep dialogs mounted after first use so native close and focus restoration run.
   let restoreLoaded = $state(false);
   let manageLoaded = $state(false);
@@ -108,6 +112,7 @@
   });
 
   // Inline cloud credential fix state (uses update-credentials — no passwords needed!)
+  let fixDest = $state("");
   let fixAccess = $state("");
   let fixSecret = $state("");
   let fixExpanded = $state(false);
@@ -132,7 +137,7 @@
       loadErrors = {};
       loading = false;
       if (demoData.selectedDayKey) selectedDayKey = demoData.selectedDayKey;
-      if (demoData.openFixExpanded) fixExpanded = true;
+      if (demoData.openFixExpanded) openFix("default");
       if (demoData.openRestore) {
         restoreTarget = demoData.openRestore;
         restoreOpen = true;
@@ -226,13 +231,20 @@
           if (st.job?.done && !st.job.error && st.job.action === "snapshots" && Array.isArray(st.job.data)) {
             cloudSnapshots = st.job.data as CloudSnapshot[];
           }
-          if (st.plan) {
-            cloudSources = await api.cloudBackup<Source[]>("sources").catch(() => []);
-          }
         })
         .catch((e) => {
           cloudStatus = null;
           nextErrors.cloud = describe(e);
+        }),
+
+      api
+        .cloudBackup<Source[]>("sources")
+        .then((sources) => {
+          cloudSources = sources;
+          cloudSourcesFailed = false;
+        })
+        .catch(() => {
+          cloudSourcesFailed = true;
         }),
 
       // 4. Replication (includes outgoing jobs[].history[])
@@ -264,9 +276,8 @@
     void loadAll();
     if (demoData) return;
     const timer = setInterval(() => {
-      const cloudBusy = cloudStatus?.job && !cloudStatus.job.done;
       const appBusy = appJob && !appJob.done;
-      if (cloudBusy || appBusy) {
+      if (cloudJob || appBusy) {
         void loadAll();
       }
     }, 3000);
@@ -324,7 +335,6 @@
     if (status === "overdue") return `${summary} · a scheduled snapshot is missing`;
     return status === "scheduled" ? `No snapshots yet · ${summary}` : summary;
   });
-  const cloudAutomatic = $derived(typeof cloudStatus?.plan?.policy.hour === "number");
   // Says nothing while a part of the answer is unknown.
   const backupGap = $derived(
     loading || loadErrorList.length || !health.snapshotCoverage.total
@@ -392,7 +402,10 @@
     return "Server replication";
   });
 
-  const cloudRunning = $derived(!!cloudStatus?.job && !cloudStatus.job.done);
+  const destId = (dest: CloudStatus | null | undefined) => dest?.id ?? "default";
+  // The server runs one off-site job at a time.
+  const cloudJob = $derived(cloudDestinations(cloudStatus).find((d) => d.job && !d.job.done));
+  const managedCloud = $derived(cloudDestinations(cloudStatus).find((d) => destId(d) === cloudManaged) ?? cloudStatus);
   const appRunning = $derived(!!appJob && !appJob.done);
 
   // Actions
@@ -432,10 +445,17 @@
     manageOpen = "cloud";
   }
 
-  function openManageCloud() {
-    cloudMode = cloudStatus?.plan ? "manage" : "add";
+  function openManageCloud(dest?: CloudStatus) {
+    cloudMode = dest ? "manage" : "add";
+    cloudManaged = destId(dest);
     cloudPreset = null;
     manageOpen = "cloud";
+  }
+
+  function openFix(dest: string) {
+    if (fixDest !== dest) fixAccess = fixSecret = fixError = "";
+    fixDest = dest;
+    fixExpanded = true;
   }
 
   async function waitForAppJobDone(id: string) {
@@ -457,8 +477,8 @@
     const started: string[] = [];
     const failed: string[] = [];
     try {
-      if (cloudStatus?.plan && !cloudRunning && cloudStatus.plan.policy.sources.length) {
-        await api.cloudBackup("backup").then(() => started.push(cloudProviderLabel(cloudStatus?.plan))).catch(() => failed.push("Cloud"));
+      if (cloudStatus?.plan && !cloudJob && cloudStatus.plan.policy.sources.length) {
+        await api.cloudBackup("backup").then(() => started.push(cloudTitle(cloudStatus!))).catch(() => failed.push("Cloud"));
       }
       for (const job of replication?.jobs ?? []) {
         if (job.enabled) {
@@ -493,15 +513,16 @@
     }
   }
 
-  async function retryCloudNow() {
+  async function retryCloudNow(dest: CloudStatus) {
     if (fixBusy || demoData) {
       if (demoData) showToast("info", "Retrying cloud backup…");
       return;
     }
     fixBusy = true;
+    fixDest = destId(dest);
     fixError = "";
     try {
-      await api.cloudBackup("backup");
+      await api.cloudBackup("backup", { destinationId: destId(dest) });
       showToast("success", "Cloud backup retry started.");
       await loadAll();
     } catch (e) {
@@ -511,8 +532,9 @@
     }
   }
 
-  async function saveCloudKeyAndRetry() {
-    if (!cloudStatus?.plan || fixBusy) return;
+  async function saveCloudKeyAndRetry(dest: CloudStatus) {
+    if (fixBusy) return;
+    const destinationId = destId(dest);
     if (demoData) {
       showToast("success", "Credentials verified. Starting cloud backup retry…");
       fixAccess = "";
@@ -520,25 +542,25 @@
       return;
     }
     if (!fixAccess.trim() || !fixSecret.trim()) {
-      fixExpanded = true;
+      openFix(destinationId);
       fixError =
-        cloudStatus.plan.kind === "sftp"
+        dest.plan?.kind === "sftp"
           ? "Enter both the SSH username and private key."
           : "Enter both the Access key ID and Secret key.";
       return;
     }
     fixBusy = true;
+    fixDest = destinationId;
     fixError = "";
     try {
       let st = await api.cloudBackup<CloudStatus>("update-credentials", {
+        destinationId,
         access: fixAccess.trim(),
         secret: fixSecret,
       });
-      cloudStatus = st;
       while (st.job && !st.job.done) {
         await new Promise((r) => setTimeout(r, 1000));
-        st = await api.cloudBackup<CloudStatus>("status");
-        cloudStatus = st;
+        st = await api.cloudBackup<CloudStatus>("status", { destinationId });
       }
       if (st.job?.error) {
         fixError = st.job.error;
@@ -547,7 +569,7 @@
       fixAccess = "";
       fixSecret = "";
       fixExpanded = false;
-      await api.cloudBackup("backup");
+      await api.cloudBackup("backup", { destinationId });
       showToast("success", "Credentials updated. Retrying cloud backup…");
       await loadAll();
     } catch (e) {
@@ -570,6 +592,77 @@
     }
   }
 </script>
+
+{#snippet failedCloud(cloud: CloudHealth)}
+  {@const dest = cloud.dest}
+  <div class="dest-card failed-card" role="alert">
+    <div class="dest-top">
+      <span class="dest-badge-icon failed">
+        <Icon name="triangle-alert" size={18} />
+      </span>
+      <div class="dest-meta">
+        <div class="dest-name">{cloudTitle(dest)}</div>
+        <div class="dest-sub mono">
+          {dest.plan?.endpoint}{dest.last ? ` · Last good backup ${formatShortTime(dest.last)}` : ""}{dest.repositoryBytes != null ? ` · ${bytes(dest.repositoryBytes)}` : ""}
+        </div>
+      </div>
+      <Badge tone="error">Failed</Badge>
+    </div>
+
+    <p class="fail-msg">
+      {#if cloud.authError}
+        Key expired or rejected. Update credentials below to resume encrypted off-site backups.
+      {:else}
+        {cloud.message}
+      {/if}
+    </p>
+
+    {#if cloud.authError || (fixExpanded && fixDest === destId(dest))}
+      {#if dest.plan?.kind === "sftp"}
+        <div class="fix-stack">
+          <TextField label="SSH username" bind:value={fixAccess} />
+          <label class="textarea-field">
+            <span>Dedicated private key</span>
+            <textarea rows="3" bind:value={fixSecret} spellcheck="false" autocomplete="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+          </label>
+          <div class="fail-actions">
+            <Button variant="destructive" disabled={fixBusy || !fixAccess.trim() || !fixSecret.trim()} onclick={() => saveCloudKeyAndRetry(dest)}>
+              Save &amp; Retry
+            </Button>
+          </div>
+        </div>
+      {:else}
+        <div class="fix-stack">
+          <TextField label="Access key ID" placeholder="Key ID…" bind:value={fixAccess} />
+          <div class="inline-fix">
+            <TextField
+              label="New secret key"
+              type="password"
+              autocomplete="off"
+              placeholder="Paste new key…"
+              bind:value={fixSecret}
+            />
+            <Button
+              variant="destructive"
+              disabled={fixBusy || !fixSecret.trim()}
+              onclick={() => saveCloudKeyAndRetry(dest)}
+            >
+              Save &amp; Retry
+            </Button>
+          </div>
+        </div>
+      {/if}
+    {:else}
+      <div class="fail-actions">
+        <Button variant="destructive" disabled={fixBusy} onclick={() => retryCloudNow(dest)}>Retry backup</Button>
+        <Button onclick={() => openFix(destId(dest))}>Update key</Button>
+        <Button variant="ghost" onclick={() => openManageCloud(dest)}>Manage</Button>
+      </div>
+    {/if}
+
+    {#if fixError && fixDest === destId(dest)}<p class="fix-err">{fixError}</p>{/if}
+  </div>
+{/snippet}
 
 <div class="backups-page">
   <!-- Header: calm hierarchy, no busy subtext -->
@@ -655,15 +748,15 @@
   <Timeline days={timeline} bind:selectedKey={selectedDayKey} />
 
   <!-- Active background job progress -->
-  {#if cloudRunning && cloudStatus?.job}
+  {#if cloudJob?.job}
     <div class="job-bar" role="status">
       <div class="job-info">
         <Icon name="refresh-cw" size={16} />
-        <strong>{cloudProviderLabel(cloudStatus.plan)}</strong>
-        <span>{cloudStatus.job.phase || cloudStatus.job.action}</span>
-        {#if cloudStatus.job.bytes}
+        <strong>{cloudTitle(cloudJob)}</strong>
+        <span>{cloudJob.job.phase || cloudJob.job.action}</span>
+        {#if cloudJob.job.bytes}
           <span class="muted">
-            {bytes(cloudStatus.job.bytes)}{cloudStatus.job.total ? ` of ${bytes(cloudStatus.job.total)}` : ""}
+            {bytes(cloudJob.job.bytes)}{cloudJob.job.total ? ` of ${bytes(cloudJob.job.total)}` : ""}
           </span>
         {/if}
       </div>
@@ -745,7 +838,7 @@
               </div>
               <div class="row-trailing">
                 {#if entry.status === "failed" && entry.kind === "cloud"}
-                  <Button variant="destructive" onclick={() => { fixExpanded = true; }}>Fix</Button>
+                  <Button variant="destructive" onclick={() => openFix(destId(cloudStatus))}>Fix</Button>
                 {:else if entry.restorable}
                   <Button onclick={() => openRestoreForDay(entry)}>Restore</Button>
                 {:else}
@@ -760,101 +853,40 @@
 
     <!-- RIGHT: Destinations & prominent inline failure fixes -->
     <aside class="destinations-rail" aria-label="Backup destinations">
-      <!-- Prominent Failure Card when Cloud Backup has failed -->
-      {#if health.cloudFailed && cloudStatus?.plan}
-        <div class="dest-card failed-card" role="alert">
-          <div class="dest-top">
-            <span class="dest-badge-icon failed">
-              <Icon name="triangle-alert" size={18} />
-            </span>
-            <div class="dest-meta">
-              <div class="dest-name">{cloudProviderLabel(cloudStatus.plan)}</div>
-              <div class="dest-sub mono">
-                {cloudStatus.plan.endpoint}{cloudStatus.last ? ` · Last good backup ${formatShortTime(cloudStatus.last)}` : ""}{cloudStatus.repositoryBytes != null ? ` · ${bytes(cloudStatus.repositoryBytes)}` : ""}
-              </div>
-            </div>
-            <Badge tone="error">Failed</Badge>
-          </div>
-
-          <p class="fail-msg">
-            {#if health.cloudAuthError}
-              Key expired or rejected. Update credentials below to resume encrypted off-site backups.
-            {:else}
-              {health.cloudErrorMessage}
-            {/if}
-          </p>
-
-          {#if health.cloudAuthError || fixExpanded}
-            {#if cloudStatus.plan.kind === "sftp"}
-              <div class="fix-stack">
-                <TextField label="SSH username" bind:value={fixAccess} />
-                <label class="textarea-field">
-                  <span>Dedicated private key</span>
-                  <textarea rows="3" bind:value={fixSecret} spellcheck="false" autocomplete="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
-                </label>
-                <div class="fail-actions">
-                  <Button variant="destructive" disabled={fixBusy || !fixAccess.trim() || !fixSecret.trim()} onclick={saveCloudKeyAndRetry}>
-                    Save &amp; Retry
-                  </Button>
+      <!-- Off-site destinations -->
+      {#each loadErrors.cloud ? [] : health.clouds as cloud (destId(cloud.dest))}
+        {#if cloud.failed}
+          {@render failedCloud(cloud)}
+        {:else}
+          {@const dest = cloud.dest}
+          <button type="button" class="dest-card clickable" onclick={() => openManageCloud(dest)}>
+            <div class="dest-top">
+              <span class="dest-badge-icon cloud"><Icon name="archive" size={18} /></span>
+              <div class="dest-meta">
+                <div class="dest-name">{cloudTitle(dest)}</div>
+                <div class="dest-sub">
+                  {dest.last ? `Last backup ${formatShortTime(dest.last)}` : "Connected · ready"}
+                  {dest.repositoryBytes != null ? ` · ${bytes(dest.repositoryBytes)}` : ""}
                 </div>
               </div>
-            {:else}
-              <div class="fix-stack">
-                <TextField label="Access key ID" placeholder="Key ID…" bind:value={fixAccess} />
-                <div class="inline-fix">
-                  <TextField
-                    label="New secret key"
-                    type="password"
-                    autocomplete="off"
-                    placeholder="Paste new key…"
-                    bind:value={fixSecret}
-                  />
-                  <Button
-                    variant="destructive"
-                    disabled={fixBusy || !fixSecret.trim()}
-                    onclick={saveCloudKeyAndRetry}
-                  >
-                    Save &amp; Retry
-                  </Button>
-                </div>
-              </div>
-            {/if}
-          {:else}
-            <div class="fail-actions">
-              <Button variant="destructive" disabled={fixBusy} onclick={retryCloudNow}>Retry backup</Button>
-              <Button onclick={() => { fixExpanded = true; }}>Update key</Button>
-              <Button variant="ghost" onclick={openManageCloud}>Manage</Button>
+              <Badge tone={cloud.hasRun && cloud.automatic ? "success" : "neutral"}>
+                {!cloud.automatic ? "By hand" : cloud.hasRun ? "Healthy" : "Scheduled"}
+              </Badge>
             </div>
-          {/if}
-
-          {#if fixError}<p class="fix-err">{fixError}</p>{/if}
-        </div>
-      {/if}
-
-      <!-- Cloud Backup card (when healthy or not yet set up) -->
-      {#if !health.cloudFailed}
-        <button type="button" class="dest-card clickable" onclick={openManageCloud}>
+          </button>
+        {/if}
+      {:else}
+        <button type="button" class="dest-card clickable" onclick={() => openManageCloud()}>
           <div class="dest-top">
             <span class="dest-badge-icon cloud"><Icon name="archive" size={18} /></span>
             <div class="dest-meta">
-              <div class="dest-name">{cloudStatus?.plan ? cloudProviderLabel(cloudStatus.plan) : "Off-site cloud"}</div>
-              <div class="dest-sub">
-                {#if loadErrors.cloud}
-                  Unavailable
-                {:else if cloudStatus?.plan}
-                  {cloudStatus.last ? `Last backup ${formatShortTime(cloudStatus.last)}` : "Connected · ready"}
-                  {cloudStatus.repositoryBytes != null ? ` · ${bytes(cloudStatus.repositoryBytes)}` : ""}
-                {:else}
-                  Backblaze B2, R2, S3 or SFTP
-                {/if}
-              </div>
+              <div class="dest-name">Off-site cloud</div>
+              <div class="dest-sub">{loadErrors.cloud ? "Unavailable" : "Backblaze B2, R2, S3 or SFTP"}</div>
             </div>
-            <Badge tone={loadErrors.cloud ? "warning" : health.cloudHasRun && cloudAutomatic ? "success" : "neutral"}>
-              {loadErrors.cloud ? "Unavailable" : !cloudStatus?.plan ? "Set up" : !cloudAutomatic ? "By hand" : health.cloudHasRun ? "Healthy" : "Scheduled"}
-            </Badge>
+            <Badge tone={loadErrors.cloud ? "warning" : "neutral"}>{loadErrors.cloud ? "Unavailable" : "Set up"}</Badge>
           </div>
         </button>
-      {/if}
+      {/each}
 
       <!-- Replication card -->
       <button
@@ -991,8 +1023,9 @@
       {storage}
       {datasetSnapshots}
       {smartFolders}
-      {cloudStatus}
+      cloudStatus={cloudMode === "manage" ? managedCloud : cloudStatus}
       {cloudSources}
+      {cloudSourcesFailed}
       {appInventory}
       initialApp={manageApp}
       {appNames}
