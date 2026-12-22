@@ -763,6 +763,7 @@ setup-time-zone-hint = スナップショットのスケジュールは、この
 
 nav-apps = アプリ
 apps-title = アプリ
+apps-back = アプリに戻る
 apps-description = enzimOS サーバー用にレビューされ、一緒にインストールされたアプリ。それぞれが単独で実行され、インストール前に表示されているストレージとアクセスのみが使用されます。
 apps-store = ストア
 apps-installed = { $count ->
@@ -3350,7 +3351,6 @@ ui-automation-access-could-not-verify-full-access-check-the = 完全なアクセ
 ui-certificate-dynamic-dns-rfc-2136 = ダイナミックDNS
 ui-certificate-http-on-port-80 = HTTP ポート 80
 ui-custom-apps-custom-apps-are-unavailable = カスタムアプリケーションは利用できません。
-ui-custom-apps-the-app-change-failed = アプリケーションの変更に失敗しました。
 ui-custom-apps-use-a-unique-variable-name = 英字、数字、_ だけを使い、数字で始まらない新しい名前にしてください。
 ui-app-access-connect-tailscale = Tailscale に接続
 ui-app-access-disconnect-tailscale = Tailscale を切断

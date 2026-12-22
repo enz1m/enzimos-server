@@ -4,6 +4,7 @@
   import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import { onMount } from "svelte";
   import { api } from "../../lib/api/client";
+  import { describe } from "../../lib/errors";
   import { Button, Badge, Section } from "../../lib/ui";
   import { parse, service, full, ImportError, type Remark, type Stack } from "./import";
   let { homes = [], recovered, onconsume }: {
@@ -19,6 +20,7 @@
   type Review={ticket:string;revision:string;plan:Plan;previous?:Plan};
   const empty=():Stack=>({version:1,name:"",pool:"",dataGib:10,registries:[],services:{web:service("")}});
   const example="docker run -d -p 8080:8080 busybox:1.37 httpd -f -p 8080 -h /tmp";
+  const folderKinds={data:"ui-custom-apps-app-data",share:"ui-custom-apps-share",host:"ui-custom-apps-host-root"};
   let inventory=$state<Inventory>({apps:[],pools:[],shares:[],enabled:false});
   let draft=$state<Stack>(empty());
   let raw=$state("");
@@ -59,7 +61,7 @@
   async function run(fn:()=>Promise<void>){
     if(busy)return;
     busy=true;error="";
-    try{await fn();}catch(e){error=e instanceof Error?e.message:t("ui-custom-apps-the-app-change-failed");}finally{busy=false;}
+    try{await fn();}catch(e){error=describe(e);}finally{busy=false;}
   }
   function edit(next:"form"|"import"|"list",item?:RecordView){
     existing=item;
@@ -191,10 +193,10 @@
       <span>{t("ui-custom-apps-reviewed-manifest")}</span><code>{image.manifest}</code>
       <p>{t("ui-custom-apps-starts")} {JSON.stringify([...effEntrypoint,...effCommand])}</p>
       <p>{s.memoryMib} {t("ui-custom-apps-mib-memory")} {s.cpus} {t("ui-custom-apps-cpu")} {s.pids} {t("ui-custom-apps-processes")} {s.scratchMib} {t("ui-custom-apps-mib-scratch-30-mib-logs")}</p>
-      {#each s.mounts as m}<div>{m.kind} · {m.source} → {m.target} · {m.readOnly?t("ui-custom-apps-read-only"):t("ui-custom-apps-can-write")}</div>{/each}
+      {#each s.mounts as m}<div>{t(folderKinds[m.kind])} · {m.source} → {m.target} · {m.readOnly?t("ui-custom-apps-read-only"):t("ui-custom-apps-can-write")}</div>{/each}
       {#each s.ports as p}<div>{p.hostIp}:{p.published} → {p.target}/{p.protocol}</div>{/each}
       {#if s.secrets.length}<p>{t("ui-custom-apps-receives")} {s.secrets.join(", ")}{t("ui-custom-apps-the-container-can-read-and-log")}</p>{/if}
-      {#if full(s)}<strong>{t("ui-custom-apps-full-access")} {[s.privileged&&"privileged",s.rootUser&&t("ui-custom-apps-root-user"),s.hostNetwork&&t("ui-custom-apps-host-network"),s.hostPid&&t("ui-custom-apps-host-pid"),s.hostIpc&&t("ui-custom-apps-host-ipc"),s.mounts.some(m=>m.kind==="host")&&t("ui-custom-apps-host-path"),...s.devices].filter(Boolean).join(" · ")}</strong>{/if}
+      {#if full(s)}<strong>{t("ui-custom-apps-full-access")} {[s.privileged&&t("ui-custom-apps-privileged-container"),s.rootUser&&t("ui-custom-apps-root-user"),s.hostNetwork&&t("ui-custom-apps-host-network"),s.hostPid&&t("ui-custom-apps-host-pid"),s.hostIpc&&t("ui-custom-apps-host-ipc"),s.mounts.some(m=>m.kind==="host")&&t("ui-custom-apps-host-path"),...s.devices].filter(Boolean).join(" · ")}</strong>{/if}
     </div></Section>
   {/each}
   {#if plan.stack.lan}<p role="alert">{t("ui-custom-apps-all-listeners-on")} {plan.stack.lan.address} {t("ui-custom-apps-may-be-reachable-from-the-lan")}</p>{/if}

@@ -799,6 +799,7 @@ setup-time-zone-hint = Snapshot schedules follow this zone's days. You can chang
 
 nav-apps = Apps
 apps-title = Apps
+apps-back = Back to Apps
 apps-description = Apps reviewed for enzimOS Server and installed with it. Each runs on its own, with only the storage and access it shows before you install it.
 apps-store = Store
 apps-installed = { $count ->
@@ -3393,7 +3394,6 @@ ui-automation-access-could-not-verify-full-access-check-the = Could not verify f
 ui-certificate-dynamic-dns-rfc-2136 = Dynamic DNS (RFC 2136)
 ui-certificate-http-on-port-80 = HTTP on port 80
 ui-custom-apps-custom-apps-are-unavailable = Custom apps are unavailable.
-ui-custom-apps-the-app-change-failed = The app change failed.
 ui-custom-apps-use-a-unique-variable-name = Use a new name with only letters, numbers and _, not starting with a number.
 ui-app-access-connect-tailscale = Connect Tailscale
 ui-app-access-disconnect-tailscale = Disconnect Tailscale

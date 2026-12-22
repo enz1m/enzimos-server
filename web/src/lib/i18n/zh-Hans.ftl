@@ -763,6 +763,7 @@ setup-time-zone-hint = 快照时间表遵循该区域的日期。您可以稍后
 
 nav-apps = 应用程序
 apps-title = 应用程序
+apps-back = 返回应用程序
 apps-description = 针对 enzimOS 服务器审核并随其安装的应用程序。每个都独立运行，仅在安装之前显示其存储和访问权限。
 apps-store = 应用商店
 apps-installed = { $count ->
@@ -3350,7 +3351,6 @@ ui-automation-access-could-not-verify-full-access-check-the = 无法验证完全
 ui-certificate-dynamic-dns-rfc-2136 = 动态DNS (RFC 2136)
 ui-certificate-http-on-port-80 = 80端口的HTTP
 ui-custom-apps-custom-apps-are-unavailable = 自定义应用程序不可用。
-ui-custom-apps-the-app-change-failed = 应用程序更改失败。
 ui-custom-apps-use-a-unique-variable-name = 请使用一个新名称，只含字母、数字和 _，且不以数字开头。
 ui-app-access-connect-tailscale = 连接 Tailscale
 ui-app-access-disconnect-tailscale = 断开 Tailscale

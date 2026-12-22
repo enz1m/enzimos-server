@@ -772,6 +772,7 @@ setup-time-zone-hint = Расписания снимков соответств�
 
 nav-apps = Приложения
 apps-title = Приложения
+apps-back = Назад к приложениям
 apps-description = Приложения проверены для сервера enzimOS и установлены вместе с ним. Каждый из них работает отдельно, и перед установкой отображаются только объем хранилища и доступ.
 apps-store = Магазин
 apps-installed = { $count ->
@@ -3359,7 +3360,6 @@ ui-automation-access-could-not-verify-full-access-check-the = Не удалос�
 ui-certificate-dynamic-dns-rfc-2136 = Динамический DNS (RFC 2136)
 ui-certificate-http-on-port-80 = HTTP на порте 80
 ui-custom-apps-custom-apps-are-unavailable = Пользовательские приложения недоступны.
-ui-custom-apps-the-app-change-failed = Изменение приложения не удалось.
 ui-custom-apps-use-a-unique-variable-name = Укажите новое имя только из латинских букв, цифр и _, не начиная с цифры.
 ui-app-access-connect-tailscale = Подключить Tailscale
 ui-app-access-disconnect-tailscale = Отключить Tailscale

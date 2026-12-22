@@ -763,6 +763,7 @@ setup-time-zone-hint = Jadwal cuplikan mengikuti hari-hari zona ini. Anda dapat 
 
 nav-apps = Aplikasi
 apps-title = Aplikasi
+apps-back = Kembali ke Aplikasi
 apps-description = Aplikasi ditinjau untuk Server enzimOS dan diinstal dengannya. Masing-masing berjalan sendiri-sendiri, hanya penyimpanan dan akses yang ditampilkan sebelum Anda menginstalnya.
 apps-store = Toko
 apps-installed = { $count ->
@@ -3350,7 +3351,6 @@ ui-automation-access-could-not-verify-full-access-check-the = Tak dapat memverif
 ui-certificate-dynamic-dns-rfc-2136 = DNS Dinamis (RFC 2136)
 ui-certificate-http-on-port-80 = HTTP pada port 80
 ui-custom-apps-custom-apps-are-unavailable = Aplikasi custom tidak tersedia.
-ui-custom-apps-the-app-change-failed = Perubahan aplikasi gagal.
 ui-custom-apps-use-a-unique-variable-name = Gunakan nama baru yang hanya berisi huruf, angka, dan _, serta tidak diawali angka.
 ui-app-access-connect-tailscale = Hubungkan Tailscale
 ui-app-access-disconnect-tailscale = Putuskan Tailscale

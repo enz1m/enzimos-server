@@ -709,7 +709,7 @@
   {#if subview !== "list"}
     <div class="subview-wrap">
       <div class="subview-bar">
-        <Button icon="chevron-left" onclick={() => (subview = "list")}>Back to Installed Apps</Button>
+        <Button icon="chevron-left" onclick={() => (subview = "list")}>{t("apps-back")}</Button>
       </div>
       <WorkloadHomes onchange={(next) => (homes = next)} />
       {#if subview === "backups"}

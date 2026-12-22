@@ -766,6 +766,7 @@ setup-time-zone-hint = স্ন্যাপশট সময়সূচী এ�
 
 nav-apps = অ্যাপস
 apps-title = অ্যাপস
+apps-back = অ্যাপসে ফিরে যান
 apps-description = অ্যাপগুলি enzimOS সার্ভারের জন্য পর্যালোচনা করা হয়েছে এবং এটির সাথে ইনস্টল করা হয়েছে৷ প্রতিটি তার নিজস্বভাবে চলে, শুধুমাত্র স্টোরেজ এবং অ্যাক্সেস সহ এটি ইনস্টল করার আগে এটি দেখায়।
 apps-store = স্টোর
 apps-installed = { $count ->
@@ -3353,7 +3354,6 @@ ui-automation-access-could-not-verify-full-access-check-the = সম্পূর
 ui-certificate-dynamic-dns-rfc-2136 = ডাইনামিক DNS (RFC ২১৩৬)
 ui-certificate-http-on-port-80 = HTTP পোর্ট ৮০
 ui-custom-apps-custom-apps-are-unavailable = স্বনির্বাচিত অ্যাপলিকেশন উপলব্ধ নেই।
-ui-custom-apps-the-app-change-failed = অ্যাপলিকেশন পরিবর্তন করতে ব্যর্থ।
 ui-custom-apps-use-a-unique-variable-name = নতুন একটি নাম দিন, যাতে শুধু অক্ষর, সংখ্যা ও _ আছে এবং শুরুতে সংখ্যা নেই।
 ui-app-access-connect-tailscale = Tailscale যুক্ত করুন
 ui-app-access-disconnect-tailscale = Tailscale বিচ্ছিন্ন করুন

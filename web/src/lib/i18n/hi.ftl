@@ -766,6 +766,7 @@ setup-time-zone-hint = स्नैपशॉट शेड्यूल इस क
 
 nav-apps = ऐप्स
 apps-title = ऐप्स
+apps-back = ऐप्स पर वापस जाएँ
 apps-description = enzimOS सर्वर के लिए ऐप्स की समीक्षा की गई और उसके साथ इंस्टॉल किया गया। प्रत्येक अपने आप चलता है, केवल भंडारण और पहुंच के साथ यह आपके इंस्टॉल करने से पहले दिखाता है।
 apps-store = स्टोर
 apps-installed = { $count ->
@@ -3353,7 +3354,6 @@ ui-automation-access-could-not-verify-full-access-check-the = पूर्ण �
 ui-certificate-dynamic-dns-rfc-2136 = गतिशील डीएनएस (आरएफसी 2136)
 ui-certificate-http-on-port-80 = पोर्ट 80 पर HTTP
 ui-custom-apps-custom-apps-are-unavailable = मनपसंद अनुप्रयोग उपलब्ध नहीं हैं.
-ui-custom-apps-the-app-change-failed = अनुप्रयोग परिवर्तन असफल.
 ui-custom-apps-use-a-unique-variable-name = नया नाम दें, जिसमें केवल अक्षर, अंक और _ हों और जो अंक से शुरू न हो।
 ui-app-access-connect-tailscale = Tailscale कनेक्ट करें
 ui-app-access-disconnect-tailscale = Tailscale डिस्कनेक्ट करें
