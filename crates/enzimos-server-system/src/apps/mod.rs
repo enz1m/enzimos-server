@@ -1283,6 +1283,12 @@ fn place(
 
 fn taken_ports(apps: &Apps, except: &str) -> Vec<u16> {
     let mut taken = listening();
+    // A running app listens on its own ports.
+    if let Some((own, _)) = apps.read(except) {
+        taken.retain(|port| {
+            own.web_port != Some(*port) && own.advanced.ports.iter().all(|p| p.host_port != *port)
+        });
+    }
     for (installed, app) in apps.installed() {
         if installed.id != except {
             taken.extend(installed.web_port);
