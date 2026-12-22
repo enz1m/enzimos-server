@@ -11,6 +11,8 @@
 //! share group, as Samba would make them.
 
 use std::os::fd::OwnedFd;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::time::Duration;
 
 use nix::sys::stat::Mode;
 
@@ -422,7 +424,29 @@ pub fn handle(
         }
         "mkdir" | "start-folder" | "rename" | "move" | "delete" | "commit" | "discard" => {
             let p = place(state, account, params, true)?;
-            as_caller(account, &p, || mutate(account, &p, action, params))
+            let ended = AtomicBool::new(false);
+            let run = || as_caller(account, &p, || mutate(account, &p, action, params, &ended));
+            if !matches!(action, "move" | "delete") {
+                return run();
+            }
+            // Many files can take long. Only this thread may read the grants.
+            let done = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let watcher = std::thread::Builder::new()
+                    .spawn_scoped(scope, || {
+                        while !done.load(Relaxed) {
+                            std::thread::park_timeout(Duration::from_millis(250));
+                            if !done.load(Relaxed) && !may_change(state, account, params, &p) {
+                                ended.store(true, Relaxed);
+                            }
+                        }
+                    })
+                    .map_err(io)?;
+                let result = run();
+                done.store(true, Relaxed);
+                watcher.thread().unpark();
+                result
+            })
         }
         _ => Err(refuse(
             "request-invalid",
@@ -431,7 +455,30 @@ pub fn handle(
     }
 }
 
-fn mutate(account: &str, p: &Place, action: &str, params: &Value) -> Result<Value, Refusal> {
+fn may_change(state: &StateFiles, account: &str, params: &Value, p: &Place) -> bool {
+    owner(account).is_ok()
+        && visible(state, account, params).iter().any(|s| {
+            s.name == p.share.name && s.source == p.share.source && s.level == ShareLevel::Write
+        })
+}
+
+fn unless_ended(ended: &AtomicBool) -> Result<(), Refusal> {
+    if ended.load(Relaxed) {
+        return Err(refuse(
+            "forbidden",
+            "your access to this share has ended; the remaining files weren't changed",
+        ));
+    }
+    Ok(())
+}
+
+fn mutate(
+    account: &str,
+    p: &Place,
+    action: &str,
+    params: &Value,
+    ended: &AtomicBool,
+) -> Result<Value, Refusal> {
     match action {
         "start-folder" => {
             let name = param_str(params, "name")?;
@@ -463,6 +510,7 @@ fn mutate(account: &str, p: &Place, action: &str, params: &Value) -> Result<Valu
             let target = open_beneath(&p.root, &to, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
             let paths = string_list(params, "paths")?;
             for path in &paths {
+                unless_ended(ended)?;
                 let (parent, name) = parent_and_name(path)?;
                 // A folder cannot go inside itself.
                 if to == *path || to.starts_with(&format!("{path}/")) {
@@ -482,7 +530,7 @@ fn mutate(account: &str, p: &Place, action: &str, params: &Value) -> Result<Valu
             for path in &paths {
                 let (parent, name) = parent_and_name(path)?;
                 let dir = open_beneath(&p.root, &parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-                remove(&dir, &name)?;
+                remove_tree(&dir, &name, false, ended)?;
             }
             Ok(json!({ "deleted": paths.len() }))
         }
@@ -745,9 +793,10 @@ fn rename(from: &OwnedFd, old: &str, to: &OwnedFd, new: &str) -> Result<(), Refu
 
 /// Removes a file, a link or a whole folder, never following a link.
 fn remove(dir: &OwnedFd, name: &str) -> Result<(), Refusal> {
-    remove_tree(dir, name, false)
+    remove_tree(dir, name, false, &AtomicBool::new(false))
 }
-fn remove_tree(dir: &OwnedFd, name: &str, staged: bool) -> Result<(), Refusal> {
+fn remove_tree(dir: &OwnedFd, name: &str, staged: bool, ended: &AtomicBool) -> Result<(), Refusal> {
+    unless_ended(ended)?;
     let st = stat_at(dir, name)?;
     if is_dir(&st) {
         let child = open_beneath(
@@ -767,7 +816,7 @@ fn remove_tree(dir: &OwnedFd, name: &str, staged: bool) -> Result<(), Refusal> {
                 .to_str()
                 .map_err(|_| refuse("request-invalid", "invalid file name"))?;
             if !matches!(inner, "." | "..") {
-                remove_tree(&child, inner, staged)?;
+                remove_tree(&child, inner, staged, ended)?;
             }
         }
         unlink_at(dir, name, true)?;
@@ -910,7 +959,7 @@ fn publish(
     // A writer can rename a sibling in the live directory. Clean up only
     // through the pinned private directory, never recurse via its public name.
     if result.is_err() && stat_at(&stage, "item").is_ok() {
-        remove_tree(&stage, "item", true)?;
+        remove_tree(&stage, "item", true, &AtomicBool::new(false))?;
     }
     if stat_at(dir, &temp).is_ok_and(|v| v.st_dev == st.st_dev && v.st_ino == st.st_ino) {
         unlink_at(dir, &temp, true)?;
@@ -1058,6 +1107,8 @@ mod tests {
         std::fs::write(dir.path().join("a/b/f"), "x").unwrap();
         std::os::unix::fs::symlink(outside.path(), dir.path().join("a/link")).unwrap();
         let root = open_root(dir.path().to_str().unwrap()).unwrap();
+        assert!(remove_tree(&root, "a", false, &AtomicBool::new(true)).is_err());
+        assert!(dir.path().join("a/b/f").exists());
         remove(&root, "a").unwrap();
         assert!(!dir.path().join("a").exists());
         assert!(outside.path().join("keep").exists());

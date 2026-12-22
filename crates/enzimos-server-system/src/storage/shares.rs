@@ -847,7 +847,7 @@ pub fn set_user(name: &str, password: &str) -> Result<(), Refusal> {
         if try_run("pdbedit", &["-L", "-u", name]).is_some() {
             run("user-failed", "smbpasswd", &["-x", name])?;
         }
-        return Ok(());
+        return end_sessions(name, try_run);
     }
     let mut child = Command::new("smbpasswd")
         .args(["-s", "-a", name])
@@ -873,7 +873,44 @@ pub fn set_user(name: &str, password: &str) -> Result<(), Refusal> {
     }
     // Keep the Samba database private whatever smbpasswd's defaults are.
     let _ = try_run("chmod", &["0600", "/var/lib/samba/private/passdb.tdb"]);
-    Ok(())
+    end_sessions(name, try_run)
+}
+
+/// Samba keeps a session open after its password changed. Closing only its
+/// shares would let the client open them again, so its process has to end.
+fn end_sessions(name: &str, run: impl Fn(&str, &[&str]) -> Option<String>) -> Result<(), Refusal> {
+    if run("systemctl", &["is-active", "--quiet", "smb.service"]).is_none() {
+        return Ok(());
+    }
+    for attempt in 0..100 {
+        let open = run("smbstatus", &["--json"]).and_then(|report| {
+            let report: Value = serde_json::from_str(&report).ok()?;
+            Some(
+                report["sessions"]
+                    .as_object()?
+                    .values()
+                    .filter(|s| s["username"] == name)
+                    .filter_map(|s| Some(s["server_id"]["pid"].as_str()?.to_owned()))
+                    .collect::<Vec<_>>(),
+            )
+        });
+        match open {
+            Some(open) if open.is_empty() => return Ok(()),
+            Some(open) if attempt % 10 == 0 => {
+                for process in open {
+                    run("smbcontrol", &[&process, "shutdown"]);
+                }
+            }
+            _ => {}
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(Refusal(
+        "share-config-failed",
+        format!(
+            "The password is changed, but {name}'s open connections could not be closed. Try again, or restart the server to close them"
+        ),
+    ))
 }
 
 /// Makes the system account behind a share login, with `uid` when a
@@ -1711,6 +1748,33 @@ mod tests {
         );
         assert!(!withdraw(AccessLevel::Write, &[], &open, false, true).0);
         assert_eq!(open_connections("{}"), None);
+    }
+
+    #[test]
+    fn a_new_password_ends_only_that_logins_sessions() {
+        let open = std::cell::RefCell::new(vec![("1", "anna"), ("2", "ben")]);
+        end_sessions("anna", |program, args| match (program, args) {
+            ("smbcontrol", [process, "shutdown"]) => {
+                open.borrow_mut().retain(|(pid, _)| pid != process);
+                Some(String::new())
+            }
+            ("smbstatus", _) => {
+                let sessions = open
+                    .borrow()
+                    .iter()
+                    .map(|(pid, user)| {
+                        (
+                            (*pid).to_owned(),
+                            json!({"username": user, "server_id": {"pid": pid}}),
+                        )
+                    })
+                    .collect::<serde_json::Map<_, _>>();
+                Some(json!({ "sessions": sessions }).to_string())
+            }
+            _ => Some(String::new()),
+        })
+        .unwrap();
+        assert_eq!(*open.borrow(), [("2", "ben")]);
     }
 
     #[test]
