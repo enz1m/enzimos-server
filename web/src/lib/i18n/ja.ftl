@@ -4165,3 +4165,5 @@ share-level-write = Read and write
 servers-pool-size-unknown = Size unavailable
 servers-pool-raw = { $total } raw
 error-storage-state-unavailable = スマートストレージがビジー状態です。しばらくしてからもう一度お試しください。
+error-ai-unavailable = ローカル AI サービスは現在停止しています。
+error-ai-disabled = ローカル AI はオフになっています。

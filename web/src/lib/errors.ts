@@ -15,6 +15,8 @@ const KNOWN = new Set([
   "disk-in-pool",
   "disk-pools-unknown",
   "storage-state-unavailable",
+  "ai-unavailable",
+  "ai-disabled",
 ]);
 
 /** A sentence for the person, from an API failure or anything else thrown. */

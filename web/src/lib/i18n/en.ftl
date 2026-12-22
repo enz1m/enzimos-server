@@ -4205,3 +4205,5 @@ share-level-write = Read and write
 servers-pool-size-unknown = Size unavailable
 servers-pool-raw = { $total } raw
 error-storage-state-unavailable = Smart storage is busy. Try again shortly.
+error-ai-unavailable = The Local AI service is not running right now.
+error-ai-disabled = Local AI is turned off.

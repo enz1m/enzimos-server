@@ -375,7 +375,7 @@
 
 <PageHeader title={t("local-ai-title")} description={t("local-ai-description")}>
   {#snippet actions()}
-    <Button onclick={() => (importOpen = true)}>{t("local-ai-import-gguf")}</Button>
+    <Button disabled={!data || (data.enabled && !data.available)} onclick={() => (importOpen = true)}>{t("local-ai-import-gguf")}</Button>
     <Button variant="primary" disabled={benchmarking || !benchReady} onclick={runBench}>
       {benchmarking ? t("local-ai-bench-running") : t("local-ai-bench-run")}
     </Button>
@@ -574,7 +574,7 @@
             {#if model.downloadProgress && (model.downloadProgress.status === "downloading" || model.downloadProgress.status === "verifying")}
               <Button onclick={() => cancelDownload(model.id)}>{t("cancel")}</Button>
             {:else}
-              <Button variant="primary" onclick={() => downloadModel(model.id)}>{t("local-ai-download")}</Button>
+              <Button variant="primary" disabled={data?.enabled && !data.available} onclick={() => downloadModel(model.id)}>{t("local-ai-download")}</Button>
             {/if}
           </div>
         {/snippet}

@@ -4194,3 +4194,5 @@ share-level-write = Read and write
 servers-pool-size-unknown = Size unavailable
 servers-pool-raw = { $total } raw
 error-storage-state-unavailable = Умное хранилище занято. Повторите попытку чуть позже.
+error-ai-unavailable = Служба локального ИИ сейчас не запущена.
+error-ai-disabled = Локальный ИИ выключен.

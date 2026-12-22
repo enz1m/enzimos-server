@@ -4165,3 +4165,5 @@ share-level-write = Read and write
 servers-pool-size-unknown = Size unavailable
 servers-pool-raw = { $total } raw
 error-storage-state-unavailable = 智能存储正忙，请稍后再试。
+error-ai-unavailable = 本地 AI 服务当前未运行。
+error-ai-disabled = 本地 AI 已关闭。
