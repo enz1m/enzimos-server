@@ -173,7 +173,8 @@
   );
   let planned = $state<{ op: Operation; req: Request; summary: Review }>();
   let back = $state<HTMLElement>(),
-    stack = $state<HTMLElement>();
+    stack = $state<HTMLElement>(),
+    changeFiles = $state<HTMLElement>();
   function resetFocus() {
     const button = back?.querySelector("button");
     // Orca can interrupt the live event when focus returns to Cancel.
@@ -445,6 +446,7 @@
       busy = false;
       await tick();
       resetFocus();
+      changeFiles?.scrollIntoView({ block: "nearest" });
     }
   }
   async function run() {
@@ -929,7 +931,7 @@
     {#if error}
       <p role="alert" class="danger">{error}</p>
       {#if mismatch && mismatch === people}
-        <div class="writers-links">
+        <div class="writers-links" bind:this={changeFiles}>
           <Button
             disabled={busy}
             onclick={() => {

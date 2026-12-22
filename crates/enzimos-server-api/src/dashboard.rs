@@ -1943,9 +1943,21 @@ pub fn spawn_background(state: AppState) {
     let shares_state = state.clone();
     tokio::spawn(async move {
         // Shares return as soon as the root service has checked the disks.
-        let started = tokio::time::Instant::now();
+        let mut started = tokio::time::Instant::now();
+        let mut service = None;
+        let mut next = started;
         loop {
             let state = &shares_state;
+            let now = state.system.started().await;
+            if now.is_none() || now != service {
+                started = tokio::time::Instant::now();
+                next = started;
+                service = now;
+            }
+            if tokio::time::Instant::now() < next {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            }
             crate::accounts::finish_login_removals(state).await;
             let accounts = state
                 .store
@@ -1957,20 +1969,20 @@ pub fn spawn_background(state: AppState) {
                         .collect())
                 })
                 .await;
-            if let Ok(accounts) = accounts
-                && let Err(e) = state
-                    .system
-                    .call(crate::system::Call::RefreshSmartShares { accounts })
-                    .await
-            {
-                tracing::warn!(message=%e.message,"Smart share reconciliation failed");
+            let mut done = false;
+            if let Ok(accounts) = accounts {
+                let call = crate::system::Call::RefreshSmartShares { accounts };
+                match state.system.call(call).await {
+                    Ok(_) => done = true,
+                    Err(e) => {
+                        tracing::warn!(message=%e.message,"Smart share reconciliation failed");
+                    }
+                }
             }
-            let pause = if started.elapsed() < Duration::from_secs(300) {
-                Duration::from_secs(5)
-            } else {
-                Duration::from_secs(60)
-            };
-            tokio::time::sleep(pause).await;
+            if done && started.elapsed() > Duration::from_secs(300) {
+                next = tokio::time::Instant::now() + Duration::from_secs(60);
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });
     tokio::spawn(async move {

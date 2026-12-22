@@ -1707,11 +1707,9 @@ impl Operation {
         Ok(plan)
     }
 
-    /// Refuse before anything is withdrawn when existing files don't allow
-    /// the requested people.
-    fn check_people(s: &Store, pool: &str, layout: &super::Layout, params: &Value) -> Result<()> {
-        let (folder, accounts) = super::readiness::validate(layout, params)?;
-        let home = layout
+    fn requested(s: &Store, pool: &str, layout: &super::Layout, params: &Value) -> Result<People> {
+        let (folder, users) = super::readiness::validate(layout, params)?;
+        let folder = layout
             .folders
             .iter()
             .find(|f| f.id == folder)
@@ -1720,51 +1718,37 @@ impl Operation {
             .get("editors")
             .map(|v| serde_json::from_value(v.clone()).map_err(invalid))
             .transpose()?;
-        if awaits_check(s, pool, layout, &home.area) {
+        let awaits_check = awaits_check(s, pool, layout, &folder.area);
+        if awaits_check {
             let had = |name: &str, edit: bool| {
-                home.grants
+                folder
+                    .grants
                     .iter()
                     .any(|g| g.name_at_grant == name && (!edit || g.edit == Some(true)))
             };
             // Only access that shrinks can be recorded while files are read-only.
             require(
-                accounts.values().all(|name| had(name, false))
+                users.values().all(|name| had(name, false))
                     && editors.iter().flatten().all(|name| had(name, true)),
                 AWAITS_CHECK,
             )?;
         }
-        super::audit::check_people(pool, layout, home, &accounts, editors.as_ref())
-    }
-
-    /// Reviews giving a folder with files to other people.
-    fn replacement(s: &Store, pool: &str, layout: &super::Layout, params: &Value) -> Result<Value> {
-        let (folder, accounts) = super::readiness::validate(layout, params)?;
-        let home = layout
-            .folders
-            .iter()
-            .find(|f| f.id == folder)
-            .ok_or_else(|| invalid("missing folder"))?;
-        require(!awaits_check(s, pool, layout, &home.area), AWAITS_CHECK)?;
-        require(!accounts.is_empty(), "choose people first")?;
-        let found = super::audit::entries(pool, layout, home)?;
-        super::audit::check_room(pool, layout, home, found.files)?;
         let issued = s.issued_filter()?;
-        let had: BTreeSet<_> = home
+        let had = folder
             .grants
             .iter()
-            .filter(|g| issued(&home.id, g))
-            .map(|g| (&g.account_uid, &g.name_at_grant))
+            .filter(|g| issued(&folder.id, g))
+            .map(|g| (g.account_uid.clone(), g.name_at_grant.clone()))
             .collect();
-        let now: BTreeSet<_> = accounts.iter().collect();
-        let names = |all: &BTreeSet<(&String, &String)>, but: &BTreeSet<(&String, &String)>| {
-            all.difference(but).map(|x| x.1.clone()).collect::<Vec<_>>()
-        };
-        Ok(json!({
-            "files": found.files,
-            "deletedAccounts": found.deleted,
-            "gains": names(&now, &had),
-            "loses": names(&had, &now),
-        }))
+        Ok(People {
+            pool: pool.to_owned(),
+            layout: layout.clone(),
+            folder: folder.clone(),
+            users,
+            editors,
+            had,
+            awaits_check,
+        })
     }
 
     /// Closes the folder for everybody, then rewrites its files while other
@@ -1782,30 +1766,40 @@ impl Operation {
         self.share(s, priority, &closing, folder, &BTreeMap::new())?;
         let mut s = Store::for_dispatch(self.mount.clone())?;
         let (revision, layout) = s.ready(id)?;
-        let (_, users) = super::readiness::validate(&layout, &plan["params"])?;
-        let editors: Option<BTreeSet<String>> = plan["params"]
-            .get("editors")
-            .map(|v| serde_json::from_value(v.clone()).map_err(invalid))
-            .transpose()?;
-        let home = layout
-            .folders
-            .iter()
-            .find(|f| f.id == folder)
-            .ok_or_else(|| invalid("missing folder"))?;
+        let new = Self::requested(&s, id, &layout, &plan["params"])?;
+        let home = &new.folder;
         require(!super::home_checking(id, &layout, &home.area), AWAITS_CHECK)?;
         let writers = open_home(&mut s, &revision, &home.area)?;
         drop(s);
-        let done = super::audit::replace_people(id, &layout, home, &users, editors.as_ref());
-        let priority = super::writers::priority::policy(self.kind)?;
-        let mut s = Store::for_dispatch(self.mount.clone())?;
-        let (_, layout) = s.ready(id)?;
-        let done = done.and_then(|()| Self::check_people(&s, id, &layout, &plan["params"]));
+        let done = crate::files::edits_ended(&format!("sp-{folder}")).and_then(|()| {
+            super::audit::replace_people(id, &layout, home, &new.users, new.editors.as_ref())
+        });
+        let done = done.and_then(|()| new.check());
+        let (mut s, priority) = self.take_again()?;
+        let done = done.and_then(|()| {
+            let (_, layout) = s.ready(id)?;
+            require(layout.folders.contains(home), "folder changed meanwhile")
+        });
         if done.is_err() && writers.idle() && !super::pool_checking(id) {
             super::readiness::stop_area_folders(id, &writers.area)?;
             writers.retire(&mut s)?;
         }
         done?;
         Ok((s, priority))
+    }
+
+    /// Others may hold Store for a while, but an open home has to be closed.
+    fn take_again(&self) -> Result<(Store, Option<super::writers::priority::Lease<'static>>)> {
+        let mut tries = 0;
+        loop {
+            let taken = super::writers::priority::policy(self.kind)
+                .and_then(|turn| Ok((Store::for_dispatch(self.mount.clone())?, turn)));
+            tries += 1;
+            if taken.is_ok() || tries == 10 || super::writers::cohort::stopping() {
+                return taken;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
     }
 
     fn share(
@@ -2609,12 +2603,23 @@ impl Operation {
                     s.settle_access_change(&prior)?;
                     return Err(invalid("pool changed, review the change again"));
                 }
-                match Self::check_people(&s, id, &layout, params) {
-                    Err(e) if replaces(&e, params) => {
-                        Self::replacement(&s, id, &layout, params)?;
-                        (s, priority) = self.replace_people(s, priority, plan, &folder)?;
-                    }
-                    checked => checked?,
+                let people = Self::requested(&s, id, &layout, params)?;
+                drop(s);
+                drop(priority);
+                let checked = people.check();
+                if checked.as_ref().is_err_and(|e| replaces(e, params)) {
+                    people.replacement()?;
+                } else {
+                    checked.as_ref().map_err(Clone::clone)?;
+                }
+                (s, priority) = self.take_again()?;
+                let (_, layout) = s.ready(id)?;
+                require(
+                    layout.folders.contains(&people.folder),
+                    "folder changed, review the change again",
+                )?;
+                if checked.is_err() {
+                    (s, priority) = self.replace_people(s, priority, plan, &folder)?;
                 }
                 return self.share(s, priority, plan, &folder, &accounts);
             }
@@ -5698,6 +5703,50 @@ fn replaces(refused: &crate::operation::Refusal, params: &Value) -> bool {
     refused.0 == super::audit::OTHER_PEOPLE && params["replaceAccess"] == true
 }
 
+/// The people asked for, and what comparing them with the files needs. Many
+/// files take long to look through, so Store isn't held meanwhile.
+struct People {
+    pool: String,
+    layout: super::Layout,
+    folder: super::Folder,
+    users: BTreeMap<String, String>,
+    editors: Option<BTreeSet<String>>,
+    had: BTreeSet<(String, String)>,
+    awaits_check: bool,
+}
+
+impl People {
+    /// Refuse before anything is withdrawn when existing files don't allow
+    /// the requested people.
+    fn check(&self) -> Result<()> {
+        super::audit::check_people(
+            &self.pool,
+            &self.layout,
+            &self.folder,
+            &self.users,
+            self.editors.as_ref(),
+        )
+    }
+
+    /// Reviews giving a folder with files to other people.
+    fn replacement(&self) -> Result<Value> {
+        require(!self.awaits_check, AWAITS_CHECK)?;
+        require(!self.users.is_empty(), "choose people first")?;
+        let found = super::audit::entries(&self.pool, &self.layout, &self.folder)?;
+        super::audit::check_room(&self.pool, &self.layout, &self.folder, found.files)?;
+        let now = self.users.clone().into_iter().collect();
+        let names = |all: &BTreeSet<(String, String)>, but: &BTreeSet<(String, String)>| {
+            all.difference(but).map(|x| x.1.clone()).collect::<Vec<_>>()
+        };
+        Ok(json!({
+            "files": found.files,
+            "deletedAccounts": found.deleted,
+            "gains": names(&now, &self.had),
+            "loses": names(&self.had, &now),
+        }))
+    }
+}
+
 const AWAITS_CHECK: &str =
     "This folder is read-only until its disk check has passed. Try again after that.";
 
@@ -5742,9 +5791,12 @@ impl Provider for Operation {
         let mut plan = self.review(&s, params)?;
         if self.kind == "smart-folder-share" {
             let layout = serde_json::from_value(plan["layout"].clone()).map_err(invalid)?;
-            match Self::check_people(&s, pool(params)?, &layout, params) {
+            let people = Self::requested(&s, pool(params)?, &layout, params)?;
+            drop(s);
+            drop(priority);
+            match people.check() {
                 Err(e) if replaces(&e, params) => {
-                    plan["replacement"] = Self::replacement(&s, pool(params)?, &layout, params)?;
+                    plan["replacement"] = people.replacement()?;
                 }
                 checked => checked?,
             }

@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +24,70 @@ pub(super) struct Scan {
     at: i64,
     folders: BTreeMap<String, Counts>,
 }
+/// A look through a folder's files without Store, so that edits go on. It
+/// keeps the home's mount busy and gives way when that has to go.
+pub(super) struct Reading(Arc<(String, AtomicBool)>);
+
+static READING: Mutex<Vec<Arc<(String, AtomicBool)>>> = Mutex::new(Vec::new());
+
+impl Reading {
+    pub(super) fn begin(pool: &str, layout: &Layout, folder: &super::Folder) -> Result<Self> {
+        let home = home_path(pool, Some(layout), folder);
+        let reading = Arc::new((home, AtomicBool::new(false)));
+        READING.lock().map_err(unavailable)?.push(reading.clone());
+        Ok(Self(reading))
+    }
+
+    fn going(&self) -> Result<()> {
+        require(
+            !self.0.1.load(Relaxed) && !super::writers::cohort::stopping(),
+            super::BUSY,
+        )
+    }
+
+    /// The caller is about to unmount `path`.
+    pub(super) fn end(path: &str) {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(20) {
+            let all = READING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let mut here = all.iter().filter(|r| r.0 == path).peekable();
+            if here.peek().is_none() {
+                return;
+            }
+            here.for_each(|r| r.1.store(true, Relaxed));
+            drop(all);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        READING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|r| !Arc::ptr_eq(r, &self.0));
+    }
+}
+
+#[test]
+fn an_unmount_ends_the_look_through_the_same_home_only() {
+    let reading = |home: &str| {
+        let reading = Arc::new((home.to_owned(), AtomicBool::new(false)));
+        READING.lock().unwrap().push(reading.clone());
+        Reading(reading)
+    };
+    let (here, other) = (reading("/home-a"), reading("/home-b"));
+    let looking = std::thread::spawn(move || {
+        while here.going().is_ok() {
+            std::thread::yield_now();
+        }
+    });
+    Reading::end("/home-a");
+    looking.join().unwrap();
+    assert!(other.going().is_ok());
+}
+
 fn walk(
     file: &File,
     depth: u32,
@@ -52,14 +118,17 @@ fn walk(
                 matches!(e.file_type(), FileType::RegularFile | FileType::Directory),
                 "special file in folder",
             )?;
-            let fd = fs::openat2(
+            let fd = match fs::openat2(
                 file,
                 n,
                 OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
                 Mode::empty(),
                 ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
-            )
-            .map_err(unavailable)?;
+            ) {
+                // Deleted or renamed meanwhile.
+                Err(rustix::io::Errno::NOENT) => continue,
+                fd => fd.map_err(unavailable)?,
+            };
             walk(&File::from(fd), depth + 1, seen, visit)?;
         }
     }
@@ -73,17 +142,7 @@ pub(super) fn root_in_layout(
     layout: Option<&super::Layout>,
     f: &super::Folder,
 ) -> Result<File> {
-    let path = if let Some(ps) =
-        layout.and_then(|l| l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area))
-    {
-        super::parity::mount_path(pool, &ps.home_id)
-    } else if let Some(fm) =
-        layout.and_then(|l| l.fast_mirrors.iter().find(|fm| fm.fs_uuid == f.area))
-    {
-        super::ssd_tier::fast_mirror_mount_path(pool, &fm.home_id)
-    } else {
-        super::activation::path(pool, &f.area)
-    };
+    let path = home_path(pool, layout, f);
     require(
         super::linux::mounted(&path, &f.area, 5)?,
         "area unavailable for scan",
@@ -101,6 +160,17 @@ pub(super) fn root_in_layout(
         )
         .map_err(unavailable)?,
     ))
+}
+fn home_path(pool: &str, layout: Option<&Layout>, f: &super::Folder) -> String {
+    if let Some(ps) = layout.and_then(|l| l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area)) {
+        super::parity::mount_path(pool, &ps.home_id)
+    } else if let Some(fm) =
+        layout.and_then(|l| l.fast_mirrors.iter().find(|fm| fm.fs_uuid == f.area))
+    {
+        super::ssd_tier::fast_mirror_mount_path(pool, &fm.home_id)
+    } else {
+        super::activation::path(pool, &f.area)
+    }
 }
 fn inspect(file: &File) -> Result<Counts> {
     let mut counts = Counts::default();
@@ -393,10 +463,12 @@ pub(super) struct Entries {
 /// Only for folders whose files all came from sharing. An app or another
 /// system may rely on the owners and modes of its own files.
 pub(super) fn entries(pool: &str, layout: &Layout, folder: &super::Folder) -> Result<Entries> {
+    let reading = Reading::begin(pool, layout, folder)?;
     let dir = root_in_layout(pool, Some(layout), folder)?;
     let mut files = 0;
     let mut uids = BTreeSet::new();
     walk(&dir, 0, &mut BTreeSet::new(), &mut |file, m| {
+        reading.going()?;
         if m.uid() != 0 && !(FIRST_UID..30000).contains(&m.uid()) {
             return Err(crate::operation::Refusal(
                 "smart-folder-foreign",
@@ -538,8 +610,16 @@ pub(super) fn check_people(
     editors: Option<&BTreeSet<String>>,
 ) -> Result<()> {
     let Some(editors) = editors else {
-        return check_readers(pool, layout, folder, users);
+        let ids = share_uids(users)?;
+        let reading = Reading::begin(pool, layout, folder)?;
+        read_all(pool, layout, folder, &ids, || reading.going())?;
+        READABLE
+            .lock()
+            .map_err(unavailable)?
+            .insert(folder.id.clone(), ids);
+        return Ok(());
     };
+    let reading = Reading::begin(pool, layout, folder)?;
     let dir = root_in_layout(pool, Some(layout), folder)?;
     require(
         dir.metadata().map_err(unavailable)?.uid() == 0,
@@ -554,7 +634,10 @@ pub(super) fn check_people(
         return Ok(());
     }
     add_deleted(&dir, &mut roles)?;
-    matches_roles(&dir, &roles)
+    walk(&dir, 0, &mut BTreeSet::new(), &mut |fd, meta| {
+        reading.going()?;
+        entry_matches(fd, meta, &roles)
+    })
 }
 
 /// Access to an empty folder's root, which a change of editors rewrites.
@@ -624,12 +707,6 @@ pub(super) fn restore_root_access(
 
 // Never rewrite ACLs or masks on existing files. Every pinned inode must
 // have the exact managed inheritance and a known owner.
-fn matches_roles(dir: &File, roles: &BTreeMap<u32, bool>) -> Result<()> {
-    walk(dir, 0, &mut BTreeSet::new(), &mut |fd, meta| {
-        entry_matches(fd, meta, roles)
-    })
-}
-
 fn entry_matches(fd: &File, meta: &std::fs::Metadata, roles: &BTreeMap<u32, bool>) -> Result<()> {
     let expected = managed_acl(roles, meta.is_dir());
     let mut actual = vec![0u8; expected.len()];
@@ -746,22 +823,46 @@ fn readable(uid: u32, owner: u32, mode: u32, directory: bool, acl: Option<&[u8]>
         .is_some_and(|(entry, mask)| has(entry & mask))
 }
 
+/// People who could read every file of a folder when this was last checked
+/// without Store. Sharing the folder with them needs no second look.
+static READABLE: Mutex<BTreeMap<String, BTreeSet<u32>>> = Mutex::new(BTreeMap::new());
+
+fn share_uids(users: &BTreeMap<String, String>) -> Result<BTreeSet<u32>> {
+    users.values().map(|name| share_uid(name)).collect()
+}
+
 pub(super) fn check_readers(
     pool: &str,
     layout: &super::Layout,
     folder: &super::Folder,
     users: &BTreeMap<String, String>,
 ) -> Result<()> {
-    if users.is_empty() {
+    let ids = share_uids(users)?;
+    let checked = READABLE.lock().map_err(unavailable)?;
+    if checked
+        .get(&folder.id)
+        .is_some_and(|all| ids.is_subset(all))
+    {
         return Ok(());
     }
-    let ids = users
-        .values()
-        .map(|name| share_uid(name))
-        .collect::<Result<Vec<_>>>()?;
+    drop(checked);
+    read_all(pool, layout, folder, &ids, || Ok(()))
+}
+
+fn read_all(
+    pool: &str,
+    layout: &super::Layout,
+    folder: &super::Folder,
+    ids: &BTreeSet<u32>,
+    going: impl Fn() -> Result<()>,
+) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
     let dir = root_in_layout(pool, Some(layout), folder)?;
     let mut buf = vec![0u8; 65536];
     walk(&dir, 0, &mut BTreeSet::new(), &mut |fd, m| {
+        going()?;
         let acl = match fs::fgetxattr(fd, "system.posix_acl_access", &mut buf[..]) {
             Ok(n) => Some(&buf[..n]),
             Err(rustix::io::Errno::NODATA) => None,

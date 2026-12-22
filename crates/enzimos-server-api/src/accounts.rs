@@ -55,12 +55,18 @@ pub async fn ensure_share_login(state: &AppState, name: &str) {
 }
 
 /// Held while the login of a deleted account goes, so that a new account of
-/// the same name cannot lose its own.
+/// the same name cannot lose its own. The root service finishes a removal
+/// even when nobody waits for it, so it runs in a task of its own.
 static LOGIN_REMOVAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Removes the share logins of deleted accounts. One that stays would keep
 /// its access, so a failed removal is repeated until it succeeds.
 pub async fn finish_login_removals(state: &AppState) {
+    let state = state.clone();
+    let _ = tokio::spawn(async move { remove_logins(&state).await }).await;
+}
+
+async fn remove_logins(state: &AppState) {
     let _held = LOGIN_REMOVAL.lock().await;
     let Ok(names) = state.store.run(|conn| store::login_removals(conn)).await else {
         return;
@@ -303,8 +309,30 @@ async fn create(
     check_new_name(&req.name)?;
     password::check_new(&req.password)?;
     let hash = state.hasher.hash(req.password).await?;
-    let lookup = req.name.clone();
-    let removal = LOGIN_REMOVAL.lock().await;
+    let (task, name, role) = (state.clone(), req.name.clone(), req.role);
+    let row = tokio::spawn(async move { insert(&task, name, role, hash).await })
+        .await
+        .map_err(Error::internal)??;
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "account-create",
+        client,
+        "ok",
+    )
+    .await;
+    ensure_share_login(&state, &req.name).await;
+    Ok((StatusCode::CREATED, Json(account_view(&row))))
+}
+
+async fn insert(
+    state: &AppState,
+    name: String,
+    role: Role,
+    hash: String,
+) -> Result<store::AccountRow> {
+    let _held = LOGIN_REMOVAL.lock().await;
+    let lookup = name.clone();
     let taken = state
         .store
         .run(move |conn| Ok(store::account_by_name(conn, &lookup)?.is_some()))
@@ -313,13 +341,11 @@ async fn create(
     if !taken {
         state
             .system
-            .call(Call::RemoveShareUser {
-                name: req.name.clone(),
-            })
+            .call(Call::RemoveShareUser { name: name.clone() })
             .await
             .map_err(|e| {
                 tracing::warn!(
-                    name = req.name,
+                    name,
                     code = e.code,
                     message = e.message,
                     "old share login not removed"
@@ -327,8 +353,8 @@ async fn create(
                 Error::new(StatusCode::CONFLICT, "old-login", e.message)
             })?;
     }
-    let (name, role, now) = (req.name.clone(), req.role, state.now());
-    let row = state
+    let now = state.now();
+    state
         .store
         .run(move |conn| {
             if store::account_by_name(conn, &name)?.is_some() {
@@ -345,18 +371,7 @@ async fn create(
                 "name-taken",
                 "An account with this name already exists.",
             )
-        })?;
-    drop(removal);
-    audit(
-        &state,
-        Some(signed_in.account.name),
-        "account-create",
-        client,
-        "ok",
-    )
-    .await;
-    ensure_share_login(&state, &req.name).await;
-    Ok((StatusCode::CREATED, Json(account_view(&row))))
+        })
 }
 
 /// What keeps working after a password reset: paired devices and API keys.

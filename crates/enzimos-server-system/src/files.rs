@@ -10,7 +10,9 @@
 //! leads outside it. New files and folders belong to the account and the
 //! share group, as Samba would make them.
 
+use std::collections::BTreeMap;
 use std::os::fd::OwnedFd;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
@@ -214,6 +216,49 @@ fn unlink_at(dir: &OwnedFd, name: &str, folder: bool) -> Result<(), Refusal> {
         UnlinkatFlags::NoRemoveDir
     };
     nix::unistd::unlinkat(dir, name, flag).map_err(errno)
+}
+
+/// Requests that change files, by share. Taken before the access is looked
+/// up, so once a share is closed only those already counted still run.
+struct Editing(String);
+
+static EDITING: Mutex<BTreeMap<String, u32>> = Mutex::new(BTreeMap::new());
+
+impl Editing {
+    fn begin(params: &Value) -> Result<Self, Refusal> {
+        let share = param_str(params, "share")?.to_owned();
+        *editing().entry(share.clone()).or_default() += 1;
+        Ok(Self(share))
+    }
+}
+
+impl Drop for Editing {
+    fn drop(&mut self) {
+        let mut all = editing();
+        if let Some(n) = all.get_mut(&self.0).filter(|n| **n > 1) {
+            *n -= 1;
+        } else {
+            all.remove(&self.0);
+        }
+    }
+}
+
+fn editing() -> std::sync::MutexGuard<'static, BTreeMap<String, u32>> {
+    EDITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Waits for the changes still running in a share that was closed.
+pub(crate) fn edits_ended(share: &str) -> Result<(), Refusal> {
+    for _ in 0..300 {
+        if !editing().contains_key(share) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(refuse(
+        "unavailable",
+        "Files in this folder are still being changed. Try again shortly.",
+    ))
 }
 
 /// One request, resolved: the share and the folder or file it names.
@@ -428,6 +473,7 @@ pub fn handle(
             restores::start(state, account, params, live, from, paths, background)
         }
         "mkdir" | "start-folder" | "rename" | "move" | "delete" | "commit" | "discard" => {
+            let _editing = Editing::begin(params)?;
             let p = place(state, account, params, true)?;
             let ended = AtomicBool::new(false);
             let run = || as_caller(account, &p, || mutate(account, &p, action, params, &ended));
@@ -660,6 +706,7 @@ pub fn open(
             ))
         }
         "upload" => {
+            let _editing = Editing::begin(params)?;
             let p = place(state, account, params, true)?;
             as_caller(account, &p, || {
                 let dir = open_beneath(&p.root, &p.path, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;

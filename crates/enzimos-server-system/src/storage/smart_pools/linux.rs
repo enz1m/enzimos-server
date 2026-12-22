@@ -12,6 +12,9 @@ pub(super) fn command(program: &str, args: &[&str]) -> Result<String> {
     if let Some(output) = fixture::invoke(program, args) {
         return Ok(output);
     }
+    if let ("umount", Some(path)) = (program, args.last()) {
+        super::audit::Reading::end(path);
+    }
     run("smart-provider-failed", program, args)
 }
 pub(super) fn lvm(program: &str, args: &[&str]) -> Result<String> {

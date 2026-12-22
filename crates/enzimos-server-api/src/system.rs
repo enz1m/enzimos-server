@@ -141,6 +141,11 @@ pub type OpenedFuture<'a> = std::pin::Pin<
 pub trait SystemClient: Send + Sync {
     fn call(&self, call: Call) -> QueryFuture<'_>;
 
+    /// Changes whenever the root service starts again.
+    fn started(&self) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>> {
+        Box::pin(async { Some(String::new()) })
+    }
+
     /// Opens a file for `account` (`read`, or `upload` into a folder).
     fn open_file<'a>(&'a self, account: &'a str, mode: &'a str, params: Value) -> OpenedFuture<'a> {
         let _ = (account, mode, params);
@@ -381,6 +386,18 @@ fn bus_error(e: zbus::Error) -> Error {
 }
 
 impl SystemClient for BusSystem {
+    fn started(&self) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>> {
+        Box::pin(async move {
+            let bus = zbus::fdo::DBusProxy::new(self.connection.get()?)
+                .await
+                .ok()?;
+            let name =
+                <enzimos_server_system::ServerSystemProxy as zbus::proxy::Defaults>::DESTINATION
+                    .clone()?;
+            Some(bus.get_name_owner(name).await.ok()?.to_string())
+        })
+    }
+
     fn call(&self, call: Call) -> QueryFuture<'_> {
         Box::pin(async move {
             let connection = self
