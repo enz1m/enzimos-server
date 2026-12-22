@@ -24,7 +24,7 @@ pub enum Eligibility {
 /// What a disk holds, in a few words.
 pub fn describe(role: &DiskRole) -> String {
     match role {
-        DiskRole::Empty => "nothing".into(),
+        DiskRole::Empty => "empty".into(),
         DiskRole::System => "the running installer".into(),
         DiskRole::Pool { pool } => format!("the enzimOS Server pool “{pool}”"),
         DiskRole::ZfsMember { pool, .. } => {

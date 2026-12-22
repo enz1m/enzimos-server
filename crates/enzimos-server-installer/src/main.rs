@@ -13,7 +13,7 @@
 
 mod plan;
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
@@ -859,6 +859,9 @@ fn main() -> ExitCode {
         Err(message) => {
             say(&format!("\n{message}"));
             say(&format!("The installer's log is {LOG}."));
+            if std::io::stdin().is_terminal() {
+                say("To start again, run enzimos-server-installer.");
+            }
             ExitCode::FAILURE
         }
     }
