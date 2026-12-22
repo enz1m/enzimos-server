@@ -1001,6 +1001,10 @@ async fn account_controls_are_scoped_and_role_changes_end_sessions() {
     assert_eq!(s.post(role, promote, &admin).await.status, 204);
     assert_eq!(s.get("/session", &first).await.status, 401);
     let elevated = signed_in(&s.login("ben", PASSWORD).await);
+    for scope in ["read", "admin"] {
+        let key = json!({"label":scope,"scope":scope,"days":7});
+        assert_eq!(s.post("/keys", key, &elevated).await.status, 200);
+    }
     assert_eq!(s.get(list, &elevated).await.status, 200);
     assert_eq!(
         s.post(
@@ -1013,6 +1017,8 @@ async fn account_controls_are_scoped_and_role_changes_end_sessions() {
         204
     );
     assert_eq!(s.get("/session", &elevated).await.status, 401);
+    let left = s.get("/accounts/ben/access", &admin).await.json;
+    assert_eq!(left["keys"], json!(["read"]));
 }
 
 /// Reads a response to its end, or to the point where it is cut off.

@@ -567,6 +567,13 @@ async fn change_role(
                     "the server needs an administrator",
                 ));
             }
+            if change.role == Role::Member {
+                // They would work again if the account were promoted later.
+                tx.execute(
+                    "DELETE FROM api_keys WHERE owner = ?1 AND scope = 'admin'",
+                    [target.id],
+                )?;
+            }
             let deleted = store::delete_other_sessions(&tx, target.id, &[0; 32])?;
             tx.commit()?;
             Ok(deleted)
