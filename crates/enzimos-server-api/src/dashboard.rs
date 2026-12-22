@@ -506,6 +506,90 @@ fn health_name(health: DiskHealth) -> &'static str {
     }
 }
 
+fn pool_space_percent(used_bytes: u64, size_bytes: u64) -> u64 {
+    if size_bytes == 0 {
+        0
+    } else {
+        ((u128::from(used_bytes) * 100) / u128::from(size_bytes)).min(100) as u64
+    }
+}
+
+/// The fullness level (0, 85 or 95) to record next, and the level to announce.
+/// A level holds until usage is five points below it, so a pool that hovers
+/// around a limit is announced once.
+fn pool_space_transition(previous: u8, used_bytes: u64, size_bytes: u64) -> (u8, Option<u8>) {
+    let at_least = |level: u8| {
+        size_bytes > 0
+            && u128::from(used_bytes) * 100 >= u128::from(size_bytes) * u128::from(level)
+    };
+    let next = [95, 85]
+        .into_iter()
+        .find(|level| at_least(if previous >= *level { level - 5 } else { *level }))
+        .unwrap_or(0);
+    (next, (next > previous).then_some(next))
+}
+
+async fn check_pool_space(
+    state: &AppState,
+    name: &str,
+    used_bytes: u64,
+    size_bytes: u64,
+    largest_folder: Option<&str>,
+) -> Result<()> {
+    if size_bytes == 0 {
+        return Ok(());
+    }
+    let setting_key = format!("pool_space_level:{name}");
+    let lookup = setting_key.clone();
+    let prev: u8 = state
+        .store
+        .run(move |conn| store::setting(conn, &lookup))
+        .await?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let (next, notify) = pool_space_transition(prev, used_bytes, size_bytes);
+    if next != prev {
+        let k = setting_key.clone();
+        let val = next.to_string();
+        state
+            .store
+            .run(move |conn| store::set_setting(conn, &k, Some(&val)))
+            .await?;
+    }
+    let pct = pool_space_percent(used_bytes, size_bytes);
+    let cond_key = format!("pool-space:{name}");
+    if let Some(level) = notify {
+        let (notif_level, title) = if level >= 95 {
+            (
+                NotificationLevel::Error,
+                format!("Pool {name} is almost full ({pct}%)"),
+            )
+        } else {
+            (
+                NotificationLevel::Warning,
+                format!("Pool {name} is running low on space ({pct}%)"),
+            )
+        };
+        let folder_hint = largest_folder
+            .map(|f| format!(" Largest folder: {f}."))
+            .unwrap_or_default();
+        let body = format!(
+            "Pool {name} is {pct}% full.{folder_hint} Delete unused files or add space to avoid failed writes."
+        );
+        condition(state, "pools", &cond_key, notif_level, title, body).await?;
+    } else if next == 0 && prev > 0 {
+        resolve_condition(
+            state,
+            "pools",
+            &cond_key,
+            format!("Pool {name} has free space again"),
+            format!("Pool {name} is now {pct}% full."),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// `ok`, `warning` or `critical` for a temperature against the limits
 /// (`hddWarning`, `hddCritical`, `ssdWarning`, `ssdCritical`).
 pub fn temperature_level(
@@ -1243,6 +1327,47 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
     }
 
     let storage_overview = state.system.query("storage").await.ok();
+    if let Some(pools) = storage_overview
+        .as_ref()
+        .and_then(|v| v["pools"].as_array())
+    {
+        for pool in pools {
+            let Some(name) = pool["name"].as_str() else {
+                continue;
+            };
+            let size = pool["sizeBytes"].as_u64().unwrap_or(0);
+            let used = pool["usedBytes"].as_u64().unwrap_or(0);
+            let largest = pool["datasets"]
+                .as_array()
+                .and_then(|ds| {
+                    ds.iter()
+                        .filter_map(|d| {
+                            let n = d["name"].as_str()?;
+                            let u = d["usedBytes"].as_u64().unwrap_or(0);
+                            (u > 0).then(|| (u, n.split('/').last().unwrap_or(n)))
+                        })
+                        .max_by_key(|(u, _)| *u)
+                        .map(|(_, n)| n)
+                });
+            check_pool_space(state, name, used, size, largest).await?;
+        }
+    }
+    if let Some(smart_pools) = inventory
+        .as_ref()
+        .and_then(|v| v["pools"].as_array())
+    {
+        for pool in smart_pools {
+            let name = pool["inventory"]["name"]
+                .as_str()
+                .or_else(|| pool["pool"].as_str());
+            let Some(name) = name else {
+                continue;
+            };
+            let size = pool["space"]["sizeBytes"].as_u64().unwrap_or(0);
+            let used = pool["space"]["usedBytes"].as_u64().unwrap_or(0);
+            check_pool_space(state, name, used, size, None).await?;
+        }
+    }
     let (pool_member_ids, pools_known) = pool_disks(inventory.as_ref(), storage_overview.as_ref());
 
     let mut present_ids = std::collections::HashSet::with_capacity(disks.len());
@@ -2292,5 +2417,19 @@ mod unclean_shutdown_tests {
         assert!(!unclean_shutdown(None, "new"));
         assert!(!unclean_shutdown(Some("new"), "new"));
         assert!(unclean_shutdown(Some("old"), "new"));
+    }
+
+    #[test]
+    fn pool_space_notifies_once_per_level_and_rearms_after_drop() {
+        use super::pool_space_transition;
+        let size = 1000;
+        assert_eq!(pool_space_transition(0, 849, size), (0, None));
+        assert_eq!(pool_space_transition(0, 850, size), (85, Some(85)));
+        assert_eq!(pool_space_transition(85, 840, size), (85, None));
+        assert_eq!(pool_space_transition(85, 950, size), (95, Some(95)));
+        assert_eq!(pool_space_transition(95, 900, size), (95, None));
+        assert_eq!(pool_space_transition(95, 890, size), (85, None));
+        assert_eq!(pool_space_transition(85, 790, size), (0, None));
+        assert_eq!(pool_space_transition(0, 960, size), (95, Some(95)));
     }
 }
