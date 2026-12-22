@@ -837,13 +837,24 @@ async fn forward(
 
 /// The models the inference service has, by id.
 pub async fn models(state: &AppState) -> Vec<String> {
-    answered_models(state).await.unwrap_or_default()
+    answered_models(state)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|model| model.id)
+        .collect()
+}
+
+struct LiveModel {
+    id: String,
+    /// How many answers the service runs at once with this model.
+    parallel: Option<u32>,
 }
 
 /// The service's models, or `None` when it does not answer. systemd holds the
 /// socket open while the service is stopped or broken, so only an answer
 /// counts. The connection that starts the service can close before it listens.
-async fn answered_models(state: &AppState) -> Option<Vec<String>> {
+async fn answered_models(state: &AppState) -> Option<Vec<LiveModel>> {
     let socket = state.ai.socket.as_deref()?;
     for attempt in 0..5 {
         if attempt > 0 {
@@ -865,7 +876,12 @@ async fn answered_models(state: &AppState) -> Option<Vec<String>> {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|m| m["id"].as_str().map(str::to_owned))
+                .filter_map(|m| {
+                    Some(LiveModel {
+                        id: m["id"].as_str()?.to_owned(),
+                        parallel: m["parallel"].as_u64().and_then(|n| n.try_into().ok()),
+                    })
+                })
                 .collect(),
         );
     }
@@ -917,7 +933,11 @@ async fn status(State(state): State<AppState>, _admin: Admin) -> Json<AiStatus> 
     };
     Json(AiStatus {
         available: live.is_some(),
-        models: live.unwrap_or_default(),
+        models: live
+            .unwrap_or_default()
+            .into_iter()
+            .map(|model| model.id)
+            .collect(),
     })
 }
 
@@ -944,7 +964,7 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
     let mut model_entries = Vec::new();
 
     for spec in CATALOGUE {
-        let installed = live_models.iter().any(|m| m == spec.id)
+        let installed = live_models.iter().any(|m| m.id == spec.id)
             || cfg.installed_catalogue.contains_key(spec.id);
         let override_str = cfg
             .model_backends
@@ -1135,6 +1155,10 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
         },
         vram_safe_max_mib: vram_safe_max,
         max_concurrent: cfg.max_concurrent.clamp(1, 8),
+        parallel_answers: live_models
+            .iter()
+            .find(|m| Some(&m.id) == default_model.as_ref())
+            .and_then(|m| m.parallel),
         idle_unload_seconds: cfg.idle_unload_seconds.min(3600),
     };
 

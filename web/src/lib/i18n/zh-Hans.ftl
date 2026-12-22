@@ -4051,6 +4051,7 @@ local-ai-ram-cap = 内存上限（MiB，安全上限 { $max }）
 local-ai-vram-cap = 显存上限（MiB，安全上限 { $max }）
 local-ai-max-concurrent = 最大并发请求数
 local-ai-max-concurrent-hint = 超出此限制的请求将按设备公平排队。
+local-ai-max-concurrent-lowered = 为保证每个请求有足够的上下文，默认模型一次处理 { $count } 个请求，其余请求排队等候。
 local-ai-idle-unload = 空闲卸载超时
 local-ai-idle-unload-hint = 空闲一段时间后自动从内存中卸载模型。
 local-ai-idle-never = 永不卸载

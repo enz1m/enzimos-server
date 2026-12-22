@@ -4080,6 +4080,7 @@ local-ai-ram-cap = Лимит ОЗУ в МиБ (безопасный макс. {
 local-ai-vram-cap = Лимит VRAM в МиБ (безопасный макс. { $max })
 local-ai-max-concurrent = Макс. одновременных запросов
 local-ai-max-concurrent-hint = Запросы сверх лимита честно распределяются в очереди по устройствам.
+local-ai-max-concurrent-lowered = Модель по умолчанию обрабатывает одновременно запросов: { $count }, чтобы каждому хватало контекста. Остальные ждут.
 local-ai-idle-unload = Выгрузка при простое
 local-ai-idle-unload-hint = Выгружать модели из памяти после периода бездействия.
 local-ai-idle-never = Не выгружать

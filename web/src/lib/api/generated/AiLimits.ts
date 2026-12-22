@@ -7,4 +7,8 @@ export type AiLimits = { enabled: boolean,
 /**
  * `auto`, `cuda`, `rocm`, `sycl`, `vulkan`, or `cpu`.
  */
-backendOverride: string, ramCapMib: number, ramSafeMaxMib: number, vramCapMib: number, vramSafeMaxMib: number, maxConcurrent: number, idleUnloadSeconds: number, };
+backendOverride: string, ramCapMib: number, ramSafeMaxMib: number, vramCapMib: number, vramSafeMaxMib: number, maxConcurrent: number, 
+/**
+ * Answers the default model really runs at once; fewer when its context is small.
+ */
+parallelAnswers: number | null, idleUnloadSeconds: number, };

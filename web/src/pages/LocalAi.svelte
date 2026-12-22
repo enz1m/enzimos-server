@@ -130,6 +130,11 @@
     { value: "1800", label: t("local-ai-idle-30m") },
   ]);
 
+  const parallelAnswers = $derived.by(() => {
+    const limits = data?.limits;
+    const used = limits?.parallelAnswers;
+    return used && used < limits.maxConcurrent && maxConcurrent === String(limits.maxConcurrent) ? used : null;
+  });
   const concurrencyOptions = [1, 2, 3, 4, 6, 8].map((n) => ({ value: String(n), label: String(n) }));
 
   function fmtMib(mib: number): string {
@@ -668,7 +673,13 @@
       {/if}
     </div>
 
-    <Row icon="layers" title={t("local-ai-max-concurrent")} subtitle={t("local-ai-max-concurrent-hint")}>
+    <Row
+      icon="layers"
+      title={t("local-ai-max-concurrent")}
+      subtitle={parallelAnswers
+        ? t("local-ai-max-concurrent-lowered", { count: parallelAnswers })
+        : t("local-ai-max-concurrent-hint")}
+    >
       {#snippet trailing()}
         <Select bind:value={maxConcurrent} options={concurrencyOptions} label={t("local-ai-max-concurrent")} />
       {/snippet}

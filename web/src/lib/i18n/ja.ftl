@@ -4051,6 +4051,7 @@ local-ai-ram-cap = RAM 上限 (MiB、安全上限 { $max })
 local-ai-vram-cap = VRAM 上限 (MiB、安全上限 { $max })
 local-ai-max-concurrent = 最大同時リクエスト数
 local-ai-max-concurrent-hint = 上限を超えるリクエストはデバイスごとに公平にキューイングされます。
+local-ai-max-concurrent-lowered = 各リクエストに十分なコンテキストを確保するため、既定のモデルは一度に { $count } 件ずつ処理します。残りは待機します。
 local-ai-idle-unload = アイドル時のアンロード時間
 local-ai-idle-unload-hint = 非アクティブ状態が続いた後にモデルをメモリから解放します。
 local-ai-idle-never = アンロードしない

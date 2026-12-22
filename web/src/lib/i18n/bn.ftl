@@ -4054,6 +4054,7 @@ local-ai-ram-cap = RAM সীমা MiB-এ (নিরাপদ সর্বো�
 local-ai-vram-cap = VRAM সীমা MiB-এ (নিরাপদ সর্বোচ্চ { $max })
 local-ai-max-concurrent = সর্বোচ্চ সমান্তরাল অনুরোধ
 local-ai-max-concurrent-hint = এই সীমার অতিরিক্ত অনুরোধ প্রতিটি ডিভাইস অনুযায়ী ন্যায্যভাবে সারিবদ্ধ হয়।
+local-ai-max-concurrent-lowered = প্রতিটির জন্য যথেষ্ট কনটেক্সট রাখতে ডিফল্ট মডেল একসঙ্গে { $count }টি অনুরোধের উত্তর দেয়। বাকিগুলি অপেক্ষা করে।
 local-ai-idle-unload = নিষ্ক্রিয় আনলোড সময়সীমা
 local-ai-idle-unload-hint = নিষ্ক্রিয়তার পর মেমরি থেকে মডেল আনলোড করুন।
 local-ai-idle-never = কখনো আনলোড নয়

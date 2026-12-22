@@ -4098,6 +4098,7 @@ local-ai-ram-cap = RAM cap in MiB (safe max { $max })
 local-ai-vram-cap = VRAM cap in MiB (safe max { $max })
 local-ai-max-concurrent = Max concurrent requests
 local-ai-max-concurrent-hint = Requests beyond this limit queue fairly per device.
+local-ai-max-concurrent-lowered = The default model answers { $count } at a time to keep enough context for each. The rest wait.
 local-ai-idle-unload = Idle unload timeout
 local-ai-idle-unload-hint = Unload models from memory after inactivity.
 local-ai-idle-never = Never unload

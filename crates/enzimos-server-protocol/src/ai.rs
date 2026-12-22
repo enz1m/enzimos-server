@@ -181,6 +181,8 @@ pub struct AiLimits {
     #[ts(type = "number")]
     pub vram_safe_max_mib: u64,
     pub max_concurrent: u32,
+    /// Answers the default model really runs at once; fewer when its context is small.
+    pub parallel_answers: Option<u32>,
     #[ts(type = "number")]
     pub idle_unload_seconds: u64,
 }

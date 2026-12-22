@@ -4051,6 +4051,7 @@ local-ai-ram-cap = Batas RAM dalam MiB (maks aman { $max })
 local-ai-vram-cap = Batas VRAM dalam MiB (maks aman { $max })
 local-ai-max-concurrent = Maks permintaan bersamaan
 local-ai-max-concurrent-hint = Permintaan melebihi batas ini diantrekan secara adil per perangkat.
+local-ai-max-concurrent-lowered = Model default menjawab { $count } permintaan sekaligus agar masing-masing punya cukup konteks. Sisanya menunggu.
 local-ai-idle-unload = Batas waktu bongkar idle
 local-ai-idle-unload-hint = Bongkar model dari memori setelah tidak aktif.
 local-ai-idle-never = Jangan pernah bongkar
