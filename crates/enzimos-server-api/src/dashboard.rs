@@ -779,8 +779,10 @@ async fn check_workloads(state: &AppState) -> Result<()> {
         tracing::warn!(message=%e.message,"VM history collection failed");
     }
     let mut present = std::collections::HashSet::new();
+    let mut names = std::collections::HashMap::new();
     for w in crate::vms::workload_list(apps.as_ref(), vms.as_ref()).items {
         let key = format!("{}:{}", w.kind, w.id);
+        names.insert(key.clone(), w.name.clone());
         present.insert(key.clone());
         let event = if w.kind == "app" { "apps" } else { "vms" };
         let problem = match w.status.as_str() {
@@ -823,6 +825,10 @@ async fn check_workloads(state: &AppState) -> Result<()> {
             } else {
                 "Backup"
             };
+            let name = names
+                .get(&item)
+                .map(String::as_str)
+                .unwrap_or_else(|| item.split_once(':').map_or(item.as_str(), |(_, id)| id));
             let (level, status) = match result["status"].as_str() {
                 Some("complete") => (NotificationLevel::Success, "completed"),
                 Some("Cancelled") | None => continue,
@@ -833,7 +839,7 @@ async fn check_workloads(state: &AppState) -> Result<()> {
                 "backups",
                 &key,
                 level,
-                format!("{action} of {item} {status}"),
+                format!("{action} of {name} {status}"),
                 "Open Backups to review the job details.".into(),
             )
             .await?;

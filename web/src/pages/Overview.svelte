@@ -358,7 +358,8 @@
         route: "snapshots",
       });
     }
-    if (updateStatus) {
+    const checked = !!updateStatus?.lastCheck && !updateStatus.lastCheck.error;
+    if (updateStatus && (checked || updateStatus.installed)) {
       const hasUpdate = isUpdateAvailable(updateStatus);
       const offered = hasUpdate ? updateStatus.lastCheck?.release : undefined;
       const formatRel = (r?: { channel: string; sequence: number }) => (r ? `${r.channel} #${r.sequence}` : "");
@@ -368,8 +369,14 @@
         tone: hasUpdate ? "info" : "success",
         title: hasUpdate
           ? t("overview-activity-update-available", { version: formatRel(offered) })
-          : t("overview-activity-update-current", { version: formatRel(updateStatus.installed) }),
-        detail: hasUpdate ? t("overview-activity-update-ready") : t("overview-activity-up-to-date"),
+          : updateStatus.installed
+            ? t("overview-activity-update-current", { version: formatRel(updateStatus.installed) })
+            : t("overview-activity-up-to-date"),
+        detail: hasUpdate
+          ? t("overview-activity-update-ready")
+          : updateStatus.installed && checked
+            ? t("overview-activity-up-to-date")
+            : "",
         route: "settings",
       });
     }
