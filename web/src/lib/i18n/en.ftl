@@ -6,6 +6,7 @@ app-name = enzimOS Server
 
 setup-title = Set up this server
 setup-intro = Enter the 12 digits on the server’s screen to create your administrator account. Spaces and dashes are optional.
+setup-console-intro = Create your administrator account here, or open one of these addresses on another device and enter the setup code there.
 setup-code-length = Enter all 12 digits shown on the server’s screen.
 startup-retry-hint = If you just started the server, wait a moment. Check that you’re on the same network and try again.
 startup-retry = Try again

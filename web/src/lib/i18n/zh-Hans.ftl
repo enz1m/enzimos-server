@@ -6,6 +6,7 @@ app-name = enzimOS 服务器
 
 setup-title = 设置此服务器
 setup-intro = 输入服务器屏幕上显示的 12 位数字以创建管理员账户。空格和连字符可省略。
+setup-console-intro = Create your administrator account here, or open one of these addresses on another device and enter the setup code there.
 setup-code-length = 请输入服务器屏幕上显示的全部 12 位数字。
 startup-retry-hint = 如果服务器刚刚启动，请稍等片刻。确认已连接到同一网络，然后重试。
 startup-retry = 重试

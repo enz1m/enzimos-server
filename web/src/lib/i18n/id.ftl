@@ -6,6 +6,7 @@ app-name = enzimOS Server
 
 setup-title = Siapkan server ini
 setup-intro = Masukkan 12 digit di layar server untuk membuat akun administrator. Spasi dan tanda hubung boleh dihilangkan.
+setup-console-intro = Create your administrator account here, or open one of these addresses on another device and enter the setup code there.
 setup-code-length = Masukkan semua 12 digit di layar server.
 startup-retry-hint = Jika server baru dinyalakan, tunggu sebentar. Pastikan Anda berada di jaringan yang sama lalu coba lagi.
 startup-retry = Coba lagi

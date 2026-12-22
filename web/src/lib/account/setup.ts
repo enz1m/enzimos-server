@@ -25,3 +25,12 @@ export function watchConsoleSetup(health: () => Promise<{ setupRequired: boolean
     clearTimeout(timer);
   };
 }
+
+/** Where another device opens the dashboard: the local name and up to two
+ * addresses, IPv4 when there is any. */
+export function dashboardUrls(server: string, addresses: string[]): string[] {
+  if (!addresses.length) return [];
+  const v4 = addresses.filter((a) => !a.includes(":"));
+  const shown = (v4.length ? v4 : addresses.map((a) => `[${a}]`)).slice(0, 2);
+  return [...(server ? [`${server}.local`] : []), ...shown].map((host) => `https://${host}`);
+}

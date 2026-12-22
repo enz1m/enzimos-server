@@ -11,12 +11,15 @@
 
   let {
     code: initialCode = "",
+    urls = [],
     onsignedin,
     onrestored = () => {},
     restoring = false,
     restorePreview,
   }: {
     code?: string;
+    /** Where other devices open the dashboard, on the server's own screen. */
+    urls?: string[];
     onsignedin: (session: Session) => void;
     onrestored?: () => void;
     restoring?: boolean;
@@ -94,7 +97,10 @@
     <LoadError />
   {/await}
 {:else}
-<AuthCard title={t("setup-title")} intro={t("setup-intro")}>
+<AuthCard title={t("setup-title")} intro={urls.length ? t("setup-console-intro") : t("setup-intro")} dense>
+  {#if urls.length}
+    <ul class="urls">{#each urls as url (url)}<li>{url}</li>{/each}</ul>
+  {/if}
   <form onsubmit={submit}>
     <TextField label={t("setup-code")} bind:value={code} inputmode="numeric" placeholder="0000-0000-0000" autocomplete="one-time-code" error={errors.code} />
     <TextField label={t("setup-name")} bind:value={name} autocomplete="username" hint={t("setup-name-hint")} error={errors.name} />
@@ -117,6 +123,7 @@
 
 <style>
   form { display: flex; flex-direction: column; gap: var(--enz-space-7); }
+  .urls { display: flex; flex-wrap: wrap; gap: var(--enz-space-2) var(--enz-space-7); margin: calc(-1 * var(--enz-space-4)) 0 0; padding: 0; list-style: none; font-weight: var(--enz-weight-semibold); overflow-wrap: anywhere; }
   .error { margin: 0; color: var(--enz-error); }
   .restore { margin: var(--enz-space-4) 0 0; padding-top: var(--enz-space-6); border-top: var(--enz-stroke-hairline) solid var(--enz-border); color: var(--enz-text-muted); text-align: center; }
   .link { padding: 0; border: 0; background: none; color: var(--enz-accent); font: inherit; cursor: pointer; }

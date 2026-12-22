@@ -339,7 +339,7 @@
   {#await pages.setup()}
     <p role="status">{t("loading")}</p>
   {:then { default: Setup }}
-    <Setup code="4821-9930-1274" onsignedin={() => {}} />
+    <Setup code="4821-9930-1274" urls={["https://tower.local", "https://192.168.2.20"]} onsignedin={() => {}} />
   {:catch}
     <LoadError />
   {/await}

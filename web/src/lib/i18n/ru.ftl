@@ -6,6 +6,7 @@ app-name = enzimOS Сервер
 
 setup-title = Настроить этот сервер
 setup-intro = Чтобы создать учётную запись администратора, введите 12 цифр с экрана сервера. Пробелы и дефисы необязательны.
+setup-console-intro = Create your administrator account here, or open one of these addresses on another device and enter the setup code there.
 setup-code-length = Введите все 12 цифр с экрана сервера.
 startup-retry-hint = Если сервер только что запущен, немного подождите. Убедитесь, что вы в той же сети, и повторите попытку.
 startup-retry = Повторить

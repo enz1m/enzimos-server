@@ -6,6 +6,7 @@ app-name = enzimOS সার্ভার
 
 setup-title = এই সার্ভার সেট আপ করুন
 setup-intro = প্রশাসক অ্যাকাউন্ট তৈরি করতে সার্ভারের পর্দায় দেখানো ১২টি অঙ্ক লিখুন। ফাঁক ও হাইফেন ঐচ্ছিক।
+setup-console-intro = Create your administrator account here, or open one of these addresses on another device and enter the setup code there.
 setup-code-length = সার্ভারের পর্দায় দেখানো ১২টি অঙ্কই লিখুন।
 startup-retry-hint = সার্ভারটি সদ্য চালু হলে একটু অপেক্ষা করুন। একই নেটওয়ার্কে আছেন কি না দেখে আবার চেষ্টা করুন।
 startup-retry = আবার চেষ্টা করুন

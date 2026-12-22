@@ -9,7 +9,12 @@
 // in the URL fragment, which browsers never send over the network. A pairing
 // code, which the API writes to a file only the console can read, is handed
 // to the page directly, so it shows on this screen even when nobody is
-// signed in.
+// signed in. The server's network addresses reach the page the same way, for
+// the setup screen to show where other devices can open the dashboard.
+
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 
 #include <wpe/webkit.h>
 #include <wpe/wpe-platform.h>
@@ -26,6 +31,7 @@ typedef struct {
     char *token_path;
     char *pairing_path;
     char *pairing_shown;
+    char *addresses_shown;
     guint retry;
 } Kiosk;
 
@@ -74,13 +80,65 @@ static gboolean show_pairing(gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
+// Container and VM bridges are not ways to reach the server.
+static gboolean is_virtual_bridge(const char *name) {
+    static const char *const prefixes[] = {"docker", "br-", "veth", "virbr", "vnet", "podman", "cni", "flannel", "tap"};
+    for (gsize i = 0; i < G_N_ELEMENTS(prefixes); i++) {
+        if (g_str_has_prefix(name, prefixes[i]))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+// The addresses other devices can reach, as a JSON array of strings.
+static char *read_addresses(void) {
+    GString *json = g_string_new("[");
+    struct ifaddrs *all = NULL;
+    if (getifaddrs(&all) == 0) {
+        for (struct ifaddrs *i = all; i; i = i->ifa_next) {
+            char text[INET6_ADDRSTRLEN];
+            const void *address = NULL;
+            if (!i->ifa_addr || !(i->ifa_flags & IFF_UP) || (i->ifa_flags & IFF_LOOPBACK) || is_virtual_bridge(i->ifa_name))
+                continue;
+            if (i->ifa_addr->sa_family == AF_INET) {
+                const struct in_addr *v4 = &((const struct sockaddr_in *) i->ifa_addr)->sin_addr;
+                if ((ntohl(v4->s_addr) & 0xffff0000) != 0xa9fe0000)
+                    address = v4;
+            } else if (i->ifa_addr->sa_family == AF_INET6) {
+                const struct in6_addr *v6 = &((const struct sockaddr_in6 *) i->ifa_addr)->sin6_addr;
+                if (!IN6_IS_ADDR_LINKLOCAL(v6))
+                    address = v6;
+            }
+            if (address && inet_ntop(i->ifa_addr->sa_family, address, text, sizeof text))
+                g_string_append_printf(json, "%s\"%s\"", json->len > 1 ? "," : "", text);
+        }
+        freeifaddrs(all);
+    }
+    return g_string_free(g_string_append_c(json, ']'), FALSE);
+}
+
+static gboolean show_addresses(gpointer data) {
+    Kiosk *kiosk = data;
+    g_autofree char *addresses = read_addresses();
+    if (g_strcmp0(addresses, kiosk->addresses_shown) == 0)
+        return G_SOURCE_CONTINUE;
+    g_autofree char *script =
+        g_strdup_printf("window.enzimosConsoleAddresses && window.enzimosConsoleAddresses(%s)", addresses);
+    webkit_web_view_evaluate_javascript(kiosk->view, script, -1, NULL, NULL, NULL, NULL, NULL);
+    g_free(kiosk->addresses_shown);
+    kiosk->addresses_shown = g_strdup(addresses);
+    return G_SOURCE_CONTINUE;
+}
+
 static void on_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
     Kiosk *kiosk = data;
     (void) view;
-    // A new page has not seen the current pairing yet.
+    // A new page has not seen the current pairing or addresses yet.
     if (event == WEBKIT_LOAD_FINISHED) {
         g_clear_pointer(&kiosk->pairing_shown, g_free);
         show_pairing(kiosk);
+        g_clear_pointer(&kiosk->addresses_shown, g_free);
+        show_addresses(kiosk);
     }
 }
 
@@ -226,6 +284,7 @@ int main(int argc, char **argv) {
     g_signal_connect(kiosk.view, "web-process-terminated", G_CALLBACK(on_process_terminated), &kiosk);
     g_signal_connect(kiosk.view, "load-changed", G_CALLBACK(on_load_changed), &kiosk);
     g_timeout_add_seconds(1, show_pairing, &kiosk);
+    g_timeout_add_seconds(5, show_addresses, &kiosk);
 
     WPEView *wpe_view = webkit_web_view_get_wpe_view(kiosk.view);
     WPEToplevel *toplevel = wpe_view_get_toplevel(wpe_view);

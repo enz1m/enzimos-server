@@ -12,6 +12,7 @@
   import Workspace from "./pages/Workspace.svelte";
   import { navigation } from "./lib/storage/navigation";
   import type { PendingPairing } from "./lib/api/generated/PendingPairing";
+  import { dashboardUrls } from "./lib/account/setup";
   import PairingCode from "./lib/devices/PairingCode.svelte";
 
   type View = { kind: "loading" } | { kind: "unreachable" } | { kind: "setup" } | { kind: "login" } | { kind: "app" };
@@ -57,6 +58,11 @@
   // console reads them from a file only it can read and hands them over here.
   (window as unknown as { enzimosConsolePairing?: (p: PendingPairing | null) => void }).enzimosConsolePairing = (p) => {
     pairings = p ? [p] : [];
+  };
+
+  let consoleAddresses = $state<string[]>([]);
+  (window as unknown as { enzimosConsoleAddresses?: (a: string[]) => void }).enzimosConsoleAddresses = (a) => {
+    consoleAddresses = a;
   };
 
   // The local console passes the setup code in the fragment, which never
@@ -163,7 +169,7 @@
   {#await pages.setup()}
     <p class="center" role="status">{t("loading")}</p>
   {:then { default: Setup }}
-    <Setup code={setupFromConsole} onsignedin={signedIn} onrestored={() => (view = { kind: "login" })} />
+    <Setup code={setupFromConsole} urls={dashboardUrls(server, consoleAddresses)} onsignedin={signedIn} onrestored={() => (view = { kind: "login" })} />
   {:catch}
     <LoadError />
   {/await}

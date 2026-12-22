@@ -3,10 +3,11 @@
   import Logo from "../brand/Logo.svelte";
 
   // A centred card for sign-in and setup, on the page background.
-  let { title, intro, children }: { title: string; intro?: string; children: Snippet } = $props();
+  // `dense` tightens a long form on a short screen.
+  let { title, intro, dense = false, children }: { title: string; intro?: string; dense?: boolean; children: Snippet } = $props();
 </script>
 
-<div class="page">
+<div class="page" class:dense>
   <Logo height={112} />
   <div class="card">
     <h1>{title}</h1>
@@ -29,4 +30,10 @@
   }
   h1 { margin: 0; font-size: var(--enz-text-title); font-weight: var(--enz-weight-bold); }
   p { margin: calc(-1 * var(--enz-space-4)) 0 0; color: var(--enz-text-muted); }
+  @media (max-height: 940px) and (min-width: 641px) {
+    .dense { gap: var(--enz-space-6); padding-block: var(--enz-space-5); }
+    .dense :global(.logo) { height: 60px !important; }
+    .dense .card { gap: var(--enz-space-6); padding-block: var(--enz-space-8); }
+    .dense :global(form) { gap: var(--enz-space-5); }
+  }
 </style>

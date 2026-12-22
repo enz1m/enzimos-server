@@ -6,6 +6,7 @@ app-name = enzimOS सर्वर
 
 setup-title = इस सर्वर को सेट करें
 setup-intro = व्यवस्थापक खाता बनाने के लिए सर्वर की स्क्रीन पर दिख रहे 12 अंक दर्ज करें। स्पेस और डैश वैकल्पिक हैं।
+setup-console-intro = Create your administrator account here, or open one of these addresses on another device and enter the setup code there.
 setup-code-length = सर्वर की स्क्रीन पर दिख रहे सभी 12 अंक दर्ज करें।
 startup-retry-hint = अगर अभी सर्वर शुरू किया है तो थोड़ा रुकें। जाँचें कि आप उसी नेटवर्क पर हैं और फिर कोशिश करें।
 startup-retry = फिर कोशिश करें

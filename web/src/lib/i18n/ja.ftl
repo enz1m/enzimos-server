@@ -6,6 +6,7 @@ app-name = enzimOS サーバー
 
 setup-title = このサーバーをセットアップする
 setup-intro = サーバー画面の12桁の数字を入力して管理者アカウントを作成します。スペースとハイフンは省略できます。
+setup-console-intro = Create your administrator account here, or open one of these addresses on another device and enter the setup code there.
 setup-code-length = サーバー画面の数字を12桁すべて入力してください。
 startup-retry-hint = サーバーを起動した直後は少しお待ちください。同じネットワークに接続していることを確認し、もう一度お試しください。
 startup-retry = 再試行
