@@ -53,6 +53,18 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
     if (m) return t("ui-automation-status-failed", { code: m[1] });
     return status;
   }
+  let pendingSwitch = $state<(() => void) | null>(null);
+  function hasUnsavedEdits(): boolean {
+    if (saved) return changed;
+    return Boolean(draft.name.trim() || draft.source.trim() || draft.cron.trim());
+  }
+  function guardedSwitch(apply: () => void) {
+    if (hasUnsavedEdits()) {
+      pendingSwitch = apply;
+    } else {
+      apply();
+    }
+  }
   function select(s?: Script) {
     saved = s;
     draft = s ? {...s.draft} : {name:"",mode:"sandbox",source:"",cron:"",zone:library.zone};
@@ -122,7 +134,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
 </script>
 
 <PageHeader title={t("ui-automation-access-automation")} description={t("ui-automation-run-bash-scripts-schedule-recurring-tasks")}>
-  {#snippet actions()}<Button disabled={busy || !!pending} onclick={() => select()}>{t("ui-automation-new-script")}</Button>{/snippet}
+  {#snippet actions()}<Button disabled={busy || !!pending} onclick={() => guardedSwitch(() => select())}>{t("ui-automation-new-script")}</Button>{/snippet}
 </PageHeader>
 {#if error}<p role="alert">{error}</p>{/if}
 <Dialog
@@ -147,6 +159,16 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
     <Button variant={needsCode || pending === "delete" ? "destructive" : "primary"} disabled={busy || (needsCode && code.length !== 6)} onclick={() => act(pending)}>{t("ui-automation-confirm")}</Button>
   {/snippet}
 </Dialog>
+<Dialog
+  bind:open={() => !!pendingSwitch, (v) => { if (!v) pendingSwitch = null; }}
+  title={t("ui-automation-discard-title")}
+>
+  <p>{t("ui-automation-discard-body")}</p>
+  {#snippet actions()}
+    <Button autofocus onclick={() => (pendingSwitch = null)}>{t("ui-certificate-cancel")}</Button>
+    <Button variant="destructive" onclick={() => { const fn = pendingSwitch; pendingSwitch = null; fn?.(); }}>{t("ui-automation-discard-confirm")}</Button>
+  {/snippet}
+</Dialog>
 {#if terminal}
   <Terminal id={terminal.id} root={terminal.root} close={() => {terminal = undefined; terminalMode = "sandbox";}} />
 {:else}
@@ -167,10 +189,10 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
 <Section title={t("ui-automation-scripts")} description={library.enabled ? t("ui-automation-full-access-is-available-new-scripts") : t("ui-automation-full-access-is-off-press-alt")}>
   <fieldset disabled={busy || !!pending} class="stack">
     {#if library.scripts.length}
-      <div class="buttons">{#each library.scripts as s}<Button variant={s.id === saved?.id ? "primary" : "default"} onclick={() => select(s)}>{s.draft.name}{s.armed ? " "+t("ui-automation-armed") : ""}</Button>{/each}</div>
+      <div class="buttons">{#each library.scripts as s}<Button variant={s.id === saved?.id ? "primary" : "default"} onclick={() => { if (s.id !== saved?.id) guardedSwitch(() => select(s)); }}>{s.draft.name}{s.armed ? " "+t("ui-automation-armed") : ""}</Button>{/each}</div>
     {/if}
-    <div class="buttons"><Button onclick={() => {select();draft.name="Disk check";draft.source=report;}}>{t("ui-automation-disk-check-example")}</Button>
-      <Button disabled={!library.enabled} onclick={() => {select();draft.name="Nightly rsync preview";draft.mode="root";draft.source=preview;draft.cron="0 2 * * *";}}>{t("ui-automation-rsync-preview")}</Button></div>
+    <div class="buttons"><Button onclick={() => guardedSwitch(() => {select();draft.name="Disk check";draft.source=report;})}>{t("ui-automation-disk-check-example")}</Button>
+      <Button disabled={!library.enabled} onclick={() => guardedSwitch(() => {select();draft.name="Nightly rsync preview";draft.mode="root";draft.source=preview;draft.cron="0 2 * * *";})}>{t("ui-automation-rsync-preview")}</Button></div>
     <div class="buttons">
       <label>{t("ui-automation-name")}<input bind:value={draft.name} maxlength="100" /></label>
       <label>{t("ui-automation-mode")}<select bind:value={draft.mode}><option value="sandbox">{t("ui-automation-sandbox")}</option><option value="root" disabled={!library.enabled}>{t("ui-automation-full-access-root")}</option></select></label>
