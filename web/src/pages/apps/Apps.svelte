@@ -28,7 +28,7 @@
     type InstalledFilter,
   } from "../../lib/apps/apps";
   import { describeExpansion, describePermissions } from "../../lib/apps/permissions";
-  import { describe } from "../../lib/errors";
+  import { describe, describeOperationError } from "../../lib/errors";
   import { binaryBytes, bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
@@ -87,6 +87,34 @@
   let homes = $state<Home[]>([]);
   let recovered = $state<{ stack: Stack; secrets: Record<string, Record<string, string>> }>();
   let subview = $state<"list" | "backups" | "custom">("list");
+  let backgroundInstalls = $state<Record<string, string>>({});
+  $effect(() => {
+    const tracked = Object.entries(backgroundInstalls);
+    const hasInstalling = apps.installed.some((a) => a.status === "installing");
+    if (!hasInstalling && tracked.length === 0) return;
+    const timer = setInterval(async () => {
+      for (const [opId, appName] of Object.entries(backgroundInstalls)) {
+        try {
+          const op = await api.operation(opId);
+          if (op.state === "completed") {
+            const next = { ...backgroundInstalls };
+            delete next[opId];
+            backgroundInstalls = next;
+            showToast("success", t("apps-installed-toast", { name: appName }));
+          } else if (op.state === "failed" || op.state === "uncertain") {
+            const next = { ...backgroundInstalls };
+            delete next[opId];
+            backgroundInstalls = next;
+            showToast("error", describeOperationError(op.error, op.result));
+          }
+        } catch {
+          // Retry on the next tick.
+        }
+      }
+      onchanged();
+    }, 3000);
+    return () => clearInterval(timer);
+  });
   $effect(() => {
     if (resetTick > 0) subview = "list";
   });
@@ -179,7 +207,7 @@
   });
 
   const selected = $derived(apps.installed.find((a) => a.id === selectedId) ?? null);
-  const statusTone = { running: "success", starting: "accent", unhealthy: "error", stopped: "neutral" } as const;
+  const statusTone = { running: "success", installing: "accent", starting: "accent", unhealthy: "error", stopped: "neutral" } as const;
 
   function selectApp(id: string) {
     subview = "list";
@@ -837,15 +865,19 @@
                   {t("apps-open")}
                 </Button>
               {/if}
-              {#if selected.status === "stopped"}
-                <Button icon="power" onclick={() => triggerControl("start")}>{t("apps-start")}</Button>
+              {#if selected.status === "installing"}
+                <span class="meta" role="status">{t("apps-installing-hint")}</span>
               {:else}
-                <Button icon="refresh-cw" onclick={() => triggerControl("restart")}>{t("apps-restart")}</Button>
-                <Button icon="power" onclick={() => triggerControl("stop")}>{t("apps-stop")}</Button>
+                {#if selected.status === "stopped"}
+                  <Button icon="power" onclick={() => triggerControl("start")}>{t("apps-start")}</Button>
+                {:else}
+                  <Button icon="refresh-cw" onclick={() => triggerControl("restart")}>{t("apps-restart")}</Button>
+                  <Button icon="power" onclick={() => triggerControl("stop")}>{t("apps-stop")}</Button>
+                {/if}
+                <Button variant="destructive" icon="trash-2" onclick={() => { keepData = true; removeOpen = true; }}>
+                  {t("apps-remove")}
+                </Button>
               {/if}
-              <Button variant="destructive" icon="trash-2" onclick={() => { keepData = true; removeOpen = true; }}>
-                {t("apps-remove")}
-              </Button>
             </div>
           </header>
 
@@ -1310,8 +1342,14 @@
   reviewTitle={t("apps-install-review", { name: chosen?.name ?? "" })}
   confirm={t("apps-install")}
   done={t("apps-installed-toast", { name: chosen?.name ?? "" })}
+  backgroundOnSteps={["app-pull", "app-start", "app-health"]}
+  backgroundNotice={t("apps-install-started", { name: chosen?.name ?? "" })}
   request={installRequest}
-  ondone={() => {
+  ondone={(op) => {
+    if (op.state === "running") {
+      backgroundInstalls = { ...backgroundInstalls, [op.id]: chosen?.name ?? op.id };
+    }
+    if (chosen) selectApp(chosen.id);
     onchanged();
     onnavigate?.("apps");
   }}

@@ -985,11 +985,16 @@ impl Query for AppsQuery {
             .map(|(installed, app)| {
                 let services: Vec<String> = app.services.keys().cloned().collect();
                 let file = apps.compose_file(&installed.id);
-                let status = inventory
-                    .as_ref()
-                    .filter(|_| file.is_file())
-                    .and_then(|rows| rows.status(&installed.id, &services))
-                    .unwrap_or_else(|| runtime::status(&installed.id, &file, &services));
+                let status_name = if is_installing(&installed.id) {
+                    "installing"
+                } else {
+                    inventory
+                        .as_ref()
+                        .filter(|_| file.is_file())
+                        .and_then(|rows| rows.status(&installed.id, &services))
+                        .unwrap_or_else(|| runtime::status(&installed.id, &file, &services))
+                        .name()
+                };
                 let newer = entries
                     .iter()
                     .find(|e| e.id == installed.id && e.sha256 != installed.sha256);
@@ -997,7 +1002,7 @@ impl Query for AppsQuery {
                     id: installed.id.clone(),
                     name: installed.name.clone(),
                     version: installed.version.clone(),
-                    status: status.name().into(),
+                    status: status_name.into(),
                     web_url: web_url(&app, installed.web_port),
                     web_port: installed.web_port,
                     plain_url: if apps.plain_web_ports() {
@@ -1757,8 +1762,40 @@ fn render_for(apps: &Apps, app: &App, installed: &Installed) -> Result<Value, Re
     Ok(compose)
 }
 
+
+static INSTALLING_APPS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::BTreeSet<String>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeSet::new()));
+
+struct InstallGuard(String);
+
+impl InstallGuard {
+    fn new(id: &str) -> Self {
+        if let Ok(mut set) = INSTALLING_APPS.lock() {
+            set.insert(id.to_owned());
+        }
+        Self(id.to_owned())
+    }
+}
+
+impl Drop for InstallGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = INSTALLING_APPS.lock() {
+            set.remove(&self.0);
+        }
+    }
+}
+
+fn is_installing(id: &str) -> bool {
+    INSTALLING_APPS
+        .lock()
+        .map(|set| set.contains(id))
+        .unwrap_or(false)
+}
+
 fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
     let id = param_str(plan, "id")?.to_owned();
+    let _installing = InstallGuard::new(&id);
     if id.is_empty()
         || !id
             .chars()
@@ -3971,5 +4008,16 @@ mod tests {
         assert!(staged_path3.exists());
         sweep_staged_env(&apps.state.join("staged-env"), Duration::ZERO);
         assert!(!staged_path3.exists());
+    }
+
+    #[test]
+    fn installing_guard_marks_app_until_dropped() {
+        let id = "test-installing-app";
+        assert!(!is_installing(id));
+        {
+            let _guard = InstallGuard::new(id);
+            assert!(is_installing(id));
+        }
+        assert!(!is_installing(id));
     }
 }
