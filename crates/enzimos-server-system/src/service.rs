@@ -53,6 +53,8 @@ pub struct Service {
     queries: Queries,
     storage: Option<crate::storage::state::StateFiles>,
     smart_mount: Option<crate::storage::smart_pools::IntentMount>,
+    /// The last complete status of the Smart Pools, shown while they change.
+    smart_status: Arc<Mutex<Option<Value>>>,
     apps: Option<crate::apps::Apps>,
     allowed_uids: Arc<Vec<u32>>,
     queue: mpsc::UnboundedSender<String>,
@@ -83,6 +85,7 @@ impl Service {
             queries: Queries::default(),
             storage: None,
             smart_mount: None,
+            smart_status: Arc::default(),
             apps: None,
             allowed_uids: Arc::new(allowed_uids),
             queue,
@@ -116,6 +119,66 @@ impl Service {
     pub fn with_storage(mut self, state: crate::storage::state::StateFiles) -> Self {
         self.storage = Some(state);
         self
+    }
+
+    async fn answer(&self, name: &str, params: Value) -> Result<Value, Error> {
+        let query = self
+            .queries
+            .get(name)
+            .ok_or_else(|| Error::Refused(format!("unknown-query: {name}")))?;
+        Ok(tokio::task::spawn_blocking(move || query.run(&params))
+            .await
+            .map_err(|e| Error::Refused(format!("internal: {e}")))??)
+    }
+
+    /// The Smart Pools and the operation that is changing them. A pool in the
+    /// middle of a change reads as damaged, so its state from before is shown.
+    /// Checks only read, so the pools stay current beside them.
+    async fn smart_status(&self) -> Result<Value, Error> {
+        let running = async || self.store.lock().await.smart_activity();
+        let checks = |activity: &Value| {
+            matches!(
+                activity["kind"].as_str(),
+                Some("smart-pool-scrub" | "smart-parity-set-scrub")
+            )
+        };
+        let settled = |status: &Value| {
+            status["pools"]
+                .as_array()
+                .is_some_and(|pools| pools.iter().all(|p| p["job"].is_null()))
+        };
+        let mut activity = running().await;
+        if activity.as_ref().is_none_or(checks) {
+            let answer = self.answer("smart-pool-status", json!({})).await;
+            let before = activity;
+            activity = running().await;
+            match (answer, &activity) {
+                (Ok(status), None) => {
+                    if before.is_none() {
+                        *self.smart_status.lock().await = Some(status.clone());
+                    }
+                    return Ok(status);
+                }
+                (Err(e), None) => return Err(e),
+                (Ok(mut status), Some(now)) if checks(now) && settled(&status) => {
+                    *self.smart_status.lock().await = Some(status.clone());
+                    status["activity"] = now.clone();
+                    return Ok(status);
+                }
+                _ => {}
+            }
+        }
+        let known = self.smart_status.lock().await.clone();
+        let mut status = match known {
+            Some(status) => status,
+            // The service restarted during the change.
+            None => self
+                .answer("smart-pool-status", json!({}))
+                .await
+                .unwrap_or_else(|_| json!({"supported":true,"version":2,"pools":[]})),
+        };
+        status["activity"] = json!(activity);
+        Ok(status)
     }
 
     fn backup_parts(
@@ -472,23 +535,11 @@ impl Service {
             if self.smart_mount.is_none() {
                 return Ok(json!({"supported":false,"pools":[]}).to_string());
             }
-            if let Some(activity) = self.store.lock().await.smart_activity() {
-                return Ok(
-                    json!({"supported":true,"version":2,"activity":activity,"pools":[]})
-                        .to_string(),
-                );
-            }
+            return self.smart_status().await.map(|status| status.to_string());
         }
-        let query = self
-            .queries
-            .get(&name)
-            .ok_or_else(|| Error::Refused(format!("unknown-query: {name}")))?;
         let params: Value = serde_json::from_str(&params)
             .map_err(|e| Error::Refused(format!("request-invalid: {e}")))?;
-        let answer = tokio::task::spawn_blocking(move || query.run(&params))
-            .await
-            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
-        Ok(answer.to_string())
+        Ok(self.answer(&name, params).await?.to_string())
     }
 
     /// Creates or updates the share login of a server account and sets its

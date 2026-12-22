@@ -246,7 +246,7 @@
     if (!admin) return;
     const stopPools = watchSmartPools(async () => status(await api.smartPools()), (data) => {
       smartBusy = Boolean(data?.activity);
-      if (!smartBusy) smartPools = data?.pools.filter((p) => p.recordState !== "destroyed" || p.job) ?? null;
+      if (!smartBusy || data?.pools.length) smartPools = data?.pools.filter((p) => p.recordState !== "destroyed" || p.job) ?? null;
     });
     const usageTimer = setInterval(refreshUsage, 15_000);
     const refreshActivity = () => {
@@ -715,7 +715,7 @@
             </button>
           </div>
 
-          {#if smartBusy}<p class="empty-inline">{t("loading")}</p>{/if}
+          {#if smartBusy && !smartPools?.length}<p class="empty-inline">{t("loading")}</p>{/if}
           {#if !storage?.pools.length && !smartPools?.length && (!storage || !smartPools)}
             {#if !smartBusy}<p class="empty-inline">—</p>{/if}
           {:else if !storage?.pools.length && !smartPools?.length}

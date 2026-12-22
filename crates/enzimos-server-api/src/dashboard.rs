@@ -988,6 +988,8 @@ pub struct SmartPoolAssessment {
     pub name: String,
     pub problem: Option<(NotificationLevel, String, String)>,
     pub rebuilding: Option<bool>,
+    /// A check has paused saving. Only its end tells whether all is well.
+    pub checking: bool,
 }
 
 fn format_missing_members(decision: &serde_json::Value) -> String {
@@ -1089,6 +1091,8 @@ pub fn assess_smart_pool_with_name(
         None
     };
 
+    let checking = parity_sets.clone().any(|p| p["paused"] == "checking");
+
     let problem = match record_state {
         Some("needsDecision") => {
             let detail = format_missing_members(&pool["decision"]);
@@ -1131,11 +1135,11 @@ pub fn assess_smart_pool_with_name(
                 || parity_sets
                     .clone()
                     .any(|p| matches!(p["state"].as_str(), Some("dirtyDegraded")));
-            let parity_frozen = parity_health.eq_ignore_ascii_case("frozen")
+            let parity_frozen = (parity_health.eq_ignore_ascii_case("frozen") && !checking)
                 || parity_sets.clone().any(|p| {
-                    p["unresolvedScrub"] == true
-                        || p["writable"] == false
-                        || matches!(p["state"].as_str(), Some("frozen" | "initialising"))
+                    matches!(p["state"].as_str(), Some("frozen" | "initialising"))
+                        || p["paused"] != "checking"
+                            && (p["unresolvedScrub"] == true || p["writable"] == false)
                 });
             let cache_bad = !cache_health.eq_ignore_ascii_case("ok")
                 || caches
@@ -1199,6 +1203,7 @@ pub fn assess_smart_pool_with_name(
         name,
         problem,
         rebuilding,
+        checking,
     })
 }
 
@@ -1290,7 +1295,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
             }
             if let Some((level, title, body)) = assessment.problem {
                 reconcile_condition(state, "pools", &health_key, level, title, body).await?;
-            } else {
+            } else if !assessment.checking {
                 resolve_condition(
                     state,
                     "pools",
@@ -2133,6 +2138,11 @@ mod tests {
         });
         let a = assess_smart_pool(&frozen).unwrap();
         assert_eq!(a.problem.unwrap().0, NotificationLevel::Error);
+
+        let mut checking = frozen;
+        checking["inventory"]["paritySetStatus"][0]["paused"] = json!("checking");
+        let a = assess_smart_pool(&checking).unwrap();
+        assert!(a.problem.is_none() && a.checking);
 
         let rebuilding = json!({
             "pool": "pool-1",

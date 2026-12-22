@@ -320,6 +320,8 @@
   const SMART_ACTIVITY_LABELS: Record<string, string> = {
     "preparing-disks": "Preparing disks…",
     "checking-disks": "Checking disks…",
+    "smart-pool-scrub": "Checking all files and disks. Large disks can take several hours.",
+    "smart-parity-set-scrub": "Checking all files and disks. Large disks can take several hours.",
     "smart-pool-create": "Creating Smart Pool…",
     "smart-pool-area-create": "Setting up protection type…",
     "smart-folder-create": "Creating folder…",
