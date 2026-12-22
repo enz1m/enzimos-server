@@ -4226,3 +4226,4 @@ servers-pool-raw = { $total } raw
 error-storage-state-unavailable = スマートストレージがビジー状態です。しばらくしてからもう一度お試しください。
 error-ai-unavailable = ローカル AI サービスは現在停止しています。
 error-ai-disabled = ローカル AI はオフになっています。
+error-ai-out-of-memory = このモデルには、ローカル AI が使用できる量を超えるメモリが必要です。RAM 上限を上げるか、より小さいモデルを選んでください。

@@ -745,13 +745,21 @@ pub fn recommend_backend(
     cpu_decision(hw, req, false, ram_cap)
 }
 
+/// The default and largest RAM cap, as the inference service enforces them.
+pub fn ram_cap_range(ram_total_mib: u64) -> (u64, u64) {
+    let max = (ram_total_mib * 60 / 100)
+        .min(ram_total_mib.saturating_sub(3072))
+        .max(2400);
+    ((ram_total_mib / 2).clamp(2048, max), max)
+}
+
 fn cpu_decision(
     hw: &AiHardware,
     req: u64,
     overridden: bool,
     ram_cap: Option<u64>,
 ) -> AiBackendDecision {
-    let raw_budget = hw.cpu.ram_total_mib * 75 / 100;
+    let raw_budget = ram_cap_range(hw.cpu.ram_total_mib).1;
     let ram_budget = match ram_cap {
         Some(cap) if hw.cpu.ram_total_mib > 0 => raw_budget.min(cap),
         Some(cap) => cap,

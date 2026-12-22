@@ -4226,3 +4226,4 @@ servers-pool-raw = { $total } raw
 error-storage-state-unavailable = 智能存储正忙，请稍后再试。
 error-ai-unavailable = 本地 AI 服务当前未运行。
 error-ai-disabled = 本地 AI 已关闭。
+error-ai-out-of-memory = 此模型需要的内存超过了本地 AI 可使用的上限。请提高内存上限或选择更小的模型。

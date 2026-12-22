@@ -4266,3 +4266,4 @@ servers-pool-raw = { $total } raw
 error-storage-state-unavailable = Smart storage is busy. Try again shortly.
 error-ai-unavailable = The Local AI service is not running right now.
 error-ai-disabled = Local AI is turned off.
+error-ai-out-of-memory = This model needs more memory than Local AI may use. Raise the RAM cap or choose a smaller model.

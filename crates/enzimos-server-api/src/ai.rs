@@ -442,6 +442,15 @@ fn set_shared_model_mode(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The RAM cap in force: the owner's, or the default the page shows.
+fn ram_cap(cfg: &StoredConfig, hw: &AiHardware) -> Option<u64> {
+    if hw.cpu.ram_total_mib == 0 {
+        return cfg.ram_cap_mib;
+    }
+    let (default, max) = ai_hardware::ram_cap_range(hw.cpu.ram_total_mib);
+    Some(cfg.ram_cap_mib.unwrap_or(default).clamp(1024, max))
+}
+
 /// Builds the narrow typed `POST /v1/config/apply` RPC payload. Never sends
 /// `runtimes` or `speech` — the inference service derives installed runtimes
 /// itself and confines new model paths to its model store.
@@ -519,12 +528,12 @@ fn build_apply_rpc_payload(cfg: &StoredConfig, hw: &AiHardware) -> serde_json::V
         hw,
         default_mem,
         Some(effective_backend),
-        cfg.ram_cap_mib,
+        ram_cap(cfg, hw),
         cfg.vram_cap_mib,
     );
 
     let mut mem_policy = serde_json::Map::new();
-    if let Some(ram_cap) = cfg.ram_cap_mib {
+    if let Some(ram_cap) = ram_cap(cfg, hw) {
         mem_policy.insert("cap_mib".into(), serde_json::json!(ram_cap));
     }
     if let Some(vram_cap) = cfg.vram_cap_mib {
@@ -532,7 +541,7 @@ fn build_apply_rpc_payload(cfg: &StoredConfig, hw: &AiHardware) -> serde_json::V
     }
     mem_policy.insert(
         "idle_unload_seconds".into(),
-        serde_json::json!(cfg.idle_unload_seconds.clamp(2, 600)),
+        serde_json::json!(cfg.idle_unload_seconds),
     );
 
     let mut payload = serde_json::Map::new();
@@ -542,11 +551,14 @@ fn build_apply_rpc_payload(cfg: &StoredConfig, hw: &AiHardware) -> serde_json::V
     }
     payload.insert(
         "memory_mib".into(),
-        serde_json::json!(cfg.ram_cap_mib.unwrap_or(3072).clamp(256, 4096)),
+        serde_json::json!(ram_cap(cfg, hw).unwrap_or(3072)),
     );
     payload.insert(
         "idle_seconds".into(),
-        serde_json::json!(cfg.idle_unload_seconds.clamp(1, 3600)),
+        serde_json::json!(match cfg.idle_unload_seconds {
+            0 => 3600,
+            seconds => seconds.min(3600),
+        }),
     );
     payload.insert(
         "max_concurrent".into(),
@@ -981,7 +993,7 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
             &hw,
             spec.estimated_memory_mib,
             Some(effective_override),
-            cfg.ram_cap_mib,
+            ram_cap(&cfg, &hw),
             cfg.vram_cap_mib,
         );
         model_entries.push(AiModelEntry {
@@ -1021,7 +1033,7 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
             &hw,
             custom.estimated_memory_mib,
             Some(effective_override),
-            cfg.ram_cap_mib,
+            ram_cap(&cfg, &hw),
             cfg.vram_cap_mib,
         );
         let missing = !Path::new(&custom.path).is_file();
@@ -1070,7 +1082,7 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
         &hw,
         default_mem,
         Some(cfg.backend_override.as_str()),
-        cfg.ram_cap_mib,
+        ram_cap(&cfg, &hw),
         cfg.vram_cap_mib,
     );
 
@@ -1137,9 +1149,8 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
         },
     ];
 
-    let ram_total = hw.cpu.ram_total_mib.max(2048);
-    let ram_safe_max = (ram_total * 75 / 100).max(1024);
-    let ram_default = (ram_total / 2).clamp(2048, ram_safe_max);
+    let (ram_default, ram_safe_max) = ai_hardware::ram_cap_range(hw.cpu.ram_total_mib);
+    let ram_cap_mib = ram_cap(&cfg, &hw).unwrap_or(ram_default);
     let vram_total = hw.total_discrete_vram_mib;
     let vram_safe_max = vram_total * 90 / 100;
     let vram_default = vram_total * 80 / 100;
@@ -1147,10 +1158,7 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
     let limits = AiLimits {
         enabled: cfg.enabled,
         backend_override: cfg.backend_override,
-        ram_cap_mib: cfg
-            .ram_cap_mib
-            .unwrap_or(ram_default)
-            .clamp(1024, ram_safe_max),
+        ram_cap_mib,
         ram_safe_max_mib: ram_safe_max,
         vram_cap_mib: if vram_safe_max == 0 {
             0
@@ -2007,7 +2015,7 @@ async fn run_benchmark(
             &overview_before.hardware,
             overview_before.default_decision.estimated_memory_mib,
             Some(&backend_choice),
-            cfg.ram_cap_mib,
+            ram_cap(&cfg, &overview_before.hardware),
             cfg.vram_cap_mib,
         )
         .unit_label
@@ -2033,9 +2041,7 @@ async fn run_benchmark(
         payload,
     )
     .await?;
-    if !response.status().is_success() {
-        return Err(unavailable());
-    }
+    let ok = response.status().is_success();
     let body = response
         .into_body()
         .collect()
@@ -2044,6 +2050,16 @@ async fn run_benchmark(
         .to_bytes();
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    if parsed["error"]["code"] == "model-out-of-memory" {
+        return Err(Error::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ai-out-of-memory",
+            "the model needs more memory than Local AI may use",
+        ));
+    }
+    if !ok {
+        return Err(unavailable());
+    }
 
     let prompt_tokens = parsed["timings"]["prompt_n"]
         .as_u64()
@@ -2345,9 +2361,7 @@ async fn turn(
     if !cfg.enabled {
         return Err(disabled_err());
     }
-    if (cfg.ram_cap_mib.is_some() || cfg.vram_cap_mib.is_some())
-        && matches!(path, "/v1/chat/completions" | "/v1/embeddings")
-    {
+    if matches!(path, "/v1/chat/completions" | "/v1/embeddings") {
         let requested_model = serde_json::from_slice::<serde_json::Value>(&body)
             .ok()
             .and_then(|v| {
@@ -2378,7 +2392,7 @@ async fn turn(
                     &hw,
                     est_mib,
                     Some(effective),
-                    cfg.ram_cap_mib,
+                    ram_cap(&cfg, &hw),
                     cfg.vram_cap_mib,
                 );
                 if !decision.fits {

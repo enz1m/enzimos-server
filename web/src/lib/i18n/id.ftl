@@ -4226,3 +4226,4 @@ servers-pool-raw = { $total } raw
 error-storage-state-unavailable = Penyimpanan pintar sedang sibuk. Coba lagi sebentar lagi.
 error-ai-unavailable = Layanan AI Lokal sedang tidak berjalan saat ini.
 error-ai-disabled = AI Lokal dimatikan.
+error-ai-out-of-memory = Model ini memerlukan lebih banyak memori daripada yang boleh dipakai AI Lokal. Naikkan batas RAM atau pilih model yang lebih kecil.

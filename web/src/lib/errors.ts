@@ -16,6 +16,7 @@ const KNOWN = new Set([
   "disk-pools-unknown",
   "storage-state-unavailable",
   "ai-unavailable",
+  "ai-out-of-memory",
   "ai-disabled",
   "exists",
 ]);

@@ -4229,3 +4229,4 @@ servers-pool-raw = { $total } raw
 error-storage-state-unavailable = স্মার্ট স্টোরেজ ব্যস্ত আছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।
 error-ai-unavailable = লোকাল AI সেবাটি এখন চলছে না।
 error-ai-disabled = লোকাল AI বন্ধ আছে।
+error-ai-out-of-memory = এই মডেলের জন্য লোকাল AI-এর অনুমোদিত মেমরির চেয়ে বেশি মেমরি দরকার। RAM সীমা বাড়ান বা ছোট একটি মডেল বেছে নিন।

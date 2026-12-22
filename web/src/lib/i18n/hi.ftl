@@ -4229,3 +4229,4 @@ servers-pool-raw = { $total } raw
 error-storage-state-unavailable = स्मार्ट स्टोरेज व्यस्त है। थोड़ी देर बाद फिर से कोशिश करें।
 error-ai-unavailable = लोकल AI सेवा अभी नहीं चल रही है।
 error-ai-disabled = लोकल AI बंद है।
+error-ai-out-of-memory = इस मॉडल को लोकल AI के लिए तय मेमोरी से ज़्यादा मेमोरी चाहिए। RAM सीमा बढ़ाएँ या छोटा मॉडल चुनें।
