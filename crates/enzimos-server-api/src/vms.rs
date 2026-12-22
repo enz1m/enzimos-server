@@ -31,6 +31,7 @@ use tokio_stream::StreamExt;
 use crate::AppState;
 use crate::auth::{Admin, Client, SignedIn, audit, lease::Lease};
 use crate::error::{Error, Result};
+use crate::operations;
 use crate::random;
 use crate::system::Call;
 
@@ -245,10 +246,6 @@ async fn run_live_usb(
     req: LiveUsbRequest,
 ) -> Result<Json<Operation>> {
     name_ok(&name)?;
-    let id: String = random::bytes::<16>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
     let actor = signed_in.account.name.clone();
     let params = json!({
         "name": name,
@@ -257,26 +254,7 @@ async fn run_live_usb(
         "serial": req.serial,
         "port": req.port,
     });
-    let outcome = async {
-        let plan = state
-            .system
-            .call(Call::Plan {
-                id: id.clone(),
-                operation: op_name.into(),
-                params,
-                actor: actor.clone(),
-            })
-            .await?;
-        let digest = plan["planSha256"].as_str().unwrap_or_default().to_owned();
-        state
-            .system
-            .call(Call::Submit {
-                id,
-                plan_sha256: digest,
-            })
-            .await
-    }
-    .await;
+    let outcome = operations::run(state, &actor, op_name, params).await;
     audit(
         state,
         Some(actor),
@@ -290,7 +268,7 @@ async fn run_live_usb(
     )
     .await;
     Ok(Json(
-        serde_json::from_value(outcome?).map_err(Error::internal)?,
+        serde_json::from_value(outcome?.1).map_err(Error::internal)?,
     ))
 }
 
@@ -329,31 +307,9 @@ async fn power(
     Json(req): Json<PowerRequest>,
 ) -> Result<Json<Operation>> {
     name_ok(&name)?;
-    let id: String = random::bytes::<16>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
     let actor = signed_in.account.name.clone();
-    let outcome = async {
-        let plan = state
-            .system
-            .call(Call::Plan {
-                id: id.clone(),
-                operation: "vm-power".into(),
-                params: json!({ "name": name, "action": req.action }),
-                actor: actor.clone(),
-            })
-            .await?;
-        let digest = plan["planSha256"].as_str().unwrap_or_default().to_owned();
-        state
-            .system
-            .call(Call::Submit {
-                id,
-                plan_sha256: digest,
-            })
-            .await
-    }
-    .await;
+    let params = json!({ "name": name, "action": req.action });
+    let outcome = operations::run(&state, &actor, "vm-power", params).await;
     audit(
         &state,
         Some(actor),
@@ -367,7 +323,7 @@ async fn power(
     )
     .await;
     Ok(Json(
-        serde_json::from_value(outcome?).map_err(Error::internal)?,
+        serde_json::from_value(outcome?.1).map_err(Error::internal)?,
     ))
 }
 
@@ -1225,28 +1181,9 @@ async fn remove(
     name: String,
 ) -> Result<StatusCode> {
     require_library(&library_dir())?;
-    let id: String = random::bytes::<16>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
     let outcome = async {
-        let plan = state
-            .system
-            .call(Call::Plan {
-                id: id.clone(),
-                operation: "vm-media-delete".into(),
-                params: json!({ "name": name, "kind": kind }),
-                actor: actor.clone(),
-            })
-            .await?;
-        let digest = plan["planSha256"].as_str().unwrap_or_default().to_owned();
-        let mut record = state
-            .system
-            .call(Call::Submit {
-                id: id.clone(),
-                plan_sha256: digest,
-            })
-            .await?;
+        let params = json!({ "name": name, "kind": kind });
+        let (id, mut record) = operations::run(state, &actor, "vm-media-delete", params).await?;
         for _ in 0..50 {
             match record["state"].as_str() {
                 Some("completed") => return Ok(()),

@@ -19,6 +19,7 @@ mod history;
 mod inbox;
 mod md_events;
 pub mod network;
+mod operations;
 pub mod peers;
 mod random;
 mod replication;

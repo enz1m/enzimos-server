@@ -16,7 +16,7 @@ use serde_json::json;
 use crate::AppState;
 use crate::auth::{Admin, Client, audit};
 use crate::error::{Error, Result};
-use crate::random;
+use crate::operations::{self, Caller};
 use crate::system::Call;
 
 async fn smart_pools(
@@ -732,80 +732,14 @@ async fn snapshots(
     ))
 }
 
-fn operation(record: serde_json::Value) -> Result<Json<Operation>> {
-    Ok(Json(
-        serde_json::from_value(record).map_err(Error::internal)?,
-    ))
-}
-
-fn valid_id(id: &str) -> bool {
-    id.len() == 32
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 async fn plan(
     State(state): State<AppState>,
     Admin(signed_in): Admin,
     Client(client): Client,
-    Json(mut req): Json<OperationRequest>,
+    Json(req): Json<OperationRequest>,
 ) -> Result<Json<Operation>> {
-    let Some(name) = OPERATIONS.iter().find(|o| **o == req.operation) else {
-        return Err(Error::bad_request("unknown-operation", "no such operation"));
-    };
-    if !req.params.is_object() {
-        return Err(Error::bad_request("request-invalid", "params is an object"));
-    }
-    if matches!(req.operation.as_str(), "smart-pool-create" | "pool-create")
-        && req.params["encrypted"].as_bool() == Some(true)
-    {
-        let session_id = data_encoding::HEXLOWER.encode(&signed_in.token_hash);
-        req.params["prepActor"] = json!(signed_in.account.name);
-        req.params["prepSession"] = json!(session_id);
-    }
-    if matches!(
-        req.operation.as_str(),
-        "smart-folder-share" | "smart-pool-reassign-owners"
-    ) {
-        let users: Vec<String> = serde_json::from_value(req.params["users"].clone())
-            .map_err(|_| Error::bad_request("request-invalid", "users must be account names"))?;
-        let verified = state
-            .store
-            .run(move |conn| {
-                let mut mapped = std::collections::BTreeMap::new();
-                for name in users {
-                    let row = crate::store::account_by_name(conn, &name)?
-                        .filter(|r| !r.disabled && r.share_password_at.is_some())
-                        .ok_or_else(|| {
-                            Error::bad_request(
-                                "request-invalid",
-                                "an enabled share login is required",
-                            )
-                        })?;
-                    mapped.insert(row.uid128, row.name);
-                }
-                Ok(mapped)
-            })
-            .await?;
-        req.params["principals"] = json!(verified);
-    }
-    let id: String = random::bytes::<16>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let record = state
-        .system
-        .call(Call::Plan {
-            id,
-            operation: req.operation.clone(),
-            params: req.params,
-            actor: signed_in.account.name.clone(),
-        })
-        .await;
-    let outcome = if record.is_ok() { "planned" } else { "refused" };
-    audit(&state, Some(signed_in.account.name), name, client, outcome).await;
-    operation(record?)
+    let caller = Caller::new(signed_in, client);
+    Ok(Json(operations::plan(&state, caller, req).await?))
 }
 
 async fn submit(
@@ -815,36 +749,8 @@ async fn submit(
     Path(id): Path<String>,
     Json(req): Json<OperationSubmit>,
 ) -> Result<Json<Operation>> {
-    if !valid_id(&id) {
-        return Err(Error::bad_request("request-invalid", "not an operation id"));
-    }
-    let record = state
-        .system
-        .call(Call::Submit {
-            id: id.clone(),
-            plan_sha256: req.plan_sha256,
-        })
-        .await;
-    if let Ok(ref raw) = record
-        && let Ok(op) = serde_json::from_value::<Operation>(raw.clone())
-        && op.operation == "app-install"
-    {
-        spawn_app_install_watcher(state.clone(), id);
-    }
-    let outcome = if record.is_ok() {
-        "submitted"
-    } else {
-        "refused"
-    };
-    audit(
-        &state,
-        Some(signed_in.account.name),
-        "operation-submit",
-        client,
-        outcome,
-    )
-    .await;
-    operation(record?)
+    let caller = Caller::new(signed_in, client);
+    Ok(Json(operations::submit(&state, caller, id, req).await?))
 }
 
 async fn status(
@@ -852,10 +758,7 @@ async fn status(
     _admin: Admin,
     Path(id): Path<String>,
 ) -> Result<Json<Operation>> {
-    if !valid_id(&id) {
-        return Err(Error::bad_request("request-invalid", "not an operation id"));
-    }
-    operation(state.system.call(Call::Status { id }).await?)
+    Ok(Json(operations::status(&state, id).await?))
 }
 
 /// `GET /api/v1/settings/power`: the power button, disk spin-down, and
@@ -894,7 +797,7 @@ fn format_install_failure_body(op: &Operation) -> String {
     }
 }
 
-fn spawn_app_install_watcher(state: AppState, id: String) {
+pub(crate) fn spawn_app_install_watcher(state: AppState, id: String) {
     tokio::spawn(async move {
         use enzimos_server_protocol::{NotificationLevel, OperationState};
         for _ in 0..300 {
