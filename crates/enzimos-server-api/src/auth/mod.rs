@@ -184,7 +184,7 @@ impl FromRequestParts<AppState> for SignedIn {
             }
         }
         if !matches!(parts.method, Method::GET | Method::HEAD) {
-            check_same_origin(&parts.headers)?;
+            check_same_origin(&parts.headers, &parts.uri)?;
             let sent = parts
                 .headers
                 .get(CSRF_HEADER)
@@ -220,7 +220,8 @@ impl FromRequestParts<AppState> for Admin {
 /// Refuses cross-site requests: a browser always sends `Sec-Fetch-Site`, and
 /// sends `Origin` on cross-origin and on non-GET requests. Non-browser clients
 /// that send neither are allowed; they cannot carry a victim's cookie.
-fn check_same_origin(headers: &HeaderMap) -> Result<()> {
+/// HTTP/2 names the host in the request's address instead of `Host`.
+fn check_same_origin(headers: &HeaderMap, uri: &axum::http::Uri) -> Result<()> {
     if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok())
         && site != "same-origin"
         && site != "none"
@@ -229,7 +230,9 @@ fn check_same_origin(headers: &HeaderMap) -> Result<()> {
     }
     if let (Some(origin), Some(host)) = (
         headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()),
-        headers.get(header::HOST).and_then(|v| v.to_str().ok()),
+        uri.authority()
+            .map(|a| a.as_str())
+            .or_else(|| headers.get(header::HOST).and_then(|v| v.to_str().ok())),
     ) {
         let origin_host = origin
             .split_once("://")
@@ -873,7 +876,19 @@ async fn totp_disable(
 
 #[cfg(test)]
 mod tests {
-    use super::format_session_client;
+    use super::{HeaderMap, check_same_origin, format_session_client, header};
+
+    #[test]
+    fn an_http2_request_from_another_origin_is_refused() {
+        let uri = "https://tower.local/auth/logout".parse().unwrap();
+        for (origin, ok) in [
+            ("https://tower.local", true),
+            ("https://evil.example", false),
+        ] {
+            let headers = HeaderMap::from_iter([(header::ORIGIN, origin.parse().unwrap())]);
+            assert_eq!(check_same_origin(&headers, &uri).is_ok(), ok, "{origin}");
+        }
+    }
 
     #[test]
     fn session_client_label_formats_device_browser_and_ipv4() {
