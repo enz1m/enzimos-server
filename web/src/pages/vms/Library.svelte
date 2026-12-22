@@ -106,6 +106,13 @@
       showToast("error", t("vm-lib-remove-failed"), describe(e));
     }
   }
+  $effect(() => {
+    const active = library?.transfers?.some((d) => d.state === "downloading" || d.state === "verifying");
+    if (!active) return;
+    const timer = setInterval(() => onchanged(), 1500);
+    return () => clearInterval(timer);
+  });
+
   const validDownload = $derived(/^https?:\/\/\S+$/.test(url.trim()) && ISO.test(fileName.trim()) && (!sha.trim() || /^[0-9a-fA-F]{64}$/.test(sha.trim())));
 </script>
 

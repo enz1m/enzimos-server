@@ -239,7 +239,7 @@
       <h2>{t("shares-none")}</h2>
       <p>{datasets.length ? t("shares-none-hint") : t("shares-none-no-datasets")}</p>
       <div class="empty-actions">
-        <Button variant="primary" size="lg" icon="plus" disabled={unshared.length === 0} onclick={openCreate}>
+        <Button variant="primary" size="lg" icon="plus" onclick={openCreate}>
           {t("shares-new")}
         </Button>
         {#if openPools}
@@ -262,7 +262,7 @@
       <div class="list-head">
         <div class="list-title-row">
           <h1>{t("shares-title")}</h1>
-          <Button variant="primary" icon="plus" disabled={unshared.length === 0} onclick={openCreate}>
+          <Button variant="primary" icon="plus" onclick={openCreate}>
             {t("shares-new")}
           </Button>
         </div>
@@ -547,6 +547,22 @@
   }}
 >
   {#snippet form()}
+    {#if unshared.length === 0}
+      <div class="create-form">
+        <p class="muted">
+          {datasets.length > 0
+            ? "Every folder on this server is already shared. Create a new folder in Pools first, then share it here."
+            : "No folders exist yet. Create a folder in Pools first, then share it here."}
+        </p>
+        {#if openPools}
+          <div>
+            <Button variant="primary" icon="plus" onclick={() => { createOpen = false; openPools(); }}>
+              {t("ui-shares-open-pools")}
+            </Button>
+          </div>
+        {/if}
+      </div>
+    {:else}
     <div class="create-form">
       <TextField
         label={t("share-name")}
@@ -593,6 +609,7 @@
         {/if}
       </div>
     </div>
+    {/if}
   {/snippet}
 </ChangeDialog>
 

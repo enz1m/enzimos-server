@@ -76,8 +76,10 @@ export async function request<T>(method: string, path: string, body?: unknown): 
     throw new ApiFailure(response.status, error.code, error.message, error.retryAfter);
   }
   if (response.status === 204) return undefined as T;
+  const text = await response.text();
+  if (!text) return undefined as T;
   try {
-    return (await response.json()) as T;
+    return JSON.parse(text) as T;
   } catch {
     throw new ApiFailure(0, "unreachable", "incomplete response");
   }

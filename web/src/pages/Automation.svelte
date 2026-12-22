@@ -5,7 +5,7 @@
   import { validateCron } from "../lib/automation/cron";
   import { describe } from "../lib/errors";
   import { browserTimeZones, zoneLabel } from "../lib/timezones";
-  import { Badge, Button, PageHeader, Row, Section } from "../lib/ui";
+  import { Badge, Button, Dialog, PageHeader, Row, Section } from "../lib/ui";
   import Terminal from "./Terminal.svelte";
 
   type Mode = "root" | "sandbox";
@@ -111,24 +111,28 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
   {#snippet actions()}<Button disabled={busy || !!pending} onclick={() => select()}>{t("ui-automation-new-script")}</Button>{/snippet}
 </PageHeader>
 {#if error}<p role="alert">{error}</p>{/if}
-{#if pending}
-  <Section title={pending === "terminal-open" ? t("ui-automation-open-terminal") : pending === "delete" ? t("ui-automation-delete-script") : pending === "arm" ? t("ui-automation-arm-schedule") : t("ui-automation-run-once")}>
-    <div class="stack">
-      {#if pending !== "terminal-open" && saved}
-        <strong>{saved.draft.name} · {saved.draft.mode === "root" ? t("ui-automation-full-access-root") : t("ui-automation-sandbox")}</strong>
-        <pre>{saved.draft.source}</pre>
-        {#if pending === "arm"}<p>{t("ui-automation-approval-by")} {library.actor} · {saved.draft.cron} · {saved.draft.zone}{t("ui-automation-this-schedule-survives-sign-out-and")}</p>{/if}
-      {/if}
-      {#if needsCode}
-        <strong>{t("ui-automation-full-access-root-can-erase-disks")}</strong>
-        <label>{t("ui-automation-fresh-root-authenticator-code")}<input type="password" maxlength="6" inputmode="numeric" autocomplete="off" bind:value={code} /></label>
-        <small>{t("ui-automation-each-code-works-once-wait-for")}</small>
-      {/if}
-      <div class="buttons"><Button disabled={busy} onclick={() => {pending = code = "";}}>{t("ui-certificate-cancel")}</Button>
-        <Button variant={needsCode || pending === "delete" ? "destructive" : "primary"} disabled={busy || (needsCode && code.length !== 6)} onclick={() => act(pending)}>{t("ui-automation-confirm")}</Button></div>
-    </div>
-  </Section>
-{/if}
+<Dialog
+  bind:open={() => !!pending, (v) => { if (!v && !busy) pending = code = ""; }}
+  dismissible={!busy}
+  title={pending === "terminal-open" ? t("ui-automation-open-terminal") : pending === "delete" ? t("ui-automation-delete-script") : pending === "arm" ? t("ui-automation-arm-schedule") : t("ui-automation-run-once")}
+>
+  <div class="stack">
+    {#if pending !== "terminal-open" && saved}
+      <strong>{saved.draft.name} · {saved.draft.mode === "root" ? t("ui-automation-full-access-root") : t("ui-automation-sandbox")}</strong>
+      <pre>{saved.draft.source}</pre>
+      {#if pending === "arm"}<p>{t("ui-automation-approval-by")} {library.actor} · {saved.draft.cron} · {saved.draft.zone}{t("ui-automation-this-schedule-survives-sign-out-and")}</p>{/if}
+    {/if}
+    {#if needsCode}
+      <strong>{t("ui-automation-full-access-root-can-erase-disks")}</strong>
+      <label>{t("ui-automation-fresh-root-authenticator-code")}<input type="password" maxlength="6" inputmode="numeric" autocomplete="off" bind:value={code} /></label>
+      <small>{t("ui-automation-each-code-works-once-wait-for")}</small>
+    {/if}
+  </div>
+  {#snippet actions()}
+    <Button disabled={busy} onclick={() => {pending = code = "";}}>{t("ui-certificate-cancel")}</Button>
+    <Button variant={needsCode || pending === "delete" ? "destructive" : "primary"} disabled={busy || (needsCode && code.length !== 6)} onclick={() => act(pending)}>{t("ui-automation-confirm")}</Button>
+  {/snippet}
+</Dialog>
 {#if terminal}
   <Terminal id={terminal.id} root={terminal.root} close={() => {terminal = undefined; terminalMode = "sandbox";}} />
 {:else}
