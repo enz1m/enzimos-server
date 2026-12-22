@@ -15,6 +15,7 @@
   import { diskReadings } from "../lib/storage/pools";
   import { binaryBytes, bytes, duration, relativeTime } from "../lib/format";
   import { t } from "../lib/i18n";
+  import { isUpdateAvailable } from "../lib/settings/settings";
   import {
     backupResult,
     prioritySensor,
@@ -321,8 +322,8 @@
       });
     }
     if (updateStatus) {
-      const offered = updateStatus.lastCheck?.changes.length ? updateStatus.lastCheck.release : undefined;
-      const hasUpdate = Boolean(offered);
+      const hasUpdate = isUpdateAvailable(updateStatus);
+      const offered = hasUpdate ? updateStatus.lastCheck?.release : undefined;
       const formatRel = (r?: { channel: string; sequence: number }) => (r ? `${r.channel} #${r.sequence}` : "");
       list.push({
         id: "system-update",

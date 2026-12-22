@@ -4160,3 +4160,4 @@ share-level-write = Read and write
 
 servers-pool-size-unknown = Size unavailable
 servers-pool-raw = { $total } raw
+error-storage-state-unavailable = Smart storage is busy. Try again shortly.

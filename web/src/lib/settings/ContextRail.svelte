@@ -287,14 +287,16 @@
       <section class="card" class:accent={updateReady} class:warn={checkFailed}>
         <header class="card-head">
           <span class="title-with-icon">
-            <Icon name={updateReady ? "download" : checkFailed ? "triangle-alert" : "circle-check"} size={16} />
+            <Icon name={updateReady ? "download" : checkFailed ? "triangle-alert" : updates.lastCheck?.at ? "circle-check" : "clock"} size={16} />
             <strong>
               {#if updateReady && offered}
                 {t("settings-rail-update-ready", { sequence: offered.sequence })}
               {:else if checkFailed}
                 {t("settings-rail-check-failed")}
-              {:else}
+              {:else if updates.lastCheck?.at}
                 {t("settings-rail-up-to-date")}
+              {:else}
+                {t("updates-never-checked")}
               {/if}
             </strong>
           </span>
@@ -303,7 +305,7 @@
           {:else if checkFailed}
             <Badge tone="warning">{t("settings-rail-check-error-badge")}</Badge>
           {:else if installed}
-            <Badge tone="success">#{installed.sequence}</Badge>
+            <Badge tone={updates.lastCheck?.at ? "success" : "neutral"}>Release #{installed.sequence}</Badge>
           {/if}
         </header>
 

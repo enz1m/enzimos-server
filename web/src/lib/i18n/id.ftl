@@ -4129,3 +4129,4 @@ share-level-write = Read and write
 
 servers-pool-size-unknown = Size unavailable
 servers-pool-raw = { $total } raw
+error-storage-state-unavailable = Penyimpanan pintar sedang sibuk. Coba lagi sebentar lagi.

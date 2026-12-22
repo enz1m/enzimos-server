@@ -4129,3 +4129,4 @@ share-level-write = Read and write
 
 servers-pool-size-unknown = Size unavailable
 servers-pool-raw = { $total } raw
+error-storage-state-unavailable = স্মার্ট স্টোরেজ ব্যস্ত আছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।

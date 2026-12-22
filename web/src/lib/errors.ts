@@ -14,6 +14,7 @@ const KNOWN = new Set([
   "smart-folder-people",
   "disk-in-pool",
   "disk-pools-unknown",
+  "storage-state-unavailable",
 ]);
 
 /** A sentence for the person, from an API failure or anything else thrown. */

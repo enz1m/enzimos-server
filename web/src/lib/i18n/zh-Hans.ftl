@@ -4129,3 +4129,4 @@ share-level-write = Read and write
 
 servers-pool-size-unknown = Size unavailable
 servers-pool-raw = { $total } raw
+error-storage-state-unavailable = 智能存储正忙，请稍后再试。

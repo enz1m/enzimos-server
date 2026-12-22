@@ -4149,3 +4149,4 @@ share-level-write = Read and write
 
 servers-pool-size-unknown = Size unavailable
 servers-pool-raw = { $total } raw
+error-storage-state-unavailable = Умное хранилище занято. Повторите попытку чуть позже.
