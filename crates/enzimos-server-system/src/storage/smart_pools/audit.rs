@@ -317,40 +317,163 @@ pub(super) fn initial_acl(
         "unexpected folder owner",
     )?;
     let path = format!("/proc/{}/fd/{}", std::process::id(), dir.as_raw_fd());
-    let mut roles = BTreeMap::new();
-    for grant in &folder.grants {
-        let id = share_uid(&grant.name_at_grant)?;
-        require(
-            roles.insert(id, grant.edit == Some(true)).is_none(),
-            "ambiguous editor UID",
-        )?;
-    }
-    if std::fs::read_dir(&path)
-        .map_err(unavailable)?
-        .next()
-        .is_none()
-    {
+    let roles = named_roles(
+        folder
+            .grants
+            .iter()
+            .map(|g| (g.name_at_grant.as_str(), g.edit == Some(true))),
+    )?;
+    if empty(&dir)? {
         let spec = folder_acl(&roles);
         super::linux::command("setfacl", &["--set", &spec, &path])?;
         fs::syncfs(&dir).map_err(unavailable)?;
     }
-    // A restart may require a new grant on a populated folder. Do not
-    // rewrite its ACLs or masks. Every pinned inode must still have the
-    // exact managed inheritance and a known owner.
-    let directory = managed_acl(&roles, true);
-    let regular = managed_acl(&roles, false);
+    matches_roles(&dir, &roles)
+}
+
+/// The refusal of a change that existing files don't allow.
+fn other_people() -> crate::operation::Refusal {
+    crate::operation::Refusal(
+        "smart-folder-people",
+        "The files already in this folder were saved for different people or different access, so nothing was changed. Choose the people and access the files were saved with, or create a new folder for the new people and copy the files into it.".into(),
+    )
+}
+
+fn named_roles<'a>(people: impl Iterator<Item = (&'a str, bool)>) -> Result<BTreeMap<u32, bool>> {
+    let mut roles = BTreeMap::new();
+    for (name, edit) in people {
+        require(
+            roles.insert(share_uid(name)?, edit).is_none(),
+            "ambiguous editor UID",
+        )?;
+    }
+    Ok(roles)
+}
+
+fn empty(dir: &File) -> Result<bool> {
+    use std::os::fd::AsRawFd;
+    Ok(std::fs::read_dir(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        dir.as_raw_fd()
+    ))
+    .map_err(unavailable)?
+    .next()
+    .is_none())
+}
+
+/// Check existing files against a new set of people while the folder is
+/// still shared. `editors` is absent for a read-only change.
+pub(super) fn check_people(
+    pool: &str,
+    layout: &super::Layout,
+    folder: &super::Folder,
+    users: &BTreeMap<String, String>,
+    editors: Option<&BTreeSet<String>>,
+) -> Result<()> {
+    let Some(editors) = editors else {
+        return check_readers(pool, layout, folder, users);
+    };
+    let dir = root_in_layout(pool, Some(layout), folder)?;
+    require(
+        dir.metadata().map_err(unavailable)?.uid() == 0,
+        "unexpected folder owner",
+    )?;
+    let roles = named_roles(
+        users
+            .values()
+            .map(|name| (name.as_str(), editors.contains(name))),
+    )?;
+    if empty(&dir)? {
+        return Ok(());
+    }
+    matches_roles(&dir, &roles)
+}
+
+/// Access to an empty folder's root, which a change of editors rewrites.
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(Default))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RootAccess {
+    mode: u32,
+    access: Option<Vec<u8>>,
+    default: Option<Vec<u8>>,
+}
+
+const ACL_ACCESS: &str = "system.posix_acl_access";
+const ACL_DEFAULT: &str = "system.posix_acl_default";
+
+fn read_acl(dir: &File, key: &str) -> Result<Option<Vec<u8>>> {
+    let mut buf = vec![0u8; 65536];
+    match fs::fgetxattr(dir, key, &mut buf[..]) {
+        Ok(n) => {
+            buf.truncate(n);
+            Ok(Some(buf))
+        }
+        Err(rustix::io::Errno::NODATA) => Ok(None),
+        Err(e) => Err(unavailable(e)),
+    }
+}
+
+pub(super) fn root_access(
+    pool: &str,
+    layout: &super::Layout,
+    folder: &super::Folder,
+) -> Result<RootAccess> {
+    let dir = root_in_layout(pool, Some(layout), folder)?;
+    Ok(RootAccess {
+        mode: dir.metadata().map_err(unavailable)?.mode() & 0o7777,
+        access: read_acl(&dir, ACL_ACCESS)?,
+        default: read_acl(&dir, ACL_DEFAULT)?,
+    })
+}
+
+pub(super) fn restore_root_access(
+    pool: &str,
+    layout: &super::Layout,
+    folder: &super::Folder,
+    earlier: &RootAccess,
+) -> Result<()> {
+    let dir = root_in_layout(pool, Some(layout), folder)?;
+    if !empty(&dir)? {
+        return Ok(());
+    }
+    for (key, value) in [
+        (ACL_ACCESS, &earlier.access),
+        (ACL_DEFAULT, &earlier.default),
+    ] {
+        match value {
+            Some(acl) => fs::fsetxattr(&dir, key, acl, fs::XattrFlags::empty()),
+            None => match fs::fremovexattr(&dir, key) {
+                Err(rustix::io::Errno::NODATA) => Ok(()),
+                result => result,
+            },
+        }
+        .map_err(unavailable)?;
+    }
+    fs::fchmod(&dir, Mode::from_raw_mode(earlier.mode)).map_err(unavailable)?;
+    fs::syncfs(&dir).map_err(unavailable)
+}
+
+// Never rewrite ACLs or masks on existing files. Every pinned inode must
+// have the exact managed inheritance and a known owner.
+fn matches_roles(dir: &File, roles: &BTreeMap<u32, bool>) -> Result<()> {
+    let directory = managed_acl(roles, true);
+    let regular = managed_acl(roles, false);
     let mut actual = vec![0u8; directory.len()];
-    walk(&dir, 0, &mut BTreeSet::new(), &mut |fd, meta| {
+    walk(dir, 0, &mut BTreeSet::new(), &mut |fd, meta| {
         let matches = |key: &str, expected: &[u8], buf: &mut [u8]| {
             fs::fgetxattr(fd, key, &mut *buf).is_ok_and(|n| &buf[..n] == expected)
         };
         let access = if meta.is_dir() { &directory } else { &regular };
-        require(
-            (meta.uid() == 0 || roles.get(&meta.uid()) == Some(&true))
-                && matches("system.posix_acl_access", access, &mut actual)
-                && (!meta.is_dir() || matches("system.posix_acl_default", &directory, &mut actual)),
-            "existing content requires permission reconciliation",
-        )
+        if (meta.uid() == 0 || roles.get(&meta.uid()) == Some(&true))
+            && matches(ACL_ACCESS, access, &mut actual)
+            && (!meta.is_dir() || matches(ACL_DEFAULT, &directory, &mut actual))
+        {
+            Ok(())
+        } else {
+            Err(other_people())
+        }
     })
 }
 
@@ -476,11 +599,14 @@ pub(super) fn check_readers(
             Err(rustix::io::Errno::NODATA) => None,
             Err(e) => return Err(unavailable(e)),
         };
-        require(
-            ids.iter()
-                .all(|u| readable(*u, m.uid(), m.mode(), m.is_dir(), acl)),
-            "existing content requires permission reconciliation",
-        )
+        if ids
+            .iter()
+            .all(|u| readable(*u, m.uid(), m.mode(), m.is_dir(), acl))
+        {
+            Ok(())
+        } else {
+            Err(other_people())
+        }
     })
 }
 

@@ -3989,6 +3989,7 @@ not-found-title = Halaman tidak ditemukan
 not-found-description = Alamat ini tidak cocok dengan halaman mana pun di server ini.
 not-found-action = Buka Ringkasan
 error-channel-unreachable = Tidak dapat menjangkau saluran pembaruan. Periksa koneksi internet Anda atau coba lagi nanti.
+error-smart-folder-people = Berkas yang sudah ada di folder ini disimpan untuk orang atau akses yang berbeda, jadi tidak ada yang diubah. Pilih orang dan akses yang sesuai dengan berkas tersebut, atau buat folder baru untuk orang-orang baru lalu salin berkasnya ke sana.
 overview-smart-pool-attention = Perlu perhatian
 devices-backups-smart-pool-attention = Smart Pool perlu perhatian sebelum dapat menyimpan cadangan perangkat. Periksa Pool terlebih dahulu.
 login-kiosk-lan-hint = Open from another device at { $url }

@@ -949,6 +949,33 @@ pub(super) fn verify_mount_backing_device_in_set(
     }))
 }
 
+pub(super) struct Published {
+    pub(super) folder: Folder,
+    pub(super) users: BTreeMap<String, String>,
+    pub(super) editing: bool,
+}
+
+pub(super) fn published_shares(pool: &str) -> Result<Vec<Published>> {
+    let _lock = runtime()?;
+    let mut shares = Vec::new();
+    for id in active()? {
+        let b = read(&id)?;
+        if b.pool_id == pool {
+            shares.push(Published {
+                editing: !b.editors.is_empty(),
+                folder: b.folder,
+                users: b.users,
+            });
+        }
+    }
+    Ok(shares)
+}
+
+pub(super) fn intact(id: &str) -> Result<bool> {
+    let _lock = runtime()?;
+    Ok(active()?.contains(id) && read(id)?.verify(id).is_ok())
+}
+
 pub(super) fn published(id: &str) -> Result<bool> {
     let _lock = runtime()?;
     Ok(tracked()?.contains(id))
@@ -1132,20 +1159,38 @@ impl Store {
         let mut keep = BTreeSet::new();
         let mut failure = None;
         for pool in self.enrolled_pools()? {
+            if super::access::Changing::active(&pool) {
+                for id in &current {
+                    if read(id).is_ok_and(|b| b.pool_id == pool) {
+                        keep.insert(id.clone());
+                    }
+                }
+                continue;
+            }
             let result = (|| -> Result<()> {
-                let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
+                let super::Assembly::Ready { layout, .. } = self.reconcile(&pool)? else {
                     return Ok(());
                 };
                 if super::activation::degraded(&layout) {
                     return Ok(());
                 }
+                if let Err(e) = self.resume_access_change(&pool) {
+                    tracing::warn!(%pool, %e, "interrupted access change not settled");
+                }
+                let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
+                    return Ok(());
+                };
                 let (revision, layout) = self.maybe_resume_writers(revision, layout, enabled)?;
                 for f in &layout.folders {
                     if f.retained_until.is_some() || f.grants.is_empty() {
                         continue;
                     }
-                    self.publish(&revision, &layout, &f.id, enabled)?;
-                    keep.insert(f.id.clone());
+                    match self.publish(&revision, &layout, &f.id, enabled) {
+                        Ok(()) => {
+                            keep.insert(f.id.clone());
+                        }
+                        Err(e) => failure = Some(e),
+                    }
                 }
                 Ok(())
             })();
@@ -1283,6 +1328,36 @@ pub(super) fn advance_writers(old: &Revision, new: &Revision, layout: &Layout) -
     for (id, bytes) in updates {
         replace(&format!("{ROOT}/{id}.json"), &bytes)?;
     }
+    Ok(())
+}
+
+/// Move live writers to a revision that a failed change committed without
+/// telling them. Their folders and epochs must be the ones recorded there.
+pub(super) fn catch_up_writers(tip: &Revision, layout: &Layout) -> Result<()> {
+    use super::writers::cohort::Cohort;
+    let cohorts = Cohort::lookup_all(&tip.pool);
+    if cohorts.is_empty() {
+        return Ok(());
+    }
+    require(
+        cohorts.iter().all(|c| c.recorded_in(layout)),
+        "writer epoch changed",
+    )?;
+    let _lock = runtime()?;
+    for id in active()? {
+        let mut b = read(&id)?;
+        if !is_writer_binding_for_pool(&b, &tip.pool) || b.generation == tip.generation {
+            continue;
+        }
+        b.verify(&id)?;
+        require(
+            b.generation < tip.generation && layout.folders.contains(&b.folder),
+            "live folder changed",
+        )?;
+        b.generation = tip.generation;
+        replace(&format!("{ROOT}/{id}.json"), &super::records::encode(&b)?)?;
+    }
+    Cohort::advance_pool_heads(&tip.pool, tip);
     Ok(())
 }
 

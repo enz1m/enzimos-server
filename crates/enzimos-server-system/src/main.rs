@@ -251,6 +251,8 @@ async fn main() -> ExitCode {
                     .and_then(|_| s.activate_at_start(&pool))
                 {
                     tracing::warn!(%pool,%e,"Smart pool offline");
+                } else if let Err(e) = s.resume_access_change(&pool) {
+                    tracing::warn!(%pool,%e,"interrupted access change not settled");
                 }
             }
             if let Err(e) = s.reconstruct_ledger() {

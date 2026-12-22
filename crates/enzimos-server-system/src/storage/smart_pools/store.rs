@@ -1143,6 +1143,10 @@ impl Store {
             "deleted destination identity",
         )
     }
+    pub(super) fn deleted_accounts(&self) -> Result<BTreeSet<String>> {
+        Ok(self.grants()?.deleted)
+    }
+
     pub(super) fn replace_grants(
         &mut self,
         folder: &str,

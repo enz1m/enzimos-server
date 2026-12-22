@@ -571,6 +571,9 @@ impl Cohort {
             .map_err(|_| unavailable("writer gate unavailable"))?
             .close_for_maintenance())
     }
+    pub(in super::super) fn recorded_in(&self, layout: &Layout) -> bool {
+        layout.writer_epoch_for(&self.area) == Some(self.epoch.as_str())
+    }
     pub(in super::super) fn admitting(&self) -> bool {
         self.gate.lock().is_ok_and(|gate| gate.open_for_workloads())
     }

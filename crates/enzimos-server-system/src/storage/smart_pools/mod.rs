@@ -1,6 +1,7 @@
 //! Smart pool records, pre-activation checks and resumable Linux jobs.
 //! Only locally enrolled decisions authorize a layout.
 
+mod access;
 pub mod activation;
 mod adoption;
 mod assembly;

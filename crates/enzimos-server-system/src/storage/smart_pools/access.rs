@@ -1,0 +1,302 @@
+//! A change of people withdraws shares before its outcome is known. The
+//! record kept until they are published again lets a failed or interrupted
+//! change return every share of the pool to its earlier state.
+use super::writers::{RenewalReason, WriterResume, cohort::Cohort};
+use super::{
+    Assembly, Folder, Layout, RecordDisk, Result, Revision, Store, audit, invalid, readiness,
+    require, unavailable,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Earlier {
+    /// Only grants that were still valid when the change began.
+    pub(super) folder: Folder,
+    root: audit::RootAccess,
+    /// Folders in the same home that were published for editing.
+    editing: BTreeSet<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AccessChange {
+    pub(super) pool: String,
+    /// Absent once the change succeeded and only publication remains.
+    pub(super) earlier: Option<Earlier>,
+    /// Accounts of each folder that was published when the change began.
+    pub(super) shares: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+static CHANGING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Store is released while Samba drains. A periodic refresh must not treat
+/// that gap as an interrupted change.
+pub(super) struct Changing(String);
+
+impl Changing {
+    pub(super) fn begin(pool: &str) -> Result<Self> {
+        let mut pools = CHANGING
+            .lock()
+            .map_err(|_| unavailable("share change state unavailable"))?;
+        require(
+            pools.insert(pool.to_owned()),
+            "share policy change in progress",
+        )?;
+        Ok(Self(pool.to_owned()))
+    }
+    pub(super) fn active(pool: &str) -> bool {
+        CHANGING.lock().is_ok_and(|pools| pools.contains(pool))
+    }
+}
+
+impl Drop for Changing {
+    fn drop(&mut self) {
+        if let Ok(mut pools) = CHANGING.lock() {
+            pools.remove(&self.0);
+        }
+    }
+}
+
+fn path(pool: &str) -> String {
+    format!("pools/{pool}/access-change")
+}
+
+impl AccessChange {
+    pub(super) fn capture(store: &Store, pool: &str, layout: &Layout, id: &str) -> Result<Self> {
+        let mut folder = layout
+            .folders
+            .iter()
+            .find(|f| f.id == id && f.retained_until.is_none())
+            .ok_or_else(|| invalid("missing folder"))?
+            .clone();
+        let root = audit::root_access(pool, layout, &folder)?;
+        {
+            let issued = store.issued_filter()?;
+            folder.grants.retain(|g| issued(id, g));
+        }
+        let mut shares = BTreeMap::new();
+        let mut editing = BTreeSet::new();
+        for share in readiness::published_shares(pool)? {
+            if share.editing && share.folder.area == folder.area {
+                editing.insert(share.folder.id.clone());
+            }
+            shares.insert(share.folder.id, share.users);
+        }
+        Ok(Self {
+            pool: pool.to_owned(),
+            earlier: Some(Earlier {
+                folder,
+                root,
+                editing,
+            }),
+            shares,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture(pool: &str, folder: &Folder) -> Self {
+        let users = folder
+            .grants
+            .iter()
+            .map(|g| (g.account_uid.clone(), g.name_at_grant.clone()))
+            .collect();
+        Self {
+            pool: pool.to_owned(),
+            earlier: Some(Earlier {
+                folder: folder.clone(),
+                root: audit::RootAccess::default(),
+                editing: BTreeSet::new(),
+            }),
+            shares: BTreeMap::from([(folder.id.clone(), users)]),
+        }
+    }
+}
+
+impl Store {
+    pub(super) fn access_change(&self, pool: &str) -> Result<Option<AccessChange>> {
+        let path = path(pool);
+        if !self.journal.exists(&path)? {
+            return Ok(None);
+        }
+        self.journal.single(&path)
+    }
+
+    pub(super) fn record_access_change(&self, change: &AccessChange) -> Result<()> {
+        self.journal.replace(&path(&change.pool), &Some(change))
+    }
+
+    /// Finish a change left behind by a stopped service.
+    pub fn resume_access_change(&mut self, pool: &str) -> Result<()> {
+        let Some(change) = self.access_change(pool)? else {
+            return Ok(());
+        };
+        self.settle_access_change(&change)
+    }
+
+    /// The record stays until access is back as it was. A share that then
+    /// fails to publish is left to the periodic refresh.
+    pub(super) fn settle_access_change(&mut self, change: &AccessChange) -> Result<()> {
+        let pool = &change.pool;
+        if let Some(earlier) = &change.earlier {
+            self.revert_access(pool, earlier)?;
+        }
+        let published = self.republish(change);
+        self.journal.replace(&path(pool), &None::<AccessChange>)?;
+        published
+    }
+
+    fn ready(&mut self, pool: &str) -> Result<(Revision, Box<Layout>)> {
+        if !matches!(self.reconcile(pool)?, Assembly::Ready { .. }) {
+            self.activate(pool, false)?;
+        }
+        let Assembly::Ready { revision, layout } = self.reconcile(pool)? else {
+            return Err(invalid("pool not ready"));
+        };
+        Ok((revision, layout))
+    }
+
+    fn revert_access(&mut self, pool: &str, earlier: &Earlier) -> Result<()> {
+        let area = &earlier.folder.area;
+        let (mut revision, mut layout) = self.ready(pool)?;
+        if layout.writer_epoch_for(area).is_some() {
+            if let Some(cohort) = Cohort::lookup_home(pool, area) {
+                readiness::stop_area_folders(pool, area)?;
+                readiness::catch_up_writers(&revision, &layout)?;
+                readiness::detach_area_folders(&layout, area)?;
+                cohort.retire(self)?;
+            } else {
+                self.activate_at_start(pool)?;
+            }
+            (revision, layout) = self.ready(pool)?;
+        }
+        readiness::catch_up_writers(&revision, &layout)?;
+        let Some(current) = layout
+            .folders
+            .iter()
+            .find(|f| f.id == earlier.folder.id && f.retained_until.is_none())
+        else {
+            return Ok(());
+        };
+        if !self.access_intact(current, &earlier.folder)? {
+            readiness::stop(&current.id)?;
+            audit::restore_root_access(pool, &layout, current, &earlier.root)?;
+            let disks = layout
+                .members
+                .iter()
+                .cloned()
+                .map(RecordDisk::open)
+                .collect::<Result<Vec<_>>>()?;
+            let (next, reverted) =
+                self.revert_grants(&revision, &layout, &earlier.folder, &disks)?;
+            if !Cohort::lookup_all(pool).is_empty() {
+                readiness::advance_writers(&revision, &next, &reverted)?;
+                Cohort::advance_pool_heads(pool, &next);
+            }
+            revision = next;
+        }
+        // Writers were drained before the change was recorded and the home
+        // has been verified since, so editing resumes as after a clean stop.
+        let held = matches!(
+            self.writer_resume(pool)?,
+            Some(WriterResume::RenewalRequired {
+                reason: RenewalReason::MemberLoss | RenewalReason::Quarantine
+            })
+        );
+        if !earlier.editing.is_empty() && !held {
+            let grant_epoch = self.grant_epoch()?;
+            self.record_writer_resume(
+                pool,
+                &WriterResume::Clean {
+                    revision: Box::new(revision),
+                    area: String::new(),
+                    folders: BTreeSet::new(),
+                    homes: BTreeMap::from([(area.clone(), earlier.editing.clone())]),
+                    grant_epoch,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn access_intact(&self, current: &Folder, earlier: &Folder) -> Result<bool> {
+        let issued = self.issued_filter()?;
+        Ok(current.grants == earlier.grants
+            && current.previous_versions == earlier.previous_versions
+            && current.grants.iter().all(|g| issued(&current.id, g)))
+    }
+
+    /// The changed grants already superseded the earlier ones, so those are
+    /// issued again. Accounts deleted meanwhile stay out.
+    pub(super) fn revert_grants(
+        &mut self,
+        base: &Revision,
+        layout: &Layout,
+        earlier: &Folder,
+        disks: &[RecordDisk],
+    ) -> Result<(Revision, Layout)> {
+        let deleted = self.deleted_accounts()?;
+        let kept = || {
+            earlier
+                .grants
+                .iter()
+                .filter(|g| !deleted.contains(&g.account_uid))
+        };
+        let users = kept()
+            .map(|g| (g.account_uid.clone(), g.name_at_grant.clone()))
+            .collect();
+        let editors = kept()
+            .filter(|g| g.edit == Some(true))
+            .map(|g| g.account_uid.clone())
+            .collect();
+        let mut next = layout.clone();
+        let folder = next
+            .folders
+            .iter_mut()
+            .find(|f| f.id == earlier.id && f.retained_until.is_none())
+            .ok_or_else(|| invalid("missing folder"))?;
+        folder.grants = self.replace_grants(&earlier.id, &users, &editors)?;
+        folder.previous_versions = earlier.previous_versions;
+        let review = super::records::digest(&super::records::encode(&(base, &*folder))?);
+        let revision = self.commit(
+            &base.pool,
+            Some(base),
+            enzimos_server_protocol::SmartOperation::SmartPoolPrincipalMap,
+            &review,
+            &next,
+            disks,
+        )?;
+        Ok((revision, next))
+    }
+
+    fn republish(&mut self, change: &AccessChange) -> Result<()> {
+        let pool = &change.pool;
+        let enabled = change
+            .shares
+            .values()
+            .flatten()
+            .map(|(uid, name)| (uid.clone(), name.clone()))
+            .collect();
+        let (mut revision, mut layout) = self.ready(pool)?;
+        if change.earlier.is_some() {
+            (revision, layout) = self.maybe_resume_writers(revision, layout, &enabled)?;
+        }
+        let mut result = Ok(());
+        for id in change.shares.keys() {
+            let live = layout
+                .folders
+                .iter()
+                .any(|f| f.id == *id && f.retained_until.is_none() && !f.grants.is_empty());
+            if !live || readiness::intact(id)? {
+                continue;
+            }
+            if let Err(e) = self.publish(&revision, &layout, id, &enabled) {
+                tracing::warn!(%pool, folder = %id, %e, "share not published after an access change");
+                result = Err(e);
+            }
+        }
+        result
+    }
+}

@@ -3,6 +3,7 @@ use super::records::{decode, digest, encode};
 use super::*;
 use crate::storage::pools::PlannedDisk;
 use enzimos_server_protocol::{SmartOperation::*, SmartPreset};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::FileExt;
 use tempfile::{TempDir, tempdir, tempfile};
@@ -1463,4 +1464,88 @@ fn mixed_size_tiers_use_only_the_reviewed_disks_and_keep_the_reserve() {
     larger.free_extents = larger.disk_bytes / placement::EXTENT;
     topology::fits(&larger, [first[0].extents * placement::EXTENT].into_iter()).unwrap();
     assert!(placement::available(&larger).unwrap() > first[0].extents * 2);
+}
+
+fn shared_folder(s: &mut Store, l: &mut Layout, anna: &str) -> String {
+    let id = nonce().unwrap();
+    let users = BTreeMap::from([(anna.to_owned(), "anna".to_owned())]);
+    let grants = s
+        .replace_grants(&id, &users, &BTreeSet::from([anna.to_owned()]))
+        .unwrap();
+    l.folders.push(Folder {
+        previous_versions: None,
+        snapshots: vec![],
+        retained_from: None,
+        id: id.clone(),
+        name: "team".into(),
+        area: l.areas[0].fs_uuid.clone(),
+        subvolume_id: 257,
+        subvolume_uuid: "40000000-0000-0000-0000-000000000001".into(),
+        grants,
+        retained_until: None,
+    });
+    id
+}
+
+#[test]
+fn a_failed_access_change_returns_the_earlier_people() {
+    let (_dir, mut s, pool, mut l, disks, _files) = setup();
+    let (anna, ben) = (nonce().unwrap(), nonce().unwrap());
+    let id = shared_folder(&mut s, &mut l, &anna);
+    let base = create(&mut s, &pool, &l, &disks).unwrap();
+    let earlier = l.folders[0].clone();
+    l.folders[0].grants = s
+        .replace_grants(
+            &id,
+            &BTreeMap::from([(anna.clone(), "anna".into()), (ben.clone(), "ben".into())]),
+            &BTreeSet::from([ben.clone()]),
+        )
+        .unwrap();
+    let ben_grant = l.folders[0].grants.iter().find(|g| g.account_uid == ben);
+    let ben_grant = ben_grant.unwrap().clone();
+    let changed = s
+        .commit(
+            &pool,
+            Some(&base),
+            SmartPoolPrincipalMap,
+            &digest(b"change"),
+            &l,
+            &disks,
+        )
+        .unwrap();
+    let (r, next) = s.revert_grants(&changed, &l, &earlier, &disks).unwrap();
+    assert_eq!(s.history(&pool).unwrap().tip(), Some(&r));
+    let [grant] = next.folders[0].grants.as_slice() else {
+        panic!("unexpected grants")
+    };
+    assert_eq!(grant.edit, Some(true));
+    assert!(s.permits(&id, grant, Some((&anna, "anna"))).unwrap());
+    assert!(!s.permits(&id, &ben_grant, Some((&ben, "ben"))).unwrap());
+}
+
+#[test]
+fn an_interrupted_access_change_is_reverted_after_a_restart() {
+    let (dir, mut s, pool, mut l, disks, _files) = setup();
+    let (anna, ben) = (nonce().unwrap(), nonce().unwrap());
+    let id = shared_folder(&mut s, &mut l, &anna);
+    let base = create(&mut s, &pool, &l, &disks).unwrap();
+    s.record_access_change(&access::AccessChange::fixture(&pool, &l.folders[0]))
+        .unwrap();
+    // The account journal advances before the pool records the change.
+    s.replace_grants(
+        &id,
+        &BTreeMap::from([(ben.clone(), "ben".into())]),
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    drop(s);
+    let mut s = Store::fixture(dir.path(), false).unwrap();
+    let grant = &l.folders[0].grants[0];
+    assert!(!s.permits(&id, grant, Some((&anna, "anna"))).unwrap());
+    let change = s.access_change(&pool).unwrap().expect("pending change");
+    assert_eq!(change.shares[&id][&anna], "anna");
+    let earlier = change.earlier.unwrap().folder;
+    let (_, next) = s.revert_grants(&base, &l, &earlier, &disks).unwrap();
+    let grant = &next.folders[0].grants[0];
+    assert!(s.permits(&id, grant, Some((&anna, "anna"))).unwrap());
 }

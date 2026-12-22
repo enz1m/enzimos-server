@@ -11,6 +11,7 @@ const KNOWN = new Set([
   "already-set-up",
   "unreachable",
   "channel-unreachable",
+  "smart-folder-people",
 ]);
 
 /** A sentence for the person, from an API failure or anything else thrown. */
@@ -28,6 +29,7 @@ export function describe(error: unknown): string {
 /** A sentence for an operation that ended badly: the root service puts
  * its explanation in `result.detail` and the stable code in `error`. */
 export function describeOperationError(error: string | undefined, result?: unknown): string {
+  if (error === "smart-folder-people") return t(`error-${error}`);
   const detail = (result as { detail?: unknown } | null | undefined)?.detail;
   if (typeof detail === "string" && detail.trim()) return detail.trim();
   if (!error) return t("error-generic", { code: "unknown" });
