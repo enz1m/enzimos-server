@@ -10,6 +10,7 @@
   import AppKey from "../../lib/backups/AppKey.svelte";
   import { targetOptions } from "../../lib/backups/targets";
   import type { Stack } from "./import";
+  import { pollVisible } from "../../lib/poll";
 
   type Schedule = { target: string; daily: number; weekly: number; hour: number };
   type Last = { at: number; status: string };
@@ -107,12 +108,11 @@
   onMount(() => {
     void run(async () => { await load(); job = await send<Job | null>("status"); });
     let polling = false;
-    const timer = setInterval(async () => {
+    return pollVisible(async () => {
       if (busy || polling) return;
       polling = true;
       try { await poll(); } catch (e) { error = describe(e); } finally { polling = false; }
     }, 2000);
-    return () => clearInterval(timer);
   });
   async function schedule(enable: boolean) {
     await send("schedule", {item, schedule: enable ? {target, daily: Number(daily), weekly: Number(weekly), hour: Number(hour)} : null});

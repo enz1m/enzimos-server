@@ -24,6 +24,7 @@
   import VmSettings from "../../lib/vms/VmSettings.svelte";
   import { formatUptime, primaryAddress, vmIconBadges } from "../../lib/vms/vmHelpers";
   import "../../lib/vms/vms.css";
+  import { pollVisible } from "../../lib/poll";
 
   let {
     name,
@@ -80,8 +81,7 @@
   $effect(() => {
     if (details?.state === "running" && tab === "overview") {
       untrack(refreshPreview);
-      const timer = setInterval(refreshPreview, 5000);
-      return () => clearInterval(timer);
+      return pollVisible(refreshPreview, 5000);
     }
   });
 
@@ -111,7 +111,7 @@
   }
   onMount(() => {
     load();
-    const timer = setInterval(() => document.visibilityState === "visible" && load(), 5000);
+    const stop = pollVisible(load, 5000);
     function onDocClick(e: MouseEvent) {
       if (menuOpen && menuWrap && !menuWrap.contains(e.target as Node)) menuOpen = false;
     }
@@ -121,7 +121,7 @@
     document.addEventListener("click", onDocClick);
     document.addEventListener("keydown", onKey);
     return () => {
-      clearInterval(timer);
+      stop();
       document.removeEventListener("click", onDocClick);
       document.removeEventListener("keydown", onKey);
     };

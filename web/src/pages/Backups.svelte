@@ -39,6 +39,7 @@
   import type { Source } from "../lib/settings/cloudRestore";
   import { status as parseSmartPools } from "../lib/storage/smart";
   import { Badge, Button, Icon, TextField, showToast } from "../lib/ui";
+  import { pollVisible } from "../lib/poll";
 
   export type BackupsDemoData = {
     nowSec: number;
@@ -279,13 +280,12 @@
   onMount(() => {
     void loadAll();
     if (demoData) return;
-    const timer = setInterval(() => {
+    return pollVisible(() => {
       const appBusy = appJob && !appJob.done;
       if (cloudJob || appBusy) {
         void loadAll();
       }
     }, 3000);
-    return () => clearInterval(timer);
   });
 
   const modelInput = $derived({

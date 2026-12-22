@@ -3,6 +3,7 @@
   import { Button, Row, Section, SelectField } from "../ui";
   import { bytes } from "../format";
   import { describe } from "../errors";
+  import { pollVisible } from "../poll";
 
   type Sample = { at: number } & Record<string, number>;
   const ranges = [{ value: "24h", label: "24 hours" }, { value: "7d", label: "7 days" }, { value: "30d", label: "30 days" }];
@@ -24,8 +25,8 @@
       })
       .catch(e => { if (active) error = describe(e); })
       .finally(() => { if (active) busy = false; });
-    const timer = setInterval(() => refresh++, 300000);
-    return () => { active = false; clearInterval(timer); };
+    const stop = pollVisible(() => refresh++, 300000);
+    return () => { active = false; stop(); };
   });
   const keys = $derived([...new Set(samples.flatMap(s => Object.keys(s)))].filter(k => k !== "at").sort());
   const points = $derived(samples.filter(s => metric in s));

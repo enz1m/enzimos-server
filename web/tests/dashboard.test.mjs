@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { smartUsage, watchSmartPools, backupResult, poolBreakdown } from "../src/lib/overview/telemetry.ts";
+import { pollVisible } from "../src/lib/poll.ts";
+
+globalThis.document ??= Object.assign(new EventTarget(), { hidden: false });
 
 test("backup activity distinguishes the last success from subsequent jobs", () => {
   assert.deepEqual(backupResult({ last: 42 }), { ok: true, at: 42 });
@@ -40,4 +43,22 @@ test("busy Smart Pool snapshots are retried until inventory returns", async (t) 
   }
   stop();
   assert.deepEqual(seen, [busy, busy, full]);
+});
+
+test("a hidden page asks for nothing and catches up once when shown", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+  let runs = 0;
+  const stop = pollVisible(() => runs++, 1000);
+  t.mock.timers.tick(1000);
+  assert.equal(runs, 1);
+  document.hidden = true;
+  t.mock.timers.tick(5000);
+  assert.equal(runs, 1);
+  document.hidden = false;
+  document.dispatchEvent(new Event("visibilitychange"));
+  document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(runs, 2);
+  stop();
+  t.mock.timers.tick(5000);
+  assert.equal(runs, 2);
 });

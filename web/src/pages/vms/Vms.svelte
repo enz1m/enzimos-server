@@ -30,6 +30,7 @@
   import "../../lib/vms/vms.css";
   import Library from "./Library.svelte";
   import VmDetail from "./VmDetail.svelte";
+  import { pollVisible } from "../../lib/poll";
 
   let {
     open,
@@ -97,15 +98,12 @@
 
   onMount(() => {
     refresh();
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        source
-          .overview()
-          .then((o) => (overview = o))
-          .catch(() => {});
-      }
+    return pollVisible(() => {
+      source
+        .overview()
+        .then((o) => (overview = o))
+        .catch(() => {});
     }, 5000);
-    return () => clearInterval(timer);
   });
 
   const allVms = $derived(overview?.vms.filter((v) => !v.template) ?? []);

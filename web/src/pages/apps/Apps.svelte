@@ -49,6 +49,7 @@
     TextField,
     showToast,
   } from "../../lib/ui";
+  import { pollVisible } from "../../lib/poll";
 
   let {
     mode = "installed",
@@ -104,8 +105,7 @@
   $effect(() => {
     if (mode !== "installed") return;
     void untrack(refreshCustom);
-    const timer = setInterval(() => { if (!document.hidden) void refreshCustom(); }, 5000);
-    return () => clearInterval(timer);
+    return pollVisible(refreshCustom, 5000);
   });
   function startTask(next: Task) {
     subview = "list";
@@ -148,7 +148,7 @@
     const tracked = Object.entries(backgroundInstalls);
     const hasInstalling = apps.installed.some((a) => a.status === "installing");
     if (!hasInstalling && tracked.length === 0) return;
-    const timer = setInterval(async () => {
+    return pollVisible(async () => {
       for (const [opId, appName] of Object.entries(backgroundInstalls)) {
         try {
           const op = await api.operation(opId);
@@ -169,7 +169,6 @@
       }
       onchanged();
     }, 3000);
-    return () => clearInterval(timer);
   });
   $effect(() => {
     if (resetTick > 0) {

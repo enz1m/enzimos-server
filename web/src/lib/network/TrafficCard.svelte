@@ -7,6 +7,7 @@
   import { bytes } from "../format";
   import { Icon } from "../ui";
   import { buildTrafficPath, trafficSeries, type TrafficSample } from "./network";
+  import { pollVisible } from "../poll";
 
   let {
     stats = null,
@@ -36,8 +37,7 @@
 
   onMount(() => {
     void refresh();
-    const timer = setInterval(() => void refresh(), 60_000);
-    return () => clearInterval(timer);
+    return pollVisible(refresh, 60_000);
   });
 
   const series = $derived(trafficSeries(samples, stats));

@@ -10,6 +10,7 @@
   import { Badge, Button, Icon, Row, Section, Select, showToast } from "../ui";
   import Hardware from "./Hardware.svelte";
   import UpsDialog from "./UpsDialog.svelte";
+  import { pollVisible } from "../poll";
 
   let {
     loadUps = api.ups,
@@ -64,8 +65,7 @@
   // The UPS's state follows the server's own checks.
   $effect(() => {
     if (!showUps) return;
-    const timer = setInterval(refreshUps, 10_000);
-    return () => clearInterval(timer);
+    return pollVisible(refreshUps, 10_000);
   });
 
   const minutesLabel = (m: number) => (m === 0 ? t("power-spin-never") : m < 60 ? t("power-minutes", { n: m }) : t("power-hours", { n: m / 60 }));

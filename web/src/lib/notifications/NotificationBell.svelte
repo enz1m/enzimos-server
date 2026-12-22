@@ -13,6 +13,7 @@
     type InboxNotification,
     type NotificationsClient,
   } from "./types";
+  import { pollVisible } from "../poll";
 
   let {
     client = notificationsApi,
@@ -104,11 +105,9 @@
 
   onMount(() => {
     open = initialOpen;
-    const timer = setInterval(() => {
-      if (open) void loadPopover();
-      else void refreshSummary();
-    }, 30_000);
-    return () => clearInterval(timer);
+    // New notifications arrive over the event stream; this only picks up what
+    // was read or resolved elsewhere.
+    return pollVisible(() => (open ? loadPopover() : refreshSummary()), 120_000);
   });
 
   $effect(() => {

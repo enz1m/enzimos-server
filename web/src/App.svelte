@@ -129,6 +129,12 @@
     events?.close();
     events = new EventSource("/api/v1/events");
     const source = events;
+    // Notifications sent while the stream was down are not repeated.
+    let connected = false;
+    source.onopen = () => {
+      if (connected) notifRefresh++;
+      connected = true;
+    };
     let checkingSession = false;
     source.onerror = () => {
       if (checkingSession || events !== source) return;

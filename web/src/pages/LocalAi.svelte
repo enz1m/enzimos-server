@@ -25,6 +25,7 @@
     TextField,
     showToast,
   } from "../lib/ui";
+  import { pollVisible } from "../lib/poll";
 
   let {
     server = "",
@@ -64,7 +65,7 @@
   let revealedKey = $state("");
   let keyDialogOpen = $state(false);
 
-  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let stopPolling: (() => void) | undefined;
 
   let shownLimits: AiOverview["limits"] | undefined;
 
@@ -95,18 +96,16 @@
     const active = o.models.some(
       (m) => m.downloadProgress && (m.downloadProgress.status === "downloading" || m.downloadProgress.status === "verifying"),
     );
-    if (active && !pollTimer) {
-      pollTimer = setInterval(refresh, 1500);
-    } else if (!active && pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = undefined;
+    if (active && !stopPolling) {
+      stopPolling = pollVisible(refresh, 1500);
+    } else if (!active && stopPolling) {
+      stopPolling();
+      stopPolling = undefined;
     }
   }
 
   onMount(refresh);
-  onDestroy(() => {
-    if (pollTimer) clearInterval(pollTimer);
-  });
+  onDestroy(() => stopPolling?.());
 
   const installedModels = $derived(data ? data.models.filter((m) => m.installed) : []);
   const activeDefaultModel = $derived(data ? effectiveDefaultModel(data) : null);

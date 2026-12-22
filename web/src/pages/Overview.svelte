@@ -35,6 +35,7 @@
   import { Badge, Button, Icon, Row, Section, Segmented } from "../lib/ui";
   import { stateLabel, stateTone } from "../lib/vms/labels";
   import { source as vmSource } from "../lib/vms/source";
+  import { pollVisible } from "../lib/poll";
 
   export type ActivityEntry = {
     at: number;
@@ -248,7 +249,7 @@
       smartBusy = Boolean(data?.activity);
       if (!smartBusy || data?.pools.length) smartPools = data?.pools.filter((p) => p.recordState !== "destroyed" || p.job) ?? null;
     });
-    const usageTimer = setInterval(refreshUsage, 15_000);
+    const stopUsage = pollVisible(refreshUsage, 15_000);
     const refreshActivity = () => {
       nowTick = Date.now();
       if (!activityOverride) {
@@ -260,23 +261,23 @@
           .catch(() => {});
       }
     };
-    const sensorTimer = setInterval(() => {
+    const stopSensors = pollVisible(() => {
       loadSensors().then((s) => (sensors = s)).catch(() => {});
       loadUps().then((u) => (ups = u)).catch(() => {});
       refreshActivity();
     }, 60_000);
-    const diskTimer = setInterval(() => {
+    const stopDisks = pollVisible(() => {
       void refreshDisks();
     }, 15 * 60_000);
-    const historyTimer = setInterval(() => {
+    const stopHistory = pollVisible(() => {
       void fetchHistory(range, true);
     }, 5 * 60_000);
     return () => {
       stopPools();
-      clearInterval(usageTimer);
-      clearInterval(sensorTimer);
-      clearInterval(diskTimer);
-      clearInterval(historyTimer);
+      stopUsage();
+      stopSensors();
+      stopDisks();
+      stopHistory();
     };
   });
 

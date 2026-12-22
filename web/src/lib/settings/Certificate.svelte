@@ -4,6 +4,7 @@
   import { api, type DashboardCertificate } from "../api/client";
   import { describe } from "../errors";
   import { Badge, Button, Dialog, Row, Section, Select, TextField } from "../ui";
+  import { pollVisible } from "../poll";
 
   let status = $state<DashboardCertificate>();
   let open = $state(false);
@@ -46,8 +47,7 @@
   }
   onMount(() => {
     void refresh();
-    const timer = setInterval(() => { if (!saving && !open) void refresh(); }, 10000);
-    return () => clearInterval(timer);
+    return pollVisible(() => { if (!saving && !open) void refresh(); }, 10000);
   });
   $effect(() => { if (!open) { secret = ""; ddnsSecret = ""; } });
 

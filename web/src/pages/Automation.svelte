@@ -7,6 +7,7 @@
   import { browserTimeZones, zoneLabel } from "../lib/timezones";
   import { Badge, Button, Dialog, PageHeader, Row, Section } from "../lib/ui";
   import Terminal from "./Terminal.svelte";
+  import { pollVisible } from "../lib/poll";
 
   type Mode = "root" | "sandbox";
   type Draft = {name:string; mode:Mode; source:string; cron:string; zone:string};
@@ -89,8 +90,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
       if (library.scripts.length) select(library.scripts[0]);
       else draft.zone = library.zone;
     }).catch(() => error = t("ui-automation-automation-is-unavailable"));
-    const timer = setInterval(() => { if (runs.some(r => r.status === "running")) void history(); }, 2000);
-    return () => clearInterval(timer);
+    return pollVisible(() => { if (runs.some(r => r.status === "running")) void history(); }, 2000);
   });
   async function act(action:string, runId?:string) {
     if (busy) return;

@@ -8,6 +8,7 @@
   import { Button, Row, Section, Select, TextField } from "../ui";
 
   import { restoreChoices, type Source } from "./cloudRestore";
+  import { pollVisible } from "../poll";
   type Policy = { sources: string[]; limit: number; keep: number; hour: number | null };
   type Snapshot = { id: string; time: string; host: string };
   type Entry = { path: string; type: "file" | "dir"; size: number };
@@ -236,8 +237,7 @@
   }
   onMount(() => {
     void send("status",{},true);
-    const timer=setInterval(()=>{if (running || open) void send("status");},2500);
-    return ()=>clearInterval(timer);
+    return pollVisible(()=>{if (running || open) void send("status");},2500);
   });
 </script>
 

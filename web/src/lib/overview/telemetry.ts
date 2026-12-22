@@ -241,6 +241,10 @@ export function watchSmartPools<T extends { activity?: unknown }>(
   let stopped = false;
   let timer: ReturnType<typeof setTimeout>;
   async function refresh() {
+    if (document.hidden) {
+      timer = setTimeout(refresh, 2000);
+      return;
+    }
     const data = await load().catch(() => null);
     if (stopped) return;
     update(data);

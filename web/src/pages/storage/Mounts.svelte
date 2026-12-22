@@ -6,6 +6,7 @@
   import { bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import { Badge, Button, Dialog, Row, Section, SelectField, Switch, TextField } from "../../lib/ui";
+  import { pollVisible } from "../../lib/poll";
 
   type Mount = {
     name: string; kind: string; disk: string; server: string; share: string; path: string;
@@ -47,8 +48,7 @@
   }
   onMount(() => {
     void refresh();
-    const timer = setInterval(() => { if (!busy && !opened) void refresh(); }, 15000);
-    return () => clearInterval(timer);
+    return pollVisible(() => { if (!busy && !opened) void refresh(); }, 15000);
   });
   function add() {
     ++generation;

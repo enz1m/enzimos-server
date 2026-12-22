@@ -4,6 +4,7 @@
   import {api} from "../lib/api/client";
   import type {Peer} from "../lib/api/generated/Peer";
   import {Button,Section,Badge,Dialog,SelectField} from "../lib/ui";
+  import { pollVisible } from "../lib/poll";
   let {peers, onopenservers}:{peers:Peer[]; onopenservers?: () => void}=$props();
   type Ref={id:string;peer:string};
   type Job=Ref&{source:{dataset:string;raw:boolean};enabled:boolean;status:string;cron:string;zone:string;lastSuccess:number|null;nextRun:number;missed:number|null;pinned:number;retiring:number;fencePending:boolean};
@@ -42,8 +43,7 @@
   async function refresh(){data=await send<Inventory>({action:"list"});}
   onMount(()=>{
     void refresh().catch(()=>error=t("ui-replication-replication-status-is-unavailable"));
-    const interval=setInterval(()=>{if(!busy&&mode==="list")void refresh().catch(()=>error=t("ui-replication-replication-status-is-unavailable"));},10000);
-    return ()=>clearInterval(interval);
+    return pollVisible(()=>{if(!busy&&mode==="list")void refresh().catch(()=>error=t("ui-replication-replication-status-is-unavailable"));},10000);
   });
   async function run(fn:()=>Promise<void>){
     if(busy)return;

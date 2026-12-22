@@ -43,6 +43,7 @@
   import Vpn from "../lib/network/Vpn.svelte";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import { Badge, Button, Dialog, Icon, Row, Section, Select, SelectField, Switch, TextField, showToast } from "../lib/ui";
+  import { pollVisible } from "../lib/poll";
 
   let {
     load = api.network,
@@ -266,20 +267,20 @@
       if (!stopped) {
         const delay = (bird && !birdOnline) || (appAccess?.enabled && appAccess.status !== "Running") ? 3000 : 15000;
         accessTimer = setTimeout(async () => {
-          if (!stopped && !tailscaleOpen) await refreshAppAccess();
+          if (!stopped && !tailscaleOpen && !document.hidden) await refreshAppAccess();
           void pollAccess();
         }, delay);
       }
     }
     void pollAccess();
-    const certTimer = setInterval(() => {
+    const stopCert = pollVisible(() => {
       if (!certOpen) void refreshCert();
     }, 15_000);
     return () => {
       stopped = true;
       sequence++;
       clearTimeout(accessTimer);
-      clearInterval(certTimer);
+      stopCert();
     };
   });
 

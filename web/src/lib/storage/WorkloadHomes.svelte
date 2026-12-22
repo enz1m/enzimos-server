@@ -12,6 +12,7 @@
   import { describe } from "../errors";
   import { t } from "../i18n";
   import { Badge, Button, Row, Section, showToast } from "../ui";
+  import { pollVisible } from "../poll";
 
   let { onchange, pausedPool }: { pausedPool?: string; onchange: (homes: Home[]) => void } = $props();
   let homes = $state<Home[]>([]);
@@ -47,8 +48,8 @@
   }
   onMount(() => {
     refresh();
-    const timer = setInterval(() => { if (!document.hidden && !pending) refresh(); }, 15000);
-    return () => { ++generation; clearInterval(timer); };
+    const stop = pollVisible(() => { if (!pending) refresh(); }, 15000);
+    return () => { ++generation; stop(); };
   });
 </script>
 {#if shown.length || error}

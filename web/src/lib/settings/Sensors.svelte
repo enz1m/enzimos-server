@@ -4,6 +4,7 @@
   import type { Disk } from "../api/generated/Disk";
   import { t } from "../i18n";
   import { Badge, Button, Row, Section } from "../ui";
+  import { pollVisible } from "../poll";
 
   let { disks }: { disks: Disk[] | null } = $props();
   let readings = $state<Sensor[]>([]);
@@ -30,8 +31,7 @@
   }
   onMount(() => {
     void refresh();
-    const timer = setInterval(refresh, 30000);
-    return () => clearInterval(timer);
+    return pollVisible(refresh, 30000);
   });
 </script>
 <Section title={t("sensors-title")}>

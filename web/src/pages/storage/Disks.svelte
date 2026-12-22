@@ -9,6 +9,7 @@
   import { t } from "../../lib/i18n";
   import { roleLabel, roleNote, transportName } from "../../lib/storage/roles";
   import { Badge, Button, Row, Section } from "../../lib/ui";
+  import { pollVisible } from "../../lib/poll";
 
   let {
     storage,
@@ -31,8 +32,7 @@
   }
   onMount(() => {
     refreshBurnIns();
-    const timer = setInterval(() => burnIns.some((b) => !b.finished) && refreshBurnIns(), 10_000);
-    return () => clearInterval(timer);
+    return pollVisible(() => burnIns.some((b) => !b.finished) && refreshBurnIns(), 10_000);
   });
   const burnInOf = (id: string) => burnIns.find((b) => b.disk === id);
   let chosen = $state<Entry | null>(null);

@@ -63,6 +63,7 @@
     TextField,
     showToast,
   } from "../lib/ui";
+  import { pollVisible } from "../lib/poll";
 
   let {
     load = api.settings,
@@ -475,7 +476,7 @@
         settingsError = describe(e);
       });
 
-    const upsPoll = setInterval(refreshUps, 10_000);
+    const stopUps = pollVisible(refreshUps, 10_000);
 
     function onHashChange() {
       const hash = location.hash.replace(/^#/, "");
@@ -502,7 +503,7 @@
 
     return () => {
       clearTimeout(updateTimer);
-      clearInterval(upsPoll);
+      stopUps();
       window.removeEventListener("hashchange", onHashChange);
       window.removeEventListener("keydown", onKeyDown);
     };

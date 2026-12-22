@@ -13,6 +13,7 @@
   import { Badge, Button, Dialog, Icon, Meter, Row, Section, SelectField, TextField, showToast } from "../../lib/ui";
   import { source } from "../../lib/vms/source";
   import "../../lib/vms/vms.css";
+  import { pollVisible } from "../../lib/poll";
 
   let { library, pools, homes = [], onchanged }: { library: IsoLibrary | null; pools: string[]; homes?: Home[]; onchanged: () => void } = $props();
   let seedOpen = $state(false), user = $state(""), key = $state(""), making = $state(false);
@@ -44,10 +45,9 @@
 
   // Transfers advance on the server; follow them while any runs.
   onMount(() => {
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible" && library?.transfers.some((x) => x.state !== "failed")) onchanged();
+    return pollVisible(() => {
+      if (library?.transfers.some((x) => x.state !== "failed")) onchanged();
     }, 2000);
-    return () => clearInterval(timer);
   });
 
   $effect(() => {
@@ -106,12 +106,6 @@
       showToast("error", t("vm-lib-remove-failed"), describe(e));
     }
   }
-  $effect(() => {
-    const active = library?.transfers?.some((d) => d.state === "downloading" || d.state === "verifying");
-    if (!active) return;
-    const timer = setInterval(() => onchanged(), 1500);
-    return () => clearInterval(timer);
-  });
 
   const validDownload = $derived(/^https?:\/\/\S+$/.test(url.trim()) && ISO.test(fileName.trim()) && (!sha.trim() || /^[0-9a-fA-F]{64}$/.test(sha.trim())));
 </script>
