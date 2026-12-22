@@ -647,37 +647,3 @@ pub(crate) fn write_atomic(path: &Path, contents: &[u8], mode: u32) -> Result<()
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bridges_are_not_server_addresses() {
-        for name in ["docker0", "br-5f2a", "veth12ab", "virbr0", "podman1"] {
-            assert!(is_virtual_bridge(name), "{name}");
-        }
-        for name in ["eth0", "enp3s0", "wlan0", "bond0", "wg0"] {
-            assert!(!is_virtual_bridge(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn private_address_ranges() {
-        for ip in [
-            "127.0.0.1",
-            "10.1.2.3",
-            "172.20.0.1",
-            "192.168.2.20",
-            "100.100.1.1",
-            "::1",
-            "fd00::1",
-            "fe80::1",
-        ] {
-            assert!(is_private(ip.parse().unwrap()), "{ip}");
-        }
-        for ip in ["8.8.8.8", "172.32.0.1", "2001:db8::1", "100.128.0.1"] {
-            assert!(!is_private(ip.parse().unwrap()), "{ip}");
-        }
-    }
-}

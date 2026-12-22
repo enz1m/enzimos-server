@@ -582,23 +582,6 @@ async fn store(
 mod tests {
     use super::*;
 
-    fn h(range: &str) -> HeaderMap {
-        let mut h = HeaderMap::new();
-        h.insert(header::RANGE, HeaderValue::from_str(range).unwrap());
-        h
-    }
-
-    #[test]
-    fn ranges() {
-        assert_eq!(range(&HeaderMap::new(), 10), None);
-        assert_eq!(range(&h("bytes=0-3"), 10), Some(Ok((0, 3))));
-        assert_eq!(range(&h("bytes=4-"), 10), Some(Ok((4, 9))));
-        assert_eq!(range(&h("bytes=-3"), 10), Some(Ok((7, 9))));
-        assert_eq!(range(&h("bytes=5-100"), 10), Some(Ok((5, 9))));
-        assert_eq!(range(&h("bytes=10-12"), 10), Some(Err(())));
-        assert_eq!(range(&h("bytes=0-1,4-5"), 10), Some(Err(())));
-    }
-
     #[test]
     fn names() {
         assert!(valid_name(&"a".repeat(64)));

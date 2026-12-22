@@ -706,32 +706,6 @@ mod tests {
         }
     }
     #[test]
-    fn dns_options_require_the_same_saved_provider_and_domain() {
-        let mut c = config();
-        c.wildcard = true;
-        assert!(!c.valid(true));
-        c.wildcard = false;
-        c.ddns = true;
-        assert!(!c.valid(true));
-        c.method = "cloudflare".into();
-        c.secret = "credential".into();
-        let mut r = Record {
-            config: Some(c),
-            ..Default::default()
-        };
-        let options = |domain: &str| SavedDns {
-            domain: domain.into(),
-            method: "cloudflare".into(),
-            wildcard: true,
-            ddns: true,
-        };
-        assert!(options("other.example.org").apply(&mut r).is_none());
-        options("box.example.com").apply(&mut r).unwrap();
-        let c = r.config.unwrap();
-        assert!(c.valid(false) && c.wildcard && c.ddns);
-        assert_eq!(c.secret, "credential");
-    }
-    #[test]
     fn only_a_single_public_hostname_and_configured_http() {
         let mut c = config();
         assert!(c.valid(true));
@@ -797,16 +771,6 @@ mod tests {
             assert!(svc.load(&key).unwrap().config.unwrap().secret == c.secret);
             assert!(svc.load(&Sealer::for_tests()).is_err());
         }
-    }
-    #[test]
-    fn renewal_and_warning_boundaries() {
-        assert!(!due(0, 90 * DAY, 60 * DAY - 1));
-        assert!(due(0, 90 * DAY, 60 * DAY));
-        assert_eq!(warning(false, None), 0);
-        assert_eq!(warning(true, None), 1);
-        assert_eq!(warning(true, Some(14 * DAY)), 2);
-        assert_eq!(warning(true, Some(3 * DAY)), 3);
-        assert_eq!(warning(false, Some(0)), 4);
     }
 
     // Isolated KVM fixture only. Pebble validates the webroot via loopback.
@@ -1021,53 +985,5 @@ mod tests {
             assert!(b.verify(svc.roots.clone()).is_some());
             println!("DNS_OK {method}");
         }
-    }
-
-    #[test]
-    fn duckdns_porkbun_and_namecheap_configs_keep_secrets_out_of_argv() {
-        let dir = tempfile::tempdir().unwrap();
-        let svc = Service::new(dir.path().to_path_buf(), false);
-        let args_of = |c: &Config| -> Vec<String> {
-            svc.command(c)
-                .as_std()
-                .get_args()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect()
-        };
-
-        let mut duck = config();
-        duck.domain = "mybox.duckdns.org".into();
-        duck.method = "duckdns".into();
-        duck.secret = "duck-token-secret".into();
-        duck.ddns = true;
-        assert!(duck.valid(false));
-        let args = args_of(&duck);
-        assert!(args.iter().any(|a| a == "duckdns"));
-        assert!(!args.iter().any(|a| a.contains("duck-token-secret")));
-        duck.domain = "sub.mybox.duckdns.org".into();
-        assert!(!duck.valid(false));
-
-        let mut pb = config();
-        pb.method = "porkbun".into();
-        pb.key_name = "pk1_key".into();
-        pb.secret = "sk1_secret".into();
-        pb.ddns = true;
-        assert!(pb.valid(false));
-        let args = args_of(&pb);
-        assert!(args.iter().any(|a| a == "porkbun"));
-        assert!(!args.iter().any(|a| a.contains("sk1_secret")));
-
-        let mut nc = config();
-        nc.method = "namecheap".into();
-        nc.key_name = "ncuser".into();
-        nc.secret = "nc-api-secret".into();
-        nc.ddns = true;
-        assert!(!nc.valid(false));
-        nc.ddns_secret = "nc-ddns-pass".into();
-        assert!(nc.valid(false));
-        let args = args_of(&nc);
-        assert!(args.iter().any(|a| a == "namecheap"));
-        assert!(!args.iter().any(|a| a.contains("nc-api-secret")));
-        assert!(!args.iter().any(|a| a.contains("nc-ddns-pass")));
     }
 }

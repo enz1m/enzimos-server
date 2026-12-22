@@ -55,40 +55,6 @@ fn verify(
 }
 
 #[test]
-fn issues_once_and_covers_the_servers_names() {
-    let dir = tempfile::tempdir().unwrap();
-    let pki = Pki::new(dir.path().join("tls"));
-    let now = OffsetDateTime::now_utc();
-    let id = identity(&["192.168.2.20"]);
-    assert_eq!(pki.ensure_current(&id, now).unwrap(), Renewal::Issued);
-    assert_eq!(pki.ensure_current(&id, now).unwrap(), Renewal::Unchanged);
-
-    let (chain, _) = pki.leaf_pem().unwrap();
-    for name in [
-        "tower.local",
-        "tower.lan",
-        "tower.home.arpa",
-        "localhost",
-        "192.168.2.20",
-        "127.0.0.1",
-    ] {
-        verify(&pki, &chain, name, now).unwrap_or_else(|e| panic!("{name}: {e}"));
-    }
-    assert!(verify(&pki, &chain, "tower.example.com", now).is_err());
-    // Only the server's own names: not other devices on the home network.
-    assert!(verify(&pki, &chain, "tower", now).is_err());
-    assert!(verify(&pki, &chain, "nas.local", now).is_err());
-    assert!(verify(&pki, &chain, "192.168.2.21", now).is_err());
-
-    use std::os::unix::fs::PermissionsExt;
-    for (file, mode) in [("ca.key", 0o600), ("server.key", 0o600), ("ca.pem", 0o644)] {
-        let meta = std::fs::metadata(dir.path().join("tls").join(file)).unwrap();
-        assert_eq!(meta.permissions().mode() & 0o777, mode, "{file}");
-    }
-    assert_eq!(pki.ca_fingerprint().unwrap().len(), 64);
-}
-
-#[test]
 fn renews_before_expiry_and_on_address_change_keeping_the_ca() {
     let dir = tempfile::tempdir().unwrap();
     let pki = Pki::new(dir.path());

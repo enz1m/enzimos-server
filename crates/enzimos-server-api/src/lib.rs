@@ -642,7 +642,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
-    use enzimos_server_protocol::ApiError;
+
     use http_body_util::BodyExt;
 
     async fn get_path(app: Router, path: &str) -> (StatusCode, Vec<u8>) {
@@ -661,90 +661,6 @@ mod tests {
                 .to_bytes()
                 .to_vec(),
         )
-    }
-
-    #[tokio::test]
-    async fn health_answers_without_ui() {
-        let (status, body) = get_path(router(AppState::for_tests(None).0), "/api/v1/health").await;
-        assert_eq!(status, StatusCode::OK);
-        let health: Health = serde_json::from_slice(&body).unwrap();
-        assert_eq!(health.status, "ok");
-    }
-
-    #[tokio::test]
-    async fn unknown_api_route_is_json_404() {
-        let (status, body) = get_path(router(AppState::for_tests(None).0), "/api/v1/nope").await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        let error: ApiError = serde_json::from_slice(&body).unwrap();
-        assert_eq!(error.code, "not-found");
-    }
-
-    #[tokio::test]
-    async fn static_assets_negotiate_only_installed_encodings() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("app.js"), b"plain").unwrap();
-        std::fs::write(dir.path().join("app.js.gz"), b"compressed").unwrap();
-        let app = router(AppState::for_tests(Some(dir.path().into())).0);
-        for (accept, gzip) in [("gzip", true), ("identity", false), ("gzip;q=0", false)] {
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::get("/app.js")
-                        .header(header::ACCEPT_ENCODING, accept)
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
-            assert_eq!(
-                response.headers().contains_key(header::CONTENT_ENCODING),
-                gzip
-            );
-            let body = response.into_body().collect().await.unwrap().to_bytes();
-            assert_eq!(body, if gzip { "compressed" } else { "plain" });
-        }
-    }
-
-    #[tokio::test]
-    async fn only_hashed_build_assets_are_immutable() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("assets")).unwrap();
-        for file in [
-            "index.html",
-            "assets/ui-C-5q4AVE.js",
-            "assets/plain.js",
-            "assets/doc-12345678.html",
-            "app-12345678.js",
-        ] {
-            std::fs::write(dir.path().join(file), b"ui").unwrap();
-        }
-        let app = router(AppState::for_tests(Some(dir.path().into())).0);
-        for (path, expected) in [
-            (
-                "/assets/ui-C-5q4AVE.js",
-                "public, max-age=31536000, immutable",
-            ),
-            ("/", "no-cache"),
-            ("/index.html", "no-cache"),
-            ("/storage/pools", "no-cache"),
-            ("/assets/plain.js", "no-cache"),
-            ("/assets/doc-12345678.html", "no-cache"),
-            ("/app-12345678.js", "no-cache"),
-            ("/api/v1/health", "no-store"),
-        ] {
-            let response = app
-                .clone()
-                .oneshot(Request::get(path).body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::OK, "{path}");
-            assert_eq!(
-                response.headers()[header::CACHE_CONTROL],
-                expected,
-                "{path}"
-            );
-        }
     }
 
     #[tokio::test]

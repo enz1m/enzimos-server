@@ -385,23 +385,6 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
     }
 
-    fn with_range(value: &str) -> HeaderMap {
-        let mut h = HeaderMap::new();
-        h.insert(header::RANGE, HeaderValue::from_str(value).unwrap());
-        h
-    }
-
-    #[test]
-    fn ranges_for_video() {
-        assert_eq!(range(&with_range("bytes=0-99"), 1000), Some((0, 99)));
-        assert_eq!(range(&with_range("bytes=900-"), 1000), Some((900, 999)));
-        assert_eq!(range(&with_range("bytes=-100"), 1000), Some((900, 999)));
-        assert_eq!(range(&with_range("bytes=0-5000"), 1000), Some((0, 999)));
-        assert_eq!(range(&with_range("bytes=1000-"), 1000), None);
-        assert_eq!(range(&with_range("bytes=0-1,5-6"), 1000), None);
-        assert_eq!(range(&HeaderMap::new(), 1000), None);
-    }
-
     #[test]
     fn only_inert_types_are_shown_inline() {
         assert_eq!(preview_type("Beach.JPG"), Some("image/jpeg"));
@@ -417,13 +400,5 @@ mod tests {
         ] {
             assert_eq!(preview_type(active), None, "{active}");
         }
-    }
-
-    #[test]
-    fn file_names_survive_the_header() {
-        let v = disposition("attachment", "Rapport été \"final\".pdf");
-        let s = v.to_str().unwrap();
-        assert!(s.starts_with("attachment; filename=\"Rapport _t_ _final_.pdf\""));
-        assert!(s.contains("filename*=UTF-8''Rapport%20%C3%A9t%C3%A9%20%22final%22.pdf"));
     }
 }

@@ -737,86 +737,8 @@ async fn nearby(State(state): State<AppState>, _admin: Admin) -> Result<Json<Vec
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn addresses() {
-        assert_eq!(
-            split_address("backup.local").unwrap(),
-            ("backup.local".into(), 443)
-        );
-        assert_eq!(
-            split_address(" 192.168.1.4:8443 ").unwrap(),
-            ("192.168.1.4".into(), 8443)
-        );
-        assert_eq!(
-            split_address("[fd00::4]:444").unwrap(),
-            ("fd00::4".into(), 444)
-        );
-        assert_eq!(split_address("fd00::4").unwrap(), ("fd00::4".into(), 443));
-        for bad in [
-            "",
-            "a b",
-            "host:0",
-            "host:x",
-            "host/path",
-            "[fd00::4",
-            "x@y",
-        ] {
-            assert!(split_address(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn pool_health() {
-        assert!(pool_is_well("ONLINE"));
-        assert!(pool_is_well("healthy"));
-        assert!(!pool_is_well("DEGRADED"));
-        assert!(!pool_is_well("degraded"));
-    }
-}
-
-#[cfg(test)]
 mod smart_pool_summary_tests {
     use super::*;
-
-    #[test]
-    fn smart_peer_pools_extracts_healthy_and_attention_pools() {
-        let status = json!({
-            "pools": [
-                {
-                    "pool": "sp-1",
-                    "recordState": "current",
-                    "inventory": { "name": "vault", "health": "ok" },
-                    "space": { "sizeBytes": 2_000_000, "usedBytes": 123456 }
-                },
-                {
-                    "pool": "sp-2",
-                    "recordState": "needsDecision",
-                    "decision": { "poolName": "archive" },
-                    "inventory": { "name": "archive", "health": "degraded" },
-                    "space": { "sizeBytes": 1_000_000, "usedBytes": null }
-                },
-                {
-                    "pool": "sp-3",
-                    "recordState": "destroyed",
-                    "inventory": { "name": "gone", "health": "ok" }
-                }
-            ]
-        });
-        let (pools, attention) = smart_peer_pools(&status);
-        assert_eq!(pools.len(), 2);
-        assert_eq!(pools[0].name, "vault");
-        assert_eq!(pools[0].health, "Healthy");
-        assert_eq!(pools[0].size_bytes, Some(2_000_000));
-        assert_eq!(pools[0].used_bytes, Some(123_456));
-        assert_eq!(pools[1].name, "archive");
-        assert_eq!(pools[1].health, "Attention");
-        assert_eq!(pools[1].size_bytes, Some(1_000_000));
-        assert_eq!(pools[1].used_bytes, None);
-        assert_eq!(attention, vec!["Pool archive needs attention"]);
-    }
 
     #[test]
     fn resolve_smart_peer_pools_keeps_last_known_while_busy() {

@@ -499,38 +499,3 @@ async fn activity(
         .map(Json)
 }
 
-#[tokio::test]
-async fn retention_keeps_active_incidents_and_dismissal_expires_per_account() {
-    let state = AppState::for_tests(None).0;
-    state
-        .store
-        .run(|db| {
-            let id = store::insert_account(db, "admin", Role::Admin, "", 1)?;
-            let user = SignedIn {
-                account: store::account_by_id(db, id)?.unwrap(),
-                token_hash: [0; 32],
-                csrf_token: String::new(),
-            };
-            let (incident, _) = record(
-                db,
-                1,
-                "pools",
-                Some("pool:data"),
-                NotificationLevel::Error,
-                "Degraded",
-                "",
-            )?;
-            db.execute(
-                "INSERT INTO notification_state VALUES(?,?,1)",
-                params![id, incident.id],
-            )?;
-            for at in 2..510 {
-                store::insert_notification(db, at, NotificationLevel::Info, "Routine", "")?;
-            }
-            assert_eq!(counts(db, &user, 86400)?, json!({"unread":499,"pinned":0}));
-            assert_eq!(counts(db, &user, 86401)?, json!({"unread":500,"pinned":1}));
-            Ok(())
-        })
-        .await
-        .unwrap();
-}

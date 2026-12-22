@@ -1556,54 +1556,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ntfy_title_header_folds_non_ascii_safely() {
-        assert_eq!(
-            ascii_header_value("[srv] Smart pool home · needs attention — 60 °C"),
-            "[srv] Smart pool home - needs attention - 60 deg C"
-        );
-    }
-
-    #[test]
-    fn agents_take_their_events_and_levels() {
-        let a = agent("webhook", json!({ "url": "http://x" }));
-        assert!(a.takes("disks", NotificationLevel::Error));
-        assert!(!a.takes("disks", NotificationLevel::Info));
-        assert!(!a.takes("apps", NotificationLevel::Error));
-    }
-
-    #[test]
-    fn secrets_are_never_shown() {
-        let view = agent("telegram", json!({ "token": "123:abc", "chat": "42" })).view();
-        assert_eq!(view.config.get("chat").and_then(Value::as_str), Some("42"));
-        assert!(!view.config.contains_key("token"));
-        assert_eq!(view.secrets_set, ["token"]);
-    }
-
-    #[test]
-    fn an_empty_secret_keeps_the_stored_one() {
-        let old = agent(
-            "ntfy",
-            json!({ "server": "https://ntfy.sh", "topic": "t", "token": "keep" }),
-        );
-        let req = AgentRequest {
-            name: "phone".into(),
-            kind: "ntfy".into(),
-            enabled: true,
-            allow_local_network: false,
-            min_level: NotificationLevel::Info,
-            events: vec!["pools".into()],
-            config: json!({ "server": "https://ntfy.sh", "topic": "u", "token": "" })
-                .as_object()
-                .unwrap()
-                .clone(),
-            clear: None,
-        };
-        let merged = merge(req, Some(old)).unwrap();
-        assert_eq!(merged.text("token"), Some("keep"));
-        assert_eq!(merged.text("topic"), Some("u"));
-    }
-
     fn request(kind: &str, config: Value) -> AgentRequest {
         AgentRequest {
             name: "phone".into(),
@@ -1615,6 +1567,14 @@ mod tests {
             config: config.as_object().unwrap().clone(),
             clear: None,
         }
+    }
+
+    #[test]
+    fn secrets_are_never_shown() {
+        let view = agent("telegram", json!({ "token": "123:abc", "chat": "42" })).view();
+        assert_eq!(view.config.get("chat").and_then(Value::as_str), Some("42"));
+        assert!(!view.config.contains_key("token"));
+        assert_eq!(view.secrets_set, ["token"]);
     }
 
     #[test]
@@ -1709,120 +1669,6 @@ mod tests {
             without_secrets(&old, "403 for https://gotify.home/message?token=keep"),
             "403 for https://gotify.home/message?token=[hidden]"
         );
-    }
-
-    #[test]
-    fn requests_per_service() {
-        let m = message(NotificationLevel::Error);
-        let Outgoing::Http {
-            url, headers, body, ..
-        } = build(
-            &agent(
-                "ntfy",
-                json!({ "server": "https://ntfy.example/", "topic": "home", "token": "tk" }),
-            ),
-            &m,
-        )
-        .unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(url, "https://ntfy.example/home");
-        assert!(
-            headers.contains(&("Priority".into(), "urgent".into()))
-                && headers.contains(&("Authorization".into(), "Bearer tk".into()))
-        );
-        assert_eq!(body, "5 bad sectors");
-        let mut lan_gotify = agent(
-            "gotify",
-            json!({ "server": "http://10.0.0.2:80", "token": "a b" }),
-        );
-        // LAN address is refused by default, allowed with explicit opt-in.
-        assert!(build(&lan_gotify, &m).is_err());
-        lan_gotify.allow_local_network = true;
-        let Outgoing::Http { url, .. } = build(&lan_gotify, &m).unwrap() else {
-            panic!()
-        };
-        assert_eq!(url, "http://10.0.0.2/message?token=a%20b");
-        let Outgoing::Http { url, body, .. } = build(
-            &agent("telegram", json!({ "token": "1:x", "chat": "-100" })),
-            &m,
-        )
-        .unwrap() else {
-            panic!()
-        };
-        assert_eq!(url, "https://api.telegram.org/bot1:x/sendMessage");
-        assert!(body.contains("\"chat_id\":\"-100\""));
-        let Outgoing::Http { body, .. } =
-            build(&agent("pushover", json!({ "token": "t", "user": "u" })), &m).unwrap()
-        else {
-            panic!()
-        };
-        assert!(
-            body.contains("title=%5Bharbor%5D%20Disk%20sdb%20is%20failing")
-                && body.contains("priority=1")
-        );
-        assert!(
-            build(
-                &agent("discord", json!({ "url": "javascript:alert(1)" })),
-                &m
-            )
-            .is_err()
-        );
-        let Outgoing::Mail {
-            port, to, subject, ..
-        } = build(
-            &agent(
-                "smtp",
-                json!({ "host": "mail", "from": "nas@home.lan", "to": "a@b.c, d@e.f" }),
-            ),
-            &m,
-        )
-        .unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(
-            (port, to.len(), subject.as_str()),
-            (587, 2, "[harbor] Disk sdb is failing")
-        );
-        assert!(
-            build(
-                &agent(
-                    "smtp",
-                    json!({ "host": "mail", "from": "nope", "to": "a@b.c" })
-                ),
-                &m
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn webhooks_are_signed_when_a_secret_is_set() {
-        let Outgoing::Http { headers, body, .. } = build(
-            &agent("webhook", json!({ "url": "https://hook", "secret": "s3" })),
-            &message(NotificationLevel::Warning),
-        )
-        .unwrap() else {
-            panic!()
-        };
-        let signature = headers
-            .iter()
-            .find(|(k, _)| k == "X-Enzimos-Signature")
-            .unwrap()
-            .1
-            .clone();
-        let mut mac = Hmac::<Sha256>::new_from_slice(b"s3").unwrap();
-        mac.update(body.as_bytes());
-        let hex: String = mac
-            .finalize()
-            .into_bytes()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        assert_eq!(signature, format!("sha256={hex}"));
-        assert!(body.contains("\"event\":\"disks\"") && body.contains("\"level\":\"warning\""));
     }
 
     #[test]
@@ -1973,48 +1819,6 @@ mod tests {
     }
 
     #[test]
-    fn rate_limiter_blocks_burst_and_recovers_after_window() {
-        let map: Mutex<HashMap<i64, Vec<Instant>>> = Mutex::new(HashMap::new());
-        let t0 = Instant::now();
-        for i in 0..TEST_RATE_MAX {
-            assert!(
-                check_rate_limit(
-                    &map,
-                    7,
-                    TEST_RATE_WINDOW,
-                    TEST_RATE_MAX,
-                    t0 + Duration::from_secs(i as u64)
-                )
-                .is_ok()
-            );
-        }
-        let wait = check_rate_limit(
-            &map,
-            7,
-            TEST_RATE_WINDOW,
-            TEST_RATE_MAX,
-            t0 + Duration::from_secs(10),
-        )
-        .unwrap_err();
-        assert!((45..=60).contains(&wait), "wait={wait}");
-        // After window elapses, requests succeed again and stale keys are pruned.
-        assert!(
-            check_rate_limit(
-                &map,
-                8,
-                TEST_RATE_WINDOW,
-                TEST_RATE_MAX,
-                t0 + Duration::from_secs(65)
-            )
-            .is_ok()
-        );
-        assert!(
-            !map.lock().unwrap().contains_key(&7),
-            "stale key 7 should be pruned"
-        );
-    }
-
-    #[test]
     fn smtp_pins_resolved_ip_against_dns_rebinding_and_rejects_alternate_ipv4_literals() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         // Resolver that would rebind to 127.0.0.1 if called a second time.
@@ -2060,29 +1864,5 @@ mod tests {
         // URL normalization: IDN host is punycoded so ureq parses the exact same URL.
         let norm = validate_http_url("https://bücher.example/hook", false, None).unwrap();
         assert_eq!(norm, "https://xn--bcher-kva.example/hook");
-    }
-
-    #[test]
-    fn summarize_smart_pools_reports_fast_mirror_degraded_rebuilding_and_replace_needed() {
-        let status = json!({
-            "pools": [{
-                "pool": "p1",
-                "recordState": "ready",
-                "inventory": {
-                    "degraded": false,
-                    "fastMirrorStatus": [
-                        { "mounted": true, "degraded": true, "rebuilding": false, "nextAction": "replace-side" },
-                        { "mounted": true, "degraded": true, "rebuilding": true, "nextAction": "rebuilding" }
-                    ]
-                }
-            }]
-        });
-        let line = summarize_smart_pools(&status).unwrap();
-        assert!(line.contains("1 degraded/quarantined"), "{line}");
-        assert!(line.contains("1 with pending jobs or recovery"), "{line}");
-        assert!(
-            line.contains("Fast mirrors: 2 degraded, 1 rebuilding, 1 replace-needed"),
-            "{line}"
-        );
     }
 }

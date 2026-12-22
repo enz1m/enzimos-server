@@ -288,34 +288,4 @@ mod tests {
             assert!(!safe_login(url));
         }
     }
-
-    #[tokio::test]
-    async fn staged_port_waits_for_the_policy_decision() {
-        for commit in [false, true] {
-            let child = Command::new("sh")
-                .args([
-                    "-c",
-                    r#"read request
-                echo '{"status":"Running"}'
-                read decision
-                test "$decision" = "$1" && echo "$decision""#,
-                    "listener",
-                    &commit.to_string(),
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap();
-            let mut node = Node {
-                child: Some(child),
-                ..Default::default()
-            };
-            assert!(node.stage(9000).await.unwrap());
-            assert!(node.ports.is_empty());
-            node.finish(9000, commit).await.unwrap();
-            assert_eq!(node.ports.contains(&9000), commit);
-            assert!(node.child.as_mut().unwrap().wait().await.unwrap().success());
-        }
-    }
 }

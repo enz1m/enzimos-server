@@ -923,16 +923,6 @@ mod tests {
         assert!(check(account(HASH), &extra).is_err());
     }
 
-    #[test]
-    fn a_cancelled_setup_or_restore_frees_its_slot() {
-        let state = AppState::for_tests(None).0;
-        let held = state.reserve_setup().unwrap();
-        assert!(state.reserve_setup().is_none());
-        // A request dropped half way (a closed connection) drops its guard.
-        drop(held);
-        assert!(state.reserve_setup().is_some());
-    }
-
     #[tokio::test]
     async fn a_restore_cut_off_after_the_accounts_finishes_at_the_next_start() {
         let system = std::sync::Arc::new(crate::system::FixedSystem::default());

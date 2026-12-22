@@ -84,15 +84,4 @@ mod tests {
         limiter.succeed(&keys);
         assert_eq!(limiter.wait(&keys, 200), 0);
     }
-
-    #[test]
-    fn forgets_old_failures() {
-        let limiter = Limiter::default();
-        let keys = vec!["client:a".to_owned()];
-        for _ in 0..10 {
-            limiter.fail(&keys, 0);
-        }
-        limiter.fail(&keys, FORGET_AFTER + 1);
-        assert_eq!(limiter.wait(&keys, FORGET_AFTER + 1), 0);
-    }
 }

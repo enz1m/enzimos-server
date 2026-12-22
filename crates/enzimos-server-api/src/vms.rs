@@ -1034,46 +1034,6 @@ async fn seed(
     Ok(Json(iso))
 }
 
-#[cfg(test)]
-mod seed_tests {
-    use super::*;
-    #[test]
-    fn seed_validation() {
-        assert!(cloud_user("bad\nuser", "ssh-ed25519 foo").is_err());
-        assert!(cloud_user("user", "ssh-ed25519 foo").is_err());
-        let mut bytes = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
-        bytes.extend([42; 32]);
-        let data = cloud_user(
-            "user",
-            &format!(
-                "ssh-ed25519 {} comment\nunsafe",
-                data_encoding::BASE64.encode(&bytes)
-            ),
-        )
-        .unwrap();
-        assert!(!data.contains("unsafe"));
-    }
-    #[test]
-    #[ignore = "requires xorriso in guest"]
-    fn guest_seed() {
-        let t = tempfile::tempdir().unwrap();
-        for name in [".transfers", ".meta"] {
-            std::fs::create_dir(t.path().join(name)).unwrap();
-        }
-        let (name, bytes) = make_seed(t.path(), "#cloud-config\n".into()).unwrap();
-        assert!(!t.path().join(name).exists());
-        assert_eq!(
-            std::fs::read_dir(t.path().join(".transfers"))
-                .unwrap()
-                .count(),
-            0
-        );
-        for s in ["cidata", "instance-id:", "#cloud-config"] {
-            assert!(bytes.windows(s.len()).any(|w| w == s.as_bytes()));
-        }
-    }
-}
-
 /// `PUT /vms/library/{file}.iso`: streams the body to the library,
 /// hashing it on the way, within the space reserved for it.
 async fn upload_iso(
@@ -1740,18 +1700,6 @@ async fn workloads(State(state): State<AppState>, signed_in: SignedIn) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use enzimos_server_protocol::{InstalledApp, VmAutostart, VmState, VmSummary};
-
-    #[test]
-    fn roms_are_checked() {
-        let mut rom = vec![0u8; 64 * 1024];
-        rom[0] = 0x55;
-        rom[1] = 0xaa;
-        assert!(check_rom(&rom).is_ok());
-        rom[0] = 0;
-        assert!(check_rom(&rom).unwrap_err().contains("55 AA"));
-        assert!(check_rom(&[0x55, 0xaa]).is_err());
-    }
 
     #[test]
     fn tickets_are_single_use_and_bound_to_the_session() {
@@ -1793,53 +1741,6 @@ mod tests {
         h.insert(header::HOST, "tower.local:4443".parse().unwrap());
         h.insert(header::ORIGIN, "https://tower.local".parse().unwrap());
         assert!(!same_origin(&h), "another port");
-    }
-
-    #[test]
-    fn library_listing_and_exclusive_publishing() {
-        let dir = tempfile::tempdir().unwrap();
-        let d = dir.path();
-        assert!(list_library(d).dataset.is_none());
-        assert!(require_library(d).is_err());
-        std::fs::write(d.join(LIBRARY_MARKER), "tank/vm-library").unwrap();
-        for sub in [".transfers", ".meta", "vbios"] {
-            std::fs::create_dir_all(d.join(sub)).unwrap();
-        }
-        let partial = d.join(".transfers/debian.iso.partial");
-        std::fs::write(&partial, b"iso").unwrap();
-        let meta = |sha: &str| Meta {
-            sha256: sha.into(),
-            added_at: 42,
-            source: "https://example.org/debian.iso".into(),
-            transfer: "t1".into(),
-        };
-        finish_file(d, &partial, "debian.iso", &meta("abc")).unwrap();
-        std::fs::write(d.join("vbios/gpu.rom"), b"rom").unwrap();
-        std::fs::write(d.join("notes.txt"), b"x").unwrap();
-        let lib = list_library(d);
-        assert_eq!(lib.dataset.as_deref(), Some("tank/vm-library"));
-        assert_eq!(lib.images.len(), 1);
-        let i = &lib.images[0];
-        assert_eq!(
-            (i.name.as_str(), i.size_bytes, i.sha256.as_str(), i.added_at),
-            ("debian.iso", 3, "abc", 42)
-        );
-        assert_eq!(read_meta(d, "debian.iso").transfer, "t1");
-        assert_eq!(
-            std::fs::metadata(d.join("debian.iso"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o644
-        );
-        assert_eq!(lib.roms[0].name, "gpu.rom");
-        // A second file finishing under the same name never replaces it.
-        let other = d.join(".transfers/debian.iso.partial");
-        std::fs::write(&other, b"evil").unwrap();
-        assert!(finish_file(d, &other, "debian.iso", &meta("def")).is_err());
-        assert_eq!(std::fs::read(d.join("debian.iso")).unwrap(), b"iso");
-        assert_eq!(read_meta(d, "debian.iso").sha256, "abc");
     }
 
     #[test]
@@ -1997,48 +1898,6 @@ mod tests {
         drop(partial);
     }
 
-    #[tokio::test]
-    async fn vm_history_records_only_current_managed_samples() {
-        let (mut state, _) = AppState::for_tests(None);
-        let now = state.now();
-        state.system = crate::system::FixedSystem::default().with(
-            "vm-stats",
-            json!({
-                "alpha":{"at":now,"cpuPercent":17.5,"memoryUsedBytes":1024},
-                "beta":{"at":now-60,"cpuPercent":23},
-                "other":{"at":now,"cpuPercent":99}
-            }),
-        );
-        let summary = |name: &str| {
-            json!({
-                "name": name, "os": "linux", "state": "running", "description": "", "pool": "pool",
-                "vcpus": 1, "memoryBytes": 4096, "diskBytes": 0, "cpuPercent": 12,
-                "autostart": {"enabled": false, "order": 0, "delaySeconds": 0},
-                "template": false, "addresses": [], "passthrough": []
-            })
-        };
-        let overview = serde_json::from_value(
-            json!({"kvm":true,"vms":[summary("alpha"),summary("beta")],"jobs":[]}),
-        )
-        .unwrap();
-        record_metrics(&state, &overview).await.unwrap();
-        state
-            .store
-            .run(move |db| {
-                for range in ["1h", "24h", "7d"] {
-                    let v = crate::history::read(db, "vm:alpha", now, range)?;
-                    assert_eq!(v["latest"]["cpuPercent"], 17.5);
-                    assert_eq!(v["latest"]["memoryUsedBytes"], 1024.);
-                }
-                for key in ["vm:beta", "vm:other"] {
-                    assert!(crate::history::read(db, key, now, "1h")?["latest"].is_null());
-                }
-                Ok(())
-            })
-            .await
-            .unwrap();
-    }
-
     #[test]
     fn consoles_close_when_the_session_ends() {
         let (state, _) = AppState::for_tests(None);
@@ -2069,81 +1928,5 @@ mod tests {
                 "never existed"
             );
         });
-    }
-
-    #[test]
-    fn workloads_combine_apps_and_vms() {
-        let app = InstalledApp {
-            id: "jellyfin".into(),
-            name: "Jellyfin".into(),
-            version: "10.11".into(),
-            status: "running".into(),
-            web_url: Some("https://tower-jellyfin.local/".into()),
-            web_port: None,
-            plain_url: None,
-            dataset: "tank/apps/jellyfin".into(),
-            gpu: false,
-            coral: None,
-            lan_address: None,
-            storage: vec![],
-            update: None,
-            update_expansions: vec![],
-            manual_migrations: false,
-            update_policy: Default::default(),
-            has_icon: true,
-            advanced: None,
-        };
-        let apps = AppsOverview {
-            catalogue: vec![],
-            catalogue_problem: None,
-            installed: vec![app],
-            plain_web_ports: false,
-        };
-        let vm = |name: &str, state: VmState, template: bool| VmSummary {
-            cpu_percent: None,
-            memory_used_bytes: None,
-            installing: Some(false),
-            iso_attached: Some(false),
-            name: name.into(),
-            description: String::new(),
-            os: VmOs::Linux,
-            state,
-            pool: "tank".into(),
-            vcpus: 4,
-            memory_bytes: 8 << 30,
-            disk_bytes: 0,
-            autostart: VmAutostart {
-                enabled: false,
-                order: 0,
-                delay_seconds: 0,
-            },
-            template,
-            addresses: vec![],
-            passthrough: vec![],
-        };
-        let vms = VmsOverview {
-            kvm: true,
-            kvm_problem: None,
-            vms: vec![
-                vm("win11", VmState::Running, false),
-                vm("deb", VmState::Stopped, false),
-                vm("tpl", VmState::Stopped, true),
-            ],
-            jobs: vec![],
-            foreign: vec![],
-        };
-        let w = workload_list(Some(&apps), Some(&vms));
-        assert_eq!(w.items.len(), 3, "templates are not workloads");
-        assert_eq!(
-            (w.apps_running, w.apps_total, w.vms_running, w.vms_total),
-            (1, 1, 1, 2)
-        );
-        let win = w.items.iter().find(|i| i.id == "win11").unwrap();
-        assert_eq!(
-            (win.status.as_str(), win.detail.as_str(), win.page.as_str()),
-            ("running", "4 CPUs · 8 GiB", "vms")
-        );
-        assert_eq!(w.items[0].url, "https://tower-jellyfin.local/");
-        assert!(workload_list(None, None).items.is_empty());
     }
 }

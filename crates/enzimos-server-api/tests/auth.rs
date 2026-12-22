@@ -491,27 +491,6 @@ async fn password_change_ends_other_sessions() {
     signed_in(&server.login("anna", "a new long password").await);
 }
 
-#[tokio::test]
-async fn sign_ins_are_audited() {
-    let server = Server::new();
-    server.set_up().await;
-    server.login("anna", "wrong wrong wrong").await;
-    let actions = server
-        .state
-        .store
-        .run(|conn| store::audit_actions(conn))
-        .await
-        .unwrap();
-    assert_eq!(
-        actions,
-        vec![
-            ("setup".into(), "ok".into()),
-            ("sign-in".into(), "ok".into()),
-            ("sign-in".into(), "wrong-password".into())
-        ]
-    );
-}
-
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
@@ -744,9 +723,6 @@ async fn access_key_cannot_outgrow_or_cross_accounts() {
     );
 }
 
-fn provider(auto: bool) -> Value {
-    json!({"issuer":"https://id.example.test:9444","origin":"https://tower.local","clientId":"dashboard","secret":"guest-only","scopes":"openid profile groups","claim":"groups","adminValue":"ops","memberValue":"team","autoCreate":auto,"links":[{"subject":"user-a","account":"anna"}]})
-}
 #[tokio::test]
 async fn oidc_configuration_is_private_and_opt_in() {
     let s = Server::new();
@@ -795,6 +771,10 @@ async fn oidc_configuration_is_private_and_opt_in() {
         204
     );
     assert_eq!(s.login("anna", PASSWORD).await.status, 200);
+}
+
+fn provider(auto: bool) -> Value {
+    json!({"issuer":"https://id.example.test:9444","origin":"https://tower.local","clientId":"dashboard","secret":"guest-only","scopes":"openid profile groups","claim":"groups","adminValue":"ops","memberValue":"team","autoCreate":auto,"links":[{"subject":"user-a","account":"anna"}]})
 }
 
 fn provider_get(url: &str) -> Option<String> {

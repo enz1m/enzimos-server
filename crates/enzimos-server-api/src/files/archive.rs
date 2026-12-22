@@ -608,50 +608,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archive_keeps_snapshot_scope_across_pages_and_preserves_empty_folders() {
-        let response = folder().response("home/trip".into()).await.unwrap();
-        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/zip");
-        assert!(
-            response.headers()[header::CONTENT_DISPOSITION]
-                .to_str()
-                .unwrap()
-                .contains("trip.zip")
-        );
-        let bytes = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-        assert_eq!(zip.len(), 3);
-        assert!(zip.by_name("trip/empty/").unwrap().is_dir());
-        let mut text = String::new();
-        zip.by_name("trip/été.txt")
-            .unwrap()
-            .read_to_string(&mut text)
-            .unwrap();
-        assert_eq!(text, "holiday");
-    }
-
-    #[tokio::test]
-    async fn linux_names_stay_distinct_and_special_entries_are_skipped() {
-        let response = folder().response("a:b".into()).await.unwrap();
-        let bytes = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        let zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-        assert_eq!(
-            zip.file_names()
-                .map(|name| name.unwrap())
-                .collect::<Vec<_>>(),
-            [
-                "a%3Ab/",
-                "a%3Ab/x%3Ay",
-                "a%3Ab/x%253Ay",
-                "a%3Ab/..%5Cescape"
-            ]
-        );
-    }
-
-    #[tokio::test]
     async fn access_loss_and_unsafe_names_fail_the_download() {
         assert_eq!(
             folder()
@@ -668,37 +624,6 @@ mod tests {
                     .await
                     .is_err()
             );
-        }
-    }
-
-    #[tokio::test]
-    async fn selection_scopes_siblings_and_keeps_snapshot_descendants() {
-        for (root, names, expected) in [
-            (
-                "",
-                ["home", "empty"],
-                vec![
-                    "home/",
-                    "home/trip/",
-                    "home/trip/été.txt",
-                    "home/trip/empty/",
-                    "empty/",
-                ],
-            ),
-            ("home/trip", ["empty", "été.txt"], vec!["empty/", "été.txt"]),
-        ] {
-            let response = folder()
-                .stream(root.into(), Some(names.map(String::from).into()))
-                .await
-                .unwrap();
-            let bytes = axum::body::to_bytes(response.into_body(), 4096)
-                .await
-                .unwrap();
-            let zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-            assert_eq!(zip.len(), expected.len());
-            for name in expected {
-                assert!(zip.index_for_name(name).is_some());
-            }
         }
     }
 

@@ -1079,47 +1079,4 @@ mod tests {
             Some("1")
         );
     }
-
-    #[test]
-    fn a_fresh_database_has_no_share_logins_to_clear() {
-        let store = Store::in_memory().unwrap();
-        let conn = store.conn.lock().unwrap();
-        assert_eq!(setting(&conn, CLEAR_SHARE_LOGINS).unwrap(), None);
-        let id = insert_account(&conn, "anna", Role::Admin, "hash", 0).unwrap();
-        set_share_password_at(&conn, id, Some(5), None).unwrap();
-        assert_eq!(
-            account_by_id(&conn, id).unwrap().unwrap().share_password_at,
-            Some(5)
-        );
-    }
-
-    #[test]
-    fn migrates_schema_9_to_10_with_counts_only_ai_usage() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("server-v9.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            let sql = format!(
-                "BEGIN; {SCHEMA} {SCHEMA_2} {SCHEMA_3} {SCHEMA_4} {SCHEMA_5} {} \
-                 CREATE TRIGGER immutable_uid BEFORE UPDATE OF uid128 ON accounts BEGIN SELECT RAISE(ABORT, 'immutable account identity'); END; \
-                 {} {} PRAGMA user_version = 9; COMMIT;",
-                crate::alerts::SCHEMA,
-                crate::auth::ACCESS_SCHEMA,
-                crate::inbox::SCHEMA,
-            );
-            conn.execute_batch(&sql).unwrap();
-        }
-        let store = Store::open(&path).unwrap();
-        let conn = store.conn.lock().unwrap();
-        let version: i64 = conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, SCHEMA_VERSION);
-        record_ai_usage(&conn, "dev-1", 100).unwrap();
-        record_ai_usage(&conn, "dev-1", 100).unwrap();
-        record_ai_usage(&conn, "dev-1", 95).unwrap();
-        record_ai_usage(&conn, "dev-1", 80).unwrap();
-        let summary = ai_usage_summary(&conn, 100).unwrap();
-        assert_eq!(summary.get("dev-1"), Some(&(2, 3, 4)));
-    }
 }

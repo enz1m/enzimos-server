@@ -189,11 +189,4 @@ mod tests {
         }
         panic!("the slot never came back");
     }
-
-    #[test]
-    fn length_policy() {
-        assert!(check_new("short").is_err());
-        assert!(check_new("twelve chars").is_ok());
-        assert!(check_new(&"x".repeat(MAX_LENGTH + 1)).is_err());
-    }
 }

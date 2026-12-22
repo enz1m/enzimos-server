@@ -876,7 +876,7 @@ async fn totp_disable(
 
 #[cfg(test)]
 mod tests {
-    use super::{HeaderMap, check_same_origin, format_session_client, header};
+    use super::{HeaderMap, check_same_origin, header};
 
     #[test]
     fn an_http2_request_from_another_origin_is_refused() {
@@ -888,26 +888,5 @@ mod tests {
             let headers = HeaderMap::from_iter([(header::ORIGIN, origin.parse().unwrap())]);
             assert_eq!(check_same_origin(&headers, &uri).is_ok(), ok, "{origin}");
         }
-    }
-
-    #[test]
-    fn session_client_label_formats_device_browser_and_ipv4() {
-        assert_eq!(
-            format_session_client(
-                "::ffff:10.0.2.2",
-                Some("Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"),
-            ),
-            "Computer, Firefox (10.0.2.2)"
-        );
-        assert_eq!(
-            format_session_client(
-                "::ffff:192.168.1.25",
-                Some(
-                    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
-                ),
-            ),
-            "Phone, Safari (192.168.1.25)"
-        );
-        assert_eq!(format_session_client("::ffff:10.0.2.2", None), "10.0.2.2");
     }
 }

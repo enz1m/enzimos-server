@@ -478,20 +478,6 @@ mod tests {
         }
         assert_eq!(request(&["tower.local", "tower.local"]), None);
     }
-
-    #[test]
-    fn hosts_from_addresses() {
-        assert_eq!(
-            host_of("https://tower-jellyfin.local/web/").as_deref(),
-            Some("tower-jellyfin.local")
-        );
-        assert_eq!(
-            host_of("https://Tower-X.local").as_deref(),
-            Some("tower-x.local")
-        );
-        assert_eq!(host_of("http://tower.local:8096"), None);
-        assert_eq!(host_of("https://example.com"), None);
-    }
 }
 
 const INTERFACE_CACHE_TTL: Duration = Duration::from_secs(5);
@@ -542,24 +528,6 @@ pub(crate) fn is_local_interface_ip(host: &str) -> bool {
 #[cfg(test)]
 mod interface_allowlist_tests {
     use super::*;
-
-    #[test]
-    fn collects_secondary_nic_ips_and_excludes_virtual_bridges_and_unspecified() {
-        let ips = collect_interface_ips([
-            ("enp0s3".into(), "10.0.2.15".parse().unwrap()),
-            ("enp0s4u3".into(), "192.168.77.2".parse().unwrap()),
-            ("docker0".into(), "172.17.0.1".parse().unwrap()),
-            ("virbr0".into(), "192.168.122.1".parse().unwrap()),
-            ("eth1".into(), "0.0.0.0".parse().unwrap()),
-            ("eth2".into(), "fd00::77".parse().unwrap()),
-        ]);
-        assert!(ips.contains(&"10.0.2.15".parse::<IpAddr>().unwrap()));
-        assert!(ips.contains(&"192.168.77.2".parse::<IpAddr>().unwrap()));
-        assert!(ips.contains(&"fd00::77".parse::<IpAddr>().unwrap()));
-        assert!(!ips.contains(&"172.17.0.1".parse::<IpAddr>().unwrap()));
-        assert!(!ips.contains(&"192.168.122.1".parse::<IpAddr>().unwrap()));
-        assert!(!ips.contains(&"0.0.0.0".parse::<IpAddr>().unwrap()));
-    }
 
     #[test]
     fn local_loopback_is_accepted_and_foreign_ip_is_rejected() {

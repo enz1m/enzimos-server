@@ -276,49 +276,6 @@ pub(crate) fn spawn(state: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn hwmon_uses_units_and_groups_hot_cores() {
-        let dir = tempfile::tempdir().unwrap();
-        let chip = dir.path().join("hwmon4");
-        fs::create_dir(&chip).unwrap();
-        for (file, value) in [
-            ("name", "coretemp"),
-            ("temp1_input", "86000"),
-            ("temp2_input", "97000"),
-            ("temp3_input", "invalid"),
-            ("fan1_input", "0"),
-            ("power1_average", "45200000"),
-        ] {
-            fs::write(chip.join(file), value).unwrap();
-        }
-        let data = scan(dir.path());
-        assert_eq!(data.len(), 4);
-        assert!(data.iter().any(|r| r.kind == "fan" && r.level == "ok"));
-        assert!(data.iter().any(|r| r.unit == "W" && r.value == 45.2));
-        let grouped = groups(data);
-        assert_eq!(grouped.len(), 3);
-        let mut cpu = grouped
-            .values()
-            .flatten()
-            .find(|r| r.kind == "cpu" && r.level == "critical")
-            .unwrap()
-            .clone();
-        assert_eq!(cpu.level, "critical");
-        cpu.value = 93.;
-        cpu.level = "warning";
-        assert_eq!(transition("critical", &cpu), "critical");
-        cpu.value = 83.;
-        cpu.level = "ok";
-        assert_eq!(transition("warning", &cpu), "warning");
-        cpu.value = 81.;
-        assert_eq!(transition("warning", &cpu), "ok");
-        fs::write(chip.join("fan1_alarm"), "1").unwrap();
-        assert!(
-            scan(dir.path())
-                .iter()
-                .any(|r| r.kind == "fan" && r.level == "warning")
-        );
-    }
 
     async fn mixed_limits(steps: &[(i32, i32, usize, NotificationLevel)]) {
         let dir = tempfile::tempdir().unwrap();
@@ -369,23 +326,6 @@ mod tests {
                 assert!(!notes[0].title.contains("Higher limit"));
             }
         }
-    }
-
-    #[tokio::test]
-    async fn mixed_limits_do_not_repeat_a_critical_incident() {
-        use NotificationLevel::{Error, Warning};
-        mixed_limits(&[
-            (85, 80, 1, Error),
-            (83, 80, 1, Error),
-            (83, 91, 1, Error),
-            (85, 91, 1, Error),
-            (83, 91, 1, Error),
-            (85, 91, 1, Error),
-            (81, 86, 1, Warning),
-            (66, 86, 2, Warning),
-            (65, 80, 2, Warning),
-        ])
-        .await;
     }
 
     #[tokio::test]

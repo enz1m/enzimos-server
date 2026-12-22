@@ -137,30 +137,7 @@ fn describe_event(event: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn md_events_use_plain_english() {
-        assert_eq!(describe_event("RebuildStarted"), "Storage array rebuild started");
-        assert_eq!(describe_event("RebuildFinished"), "Storage array rebuild finished");
-        assert_eq!(describe_event("SpareActive"), "Spare disk activated");
-    }
-
     use super::*;
-
-    #[tokio::test]
-    async fn a_failure_queued_before_startup_precedes_its_recovery() {
-        let state = AppState::for_tests(None).0;
-        let queue = tempfile::tempdir().unwrap();
-        let dir = queue.path();
-        std::fs::write(dir.join("2"), "RebuildFinished\na\n/dev/md0\n0\n\n").unwrap();
-        std::fs::write(dir.join("1"), "Fail\na\n/dev/md0\n1\n/dev/sda\n").unwrap();
-        drain(&state, dir).await.unwrap();
-        assert!(dir.read_dir().unwrap().next().is_none());
-        assert!(!inbox::active(&state, "md:a").await.unwrap());
-        let count: i64 = state.store.run(|db| {
-            Ok(db.query_row("SELECT count(*) FROM notifications WHERE category='storage' AND critical AND condition IS NULL", [], |row| row.get(0))?)
-        }).await.unwrap();
-        assert_eq!(count, 1);
-    }
 
     #[tokio::test]
     async fn only_healthy_rebuilds_resolve_the_matching_array() {

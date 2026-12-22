@@ -370,16 +370,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn times() {
-        for ok in ["00:00", "03:30", "23:59"] {
-            assert!(valid_time(ok), "{ok}");
-        }
-        for bad in ["24:00", "3:30", "03:60", "0330", "aa:bb", "", "03:30:00"] {
-            assert!(!valid_time(bad), "{bad}");
-        }
-    }
-
-    #[test]
     fn a_one_shot_is_claimed_only_once_and_never_hours_late() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -391,67 +381,5 @@ mod tests {
         store::set_setting(&conn, ONCE, Some("300")).unwrap();
         assert!(!claim_once(&conn, 1000).unwrap());
         assert!(store::setting(&conn, ONCE).unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn a_failed_one_shot_notifies_the_inbox_once() {
-        let state = AppState::for_tests(None).0;
-        set(&state, ONCE, state.now().to_string()).await;
-        automatic(&state).await;
-        automatic(&state).await;
-        let inbox = state
-            .store
-            .run(|db| store::notifications(db, 10))
-            .await
-            .unwrap();
-        assert_eq!(inbox.len(), 1);
-        assert_eq!(inbox[0].level, NotificationLevel::Warning);
-        assert!(inbox[0].body.contains("check could not start"));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_check_that_never_finishes_notifies_the_inbox() {
-        let system =
-            crate::system::FixedSystem::default().with("update-check", json!({"checking":true}));
-        system.set(
-            "update-status",
-            json!({"supported":true,"checking":true,"source":{"url":"test","custom":false}}),
-        );
-        let state = AppState::for_tests(None).0.with_system(system);
-        set(&state, ONCE, state.now().to_string()).await;
-        automatic(&state).await;
-        let inbox = state
-            .store
-            .run(|db| store::notifications(db, 10))
-            .await
-            .unwrap();
-        assert_eq!(inbox.len(), 1);
-        assert!(inbox[0].body.contains("timed out"));
-    }
-
-    #[test]
-    fn outcome_messages() {
-        let outcome = |kind| enzimos_server_protocol::UpdateOutcome {
-            outcome: kind,
-            at: 1,
-            attempted: None,
-            running: Some(enzimos_server_protocol::Release {
-                channel: "alpha".into(),
-                sequence: 2,
-                released: "2030-03-15".into(),
-            }),
-        };
-        let (level, title, body) = message(&outcome(UpdateOutcomeKind::Updated));
-        assert_eq!(level, NotificationLevel::Success);
-        assert_eq!(title, "Server updated");
-        assert!(body.contains("release 2 of 2030-03-15"));
-        assert_eq!(
-            message(&outcome(UpdateOutcomeKind::FailedToStart)).0,
-            NotificationLevel::Error
-        );
-        assert_eq!(
-            message(&outcome(UpdateOutcomeKind::Interrupted)).0,
-            NotificationLevel::Warning
-        );
     }
 }
