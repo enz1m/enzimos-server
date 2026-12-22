@@ -623,6 +623,9 @@ impl Store {
             )?;
             return Ok("resume");
         }
+        if job.operation == SmartOperation::SmartPoolDestroy {
+            return Ok("cancel");
+        }
         let absent = h.head.iter().flat_map(|head| head.absent());
         let absent = absent.map(|m| m.records_guid.as_str()).collect::<Vec<_>>();
         let lost = self.check_loss(&job.pool).is_err() || !absent.is_empty();
@@ -884,6 +887,28 @@ impl Store {
             review,
             steps,
         )
+    }
+
+    fn left_out(job: &Job) -> String {
+        format!("pools/{}/left-out-{}", job.pool, job.id)
+    }
+
+    /// Serial numbers of the disks a finished destruction could not erase.
+    pub(super) fn not_erased(&self, job: &Job) -> Result<Vec<String>> {
+        let path = Self::left_out(job);
+        if self.journal.exists(&path)? {
+            self.journal.single(&path)
+        } else {
+            Ok(vec![])
+        }
+    }
+
+    pub(super) fn leave_out(&self, job: &Job, m: &super::Member) -> Result<()> {
+        let mut serials = self.not_erased(job)?;
+        if !serials.contains(&m.disk.serial) {
+            serials.push(m.disk.serial.clone());
+        }
+        self.journal.replace(&Self::left_out(job), &serials)
     }
 
     pub fn run_destroy(&mut self, job: &Job, provider: &mut impl Provider) -> Result<()> {

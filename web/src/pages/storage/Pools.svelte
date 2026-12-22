@@ -11,6 +11,7 @@
   import {
     status,
     writable,
+    destroyable,
     resolved,
     eligible,
     protect,
@@ -129,7 +130,7 @@
       previous &&
       (!previous.pool ||
         (pool &&
-          (writable(pool) || pool.recovery.action === previous.kind) &&
+          (writable(pool) || pool.recovery.action === previous.kind || (previous.kind === "destroy" && destroyable(pool))) &&
           (!previous.folder || folder) &&
           (!previous.area || pool.inventory?.areas.some((a) => a.id === previous?.area))))
     ) {
@@ -247,7 +248,7 @@
             terminal = expired
               ? t("ui-pools-this-plan-expired-nothing-was-changed")
               : op.state === "completed"
-                ? t(op.operation === "smart-pool-scrub" ? "ui-pools-check-completed" : "ui-pools-change-completed")
+                ? t(op.operation === "smart-pool-scrub" ? "ui-pools-check-completed" : "ui-pools-change-completed") + notErased(op.result)
                 : op.state === "uncertain"
                   ? t("ui-pools-the-service-was-interrupted-check-recovery-before")
                   : describeOperationError(op.error, op.result);
@@ -335,6 +336,10 @@
     "smart-pool-adjudicate": "Resuming pool access…",
     "smart-pool-import": "Importing Smart Pool…",
   };
+  function notErased(result: unknown): string {
+    const serials = (result as { notErased?: string[] } | null)?.notErased ?? [];
+    return serials.length ? " " + t("smart-destroy-not-erased", { serials: serials.join(", ") }) : "";
+  }
   function activityText(raw: string | null | undefined): string {
     if (!raw) return "";
     const trimmed = raw.trim();

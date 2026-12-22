@@ -126,7 +126,7 @@ test("destroy resume binds both phases to the original members, folders and orde
   const kind = "smart-pool-job-control";
   const params = { pool: "photos", action: "resume", job: "j", confirm: "photos" };
   const job = { id: "j", kind: "smart-pool-destroy", name: "photos", members, folders: [["i", "originals"]], planSha256: "hash" };
-  for (const recordState of ["fenced", "destroyed"]) {
+  for (const recordState of ["destroyed"]) {
     const p = { ...pool, recordState, job, recovery: { ...recovery, action: "resume", job: "j", lifecycle: recordState } };
     const op = operation(kind, {
       params,

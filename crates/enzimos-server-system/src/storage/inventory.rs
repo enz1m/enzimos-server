@@ -508,6 +508,10 @@ pub(crate) fn gather_with(
         .map(|s| s.protected_disks())
         .transpose()?
         .unwrap_or_default();
+    let released = store
+        .map(|s| s.destroyed_records())
+        .transpose()?
+        .unwrap_or_default();
     let listing = super::run(
         "lsblk-failed",
         "lsblk",
@@ -516,7 +520,7 @@ pub(crate) fn gather_with(
             "--bytes",
             "--tree",
             "--output",
-            "NAME,TYPE,SIZE,MODEL,SERIAL,WWN,ROTA,TRAN,FSTYPE,LABEL,UUID,PTTYPE,PARTTYPE,START,RO,MOUNTPOINTS",
+            "NAME,TYPE,SIZE,MODEL,SERIAL,WWN,ROTA,TRAN,FSTYPE,LABEL,UUID,PTTYPE,PARTTYPE,PARTUUID,START,RO,MOUNTPOINTS",
         ],
     )?;
     let listing: Value =
@@ -593,7 +597,9 @@ pub(crate) fn gather_with(
                     || block.all().iter().any(|d| {
                         d.raw["parttype"].as_str().is_some_and(|t| {
                             t.eq_ignore_ascii_case("9c3f4b8e-5a1d-4e7b-9b2a-7d3c1e5f6a10")
-                        })
+                        }) && !d.raw["partuuid"]
+                            .as_str()
+                            .is_some_and(|id| released.contains(id))
                     }) {
                     DiskRole::InUse {
                         reason: "Smart pool member or recovery disk".into(),

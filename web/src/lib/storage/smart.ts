@@ -211,6 +211,9 @@ export const writable = (p: Pool) =>
   p.inventory?.health === "ok" &&
   p.inventory.areas.length > 0 &&
   p.inventory.areas.every((a) => a.readable === true && a.writable === true);
+/** A pool with damage or a lost disk can still be given up. */
+export const destroyable = (p: Pool) =>
+  p.recordState === "enrolled" && !p.job && !p.decision && !!p.inventory && ["none", "destroy", "add", "replace", "rejoin", "discard-fast", "inspect"].includes(p.recovery.action);
 /** Names of the Parity folders that keep a part on this disk, in any of their groups. */
 const parityFolders = (i: Inventory, guid: string) =>
   (i.paritySets ?? [])
@@ -625,7 +628,11 @@ export function review(
       ensure(legs.length === seen.size && legs.every((m) => seen.has(m)));
     } else ensure(seen.size >= minimum[q.preset as SmartPreset]);
   }
-  if (kind === "smart-pool-destroy" || q.action === "discard-provision" || p?.job?.kind === "smart-pool-destroy") {
+  if (
+    kind === "smart-pool-destroy" ||
+    q.action === "discard-provision" ||
+    (p?.job?.kind === "smart-pool-destroy" && q.action !== "cancel")
+  ) {
     const list = q.action === "discard-provision" ? plan.eraseOnly : (plan.job?.layout ?? plan.layout).members;
     members(list);
     ensure(list.length);
@@ -718,8 +725,8 @@ export const labels: Record<string, string> = {
 export function actionLabel(kind: string, p?: Pool) {
   if (kind === "cancel" && p?.job?.kind === "smart-pool-disk-remove") return "Stop moving files";
   if (kind === "destroy" && p?.recovery.action === "destroy") return "Erase and release disks";
-  if (kind === "resume" && p?.job?.kind === "smart-pool-destroy")
-    return p.recordState === "destroyed" ? "Resume erasing" : "Begin erasing";
+  if (kind === "cancel" && p?.job?.kind === "smart-pool-destroy") return "Keep the pool";
+  if (kind === "resume" && p?.job?.kind === "smart-pool-destroy") return "Resume erasing";
   if (kind === "adjudicate" && !ready(p!)) return "Check recovery";
   if (kind === "adjudicate" && p?.decision) {
     const n = p.decision.verified.length,

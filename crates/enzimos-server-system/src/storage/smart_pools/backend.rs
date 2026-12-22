@@ -100,6 +100,24 @@ struct Operation {
 }
 
 impl Store {
+    /// Records partitions of deleted pools. A disk that was away during the
+    /// deletion still has one.
+    pub(crate) fn destroyed_records(&self) -> Result<BTreeSet<String>> {
+        let mut ids = BTreeSet::new();
+        for pool in self.enrolled_pools()? {
+            let h = self.history(&pool)?;
+            if h.destroyed && self.pending_job(&pool)?.is_none() {
+                ids.extend(
+                    h.head
+                        .into_iter()
+                        .flat_map(|head| head.required.into_iter().chain(head.retired))
+                        .map(|m| m.records_guid),
+                );
+            }
+        }
+        Ok(ids)
+    }
+
     pub(crate) fn protected_disks(&self) -> Result<BTreeSet<String>> {
         let mut ids = BTreeSet::new();
         for pool in self.enrolled_pools()? {
@@ -244,7 +262,7 @@ impl Operation {
             let action = s.stopped_action(&j)?;
             if j.operation == enzimos_server_protocol::SmartOperation::SmartPoolDestroy {
                 require(
-                    params["confirm"] == j.layout.name,
+                    action == "cancel" || params["confirm"] == j.layout.name,
                     "confirm the pool name to resume destruction",
                 )?;
             }
@@ -321,6 +339,7 @@ impl Operation {
             }
         }
         let (revision, layout) = s.resolution(id, &disks)?;
+        drop(disks);
         if owner {
             let mounted = super::linux::command("findmnt", &["-rn", "-o", "UUID"])?;
             require(
@@ -413,7 +432,9 @@ impl Operation {
                 "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.",
             )?;
             let degraded = super::activation::degraded(&layout);
-            if degraded {
+            if self.kind == "smart-pool-destroy" {
+                s.check_erasable(&revision, &layout)?;
+            } else if degraded {
                 let choice = repair_choice(s, &self.state, id, &layout)?;
                 let allowed = match self.kind {
                     "smart-fast-discard" => {
@@ -445,10 +466,7 @@ impl Operation {
                 };
                 require(allowed, "repair the degraded pool before ordinary changes")?;
             } else if layout.areas.is_empty() && layout.folders.is_empty() {
-                require(
-                    self.kind == "smart-pool-destroy",
-                    "release the empty pool first",
-                )?;
+                return Err(invalid("release the empty pool first"));
             } else if self.kind != "smart-cache-detach" {
                 super::activation::writable(id, &layout)?;
                 require(
@@ -1440,7 +1458,7 @@ impl Operation {
                     }
                     super::records::ParitySetState::DirtyDegraded => {
                         return Err(invalid(
-                            "parity set is dirty-degraded and cannot be verified online by sync_action=check; replace the failed member or evacuate/recreate offline",
+                            "parity set is dirty-degraded and cannot be verified online by sync_action=check; replace the failed disk, or copy the files you need and delete the pool",
                         ));
                     }
                     super::records::ParitySetState::Initialising => {
@@ -1883,10 +1901,19 @@ impl Operation {
                     id,
                     params["job"].as_str().ok_or_else(|| invalid("no job ID"))?,
                 )?;
+                if plan["job"]["operation"] == "smart-pool-destroy" {
+                    s.activate_at_start(id)?;
+                }
             } else {
                 // Blocker D: fence job-resume entry point against quarantined pools!
                 s.check_pool_admitted(id)?;
+                let job = s.pending_job(id)?;
                 s.resume_linux(id)?;
+                if let Some(job) = job
+                    && job.operation == enzimos_server_protocol::SmartOperation::SmartPoolDestroy
+                {
+                    return Ok(json!({"pool":id,"notErased":s.not_erased(&job)?}));
+                }
             }
             return Ok(json!({"pool":id}));
         }
@@ -2360,14 +2387,33 @@ impl Operation {
                     !writers.iter().any(|c| c.hosts_workloads()),
                     WRITERS_ACTIVE_REFUSAL,
                 )?;
+                let mut closed = Vec::new();
                 for c in &writers {
-                    require(c.close_admission()?, "files are still being saved")?;
+                    if c.close_admission()? {
+                        closed.push(c);
+                        continue;
+                    }
+                    for c in closed {
+                        super::readiness::stop_area_folders(id, &c.area)?;
+                        super::readiness::detach_area_folders(&layout, &c.area)?;
+                        c.retire(&mut s)?;
+                    }
+                    return Err(invalid("files are still being saved"));
+                }
+                for c in &writers {
                     super::readiness::stop_area_folders(id, &c.area)?;
                     super::readiness::detach_area_folders(&layout, &c.area)?;
                     c.retire(&mut s)?;
                 }
                 let (base, layout) = s.ready(id)?;
-                s.schedule_destroy(&base, &layout, &digest, &layout.name)?;
+                let job = s.schedule_destroy(&base, &layout, &digest, &layout.name)?;
+                if let Err(e) = s.resume_linux(id) {
+                    if !s.history(id)?.destroyed {
+                        s.cancel_job(id, &job.id)?;
+                    }
+                    return Err(e);
+                }
+                return Ok(json!({"pool":id,"notErased":s.not_erased(&job)?}));
             }
             "smart-folder-preset-set" => {
                 let steps = super::conversion::steps(&plan["transfer"], crate::storage::now())?;
@@ -4880,7 +4926,7 @@ impl Operation {
                             "parity set is already Ready; use smart-parity-set-scrub instead"
                         }
                         super::records::ParitySetState::DirtyDegraded => {
-                            "parity set is dirty-degraded and cannot be verified online by sync_action=check; replace the failed member or evacuate/recreate offline"
+                            "parity set is dirty-degraded and cannot be verified online by sync_action=check; replace the failed disk, or copy the files you need and delete the pool"
                         }
                         _ => "parity set is not Frozen",
                     },
@@ -4933,7 +4979,7 @@ impl Operation {
                     Ok(proof) => {
                         if proof.mismatch_cnt > 0 {
                             damage_reason = Some(format!(
-                                "md parity check reported {} mismatched sectors (sync_action=check cannot rebuild persistent mismatches; evacuate or recreate offline)",
+                                "The check found {} sectors that don't match. Copy the files you need, then delete the pool and create it again.",
                                 proof.mismatch_cnt
                             ));
                         } else if proof.degraded_during_check {
@@ -6226,14 +6272,14 @@ fn guidance(v: &Value) -> Value {
             "Review the remaining disks.",
             "Erase and release the empty pool so the disks can be reused.",
         ),
-        "resume" if v["job"]["kind"] == "smart-pool-destroy" && state != "destroyed" => (
-            "Destruction stopped before erasure.",
-            "Confirm the pool and every disk.",
-            "Begin irreversible erasure of all listed disks and folders.",
+        "cancel" if v["job"]["kind"] == "smart-pool-destroy" => (
+            "Deleting this pool stopped before anything was erased.",
+            "Cancel it to use the pool again.",
+            "All files are kept. You can delete the pool again afterwards.",
         ),
         "resume" if state == "destroyed" => (
             "Erasure is incomplete.",
-            "Reconnect the original disks.",
+            "Keep the disks connected. A disk that no longer works can be unplugged and is then left out.",
             "Finish outstanding erasures. This cannot be undone.",
         ),
         "resume"

@@ -28,6 +28,7 @@
     review,
     same,
     writable,
+    destroyable,
     type Draft,
     type Member,
     type Pool,
@@ -248,7 +249,7 @@
       original === stamp &&
       originalPool === JSON.stringify(current) &&
       originalUsers === JSON.stringify(accounts) &&
-      (!p || recover || writable(p)),
+      (!p || recover || writable(p) || (kind === "destroy" && destroyable(p))),
   );
   let estimates = $state<Record<string, string>>({});
   let free = $state<Record<string, number>>({});
@@ -509,6 +510,7 @@
     {#if invalid}<p class="danger" role="alert" id={alertId}>
         This change is blocked. The pool, accounts or disks changed. Close this dialog and check again.
       </p>{/if}
+    {#if kind === "destroy" && p && !recover && (!writable(p) || i?.paritySetStatus?.some((x) => x.state === "frozen" || x.state === "dirtyDegraded"))}<p class="warning">{t("smart-destroy-damaged")}</p>{/if}
     {#if recover && p && !reconnected}<p class="warning">{p.recovery.reason} {p.recovery.prerequisite} {p.recovery.effect}</p>{/if}
     {#if kind === "adjudicate" && d?.review}
       <strong>{button} of {d.review.confirm}?</strong>
@@ -818,9 +820,7 @@
         {#if kind === "grow"}<p class="warning">Growth cannot be undone. It leaves less room for other levels.</p>{/if}
       {/if}
       {#if resumingErase}<p class="danger">
-          {p?.recordState === "destroyed"
-            ? "The pool is already destroyed. Finish any outstanding erasures."
-            : "This permanently destroys the pool and all its folders."}
+          The pool is already destroyed. Finish any outstanding erasures.
         </p>
         {#each p?.job?.folders ?? [] as folder}<p>Folder · {folder[1]}</p>{/each}{/if}
       {#if summary.erase.length}

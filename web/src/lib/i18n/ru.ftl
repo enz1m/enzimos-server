@@ -4310,3 +4310,5 @@ app-key-body = App backups are encrypted with this key, and only this server has
 app-key-missing = The recovery key for app backups isn’t saved yet.
 app-key-save = Save the key
 backups-apps-live = App data is copied as it was at one moment, while the app runs. For databases, App Vault is safer: it stops the app first.
+smart-destroy-damaged = This pool has damage or a missing disk. Copy the files you still need before you delete it.
+smart-destroy-not-erased = The disk with serial number { $serials } did not answer and was not erased.

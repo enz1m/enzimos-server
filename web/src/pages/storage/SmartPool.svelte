@@ -37,6 +37,7 @@
     review,
     same,
     writable,
+    destroyable,
     type Draft,
     type Pool,
     type Revision,
@@ -929,6 +930,9 @@
           <Button size="md" variant="primary" disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : begin(action)}>
             {action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(allMembersCurrent(pool) ? "smart-reconnected-review" : "ui-smart-pool-review-surviving-disks") : actionLabel(action, pool)}
           </Button>
+          {#if destroyable(pool) && action !== "destroy"}
+            <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => begin("destroy")}>{labels.destroy}</Button>
+          {/if}
           {#if action === "resume-cache-replace" && pool.canAbortCacheReplacement}
             <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => replaceCache(undefined, undefined, true)}>{t("ui-smart-pool-cancel-replacement-and-restore-original-cache")}</Button>
           {/if}

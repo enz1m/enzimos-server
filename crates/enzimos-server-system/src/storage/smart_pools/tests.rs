@@ -696,6 +696,12 @@ fn jobs_fence_until_verified_and_do_not_repeat_completed_steps() {
         s.assemble(&p, &d).unwrap(),
         Assembly::Ready { .. }
     ));
+    // Until the pool is marked destroyed, the deletion can only be given up.
+    let given_up = s
+        .schedule_destroy(&r, &l, &digest(b"destroy"), &l.name)
+        .unwrap();
+    assert_eq!(s.stopped_action(&given_up).unwrap(), "cancel");
+    s.cancel_job(&p, &given_up.id).unwrap();
     let job = s
         .schedule_destroy(&r, &l, &digest(b"destroy"), &l.name)
         .unwrap();
@@ -705,6 +711,8 @@ fn jobs_fence_until_verified_and_do_not_repeat_completed_steps() {
     assert!(s.run_destroy(&job, &mut fake).is_err());
     assert!(fake.done.is_empty());
     assert_eq!(s.assemble(&p, &d).unwrap(), Assembly::Destroyed);
+    assert_eq!(s.stopped_action(&job).unwrap(), "resume");
+    assert!(s.cancel_job(&p, &job.id).is_err());
     fake.ambiguous = false;
     for _ in &job.steps {
         assert!(s.run_destroy(&job, &mut fake).is_err());

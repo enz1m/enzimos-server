@@ -411,6 +411,18 @@ pub(super) fn pv(m: &Member) -> String {
         .as_ref()
         .map_or_else(|| super::crypto::raw(m), super::crypto::Container::path)
 }
+/// A disk that no longer answers can't hold up an erase that has begun.
+fn gone(m: &Member) -> bool {
+    !std::path::Path::new(&m.disk.by_id).exists()
+}
+
+/// Whether an encrypted disk was not opened again. Erasing it needs no key.
+fn locked(m: &Member) -> bool {
+    m.luks
+        .as_ref()
+        .is_some_and(|c| !std::path::Path::new(&c.path()).exists())
+}
+
 fn group_present(j: &Job, m: &Member) -> Result<bool> {
     let dev = pv(m);
     erase::verify_partition(&super::crypto::raw(m), &m.disk.by_id, 2)?;
@@ -484,7 +496,7 @@ fn check_lvs(j: &Job, m: &Member) -> Result<()> {
             "--separator",
             "|",
             "-o",
-            "lv_name,segtype,lv_tags,vg_uuid",
+            "lv_name,segtype,lv_tags,vg_uuid,lv_device_open",
             &group(j, m),
         ],
     )?;
@@ -493,12 +505,20 @@ fn check_lvs(j: &Job, m: &Member) -> Result<()> {
     for row in out.lines() {
         let f = row.split('|').map(str::trim).collect::<Vec<_>>();
         require(
-            f.len() == 4
+            f.len() == 5
                 && f[1] == "linear"
                 && f[2].split(',').any(|v| v == "enz_lv")
                 && f[3] == m.vg_uuid,
             "unexpected logical volume",
         )?;
+        // An interrupted change can leave a volume behind. It goes with the pool.
+        if j.operation == SmartOperation::SmartPoolDestroy && !expected.contains(f[0]) {
+            require(
+                f[4] != "open",
+                "An earlier change left storage of this pool in use. Restart the server, then delete the pool again",
+            )?;
+            continue;
+        }
         actual.insert(f[0].to_owned());
     }
     require(actual == expected, "volume inventory differs")
@@ -552,6 +572,8 @@ impl Provider for Linux {
                 .ok_or_else(|| invalid("missing folder"))
         };
         match step {
+            Step::RetireRecords { member: id } | Step::RemoveGroup { member: id }
+                if gone(member(j, id)?) || locked(member(j, id)?) => {}
             Step::Extend { member: id, .. } | Step::RemoveGroup { member: id } => {
                 open_pv(member(j, id)?)?.sync_all().map_err(unavailable)?
             }
@@ -618,18 +640,22 @@ impl Provider for Linux {
             }
             Step::RetireRecords { member: id } => {
                 let m = member(j, id)?;
+                if gone(m) {
+                    return Ok(Observation::After);
+                }
                 let disk = RecordDisk::open(m.clone())?;
-                require(group_present(j, m)?, "group unavailable")?;
-                check_lvs(j, m)?;
+                if !locked(m) {
+                    require(group_present(j, m)?, "group unavailable")?;
+                    check_lvs(j, m)?;
+                }
                 removed(disk.slots_clear()?)
             }
             Step::RemoveGroup { member: id } => {
                 let m = member(j, id)?;
-                require(
-                    RecordDisk::open(m.clone())?.slots_clear()?,
-                    "records still present",
-                )?;
-                if !group_present(j, m)? {
+                if gone(m) || !RecordDisk::open(m.clone())?.slots_clear()? {
+                    return Ok(Observation::After);
+                }
+                if locked(m) || !group_present(j, m)? {
                     Observation::After
                 } else {
                     check_lvs(j, m)?;
@@ -696,13 +722,19 @@ impl Provider for Linux {
             Step::Erase { member: id } => {
                 let m = member(j, id)?;
                 let path = format!("pools/{}/wipe-{}-{}", j.pool, j.id, id);
+                // A disk that was away for part of the job still has its records.
+                if gone(m)
+                    || !store.journal.exists(&path)?
+                        && !RecordDisk::open(m.clone())?.slots_clear()?
+                {
+                    store.leave_out(j, m)?;
+                    self.erased.insert(id.clone());
+                    return Ok(());
+                }
                 let saved = if store.journal.exists(&path)? {
                     Some(store.journal.single(&path)?)
                 } else {
-                    require(
-                        RecordDisk::open(m.clone())?.slots_clear()? && !group_present(j, m)?,
-                        "release changed",
-                    )?;
+                    require(locked(m) || !group_present(j, m)?, "release changed")?;
                     None
                 };
                 super::crypto::close(m)?;
@@ -744,6 +776,40 @@ pub(super) fn clean_scrub(text: &str) -> bool {
 }
 
 impl Store {
+    /// Whether every disk of the pool can be erased, before anything is closed.
+    pub(super) fn check_erasable(
+        &self,
+        base: &super::Revision,
+        layout: &super::Layout,
+    ) -> Result<()> {
+        let job = Job {
+            id: String::new(),
+            pool: base.pool.clone(),
+            base: Some(base.clone()),
+            layout: layout.clone(),
+            operation: SmartOperation::SmartPoolDestroy,
+            plan_digest: String::new(),
+            steps: vec![],
+        };
+        self.check_members(&job).map(drop)
+    }
+
+    fn check_members(&self, j: &Job) -> Result<Vec<RecordDisk>> {
+        let history = self.history(&j.pool)?;
+        let mut disks = Vec::new();
+        for member in &j.layout.members {
+            let disk = RecordDisk::open(member.clone())?;
+            require(
+                super::assembly::inspect(&history, &disk)?.state == super::MemberState::Current,
+                "member no longer current",
+            )?;
+            require(group_present(j, member)?, "enrolled VG missing")?;
+            check_lvs(j, member)?;
+            disks.push(disk);
+        }
+        Ok(disks)
+    }
+
     /// Resume only an enrolled job. No caller-supplied steps are accepted.
     pub fn resume_linux(&mut self, pool: &str) -> Result<()> {
         self.follow_decision(pool)?;
@@ -861,15 +927,9 @@ impl Store {
         if !history.destroyed {
             // Validate every member before the irreversible tombstone,
             // including the inactive slot on each disk.
-            for member in &j.layout.members {
-                let disk = RecordDisk::open(member.clone())?;
-                require(
-                    super::assembly::inspect(&history, &disk)?.state == super::MemberState::Current,
-                    "member no longer current",
-                )?;
-                require(group_present(&j, member)?, "enrolled VG missing")?;
-                check_lvs(&j, member)?;
-                if j.operation == SmartOperation::SmartPoolDestroy {
+            let disks = self.check_members(&j)?;
+            if j.operation == SmartOperation::SmartPoolDestroy {
+                for (member, disk) in j.layout.members.iter().zip(&disks) {
                     self.journal
                         .replace(&evidence(member), &disk.fingerprints()?)?;
                 }
