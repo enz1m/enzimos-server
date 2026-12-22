@@ -320,3 +320,30 @@ export function firstRunSteps(input: FirstRunInput): FirstRunStep[] {
   if (!hasBackups) steps.push({ id: "backups", icon: "shield-check", route: "snapshots", optional: true });
   return steps;
 }
+
+const ACTIVITY: [RegExp, string][] = [
+  [/^(sign-in|sign-in-code|oidc-login)$/, "sign-in"],
+  [/^sign-out$/, "sign-out"],
+  [/^setup$/, "setup"],
+  [/^operation-submit$/, "change"],
+  [/^(password-change|share-password-)/, "password"],
+  [/^two-factor-enable$/, "totp-on"],
+  [/^two-factor-disable$/, "totp-off"],
+  [/^ai-/, "ai"],
+  [/^vm-/, "vm"],
+  [/^account-/, "account"],
+  [/^(pairing|device)-/, "device"],
+  [/^peer-/, "server"],
+  [/^alerts-/, "alerts"],
+  [/^(vpn|certificate|app-access)-/, "network"],
+  [/^(pool|disks|encryption|tpm)-/, "storage"],
+  [/^(backup|replication)-/, "backup"],
+  [/^api-key/, "api-key"],
+];
+
+/** What an entry of the activity log says: the i18n key of its action, and whether it went well. */
+export function activityLabel(entry: { action: string; outcome: string }): { key: string; ok: boolean } {
+  const ok = ["ok", "success", "submitted", "started"].includes(entry.outcome);
+  const name = ACTIVITY.find(([pattern]) => pattern.test(entry.action))?.[1] ?? "settings";
+  return { key: `overview-activity-action-${name === "sign-in" && !ok ? "sign-in-failed" : name}`, ok };
+}

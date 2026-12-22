@@ -1,7 +1,7 @@
 <script lang="ts">
   import { displayedPoolHealth, smartNeedsAttention } from "../lib/storage/pools";
   import { nameOf, status, type Pool as SmartPool } from "../lib/storage/smart";
-  import { smartUsage, watchSmartPools } from "../lib/overview/telemetry";
+  import { activityLabel, smartUsage, watchSmartPools } from "../lib/overview/telemetry";
   import { onMount } from "svelte";
   import { api, request, type AppSample, type Sensor, type UpsStatus } from "../lib/api/client";
   import type { Disk } from "../lib/api/generated/Disk";
@@ -390,20 +390,9 @@
       });
     }
     if (list.length < 3 && recentActivity.length > 0) {
-      const actionKeys: Record<string, string> = {
-        "sign-in": "overview-activity-action-sign-in",
-        "sign-out": "overview-activity-action-sign-out",
-        setup: "overview-activity-action-setup",
-        "operation-submit": "overview-activity-action-change",
-        "password-change": "overview-activity-action-password",
-        "two-factor-enable": "overview-activity-action-totp-on",
-        "two-factor-disable": "overview-activity-action-totp-off",
-      };
       for (const [index, entry] of recentActivity.slice(0, 3 - list.length).entries()) {
-        const ok = entry.outcome === "ok" || entry.outcome === "success";
-        const key = actionKeys[entry.action];
-        const fallback = entry.action.replace(/[-_]/g, " ");
-        const title = key ? t(key) : fallback.charAt(0).toUpperCase() + fallback.slice(1);
+        const { key, ok } = activityLabel(entry);
+        const title = ok || key.endsWith("sign-in-failed") ? t(key) : t("overview-activity-action-failed", { action: t(key) });
         list.push({
           id: `audit-${entry.at}-${entry.action}-${index}`,
           icon: ok ? "history" : "triangle-alert",
