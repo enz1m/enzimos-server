@@ -135,7 +135,7 @@
   .log {
     padding: var(--enz-space-4) var(--enz-space-5);
     border: var(--enz-stroke-hairline) solid var(--enz-border);
-    border-radius: var(--enz-shape-control);
+    border-radius: var(--enz-shape-field);
     background: var(--enz-background);
   }
   pre { margin: 5px 0 0; font: 12px/1.55 var(--enz-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--enz-text); }

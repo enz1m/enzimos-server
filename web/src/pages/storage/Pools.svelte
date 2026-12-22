@@ -2503,8 +2503,8 @@
   .enc-toggle { display: flex; align-items: center; gap: var(--enz-space-3); font-weight: var(--enz-weight-medium); cursor: pointer; }
   .enc-toggle input { accent-color: var(--enz-accent); width: 16px; height: 16px; margin: 0; }
   .enc-hint, .enc-notice { margin: 0; font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
-  .enc-notice { padding: var(--enz-space-3); border-radius: var(--enz-shape-row); background: var(--enz-tone-warning-bg, var(--enz-surface-raised)); color: var(--enz-text); border-left: 3px solid var(--enz-tone-warning-fg); }
-  .enc-warning { margin: 0; padding: var(--enz-space-3) var(--enz-space-4); border-radius: var(--enz-shape-row); background: var(--enz-tone-warning-bg, var(--enz-surface-raised)); color: var(--enz-text); border-left: 3px solid var(--enz-tone-warning-fg); font-size: var(--enz-text-footnote); }
+  .enc-notice { padding: var(--enz-space-3); border-radius: var(--enz-shape-row); background: var(--enz-warning-soft); color: var(--enz-text); border-left: 3px solid var(--enz-tone-warning-fg); }
+  .enc-warning { margin: 0; padding: var(--enz-space-3) var(--enz-space-4); border-radius: var(--enz-shape-row); background: var(--enz-warning-soft); color: var(--enz-text); border-left: 3px solid var(--enz-tone-warning-fg); font-size: var(--enz-text-footnote); }
   .enc-key-row { display: flex; align-items: center; gap: var(--enz-space-3); flex-wrap: wrap; }
   .recovery-key-box { padding: var(--enz-space-4); border-radius: var(--enz-shape-row); background: var(--enz-surface); border: var(--enz-stroke-hairline) solid var(--enz-border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.95rem; letter-spacing: 0.04em; word-break: break-all; user-select: all; }
 

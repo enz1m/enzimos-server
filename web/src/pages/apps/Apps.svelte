@@ -2030,7 +2030,7 @@
   }
   .detail-title-row h2 {
     margin: 0;
-    font-size: var(--enz-text-title2);
+    font-size: var(--enz-text-title);
     font-weight: var(--enz-weight-semibold);
   }
   .detail-actions {
@@ -2295,7 +2295,7 @@
   }
   .spotlight-title h2 {
     margin: 0;
-    font-size: var(--enz-text-title2);
+    font-size: var(--enz-text-title);
     font-weight: var(--enz-weight-semibold);
   }
   .spotlight-summary {
@@ -2431,7 +2431,7 @@
     padding: 0 var(--enz-space-4);
     border: var(--enz-stroke-hairline) solid var(--enz-field-border, var(--enz-border));
     border-radius: var(--enz-shape-field, 8px);
-    background: var(--enz-field-bg, var(--enz-surface));
+    background: var(--enz-surface);
     color: var(--enz-text);
     font: inherit;
     font-size: var(--enz-text-label);

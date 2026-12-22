@@ -588,14 +588,14 @@
     gap: var(--enz-space-2);
     padding: 0 var(--enz-space-1) 0 var(--enz-space-4);
     border: var(--enz-stroke-hairline) solid var(--enz-border-strong, var(--enz-border));
-    border-radius: var(--enz-shape-pill, 999px);
+    border-radius: var(--enz-radius-full);
     background: var(--enz-surface);
     color: var(--enz-text-muted);
   }
   .share-label { font-size: var(--enz-text-label); font-weight: var(--enz-weight-medium); }
   .readonly-tag {
     padding: var(--enz-space-1) var(--enz-space-3);
-    border-radius: var(--enz-shape-pill, 999px);
+    border-radius: var(--enz-radius-full);
     background: var(--enz-surface-alt);
     color: var(--enz-text-muted);
     font-size: var(--enz-text-label);

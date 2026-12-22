@@ -894,7 +894,7 @@
     flex-wrap: wrap;
     gap: var(--enz-space-3);
     padding: var(--enz-space-4) var(--enz-space-5);
-    border-top: 1px solid var(--enz-divider);
+    border-top: 1px solid var(--enz-border);
   }
   .limits-grid {
     display: grid;
