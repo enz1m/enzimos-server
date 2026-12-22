@@ -206,8 +206,8 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
       <label>{t("ui-automation-cron-schedule-optional")}<input placeholder="0 2 * * *" bind:value={draft.cron} aria-invalid={!!cronError} />{#if cronError}<small class="field-error" role="alert">{cronError}</small>{/if}</label>
       <label>{t("ui-automation-time-zone")}<select bind:value={draft.zone}>{#each timeZones as z (z)}<option value={z}>{zoneLabel(z)}</option>{/each}</select></label>
     </div>
-    {#if saved && !changed && draft.cron}
-      <small>{saved.next ? (saved.armed ? t("ui-automation-next-run") : t("ui-automation-next-if-armed")) + " · " + saved.next.replace("T"," ") + " " + draft.zone : t("ui-automation-no-matching-time-in-eight-years")}</small>
+    {#if saved?.armed && !changed && draft.cron}
+      <small>{saved.next ? t("ui-automation-next-run") + " · " + saved.next.replace("T"," ") + " " + draft.zone : t("ui-automation-no-matching-time-in-eight-years")}</small>
     {/if}
     <small>{t("ui-automation-minute-hour-day-of-month-month")}</small>
     <div class="buttons">

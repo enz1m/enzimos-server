@@ -414,7 +414,7 @@
         {#if !selected.sharePassword}
           <div class="callout warning" role="status">
             <Icon name="triangle-alert" size={16} />
-            <span>{selected.name === me ? t("share-password-none-self") : t("share-password-none")}</span>
+            <span>{selected.name === me ? t("share-password-missing-self") : t("share-password-missing", { name: selected.name })}</span>
           </div>
         {/if}
 
