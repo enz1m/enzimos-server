@@ -421,6 +421,9 @@
     }
   }
 
+  type AppJob = { id: string; phase: string; done: boolean };
+  let appReviewOpen = $state(false);
+
   async function restoreAppPoint() {
     if (!selectedAppPoint || !appTargetPool) return;
     const targetDataset = selectedAppPoint.target ?? foreignTarget ?? appInventory?.targets[0] ?? "";
@@ -441,12 +444,26 @@
         vmPlan = await api.appBackup<{ operation: string; params: Record<string, unknown> }>("definition", params);
         vmReviewOpen = true;
       } else {
-        await api.appBackup("restore", {
+        const name = appDisplayName(selectedAppPoint.item, appNames);
+        let job = await api.appBackup<AppJob>("restore", {
           ...params,
           custom_id: selectedAppPoint.item.replace(/^custom:/, ""),
         });
-        notice = `Restoring ${appDisplayName(selectedAppPoint.item, appNames)}…`;
-        showToast("success", notice);
+        const id = job.id;
+        notice = t("backups-app-restoring", { name });
+        while (open && !job.done) {
+          await new Promise((r) => setTimeout(r, 1000));
+          const now = await api.appBackup<AppJob | null>("status");
+          if (now?.id !== id) break;
+          job = now;
+        }
+        if (job.done) {
+          notice = "";
+          if (job.phase === "complete") {
+            notice = t("backups-app-restored", { name });
+            showToast("success", notice);
+          } else error = job.phase;
+        }
         onchanged?.();
       }
     } catch (e) {
@@ -957,10 +974,33 @@
         {cloudRestoringFolder ? "Restore folder" : "Restore file"}
       </Button>
     {:else if tab === "apps" && selectedAppPoint}
-      <Button variant="destructive" disabled={busy || !appTargetPool} onclick={restoreAppPoint}>
+      <Button
+        variant="destructive"
+        disabled={busy || !appTargetPool}
+        onclick={() => (selectedAppPoint.item.startsWith("vm:") ? restoreAppPoint() : (appReviewOpen = true))}
+      >
         Restore app
       </Button>
     {/if}
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={appReviewOpen} title={t("app-backup-review")}>
+  {#if selectedAppPoint}
+    <strong>{appDisplayName(selectedAppPoint.item, appNames)} · {new Date(selectedAppPoint.at * 1000).toLocaleString()}</strong>
+    <p>{t("app-backup-replace")}</p>
+  {/if}
+  {#snippet actions()}
+    <Button onclick={() => (appReviewOpen = false)}>{t("cancel")}</Button>
+    <Button
+      variant="destructive"
+      onclick={() => {
+        appReviewOpen = false;
+        void restoreAppPoint();
+      }}
+    >
+      {t("app-backup-restore")}
+    </Button>
   {/snippet}
 </Dialog>
 
