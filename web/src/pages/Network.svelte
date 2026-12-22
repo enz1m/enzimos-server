@@ -686,8 +686,12 @@
       </div>
     {/if}
 
-    {#if error}
-      <Section><Row icon="triangle-alert" title={t("net-unavailable")} subtitle={error} /></Section>
+    {#if error && !net}
+      <Section>
+        <Row icon="triangle-alert" title={t("net-unavailable")} subtitle={error}>
+          {#snippet trailing()}<Button onclick={refresh}>{t("startup-retry")}</Button>{/snippet}
+        </Row>
+      </Section>
     {:else if net}
       <div class="asym">
         <div class="feed">
