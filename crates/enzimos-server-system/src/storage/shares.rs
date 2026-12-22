@@ -206,7 +206,6 @@ fn configured(shares: &[ShareConfig], multichannel: bool) -> String {
          \tserver role = standalone server\n\
          \tsecurity = user\n\
          \tpassdb backend = tdbsam\n\
-         \tmap to guest = never\n\
          \trestrict anonymous = 2\n\
          \tserver min protocol = SMB3_00\n\
          \tserver signing = mandatory\n\
@@ -1170,6 +1169,7 @@ mod tests {
         let closed = share("private", false, &[("anna", ShareLevel::Write)]);
         let conf = render(&[open, looking, imported, closed]);
         assert!(conf.contains("map to guest = Bad User\n\tguest account = enzimos-guest"));
+        assert_eq!(conf.matches("map to guest =").count(), 1);
         assert!(conf.contains("server signing = mandatory"));
         let section = |name: &str| {
             let start = conf.find(&format!("[{name}]")).unwrap();
