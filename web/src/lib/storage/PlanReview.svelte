@@ -208,6 +208,19 @@
       {/each}
     </ul>
   {/if}
+  {#if Array.isArray(plan.access)}
+    {@const grants = (plan.access as { user?: string; level?: string }[]).filter((a) => a && typeof a.user === "string")}
+    <h3>{t("plan-share-access")}</h3>
+    {#if grants.length}
+      <ul class="allowed">
+        {#each grants as g (g.user)}
+          <li><strong>{g.user}</strong> · {g.level === "write" ? t("share-level-write") : t("share-level-read")}</li>
+        {/each}
+      </ul>
+    {:else}
+      <p class="hint">{t("plan-share-access-none")}</p>
+    {/if}
+  {/if}
   {#if typeof plan.recycleDays==="number"}<p>{t("ops-recycle")} · {plan.recycleDays || t("ops-off")}</p>{/if}
   {#if plan.guest === "read" || plan.guest === "write"}
     <p class="note warning"><Icon name="globe" size={16} /><span>{t(`plan-guest-${plan.guest}`)}</span></p>
