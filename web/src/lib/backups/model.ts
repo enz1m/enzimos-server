@@ -333,7 +333,8 @@ export function isCloudAuthError(error?: string | null): boolean {
 /** Extracts a short provider label from a cloud endpoint URL. */
 export function cloudProviderLabel(plan?: { kind: string; endpoint: string }): string {
   if (!plan) return "Cloud backup";
-  if (plan.kind === "sftp") return "SFTP backup";
+  const name = { sftp: "SFTP backup", local: "Local disk backup", gdrive: "Google Drive", onedrive: "OneDrive", dropbox: "Dropbox" }[plan.kind];
+  if (name) return name;
   const ep = plan.endpoint.toLowerCase();
   if (ep.includes("backblazeb2") || ep.startsWith("b2:") || ep.includes("b2.")) return "Backblaze B2";
   if (ep.includes("r2.cloudflarestorage")) return "Cloudflare R2";
@@ -496,7 +497,8 @@ export function computeHealth(input: BackupsInput): HealthSummary {
     },
     automatic:
       coveredFolders > 0 || hasAppSchedules || cloudAutomatic || !!input.replication?.jobs.some((j) => j.enabled),
-    secondCopy: hasCloud || !!input.replication?.jobs.length,
+    // A repository on one of this server's own pools is lost with the server.
+    secondCopy: (hasCloud && !input.cloudStatus?.plan?.endpoint.startsWith("/srv/pools/")) || !!input.replication?.jobs.length,
     failedAppItems,
     failedReplicationJobs,
   };
@@ -833,6 +835,7 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
 
   // 4. Cloud backup: prefer structured multi-day history[], enriched with loaded cloudSnapshots
   const cloudLabel = cloudProviderLabel(input.cloudStatus?.plan);
+  const encrypted = input.cloudStatus?.plan?.kind === "local" ? "Encrypted" : "Encrypted off-site";
   const sourceLabels = (input.cloudStatus?.plan?.policy.sources ?? []).map((id) => {
     if (id === "config") return "Settings";
     if (id.startsWith("share:")) return id.slice(6);
@@ -884,7 +887,7 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
           kind: "cloud",
           destinationLabel: cloudLabel,
           title: failTitle,
-          detail: `${latest.error || "Off-site backup failed"} · ${formatShortTime(latest.endedAt)}`,
+          detail: `${latest.error || "Backup failed"} · ${formatShortTime(latest.endedAt)}`,
           at: latest.endedAt,
           status: "failed",
           count: 1,
@@ -901,7 +904,7 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
           kind: "cloud",
           destinationLabel: cloudLabel,
           title: sourceSummary,
-          detail: `Encrypted off-site backup · ${formatShortTime(latestGood.endedAt)}${added}`,
+          detail: `${encrypted} backup · ${formatShortTime(latestGood.endedAt)}${added}`,
           at: latestGood.endedAt,
           status: "ok",
           count: successes.length,
@@ -924,7 +927,7 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
         kind: "cloud",
         destinationLabel: cloudLabel,
         title: sourceSummary,
-        detail: `Encrypted off-site snapshot · ${formatShortTime(atSec)}`,
+        detail: `${encrypted} snapshot · ${formatShortTime(atSec)}`,
         at: atSec,
         status: "ok",
         count: 1,
@@ -943,7 +946,7 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
           kind: "cloud",
           destinationLabel: cloudLabel,
           title: sourceSummary,
-          detail: `Encrypted off-site backup · ${formatShortTime(input.cloudStatus.last)}`,
+          detail: `${encrypted} backup · ${formatShortTime(input.cloudStatus.last)}`,
           at: input.cloudStatus.last,
           status: "ok",
           count: 1,

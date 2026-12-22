@@ -74,6 +74,8 @@ test("cloudProviderLabel recognizes Backblaze B2, Cloudflare R2, S3, and SFTP", 
   assert.equal(cloudProviderLabel({ kind: "s3", endpoint: "https://abc.r2.cloudflarestorage.com/vault" }), "Cloudflare R2");
   assert.equal(cloudProviderLabel({ kind: "s3", endpoint: "https://s3.amazonaws.com/vault" }), "Amazon S3");
   assert.equal(cloudProviderLabel({ kind: "sftp", endpoint: "sftp://host:22/srv/backups" }), "SFTP backup");
+  assert.equal(cloudProviderLabel({ kind: "gdrive", endpoint: "enzimos-backup" }), "Google Drive");
+  assert.equal(cloudProviderLabel({ kind: "local", endpoint: "/srv/pools/tank/repo" }), "Local disk backup");
 });
 
 test("buildTimeline wires multi-day cloud, app, snapshot, and replication histories with sizes", () => {
