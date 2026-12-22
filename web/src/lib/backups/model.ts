@@ -816,14 +816,19 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
       list.sort((a, b) => b.endedAt - a.endedAt);
       const latest = list[0];
       const day = dayMap.get(k)!;
+      const successes = list.filter((r) => r.result === "success");
+      const latestGood = successes[0];
       if (latest.result === "failed") {
         day.layers.cloud = "failed";
         day.hasFailure = true;
+        const failTitle = cloudLabel.toLowerCase().endsWith("backup")
+          ? `${cloudLabel} failed`
+          : `${cloudLabel} backup failed`;
         day.entries.unshift({
           id: `cloud-fail:${k}`,
           kind: "cloud",
           destinationLabel: cloudLabel,
-          title: `${cloudLabel} backup failed`,
+          title: failTitle,
           detail: `${latest.error || "Off-site backup failed"} · ${formatShortTime(latest.endedAt)}`,
           at: latest.endedAt,
           status: "failed",
@@ -832,19 +837,21 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
         });
       } else {
         day.layers.cloud = "ok";
-        day.totalPoints += list.filter((r) => r.result === "success").length;
-        const added = latest.bytesAdded !== null && latest.bytesAdded !== undefined ? ` · +${formatBytes(latest.bytesAdded)}` : "";
+      }
+      if (latestGood) {
+        day.totalPoints += successes.length;
+        const added = latestGood.bytesAdded !== null && latestGood.bytesAdded !== undefined ? ` · +${formatBytes(latestGood.bytesAdded)}` : "";
         day.entries.push({
           id: `cloud:${k}`,
           kind: "cloud",
           destinationLabel: cloudLabel,
           title: sourceSummary,
-          detail: `Encrypted off-site backup · ${formatShortTime(latest.endedAt)}${added}`,
-          at: latest.endedAt,
+          detail: `Encrypted off-site backup · ${formatShortTime(latestGood.endedAt)}${added}`,
+          at: latestGood.endedAt,
           status: "ok",
-          count: list.length,
+          count: successes.length,
           restorable: true,
-          sizeBytes: latest.bytesAdded,
+          sizeBytes: latestGood.bytesAdded,
           cloudSnapshotId: cloudSnapByDay.get(k)?.id,
         });
       }

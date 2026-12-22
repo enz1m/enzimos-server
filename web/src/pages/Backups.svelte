@@ -702,7 +702,7 @@
             <div class="dest-meta">
               <div class="dest-name">{cloudProviderLabel(cloudStatus.plan)}</div>
               <div class="dest-sub mono">
-                {cloudStatus.plan.endpoint}{cloudStatus.repositoryBytes != null ? ` · ${bytes(cloudStatus.repositoryBytes)}` : ""}
+                {cloudStatus.plan.endpoint}{cloudStatus.last ? ` · Last good backup ${formatShortTime(cloudStatus.last)}` : ""}{cloudStatus.repositoryBytes != null ? ` · ${bytes(cloudStatus.repositoryBytes)}` : ""}
               </div>
             </div>
             <Badge tone="error">Failed</Badge>

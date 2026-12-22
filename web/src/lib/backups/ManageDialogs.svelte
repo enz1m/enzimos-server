@@ -137,7 +137,7 @@
       }
       if (notice) showToast("success", notice);
       onchanged();
-      if (["disconnect", "init", "connect"].includes(action)) {
+      if (["disconnect", "init", "connect", "policy"].includes(action)) {
         cCurrentPassword = cSecret = cPassword = cConfirmPassword = "";
         active = null;
       }
