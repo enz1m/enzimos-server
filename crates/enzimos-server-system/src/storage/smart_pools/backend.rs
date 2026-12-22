@@ -6399,7 +6399,7 @@ fn guidance(v: &Value) -> Value {
             (
                 "Relocation stopped. Folders and shares may be offline.",
                 "Keep the original disks connected until verified removal.",
-                "Resume moves and checks. Completed moves cannot be undone. Data may remain on a removed disk.",
+                "Resume starts the interrupted copy again from the beginning. Completed moves cannot be undone. Data may remain on a removed disk.",
             )
         }
         "resume" => (

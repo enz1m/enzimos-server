@@ -392,14 +392,18 @@ fn replace_state(root: &str) -> Result<Replace> {
     )?))
 }
 /// A writable mount makes btrfs carry on with an interrupted replace by
-/// itself. Without its target it can only be cancelled and started again.
+/// itself. The position it kept can be ahead of what was copied, so the copy
+/// has to start again while the source is still complete.
 fn settle_replace(root: &str) -> Result<()> {
     loop {
         match replace_state(root)? {
             Replace::Idle => return Ok(()),
-            Replace::Running => std::thread::sleep(std::time::Duration::from_secs(1)),
-            Replace::Suspended => {
-                command("btrfs", &["replace", "cancel", root])?;
+            Replace::Running | Replace::Suspended => {
+                let cancelled = command("btrfs", &["replace", "cancel", root]);
+                // It may have finished in the meantime.
+                if replace_state(root)? != Replace::Idle {
+                    cancelled?;
+                }
             }
         }
     }
@@ -763,6 +767,18 @@ impl Store {
                 }
             })
             .collect::<Vec<_>>();
+        // A folder left mounted keeps the file system open, and btrfs then
+        // refuses the half-copied disk.
+        super::readiness::stop_pool(pool)?;
+        for id in &ids {
+            super::readiness::detach_area_folders(&j.layout, id).map_err(|e| {
+                tracing::warn!(pool = %pool, area = %id, %e, "folder not detached");
+                crate::storage::Refusal(
+                    e.0,
+                    "A program on this server is still using a folder of this pool. Close it or restart the server, then resume the disk change.".into(),
+                )
+            })?;
+        }
         let result = activation::isolated(pool, &ids, || self.relocate(j, provider));
         if result.is_ok() {
             self.after_repair(pool)?;
@@ -1012,7 +1028,7 @@ fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bo
     if held {
         // Recovery closed this mount to writes. Reopening it keeps what the
         // kernel knows: a paused copy carries on, and after a file system
-        // error it refuses. A new mount would forget both.
+        // error it refuses. A new mount would forget the error.
         if !readonly {
             command("mount", &["-o", "remount,rw", &root]).map_err(|e| {
                 tracing::warn!(pool = %j.pool, area = id, %e, "area not reopened");
@@ -1044,6 +1060,22 @@ fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bo
         "rw,nodev,nosuid,noexec,subvolid=5"
     };
     let result = v.mount(opts, &root);
+    if result.is_err() && copying && !readonly {
+        // A cancelled replace can leave its mark on the target. btrfs mounts
+        // without the target only when no replace is on record.
+        if let Some(lv) = v.paths.pop() {
+            command("btrfs", &["device", "scan", "--forget", &lv])?;
+            if v.mount(opts, &root).is_err() {
+                return result;
+            }
+            require(
+                matches!(replace_state(&root)?, Replace::Idle),
+                "replacement still on record",
+            )?;
+            command("wipefs", &["--all", &lv])?;
+            return Ok(());
+        }
+    }
     if result.is_err() && !recovery && !copying && target.is_some() && (completed || !missing) {
         // btrfs refuses a normal mount while it has a replace on record and
         // finds no target. The target never got its superblock, or an fsync
