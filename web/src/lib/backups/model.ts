@@ -397,7 +397,7 @@ export function cloudProviderLabel(plan?: { kind: string; endpoint: string }): s
 export function appDisplayName(item: string, appNames: Record<string, string>): string {
   const [kind, id] = item.split(":");
   if (kind === "app") return appNames[id] ?? id;
-  if (kind === "vm") return `${id} (VM)`;
+  if (kind === "vm") return `${id} (VM settings only, no disks)`;
   return id || item;
 }
 

@@ -44,6 +44,7 @@
     peers,
     onchanged,
     onopenservers,
+    onopenvms,
     onbrowse,
   }: {
     active: ManageKind;
@@ -62,6 +63,7 @@
     onchanged: () => void;
     onbrowse: (share: string, snapshot: string) => void;
     onopenservers?: () => void;
+    onopenvms?: () => void;
   } = $props();
 
   let busy = $state(false);
@@ -667,7 +669,7 @@
     {#if allAppItems.length}
       <div class="grid">
         <SelectField
-          label="App or VM"
+          label="App"
           bind:value={appItem}
           options={allAppItems.map((i) => ({ value: i, label: appDisplayName(i, appNames) }))}
         />
@@ -695,8 +697,12 @@
         <Button icon="download" disabled={busy} onclick={downloadAppKey}>Download recovery key</Button>
       </div>
     {:else}
-      <p class="muted">No apps or VMs are available for backup yet.</p>
+      <p class="muted">No apps are available for backup yet.</p>
     {/if}
+    <div class="row-actions">
+      <p class="muted">{t("backups-vms-own")}</p>
+      {#if onopenvms}<Button onclick={() => { active = null; onopenvms(); }}>{t("backups-vms-open")}</Button>{/if}
+    </div>
   </div>
   {#snippet actions()}
     <Button onclick={() => (active = null)}>Close</Button>

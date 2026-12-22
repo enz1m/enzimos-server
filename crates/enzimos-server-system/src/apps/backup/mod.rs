@@ -143,7 +143,14 @@ fn record_run(last: &mut Value, at: i64, action: &str, status: &str, scheduled: 
 }
 fn settings(apps: &Apps) -> Result<Settings> {
     match fs::read(apps.state.join("backups.json")) {
-        Ok(data) => Ok(serde_json::from_slice(&data)?),
+        Ok(data) => {
+            let mut s: Settings = serde_json::from_slice(&data)?;
+            // Archives of VMs held only their settings. VMs have backups of
+            // their own, with their disks.
+            s.schedules.retain(|item, _| !item.starts_with("vm:"));
+            s.last.retain(|item, _| !item.starts_with("vm:"));
+            Ok(s)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
         Err(e) => Err(e.into()),
     }
@@ -361,7 +368,7 @@ fn backup(
         bytes: None,
         config: Value::Null,
     };
-    let write = |config, path: Option<&Path>| -> Result<()> {
+    let write = |config, path: &Path| -> Result<()> {
         // An unsuccessful write must release space before the workload
         // restarts. Docker can be using this same pool.
         let mut out = tempfile::Builder::new()
@@ -369,13 +376,9 @@ fn backup(
             .tempfile_in(target.dir())?;
         let point = Point { config, ..point };
         job.phase("copying");
-        if let Some(path) = path {
-            workloads::pack(path, job, |input| {
-                archive::write(out.as_file_mut(), &key, &point, input, job)
-            })?;
-        } else {
-            archive::write(out.as_file_mut(), &key, &point, std::io::empty(), job)?;
-        }
+        workloads::pack(path, job, |input| {
+            archive::write(out.as_file_mut(), &key, &point, input, job)
+        })?;
         job.check()?;
         out.as_file().sync_all()?;
         finished = Some(out);
@@ -451,12 +454,6 @@ fn items(apps: &Apps) -> Result<Vec<String>> {
         .map(|(i, _)| format!("app:{}", i.id))
         .collect();
     items.extend(custom::backup_items()?);
-    items.extend(
-        Vms::system(apps.storage.clone())
-            .configs()
-            .into_iter()
-            .map(|(vm, _)| format!("vm:{}", vm.name)),
-    );
     Ok(items)
 }
 fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Result<Value> {

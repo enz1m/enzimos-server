@@ -51,7 +51,7 @@
   function label(item: string) {
     const [kind, id] = item.split(":");
     if (kind === "app") return catalogue.find(app => app.id === id)?.name ?? id;
-    return t(kind === "vm" ? "app-backup-vm-name" : "app-backup-stack-name", { id });
+    return t(kind === "vm" ? "app-backup-vm-settings" : "app-backup-stack-name", { id });
   }
   const sources = (values: string[]) => values.map(value => ({ value, label: label(value) }));
   const names = (values: string[]) => values.map(value => ({ value, label: homeLabel(homes,value) }));
@@ -152,7 +152,7 @@
   <Section title={t("app-backup-title")} description={t("app-backup-description")}>
     <div class="form">
       <div class="grid">
-        <SelectField label={t("app-backup-source")} bind:value={item} options={sources(source ? [source] : items)} />
+        <SelectField label={t("app-backup-app")} bind:value={item} options={sources(source ? [source] : items)} />
         <SelectField label={t("app-backup-target")} bind:value={target} options={targetOptions(inventory, (name) => homeLabel(homes,name))} hint={inventory.shared?.[target] ? t("backups-shared-warning") : ""} />
       </div>
       {#if !inventory.targets.length}<p>{t("app-backup-no-target")}</p>{/if}
@@ -162,6 +162,10 @@
         {#if onnavigate}<Button variant="ghost" onclick={() => onnavigate?.("servers")}>{t("app-backup-link")}</Button>{/if}
       </div>
       <p>{t("app-backup-key-help")}</p>
+      <div class="actions">
+        <p>{t("backups-vms-own")}</p>
+        {#if onnavigate}<Button variant="ghost" onclick={() => onnavigate?.("vms")}>{t("backups-vms-open")}</Button>{/if}
+      </div>
     </div>
     {#if job}
       <Row title={label(job.item)} subtitle={phase(job.phase) + " · " + bytes(job.bytes)}>

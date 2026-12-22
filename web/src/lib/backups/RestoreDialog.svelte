@@ -878,7 +878,7 @@
         <p class="empty">
           {foreignKey.trim()
             ? "No readable archives matched that recovery key."
-            : "No local-key app or VM archives found. Enter a recovery key below to open archives from another server."}
+            : "No local-key app archives found. Enter a recovery key below to open archives from another server."}
         </p>
       {:else}
         <div class="picker-row">
@@ -979,7 +979,7 @@
         disabled={busy || !appTargetPool}
         onclick={() => (selectedAppPoint.item.startsWith("vm:") ? restoreAppPoint() : (appReviewOpen = true))}
       >
-        Restore app
+        {selectedAppPoint.item.startsWith("vm:") ? "Restore VM settings" : "Restore app"}
       </Button>
     {/if}
   {/snippet}

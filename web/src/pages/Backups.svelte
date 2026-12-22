@@ -66,6 +66,7 @@
     browse,
     demoData,
     onopenservers,
+    onopenvms,
   }: {
     storage: StorageOverview;
     onchanged: () => void;
@@ -73,6 +74,7 @@
     browse?: (share: string, snapshot: FileSnapshot) => void;
     demoData?: BackupsDemoData;
     onopenservers?: () => void;
+    onopenvms?: () => void;
   } = $props();
 
   let nowSec = $state(Math.floor(Date.now() / 1000));
@@ -1031,6 +1033,7 @@
       {appNames}
       {peers}
       {onopenservers}
+      {onopenvms}
       onchanged={() => {
         onchanged();
         void loadAll();

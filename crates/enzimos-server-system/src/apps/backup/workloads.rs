@@ -1,4 +1,4 @@
-use super::{Apps, File, Job, Result, Value, Vms, archive, custom, fs, json, reason, storage};
+use super::{Apps, File, Job, Result, Value, archive, custom, fs, json, reason, storage};
 use crate::apps::{self, Installed, runtime};
 use std::io::Read;
 use std::path::Path;
@@ -115,21 +115,17 @@ fn restart(apps: &Apps, id: &str, job: &Job, running: &[String]) -> Result<()> {
 pub(super) fn capture(
     apps: &Apps,
     job: &Job,
-    write: impl FnOnce(Value, Option<&Path>) -> Result<()>,
+    write: impl FnOnce(Value, &Path) -> Result<()>,
 ) -> Result<()> {
     let (kind, id) = job.item.split_once(':').ok_or("Choose a workload")?;
     job.phase("stopping");
     match kind {
-        "vm" => {
-            let (config, _) = Vms::system(apps.storage.clone()).find(id).map_err(reason)?;
-            write(json!(config), None)
-        }
         "custom" => custom::with_backup(
             id,
             None,
             &job.workload_pool,
             &job.fenced,
-            |config, path, _| write(config, Some(path)).map_err(|e| e.to_string()),
+            |config, path, _| write(config, path).map_err(|e| e.to_string()),
         )
         .map_err(Into::into),
         "app" => {
@@ -147,7 +143,7 @@ pub(super) fn capture(
                 json!({"installed":installed,
                     "uid":apps::ids(apps::APPS_USER,false),"gid":apps::ids(apps::SHARE_GROUP,true)
                 }),
-                Some(Path::new(&path)),
+                Path::new(&path),
             );
             job.phase("restarting");
             if let Err(restart) = restart(apps, id, job, &running) {
