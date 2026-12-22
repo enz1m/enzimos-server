@@ -61,7 +61,7 @@
     } | null;
     initialPreset?: PresetKey;
     initialUseParity?: boolean;
-    prereqError?: (policy: LayoutPolicySpec, participatingMembers: string[]) => string | null;
+    prereqError?: (policy: LayoutPolicySpec, participatingMembers: string[], preview: LayoutPreviewResult) => string | null;
     needsNewAllocation?: (policy: LayoutPolicySpec, participatingMembers: string[]) => boolean;
     submitting?: boolean;
     /** Names of the folders already in this pool. */
@@ -203,8 +203,8 @@
     if (nameError && !submitting) step = "edit";
   });
   const activePrereq = $derived(
-    prereqError && previewState === "verified" && serverPreview
-      ? prereqError(policy, serverPreview.participatingMembers)
+    prereqError && previewState === "verified" && serverPreview && !isUnchanged
+      ? prereqError(policy, serverPreview.participatingMembers, serverPreview)
       : null,
   );
   const showInitialSize = $derived.by(() => {

@@ -337,6 +337,14 @@
     }
     return null;
   }
+  function changesOnline(policy: LayoutPolicySpec, preview: LayoutPreviewResult) {
+    return (policy.recipe.kind === "copies" || policy.recipe.kind === "stripe") && preview.change?.mode === "online";
+  }
+  function changePrereqError(policy: LayoutPolicySpec, members: string[], preview: LayoutPreviewResult): string | null {
+    if (changesOnline(policy, preview)) return null;
+    const target = matchingAreaId(policy, members);
+    return target && target !== folder?.area ? null : t("ui-smart-pool-this-layout-transition-requires-a-matching-target");
+  }
   async function submitLayout(
     policy: LayoutPolicySpec,
     folderLabel: string,
@@ -525,10 +533,7 @@
         return;
       }
       if (folder) {
-        if (
-          (policy.recipe.kind === "copies" || policy.recipe.kind === "stripe") &&
-          previewRes.change?.mode === "online"
-        ) {
+        if (changesOnline(policy, previewRes)) {
           const res = await runReviewedOp(
             "smart-folder-device-change",
             {
@@ -1473,6 +1478,7 @@
         folderName={folder.name}
         disks={diskInfos}
         budget={hostBudget}
+        prereqError={changePrereqError}
         submitting={layoutSubmitting}
         {canCalibrate}
         currentFolder={{
