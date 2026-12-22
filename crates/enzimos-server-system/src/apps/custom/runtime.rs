@@ -223,6 +223,12 @@ fn fingerprint(v: &Value) -> String {
     if host.get("OomKillDisable") == Some(&Value::Bool(false)) {
         host["OomKillDisable"] = Value::Null;
     }
+    // A restarted Docker reads unset DNS settings back as empty lists.
+    for key in ["Dns", "DnsOptions", "DnsSearch"] {
+        if host[key].as_array().is_some_and(Vec::is_empty) {
+            host[key] = Value::Null;
+        }
+    }
     digest(&(&v["Image"], &v["Config"], &host))
 }
 fn check_container(r: &Record, key: &str, v: &Value) -> Result<()> {
@@ -566,9 +572,10 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
 mod tests {
     #[test]
     fn docker_start_preserves_approval_but_resource_changes_do_not() {
-        let mut v = serde_json::json!({"HostConfig":{"OomKillDisable":false,"Memory":134217728}});
+        let mut v = serde_json::json!({"HostConfig":{"OomKillDisable":false,"Memory":134217728,"Dns":null}});
         let approved = super::fingerprint(&v);
         v["HostConfig"]["OomKillDisable"] = serde_json::Value::Null;
+        v["HostConfig"]["Dns"] = serde_json::json!([]);
         assert_eq!(super::fingerprint(&v), approved);
         v["HostConfig"]["OomKillDisable"] = true.into();
         assert_ne!(super::fingerprint(&v), approved);
