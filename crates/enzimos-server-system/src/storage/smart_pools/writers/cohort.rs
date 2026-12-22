@@ -354,7 +354,7 @@ impl Cohort {
             folder.area == self.area && layout.folders.contains(folder),
             "writer folder changed",
         )?;
-        super::super::audit::initial_acl(&self.revision.pool, &layout, folder)?;
+        super::super::audit::initial_acl(store, &self.revision.pool, &layout, folder)?;
         self.validate(store)?;
         self.gate
             .lock()

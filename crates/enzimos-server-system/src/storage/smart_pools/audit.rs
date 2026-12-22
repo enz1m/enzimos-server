@@ -277,6 +277,7 @@ pub(super) fn reassign(j: &Job, step: &Step, apply: bool) -> Result<Observation>
 /// not be broadened by changing an inherited ACL. The caller has stopped the
 /// share and committed the open epoch, so no client can race initialization.
 pub(super) fn initial_acl(
+    store: &super::Store,
     pool: &str,
     layout: &super::Layout,
     folder: &super::Folder,
@@ -292,9 +293,11 @@ pub(super) fn initial_acl(
         "unexpected folder owner",
     )?;
     let path = format!("/proc/{}/fd/{}", std::process::id(), dir.as_raw_fd());
-    let roles = named_roles(
-        folder
-            .grants
+    let issued = store.issued_filter()?;
+    let (current, deleted): (Vec<_>, Vec<_>) =
+        folder.grants.iter().partition(|g| issued(&folder.id, g));
+    let mut roles = named_roles(
+        current
             .iter()
             .map(|g| (g.name_at_grant.as_str(), g.edit == Some(true))),
     )?;
@@ -303,9 +306,37 @@ pub(super) fn initial_acl(
         super::linux::command("setfacl", &["--set", &spec, &path])?;
         fs::syncfs(&dir).map_err(unavailable)?;
     }
+    let left = leftovers(&read_acl(&dir, ACL_ACCESS)?.unwrap_or_default(), &roles);
+    let edits = |edit: bool| {
+        let gone = deleted.iter().filter(|g| (g.edit == Some(true)) == edit);
+        left.values().filter(|e| **e == edit).count() <= gone.count()
+    };
+    if edits(true) && edits(false) {
+        roles.extend(left);
+    }
     // The files were checked before these people were recorded, and new ones
     // inherit from the folder.
     entry_matches(&dir, &dir.metadata().map_err(unavailable)?, &roles)
+}
+
+/// Existing files keep the entries of people whose account was deleted.
+fn leftovers(acl: &[u8], roles: &BTreeMap<u32, bool>) -> BTreeMap<u32, bool> {
+    acl.get(4..)
+        .unwrap_or_default()
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .filter(|e| e[..2] == [2, 0])
+        .map(|e| (u32::from_le_bytes([e[4], e[5], e[6], e[7]]), e[2] == 7))
+        .filter(|(uid, _)| !roles.contains_key(uid))
+        .collect()
+}
+
+#[test]
+fn a_deleted_account_leaves_its_entry_on_the_folder() {
+    let acl = managed_acl(&BTreeMap::from([(20000, true), (20001, false)]), true);
+    let left = leftovers(&acl, &BTreeMap::from([(20000, true)]));
+    assert_eq!(left, BTreeMap::from([(20001, false)]));
 }
 
 /// The refusal of a change that existing files don't allow.
