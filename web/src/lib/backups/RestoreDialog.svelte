@@ -13,7 +13,8 @@
   import {
     appDisplayName,
     smartHistory,
-    cloudProviderLabel,
+    cloudDestinations,
+    cloudTitle,
     type AppBackupInventory,
     type AppBackupPoint,
     type CloudEntry,
@@ -28,6 +29,7 @@
     kind?: DestinationKind;
     share?: string;
     snapshotName?: string;
+    cloudDestination?: string;
     cloudSnapshotId?: string;
     appPointId?: string;
     appTarget?: string;
@@ -245,6 +247,27 @@
   }
 
   // --- 2. Cloud backup browser & folder/file restore state ---
+  const clouds = $derived(cloudDestinations(cloudStatus));
+  const cloudId = (dest: CloudStatus) => dest.id ?? "default";
+  let cloudFrom = $state("");
+  const cloud = $derived(clouds.find((d) => cloudId(d) === cloudFrom) ?? clouds[0]);
+  // The page keeps the snapshots of the first destination only.
+  let otherSnapshots = $state<CloudSnapshot[]>([]);
+  const snapshots = $derived(cloud === clouds[0] ? cloudSnapshots : otherSnapshots);
+
+  /** Off-site calls all go to the chosen destination. */
+  const cloudCall = (action: string, params: object = {}) =>
+    api.cloudBackup<CloudStatus>(action, { ...params, destinationId: cloudFrom });
+
+  function useCloud(id: string) {
+    cloudFrom = id;
+    otherSnapshots = [];
+    cloudEntries = [];
+    cloudSnapId = prevCloudSnapId = loadedCloudKey = cloudChosenPath = "";
+    cloudFolder = "/";
+    void fetchCloudSnapshots();
+  }
+
   let cloudSnapId = $state("");
   let cloudFolder = $state("/");
   let cloudEntries = $state<CloudEntry[]>([]);
@@ -273,25 +296,27 @@
     while (cur.job && !cur.job.done) {
       if (!open) return { status: cur, completed: false };
       await new Promise((r) => setTimeout(r, 1000));
-      cur = await api.cloudBackup<CloudStatus>("status");
+      cur = await cloudCall("status");
     }
     return { status: cur, completed: !!cur.job?.done };
   }
 
   async function fetchCloudSnapshots() {
-    if (!cloudStatus?.plan || cloudLoading) return;
+    if (!cloud || cloudLoading) return;
     if (demoCloudEntries && cloudSnapshots.length) return;
     cloudLoading = true;
     error = "";
     try {
-      const { status: st, completed } = await waitForCloudJob(await api.cloudBackup<CloudStatus>("snapshots"));
+      const { status: st, completed } = await waitForCloudJob(await cloudCall("snapshots"));
       if (!completed) return;
       if (st.job?.error) {
         error = st.job.error;
       } else if (Array.isArray(st.job?.data)) {
-        cloudSnapshots = st.job.data as CloudSnapshot[];
-        if (!cloudSnapId && cloudSnapshots.length) {
-          cloudSnapId = cloudSnapshots[0].id;
+        const loaded = st.job.data as CloudSnapshot[];
+        if (cloud === clouds[0]) cloudSnapshots = loaded;
+        else otherSnapshots = loaded;
+        if (!cloudSnapId && loaded.length) {
+          cloudSnapId = loaded[0].id;
           void browseCloud(cloudSnapId, "/");
         }
       }
@@ -317,7 +342,7 @@
     error = "";
     try {
       const { status: st, completed } = await waitForCloudJob(
-        await api.cloudBackup<CloudStatus>("browse", { snapshot: id, path }),
+        await cloudCall("browse", { snapshot: id, path }),
       );
       if (!completed) return;
       if (st.job?.error) {
@@ -351,7 +376,7 @@
     notice = "";
     try {
       const { status: st, completed } = await waitForCloudJob(
-        await api.cloudBackup<CloudStatus>("restore", {
+        await cloudCall("restore", {
           snapshot: cloudSnapId,
           path: cloudChosenPath,
           destination: cloudDest,
@@ -540,7 +565,7 @@
   const tabs = $derived.by(() => {
     const items: { value: DestinationKind; label: string }[] = [];
     items.push({ value: "snapshots", label: "Snapshots" });
-    if (cloudStatus?.plan) items.push({ value: "cloud", label: cloudProviderLabel(cloudStatus.plan) });
+    if (cloud) items.push({ value: "cloud", label: clouds.length > 1 ? t("backups-off-site") : cloudTitle(cloud) });
     if (appPoints.length || appInventory?.targets.length) items.push({ value: "apps", label: "App Vault" });
     if (sortedReplicaPoints.length) items.push({ value: "replication", label: "Replica" });
     return items;
@@ -573,7 +598,9 @@
       prevLocalShare = localShare;
       prevLocalSnap = localSnap;
 
-      cloudSnapId = initial?.cloudSnapshotId ?? cloudSnapshots[0]?.id ?? "";
+      cloudFrom = initial?.cloudDestination ?? (clouds[0] ? cloudId(clouds[0]) : "");
+      otherSnapshots = [];
+      cloudSnapId = initial?.cloudSnapshotId ?? snapshots[0]?.id ?? "";
       cloudFolder = "/";
       cloudChosenPath = "";
       prevCloudSnapId = cloudSnapId;
@@ -605,7 +632,7 @@
         void loadLocalDir(localShare, localSnap, localPath);
       } else if (tab === "cloud") {
         if (cloudSnapId) void browseCloud(cloudSnapId, cloudFolder);
-        else if (!cloudSnapshots.length) void fetchCloudSnapshots();
+        else if (!snapshots.length) void fetchCloudSnapshots();
       }
     }
   });
@@ -767,14 +794,22 @@
 
     <!-- TAB 2: CLOUD BACKUP (FILE + FOLDER RESTORE) -->
     {:else if tab === "cloud"}
-      {#if !cloudStatus?.plan}
+      {#if !cloud}
         <p class="empty">No off-site cloud backup is connected.</p>
       {:else}
+        {#if clouds.length > 1}
+          <SelectField
+            label={t("backups-restore-from")}
+            disabled={cloudLoading || busy}
+            bind:value={() => cloudId(cloud), useCloud}
+            options={clouds.map((d) => ({ value: cloudId(d), label: cloudTitle(d) }))}
+          />
+        {/if}
         <div class="picker-row">
           <SelectField
-            label="Cloud snapshot"
+            label={t("backups-restore-point")}
             bind:value={cloudSnapId}
-            options={cloudSnapshots.map((s) => ({
+            options={snapshots.map((s) => ({
               value: s.id,
               label: `${new Date(s.time).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })} · ${s.id.slice(0, 8)}`,
             }))}
@@ -870,7 +905,7 @@
             </div>
           {/if}
         {:else if !cloudLoading}
-          <p class="empty">Click “Refresh points” to load snapshots from {cloudProviderLabel(cloudStatus.plan)}.</p>
+          <p class="empty">Click “Refresh points” to load snapshots from {cloudTitle(cloud)}.</p>
         {/if}
       {/if}
 

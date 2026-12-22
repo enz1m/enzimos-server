@@ -4,14 +4,14 @@
   import Icon from "./Icon.svelte";
 
   type Option = { value: string; label: string };
-  let { value = $bindable(), options, label, hint }: { value: string; options: Option[]; label: string; hint?: string } = $props();
+  let { value = $bindable(), options, label, hint, disabled = false }: { value: string; options: Option[]; label: string; hint?: string; disabled?: boolean } = $props();
   const id = $props.id();
 </script>
 
 <div class="field">
   <label for={id}>{label}</label>
   <span class="control">
-    <select {id} bind:value aria-describedby={hint ? `${id}-note` : undefined}>
+    <select {id} {disabled} bind:value aria-describedby={hint ? `${id}-note` : undefined}>
       {#each options as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
     </select>
     <Icon name="chevron-down" size={14} />
@@ -34,6 +34,7 @@
     color: var(--enz-text);
     font: inherit;
   }
+  select:disabled { color: var(--enz-text-muted); cursor: default; opacity: 0.6; }
   select:hover { border-color: var(--enz-field-border-strong); }
   select:focus-visible { outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring); outline-offset: 0; }
   .control :global(.icon) { position: absolute; right: var(--enz-space-5); pointer-events: none; }

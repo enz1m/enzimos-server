@@ -220,6 +220,7 @@ export type DayEntry = {
   snapshotName?: string;
   appPointId?: string;
   appTarget?: string;
+  cloudDestination?: string;
   cloudSnapshotId?: string;
   replicationTargetId?: string;
   replicationPointId?: string;
@@ -900,143 +901,152 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
   }
 
   // 4. Cloud backup: prefer structured multi-day history[], enriched with loaded cloudSnapshots
-  const cloudLabel = cloudProviderLabel(input.cloudStatus?.plan);
-  const encrypted = input.cloudStatus?.plan?.kind === "local" ? "Encrypted" : "Encrypted off-site";
-  const sourceLabels = (input.cloudStatus?.plan?.policy.sources ?? []).map((id) => {
-    if (id === "config") return "Settings";
-    if (id.startsWith("share:")) return id.slice(6);
-    if (id.startsWith("app:")) return input.appNames[id.slice(4)] ?? id.slice(4);
-    if (id.startsWith("smart:")) {
-      const src = input.cloudSources.find((s) => s.id === id);
-      return src ? src.path.split("/").pop() || src.path : id.slice(6);
-    }
-    return id;
-  });
-  const sourceSummary =
-    sourceLabels.length > 0
-      ? sourceLabels.slice(0, 3).join(", ") + (sourceLabels.length > 3 ? ` +${sourceLabels.length - 3}` : "")
-      : "Encrypted backup";
-
-  const cloudSnapByDay = new Map<string, CloudSnapshot>();
-  for (const snap of input.cloudSnapshots) {
-    const ms = Date.parse(snap.time);
-    if (Number.isNaN(ms)) continue;
-    const k = dayKey(ms);
-    if (!cloudSnapByDay.has(k)) cloudSnapByDay.set(k, snap);
-  }
-
-  const cloudHistory = input.cloudStatus?.history ?? [];
-  if (input.cloudStatus?.plan && cloudHistory.length > 0) {
-    const byDay = new Map<string, CloudHistoryEntry[]>();
-    for (const run of cloudHistory) {
-      if (run.result === "cancelled") continue;
-      const k = dayKey(run.endedAt * 1000);
-      if (!dayMap.has(k)) continue;
-      const list = byDay.get(k) ?? [];
-      list.push(run);
-      byDay.set(k, list);
-    }
-    for (const [k, list] of byDay) {
-      list.sort((a, b) => b.endedAt - a.endedAt);
-      const latest = list[0];
-      const day = dayMap.get(k)!;
-      const successes = list.filter((r) => r.result === "success");
-      const latestGood = successes[0];
-      if (latest.result === "failed") {
-        day.layers.cloud = "failed";
-        day.hasFailure = true;
-        const failTitle = cloudLabel.toLowerCase().endsWith("backup")
-          ? `${cloudLabel} failed`
-          : `${cloudLabel} backup failed`;
-        day.entries.unshift({
-          id: `cloud-fail:${k}`,
-          kind: "cloud",
-          destinationLabel: cloudLabel,
-          title: failTitle,
-          detail: `${latest.error || "Backup failed"} · ${formatShortTime(latest.endedAt)}`,
-          at: latest.endedAt,
-          status: "failed",
-          count: 1,
-          restorable: false,
-        });
-      } else {
-        day.layers.cloud = "ok";
+  // The loaded snapshots are those of the first destination.
+  for (const [index, dest] of cloudDestinations(input.cloudStatus).entries()) {
+    const cloudLabel = cloudTitle(dest);
+    const cloudDestination = dest.id ?? "default";
+    const encrypted = dest.plan?.kind === "local" ? "Encrypted" : "Encrypted off-site";
+    const sourceLabels = (dest.plan?.policy.sources ?? []).map((id) => {
+      if (id === "config") return "Settings";
+      if (id.startsWith("share:")) return id.slice(6);
+      if (id.startsWith("app:")) return input.appNames[id.slice(4)] ?? id.slice(4);
+      if (id.startsWith("smart:")) {
+        const src = input.cloudSources.find((s) => s.id === id);
+        return src ? src.path.split("/").pop() || src.path : id.slice(6);
       }
-      if (latestGood) {
-        day.totalPoints += successes.length;
-        const added = latestGood.bytesAdded !== null && latestGood.bytesAdded !== undefined ? ` · +${formatBytes(latestGood.bytesAdded)}` : "";
-        day.entries.push({
-          id: `cloud:${k}`,
-          kind: "cloud",
-          destinationLabel: cloudLabel,
-          title: sourceSummary,
-          detail: `${encrypted} backup · ${formatShortTime(latestGood.endedAt)}${added}`,
-          at: latestGood.endedAt,
-          status: "ok",
-          count: successes.length,
-          restorable: true,
-          sizeBytes: latestGood.bytesAdded,
-          cloudSnapshotId: cloudSnapByDay.get(k)?.id,
-        });
+      return id;
+    });
+    const sourceSummary =
+      sourceLabels.length > 0
+        ? sourceLabels.slice(0, 3).join(", ") + (sourceLabels.length > 3 ? ` +${sourceLabels.length - 3}` : "")
+        : "Encrypted backup";
+
+    const cloudSnapByDay = new Map<string, CloudSnapshot>();
+    for (const snap of index ? [] : input.cloudSnapshots) {
+      const ms = Date.parse(snap.time);
+      if (Number.isNaN(ms)) continue;
+      const k = dayKey(ms);
+      if (!cloudSnapByDay.has(k)) cloudSnapByDay.set(k, snap);
+    }
+
+    const cloudHistory = dest.history ?? [];
+    if (cloudHistory.length > 0) {
+      const byDay = new Map<string, CloudHistoryEntry[]>();
+      for (const run of cloudHistory) {
+        if (run.result === "cancelled") continue;
+        const k = dayKey(run.endedAt * 1000);
+        if (!dayMap.has(k)) continue;
+        const list = byDay.get(k) ?? [];
+        list.push(run);
+        byDay.set(k, list);
       }
-    }
-  } else if (input.cloudStatus?.plan) {
-    // Fallback if history[] is empty (e.g. fresh upgrade before first run)
-    for (const [k, snap] of cloudSnapByDay) {
-      const day = dayMap.get(k);
-      if (!day) continue;
-      const atSec = Math.floor(Date.parse(snap.time) / 1000);
-      day.layers.cloud = "ok";
-      day.totalPoints += 1;
-      day.entries.push({
-        id: `cloud:${k}`,
-        kind: "cloud",
-        destinationLabel: cloudLabel,
-        title: sourceSummary,
-        detail: `${encrypted} snapshot · ${formatShortTime(atSec)}`,
-        at: atSec,
-        status: "ok",
-        count: 1,
-        restorable: true,
-        cloudSnapshotId: snap.id,
-      });
-    }
-    if (input.cloudStatus.last) {
-      const k = dayKey(input.cloudStatus.last * 1000);
-      const day = dayMap.get(k);
-      if (day && day.layers.cloud === "none") {
-        day.layers.cloud = "ok";
+      for (const [k, list] of byDay) {
+        list.sort((a, b) => b.endedAt - a.endedAt);
+        const latest = list[0];
+        const day = dayMap.get(k)!;
+        const successes = list.filter((r) => r.result === "success");
+        const latestGood = successes[0];
+        if (latest.result === "failed") {
+          day.layers.cloud = "failed";
+          day.hasFailure = true;
+          const failTitle = cloudLabel.toLowerCase().endsWith("backup")
+            ? `${cloudLabel} failed`
+            : `${cloudLabel} backup failed`;
+          day.entries.unshift({
+            id: `cloud-fail:${cloudDestination}:${k}`,
+            kind: "cloud",
+            cloudDestination,
+            destinationLabel: cloudLabel,
+            title: failTitle,
+            detail: `${latest.error || "Backup failed"} · ${formatShortTime(latest.endedAt)}`,
+            at: latest.endedAt,
+            status: "failed",
+            count: 1,
+            restorable: false,
+          });
+        } else if (day.layers.cloud !== "failed") {
+          day.layers.cloud = "ok";
+        }
+        if (latestGood) {
+          day.totalPoints += successes.length;
+          const added = latestGood.bytesAdded !== null && latestGood.bytesAdded !== undefined ? ` · +${formatBytes(latestGood.bytesAdded)}` : "";
+          day.entries.push({
+            id: `cloud:${cloudDestination}:${k}`,
+            kind: "cloud",
+            cloudDestination,
+            destinationLabel: cloudLabel,
+            title: sourceSummary,
+            detail: `${encrypted} backup · ${formatShortTime(latestGood.endedAt)}${added}`,
+            at: latestGood.endedAt,
+            status: "ok",
+            count: successes.length,
+            restorable: true,
+            sizeBytes: latestGood.bytesAdded,
+            cloudSnapshotId: cloudSnapByDay.get(k)?.id,
+          });
+        }
+      }
+    } else {
+      // Fallback if history[] is empty (e.g. fresh upgrade before first run)
+      for (const [k, snap] of cloudSnapByDay) {
+        const day = dayMap.get(k);
+        if (!day) continue;
+        const atSec = Math.floor(Date.parse(snap.time) / 1000);
+        if (day.layers.cloud !== "failed") day.layers.cloud = "ok";
         day.totalPoints += 1;
         day.entries.push({
-          id: `cloud-last:${k}`,
+          id: `cloud:${cloudDestination}:${k}`,
           kind: "cloud",
+          cloudDestination,
           destinationLabel: cloudLabel,
           title: sourceSummary,
-          detail: `${encrypted} backup · ${formatShortTime(input.cloudStatus.last)}`,
-          at: input.cloudStatus.last,
+          detail: `${encrypted} snapshot · ${formatShortTime(atSec)}`,
+          at: atSec,
           status: "ok",
           count: 1,
           restorable: true,
+          cloudSnapshotId: snap.id,
         });
       }
-    }
-    const cloudErr = input.cloudStatus.job?.done ? input.cloudStatus.job.error : undefined;
-    if (cloudErr && cloudErr !== "Cancelled") {
-      const targetDay = ordered[ordered.length - 1];
-      if (targetDay) {
-        targetDay.layers.cloud = "failed";
-        targetDay.hasFailure = true;
-        targetDay.entries.unshift({
-          id: `cloud-fail:${targetDay.key}`,
-          kind: "cloud",
-          destinationLabel: cloudLabel,
-          title: `${cloudLabel} backup failed`,
-          detail: cloudErr,
-          at: input.nowSec,
-          status: "failed",
-          count: 1,
-          restorable: false,
-        });
+      if (dest.last) {
+        const k = dayKey(dest.last * 1000);
+        const day = dayMap.get(k);
+        if (day && !cloudSnapByDay.has(k)) {
+          if (day.layers.cloud !== "failed") day.layers.cloud = "ok";
+          day.totalPoints += 1;
+          day.entries.push({
+            id: `cloud-last:${cloudDestination}:${k}`,
+            kind: "cloud",
+            cloudDestination,
+            destinationLabel: cloudLabel,
+            title: sourceSummary,
+            detail: `${encrypted} backup · ${formatShortTime(dest.last)}`,
+            at: dest.last,
+            status: "ok",
+            count: 1,
+            restorable: true,
+          });
+        }
+      }
+      const cloudErr = dest.job?.done ? dest.job.error : undefined;
+      if (cloudErr && cloudErr !== "Cancelled") {
+        const targetDay = ordered[ordered.length - 1];
+        if (targetDay) {
+          targetDay.layers.cloud = "failed";
+          targetDay.hasFailure = true;
+          targetDay.entries.unshift({
+            id: `cloud-fail:${cloudDestination}:${targetDay.key}`,
+            kind: "cloud",
+            cloudDestination,
+            destinationLabel: cloudLabel,
+            title: `${cloudLabel} backup failed`,
+            detail: cloudErr,
+            at: input.nowSec,
+            status: "failed",
+            count: 1,
+            restorable: false,
+          });
+        }
       }
     }
   }

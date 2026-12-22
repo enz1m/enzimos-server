@@ -16,6 +16,7 @@
           .replace("app:", t("ui-cloud-app-prefix") + " · ");
   // Kept in the list, so that saving the plan doesn't drop them unseen.
   const missing = $derived(selected.filter((id) => id !== "config" && !sources.some((s) => s.id === id)));
+  const leftOut = $derived(sources.filter((s) => s.id.startsWith("app:") && !selected.includes(s.id)).map((s) => s.id.slice(4)));
 </script>
 
 <fieldset>
@@ -35,6 +36,7 @@
     <p role="status">{t("backups-only-settings")}</p>
   {/if}
   {#if selected.some((id) => id.startsWith("app:"))}<p>{t("backups-apps-live")}</p>{/if}
+  {#if leftOut.length}<p>{t("backups-apps-left-out", { names: leftOut.join(", ") })}</p>{/if}
 </fieldset>
 
 <style>

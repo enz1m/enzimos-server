@@ -223,6 +223,9 @@ pub fn list_snapshots(durable: &Durable, dataset: &str) -> Vec<(String, i64)> {
         .filter_map(|l| {
             let (name, created) = l.split_once('\t')?;
             let short = name.strip_prefix(dataset)?.strip_prefix('@')?;
+            if short.starts_with('.') {
+                return None;
+            }
             // An automatic snapshot is dated by its schedule, as on btrfs.
             let created =
                 parse_auto(short).map_or_else(|| created.trim().parse().unwrap_or(0), |(_, t)| t);
@@ -352,7 +355,8 @@ pub(crate) struct Frozen {
 }
 
 impl Frozen {
-    const NAME: &str = "enzimos-offsite";
+    /// Nobody can choose a name with a dot, and no list shows one.
+    const NAME: &str = ".enzimos-offsite";
 
     pub(crate) fn take(kind: PoolKind, dataset: &str) -> Result<Self, Refusal> {
         let frozen = Self {
@@ -633,7 +637,7 @@ fn sized(
 fn zfs_row(line: &str) -> Option<SnapshotSize> {
     let mut fields = line.split('\t');
     let (dataset, name) = fields.next()?.split_once('@')?;
-    if super::replication_dataset(dataset) {
+    if super::replication_dataset(dataset) || name.starts_with('.') {
         return None;
     }
     let created = fields.next()?;
@@ -731,6 +735,7 @@ fn local_inventory_excludes_receivers_and_restore_staging() {
         "tank/.enzimos-restore-b@copy\t2\t200",
         "tank/.enzimos-dest-c/child@copy\t3\t300",
         "tank/photos/history@copy\t4\t400",
+        "tank/photos/history@.enzimos-offsite\t5\t500",
     ];
     let local: Vec<_> = rows.into_iter().filter_map(zfs_row).collect();
     assert_eq!(local, [sized("tank/photos/history", "copy", 4, Some(400))]);

@@ -315,6 +315,7 @@
   });
 
   const selectedDay = $derived(timeline.find((d) => d.key === selectedDayKey) ?? timeline[timeline.length - 1]);
+  const dayFailures = $derived(selectedDay?.entries.filter((e) => e.status === "failed").length ?? 0);
   const loadErrorList = $derived(Object.entries(loadErrors) as [DestinationKind, string][]);
 
   // Helper summaries for right-rail cards
@@ -417,6 +418,7 @@
         kind: entry.kind,
         share: entry.share,
         snapshotName: entry.snapshotName,
+        cloudDestination: entry.cloudDestination,
         cloudSnapshotId: entry.cloudSnapshotId,
         appPointId: entry.appPointId,
         appTarget: entry.appTarget,
@@ -430,6 +432,7 @@
         kind: firstRestorable?.kind ?? "snapshots",
         share: firstRestorable?.share,
         snapshotName: firstRestorable?.snapshotName,
+        cloudDestination: firstRestorable?.cloudDestination,
         cloudSnapshotId: firstRestorable?.cloudSnapshotId,
         appPointId: firstRestorable?.appPointId,
         appTarget: firstRestorable?.appTarget,
@@ -479,8 +482,15 @@
     const started: string[] = [];
     const failed: string[] = [];
     try {
-      if (cloudStatus?.plan && !cloudJob && cloudStatus.plan.policy.sources.length) {
-        await api.cloudBackup("backup").then(() => started.push(cloudTitle(cloudStatus!))).catch(() => failed.push("Cloud"));
+      const clouds = cloudDestinations(cloudStatus).filter((d) => d.plan?.policy.sources.length);
+      if (clouds.length) {
+        await api
+          .cloudBackup<CloudStatus>("backup-all")
+          .then((st) => {
+            cloudStatus = st;
+            started.push(...clouds.map(cloudTitle));
+          })
+          .catch(() => failed.push(...clouds.map(cloudTitle)));
       }
       for (const job of replication?.jobs ?? []) {
         if (job.enabled) {
@@ -800,7 +810,9 @@
           </div>
           <div class="summary-meta">
             {#if selectedDay && selectedDay.entries.length}
-              {selectedDay.totalPoints} recovery {selectedDay.totalPoints === 1 ? "point" : "points"} saved
+              {selectedDay.totalPoints} recovery {selectedDay.totalPoints === 1 ? "point" : "points"} saved{dayFailures
+                ? ` · ${t("backups-day-failed", { count: dayFailures })}`
+                : ""}
             {:else}
               {t("backups-no-recovery-points")}
             {/if}
@@ -850,7 +862,7 @@
               </div>
               <div class="row-trailing">
                 {#if entry.status === "failed" && entry.kind === "cloud"}
-                  <Button variant="destructive" onclick={() => openFix(destId(cloudStatus))}>Fix</Button>
+                  <Button variant="destructive" onclick={() => openFix(entry.cloudDestination ?? destId(cloudStatus))}>Fix</Button>
                 {:else if entry.restorable}
                   <Button onclick={() => openRestoreForDay(entry)}>Restore</Button>
                 {:else}
@@ -892,8 +904,8 @@
           <div class="dest-top">
             <span class="dest-badge-icon cloud"><Icon name="archive" size={18} /></span>
             <div class="dest-meta">
-              <div class="dest-name">Off-site cloud</div>
-              <div class="dest-sub">{loadErrors.cloud ? "Unavailable" : "Backblaze B2, R2, S3 or SFTP"}</div>
+              <div class="dest-name">Off-site backup</div>
+              <div class="dest-sub">{loadErrors.cloud ? "Unavailable" : "USB disk, pool, S3 or SFTP"}</div>
             </div>
             <Badge tone={loadErrors.cloud ? "warning" : "neutral"}>{loadErrors.cloud ? "Unavailable" : "Set up"}</Badge>
           </div>
@@ -977,6 +989,7 @@
       <div class="add-strip">
         <div class="add-title">Add destination</div>
         <div class="add-chips">
+          <button type="button" class="chip" onclick={() => openAddCloud("local")}>{t("backups-kind-local")}</button>
           <button type="button" class="chip" onclick={() => openAddCloud("r2")}>Cloudflare R2</button>
           <button type="button" class="chip" onclick={() => openAddCloud("s3")}>Amazon S3</button>
           <button type="button" class="chip" onclick={() => openAddCloud("b2")}>Backblaze B2</button>

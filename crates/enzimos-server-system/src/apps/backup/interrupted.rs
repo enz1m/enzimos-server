@@ -249,7 +249,12 @@ pub(crate) fn settle(apps: &Apps, item: &str) -> Result<()> {
         return Ok(());
     }
     tracing::info!(item, "put back the data from before an interrupted restore");
-    let mut status = "Restore interrupted. The earlier data is back.".to_owned();
+    let mut status = if mark.fresh {
+        "Restore interrupted. Restore the app again."
+    } else {
+        "Restore interrupted. The earlier data is back."
+    }
+    .to_owned();
     if !mark.fresh && !mark.running.is_empty() {
         let mut args = vec!["up", "--detach"];
         args.extend(mark.running.iter().map(String::as_str));

@@ -199,6 +199,20 @@ impl Record {
                 .ok_or_else(invalid),
         }
     }
+    /// Makes every destination with something to save due now. The scheduler
+    /// runs them one after another.
+    fn run_all(&mut self, now: i64) {
+        let ready = |t: &Record| {
+            let saves = |p: &Plan| !p.policy.sources.is_empty();
+            t.plan.as_ref().is_some_and(saves) && !(t.busy() && t.job["action"] == "backup")
+        };
+        // Waiting for its turn is no missed backup.
+        let queue = |t: &mut Record| (t.due, t.missed) = (Some(now), true);
+        if ready(self) {
+            queue(self);
+        }
+        self.extra.iter_mut().filter(|t| ready(t)).for_each(queue);
+    }
     fn set_policy(&mut self, policy: Policy, now: i64) -> Result<()> {
         policy.validate()?;
         let plan = self.plan.as_mut().ok_or_else(invalid)?;
@@ -690,7 +704,7 @@ async fn handle(
         let res = svc.oauth.complete(session_id, code, state.now()).await?;
         return Ok(reply(res));
     }
-    let _lock = svc.lock.lock().await;
+    let lock = svc.lock.lock().await;
     let mut r = svc.load(&state.sealer)?;
     let dest_id = args["destinationId"].as_str().filter(|s| !s.is_empty());
     if action == "status" {
@@ -740,6 +754,21 @@ async fn handle(
             }
         }
         return Ok(reply(view));
+    }
+    if action == "backup-all" {
+        r.run_all(state.now());
+        svc.save(&state.sealer, &r)?;
+        drop(lock);
+        svc.tick(&state).await?;
+        audit(
+            &state,
+            Some(admin.account.name),
+            "cloud-backup",
+            client,
+            "ok",
+        )
+        .await;
+        return Ok(reply(svc.load(&state.sealer)?.view_for(None)));
     }
     if r.any_busy() && action != "cancel" {
         return Err(Error::bad_request("busy", "A cloud job is running."));

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildTimeline,
   computeHealth,
   formatSnapshotScheduleSummary,
   isCloudAuthError,
@@ -134,4 +135,25 @@ test("each off-site destination has its own state, and settings alone are no sec
   assert.equal(both.secondCopy, true);
   assert.deepEqual(both.clouds.map((c) => c.failed), [false, true]);
   assert.deepEqual([both.healthy, both.issues], [1, 1]);
+
+  const now = 1_800_000_000;
+  const run = (result) => ({ startedAt: now, endedAt: now, result });
+  const destinations = [{ ...good, history: [run("success")] }, { ...bad, history: [run("failed")] }];
+  const days = buildTimeline({
+    nowSec: now,
+    storage: { pools: [] },
+    datasetSnapshots: {},
+    smartFolders: [],
+    appInventory: null,
+    appPoints: [],
+    appNames: {},
+    cloudStatus: { ...destinations[0], destinations },
+    cloudSnapshots: [],
+    cloudSources: [],
+    replication: null,
+    peers: [],
+  });
+  const today = days.at(-1);
+  assert.deepEqual(today.entries.map((e) => [e.cloudDestination, e.status]), [["dest-1", "failed"], ["default", "ok"]]);
+  assert.equal(today.totalPoints, 1);
 });

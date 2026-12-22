@@ -29,7 +29,7 @@
   } from "./model";
 
   export type ManageKind = null | "cloud" | "snapshots" | "apps" | "replication";
-  export type CloudPreset = "b2" | "r2" | "s3" | "sftp";
+  export type CloudPreset = "local" | "b2" | "r2" | "s3" | "sftp";
 
   let {
     active = $bindable<ManageKind>(null),
@@ -87,6 +87,20 @@
   let cPicked = $state<string[] | null>(null);
   const cSelected = $derived(cPicked ?? defaultSources(cloudSources, storage?.shares));
   let localDisks = $state<string[]>([]);
+  let localRoot = $state("");
+  let localFolder = $state("");
+  const localPlaces = $derived([
+    ...localDisks.map((path) => ({ value: path, label: t("backups-place-disk", { name: path.split("/").pop() ?? path }) })),
+    ...(storage?.pools ?? [])
+      .filter((p) => !p.locked)
+      .map((p) => ({ value: p.path, label: t("backups-place-pool", { name: p.name }) })),
+  ]);
+  // Until someone picks a place, it is the first one that has loaded.
+  const localPlace = $derived(localRoot || (localPlaces[0]?.value ?? ""));
+  const localFolderOk = $derived(
+    !localFolder.includes(":") && localFolder.split("/").every((part) => part.trim() && part !== "." && part !== ".."),
+  );
+  const cTarget = $derived(cKind !== "local" ? cEndpoint : localPlace && localFolderOk ? `${localPlace}/${localFolder}` : "");
   let cKeep = $state("14");
   let cLimit = $state("0");
   let cHour = $state("3");
@@ -127,7 +141,7 @@
 
   function useKind(kind: string) {
     cKind = kind;
-    cEndpoint = cKind === "local" && localDisks.length ? `${localDisks[0]}/server` : "";
+    cEndpoint = "";
     cAccess = cSecret = cHostKey = "";
   }
 
@@ -136,8 +150,8 @@
     try {
       const { mounts } = await api.mounts<{ mounts: { path: string; write: boolean; online: boolean; smb?: string; nfs?: string }[] }>("list");
       localDisks = mounts.filter((m) => m.write && m.online && !m.smb && !m.nfs).map((m) => m.path);
-    } catch {
-      // The path can still be typed.
+    } catch (e) {
+      error = describe(e);
     }
   }
 
@@ -276,7 +290,9 @@
           cLimit = String(cloudStatus.plan.policy.limit);
           cHour = String(cloudStatus.plan.policy.hour ?? "off");
         } else {
-          cKind = cloudPreset === "sftp" ? "sftp" : "s3";
+          cKind = !cloudPreset || cloudPreset === "local" ? "local" : cloudPreset === "sftp" ? "sftp" : "s3";
+          localRoot = "";
+          localFolder = "server-backup";
           cEndpoint =
             cloudPreset === "b2"
               ? "https://s3.us-west-004.backblazeb2.com/my-bucket/server"
@@ -341,6 +357,7 @@
 
   const addingCloud = $derived(cloudMode === "add" || !cloudStatus?.plan);
   const presetTitles: Record<CloudPreset, string> = {
+    local: t("backups-add-local"),
     r2: "Add Cloudflare R2 backup",
     s3: "Add Amazon S3 backup",
     b2: "Add Backblaze B2 backup",
@@ -372,17 +389,30 @@
           label="Protocol"
           bind:value={() => cKind, useKind}
           options={[
+            { value: "local", label: t("backups-kind-local") },
             { value: "s3", label: "S3-compatible (B2, R2, S3, MinIO)" },
             { value: "sftp", label: "SFTP server" },
-            { value: "local", label: t("ui-cloud-kind-local") },
           ]}
         />
-        <TextField
-          label={cKind === "local" ? t("ui-cloud-local-path") : "Repository URL"}
-          bind:value={cEndpoint}
-          placeholder={cKind === "s3" ? "https://s3.example.com/bucket/server" : cKind === "local" ? "/srv/enzimos-mounts/backup-disk/server" : "sftp://host:22/path"}
-          hint={cKind !== "local" ? "" : localDisks.length ? t("backups-local-disks", { paths: localDisks.join(", ") }) : t("backups-local-no-disk")}
-        />
+        {#if cKind === "local"}
+          <SelectField
+            label={t("backups-place")}
+            bind:value={() => localPlace, (path) => (localRoot = path)}
+            options={localPlaces}
+            hint={localDisks.length ? "" : t("backups-local-no-disk")}
+          />
+          <TextField
+            label={t("backups-place-folder")}
+            bind:value={localFolder}
+            error={localFolderOk ? "" : t("backups-place-folder-invalid")}
+          />
+        {:else}
+          <TextField
+            label="Repository URL"
+            bind:value={cEndpoint}
+            placeholder={cKind === "s3" ? "https://s3.example.com/bucket/server" : "sftp://host:22/path"}
+          />
+        {/if}
         {#if cKind === "s3"}
           <TextField label="Region (optional)" bind:value={cRegion} />
           <TextField label="Access key ID" bind:value={cAccess} />
@@ -441,14 +471,14 @@
     <Button onclick={() => (active = null)}>Close</Button>
     {#if addingCloud}
       <Button
-        disabled={busy || !cSelected.length || cPassword.length < 12 || !cCurrentPassword || !cEndpoint}
+        disabled={busy || !cSelected.length || cPassword.length < 12 || !cCurrentPassword || !cTarget}
         onclick={() =>
           cloudSend("connect", {
             ...(cloudStatus?.plan ? { addDestination: true } : {}),
             currentPassword: cCurrentPassword,
             plan: {
               kind: cKind,
-              endpoint: cEndpoint,
+              endpoint: cTarget,
               region: cRegion,
               access: cAccess,
               secret: cSecret,
@@ -462,14 +492,14 @@
       </Button>
       <Button
         variant="primary"
-        disabled={busy || !cSelected.length || cPassword.length < 12 || cConfirmPassword !== cPassword || !cCurrentPassword || !cEndpoint}
+        disabled={busy || !cSelected.length || cPassword.length < 12 || cConfirmPassword !== cPassword || !cCurrentPassword || !cTarget}
         onclick={() =>
           cloudSend("init", {
             ...(cloudStatus?.plan ? { addDestination: true } : {}),
             currentPassword: cCurrentPassword,
             plan: {
               kind: cKind,
-              endpoint: cEndpoint,
+              endpoint: cTarget,
               region: cRegion,
               access: cAccess,
               secret: cSecret,

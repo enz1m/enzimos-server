@@ -325,6 +325,22 @@ fn backup_job(
     Ok(layout::backup_id(pool, vm, &stamp))
 }
 
+/// Removes what backups that never finished left in a pool's backup folder.
+fn remove_partial(backups: &Path) {
+    let folders = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+    };
+    for stage in folders(backups).flat_map(|vm| folders(&vm.path())) {
+        if stage.file_name().to_string_lossy().starts_with("Stage-") {
+            let _ = std::fs::remove_dir_all(stage.path());
+        }
+    }
+}
+
 /// Writes a backup into a staging directory of its own beside `dir`, then
 /// publishes it as `dir` without replacing anything there. Its data is on the
 /// disk before it appears as a backup, and the new name before this returns,
@@ -634,6 +650,18 @@ fn run_all_cmds(commands: &[Vec<String>]) -> Result<(), Refusal> {
 /// Runs queued jobs one at a time, for as long as the service runs.
 pub async fn run_jobs(vms: Vms) {
     loop {
+        // Jobs run one after another, so nothing writes a backup here.
+        let v = vms.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            for (pool, _) in v.pools() {
+                if super::trust::named_state(&pool, super::trust::BACKUPS)
+                    == super::trust::Root::Trusted
+                {
+                    remove_partial(Path::new(&layout::backups_dir(&pool)));
+                }
+            }
+        })
+        .await;
         let next = vms.jobs.queue.lock().expect("jobs").pop_front();
         let Some((id, spec)) = next else {
             vms.jobs.wake.notified().await;
@@ -984,6 +1012,12 @@ mod tests {
             .unwrap()
             .collect();
         assert_eq!(left.len(), 1, "staging directories are removed");
+        // What an interrupted backup left goes, and nothing else.
+        std::fs::create_dir(root.path().join("win11/Stage-0123456789ab")).unwrap();
+        remove_partial(root.path());
+        let left = std::fs::read_dir(root.path().join("win11")).unwrap();
+        assert_eq!(left.count(), 1);
+        assert!(Path::new(&dir).exists());
         // A free stamp is published.
         let fresh = root
             .path()
