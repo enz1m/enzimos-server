@@ -1,6 +1,7 @@
 //! Sign-in, sessions, second factor and first-run setup.
 
 pub(crate) mod keys;
+pub(crate) mod lease;
 pub mod limiter;
 pub(crate) mod oidc;
 
@@ -165,14 +166,7 @@ impl FromRequestParts<AppState> for SignedIn {
             })
             .await?;
         if row.1 {
-            let session_id = data_encoding::HEXLOWER.encode(&token_hash);
-            let _ = state
-                .system
-                .call(crate::system::Call::Query {
-                    name: "encryption-purge-session".into(),
-                    params: serde_json::json!({ "sessionId": session_id }),
-                })
-                .await;
+            end_sessions(state, &[token_hash]).await;
         }
         let row = row.0.ok_or_else(Error::unauthorized)?;
         // An IdP grant must not replace the local recovery path or mint
@@ -272,8 +266,43 @@ pub(crate) async fn audit(
     }
 }
 
-/// Purges any unconsumed prepared encryption secrets for the deleted session token hashes.
-pub(crate) async fn purge_encryption_sessions(state: &AppState, hashes: &[[u8; 32]]) {
+/// Checks whether a cookie session or API key is still active and its account is enabled.
+pub(crate) async fn session_is_active(
+    state: &AppState,
+    token_hash: [u8; 32],
+    cookie_session: bool,
+) -> bool {
+    let now = state.now();
+    state
+        .store
+        .run(move |conn| {
+            if cookie_session {
+                Ok(store::session(conn, &token_hash)?.is_some_and(|row| {
+                    !row.account.disabled
+                        && row.last_seen >= now - IDLE_SECONDS
+                        && row.created_at >= now - ABSOLUTE_SECONDS
+                }))
+            } else {
+                use rusqlite::OptionalExtension;
+                let row: Option<(bool, i64)> = conn
+                    .query_row(
+                        "SELECT a.disabled, k.expires FROM api_keys k
+                         JOIN accounts a ON a.id = k.owner WHERE k.digest = ?1",
+                        [token_hash.as_slice()],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                Ok(row.is_some_and(|(disabled, expires)| !disabled && expires > now))
+            }
+        })
+        .await
+        .unwrap_or(false)
+}
+
+/// Cleans up after deleted sessions: ends their open streams and transfers,
+/// closes their terminals and drops their prepared encryption secrets.
+pub(crate) async fn end_sessions(state: &AppState, hashes: &[[u8; 32]]) {
+    let _ = state.updates.send(crate::dashboard::Update::SessionEnded);
     if hashes.is_empty() {
         return;
     }
@@ -281,13 +310,24 @@ pub(crate) async fn purge_encryption_sessions(state: &AppState, hashes: &[[u8; 3
         .iter()
         .map(|h| data_encoding::HEXLOWER.encode(h))
         .collect();
-    let _ = state
-        .system
-        .call(crate::system::Call::Query {
-            name: "encryption-purge-session".into(),
-            params: serde_json::json!({ "sessionIds": ids }),
+    let terminals = futures_util::future::join_all(ids.iter().map(|id| {
+        state.system.call(crate::system::Call::Automation {
+            actor: String::new(),
+            session: id.clone(),
+            request: serde_json::json!({"action":"logout"}),
         })
-        .await;
+    }));
+    let secrets = state.system.call(crate::system::Call::Query {
+        name: "encryption-purge-session".into(),
+        params: serde_json::json!({ "sessionIds": ids }),
+    });
+    let (terminals, _) = tokio::join!(terminals, secrets);
+    for error in terminals.into_iter().filter_map(std::result::Result::err) {
+        tracing::warn!(
+            code = error.code,
+            "terminals of an ended session are still open"
+        );
+    }
 }
 
 /// Creates a session and returns the response that sets its cookie.
@@ -305,7 +345,7 @@ async fn start_session(state: &AppState, account: AccountRow, client: String) ->
             Ok(expired)
         })
         .await?;
-    purge_encryption_sessions(state, &expired).await;
+    end_sessions(state, &expired).await;
     audit(state, Some(account.name.clone()), "sign-in", client, "ok").await;
     let body = LoginResponse::SignedIn {
         session: Session {
@@ -566,26 +606,11 @@ async fn logout(
     signed_in: SignedIn,
 ) -> Result<Response> {
     let hash = signed_in.token_hash;
-    let session_id = data_encoding::HEXLOWER.encode(&hash);
-    let _ = state
-        .system
-        .call(crate::system::Call::Automation {
-            actor: signed_in.account.name.clone(),
-            session: session_id.clone(),
-            request: serde_json::json!({"action":"logout"}),
-        })
-        .await;
-    let _ = state
-        .system
-        .call(crate::system::Call::Query {
-            name: "encryption-purge-session".into(),
-            params: serde_json::json!({ "sessionId": session_id }),
-        })
-        .await;
     state
         .store
         .run(move |conn| store::delete_session(conn, &hash))
         .await?;
+    end_sessions(&state, &[hash]).await;
     audit(
         &state,
         Some(signed_in.account.name),
@@ -649,7 +674,7 @@ async fn change_password(
             store::delete_other_sessions(conn, id, &keep)
         })
         .await?;
-    purge_encryption_sessions(&state, &deleted).await;
+    end_sessions(&state, &deleted).await;
     audit(
         &state,
         Some(signed_in.account.name),

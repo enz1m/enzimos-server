@@ -322,5 +322,7 @@ async fn revoke(
             tx.commit()?;
             Ok(StatusCode::NO_CONTENT)
         })
-        .await
+        .await?;
+    let _ = state.updates.send(crate::dashboard::Update::SessionEnded);
+    Ok(StatusCode::NO_CONTENT)
 }

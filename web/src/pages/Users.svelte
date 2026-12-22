@@ -5,6 +5,7 @@
   import type { Share } from "../lib/api/generated/Share";
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
+  import AccountAccess from "../lib/account/AccountAccess.svelte";
   import OwnAccount from "../lib/account/OwnAccount.svelte";
   import {
     USER_NAME,
@@ -84,6 +85,19 @@
   let role = $state("member");
   let error = $state("");
   let busy = $state(false);
+  let endAccess = $state(false);
+  let access = $state<{ devices: string[]; keys: string[] } | null>(null);
+  let accessFailed = $state(false);
+  let resets = $state(0);
+
+  async function loadAccess(of: string) {
+    try {
+      const found = await api.accountAccess(of);
+      if (mode.kind === "password" && mode.name === of) access = found;
+    } catch {
+      accessFailed = true;
+    }
+  }
 
   function start(next: Mode) {
     mode = next;
@@ -91,7 +105,11 @@
     password = "";
     role = "member";
     error = "";
+    endAccess = false;
+    access = null;
+    accessFailed = false;
     open = true;
+    if (next.kind === "password") void loadAccess(next.name);
   }
 
   const valid = $derived(
@@ -108,7 +126,8 @@
         selectedName = name;
         open = false;
       } else if (mode.kind === "password") {
-        await api.setAccountPassword(mode.name, password);
+        await api.setAccountPassword(mode.name, password, endAccess);
+        resets++;
         showToast("success", t("user-password-set", { name: mode.name }));
         open = false;
       } else if (mode.kind === "remove") {
@@ -288,6 +307,11 @@
         </div>
       {/if}
 
+      {#key `${selected.uid128}-${resets}`}
+        <div class="card">
+          <AccountAccess user={selected} self={selected.name === me} {onchanged} />
+        </div>
+      {/key}
       {#if selected.name === me}
         <div class="own-wrap">
           <OwnAccount {account} {onchanged} {preview} titled={false} />
@@ -388,6 +412,24 @@
         bind:value={password}
         hint={t("user-password-hint")}
       />
+      {#if mode.kind === "password"}
+        <p>{t("user-password-signs-out")}</p>
+        {#if accessFailed || access?.devices.length || access?.keys.length}
+          <div class="lasting">
+            <strong>{t("user-access-stays")}</strong>
+            {#if accessFailed}<p>{t("user-access-unknown")}</p>{/if}
+            {#if access?.devices.length}<p>{t("user-access-devices", { names: access.devices.join(", ") })}</p>{/if}
+            {#if access?.keys.length}<p>{t("user-access-keys", { names: access.keys.join(", ") })}</p>{/if}
+            <label class="check">
+              <input type="checkbox" bind:checked={endAccess} />
+              <span>
+                {t("user-access-end")}
+                <small>{t("user-access-end-hint")}</small>
+              </span>
+            </label>
+          </div>
+        {/if}
+      {/if}
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>
@@ -409,6 +451,10 @@
 />
 
 <style>
+  .lasting { display: grid; gap: var(--enz-space-3); }
+  .lasting p { margin: 0; overflow-wrap: anywhere; }
+  .check { display: flex; align-items: flex-start; gap: var(--enz-space-3); }
+  .check small { display: block; color: var(--enz-text-muted); }
   .split {
     display: grid;
     grid-template-columns: 368px minmax(0, 1fr);

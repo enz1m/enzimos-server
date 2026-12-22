@@ -26,8 +26,7 @@ use enzimos_server_protocol::{
     PairingResult, PairingStart, PairingStarted, PendingPairing, Role, ShareAccessState,
     ShareHealth, ShareLayoutKind, SharePoolKind, ShareProtection, ShareProtectionLevel,
 };
-use tokio_stream::wrappers::BroadcastStream;
-use tokio_stream::{Stream, StreamExt};
+use tokio_stream::Stream;
 
 use crate::auth::{Client, SignedIn, audit, totp, valid_name};
 use crate::dashboard::Update;
@@ -1355,6 +1354,36 @@ async fn set_features(
     Ok(Json(device_info(&state, &row).await?))
 }
 
+/// Unpairs every computer of an account, and stops pairings it has started.
+/// Linked servers stay: they belong to the server, not to the account.
+pub(crate) async fn forget_account_devices(
+    state: &AppState,
+    account_id: i64,
+    actor: &str,
+    client: &str,
+) -> Result<()> {
+    state
+        .pairings
+        .lock()
+        .expect("pairing lock")
+        .retain(|_, p| p.account_id != account_id || p.server_link);
+    let mut outcome = Ok(());
+    for device in account_devices(state, account_id).await? {
+        let forgotten = forget(state, &device, Some(actor.to_owned()), client.to_owned()).await;
+        outcome = outcome.and(forgotten);
+    }
+    outcome
+}
+
+pub(crate) async fn account_devices(state: &AppState, account_id: i64) -> Result<Vec<DeviceRow>> {
+    let mut rows = state
+        .store
+        .run(move |conn| store::devices(conn, Some(account_id)))
+        .await?;
+    rows.retain(|d| !d.features.contains(&DeviceFeature::Peer));
+    Ok(rows)
+}
+
 async fn unpair_self(
     State(state): State<AppState>,
     Client(client): Client,
@@ -1597,6 +1626,33 @@ async fn set_quota(
     )))
 }
 
+async fn device_owner_role(state: &AppState, account_id: i64) -> Option<Role> {
+    state
+        .store
+        .run(move |conn| {
+            use rusqlite::OptionalExtension;
+            let row: Option<(String, bool)> = conn
+                .query_row(
+                    "SELECT role, disabled FROM accounts WHERE id = ?1",
+                    [account_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            Ok(row.and_then(|(role, disabled)| {
+                if disabled {
+                    None
+                } else if role == "admin" {
+                    Some(Role::Admin)
+                } else {
+                    Some(Role::Member)
+                }
+            }))
+        })
+        .await
+        .ok()
+        .flatten()
+}
+
 /// `GET /api/v1/device/events`: server notifications for administrators'
 /// devices, changes to this device's own credentials, and a shutdown on UPS
 /// battery for devices on the same UPS. The stream ends
@@ -1605,38 +1661,68 @@ async fn device_events(
     State(state): State<AppState>,
     auth: DeviceAuth,
 ) -> Sse<impl Stream<Item = std::result::Result<Event, Infallible>>> {
-    let admin = auth.account.role == Role::Admin;
+    let mut admin = auth.account.role == Role::Admin;
+    let account_id = auth.account.id;
     let notifications = auth.device.features.contains(&DeviceFeature::Notifications);
     let account = auth.account.name.clone();
     let device = auth.device.id.clone();
-    let this_device = device.clone();
-    let live = BroadcastStream::new(state.updates.subscribe()).filter_map(|u| u.ok());
-    let stream = live
-        .take_while(move |update| !matches!(update, Update::DeviceRemoved(id) if *id == device))
-        .filter_map(move |update| {
-            let event = match update {
-                Update::Notification(n) if admin && notifications => {
-                    Event::default().event("notification").json_data(n)
-                }
-                Update::Renamed(r) => Event::default().event("renamed").json_data(r),
-                // Only computers the owner put on the same UPS shut down.
-                Update::Power(p)
-                    if p["devices"]
-                        .as_array()
-                        .is_some_and(|d| d.iter().any(|d| *d == *this_device)) =>
-                {
-                    Event::default().event("power").json_data(
-                        serde_json::json!({ "reason": p["reason"], "inSeconds": p["inSeconds"], "cancel": p["cancel"] == true }),
-                    )
-                }
-                Update::Credentials(name) if name == account => {
-                    Ok(Event::default().event("credentials").data("changed"))
-                }
-                _ => return None,
+    let mut live = state.updates.subscribe();
+    let (tx, rx) = tokio::sync::mpsc::channel(32);
+
+    tokio::spawn(async move {
+        loop {
+            let update = tokio::select! {
+                _ = tx.closed() => break,
+                update = live.recv() => update,
             };
-            event.ok().map(Ok)
-        });
-    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+            match update {
+                Ok(Update::DeviceRemoved(id)) if id == device => break,
+                Ok(Update::SessionEnded) => {
+                    match device_owner_role(&state, account_id).await {
+                        Some(role) => admin = role == Role::Admin,
+                        None => break,
+                    }
+                }
+                Ok(update) => {
+                    let event = match update {
+                        Update::Notification(n) if admin && notifications => {
+                            Event::default().event("notification").json_data(n)
+                        }
+                        Update::Renamed(r) => Event::default().event("renamed").json_data(r),
+                        // Only computers the owner put on the same UPS shut down.
+                        Update::Power(p)
+                            if p["devices"]
+                                .as_array()
+                                .is_some_and(|d| d.iter().any(|d| *d == *device)) =>
+                        {
+                            Event::default().event("power").json_data(
+                                serde_json::json!({ "reason": p["reason"], "inSeconds": p["inSeconds"], "cancel": p["cancel"] == true }),
+                            )
+                        }
+                        Update::Credentials(name) if name == account => {
+                            Ok(Event::default().event("credentials").data("changed"))
+                        }
+                        _ => continue,
+                    };
+                    if let Ok(event) = event
+                        && tx.send(Ok(event)).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    match device_owner_role(&state, account_id).await {
+                        Some(role) => admin = role == Role::Admin,
+                        None => break,
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    Sse::new(tokio_stream::wrappers::ReceiverStream::new(rx))
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
 #[cfg(test)]

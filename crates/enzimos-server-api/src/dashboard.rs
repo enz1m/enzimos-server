@@ -14,8 +14,7 @@ use enzimos_server_protocol::{
     SystemStats,
 };
 
-use tokio_stream::wrappers::BroadcastStream;
-use tokio_stream::{Stream, StreamExt};
+use tokio_stream::Stream;
 
 use crate::auth::{Admin, SignedIn};
 use crate::error::{Error, Result};
@@ -52,6 +51,8 @@ pub enum Update {
     /// The server shuts down on UPS battery: `{reason, inSeconds, devices}`.
     /// The listed paired computers, on the same UPS, shut down too.
     Power(serde_json::Value),
+    /// A session ended or an account role changed; open event streams recheck authorization.
+    SessionEnded,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -65,31 +66,121 @@ pub fn routes() -> Router<AppState> {
         .route("/disks/{id}/expect", post(expect_disk_route))
 }
 
+const EVENTS_RECHECK: Duration = Duration::from_secs(30);
+
+async fn session_allows_events(
+    state: &AppState,
+    token_hash: [u8; 32],
+    expected_role: enzimos_server_protocol::Role,
+    cookie_session: bool,
+) -> bool {
+    let now = state.now();
+    state
+        .store
+        .run(move |conn| {
+            if cookie_session {
+                Ok(store::session(conn, &token_hash)?.is_some_and(|row| {
+                    row.account.role == expected_role
+                        && !row.account.disabled
+                        && row.last_seen >= now - crate::auth::IDLE_SECONDS
+                        && row.created_at >= now - crate::auth::ABSOLUTE_SECONDS
+                }))
+            } else {
+                use rusqlite::OptionalExtension;
+                let row: Option<(String, bool, i64)> = conn
+                    .query_row(
+                        "SELECT a.role, a.disabled, k.expires FROM api_keys k
+                         JOIN accounts a ON a.id = k.owner WHERE k.digest = ?1",
+                        [token_hash.as_slice()],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                Ok(row.is_some_and(|(role, disabled, expires)| {
+                    let role = if role == "admin" {
+                        enzimos_server_protocol::Role::Admin
+                    } else {
+                        enzimos_server_protocol::Role::Member
+                    };
+                    role == expected_role && !disabled && expires > now
+                }))
+            }
+        })
+        .await
+        .unwrap_or(false)
+}
+
+fn format_event(update: Update, admin: bool, account: &str) -> Option<Event> {
+    let event = match update {
+        Update::Stats(stats) => Event::default().event("stats").json_data(stats),
+        Update::Notification(n) if admin => Event::default().event("notification").json_data(n),
+        Update::Pairing(p) if admin || p.account == account => {
+            Event::default().event("pairing").json_data(p)
+        }
+        Update::PairingDone(id) => Ok(Event::default().event("pairing-done").data(id)),
+        Update::Devices => Ok(Event::default().event("devices").data("changed")),
+        _ => return None,
+    };
+    event.ok()
+}
+
 /// `GET /api/v1/events`: stats for signed-in users, notifications for administrators, pairing codes for the account that is pairing and for
 /// administrators; `devices` when the device list changes.
 async fn events(
     State(state): State<AppState>,
     signed_in: SignedIn,
 ) -> Sse<impl Stream<Item = std::result::Result<Event, Infallible>>> {
-    let admin = signed_in.account.role == enzimos_server_protocol::Role::Admin;
+    let expected_role = signed_in.account.role;
+    let admin = expected_role == enzimos_server_protocol::Role::Admin;
     let account = signed_in.account.name.clone();
+    let token_hash = signed_in.token_hash;
+    let cookie_session = !signed_in.csrf_token.is_empty();
     let latest = state.latest_stats.lock().expect("stats lock").clone();
-    let first = tokio_stream::iter(latest.map(Update::Stats));
-    let live = BroadcastStream::new(state.updates.subscribe()).filter_map(|u| u.ok());
-    let stream = first.chain(live).filter_map(move |update| {
-        let event = match update {
-            Update::Stats(stats) => Event::default().event("stats").json_data(stats),
-            Update::Notification(n) if admin => Event::default().event("notification").json_data(n),
-            Update::Pairing(p) if admin || p.account == account => {
-                Event::default().event("pairing").json_data(p)
+    let mut live = state.updates.subscribe();
+    let (tx, rx) = tokio::sync::mpsc::channel(32);
+
+    tokio::spawn(async move {
+        if let Some(stats) = latest
+            && let Some(event) = format_event(Update::Stats(stats), admin, &account)
+            && tx.send(Ok(event)).await.is_err()
+        {
+            return;
+        }
+        let mut recheck = tokio::time::interval(EVENTS_RECHECK);
+        recheck.tick().await;
+        loop {
+            tokio::select! {
+                _ = tx.closed() => break,
+                _ = recheck.tick() => {
+                    if !session_allows_events(&state, token_hash, expected_role, cookie_session).await {
+                        break;
+                    }
+                }
+                msg = live.recv() => match msg {
+                    Ok(Update::SessionEnded) => {
+                        if !session_allows_events(&state, token_hash, expected_role, cookie_session).await {
+                            break;
+                        }
+                    }
+                    Ok(update) => {
+                        if let Some(event) = format_event(update, admin, &account)
+                            && tx.send(Ok(event)).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if !session_allows_events(&state, token_hash, expected_role, cookie_session).await {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
             }
-            Update::PairingDone(id) => Ok(Event::default().event("pairing-done").data(id)),
-            Update::Devices => Ok(Event::default().event("devices").data("changed")),
-            _ => return None,
-        };
-        event.ok().map(Ok)
+        }
     });
-    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+
+    Sse::new(tokio_stream::wrappers::ReceiverStream::new(rx))
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
 async fn disks(State(state): State<AppState>, _signed_in: SignedIn) -> Result<Json<Vec<Disk>>> {

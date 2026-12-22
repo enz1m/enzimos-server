@@ -29,7 +29,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest, unix::AsyncFd};
 use tokio_stream::StreamExt;
 
 use crate::AppState;
-use crate::auth::{Admin, Client, SignedIn, audit};
+use crate::auth::{Admin, Client, SignedIn, audit, lease::Lease};
 use crate::error::{Error, Result};
 use crate::random;
 use crate::system::Call;
@@ -1105,7 +1105,10 @@ async fn upload_iso(
             return Err(e);
         }
     };
-    let result = receive(body, tokio::fs::File::from_std(handle), &file, limit).await;
+    let lease = Lease::new(&state, &signed_in);
+    let body = Body::from_stream(lease.clone().stream(body.into_data_stream()));
+    let received = receive(body, tokio::fs::File::from_std(handle), &file, limit).await;
+    let result = lease.check().await.and(received);
     let outcome = match result {
         Ok(sha256) => {
             let (d, p, f) = (dir.clone(), partial.path.clone(), file.clone());
@@ -1208,9 +1211,12 @@ async fn upload_rom(
             format!("{file} is already in the library"),
         ));
     }
-    let bytes = axum::body::to_bytes(body, ROM_MAX + 1)
-        .await
-        .map_err(|_| Error::bad_request("rom-invalid", "a GPU ROM is 2 KiB to 4 MiB"))?;
+    let lease = Lease::new(&state, &signed_in);
+    let body = Body::from_stream(lease.clone().stream(body.into_data_stream()));
+    let received = axum::body::to_bytes(body, ROM_MAX + 1).await;
+    lease.check().await?;
+    let bytes =
+        received.map_err(|_| Error::bad_request("rom-invalid", "a GPU ROM is 2 KiB to 4 MiB"))?;
     check_rom(&bytes).map_err(|why| Error::bad_request("rom-invalid", why))?;
     let meta = Meta {
         sha256: hex(&Sha256::digest(&bytes)),

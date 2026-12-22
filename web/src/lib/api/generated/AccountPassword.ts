@@ -3,4 +3,8 @@
 /**
  * `POST /api/v1/accounts/{name}/password`: an administrator sets a password.
  */
-export type AccountPassword = { password: string, };
+export type AccountPassword = { password: string, 
+/**
+ * Also removes the account's paired devices and API keys.
+ */
+endAccess: boolean, };

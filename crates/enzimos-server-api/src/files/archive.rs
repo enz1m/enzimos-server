@@ -1,4 +1,5 @@
 use super::*;
+use crate::auth::lease::Lease;
 use axum::body::Bytes;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -10,12 +11,21 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 // A slow download holds a blocking writer and the ZIP central directory.
 static DOWNLOADS: Semaphore = Semaphore::const_new(4);
 
-struct Sink(mpsc::Sender<io::Result<Bytes>>);
+struct Sink {
+    tx: mpsc::Sender<io::Result<Bytes>>,
+    lease: Option<Arc<Lease>>,
+}
 impl Write for Sink {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.0
+        if self.lease.as_ref().is_some_and(|lease| lease.ended()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.tx
             .blocking_send(Ok(Bytes::copy_from_slice(data)))
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
+        if let Some(lease) = &self.lease {
+            lease.flowed();
+        }
         Ok(data.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -29,6 +39,7 @@ struct Folder {
     uid: String,
     share: String,
     snapshot: Option<String>,
+    lease: Option<Arc<Lease>>,
 }
 
 fn valid(name: &str) -> bool {
@@ -119,7 +130,13 @@ impl Folder {
         tx: &mpsc::Sender<io::Result<Bytes>>,
     ) -> io::Result<()> {
         let runtime = tokio::runtime::Handle::current();
-        let mut out = BufWriter::with_capacity(128 * 1024, Sink(tx.clone()));
+        let mut out = BufWriter::with_capacity(
+            128 * 1024,
+            Sink {
+                tx: tx.clone(),
+                lease: self.lease.clone(),
+            },
+        );
         let mut zip = ZipWriter::new_stream(&mut out);
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
@@ -139,6 +156,9 @@ impl Folder {
             loop {
                 if tx.is_closed() {
                     return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                if self.lease.as_ref().is_some_and(|lease| lease.ended()) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
                 }
                 let page = match first.take() {
                     Some(page) => page,
@@ -235,7 +255,7 @@ struct SelectionTicket {
 
 impl SelectionTicket {
     fn unpack_names(&self) -> HashSet<String> {
-        self.names_packed.split(' ').map(str::to_owned).collect()
+        self.names_packed.split('\0').map(str::to_owned).collect()
     }
 }
 
@@ -386,7 +406,7 @@ fn pack_names(names: Vec<String>) -> Box<str> {
     let mut packed = String::with_capacity(total);
     for (idx, name) in unique.into_iter().enumerate() {
         if idx > 0 {
-            packed.push(' ');
+            packed.push('\0');
         }
         packed.push_str(&name);
     }
@@ -470,12 +490,14 @@ pub(super) async fn selection(
     .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "selection-expired", "Selection download expired"))?;
 
     let names = entry.unpack_names();
+    let lease = Lease::new(&state, &me);
     Folder {
         state,
         account: me.account.name,
         uid: me.account.uid128,
         share,
         snapshot: entry.snapshot.map(Into::into),
+        lease: Some(lease),
     }
     .stream(entry.path.into(), Some(names))
     .await
@@ -487,12 +509,14 @@ pub(super) async fn download(
     Path(share): Path<String>,
     Query(at): Query<Where>,
 ) -> Result<Response> {
+    let lease = Lease::new(&state, &me);
     Folder {
         state,
         account: me.account.name,
         uid: me.account.uid128,
         share,
         snapshot: at.snapshot,
+        lease: Some(lease),
     }
     .response(at.path)
     .await
@@ -581,6 +605,7 @@ mod tests {
             uid: "uid".into(),
             share: "photos".into(),
             snapshot: Some("before".into()),
+            lease: None,
         }
     }
 

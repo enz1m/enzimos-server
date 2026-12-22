@@ -2,10 +2,14 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::response::Response;
 use enzimos_server_api::auth::{COOKIE, IDLE_SECONDS, totp};
+use enzimos_server_api::serve::PeerCertificate;
+use enzimos_server_api::system::{Call, OpenedFuture, QueryFuture, SystemClient};
 use enzimos_server_api::{AppState, router, store};
 use http_body_util::BodyExt;
 use proptest::prelude::*;
@@ -46,6 +50,21 @@ impl Server {
 
     fn now(&self) -> i64 {
         self.time.load(Ordering::SeqCst)
+    }
+
+    async fn open(&self, method: &str, path: &str, body: Body, auth: &Auth) -> Response {
+        let req = Request::builder()
+            .method(method)
+            .uri(format!("/api/v1{path}"))
+            .header(header::HOST, "tower.local")
+            .header(
+                header::COOKIE,
+                format!("{COOKIE}={}", auth.cookie.as_deref().unwrap()),
+            )
+            .header("x-csrf-token", auth.csrf.as_deref().unwrap())
+            .body(body)
+            .unwrap();
+        router(self.state.clone()).oneshot(req).await.unwrap()
     }
 
     async fn send(
@@ -897,4 +916,277 @@ async fn oidc_guest() {
     );
     assert_eq!(s.login("anna", PASSWORD).await.status, 200);
     println!("LOCAL_FALLBACK_OK");
+}
+
+#[tokio::test]
+async fn account_controls_are_scoped_and_role_changes_end_sessions() {
+    let s = Server::new();
+    let admin = s.set_up().await;
+    let account = s
+        .post(
+            "/accounts",
+            json!({"name":"ben","password":PASSWORD,"role":"member"}),
+            &admin,
+        )
+        .await;
+    assert_eq!(account.status, 201);
+    let first = signed_in(&s.login("ben", PASSWORD).await);
+    s.advance(1);
+    let second = signed_in(&s.login("ben", PASSWORD).await);
+    let list = "/accounts/ben/sessions";
+    assert_eq!(s.get(list, &first).await.status, 403);
+    let sessions = s.get(list, &admin).await.json;
+    assert_eq!(sessions.as_array().unwrap().len(), 2);
+    let id = sessions[0]["id"].as_str().unwrap();
+    assert_eq!(
+        s.send(
+            "DELETE",
+            &format!("/accounts/anna/sessions/{id}"),
+            None,
+            &admin,
+            &[]
+        )
+        .await
+        .status,
+        404
+    );
+    assert_eq!(
+        s.send("DELETE", &format!("{list}/{id}"), None, &admin, &[])
+            .await
+            .status,
+        204
+    );
+    assert_eq!(s.get("/session", &second).await.status, 401);
+    assert_eq!(s.get("/session", &first).await.status, 200);
+    let role = "/accounts/ben/role";
+    let promote = json!({"uid128":account.json["uid128"],"role":"admin"});
+    assert_eq!(s.post(role, promote.clone(), &first).await.status, 403);
+    assert_eq!(
+        s.post(role, json!({"uid128":"changed","role":"admin"}), &admin)
+            .await
+            .status,
+        404
+    );
+    let me = s.get("/session", &admin).await.json;
+    assert_eq!(
+        s.post(
+            "/accounts/anna/role",
+            json!({"uid128":me["account"]["uid128"],"role":"member"}),
+            &admin
+        )
+        .await
+        .status,
+        403
+    );
+    assert_eq!(s.post(role, promote, &admin).await.status, 204);
+    assert_eq!(s.get("/session", &first).await.status, 401);
+    let elevated = signed_in(&s.login("ben", PASSWORD).await);
+    assert_eq!(s.get(list, &elevated).await.status, 200);
+    assert_eq!(
+        s.post(
+            role,
+            json!({"uid128":account.json["uid128"],"role":"member"}),
+            &admin
+        )
+        .await
+        .status,
+        204
+    );
+    assert_eq!(s.get("/session", &elevated).await.status, 401);
+}
+
+/// Reads a response to its end, or to the point where it is cut off.
+async fn drain(mut body: Body) -> (Vec<u8>, bool) {
+    let mut bytes = Vec::new();
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), body.frame())
+            .await
+            .expect("the response must end");
+        match frame {
+            None => return (bytes, true),
+            Some(Err(_)) => return (bytes, false),
+            Some(Ok(frame)) => {
+                if let Ok(data) = frame.into_data() {
+                    bytes.extend_from_slice(&data);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn event_streams_close_when_the_session_ends() {
+    let s = Server::new();
+    let admin = s.set_up().await;
+    let bob = s
+        .post(
+            "/accounts",
+            json!({"name":"bob","password":PASSWORD,"role":"admin"}),
+            &admin,
+        )
+        .await;
+    for (path, change) in [
+        ("/accounts/bob/password", json!({"password": PASSWORD})),
+        (
+            "/accounts/bob/role",
+            json!({"uid128":bob.json["uid128"],"role":"member"}),
+        ),
+    ] {
+        let auth = signed_in(&s.login("bob", PASSWORD).await);
+        let events = s.open("GET", "/events", Body::empty(), &auth).await;
+        assert_eq!(events.status(), StatusCode::OK);
+        assert_eq!(s.post(path, change, &admin).await.status, 204);
+        drain(events.into_body()).await;
+    }
+}
+
+#[tokio::test]
+async fn password_reset_keeps_devices_and_keys_unless_asked() {
+    let mut s = Server::new();
+    s.state.system = Arc::new(Files::default());
+    let admin = s.set_up().await;
+    s.post(
+        "/accounts",
+        json!({"name":"bob","password":PASSWORD,"role":"admin"}),
+        &admin,
+    )
+    .await;
+    let bob = signed_in(&s.login("bob", PASSWORD).await);
+    let key = json!({"label":"ci","scope":"admin","days":7});
+    assert_eq!(s.post("/keys", key, &bob).await.status, 200);
+    s.state
+        .store
+        .run(|conn| {
+            conn.execute(
+                "INSERT INTO devices (id, account_id, name, features, cert_sha256, paired_at)
+                 SELECT 'dev-bob', id, 'Laptop', 'notifications', ?1, 1
+                 FROM accounts WHERE name = 'bob'",
+                [[7_u8; 32].as_slice()],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let mut events = Request::get("/api/v1/device/events")
+        .body(Body::empty())
+        .unwrap();
+    events
+        .extensions_mut()
+        .insert(PeerCertificate(Some([7; 32])));
+    let events = router(s.state.clone()).oneshot(events).await.unwrap();
+    assert_eq!(events.status(), StatusCode::OK);
+    drop(events);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while s.state.updates.receiver_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a device that disconnects must not leave a listener behind");
+
+    let access = "/accounts/bob/access";
+    for (request, left) in [
+        (
+            json!({"password": PASSWORD}),
+            json!({"devices":["Laptop"],"keys":["ci"]}),
+        ),
+        (
+            json!({"password": PASSWORD, "endAccess": true}),
+            json!({"devices":[],"keys":[]}),
+        ),
+    ] {
+        let reset = s.post("/accounts/bob/password", request, &admin).await;
+        assert_eq!(reset.status, 204, "{}", reset.json);
+        assert_eq!(s.get(access, &admin).await.json, left);
+    }
+    assert_eq!(s.get("/session", &bob).await.status, 401);
+}
+
+/// One share holding one large file; records the actions it is asked for.
+#[derive(Default)]
+struct Files(Arc<std::sync::Mutex<Vec<String>>>);
+
+const LARGE: usize = 4 * 1024 * 1024;
+
+impl SystemClient for Files {
+    fn call(&self, call: Call) -> QueryFuture<'_> {
+        Box::pin(async move {
+            let Call::Files { action, .. } = call else {
+                return Ok(json!({}));
+            };
+            self.0.lock().unwrap().push(action.clone());
+            Ok(match action.as_str() {
+                "list" => json!({
+                    "entries": [{"name":"large.bin","kind":"file","size":LARGE}],
+                    "next": null
+                }),
+                _ => json!({}),
+            })
+        })
+    }
+
+    fn open_file<'a>(&'a self, _: &'a str, mode: &'a str, _: Value) -> OpenedFuture<'a> {
+        Box::pin(async move {
+            let file = tempfile::tempfile().unwrap();
+            if mode == "read" {
+                file.set_len(LARGE as u64).unwrap();
+            }
+            Ok((
+                file.into(),
+                json!({"name":"large.bin","size":LARGE,"temp":".enzimos-upload-1"}),
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn transfers_finish_and_stop_when_the_session_ends() {
+    let mut s = Server::new();
+    let files = Files::default();
+    let actions = files.0.clone();
+    s.state.system = Arc::new(files);
+    s.set_up().await;
+    for path in [
+        "/files/photos/download?path=large.bin",
+        "/files/photos/archive?path=album",
+    ] {
+        let auth = signed_in(&s.login("anna", PASSWORD).await);
+        let whole = s.open("GET", path, Body::empty(), &auth).await;
+        assert_eq!(whole.status(), StatusCode::OK);
+        let (bytes, complete) = drain(whole.into_body()).await;
+        assert!(complete && bytes.len() >= LARGE, "{path}");
+
+        let cut = s.open("GET", path, Body::empty(), &auth).await;
+        let mut body = cut.into_body();
+        body.frame().await.unwrap().unwrap();
+        assert_eq!(s.post("/auth/logout", json!({}), &auth).await.status, 204);
+        assert!(!drain(body).await.1, "{path}");
+    }
+
+    let auth = signed_in(&s.login("anna", PASSWORD).await);
+    let (chunks, body) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(1);
+    let body = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(body));
+    let upload = s.open(
+        "POST",
+        "/files/photos/upload?path=album&name=new.bin",
+        body,
+        &auth,
+    );
+    let sign_out = async {
+        for _ in 0..3 {
+            chunks.send(Ok(vec![1; 1024])).await.unwrap();
+        }
+        assert_eq!(s.post("/auth/logout", json!({}), &auth).await.status, 204);
+    };
+    let (reply, ()) = tokio::join!(upload, sign_out);
+    assert_eq!(reply.status(), StatusCode::UNAUTHORIZED);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !actions.lock().unwrap().contains(&"discard".to_owned()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the unfinished file must be discarded");
+    assert!(!actions.lock().unwrap().contains(&"commit".to_owned()));
 }

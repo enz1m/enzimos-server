@@ -223,7 +223,7 @@ async fn save(
         })
         .await?;
     state.oidc_flows.lock().expect("OIDC flows").clear();
-    super::purge_encryption_sessions(&state, &expired).await;
+    super::end_sessions(&state, &expired).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -572,7 +572,7 @@ async fn finish(
             Ok((expired, created))
         })
         .await?;
-    super::purge_encryption_sessions(state, &expired).await;
+    super::end_sessions(state, &expired).await;
     if let Some(name) = created {
         crate::accounts::ensure_share_login(state, &name).await;
     }

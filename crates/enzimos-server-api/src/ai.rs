@@ -36,7 +36,7 @@ use tokio_stream::StreamExt;
 
 use crate::AppState;
 use crate::ai_hardware;
-use crate::auth::{Admin, Client, audit};
+use crate::auth::{Admin, Client, audit, lease::Lease};
 use crate::dashboard::Update;
 use crate::devices::DeviceAuth;
 use crate::error::{Error, Result};
@@ -1588,6 +1588,8 @@ async fn import_model(
         .to_owned();
     let dir = state.ai.models_storage_dir()?;
     let tmp = dir.join(format!(".import-{}.part", random::token()));
+    let lease = Lease::new(&state, &admin.0);
+    let body = Body::from_stream(lease.clone().stream(body.into_data_stream()));
     // RAII guard ensures `.part` is removed even on client disconnect or cancellation.
     let mut tmp_guard = TempFileGuard::new(tmp.clone());
 
@@ -1742,6 +1744,7 @@ async fn import_model(
             format!("a model named '{id}' is already installed"),
         ));
     }
+    lease.check().await?;
     set_shared_model_mode(&tmp).map_err(Error::internal)?;
     std::fs::rename(&tmp, &dest).map_err(Error::internal)?;
     tmp_guard.disarm();

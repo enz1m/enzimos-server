@@ -23,6 +23,13 @@ pub fn routes() -> Router<AppState> {
         .route("/accounts", get(list).post(create))
         .route("/accounts/{name}", axum::routing::delete(remove))
         .route("/accounts/{name}/password", post(set_password))
+        .route("/accounts/{name}/access", get(lasting_access))
+        .route("/accounts/{name}/role", post(change_role))
+        .route("/accounts/{name}/sessions", get(active_sessions))
+        .route(
+            "/accounts/{name}/sessions/{id}",
+            axum::routing::delete(revoke_session),
+        )
         .route(
             "/accounts/{name}/share-password",
             post(set_share_password).delete(clear_share_password),
@@ -286,6 +293,34 @@ async fn create(
     Ok((StatusCode::CREATED, Json(account_view(&row))))
 }
 
+/// What keeps working after a password reset: paired devices and API keys.
+async fn lasting_access(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>> {
+    let id = account_id(&state, &name).await?;
+    let devices: Vec<String> = crate::devices::account_devices(&state, id)
+        .await?
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    let now = state.now();
+    let keys = state
+        .store
+        .run(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT label FROM api_keys WHERE owner = ?1 AND expires > ?2 ORDER BY rowid DESC",
+            )?;
+            let rows = stmt.query_map([id, now], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await?;
+    Ok(Json(
+        serde_json::json!({ "devices": devices, "keys": keys }),
+    ))
+}
+
 async fn set_password(
     State(state): State<AppState>,
     Admin(signed_in): Admin,
@@ -296,34 +331,60 @@ async fn set_password(
     password::check_new(&req.password)?;
     let hash = state.hasher.hash(req.password).await?;
     let target = name.clone();
-    let deleted = state
+    let end_access = req.end_access;
+    let reset = state
         .store
         .run(move |conn| {
-            let Some(row) = store::account_by_name(conn, &target)? else {
+            let tx = conn.transaction()?;
+            let Some(row) = store::account_by_name(&tx, &target)? else {
                 return Ok(None);
             };
-            store::set_password(conn, row.id, &hash)?;
+            store::set_password(&tx, row.id, &hash)?;
             // Every session of that account ends.
-            let deleted = store::delete_other_sessions(conn, row.id, &[0; 32])?;
-            Ok(Some(deleted))
+            let deleted = store::delete_other_sessions(&tx, row.id, &[0; 32])?;
+            if end_access {
+                tx.execute("DELETE FROM api_keys WHERE owner = ?1", [row.id])?;
+            }
+            tx.commit()?;
+            Ok(Some((row.id, deleted)))
         })
         .await?;
-    let Some(deleted) = deleted else {
+    let Some((id, deleted)) = reset else {
         return Err(Error::new(
             StatusCode::NOT_FOUND,
             "not-found",
             "no such account",
         ));
     };
-    crate::auth::purge_encryption_sessions(&state, &deleted).await;
+    crate::auth::end_sessions(&state, &deleted).await;
+    let actor = signed_in.account.name;
     audit(
         &state,
-        Some(signed_in.account.name),
+        Some(actor.clone()),
         "account-password-set",
-        client,
+        client.clone(),
         "ok",
     )
     .await;
+    if end_access {
+        let devices = crate::devices::forget_account_devices(&state, id, &actor, &client).await;
+        audit(
+            &state,
+            Some(actor),
+            "account-access-end",
+            client,
+            if devices.is_ok() { "ok" } else { "failed" },
+        )
+        .await;
+        devices.map_err(|e| {
+            tracing::warn!(code = e.code, message = e.message, "device not removed");
+            Error::new(
+                StatusCode::CONFLICT,
+                "devices-not-removed",
+                "The password was changed and the API keys were removed, but not every device could be. Remove the remaining devices on the Devices page.",
+            )
+        })?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -415,7 +476,7 @@ async fn remove(
             "no such account",
         ));
     };
-    crate::auth::purge_encryption_sessions(&state, &deleted_sessions).await;
+    crate::auth::end_sessions(&state, &deleted_sessions).await;
     for id in devices {
         let _ = state
             .updates
@@ -441,5 +502,142 @@ async fn remove(
             "share login not removed"
         );
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(serde::Deserialize)]
+struct ChangeRole {
+    uid128: String,
+    role: Role,
+}
+
+fn account_missing() -> Error {
+    Error::new(
+        StatusCode::NOT_FOUND,
+        "not-found",
+        "no such account or session",
+    )
+}
+
+async fn change_role(
+    State(state): State<AppState>,
+    Admin(actor): Admin,
+    Client(client): Client,
+    Path(name): Path<String>,
+    Json(change): Json<ChangeRole>,
+) -> Result<StatusCode> {
+    let actor_uid = actor.account.uid128;
+    let deleted = state
+        .store
+        .run(move |conn| {
+            let tx = conn.transaction()?;
+            // A concurrent demotion may have ended this administrator's session.
+            let current =
+                store::session(&tx, &actor.token_hash)?.ok_or_else(Error::unauthorized)?;
+            if current.account.uid128 != actor_uid
+                || current.account.role != Role::Admin
+                || current.federated
+                || current.account.disabled
+            {
+                return Err(Error::forbidden("local administrator required"));
+            }
+            let target = store::account_by_name(&tx, &name)?
+                .filter(|a| a.uid128 == change.uid128)
+                .ok_or_else(account_missing)?;
+            if target.uid128 == actor_uid {
+                return Err(Error::forbidden(
+                    "another administrator must change your role",
+                ));
+            }
+            if target.role == change.role {
+                return Ok(Vec::new());
+            }
+            let role = match change.role {
+                Role::Admin => "admin",
+                Role::Member => "member",
+            };
+            tx.execute(
+                "UPDATE accounts SET role=?1 WHERE id=?2",
+                rusqlite::params![role, target.id],
+            )?;
+            if store::admin_count(&tx)? == 0 {
+                return Err(Error::new(
+                    StatusCode::CONFLICT,
+                    "last-admin",
+                    "the server needs an administrator",
+                ));
+            }
+            let deleted = store::delete_other_sessions(&tx, target.id, &[0; 32])?;
+            tx.commit()?;
+            Ok(deleted)
+        })
+        .await?;
+    crate::auth::end_sessions(&state, &deleted).await;
+    audit(
+        &state,
+        Some(actor.account.name),
+        "account-role-change",
+        client,
+        "ok",
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// Never send the cookie hash used internally by the encryption service.
+fn public_session_id(hash: &[u8; 32]) -> String {
+    use sha2::{Digest, Sha256};
+    data_encoding::HEXLOWER.encode(&Sha256::digest(hash))
+}
+
+async fn active_sessions(
+    State(state): State<AppState>,
+    Admin(actor): Admin,
+    Path(name): Path<String>,
+) -> Result<Json<Vec<serde_json::Value>>> {
+    let now = state.now();
+    state.store.run(move |conn| {
+        let target = store::account_by_name(conn,&name)?.ok_or_else(account_missing)?;
+        let mut stmt = conn.prepare("SELECT token_hash, client, created_at, last_seen FROM sessions
+            WHERE account_id=?1 AND last_seen>=?2 AND created_at>=?3 ORDER BY last_seen DESC")?;
+        let rows = stmt.query_map(rusqlite::params![target.id,now-crate::auth::IDLE_SECONDS,now-crate::auth::ABSOLUTE_SECONDS],|row| {
+            let hash: [u8;32] = row.get(0)?;
+            Ok(serde_json::json!({"id":public_session_id(&hash),"current":hash==actor.token_hash,
+                "client":row.get::<_,String>(1)?,"createdAt":row.get::<_,i64>(2)?,"lastSeen":row.get::<_,i64>(3)?}))
+        })?;
+        Ok(Json(rows.collect::<rusqlite::Result<Vec<_>>>()?))
+    }).await
+}
+
+async fn revoke_session(
+    State(state): State<AppState>,
+    Admin(actor): Admin,
+    Client(client): Client,
+    Path((name, id)): Path<(String, String)>,
+) -> Result<StatusCode> {
+    let deleted = state
+        .store
+        .run(move |conn| {
+            let target = store::account_by_name(conn, &name)?.ok_or_else(account_missing)?;
+            let hash = store::session_hashes_for_account(conn, target.id)?
+                .into_iter()
+                .find(|hash| public_session_id(hash) == id)
+                .ok_or_else(account_missing)?;
+            if hash == actor.token_hash {
+                return Err(Error::forbidden("use sign out for the current session"));
+            }
+            store::delete_session(conn, &hash)?;
+            Ok(hash)
+        })
+        .await?;
+    crate::auth::end_sessions(&state, &[deleted]).await;
+    audit(
+        &state,
+        Some(actor.account.name),
+        "account-session-revoke",
+        client,
+        "ok",
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }

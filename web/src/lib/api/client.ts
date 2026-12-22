@@ -149,6 +149,8 @@ function inventory<T>(path: string): Promise<T> {
   return result;
 }
 
+export type AccountSession = { id: string; client: string; createdAt: number; lastSeen: number; current: boolean };
+
 export const api = {
   keys: () => request<ApiKey[]>("GET", "/keys"),
   createKey: (label: string, scope: string, days: number) =>
@@ -285,8 +287,16 @@ export const api = {
   operation: (id: string) => request<Operation>("GET", `/operations/${id}`),
   accounts: () => request<Account[]>("GET", "/accounts"),
   createAccount: (name: string, password: string, role: Role) => request<Account>("POST", "/accounts", { name, password, role }),
-  setAccountPassword: (name: string, password: string) =>
-    request<void>("POST", `/accounts/${encodeURIComponent(name)}/password`, { password }),
+  changeRole: (account: Account, role: Role) =>
+    request<void>("POST", `/accounts/${encodeURIComponent(account.name)}/role`, { uid128: account.uid128, role }),
+  sessions: (name: string) => request<AccountSession[]>("GET", `/accounts/${encodeURIComponent(name)}/sessions`),
+  revokeSession: (name: string, id: string) =>
+    request<void>("DELETE", `/accounts/${encodeURIComponent(name)}/sessions/${encodeURIComponent(id)}`),
+  /** What keeps working after a password reset. */
+  accountAccess: (name: string) =>
+    request<{ devices: string[]; keys: string[] }>("GET", `/accounts/${encodeURIComponent(name)}/access`),
+  setAccountPassword: (name: string, password: string, endAccess = false) =>
+    request<void>("POST", `/accounts/${encodeURIComponent(name)}/password`, { password, endAccess }),
   removeAccount: (name: string) => request<void>("DELETE", `/accounts/${encodeURIComponent(name)}`),
   /** Without `password` the server generates one and returns it once. */
   setSharePassword: (name: string, password?: string) =>

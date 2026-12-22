@@ -3,7 +3,7 @@
   import LoadError from "./lib/LoadError.svelte";
   import { pages, preload } from "./pages/routes";
   import { onMount } from "svelte";
-  import { api, setCsrfToken } from "./lib/api/client";
+  import { ApiFailure, api, setCsrfToken } from "./lib/api/client";
   import type { Session } from "./lib/api/generated/Session";
   import type { SystemStats } from "./lib/api/generated/SystemStats";
   import NotificationBell from "./lib/notifications/NotificationBell.svelte";
@@ -118,6 +118,35 @@
     notifRefresh++;
     events?.close();
     events = new EventSource("/api/v1/events");
+    const source = events;
+    let checkingSession = false;
+    source.onerror = () => {
+      if (checkingSession || events !== source) return;
+      checkingSession = true;
+      api
+        .session()
+        .then((next) => {
+          if (events !== source) return;
+          if (session && next.account.role !== session.account.role) {
+            signedIn(next);
+          } else {
+            session = next;
+          }
+        })
+        .catch((err) => {
+          if (events !== source) return;
+          if (err instanceof ApiFailure && err.status === 401) {
+            source.close();
+            events = null;
+            session = null;
+            setCsrfToken("");
+            view = { kind: "login" };
+          }
+        })
+        .finally(() => {
+          checkingSession = false;
+        });
+    };
     events.addEventListener("stats", (e) => {
       stats = JSON.parse((e as MessageEvent).data);
       server = stats?.hostname ?? server;

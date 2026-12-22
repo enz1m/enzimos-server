@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use crate::AppState;
-use crate::auth::SignedIn;
+use crate::auth::{SignedIn, lease::Lease};
 use crate::error::{Error, Result};
 use crate::system::Call;
 
@@ -234,8 +234,10 @@ async fn download(
             .await
             .map_err(Error::internal)?;
     }
-    let stream = tokio_util::io::ReaderStream::new(file.take(length));
-    let mut response = Response::new(Body::from_stream(stream));
+    let lease = Lease::new(&state, &me);
+    let mut response = Response::new(Body::from_stream(
+        lease.stream(tokio_util::io::ReaderStream::new(file.take(length))),
+    ));
     *response.status_mut() = status;
     let h = response.headers_mut();
     h.insert(
@@ -303,7 +305,7 @@ async fn upload(
         return Err(Error::bad_request("request-invalid", "not a file name"));
     }
     let account = me.account.name.clone();
-    let place = json!({ "share": share, "path": at.path });
+    let place = json!({ "uid": me.account.uid128, "share": share, "path": at.path });
     let (fd, details) = state
         .system
         .open_file(&account, "upload", place.clone())
@@ -319,8 +321,11 @@ async fn upload(
         params: Some(params.clone()),
     };
     let mut file = tokio::fs::File::from_std(std::fs::File::from(fd));
+    let lease = Lease::new(&state, &me);
+    let body = Body::from_stream(lease.clone().stream(body.into_data_stream()));
     let written = write_upload(&mut file, body).await;
     drop(file);
+    lease.check().await?;
     if let Err(e) = written {
         return Err(Error::new(
             StatusCode::BAD_REQUEST,
