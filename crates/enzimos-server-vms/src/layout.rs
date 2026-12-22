@@ -130,9 +130,8 @@ impl VmPaths {
                     out.push(s(&["btrfs", "subvolume", "create", &self.parent_dir()]));
                 }
                 out.push(s(&["btrfs", "subvolume", "create", &self.dir()]));
-                // Images rewrite blocks in place; copy-on-write would
-                // fragment them. New files inherit the flag.
-                out.push(s(&["chattr", "+C", &self.dir()]));
+                // Images stay copy-on-write. Without it they have no
+                // checksums, and mirrored copies can differ unnoticed.
             }
         }
         for disk in disks {
@@ -494,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn btrfs_layout_uses_nocow_files() {
+    fn btrfs_layout_keeps_checksummed_files() {
         let p = VmPaths::new(PoolKind::Btrfs, "fast", "debian");
         let cmds = p.create_commands(
             &[
@@ -507,9 +506,8 @@ mod tests {
             cmds[0],
             ["btrfs", "subvolume", "create", "/srv/pools/fast/vms/debian"]
         );
-        assert_eq!(cmds[1], ["chattr", "+C", "/srv/pools/fast/vms/debian"]);
         assert_eq!(
-            cmds[2],
+            cmds[1],
             [
                 "truncate",
                 "-s",
@@ -517,7 +515,7 @@ mod tests {
                 "/srv/pools/fast/vms/debian/disk0.raw"
             ]
         );
-        assert_eq!(cmds[3][0..5], ["qemu-img", "create", "-q", "-f", "qcow2"]);
+        assert_eq!(cmds[2][0..5], ["qemu-img", "create", "-q", "-f", "qcow2"]);
         assert_eq!(
             p.snapshot_path("vm-1"),
             "/srv/pools/fast/vms/.snapshots/debian/vm-1"

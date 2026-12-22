@@ -1,17 +1,17 @@
 <script lang="ts">
   import { Row, Badge } from "../../lib/ui";
   import { t } from "../../lib/i18n";
-  import { folderLayout, renewalMessage, type Pool, type Folder } from "../../lib/storage/smart";
+  import { folderLayout, holdMessage, type Pool, type Folder } from "../../lib/storage/smart";
   let { pool, folder, select }: { pool: Pool; folder: Folder; select: () => void } = $props();
   const layout = $derived(folderLayout(pool.inventory, folder.area));
   const checked = $derived(pool.audit?.folders?.[folder.id]?.uncheckedFiles);
-  const renewal = $derived(!folder.editors?.length ? renewalMessage(folder.renewalReason) : null);
+  const hold = $derived(!folder.editors?.length ? holdMessage(folder.editingHold) : null);
   const sharing = $derived(
     folder.publication?.length
       ? folder.editors?.length
             ? t("ui-smart-pool-shared-with")+" " + folder.publication.join(", ") + " "+t("ui-smart-pool-can-edit")+" " + folder.editors.join(", ")
-            : renewal
-              ? t("ui-smart-folder-shared-read-only")+" " + folder.publication.join(", ") + " · " + renewal
+            : hold
+              ? t("ui-smart-folder-shared-read-only")+" " + folder.publication.join(", ") + " · " + hold
               : t("ui-smart-folder-shared-read-only")+" " + folder.publication.join(", ")
       : folder.publication
         ? t("ui-smart-pool-not-shared")

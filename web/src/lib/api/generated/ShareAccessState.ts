@@ -3,4 +3,4 @@
 /**
  * Whether the paired account can edit files on this share right now.
  */
-export type ShareAccessState = "editable" | "readOnly" | "readOnlyRenewalRequired";
+export type ShareAccessState = "editable" | "readOnly" | "readOnlyForNow";

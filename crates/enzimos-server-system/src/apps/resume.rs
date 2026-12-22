@@ -1,81 +1,59 @@
-//! Docker treats withdrawal as an explicit stop. Remember running catalogue
-//! apps only across a clean boot, never as permission to bypass admission.
-use super::{Apps, docker_storage, runtime, write_private};
-use crate::storage::{
-    mounted_exactly,
-    smart_pools::{IntentMount, workloads, writers::cohort},
+//! Docker treats a storage withdrawal as an explicit stop. Start the apps again
+//! once their storage is back, unless their owner stopped them.
+use super::{Apps, docker_storage, runtime};
+use crate::operation::Refusal;
+use crate::storage::{mounted_exactly, smart_pools::workloads};
+use std::{
+    collections::BTreeMap,
+    sync::Mutex,
+    time::{Duration, Instant},
 };
-use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs};
 
-#[derive(Serialize, Deserialize)]
-struct Resume {
-    boot: String,
-    homes: BTreeMap<String, String>,
-    apps: BTreeMap<String, String>,
-}
-
-impl Resume {
-    fn retain_clean(&mut self, clean: &[String]) {
-        self.homes.retain(|_, pool| clean.contains(pool));
-        self.apps.retain(|_, home| self.homes.contains_key(home));
-    }
-
-    fn take(path: &std::path::Path, boot: &str) -> Option<Self> {
-        let bytes = fs::read(path).ok()?;
-        fs::remove_file(path).ok()?;
-        let saved: Self = serde_json::from_slice(&bytes).ok()?;
-        (saved.boot != boot && !boot.trim().is_empty()).then_some(saved)
-    }
-}
+/// Homes with apps that still have to start, the attempts made and the next one.
+static DUE: Mutex<BTreeMap<String, (u32, Instant)>> = Mutex::new(BTreeMap::new());
+const TRIES: u32 = 12;
+const LONGEST_WAIT: Duration = Duration::from_secs(120);
 
 impl Apps {
-    pub fn shutdown_smart(&self, mount: IntentMount) {
-        let homes = workloads::admitted();
-        let mut saved = Resume {
-            boot: fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default(),
-            apps: self
-                .installed()
-                .into_iter()
-                .filter_map(|(app, template)| {
-                    if !homes.contains_key(&app.pool) {
-                        return None;
-                    }
-                    let services = template.services.keys().cloned().collect::<Vec<_>>();
-                    (runtime::status(&app.id, &self.compose_file(&app.id), &services)
-                        != runtime::Status::Stopped)
-                        .then_some((app.id, app.pool))
+    pub fn resume_smart(&self) -> Result<(), Refusal> {
+        workloads::readmit()?;
+        // An operation or a backup may be working on the same containers.
+        let Ok(_turn) = super::backup::CHANGE.try_lock() else {
+            return Ok(());
+        };
+        let ready = workloads::admitted();
+        let now = Instant::now();
+        let homes = {
+            let mut due = DUE.lock().unwrap_or_else(|e| e.into_inner());
+            due.extend(
+                workloads::take_admitted()
+                    .into_iter()
+                    .map(|h| (h, (0, now))),
+            );
+            due.retain(|home, (tries, _)| *tries < TRIES && ready.contains_key(home));
+            due.iter_mut()
+                .filter(|(_, (_, next))| *next <= now)
+                .map(|(home, (tries, next))| {
+                    *next = now + (Duration::from_secs(5) * (1 << *tries)).min(LONGEST_WAIT);
+                    *tries += 1;
+                    home.clone()
                 })
-                .collect(),
-            homes,
+                .collect::<Vec<_>>()
         };
-        saved.retain_clean(&cohort::shutdown(mount));
-        // Updates stop containers earlier and keep their own list. They
-        // still need the same homes admitted before finishing the update.
-        if !saved.homes.is_empty()
-            && !saved.boot.trim().is_empty()
-            && let Ok(bytes) = serde_json::to_vec(&saved)
-            && let Err(e) = write_private(&self.state.join("smart-resume.json"), &bytes)
-        {
-            tracing::warn!(?e, "could not record Smart workload resume");
-        }
-    }
-
-    pub fn resume_smart(&self) {
-        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
-        let Some(saved) = Resume::take(&self.state.join("smart-resume.json"), &boot) else {
-            return;
-        };
-        for name in saved.homes.keys() {
-            if let Err(e) = workloads::request(Some(name)) {
-                tracing::warn!(%name,%e,"Smart workload home remains paused");
+        for home in homes {
+            // An app can also use folders in a home that returns a little later.
+            let mut complete = true;
+            for (app, _) in self.installed() {
+                if app.pool == home && !self.stopped(&app.id) && !self.start_checked(&app.id) {
+                    tracing::warn!(id = %app.id, "app not started again");
+                    complete = false;
+                }
+            }
+            if complete {
+                DUE.lock().unwrap_or_else(|e| e.into_inner()).remove(&home);
             }
         }
-        for (id, pool) in saved.apps {
-            if self.read(&id).is_some_and(|(app, _)| app.pool == pool) && !self.start_checked(&id) {
-                tracing::warn!(%id,"Smart app could not resume");
-            }
-        }
+        Ok(())
     }
 
     pub fn start_checked(&self, id: &str) -> bool {
@@ -88,33 +66,10 @@ impl Apps {
                 && self.start(id)
         })
     }
-}
 
-#[test]
-fn resume_only_once_after_clean_boot_and_never_for_fenced_homes() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("resume");
-    let mut saved = Resume {
-        boot: "before".into(),
-        homes: BTreeMap::from([
-            ("fast".into(), "summit".into()),
-            ("other".into(), "busy".into()),
-        ]),
-        apps: BTreeMap::from([
-            ("gotify".into(), "fast".into()),
-            ("blocked".into(), "other".into()),
-        ]),
-    };
-    saved.retain_clean(&["summit".into()]);
-    let bytes = serde_json::to_vec(&saved).unwrap();
-    fs::write(&path, &bytes).unwrap();
-    assert!(Resume::take(&path, "before").is_none());
-    fs::write(&path, &bytes).unwrap();
-    let restored = Resume::take(&path, "after").unwrap();
-    assert_eq!(
-        restored.apps,
-        BTreeMap::from([("gotify".into(), "fast".into())])
-    );
-    assert_eq!(restored.homes.len(), 1);
-    assert!(Resume::take(&path, "after").is_none());
+    fn stopped(&self, id: &str) -> bool {
+        self.compose_file(id)
+            .with_file_name(runtime::STOPPED)
+            .exists()
+    }
 }

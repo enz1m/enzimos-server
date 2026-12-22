@@ -25,7 +25,7 @@ of separate disks hold no VMs: they have no volumes, snapshots or clones.
 | ZFS pool | btrfs pool | Holds |
 | --- | --- | --- |
 | dataset `POOL/vms/NAME` | subvolume `POOL/vms/NAME` | `vm.json` (the configuration), `nvram.fd` (UEFI variables), `tpm/` (swtpm state) |
-| zvol `POOL/vms/NAME/diskN` (sparse, 16K blocks, lz4) | `diskN.raw` or `diskN.qcow2`, copy-on-write off | the virtual disks |
+| zvol `POOL/vms/NAME/diskN` (sparse, 16K blocks, lz4) | `diskN.raw` or `diskN.qcow2`, with checksums | the virtual disks |
 
 One recursive ZFS snapshot, or one btrfs snapshot, therefore captures disks,
 firmware variables, the TPM and the configuration at the same instant. A

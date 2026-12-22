@@ -21,5 +21,5 @@ VM waitssh "$R" 300 >/dev/null
 gsh "$R" 'cat /proc/sys/kernel/random/boot_id' >"$RES/boot3"
 ! cmp -s "$RES/boot2" "$RES/boot3" || exit 6
 grun "$R" m3restart.sh MODE=crash |tee "$RES/crash" || { gsh "$R" 'tail -30 /root/spf/out/service-crash.log 2>/dev/null || true'; exit 7; }
-grep -q '^PASS open-epoch crash required explicit renewal with uncleanRestart reason$' "$RES/crash"
+grep -q '^PASS open-epoch crash verified the disks and resumed editing$' "$RES/crash"
 vmdown "$R"

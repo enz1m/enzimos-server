@@ -328,7 +328,9 @@ pub(super) fn initial_acl(
         super::linux::command("setfacl", &["--set", &spec, &path])?;
         fs::syncfs(&dir).map_err(unavailable)?;
     }
-    matches_roles(&dir, &roles)
+    // The files were checked before these people were recorded, and new ones
+    // inherit from the folder.
+    entry_matches(&dir, &dir.metadata().map_err(unavailable)?, &roles)
 }
 
 /// The refusal of a change that existing files don't allow.
@@ -458,23 +460,24 @@ pub(super) fn restore_root_access(
 // Never rewrite ACLs or masks on existing files. Every pinned inode must
 // have the exact managed inheritance and a known owner.
 fn matches_roles(dir: &File, roles: &BTreeMap<u32, bool>) -> Result<()> {
-    let directory = managed_acl(roles, true);
-    let regular = managed_acl(roles, false);
-    let mut actual = vec![0u8; directory.len()];
     walk(dir, 0, &mut BTreeSet::new(), &mut |fd, meta| {
-        let matches = |key: &str, expected: &[u8], buf: &mut [u8]| {
-            fs::fgetxattr(fd, key, &mut *buf).is_ok_and(|n| &buf[..n] == expected)
-        };
-        let access = if meta.is_dir() { &directory } else { &regular };
-        if (meta.uid() == 0 || roles.get(&meta.uid()) == Some(&true))
-            && matches(ACL_ACCESS, access, &mut actual)
-            && (!meta.is_dir() || matches(ACL_DEFAULT, &directory, &mut actual))
-        {
-            Ok(())
-        } else {
-            Err(other_people())
-        }
+        entry_matches(fd, meta, roles)
     })
+}
+
+fn entry_matches(fd: &File, meta: &std::fs::Metadata, roles: &BTreeMap<u32, bool>) -> Result<()> {
+    let expected = managed_acl(roles, meta.is_dir());
+    let mut actual = vec![0u8; expected.len()];
+    let mut matches =
+        |key: &str| fs::fgetxattr(fd, key, &mut actual).is_ok_and(|n| actual[..n] == expected[..]);
+    if (meta.uid() == 0 || roles.get(&meta.uid()) == Some(&true))
+        && matches(ACL_ACCESS)
+        && (!meta.is_dir() || matches(ACL_DEFAULT))
+    {
+        Ok(())
+    } else {
+        Err(other_people())
+    }
 }
 
 // Linux posix_acl_xattr.h v2. Named users keep inherited rwx/r-x bits

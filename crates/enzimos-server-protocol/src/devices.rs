@@ -197,9 +197,8 @@ pub enum ShareHealth {
 pub enum ShareAccessState {
     Editable,
     ReadOnly,
-    /// Editing is paused after an incident or membership change until the
-    /// server owner renews access.
-    ReadOnlyRenewalRequired,
+    /// This account may edit, but its pool can't take changes at the moment.
+    ReadOnlyForNow,
 }
 
 api_type! {
@@ -225,11 +224,11 @@ pub struct ShareProtection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebuild_progress: Option<String>,
     pub access: ShareAccessState,
-    /// Machine-readable reason when `access == ReadOnlyRenewalRequired`
-    /// (`uncleanRestart`, `memberLoss`, `quarantine`, `accessChanged`, `poolChanged`).
+    /// Machine-readable reason when `access == ReadOnlyForNow`
+    /// (`diskMissing`, `checkFailed`, `checking`).
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub renewal_reason: Option<String>,
+    pub editing_hold: Option<String>,
     /// Whether SMB Previous Versions (snapshots) are exposed for this share.
     pub previous_versions: bool,
     /// Number of snapshots currently available for this share, when known.

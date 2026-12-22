@@ -23,7 +23,7 @@
     nameOf,
     presets,
     ready,
-    renewalMessage,
+    holdMessage,
     review,
     same,
     writable,
@@ -158,7 +158,7 @@
   );
   let previousVersions = $state(f?.previousVersions ?? true);
   let users = $state(kind === "share" ? validGrants.map((g) => g.nameAtGrant) : []);
-  let selectedEditors = $state<string[]>([]);
+  let selectedEditors = $state<string[]>(validGrants.filter((g) => g.edit).map((g) => g.nameAtGrant));
   const editors = $derived(f?.canEdit ? selectedEditors.filter((name) => users.includes(name)) : []);
   let kit = $state<{ revision: Revision; members: Member[] } | undefined>(
     p?.provision?.revision && p.provision.members ? { revision: p.provision.revision, members: p.provision.members } : undefined,
@@ -768,8 +768,8 @@
         {#if kind === "share" && f?.canEdit}
           <fieldset>
             <legend>Allow editing</legend>
-            {#if !f?.editors?.length && f?.renewalReason}
-              <p>{renewalMessage(f.renewalReason)}</p>
+            {#if !f?.editors?.length && f?.editingHold}
+              <p>{holdMessage(f.editingHold)}</p>
             {/if}
             <p>Everyone else with access can only read and copy files.</p>
             {#each users as name}

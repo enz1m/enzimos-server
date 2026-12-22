@@ -1238,6 +1238,7 @@ impl Store {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn grant_epoch(&self) -> Result<u64> {
         Ok(self.grants()?.epoch)
     }

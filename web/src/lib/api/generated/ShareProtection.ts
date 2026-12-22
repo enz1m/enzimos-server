@@ -31,10 +31,10 @@ failuresTolerated: number, health: ShareHealth,
  */
 rebuildProgress?: string, access: ShareAccessState, 
 /**
- * Machine-readable reason when `access == ReadOnlyRenewalRequired`
- * (`uncleanRestart`, `memberLoss`, `quarantine`, `accessChanged`, `poolChanged`).
+ * Machine-readable reason when `access == ReadOnlyForNow`
+ * (`diskMissing`, `checkFailed`, `checking`).
  */
-renewalReason?: string, 
+editingHold?: string, 
 /**
  * Whether SMB Previous Versions (snapshots) are exposed for this share.
  */

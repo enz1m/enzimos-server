@@ -175,14 +175,6 @@ impl Gate {
         }
     }
 
-    pub(super) fn begin_clean_close(
-        &mut self,
-    ) -> (Option<std::collections::BTreeSet<String>>, bool) {
-        let folders = self.epoch.is_some().then(|| self.verified_folders.clone());
-        self.fence();
-        (folders, self.drained())
-    }
-
     // With dispatcher priority held, no new permit can be issued. Drop
     // queued requests only. Never invalidate a permit already in flight.
     pub(super) fn close_for_maintenance(&mut self) -> bool {

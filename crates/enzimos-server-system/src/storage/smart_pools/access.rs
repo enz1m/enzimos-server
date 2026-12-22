@@ -1,7 +1,7 @@
 //! A change of people withdraws shares before its outcome is known. The
 //! record kept until they are published again lets a failed or interrupted
 //! change return every share of the pool to its earlier state.
-use super::writers::{RenewalReason, WriterResume, cohort::Cohort};
+use super::writers::cohort::Cohort;
 use super::{
     Assembly, Folder, Layout, RecordDisk, Result, Revision, Store, audit, invalid, readiness,
     require, unavailable,
@@ -196,8 +196,7 @@ impl Store {
                 readiness::advance_writers(&revision, &next, &reverted)?;
                 Cohort::advance_pool_heads(pool, &next);
             }
-            revision = next;
-            layout = Box::new(reverted);
+            *layout = reverted;
         }
         if let Some(cohort) = live {
             let id = &earlier.folder.id;
@@ -213,27 +212,6 @@ impl Store {
                 cohort.retire(self)?;
             }
             return Ok(());
-        }
-        // Writers were drained before the change was recorded and the home
-        // has been verified since, so editing resumes as after a clean stop.
-        let held = matches!(
-            self.writer_resume(pool)?,
-            Some(WriterResume::RenewalRequired {
-                reason: RenewalReason::MemberLoss | RenewalReason::Quarantine
-            })
-        );
-        if !earlier.editing.is_empty() && !held {
-            let grant_epoch = self.grant_epoch()?;
-            self.record_writer_resume(
-                pool,
-                &WriterResume::Clean {
-                    revision: Box::new(revision),
-                    area: String::new(),
-                    folders: BTreeSet::new(),
-                    homes: BTreeMap::from([(area.clone(), earlier.editing.clone())]),
-                    grant_epoch,
-                },
-            )?;
         }
         Ok(())
     }
@@ -296,10 +274,7 @@ impl Store {
             .flatten()
             .map(|(uid, name)| (uid.clone(), name.clone()))
             .collect();
-        let (mut revision, mut layout) = self.ready(pool)?;
-        if change.earlier.is_some() {
-            (revision, layout) = self.maybe_resume_writers(revision, layout, &enabled)?;
-        }
+        let (revision, layout) = self.reopen_writers(pool, &enabled)?;
         let mut result = Ok(());
         for id in change.shares.keys() {
             let live = layout

@@ -61,9 +61,9 @@ refresh()
 
 if mode == "clean":
     info = folder_info()
-    print("CLEAN INVENTORY", info.get("editors"), info.get("renewalReason"))
+    print("CLEAN INVENTORY", info.get("editors"), info.get("editingHold"))
     assert sorted(info.get("editors") or []) == ["alice", "ben"], info
-    assert info.get("renewalReason") is None, info
+    assert info.get("editingHold") is None, info
     smb("ben", "get witness witness-after-clean")
     assert hashlib.sha256(pathlib.Path("witness-after-clean").read_bytes()).hexdigest() == digest
     data = b"clean-restart-auto-resume-" + secrets.token_bytes(4096)
@@ -77,22 +77,15 @@ if mode == "clean":
     print("PASS clean restart resumed editing automatically")
 elif mode == "crash":
     info = folder_info()
-    print("CRASH INVENTORY", info.get("editors"), info.get("renewalReason"))
-    assert (info.get("editors") or []) == [], info
-    assert info.get("renewalReason") == "uncleanRestart", info
+    print("CRASH INVENTORY", info.get("editors"), info.get("editingHold"))
+    assert sorted(info.get("editors") or []) == ["alice", "ben"], info
+    assert info.get("editingHold") is None, info
     want = pathlib.Path("clean-digest").read_text().strip()
     smb("ben", "get clean-resume crash-readback")
     assert hashlib.sha256(pathlib.Path("crash-readback").read_bytes()).hexdigest() == want
-    smb("ben", "put clean-payload blocked-after-crash", deny=True)
-    result = op("smart-folder-share", pool=p, folder=f, users=list(uids.values()), principals=uids, editors=["alice", "ben"])
-    assert not result["readOnly"], result
-    renewed = folder_info()
-    print("RENEWED INVENTORY", renewed.get("editors"), renewed.get("renewalReason"))
-    assert sorted(renewed.get("editors") or []) == ["alice", "ben"], renewed
-    assert renewed.get("renewalReason") is None, renewed
-    smb("ben", "put clean-payload after-renewal")
-    smb("alice", "get after-renewal renewed-check")
-    assert hashlib.sha256(pathlib.Path("renewed-check").read_bytes()).hexdigest() == want
-    print("PASS open-epoch crash required explicit renewal with uncleanRestart reason")
+    smb("ben", "put clean-payload after-crash")
+    smb("alice", "get after-crash crash-check")
+    assert hashlib.sha256(pathlib.Path("crash-check").read_bytes()).hexdigest() == want
+    print("PASS open-epoch crash verified the disks and resumed editing")
 else:
     raise SystemExit(f"unknown mode: {mode}")

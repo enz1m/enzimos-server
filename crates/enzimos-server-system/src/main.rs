@@ -556,6 +556,19 @@ async fn main() -> ExitCode {
             }
         });
     }
+    if smart_mount.is_some() {
+        let apps = apps.clone();
+        tokio::spawn(async move {
+            loop {
+                let apps = apps.clone();
+                let resumed = tokio::task::spawn_blocking(move || apps.resume_smart()).await;
+                if !matches!(resumed, Ok(Ok(()))) {
+                    tracing::debug!(?resumed, "apps on Smart Pools not checked");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+        });
+    }
     let smart_mount_shutdown = smart_mount.clone();
     let maintenance_task = smart_mount.map(|mount| {
         tokio::spawn(async move {
@@ -606,7 +619,6 @@ async fn main() -> ExitCode {
         tokio::task::spawn_blocking(move || {
             apps::guard_host_ports(&apps);
             apps::backup::settle_all(&apps);
-            apps.resume_smart();
             update::finish_start(|id| apps.start_checked(id));
         });
     }
@@ -741,6 +753,12 @@ async fn main() -> ExitCode {
         _ = tokio::signal::ctrl_c() => {}
         _ = sigterm.recv() => {}
     }
+    // Let a running operation finish and keep the next one from starting.
+    let _turn = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        apps::backup::CHANGE.lock(),
+    )
+    .await;
     worker.abort();
     schedule.abort();
     ups_watch.abort();
@@ -749,9 +767,10 @@ async fn main() -> ExitCode {
     }
     if let Some(mount) = smart_mount_shutdown {
         let _ = tokio::task::spawn_blocking(move || {
-            apps.shutdown_smart(mount);
+            enzimos_server_system::storage::smart_pools::writers::cohort::shutdown(mount);
         })
         .await;
     }
-    ExitCode::SUCCESS
+    // Returning would wait for every background task, however long it takes.
+    std::process::exit(0)
 }

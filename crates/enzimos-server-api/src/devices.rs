@@ -613,12 +613,12 @@ async fn shares_for(state: &AppState, account: &str) -> Vec<DeviceShare> {
                 let is_editor = folder["editors"]
                     .as_array()
                     .is_some_and(|editors| editors.iter().any(|u| u.as_str() == Some(account)));
-                let renewal_required = folder["renewalReason"]
+                let held = folder["editingHold"]
                     .as_str()
                     .is_some_and(|r| !r.is_empty());
                 result.push(DeviceShare {
                     name: format!("sp-{id}"),
-                    read_only: !is_editor || renewal_required,
+                    read_only: !is_editor || held,
                     display_name: Some(display.to_owned()),
                 });
             }
@@ -731,7 +731,7 @@ pub(crate) fn build_share_protections(
                 } else {
                     ShareAccessState::Editable
                 },
-                renewal_reason: None,
+                editing_hold: None,
                 previous_versions,
                 snapshot_count,
                 backup_configured: false,
@@ -783,15 +783,15 @@ pub(crate) fn build_share_protections(
                             .iter()
                             .any(|g| g["nameAtGrant"] == account && g["edit"].as_bool() == Some(true))
                     });
-                    let raw_renewal = folder["renewalReason"]
+                    let hold = folder["editingHold"]
                         .as_str()
                         .filter(|r| !r.is_empty())
                         .map(str::to_owned);
                     let is_editor = folder["editors"]
                         .as_array()
                         .is_some_and(|editors| editors.iter().any(|u| u.as_str() == Some(account)));
-                    let (access, renewal_reason) = if has_edit_grant && raw_renewal.is_some() {
-                        (ShareAccessState::ReadOnlyRenewalRequired, raw_renewal)
+                    let (access, editing_hold) = if has_edit_grant && hold.is_some() {
+                        (ShareAccessState::ReadOnlyForNow, hold)
                     } else if is_editor {
                         (ShareAccessState::Editable, None)
                     } else {
@@ -813,7 +813,7 @@ pub(crate) fn build_share_protections(
                         health,
                         rebuild_progress,
                         access,
-                        renewal_reason,
+                        editing_hold,
                         previous_versions,
                         snapshot_count,
                         backup_configured: false,
@@ -888,10 +888,10 @@ pub(crate) fn build_share_protections(
                         _ => (ShareLayoutKind::Unknown, ShareProtectionLevel::Unknown),
                     };
                     let affected = folder["affected"].as_bool().unwrap_or(true);
-                    let (access, renewal_reason) = if has_edit_grant {
+                    let (access, editing_hold) = if has_edit_grant {
                         (
-                            ShareAccessState::ReadOnlyRenewalRequired,
-                            Some("memberLoss".to_owned()),
+                            ShareAccessState::ReadOnlyForNow,
+                            Some("diskMissing".to_owned()),
                         )
                     } else {
                         (ShareAccessState::ReadOnly, None)
@@ -911,7 +911,7 @@ pub(crate) fn build_share_protections(
                         },
                         rebuild_progress: None,
                         access,
-                        renewal_reason,
+                        editing_hold,
                         previous_versions: folder["previousVersions"].as_bool().unwrap_or(true),
                         snapshot_count: folder["snapshots"].as_u64().map(|n| n as u32),
                         backup_configured: false,
@@ -1868,7 +1868,7 @@ mod share_protection_tests {
                                 "grants": [
                                     {"accountUid": "u1", "installationId": "i1", "nameAtGrant": "alice", "edit": true, "epoch": 1}
                                 ],
-                                "renewalReason": "memberLoss"
+                                "editingHold": "diskMissing"
                             },
                             {
                                 "id": "f-fast",
@@ -1879,7 +1879,7 @@ mod share_protection_tests {
                                 "previousVersions": false,
                                 "publication": ["alice"],
                                 "editors": ["alice"],
-                                "renewalReason": null
+                                "editingHold": null
                             },
                             {
                                 "id": "f-fm",
@@ -1890,7 +1890,7 @@ mod share_protection_tests {
                                 "previousVersions": true,
                                 "publication": ["alice"],
                                 "editors": ["alice"],
-                                "renewalReason": null
+                                "editingHold": null
                             }
                         ]
                     }
@@ -1931,8 +1931,8 @@ mod share_protection_tests {
         assert_eq!(photos.layout, ShareLayoutKind::SmartSafe);
         assert_eq!(photos.level, ShareProtectionLevel::Protected);
         assert_eq!(photos.health, ShareHealth::Degraded);
-        assert_eq!(photos.access, ShareAccessState::ReadOnlyRenewalRequired);
-        assert_eq!(photos.renewal_reason.as_deref(), Some("memberLoss"));
+        assert_eq!(photos.access, ShareAccessState::ReadOnlyForNow);
+        assert_eq!(photos.editing_hold.as_deref(), Some("diskMissing"));
         assert!(photos.previous_versions);
         assert_eq!(photos.snapshot_count, Some(4));
         assert_eq!(photos.free_bytes, Some(1_200_000_000));
@@ -1952,7 +1952,7 @@ mod share_protection_tests {
     }
 
     #[test]
-    fn covers_btrfs_array_import_unavailable_decision_and_readonly_renewal_scoping() {
+    fn covers_btrfs_array_import_unavailable_decision_and_readonly_hold_scoping() {
         let storage = json!({
             "pools": [
                 {"name": "b1", "kind": "btrfs", "layout": "mirror", "health": "online", "sizeBytes": 1000u64, "usedBytes": 200u64},
@@ -2024,7 +2024,7 @@ mod share_protection_tests {
                         ],
                         "folders": [
                             {"id": "fp1", "name": "ParOk", "area": "ps-ok", "retainedUntil": null, "snapshots": 0, "publication": ["alice"], "editors": ["alice"], "grants": [{"accountUid": "u1", "installationId": "i1", "nameAtGrant": "alice", "edit": true, "epoch": 1}]},
-                            {"id": "fp2", "name": "ParDeg", "area": "ps-deg", "retainedUntil": null, "snapshots": 0, "publication": ["alice"], "editors": [], "grants": [{"accountUid": "u1", "installationId": "i1", "nameAtGrant": "alice", "edit": false, "epoch": 1}], "renewalReason": "memberLoss"}
+                            {"id": "fp2", "name": "ParDeg", "area": "ps-deg", "retainedUntil": null, "snapshots": 0, "publication": ["alice"], "editors": [], "grants": [{"accountUid": "u1", "installationId": "i1", "nameAtGrant": "alice", "edit": false, "epoch": 1}], "editingHold": "diskMissing"}
                         ]
                     }
                 }
@@ -2059,29 +2059,29 @@ mod share_protection_tests {
         assert_eq!(dec_parity.layout, ShareLayoutKind::SmartParity);
         assert_eq!(dec_parity.level, ShareProtectionLevel::SuperSafe);
         assert_eq!(dec_parity.health, ShareHealth::Degraded);
-        assert_eq!(dec_parity.access, ShareAccessState::ReadOnlyRenewalRequired);
-        assert_eq!(dec_parity.renewal_reason.as_deref(), Some("memberLoss"));
+        assert_eq!(dec_parity.access, ShareAccessState::ReadOnlyForNow);
+        assert_eq!(dec_parity.editing_hold.as_deref(), Some("diskMissing"));
         assert!(dec_parity.encrypted);
 
-        // Read-only user on the same decision folder gets plain ReadOnly, never ReadOnlyRenewalRequired.
+        // Read-only user on the same decision folder gets plain ReadOnly, never ReadOnlyForNow.
         let bob = build_share_protections(Some(&storage), None, Some(&smart), "bob");
         let bob_parity = bob.iter().find(|s| s.share == "sp-f-parity").unwrap();
         assert_eq!(bob_parity.access, ShareAccessState::ReadOnly);
-        assert_eq!(bob_parity.renewal_reason, None);
+        assert_eq!(bob_parity.editing_hold, None);
 
         let dec_fm = alice.iter().find(|s| s.share == "sp-f-fm").unwrap();
         assert_eq!(dec_fm.layout, ShareLayoutKind::SmartFastMirror);
         assert_eq!(dec_fm.health, ShareHealth::Healthy);
         assert_eq!(dec_fm.access, ShareAccessState::ReadOnly);
-        assert_eq!(dec_fm.renewal_reason, None);
+        assert_eq!(dec_fm.editing_hold, None);
 
         // Per-parity-set health isolation: ParOk stays Healthy despite pool-wide parityHealth=degraded.
         let par_ok = alice.iter().find(|s| s.share == "sp-fp1").unwrap();
         assert_eq!(par_ok.health, ShareHealth::Healthy);
         let par_deg = alice.iter().find(|s| s.share == "sp-fp2").unwrap();
         assert_eq!(par_deg.health, ShareHealth::Degraded);
-        // Read-only grant on ParDeg does not report ReadOnlyRenewalRequired.
+        // Read-only grant on ParDeg does not report ReadOnlyForNow.
         assert_eq!(par_deg.access, ShareAccessState::ReadOnly);
-        assert_eq!(par_deg.renewal_reason, None);
+        assert_eq!(par_deg.editing_hold, None);
     }
 }

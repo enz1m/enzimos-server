@@ -2,6 +2,7 @@
 //! the disk manager's inventory and cannot be shared or adopted as ordinary pools.
 use super::{
     Layout, Result, Store, activation, folders, invalid,
+    journal::Journal,
     linux::{command, mounted},
     records, require, unavailable,
     writers::{self, cohort::Cohort},
@@ -13,7 +14,7 @@ use crate::storage::{
 use enzimos_server_protocol::{PoolKind, PoolLayout, SmartPreset};
 use serde::Serialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::MetadataExt,
     path::Path,
@@ -71,6 +72,88 @@ fn update(name: &str, change: impl FnOnce(&mut Home)) {
     {
         change(h)
     }
+}
+
+/// Homes the owner gave to apps and VMs. They return after a restart or a
+/// fault as soon as their pool can be written again.
+const WANTED: &str = "workload-homes";
+
+struct Attempt {
+    next: Instant,
+    at: Instant,
+    failures: u32,
+}
+static ATTEMPTS: Mutex<BTreeMap<String, Attempt>> = Mutex::new(BTreeMap::new());
+static ADMITTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn wanted(journal: &Journal) -> Result<BTreeSet<String>> {
+    if journal.exists(WANTED)? {
+        journal.single(WANTED)
+    } else {
+        Ok(BTreeSet::new())
+    }
+}
+
+fn want(journal: &Journal, name: &str, wants: bool) -> Result<()> {
+    let mut names = wanted(journal)?;
+    let changed = if wants {
+        names.insert(name.to_owned())
+    } else {
+        names.remove(name)
+    };
+    if changed {
+        journal.replace(WANTED, &names)?;
+    }
+    Ok(())
+}
+
+/// Wanted homes that apps and VMs can't use yet.
+pub(crate) fn waiting() -> Result<Vec<String>> {
+    let Some(mount) = inventory::SMART.get() else {
+        return Ok(Vec::new());
+    };
+    let store = Store::open_wait(mount.clone(), Duration::from_secs(3))?;
+    let ready = admitted();
+    let mut names = wanted(&store.journal)?;
+    names.retain(|n| !ready.contains_key(n));
+    Ok(names.into_iter().collect())
+}
+
+/// Give waiting homes back to their apps and VMs. A home that keeps failing is
+/// tried less often.
+pub(crate) fn readmit() -> Result<()> {
+    for name in waiting()? {
+        if pending(&name).is_some() {
+            continue;
+        }
+        let now = Instant::now();
+        {
+            let mut attempts = ATTEMPTS.lock().unwrap_or_else(|e| e.into_inner());
+            let a = attempts.entry(name.clone()).or_insert(Attempt {
+                next: now,
+                at: now,
+                failures: 0,
+            });
+            if a.next > now {
+                continue;
+            }
+            if now.duration_since(a.at) > Duration::from_secs(900) {
+                a.failures = 0;
+            }
+            a.at = now;
+            a.next = now + Duration::from_secs((5u64 << a.failures.min(7)).min(600));
+            a.failures += 1;
+        }
+        if let Err(e) = request(Some(&name)) {
+            tracing::warn!(%name,%e,"storage for apps not ready");
+        }
+    }
+    Ok(())
+}
+
+/// Homes admitted since the last call.
+pub(crate) fn take_admitted() -> BTreeSet<String> {
+    std::mem::take(&mut *ADMITTED.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 static HOMES: LazyLock<Mutex<BTreeMap<String, Home>>> = LazyLock::new(Default::default);
@@ -350,6 +433,11 @@ pub(crate) fn pause(name: &str) -> Result<()> {
     crate::cloud::cancel_home(name);
     crate::apps::backup::cancel_home(name);
     let _change = crate::apps::backup::CHANGE.blocking_lock();
+    want(
+        &Store::open_wait(mount.clone(), Duration::from_secs(3))?.journal,
+        name,
+        false,
+    )?;
     if let Err(e) = drain(&home, mount.clone())
         && pending(name).is_none()
     {
@@ -470,8 +558,14 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
                 if crate::apps::Apps::docker_root()
                     .is_some_and(|p| p == format!("{}/docker", h.dest()))
                 {
+                    let _ = command("systemctl", &["reset-failed", "docker.service"]);
                     command("systemctl", &["start", "docker.socket"])?;
                 }
+                want(&store.journal, &h.name, true)?;
+                ADMITTED
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(h.name.clone());
                 return Ok(serde_json::json!(h));
             }
             h.active = HOMES
@@ -624,7 +718,31 @@ fn withdraw(dir: &str, backup: bool) -> Result<()> {
         }
     }
     if crate::apps::Apps::docker_root().is_some_and(|d| d == format!("{dir}/docker")) {
-        command("systemctl", &["stop", "docker.socket", "docker.service"])?;
+        // At shutdown systemd completes these jobs only after this service.
+        command(
+            "systemctl",
+            &["stop", "--no-block", "docker.socket", "docker.service"],
+        )?;
+        let start = Instant::now();
+        while !matches!(
+            command(
+                "systemctl",
+                &[
+                    "show",
+                    "--property=ActiveState",
+                    "--value",
+                    "docker.service"
+                ],
+            )?
+            .trim(),
+            "inactive" | "failed"
+        ) {
+            require(
+                start.elapsed() < Duration::from_secs(20),
+                "Docker is still stopping",
+            )?;
+            std::thread::sleep(Duration::from_millis(100));
+        }
         if let Ok(mounts) = fs::read_to_string("/proc/self/mountinfo") {
             for mp in docker_overlay_mounts(&mounts, dir) {
                 tracing::warn!(dir, mount = %mp, "Unmounting leaked Docker overlay mount during workload withdrawal");

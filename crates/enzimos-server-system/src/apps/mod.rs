@@ -3349,7 +3349,11 @@ impl Provider for AppControl {
                 }
                 match param_str(&plan, "action")? {
                     "start" => runtime::compose(&id, &file, &["up", "--detach"])?,
-                    "stop" => runtime::compose(&id, &file, &["stop"])?,
+                    "stop" => {
+                        std::fs::write(file.with_file_name(runtime::STOPPED), b"")
+                            .map_err(|e| Refusal("internal", e.to_string()))?;
+                        runtime::compose(&id, &file, &["stop"])?
+                    }
                     "restart" => runtime::compose(&id, &file, &["restart"])?,
                     other => return Err(Refusal("plan-invalid", other.into())),
                 };

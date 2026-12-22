@@ -28,6 +28,9 @@ pub fn ensure_docker() -> Result<(), Refusal> {
     .map(drop)
 }
 
+/// Beside the compose file of an app its owner stopped.
+pub const STOPPED: &str = "stopped";
+
 /// `docker compose` for an app's compose file.
 pub fn compose(id: &str, file: &Path, args: &[&str]) -> Result<String, Refusal> {
     if let Some("up" | "start" | "restart") = args.first().copied()
@@ -35,6 +38,9 @@ pub fn compose(id: &str, file: &Path, args: &[&str]) -> Result<String, Refusal> 
     {
         super::backup::refuse(state, &format!("app:{id}"))
             .map_err(|e| Refusal("app-storage", e))?;
+    }
+    if matches!(args.first(), Some(&"up" | &"restart")) {
+        let _ = std::fs::remove_file(file.with_file_name(STOPPED));
     }
     let project = project(id);
     let file = file.to_string_lossy();

@@ -486,7 +486,7 @@ pub(super) fn inactive(folder: &str) -> Result<bool> {
         ],
     )?;
     match state.trim() {
-        "inactive" => Ok(true),
+        "inactive" | "failed" => Ok(true),
         "active" => Ok(false),
         _ => Err(invalid("readiness unit in transition")),
     }

@@ -32,7 +32,7 @@
     nameOf,
     recoveryFolders,
     ready,
-    renewalMessage,
+    holdMessage,
     review,
     same,
     writable,
@@ -1544,8 +1544,8 @@
             ? t("ui-smart-pool-not-shared")
             : t("ui-smart-pool-sharing-unknown")}
       </p>
-      {#if !folder.editors?.length && folder.renewalReason}
-        <p>{renewalMessage(folder.renewalReason)}</p>
+      {#if !folder.editors?.length && folder.editingHold}
+        <p>{holdMessage(folder.editingHold)}</p>
       {/if}
       {#if can}
         {#if !folder.retainedUntil}

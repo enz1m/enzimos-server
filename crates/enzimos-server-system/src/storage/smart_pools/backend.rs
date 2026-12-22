@@ -2991,9 +2991,10 @@ impl Operation {
                 let live_h = s.history(id)?;
                 if live_h.tip() != Some(&base) {
                     if super::ssd_tier::teardown_aborted_fast_mirror(id, &fmjob, &layout).is_ok() {
-                        let _ = s
-                            .journal
-                            .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>);
+                        let _ = s.journal.replace(
+                            &fmjob_path,
+                            &None::<super::ssd_tier::FastMirrorCreateJob>,
+                        );
                         if let Ok(mut l) = s.admission_ledger() {
                             l.fast_mirrors.remove(&charge_key);
                             l.dedicated_homes.remove(&home_id);
@@ -5064,7 +5065,7 @@ impl Operation {
                     &target_policy,
                     &target_members,
                 )?;
-                // Major #8: explicitly fence/retire active writer cohort and invalidate WriterResume
+                // Major #8: explicitly fence/retire active writer cohort
                 // BEFORE charging a new dedicated-home slot (so a busy refusal never leaks a slot!).
                 if dev_plan.invalidate_writer_epoch {
                     let retiring = super::writers::cohort::Cohort::lookup_all(id);
@@ -5079,12 +5080,6 @@ impl Operation {
                         super::writers::cohort::Cohort::retire_all(id, &mut s)?;
                         priority = None;
                     }
-                    super::writers::record_renewal(
-                        &s.journal,
-                        id,
-                        super::writers::RenewalReason::PoolChanged,
-                        true,
-                    )?;
                 }
                 // Promote sole-resident Auto home to dedicated home in AdmissionLedger (#4)
                 // AFTER writer admission has closed, including live `/run` rescue RAM (RECHECK8)!
@@ -5738,14 +5733,18 @@ fn inventory(
                 && super::readiness::editing_available()
                 && super::readiness::accepts_editors(id, layout, &f.area)
                 && super::writers::home_eligible(s, id, layout, &f.area);
-            let renewal_reason =
-                s.renewal_reason(id, revision, layout, f, published.as_ref(), &grants);
+            let hold = s.editing_hold(
+                id,
+                layout,
+                f,
+                published.as_ref().map_or(0, |(_, editors)| editors.len()),
+            );
             json!({"id":f.id,"name":f.name,"area":f.area,"retainedUntil":f.retained_until,
                "retainedFrom":f.retained_from,"snapshots":f.snapshots.len(),"grants":grants,
                "history":f.snapshots.iter().map(|s|json!({"name":s.id,"createdAt":s.created})).collect::<Vec<_>>(),
                "previousVersions":f.previous_versions.unwrap_or(true),"recordedGrants":f.grants.len(),"publication":published.as_ref().map(|p| &p.0),
                "editors":published.as_ref().map(|p| &p.1),"canEdit":can_edit,
-               "renewalReason":renewal_reason})
+               "editingHold":hold})
         })
         .collect::<Vec<_>>();
     // Inventory must never grant authority to a surviving side.
@@ -5889,36 +5888,38 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
             .iter()
             .filter(|f| f.retained_until.is_none())
             .map(|f| {
-                let grants: Vec<_> = f.grants.iter().filter(|g| issued(&f.id, g)).collect();
-                let (layout_kind, preset, legs, parity_p, affected) =
-                    if let Some(fm) = l.fast_mirrors.iter().find(|fm| fm.fs_uuid == f.area) {
-                        let missing = fm
-                            .ssd_side
-                            .iter()
-                            .chain(fm.hdd_side.iter())
-                            .any(|leg| !keep.contains(&leg));
-                        (
-                            Some("fastMirror"),
-                            None,
-                            fm.ssd_side.len() + fm.hdd_side.len(),
-                            None,
-                            missing,
-                        )
-                    } else if let Some(ps) = l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
-                        let missing = ps.members.iter().any(|pm| !keep.contains(&&pm.member_guid));
-                        let p = match ps.policy.recipe {
-                            super::policy::Recipe::Parity { p } => Some(p),
-                            _ => Some(1),
-                        };
-                        (Some("parity"), None, ps.members.len(), p, missing)
-                    } else {
-                        let area = l.areas.iter().find(|a| a.fs_uuid == f.area);
-                        let preset = area.map(|a| a.preset);
-                        let legs = area.map_or(0, |a| a.legs.len());
-                        let missing =
-                            area.is_some_and(|a| a.legs.iter().any(|leg| !keep.contains(&leg)));
-                        (None, preset, legs, None, missing)
+                let grants: Vec<_> = f
+                    .grants
+                    .iter()
+                    .filter(|g| issued(&f.id, g))
+                    .collect();
+                let (layout_kind, preset, legs, parity_p, affected) = if let Some(fm) =
+                    l.fast_mirrors.iter().find(|fm| fm.fs_uuid == f.area)
+                {
+                    let missing = fm
+                        .ssd_side
+                        .iter()
+                        .chain(fm.hdd_side.iter())
+                        .any(|leg| !keep.contains(&leg));
+                    (Some("fastMirror"), None, fm.ssd_side.len() + fm.hdd_side.len(), None, missing)
+                } else if let Some(ps) = l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
+                    let missing = ps
+                        .members
+                        .iter()
+                        .any(|pm| !keep.contains(&&pm.member_guid));
+                    let p = match ps.policy.recipe {
+                        super::policy::Recipe::Parity { p } => Some(p),
+                        _ => Some(1),
                     };
+                    (Some("parity"), None, ps.members.len(), p, missing)
+                } else {
+                    let area = l.areas.iter().find(|a| a.fs_uuid == f.area);
+                    let preset = area.map(|a| a.preset);
+                    let legs = area.map_or(0, |a| a.legs.len());
+                    let missing =
+                        area.is_some_and(|a| a.legs.iter().any(|leg| !keep.contains(&leg)));
+                    (None, preset, legs, None, missing)
+                };
                 json!({
                     "id": f.id,
                     "name": f.name,

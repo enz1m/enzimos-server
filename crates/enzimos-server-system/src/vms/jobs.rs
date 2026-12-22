@@ -862,7 +862,12 @@ pub async fn autostart(vms: Vms) {
     let _ = std::fs::write(&marker, b"");
     let mut waited = 0;
     while waited < 120 {
-        if vms.pools().iter().all(|(p, _)| vms.pool_mounted(p)) {
+        let admitted = tokio::task::spawn_blocking(|| {
+            crate::storage::smart_pools::workloads::waiting().is_ok_and(|w| w.is_empty())
+        })
+        .await
+        .unwrap_or(false);
+        if admitted && vms.pools().iter().all(|(p, _)| vms.pool_mounted(p)) {
             break;
         }
         tokio::time::sleep(Duration::from_secs(5)).await;

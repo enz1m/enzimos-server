@@ -1221,6 +1221,20 @@ pub fn assess_smart_pool_with_name(
                         "Writes to {name} are paused until its parity or scrub issue is resolved. Open Pools to review."
                     ),
                 ))
+            } else if let Some(folder) = inv["folders"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|f| f["editingHold"] == "checkFailed")
+            {
+                let folder = folder["name"].as_str().unwrap_or("A folder");
+                Some((
+                    NotificationLevel::Error,
+                    format!("{folder} on {name} is read-only"),
+                    format!(
+                        "A check of the disks in {name} found a problem, so nobody can change files there for now. Everything can still be opened. Go to Pools and check the disks."
+                    ),
+                ))
             } else if cache_bad {
                 Some((
                     NotificationLevel::Error,
@@ -1881,14 +1895,12 @@ pub fn spawn_background(state: AppState) {
             }
         }
     });
+    let shares_state = state.clone();
     tokio::spawn(async move {
-        // Let the root service start before the first maintenance round.
-        tokio::time::sleep(Duration::from_secs(30)).await;
-        let mut interval = tokio::time::interval(DISK_CHECK_INTERVAL);
+        // Shares return as soon as the root service has checked the disks.
+        let started = tokio::time::Instant::now();
         loop {
-            interval.tick().await;
-            // Retried every round until it has run once completely.
-            crate::accounts::clear_legacy_share_logins(&state).await;
+            let state = &shares_state;
             let accounts = state
                 .store
                 .run(|db| {
@@ -1907,6 +1919,22 @@ pub fn spawn_background(state: AppState) {
             {
                 tracing::warn!(message=%e.message,"Smart share reconciliation failed");
             }
+            let pause = if started.elapsed() < Duration::from_secs(300) {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_secs(60)
+            };
+            tokio::time::sleep(pause).await;
+        }
+    });
+    tokio::spawn(async move {
+        // Let the root service start before the first maintenance round.
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        let mut interval = tokio::time::interval(DISK_CHECK_INTERVAL);
+        loop {
+            interval.tick().await;
+            // Retried every round until it has run once completely.
+            crate::accounts::clear_legacy_share_logins(&state).await;
             if let Ok(disks) = fetch_disks(&state).await {
                 crate::history::temperatures(&state, &disks).await;
             }

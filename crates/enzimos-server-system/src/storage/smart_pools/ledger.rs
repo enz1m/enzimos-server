@@ -1245,8 +1245,7 @@ impl Store {
                 Err(e) => {
                     let reason = e.to_string();
                     tracing::error!(%pool, %reason, "quarantining pool with unreadable history");
-                    let iso_ok =
-                        super::activation::isolate_pool(&pool, Some(&self.journal)).is_ok();
+                    let iso_ok = super::activation::isolate_pool(&pool).is_ok();
                     retain_charges_if_live(&pool, iso_ok, &mut ledger);
                     quarantined_pools.insert(pool, reason);
                     continue;
@@ -1266,8 +1265,7 @@ impl Store {
                     Err(e) => {
                         let reason = format!("corrupt parity-create-job: {e}");
                         tracing::error!(%pool, %reason, "quarantining pool");
-                        let iso_ok =
-                            super::activation::isolate_pool(&pool, Some(&self.journal)).is_ok();
+                        let iso_ok = super::activation::isolate_pool(&pool).is_ok();
                         retain_charges_if_live(&pool, iso_ok, &mut ledger);
                         quarantined_pools.insert(pool, reason);
                         continue;
@@ -1305,9 +1303,7 @@ impl Store {
                                 stage_a_ok = false;
                                 let reason = e.to_string();
                                 // Blocker D: never ignore isolation failure; retain charges unless verified closed!
-                                let iso_ok =
-                                    super::activation::isolate_pool(&pool, Some(&self.journal))
-                                        .is_ok();
+                                let iso_ok = super::activation::isolate_pool(&pool).is_ok();
                                 let parity_closed = layout.parity_sets.iter().all(|s| {
                                     super::parity::verify_parity_mappings_closed(&pool, s)
                                 });
@@ -1621,8 +1617,7 @@ impl Store {
                             head.revision.txid
                         );
                         tracing::error!(%pool, %reason, "quarantining uncovered offline pool");
-                        let iso_ok =
-                            super::activation::isolate_pool(&pool, Some(&self.journal)).is_ok();
+                        let iso_ok = super::activation::isolate_pool(&pool).is_ok();
                         retain_charges_if_live(&pool, iso_ok, &mut ledger);
                         quarantined_pools.insert(pool, reason);
                         continue;
@@ -1633,8 +1628,7 @@ impl Store {
                     match ledger.restore_covered_pool_charges(&pool, &prev, c) {
                         Ok(()) => {}
                         Err(e) => {
-                            let iso_ok =
-                                super::activation::isolate_pool(&pool, Some(&self.journal)).is_ok();
+                            let iso_ok = super::activation::isolate_pool(&pool).is_ok();
                             retain_charges_if_live(&pool, iso_ok, &mut ledger);
                             quarantined_pools.insert(pool, e.to_string());
                         }

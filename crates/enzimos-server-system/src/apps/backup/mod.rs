@@ -35,7 +35,7 @@ fn reason(e: Refusal) -> String {
     e.1
 }
 
-pub(crate) static CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub static CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static ACTIVE: Mutex<Option<Arc<Job>>> = Mutex::new(None);
 static SETTINGS: Mutex<()> = Mutex::new(());
 const DAY: i64 = 86400;

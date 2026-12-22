@@ -444,10 +444,14 @@ pub fn withdraw(id: &str) -> Result<()> {
             File::open(&closing).map_err(unavailable)?,
         )
     };
-    // During poweroff a full share refresh would start discovery and Samba
-    // against their queued stop jobs. Still withdraw and drain every export.
-    if command("systemctl", &["show", "--property=SystemState", "--value"])
-        .is_ok_and(|state| state.trim() == "stopping")
+    // While the system or this server stops, systemd queues a reload of Samba
+    // behind that stop. Still withdraw and drain every export.
+    let state = |args: &[&str]| {
+        command("systemctl", &[&["show", "--value"], args].concat()).unwrap_or_default()
+    };
+    if state(&["--property=SystemState"]).trim() == "stopping"
+        || state(&["--property=ActiveState", "enzimos-server-system.service"]).trim()
+            == "deactivating"
     {
         rewrite_include()?;
     } else {
@@ -1219,10 +1223,7 @@ impl Store {
                 if let Err(e) = self.resume_access_change(&pool) {
                     tracing::warn!(%pool, %e, "interrupted access change not settled");
                 }
-                let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
-                    return Ok(());
-                };
-                let (revision, layout) = self.maybe_resume_writers(revision, layout, enabled)?;
+                let (revision, layout) = self.reopen_writers(&pool, enabled)?;
                 for f in &layout.folders {
                     if f.retained_until.is_some() || f.grants.is_empty() {
                         continue;
