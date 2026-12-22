@@ -178,6 +178,7 @@ fn interview(disks: &[(StorageDisk, bool)]) -> Answers {
             }
             break d;
         }
+        say(&format!("Type a number from 1 to {}.", disks.len()));
     };
     let erase = match plan::eligibility(disk, false) {
         Eligibility::HasData(holds) => {
@@ -345,6 +346,9 @@ fn install(plan: &Plan, media: &Value) -> Result<(), String> {
         "mount",
         &["-o", "umask=0077", &esp, &format!("{TARGET}/boot")],
     )?;
+    // The MOK manager lists files in directory order, and FAT keeps a file's
+    // place when it is replaced: reserve the first one for the certificate.
+    write("/boot/ENROLL_THIS_KEY.cer", "", 0o600)?;
     say("Installing the system (this takes a few minutes)…");
     let mut args = vec!["-C", PACMAN_CONF, TARGET];
     args.extend(&packages);
@@ -429,9 +433,9 @@ fn install(plan: &Plan, media: &Value) -> Result<(), String> {
     let protection = protect(&system)?;
     if let Some(fingerprint) = owner_fingerprint() {
         say(&format!(
-            "\nWith Secure Boot on, the first start shows the blue MOK manager. Choose \
-             \"Enroll key from disk\", pick ENROLL_THIS_KEY.cer on the boot disk, and check \
-             that its fingerprint is\n  {fingerprint}\nWith Secure Boot off, nothing is needed."
+            "\nWith Secure Boot on, the first start shows the blue MOK manager. Choose\n\
+             \"Enroll key from disk\", pick ENROLL_THIS_KEY.cer on the boot disk, and\n\
+             check that its fingerprint is\n  {fingerprint}\nWith Secure Boot off, nothing is needed."
         ));
     }
     let finished = std::time::SystemTime::now()
