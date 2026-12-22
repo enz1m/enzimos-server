@@ -118,6 +118,10 @@ CREATE TABLE peers (
 /// must be cleared once the root service can be reached.
 pub const CLEAR_SHARE_LOGINS: &str = "share-logins-to-clear";
 
+/// Prefix of the entries naming a deleted account whose share login may
+/// still exist.
+const REMOVE_SHARE_LOGIN: &str = "share-login-to-remove:";
+
 /// An account row.
 #[derive(Debug, Clone)]
 pub struct AccountRow {
@@ -651,6 +655,21 @@ pub fn accounts(conn: &Connection) -> Result<Vec<AccountRow>> {
 }
 
 /// Removes an account with its sessions and recovery codes.
+/// Records whether the share login of a deleted account still has to go.
+pub fn set_login_removal(conn: &Connection, name: &str, pending: bool) -> Result<()> {
+    let key = format!("{REMOVE_SHARE_LOGIN}{name}");
+    set_setting(conn, &key, pending.then_some("1"))
+}
+
+pub fn login_removals(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT substr(key, length(?1) + 1) FROM settings
+         WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key",
+    )?;
+    let names = stmt.query_map([REMOVE_SHARE_LOGIN], |r| r.get(0))?;
+    Ok(names.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn delete_account(conn: &Connection, id: i64) -> Result<()> {
     conn.execute("DELETE FROM accounts WHERE id = ?1", [id])?;
     Ok(())

@@ -588,9 +588,15 @@ impl Service {
         password: String,
     ) -> Result<(), Error> {
         self.check_caller(&header, connection).await?;
-        tokio::task::spawn_blocking(move || crate::storage::shares::set_user(&name, &password))
-            .await
-            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        let state = self
+            .storage
+            .clone()
+            .unwrap_or_else(crate::storage::state::StateFiles::system);
+        tokio::task::spawn_blocking(move || {
+            crate::storage::shares::set_user(&state, &name, &password)
+        })
+        .await
+        .map_err(|e| Error::Refused(format!("internal: {e}")))??;
         Ok(())
     }
 

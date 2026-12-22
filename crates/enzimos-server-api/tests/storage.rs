@@ -480,13 +480,20 @@ async fn accounts_and_their_share_passwords() {
         matches!(system.calls().last(),Some(Call::RevokeSmartAccount{uid}) if accounts[1]["uid128"]==*uid)
     );
     system.set("smart-revoke", Value::Null);
+    // A login that could not be removed goes later, and only once.
+    system.set("share-user", json!("refused:user-failed: userdel failed"));
     let (status, _) = send(&state, "DELETE", "/accounts/ben", None, &anna).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(
-        system
-            .calls()
-            .contains(&Call::RemoveShareUser { name: "ben".into() })
-    );
+    system.set("share-user", Value::Null);
+    let removals = || {
+        let ben = Call::RemoveShareUser { name: "ben".into() };
+        system.calls().iter().filter(|c| **c == ben).count()
+    };
+    let before = removals();
+    for _ in 0..2 {
+        enzimos_server_api::accounts::finish_login_removals(&state).await;
+    }
+    assert_eq!(removals(), before + 1);
     let (status, _) = send(&state, "DELETE", "/accounts/ben", None, &anna).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }

@@ -1901,6 +1901,7 @@ pub fn spawn_background(state: AppState) {
         let started = tokio::time::Instant::now();
         loop {
             let state = &shares_state;
+            crate::accounts::finish_login_removals(state).await;
             let accounts = state
                 .store
                 .run(|db| {

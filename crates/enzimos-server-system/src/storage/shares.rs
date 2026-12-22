@@ -825,7 +825,7 @@ pub fn logins() -> Vec<String> {
 
 /// Creates the share login if needed and sets its Samba password. An empty
 /// password removes the Samba password, so the login has no SMB access.
-pub fn set_user(name: &str, password: &str) -> Result<(), Refusal> {
+pub fn set_user(state: &StateFiles, name: &str, password: &str) -> Result<(), Refusal> {
     if !valid_user(name) {
         return Err(Refusal("request-invalid", "not an account name".into()));
     }
@@ -840,7 +840,14 @@ pub fn set_user(name: &str, password: &str) -> Result<(), Refusal> {
                 format!("{name} is a system account; choose another account name"),
             ));
         }
-        None => add_user(name, None)?,
+        None => {
+            let last = state
+                .durable_checked()?
+                .retired_uid
+                .max(super::smart_pools::audit::highest_uid()?);
+            let next = last.map_or(FIRST_UID, |uid| uid + 1);
+            add_user(name, None, next)?;
+        }
     }
     if password.is_empty() {
         // `pdbedit -L -u` fails when there is no Samba entry: nothing to do.
@@ -913,9 +920,12 @@ fn end_sessions(name: &str, run: impl Fn(&str, &[&str]) -> Option<String>) -> Re
     ))
 }
 
+pub const FIRST_UID: u32 = 20000;
+
 /// Makes the system account behind a share login, with `uid` when a
 /// restore brings an account back with the id its files carry.
-pub fn add_user(name: &str, uid: Option<u32>) -> Result<(), Refusal> {
+pub fn add_user(name: &str, uid: Option<u32>, first: u32) -> Result<(), Refusal> {
+    let first = format!("UID_MIN={first}");
     let uid = uid.map(|u| u.to_string());
     let mut args = vec![
         "--no-create-home",
@@ -928,7 +938,7 @@ pub fn add_user(name: &str, uid: Option<u32>) -> Result<(), Refusal> {
         "--comment",
         COMMENT,
         "--key",
-        "UID_MIN=20000",
+        &first,
         "--key",
         "UID_MAX=29999",
     ];
@@ -945,8 +955,12 @@ pub fn remove_user(state: &StateFiles, name: &str) -> Result<(), Refusal> {
         return Err(Refusal("request-invalid", "not a share login".into()));
     }
     let runtime = state.runtime();
+    let uid = nix::unistd::User::from_name(name)
+        .map_err(|e| Refusal("user-failed", e.to_string()))?
+        .map(|user| user.uid.as_raw());
     let before = state.update_durable(|s| {
         let before = View::new(s, &runtime);
+        s.retired_uid = s.retired_uid.max(uid);
         for share in &mut s.shares {
             share.access.retain(|a| a.user != name);
         }

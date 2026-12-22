@@ -5,7 +5,7 @@ mod access;
 pub mod activation;
 mod adoption;
 mod assembly;
-mod audit;
+pub(super) mod audit;
 pub mod backend;
 mod cache_replace;
 mod conversion;

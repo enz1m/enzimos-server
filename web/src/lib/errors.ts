@@ -8,6 +8,7 @@ const KNOWN = new Set([
   "password-too-short",
   "invalid-name",
   "name-reserved",
+  "old-login",
   "forbidden",
   "already-set-up",
   "unreachable",

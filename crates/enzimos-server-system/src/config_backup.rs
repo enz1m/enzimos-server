@@ -422,6 +422,7 @@ pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan
     let mut durable = Durable {
         pools: plan.pools.iter().map(|(p, ..)| p.clone()).collect(),
         groups: check_groups(&saved.groups, &names)?,
+        retired_uid: saved.retired_uid,
         ..Durable::default()
     };
     for share in &saved.shares {
@@ -957,7 +958,7 @@ pub fn restore(
     }
     for (name, uid) in &plan.users {
         if id_of(name, false).is_none() {
-            shares::add_user(name, Some(*uid))?;
+            shares::add_user(name, Some(*uid), shares::FIRST_UID)?;
         }
     }
     if let Some(zone) = &plan.time_zone {
@@ -1013,7 +1014,9 @@ pub fn restore(
         0o600,
     )?;
     state.update_durable(|s| {
+        let retired = s.retired_uid.max(durable.retired_uid);
         *s = durable.clone();
+        s.retired_uid = retired;
         Ok(())
     })?;
     if let Err(e) = crate::power_settings::apply_button(&durable.power.button) {

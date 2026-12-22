@@ -125,6 +125,9 @@ pub struct Durable {
     pub pools: Vec<ManagedPool>,
     pub shares: Vec<ShareConfig>,
     pub groups: Vec<ShareGroup>,
+    /// The highest user ID of a deleted share login. Its files keep it, so
+    /// nobody may get it again.
+    pub retired_uid: Option<u32>,
     /// Snapshot policy per dataset (`pool/name`).
     pub snapshot_policies: BTreeMap<String, SnapshotPolicy>,
     /// The dataset holding paired devices' backups, once set up.

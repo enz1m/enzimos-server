@@ -54,6 +54,51 @@ pub async fn ensure_share_login(state: &AppState, name: &str) {
     }
 }
 
+/// Held while the login of a deleted account goes, so that a new account of
+/// the same name cannot lose its own.
+static LOGIN_REMOVAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Removes the share logins of deleted accounts. One that stays would keep
+/// its access, so a failed removal is repeated until it succeeds.
+pub async fn finish_login_removals(state: &AppState) {
+    let _held = LOGIN_REMOVAL.lock().await;
+    let Ok(names) = state.store.run(|conn| store::login_removals(conn)).await else {
+        return;
+    };
+    for name in names {
+        let lookup = name.clone();
+        let taken = state
+            .store
+            .run(move |conn| Ok(store::account_by_name(conn, &lookup)?.is_some()))
+            .await;
+        let done = match taken {
+            Ok(true) => Ok(()),
+            Ok(false) => state
+                .system
+                .call(Call::RemoveShareUser { name: name.clone() })
+                .await
+                .map(drop),
+            Err(_) => return,
+        };
+        // Refused as invalid: the name belongs to no share login.
+        if let Err(e) = done
+            && e.code != "request-invalid"
+        {
+            tracing::warn!(
+                name,
+                code = e.code,
+                message = e.message,
+                "share login not removed yet"
+            );
+            continue;
+        }
+        let _ = state
+            .store
+            .run(move |conn| store::set_login_removal(conn, &name, false))
+            .await;
+    }
+}
+
 /// Clears share logins made from sign-in passwords before share passwords
 /// existed. Runs at start-up until every account is done.
 pub async fn clear_legacy_share_logins(state: &AppState) {
@@ -258,6 +303,30 @@ async fn create(
     check_new_name(&req.name)?;
     password::check_new(&req.password)?;
     let hash = state.hasher.hash(req.password).await?;
+    let lookup = req.name.clone();
+    let removal = LOGIN_REMOVAL.lock().await;
+    let taken = state
+        .store
+        .run(move |conn| Ok(store::account_by_name(conn, &lookup)?.is_some()))
+        .await?;
+    // A login left by a deleted account would bring its access along.
+    if !taken {
+        state
+            .system
+            .call(Call::RemoveShareUser {
+                name: req.name.clone(),
+            })
+            .await
+            .map_err(|e| {
+                tracing::warn!(
+                    name = req.name,
+                    code = e.code,
+                    message = e.message,
+                    "old share login not removed"
+                );
+                Error::new(StatusCode::CONFLICT, "old-login", e.message)
+            })?;
+    }
     let (name, role, now) = (req.name.clone(), req.role, state.now());
     let row = state
         .store
@@ -266,6 +335,7 @@ async fn create(
                 return Ok(None);
             }
             let id = store::insert_account(conn, &name, role, &hash, now)?;
+            store::set_login_removal(conn, &name, false)?;
             store::account_by_id(conn, id)
         })
         .await?
@@ -276,6 +346,7 @@ async fn create(
                 "An account with this name already exists.",
             )
         })?;
+    drop(removal);
     audit(
         &state,
         Some(signed_in.account.name),
@@ -453,6 +524,7 @@ async fn remove(
             }
             let deleted_sessions = store::session_hashes_for_account(&tx, row.id)?;
             store::delete_account(&tx, row.id)?;
+            store::set_login_removal(&tx, &row.name, true)?;
             if store::admin_count(&tx)? == 0 {
                 return Err(Error::new(
                     StatusCode::CONFLICT,
@@ -485,18 +557,7 @@ async fn remove(
         "ok",
     )
     .await;
-    if let Err(e) = state
-        .system
-        .call(Call::RemoveShareUser { name: name.clone() })
-        .await
-    {
-        tracing::warn!(
-            name,
-            code = e.code,
-            message = e.message,
-            "share login not removed"
-        );
-    }
+    finish_login_removals(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

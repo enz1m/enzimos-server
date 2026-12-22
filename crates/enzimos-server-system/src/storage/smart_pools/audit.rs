@@ -1,11 +1,13 @@
 //! Walk by pinned descriptors, without following a share's symlinks,
 //! opening device nodes, crossing mounts or entering child subvolumes.
 use super::{Layout, Result, Revision, Store, require, unavailable};
+use crate::storage::{shares::FIRST_UID, state::StateFiles};
 use rustix::fs::{self, Dir, FileType, IFlags, Mode, OFlags, ResolveFlags};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,7 +181,7 @@ fn share_uid(name: &str) -> Result<u32> {
     require(
         user.name == name
             && user.gecos.as_bytes() == shares::COMMENT.as_bytes()
-            && (20000..30000).contains(&uid),
+            && (FIRST_UID..30000).contains(&uid),
         "not a managed share login",
     )?;
     Ok(uid)
@@ -294,11 +296,11 @@ pub(super) fn initial_acl(
     )?;
     let path = format!("/proc/{}/fd/{}", std::process::id(), dir.as_raw_fd());
     let issued = store.issued_filter()?;
-    let (current, deleted): (Vec<_>, Vec<_>) =
-        folder.grants.iter().partition(|g| issued(&folder.id, g));
     let mut roles = named_roles(
-        current
+        folder
+            .grants
             .iter()
+            .filter(|g| issued(&folder.id, g))
             .map(|g| (g.name_at_grant.as_str(), g.edit == Some(true))),
     )?;
     if empty(&dir)? {
@@ -306,21 +308,13 @@ pub(super) fn initial_acl(
         super::linux::command("setfacl", &["--set", &spec, &path])?;
         fs::syncfs(&dir).map_err(unavailable)?;
     }
-    let left = leftovers(&read_acl(&dir, ACL_ACCESS)?.unwrap_or_default(), &roles);
-    let edits = |edit: bool| {
-        let gone = deleted.iter().filter(|g| (g.edit == Some(true)) == edit);
-        left.values().filter(|e| **e == edit).count() <= gone.count()
-    };
-    if edits(true) && edits(false) {
-        roles.extend(left);
-    }
+    add_deleted(&dir, &mut roles)?;
     // The files were checked before these people were recorded, and new ones
     // inherit from the folder.
     entry_matches(&dir, &dir.metadata().map_err(unavailable)?, &roles)
 }
 
-/// Existing files keep the entries of people whose account was deleted.
-fn leftovers(acl: &[u8], roles: &BTreeMap<u32, bool>) -> BTreeMap<u32, bool> {
+fn named(acl: &[u8]) -> BTreeMap<u32, bool> {
     acl.get(4..)
         .unwrap_or_default()
         .as_chunks::<8>()
@@ -328,15 +322,65 @@ fn leftovers(acl: &[u8], roles: &BTreeMap<u32, bool>) -> BTreeMap<u32, bool> {
         .iter()
         .filter(|e| e[..2] == [2, 0])
         .map(|e| (u32::from_le_bytes([e[4], e[5], e[6], e[7]]), e[2] == 7))
-        .filter(|(uid, _)| !roles.contains_key(uid))
         .collect()
 }
 
+/// Existing files keep the entries of people whose account was deleted. An ID
+/// is never given out twice, so nobody can have access through them.
+fn add_deleted(dir: &File, roles: &mut BTreeMap<u32, bool>) -> Result<()> {
+    let acl = read_acl(dir, ACL_ACCESS)?.unwrap_or_default();
+    let last = StateFiles::system().durable_checked()?.retired_uid;
+    for (uid, edit) in named(&acl) {
+        if !roles.contains_key(&uid) && deleted(uid, last)? {
+            roles.insert(uid, edit);
+        }
+    }
+    Ok(())
+}
+
+fn deleted(uid: u32, last: Option<u32>) -> Result<bool> {
+    Ok((FIRST_UID..=last.unwrap_or(0)).contains(&uid)
+        && nix::unistd::User::from_uid(uid.into())
+            .map_err(unavailable)?
+            .is_none())
+}
+
+/// The highest ID that the folders of the mounted pools name. It may come
+/// from another server, or be newer than restored settings.
+pub(in crate::storage) fn highest_uid() -> Result<Option<u32>> {
+    let inside = |dirs: Vec<PathBuf>| -> Result<Vec<PathBuf>> {
+        let mut all = Vec::new();
+        for dir in dirs {
+            for entry in std::fs::read_dir(dir).map_err(unavailable)? {
+                let entry = entry.map_err(unavailable)?;
+                if entry.file_type().map_err(unavailable)?.is_dir() {
+                    all.push(entry.path());
+                }
+            }
+        }
+        Ok(all)
+    };
+    let pools = PathBuf::from("/run/enzimos-server/pools");
+    if !pools.exists() {
+        return Ok(None);
+    }
+    let mut last = None;
+    for dir in inside(inside(inside(vec![pools])?)?)? {
+        let dir = File::open(dir).map_err(unavailable)?;
+        let acl = read_acl(&dir, ACL_ACCESS)?.unwrap_or_default();
+        let ids = named(&acl).into_keys();
+        last = last.max(ids.filter(|uid| (FIRST_UID..30000).contains(uid)).max());
+    }
+    Ok(last)
+}
+
 #[test]
-fn a_deleted_account_leaves_its_entry_on_the_folder() {
+fn only_entries_of_deleted_accounts_are_passed_over() {
     let acl = managed_acl(&BTreeMap::from([(20000, true), (20001, false)]), true);
-    let left = leftovers(&acl, &BTreeMap::from([(20000, true)]));
-    assert_eq!(left, BTreeMap::from([(20001, false)]));
+    assert_eq!(named(&acl), BTreeMap::from([(20000, true), (20001, false)]));
+    assert!(deleted(20001, Some(20001)).unwrap());
+    assert!(!deleted(20001, Some(20000)).unwrap());
+    assert!(!deleted(20001, None).unwrap());
 }
 
 /// The refusal of a change that existing files don't allow.
@@ -387,7 +431,7 @@ pub(super) fn check_people(
         dir.metadata().map_err(unavailable)?.uid() == 0,
         "unexpected folder owner",
     )?;
-    let roles = named_roles(
+    let mut roles = named_roles(
         users
             .values()
             .map(|name| (name.as_str(), editors.contains(name))),
@@ -395,6 +439,7 @@ pub(super) fn check_people(
     if empty(&dir)? {
         return Ok(());
     }
+    add_deleted(&dir, &mut roles)?;
     matches_roles(&dir, &roles)
 }
 

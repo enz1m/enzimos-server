@@ -45,6 +45,11 @@ fn prepare(root: &Path, smart: bool) -> Result<(), Refusal> {
     let api = root.join("var/lib/enzimos-server");
     let system = root.join("var/lib/enzimos-server-system");
     let storage = StateFiles::new(system.join("storage.json"), root.join("run/imports.json"));
+    let passwd = std::fs::read_to_string(root.join("etc/passwd")).unwrap_or_default();
+    let last_uid = crate::config_backup::accounts(&passwd)
+        .into_iter()
+        .map(|a| a.1)
+        .max();
     storage.update_durable(|data| {
         for share in &mut data.shares {
             share.access.clear();
@@ -56,6 +61,8 @@ fn prepare(root: &Path, smart: bool) -> Result<(), Refusal> {
             pools: std::mem::take(&mut data.pools),
             shares: std::mem::take(&mut data.shares),
             backups: data.backups.take(),
+            // The files in the pools keep the IDs of the accounts removed here.
+            retired_uid: data.retired_uid.max(last_uid),
             ..Default::default()
         };
         Ok(())

@@ -4254,6 +4254,7 @@ not-found-title = 未找到页面
 not-found-description = 此地址不对应此服务器上的任何页面。
 not-found-action = 前往概览
 error-channel-unreachable = 无法连接到更新通道。请检查网络连接或稍后再试。
+error-old-login = 无法移除使用此名称的已删除账户的登录信息，因此未创建任何内容。请重新启动服务器后重试，或选择其他名称。
 error-smart-folder-people = 此文件夹中已有的文件是为其他人员或其他访问权限保存的，因此未作任何更改。请选择与这些文件一致的人员和访问权限，或为新的人员新建一个文件夹并将文件复制进去。
 overview-smart-pool-attention = 需要注意
 devices-backups-smart-pool-attention = 智能存储池需要先处理异常，才能用于存放设备备份。请先查看存储池。

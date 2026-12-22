@@ -4295,6 +4295,7 @@ not-found-title = Page not found
 not-found-description = This address does not match a page on this server.
 not-found-action = Go to Overview
 error-channel-unreachable = Could not reach the update channel. Check your internet connection or try again later.
+error-old-login = The login of a deleted account with this name couldn't be removed, so nothing was created. Restart the server and try again, or choose another name.
 error-smart-folder-people = The files already in this folder were saved for different people or different access, so nothing was changed. Choose the people and access the files were saved with, or create a new folder for the new people and copy the files into it.
 overview-smart-pool-attention = Attention
 devices-backups-smart-pool-attention = Your Smart Pool needs attention before it can store device backups. Check Pools first.
