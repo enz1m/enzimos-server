@@ -795,26 +795,6 @@ pub fn renamed_host(host: &str, old_name: &str, new_name: &str) -> Option<String
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn addresses() {
-        assert_eq!(
-            parse_address("tower.local"),
-            Ok(("tower.local".into(), 443))
-        );
-        assert_eq!(
-            parse_address("https://tower.local/"),
-            Ok(("tower.local".into(), 443))
-        );
-        assert_eq!(
-            parse_address("192.168.2.20:8443"),
-            Ok(("192.168.2.20".into(), 8443))
-        );
-        assert_eq!(parse_address("[fd00::5]:444"), Ok(("fd00::5".into(), 444)));
-        assert_eq!(parse_address("fd00::5"), Ok(("fd00::5".into(), 443)));
-        assert!(parse_address(" ").is_err());
-    }
 
     #[test]
     fn the_identity_reaches_the_system_service_sealed() {

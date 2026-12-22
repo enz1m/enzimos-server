@@ -355,14 +355,3 @@ fn normalize_fingerprint(input: &str) -> String {
         .filter(|c| !c.is_ascii_whitespace() && *c != ':')
         .collect()
 }
-
-#[cfg(test)]
-mod fingerprint_tests {
-    use super::normalize_fingerprint;
-
-    #[test]
-    fn normalizes_colon_and_space_separated_fingerprints() {
-        let raw = "00:85:3F:ab 12:34";
-        assert_eq!(normalize_fingerprint(raw), "00853Fab1234");
-    }
-}

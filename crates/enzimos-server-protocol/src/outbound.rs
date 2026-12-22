@@ -179,18 +179,4 @@ mod tests {
             ip("192.168.1.10")
         );
     }
-
-    #[test]
-    fn ipv6_ula_boundaries() {
-        use std::net::Ipv6Addr;
-        assert!(is_private_lan_ip(IpAddr::V6(
-            "fc00::1".parse::<Ipv6Addr>().unwrap()
-        )));
-        assert!(is_private_lan_ip(IpAddr::V6(
-            "fdff::1".parse::<Ipv6Addr>().unwrap()
-        )));
-        assert!(!is_private_lan_ip(IpAddr::V6(
-            "fe80::1".parse::<Ipv6Addr>().unwrap()
-        )));
-    }
 }

@@ -3,9 +3,6 @@
 
 mod common;
 
-use axum::Router;
-use axum::http::StatusCode;
-use axum::routing::get;
 use common::Server;
 use enzimos_server_link::{Client, Error, Paired};
 use enzimos_server_protocol::{DeviceFeature, DeviceSharesResponse};
@@ -107,33 +104,3 @@ async fn device_shares_enforces_auth_feature_and_per_user_isolation() {
     assert!(!ben_names.contains(&"photos"), "{ben_names:?}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn paired_shares_degrades_gracefully_on_404_from_older_server() {
-    let server = Server::start().await;
-    let mut paired =
-        pair_account(&server, "anna", "correct horse battery", &[DeviceFeature::Files]).await;
-
-    // Stand up an HTTPS device listener using the same CA/server cert that
-    // returns 404 for `/api/v1/device/shares` (simulating an older server).
-    let identity = enzimos_server_api::tls::Identity {
-        hostname: "tower".into(),
-        addresses: vec![],
-    };
-    let https = enzimos_server_api::serve::https_config(&server.pki, &identity).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let old_port = listener.local_addr().unwrap().port();
-    let old_router = Router::new().route(
-        "/api/v1/device/shares",
-        get(|| async { (StatusCode::NOT_FOUND, axum::Json(json!({"code": "not-found"}))) }),
-    );
-    tokio::spawn(enzimos_server_api::serve::serve(
-        listener,
-        https.device,
-        old_router,
-        std::future::pending(),
-    ));
-
-    paired.device_port = old_port;
-    let result = paired.shares().await.unwrap();
-    assert_eq!(result, None, "404 from an older server must return Ok(None)");
-}

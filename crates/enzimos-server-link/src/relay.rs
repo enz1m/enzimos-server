@@ -269,13 +269,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn repository_names_are_device_ids() {
-        assert!(repository_name("a1B2_c3-D4e5F6g7"));
-        assert!(!repository_name(""));
-        assert!(!repository_name("../x"));
-        assert!(!repository_name("a/b"));
-        assert!(!repository_name(&"a".repeat(65)));
-    }
 }

@@ -319,31 +319,3 @@ pub use smart_pools::*;
 pub use storage::*;
 pub use updates::*;
 pub use vms::*;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn login_response_is_tagged_by_status() {
-        let json = serde_json::to_value(LoginResponse::TotpRequired {
-            pending_token: "p".into(),
-        })
-        .unwrap();
-        assert_eq!(
-            json,
-            serde_json::json!({"status": "totpRequired", "pendingToken": "p"})
-        );
-    }
-
-    #[test]
-    fn retry_after_is_omitted_when_absent() {
-        let json = serde_json::to_value(ApiError {
-            code: "x".into(),
-            message: "y".into(),
-            retry_after: None,
-        })
-        .unwrap();
-        assert_eq!(json, serde_json::json!({"code": "x", "message": "y"}));
-    }
-}

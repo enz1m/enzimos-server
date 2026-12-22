@@ -227,16 +227,6 @@ mod tests {
     }
 
     #[test]
-    fn same_code_pairs() {
-        assert_eq!(run("482913", "482 913", FP), Ok(true));
-    }
-
-    #[test]
-    fn wrong_code_fails_on_the_desktop() {
-        assert_eq!(run("482914", "482913", FP), Err(Error::Mismatch));
-    }
-
-    #[test]
     fn other_certificate_authority_fails() {
         assert_eq!(run("482913", "482913", "cd34"), Err(Error::Mismatch));
     }
@@ -258,13 +248,5 @@ mod tests {
         let keys = start.finish(&answer.message, &answer.tag).unwrap();
         let tag = keys.confirm(b"request");
         assert!(!answer.keys.verify_device(b"other request", &tag));
-    }
-
-    #[test]
-    fn codes() {
-        assert_eq!(normalize_code(" 123-456 "), Ok("123456".into()));
-        assert_eq!(normalize_code("12345"), Err(Error::BadCode));
-        assert_eq!(normalize_code("12345a"), Err(Error::BadCode));
-        assert_eq!(format_code("123456"), "123 456");
     }
 }

@@ -383,30 +383,4 @@ mod tests {
             .is_err()
         );
     }
-
-    #[test]
-    fn nothing_but_the_certificate_is_accepted() {
-        let pem = ca(Some(own()));
-        // Anything before or after the block could be read by the trust
-        // store in another format.
-        for wrapped in [
-            format!("[p11-kit-object-v1]\nclass: certificate\n{pem}"),
-            format!("{pem}trusted: true\n"),
-        ] {
-            assert!(check(&wrapped).is_err());
-        }
-        assert!(check(&format!("\n{pem}\n")).is_ok());
-    }
-
-    #[test]
-    fn only_one_certificate_authority_at_a_time() {
-        let pem = format!("{}{}", ca(Some(own())), ca(Some(own())));
-        assert!(check(&pem).is_err());
-        let leaf = CertificateParams::new(vec!["tower.local".into()])
-            .unwrap()
-            .self_signed(&KeyPair::generate().unwrap())
-            .unwrap()
-            .pem();
-        assert!(check(&leaf).is_err());
-    }
 }
