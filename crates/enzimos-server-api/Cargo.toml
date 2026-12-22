@@ -22,7 +22,7 @@ enzimos-server-link = { path = "../enzimos-server-link", default-features = fals
 futures-util = { version = "0.3", default-features = false }
 mdns-sd = { version = "0.20", default-features = false }
 enzimos-server-vms.workspace = true
-nix = { version = "0.30", default-features = false, features = ["fs"] }
+nix = { version = "0.30", default-features = false, features = ["fs", "user"] }
 hyper = { version = "1", features = ["server", "client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server-graceful", "service", "client-legacy", "http1"] }
 getrandom = "0.3"

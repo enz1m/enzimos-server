@@ -38,6 +38,7 @@ error-too-many-attempts = Terlalu banyak upaya. Coba lagi dalam { $seconds } det
 error-sign-in-expired = Itu memakan waktu terlalu lama. Masuk lagi.
 error-password-too-short = Gunakan setidaknya 12 karakter.
 error-invalid-name = Gunakan huruf kecil, angka, - dan _, dimulai dengan huruf.
+error-name-reserved = Nama ini dipakai oleh server sendiri. Pilih nama lain.
 error-exists = Sudah ada sesuatu dengan nama itu.
 error-forbidden = Kode itu bukan yang ada di layar server.
 error-already-set-up = Server ini sudah memiliki administrator. Masuk saja.

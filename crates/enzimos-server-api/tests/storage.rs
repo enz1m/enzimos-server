@@ -318,6 +318,17 @@ async fn accounts_and_their_share_passwords() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+    // A share login can't take over a system account.
+    let (status, refused) = send(
+        &state,
+        "POST",
+        "/accounts",
+        Some(json!({"name": "root", "password": PASSWORD, "role": "member"})),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["code"], "name-reserved");
 
     let (_, list) = send(&state, "GET", "/accounts", None, &anna).await;
     assert_eq!(list.as_array().unwrap().len(), 2);

@@ -13,7 +13,7 @@ use enzimos_server_protocol::{
     Account, AccountCreate, AccountPassword, Role, SharePasswordReply, SharePasswordRequest,
 };
 
-use crate::auth::{Admin, Client, SignedIn, account_view, audit, password, valid_name};
+use crate::auth::{Admin, Client, SignedIn, account_view, audit, check_new_name, password};
 use crate::error::{Error, Result};
 use crate::system::Call;
 use crate::{AppState, random, store};
@@ -255,12 +255,7 @@ async fn create(
     Client(client): Client,
     Json(req): Json<AccountCreate>,
 ) -> Result<(StatusCode, Json<Account>)> {
-    if !valid_name(&req.name) {
-        return Err(Error::bad_request(
-            "invalid-name",
-            "use lowercase letters, digits, - and _",
-        ));
-    }
+    check_new_name(&req.name)?;
     password::check_new(&req.password)?;
     let hash = state.hasher.hash(req.password).await?;
     let (name, role, now) = (req.name.clone(), req.role, state.now());

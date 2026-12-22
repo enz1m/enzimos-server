@@ -38,6 +38,7 @@ error-too-many-attempts = 試行回数が多すぎます。 { $seconds } 秒後�
 error-sign-in-expired = 時間がかかりすぎました。再度サインインします。
 error-password-too-short = 少なくとも 12 文字を使用してください。
 error-invalid-name = 文字で始まる小文字、数字、-、_ を使用してください。
+error-name-reserved = この名前はサーバー自体が使用しています。別の名前を選んでください。
 error-exists = その名前のものがすでにあります。
 error-forbidden = そのコードはサーバーの画面上のコードではありません。
 error-already-set-up = このサーバーにはすでに管理者がいます。代わりにサインインしてください。

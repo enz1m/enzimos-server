@@ -7,6 +7,7 @@ const KNOWN = new Set([
   "sign-in-expired",
   "password-too-short",
   "invalid-name",
+  "name-reserved",
   "forbidden",
   "already-set-up",
   "unreachable",

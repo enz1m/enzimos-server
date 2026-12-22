@@ -38,6 +38,7 @@ error-too-many-attempts = Too many attempts. Try again in { $seconds } seconds.
 error-sign-in-expired = That took too long. Sign in again.
 error-password-too-short = Use at least 12 characters.
 error-invalid-name = Use lowercase letters, digits, - and _, starting with a letter.
+error-name-reserved = The server uses this name itself. Choose another one.
 error-exists = Something with that name is already there.
 error-forbidden = That code is not the one on the server's screen.
 error-already-set-up = This server already has an administrator. Sign in instead.

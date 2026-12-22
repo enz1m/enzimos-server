@@ -37,6 +37,7 @@ use enzimos_server_protocol::{
     Account, CSRF_HEADER, LoginRequest, LoginResponse, PasswordChangeRequest, RecoveryCodes, Role,
     Session, SetupRequest, TotpCodeRequest, TotpLoginRequest, TotpSetup,
 };
+use enzimos_server_system::storage::shares;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
@@ -87,6 +88,26 @@ pub fn valid_name(name: &str) -> bool {
         && bytes
             .iter()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+}
+
+/// Checks the name of an account about to be made. Its share login is a
+/// system account of the same name, so names of other system accounts are out.
+pub(crate) fn check_new_name(name: &str) -> Result<()> {
+    if !valid_name(name) {
+        return Err(Error::bad_request(
+            "invalid-name",
+            "use lowercase letters, digits, - and _",
+        ));
+    }
+    let entry = nix::unistd::User::from_name(name).ok().flatten();
+    if entry.is_some_and(|u| u.gecos.to_bytes() != shares::COMMENT.as_bytes()) {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "name-reserved",
+            "The server uses this name itself. Choose another one.",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn account_view(row: &AccountRow) -> Account {
@@ -424,12 +445,7 @@ async fn setup(
         audit(&state, None, "setup", client, "wrong-token").await;
         return Err(Error::forbidden("wrong setup code"));
     }
-    if !valid_name(&req.name) {
-        return Err(Error::bad_request(
-            "invalid-name",
-            "use lowercase letters, digits, - and _",
-        ));
-    }
+    check_new_name(&req.name)?;
     password::check_new(&req.password)?;
     // Held until the account is in and setup is closed on the root side: a
     // restore can't start meanwhile, and one already running turns this

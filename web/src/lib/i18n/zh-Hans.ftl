@@ -38,6 +38,7 @@ error-too-many-attempts = 尝试次数太多。请在 { $seconds } 秒后重试�
 error-sign-in-expired = 那花了太长时间。再次登录。
 error-password-too-short = 至少使用 12 个字符。
 error-invalid-name = 使用小写字母、数字、- 和 _，以字母开头。
+error-name-reserved = 服务器自身正在使用此名称。请换一个名称。
 error-exists = 已存在同名项目。
 error-forbidden = 该代码不是服务器屏幕上的代码。
 error-already-set-up = 该服务器已经有管理员。请登录。

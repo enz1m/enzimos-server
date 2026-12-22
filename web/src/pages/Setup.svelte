@@ -78,7 +78,7 @@
       const code = e instanceof ApiFailure ? e.code : "";
       const message = describe(e);
       if (code === "password-too-short") errors = { password: message };
-      else if (code === "invalid-name") errors = { name: message };
+      else if (code === "invalid-name" || code === "name-reserved") errors = { name: message };
       else if (code === "forbidden") errors = { code: message };
       else errors = { form: message };
       interrupted = code === "restore-interrupted";
