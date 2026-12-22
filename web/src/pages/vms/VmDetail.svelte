@@ -716,6 +716,7 @@
 
   .tab-bar {
     display: flex;
+    flex-shrink: 0;
     align-items: center;
     gap: var(--enz-space-2);
     border-bottom: 1px solid var(--enz-border);
