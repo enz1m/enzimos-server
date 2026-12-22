@@ -25,6 +25,10 @@ static REVIEW: LazyLock<Mutex<BTreeMap<String, Review>>> = LazyLock::new(Default
 static WORK: Mutex<()> = Mutex::new(());
 static NETWORK: Mutex<()> = Mutex::new(());
 const RECORD: &str = "custom-apps.json";
+/// The digest a public image's tag has now.
+pub(super) fn image_digest(image: &str) -> Result<String> {
+    registry::resolve(image).map(|i| i.index)
+}
 fn nonce() -> Result<String> {
     scripts::id().map_err(|_| "Cannot generate review ID".into())
 }

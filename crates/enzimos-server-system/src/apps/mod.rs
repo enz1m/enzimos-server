@@ -568,6 +568,21 @@ fn parse_advanced(params: &Value) -> Result<AdvancedConfig, Refusal> {
     Ok(adv)
 }
 
+/// Adds the digest a chosen image tag has now, so that a tag moved later
+/// cannot replace the reviewed image.
+fn pin_image(
+    advanced: &mut AdvancedConfig,
+    digest: impl Fn(&str) -> Result<String, String>,
+) -> Result<(), Refusal> {
+    if let Some(image) = &mut advanced.image
+        && !image.contains('@')
+    {
+        let digest = digest(image).map_err(|e| Refusal("request-invalid", format!("{image}: {e}")))?;
+        *image = format!("{image}@{digest}");
+    }
+    Ok(())
+}
+
 fn parse_create_shares(params: &Value) -> Result<Vec<String>, Refusal> {
     let names: Vec<String> = if params.get("createShares").is_some_and(|v| !v.is_null()) {
         serde_json::from_value(params["createShares"].clone())
@@ -1387,10 +1402,11 @@ impl Provider for AppInstall {
                 .as_ref()
                 .is_some_and(|h| h.service == service)
         };
-        let advanced = parse_advanced(params)?;
+        let mut advanced = parse_advanced(params)?;
         let vpn_apps = available_vpn_apps(apps);
         policy::check_advanced_config(&app, &advanced, &taken, MAX_APP_MEMORY_MB, &vpn_apps)
             .map_err(|msg| Refusal("policy", msg))?;
+        pin_image(&mut advanced, custom::image_digest)?;
         let _extra_mounts = resolve_extra_mounts(
             apps,
             &advanced.extra_mounts,
@@ -2567,6 +2583,7 @@ impl Provider for AppConfigure {
         let vpn_apps = available_vpn_apps(&self.0);
         policy::check_advanced_config(&app, &next_advanced, &taken, MAX_APP_MEMORY_MB, &vpn_apps)
             .map_err(|msg| Refusal("policy", msg))?;
+        pin_image(&mut next_advanced, custom::image_digest)?;
         let _extra_mounts =
             resolve_extra_mounts(&self.0, &next_advanced.extra_mounts, &[], None, false)?;
         if next_advanced.network_mode == Some(NetworkModeOverride::VpnContainer)
@@ -3898,6 +3915,19 @@ mod tests {
             assert!(ensure_media_share(&apps, "tank", bad).is_err());
         }
         assert!(parse_create_shares(&json!({ "createShares": ["downloads", "movies"] })).is_ok());
+    }
+
+    #[test]
+    fn image_tags_are_pinned_once() {
+        let mut adv = AdvancedConfig {
+            image: Some("ghcr.io/org/app:1.2".into()),
+            ..Default::default()
+        };
+        let pinned = format!("ghcr.io/org/app:1.2@sha256:{}", "a".repeat(64));
+        pin_image(&mut adv, |_| Ok(format!("sha256:{}", "a".repeat(64)))).unwrap();
+        assert_eq!(adv.image.as_deref(), Some(pinned.as_str()));
+        assert!(policy::pinned_image(&pinned));
+        pin_image(&mut adv, |_| Err("must not look again".into())).unwrap();
     }
 
     #[test]
