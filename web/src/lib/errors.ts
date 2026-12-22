@@ -17,6 +17,7 @@ const KNOWN = new Set([
   "storage-state-unavailable",
   "ai-unavailable",
   "ai-disabled",
+  "exists",
 ]);
 
 /** A sentence for the person, from an API failure or anything else thrown. */

@@ -244,7 +244,13 @@
       busy = false;
     }
   }
-  const nameOk = $derived(newName.trim().length > 0 && !newName.includes("/") && newName.trim() !== "." && newName.trim() !== "..");
+  const badName = $derived(newName.includes("/") || newName.trim() === "." || newName.trim() === "..");
+  const nameOk = $derived(newName.trim().length > 0 && !badName);
+  // A new name has not been refused yet.
+  $effect(() => {
+    void newName;
+    changeError = "";
+  });
 
   // Moving: a small folder browser inside the share.
   let movePath = $state("");
@@ -505,7 +511,7 @@
 <Dialog bind:open={changeOpen} dismissible={!busy} title={change ? t(`files-${change}-title`, { count: selected.length, name: selected[0] ?? "" }) : ""}>
   <div class="form">
     {#if change === "mkdir" || change === "rename"}
-      <TextField label={t("files-name")} bind:value={newName} autocomplete="off" />
+      <TextField label={t("files-name")} bind:value={newName} autocomplete="off" error={badName ? t("files-name-bad") : undefined} />
     {:else if change === "delete"}
       <p>{deleteHasSnapshots ? t("files-delete-body-snapshots") : t("files-delete-body")}</p>
       <ul>{#each selected.slice(0, 8) as n (n)}<li>{n}</li>{/each}{#if selected.length > 8}<li>…</li>{/if}</ul>
