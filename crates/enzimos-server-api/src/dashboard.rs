@@ -11,7 +11,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use enzimos_server_protocol::{
     Disk, DiskHealth, Notification, NotificationLevel, Pool, PoolCheck, StorageOverview,
-    SystemStats,
+    SystemStats, VmBackupHealth,
 };
 
 use tokio_stream::Stream;
@@ -784,6 +784,7 @@ async fn check_workloads(state: &AppState) -> Result<()> {
         let key = format!("{}:{}", w.kind, w.id);
         names.insert(key.clone(), w.name.clone());
         present.insert(key.clone());
+        present.insert(format!("backup:{key}"));
         let event = if w.kind == "app" { "apps" } else { "vms" };
         let problem = match w.status.as_str() {
             "unhealthy" => Some("Unhealthy"),
@@ -803,6 +804,11 @@ async fn check_workloads(state: &AppState) -> Result<()> {
         .await?;
     }
     crate::inbox::reconcile_workloads(state, apps.is_some(), vms.is_some(), present).await?;
+    for vm in vms.iter().flat_map(|v| &v.vms) {
+        if let Some(health) = &vm.backup_health {
+            check_vm_backups(state, &vm.name, health).await?;
+        }
+    }
     if let Ok(serde_json::Value::Object(results)) = backups {
         for (item, result) in results {
             let Some(at) = result["at"].as_i64() else {
@@ -848,6 +854,31 @@ async fn check_workloads(state: &AppState) -> Result<()> {
                 .run(move |db| store::set_setting(db, &key, Some(&stamp)))
                 .await?;
         }
+    }
+    Ok(())
+}
+
+/// Tells once when a VM's backups fail or stop, and once when they work again.
+async fn check_vm_backups(state: &AppState, name: &str, health: &VmBackupHealth) -> Result<()> {
+    let key = format!("backup:vm:{name}");
+    let raised = crate::inbox::active_state(state, &key).await?;
+    let (level, title) = match (health.failed_at.is_some(), health.overdue) {
+        (true, _) => (NotificationLevel::Error, format!("Backup of {name} failed")),
+        (false, true) => (
+            NotificationLevel::Warning,
+            format!("Backup of {name} is overdue"),
+        ),
+        (false, false) => {
+            if raised.is_some_and(|(.., at)| health.last_at.is_some_and(|last| last > at)) {
+                let title = format!("Backup of {name} completed");
+                resolve_condition(state, "backups", &key, title, String::new()).await?;
+            }
+            return Ok(());
+        }
+    };
+    if raised.is_none() {
+        let body = "Open the VM's Backups to see why.".into();
+        condition(state, "backups", &key, level, title, body).await?;
     }
     Ok(())
 }

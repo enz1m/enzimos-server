@@ -2317,6 +2317,10 @@ vm-backup-list = { $count ->
 vm-backup-none = Belum ada cadangan.
 vm-backup-where = Di pool “{ $pool }” · { $size }
 vm-backup-incomplete = Tidak lengkap
+vm-backup-scheduled = Scheduled
+vm-backup-kept = Kept until you delete it
+vm-backup-failed = Last backup failed
+vm-backup-overdue = Overdue
 vm-backup-files = { $count ->
     [one]1 file dan SHA-256-nya
    *[other]{ $count } file dan SHA-256-nya

@@ -16,4 +16,9 @@ files: Array<VmBackupFile>,
 /**
  * False while it is being written or if it was interrupted.
  */
-complete: boolean, };
+complete: boolean, 
+/**
+ * Made by the schedule, which also removes it. Others stay until
+ * someone deletes them.
+ */
+scheduled: boolean, };

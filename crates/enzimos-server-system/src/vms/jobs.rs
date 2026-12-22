@@ -10,8 +10,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use enzimos_server_protocol::{
-    PoolKind, VmBackup, VmBackupFile, VmConfig, VmDiskSource, VmFirmware, VmImageFormat, VmJob,
-    VmState,
+    PoolKind, VmBackupFile, VmBackupHealth, VmConfig, VmDiskSource, VmFirmware, VmImageFormat,
+    VmJob, VmState,
 };
 use enzimos_server_vms::backup::{self, Manifest};
 use enzimos_server_vms::layout::{self, VmPaths};
@@ -62,6 +62,7 @@ enum Spec {
     Backup {
         vm: String,
         pool: String,
+        scheduled: bool,
     },
     Restore {
         backup: String,
@@ -76,8 +77,10 @@ pub struct Jobs {
     queue: Mutex<VecDeque<(String, Spec)>>,
     list: Mutex<Vec<VmJob>>,
     wake: tokio::sync::Notify,
-    /// When each VM's last scheduled backup failed, for backing off.
+    /// When each VM's last backup failed, for backing off.
     failed: Mutex<HashMap<String, i64>>,
+    /// How each VM's backups are doing, as of the last tick or job.
+    health: Mutex<HashMap<String, VmBackupHealth>>,
 }
 
 /// Finished jobs stay listed this long after they finish.
@@ -104,13 +107,18 @@ impl Jobs {
         id
     }
 
-    pub fn queue_backup(&self, vm: &str, pool: &str) -> String {
+    pub fn health(&self, vm: &str) -> Option<VmBackupHealth> {
+        self.health.lock().expect("jobs").get(vm).cloned()
+    }
+
+    pub fn queue_backup(&self, vm: &str, pool: &str, scheduled: bool) -> String {
         self.add(
             "backup",
             vm,
             Spec::Backup {
                 vm: vm.into(),
                 pool: pool.into(),
+                scheduled,
             },
         )
     }
@@ -227,7 +235,42 @@ pub fn config_in(dir: &str, name: &str) -> Result<VmConfig, Refusal> {
     Ok(c)
 }
 
-fn backup_job(vms: &Vms, jobs: &Jobs, id: &str, vm: &str, pool: &str) -> Result<String, Refusal> {
+/// A complete backup of one VM.
+struct Made {
+    id: String,
+    created_at: i64,
+    scheduled: bool,
+}
+
+/// The complete backups of exactly this VM on `pool`. Another VM can have had
+/// the same name.
+fn made(vms: &Vms, config: &VmConfig, pool: &str) -> Vec<Made> {
+    super::queries::backups(vms, Some(&config.name))
+        .into_iter()
+        .filter(|b| b.pool == pool && b.complete)
+        .filter_map(|b| {
+            let (_, _, _, dir) = super::ops::resolve_backup(vms, &b.id).ok()?;
+            is_of(&read_manifest(&dir)?, config).then_some(Made {
+                id: b.id,
+                created_at: b.created_at,
+                scheduled: b.scheduled,
+            })
+        })
+        .collect()
+}
+
+fn is_of(manifest: &Manifest, config: &VmConfig) -> bool {
+    !config.uuid.is_empty() && manifest.config.uuid == config.uuid
+}
+
+fn backup_job(
+    vms: &Vms,
+    jobs: &Jobs,
+    id: &str,
+    vm: &str,
+    pool: &str,
+    scheduled: bool,
+) -> Result<String, Refusal> {
     super::ops::ensure_backups_root(vms, pool)?;
     let (paths, snapshot) = {
         // Locked through the snapshot: what is backed up is the snapshot's
@@ -254,7 +297,7 @@ fn backup_job(vms: &Vms, jobs: &Jobs, id: &str, vm: &str, pool: &str) -> Result<
     let dir = layout::backup_dir(pool, vm, &stamp);
     let result = snapshot_config(&paths, &snapshot).and_then(|config| {
         write_backup(&dir, |stage| {
-            copy_out(jobs, id, &config, &paths, &snapshot, stage)
+            copy_out(jobs, id, &config, &paths, &snapshot, stage, scheduled)
         })
         .map(|()| config)
     });
@@ -263,13 +306,17 @@ fn backup_job(vms: &Vms, jobs: &Jobs, id: &str, vm: &str, pool: &str) -> Result<
     }
     let _ = super::ops::set_label(&paths, &snapshot, None);
     let config = result?;
-    if let Some(s) = config.backup_schedule.as_ref().filter(|s| s.pool == pool) {
-        let all: Vec<(i64, bool, String)> = super::queries::backups(vms, Some(vm))
+    if let Some(s) = config
+        .backup_schedule
+        .as_ref()
+        .filter(|s| scheduled && s.pool == pool)
+    {
+        let own = made(vms, &config, pool)
             .into_iter()
-            .filter(|b| b.pool == pool)
-            .map(|b| (b.created_at, b.complete, b.id))
+            .filter(|b| b.scheduled)
+            .map(|b| (b.created_at, b.id))
             .collect();
-        for old in schedule::expired(&all, s.keep, super::now()) {
+        for old in schedule::expired(own, s.keep) {
             if let Ok((_, _, _, old_dir)) = super::ops::resolve_backup(vms, &old) {
                 let _ = std::fs::remove_dir_all(old_dir);
             }
@@ -279,8 +326,9 @@ fn backup_job(vms: &Vms, jobs: &Jobs, id: &str, vm: &str, pool: &str) -> Result<
 }
 
 /// Writes a backup into a staging directory of its own beside `dir`, then
-/// publishes it as `dir` without replacing anything there. A failure removes
-/// only what this backup wrote.
+/// publishes it as `dir` without replacing anything there. Its data is on the
+/// disk before it appears as a backup, and the new name before this returns,
+/// so older backups can go. A failure removes only what this backup wrote.
 fn write_backup(dir: &str, fill: impl FnOnce(&str) -> Result<(), Refusal>) -> Result<(), Refusal> {
     use std::os::unix::fs::DirBuilderExt;
     let parent = Path::new(dir)
@@ -299,12 +347,19 @@ fn write_backup(dir: &str, fill: impl FnOnce(&str) -> Result<(), Refusal>) -> Re
         .create(&stage)
         .map_err(failed)?;
     let stage_str = stage.to_string_lossy().into_owned();
-    let result =
-        fill(&stage_str).and_then(|()| super::guard::rename_noreplace(&stage, Path::new(dir)));
+    let sync = || {
+        std::fs::File::open(parent)
+            .and_then(|f| Ok(rustix::fs::syncfs(&f)?))
+            .map_err(failed)
+    };
+    let result = fill(&stage_str)
+        .and_then(|()| sync())
+        .and_then(|()| super::guard::rename_noreplace(&stage, Path::new(dir)));
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&stage);
+        return result;
     }
-    result
+    sync()
 }
 
 fn copy_out(
@@ -314,6 +369,7 @@ fn copy_out(
     paths: &VmPaths,
     snapshot: &str,
     dir: &str,
+    scheduled: bool,
 ) -> Result<(), Refusal> {
     let snap = paths.snapshot_path(snapshot);
     let mut files = Vec::new();
@@ -413,6 +469,7 @@ fn copy_out(
         config: config.clone(),
         files,
         created_at: super::now(),
+        scheduled,
     };
     std::fs::write(
         format!("{dir}/manifest.json.new"),
@@ -590,7 +647,11 @@ pub async fn run_jobs(vms: Vms) {
             Spec::Restore { .. } => None,
         };
         let outcome = tokio::task::spawn_blocking(move || match spec {
-            Spec::Backup { vm, pool } => backup_job(&v, &v.jobs, &job, &vm, &pool),
+            Spec::Backup {
+                vm,
+                pool,
+                scheduled,
+            } => backup_job(&v, &v.jobs, &job, &vm, &pool, scheduled),
             Spec::Restore {
                 backup: b,
                 name,
@@ -604,12 +665,21 @@ pub async fn run_jobs(vms: Vms) {
             Err(e) => tracing::warn!(id, %e, "VM job failed"),
         }
         if let Some(vm) = backup_vm {
-            let mut failed = vms.jobs.failed.lock().expect("jobs");
-            if outcome.is_ok() {
-                failed.remove(&vm);
-            } else {
-                failed.insert(vm, super::now());
+            {
+                let mut failed = vms.jobs.failed.lock().expect("jobs");
+                if outcome.is_ok() {
+                    failed.remove(&vm);
+                } else {
+                    failed.insert(vm.clone(), super::now());
+                }
             }
+            let v = vms.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok((config, _)) = v.find(&vm) {
+                    refresh_health(&v, &config, super::now());
+                }
+            })
+            .await;
         }
         vms.jobs.update(&id, |j| {
             j.finished_at = super::now();
@@ -636,6 +706,7 @@ const RETRY_AFTER: i64 = 3600;
 pub fn backup_tick(vms: &Vms, now: i64) {
     let tz = jiff::tz::TimeZone::system();
     for (config, _) in vms.configs() {
+        let last = refresh_health(vms, &config, now);
         let Some(s) = &config.backup_schedule else {
             continue;
         };
@@ -652,27 +723,59 @@ pub fn backup_tick(vms: &Vms, now: i64) {
         if waiting_to_retry(failed_at, now) {
             continue;
         }
-        let last = last_complete(&super::queries::backups(vms, Some(&config.name)), &s.pool);
         if schedule::due(s, last, now, &tz) {
             tracing::info!(vm = config.name, pool = s.pool, "scheduled VM backup");
-            vms.jobs.queue_backup(&config.name, &s.pool);
+            vms.jobs.queue_backup(&config.name, &s.pool, true);
         }
     }
+}
+
+/// Notes how a VM's backups are doing and returns when the last complete one
+/// on the scheduled pool was made. Interrupted ones do not count, so the
+/// schedule tries again.
+fn refresh_health(vms: &Vms, config: &VmConfig, now: i64) -> Option<i64> {
+    let schedule = config.backup_schedule.as_ref();
+    let pools: Vec<String> = match schedule {
+        Some(s) => vec![s.pool.clone()],
+        None => vms.pools().into_iter().map(|(p, _)| p).collect(),
+    };
+    let last = pools
+        .iter()
+        .flat_map(|pool| made(vms, config, pool))
+        .map(|b| b.created_at)
+        .max();
+    let overdue = schedule.is_some_and(|s| {
+        // Before the first backup, the time counts from the last change of
+        // the VM's settings, such as turning the schedule on.
+        let since = last.or_else(|| {
+            let (_, paths) = vms.find(&config.name).ok()?;
+            let changed = std::fs::metadata(paths.config()).ok()?.modified().ok()?;
+            let changed = changed.duration_since(std::time::UNIX_EPOCH).ok()?;
+            i64::try_from(changed.as_secs()).ok()
+        });
+        since.is_some_and(|since| schedule::overdue(s, since, now, &jiff::tz::TimeZone::system()))
+    });
+    let failed_at = vms
+        .jobs
+        .failed
+        .lock()
+        .expect("jobs")
+        .get(&config.name)
+        .copied();
+    vms.jobs.health.lock().expect("jobs").insert(
+        config.name.clone(),
+        VmBackupHealth {
+            failed_at,
+            overdue,
+            last_at: last,
+        },
+    );
+    last
 }
 
 /// Whether a failed scheduled backup still waits before it is tried again.
 fn waiting_to_retry(failed_at: Option<i64>, now: i64) -> bool {
     failed_at.is_some_and(|t| now - t < RETRY_AFTER)
-}
-
-/// When the last complete backup on `pool` was made; interrupted ones do
-/// not count, so the schedule tries again.
-fn last_complete(backups: &[VmBackup], pool: &str) -> Option<i64> {
-    backups
-        .iter()
-        .filter(|b| b.pool == pool && b.complete)
-        .map(|b| b.created_at)
-        .max()
 }
 
 /// Defines every VM in libvirt from its configuration, so libvirt knows the
@@ -845,22 +948,6 @@ mod tests {
 
     #[test]
     fn interrupted_backups_are_retried_after_a_pause() {
-        let backup = |pool: &str, at: i64, complete: bool| VmBackup {
-            id: format!("{pool}:win11:{at}"),
-            vm: "win11".into(),
-            pool: pool.into(),
-            created_at: at,
-            size_bytes: 0,
-            files: Vec::new(),
-            complete,
-        };
-        let list = [
-            backup("tank", 100, true),
-            backup("tank", 500, false),
-            backup("cold", 900, true),
-        ];
-        assert_eq!(last_complete(&list, "tank"), Some(100));
-        assert_eq!(last_complete(&list, "other"), None);
         assert!(!waiting_to_retry(None, 10_000));
         assert!(waiting_to_retry(Some(10_000), 10_000 + RETRY_AFTER - 1));
         assert!(!waiting_to_retry(Some(10_000), 10_000 + RETRY_AFTER));
@@ -917,7 +1004,7 @@ mod tests {
     #[test]
     fn jobs_are_listed_until_an_hour_after_they_finish() {
         let jobs = Jobs::default();
-        let id = jobs.queue_backup("win11", "tank");
+        let id = jobs.queue_backup("win11", "tank", false);
         assert!(jobs.busy_with("win11"));
         let started = jobs.list()[0].started_at;
         // A long job: it finishes three hours after it started.
@@ -951,7 +1038,16 @@ mod tests {
             config,
             files: vec![],
             created_at: 1,
+            scheduled: true,
         };
+        // A backup from before the mark existed, and one of an earlier VM of
+        // the same name, are not the schedule's to remove.
+        let mut old = serde_json::to_value(&m).unwrap();
+        old.as_object_mut().unwrap().remove("scheduled");
+        assert!(!serde_json::from_value::<Manifest>(old).unwrap().scheduled);
+        let mut vm = m.config.clone();
+        vm.uuid = "a".into();
+        assert!(!is_of(&m, &vm));
         std::fs::write(
             dir.path().join("manifest.json"),
             serde_json::to_vec(&m).unwrap(),

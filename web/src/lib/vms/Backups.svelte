@@ -60,7 +60,11 @@
 
 <Section title={t("vm-backup-title")} description={t("vm-backup-description")}>
   <Row icon="calendar-clock" title={describeSchedule()} subtitle={t("vm-backup-schedule-hint")}>
-    {#snippet trailing()}<Button onclick={editSchedule}>{t("vm-change")}</Button>{/snippet}
+    {#snippet trailing()}
+      {#if details.backupHealth?.failedAt}<Badge tone="error">{t("vm-backup-failed")}</Badge>
+      {:else if details.backupHealth?.overdue}<Badge tone="warning">{t("vm-backup-overdue")}</Badge>{/if}
+      <Button onclick={editSchedule}>{t("vm-change")}</Button>
+    {/snippet}
   </Row>
   {#each running as job (job.id)}
     <Row icon="refresh-cw" title={t(`vm-job-${job.kind}`, { vm: job.vm })} subtitle={job.detail}>
@@ -74,7 +78,7 @@
   {#if sorted.length === 0}<Row icon="archive" title={t("vm-backup-none")} />{/if}
   {#each sorted as b (b.id)}
     <div class="backup">
-      <Row icon="archive" title={when(b)} subtitle={t("vm-backup-where", { pool: b.pool, size: binaryBytes(b.sizeBytes) })}>
+      <Row icon="archive" title={when(b)} subtitle={t("vm-backup-where", { pool: b.pool, size: binaryBytes(b.sizeBytes) }) + " · " + t(b.scheduled ? "vm-backup-scheduled" : "vm-backup-kept")}>
         {#snippet trailing()}
           <span class="vm-when">{relativeTime(b.createdAt)}</span>
           {#if !b.complete}<Badge tone="warning">{t("vm-backup-incomplete")}</Badge>{/if}

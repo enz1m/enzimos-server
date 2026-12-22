@@ -277,7 +277,7 @@ pub(crate) async fn reconcile_workloads(
         .run(move |db| {
             let mut stmt = db.prepare(
                 "SELECT condition FROM notifications
-            WHERE (?1 AND condition GLOB 'app:*') OR (?2 AND condition GLOB 'vm:*')",
+            WHERE (?1 AND condition GLOB 'app:*') OR (?2 AND (condition GLOB 'vm:*' OR condition GLOB 'backup:vm:*'))",
             )?;
             let keys = stmt
                 .query_map([apps, vms], |r| r.get::<_, String>(0))?

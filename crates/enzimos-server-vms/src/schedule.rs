@@ -38,24 +38,25 @@ pub fn due(schedule: &VmBackupSchedule, last_backup: Option<i64>, now: i64, tz: 
     }
 }
 
-/// The backups to remove after a new one: complete ones beyond `keep`
-/// (newest kept), and incomplete ones older than a day. Input is
-/// `(created_at, complete, id)`.
-pub fn expired(backups: &[(i64, bool, String)], keep: u32, now: i64) -> Vec<String> {
-    let mut complete: Vec<&(i64, bool, String)> = backups.iter().filter(|b| b.1).collect();
-    complete.sort_by_key(|a| std::cmp::Reverse(a.0));
-    let mut out: Vec<String> = complete
+/// Whether the schedule passed a whole day or week without a backup since
+/// `since`.
+pub fn overdue(schedule: &VmBackupSchedule, since: i64, now: i64, tz: &TimeZone) -> bool {
+    let period = match schedule.frequency {
+        VmBackupFrequency::Daily => 24 * 3600,
+        VmBackupFrequency::Weekly => 7 * 24 * 3600,
+    };
+    last_slot(schedule, now - period, tz).is_some_and(|slot| since < slot)
+}
+
+/// The backups to remove after a new one: those beyond the `keep` newest.
+/// Input is `(created_at, id)`.
+pub fn expired(mut backups: Vec<(i64, String)>, keep: u32) -> Vec<String> {
+    backups.sort_by_key(|b| std::cmp::Reverse(b.0));
+    backups
         .into_iter()
         .skip(keep.max(1) as usize)
-        .map(|b| b.2.clone())
-        .collect();
-    out.extend(
-        backups
-            .iter()
-            .filter(|b| !b.1 && now - b.0 > 24 * 3600)
-            .map(|b| b.2.clone()),
-    );
-    out
+        .map(|b| b.1)
+        .collect()
 }
 
 /// VMs that start with the server, in order: by `order`, then by name.
@@ -100,24 +101,15 @@ mod tests {
         assert!(due(&daily(3), Some(at("2031-07-08T02:00:00Z")), now, &tz));
         assert!(!due(&daily(3), Some(at("2031-07-09T02:05:00Z")), now, &tz));
         assert!(due(&daily(3), None, now, &tz));
+        // One missed slot is caught up quietly. Two are overdue.
+        assert!(!overdue(&daily(3), at("2031-07-08T02:05:00Z"), now, &tz));
+        assert!(overdue(&daily(3), at("2031-07-07T02:05:00Z"), now, &tz));
     }
 
     #[test]
     fn retention_keeps_the_newest() {
-        let b = |t: i64, c: bool, id: &str| (t, c, id.to_owned());
-        let backups = vec![
-            b(100, true, "a"),
-            b(300, true, "c"),
-            b(200, true, "b"),
-            b(199_000, false, "d"),
-            b(50, false, "old"),
-        ];
-        let now = 200_000;
-        assert_eq!(expired(&backups, 2, now), ["a", "old"]);
-        assert_eq!(
-            expired(&backups, 0, 500),
-            ["b", "a"],
-            "at least one is kept"
-        );
+        let backups = vec![(100, "a".to_owned()), (300, "c".into()), (200, "b".into())];
+        assert_eq!(expired(backups.clone(), 2), ["a"]);
+        assert_eq!(expired(backups, 0), ["b", "a"], "at least one is kept");
     }
 }

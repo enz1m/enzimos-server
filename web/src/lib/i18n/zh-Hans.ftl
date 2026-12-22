@@ -2317,6 +2317,10 @@ vm-backup-list = { $count ->
 vm-backup-none = 还没有备份。
 vm-backup-where = 位于存储池“{ $pool }” · { $size }
 vm-backup-incomplete = 不完整
+vm-backup-scheduled = Scheduled
+vm-backup-kept = Kept until you delete it
+vm-backup-failed = Last backup failed
+vm-backup-overdue = Overdue
 vm-backup-files = { $count ->
     [one]1 个文件及其 SHA-256
    *[other]{ $count } 文件及其 SHA-256

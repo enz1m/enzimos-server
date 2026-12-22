@@ -25,6 +25,10 @@ pub struct Manifest {
     pub config: VmConfig,
     pub files: Vec<VmBackupFile>,
     pub created_at: i64,
+    /// Made by the schedule. Backups without this mark are never removed
+    /// automatically.
+    #[serde(default)]
+    pub scheduled: bool,
 }
 
 pub const CONFIG: &str = "vm.json";
@@ -264,6 +268,7 @@ mod tests {
             config: c.clone(),
             files: names.iter().map(|n| file(n)).collect(),
             created_at: 1,
+            scheduled: false,
         }
     }
 

@@ -2184,7 +2184,7 @@ impl Provider for VmBackupNow {
                 ));
             }
             ensure_backups_root(&vms, &pool)?;
-            let job = vms.jobs.queue_backup(&name, &pool);
+            let job = vms.jobs.queue_backup(&name, &pool, false);
             Ok(json!({ "job": job }))
         })
     }

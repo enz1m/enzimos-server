@@ -67,13 +67,13 @@ export const vmDetails: VmDetails = {
     { id: "vm-20310410-090000", label: "", createdAt: now - 4 * 86400, whileRunning: true, usedBytes: 3_100_000_000 },
   ],
   backups: [
-    { id: "backup:win11:20310413-030000", vm: "win11", pool: "backup", createdAt: now - 3 * 86400, sizeBytes: 96_400_000_000, complete: true, files: [
+    { id: "backup:win11:20310413-030000", vm: "win11", pool: "backup", createdAt: now - 3 * 86400, sizeBytes: 96_400_000_000, complete: true, scheduled: true, files: [
       { name: "disk0.qcow2", sizeBytes: 96_300_000_000, sha256: "9f2c4e0b7d1a6c3e5f8a2b4d6e0c1f3a5b7d9e1f2a4c6e8b0d2f4a6c8e0b2d4f" },
       { name: "nvram.fd", sizeBytes: 540_672, sha256: "1b3d5f7a9c2e4f6a8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a0c2e4b6d8f0a2c4e" },
       { name: "tpm.tar", sizeBytes: 20_480, sha256: "7e9a1c3e5b7d9f1a3c5e7b9d1f3a5c7e9b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a" },
       { name: "vm.json", sizeBytes: 2_104, sha256: "3c5e7a9b1d3f5c7e9a1b3d5f7c9e1a3b5d7f9c1e3a5b7d9f1c3e5a7b9d1f3c5e" },
     ] },
-    { id: "backup:win11:20310406-030000", vm: "win11", pool: "backup", createdAt: now - 10 * 86400, sizeBytes: 94_800_000_000, complete: true, files: [] },
+    { id: "backup:win11:20310406-030000", vm: "win11", pool: "backup", createdAt: now - 10 * 86400, sizeBytes: 94_800_000_000, complete: true, scheduled: true, files: [] },
   ],
   diskUsage: [{ disk: "disk0", usedBytes: 182_000_000_000 }],
   clones: [],
@@ -255,7 +255,7 @@ const detailsByName: Record<string, VmDetails> = {
       { id: "vm-20310415-030000", label: "Zigbee coordinator setup", createdAt: now - 1 * 86400, whileRunning: true, usedBytes: 640_000_000 },
     ],
     backups: [
-      { id: "backup:home-assistant:20310416-020000", vm: "home-assistant", pool: "backup", createdAt: now - 6 * 3600, sizeBytes: 8_900_000_000, complete: true, files: [] },
+      { id: "backup:home-assistant:20310416-020000", vm: "home-assistant", pool: "backup", createdAt: now - 6 * 3600, sizeBytes: 8_900_000_000, complete: true, scheduled: true, files: [] },
     ],
     diskUsage: [{ disk: "disk0", usedBytes: 9_200_000_000 }],
     clones: [],

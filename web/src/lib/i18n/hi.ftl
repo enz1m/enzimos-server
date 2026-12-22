@@ -2320,6 +2320,10 @@ vm-backup-list = { $count ->
 vm-backup-none = अभी तक कोई बैकअप नहीं है.
 vm-backup-where = पूल पर "{ $pool }" · { $size }
 vm-backup-incomplete = अधूरा
+vm-backup-scheduled = Scheduled
+vm-backup-kept = Kept until you delete it
+vm-backup-failed = Last backup failed
+vm-backup-overdue = Overdue
 vm-backup-files = { $count ->
     [one]1 फ़ाइल और उसका SHA-256
    *[other]{ $count } फ़ाइलें और उनकी SHA-256

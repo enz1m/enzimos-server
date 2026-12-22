@@ -274,9 +274,9 @@ pub fn backups(vms: &Vms, vm: Option<&str>) -> Vec<VmBackup> {
                     .and_then(|d| d.to_zoned(jiff::tz::TimeZone::UTC).ok())
                     .map(|z| z.timestamp().as_second())
                     .unwrap_or(0);
-                let (files, complete) = match manifest {
-                    Some(m) => (m.files, true),
-                    None => (Vec::new(), false),
+                let (files, complete, scheduled) = match manifest {
+                    Some(m) => (m.files, true, m.scheduled),
+                    None => (Vec::new(), false, false),
                 };
                 let size_bytes = std::fs::read_dir(&dir)
                     .map(|rd| {
@@ -294,6 +294,7 @@ pub fn backups(vms: &Vms, vm: Option<&str>) -> Vec<VmBackup> {
                     size_bytes,
                     files,
                     complete,
+                    scheduled,
                 });
             }
         }
@@ -331,6 +332,7 @@ fn summary(vms: &Vms, config: &VmConfig, paths: &VmPaths, state: VmState) -> VmS
         installing: Some(
             state == VmState::Running && config.cdroms.first().is_some_and(|d| !d.iso.is_empty()),
         ),
+        backup_health: vms.jobs.health(&config.name),
         name: config.name.clone(),
         description: config.description.clone(),
         os: config.os,
@@ -471,6 +473,7 @@ impl Query for VmQuery {
             clones: clones_of(&paths),
             start_problem,
             attention: super::attention(&config.name),
+            backup_health: vms.jobs.health(&config.name),
             state,
             config,
             live_usb,

@@ -2326,6 +2326,10 @@ vm-backup-list = { $count ->
 vm-backup-none = Резервных копий пока нет.
 vm-backup-where = В пуле «{ $pool }» · { $size }
 vm-backup-incomplete = Неполный
+vm-backup-scheduled = Scheduled
+vm-backup-kept = Kept until you delete it
+vm-backup-failed = Last backup failed
+vm-backup-overdue = Overdue
 vm-backup-files = { $count ->
     [one]1 файл и его SHA-256
    *[other]Файлы { $count } и их SHA-256

@@ -2317,6 +2317,10 @@ vm-backup-list = { $count ->
 vm-backup-none = まだバックアップはありません。
 vm-backup-where = プール「{ $pool }」・{ $size }
 vm-backup-incomplete = 不完全
+vm-backup-scheduled = Scheduled
+vm-backup-kept = Kept until you delete it
+vm-backup-failed = Last backup failed
+vm-backup-overdue = Overdue
 vm-backup-files = { $count ->
     [one]1 つのファイルとその SHA-256
    *[other]{ $count } ファイルとその SHA-256

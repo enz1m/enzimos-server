@@ -412,6 +412,23 @@ pub struct VmSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub installing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub backup_health: Option<VmBackupHealth>,
+}
+}
+
+vm_type! {
+/// How a VM's backups are doing.
+pub struct VmBackupHealth {
+    /// When the last backup failed, unless one succeeded since.
+    #[ts(type = "number | null")]
+    pub failed_at: Option<i64>,
+    /// The schedule passed a whole day or week without a backup.
+    pub overdue: bool,
+    /// When the last complete backup was made.
+    #[ts(type = "number | null")]
+    pub last_at: Option<i64>,
 }
 }
 
@@ -445,6 +462,10 @@ pub struct VmBackup {
     pub files: Vec<VmBackupFile>,
     /// False while it is being written or if it was interrupted.
     pub complete: bool,
+    /// Made by the schedule, which also removes it. Others stay until
+    /// someone deletes them.
+    #[serde(default)]
+    pub scheduled: bool,
 }
 }
 
@@ -507,6 +528,9 @@ pub struct VmDetails {
     /// live hot-plugged for this run only).
     #[serde(default)]
     pub live_usb: Vec<VmUsbAttachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub backup_health: Option<VmBackupHealth>,
 }
 }
 
