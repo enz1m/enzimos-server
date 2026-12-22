@@ -153,6 +153,9 @@ function inventory<T>(path: string): Promise<T> {
 
 export type AccountSession = { id: string; client: string; createdAt: number; lastSeen: number; current: boolean };
 
+/** Log text without the colour and cursor codes programs write for a terminal. */
+const plainLog = (text: string) => text.replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g, "");
+
 export const api = {
   keys: () => request<ApiKey[]>("GET", "/keys"),
   createKey: (label: string, scope: string, days: number) =>
@@ -207,7 +210,7 @@ export const api = {
   runningApps: () => request<RunningApp[]>("GET", "/apps/running"),
   /** How the apps from a restored settings backup are coming back; null when none was restored. */
   restoreStatus: () => request<{ phase: string; apps: Record<string, string> } | null>("GET", "/settings/restore-status"),
-  appLogs: (id: string, lines = 300) => request<{ logs: string }>("GET", `/apps/${encodeURIComponent(id)}/logs?lines=${lines}`),
+  appLogs: (id: string, lines = 300) => request<{ logs: string }>("GET", `/apps/${encodeURIComponent(id)}/logs?lines=${lines}`).then(({ logs }) => ({ logs: plainLog(logs) })),
   setTimeZone: (timeZone: string) => request<void>("PUT", "/settings/time-zone", { timeZone }),
   setLocale: (locale: string) => request<{ locale: string }>("PUT", "/settings/locale", { locale }),
   testUps: () => request<{ accepted: boolean }>("POST", "/settings/ups/test", {}),
