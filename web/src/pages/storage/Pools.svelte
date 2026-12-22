@@ -2500,7 +2500,7 @@
     .inspector { padding: var(--enz-space-7); }
   }
   @media (max-width: 820px) {
-    .split { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+    .split { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
     .mobile-bar { display: flex; }
     .list-pane { display: none; border-right: 0; }
     .list-pane.mobile-show { display: flex; }
