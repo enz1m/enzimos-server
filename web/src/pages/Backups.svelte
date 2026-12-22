@@ -312,14 +312,33 @@
     ),
   );
   const snapshotsActive = $derived(hasSnapshotSchedule || totalSnapshotCount > 0);
-  const snapshotScheduleSummary = $derived(
-    formatSnapshotScheduleSummary(datasets, totalSnapshotCount, Boolean(loadErrors.snapshots)),
+  const snapPartial = $derived(
+    health.snapshotCoverage.total > 1 &&
+      health.snapshotCoverage.covered > 0 &&
+      health.snapshotCoverage.covered < health.snapshotCoverage.total,
   );
+  const snapHealthy = $derived(health.snapshotCoverage.hasData && !snapPartial);
+  const snapshotScheduleSummary = $derived.by(() => {
+    const base = formatSnapshotScheduleSummary(datasets, totalSnapshotCount, Boolean(loadErrors.snapshots));
+    if (loadErrors.snapshots) return base;
+    const { covered, total, hasData } = health.snapshotCoverage;
+    if (covered === 0 && !hasData) return base;
+    const parts: string[] = [];
+    if (total > 1 && covered < total) parts.push(`${covered} of ${total} folders covered`);
+    else if (base) parts.push(base);
+    if (!hasData) parts.push("No snapshots yet");
+    return parts.join(" · ");
+  });
 
   const scheduledApps = $derived(Object.keys(appInventory?.settings.schedules ?? {}));
   const appVaultSummary = $derived.by(() => {
     if (loadErrors.apps) return "Unavailable";
     if (!scheduledApps.length && !appPoints.length) return "Not scheduled";
+    if (!health.appsHasRun && scheduledApps.length > 0) {
+      const firstHour = appInventory?.settings.schedules[scheduledApps[0]]?.hour;
+      const when = firstHour !== undefined ? `First backup at ${String(firstHour).padStart(2, "0")}:00` : "No backup yet";
+      return `${scheduledApps.length === 1 ? appDisplayName(scheduledApps[0], appNames) : `${scheduledApps.length} apps`} · ${when}`;
+    }
     const names = scheduledApps.slice(0, 3).map((i) => appDisplayName(i, appNames));
     const suffix = scheduledApps.length > 3 ? ` +${scheduledApps.length - 3}` : "";
     return names.length ? names.join(", ") + suffix : `${appPoints.length} archives`;
@@ -535,10 +554,12 @@
       {#if !loading && health.total > 0}
         {#if health.issues > 0}
           <Badge tone="warning">
-            {health.healthy} healthy · {health.issues} {health.issues === 1 ? "issue" : "issues"}
+            {health.healthy > 0 ? `${health.healthy} healthy · ` : ""}{health.issues} {health.issues === 1 ? "issue" : "issues"}
           </Badge>
-        {:else}
+        {:else if health.healthy > 0}
           <Badge tone="success">{health.healthy} healthy</Badge>
+        {:else if health.scheduled > 0}
+          <Badge tone="neutral">{health.scheduled} scheduled</Badge>
         {/if}
       {/if}
     </div>
@@ -760,8 +781,8 @@
                 {/if}
               </div>
             </div>
-            <Badge tone={loadErrors.cloud ? "warning" : cloudStatus?.plan ? "success" : "neutral"}>
-              {loadErrors.cloud ? "Unavailable" : cloudStatus?.plan ? "Healthy" : "Set up"}
+            <Badge tone={loadErrors.cloud ? "warning" : health.cloudHasRun ? "success" : "neutral"}>
+              {loadErrors.cloud ? "Unavailable" : health.cloudHasRun ? "Healthy" : cloudStatus?.plan ? "Scheduled" : "Set up"}
             </Badge>
           </div>
         </button>
@@ -787,7 +808,7 @@
               ? "warning"
               : health.failedReplicationJobs.length > 0
                 ? "error"
-                : (replication?.jobs.length || replication?.targets.length)
+                : health.replicationHasRun
                   ? "success"
                   : "neutral"}
           >
@@ -795,9 +816,11 @@
               ? "Unavailable"
               : health.failedReplicationJobs.length > 0
                 ? "Failed"
-                : (replication?.jobs.length || replication?.targets.length)
+                : health.replicationHasRun
                   ? "Healthy"
-                  : "Off"}
+                  : (replication?.jobs.length || replication?.targets.length)
+                    ? "Scheduled"
+                    : "Off"}
           </Badge>
         </div>
       </button>
@@ -824,7 +847,7 @@
               ? "warning"
               : health.failedAppItems.length > 0
                 ? "error"
-                : (scheduledApps.length || appPoints.length)
+                : health.appsHasRun
                   ? "success"
                   : "neutral"}
           >
@@ -832,9 +855,11 @@
               ? "Unavailable"
               : health.failedAppItems.length > 0
                 ? "Failed"
-                : (scheduledApps.length || appPoints.length)
+                : health.appsHasRun
                   ? "Healthy"
-                  : "Off"}
+                  : scheduledApps.length
+                    ? "Scheduled"
+                    : "Off"}
           </Badge>
         </div>
       </button>
@@ -847,8 +872,8 @@
             <div class="dest-name">Local snapshots</div>
             <div class="dest-sub">{snapshotScheduleSummary}</div>
           </div>
-          <Badge tone={loadErrors.snapshots ? "warning" : snapshotsActive ? "success" : "neutral"}>
-            {loadErrors.snapshots ? "Unavailable" : snapshotsActive ? "Healthy" : "Off"}
+          <Badge tone={loadErrors.snapshots ? "warning" : snapHealthy ? "success" : snapPartial ? "warning" : "neutral"}>
+            {loadErrors.snapshots ? "Unavailable" : snapHealthy ? "Healthy" : snapPartial ? "Partial" : snapshotsActive ? "Scheduled" : "Off"}
           </Badge>
         </div>
       </button>

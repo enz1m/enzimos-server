@@ -227,11 +227,16 @@ export type BackupsInput = {
 
 export type HealthSummary = {
   healthy: number;
+  scheduled: number;
   issues: number;
   total: number;
   cloudFailed: boolean;
   cloudAuthError: boolean;
   cloudErrorMessage: string;
+  cloudHasRun: boolean;
+  appsHasRun: boolean;
+  replicationHasRun: boolean;
+  snapshotCoverage: { covered: number; total: number; hasData: boolean };
   failedAppItems: string[];
   failedReplicationJobs: ReplicationJob[];
 };
@@ -338,23 +343,40 @@ export function computeHealth(input: BackupsInput): HealthSummary {
   const errs = input.loadErrors ?? {};
 
   const datasets = input.storage?.pools.filter((p) => p.kind !== "array").flatMap((p) => p.datasets) ?? [];
-  const hasSnapshotSchedule = datasets.some(
+  const coveredDatasets = datasets.filter(
     (d) =>
-      d.snapshotPolicy &&
-      (d.snapshotPolicy.hourly || d.snapshotPolicy.daily || d.snapshotPolicy.weekly || d.snapshotPolicy.monthly),
-  );
+      (d.snapshotPolicy &&
+        (d.snapshotPolicy.hourly || d.snapshotPolicy.daily || d.snapshotPolicy.weekly || d.snapshotPolicy.monthly)) ||
+      (input.datasetSnapshots[d.name]?.length ?? 0) > 0,
+  ).length;
+  const coveredSmart = input.smartFolders.filter((sf) => (sf.folder.snapshots ?? 0) > 0).length;
+  const totalFolders = datasets.length + input.smartFolders.length;
+  const coveredFolders = coveredDatasets + coveredSmart;
   const hasSnapshotData =
     Object.values(input.datasetSnapshots).some((list) => list.length > 0) ||
     input.smartFolders.some((sf) => (sf.folder.snapshots ?? 0) > 0);
-  const hasLocalSnapshots = hasSnapshotSchedule || hasSnapshotData;
+  const hasLocalSnapshots = coveredFolders > 0 || hasSnapshotData;
+  const snapshotsFullyCovered = totalFolders === 0 || coveredFolders >= totalFolders;
 
   const hasAppSchedules =
     Object.keys(input.appInventory?.settings.schedules ?? {}).length > 0 || input.appPoints.length > 0;
+  const appsHasRun =
+    input.appPoints.length > 0 ||
+    Object.values(input.appInventory?.settings.last ?? {}).some(
+      (last) => last.status === "complete" || last.history?.some((h) => h.action === "backup" && h.result === "success"),
+    );
 
   const hasReplication =
     (input.replication?.jobs.length ?? 0) > 0 || (input.replication?.targets.length ?? 0) > 0;
+  const replicationHasRun =
+    (input.replication?.jobs ?? []).some((j) => j.lastSuccess !== null) ||
+    (input.replication?.targets ?? []).some((t) => t.points.length > 0);
 
   const hasCloud = !!input.cloudStatus?.plan;
+  const cloudHasRun =
+    Boolean(input.cloudStatus?.last) ||
+    input.cloudSnapshots.length > 0 ||
+    (input.cloudStatus?.history ?? []).some((h) => h.result === "success");
 
   const latestCloudRun = input.cloudStatus?.history?.[0];
   const jobError = input.cloudStatus?.job?.done ? (input.cloudStatus.job.error ?? "") : "";
@@ -378,36 +400,48 @@ export function computeHealth(input: BackupsInput): HealthSummary {
   const failedReplicationJobs = (input.replication?.jobs ?? []).filter(isReplicationJobFailing);
 
   let healthy = 0;
+  let scheduled = 0;
   let issues = 0;
 
   if (errs.snapshots) issues++;
-  else if (hasLocalSnapshots) healthy++;
+  else if (hasLocalSnapshots) {
+    if (hasSnapshotData && snapshotsFullyCovered) healthy++;
+    else scheduled++;
+  }
 
   if (errs.apps) issues++;
   else if (hasAppSchedules) {
     if (failedAppItems.length > 0) issues++;
-    else healthy++;
+    else if (appsHasRun) healthy++;
+    else scheduled++;
   }
 
   if (errs.replication) issues++;
   else if (hasReplication) {
     if (failedReplicationJobs.length > 0) issues++;
-    else healthy++;
+    else if (replicationHasRun) healthy++;
+    else scheduled++;
   }
 
   if (errs.cloud) issues++;
   else if (hasCloud) {
     if (cloudFailed) issues++;
-    else healthy++;
+    else if (cloudHasRun) healthy++;
+    else scheduled++;
   }
 
   return {
     healthy,
+    scheduled,
     issues,
-    total: healthy + issues,
+    total: healthy + scheduled + issues,
     cloudFailed,
     cloudAuthError,
     cloudErrorMessage,
+    cloudHasRun,
+    appsHasRun,
+    replicationHasRun,
+    snapshotCoverage: { covered: coveredFolders, total: totalFolders, hasData: hasSnapshotData },
     failedAppItems,
     failedReplicationJobs,
   };
