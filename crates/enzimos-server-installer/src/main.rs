@@ -804,6 +804,9 @@ fn main() -> ExitCode {
         ));
         let unattended = answers_file(&args)?;
         let disks = inventory()?;
+        if disks.is_empty() {
+            return Err("No disks were found.".into());
+        }
         let answers = match &unattended {
             Some(answers) => answers.clone(),
             None => interview(&disks),

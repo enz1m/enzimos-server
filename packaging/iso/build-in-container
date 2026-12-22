@@ -215,10 +215,13 @@ ZLOGIN
     for ucode in "$boot/intel-ucode.img" "$boot/amd-ucode.img"; do
         [[ -e $ucode ]] && initrds+=(--initrd "$ucode")
     done
+    # The boot menu shows this name. The live system keeps its own os-release.
+    printf '%s\n' 'NAME="enzimOS Server installer"' 'PRETTY_NAME="enzimOS Server installer"' \
+        'ID=enzimos-server-installer' 'ID_LIKE=arch' >"$work/uki-os-release"
     /usr/lib/systemd/ukify build --linux "$boot/x86_64/vmlinuz-linux" "${initrds[@]}" \
         --initrd "$boot/x86_64/initramfs-linux.img" \
         --cmdline "archisobasedir=arch archisolabel=ENZIMOS_SRV console=tty0 console=ttyS0,115200 lockdown=integrity" \
-        --os-release "@$work/build/x86_64/airootfs/etc/os-release" --output /out/uki.efi >/dev/null
+        --os-release "@$work/uki-os-release" --output /out/uki.efi >/dev/null
     cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi /out/
     mkdir -p /out/isofs/arch
     cp -a "$tree/arch/x86_64" /out/isofs/arch/

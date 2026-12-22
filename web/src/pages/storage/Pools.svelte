@@ -309,9 +309,11 @@
       ? t("pools-none-hint", { count: empty.length })
       : pending || smart?.activity
         ? t("ui-pools-storage-change-in-progress")
-        : !smart || !burnIns
-          ? t("ui-pools-checking-burn-in-status")
-          : t("pools-none-no-disks"),
+        : unavailable
+          ? t("ui-pools-smart-pools-couldn-t-be-checked")
+          : !smart || !burnIns
+            ? t("ui-pools-checking-burn-in-status")
+            : t("pools-none-no-disks"),
   );
 
   // Filtered pools & disks.
