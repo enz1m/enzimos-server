@@ -100,7 +100,11 @@
 </PageHeader>
 
 {#if error && !list}
-  <Section><Row icon="triangle-alert" title={t("servers-unavailable")} subtitle={error} /></Section>
+  <Section>
+    <Row icon="triangle-alert" title={t("servers-unavailable")} subtitle={error}>
+      {#snippet trailing()}<Button onclick={refresh}>{t("startup-retry")}</Button>{/snippet}
+    </Row>
+  </Section>
 {:else if list}
   <div class="servers">
     <ServerCard name={list.this.name} summary={list.this} subtitle={t("servers-this")} />
