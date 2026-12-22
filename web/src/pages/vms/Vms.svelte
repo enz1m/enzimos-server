@@ -180,17 +180,6 @@
       <div class="list-head">
         <h1>{t("vms-title")}</h1>
         <div class="list-actions">
-          <button
-            type="button"
-            class="lib-btn"
-            class:active={rightView === "library"}
-            title={t("vms-library-tooltip")}
-            aria-label={t("vms-library")}
-            aria-pressed={rightView === "library"}
-            onclick={openLibrary}
-          >
-            <Icon name="archive" size={15} />
-          </button>
           <span title={needsPool ? t("vms-need-pool") : undefined}>
             <Button
               variant="primary"
@@ -203,7 +192,20 @@
       </div>
 
       <div class="list-controls">
-        <SearchField bind:value={query} placeholder={t("vms-filter-placeholder")} />
+        <div class="search-row">
+          <SearchField bind:value={query} placeholder={t("vms-filter-placeholder")} />
+          <button
+            type="button"
+            class="lib-btn"
+            class:active={rightView === "library"}
+            title={t("vms-library-tooltip")}
+            aria-label={t("vms-library")}
+            aria-pressed={rightView === "library"}
+            onclick={openLibrary}
+          >
+            <Icon name="archive" size={15} />
+          </button>
+        </div>
         <div class="filter-pills" role="tablist" aria-label={t("vms-filter-label")}>
           <button
             type="button"
@@ -503,8 +505,8 @@
     padding: var(--enz-space-8) var(--enz-space-7) var(--enz-space-5);
     flex: none;
   }
-  /* The longest list title, next to two buttons. */
-  .list-head h1 { font-size: var(--enz-text-title); }
+  .search-row { display: flex; align-items: center; gap: var(--enz-space-3); }
+  .search-row > :global(:first-child) { flex: 1; min-width: 0; }
   .list-actions {
     display: flex;
     align-items: center;
@@ -512,6 +514,7 @@
     flex: none;
   }
   .lib-btn {
+    flex: none;
     display: inline-grid;
     place-items: center;
     width: var(--enz-control-height);
