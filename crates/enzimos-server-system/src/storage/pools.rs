@@ -681,6 +681,21 @@ fn usage(path: &str) -> (u64, u64) {
     )
 }
 
+/// Bytes used and left on the pool that holds `path`.
+pub(crate) fn space(durable: &Durable, path: &str) -> Option<(u64, u64)> {
+    let root = std::path::Path::new(path).strip_prefix(POOL_ROOT).ok()?;
+    let name = root.iter().next()?.to_str()?;
+    let pool = durable.pools.iter().find(|p| p.name == name)?;
+    if pool.kind == PoolKind::Zfs {
+        // A dataset's own figures leave out the rest of the pool.
+        let out = try_run("zfs", &["list", "-H", "-p", "-o", "used,avail", name])?;
+        let (used, free) = out.trim().split_once('\t')?;
+        return Some((used.parse().ok()?, free.parse().ok()?));
+    }
+    let (size, used) = usage(&format!("{POOL_ROOT}/{name}"));
+    (size > 0).then(|| (used, size.saturating_sub(used)))
+}
+
 /// The managed pools with their current state.
 pub fn list(durable: &Durable) -> Vec<Pool> {
     durable

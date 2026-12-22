@@ -3,6 +3,7 @@
 mod lan;
 mod registry;
 mod runtime;
+mod size;
 mod status;
 mod storage;
 use crate::automation::{
@@ -15,6 +16,7 @@ use enzimos_server_apps::custom::{self, Image, Stack, digest};
 use runtime::engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub use size::watch as watch_sizes;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -621,7 +623,7 @@ pub fn supervise() {
             r.cleanup_pending = false;
             r.containers.clear();
             r.in_flight = None;
-            if !r.desired {
+            if !r.desired && r.status != status::TOO_LARGE {
                 r.status = "stopped".into();
             }
         } else if !r.desired {

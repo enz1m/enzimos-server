@@ -522,7 +522,7 @@ fn pool_space_transition(previous: u8, used_bytes: u64, size_bytes: u64) -> (u8,
         size_bytes > 0
             && u128::from(used_bytes) * 100 >= u128::from(size_bytes) * u128::from(level)
     };
-    let next = [95, 85]
+    let next = [enzimos_server_protocol::POOL_ALMOST_FULL, 85]
         .into_iter()
         .find(|level| at_least(if previous >= *level { level - 5 } else { *level }))
         .unwrap_or(0);
@@ -559,7 +559,7 @@ async fn check_pool_space(
     let pct = pool_space_percent(used_bytes, size_bytes);
     let cond_key = format!("pool-space:{name}");
     if let Some(level) = notify {
-        let (notif_level, title) = if level >= 95 {
+        let (notif_level, title) = if level >= enzimos_server_protocol::POOL_ALMOST_FULL {
             (
                 NotificationLevel::Error,
                 format!("Pool {name} is almost full ({pct}%)"),

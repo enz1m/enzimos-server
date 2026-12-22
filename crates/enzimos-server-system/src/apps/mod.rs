@@ -3278,7 +3278,7 @@ impl Apps {
         Some(path)
     }
 
-    fn engine_path() -> Option<String> {
+    pub(crate) fn engine_path() -> Option<String> {
         let config: Value = serde_json::from_slice(&std::fs::read(DOCKER_CONFIG).ok()?).ok()?;
         config["data-root"].as_str().map(String::from)
     }

@@ -28,7 +28,7 @@
         <Icon name="triangle-alert" size={18} />
         <div>
           <strong>{t(app.state.code === "exited" ? "custom-app-exited" : "custom-app-problem", { name: stack.name })}</strong>
-          <span>{blocked.length ? t("custom-app-blocked-writes") : stateText(app)}</span>
+          <span>{blocked.length ? t("custom-app-blocked-writes") : app.state.code === "too-large" ? t("custom-app-too-large") : stateText(app)}</span>
         </div>
       </div>
       {#if app.log}

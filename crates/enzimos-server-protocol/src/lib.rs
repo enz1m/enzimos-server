@@ -13,6 +13,9 @@ pub const API_PREFIX: &str = "/api/v1";
 /// The request header that carries the session's CSRF token on every change.
 pub const CSRF_HEADER: &str = "x-csrf-token";
 
+/// Percent in use from which a pool counts as almost full.
+pub const POOL_ALMOST_FULL: u8 = 95;
+
 macro_rules! api_type {
     ($item:item) => {
         #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

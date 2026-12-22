@@ -41,7 +41,7 @@ pub(super) fn engine(args: &[&str]) -> Result<String> {
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().into())
 }
-fn inspect(id: &str) -> Result<Value> {
+pub(super) fn inspect(id: &str) -> Result<Value> {
     let v: Vec<Value> = serde_json::from_str(&engine(&["container", "inspect", id])?)
         .map_err(|_| "Container unavailable")?;
     v.into_iter().next().ok_or("Missing container".into())

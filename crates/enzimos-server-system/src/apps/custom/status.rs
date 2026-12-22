@@ -1,6 +1,8 @@
 //! The state of a custom app as a code the dashboard can translate.
 use serde_json::{Value, json};
 
+pub(super) const TOO_LARGE: &str = "Wrote too much outside its folders";
+
 /// `text` is the status kept with the app. Unknown text is a failure whose
 /// own words are the only explanation there is.
 pub(super) fn state(text: &str, cleaning_up: bool) -> Value {
@@ -12,6 +14,7 @@ pub(super) fn state(text: &str, cleaning_up: bool) -> Value {
         "preparing" => "starting",
         "loading images" => "downloading",
         "stopped" => "stopped",
+        TOO_LARGE => "too-large",
         "Full access revoked" => "access-off",
         "Interrupted start. Review again." => "interrupted",
         "Docker unavailable" | "Docker storage unavailable" => "docker",
@@ -47,6 +50,7 @@ fn every_kept_status_has_a_code() {
     assert_eq!(code("healthy"), "running");
     assert_eq!(code("running · readiness unknown"), "running");
     assert_eq!(code("loading images"), "downloading");
+    assert_eq!(code(TOO_LARGE), "too-large");
     assert_eq!(state("healthy", true)["code"], "stopping");
     let exited = super::runtime::format_exit_error("web", &json!({"Running":false,"ExitCode":100}));
     assert_eq!(

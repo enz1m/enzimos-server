@@ -660,6 +660,12 @@ async fn main() -> ExitCode {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             }
         });
+        tokio::spawn(async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                let _ = tokio::task::spawn_blocking(apps::custom::watch_sizes).await;
+            }
+        });
         tokio::spawn(async move {
             loop {
                 let _ = tokio::task::spawn_blocking(apps::custom::supervise).await;

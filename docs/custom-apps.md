@@ -34,6 +34,10 @@ change the last argument to /www for a persistent document root.
 - Container files and Docker images are on the pool of the first installed
   app, never on the system disk. The data limit excludes them, historical
   snapshots and shared folders. Leave room on the pool for them.
+- An app that writes more than 10 GiB inside its container is stopped and
+  stays stopped. On a pool that is 95% full, so is an app that holds more
+  there than what is left on the pool. Its folders are kept. The size is
+  checked every few minutes, and only after something was written.
 - Use the secret control before review. Verify every recipient and publisher.
   Approval pins the selected image, including its defaults. The service can
   send data to its peers, the host, LAN and internet as routing permits.
