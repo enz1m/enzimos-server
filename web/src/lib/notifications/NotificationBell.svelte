@@ -277,6 +277,7 @@
     position: relative;
     display: inline-flex;
     align-items: center;
+    margin-inline-end: var(--enz-space-5);
   }
   .bell-btn {
     position: relative;
@@ -301,8 +302,8 @@
   }
   .badge {
     position: absolute;
-    top: 2px;
-    right: 1px;
+    top: -1px;
+    inset-inline-start: 17px;
     min-width: 16px;
     height: 16px;
     padding: 0 4px;
