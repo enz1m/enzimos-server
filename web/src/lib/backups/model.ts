@@ -194,7 +194,6 @@ export type SmartFolderSnapshots = {
   folder: Folder;
   share: string;
   label: string;
-  busy: boolean;
   accessible: boolean;
 };
 

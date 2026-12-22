@@ -806,7 +806,8 @@ impl Store {
             .ok_or_else(|| invalid("missing growth target area"))?;
         require(
             job.operation == SmartOperation::SmartPoolGrow
-                && !job.layout.active_writer_home_ids().is_empty()
+                && (!job.layout.active_writer_home_ids().is_empty()
+                    || super::pool_checking(&job.pool))
                 && !super::activation::degraded(&job.layout)
                 && self.pending_job(&job.pool)?.as_ref() == Some(&job),
             "not a live writer growth job",
@@ -820,7 +821,7 @@ impl Store {
         self.drive_mounted(job)
     }
 
-    fn drive_mounted(&mut self, j: Job) -> Result<()> {
+    pub(super) fn drive_mounted(&mut self, j: Job) -> Result<()> {
         let pool = j.pool.as_str();
         let history = self.history(pool)?;
         let mut fingerprints = std::collections::BTreeMap::new();
@@ -1036,7 +1037,9 @@ pub(super) mod fixture {
     #[test]
     fn expected_member_lvs_includes_spanned_parity_extra_tiers() {
         use super::super::policy::{DiskScope, LayoutPolicy, MediaFilter, Recipe};
-        use super::super::records::{ParityMember, ParitySet, ParitySetState, ParityTier, TierKind};
+        use super::super::records::{
+            ParityMember, ParitySet, ParitySetState, ParityTier, TierKind,
+        };
         let pm = |guid: &str| ParityMember {
             member_guid: guid.into(),
             lv_uuid: format!("lv-{guid}"),

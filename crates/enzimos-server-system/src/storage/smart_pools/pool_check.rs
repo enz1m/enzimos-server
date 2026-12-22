@@ -3,7 +3,7 @@
 use super::media::RecordDisk;
 use super::records::{ParitySetState, digest as hash, encode};
 use super::store::IntentMount;
-use super::{Layout, Result, Store, invalid, require};
+use super::{Layout, Result, Store, invalid, require, unavailable};
 use std::time::Duration;
 
 /// Giving up on a busy store wastes hours of checking and leaves parity
@@ -61,7 +61,9 @@ fn check_everything(mount: &IntentMount, pool: &str, review: &str) -> Result<Vec
     }
     let mut scrubbed = std::collections::BTreeSet::new();
     for area in &layout.areas {
-        let checked = super::activation::writable(pool, &layout)
+        // Homes grow while people save.
+        let checked = Store::open_wait(mount.clone(), STORE_WAIT)
+            .and_then(|s| super::activation::writable(pool, &*s.verified_layout(pool)?))
             .and_then(|()| super::linux::scrub(&super::activation::path(pool, &area.fs_uuid)));
         note(&mut problems, &layout, &area.fs_uuid, checked);
         scrubbed.insert(area.fs_uuid.clone());
@@ -80,9 +82,12 @@ fn check_everything(mount: &IntentMount, pool: &str, review: &str) -> Result<Vec
         .cloned()
         .ok_or_else(|| invalid("missing pool head"))?;
     let layout = s.verified_layout(pool)?;
-    s.schedule_scrub(&base, &layout, review)?;
+    let job = s.schedule_scrub(&base, &layout, review)?;
     s.scrubbed = scrubbed;
-    s.resume_linux(pool)?;
+    if let Err(e) = s.drive_mounted(job.clone()) {
+        s.defer_maintenance(&job)?;
+        return Err(e);
+    }
     Ok(layout
         .folders
         .iter()
@@ -116,6 +121,35 @@ fn check_fast_mirror(
     super::ssd_tier::check_fast_mirror(pool, mirror, &journal)
 }
 
+/// Closes the shares of one parity set before its check. Samba finishes the
+/// writes it already accepted, and they need the store.
+fn close_shares(mount: &IntentMount, id: &str, home_id: &str) -> Result<(Store, Box<Layout>)> {
+    for _ in 0..5 {
+        let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+        let layout = s.verified_layout(id)?;
+        let set = layout
+            .parity_sets
+            .iter()
+            .find(|ps| ps.home_id == home_id)
+            .ok_or_else(|| invalid("unknown parity set"))?;
+        let writers = super::writers::cohort::Cohort::lookup_home(id, &set.fs_uuid);
+        require(
+            !writers.as_ref().is_some_and(|c| c.hosts_workloads()),
+            "not checked, apps or VMs keep data here. Pause their storage, then check again",
+        )?;
+        let mut open = false;
+        for f in layout.folders.iter().filter(|f| f.area == set.fs_uuid) {
+            open |= super::readiness::published(&f.id)?;
+        }
+        if writers.is_none() || !open {
+            return Ok((s, layout));
+        }
+        drop(s);
+        super::readiness::stop_area_folders(id, &set.fs_uuid)?;
+    }
+    Err(unavailable("not checked, its shares did not close"))
+}
+
 /// Checks one parity set and lets saving resume. The caller holds the pool's
 /// lease. Returns md's mismatch count.
 pub(super) fn check_parity_set(
@@ -124,8 +158,7 @@ pub(super) fn check_parity_set(
     home_id: &str,
     digest: &str,
 ) -> Result<u64> {
-    let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
-    let layout = s.verified_layout(id)?;
+    let (mut s, layout) = close_shares(mount, id, home_id)?;
     let set = layout
         .parity_sets
         .iter()
@@ -138,17 +171,10 @@ pub(super) fn check_parity_set(
         super::linux::mounted(&super::parity::mount_path(id, home_id), &set.fs_uuid, 5)?,
         "not checked, this storage is offline",
     )?;
-    // Capture the post-retirement tip without disrupting sibling writers.
     if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &set.fs_uuid) {
         require(c.close_admission()?, "parity writer still executing")?;
-        super::readiness::stop_area_folders(id, &set.fs_uuid)?;
         c.retire(&mut s)?;
     }
-    let scrub_base = s
-        .history(id)?
-        .tip()
-        .cloned()
-        .ok_or_else(|| invalid("missing pool tip before parity scrub"))?;
     // Persist unresolved scrub marker BEFORE starting so any crash/interruption
     // retains the fence across restart until a verified clean scrub completes.
     let cache = layout
@@ -261,11 +287,16 @@ pub(super) fn check_parity_set(
         let st = Store::open_wait(mount.clone(), STORE_WAIT)?;
         // Re-check parity admission under Store BEFORE remounting rw!
         st.check_parity_admitted(id, home_id)?;
-        require(
-            st.history(id)?.tip() == Some(&scrub_base),
-            "pool revision changed during parity scrub; refusing rw return",
-        )?;
+        // Other homes keep changing. This one has to be exactly as it was.
         let cur_layout = st.verified_layout(id)?;
+        require(
+            cur_layout
+                .cache_attachments
+                .iter()
+                .find(|ca| ca.home_id == home_id)
+                == cache,
+            "parity set cache changed during scrub; refusing rw return",
+        )?;
         let cur_set = cur_layout
             .parity_sets
             .iter()

@@ -320,6 +320,8 @@ pub(in super::super) fn validate<T>(
 ) -> Result<T> {
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
+    // Asking for writes is no reason to give up a running check.
+    require(!s.running, "parity home is being checked")?;
     let result = (|| {
         require(
             s.admitted(j, pool, set),

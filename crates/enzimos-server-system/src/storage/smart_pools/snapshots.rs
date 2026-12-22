@@ -71,6 +71,10 @@ pub(super) fn apply(j: &Job, s: &Step) -> Result<()> {
     command("btrfs", &["filesystem", "sync", &src])?;
     Ok(())
 }
+/// Delete the snapshot of a job that never reached the records.
+pub(super) fn discard(j: &Job, area: &str, id: &str) -> Result<()> {
+    remove(&path(&j.pool, &j.layout, area, id)?)
+}
 pub(super) fn binding(j: &Job, s: &Step) -> Result<Snapshot> {
     let Step::Snapshot {
         target, created, ..
@@ -82,14 +86,11 @@ pub(super) fn binding(j: &Job, s: &Step) -> Result<Snapshot> {
     let (_, _, p) = source(j, s)?;
     let (subvolume_id, subvolume_uuid) =
         folders::identity(&p)?.ok_or_else(|| invalid("missing snapshot"))?;
-    let (manifest, bound) = manifest(&p)?;
     Ok(Snapshot {
         id: target.clone(),
         created: *created,
         subvolume_id,
         subvolume_uuid,
-        manifest,
-        bound,
     })
 }
 fn checked(pool: &str, layout: &Layout, f: &Folder, s: &Snapshot) -> Result<Option<String>> {
@@ -115,10 +116,8 @@ pub(super) fn purge(j: &Job, f: &Folder) -> Result<()> {
 pub(super) fn bound(pool: &str, layout: &Layout, f: &Folder, mut bytes: u64) -> Result<u64> {
     for s in &f.snapshots {
         let p = checked(pool, layout, f, s)?.ok_or_else(|| invalid("historical copy missing"))?;
-        let (hash, size) = manifest(&p)?;
-        require(hash == s.manifest, "historical manifest changed")?;
         bytes = bytes
-            .checked_add(size)
+            .checked_add(manifest(&p)?.1)
             .ok_or_else(|| invalid("history exceeds transfer limit"))?;
     }
     Ok(bytes)
@@ -148,6 +147,7 @@ pub(super) fn history(j: &Job, f: &Folder, target: &str, mode: Mode) -> Result<V
     let mut result = Vec::new();
     for s in &f.snapshots {
         let src = checked(&j.pool, &j.layout, f, s)?.ok_or_else(|| invalid("snapshot missing"))?;
+        let content = manifest(&src)?.0;
         let id = digest(format!("{}{}", j.id, s.id).as_bytes())[..32].to_owned();
         let temp = path(&j.pool, &j.layout, &f.area, &id)?;
         let dest = path(&j.pool, &j.layout, target, &id)?;
@@ -163,8 +163,7 @@ pub(super) fn history(j: &Job, f: &Folder, target: &str, mode: Mode) -> Result<V
         if clone.is_some() {
             immutable(&temp)?;
             require(
-                field(&temp, "Parent UUID")? == s.subvolume_uuid
-                    && manifest(&temp)?.0 == s.manifest,
+                field(&temp, "Parent UUID")? == s.subvolume_uuid && manifest(&temp)?.0 == content,
                 "source snapshot changed",
             )?;
         }
@@ -190,7 +189,7 @@ pub(super) fn history(j: &Job, f: &Folder, target: &str, mode: Mode) -> Result<V
                 super::records::guid(&received)
                     && (!matches!(mode, Mode::Send) || clone.is_some())
                     && expected.as_ref().is_none_or(|uuid| uuid == &received)
-                    && manifest(&dest)?.0 == s.manifest,
+                    && manifest(&dest)?.0 == content,
                 "history verification failed",
             )?;
             if matches!(mode, Mode::Abort) {

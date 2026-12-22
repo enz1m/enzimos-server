@@ -387,15 +387,12 @@ pub fn watch(mount: super::IntentMount) {
             tracing::warn!(name=%home.name,%e,"Smart workload withdrawal pending");
         }
     }
-    if active().is_empty() {
-        return;
-    }
-    // Avoid racing a maintenance transaction. Its own admission gate handles
-    // withdrawal, and the loss watcher runs independently of the Store lock.
-    let Ok(mut store) = Store::open(mount) else {
-        return;
-    };
     for home in active() {
+        // Avoid racing a maintenance transaction. Its own admission gate handles
+        // withdrawal, and the loss watcher runs independently of the Store lock.
+        let Ok(mut store) = Store::open(mount.clone()) else {
+            return;
+        };
         let result = (|| {
             require(home.verified(), "workload mount changed")?;
             let cohort = Cohort::lookup_home(&home.pool, &home.area)
@@ -526,7 +523,7 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
                     Some(c) => c,
                     None => {
                         use writers::budget::Preparation;
-                        require(!super::pool_busy(&pool), "pool is busy")?;
+                        require(!super::pool_held(&pool), "pool is busy")?;
                         writers::cohort::check_no_blocking_intent_jobs(&store, &pool)?;
                         let Preparation::Ready(head) =
                             store.prepare_writers(&head, &h.area, RESERVE, 0, &BTreeMap::new())?
@@ -641,7 +638,10 @@ fn attachment(mounts: &str, dir: &str) -> Result<bool> {
 /// workload home's own Docker root so withdrawal can unmount them before
 /// unmounting the workload bind mount.
 fn docker_overlay_mounts(mounts: &str, dir: &str) -> Vec<String> {
-    let Some(name) = dir.strip_prefix(POOL_ROOT).and_then(|s| s.strip_prefix('/')) else {
+    let Some(name) = dir
+        .strip_prefix(POOL_ROOT)
+        .and_then(|s| s.strip_prefix('/'))
+    else {
         return Vec::new();
     };
     if !is_alias(name) {

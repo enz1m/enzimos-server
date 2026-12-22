@@ -82,6 +82,8 @@ pub(super) struct Journal {
     mount: Option<IntentMount>,
     pub(super) review: bool,
     pub(super) rescue: bool,
+    // Released after the lock on `root`.
+    turn: Option<super::writers::priority::Turn<'static>>,
 }
 
 #[cfg(test)]
@@ -102,9 +104,7 @@ impl Journal {
     }
 
     pub(super) fn open_mode(mount: IntentMount, rescue: bool) -> Result<Self> {
-        let journal = Self::pin(mount, rescue)?;
-        lock_journal(&journal.root, std::time::Duration::ZERO)?;
-        Ok(journal)
+        Self::take(mount, rescue, std::time::Duration::from_secs(20))
     }
 
     /// Dispatch and shutdown can wait here before taking any gate or home
@@ -112,7 +112,7 @@ impl Journal {
     /// abort an in-progress client upload. Recheck the mount after waiting.
     pub(super) fn for_dispatch(mount: IntentMount) -> Result<Self> {
         let journal = Self::pin(mount, false)?;
-        lock_journal(&journal.root, std::time::Duration::from_secs(2))?;
+        lock_journal(&journal.root, std::time::Duration::from_secs(10))?;
         journal.check()?;
         Ok(journal)
     }
@@ -121,8 +121,14 @@ impl Journal {
     /// status queries (e.g. storage overview + smart-pool-status) do not fail
     /// with transient 409 conflicts.
     pub(super) fn open_wait(mount: IntentMount, budget: std::time::Duration) -> Result<Self> {
-        let journal = Self::pin(mount, false)?;
-        lock_journal(&journal.root, budget)?;
+        Self::take(mount, false, budget)
+    }
+
+    fn take(mount: IntentMount, rescue: bool, budget: std::time::Duration) -> Result<Self> {
+        let start = std::time::Instant::now();
+        let mut journal = Self::pin(mount, rescue)?;
+        journal.turn = Some(super::writers::priority::turn(budget)?);
+        lock_journal(&journal.root, budget.saturating_sub(start.elapsed()))?;
         journal.check()?;
         Ok(journal)
     }
@@ -142,6 +148,7 @@ impl Journal {
             mount: Some(mount),
             review: rescue,
             rescue,
+            turn: None,
         };
         journal.check()?;
         Ok(journal)
@@ -157,6 +164,7 @@ impl Journal {
             mount: None,
             review: false,
             rescue: false,
+            turn: None,
         }
     }
 
@@ -249,6 +257,7 @@ impl Journal {
             staging: Some(dir),
             review: false,
             rescue: false,
+            turn: None,
         };
         staged.mkdir("pools")?;
         staged.mkdir(&format!("pools/{pool}"))?;

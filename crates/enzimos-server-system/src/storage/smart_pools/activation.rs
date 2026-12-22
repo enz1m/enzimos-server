@@ -1223,8 +1223,11 @@ impl Store {
                 continue;
             }
             let verified = probe(pool, &layout, a)?;
+            // An open epoch without a running writer was not closed cleanly.
+            let live = super::writers::cohort::Cohort::lookup_home(pool, &a.fs_uuid)
+                .is_some_and(|c| c.admitting());
             let readonly = rescue
-                || layout.writer_epoch_for(&a.fs_uuid).is_some()
+                || (layout.writer_epoch_for(&a.fs_uuid).is_some() && !live)
                 || pool_degraded
                 || interrupted_device_change_areas.contains(&a.fs_uuid)
                 || !verified.status.writable;
@@ -2633,7 +2636,11 @@ pub fn resume_pending_fast_mirror_jobs(mount: super::IntentMount) -> bool {
                 has_remaining = true;
                 continue;
             };
-            if layout.fast_mirrors.iter().any(|f| f.home_id == fmjob.home_id) {
+            if layout
+                .fast_mirrors
+                .iter()
+                .any(|f| f.home_id == fmjob.home_id)
+            {
                 let _ = s
                     .journal
                     .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>);
@@ -2782,10 +2789,9 @@ pub fn resume_pending_fast_mirror_jobs(mount: super::IntentMount) -> bool {
                         &next,
                         &disks,
                     ) {
-                        let _ = s.journal.replace(
-                            &fmjob_path,
-                            &None::<super::ssd_tier::FastMirrorCreateJob>,
-                        );
+                        let _ = s
+                            .journal
+                            .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>);
                         super::store::set_cached_pool_pending_job(
                             &pool,
                             s.has_active_job(&pool).unwrap_or(false),
@@ -3174,14 +3180,9 @@ mod tests {
             decided: false,
         };
         initial.replace(&fmjob_path, &Some(&job)).unwrap();
-        let _lease = super::super::acquire_pool_lease(pool, "smart-fast-mirror-folder-create")
-            .unwrap();
-        assert!(
-            std::fs::File::open(dir.path())
-                .unwrap()
-                .try_lock()
-                .is_err()
-        );
+        let _lease =
+            super::super::acquire_pool_lease(pool, "smart-fast-mirror-folder-create").unwrap();
+        assert!(std::fs::File::open(dir.path()).unwrap().try_lock().is_err());
 
         let dir_path = dir.path().to_path_buf();
         let mut seen_phases = Vec::new();

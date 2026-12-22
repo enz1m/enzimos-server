@@ -2,7 +2,9 @@
 //! An owner-visible name is never used as a path below the area root.
 use super::jobs::{Job, Observation, Provider, Step};
 use super::linux::{command, mounted};
-use super::{Folder, Layout, RecordDisk, Result, Store, invalid, nonce, require, unavailable};
+use super::{
+    Folder, Layout, RecordDisk, Result, Revision, Store, invalid, nonce, require, unavailable,
+};
 use crate::storage::valid_name;
 use enzimos_server_protocol::SmartOperation::{self, *};
 use serde_json::Value;
@@ -89,6 +91,18 @@ pub(super) fn steps(
         layout,
         p["folder"].as_str().ok_or_else(|| invalid("no folder"))?,
     )?;
+    if op == SmartFolderSnapshot {
+        // A Btrfs snapshot is atomic, so the folder can stay in use.
+        return Ok((
+            op,
+            vec![Step::Snapshot {
+                area: f.area.clone(),
+                folder: f.id.clone(),
+                created: now,
+                target: nonce()?,
+            }],
+        ));
+    }
     let mut list = vec![
         Step::Fence {
             folder: f.id.clone(),
@@ -98,12 +112,6 @@ pub(super) fn steps(
         },
     ];
     list.push(match op {
-        SmartFolderSnapshot => Step::Snapshot {
-            area: f.area.clone(),
-            folder: f.id.clone(),
-            created: now,
-            target: nonce()?,
-        },
         SmartFolderDelete => Step::Retain {
             folder: f.id.clone(),
             until: Some(
@@ -325,7 +333,87 @@ pub(super) fn changed(j: &Job, new: Option<(u64, String)>) -> Result<Layout> {
     Ok(l)
 }
 
+/// Whether an interrupted job only added a subvolume that nothing uses yet.
+pub(super) fn additive(j: &Job) -> bool {
+    matches!(
+        j.steps.as_slice(),
+        [Step::CreateFolder { .. } | Step::Snapshot { .. }]
+    )
+}
+
 impl Store {
+    /// Remove what an ended additive job left behind, unless it is recorded.
+    pub(super) fn discard(&self, j: &Job) -> Result<()> {
+        let recorded = &self.verified_layout(&j.pool)?.folders;
+        match j.steps.as_slice() {
+            [Step::CreateFolder { area, folder, .. }] => {
+                require(
+                    recorded.iter().all(|f| &f.id != folder),
+                    "the folder is recorded",
+                )?;
+                super::conversion::remove(&location(j, area, folder, false)?)
+            }
+            [Step::Snapshot { area, target, .. }] => {
+                require(
+                    recorded
+                        .iter()
+                        .flat_map(|f| &f.snapshots)
+                        .all(|s| &s.id != target),
+                    "the snapshot is recorded",
+                )?;
+                super::snapshots::discard(j, area, target)
+            }
+            _ => Err(invalid("unexpected folder transition")),
+        }
+    }
+}
+
+impl Store {
+    /// Add a folder or snapshot while people and apps keep writing. The caller
+    /// holds Store, so no SMB write is in flight.
+    pub(super) fn drive_live_folder(&mut self, job: &Job) -> Result<()> {
+        let pool = &job.pool;
+        require(
+            additive(job) && self.pending_job(pool)?.as_ref() == Some(job),
+            "not a live folder job",
+        )?;
+        let done = self
+            .check_loss(pool)
+            .and_then(|()| self.drive_mounted(job.clone()));
+        if done.is_ok() || self.pending_job(pool)?.as_ref() != Some(job) {
+            return done;
+        }
+        if self.history(pool)?.preparing() {
+            self.assemble(pool, &[])?;
+        }
+        if self.history(pool)?.decided_job(job) {
+            return self.resume_linux(pool);
+        }
+        self.discard_job(job)?;
+        if let Err(e) = self.discard(job) {
+            tracing::warn!(%pool, %e, "unfinished subvolume left behind");
+        }
+        done
+    }
+
+    /// Tell live writers about a commit that kept their folders and epochs.
+    pub(super) fn advance_live(&self, base: &Revision) -> Result<()> {
+        use super::writers::cohort::Cohort;
+        let pool = &base.pool;
+        if Cohort::lookup_all(pool).is_empty() {
+            return Ok(());
+        }
+        let layout = self.verified_layout(pool)?;
+        let tip = self
+            .history(pool)?
+            .tip()
+            .cloned()
+            .ok_or_else(|| invalid("missing head"))?;
+        super::readiness::advance_writers(base, &tip, &layout)?;
+        Cohort::advance_pool_heads(pool, &tip);
+        Ok(())
+    }
+
     pub(super) fn run_folder(&mut self, j: &Job, provider: &mut impl Provider) -> Result<()> {
         let base = j
             .base

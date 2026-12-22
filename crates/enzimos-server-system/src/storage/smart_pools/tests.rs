@@ -926,8 +926,6 @@ fn snapshot_records_bind_unique_private_subvolumes_and_require_live_sources() {
         subvolume_id: 258,
         subvolume_uuid: member(4).data_guid,
         created: 42,
-        manifest: digest(b"history"),
-        bound: 1 << 20,
     };
     l.folders.push(Folder {
         id: folder.clone(),
@@ -946,25 +944,20 @@ fn snapshot_records_bind_unique_private_subvolumes_and_require_live_sources() {
     assert_eq!(op, SmartFolderSnapshot);
     assert!(matches!(
         steps.as_slice(),
-        [
-            jobs::Step::Fence { .. },
-            jobs::Step::UnmountFolder { .. },
-            jobs::Step::Snapshot { created: 50, .. }
-        ]
+        [jobs::Step::Snapshot { created: 50, .. }]
     ));
     l.validate(s.installation()).unwrap();
     let bytes = encode(&l).unwrap();
     assert_eq!(decode::<Layout>(&bytes).unwrap(), l);
     l.folders[0].retained_until = Some(100);
     assert!(folders::steps("smart-folder-snapshot", &l, &args, 51).is_err());
-    for corrupt in ["alias", "subvolume", "uuid", "digest", "count"] {
+    for corrupt in ["alias", "subvolume", "uuid", "count"] {
         let mut bad = l.clone();
         let f = &mut bad.folders[0];
         match corrupt {
             "alias" => f.snapshots[0].id = "../other".into(),
             "subvolume" => f.snapshots[0].subvolume_id = f.subvolume_id,
             "uuid" => f.snapshots[0].subvolume_uuid = f.subvolume_uuid.clone(),
-            "digest" => f.snapshots[0].manifest.clear(),
             _ => f.snapshots.resize(257, snap.clone()),
         }
         assert!(bad.validate(s.installation()).is_err(), "{corrupt}");
@@ -1141,6 +1134,29 @@ fn survivor_replay_keeps_only_reviewed_targets_and_repeats_barriers() {
         assert_eq!(provider.syncs, 2);
         assert_eq!(provider.done.len(), 1);
     }
+}
+
+#[test]
+fn a_folder_that_could_not_be_added_does_not_block_the_pool() {
+    let (dir, mut s, p, l, d, _) = setup();
+    let base = create(&mut s, &p, &l, &d).unwrap();
+    let steps = vec![jobs::Step::CreateFolder {
+        area: l.areas[0].fs_uuid.clone(),
+        folder: nonce().unwrap(),
+        name: "docs".into(),
+    }];
+    let j = s
+        .begin_job(&base, &l, SmartFolderCreate, &digest(b"approved"), steps)
+        .unwrap();
+    let mut provider = FakeProvider {
+        interrupt: true,
+        ..Default::default()
+    };
+    assert!(s.execute(&j, &mut provider).is_err());
+    s.discard_job(&j).unwrap();
+    drop(s);
+    let s = Store::fixture(dir.path(), false).unwrap();
+    assert!(s.pending_job(&p).unwrap().is_none());
 }
 
 #[test]

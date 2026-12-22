@@ -351,9 +351,18 @@ impl Operation {
         )?;
         // R6 & Row 5: single per-pool ownership fence & shared M-B1 job check before ANY mutation.
         require(
-            !super::pool_busy(id),
+            self.everyday() || !super::pool_checking(id),
+            "A check is running on this pool. Try again when it has finished.",
+        )?;
+        require(
+            !super::pool_held(id),
             "pool is owned by an active storage operation",
         )?;
+        if self.kind == "smart-folder-snapshot"
+            && let Some(f) = layout.folders.iter().find(|f| params["folder"] == f.id)
+        {
+            require(!awaits_check(s, id, &layout, &f.area), AWAITS_CHECK)?;
+        }
         require(
             super::parity::reshape::pending_job(&s.journal, id)?.is_none(),
             "resume the offline parity change before further mutations",
@@ -383,6 +392,13 @@ impl Operation {
                     || matches!(
                         self.kind,
                         "smart-folder-share"
+                            | "smart-folder-snapshot"
+                            | "smart-folder-create"
+                            | "smart-pool-area-create"
+                            | "smart-parity-set-create"
+                            | "smart-unsafe-folder-create"
+                            | "smart-parity-folder-create"
+                            | "smart-fast-mirror-folder-create"
                             | "smart-folder-device-change"
                             | "smart-pool-schedule-set"
                             | "smart-pool-audit"
@@ -391,8 +407,7 @@ impl Operation {
                             | "smart-cache-detach"
                             | "smart-fast-mirror-replace"
                             | "smart-parity-set-scrub"
-                            | "smart-parity-expand"
-                            | "smart-parity-evacuate"
+                            | "smart-pool-scrub"
                     ),
                 "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.",
             )?;
@@ -1618,7 +1633,7 @@ impl Operation {
 
     /// Refuse before anything is withdrawn when existing files don't allow
     /// the requested people.
-    fn check_people(pool: &str, layout: &super::Layout, params: &Value) -> Result<()> {
+    fn check_people(s: &Store, pool: &str, layout: &super::Layout, params: &Value) -> Result<()> {
         let (folder, accounts) = super::readiness::validate(layout, params)?;
         let home = layout
             .folders
@@ -1629,6 +1644,19 @@ impl Operation {
             .get("editors")
             .map(|v| serde_json::from_value(v.clone()).map_err(invalid))
             .transpose()?;
+        if awaits_check(s, pool, layout, &home.area) {
+            let had = |name: &str, edit: bool| {
+                home.grants
+                    .iter()
+                    .any(|g| g.name_at_grant == name && (!edit || g.edit == Some(true)))
+            };
+            // Only access that shrinks can be recorded while files are read-only.
+            require(
+                accounts.values().all(|name| had(name, false))
+                    && editors.iter().flatten().all(|name| had(name, true)),
+                AWAITS_CHECK,
+            )?;
+        }
         super::audit::check_people(pool, layout, home, &accounts, editors.as_ref())
     }
 
@@ -1700,14 +1728,14 @@ impl Operation {
                 c.unprepare_folder(folder);
                 if edit {
                     c.prepare_folder(&s, &changed)?;
-                } else if c.idle() {
+                } else if c.idle() && !super::pool_checking(id) {
                     super::readiness::stop_area_folders(id, &area)?;
                     c.retire(&mut s)?;
                 }
                 let (r, layout) = s.ready(id)?;
                 (*layout, r)
             }
-            None if edit => {
+            None if edit && !super::home_checking(id, &next, &area) => {
                 use super::writers::budget::{Charge, Load, Preparation};
                 let target = Load::default().target()?;
                 let Preparation::Ready(head) = s.prepare_writers(
@@ -1735,6 +1763,17 @@ impl Operation {
         change.shares.remove(folder);
         s.record_access_change(change)?;
         Ok(json!({"pool":id,"folder":folder,"readOnly":!edit}))
+    }
+
+    /// Changes people make while others use the pool.
+    fn everyday(&self) -> bool {
+        matches!(
+            self.kind,
+            "smart-folder-share"
+                | "smart-folder-snapshot"
+                | "smart-folder-create"
+                | "smart-pool-schedule-set"
+        )
     }
 
     fn perform(&self, plan: &Value, progress: &ProgressFn) -> Result<Value> {
@@ -1767,7 +1806,12 @@ impl Operation {
         }
         let params = &plan["params"];
         let id = pool(params)?;
-        require(self.review(&s, params)? == *plan, "reviewed plan changed")?;
+        let current = self.review(&s, params)?;
+        require(
+            current == *plan || (self.everyday() && same_folder(plan, &current)),
+            "reviewed plan changed",
+        )?;
+        let plan = &current;
         if self.kind == "smart-pool-job-control" {
             if matches!(
                 params["action"].as_str(),
@@ -1962,6 +2006,7 @@ impl Operation {
                     s.rollback_enrollment(id)?;
                     return Err(e);
                 }
+                s.advance_live(&base)?;
                 s.activate(id, false)?;
                 if let [super::jobs::Step::NewArea { area, .. }] = j.steps.as_slice() {
                     return Ok(json!({"pool":id, "area":area.fs_uuid}));
@@ -2325,7 +2370,7 @@ impl Operation {
                     s.settle_access_change(&prior)?;
                     return Err(invalid("pool changed, review the change again"));
                 }
-                Self::check_people(id, &layout, params)?;
+                Self::check_people(&s, id, &layout, params)?;
                 let mut change = super::access::AccessChange::capture(&s, id, &layout, &folder)?;
                 let _changing = super::access::Changing::begin(id)?;
                 let result = s.record_access_change(&change).and_then(|()| {
@@ -2417,7 +2462,7 @@ impl Operation {
                 // while holding per-pool RAII lease `_lease` (R6, #11).
                 let members_snapshot = layout.members.clone();
                 let mount_clone = self.mount.clone();
-                let wait_dur = std::time::Duration::from_secs(5);
+                let wait_dur = std::time::Duration::from_secs(20);
                 drop(s);
                 drop(priority);
 
@@ -2532,6 +2577,8 @@ impl Operation {
                     &disks,
                 )?;
                 // R1 failpoint: crash AFTER durable records commit and BEFORE clearing parity-create-job.
+                drop(disks);
+                s.advance_live(&base)?;
                 super::failpoint("parity-create-after-commit")?;
                 s.journal
                     .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)?;
@@ -2614,7 +2661,7 @@ impl Operation {
 
                 let layout_snapshot = layout.clone();
                 let mount_clone = self.mount.clone();
-                let wait_dur = std::time::Duration::from_secs(5);
+                let wait_dur = std::time::Duration::from_secs(20);
                 drop(s);
                 drop(priority);
 
@@ -2780,6 +2827,8 @@ impl Operation {
                     &next,
                     &disks,
                 )?;
+                drop(disks);
+                s.advance_live(&base)?;
                 super::failpoint("unsafe-folder-after-commit")?;
                 let _ = super::linux::mutate_pv(
                     &member,
@@ -2925,7 +2974,7 @@ impl Operation {
                 // and maintenance remain responsive while holding the pool lease.
                 let members_snapshot = layout.members.clone();
                 let mount_clone = self.mount.clone();
-                let wait_dur = std::time::Duration::from_secs(5);
+                let wait_dur = std::time::Duration::from_secs(20);
 
                 let prov_res: Result<super::ssd_tier::ProvisionedFastMirror> =
                     super::activation::run_unlocked_fast_mirror_provision(
@@ -2991,10 +3040,9 @@ impl Operation {
                 let live_h = s.history(id)?;
                 if live_h.tip() != Some(&base) {
                     if super::ssd_tier::teardown_aborted_fast_mirror(id, &fmjob, &layout).is_ok() {
-                        let _ = s.journal.replace(
-                            &fmjob_path,
-                            &None::<super::ssd_tier::FastMirrorCreateJob>,
-                        );
+                        let _ = s
+                            .journal
+                            .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>);
                         if let Ok(mut l) = s.admission_ledger() {
                             l.fast_mirrors.remove(&charge_key);
                             l.dedicated_homes.remove(&home_id);
@@ -3063,6 +3111,8 @@ impl Operation {
                         return Err(e);
                     }
                 };
+                drop(disks);
+                s.advance_live(&base)?;
                 fmjob.decided = true;
                 s.journal
                     .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>)?;
@@ -3934,6 +3984,8 @@ impl Operation {
                             return Err(e);
                         }
                     };
+                    drop(disks);
+                    s.advance_live(&base)?;
                     super::failpoint("parity-folder-after-commit")?;
                     s.journal
                         .replace(&pajob_path, &None::<super::parity::ParityAttachJob>)?;
@@ -4008,7 +4060,7 @@ impl Operation {
 
                 let members_snapshot = layout.members.clone();
                 let mount_clone = self.mount.clone();
-                let wait_dur = std::time::Duration::from_secs(5);
+                let wait_dur = std::time::Duration::from_secs(20);
                 drop(s);
                 drop(priority);
 
@@ -4141,6 +4193,8 @@ impl Operation {
                     &next,
                     &disks,
                 )?;
+                drop(disks);
+                s.advance_live(&base)?;
                 super::failpoint("parity-create-after-commit")?;
                 s.journal
                     .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)?;
@@ -4667,7 +4721,7 @@ impl Operation {
                 )?;
                 let base_tip = base.clone();
                 let members_snap = layout.members.clone();
-                let wait_dur = std::time::Duration::from_secs(5);
+                let wait_dur = std::time::Duration::from_secs(20);
                 // Drop Store + priority BEFORE synchronous block reads so unrelated operations are never blocked.
                 drop(s);
                 drop(priority);
@@ -4833,7 +4887,7 @@ impl Operation {
                     .find(|ca| ca.home_id == home_id);
                 let journal = super::journal::Journal::pin(self.mount.clone(), false)?;
                 let generation = super::parity::session::begin(&journal, id, &set)?;
-                let wait_dur = std::time::Duration::from_secs(5);
+                let wait_dur = std::time::Duration::from_secs(20);
                 let members_snap = layout.members.clone();
                 drop(s);
                 drop(priority);
@@ -5207,7 +5261,7 @@ impl Operation {
                 s.journal.replace(&djob_path, &Some(&djob))?;
 
                 // Drop Store lock during long btrfs add/balance/remove while holding `_lease` (#11, R6).
-                let wait_dur = std::time::Duration::from_secs(5);
+                let wait_dur = std::time::Duration::from_secs(20);
                 drop(s);
                 drop(priority);
 
@@ -5324,13 +5378,50 @@ impl Operation {
             kind if kind.starts_with("smart-folder-") => {
                 let (op, steps) =
                     super::folders::steps(kind, &layout, params, crate::storage::now())?;
-                s.begin_job(&base, &layout, op, &digest, steps)?;
+                let job = s.begin_job(&base, &layout, op, &digest, steps)?;
+                if super::folders::additive(&job)
+                    && (super::pool_checking(id)
+                        || !super::writers::cohort::Cohort::lookup_all(id).is_empty())
+                {
+                    s.drive_live_folder(&job)?;
+                    s.advance_live(&base)?;
+                    return Ok(json!({"pool":id}));
+                }
             }
             _ => return Err(invalid("unsupported Smart operation")),
         }
         s.resume_linux(id)?;
         Ok(json!({"pool":id}))
     }
+}
+
+/// Saving, snapshots and checks move a pool to new revisions all the time. The
+/// reviewed change still holds if its own folder and the homes are the same.
+fn same_folder(reviewed: &Value, current: &Value) -> bool {
+    let subject = |plan: &Value| -> Option<(Value, Vec<String>, Option<super::Folder>)> {
+        let layout: super::Layout = serde_json::from_value(plan["layout"].clone()).ok()?;
+        let mut folder = layout
+            .folders
+            .iter()
+            .find(|f| plan["params"]["folder"] == f.id)
+            .cloned();
+        if let Some(f) = &mut folder {
+            f.snapshots.clear();
+        }
+        let homes = layout.areas.into_iter().map(|a| a.fs_uuid).collect();
+        Some((plan["operation"].clone(), homes, folder))
+    };
+    reviewed["params"] == current["params"]
+        && subject(reviewed).is_some_and(|s| subject(current) == Some(s))
+}
+
+const AWAITS_CHECK: &str =
+    "This folder is read-only until its disk check has passed. Try again after that.";
+
+fn awaits_check(s: &Store, pool: &str, layout: &super::Layout, area: &str) -> bool {
+    layout.parity_sets.iter().any(|set| {
+        set.fs_uuid == area && super::parity::session::unresolved(&s.journal, pool, &set.home_id)
+    })
 }
 
 impl Store {
@@ -5368,7 +5459,7 @@ impl Provider for Operation {
         let plan = self.review(&s, params)?;
         if self.kind == "smart-folder-share" {
             let layout = serde_json::from_value(plan["layout"].clone()).map_err(invalid)?;
-            Self::check_people(pool(params)?, &layout, params)?;
+            Self::check_people(&s, pool(params)?, &layout, params)?;
         }
         Ok(plan)
     }
@@ -5888,38 +5979,36 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
             .iter()
             .filter(|f| f.retained_until.is_none())
             .map(|f| {
-                let grants: Vec<_> = f
-                    .grants
-                    .iter()
-                    .filter(|g| issued(&f.id, g))
-                    .collect();
-                let (layout_kind, preset, legs, parity_p, affected) = if let Some(fm) =
-                    l.fast_mirrors.iter().find(|fm| fm.fs_uuid == f.area)
-                {
-                    let missing = fm
-                        .ssd_side
-                        .iter()
-                        .chain(fm.hdd_side.iter())
-                        .any(|leg| !keep.contains(&leg));
-                    (Some("fastMirror"), None, fm.ssd_side.len() + fm.hdd_side.len(), None, missing)
-                } else if let Some(ps) = l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
-                    let missing = ps
-                        .members
-                        .iter()
-                        .any(|pm| !keep.contains(&&pm.member_guid));
-                    let p = match ps.policy.recipe {
-                        super::policy::Recipe::Parity { p } => Some(p),
-                        _ => Some(1),
+                let grants: Vec<_> = f.grants.iter().filter(|g| issued(&f.id, g)).collect();
+                let (layout_kind, preset, legs, parity_p, affected) =
+                    if let Some(fm) = l.fast_mirrors.iter().find(|fm| fm.fs_uuid == f.area) {
+                        let missing = fm
+                            .ssd_side
+                            .iter()
+                            .chain(fm.hdd_side.iter())
+                            .any(|leg| !keep.contains(&leg));
+                        (
+                            Some("fastMirror"),
+                            None,
+                            fm.ssd_side.len() + fm.hdd_side.len(),
+                            None,
+                            missing,
+                        )
+                    } else if let Some(ps) = l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
+                        let missing = ps.members.iter().any(|pm| !keep.contains(&&pm.member_guid));
+                        let p = match ps.policy.recipe {
+                            super::policy::Recipe::Parity { p } => Some(p),
+                            _ => Some(1),
+                        };
+                        (Some("parity"), None, ps.members.len(), p, missing)
+                    } else {
+                        let area = l.areas.iter().find(|a| a.fs_uuid == f.area);
+                        let preset = area.map(|a| a.preset);
+                        let legs = area.map_or(0, |a| a.legs.len());
+                        let missing =
+                            area.is_some_and(|a| a.legs.iter().any(|leg| !keep.contains(&leg)));
+                        (None, preset, legs, None, missing)
                     };
-                    (Some("parity"), None, ps.members.len(), p, missing)
-                } else {
-                    let area = l.areas.iter().find(|a| a.fs_uuid == f.area);
-                    let preset = area.map(|a| a.preset);
-                    let legs = area.map_or(0, |a| a.legs.len());
-                    let missing =
-                        area.is_some_and(|a| a.legs.iter().any(|leg| !keep.contains(&leg)));
-                    (None, preset, legs, None, missing)
-                };
                 json!({
                     "id": f.id,
                     "name": f.name,

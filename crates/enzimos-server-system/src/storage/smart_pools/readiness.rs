@@ -244,8 +244,12 @@ const HISTORY_ROOT: &str = "/run/enzimos-smart-history";
 // Smart exports prohibit following links. Bind only verified immutable subvolumes,
 // and drain SMB handles before unmounting them during withdrawal.
 fn publish_history(binding: &Binding) -> Result<()> {
+    detach_history(&binding.folder.id)?;
+    attach_history(binding)
+}
+
+fn attach_history(binding: &Binding) -> Result<()> {
     let folder = &binding.folder;
-    detach_history(&folder.id)?;
     if !binding.history_enabled() {
         return Ok(());
     }
@@ -262,6 +266,9 @@ fn publish_history(binding: &Binding) -> Result<()> {
     for (stamp, id) in super::super::shadow::timestamps(entries) {
         let path = history_root(home, folder, &id)?;
         let dest = format!("{dir}/{stamp}");
+        if super::super::mounted_at(&dest) {
+            continue;
+        }
         std::fs::create_dir_all(&dest).map_err(unavailable)?;
         command(
             "mount",
@@ -1168,86 +1175,100 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
     assert!(b.validate(&id).is_err());
 }
 
+/// Publish the shares each pool's recorded grants call for. Storage is let go
+/// between pools so that writes to one never wait for the others.
+pub fn refresh_shares(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Result<()> {
+    require(
+        enabled
+            .iter()
+            .all(|(uid, name)| valid_id(uid) && valid_name(name)),
+        "invalid enabled account",
+    )?;
+    let pools = Store::open(mount.clone())?.enrolled_pools()?;
+    let mut failure = None;
+    for pool in &pools {
+        if let Err(e) = Store::open(mount.clone())?.refresh_pool_shares(pool, enabled) {
+            failure = Some(e);
+        }
+    }
+    let _store = Store::open(mount)?;
+    let current = {
+        let _lock = runtime()?;
+        tracked()?
+    };
+    for id in current {
+        if !read(&id).is_ok_and(|b| pools.contains(&b.pool_id)) {
+            stop(&id)?;
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
 impl Store {
-    pub fn refresh_shares(&mut self, enabled: &BTreeMap<String, String>) -> Result<()> {
-        require(
-            enabled
-                .iter()
-                .all(|(uid, name)| valid_id(uid) && valid_name(name)),
-            "invalid enabled account",
-        )?;
+    fn refresh_pool_shares(
+        &mut self,
+        pool: &str,
+        enabled: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        if super::access::Changing::active(pool) {
+            return Ok(());
+        }
         let current = {
             let _lock = runtime()?;
             tracked()?
+                .into_iter()
+                .filter(|id| read(id).is_ok_and(|b| b.pool_id == pool))
+                .collect::<Vec<_>>()
         };
         let mut keep = BTreeSet::new();
-        let mut failure = None;
-        for pool in self.enrolled_pools()? {
-            if super::access::Changing::active(&pool) {
-                for id in &current {
-                    if read(id).is_ok_and(|b| b.pool_id == pool) {
-                        keep.insert(id.clone());
-                    }
-                }
-                continue;
-            }
-            let result = (|| -> Result<()> {
-                let layout = match self.reconcile(&pool)? {
-                    super::Assembly::Ready { layout, .. } => layout,
-                    super::Assembly::Fenced(_) => {
-                        let Some((revision, layout, moving)) = self.unmoved(&pool)? else {
-                            return Ok(());
-                        };
-                        if super::activation::degraded(&layout) {
-                            return Ok(());
-                        }
-                        for f in layout.folders.iter().filter(|f| {
-                            f.retained_until.is_none()
-                                && !f.grants.is_empty()
-                                && !moving.contains(&f.area)
-                        }) {
-                            match self.publish(&revision, &layout, &f.id, enabled) {
-                                Ok(()) => {
-                                    keep.insert(f.id.clone());
-                                }
-                                Err(e) => failure = Some(e),
-                            }
-                        }
-                        return Ok(());
-                    }
-                    _ => return Ok(()),
-                };
-                if super::activation::degraded(&layout) {
-                    return Ok(());
-                }
-                if let Err(e) = self.resume_access_change(&pool) {
-                    tracing::warn!(%pool, %e, "interrupted access change not settled");
-                }
-                let (revision, layout) = self.reopen_writers(&pool, enabled)?;
-                for f in &layout.folders {
-                    if f.retained_until.is_some() || f.grants.is_empty() {
-                        continue;
-                    }
-                    match self.publish(&revision, &layout, &f.id, enabled) {
-                        Ok(()) => {
-                            keep.insert(f.id.clone());
-                        }
-                        Err(e) => failure = Some(e),
-                    }
-                }
-                Ok(())
-            })();
-            if let Err(e) = result {
-                failure = Some(e);
-            }
-        }
-        for id in current.difference(&keep) {
+        let result = self.publish_pool(pool, enabled, &mut keep);
+        for id in current.iter().filter(|id| !keep.contains(*id)) {
             stop(id)?;
         }
-        if let Some(e) = failure {
-            return Err(e);
+        result
+    }
+
+    fn publish_pool(
+        &mut self,
+        pool: &str,
+        enabled: &BTreeMap<String, String>,
+        keep: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        let assembly = self.reconcile(pool)?;
+        let (unmoved, layout, moving) = match assembly {
+            super::Assembly::Ready { layout, .. } => (None, layout, BTreeSet::new()),
+            super::Assembly::Fenced(_) => {
+                let Some((revision, layout, moving)) = self.unmoved(pool)? else {
+                    return Ok(());
+                };
+                (Some(revision), Box::new(layout), moving)
+            }
+            _ => return Ok(()),
+        };
+        if super::activation::degraded(&layout) {
+            return Ok(());
         }
-        Ok(())
+        let (revision, layout) = if let Some(revision) = unmoved {
+            (revision, layout)
+        } else {
+            if let Err(e) = self.resume_access_change(pool) {
+                tracing::warn!(%pool, %e, "interrupted access change not settled");
+            }
+            self.reopen_writers(pool, enabled)?
+        };
+        let mut failure = None;
+        for f in &layout.folders {
+            if f.retained_until.is_some() || f.grants.is_empty() || moving.contains(&f.area) {
+                continue;
+            }
+            match self.publish(&revision, &layout, &f.id, enabled) {
+                Ok(()) => {
+                    keep.insert(f.id.clone());
+                }
+                Err(e) => failure = Some(e),
+            }
+        }
+        failure.map_or(Ok(()), Err)
     }
 }
 
@@ -1348,29 +1369,85 @@ fn is_writer_binding_for_pool(b: &Binding, pool_id: &str) -> bool {
 /// existing read-only share at an older pool generation can never interrupt an
 /// active writer on another home. Validates all editor bindings before writing any
 /// runtime file so a failure never leaves a partial replacement.
+/// The folder as recorded now. Live writers keep it only if nothing but its
+/// snapshots changed.
+fn current(binding: &Binding, layout: &Layout) -> Result<Folder> {
+    let recorded = layout
+        .folders
+        .iter()
+        .find(|f| f.id == binding.folder.id)
+        .ok_or_else(|| invalid("live folder is gone"))?;
+    let same = Folder {
+        snapshots: binding.folder.snapshots.clone(),
+        ..recorded.clone()
+    };
+    require(same == binding.folder, "live folder changed")?;
+    Ok(recorded.clone())
+}
+
+/// Set when a live share could not show its latest snapshots.
+static STALE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Record the revision each live writer now belongs to. The records already
+/// changed, so a share that cannot show a new snapshot yet keeps working.
+fn store_writers(bindings: Vec<(String, Binding, Folder)>, generation: u64) -> Result<()> {
+    let mut changed = false;
+    for (id, mut b, folder) in bindings {
+        changed |= b.folder.snapshots != folder.snapshots;
+        b.generation = generation;
+        b.folder = folder;
+        replace(&format!("{ROOT}/{id}.json"), &super::records::encode(&b)?)?;
+    }
+    if changed {
+        STALE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+/// Bring the snapshots shown in live shares up to date.
+pub(super) fn refresh_history() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !STALE.swap(false, Relaxed) {
+        return;
+    }
+    let refreshed = (|| {
+        super::failpoint("history")?;
+        {
+            let _lock = runtime()?;
+            for id in active()? {
+                attach_history(&read(&id)?)?;
+            }
+        }
+        rewrite_include()?;
+        command("smbcontrol", &["smbd", "reload-config"])
+    })();
+    if let Err(e) = refreshed {
+        STALE.store(true, Relaxed);
+        tracing::warn!(%e, "new snapshots not shown yet, trying again");
+    }
+}
+
 pub(super) fn advance_writers(old: &Revision, new: &Revision, layout: &Layout) -> Result<()> {
-    let _lock = runtime()?;
     require(
         old.pool == new.pool && new.parent.as_ref() == Some(&old.digest),
         "unrelated writer heads",
     )?;
-    let mut updates = Vec::new();
-    for id in active()? {
-        let mut b = read(&id)?;
-        if !is_writer_binding_for_pool(&b, &old.pool) {
-            continue;
+    {
+        let _lock = runtime()?;
+        let mut updates = Vec::new();
+        for id in active()? {
+            let b = read(&id)?;
+            if !is_writer_binding_for_pool(&b, &old.pool) {
+                continue;
+            }
+            b.verify(&id)?;
+            require(b.generation == old.generation, "live folder changed")?;
+            let folder = current(&b, layout)?;
+            updates.push((id, b, folder));
         }
-        b.verify(&id)?;
-        require(
-            b.generation == old.generation && layout.folders.contains(&b.folder),
-            "live folder changed during resize",
-        )?;
-        b.generation = new.generation;
-        updates.push((id, super::records::encode(&b)?));
+        store_writers(updates, new.generation)?;
     }
-    for (id, bytes) in updates {
-        replace(&format!("{ROOT}/{id}.json"), &bytes)?;
-    }
+    refresh_history();
     Ok(())
 }
 
@@ -1386,20 +1463,22 @@ pub(super) fn catch_up_writers(tip: &Revision, layout: &Layout) -> Result<()> {
         cohorts.iter().all(|c| c.recorded_in(layout)),
         "writer epoch changed",
     )?;
-    let _lock = runtime()?;
-    for id in active()? {
-        let mut b = read(&id)?;
-        if !is_writer_binding_for_pool(&b, &tip.pool) || b.generation == tip.generation {
-            continue;
+    {
+        let _lock = runtime()?;
+        let mut updates = Vec::new();
+        for id in active()? {
+            let b = read(&id)?;
+            if !is_writer_binding_for_pool(&b, &tip.pool) || b.generation == tip.generation {
+                continue;
+            }
+            b.verify(&id)?;
+            require(b.generation < tip.generation, "live folder changed")?;
+            let folder = current(&b, layout)?;
+            updates.push((id, b, folder));
         }
-        b.verify(&id)?;
-        require(
-            b.generation < tip.generation && layout.folders.contains(&b.folder),
-            "live folder changed",
-        )?;
-        b.generation = tip.generation;
-        replace(&format!("{ROOT}/{id}.json"), &super::records::encode(&b)?)?;
+        store_writers(updates, tip.generation)?;
     }
+    refresh_history();
     Cohort::advance_pool_heads(&tip.pool, tip);
     Ok(())
 }

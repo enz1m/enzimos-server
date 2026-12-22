@@ -104,6 +104,29 @@ pub(super) fn pool_busy(pool: &str) -> bool {
         .unwrap_or(true)
 }
 
+const CHECKS: [&str; 2] = ["smart-pool-scrub", "smart-parity-set-scrub"];
+
+/// A check reads a pool for hours. Saving, access changes, new folders and
+/// snapshots go on beside it. Changes to disks and homes wait for its end.
+pub(super) fn pool_checking(pool: &str) -> bool {
+    pool_owners()
+        .lock()
+        .is_ok_and(|map| matches!(map.get(pool), Some((owner, _)) if CHECKS.contains(&&**owner)))
+}
+
+/// Owned by an operation that nothing else may run beside.
+pub(super) fn pool_held(pool: &str) -> bool {
+    pool_busy(pool) && !pool_checking(pool)
+}
+
+/// This home is read-only until its check has finished.
+pub(super) fn home_checking(pool: &str, layout: &Layout, area: &str) -> bool {
+    layout.parity_sets.iter().any(|set| {
+        set.fs_uuid == area
+            && parity::session::paused(pool, &set.home_id) == Some(parity::session::Pause::Checking)
+    })
+}
+
 /// True when another thread holds this pool's lease; false for the lease holder itself
 /// so writer retirement (`Cohort::retire -> activate_at_start`) succeeds under its own lease.
 pub(super) fn pool_busy_for_others(pool: &str) -> bool {

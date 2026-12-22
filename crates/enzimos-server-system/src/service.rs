@@ -266,6 +266,9 @@ impl Worker {
                 let _guard = crate::apps::backup::CHANGE.lock().await;
                 provider.run(record.plan.clone(), progress).await
             };
+            if let Err(e) = &outcome {
+                tracing::warn!(id, operation = record.operation, %e, "operation failed");
+            }
             let finished = service
                 .store
                 .lock()
@@ -894,7 +897,7 @@ impl Service {
         let enabled = serde_json::from_str(&accounts)
             .map_err(|e| Error::Refused(format!("request-invalid: {e}")))?;
         tokio::task::spawn_blocking(move || {
-            crate::storage::smart_pools::Store::open(mount)?.refresh_shares(&enabled)
+            crate::storage::smart_pools::readiness::refresh_shares(mount, &enabled)
         })
         .await
         .map_err(|e| Error::Refused(format!("internal: {e}")))??;

@@ -139,6 +139,8 @@ enum Change {
     Schedule(u32, i64),
     Cancel(String),
     CancelAdd(String),
+    /// A folder or snapshot that could not be added is given up.
+    Discard(String),
     Survivors(String, Box<Revision>, Vec<String>),
     LostFast(String),
     Defer(String, i64),
@@ -167,7 +169,9 @@ impl Job {
     pub(super) fn recoverable(&self) -> bool {
         matches!(
             self.operation,
-            SmartOperation::SmartPoolGrow | SmartOperation::SmartFolderCreate
+            SmartOperation::SmartPoolGrow
+                | SmartOperation::SmartFolderCreate
+                | SmartOperation::SmartFolderSnapshot
         )
     }
     /// The areas a relocation changes. Empty for any other job.
@@ -424,6 +428,7 @@ impl Log {
             {
                 self.active = None
             }
+            Change::Discard(id) if id == j.id && super::folders::additive(j) => self.active = None,
             Change::Cancel(id) if id == j.id && self.cursor == 0 && !self.entered => {
                 self.active = None
             }
@@ -508,11 +513,7 @@ impl Store {
         steps: Vec<Step>,
     ) -> Result<Job> {
         require(
-            layout.writers_active.is_none()
-                || !matches!(
-                    operation,
-                    SmartOperation::SmartPoolScrub | SmartOperation::SmartFolderPurgeDeleted
-                ),
+            layout.writers_active.is_none() || operation != SmartOperation::SmartFolderPurgeDeleted,
             "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.",
         )?;
         self.journal.admit()?;
@@ -767,6 +768,13 @@ impl Store {
         Ok(())
     }
 
+    /// Give up an addition whose decision was never recorded, however far it
+    /// got. The caller removes what it left on disk.
+    pub(super) fn discard_job(&mut self, job: &Job) -> Result<()> {
+        let mut log = self.job_log(&job.pool)?;
+        self.record_job(&job.pool, &mut log, Change::Discard(job.id.clone()))
+    }
+
     pub(super) fn end_job(&mut self, job: &Job) -> Result<()> {
         let mut log = self.job_log(&job.pool)?;
         self.record_job(
@@ -924,6 +932,7 @@ impl Store {
     /// Returns the pools that are due for a check, and whether the other
     /// maintenance went through.
     pub fn maintenance(&mut self, now: i64) -> Result<(Vec<String>, Result<()>)> {
+        super::readiness::refresh_history();
         let mut due = Vec::new();
         let mut result = Ok(());
         for id in self.enrolled_pools()? {
@@ -959,14 +968,22 @@ impl Store {
             return Ok(false);
         }
         let layout = self.verified_layout(id)?;
-        if layout.writers_active.is_some() {
-            if log.due().is_some_and(|t| t <= now)
-                || layout
-                    .folders
-                    .iter()
-                    .any(|f| f.retained_until.is_some_and(|t| t <= now))
+        if layout.has_active_writers() {
+            // A check would keep editing from being restored after a restart.
+            let restored = !super::writers::cohort::Cohort::lookup_all(id).is_empty();
+            if restored && log.due().is_some_and(|t| t <= now) {
+                super::activation::writable(id, &layout)?;
+                return Ok(true);
+            }
+            if layout
+                .folders
+                .iter()
+                .any(|f| f.retained_until.is_some_and(|t| t <= now))
             {
-                tracing::warn!(pool = id, "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.");
+                tracing::warn!(
+                    pool = id,
+                    "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again."
+                );
             }
             return Ok(false);
         }

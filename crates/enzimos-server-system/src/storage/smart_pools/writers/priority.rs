@@ -2,14 +2,26 @@
 //! next idle interval before competing for Store. Never wait with Store,
 //! the queue, the admission gate or the loss interlock held.
 use super::super::{Result, require, unavailable};
+use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct State {
     dispatch: bool,
     policy: bool,
+    /// Anyone but the dispatcher who has Store, or waits for it.
+    holding: bool,
+    waiting: VecDeque<u64>,
+    last: u64,
+    /// A write waits, and how many others went ahead of it.
+    writer: bool,
+    passed: u32,
 }
+
+/// A long copy leaves Store to others between two writes, but frequent
+/// readers cannot hold up a write for longer than this many turns.
+const AHEAD: u32 = 2;
 
 #[derive(Default)]
 struct Priority {
@@ -63,21 +75,90 @@ impl Priority {
         })
     }
 
-    fn dispatch(&self) -> Result<Lease<'_>> {
-        let state = self
+    fn dispatch(&self, budget: Duration) -> Result<Lease<'_>> {
+        let mut state = self
             .state
             .lock()
             .map_err(|_| unavailable("policy gate unavailable"))?;
-        let mut state = self
+        state.writer = true;
+        state.passed = 0;
+        let (mut state, late) = self
             .changed
-            .wait_while(state, |s| s.policy || s.dispatch)
+            .wait_timeout_while(state, budget, |s| {
+                s.policy || s.dispatch || s.holding || (!s.waiting.is_empty() && s.passed < AHEAD)
+            })
             .map_err(|_| unavailable("policy gate unavailable"))?;
+        state.writer = false;
+        if late.timed_out() {
+            self.changed.notify_all();
+            return Err(unavailable("Smart storage is busy. Try again shortly."));
+        }
         state.dispatch = true;
         Ok(Lease {
             priority: self,
             policy: false,
         })
     }
+
+    fn turn(&self, budget: Duration) -> Result<Turn<'_>> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| unavailable("policy gate unavailable"))?;
+        state.last += 1;
+        let ticket = state.last;
+        state.waiting.push_back(ticket);
+        let (mut state, late) = self
+            .changed
+            .wait_timeout_while(state, budget, |s| {
+                s.dispatch
+                    || s.holding
+                    || s.waiting.front() != Some(&ticket)
+                    || (s.writer && !s.policy && s.passed >= AHEAD)
+            })
+            .map_err(|_| unavailable("policy gate unavailable"))?;
+        state.waiting.retain(|t| *t != ticket);
+        if late.timed_out() {
+            self.changed.notify_all();
+            return Err(unavailable("Smart storage is busy. Try again shortly."));
+        }
+        state.holding = true;
+        if state.writer {
+            state.passed += 1;
+        }
+        Ok(Turn {
+            priority: self,
+            since: Instant::now(),
+        })
+    }
+}
+
+/// Everyone but the dispatcher takes one before Store and keeps it as long.
+pub(in super::super) struct Turn<'a> {
+    priority: &'a Priority,
+    since: Instant,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let held = self.since.elapsed();
+        if held > Duration::from_secs(5) {
+            tracing::warn!(
+                seconds = held.as_secs(),
+                "Smart storage was kept from writers"
+            );
+        }
+        self.priority
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .holding = false;
+        self.priority.changed.notify_all();
+    }
+}
+
+pub(in super::super) fn turn(budget: Duration) -> Result<Turn<'static>> {
+    PRIORITY.turn(budget)
 }
 
 pub(in super::super) fn policy(kind: &str) -> Result<Option<Lease<'static>>> {
@@ -87,17 +168,40 @@ pub(in super::super) fn policy(kind: &str) -> Result<Option<Lease<'static>>> {
 }
 
 pub(super) fn dispatch() -> Result<Lease<'static>> {
-    PRIORITY.dispatch()
+    PRIORITY.dispatch(Duration::from_secs(15))
 }
 
 #[test]
 fn a_timed_out_change_does_not_strand_the_dispatcher() {
     let gate = Priority::default();
-    let turn = gate.dispatch().unwrap();
+    let turn = gate.dispatch(Duration::from_secs(5)).unwrap();
     assert!(gate.policy(Duration::ZERO).is_err());
     drop(turn);
     let change = gate.policy(Duration::ZERO).unwrap();
     assert!(gate.policy(Duration::ZERO).is_err());
     drop(change);
-    drop(gate.dispatch().unwrap());
+    drop(gate.dispatch(Duration::from_secs(5)).unwrap());
+}
+
+#[test]
+fn a_waiting_write_goes_ahead_of_constant_readers() {
+    let gate = Priority::default();
+    let first = gate.turn(Duration::ZERO).unwrap();
+    std::thread::scope(|s| {
+        let write = s.spawn(|| gate.dispatch(Duration::from_secs(5)).unwrap());
+        while !gate.state.lock().unwrap().writer {
+            std::thread::yield_now();
+        }
+        drop(first);
+        for _ in 0..AHEAD {
+            // The write may already have found a gap and been served.
+            let Ok(turn) = gate.turn(Duration::ZERO) else {
+                break;
+            };
+            drop(turn);
+        }
+        assert!(gate.turn(Duration::ZERO).is_err());
+        drop(write.join().unwrap());
+        assert!(gate.turn(Duration::ZERO).is_ok());
+    });
 }

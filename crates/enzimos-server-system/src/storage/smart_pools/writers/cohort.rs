@@ -196,7 +196,7 @@ impl Store {
     /// Store is already exclusive and no worker may run while opening.
     pub fn begin_writers(&mut self, base: &Revision, area: &str) -> Result<Arc<Cohort>> {
         require(
-            !super::super::pool_busy(&base.pool),
+            !super::super::pool_held(&base.pool),
             "pool is owned by an active storage operation",
         )?;
         // Blocker D: consult the central per-pool admission fence at writer admission.
@@ -291,6 +291,11 @@ impl Cohort {
         publish()?;
         gate.workload = Some(name.into());
         Ok(())
+    }
+    pub(in super::super) fn hosts_workloads(&self) -> bool {
+        self.gate
+            .lock()
+            .map_or(true, |gate| gate.workload.is_some())
     }
     pub fn lookup(pool: &str) -> Option<Arc<Self>> {
         let pools = POOLS.lock().ok()?;
@@ -828,6 +833,17 @@ struct Pending {
 }
 
 impl Pending {
+    /// No permit was sent, so the turn can be released immediately.
+    fn refuse(self) -> Result<()> {
+        let _ = self
+            .cohort
+            .gate
+            .lock()
+            .map_err(|_| unavailable("writer gate unavailable"))?
+            .finish(self.ticket, &self.cohort.epoch, || {});
+        self.client.refuse(Refusal::Busy)
+    }
+
     fn run(self, mount: IntentMount) -> Result<()> {
         let Self {
             cohort,
@@ -849,13 +865,12 @@ impl Pending {
         let (mut store, cost) = match prepared {
             Ok(v) => v,
             Err(e) => {
-                // No permit was sent. This turn can be released immediately.
-                let _ = cohort
-                    .gate
-                    .lock()
-                    .map_err(|_| unavailable("writer gate unavailable"))?
-                    .finish(ticket, &cohort.epoch, || {});
-                client.refuse(Refusal::Busy)?;
+                Self {
+                    cohort,
+                    ticket,
+                    client,
+                }
+                .refuse()?;
                 return Err(e);
             }
         };
@@ -905,15 +920,18 @@ pub fn start(mount: IntentMount) -> Result<()> {
         .spawn(move || {
             while ready.recv().is_ok() {
                 loop {
-                    let Ok(_turn) = super::priority::dispatch() else {
-                        return;
-                    };
+                    // A client must get an answer before it gives up on the server.
+                    let lease = super::priority::dispatch();
                     let next = match dispatch.lock() {
                         Ok(mut q) => q.take(),
                         Err(_) => return,
                     };
                     let Some(turn) = next else { break };
-                    if let Err(e) = turn.run(mount.clone()) {
+                    let served = match &lease {
+                        Ok(_) => turn.run(mount.clone()),
+                        Err(e) => turn.refuse().and(Err(e.clone())),
+                    };
+                    if let Err(e) = served {
                         tracing::warn!(%e,"Smart SMB turn failed");
                     }
                 }

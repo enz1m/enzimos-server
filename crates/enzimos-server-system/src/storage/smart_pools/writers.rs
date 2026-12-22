@@ -352,7 +352,7 @@ impl Store {
             let job = self.begin_job(base, l, SmartOperation::SmartPoolGrow, &digest, steps)?;
             (job, delta)
         };
-        if l.writers_active.is_some() {
+        if l.writers_active.is_some() || super::pool_checking(pool) {
             self.drive_writer_growth(job)?;
         } else {
             self.resume_linux(pool)?;
@@ -948,6 +948,11 @@ impl Store {
     /// At service start an open epoch is not a clean boot, even if the
     /// watcher never got to record the incident. Verify before remounting.
     pub fn activate_at_start(&mut self, pool: &str) -> Result<()> {
+        // Starting over would withdraw storage from under its owner.
+        require(
+            !super::pool_busy_for_others(pool),
+            "pool is owned by an active storage operation",
+        )?;
         let result = self.recover_writers(pool);
         if result.is_err() {
             activation::isolate_pool(pool)?;
@@ -979,6 +984,24 @@ impl Store {
             && !job.layout.active_writer_home_ids().is_empty()
         {
             self.replay_writer_growth(job, observed)?;
+        }
+        let mut unfinished = None;
+        if let Some(job) = self.pending_job(pool)? {
+            if job.operation == SmartOperation::SmartPoolAreaCreate {
+                // The new home has no writers yet.
+                self.resume_linux(pool)?;
+            } else if super::folders::additive(&job)
+                && !job.layout.active_writer_home_ids().is_empty()
+            {
+                if self.history(pool)?.decided_job(&job) {
+                    self.resume_linux(pool)?;
+                } else {
+                    // Its home has to be verified before anything can be
+                    // written there, so the change is dropped, not repeated.
+                    self.discard_job(&job)?;
+                    unfinished = Some(job);
+                }
+            }
         }
         if let super::Assembly::Ready { revision, layout } = self.reconcile(pool)?
             && !layout.active_writer_home_ids().is_empty()
@@ -1017,6 +1040,11 @@ impl Store {
                 }
             }
             self.activate(pool, false)?;
+        }
+        if let Some(job) = unfinished
+            && let Err(e) = self.discard(&job)
+        {
+            tracing::warn!(pool, %e, "unfinished subvolume left behind");
         }
         Ok(())
     }
@@ -1070,7 +1098,7 @@ impl Store {
         }
         let (revision, layout) = self.ready(pool)?;
         if !super::readiness::editing_available()
-            || super::pool_busy(pool)
+            || super::pool_held(pool)
             || activation::degraded(&layout)
             || (layout.has_active_writers() && cohort::Cohort::lookup_all(pool).is_empty())
         {
@@ -1084,7 +1112,7 @@ impl Store {
         };
         for (area, folders) in wanted {
             let key = (pool.to_owned(), area.clone());
-            if !due(&key) {
+            if super::home_checking(pool, &layout, &area) || !due(&key) {
                 continue;
             }
             let opened = self.reopen_home(pool, &area, &folders);

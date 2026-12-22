@@ -402,17 +402,7 @@ pub(super) fn get_cached_ledger() -> Option<super::ledger::AdmissionLedger> {
 impl Store {
     /// Bounded retry when reacquiring Store after unlocked long-running work (R6).
     pub(super) fn open_wait(mount: IntentMount, timeout: std::time::Duration) -> Result<Self> {
-        let start = std::time::Instant::now();
-        loop {
-            match Self::open(mount.clone()) {
-                Ok(s) => return Ok(s),
-                Err(e) if start.elapsed() < timeout => {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    let _ = e;
-                }
-                Err(e) => return Err(e),
-            }
-        }
+        Self::load(Journal::open_wait(mount, timeout)?)
     }
 }
 
@@ -454,7 +444,7 @@ impl Store {
     }
 
     pub(crate) fn review(mount: IntentMount) -> Result<Self> {
-        let mut journal = Journal::open_wait(mount, std::time::Duration::from_secs(3))?;
+        let mut journal = Journal::open_wait(mount, std::time::Duration::from_secs(20))?;
         journal.review = true;
         Self::load(journal)
     }

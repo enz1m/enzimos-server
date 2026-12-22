@@ -590,7 +590,7 @@
         <div class="smart-row">
           <span>{sf.label} ({sf.folder.snapshots} snapshots)</span>
           <Button
-            disabled={sf.busy || sf.folder.snapshots >= 256}
+            disabled={sf.folder.snapshots >= 256}
             onclick={() => {
               smartSnapTarget = sf;
               smartSnapConfirm = "";

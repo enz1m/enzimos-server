@@ -190,7 +190,6 @@
                   folder,
                   share,
                   label: `${p.inventory?.name ?? p.pool} / ${folder.name}`,
-                  busy: !!p.inventory?.writersActive,
                   accessible: grants.some((s) => s.name === share),
                 };
               }),

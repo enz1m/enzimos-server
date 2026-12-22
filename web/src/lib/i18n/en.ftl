@@ -2784,7 +2784,6 @@ workload-unavailable = No eligible home. Check pool health or add a FastMirror o
 workload-replication = Native snapshot replication requires ZFS at both ends. For Smart pools, use Storage → Backups with a writable remote mount, or back up to a ZFS dataset and replicate that dataset.
 workload-stop = Pause
 workload-stop-confirm = Stop VMs and apps using this home and disconnect its shares? If the Docker engine lives here, all containers will stop. Shut down workloads first to avoid losing unsaved changes.
-smart-history-busy = To take a snapshot, pause workloads under Apps or VMs and remove editor access on this pool. Existing versions remain available to authorized readers.
 
 workload-withdrawing = Withdrawing
 workload-drain-backup = Waiting for backup files to close. The server will retry automatically.
@@ -4293,7 +4292,7 @@ backups-restored = { $count ->
 backups-restored-renamed = That name was taken, so look for: { $names }
 plan-power-vms-restart = These virtual machines will stop (check autostart if they should start again): { $vms }
 plan-power-vms-shutdown = These virtual machines stop: { $vms }
-smart-writers-active-error = App or VM storage is currently writable on this pool. Pause app or VM storage on the Apps or Virtual Machines page first, then try again.
+smart-writers-active-error = This pool is in use. Pause its apps and VMs and make its shared folders read-only, then try again.
 smart-open-apps-storage = Open Apps storage
 smart-open-vms-storage = Open Virtual Machines storage
 ui-smart-pool-queued = Queued…

@@ -229,8 +229,6 @@ pub struct Snapshot {
     pub subvolume_id: u64,
     pub subvolume_uuid: String,
     pub created: i64,
-    pub manifest: String,
-    pub bound: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -641,9 +639,7 @@ impl Layout {
                         && subvols.insert((&f.area, snap.subvolume_id))
                         && guid(&snap.subvolume_uuid)
                         && sub_ids.insert(&snap.subvolume_uuid)
-                        && snap.created > 0
-                        && hash(&snap.manifest)
-                        && snap.bound > 0,
+                        && snap.created > 0,
                     "invalid snapshot binding",
                 )?;
             }
