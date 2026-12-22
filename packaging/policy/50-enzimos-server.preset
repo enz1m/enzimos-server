@@ -45,3 +45,6 @@ disable wsdd.service
 # The server uses NetworkManager; networkd would wait for links it never manages.
 disable systemd-networkd.service
 disable systemd-networkd-wait-online.service
+
+# Local AI starts on demand when the inference package is installed.
+enable enzimos-server-ai-proxy.socket

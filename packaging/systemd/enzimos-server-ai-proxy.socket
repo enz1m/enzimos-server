@@ -1,6 +1,7 @@
 [Unit]
 Description=enzimOS Server AI socket for the dashboard API
 Documentation=https://github.com/enz1m/enzimos-server
+ConditionPathExists=/usr/bin/enzimos-inference
 
 [Socket]
 # The inference service keeps its own socket private to its account; the
