@@ -605,7 +605,7 @@ fn start(r: &mut Record, key: &str) -> Result<bool> {
         // Leave the durable in-flight ID on any ambiguous reply.
         engine(&["start", &id])?;
         let state = &inspect(&id)?["State"];
-        if state["Running"] != true {
+        if state["Running"] != true && !waits_for_others(r, key) {
             return Err(format_exit_error(key, state));
         }
         started = true;
@@ -616,6 +616,20 @@ fn start(r: &mut Record, key: &str) -> Result<bool> {
         Ok(())
     })?;
     Ok(started)
+}
+/// Such a service often leaves until the other one answers.
+fn waits_for_others(r: &Record, key: &str) -> bool {
+    !r.plan.stack.services[key].depends_on.is_empty()
+}
+/// The first service that ended with an error.
+fn failed(r: &Record) -> Result<Option<(String, Value)>> {
+    for (name, (id, _)) in &r.containers {
+        let state = inspect(id)?["State"].take();
+        if state["Running"] != true && state["ExitCode"] != 0 {
+            return Ok(Some((name.clone(), state)));
+        }
+    }
+    Ok(None)
 }
 pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
     admit(&lock()?, r)?;
@@ -710,14 +724,20 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
     if started {
         // Many images start, find a problem and leave. The next pass starts
         // the service again, so only say what happened.
-        std::thread::sleep(Duration::from_secs(4));
-        for (name, (id, _)) in &r.containers {
-            let state = &inspect(id)?["State"];
-            if state["Running"] != true && state["ExitCode"] != 0 {
-                r.status = format_exit_error(name, state);
-                r.last_logs = Some(capture_logs(r));
-                break;
+        let mut tries = 6;
+        let ended = loop {
+            std::thread::sleep(Duration::from_secs(4));
+            match failed(r)? {
+                Some((name, _)) if tries > 0 && waits_for_others(r, &name) => {
+                    tries -= 1;
+                    start(r, &name)?;
+                }
+                ended => break ended,
             }
+        };
+        if let Some((name, state)) = ended {
+            r.status = format_exit_error(&name, &state);
+            r.last_logs = Some(capture_logs(r));
         }
     }
     r.attempts = 0;
