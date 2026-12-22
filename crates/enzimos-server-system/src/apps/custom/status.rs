@@ -37,6 +37,15 @@ pub(super) mod refusal {
     pub const REVIEW_EXPIRED: &str = "Review expired or changed";
     pub const PLACE_CHANGED: &str = "Storage or LAN changed. Review again.";
     pub const STORAGE_CHANGED: &str = "Storage identity changed, review again";
+    /// Before the names.
+    pub const DATA_SNAPSHOTS: &str = "Delete the other snapshots of this app's data first: ";
+    pub const DATA_CHILDREN: &str = "Other storage is inside this app's data: ";
+    pub const DATA_USED: &str = "Another app uses a folder inside this app's data: ";
+    pub const DATA_HELD: &str = "Something still uses a snapshot of this app's data: ";
+    pub const DATA_BACKUP: &str = "Wait for the backup of this app to finish";
+    pub const DATA_COPIED: &str = "Retire replication of this app's data first";
+    pub const DATA_OPEN: &str = "A folder of this app's data is open";
+    pub const DATA_LEFT: &str = "The app data could not be deleted completely";
     pub const NEW_APP: &str =
         "Use a new installation for another pool, LAN address or lower trust tier";
     pub const BUSY: &str = "Another app change is in progress";
@@ -54,8 +63,16 @@ pub(super) mod refusal {
 /// put into words: a code, the part of the app and what it is about. `None`
 /// for text that has no code.
 fn reason(text: &str) -> Option<Value> {
-    if let Some(folders) = text.strip_prefix(super::storage::RETAINED) {
-        return Some(json!({"code":"data-exists","detail":folders}));
+    for (words, code) in [
+        (super::storage::RETAINED, "data-exists"),
+        (refusal::DATA_SNAPSHOTS, "data-snapshots"),
+        (refusal::DATA_CHILDREN, "data-children"),
+        (refusal::DATA_USED, "data-used"),
+        (refusal::DATA_HELD, "data-held"),
+    ] {
+        if let Some(names) = text.strip_prefix(words) {
+            return Some(json!({"code":code,"detail":names}));
+        }
     }
     if let Some(port) = text
         .strip_prefix(refusal::PORT_TAKEN.0)
@@ -112,6 +129,10 @@ fn reason(text: &str) -> Option<Value> {
         | refusal::STORAGE_CHANGED => "changed",
         refusal::NEW_APP => "new-app",
         refusal::BUSY => "busy",
+        refusal::DATA_BACKUP => "data-backup",
+        refusal::DATA_COPIED => "data-copied",
+        refusal::DATA_OPEN => "data-open",
+        refusal::DATA_LEFT => "data-left",
         refusal::POOL_UNKNOWN
         | refusal::POOL_NOT_MOUNTED
         | refusal::POOL_WRONG

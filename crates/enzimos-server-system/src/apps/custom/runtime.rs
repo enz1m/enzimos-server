@@ -177,12 +177,28 @@ pub(super) fn stop(r: &Record) -> Result<()> {
     }
     Ok(())
 }
+/// Refuses to delete the data of an app while something else depends on it.
+pub(super) fn check_delete(r: &Record, db: &State) -> Result<()> {
+    if r.plan.stack.full() {
+        return Err(
+            "Retain full-access data and remove it locally after checking its contents".into(),
+        );
+    }
+    let held = storage::Held::of(r);
+    if r.storage_id.is_empty() || storage::gone(&held)? {
+        return Ok(());
+    }
+    storage::check_unused(db, &r.plan.id, &r.plan.storage)?;
+    storage::own_snapshots(&held).map(drop)
+}
 pub(super) fn remove(r: &Record, db: &State, delete: bool) -> Result<()> {
     if let Some(net) = &r.network_id
         && !db
             .apps
             .values()
             .any(|other| other.plan.id != r.plan.id && other.network_id.as_ref() == Some(net))
+        // Removed already by an attempt that didn't finish.
+        && engine(&["network", "ls", "--no-trunc", "-q"])?.lines().any(|id| id == net)
     {
         lan::ensure(r.plan.parent.as_ref().ok_or("No parent")?, Some(net))?;
         engine(&["network", "rm", net])?;
@@ -199,13 +215,8 @@ pub(super) fn remove(r: &Record, db: &State, delete: bool) -> Result<()> {
         engine(&["network", "rm", id])?;
     }
     if delete && !r.storage_id.is_empty() {
-        storage::verify(&r.plan, &r.storage_id)?;
-        if r.plan.stack.full() {
-            return Err(
-                "Retain full-access data and remove it locally after checking its contents".into(),
-            );
-        }
-        storage::delete_data(&r.plan, &r.storage_id)?;
+        check_delete(r, db)?;
+        storage::delete_data(&storage::Held::of(r))?;
     }
     Ok(())
 }

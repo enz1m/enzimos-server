@@ -85,6 +85,9 @@ struct Record {
     containers: BTreeMap<String, (String, String)>,
     in_flight: Option<String>,
     snapshot: Option<String>,
+    /// Every snapshot taken before a change, noted before it is taken.
+    #[serde(default)]
+    snapshots: std::collections::BTreeSet<String>,
     attempts: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_logs: Option<String>,
@@ -430,7 +433,13 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
         .map_err(|_| "Cannot audit installation")?;
     drop(guard);
     let id = review.plan.id.clone();
+    let mut snapshot = None;
     if let Some(previous) = db.apps.get_mut(&id) {
+        if !previous.storage_id.is_empty() {
+            let name = storage::snapshot_name()?;
+            previous.snapshots.insert(name.clone());
+            snapshot = Some(name);
+        }
         previous.desired = false;
         previous.cleanup_pending = true;
         previous.status = "Stopping for replacement".into();
@@ -439,12 +448,10 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
     }
     let old = db.apps.get(&id);
     let storage_id = old.map(|r| r.storage_id.clone()).unwrap_or_default();
-    let snapshot = if let Some(old) = old.filter(|r| !r.storage_id.is_empty()) {
+    if let (Some(old), Some(name)) = (old, &snapshot) {
         storage::verify(&old.plan, &old.storage_id)?;
-        Some(storage::snapshot(&old.plan)?)
-    } else {
-        None
-    };
+        storage::snapshot(&old.plan, name)?;
+    }
     let prior_mounts = old
         .map(|r| storage::owned_data_mounts(&r.plan.stack))
         .unwrap_or_default();
@@ -469,6 +476,7 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
         containers: BTreeMap::new(),
         in_flight: None,
         snapshot,
+        snapshots: old.map(|r| r.snapshots.clone()).unwrap_or_default(),
         attempts: 0,
         last_logs: None,
     };
@@ -522,10 +530,18 @@ fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
         "custom-review" => review(req, actor, session),
         "custom-apply" => apply(req, actor, session),
         "custom-stop" | "custom-remove" => {
+            let id = &req.id;
+            let delete = req.action == "custom-remove" && req.delete_data;
+            if delete && super::backup::running(&format!("custom:{id}")) {
+                return Err(status::refusal::DATA_BACKUP.into());
+            }
             let _work = change_guard()?;
             let mut db = State::read()?;
-            checked_record(&db, &req)?;
-            let id = &req.id;
+            let current = checked_record(&db, &req)?;
+            if delete {
+                // Nothing stops when the data has to stay.
+                runtime::check_delete(current, &db)?;
+            }
             let stopping = db.apps.get_mut(id).unwrap();
             stopping.desired = false;
             stopping.status = "Stopping".into();
@@ -534,7 +550,7 @@ fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
             let old = &db.apps[id];
             runtime::stop(old)?;
             if req.action == "custom-remove" {
-                runtime::remove(old, &db, req.delete_data)?;
+                runtime::remove(old, &db, delete)?;
             }
             let g = lock()?;
             let mut db = State::read()?;

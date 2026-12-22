@@ -76,6 +76,15 @@ pub(crate) fn cancel_home(name: &str) -> bool {
         .is_some_and(|j| j.cancel_home(name))
 }
 
+/// Whether a backup or restore of `item` runs now.
+pub(crate) fn running(item: &str) -> bool {
+    ACTIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|j| j.item == item && !j.done.load(Relaxed))
+}
+
 impl Job {
     fn cancel_home(&self, name: &str) -> bool {
         if self.done.load(std::sync::atomic::Ordering::Acquire) || name.is_empty() {

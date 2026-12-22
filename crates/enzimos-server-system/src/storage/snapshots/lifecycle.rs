@@ -77,12 +77,19 @@ fn review(state: &StateFiles, d: &Durable, p: &Value) -> Result<Value, Refusal> 
     state.require_unlocked(ds)?;
     let kind = known_dataset(d, ds)?;
     let path = format!("{POOL_ROOT}/{ds}");
-    if !ordinary(ds) || !mounted_exactly_in(&d.pools, ds, &path) || d.backups.as_deref() == Some(ds)
+    let action = param_str(p, "action")?;
+    // An app's data goes with the app, but its snapshots can be in the way.
+    let of_app = action == "snapshot-delete"
+        && ds
+            .split_once('/')
+            .is_some_and(|(_, name)| name.starts_with("app-") && !name.contains('/'));
+    if !(ordinary(ds) || of_app)
+        || !mounted_exactly_in(&d.pools, ds, &path)
+        || d.backups.as_deref() == Some(ds)
     {
         return Err(invalid("Choose a mounted, non-system dataset"));
     }
     let zfs = kind == PoolKind::Zfs;
-    let action = param_str(p, "action")?;
     let mut result = json!({"action":action,"dataset":ds,"kind":kind,"identity":identity(kind,if zfs{ds}else{&path})?});
     if zfs && matches!(action, "delete" | "rollback" | "properties") {
         crate::replication::check_dataset_change(ds)?;
@@ -130,7 +137,13 @@ fn review(state: &StateFiles, d: &Durable, p: &Value) -> Result<Value, Refusal> 
         }
         "snapshot-delete" | "rollback" | "clone" => {
             let name = param_str(p, "snapshot")?;
+            // Taken before a custom app was changed, and longer than other names.
+            let of_change = of_app
+                && name
+                    .strip_prefix("custom-")
+                    .is_some_and(|id| id.bytes().all(|c| c.is_ascii_hexdigit()));
             if !(valid_name(name)
+                || of_change
                 || parse_auto(name).is_some()
                     && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
                 || name.starts_with("replica-")

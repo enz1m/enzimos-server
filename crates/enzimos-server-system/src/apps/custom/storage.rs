@@ -1,11 +1,11 @@
 use super::status::refusal;
-use super::{Plan, Result, State};
+use super::{Plan, Record, Result, State};
 use crate::apps::{Apps, boundary};
 use crate::storage::{self, POOL_ROOT, state::StateFiles};
 use enzimos_server_apps::custom::{Kind, Stack};
 use enzimos_server_protocol::PoolKind;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -114,22 +114,21 @@ pub(super) fn resolve(id: &str, stack: &Stack) -> Result<(Storage, Vec<File>)> {
 }
 
 pub(super) fn storage_id(plan: &Plan) -> Result<String> {
-    let root = &plan.storage.root;
-    match pool(&StateFiles::system(), &plan.stack.pool)?.0 {
-        PoolKind::Zfs => command(
-            "zfs",
-            &["get", "-Hp", "-o", "value", "guid", &plan.storage.dataset],
-        ),
-        PoolKind::Btrfs => command("btrfs", &["subvolume", "show", root])?
-            .lines()
-            .find_map(|line| {
-                line.trim()
-                    .strip_prefix("UUID:")
-                    .map(|v| v.trim().to_owned())
-            })
-            .ok_or("Subvolume identity unavailable".into()),
+    identity(&plan.stack.pool, &plan.storage)
+}
+fn identity(name: &str, data: &Storage) -> Result<String> {
+    let root = &data.root;
+    match pool(&StateFiles::system(), name)?.0 {
+        PoolKind::Zfs => command("zfs", &["get", "-Hp", "-o", "value", "guid", &data.dataset]),
+        PoolKind::Btrfs => subvolume(root, "UUID:")?.ok_or("Subvolume identity unavailable".into()),
         _ => Err("Unsupported pool".into()),
     }
+}
+fn subvolume(path: &str, field: &str) -> Result<Option<String>> {
+    Ok(command("btrfs", &["subvolume", "show", path])?
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(field))
+        .map(|value| value.trim().to_owned()))
 }
 fn quota(plan: &Plan, kind: PoolKind, create: bool) -> Result<()> {
     let data = &plan.storage;
@@ -191,9 +190,7 @@ pub(super) fn setup(plan: &Plan, existing: Option<&str>) -> Result<String> {
     Ok(current)
 }
 
-pub(super) fn owned_data_mounts(
-    stack: &Stack,
-) -> BTreeMap<String, std::collections::BTreeSet<String>> {
+pub(super) fn owned_data_mounts(stack: &Stack) -> BTreeMap<String, BTreeSet<String>> {
     let mut out = BTreeMap::new();
     for (key, s) in &stack.services {
         let folders = s
@@ -201,7 +198,7 @@ pub(super) fn owned_data_mounts(
             .iter()
             .filter(|m| m.kind == Kind::Data)
             .map(|m| m.source.clone())
-            .collect::<std::collections::BTreeSet<_>>();
+            .collect::<BTreeSet<_>>();
         if !folders.is_empty() {
             out.insert(key.clone(), folders);
         }
@@ -215,9 +212,9 @@ pub(super) const RETAINED: &str =
 pub(super) fn retained_reuses(
     root: &Path,
     proposed: &Stack,
-    current_mounts: &BTreeMap<String, std::collections::BTreeSet<String>>,
-) -> Result<std::collections::BTreeSet<String>> {
-    let mut reuses = std::collections::BTreeSet::new();
+    current_mounts: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<BTreeSet<String>> {
+    let mut reuses = BTreeSet::new();
     if !root.try_exists().map_err(|_| "App data root unreadable")? {
         return Ok(reuses);
     }
@@ -247,7 +244,7 @@ pub(super) fn retained_reuses(
 pub(super) fn prepare_folders(
     root_path: &Path,
     plan: &Plan,
-    current_mounts: &BTreeMap<String, std::collections::BTreeSet<String>>,
+    current_mounts: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<()> {
     let reuses = retained_reuses(root_path, &plan.stack, current_mounts)?;
     let missing = reuses
@@ -278,7 +275,7 @@ pub(super) fn prepare_folders(
 pub(super) fn prepare(
     plan: &Plan,
     id: &str,
-    current_mounts: &BTreeMap<String, std::collections::BTreeSet<String>>,
+    current_mounts: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<()> {
     let data = &plan.storage;
     let (kind, uuid) = pool(&StateFiles::system(), &plan.stack.pool)?;
@@ -352,11 +349,12 @@ pub(super) fn verify(plan: &Plan, id: &str) -> Result<Vec<File>> {
     Ok(pins)
 }
 
-pub(super) fn snapshot(plan: &Plan) -> Result<String> {
-    let name = format!(
-        "custom-{}",
-        crate::automation::scripts::id().map_err(|_| "Snapshot ID unavailable")?
-    );
+pub(super) fn snapshot_name() -> Result<String> {
+    crate::automation::scripts::id()
+        .map(|id| format!("custom-{id}"))
+        .map_err(|_| "Snapshot ID unavailable".into())
+}
+pub(super) fn snapshot(plan: &Plan, name: &str) -> Result<()> {
     match pool(&StateFiles::system(), &plan.stack.pool)?.0 {
         PoolKind::Zfs => {
             command(
@@ -381,10 +379,10 @@ pub(super) fn snapshot(plan: &Plan) -> Result<String> {
         }
         _ => return Err("Unsupported pool".into()),
     }
-    Ok(name)
+    Ok(())
 }
 pub(super) fn allocate(db: &State, id: &str, stack: &Stack) -> Result<BTreeMap<String, u32>> {
-    let mut used: std::collections::BTreeSet<u32> = db
+    let mut used: BTreeSet<u32> = db
         .apps
         .values()
         .flat_map(|x| x.plan.users.values().copied())
@@ -446,22 +444,229 @@ pub(super) fn share_access(plan: &Plan, key: &str, provision: bool) -> Result<()
     Ok(())
 }
 
-pub(super) fn delete_data(plan: &Plan, id: &str) -> Result<()> {
-    let _pins = verify(plan, id)?;
-    let data = &plan.storage;
-    let state = StateFiles::system();
-    match pool(&state, &plan.stack.pool)?.0 {
+/// What is needed to find an app's data again and to delete it.
+pub(super) struct Held<'a> {
+    pub pool: &'a str,
+    pub data: &'a Storage,
+    pub id: &'a str,
+    /// The snapshots the server took before changes of the app.
+    pub own: BTreeSet<String>,
+}
+impl<'a> Held<'a> {
+    pub(super) fn of(r: &'a Record) -> Self {
+        Self {
+            pool: &r.plan.stack.pool,
+            data: &r.plan.storage,
+            id: &r.storage_id,
+            own: r.snapshots.iter().chain(&r.snapshot).cloned().collect(),
+        }
+    }
+    pub(super) fn verify(&self) -> Result<()> {
+        let root = Path::new(&self.data.root);
+        if !storage::mounted_exactly(&StateFiles::system(), &self.data.dataset, &self.data.root)
+            || identity(self.pool, self.data)? != self.id
+        {
+            return Err(refusal::STORAGE_CHANGED.into());
+        }
+        boundary::directory(root).map_err(|e| e.1)?;
+        let mountinfo = std::fs::read_to_string("/proc/self/mountinfo")
+            .map_err(|_| "Mount table unavailable")?;
+        check_no_nested_mounts(root, &self.data.dataset, &mountinfo)
+    }
+}
+
+/// Refuses when another app was given a folder inside this data.
+pub(super) fn check_unused(db: &State, id: &str, data: &Storage) -> Result<()> {
+    let inside = |path: &String| {
+        let path = Path::new(path);
+        std::fs::canonicalize(path)
+            .as_deref()
+            .unwrap_or(path)
+            .starts_with(&data.root)
+    };
+    let names: Vec<_> = db
+        .apps
+        .values()
+        .filter(|r| r.plan.id != id && r.plan.storage.paths.values().flatten().any(inside))
+        .map(|r| r.plan.stack.name.as_str())
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    Err(format!("{}{}", refusal::DATA_USED, names.join(", ")))
+}
+
+/// Whether the data was deleted already, on the pool the app was installed on.
+pub(super) fn gone(held: &Held) -> Result<bool> {
+    let data = held.data;
+    let (kind, uuid) = pool(&StateFiles::system(), held.pool)?;
+    if uuid != data.pool_uuid {
+        return Err(refusal::POOL_CHANGED.into());
+    }
+    if kind == PoolKind::Zfs {
+        let list = command("zfs", &["list", "-H", "-o", "name", "-d", "1", held.pool])?;
+        return Ok(!list.lines().any(|name| name == data.dataset));
+    }
+    Path::new(&data.root)
+        .try_exists()
+        .map(|exists| !exists)
+        .map_err(|_| "App data root unreadable".into())
+}
+
+/// The snapshots to delete with a data set, from what `zfs list` says of it:
+/// name, holds and clones. Refuses when something the server didn't make for
+/// this app would go too.
+fn deletable(rows: &str, dataset: &str, own: &BTreeSet<String>) -> Result<Vec<String>> {
+    let (mut found, mut foreign, mut children, mut held) = (vec![], vec![], vec![], vec![]);
+    for row in rows.lines() {
+        let mut fields = row.split('\t');
+        let name = fields.next().unwrap_or_default();
+        let Some(snapshot) = name.strip_prefix(dataset).and_then(|n| n.strip_prefix('@')) else {
+            // Its bookmarks hold no data.
+            if name != dataset && !name.starts_with(&format!("{dataset}#")) {
+                children.push(name);
+            }
+            continue;
+        };
+        let (holds, clones) = (fields.next(), fields.next().unwrap_or_default());
+        if !own.contains(snapshot) {
+            foreign.push(snapshot);
+        } else if holds != Some("0") || !matches!(clones, "" | "-") {
+            held.push(snapshot);
+        } else {
+            found.push(snapshot.to_owned());
+        }
+    }
+    for (names, words) in [
+        (children, refusal::DATA_CHILDREN),
+        (foreign, refusal::DATA_SNAPSHOTS),
+        (held, refusal::DATA_HELD),
+    ] {
+        if !names.is_empty() {
+            return Err(format!("{words}{}", names.join(", ")));
+        }
+    }
+    Ok(found)
+}
+
+/// The snapshots the server took before changes of this app and still has.
+/// Refuses when anything else depends on the app's data.
+pub(super) fn own_snapshots(held: &Held) -> Result<Vec<String>> {
+    let data = held.data;
+    let kind = pool(&StateFiles::system(), held.pool)?.0;
+    if kind == PoolKind::Zfs && !storage::mounted_at(&data.root) {
+        // An attempt to delete it ended after the unmount.
+        command("zfs", &["mount", &data.dataset])?;
+    }
+    held.verify()?;
+    match kind {
         PoolKind::Zfs => {
-            command("zfs", &["destroy", &data.dataset])
-                .map_err(|_| "Data retained. Check for snapshots and child datasets first.")?;
+            crate::replication::check_dataset_change(&data.dataset)
+                .map_err(|_| refusal::DATA_COPIED)?;
+            let rows = command(
+                "zfs",
+                &[
+                    "list",
+                    "-Hpr",
+                    "-t",
+                    "all",
+                    "-o",
+                    "name,userrefs,clones",
+                    &data.dataset,
+                ],
+            )?;
+            deletable(&rows, &data.dataset, &held.own)
         }
         PoolKind::Btrfs => {
-            command("btrfs", &["subvolume", "delete", &data.root])?;
+            let nested = command("btrfs", &["subvolume", "list", "-o", &data.root])?;
+            if !nested.is_empty() {
+                let names: Vec<_> = nested
+                    .lines()
+                    .filter_map(|l| l.split_once(" path ").map(|(_, path)| path))
+                    .collect();
+                return Err(format!("{}{}", refusal::DATA_CHILDREN, names.join(", ")));
+            }
+            let folder = format!("{POOL_ROOT}/{}/.snapshots", held.pool);
+            let name = data.dataset.rsplit('/').next().unwrap_or_default();
+            let other = format!("{folder}/{name}");
+            match std::fs::read_dir(other).map(Iterator::collect::<std::io::Result<Vec<_>>>) {
+                Ok(Ok(rows)) if rows.is_empty() => {}
+                Ok(Ok(rows)) => {
+                    let names: Vec<_> = rows
+                        .iter()
+                        .map(|row| row.file_name().to_string_lossy().into_owned())
+                        .collect();
+                    return Err(format!("{}{}", refusal::DATA_SNAPSHOTS, names.join(", ")));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err("Snapshots unreadable".into()),
+            }
+            let mut found = vec![];
+            let rows = match std::fs::read_dir(&folder) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(found),
+                rows => rows.map_err(|_| "Snapshots unreadable")?,
+            };
+            for row in rows {
+                let row = row.map_err(|_| "Snapshots unreadable")?;
+                let Ok(name) = row.file_name().into_string() else {
+                    continue;
+                };
+                // Earlier versions noted only the newest one. No page shows
+                // these, so what the file system says of them has to do.
+                let unnoted = || -> Result<bool> {
+                    Ok(name.strip_prefix("custom-").is_some_and(|id| {
+                        id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit())
+                    }) && subvolume(&format!("{folder}/{name}"), "Parent UUID:")?.as_deref()
+                        == Some(held.id))
+                };
+                if held.own.contains(&name) || unnoted()? {
+                    found.push(name);
+                }
+            }
+            Ok(found)
         }
-        _ => return Err("Unsupported app storage".into()),
+        _ => Err("Unsupported app storage".into()),
     }
-    if Path::new(&data.root).try_exists().unwrap_or(true) {
-        return Err("App data removal is unconfirmed".into());
+}
+
+fn destroy(kind: PoolKind, held: &Held, snapshots: &[String]) -> Result<()> {
+    let data = held.data;
+    if kind == PoolKind::Zfs {
+        for name in snapshots {
+            command("zfs", &["destroy", &format!("{}@{name}", data.dataset)])?;
+        }
+        return command("zfs", &["destroy", &data.dataset]).map(drop);
+    }
+    for name in snapshots {
+        let path = format!("{POOL_ROOT}/{}/.snapshots/{name}", held.pool);
+        command("btrfs", &["subvolume", "delete", &path])?;
+    }
+    // On the disk before the app is forgotten, with the snapshots above.
+    let last = ["subvolume", "delete", "--commit-after", &data.root];
+    command("btrfs", &last).map(drop)
+}
+
+/// Deletes the data and the snapshots taken before changes. A second call
+/// finishes what the first one left.
+pub(super) fn delete_data(held: &Held) -> Result<()> {
+    let data = held.data;
+    let state = StateFiles::system();
+    if !gone(held)? {
+        let kind = pool(&state, held.pool)?.0;
+        let snapshots = own_snapshots(held)?;
+        // Fails while a folder is open somewhere, with nothing deleted yet.
+        if kind == PoolKind::Zfs {
+            command("zfs", &["unmount", &data.dataset]).map_err(|_| refusal::DATA_OPEN)?;
+        }
+        destroy(kind, held, &snapshots).map_err(|_| {
+            if kind == PoolKind::Zfs {
+                let _ = command("zfs", &["mount", &data.dataset]);
+            }
+            refusal::DATA_LEFT
+        })?;
+        if !gone(held)? {
+            return Err(refusal::DATA_LEFT.into());
+        }
     }
     state
         .update_durable(|s| {
@@ -477,6 +682,34 @@ pub(super) fn delete_data(plan: &Plan, id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_goes_only_with_snapshots_the_server_took_for_it() {
+        let own = BTreeSet::from(["custom-1".to_owned(), "custom-2".to_owned()]);
+        let plan = |rows: &[&str]| {
+            deletable(
+                &["tank/app\t-\t-", &rows.join("\n")].join("\n"),
+                "tank/app",
+                &own,
+            )
+        };
+        assert_eq!(
+            plan(&["tank/app@custom-1\t0\t", "tank/app@custom-2\t0"]).unwrap(),
+            ["custom-1", "custom-2"]
+        );
+        for (row, words) in [
+            ("tank/app@custom-3\t0\t", refusal::DATA_SNAPSHOTS),
+            ("tank/app@custom-1\t1\t", refusal::DATA_HELD),
+            ("tank/app@custom-1\t0\ttank/copy", refusal::DATA_HELD),
+            ("tank/app/inner\t-\t-", refusal::DATA_CHILDREN),
+        ] {
+            assert!(
+                plan(&["tank/app@custom-2\t0\t", row])
+                    .unwrap_err()
+                    .starts_with(words)
+            );
+        }
+    }
 
     #[test]
     fn data_root_rejects_nested_and_foreign_mounts_and_device_crossings() {
@@ -531,11 +764,7 @@ mod tests {
             }))
             .unwrap()
         };
-        let make_plan = |stack: Stack,
-                         uid: u32,
-                         svc: &str,
-                         confirmed: std::collections::BTreeSet<String>|
-         -> Plan {
+        let make_plan = |stack: Stack, uid: u32, svc: &str, confirmed: BTreeSet<String>| -> Plan {
             Plan {
                 policy: 1,
                 id: "c123".into(),
@@ -566,12 +795,7 @@ mod tests {
                 read_only: false,
             }],
         );
-        let rev1_plan = make_plan(
-            rev1_stack.clone(),
-            cur_uid,
-            "web",
-            std::collections::BTreeSet::new(),
-        );
+        let rev1_plan = make_plan(rev1_stack.clone(), cur_uid, "web", BTreeSet::new());
         let empty = BTreeMap::new();
         assert!(
             retained_reuses(root, &rev1_stack, &empty)
@@ -586,12 +810,7 @@ mod tests {
 
         // Revision 2: intervening replacement drops the `uploads` mount.
         let rev2_stack = make_stack("web", vec![]);
-        let rev2_plan = make_plan(
-            rev2_stack.clone(),
-            cur_uid,
-            "web",
-            std::collections::BTreeSet::new(),
-        );
+        let rev2_plan = make_plan(rev2_stack.clone(), cur_uid, "web", BTreeSet::new());
         let rev1_mounts = owned_data_mounts(&rev1_stack);
         assert!(
             retained_reuses(root, &rev2_stack, &rev1_mounts)
@@ -612,13 +831,13 @@ mod tests {
         );
         let rev2_mounts = owned_data_mounts(&rev2_stack);
         let reuses = retained_reuses(root, &rev3_stack, &rev2_mounts).unwrap();
-        assert_eq!(reuses, std::collections::BTreeSet::from(["uploads".into()]));
+        assert_eq!(reuses, BTreeSet::from(["uploads".into()]));
 
         let rev3_unconfirmed = make_plan(
             rev3_stack.clone(),
             cur_uid.saturating_add(1),
             "worker",
-            std::collections::BTreeSet::new(),
+            BTreeSet::new(),
         );
         let err = prepare_folders(root, &rev3_unconfirmed, &rev2_mounts).unwrap_err();
         assert!(err.contains("uploads") && err.contains("confirmation"));
@@ -638,7 +857,7 @@ mod tests {
             rev3_stack,
             cur_uid,
             "worker",
-            std::collections::BTreeSet::from(["uploads".into()]),
+            BTreeSet::from(["uploads".into()]),
         );
         prepare_folders(root, &rev3_confirmed, &rev2_mounts).unwrap();
         assert_eq!(std::fs::read(&sentinel).unwrap(), b"web-retained-data");
