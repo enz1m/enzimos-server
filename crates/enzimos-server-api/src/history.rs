@@ -179,6 +179,7 @@ async fn save_apps(state: &AppState) {
     if by_app.is_empty() {
         return;
     }
+    cap_app_ram_limits(&mut by_app, host_memory_bytes());
     let now = state.now();
     if let Err(e) = state
         .store
@@ -349,6 +350,31 @@ impl Collector {
         self.values.clear();
     }
 }
+fn host_memory_bytes() -> Option<f64> {
+    let text = fs::read_to_string("/proc/meminfo").ok()?;
+    let kb = text
+        .lines()
+        .find_map(|l| l.strip_prefix("MemTotal:"))?
+        .split_whitespace()
+        .next()?
+        .parse::<u64>()
+        .ok()?;
+    Some((kb as f64) * 1024.0)
+}
+
+fn cap_app_ram_limits(by_app: &mut BTreeMap<String, Values>, host_ram: Option<f64>) {
+    let Some(host_ram) = host_ram else {
+        return;
+    };
+    for values in by_app.values_mut() {
+        if let Some(limit) = values.get_mut("RAM capacity B")
+            && *limit > host_ram
+        {
+            *limit = host_ram;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,5 +457,30 @@ mod tests {
         let samples = v["samples"].as_array().unwrap();
         assert!(!samples.is_empty());
         assert_eq!(v["latest"]["RAM B"], 1_000_000_000.0);
+    }
+}
+
+#[cfg(test)]
+mod app_ram_limit_tests {
+    use super::*;
+
+    #[test]
+    fn app_ram_capacity_is_capped_at_host_memory() {
+        let host = 8.0 * 1024.0 * 1024.0 * 1024.0;
+        let mut by_app = BTreeMap::new();
+        by_app.insert(
+            "app:immich".into(),
+            BTreeMap::from([("RAM capacity B".into(), 27.0 * 1024.0 * 1024.0 * 1024.0)]),
+        );
+        by_app.insert(
+            "app:small".into(),
+            BTreeMap::from([("RAM capacity B".into(), 2.0 * 1024.0 * 1024.0 * 1024.0)]),
+        );
+        cap_app_ram_limits(&mut by_app, Some(host));
+        assert_eq!(by_app["app:immich"]["RAM capacity B"], host);
+        assert_eq!(
+            by_app["app:small"]["RAM capacity B"],
+            2.0 * 1024.0 * 1024.0 * 1024.0
+        );
     }
 }
