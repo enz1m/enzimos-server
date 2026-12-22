@@ -283,7 +283,7 @@
     let timer: ReturnType<typeof setTimeout>;
     let stopped = false;
     const poll = async () => {
-      await refresh(!!draft || !!pending || creating || replaceOpen || changeOpen || tab === "disks" || !!classicRebuild);
+      await refresh(true);
       if (!stopped) timer = setTimeout(poll, pending || smart?.activity || classicRebuild ? 2000 : 8000);
     };
     void poll();
