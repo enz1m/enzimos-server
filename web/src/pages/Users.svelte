@@ -312,7 +312,7 @@
                 </Badge>
               {/snippet}
             </Row>
-            <SharePassword name={selected.name} has={selected.sharePassword} self={false} {onchanged} />
+            <SharePassword name={selected.name} has={selected.sharePassword} self={false} showEmptySubtitle={false} {onchanged} />
           </div>
         </div>
       {/if}

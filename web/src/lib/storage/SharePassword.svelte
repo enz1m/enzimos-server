@@ -12,6 +12,7 @@
     has,
     self = false,
     explain = true,
+    showEmptySubtitle = true,
     onchanged,
     preview,
   }: {
@@ -20,6 +21,7 @@
     self?: boolean;
     /** Shows why share passwords are separate, under the row. */
     explain?: boolean;
+    showEmptySubtitle?: boolean;
     onchanged: () => void;
     /** Opens a dialog at once, for screenshots. */
     preview?: "generated" | "change" | "off";
@@ -83,7 +85,7 @@
   }
 </script>
 
-<Row icon="key-round" title={t("share-password")} subtitle={has ? t(self ? "share-password-set-self" : "share-password-set") : t(self ? "share-password-none-self" : "share-password-none")}>
+<Row icon="key-round" title={t("share-password")} subtitle={has ? t(self ? "share-password-set-self" : "share-password-set") : showEmptySubtitle ? t(self ? "share-password-none-self" : "share-password-none") : undefined}>
   {#snippet trailing()}
     {#if has}
       <Button disabled={busy} onclick={() => (turningOff = true)}>{t("share-password-turn-off")}</Button>
