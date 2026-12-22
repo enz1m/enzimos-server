@@ -432,7 +432,7 @@
   async function copyUrl(url: string) {
     try {
       await navigator.clipboard.writeText(url);
-      showToast("success", "Copied URL to clipboard");
+      showToast("success", t("copied"));
     } catch {
       showToast("info", url);
     }
@@ -637,7 +637,7 @@
     {#if spotlight}
       <div class="spotlight">
         <div class="spotlight-copy">
-          <span class="spotlight-eyebrow">Featured App</span>
+          <span class="spotlight-eyebrow">{t("apps-featured")}</span>
           <div class="spotlight-title">
             <AppTile id={spotlight.id} name={spotlight.name} hasIcon={spotlight.hasIcon} size={48} />
             <div>
@@ -654,7 +654,7 @@
           </div>
           <div class="spotlight-actions">
             <Button variant="primary" onclick={() => openApp(spotlight)}>
-              {installedIds.has(spotlight.id) ? t("apps-manage") : "View & Install"}
+              {installedIds.has(spotlight.id) ? t("apps-manage") : t("apps-view-install")}
             </Button>
           </div>
         </div>
@@ -729,12 +729,12 @@
     </div>
   {:else}
     <div class="split-workspace" class:mobile-detail={mobileDetailOpen}>
-      <aside class="master-pane" aria-label="Installed apps list">
+      <aside class="master-pane" aria-label={t("apps-installed-label")}>
         <div class="master-header">
           <div class="master-title-row">
             <div>
               <h1 class="workspace-title">{t("apps-title")}</h1>
-              <p class="workspace-sub">{apps.installed.length} installed</p>
+              <p class="workspace-sub">{t("apps-installed-count", { count: apps.installed.length })}</p>
             </div>
             <Button variant="primary" icon="sparkles" onclick={() => onnavigate?.("app-store")}>
               {t("apps-store")}
@@ -744,13 +744,13 @@
             <button type="button" class="link-pill" onclick={() => (subview = "backups")}>{t("app-backups")}</button>
             <button type="button" class="link-pill" onclick={() => (subview = "custom")}>{t("ops-custom")}</button>
           </div>
-          <SearchField bind:value={installedQuery} placeholder="Filter installed apps" />
-          <div class="filter-pills" role="group" aria-label="Filter installed apps by status">
+          <SearchField bind:value={installedQuery} placeholder={t("apps-filter")} />
+          <div class="filter-pills" role="group" aria-label={t("apps-filter-status")}>
             {#each [
-              { id: "all", label: `All (${liveCounts.all})` },
-              { id: "running", label: `Running (${liveCounts.running})` },
-              { id: "updates", label: `Updates (${liveCounts.updates})` },
-              { id: "issues", label: `Issues (${liveCounts.issues})` },
+              { id: "all", label: t("vms-filter-all", { count: liveCounts.all }) },
+              { id: "running", label: t("vms-filter-running", { count: liveCounts.running }) },
+              { id: "updates", label: t("apps-filter-updates", { count: liveCounts.updates }) },
+              { id: "issues", label: t("apps-filter-issues", { count: liveCounts.issues }) },
             ] as pill (pill.id)}
               <button
                 type="button"
@@ -814,13 +814,13 @@
             </div>
           {:else if filteredInstalled.length === 0}
             <div class="empty-rail">
-              <p class="meta">No installed apps match this filter.</p>
+              <p class="meta">{t("apps-filter-none")}</p>
             </div>
           {:else}
             <div
               class="app-list"
               role="listbox"
-              aria-label="Installed apps"
+              aria-label={t("apps-installed-label")}
               tabindex="-1"
               onkeydown={handleListKeydown}
             >
@@ -859,10 +859,10 @@
         </div>
       </aside>
 
-      <section class="detail-pane" aria-label="App details">
+      <section class="detail-pane" aria-label={t("apps-details-label")}>
         {#if selected}
           <div class="mobile-back">
-            <Button icon="chevron-left" onclick={() => (mobileDetailOpen = false)}>All apps</Button>
+            <Button icon="chevron-left" onclick={() => (mobileDetailOpen = false)}>{t("overview-apps-all")}</Button>
           </div>
 
           <WorkloadHomes pausedPool={selectedPool} onchange={(next) => (homes = next)} />
@@ -921,9 +921,9 @@
             </div>
           {/if}
 
-          <div class="tab-bar" role="tablist" aria-label="App inspector sections">
+          <div class="tab-bar" role="tablist" aria-label={t("apps-details-label")}>
             {#each [
-              { id: "overview", label: "Overview" },
+              { id: "overview", label: t("vm-tab-overview") },
               { id: "logs", label: t("apps-logs") },
               { id: "settings", label: t("apps-settings") },
               { id: "backups", label: t("app-backups") },
@@ -946,8 +946,8 @@
               <!-- Resource usage sparklines backed by B29 /api/v1/history -->
               <div class="inspector-section">
                 <div class="section-head">
-                  <h3>Resource usage</h3>
-                  <div class="window-pills" role="group" aria-label="History window">
+                  <h3>{t("apps-usage")}</h3>
+                  <div class="window-pills" role="group" aria-label={t("overview-range-label")}>
                     {#each ["24h", "7d", "30d"] as w (w)}
                       <button
                         type="button"
@@ -967,7 +967,7 @@
                   <div class="metrics-grid">
                     <div class="metric-card">
                       <div class="metric-top">
-                        <span class="metric-label"><Icon name="cpu" size={16} /> CPU</span>
+                        <span class="metric-label"><Icon name="cpu" size={16} /> {t("vm-stat-cpu")}</span>
                         <strong class="metric-value">
                           {selected.status === "stopped"
                             ? "—"
@@ -980,22 +980,22 @@
                       </div>
                       <div class="metric-spark">
                         {#if activeSeries && activeSeries.cpu.length > 1}
-                          <Sparkline values={activeSeries.cpu} max={Math.max(100, activeSeries.peakCpu ?? 100)} label="CPU history" />
+                          <Sparkline values={activeSeries.cpu} max={Math.max(100, activeSeries.peakCpu ?? 100)} label={t("apps-usage-history", { name: t("vm-stat-cpu") })} />
                         {:else}
-                          <span class="spark-empty">{historyLoading ? "Loading…" : "Collecting samples…"}</span>
+                          <span class="spark-empty">{historyLoading ? t("loading") : t("apps-usage-empty")}</span>
                         {/if}
                       </div>
                       <div class="metric-foot">
                         <span>{historyWindow}</span>
                         {#if activeSeries?.peakCpu !== null && activeSeries?.peakCpu !== undefined}
-                          <span>Peak {activeSeries.peakCpu.toFixed(1)}%</span>
+                          <span>{t("vm-stat-peak", { value: `${activeSeries.peakCpu.toFixed(1)}%` })}</span>
                         {/if}
                       </div>
                     </div>
 
                     <div class="metric-card">
                       <div class="metric-top">
-                        <span class="metric-label"><Icon name="memory-stick" size={16} /> Memory</span>
+                        <span class="metric-label"><Icon name="memory-stick" size={16} /> {t("overview-tab-memory")}</span>
                         <strong class="metric-value">
                           {selected.status === "stopped"
                             ? "—"
@@ -1011,23 +1011,23 @@
                           <Sparkline
                             values={activeSeries.ram}
                             max={Math.max(activeSeries.ramLimit ?? 0, activeSeries.peakRam ?? 1, 1)}
-                            label="Memory history"
+                            label={t("apps-usage-history", { name: t("overview-tab-memory") })}
                           />
                         {:else}
-                          <span class="spark-empty">{historyLoading ? "Loading…" : "Collecting samples…"}</span>
+                          <span class="spark-empty">{historyLoading ? t("loading") : t("apps-usage-empty")}</span>
                         {/if}
                       </div>
                       <div class="metric-foot">
-                        <span>{activeSeries?.ramLimit ? `Limit ${binaryBytes(activeSeries.ramLimit)}` : historyWindow}</span>
+                        <span>{activeSeries?.ramLimit ? t("apps-usage-limit", { size: binaryBytes(activeSeries.ramLimit) }) : historyWindow}</span>
                         {#if activeSeries?.peakRam !== null && activeSeries?.peakRam !== undefined}
-                          <span>Peak {binaryBytes(activeSeries.peakRam)}</span>
+                          <span>{t("vm-stat-peak", { value: binaryBytes(activeSeries.peakRam) })}</span>
                         {/if}
                       </div>
                     </div>
 
                     <div class="metric-card">
                       <div class="metric-top">
-                        <span class="metric-label"><Icon name="network" size={16} /> Network I/O</span>
+                        <span class="metric-label"><Icon name="network" size={16} /> {t("stat-network")}</span>
                         <strong class="metric-value">
                           {selected.status === "stopped"
                             ? "—"
@@ -1040,22 +1040,22 @@
                       </div>
                       <div class="metric-spark">
                         {#if activeSeries && activeSeries.net.length > 1}
-                          <Sparkline values={activeSeries.net} max={Math.max(activeSeries.peakNet ?? 1, 1)} label="Network I/O history" />
+                          <Sparkline values={activeSeries.net} max={Math.max(activeSeries.peakNet ?? 1, 1)} label={t("apps-usage-history", { name: t("stat-network") })} />
                         {:else}
-                          <span class="spark-empty">{historyLoading ? "Loading…" : "No network samples yet"}</span>
+                          <span class="spark-empty">{historyLoading ? t("loading") : t("apps-usage-empty")}</span>
                         {/if}
                       </div>
                       <div class="metric-foot">
-                        <span>RX + TX</span>
+                        <span>{t("apps-usage-network")}</span>
                         {#if activeSeries?.peakNet !== null && activeSeries?.peakNet !== undefined}
-                          <span>Peak {bytes(activeSeries.peakNet)}</span>
+                          <span>{t("vm-stat-peak", { value: bytes(activeSeries.peakNet) })}</span>
                         {/if}
                       </div>
                     </div>
 
                     <div class="metric-card">
                       <div class="metric-top">
-                        <span class="metric-label"><Icon name="hard-drive" size={16} /> Disk I/O</span>
+                        <span class="metric-label"><Icon name="hard-drive" size={16} /> {t("overview-tab-disk")}</span>
                         <strong class="metric-value">
                           {activeSeries?.latestDisk !== null && activeSeries?.latestDisk !== undefined
                             ? bytes(activeSeries.latestDisk)
@@ -1066,15 +1066,15 @@
                       </div>
                       <div class="metric-spark">
                         {#if activeSeries && activeSeries.disk.length > 1}
-                          <Sparkline values={activeSeries.disk} max={Math.max(activeSeries.peakDisk ?? 1, 1)} label="Disk I/O history" />
+                          <Sparkline values={activeSeries.disk} max={Math.max(activeSeries.peakDisk ?? 1, 1)} label={t("apps-usage-history", { name: t("overview-tab-disk") })} />
                         {:else}
-                          <span class="spark-empty">{historyLoading ? "Loading…" : "No disk samples yet"}</span>
+                          <span class="spark-empty">{historyLoading ? t("loading") : t("apps-usage-empty")}</span>
                         {/if}
                       </div>
                       <div class="metric-foot">
-                        <span>Read + Write</span>
+                        <span>{t("apps-usage-disk")}</span>
                         {#if activeSeries?.peakDisk !== null && activeSeries?.peakDisk !== undefined}
-                          <span>Peak {bytes(activeSeries.peakDisk)}</span>
+                          <span>{t("vm-stat-peak", { value: bytes(activeSeries.peakDisk) })}</span>
                         {/if}
                       </div>
                     </div>
@@ -1084,26 +1084,26 @@
 
               <!-- Web & Network -->
               <div class="inspector-section">
-                <h3>Web &amp; Ports</h3>
+                <h3>{t("apps-web-ports")}</h3>
                 <div class="kv-card">
                   {#if selected.webUrl}
                     <div class="kv-row">
-                      <span class="kv-key">Web UI</span>
+                      <span class="kv-key">{t("plan-app-web")}</span>
                       <span class="kv-val">
                         <a href={selected.webUrl} target="_blank" rel="noopener noreferrer">{selected.webUrl}</a>
-                        <button type="button" class="copy-btn" onclick={() => copyUrl(selected.webUrl!)}>Copy</button>
+                        <button type="button" class="copy-btn" onclick={() => copyUrl(selected.webUrl!)}>{t("copy")}</button>
                       </span>
                     </div>
                   {/if}
                   {#if selected.plainUrl}
                     <div class="kv-row">
-                      <span class="kv-key">Direct port</span>
+                      <span class="kv-key">{t("apps-direct-port")}</span>
                       <span class="kv-val mono">{selected.plainUrl}{selected.webPort && !selected.plainUrl.includes(`:${selected.webPort}`) ? ` (:${selected.webPort})` : ""}</span>
                     </div>
                   {/if}
                   {#if selected.lanAddress}
                     <div class="kv-row">
-                      <span class="kv-key">LAN address</span>
+                      <span class="kv-key">{t("apps-lan-address")}</span>
                       <span class="kv-val mono">{selected.lanAddress}</span>
                     </div>
                   {/if}
@@ -1113,10 +1113,10 @@
 
               <!-- Folders & Hardware -->
               <div class="inspector-section">
-                <h3>Folders &amp; Hardware</h3>
+                <h3>{t("apps-folders-hardware")}</h3>
                 <div class="kv-card">
                   <div class="kv-row">
-                    <span class="kv-key">App data</span>
+                    <span class="kv-key">{t("ui-custom-apps-app-data")}</span>
                     <span class="kv-val mono">{displayDataset(selected.dataset)}</span>
                   </div>
                   {#each selected.storage as [key, value] (key)}
@@ -1126,11 +1126,11 @@
                     </div>
                   {/each}
                   <div class="kv-row">
-                    <span class="kv-key">Hardware</span>
+                    <span class="kv-key">{t("vm-tab-hardware")}</span>
                     <span class="kv-val">
-                      {#if selected.gpu}<Badge tone="accent">GPU acceleration</Badge>{/if}
+                      {#if selected.gpu}<Badge tone="accent">{t("apps-gpu-used")}</Badge>{/if}
                       {#if selected.coral}<Badge tone="accent">Coral TPU</Badge>{/if}
-                      {#if !selected.gpu && !selected.coral}<span class="meta">Standard CPU container</span>{/if}
+                      {#if !selected.gpu && !selected.coral}<span class="meta">{t("apps-hardware-none")}</span>{/if}
                     </span>
                   </div>
                 </div>
@@ -1138,14 +1138,14 @@
             {:else if activeTab === "logs"}
               <div class="inspector-section">
                 <div class="section-head">
-                  <h3>Container logs</h3>
-                  <Button icon="refresh-cw" onclick={() => refreshLogs(selected.id)} disabled={logsLoading}>Refresh</Button>
+                  <h3>{t("apps-logs")}</h3>
+                  <Button icon="refresh-cw" onclick={() => refreshLogs(selected.id)} disabled={logsLoading}>{t("vm-logs-refresh")}</Button>
                 </div>
                 <pre class="logs" bind:this={logsBox}>{logsLoading && !logsText ? t("loading") : logsText}</pre>
               </div>
             {:else if activeTab === "settings"}
               <div class="inspector-section">
-                <h3>App configuration</h3>
+                <h3>{t("apps-settings")}</h3>
                 {#if configureError}
                   <p class="error" role="alert">{configureError}</p>
                 {:else if !configureDetails}
@@ -1270,7 +1270,7 @@
         {:else}
           <div class="empty-detail">
             <Icon name="package" size={32} />
-            <p class="empty-title">Select an installed app</p>
+            <p class="empty-title">{t("apps-none-selected")}</p>
             <p class="meta">{t("apps-choose-app-hint")}</p>
           </div>
         {/if}
