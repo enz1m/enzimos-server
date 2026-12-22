@@ -62,6 +62,12 @@ pub struct Service {
     pub pids: u16,
     pub cpus: u8,
     pub scratch_mib: u32,
+    /// Left out when on, so apps from before the setting keep their digest.
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+    pub read_only_system: bool,
+}
+fn yes() -> bool {
+    true
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -395,7 +401,7 @@ pub fn render(stack: &Stack, b: &Bound<'_>) -> Result<Value, String> {
         }
         let mut service = json!({
             "image":image.config,"pull_policy":"never","restart":"no","user":format!("{uid}:{uid}"),
-            "read_only":true,"tmpfs":[format!("/tmp:rw,nosuid,nodev,size={}m,mode=1777",s.scratch_mib)],
+            "read_only":s.read_only_system,"tmpfs":[format!("/tmp:rw,nosuid,nodev,size={}m,mode=1777",s.scratch_mib)],
             "mem_limit":format!("{}m",s.memory_mib),"pids_limit":s.pids,"cpus":s.cpus,
             "environment":env,"volumes":volumes,"logging":{"driver":"local","options":{"max-size":"10m","max-file":"3"}},
             "ports":s.ports.iter().map(|p|json!({"target":p.target,"published":p.published.to_string(),"host_ip":p.host_ip,"protocol":p.protocol})).collect::<Vec<_>>(),
@@ -519,12 +525,21 @@ mod tests {
         let web = &doc["services"]["web"];
         assert_eq!(web["restart"], "no");
         assert_eq!(web["read_only"], true);
+        assert!(!json!(plan).to_string().contains("readOnlySystem"));
         assert_eq!(web["cap_drop"], json!(["ALL"]));
         assert_eq!(web["environment"]["PASSWORD"], "$${EXAMPLE}");
         assert_eq!(web["pull_policy"], "never");
         assert_eq!(web["user"], "123456:123456");
         assert!(web.get("command").is_none());
         assert!(web.get("entrypoint").is_none());
+
+        let mut writable = plan.clone();
+        writable.services.get_mut("web").unwrap().read_only_system = false;
+        assert_eq!(
+            render(&writable, &b).unwrap()["services"]["web"]["read_only"],
+            false
+        );
+        assert_ne!(digest(&writable), digest(&plan));
 
         let mut cleared = plan.clone();
         cleared.services.get_mut("web").unwrap().command = Some(vec![]);

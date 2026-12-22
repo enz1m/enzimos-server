@@ -7,12 +7,14 @@ use super::{
 use crate::apps::Apps;
 
 use serde_json::Value;
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-pub(super) fn engine(args: &[&str]) -> Result<String> {
-    let out = Command::new("/usr/bin/timeout")
+fn docker(seconds: &str) -> Command {
+    let mut command = Command::new("/usr/bin/timeout");
+    command
         .env_clear()
         .env("PATH", "/usr/bin")
         .env("HOME", "/nonexistent")
@@ -20,14 +22,18 @@ pub(super) fn engine(args: &[&str]) -> Result<String> {
             "--foreground",
             "-k",
             "3",
-            "45",
+            seconds,
             "/usr/bin/docker",
             "--host=unix:///run/docker.sock",
             "--config=/run/enzimos-server-system/custom-client",
         ])
-        .args(args)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+pub(super) fn engine(args: &[&str]) -> Result<String> {
+    let out = docker("45")
+        .args(args)
         .output()
         .map_err(|_| "Docker unavailable")?;
     if !out.status.success() {
@@ -86,26 +92,40 @@ pub(super) fn check_running(r: &Record) -> Result<()> {
     Ok(())
 }
 
-/// Captures stdout/stderr and exit code from containers before `stop()` removes them.
-fn truncate_utf8(s: &mut String, max_bytes: usize) {
-    if s.len() <= max_bytes {
-        return;
+fn keep_end(s: &str, max_bytes: usize) -> &str {
+    let mut start = s.len().saturating_sub(max_bytes);
+    while !s.is_char_boundary(start) {
+        start += 1;
     }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s.truncate(end);
+    &s[start..]
 }
 
+/// The end of a saved log, short enough for the app's card.
+pub(super) fn last_lines(log: &str) -> String {
+    let lines: Vec<_> = log.trim_end().lines().collect();
+    keep_end(&lines[lines.len().saturating_sub(12)..].join("\n"), 2048).into()
+}
+
+/// Captures stdout/stderr and exit code from containers before `stop()` removes them.
+/// Services that ended come last, so the end of the text tells why.
 pub(super) fn capture_logs(r: &Record) -> String {
-    let mut out = String::new();
+    let mut sections = Vec::new();
     for (name, (id, _)) in &r.containers {
-        let exit_code = inspect(id)
-            .ok()
-            .and_then(|v| v["State"]["ExitCode"].as_i64());
+        let mut out = String::new();
+        let state = inspect(id).map(|v| v["State"].clone()).unwrap_or_default();
+        let exit_code = state["ExitCode"]
+            .as_i64()
+            .filter(|_| state["Running"] != true);
         let output = std::process::Command::new("timeout")
-            .args(["--kill-after=1s", "5s", "docker", "logs", "--tail", "200", id])
+            .args([
+                "--kill-after=1s",
+                "5s",
+                "docker",
+                "logs",
+                "--tail",
+                "200",
+                id,
+            ])
             .output()
             .ok();
         let mut body = String::new();
@@ -127,12 +147,11 @@ pub(super) fn capture_logs(r: &Record) -> String {
             out.push_str(body.trim_end());
             out.push('\n');
         }
-        if out.len() >= 64 * 1024 {
-            truncate_utf8(&mut out, 64 * 1024);
-            break;
-        }
+        sections.push((exit_code.is_some_and(|c| c != 0), out));
     }
-    out
+    sections.sort_by_key(|(failed, _)| *failed);
+    let all: String = sections.into_iter().map(|(_, text)| text).collect();
+    keep_end(&all, 64 * 1024).into()
 }
 
 pub(super) fn stop(r: &Record) -> Result<()> {
@@ -243,7 +262,7 @@ fn check_container(r: &Record, key: &str, v: &Value) -> Result<()> {
         || cfg["User"] != format!("{uid}:{uid}")
         || host["RestartPolicy"]["Name"] != "no"
         || host["Privileged"] != service.privileged
-        || host["ReadonlyRootfs"] != true
+        || host["ReadonlyRootfs"] != service.read_only_system
         || host["Memory"] != u64::from(service.memory_mib) * 1048576
         || host["PidsLimit"] != service.pids
         || host["NanoCpus"] != u64::from(service.cpus) * 1_000_000_000
@@ -359,6 +378,117 @@ fn check_container(r: &Record, key: &str, v: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Follows the image's links, as the engine does when it mounts a folder.
+fn real_path(links: &BTreeMap<PathBuf, PathBuf>, path: &Path) -> Option<PathBuf> {
+    let mut todo: Vec<_> = path
+        .components()
+        .rev()
+        .map(|c| c.as_os_str().to_owned())
+        .collect();
+    let mut real = PathBuf::new();
+    let mut hops = 0;
+    while let Some(part) = todo.pop() {
+        match Path::new(&part).components().next()? {
+            Component::RootDir => real.clear(),
+            Component::ParentDir => {
+                real.pop();
+            }
+            Component::Normal(name) => {
+                let next = real.join(name);
+                match links.get(&next) {
+                    Some(link) => {
+                        hops += 1;
+                        if hops > 40 {
+                            return None;
+                        }
+                        todo.extend(link.components().rev().map(|c| c.as_os_str().to_owned()));
+                    }
+                    None => real = next,
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(real)
+}
+
+/// Gives the app's user the folders in its own container. The image's folders
+/// belong to root, and the app keeps running without root or capabilities.
+/// Runs before the first start. Mounted folders are left alone: the engine
+/// would change them on the server.
+fn own_folders(id: &str, uid: u32, targets: &[&str]) -> Result<()> {
+    const FAILED: &str = "Cannot prepare the app's system files";
+    let mut export = docker("600")
+        .args(["export", id])
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| FAILED)?;
+    let mut archive = tar::Archive::new(export.stdout.take().ok_or(FAILED)?);
+    let mut links = BTreeMap::new();
+    let mut folders = Vec::new();
+    let read = (|| -> std::io::Result<()> {
+        for entry in archive.entries()? {
+            let entry = entry?;
+            let path: PathBuf = entry
+                .path()?
+                .components()
+                .filter(|c| matches!(c, Component::Normal(_)))
+                .collect();
+            match entry.header().entry_type() {
+                tar::EntryType::Directory if !path.as_os_str().is_empty() => {
+                    folders.push((path, entry.header().mode()?, entry.header().mtime()?));
+                }
+                tar::EntryType::Symlink => {
+                    if let Some(link) = entry.link_name()? {
+                        links.insert(path, link.into_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        std::io::copy(&mut archive.into_inner(), &mut std::io::sink())?;
+        Ok(())
+    })();
+    if read.is_err() {
+        let _ = export.kill();
+    }
+    if !export.wait().is_ok_and(|s| s.success()) || read.is_err() {
+        return Err(FAILED.into());
+    }
+    let mut skip: Vec<PathBuf> = ["proc", "sys", "dev", "tmp"].map(PathBuf::from).into();
+    for target in targets {
+        skip.push(real_path(&links, Path::new(target)).ok_or(FAILED)?);
+    }
+    let mut owned = tar::Builder::new(Vec::new());
+    for (path, mode, mtime) in folders {
+        if skip.iter().any(|s| path.starts_with(s)) {
+            continue;
+        }
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Directory);
+        header.set_mode(mode);
+        header.set_mtime(mtime);
+        header.set_uid(uid.into());
+        header.set_gid(uid.into());
+        header.set_size(0);
+        owned
+            .append_data(&mut header, path, std::io::empty())
+            .map_err(|_| FAILED)?;
+    }
+    let owned = owned.into_inner().map_err(|_| FAILED)?;
+    let mut copy = docker("120")
+        .args(["cp", "-a", "-", &format!("{id}:/")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|_| FAILED)?;
+    let sent = std::io::Write::write_all(&mut copy.stdin.take().ok_or(FAILED)?, &owned);
+    if !copy.wait().is_ok_and(|s| s.success()) || sent.is_err() {
+        return Err(FAILED.into());
+    }
+    Ok(())
+}
+
 fn create(r: &mut Record) -> Result<()> {
     let plan = &r.plan;
     let project = project(r);
@@ -406,6 +536,11 @@ fn create(r: &mut Record) -> Result<()> {
             .filter(|k| plan.stack.services.contains_key(*k))
             .ok_or("Unknown service")?;
         check_container(r, key, &v)?;
+        let service = &plan.stack.services[key];
+        if !service.read_only_system && plan.users[key] != 0 {
+            let targets: Vec<_> = service.mounts.iter().map(|m| m.target.as_str()).collect();
+            own_folders(&id, plan.users[key], &targets)?;
+        }
         if r.containers
             .insert(key.into(), (id, fingerprint(&v)))
             .is_some()
@@ -424,13 +559,15 @@ fn serialized_start<G>(
     let guard = acquire()?;
     launch(&guard)
 }
-fn start(r: &mut Record, key: &str) -> Result<()> {
+/// Returns whether the service had to be started.
+fn start(r: &mut Record, key: &str) -> Result<bool> {
     let _network = super::network_guard().map_err(|e| e.1)?;
     let db = State::read()?;
     let _pins = validate(&r.plan, &db)?;
     let _folders = storage::verify(&r.plan, &r.storage_id)?;
     storage::share_access(&r.plan, key, false)?;
     let (id, hash) = r.containers.get(key).cloned().ok_or("Missing service")?;
+    let mut started = false;
     serialized_start(lock, |g| {
         admit(g, r)?;
         let v = inspect(&id)?;
@@ -467,15 +604,18 @@ fn start(r: &mut Record, key: &str) -> Result<()> {
         // The local console and dashboard must take this same file lock.
         // Leave the durable in-flight ID on any ambiguous reply.
         engine(&["start", &id])?;
-        if inspect(&id)?["State"]["Running"] != true {
-            return Err(format!("{key}: service exited"));
+        let state = &inspect(&id)?["State"];
+        if state["Running"] != true {
+            return Err(format_exit_error(key, state));
         }
+        started = true;
         r.in_flight = None;
         persist(g, r)?;
         g.audit("supervisor", "custom-start", &r.revision, "running")
             .map_err(|_| "Audit unavailable")?;
         Ok(())
-    })
+    })?;
+    Ok(started)
 }
 pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
     admit(&lock()?, r)?;
@@ -539,8 +679,9 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
         create(r)?;
         persist(&lock()?, r)?;
     }
+    let mut started = false;
     for key in r.plan.stack.order()? {
-        start(r, &key)?;
+        started |= start(r, &key)?;
         if r.plan.images[&key].health {
             let mut ready = false;
             for _ in 0..30 {
@@ -565,6 +706,20 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
         "running · readiness unknown"
     }
     .into();
+    r.last_logs = None;
+    if started {
+        // Many images start, find a problem and leave. The next pass starts
+        // the service again, so only say what happened.
+        std::thread::sleep(Duration::from_secs(4));
+        for (name, (id, _)) in &r.containers {
+            let state = &inspect(id)?["State"];
+            if state["Running"] != true && state["ExitCode"] != 0 {
+                r.status = format_exit_error(name, state);
+                r.last_logs = Some(capture_logs(r));
+                break;
+            }
+        }
+    }
     r.attempts = 0;
     Ok(())
 }

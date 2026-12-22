@@ -6,15 +6,17 @@ export type Service = {
   image:string; entrypoint?:string[]; command?:string[]; environment:Record<string,string>; secrets:string[];
   mounts:Mount[]; ports:Port[]; dependsOn:string[]; devices:string[];
   privileged:boolean; hostNetwork:boolean; hostPid:boolean; hostIpc:boolean; rootUser:boolean;
-  memoryMib:number; pids:number; cpus:number; scratchMib:number;
+  memoryMib:number; pids:number; cpus:number; scratchMib:number; readOnlySystem?:boolean;
 };
 export type Stack = {version:1; name:string; pool:string; dataGib:number; services:Record<string,Service>;
   lan?:{parent:string; address:string; service:string; reserved:boolean; exposed:boolean}; registries:string[]};
 export function service(image:string):Service{
   return {image,environment:{},secrets:[],mounts:[],ports:[],devices:[],dependsOn:[],
     privileged:false,hostNetwork:false,hostPid:false,hostIpc:false,rootUser:false,
-    memoryMib:512,pids:128,cpus:1,scratchMib:256};
+    memoryMib:512,pids:128,cpus:1,scratchMib:256,readOnlySystem:false};
 }
+/** Left out by the server when on. */
+export function readOnlySystem(s:Service){return s.readOnlySystem!==false;}
 export function full(s:Service){
   return s.privileged||s.hostNetwork||s.hostPid||s.hostIpc||s.rootUser||s.devices.length>0||s.mounts.some(m=>m.kind==="host");
 }
@@ -55,6 +57,7 @@ function docker(raw:string):Fields{
     if(option==="--")break;
     if(arg==="-d"||arg==="--detach")continue;
     if(arg==="--privileged"){app.privileged=true;continue;}
+    if(arg==="--read-only"){app.read_only=true;continue;}
     if(option==="--name"){key=value();continue;}
     if(Object.hasOwn(multi,option)){(app[multi[option]] as string[]).push(value());continue;}
     if(["--network","--pid","--ipc","--restart","--user","-u"].includes(option)){
@@ -152,6 +155,8 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
     if(!map(body)||typeof body.image!=="string"){errors.push({code:"image",service:key});continue;}
     if(!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(key)||["constructor","prototype"].includes(key)){errors.push({code:"service-name",service:key});continue;}
     const s=service(body.image);
+    const before=previous?.services[key];
+    if(before)s.readOnlySystem=readOnlySystem(before);
     services.set(key,s);
     for(const [field,v] of Object.entries(body)){
       const expect=(condition:boolean,code:string)=>{if(!condition)throw refuse(code);};
@@ -169,6 +174,7 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
           }
           case "user":expect(["root","0","0:0",0].includes(v as string),"user");s.rootUser=true;break;
           case "privileged":expect(typeof v==="boolean","yes-no");s.privileged=v===true;break;
+          case "read_only":expect(typeof v==="boolean","yes-no");s.readOnlySystem=v===true;break;
           case "network_mode":case "pid":case "ipc":expect(v==="host","host-only");s[field==="pid"?"hostPid":field==="ipc"?"hostIpc":"hostNetwork"]=true;break;
           case "ports":if(!Array.isArray(v))throw refuse("list");s.ports=v.map(port);break;
           case "volumes":{

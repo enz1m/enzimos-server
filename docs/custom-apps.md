@@ -20,11 +20,20 @@ change the last argument to /www for a persistent document root.
 - Choose a btrfs or ZFS pool and set a data limit. Every service gets its
   own assigned user unless you explicitly request root. Map every image
   volume. A managed folder belongs to a single service. An image that
-  initializes as root or writes outside declared storage may fail.
-- The image filesystem is read-only. Adjust temporary space at /tmp within
-  the memory budget. Use a quota-backed data folder for persistent writes.
-  The data limit excludes Docker images, historical snapshots and shared
-  folders. Leave room on the pool for them.
+  must start as root may fail.
+- An app can write inside its own container. Its user owns the folders
+  there. The image's files and the top folder still belong to root, so the
+  app can replace a file but not edit it in place, and can't add a folder
+  directly under /. These files are lost on every update and
+  whenever the app stops or its settings change. Use a quota-backed data
+  folder for anything worth keeping.
+- Keep the app's system files read-only is in the review. With it on, the
+  app can only write to its folders and to temporary space at /tmp, which
+  counts towards the memory budget. Apps installed before this setting
+  existed have it on.
+- Container files and Docker images are on the pool of the first installed
+  app, never on the system disk. The data limit excludes them, historical
+  snapshots and shared folders. Leave room on the pool for them.
 - Use the secret control before review. Verify every recipient and publisher.
   Approval pins the selected image, including its defaults. The service can
   send data to its peers, the host, LAN and internet as routing permits.

@@ -6,7 +6,7 @@
   import { api } from "../../lib/api/client";
   import { describe } from "../../lib/errors";
   import { Button, Badge, Section } from "../../lib/ui";
-  import { parse, service, full, ImportError, type Remark, type Stack } from "./import";
+  import { parse, service, full, readOnlySystem, ImportError, type Remark, type Stack } from "./import";
   let { homes = [], recovered, onconsume }: {
     homes?: Home[];
     recovered?: { stack: Stack; secrets: Record<string,Record<string,string>> };
@@ -15,9 +15,10 @@
   type Image={registry:string;repository:string;reference:string;config:string;manifest:string;index:string;entrypoint:string[];command:string[];health:boolean};
   type Plan={id:string;stack:Stack;images:Record<string,Image>;users:Record<string,number>;full:boolean;secret_versions:Record<string,Record<string,string>>};
   type AppState={code:string;service?:string;exit?:number|null;detail?:string};
-  type RecordView={id:string;revision:string;plan:Plan;desired:boolean;previousDefinition:boolean;state:AppState;snapshot?:string};
+  type RecordView={id:string;revision:string;plan:Plan;desired:boolean;previousDefinition:boolean;state:AppState;snapshot?:string;log?:string};
   type Inventory={apps:RecordView[];pools:string[];shares:string[];enabled:boolean};
-  type Review={ticket:string;revision:string;plan:Plan;previous?:Plan};
+  type Review={ticket:string;revision:string;plan:Plan&{confirmed_reuse?:string[]};previous?:Plan};
+  type ReviewRequest={read_only_system?:Record<string,boolean>;[key:string]:unknown};
   const empty=():Stack=>({version:1,name:"",pool:"",dataGib:10,registries:[],services:{web:service("")}});
   const example="docker run -d -p 8080:8080 busybox:1.37 httpd -f -p 8080 -h /tmp";
   const folderKinds={data:"ui-custom-apps-app-data",share:"ui-custom-apps-share",host:"ui-custom-apps-host-root"};
@@ -33,6 +34,7 @@
   let mode=$state<"list"|"form"|"import"|"review"|"remove">("list");
   let existing=$state<RecordView>();
   let review=$state<Review>();
+  let request:ReviewRequest={};
   let secrets=$state<Record<string,Record<string,string>>>({});
   let code=$state("");
   let challenge=$state("");
@@ -99,11 +101,12 @@
     const base=target?{id:target.id,revision:target.revision}:{};
     existing=target;
     const rollbackMatches=prior&&!!item&&rollbackReuse?.id===item.id&&rollbackReuse?.revision===item.revision&&rollbackConfirmed;
-    const body=item
+    const body:ReviewRequest=item
       ?{...base,previous_definition:prior,...(rollbackMatches?{confirm_reuse:rollbackReuse!.folders}:{})}
       :{...base,previous_definition:prior,stack:{...draft,registries:approvedRegistry?registries:[]},secrets,confirm_reuse:confirmedReuse?pendingReuse:[]};
     try{
       review=await send<Review>("review",body);
+      request=body;
       pendingReuse=[];confirmedReuse=false;rollbackReuse=null;rollbackConfirmed=false;
       accepted=false;code=challenge="";mode="review";
     }catch(e){
@@ -121,6 +124,14 @@
       }
       throw e;
     }
+  }
+  async function setReadOnly(key:string,on:boolean){
+    if(!review)return;
+    const next={...request,confirm_reuse:review.plan.confirmed_reuse??[],read_only_system:{...request.read_only_system,[key]:on}};
+    review=await send<Review>("review",next);
+    request=next;
+    if(!updating&&draft.services[key])draft.services[key].readOnlySystem=on;
+    accepted=false;code=challenge="";
   }
   async function submit(){
     if(!review)return;
@@ -146,6 +157,7 @@
     <Section title={item.plan.stack.name}>
       <div class="card">
         <div class="line"><Badge>{t("ui-custom-apps-custom-supplied-by-you")}</Badge><Badge tone={item.plan.full?"warning":"neutral"}>{item.plan.full?t("ui-automation-full-access-root"):t("ui-custom-apps-standard")}</Badge><span>{stateText(item)}</span></div>
+        {#if item.log&&item.state.code!=="running"}<div><strong>{t("ui-custom-apps-last-log-lines")}</strong><pre>{item.log}</pre></div>{/if}
         <ContainerTools id={item.id} stack={item.plan.stack} closed={closed(item.state)}/>
         {#each Object.entries(item.plan.images) as [key,image]}
           <details><summary>{key} · {image.registry}/{image.repository}</summary><code>{image.manifest}</code></details>
@@ -193,6 +205,8 @@
       <span>{t("ui-custom-apps-reviewed-manifest")}</span><code>{image.manifest}</code>
       <p>{t("ui-custom-apps-starts")} {JSON.stringify([...effEntrypoint,...effCommand])}</p>
       <p>{s.memoryMib} {t("ui-custom-apps-mib-memory")} {s.cpus} {t("ui-custom-apps-cpu")} {s.pids} {t("ui-custom-apps-processes")} {s.scratchMib} {t("ui-custom-apps-mib-scratch-30-mib-logs")}</p>
+      <label class="line"><input type="checkbox" checked={readOnlySystem(s)} disabled={busy} onchange={e=>{const on=e.currentTarget.checked;e.currentTarget.checked=!on;void run(()=>setReadOnly(key,on));}}/> {t("ui-custom-apps-keep-system-files-read-only")}</label>
+      <p>{readOnlySystem(s)?t("ui-custom-apps-writes-only-to-folders"):t("ui-custom-apps-system-files-are-lost")}</p>
       {#each s.mounts as m}<div>{t(folderKinds[m.kind])} · {m.source} → {m.target} · {m.readOnly?t("ui-custom-apps-read-only"):t("ui-custom-apps-can-write")}</div>{/each}
       {#each s.ports as p}<div>{p.hostIp}:{p.published} → {p.target}/{p.protocol}</div>{/each}
       {#if s.secrets.length}<p>{t("ui-custom-apps-receives")} {s.secrets.join(", ")}{t("ui-custom-apps-the-container-can-read-and-log")}</p>{/if}
@@ -234,7 +248,7 @@
           <label>{t("ui-custom-apps-processes-2")}<input type="number" min="16" bind:value={s.pids}/></label>
           <label>{t("ui-custom-apps-scratch-mib")}<input type="number" min="16" bind:value={s.scratchMib}/></label>
         </div>
-        <p>{t("ui-custom-apps-the-container-image-is-read-only")}</p>
+        <p>{readOnlySystem(s)?t("ui-custom-apps-writes-only-to-folders"):t("ui-custom-apps-system-files-are-lost")}</p>
         {#each s.ports as p,i}
           <div class="line"><label>{t("ui-custom-apps-host-address")}<input bind:value={p.hostIp}/></label><label>{t("ui-custom-apps-host-port")}<input type="number" bind:value={p.published}/></label><label>{t("ui-custom-apps-container-port")}<input type="number" bind:value={p.target}/></label><select aria-label={t("ui-custom-apps-protocol")} bind:value={p.protocol}><option>tcp</option><option>udp</option></select><Button onclick={()=>s.ports.splice(i,1)}>{t("ui-custom-apps-remove-port")}</Button></div>
         {/each}

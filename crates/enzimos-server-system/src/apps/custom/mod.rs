@@ -136,6 +136,8 @@ struct Request {
     previous_definition: bool,
     #[serde(default)]
     confirm_reuse: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    read_only_system: BTreeMap<String, bool>,
 }
 
 fn visible(p: &Plan) -> Value {
@@ -211,11 +213,18 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
     } else {
         None
     };
-    let stack = req
+    let mut stack = req
         .stack
         .or_else(|| prior.map(|r| r.plan.stack.clone()))
         .or_else(|| old.map(|r| r.plan.stack.clone()))
         .ok_or("Provide an app")?;
+    for (key, on) in &req.read_only_system {
+        stack
+            .services
+            .get_mut(key)
+            .ok_or("Unknown service")?
+            .read_only_system = *on;
+    }
     stack.validate()?;
     if let Some(record) = old {
         compatible(&record.plan.stack, &stack)?;
@@ -363,10 +372,19 @@ fn validate(p: &Plan, db: &State) -> Result<Vec<std::fs::File>> {
     Ok(pins)
 }
 
+/// The supervisor holds the lock while it watches a service start.
+fn change_guard() -> Result<MutexGuard<'static, ()>> {
+    for _ in 0..40 {
+        if let Ok(guard) = WORK.try_lock() {
+            return Ok(guard);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Err("Another app change is in progress".into())
+}
+
 fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
-    let _work = WORK
-        .try_lock()
-        .map_err(|_| "Another app change is in progress")?;
+    let _work = change_guard()?;
     let mut tickets = REVIEW.lock().map_err(|_| "Review unavailable")?;
     let item = tickets
         .get(&req.ticket)
@@ -505,7 +523,7 @@ pub fn request(actor: &str, session: &str, raw: &str) -> Result<Value> {
                 } else {
                     status::state(&r.status, r.cleanup_pending)
                 };
-                json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"state":state,"desired":r.desired,"snapshot":r.snapshot,"previousDefinition":r.prior.is_some()})
+                json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"state":state,"desired":r.desired,"snapshot":r.snapshot,"previousDefinition":r.prior.is_some(),"log":r.last_logs.as_deref().map(runtime::last_lines)})
             }).collect();
             Ok(
                 json!({"apps":apps,"enabled":lock()?.state.enabled(),"pools":storage.pools.iter().filter(|p|p.kind!=enzimos_server_protocol::PoolKind::Array).map(|p|&p.name).collect::<Vec<_>>(),"shares":storage.shares.iter().map(|s|&s.name).collect::<Vec<_>>() }),
@@ -514,7 +532,7 @@ pub fn request(actor: &str, session: &str, raw: &str) -> Result<Value> {
         "custom-review" => review(req, actor, session),
         "custom-apply" => apply(req, actor, session),
         "custom-stop" | "custom-remove" => {
-            let _work = WORK.try_lock().map_err(|_| "App change in progress")?;
+            let _work = change_guard()?;
             let mut db = State::read()?;
             checked_record(&db, &req)?;
             let id = &req.id;
@@ -611,9 +629,7 @@ pub fn supervise() {
         }
         if r.desired {
             match runtime::reconcile(&mut r, &db) {
-                Ok(()) => {
-                    r.last_logs = None;
-                }
+                Ok(()) => {}
                 Err(e) => {
                     let captured = runtime::capture_logs(&r);
                     if !captured.trim().is_empty() {
