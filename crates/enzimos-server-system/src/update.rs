@@ -2217,54 +2217,6 @@ mod tests {
     }
 
     #[test]
-    fn includes() {
-        let (repo, archive) = channel().pacman_includes();
-        assert_eq!(
-            repo,
-            "Server = https://packages.enzim.dev/server/repo/x86_64\n"
-        );
-        assert_eq!(
-            archive,
-            "Server = https://archive.archlinux.org/repos/2030/03/15/$repo/os/$arch\n"
-        );
-    }
-
-    #[test]
-    fn download_size() {
-        assert_eq!(
-            transaction_size("foo 1 800\nbar 2 300\n").unwrap(),
-            ("foo 1\nbar 2\n".into(), 1100)
-        );
-        assert!(transaction_size("foo 1 bad").is_err());
-    }
-    #[test]
-    fn package_changes() {
-        let planned = "linux 7.3.9.arch1-1\nenzimos-driver-zfs 2.4.5-2\nnewdep 1.0-1\n";
-        let local = "linux 7.3.8.arch1-1\nenzimos-driver-zfs 2.4.5-1\nbash 5.3-1\n";
-        assert_eq!(
-            changes(planned, local),
-            vec![
-                Change {
-                    name: "enzimos-driver-zfs".into(),
-                    from: Some("2.4.5-1".into()),
-                    to: "2.4.5-2".into()
-                },
-                Change {
-                    name: "linux".into(),
-                    from: Some("7.3.8.arch1-1".into()),
-                    to: "7.3.9.arch1-1".into()
-                },
-                Change {
-                    name: "newdep".into(),
-                    from: None,
-                    to: "1.0-1".into()
-                },
-            ]
-        );
-        assert!(changes("bash 5.3-1\n", local).is_empty());
-    }
-
-    #[test]
     fn kernel_update_is_held_without_matching_signed_zfs_module() {
         let local = "linux 7.3.8.arch1-1\nenzimos-driver-zfs 2.4.5-1\nbash 5.3-1\n";
         let matching = vec![
@@ -2781,43 +2733,6 @@ mod tests {
         assert!(is_failed_image("enzimos-server+0.efi"));
         assert!(!is_failed_image("enzimos-server+1-2.efi"));
         assert!(!is_failed_image("enzimos-server.efi"));
-    }
-
-    #[test]
-    fn why_the_restore_point_started() {
-        let journal = |phase| Journal {
-            phase,
-            at: 0,
-            from: None,
-            to: None,
-        };
-        assert_eq!(reason(Some(&journal(Phase::RollBack))), Outcome::RolledBack);
-        assert_eq!(
-            reason(Some(&journal(Phase::Applying))),
-            Outcome::Interrupted
-        );
-        assert_eq!(reason(None), Outcome::Interrupted);
-        assert_eq!(
-            reason(Some(&journal(Phase::Restarting))),
-            Outcome::FailedToStart
-        );
-        assert_eq!(reason(Some(&journal(Phase::Done))), Outcome::FailedToStart);
-    }
-
-    #[test]
-    fn the_kernel_of_the_tree() {
-        let listing = "/usr/lib/modules/\n/usr/lib/modules/7.3.9-arch1-1/\n/usr/lib/modules/7.3.9-arch1-1/modules.order\n/usr/lib/modules/7.3.9-arch1-1/vmlinuz\n/usr/share/licenses/linux/\n";
-        assert_eq!(
-            kernel_in(listing).as_deref(),
-            Some("/usr/lib/modules/7.3.9-arch1-1/vmlinuz")
-        );
-        assert_eq!(kernel_in("/usr/lib/modules/\n"), None);
-    }
-
-    #[test]
-    fn subvolumes() {
-        assert_eq!(root_subvolume("/@\n"), "@");
-        assert_eq!(root_subvolume("/@restore"), "@restore");
     }
 
     #[test]

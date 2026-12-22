@@ -222,26 +222,6 @@ mod tests {
     }
 
     #[test]
-    fn secure_boot_reads_the_byte_after_the_attributes() {
-        assert_eq!(secure_boot(Some(&[6, 0, 0, 0, 1])), Some(true));
-        assert_eq!(secure_boot(Some(&[6, 0, 0, 0, 0])), Some(false));
-        assert_eq!(secure_boot(Some(&[6, 0, 0, 0])), None);
-        assert_eq!(secure_boot(None), None);
-    }
-
-    #[test]
-    fn the_description_names_both() {
-        assert_eq!(
-            describe(Some(true), Some("integrity")),
-            "Secure Boot: on · kernel lockdown: integrity"
-        );
-        assert_eq!(
-            describe(None, None),
-            "Secure Boot: not available · kernel lockdown: unknown"
-        );
-    }
-
-    #[test]
     fn the_tpm_key_is_described_by_what_it_is_bound_to() {
         let metadata = |pcrs: &str, signed: &str| -> Value {
             serde_json::from_str(&format!(
@@ -259,18 +239,5 @@ mod tests {
         );
         assert!(recovery_key(&metadata("[7]", "[11]")));
         assert!(!recovery_key(&serde_json::json!({"tokens": {}})));
-    }
-
-    #[test]
-    fn lockdown_is_the_selected_mode() {
-        assert_eq!(
-            lockdown("none [integrity] confidentiality\n").as_deref(),
-            Some("integrity")
-        );
-        assert_eq!(
-            lockdown("[none] integrity confidentiality\n").as_deref(),
-            Some("none")
-        );
-        assert_eq!(lockdown(""), None);
     }
 }

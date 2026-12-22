@@ -180,7 +180,7 @@ pub(crate) fn param_str<'a>(params: &'a serde_json::Value, key: &str) -> Result<
 #[cfg(test)]
 mod tests {
     #[test]
-    fn names_zfs_keeps_are_refused() {
+    fn only_plain_names_zfs_does_not_keep_are_accepted() {
         for name in [
             "spare", "spares", "mirror2", "raidz", "draid1", "log", "c0", "c1t0",
         ] {
@@ -189,10 +189,6 @@ mod tests {
         for name in ["tank", "logs", "cold", "extra", "c", "cache"] {
             assert!(!super::reserved_pool_name(name), "{name}");
         }
-    }
-
-    #[test]
-    fn names() {
         for good in ["tank", "media-2", "a_b", "x"] {
             assert!(super::valid_name(good), "{good}");
         }

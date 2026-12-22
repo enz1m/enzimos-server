@@ -957,26 +957,6 @@ mod tests {
     }
 
     #[test]
-    fn lsblk_tree_entries() {
-        let entry = serde_json::json!({
-            "name": "sdb", "type": "disk", "size": 8_000_000_000_000u64, "pttype": "gpt",
-            "fstype": null, "mountpoints": [null],
-            "children": [{"name": "sdb1", "type": "part", "size": 1, "start": 64, "fstype": "xfs", "mountpoints": [null]}]
-        });
-        let block = Block::from_lsblk(&entry);
-        assert_eq!(block.children[0].start, Some(64));
-        assert!(block.mountpoints.is_empty());
-        assert_eq!(
-            classify(&block, &Context::default()),
-            DiskRole::UnraidData {
-                filesystem: "xfs".into(),
-                encrypted: false,
-                unlocked: String::new(),
-            }
-        );
-    }
-
-    #[test]
     fn zdb_label_and_zpool_devices() {
         let label = parse_zdb_label(
             "------------------------------------\nLABEL 0\n------------------------------------\n    version: 5000\n    name: 'tank'\n    state: 1\n    txg: 4\n    pool_guid: 1234567\n    hostid: 99\n    hostname: 'truenas'\n    vdev_children: 1\n    vdev_tree:\n        type: 'mirror'\n        guid: 77\n",

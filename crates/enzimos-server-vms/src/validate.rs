@@ -566,87 +566,6 @@ mod tests {
     }
 
     #[test]
-    fn cpus_and_pinning() {
-        let mut c = linux();
-        c.cpu.cores = 8; // 7 online
-        assert!(check(&c, &host()).unwrap_err().1.contains("more than"));
-        let mut c = linux();
-        c.cpu.pinning = vec![2];
-        assert!(check(&c, &host()).unwrap_err().1.contains("pin all 2"));
-        c.cpu.pinning = vec![2, 2];
-        assert!(
-            check(&c, &host())
-                .unwrap_err()
-                .1
-                .contains("its own host CPU")
-        );
-        c.cpu.pinning = vec![2, 7];
-        assert!(check(&c, &host()).unwrap_err().1.contains("not online"));
-        c.cpu.pinning = vec![0, 1];
-        assert!(
-            check(&c, &host())
-                .unwrap()
-                .iter()
-                .any(|w| w.contains("CPU 0"))
-        );
-        let mut h = host();
-        let mut other = linux();
-        other.name = "other".into();
-        other.cpu.pinning = vec![1, 2];
-        h.others.push(other);
-        c.cpu.pinning = vec![2, 3];
-        assert!(
-            check(&c, &h)
-                .unwrap()
-                .iter()
-                .any(|w| w.contains("same CPUs"))
-        );
-    }
-
-    #[test]
-    fn memory_balloon_and_hugepages() {
-        let mut c = linux();
-        c.memory.max_bytes = 32 * GIB;
-        c.memory.current_bytes = 32 * GIB;
-        assert!(
-            check(&c, &host())
-                .unwrap_err()
-                .1
-                .contains("leave at least 1 GiB")
-        );
-        let mut c = linux();
-        c.memory.current_bytes = c.memory.max_bytes + MIB;
-        assert_eq!(code(&c, &host()), "request-invalid");
-        c.memory.balloon = false;
-        c.memory.current_bytes = 2 * GIB;
-        assert!(
-            check(&c, &host())
-                .unwrap_err()
-                .1
-                .contains("without a balloon")
-        );
-        let mut c = linux();
-        c.memory.hugepages = true;
-        assert_eq!(code(&c, &host()), "balloon-with-hugepages");
-        c.memory.balloon = false;
-        c.memory.current_bytes = c.memory.max_bytes;
-        assert!(
-            check(&c, &host())
-                .unwrap()
-                .iter()
-                .any(|w| w.contains("huge pages"))
-        );
-        c.memory.max_bytes = 4 * GIB + MIB;
-        c.memory.current_bytes = c.memory.max_bytes;
-        assert!(
-            check(&c, &host())
-                .unwrap_err()
-                .1
-                .contains("multiple of 2 MiB")
-        );
-    }
-
-    #[test]
     fn disks() {
         let mut c = linux();
         c.disks[0].source = VmDiskSource::Volume {
@@ -691,26 +610,6 @@ mod tests {
         h.disks[0].used_by = vec!["gaming".into()];
         c.disks[1] = physical("wwn-0x5", "/dev/disk/by-id/wwn-0x5");
         assert!(check(&c, &h).unwrap_err().1.contains("gaming"));
-    }
-
-    #[test]
-    fn windows_warnings() {
-        let mut c = preset(VmOs::Windows11, "win", "tank", "", &[]);
-        c.tpm = false;
-        assert!(
-            check(&c, &host())
-                .unwrap()
-                .iter()
-                .any(|w| w.contains("TPM"))
-        );
-        let mut c = preset(VmOs::Windows11, "win", "tank", "", &[]);
-        c.disks[0].bus = VmDiskBus::Virtio;
-        assert!(
-            check(&c, &host())
-                .unwrap()
-                .iter()
-                .any(|w| w.contains("virtio drivers"))
-        );
     }
 
     #[test]

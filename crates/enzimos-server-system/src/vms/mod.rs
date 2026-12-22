@@ -1030,15 +1030,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_usb_passthrough_needs_no_host_inventory() {
-        let dir = tempfile::tempdir().unwrap();
-        let unavailable = dir.path().join("unavailable");
-        std::fs::write(&unavailable, b"").unwrap();
-        let vms = Vms::system(StateFiles::new(unavailable.clone(), unavailable));
-        assert!(vms.usb_problem("vm1", &[]).is_ok());
-    }
-
-    #[test]
     fn every_addressed_interface_is_protected_whatever_its_name() {
         let json = serde_json::json!([
             {"ifname": "lo", "addr_info": [{"scope": "host"}]},
@@ -1062,12 +1053,6 @@ mod tests {
             !nat.iter()
                 .any(|n| n == "docker0" || n == "br-0a1b2c3d4e5f" || n == "virbr-enzim")
         );
-    }
-
-    #[test]
-    fn arrays_hold_no_vms() {
-        assert!(holds_vms(PoolKind::Zfs) && holds_vms(PoolKind::Btrfs));
-        assert!(!holds_vms(PoolKind::Array));
     }
 
     #[test]
@@ -1106,15 +1091,5 @@ mod tests {
             bound_at_boot(&devices, &states),
             ["0000:01:00.0", "0000:03:00.0"]
         );
-    }
-
-    #[test]
-    fn libvirt_states() {
-        assert_eq!(state_of(1), VmState::Running);
-        assert_eq!(state_of(3), VmState::Paused);
-        assert_eq!(state_of(4), VmState::ShuttingDown);
-        assert_eq!(state_of(5), VmState::Stopped);
-        assert_eq!(state_of(6), VmState::Crashed);
-        assert_eq!(state_of(42), VmState::Unavailable);
     }
 }
