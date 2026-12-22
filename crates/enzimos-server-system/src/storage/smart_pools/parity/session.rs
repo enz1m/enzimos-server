@@ -63,6 +63,9 @@ struct State {
     retry_withdrawal: bool,
     paused: Option<Pause>,
     running: bool,
+    /// A check started since this service did.
+    began: bool,
+    faulted: Option<Instant>,
 }
 
 type Homes = BTreeMap<(String, String), Arc<Mutex<State>>>;
@@ -137,6 +140,7 @@ impl State {
     fn invalidate(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
         if self.admitted.is_some() {
             self.paused = Some(Pause::Fault);
+            self.faulted = Some(Instant::now());
         }
         self.admitted = None;
         self.monitoring = false;
@@ -150,6 +154,19 @@ impl State {
             j.consume(&seal(pool, &set.home_id))?;
         }
         self.write(j, pool, set, false, true)
+    }
+
+    /// A health check that was cut off by the stop of the service is no fault.
+    /// The next start checks everything on its own.
+    fn excuse(&mut self, j: &Journal, pool: &str, by_stop: fn(Instant) -> bool) -> Result<()> {
+        if self.paused == Some(Pause::Fault)
+            && self.faulted.is_some_and(by_stop)
+            && let Some(set) = self.set.clone()
+        {
+            self.paused = Some(Pause::UncleanStop);
+            self.write(j, pool, &set, false, true)?;
+        }
+        Ok(())
     }
 
     fn incident(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
@@ -257,6 +274,17 @@ pub(in super::super) fn paused(pool: &str, id: &str) -> Option<Pause> {
     } else {
         s.paused
     }
+}
+
+/// Whether only a stop of the server keeps the home from saving. A check that
+/// already failed since then needs the owner.
+pub(in super::super) fn interrupted(pool: &str, id: &str) -> bool {
+    let h = home(pool, id);
+    h.lock().is_ok_and(|s| {
+        !s.began
+            && s.admitted.is_none()
+            && matches!(s.paused, Some(Pause::UncleanStop | Pause::CheckInterrupted))
+    })
 }
 
 pub(in super::super) fn activate(
@@ -441,6 +469,7 @@ pub(in super::super) fn begin(j: &Journal, pool: &str, set: &ParitySet) -> Resul
     s.incident(j, pool, set)?;
     s.monitoring = true;
     s.running = true;
+    s.began = true;
     Ok(s.generation)
 }
 
@@ -734,10 +763,12 @@ pub(in super::super) fn shutdown(mount: IntentMount, last: bool) -> Result<()> {
     let j = Journal::for_dispatch(mount)?;
     let mut ready = Vec::new();
     for ((pool, _), h) in snapshot() {
-        let s = h.lock().map_err(unavailable)?;
-        let Some(set) = s.set.clone().filter(|_| s.admitted.is_some()) else {
+        let mut s = h.lock().map_err(unavailable)?;
+        let Some(set) = s.set.clone() else { continue };
+        if s.admitted.is_none() {
+            s.excuse(&j, &pool, super::super::writers::cohort::failed_by_stop)?;
             continue;
-        };
+        }
         let settled = (|| {
             super::super::readiness::withdraw_home(&pool, &set.fs_uuid)?;
             // This writes the last data. The md headers have to be clean
@@ -866,6 +897,22 @@ mod tests {
         assert!(unchanged(&s, &j, "p", &set, generation).is_err());
         s.invalidate(&j, "p", &set).unwrap();
         assert!(unchanged(&s, &j, "p", &set, generation).is_err());
+    }
+
+    #[test]
+    fn a_check_cut_off_by_a_stop_is_not_a_fault() {
+        let (_dir, j, set) = fixture();
+        for (by_stop, paused) in [(true, Pause::UncleanStop), (false, Pause::Fault)] {
+            let mut s = State::default();
+            s.set = Some(set.clone());
+            s.write(&j, "p", &set, true, true).unwrap();
+            s.invalidate(&j, "p", &set).unwrap();
+            let excused: fn(Instant) -> bool = if by_stop { |_| true } else { |_| false };
+            s.excuse(&j, "p", excused).unwrap();
+            let mut next = State::default();
+            assert!(!next.open(&j, "p", &set).unwrap());
+            assert!(next.paused == Some(paused));
+        }
     }
 
     #[test]

@@ -1050,23 +1050,7 @@ impl Repair<'_> {
 
 /// Reads everything, and returns whether every block has a good copy.
 fn scrub(dir: &str, readonly: bool) -> Result<bool> {
-    let mut args = vec!["scrub", "start", "-B"];
-    if readonly {
-        args.push("-r");
-    }
-    let out = std::process::Command::new("btrfs")
-        .args(args)
-        .arg(dir)
-        .env("LC_ALL", "C")
-        .output()
-        .map_err(unavailable)?;
-    // 3 stands for a finished scrub that found errors it can't correct. With
-    // any other code the status can be that of an earlier scrub.
-    require(
-        matches!(out.status.code(), Some(0 | 3)),
-        "The files could not be checked. Check that all disks are connected.",
-    )?;
-    let text = command("btrfs", &["scrub", "status", dir])?;
+    let text = super::super::linux::scrub_status(dir, readonly)?;
     Ok(super::super::linux::clean_scrub(&text) || every_block_has_a_copy(&text))
 }
 

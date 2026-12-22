@@ -756,6 +756,28 @@ pub(super) fn scrub(path: &str) -> Result<()> {
     require(clean_scrub(&status), "scrub incomplete or reported errors")
 }
 
+/// Reads everything, and returns what btrfs says about it. Fails when the
+/// check did not get to its end.
+pub(super) fn scrub_status(path: &str, readonly: bool) -> Result<String> {
+    let mut args = vec!["scrub", "start", "-B"];
+    if readonly {
+        args.push("-r");
+    }
+    let out = std::process::Command::new("btrfs")
+        .args(args)
+        .arg(path)
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(super::unavailable)?;
+    // 3 stands for a finished scrub that found errors it can't correct. With
+    // any other code the status can be that of an earlier scrub.
+    require(
+        matches!(out.status.code(), Some(0 | 3)),
+        "The files could not be checked. Check that all disks are connected.",
+    )?;
+    command("btrfs", &["scrub", "status", path])
+}
+
 pub(super) fn clean_scrub(text: &str) -> bool {
     let values = |key: &str| {
         text.lines()

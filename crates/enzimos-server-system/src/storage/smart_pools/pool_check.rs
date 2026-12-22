@@ -24,13 +24,38 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
     if let Err(e) = super::parity::rebuild::resume_all(mount) {
         tracing::warn!(%e, "disk repairs deferred");
     }
-    let mut store = Store::open(mount.clone())?;
-    require(
-        !super::writers::cohort::stopping(),
-        "the server is stopping",
-    )?;
-    let (due, result) = store.maintenance(now)?;
-    drop(store);
+    let (due, stopped, result) = {
+        let mut s = Store::open(mount.clone())?;
+        require(
+            !super::writers::cohort::stopping(),
+            "the server is stopping",
+        )?;
+        let (due, result) = s.maintenance(now)?;
+        let mut stopped = s.enrolled_pools()?;
+        stopped.retain(|pool| {
+            !due.contains(pool)
+                && !super::pool_busy(pool)
+                && interrupted(&s, pool).unwrap_or_else(|e| {
+                    tracing::warn!(pool, %e, "interrupted parity check deferred");
+                    false
+                })
+        });
+        (due, stopped, result)
+    };
+    if super::writers::cohort::stopping() {
+        return result;
+    }
+    for pool in stopped {
+        let mount = mount.clone();
+        std::thread::Builder::new()
+            .name("pool-check".into())
+            .spawn(move || {
+                if let Err(e) = check_interrupted(&mount, &pool, now) {
+                    tracing::warn!(pool, %e, "parity check after a restart did not pass");
+                }
+            })
+            .map_err(invalid)?;
+    }
     for pool in due {
         let review = hash(&encode(&(&pool, now))?);
         let mount = mount.clone();
@@ -44,6 +69,60 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
             .map_err(invalid)?;
     }
     result
+}
+
+fn interrupted(s: &Store, pool: &str) -> Result<bool> {
+    let h = s.history(pool)?;
+    if h.destroyed || !h.settled() || h.tip().is_none() || s.pending_job(pool)?.is_some() {
+        return Ok(false);
+    }
+    let layout = s.verified_layout(pool)?;
+    // Until editing is restored the other folders would wait for this check too.
+    if super::activation::degraded(&layout)
+        || (layout.has_active_writers()
+            && super::writers::cohort::Cohort::lookup_all(pool).is_empty())
+    {
+        return Ok(false);
+    }
+    Ok(
+        super::parity::rebuild::current(&s.journal, pool, &layout)?.is_none()
+            && layout.parity_sets.iter().any(|set| waits(pool, set)),
+    )
+}
+
+fn waits(pool: &str, set: &super::records::ParitySet) -> bool {
+    set.state == ParitySetState::Ready && super::parity::session::interrupted(pool, &set.home_id)
+}
+
+/// Checks the parity sets that can't be saved to since the server stopped.
+/// Their folders would stay read-only until someone starts a check.
+fn check_interrupted(mount: &IntentMount, pool: &str, now: i64) -> Result<()> {
+    let _lease = super::acquire_pool_lease(pool, "smart-parity-set-scrub")?;
+    let layout = {
+        let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+        if !interrupted(&s, pool)? {
+            return Ok(());
+        }
+        s.verified_layout(pool)?
+    };
+    let review = hash(&encode(&(pool, now))?);
+    let mut problems = BTreeMap::new();
+    for set in layout.parity_sets.iter().filter(|set| waits(pool, set)) {
+        let checked = check_parity_set(mount, pool, &set.home_id, &review).map(drop);
+        if checked.is_err() && (waits(pool, set) || super::writers::cohort::ended_by_stop()) {
+            // It did not start or was cut off, so it is tried again.
+            return checked;
+        }
+        note(&mut problems, &layout, &set.fs_uuid, checked);
+    }
+    let Some(problem) = summary(&problems) else {
+        return Ok(());
+    };
+    let journal = Journal::pin(mount.clone(), false)?;
+    let mut found = Findings::read(&journal, pool)?;
+    found.problems.extend(problems);
+    found.save(&journal, pool)?;
+    Err(invalid(problem))
 }
 
 /// What the last check of a pool means for its owner.
@@ -129,6 +208,10 @@ pub(super) fn check_pool(mount: &IntentMount, pool: &str, review: &str) -> Resul
     let before = Findings::read(&journal, pool)?;
     let mut problems = BTreeMap::new();
     let result = check_everything(mount, pool, review, &mut problems);
+    if result.is_err() && super::writers::cohort::ended_by_stop() {
+        // Says nothing about the disks. The next start checks again.
+        return result;
+    }
     if let Err(e) = &result
         && problems.is_empty()
     {
@@ -236,6 +319,10 @@ fn check_fast_mirror(
 fn close_shares(mount: &IntentMount, id: &str, home_id: &str) -> Result<(Store, Box<Layout>)> {
     for _ in 0..5 {
         let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+        require(
+            !super::writers::cohort::stopping(),
+            "the server is stopping",
+        )?;
         let layout = s.verified_layout(id)?;
         let set = layout
             .parity_sets
@@ -339,23 +426,19 @@ pub(super) fn check_parity_set(
     if damage_reason.is_none() && incomplete_reason.is_none() {
         super::pause("parity-after-md-proof");
         let dir = super::parity::mount_path(id, home_id);
-        let scrub_args = ["scrub", "start", "-B", "-r", &dir];
-        if let Err(e) = super::parity::check_source(id, &set, cache)
-            .and_then(|()| super::linux::command("btrfs", &scrub_args).map(|_| ()))
+        match super::parity::check_source(id, &set, cache)
+            .and_then(|()| super::linux::scrub_status(&dir, true))
         {
-            damage_reason = Some(format!("btrfs scrub failed: {e}"));
-        } else {
-            match super::linux::command("btrfs", &["scrub", "status", &dir]) {
-                Ok(status) => {
-                    if !super::linux::clean_scrub(&status) {
-                        damage_reason = Some("parity set btrfs scrub found errors".into());
-                    }
-                }
-                Err(e) => {
-                    damage_reason = Some(format!("btrfs scrub status unreadable: {e}"));
-                }
-            }
+            Ok(status) if super::linux::clean_scrub(&status) => {}
+            Ok(_) => damage_reason = Some("parity set btrfs scrub found errors".into()),
+            // Only a scrub that reached its end can prove damage.
+            Err(e) => incomplete_reason = Some(e.to_string()),
         }
+    }
+    if incomplete_reason.is_some() && super::writers::cohort::ended_by_stop() {
+        // The next start checks again.
+        super::parity::session::fence(&journal, id, &set)?;
+        return Err(unavailable("the server stopped during the check"));
     }
     if let Some(reason) = damage_reason {
         // Verify mount is RO/unmounted AND durably persist Frozen without suppressing errors.

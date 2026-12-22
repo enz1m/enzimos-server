@@ -678,6 +678,16 @@ impl Cohort {
 
 static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+static STOP_BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Whether something that failed at this time can have failed only because
+/// the service stops.
+pub(crate) fn failed_by_stop(at: std::time::Instant) -> bool {
+    STOP_BEGAN
+        .get()
+        .is_some_and(|stop| at + std::time::Duration::from_secs(2) >= *stop)
+}
+
 /// Background work must not open homes again while they are being closed.
 pub(crate) fn stopping() -> bool {
     STOPPING.load(std::sync::atomic::Ordering::Acquire)
@@ -685,6 +695,7 @@ pub(crate) fn stopping() -> bool {
 
 /// Called as soon as the service is asked to stop.
 pub fn begin_stop() {
+    STOP_BEGAN.get_or_init(std::time::Instant::now);
     STOPPING.store(true, std::sync::atomic::Ordering::Release);
 }
 
