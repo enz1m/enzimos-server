@@ -2268,11 +2268,31 @@ impl Provider for AppUpdate {
     fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
         let apps = self.0.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || update(&apps, &plan, &progress))
+            tokio::task::spawn_blocking(move || {
+                keep_stopped(&apps, &plan, || update(&apps, &plan, &progress))
+            })
                 .await
                 .map_err(|e| Refusal("internal", e.to_string()))?
         })
     }
+}
+
+/// Runs a change that starts the app to check it, then stops the app again if
+/// its owner had stopped it.
+fn keep_stopped(
+    apps: &Apps,
+    plan: &Value,
+    change: impl FnOnce() -> Result<Value, Refusal>,
+) -> Result<Value, Refusal> {
+    let id = param_str(plan, "id")?;
+    let marker = apps.compose_file(id).with_file_name(runtime::STOPPED);
+    let stopped = marker.exists();
+    let result = change();
+    if !stopped {
+        return result;
+    }
+    let again = apps.stop_for_owner(id);
+    result.and_then(|done| again.map(|_| done))
 }
 
 fn snapshot_name(from: &str) -> String {
@@ -2634,7 +2654,9 @@ impl Provider for AppConfigure {
     fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
         let apps = self.0.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || configure(&apps, &plan, &progress))
+            tokio::task::spawn_blocking(move || {
+                keep_stopped(&apps, &plan, || configure(&apps, &plan, &progress))
+            })
                 .await
                 .map_err(|e| Refusal("internal", e.to_string()))?
         })
@@ -3049,7 +3071,9 @@ impl Provider for AppMove {
     fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
         let apps = self.0.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || move_app(&apps, &plan, &progress))
+            tokio::task::spawn_blocking(move || {
+                keep_stopped(&apps, &plan, || move_app(&apps, &plan, &progress))
+            })
                 .await
                 .map_err(|e| Refusal("internal", e.to_string()))?
         })
@@ -3260,6 +3284,14 @@ impl Apps {
         runtime::compose(id, &self.compose_file(id), &["stop"]).is_ok()
     }
 
+    /// Stops an app until its owner starts it again, also after a restart.
+    fn stop_for_owner(&self, id: &str) -> Result<String, Refusal> {
+        let file = self.compose_file(id);
+        std::fs::write(file.with_file_name(runtime::STOPPED), b"")
+            .map_err(|e| Refusal("internal", e.to_string()))?;
+        runtime::compose(id, &file, &["stop"])
+    }
+
     /// Forgets an app whose containers and images went with their pool.
     pub fn forget_app(&self, id: &str) {
         let _ = std::fs::remove_dir_all(self.dir(id));
@@ -3349,11 +3381,7 @@ impl Provider for AppControl {
                 }
                 match param_str(&plan, "action")? {
                     "start" => runtime::compose(&id, &file, &["up", "--detach"])?,
-                    "stop" => {
-                        std::fs::write(file.with_file_name(runtime::STOPPED), b"")
-                            .map_err(|e| Refusal("internal", e.to_string()))?;
-                        runtime::compose(&id, &file, &["stop"])?
-                    }
+                    "stop" => apps.stop_for_owner(&id)?,
                     "restart" => runtime::compose(&id, &file, &["restart"])?,
                     other => return Err(Refusal("plan-invalid", other.into())),
                 };
@@ -4015,6 +4043,27 @@ mod tests {
         assert!(staged_path3.exists());
         sweep_staged_env(&apps.state.join("staged-env"), Duration::ZERO);
         assert!(!staged_path3.exists());
+    }
+
+    #[test]
+    fn a_change_that_starts_a_stopped_app_leaves_it_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = Apps {
+            state: dir.path().into(),
+            storage: StateFiles::new(dir.path().join("durable.json"), dir.path().join("runtime.json")),
+        };
+        let marker = apps.dir("gotify").join(runtime::STOPPED);
+        std::fs::create_dir_all(apps.dir("gotify")).unwrap();
+        let plan = json!({ "id": "gotify" });
+        let start = || {
+            let _ = std::fs::remove_file(&marker);
+            Ok(Value::Null)
+        };
+        let _ = keep_stopped(&apps, &plan, start);
+        assert!(!marker.exists());
+        std::fs::write(&marker, "").unwrap();
+        let _ = keep_stopped(&apps, &plan, start);
+        assert!(marker.exists());
     }
 
     #[test]
