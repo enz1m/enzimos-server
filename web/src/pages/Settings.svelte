@@ -38,6 +38,7 @@
   import UpsDialog from "../lib/settings/UpsDialog.svelte";
   import {
     SETTINGS_TABS,
+    tabScrollEdges,
     canStartUpsSelfTest,
     computeTabBadges,
     isUpdateAvailable,
@@ -147,6 +148,29 @@
   }
 
   let activeTab = $state<SettingsTab>(untrack(detectInitialTab));
+  let tabBarEl = $state<HTMLElement | null>(null);
+  let tabFadeLeft = $state(false);
+  let tabFadeRight = $state(false);
+  function updateTabFade() {
+    if (!tabBarEl) return;
+    const edges = tabScrollEdges(tabBarEl.scrollLeft, tabBarEl.clientWidth, tabBarEl.scrollWidth);
+    tabFadeLeft = edges.left;
+    tabFadeRight = edges.right;
+  }
+  $effect(() => {
+    const el = tabBarEl;
+    if (!el) return;
+    updateTabFade();
+    const ro = new ResizeObserver(updateTabFade);
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+  $effect(() => {
+    void activeTab;
+    const activeEl = tabBarEl?.querySelector<HTMLElement>("[aria-selected=\"true\"]");
+    activeEl?.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+    updateTabFade();
+  });
   // svelte-ignore state_referenced_locally
   let searchQuery = $state(initialSearch);
   let searchInput = $state<HTMLInputElement | null>(null);
@@ -729,7 +753,8 @@
       </label>
     </header>
 
-    <div class="tab-bar" role="tablist" aria-label={t("settings-title")}>
+    <div class="tab-bar-wrap" class:fade-left={tabFadeLeft} class:fade-right={tabFadeRight}>
+      <div class="tab-bar" bind:this={tabBarEl} onscroll={updateTabFade} role="tablist" aria-label={t("settings-title")}>
       {#each SETTINGS_TABS as tab (tab.id)}
         <button
           type="button"
@@ -753,6 +778,7 @@
           {/if}
         </button>
       {/each}
+      </div>
     </div>
 
     <div class="workspace">
@@ -1560,6 +1586,33 @@
     background: var(--enz-surface-hover);
   }
 
+  .tab-bar-wrap {
+    position: relative;
+  }
+  .tab-bar-wrap::before,
+  .tab-bar-wrap::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 1px;
+    width: 36px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity var(--enz-motion-fast) ease;
+    z-index: 1;
+  }
+  .tab-bar-wrap::before {
+    left: 0;
+    background: linear-gradient(to right, var(--enz-background) 15%, transparent);
+  }
+  .tab-bar-wrap::after {
+    right: 0;
+    background: linear-gradient(to left, var(--enz-background) 15%, transparent);
+  }
+  .tab-bar-wrap.fade-left::before,
+  .tab-bar-wrap.fade-right::after {
+    opacity: 1;
+  }
   .tab-bar {
     display: flex;
     align-items: center;

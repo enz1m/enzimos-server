@@ -1,3 +1,4 @@
+import { tabScrollEdges } from "../src/lib/settings/settings.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -282,4 +283,11 @@ test("buildAgentConfig initializes every field for all notification service kind
   assert.equal(smtp.host, "mail.example.com");
   assert.equal(smtp.security, "tls");
   assert.equal(smtp.password, "");
+});
+
+test("tabScrollEdges detects left and right overflow fades for scrollable tab strips", () => {
+  assert.deepEqual(tabScrollEdges(0, 768, 700), { left: false, right: false });
+  assert.deepEqual(tabScrollEdges(0, 360, 720), { left: false, right: true });
+  assert.deepEqual(tabScrollEdges(120, 360, 720), { left: true, right: true });
+  assert.deepEqual(tabScrollEdges(360, 360, 720), { left: true, right: false });
 });
