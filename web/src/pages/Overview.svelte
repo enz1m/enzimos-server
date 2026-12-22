@@ -399,13 +399,13 @@
         "two-factor-enable": "overview-activity-action-totp-on",
         "two-factor-disable": "overview-activity-action-totp-off",
       };
-      for (const entry of recentActivity.slice(0, 3 - list.length)) {
+      for (const [index, entry] of recentActivity.slice(0, 3 - list.length).entries()) {
         const ok = entry.outcome === "ok" || entry.outcome === "success";
         const key = actionKeys[entry.action];
         const fallback = entry.action.replace(/[-_]/g, " ");
         const title = key ? t(key) : fallback.charAt(0).toUpperCase() + fallback.slice(1);
         list.push({
-          id: `audit-${entry.at}-${entry.action}`,
+          id: `audit-${entry.at}-${entry.action}-${index}`,
           icon: ok ? "history" : "triangle-alert",
           tone: ok ? "info" : "warning",
           title,
