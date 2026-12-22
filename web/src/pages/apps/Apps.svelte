@@ -272,6 +272,11 @@
   const activeSeries = $derived(extractAppSeries(history?.samples ?? []));
 
   let logsText = $state("");
+  let logsBox = $state<HTMLPreElement>();
+  // The newest lines are at the end.
+  $effect(() => {
+    if (logsText && logsBox) logsBox.scrollTop = logsBox.scrollHeight;
+  });
   let logsLoading = $state(false);
   let logsRequest = 0;
   async function refreshLogs(id: string) {
@@ -1120,7 +1125,7 @@
                   <h3>Container logs</h3>
                   <Button icon="refresh-cw" onclick={() => refreshLogs(selected.id)} disabled={logsLoading}>Refresh</Button>
                 </div>
-                <pre class="logs">{logsLoading && !logsText ? t("loading") : logsText}</pre>
+                <pre class="logs" bind:this={logsBox}>{logsLoading && !logsText ? t("loading") : logsText}</pre>
               </div>
             {:else if activeTab === "settings"}
               <div class="inspector-section">
