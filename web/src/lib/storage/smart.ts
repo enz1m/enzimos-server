@@ -194,6 +194,8 @@ export type Pool = {
   findings?: { damaged: number; unchecked: number; unlisted: number; unsaved: boolean };
   recordState: string;
   canAbortCacheReplacement?: boolean;
+  /** A stopped or running change of the disks of parity folders. */
+  reshape?: { canCancel: boolean };
   revision: Revision | null;
   /** Whole-disk size of the disks at hand, and what the pool's data takes up. */
   space?: { sizeBytes: number | null; usedBytes: number | null };
@@ -400,6 +402,8 @@ export function status(raw: unknown): Status {
           "resume-cache-replace",
           "repairing",
           "continue-repair",
+          "changing",
+          "resume-reshape",
           "cancel",
         ].includes(r.action),
       );

@@ -65,6 +65,44 @@ fn forced(j: &Journal, pool: &str, home: &str) -> Result<bool> {
     Ok(j.exists(&key)? && j.single(&key)?)
 }
 
+/// Remembers that md was started although its last writes may be incomplete.
+pub(super) fn note_forced(j: &Journal, pool: &str, home: &str) -> Result<()> {
+    j.replace(&forced_path(pool, home), &true)
+}
+
+/// Asks for a check of a whole parity set after its disks were changed. The
+/// caller runs it, or the next maintenance does.
+pub(super) fn check_all(
+    j: &Journal,
+    pool: &str,
+    l: &Layout,
+    set: &ParitySet,
+    digest: &str,
+) -> Result<()> {
+    let target = set
+        .members
+        .iter()
+        .find(|m| l.members.iter().any(|d| d.records_guid == m.member_guid))
+        .ok_or_else(|| invalid("no parity disk is left"))?;
+    Job {
+        source: String::new(),
+        target: target.member_guid.clone(),
+        digest: digest.into(),
+        accept_damage: true,
+        home: Some(Home {
+            id: set.home_id.clone(),
+            slices: BTreeMap::new(),
+            checked: false,
+            found: false,
+            broken: false,
+            accepted: false,
+            committed: true,
+        }),
+        failed: None,
+    }
+    .save(j, pool)
+}
+
 /// What a repair found in the files. It outlives the repair, because the owner
 /// needs the names to restore them.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -137,6 +175,16 @@ pub(in super::super) fn note_unsaved(
     j.replace(&findings_path(pool), &all)
 }
 
+/// Whether the newest saves are missing in one of these areas.
+pub(in super::super) fn unsaved_in(
+    j: &Journal,
+    pool: &str,
+    areas: &BTreeSet<String>,
+) -> Result<bool> {
+    let all = all_findings(j, pool)?;
+    Ok(areas.iter().any(|a| all.get(a).is_some_and(|f| f.unsaved)))
+}
+
 pub(in super::super) fn forget_findings(j: &Journal, pool: &str) -> Result<()> {
     j.replace(&findings_path(pool), &BTreeMap::<String, Findings>::new())
 }
@@ -207,6 +255,11 @@ impl Job {
             _ => 0,
         }
     }
+    /// The owner went on without a lost disk, so a failed repair can go on.
+    pub(in super::super) fn retry(&mut self, j: &Journal, pool: &str) -> Result<()> {
+        self.failed = None;
+        self.save(j, pool)
+    }
     pub(in super::super) fn resume(&mut self, j: &Journal, pool: &str) -> Result<()> {
         if let Some(home) = &mut self.home
             && home.found
@@ -236,12 +289,10 @@ pub(super) fn note_dirty(pool: &str, home: &str, dirty: bool) {
     }
 }
 
-/// Two-parity storage has no write journal. After a power loss a rebuild can
-/// return wrong contents for the files that were being saved.
+/// Two-parity storage has no write journal, and neither has storage whose
+/// change was given up. After a power loss a rebuild can return wrong contents
+/// for the files that were being saved.
 pub(in super::super) fn may_be_damaged(j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
-    if !dual(set) {
-        return Ok(false);
-    }
     let dirty = DIRTY
         .lock()
         .is_ok_and(|h| h.contains(&(pool.to_owned(), set.home_id.clone())));
@@ -352,7 +403,7 @@ pub(in super::super) fn start(
 
 /// Runs the repair to its end, or to the point where the owner has to decide.
 /// The caller holds the pool's lease but not the store.
-fn run(mount: &IntentMount, pool: &str) -> Result<()> {
+pub(super) fn run(mount: &IntentMount, pool: &str) -> Result<()> {
     let result = Repair {
         journal: Journal::pin(mount.clone(), false)?,
         mount,
@@ -386,6 +437,7 @@ pub(in super::super) fn resume_all(mount: &IntentMount) -> Result<()> {
             }
             && !s.history(pool)?.destroyed
             && s.pending_job(pool)?.is_none()
+            && reshape::pending_job(&s.journal, pool)?.is_none()
             && current(&s.journal, pool, s.verified_layout(pool)?.as_ref())?.is_some())
     };
     let mut waiting = s.enrolled_pools()?;
@@ -690,28 +742,24 @@ impl Repair<'_> {
             return Ok(new);
         }
         let mut job_copy = job.clone();
-        let on_range = |p: &ZeroProofProgress| {
+        let mut save = |p: Option<&ZeroProofProgress>| {
             self.home(&mut job_copy)?
                 .slices
                 .entry(tier.index)
                 .or_default()
-                .progress = Some(p.clone());
+                .progress = p.cloned();
             job_copy.save(&self.journal, self.pool)
         };
         let journal_bytes = tier.members[0].journal_size;
         let new = if tier.index == 0 {
-            let progress = slice.progress.filter(|p| p.next_offset > 0);
-            if progress.is_none() {
-                reshape::remove_incoming_slice(self.pool, layout, target, set, None, None)?;
-            }
-            provision_and_prove_member(
+            reshape::prepare_slice(
                 self.pool,
+                layout,
                 target,
-                &set.home_id,
-                set.member_bytes,
+                set,
                 journal_bytes,
-                progress,
-                on_range,
+                slice.progress,
+                &mut save,
             )?
         } else {
             let bytes = set
@@ -720,16 +768,27 @@ impl Repair<'_> {
                 .find(|t| t.tier_index == tier.index)
                 .ok_or_else(|| invalid("missing parity tier"))?
                 .member_bytes;
-            span::provision_and_prove_tier_member(
-                self.pool,
-                target,
-                &set.home_id,
-                tier.index,
-                bytes,
-                journal_bytes,
-                slice.progress,
-                on_range,
-            )?
+            let mut prove = |progress: Option<ZeroProofProgress>| {
+                span::provision_and_prove_tier_member(
+                    self.pool,
+                    target,
+                    &set.home_id,
+                    tier.index,
+                    bytes,
+                    journal_bytes,
+                    progress,
+                    |p| save(Some(p)),
+                )
+            };
+            let resumed = slice.progress.is_some();
+            match prove(slice.progress) {
+                // An interrupted format can report success. Start again.
+                Err(e) if resumed && !super::super::writers::cohort::ended_by_stop() => {
+                    tracing::warn!(pool = self.pool, %e, "formatting the new disk again");
+                    prove(None)?
+                }
+                proven => proven?,
+            }
         };
         require(
             new.provided_data_sectors >= tier.members[0].provided_data_sectors,
@@ -805,7 +864,7 @@ impl Repair<'_> {
         }
         let mut devices = vec![];
         let mut roles = BTreeSet::new();
-        let mut dirty = false;
+        let (mut dirty, mut protected) = (false, true);
         for pm in tier.members.iter().filter(|pm| {
             layout
                 .members
@@ -816,10 +875,11 @@ impl Repair<'_> {
             let out = command("mdadm", &["--examine", &dev])?;
             let head = match tier.kind {
                 Some(kind) => span::parse_tier_member_examine(&out, kind)?,
-                None => parse_member_examine(&out)?,
+                None => parse_member_header(&out)?,
             };
             require(
                 head.array_uuid == tier.uuid
+                    && (tier.kind.is_some() || head.dual == dual(set))
                     && head.data_offset_sectors == tier.offset
                     && head.raid_devices as usize == tier.members.len()
                     && roles.insert(head.device_role)
@@ -830,6 +890,7 @@ impl Repair<'_> {
                 "a surviving parity disk doesn't match the pool's records",
             )?;
             dirty |= head.state_dirty;
+            protected &= head.protected;
             devices.push(dev);
         }
         let added = self
@@ -845,7 +906,7 @@ impl Repair<'_> {
                 devices.push(dev);
             }
         }
-        let force = dirty && tier.kind.is_none() && dual(set);
+        let force = dirty && tier.kind.is_none() && (dual(set) || !protected);
         require(
             !force || job.accept_damage,
             "Power was lost while files were being saved. Confirm that these files may be damaged.",
@@ -967,6 +1028,7 @@ impl Repair<'_> {
     /// Saving resumes only after a full check of the rebuilt storage.
     fn verify(&self, job: &mut Job, layout: &Layout, set: &ParitySet) -> Result<bool> {
         self.home(job)?.committed = true;
+        reshape::restore_protection(self.pool, layout, set)?;
         let mut generation = session::begin(&self.journal, self.pool, set)?;
         if let Err(e) = assemble_readonly(self.pool, set, &layout.members) {
             // Without the newest saves the files can at least be copied.
@@ -1027,7 +1089,7 @@ impl Repair<'_> {
             let proof = session::check(self.pool, set, None)?;
             require(
                 proof.mismatch_cnt == 0,
-                "The disks keep returning different data. Replace the disk that reports errors.",
+                "The disks keep returning different data. Shut the server down, disconnect the disk that reports errors, and start again. Then go on without it and repair the pool with a new disk.",
             )?;
             verify_scrub_completion(&proof)?;
             // The wrong parity counted as an incident until now.
@@ -1237,6 +1299,8 @@ pub(in super::super) fn status(pool: &str, layout: &Layout, job: &Job) -> Value 
     };
     serde_json::json!({
         "folders": folders,
+        // Without a lost disk this is the check after a change of the disks.
+        "changed": job.source.is_empty(),
         "stage": stage,
         "percent": percent,
         "etaSeconds": eta,

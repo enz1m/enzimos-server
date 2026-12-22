@@ -29,6 +29,14 @@ pub(in super::super) struct Job {
     // Preserve the canonical encoding of jobs written before cancellation existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     cancelling: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    failed: bool,
+    /// The server was stopped in an orderly way before md had begun.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stopped: bool,
+    /// A lost disk made the change pointless. The array keeps its old disks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    abandoned: bool,
     digest: String,
 }
 
@@ -48,9 +56,9 @@ pub(in super::super) fn pending_job(j: &Journal, pool: &str) -> Result<Option<Jo
 impl Job {
     pub(in super::super) fn reservation(&self, set: &ParitySet) -> usize {
         if self.before.home_id == set.home_id {
-            self.before.members.len() + usize::from(self.incoming.is_some())
+            self.before.total_slice_count() + usize::from(self.incoming.is_some())
         } else {
-            set.members.len()
+            set.total_slice_count()
         }
     }
 
@@ -90,8 +98,7 @@ impl Job {
         require(
             layout.parity_sets.contains(&self.before)
                 && self.before.state == ParitySetState::Ready
-                && layout.writers_active.is_none()
-                && layout.active_writer_homes.is_empty()
+                && layout.writer_epoch_for(&self.before.fs_uuid).is_none()
                 && !layout
                     .cache_attachments
                     .iter()
@@ -123,8 +130,93 @@ impl Job {
         self.save(&s.journal, pool)
     }
 
+    pub(in super::super) fn retry(&mut self, s: &Store, pool: &str) -> Result<()> {
+        self.failed = false;
+        self.save(&s.journal, pool)
+    }
+
+    /// Only the array is changed in between, so its folders stay closed.
+    pub(in super::super) fn holds(&self, set: &ParitySet) -> bool {
+        self.prepared && *set == self.before
+    }
+
+    /// The other folders of the pool stay in use.
+    pub(in super::super) fn closes(&self, area: &str) -> bool {
+        self.before.fs_uuid == area
+    }
+
+    /// Whether the change goes on without the owner. After a crash before md
+    /// has changed anything the owner can still cancel it.
+    pub(in super::super) fn unattended(&self) -> bool {
+        !self.failed && (self.prepared || self.cancelling || self.stopped)
+    }
+
+    fn lost<'a>(layout: &'a Layout, set: &'a ParitySet) -> impl Iterator<Item = &'a ParityMember> {
+        set.members.iter().filter(|m| !present(layout, m))
+    }
+
+    /// Whether md can't go on with the change after a disk was lost. It has
+    /// then not touched the old layout, or the only thing missing is the new
+    /// disk. The caller has checked that a disk is lost.
+    fn pointless(&self, layout: &Layout, pool: &str) -> Result<bool> {
+        let new = self.added.as_ref();
+        if self.change == Change::Replace {
+            let Some(new) = new.filter(|m| present(layout, m)) else {
+                return Ok(true);
+            };
+            let others = Self::lost(layout, &self.before)
+                .any(|m| Some(&m.member_guid) != self.outgoing.as_ref());
+            // md would rebuild a waiting disk into the place of the lost one.
+            return Ok(others && !self.takes_part(layout, pool, new)?);
+        }
+        let old = self
+            .before
+            .members
+            .iter()
+            .find(|m| present(layout, m))
+            .ok_or_else(|| invalid("no parity disk is left"))?;
+        open_member(pool, layout, &self.before, old, false)?;
+        let header = command("mdadm", &["--examine", &mapper(pool, &self.before, old)])?;
+        Ok(field(&header, "Raid Devices")? != self.target()?.members.len().to_string())
+    }
+
+    fn takes_part(&self, layout: &Layout, pool: &str, new: &ParityMember) -> Result<bool> {
+        open_member(pool, layout, &self.before, new, false)?;
+        let dev = mapper(pool, &self.before, new);
+        if blank(&dev)? {
+            return Ok(false);
+        }
+        let header = command("mdadm", &["--examine", &dev])?;
+        Ok(field(&header, "Device Role")? != "spare")
+    }
+
+    /// Frees a new disk whose format was killed.
+    pub(in super::super) fn tidy(&self, pool: &str, layout: &Layout) -> Result<()> {
+        let Some(disk) = layout
+            .members
+            .iter()
+            .find(|m| self.added.is_none() && Some(&m.records_guid) == self.incoming.as_ref())
+        else {
+            return Ok(());
+        };
+        let lv = parity_lv_path(pool, disk, &self.before.home_id);
+        if !Path::new(&lv).try_exists().map_err(unavailable)? {
+            return Ok(());
+        }
+        let tags = lvm("lvs", &["--noheadings", "-o", "lv_tags", &lv])?;
+        require(
+            tags.trim()
+                .split(',')
+                .any(|t| t == format!("enz_pc_{}", self.before.home_id)),
+            "unexpected volume on the new disk",
+        )?;
+        guard::close_unfinished_format(&lv)
+    }
+
     fn save(&self, j: &Journal, pool: &str) -> Result<()> {
-        j.replace(&path(pool), &Some(self))
+        let mut job = self.clone();
+        job.stopped = super::super::writers::cohort::stopping();
+        j.replace(&path(pool), &Some(job))
     }
     fn target(&self) -> Result<ParitySet> {
         let mut set = self.before.clone();
@@ -319,6 +411,9 @@ fn project(layout: &Layout, v: &Value, digest: String) -> Result<Job> {
         added: None,
         prepared: false,
         cancelling: false,
+        failed: false,
+        stopped: false,
+        abandoned: false,
         digest,
     };
     job.check_budget(layout)?;
@@ -360,7 +455,30 @@ fn mapper(pool: &str, set: &ParitySet, m: &ParityMember) -> String {
     )
 }
 
-fn open_member(pool: &str, layout: &Layout, set: &ParitySet, m: &ParityMember) -> Result<()> {
+fn present(layout: &Layout, m: &ParityMember) -> bool {
+    layout
+        .members
+        .iter()
+        .any(|d| d.records_guid == m.member_guid)
+}
+
+fn blank(dev: &str) -> Result<bool> {
+    let mut header = [0u8; 4096];
+    std::fs::File::open(dev)
+        .and_then(|f| f.read_exact_at(&mut header, 4096))
+        .map_err(unavailable)?;
+    Ok(header.iter().all(|b| *b == 0))
+}
+
+/// Opens one slice. Once md has begun, errors on it must not end the change.
+/// md repairs them, and the check at the end judges the disks.
+fn open_member(
+    pool: &str,
+    layout: &Layout,
+    set: &ParitySet,
+    m: &ParityMember,
+    strict: bool,
+) -> Result<()> {
     let disk = layout
         .members
         .iter()
@@ -382,20 +500,27 @@ fn open_member(pool: &str, layout: &Layout, set: &ParitySet, m: &ParityMember) -
             "missing integrity mapping",
         )?;
     }
-    super::verify_checksums(&name)
+    if strict {
+        super::verify_checksums(&name)?;
+    }
+    Ok(())
 }
 
-fn wait(md: &str) -> Result<()> {
+fn wait(md: &str, lost: usize) -> Result<()> {
     let mut previous = String::new();
     let mut updated = Instant::now();
     loop {
         let action = sys(md, "sync_action")?;
         // The level can change before the kernel starts rebuilding Q.
         // During that gap sync_action is idle but the array is degraded.
-        if action == "idle" && sys(md, "reshape_position")? == "none" && sys(md, "degraded")? == "0"
-        {
+        let idle = action == "idle" && sys(md, "reshape_position")? == "none";
+        if idle && sys(md, "degraded")? == lost.to_string() {
             return Ok(());
         }
+        require(
+            !idle || updated.elapsed() < Duration::from_secs(30),
+            "a disk dropped out of the array",
+        )?;
         require(
             matches!(action.as_str(), "reshape" | "resync" | "recover" | "idle"),
             "unexpected sync action during reshape",
@@ -427,7 +552,74 @@ fn resize_fs(pool: &str, set: &ParitySet, size: &str) -> Result<()> {
     result.map(|_| ())
 }
 
+/// Switches the write protection of an array on. `restart` stops it and starts
+/// it again, on request without the empty bad-block logs.
+fn protect(
+    md: &str,
+    set: &ParitySet,
+    devices: &[String],
+    restart: &dyn Fn(bool) -> Result<()>,
+) -> Result<()> {
+    // New spares can reserve a bad-block log at sector 16, leaving no
+    // room for PPL. Require an empty feature map before clearing this reservation.
+    for d in devices {
+        let header = command("mdadm", &["--examine", d])?;
+        require(
+            field(&header, "Feature Map")? == "0x0",
+            "unexpected superblock features or active bad-block log prevent policy restoration",
+        )?;
+    }
+    restart(true)?;
+    if dual(set) {
+        command("mdadm", &["--grow", md, "--bitmap=internal"])?;
+    } else {
+        command("mdadm", &["--grow", md, "--consistency-policy=ppl"])?;
+    }
+    // Reopen from disk to verify durable policy on all members.
+    restart(false)
+}
+
+/// A change that was given up leaves the array without its write protection,
+/// and every check would refuse it. The caller has made sure that no disk of
+/// the set is lost.
+pub(super) fn restore_protection(pool: &str, layout: &Layout, set: &ParitySet) -> Result<()> {
+    let md = md_device_path(pool, &set.home_id);
+    let allowed = set
+        .members
+        .iter()
+        .map(|m| dm_name(pool, &m.member_guid, &set.home_id))
+        .collect();
+    let devices: Vec<_> = set.members.iter().map(|m| mapper(pool, set, m)).collect();
+    let uuid = format!("--uuid={}", set.md_uuid);
+    let assemble = |remove_empty_bbl: bool| {
+        let mut args = vec!["--assemble", &md, &uuid];
+        if remove_empty_bbl {
+            args.push("--update=no-bbl");
+        }
+        args.extend(devices.iter().map(String::as_str));
+        command("mdadm", &args).map(drop)
+    };
+    if !Path::new(&md).try_exists().map_err(unavailable)? {
+        for m in &set.members {
+            open_member(pool, layout, set, m, false)?;
+        }
+        assemble(false)?;
+    }
+    if sys(&md, "consistency_policy")? != "resync" {
+        return Ok(());
+    }
+    wait(&md, 0)?;
+    let dir = mount_path(pool, &set.home_id);
+    guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), Some(&md))?;
+    protect(&md, set, &devices, &|remove_empty_bbl| {
+        guard::verified_md_stop(&md, Some(&set.md_uuid), &allowed)?;
+        assemble(remove_empty_bbl)
+    })
+}
+
 struct Array<'a> {
+    journal: &'a Journal,
+    layout: &'a Layout,
     pool: &'a str,
     md: String,
     backup: String,
@@ -454,6 +646,15 @@ impl Array<'_> {
     fn assemble(&self, devices: &[String], remove_empty_bbl: bool) -> Result<()> {
         let uuid = format!("--uuid={}", self.target.md_uuid);
         let mut args = vec!["--assemble", &self.md, &uuid];
+        if self.any_lost() {
+            args.push("--run");
+            if self.unclean(devices)? {
+                // Without the lost disk md can't tell which of the last writes
+                // are complete. The check at the end names damaged files.
+                super::rebuild::note_forced(self.journal, self.pool, &self.target.home_id)?;
+                args.push("--force");
+            }
+        }
         if remove_empty_bbl {
             args.push("--update=no-bbl");
         } else if Path::new(&self.backup).try_exists().map_err(unavailable)? {
@@ -464,22 +665,63 @@ impl Array<'_> {
         self.detail()?;
         Ok(())
     }
-    fn reopen(&self, layout: &Layout) -> Result<()> {
+    fn any_lost(&self) -> bool {
+        self.lost(&self.job.before) + self.lost(&self.target) > 0
+    }
+    fn lost(&self, set: &ParitySet) -> usize {
+        Job::lost(self.layout, set).count()
+    }
+    /// The write journal of single parity covers this case on its own.
+    fn unclean(&self, devices: &[String]) -> Result<bool> {
+        for dev in devices {
+            let header = command("mdadm", &["--examine", dev])?;
+            if header.lines().any(|l| l.trim_start().starts_with("PPL :")) {
+                return Ok(false);
+            }
+            if field(&header, "State")? != "clean" {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    /// The change may only end with everything in place, except for disks that
+    /// are lost.
+    fn complete(&self) -> Result<()> {
+        let set = &self.target;
+        let lost = self.lost(set);
+        verify_running_md_geometry(
+            self.pool,
+            &self.md,
+            set,
+            set.members.len() - lost,
+            lost == 0,
+        )?;
+        check_sync(protection(set), |key| sys(&self.md, key), false)?;
+        if lost == 0 {
+            events(self.pool, set)?;
+        }
+        Ok(())
+    }
+    fn reopen(&self) -> Result<()> {
         let before = &self.job.before;
         let mut devices = vec![];
-        for pm in before.members.iter().chain(self.job.added.iter()) {
-            open_member(self.pool, layout, before, pm)?;
+        if self.any_lost() {
+            // It can still run with the lost disk, or not run without it.
+            guard::verified_md_stop(&self.md, Some(&before.md_uuid), &self.allowed)?;
+        }
+        let new = self.job.added.iter().filter(|_| !self.job.abandoned);
+        for pm in before
+            .members
+            .iter()
+            .chain(new)
+            .filter(|pm| present(self.layout, pm))
+        {
+            open_member(self.pool, self.layout, before, pm, !self.job.prepared)?;
             let dev = mapper(self.pool, before, pm);
             // Only a freshly zero-proven incoming member can lack a superblock.
             // A failed examine on a nonempty header must never become --add.
-            if Some(pm) == self.job.added.as_ref() {
-                let mut header = [0u8; 4096];
-                std::fs::File::open(&dev)
-                    .and_then(|f| f.read_exact_at(&mut header, 4096))
-                    .map_err(unavailable)?;
-                if header.iter().all(|b| *b == 0) {
-                    continue;
-                }
+            if Some(pm) == self.job.added.as_ref() && blank(&dev)? {
+                continue;
             }
             let header = command("mdadm", &["--examine", &dev])?;
             require(
@@ -492,21 +734,56 @@ impl Array<'_> {
             self.assemble(&devices, false)?;
         }
         self.detail()?;
-        wait(&self.md)
+        // The file system of a grown home needs all of its groups.
+        for tier in &before.extra_tiers {
+            super::span::assemble_extra_tier(
+                self.pool,
+                &before.home_id,
+                tier,
+                &self.layout.members,
+                false,
+            )?;
+        }
+        if self.any_lost() {
+            // What is missing now depends on how far the change got.
+            return Ok(());
+        }
+        wait(&self.md, 0)
+    }
+    /// Takes the new disk out again.
+    fn withdraw(&self) -> Result<()> {
+        if let Some(new) = &self.job.added
+            && let Some(slot) = self.contains(&new.member_guid)?
+        {
+            let dev = mapper(self.pool, &self.job.before, new);
+            if slot.is_some() {
+                command("mdadm", &["--manage", &self.md, "--fail", &dev])?;
+            }
+            command("mdadm", &["--manage", &self.md, "--remove", &dev])?;
+        }
+        wait(&self.md, self.lost(&self.target))?;
+        if self.job.change == Change::Shrink {
+            resize_fs(self.pool, &self.target, "max")?;
+        }
+        Ok(())
     }
     fn reshape(&self) -> Result<()> {
         let md = &self.md;
         let before = &self.job.before;
         let width = self.target.members.len();
-        let current = sys(md, "raid_disks")?.parse::<usize>().map_err(invalid)?;
+        // A running reshape reads as "4 (3)".
+        let disks = sys(md, "raid_disks")?;
+        let current = disks.split(' ').next().unwrap_or_default();
+        let current = current.parse::<usize>().map_err(invalid)?;
         let replacing = self.job.change == Change::Replace;
         require(
             current == width || current == before.members.len(),
             "unexpected intermediate array width",
         )?;
+        let lost = self.lost(&self.target);
         if current != width || replacing {
             require(
-                sys(md, "degraded")? == "0",
+                self.any_lost() || sys(md, "degraded")? == "0",
                 "cannot change degraded parity home",
             )?;
             if !replacing {
@@ -526,8 +803,12 @@ impl Array<'_> {
                 if self.contains(&new.member_guid)?.is_none() {
                     command("mdadm", &["--manage", md, "--add", &dev])?;
                 }
-                if replacing && self.contains(&new.member_guid)? == Some(None) {
-                    let old = self.outgoing()?;
+                let old = self.job.outgoing.is_some().then(|| self.outgoing());
+                if replacing
+                    && self.contains(&new.member_guid)? == Some(None)
+                    && let Some(old) = old.transpose()?
+                    && present(self.layout, old)
+                {
                     command(
                         "mdadm",
                         &[
@@ -559,15 +840,18 @@ impl Array<'_> {
                 }
                 command("mdadm", &args)?;
             }
-            wait(md)?;
+            wait(md, lost)?;
+        }
+        if lost > 0 {
+            wait(md, lost)?;
         }
         require(
-            sys(md, "raid_disks")? == width.to_string() && sys(md, "degraded")? == "0",
+            sys(md, "raid_disks")? == width.to_string() && sys(md, "degraded")? == lost.to_string(),
             "incomplete parity reshape",
         )?;
         for (slot, m) in self.target.members.iter().enumerate() {
             require(
-                self.contains(&m.member_guid)? == Some(Some(slot)),
+                !present(self.layout, m) || self.contains(&m.member_guid)? == Some(Some(slot)),
                 "target member is not in the expected slot",
             )?;
         }
@@ -585,34 +869,20 @@ impl Array<'_> {
             command("mdadm", &["--grow", md, "--array-size=max"])?;
         }
         if sys(md, "consistency_policy")? == "resync" {
-            // New spares can reserve a bad-block log at sector 16, leaving no
-            // room for PPL. Require an empty feature map before clearing this reservation.
             let devices: Vec<_> = self
                 .target
                 .members
                 .iter()
+                .filter(|m| present(self.layout, m))
                 .map(|m| mapper(self.pool, &self.target, m))
                 .collect();
-            for d in &devices {
-                let header = command("mdadm", &["--examine", d])?;
-                require(
-                    field(&header, "Feature Map")? == "0x0",
-                    "unexpected superblock features or active bad-block log prevent policy restoration",
-                )?;
-            }
-            guard::verified_md_stop(md, Some(&before.md_uuid), &self.allowed)?;
-            self.assemble(&devices, true)?;
-            if dual(&self.target) {
-                command("mdadm", &["--grow", md, "--bitmap=internal"])?;
-            } else {
-                command("mdadm", &["--grow", md, "--consistency-policy=ppl"])?;
-            }
-            // Reopen from disk to verify durable policy on all members.
-            guard::verified_md_stop(md, Some(&before.md_uuid), &self.allowed)?;
-            self.assemble(&devices, false)?;
+            protect(md, &self.target, &devices, &|remove_empty_bbl| {
+                guard::verified_md_stop(md, Some(&before.md_uuid), &self.allowed)?;
+                self.assemble(&devices, remove_empty_bbl)
+            })?;
         }
-        wait(md)?;
-        healthy(self.pool, &self.target, true, false)?;
+        wait(md, lost)?;
+        self.complete()?;
         if matches!(self.job.change, Change::Grow | Change::Shrink) {
             resize_fs(self.pool, &self.target, "max")?;
         }
@@ -699,6 +969,7 @@ pub(super) fn remove_incoming_slice(
         Some(layout),
         None,
     )?;
+    guard::close_unfinished_format(&parity_lv_path(pool, disk, &set.home_id))?;
     guard::verified_dm_close(
         &name,
         binding.map(|(_, dm)| dm.as_str()),
@@ -709,6 +980,42 @@ pub(super) fn remove_incoming_slice(
         guard::inventory_job_lvs(pool, &layout.members, &ids, &lv, None, &known)?.is_empty(),
         "incoming volume still present",
     )
+}
+
+/// Formats the slice on the new disk and reads all of it. Saved progress of
+/// the read is only a hint: an interrupted format can report success, so a
+/// resumed read that fails starts again with a new format.
+pub(super) fn prepare_slice(
+    pool: &str,
+    layout: &Layout,
+    disk: &Member,
+    set: &ParitySet,
+    journal_bytes: u64,
+    progress: Option<ZeroProofProgress>,
+    save: &mut dyn FnMut(Option<&ZeroProofProgress>) -> Result<()>,
+) -> Result<ParityMember> {
+    let clear = || remove_incoming_slice(pool, layout, disk, set, None, None);
+    let prove = |progress, save: &mut dyn FnMut(Option<&ZeroProofProgress>) -> Result<()>| {
+        provision_and_prove_member(
+            pool,
+            disk,
+            &set.home_id,
+            set.member_bytes,
+            journal_bytes,
+            progress,
+            |p| save(Some(p)),
+        )
+    };
+    if let Some(progress) = progress.filter(|p| p.next_offset > 0) {
+        match prove(Some(progress), save) {
+            Err(e) if super::super::writers::cohort::ended_by_stop() => return Err(e),
+            Err(e) => tracing::warn!(pool, %e, "formatting the new disk again"),
+            proven => return proven,
+        }
+        save(None)?;
+    }
+    clear()?;
+    prove(None, save)
 }
 
 fn reclaim(pool: &str, layout: &Layout, job: &Job) -> Result<()> {
@@ -728,11 +1035,10 @@ fn reclaim(pool: &str, layout: &Layout, job: &Job) -> Result<()> {
             .any(|s| s.members.iter().any(|m| m.lv_uuid == old.lv_uuid)),
         "outgoing volume still referenced",
     )?;
-    let member = layout
-        .members
-        .iter()
-        .find(|m| &m.records_guid == guid)
-        .ok_or_else(|| invalid("missing outgoing disk"))?;
+    let Some(member) = layout.members.iter().find(|m| &m.records_guid == guid) else {
+        // A lost disk took its slice along.
+        return Ok(());
+    };
     let ids = BTreeSet::from([guid.clone()]);
     let uuids = std::collections::BTreeMap::from([(guid.clone(), old.lv_uuid.clone())]);
     let name = parity_lv_name(&set.home_id);
@@ -760,23 +1066,8 @@ fn reclaim(pool: &str, layout: &Layout, job: &Job) -> Result<()> {
     )
 }
 
-fn verify(journal: &Journal, pool: &str, set: &ParitySet, members: &[Member]) -> Result<()> {
-    let generation = session::begin(journal, pool, set)?;
-    assemble_readonly(pool, set, members)?;
-    let dir = mount_path(pool, &set.home_id);
-    check_source(pool, set, None)?;
-    verify_scrub_completion(&session::check(pool, set, None)?)?;
-    command("btrfs", &["scrub", "start", "-B", "-r", &dir])?;
-    require(
-        super::super::linux::clean_scrub(&command("btrfs", &["scrub", "status", &dir])?),
-        "filesystem scrub failed after reshape",
-    )?;
-    session::finish(journal, pool, set, generation, None, || restore(pool, set))
-}
-
 struct Work {
     index: usize,
-    replay: bool,
     committed: bool,
 }
 
@@ -804,11 +1095,7 @@ fn begin(s: &mut Store, pool: &str, layout: &Layout, job: &Job) -> Result<Work> 
     reserve(s, pool, &before, count)?;
     job.save(&s.journal, pool)?;
     session::fence(&s.journal, pool, &layout.parity_sets[index])?;
-    Ok(Work {
-        index,
-        replay,
-        committed,
-    })
+    Ok(Work { index, committed })
 }
 
 fn offline(
@@ -819,11 +1106,7 @@ fn offline(
     job: &mut Job,
     work: &Work,
 ) -> Result<Layout> {
-    let Work {
-        index,
-        replay,
-        committed,
-    } = *work;
+    let Work { index, committed } = *work;
     let before = job.before.clone();
     let mut next = layout.clone();
     let md = md_device_path(pool, &before.home_id);
@@ -838,32 +1121,38 @@ fn offline(
                 .iter()
                 .find(|m| m.records_guid == guid)
                 .ok_or_else(|| invalid("missing incoming disk"))?;
-            if replay && job.progress.is_none() && !job.prepared {
-                remove_incoming_slice(
-                    pool,
-                    layout,
-                    disk,
-                    &before,
-                    job.added.as_ref(),
-                    job.progress.as_ref(),
-                )?;
-            }
-            let pm = provision_and_prove_member(
+            let pm = prepare_slice(
                 pool,
+                layout,
                 disk,
-                &before.home_id,
-                before.member_bytes,
+                &before,
                 before.members[0].journal_size,
                 job.progress.clone(),
-                |progress| {
-                    job.progress = Some(progress.clone());
+                &mut |progress| {
+                    job.progress = progress.cloned();
                     job.save(journal, pool)
                 },
             )?;
             job.added = Some(pm);
             job.save(journal, pool)?;
         }
-        let target = job.target()?;
+        if job.prepared
+            && !job.abandoned
+            && before
+                .members
+                .iter()
+                .chain(job.added.iter())
+                .any(|m| !present(layout, m))
+            && job.pointless(layout, pool)?
+        {
+            job.abandoned = true;
+            job.save(journal, pool)?;
+        }
+        let target = if job.abandoned {
+            before.clone()
+        } else {
+            job.target()?
+        };
         next.parity_sets[index] = target.clone();
         next.validate(installation)?;
         super::super::policy::check_record_budget(&next, true)?;
@@ -875,6 +1164,8 @@ fn offline(
             .collect();
         let backup = journal.reshape_backup(pool, &before.home_id, &before.fs_uuid)?;
         let array = Array {
+            journal,
+            layout,
             pool,
             md,
             backup,
@@ -882,18 +1173,16 @@ fn offline(
             job,
             target,
         };
-        array.reopen(layout)?;
+        array.reopen()?;
+        if job.abandoned {
+            array.withdraw()?;
+            return Ok(next);
+        }
         if !job.prepared {
             healthy(pool, &before, true, false)?;
             if job.change == Change::Shrink {
                 let bytes = shrink_bytes(&array.md, &before)?;
-                if let Err(e) = resize_fs(pool, &before, &bytes.to_string()) {
-                    verify(journal, pool, &before, &layout.members)?;
-                    journal.replace(&path(pool), &None::<Job>)?;
-                    return Err(invalid(format!(
-                        "Btrfs could not fit the smaller home. Array unchanged. {e}"
-                    )));
-                }
+                resize_fs(pool, &before, &bytes.to_string())?;
             }
             super::super::failpoint("reshape-before-prepare")?;
             let mut prepared = job.clone();
@@ -905,30 +1194,51 @@ fn offline(
     Ok(next)
 }
 
-fn commit(s: &mut Store, pool: &str, layout: &Layout, job: &Job, work: &Work) -> Result<()> {
-    let index = work.index;
+fn commit(s: &mut Store, pool: &str, target: &ParitySet, job: &Job) -> Result<Layout> {
     s.check_loss(pool)?;
-    if !work.committed {
-        let disks = layout
+    // Other folders can have changed since the change began.
+    let mut next = (*s.verified_layout(pool)?).clone();
+    if !next.parity_sets.contains(target) {
+        let slot = next
+            .parity_sets
+            .iter_mut()
+            .find(|p| **p == job.before)
+            .ok_or_else(|| invalid("parity layout changed during reshape"))?;
+        *slot = target.clone();
+        next.validate(s.installation())?;
+        super::super::policy::check_record_budget(&next, true)?;
+        let disks = next
             .members
             .iter()
             .cloned()
             .map(RecordDisk::open)
             .collect::<Result<Vec<_>>>()?;
-        let h = s.history(pool)?;
-        s.commit(
+        let base = s
+            .history(pool)?
+            .tip()
+            .cloned()
+            .ok_or_else(|| invalid("missing pool head"))?;
+        let head = s.commit(
             pool,
-            h.tip(),
+            Some(&base),
             enzimos_server_protocol::SmartOperation::SmartPoolAreaCreate,
             &job.digest,
-            layout,
+            &next,
             &disks,
         )?;
+        use super::super::writers::cohort::Cohort;
+        if !Cohort::lookup_all(pool).is_empty() {
+            super::super::readiness::advance_writers(&base, &head, &next)?;
+            Cohort::advance_pool_heads(pool, &head);
+        }
     }
-    let set = &layout.parity_sets[index];
-    reclaim(pool, layout, job)?;
-    reserve(s, pool, set, set.members.len())?;
-    Ok(())
+    if job.abandoned {
+        remove_incoming(pool, &next, job)?;
+    } else {
+        reclaim(pool, &next, job)?;
+    }
+    reserve(s, pool, target, target.total_slice_count())?;
+    Ok(next)
 }
 fn clear(s: &Store, pool: &str, set: &ParitySet) -> Result<()> {
     s.journal
@@ -938,7 +1248,33 @@ fn clear(s: &Store, pool: &str, set: &ParitySet) -> Result<()> {
     Ok(())
 }
 
-fn rollback(s: &mut Store, pool: &str, layout: &Layout, job: &Job) -> Result<()> {
+/// Ends the change. A repair without a lost disk checks all files next, so
+/// damage that it finds has a way out.
+fn hand_over(s: &Store, pool: &str, layout: &Layout, set: &ParitySet, job: &Job) -> Result<()> {
+    super::rebuild::check_all(&s.journal, pool, layout, set, &job.digest)?;
+    clear(s, pool, set)
+}
+
+fn remove_incoming(pool: &str, layout: &Layout, job: &Job) -> Result<()> {
+    // A new disk that is gone took its slice along.
+    let Some(disk) = layout
+        .members
+        .iter()
+        .find(|d| Some(&d.records_guid) == job.incoming.as_ref())
+    else {
+        return Ok(());
+    };
+    remove_incoming_slice(
+        pool,
+        layout,
+        disk,
+        &job.before,
+        job.added.as_ref(),
+        job.progress.as_ref(),
+    )
+}
+
+fn rollback(mut s: Store, pool: &str, layout: &Layout, job: &Job) -> Result<()> {
     job.check_cancel(layout)?;
     let set = &job.before;
     s.check_parity_admitted(pool, &set.home_id)?;
@@ -948,66 +1284,47 @@ fn rollback(s: &mut Store, pool: &str, layout: &Layout, job: &Job) -> Result<()>
         !Path::new(&backup).try_exists().map_err(unavailable)?,
         "reshape backup prevents cancellation",
     )?;
-    for m in &set.members {
-        open_member(pool, layout, set, m)?;
+    // Without one of its old disks the array can't be checked. Replacing that
+    // disk does so later, and has to wait for the end of this change.
+    let complete = Job::lost(layout, set).next().is_none();
+    if complete {
+        for m in &set.members {
+            open_member(pool, layout, set, m, true)?;
+        }
+        assemble_readonly(pool, set, &layout.members)?;
+        check_source(pool, set, None)?;
+        healthy(pool, set, true, false)?;
     }
-    assemble_readonly(pool, set, &layout.members)?;
-    check_source(pool, set, None)?;
-    healthy(pool, set, true, false)?;
     // The entire original array is accounted for. Only the unused incoming
     // slice can be removed, and the cancellation remains durable throughout.
-    if let Some(guid) = &job.incoming {
-        let disk = layout
-            .members
-            .iter()
-            .find(|d| &d.records_guid == guid)
-            .ok_or_else(|| invalid("missing incoming disk"))?;
-        remove_incoming_slice(
-            pool,
-            layout,
-            disk,
-            set,
-            job.added.as_ref(),
-            job.progress.as_ref(),
-        )?;
-    }
+    remove_incoming(pool, layout, job)?;
     if job.change == Change::Shrink {
         // A crash can land after Btrfs relocation but before the md prepare
         // barrier. Return the filesystem to the original array capacity.
-        let dir = mount_path(pool, &set.home_id);
-        let md = md_device_path(pool, &set.home_id);
-        guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), Some(&md))?;
-        resize_fs(pool, set, "max")?;
+        let restore = || -> Result<()> {
+            if !complete {
+                assemble_readonly(pool, set, &layout.members)?;
+            }
+            let dir = mount_path(pool, &set.home_id);
+            let md = md_device_path(pool, &set.home_id);
+            guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), Some(&md))?;
+            resize_fs(pool, set, "max")
+        };
+        match restore() {
+            // Only space is missing until the lost disk is replaced.
+            Err(e) if !complete => tracing::warn!(pool, %e, "the parity home stays smaller"),
+            result => result?,
+        }
     }
-    reserve(s, pool, set, set.members.len())?;
-    verify(&s.journal, pool, set, &layout.members)?;
-    s.check_loss(pool)?;
-    clear(s, pool, set)
+    reserve(&mut s, pool, set, set.total_slice_count())?;
+    hand_over(&s, pool, layout, set, job)
 }
 
-// During startup activation already owns the store. A foreground change keeps
-// the pool lease but drops the global lock for zeroing, reshape and scrubbing.
-pub(in super::super) fn run(
-    s: &mut Store,
-    pool: &str,
-    layout: &mut Layout,
-    mut job: Job,
-) -> Result<()> {
-    // Older versions could enroll an over-budget job before checking the
-    // actual member proof. Recover it without attempting allocation again.
-    if job.cancelling || (!job.prepared && job.check_budget(layout).is_err()) {
-        job.request_cancel(s, pool, layout)?;
-        return rollback(s, pool, layout, &job);
-    }
-    let work = begin(s, pool, layout, &job)?;
-    let next = offline(&s.journal, s.installation(), pool, layout, &mut job, &work)?;
-    commit(s, pool, &next, &job, &work)?;
-    *layout = next;
-    let set = &layout.parity_sets[work.index];
-    verify(&s.journal, pool, set, &layout.members)?;
-    clear(s, pool, set)
-}
+/// A long wait for the store costs less than doing hours of work again.
+const STORE_WAIT: Duration = Duration::from_secs(15 * 60);
 
+/// Changes the array. The caller holds the pool's lease. The store is free
+/// while the disks are formatted, rebuilt and checked.
 pub(in super::super) fn start(
     mut s: Store,
     mount: super::super::journal::IntentMount,
@@ -1016,29 +1333,138 @@ pub(in super::super) fn start(
     mut job: Job,
 ) -> Result<Store> {
     let work = begin(&mut s, pool, layout, &job)?;
-    let head = s.history(pool)?.tip().cloned();
     let installation = s.installation().to_owned();
     let journal = Journal::pin(mount.clone(), false)?;
     drop(s);
     let next = offline(&journal, &installation, pool, layout, &mut job, &work)?;
-    let mut s = Store::open_wait(mount.clone(), Duration::from_secs(5))?;
-    require(
-        s.history(pool)?.tip() == head.as_ref() && s.installation() == installation,
-        "pool changed during reshape",
-    )?;
-    commit(&mut s, pool, &next, &job, &work)?;
-    let decided = s.history(pool)?.tip().cloned();
+    let target = &next.parity_sets[work.index];
+    let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+    let next = commit(&mut s, pool, target, &job)?;
+    hand_over(&s, pool, &next, target, &job)?;
     drop(s);
-    let set = &next.parity_sets[work.index];
-    verify(&journal, pool, set, &next.members)?;
-    let s = Store::open_wait(mount, Duration::from_secs(5))?;
+    super::rebuild::run(&mount, pool)?;
+    Store::open_wait(mount, STORE_WAIT)
+}
+
+/// Finishes or cancels a change that was interrupted.
+fn resume(mount: &super::super::journal::IntentMount, pool: &str) -> Result<()> {
+    let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+    let Some(mut job) = pending_job(&s.journal, pool)? else {
+        return Ok(());
+    };
+    s.check_pool_admitted(pool)?;
+    let layout = (*s.verified_layout(pool)?).clone();
+    // Older versions could enroll an over-budget job before checking the
+    // actual member proof. Recover it without attempting allocation again.
+    if job.cancelling || (!job.prepared && job.check_budget(&layout).is_err()) {
+        job.request_cancel(&s, pool, &layout)?;
+        rollback(s, pool, &layout, &job)?;
+        return super::rebuild::run(mount, pool);
+    }
     require(
-        s.history(pool)?.tip() == decided.as_ref(),
-        "pool changed during verification",
+        job.prepared || !super::super::activation::degraded(&layout),
+        "offline parity change requires all members",
     )?;
-    s.check_loss(pool)?;
-    clear(&s, pool, set)?;
-    Ok(s)
+    start(s, mount.clone(), pool, &layout, job).map(drop)
+}
+
+/// Brings the folders back after a change stopped. One that failed waits for
+/// the owner.
+pub(in super::super) fn settle(
+    mount: &super::super::journal::IntentMount,
+    pool: &str,
+) -> Result<()> {
+    if super::super::writers::cohort::ended_by_stop() {
+        return note_stop(&Journal::for_dispatch(mount.clone())?, pool);
+    }
+    let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+    if let Some(mut job) = pending_job(&s.journal, pool)? {
+        job.failed = true;
+        job.save(&s.journal, pool)?;
+    }
+    s.after_repair(pool)
+}
+
+/// Lets a running change go on by itself after the next start.
+pub(in super::super) fn note_stop(j: &Journal, pool: &str) -> Result<()> {
+    match pending_job(j, pool)? {
+        Some(job) if !job.failed && super::super::pool_busy(pool) => job.save(j, pool),
+        _ => Ok(()),
+    }
+}
+
+pub(in super::super) fn spawn(
+    mount: &super::super::journal::IntentMount,
+    pool: &str,
+) -> Result<()> {
+    let (mount, pool) = (mount.clone(), pool.to_owned());
+    std::thread::Builder::new()
+        .name("parity-change".into())
+        .spawn(move || {
+            let result =
+                super::super::acquire_pool_lease(&pool, super::super::REPAIR).and_then(|_lease| {
+                    resume(&mount, &pool).inspect_err(|_| {
+                        if let Err(e) = settle(&mount, &pool) {
+                            tracing::warn!(pool, %e, "folders stay closed after a parity change");
+                        }
+                    })
+                });
+            if let Err(e) = result {
+                tracing::warn!(pool, %e, "parity change stopped");
+            }
+        })
+        .map(drop)
+        .map_err(unavailable)
+}
+
+/// Continues changes that a restart interrupted after md had begun.
+pub(in super::super) fn resume_all(mount: &super::super::journal::IntentMount) -> Result<()> {
+    let s = Store::open_wait(mount.clone(), Duration::from_secs(30))?;
+    let mut waiting = s.enrolled_pools()?;
+    waiting.retain(|pool| {
+        !super::super::pool_busy(pool)
+            && pending_job(&s.journal, pool)
+                .is_ok_and(|job| job.is_some_and(|job| job.unattended()))
+            && s.verified_layout(pool).is_ok()
+    });
+    drop(s);
+    waiting.iter().try_for_each(|pool| spawn(mount, pool))
+}
+
+pub(in super::super) fn status(pool: &str, layout: &Layout, job: &Job) -> Value {
+    let set = &job.before;
+    let folders: Vec<&str> = layout
+        .folders
+        .iter()
+        .filter(|f| f.retained_until.is_none() && f.area == set.fs_uuid)
+        .map(|f| f.name.as_str())
+        .collect();
+    let md = md_device_path(pool, &set.home_id);
+    let part = |done: u64, total: u64| (total > 0).then(|| done.saturating_mul(100) / total);
+    let (stage, percent) = if job.cancelling {
+        ("cancel", None)
+    } else if !job.prepared {
+        let p = job.progress.as_ref();
+        ("prepare", p.and_then(|p| part(p.next_offset, p.size_bytes)))
+    } else if sys(&md, "sync_action").is_ok_and(|a| a != "check" && a != "idle") {
+        let done = sys(&md, "sync_completed").ok().and_then(|s| {
+            let (done, total) = s.split_once('/')?;
+            part(done.trim().parse().ok()?, total.trim().parse().ok()?)
+        });
+        ("change", done)
+    } else {
+        ("check", None)
+    };
+    serde_json::json!({
+        "change": job.change,
+        "folders": folders,
+        "stage": stage,
+        "percent": percent,
+        "failed": job.failed,
+        "running": super::super::pool_busy(pool) || job.unattended(),
+        "prepared": job.prepared,
+        "canCancel": job.check_cancel(layout).is_ok(),
+    })
 }
 
 #[cfg(test)]
@@ -1180,6 +1606,24 @@ mod tests {
         job.prepared = false;
         layout.parity_sets[0].md_uuid = "other".into();
         assert!(job.check_cancel(&layout).is_err());
+    }
+    #[test]
+    fn an_interrupted_change_waits_for_the_owner_until_md_has_begun() {
+        let layout = fixture(495);
+        let before = &layout.parity_sets[0];
+        let mut job = project(&layout, &request(&layout, "grow"), String::new()).unwrap();
+        let ask = |job: &Job| status("0", &layout, job);
+        assert!(!job.unattended() && !job.holds(before));
+        assert_eq!(ask(&job)["canCancel"], true);
+        job.stopped = true;
+        assert!(job.unattended());
+        job.stopped = false;
+        job.prepared = true;
+        assert!(job.unattended() && job.holds(before));
+        assert_eq!(ask(&job)["canCancel"], false);
+        job.failed = true;
+        assert!(!job.unattended() && job.holds(before));
+        assert!(job.closes(&before.fs_uuid) && !job.closes("other"));
     }
     #[test]
     fn shrink_capacity_uses_kib_per_data_member() {

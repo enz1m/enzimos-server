@@ -88,7 +88,7 @@
   const needsRestart = $derived(r.action === "adjudicate" && pool.decision?.review && !pool.decision.offlineReady);
   const action = $derived(r.action === "adjudicate" && !ready(pool) ? "inspect" : r.action);
   const folders = $derived(i?.folders.filter((f) => !f.retainedUntil) ?? []);
-  const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable || i?.fastMirrorStatus?.some(m => m.fsUuid === f.area && m.mounted)).map((f) => f.name));
+  const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable || i?.fastMirrorStatus?.some(m => m.fsUuid === f.area && m.mounted) || i?.paritySetStatus?.some((s) => s.mounted && s.folders?.includes(f.name))).map((f) => f.name));
   const missing = $derived(i?.retired.filter((m) => holdsFiles(i, m.records_guid)) ?? []);
   let panel = $state(""),
     open = $state(false),
@@ -116,7 +116,7 @@
   let panelSession = $state(0);
   let maintOpen = $state(false);
   let maintSet = $state<ParitySetStatus | null>(null);
-  const repairFirst = $derived(["add", "replace", "rejoin", "repairing", "continue-repair"].includes(r?.action ?? ""));
+  const repairFirst = $derived(["add", "replace", "rejoin", "repairing", "continue-repair", "changing", "resume-reshape"].includes(r?.action ?? ""));
   const recoveryBanners = $derived(
     buildRecoveryBanners({
       t,
@@ -748,11 +748,11 @@
       layoutSubmitting = false;
     }
   }
-  async function continueRepair() {
+  async function controlJob(action: "continue-repair" | "resume-reshape" | "cancel-reshape") {
     if (!enabled || layoutSubmitting) return;
     layoutSubmitting = true;
     try {
-      await runReviewedOp("smart-pool-job-control", { pool: pool.pool, action: "continue-repair" });
+      await runReviewedOp("smart-pool-job-control", { pool: pool.pool, action });
     } catch (e) {
       poolNotice = e instanceof Error ? e.message : String(e);
     } finally {
@@ -1036,11 +1036,13 @@
             <span class="banner-meta">Reconnect the missing disk if possible. Otherwise, stop workloads and restart the server from Settings. Return here to review surviving disks before resuming access.</span>
           {:else if pool.decision && !ready(pool)}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
         </div>
-        {#if action !== "repairing"}<div class="callout-actions">
-          <Button size="md" variant="primary" disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" ? continueRepair() : begin(action)}>
-            {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(allMembersCurrent(pool) ? "smart-reconnected-review" : "ui-smart-pool-review-surviving-disks") : actionLabel(action, pool)}
+        {#if action !== "repairing" && action !== "changing"}<div class="callout-actions">
+          <Button size="md" variant="primary" disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" || action === "resume-reshape" ? controlJob(action) : begin(action)}>
+            {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(allMembersCurrent(pool) ? "smart-reconnected-review" : "ui-smart-pool-review-surviving-disks") : actionLabel(action, pool)}
           </Button>
-          {#if destroyable(pool) && action !== "destroy"}
+          {#if action === "resume-reshape" && pool.reshape?.canCancel}
+            <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => controlJob("cancel-reshape")}>{t("smart-change-cancel")}</Button>
+          {:else if destroyable(pool) && action !== "destroy"}
             <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => begin("destroy")}>{labels.destroy}</Button>
           {/if}
           {#if action === "resume-cache-replace" && pool.canAbortCacheReplacement}

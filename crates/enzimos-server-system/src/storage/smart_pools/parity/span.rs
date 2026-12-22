@@ -207,6 +207,8 @@ pub fn parse_tier_member_examine(out: &str, kind: TierKind) -> Result<super::Mem
         state_dirty,
         array_degraded,
         has_ppl,
+        dual: false,
+        protected: true,
     })
 }
 
@@ -738,6 +740,7 @@ pub fn provision_and_prove_tier_member(
         if Path::new(&mapper).try_exists().map_err(unavailable)? {
             command("integritysetup", &["close", &name])?;
         }
+        super::super::guard::close_unfinished_format(&lv_path)?;
         let j_str = journal_bytes.to_string();
         command(
             "integritysetup",
@@ -753,6 +756,9 @@ pub fn provision_and_prove_tier_member(
                 &lv_path,
             ],
         )?;
+        std::fs::File::open(&lv_path)
+            .and_then(|f| f.sync_all())
+            .map_err(unavailable)?;
         command("blockdev", &["--flushbufs", &lv_path])?;
     }
     if !Path::new(&mapper).try_exists().map_err(unavailable)? {

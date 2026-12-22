@@ -592,12 +592,15 @@ impl Store {
         if let Some(job) = super::cache_replace::pending(self, pool)? {
             super::cache_replace::finish(self, pool, &mut layout, job)?;
         }
-        if let Some(job) = super::parity::reshape::pending_job(&self.journal, pool)? {
+        let reshape = super::parity::reshape::pending_job(&self.journal, pool)?;
+        if let Some(job) = &reshape {
             require(
-                !rescue && !recovered && !degraded(&layout),
-                "offline parity change requires all members",
+                !rescue && !recovered,
+                "finish or cancel the parity change first",
             )?;
-            super::parity::reshape::run(self, pool, &mut layout, job)?;
+            if let Err(e) = job.tidy(pool, &layout) {
+                tracing::warn!(pool, %e, "unfinished parity disk stays in use");
+            }
         }
         let pool_degraded = degraded(&layout);
         // Reconcile any interrupted M-B1 intent jobs and drain UUID-bound LV reclaim ledger.
@@ -1389,6 +1392,7 @@ impl Store {
             for set in &layout.parity_sets {
                 if set.state == super::records::ParitySetState::Initialising
                     || rebuild.as_ref().is_some_and(|j| j.holds(&set.home_id))
+                    || reshape.as_ref().is_some_and(|j| j.holds(set))
                 {
                     continue;
                 }

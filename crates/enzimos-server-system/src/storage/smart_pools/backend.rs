@@ -428,7 +428,9 @@ impl Operation {
             require(!awaits_check(s, id, &layout, &f.area), AWAITS_CHECK)?;
         }
         require(
-            super::parity::reshape::pending_job(&s.journal, id)?.is_none(),
+            self.kind == "smart-pool-adjudicate"
+                || super::parity::reshape::pending_job(&s.journal, id)?
+                    .is_none_or(|job| self.kind == "smart-pool-destroy" && !job.unattended()),
             "resume the offline parity change before further mutations",
         )?;
         let pjob_path = format!("pools/{id}/parity-create-job");
@@ -1995,17 +1997,13 @@ impl Operation {
                 params["action"].as_str(),
                 Some("resume-reshape" | "cancel-reshape")
             ) {
-                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                let mut job = super::parity::reshape::pending_job(&s.journal, id)?
+                    .ok_or_else(|| invalid("no pending parity change"))?;
+                job.retry(&s, id)?;
                 if params["action"] == "cancel-reshape" {
-                    let mut job = super::parity::reshape::pending_job(&s.journal, id)?
-                        .ok_or_else(|| invalid("no pending parity change"))?;
                     job.request_cancel(&s, id, s.verified_layout(id)?.as_ref())?;
                 }
-                s.activate(id, false)?;
-                require(
-                    super::parity::reshape::pending_job(&s.journal, id)?.is_none(),
-                    "parity change still pending",
-                )?;
+                super::parity::reshape::spawn(&self.mount, id)?;
                 return Ok(json!({"pool":id}));
             }
             if params["action"] == "forget-findings" {
@@ -2107,6 +2105,12 @@ impl Operation {
                     s.acknowledge_loss(id, epoch)?;
                 }
                 s.follow_decision(id)?;
+                if let Some(mut job) = super::parity::reshape::pending_job(&s.journal, id)? {
+                    job.retry(&s, id)?;
+                }
+                if let Some(mut job) = super::parity::rebuild::current(&s.journal, id, &layout)? {
+                    job.retry(&s.journal, id)?;
+                }
                 if s.pending_job(id)?.is_none() {
                     s.activate(id, false)?;
                 }
@@ -4935,7 +4939,12 @@ impl Operation {
                 let job = super::parity::reshape::plan(&s, id, &layout, params, digest)?;
                 pending_guard.arm(id);
                 drop(priority);
-                let s = super::parity::reshape::start(s, self.mount.clone(), id, &layout, job)?;
+                let s = super::parity::reshape::start(s, self.mount.clone(), id, &layout, job)
+                    .inspect_err(|_| {
+                        if let Err(e) = super::parity::reshape::settle(&self.mount, id) {
+                            tracing::warn!(pool = id, %e, "folders stay closed after a parity change");
+                        }
+                    })?;
                 pending_guard.refresh_with(&s);
                 return Ok(
                     json!({"pool":id,"homeId":params["homeId"],"revision":s.history(id)?.tip()}),
@@ -6673,24 +6682,42 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
             (0, _) => "All other files are fine. ".into(),
             (n, _) => format!("{n} more files are affected and don't fit on the list. "),
         };
-        text += if damaged > 0 {
-            "Continue the repair, then replace the damaged files from a backup."
-        } else {
-            "Open these files to check them, then continue the repair."
+        let changed = r["changed"] == true;
+        text += match (damaged > 0, changed) {
+            (true, true) => "Continue, then replace the damaged files from a backup.",
+            (true, _) => "Continue the repair, then replace the damaged files from a backup.",
+            (_, true) => "Open these files to check them, then continue.",
+            _ => "Open these files to check them, then continue the repair.",
         };
         return (
             "continue-repair",
-            if damaged > 0 {
+            if changed && damaged > 0 {
+                "The disks were changed, but some files are damaged."
+            } else if changed {
+                "The disks were changed, but some files may be damaged."
+            } else if damaged > 0 {
                 "Some files were damaged when the power was lost."
             } else {
                 "Some files may have been damaged when the power was lost."
             },
             text,
-            "The folders go offline again while the new disk is rebuilt.",
+            if changed {
+                "Saving is possible again after a last check."
+            } else {
+                "The folders go offline again while the new disk is rebuilt."
+            },
         );
     }
     if let Some(reason) = r["failed"].as_str() {
         let end = if reason.ends_with('.') { "" } else { "." };
+        if r["changed"] == true {
+            return (
+                "continue-repair",
+                "The disks were changed, but the check of the files has stopped.",
+                format!("{reason}{end} Check that all disks are connected, then continue."),
+                "Saving is possible again after the check.",
+            );
+        }
         return (
             "continue-repair",
             "The repair has stopped.",
@@ -6698,6 +6725,21 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
                 "{reason}{end} The files on the remaining disks were not changed. Check that all disks are connected, then continue."
             ),
             "The repair goes on from where it stopped.",
+        );
+    }
+    if r["changed"] == true {
+        return (
+            "repairing",
+            "The disks were changed. All files are being checked.",
+            format!(
+                "You can open {}, but not save there until the check is finished. It continues by itself after a restart.",
+                if folders.is_empty() {
+                    "the folders"
+                } else {
+                    &folders
+                }
+            ),
+            "Saving is possible again after the check.",
         );
     }
     let percent = r["percent"].as_u64();
@@ -6728,8 +6770,83 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
     )
 }
 
+/// What to tell the owner about a running or stopped change of a parity set.
+fn reshape_guidance(r: &Value) -> (&'static str, String, String, &'static str) {
+    let names: Vec<&str> = r["folders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let folders = if names.is_empty() {
+        "the parity folders".to_owned()
+    } else {
+        names.join(", ")
+    };
+    let what = match r["change"].as_str() {
+        Some("Shrink") => "Removing a disk from",
+        Some("Replace") => "Replacing a disk of",
+        Some("Dual") => "Adding a second parity disk to",
+        _ => "Adding a disk to",
+    };
+    let effect = "Saving is possible again after a full check of these folders.";
+    if r["running"] == true {
+        let percent = r["percent"]
+            .as_u64()
+            .map(|n| format!(": {n}% done"))
+            .unwrap_or_default();
+        let (reason, stage) = match r["stage"].as_str() {
+            Some("cancel") => (
+                format!("{what} {folders} is being cancelled."),
+                "Checking all files".to_owned(),
+            ),
+            stage => (
+                format!("{what} {folders} is in progress."),
+                match stage {
+                    Some("prepare") => format!("Preparing the new disk{percent}"),
+                    Some("change") => format!("Spreading the files over the disks{percent}"),
+                    _ => "Checking all files".to_owned(),
+                },
+            ),
+        };
+        return (
+            "changing",
+            reason,
+            format!("{stage}. Offline until this is finished: {folders}."),
+            effect,
+        );
+    }
+    let failed = r["failed"] == true;
+    let reason = if failed {
+        format!("{what} {folders} has stopped because of a problem.")
+    } else {
+        format!("{what} {folders} was interrupted.")
+    };
+    let connected = if failed {
+        " Check that all disks are connected first."
+    } else {
+        ""
+    };
+    let text = if r["prepared"] == true {
+        format!(
+            "The disks are already being changed, so this can only be continued. Offline until then: {folders}.{connected}"
+        )
+    } else if r["canCancel"] == true {
+        format!(
+            "No files were changed. You can open {folders}, but not save there until you continue or cancel. If you cancel, the disks stay as they were before.{connected}"
+        )
+    } else {
+        format!("No files were changed.{connected}")
+    };
+    ("resume-reshape", reason, text, effect)
+}
+
 fn guidance(v: &Value) -> Value {
     let state = v["recordState"].as_str().unwrap_or("unknown");
+    if v["reshape"].is_object() {
+        let (action, reason, prerequisite, effect) = reshape_guidance(&v["reshape"]);
+        return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect});
+    }
     if v["rebuild"].is_object() {
         let (action, reason, prerequisite, effect) = rebuild_guidance(&v["rebuild"]);
         return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect});
@@ -6872,6 +6989,11 @@ fn guidance(v: &Value) -> Value {
             "Rebuild one disk and check the remaining copies.",
         ),
         "none" => ("", "", ""),
+        "inspect" if v["job"]["damaged"] == true => (
+            "This repair can't continue. The power loss damaged the folder structure, and the newest saves are missing.",
+            "Copy everything you can still open to another place.",
+            "The folders stay read-only.",
+        ),
         "inspect" if !absent.is_empty() => (
             "A disk went missing during a disk change.",
             reconnect.as_str(),
@@ -7034,7 +7156,14 @@ impl Query for Status {
                                 .collect::<Vec<_>>()
                         );
                     }
-                    let action = s.stopped_action(j)?;
+                    let mut action = s.stopped_action(j)?;
+                    if action == "resume"
+                        && super::parity::rebuild::unsaved_in(&s.journal, &id, &j.moving())?
+                    {
+                        // The areas can't be mounted for writing any more.
+                        action = "inspect";
+                        value["job"]["damaged"] = json!(true);
+                    }
                     value["nextAction"] = json!(action);
                     if action == "adjudicate" {
                         value["decision"] = decision_inventory(&s, &id)?;
@@ -7080,6 +7209,9 @@ impl Query for Status {
                     }
                     if layout.areas.is_empty() && layout.folders.is_empty() {
                         value["nextAction"] = json!("destroy");
+                    } else if let Some(job) = super::parity::reshape::pending_job(&s.journal, &id)?
+                    {
+                        value["reshape"] = super::parity::reshape::status(&id, &layout, &job);
                     } else if let Some(job) =
                         super::parity::rebuild::current(&s.journal, &id, &layout)?
                     {
@@ -7087,7 +7219,8 @@ impl Query for Status {
                         value["rebuild"]["findings"] = value["findings"].clone();
                     } else if super::pool_repairing(&id) {
                         // The repair is done and opens the other folders for writing again.
-                        value["rebuild"] = json!({"stage": "check"});
+                        value["rebuild"] =
+                            json!({"stage": "check", "changed": true, "unattended": true});
                     } else if super::activation::degraded(&layout) {
                         value["repair"] = repair_choice(&s, &self.1, &id, &layout)
                             .unwrap_or_else(|_| json!({"action":"inspect"}));

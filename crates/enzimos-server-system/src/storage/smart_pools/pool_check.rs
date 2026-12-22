@@ -24,6 +24,9 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
     if let Err(e) = super::parity::rebuild::resume_all(mount) {
         tracing::warn!(%e, "disk repairs deferred");
     }
+    if let Err(e) = super::parity::reshape::resume_all(mount) {
+        tracing::warn!(%e, "parity changes deferred");
+    }
     let (due, stopped, result) = {
         let mut s = Store::open(mount.clone())?;
         require(
@@ -85,7 +88,8 @@ fn interrupted(s: &Store, pool: &str) -> Result<bool> {
         return Ok(false);
     }
     Ok(
-        super::parity::rebuild::current(&s.journal, pool, &layout)?.is_none()
+        super::parity::reshape::pending_job(&s.journal, pool)?.is_none()
+            && super::parity::rebuild::current(&s.journal, pool, &layout)?.is_none()
             && layout.parity_sets.iter().any(|set| waits(pool, set)),
     )
 }

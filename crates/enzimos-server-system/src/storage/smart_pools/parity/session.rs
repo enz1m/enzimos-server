@@ -351,8 +351,11 @@ pub(in super::super) fn inspect<T>(
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
     let result = probe();
+    // A repair checks a home that it still has to mount. Nothing is saved
+    // there, and the check finds out by itself what is missing.
     if let Err(e) = &result
         && s.monitoring
+        && !s.running
     {
         tracing::warn!(pool, home = %set.home_id, %e, "parity saving stopped");
         s.incident(j, pool, set)?;
@@ -523,7 +526,7 @@ fn check_twice(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> Result<Scr
     }
     require(
         after == before,
-        "a disk keeps returning damaged data. Replace the disk that reports errors",
+        "a disk keeps returning damaged data. Shut the server down, disconnect the disk that reports errors, and start again. Then go on without it and repair the pool with a new disk",
     )?;
     if verify_scrub_completion(&proof).is_ok() {
         let mut known = REPAIRED.lock().map_err(unavailable)?;
@@ -761,6 +764,11 @@ pub(in super::super) fn shutdown(mount: IntentMount, last: bool) -> Result<()> {
     // No home mutex is held here. Allow a short status read or withdrawal
     // to finish, then revalidate the pinned mount before closing sessions.
     let j = Journal::for_dispatch(mount)?;
+    for (pool, _) in snapshot().into_keys() {
+        if let Err(e) = reshape::note_stop(&j, &pool) {
+            tracing::warn!(pool, %e, "a disk change waits for the owner after the restart");
+        }
+    }
     let mut ready = Vec::new();
     for ((pool, _), h) in snapshot() {
         let mut s = h.lock().map_err(unavailable)?;

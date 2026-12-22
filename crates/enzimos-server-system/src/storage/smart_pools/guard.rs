@@ -560,6 +560,29 @@ pub fn verified_dm_close(
     Ok(())
 }
 
+/// Closes the temporary mapping that a killed `integritysetup format` leaves
+/// on its volume. Until then nothing can remove or format the volume. The
+/// caller has verified that the volume belongs to an unfinished change.
+pub fn close_unfinished_format(lv: &str) -> Result<()> {
+    let real = std::fs::canonicalize(lv).map_err(unavailable)?;
+    let kname = real
+        .file_name()
+        .ok_or_else(|| invalid("unparseable volume name"))?;
+    let holders = Path::new("/sys/block").join(kname).join("holders");
+    for entry in std::fs::read_dir(&holders).map_err(unavailable)? {
+        let dir = entry.map_err(unavailable)?.path();
+        let name = std::fs::read_to_string(dir.join("dm/name")).unwrap_or_default();
+        let name = name.trim();
+        if name.starts_with("temporary-cryptsetup-")
+            && verify_dm_identity(name, Some(&format!("CRYPT-INTEGRITY-{name}")), Some(lv))?
+        {
+            // Fails while a format still runs.
+            command("dmsetup", &["remove", name])?;
+        }
+    }
+    Ok(())
+}
+
 /// Identity-verified `dmsetup remove` for Smart pools rescue/overlay device-mapper targets.
 /// Verifies the mapping name starts with `expected_name_prefix` (and optional table target type)
 /// before removing, and verifies absence afterwards.

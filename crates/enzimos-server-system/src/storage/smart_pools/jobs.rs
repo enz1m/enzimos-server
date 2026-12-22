@@ -997,7 +997,9 @@ impl Store {
             return Ok(false);
         }
         let layout = self.verified_layout(id)?;
-        if super::parity::rebuild::current(&self.journal, id, &layout)?.is_some() {
+        if super::parity::rebuild::current(&self.journal, id, &layout)?.is_some()
+            || super::parity::reshape::pending_job(&self.journal, id)?.is_some()
+        {
             return Ok(false);
         }
         if layout.has_active_writers() {

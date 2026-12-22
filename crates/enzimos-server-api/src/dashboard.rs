@@ -1207,6 +1207,24 @@ pub fn assess_smart_pool_with_name(
             format!("Smart pool {name} is locked"),
             format!("The encrypted disks in {name} are locked. Open Pools to unlock it."),
         )),
+        _ if pool["reshape"].is_object() || pool["rebuild"]["changed"] == true => {
+            let running =
+                pool["reshape"]["running"] == true || pool["rebuild"]["unattended"] == true;
+            let reason = pool["recovery"]["reason"].as_str().unwrap_or_default();
+            Some(if running {
+                (
+                    NotificationLevel::Warning,
+                    format!("The disks of Smart pool {name} are being changed"),
+                    format!("{reason} Open Pools to see how far it is."),
+                )
+            } else {
+                (
+                    NotificationLevel::Error,
+                    format!("The disk change in Smart pool {name} needs you"),
+                    format!("{reason} Open Pools to continue."),
+                )
+            })
+        }
         _ if pool["rebuild"].is_object() => {
             let text = |key: &str| pool["recovery"][key].as_str().unwrap_or_default();
             let running = pool["rebuild"]["unattended"] == true;
@@ -2421,7 +2439,9 @@ impl AutomationFailureTracker {
             return Some(AutomationAlert::Notify(
                 NotificationLevel::Warning,
                 format!("Scheduled script {name} failed"),
-                format!("The scheduled run ended with {status}. Open Automation to inspect its log."),
+                format!(
+                    "The scheduled run ended with {status}. Open Automation to inspect its log."
+                ),
             ));
         }
         if consecutive >= AUTOMATION_REPEAT_THRESHOLD
@@ -2482,9 +2502,7 @@ fn spawn_automation_watch(state: AppState) {
                     None => {}
                 }
             }
-            if dirty
-                && let Some(encoded) = tracker.to_setting()
-            {
+            if dirty && let Some(encoded) = tracker.to_setting() {
                 let _ = state
                     .store
                     .run(move |conn| {
@@ -2513,9 +2531,11 @@ mod automation_failure_notify_tests {
         let mut after = AutomationFailureTracker::from_setting(Some(&saved));
 
         // Same failed run after restart must NOT re-send the notification.
-        assert!(after
-            .observe("s1", "nightly", 1, Some("r1"), Some("exit 42"), 1_200)
-            .is_none());
+        assert!(
+            after
+                .observe("s1", "nightly", 1, Some("r1"), Some("exit 42"), 1_200)
+                .is_none()
+        );
 
         // When the script later succeeds after restart, the warning MUST clear.
         assert!(matches!(
@@ -2538,14 +2558,30 @@ mod automation_failure_notify_tests {
         }
 
         // Duplicate poll of same run is suppressed.
-        assert!(tracker.observe("s1", "nightly", 1, Some("r1"), Some("exit 42"), 1_030).is_none());
+        assert!(
+            tracker
+                .observe("s1", "nightly", 1, Some("r1"), Some("exit 42"), 1_030)
+                .is_none()
+        );
 
         // Failures 2..4 are suppressed.
-        assert!(tracker.observe("s1", "nightly", 2, Some("r2"), Some("exit 42"), 1_120).is_none());
-        assert!(tracker.observe("s1", "nightly", 4, Some("r4"), Some("exit 42"), 1_360).is_none());
+        assert!(
+            tracker
+                .observe("s1", "nightly", 2, Some("r2"), Some("exit 42"), 1_120)
+                .is_none()
+        );
+        assert!(
+            tracker
+                .observe("s1", "nightly", 4, Some("r4"), Some("exit 42"), 1_360)
+                .is_none()
+        );
 
         // 5th failure within cooldown is suppressed.
-        assert!(tracker.observe("s1", "nightly", 5, Some("r5"), Some("exit 42"), 2_000).is_none());
+        assert!(
+            tracker
+                .observe("s1", "nightly", 5, Some("r5"), Some("exit 42"), 2_000)
+                .is_none()
+        );
 
         // 6th failure after 1h cooldown notifies with Error.
         match tracker.observe("s1", "nightly", 6, Some("r6"), Some("exit 42"), 5_000) {
@@ -2557,7 +2593,11 @@ mod automation_failure_notify_tests {
         }
 
         // Same run ID after another cooldown is still suppressed.
-        assert!(tracker.observe("s1", "nightly", 6, Some("r6"), Some("exit 42"), 9_000).is_none());
+        assert!(
+            tracker
+                .observe("s1", "nightly", 6, Some("r6"), Some("exit 42"), 9_000)
+                .is_none()
+        );
 
         // Success clears and resets tracker so a later failure notifies again.
         assert!(matches!(

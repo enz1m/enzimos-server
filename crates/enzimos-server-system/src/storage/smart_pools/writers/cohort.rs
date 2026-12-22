@@ -73,7 +73,8 @@ pub(in super::super) fn check_no_blocking_intent_jobs(
 ) -> Result<()> {
     require(
         !super::super::crypto::changing(&store.journal, pool)?
-            && super::super::parity::reshape::pending_job(&store.journal, pool)?.is_none(),
+            && super::super::parity::reshape::pending_job(&store.journal, pool)?
+                .is_none_or(|job| !job.closes(area)),
         "offline parity change in progress",
     )?;
     if super::super::parity::rebuild::pending(&store.journal, pool)?.is_some() {

@@ -170,12 +170,26 @@ pub struct MemberExamine {
     pub state_dirty: bool,
     pub array_degraded: bool,
     pub has_ppl: bool,
+    pub dual: bool,
+    /// Not so after a change of the disks was given up.
+    pub protected: bool,
 }
 
 /// Parse one single member's `mdadm --examine` output strictly.
 /// Missing or unfamiliar State, missing Role, missing Events, or missing level-specific protection
 /// returns Err so callers fail closed as AmbiguousOffline.
 pub fn parse_member_examine(out: &str) -> Result<MemberExamine> {
+    let m = parse_member_header(out)?;
+    require(
+        m.protected,
+        "incomplete md header or wrong parity protection",
+    )?;
+    Ok(m)
+}
+
+/// Also accepts a header without any write protection, which is enough to read
+/// the files and to replace a disk.
+fn parse_member_header(out: &str) -> Result<MemberExamine> {
     let mut array_uuid = None;
     let mut raid_devices = None;
     let mut data_offset_sectors = None;
@@ -188,11 +202,14 @@ pub fn parse_member_examine(out: &str) -> Result<MemberExamine> {
     let mut has_ppl = false;
     let mut internal_bitmap = false;
     let mut level = None;
+    let mut plain = false;
 
     for line in out.lines() {
         let t = line.trim();
         if let Some(v) = t.strip_prefix("Raid Level :") {
             level = Some(v.trim());
+        } else if let Some(v) = t.strip_prefix("Feature Map :") {
+            plain = v.trim() == "0x0";
         } else if t.starts_with("Internal Bitmap :") {
             internal_bitmap = true;
         } else if let Some(v) = t.strip_prefix("Array UUID :") {
@@ -238,13 +255,17 @@ pub fn parse_member_examine(out: &str) -> Result<MemberExamine> {
     )?;
     let array_degraded = array_state.contains('.');
 
+    let (dual, protected) = match (level, has_ppl, internal_bitmap) {
+        (Some("raid5"), true, false) => (false, true),
+        (Some("raid6"), false, true) => (true, true),
+        (Some("raid5"), false, false) if plain => (false, false),
+        (Some("raid6"), false, false) if plain => (true, false),
+        _ => {
+            return Err(invalid("incomplete md header or wrong parity protection"));
+        }
+    };
     require(
-        state_seen
-            && (state_clean ^ state_dirty)
-            && matches!(
-                (level, has_ppl, internal_bitmap),
-                (Some("raid5"), true, false) | (Some("raid6"), false, true)
-            ),
+        state_seen && (state_clean ^ state_dirty),
         "incomplete md header or wrong parity protection",
     )?;
     Ok(MemberExamine {
@@ -257,6 +278,8 @@ pub fn parse_member_examine(out: &str) -> Result<MemberExamine> {
         state_dirty,
         array_degraded,
         has_ppl,
+        dual,
+        protected,
     })
 }
 
@@ -275,10 +298,11 @@ pub fn classify_per_member_examine(
     let mut roles = BTreeSet::new();
     let mut event_count: Option<u64> = None;
     let mut any_dirty = false;
+    let mut protected = None;
     let mut any_degraded = member_outputs.len() < expected_width as usize;
 
     for raw in member_outputs {
-        let Ok(m) = parse_member_examine(raw) else {
+        let Ok(m) = parse_member_header(raw) else {
             return ExamineDecision::AmbiguousOffline;
         };
         if m.array_uuid != expected_md_uuid
@@ -286,6 +310,7 @@ pub fn classify_per_member_examine(
             || m.raid_devices != expected_width
             || m.device_role >= expected_width
             || !roles.insert(m.device_role)
+            || *protected.get_or_insert(m.protected) != m.protected
         {
             return ExamineDecision::AmbiguousOffline;
         }
@@ -557,6 +582,10 @@ pub fn provision_and_prove_member(
                 &lv_path,
             ],
         )?;
+        // The saved progress of the check must not outlive the format.
+        std::fs::File::open(&lv_path)
+            .and_then(|f| f.sync_all())
+            .map_err(unavailable)?;
     }
     // Mandatory flush + reopen before O_DIRECT zero-proof (§3 rule 2, B-01/B-02).
     command("blockdev", &["--flushbufs", &lv_path])?;
@@ -917,7 +946,11 @@ fn verify_running_md_geometry(
         } else if let Some(v) = t.strip_prefix("Chunk Size :") {
             chunk_ok = v.trim() == expected_chunk;
         } else if let Some(v) = t.strip_prefix("Consistency Policy :") {
-            policy_ok = v.trim() == protection(set);
+            // A change that was given up lost the protection. The next check or
+            // repair restores it. Reading doesn't need it, and nothing mounts
+            // the set writable without it, also after a restart.
+            policy_ok =
+                v.trim() == protection(set) || (!require_full_healthy && v.trim() == "resync");
         } else if let Some(v) = t.strip_prefix("UUID :") {
             uuid_ok = v.trim() == set.md_uuid;
         } else if let Some(v) = t.strip_prefix("Active Devices :") {
@@ -1462,7 +1495,10 @@ fn assemble_parity_set_ex(
     let mut per_member_out = Vec::with_capacity(dm_paths.len());
     for p in &dm_paths {
         match command("mdadm", &["--examine", p]) {
-            Ok(out) if parse_member_examine(&out).is_ok_and(|m| m.has_ppl != dual(set)) => {
+            Ok(out)
+                if parse_member_header(&out)
+                    .is_ok_and(|m| m.dual == dual(set) && (m.protected || want_ro)) =>
+            {
                 per_member_out.push(out)
             }
             Ok(_) => {
@@ -1500,7 +1536,8 @@ fn assemble_parity_set_ex(
             rebuild::note_dirty(
                 pool,
                 &set.home_id,
-                decision == ExamineDecision::DirtyDegradedOffline,
+                decision == ExamineDecision::DirtyDegradedOffline
+                    && (dual(set) || refs.iter().any(|out| parse_member_examine(out).is_err())),
             );
             // Tier-independent salvage: if Tier 0 lost >= 2 disks (e.g. both small disks dead),
             // assemble surviving extra tiers and mount ro,degraded,rescue=nologreplay.
@@ -1953,7 +1990,8 @@ pub fn withdraw_and_close_parity_set(pool: &str, set: &ParitySet) -> Result<()> 
     let uuids =
         std::iter::once(&set.md_uuid).chain(set.extra_tiers.iter().map(|tier| &tier.md_uuid));
     for ((tier, members), uuid) in set.groups().zip(uuids) {
-        let name = |pm: &ParityMember| span::tier_dm_name(pool, &pm.member_guid, &set.home_id, tier);
+        let name =
+            |pm: &ParityMember| span::tier_dm_name(pool, &pm.member_guid, &set.home_id, tier);
         super::guard::verified_md_stop(
             &span::tier_md_path(pool, &set.home_id, tier),
             Some(uuid),
@@ -2411,6 +2449,11 @@ Consistency Policy : ppl
             "Consistency Policy : ppl",
             "Internal Bitmap : 8 sectors from superblock",
         );
+        // Without protection it can only be read and repaired.
+        let bare = header.replace("Consistency Policy : ppl", "Feature Map : 0x0");
+        assert!(parse_member_examine(&bare).is_err());
+        assert!(parse_member_header(&bare).is_ok_and(|m| m.dual && !m.protected));
+        assert!(parse_member_header(&bare.replace("0x0", "0x4")).is_err());
         assert!(!parse_member_examine(&dual).unwrap().has_ppl);
         assert!(parse_member_examine(&dual.replace("raid6", "raid5")).is_err());
         assert!(parse_member_examine(&dual.replace("Internal Bitmap", "External Bitmap")).is_err());
