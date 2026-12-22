@@ -37,9 +37,17 @@ pub fn compose(id: &str, file: &Path, args: &[&str]) -> Result<String, Refusal> 
     run("app-runtime-failed", "docker", &all)
 }
 
-/// From `docker.service`: unmounts the share folders a killed Docker left
-/// behind. Docker would never unmount them, and they keep the share busy.
-pub fn release_folders() {
+/// From `docker.service`: clears up after a Docker that was killed.
+///
+/// Docker stops containers that outlived it and then leaves them stopped.
+/// Those that ended before it starts are started again, as after a power cut,
+/// unless someone had stopped them.
+///
+/// It also never unmounts their share folders, which keeps the share busy.
+pub fn clean_after_crash() {
+    const CONTAINERS: &str = "docker-*.scope";
+    let _ = try_run("timeout", &["15", "systemctl", "stop", CONTAINERS]);
+    let _ = try_run("systemctl", &["kill", "--signal=KILL", CONTAINERS]);
     let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
     for path in folder_mounts(&mounts) {
         let _ = try_run("umount", &["--recursive", path]);

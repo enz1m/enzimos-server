@@ -95,8 +95,8 @@ async fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             // From docker.service, before Docker starts.
-            "--release-app-folders" => {
-                enzimos_server_system::apps::runtime::release_folders();
+            "--clean-after-docker-crash" => {
+                enzimos_server_system::apps::runtime::clean_after_crash();
                 return ExitCode::SUCCESS;
             }
             // Required by boot-complete.target: the system counts as started
