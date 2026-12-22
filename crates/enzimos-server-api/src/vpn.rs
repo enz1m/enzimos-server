@@ -7,12 +7,13 @@
 use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use enzimos_server_protocol::DeviceFeature;
 use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::auth::{Admin, Client, audit};
 use crate::devices::DeviceAuth;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::system::Call;
 
 pub fn routes() -> Router<AppState> {
@@ -84,6 +85,9 @@ async fn join(
     auth: DeviceAuth,
     Json(req): Json<Join>,
 ) -> Result<Json<Value>> {
+    if auth.device.features.contains(&DeviceFeature::Peer) {
+        return Err(Error::forbidden("a linked server cannot join the VPN"));
+    }
     Ok(Json(
         state
             .system
