@@ -104,9 +104,11 @@ function folderSlug(rel:string){
   const slug=rel.toLowerCase().replace(/[^a-z0-9_-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,48);
   return /^[a-z0-9][a-z0-9_-]{0,47}$/.test(slug)?slug:"";
 }
+/** READMEs write `/path/to/` for a folder that the reader picks. */
+function chosenFolder(source:string){return source.replace(/^\/path\/to\/+(?=[^/])/,"./");}
 function volumeSource(item:unknown):string|null{
-  if(typeof item==="string")return item.split(":")[0]??null;
-  if(map(item)&&typeof item.source==="string")return item.source;
+  if(typeof item==="string")return chosenFolder(item.split(":")[0]);
+  if(map(item)&&typeof item.source==="string")return chosenFolder(item.source);
   return null;
 }
 export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:Stack){
@@ -119,7 +121,7 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
   for(const k of Object.keys(data))if(!["name","services","version","volumes"].includes(k))errors.push({code:"line",field:k});
   if(data.volumes!==undefined){
     if(!map(data.volumes))errors.push({code:"volume-options",field:"volumes"});
-    else for(const [k,v] of Object.entries(data.volumes))if(v!==null&&(!map(v)||Object.keys(v).length))errors.push({code:"volume-options",field:"volumes · "+k});
+    else for(const [k,v] of Object.entries(data.volumes))if(v!==null&&(!map(v)||Object.entries(v).some(([o,x])=>o!=="driver"||x!=="local")))errors.push({code:"volume-options",field:"volumes · "+k});
   }
   if(!map(data.services))throw refuse("no-services");
   const priorOwners=new Map<string,{service:string;target:string}>();
@@ -199,8 +201,9 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
                 item={source,target,read_only:access==="ro"};
               }
               if(!map(item)||Object.keys(item).some(k=>!["type","source","target","read_only"].includes(k)))throw refuse("folder");
-              const {type,source,target,read_only=false}=item;
-              if(typeof source!=="string"||typeof target!=="string"||typeof read_only!=="boolean"||!(type===undefined||type==="bind"||type==="volume"))throw refuse("folder");
+              const {type,read_only=false}=item;
+              if(typeof item.source!=="string"||typeof item.target!=="string"||typeof read_only!=="boolean"||!(type===undefined||type==="bind"||type==="volume"))throw refuse("folder");
+              const source=chosenFolder(item.source),target=item.target.replace(/(?<=.)\/+$/,"");
               if(type==="volume"&&source.startsWith("/"))throw refuse("folder");
               const host=source.startsWith("/");
               const relative=(source.includes("/")||source===".")&&!host;
@@ -247,7 +250,7 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
             if(!entries)throw refuse("setting-value");
             for(const [k,value] of entries){
               if(typeof value!=="string"||!/^[A-Za-z_][A-Za-z_0-9]*$/.test(k)||k in s.environment||s.secrets.includes(k))throw refuse("setting-name");
-              if(/password|token|key|secret|credential/i.test(k)||/^\$\{[a-zA-Z0-9_]+\}$/.test(value)){s.secrets.push(k);notes.push({code:"password",service:key,args:{name:k}});}
+              if(/password|token|key|secret|credential/i.test(k)&&!/^(0|1|true|false|yes|no|on|off)$/i.test(value)||/^\$\{[a-zA-Z0-9_]+\}$/.test(value)){s.secrets.push(k);notes.push({code:"password",service:key,args:{name:k}});}
               else s.environment[k]=value;
             }break;
           }

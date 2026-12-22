@@ -182,3 +182,15 @@ assert.deepEqual(readme.notes.filter((n) => n.code === "unused"), [
   { code: "unused", service: "db", args: { lines: "healthcheck" } },
 ]);
 assert.throws(() => convert("services: {app: {image: a, depends_on: {db: {condition: service_completed_successfully}}}, db: {image: b}}"));
+
+// Placeholder folders, Docker's default volume driver, a closing slash and on/off settings are common in READMEs.
+const common = convert(`services:
+  app:
+    image: busybox:1.37
+    environment: ["RELAX_TOKEN_SCOPE=1", "API_TOKEN=abc"]
+    volumes: ["/path/to/app/config:/config", "app-data:/data/", "/srv/media:/media"]
+volumes:
+  app-data:
+    driver: local`).stack.services.app;
+assert.deepEqual(common.mounts.map((m) => [m.kind, m.source, m.target]), [["data", "app-config", "/config"], ["data", "app-data", "/data"], ["host", "/srv/media", "/media"]]);
+assert.deepEqual([common.environment, common.secrets], [{ RELAX_TOKEN_SCOPE: "1" }, ["API_TOKEN"]]);
