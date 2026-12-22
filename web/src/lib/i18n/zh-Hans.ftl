@@ -712,6 +712,7 @@ account-totp-on-title = 开启两步登录
 account-totp-scan = 使用身份验证器应用程序扫描此代码，然后输入其显示的六位数代码。
 account-totp-qr = QR code 用于您的验证器应用程序
 account-totp-manual = 或者在应用程序中输入此键：
+account-totp-code = 六位数代码
 account-totp-codes-title = 保存您的恢复代码
 account-totp-codes-body = 如果您丢失了手机，每个代码都会让您登录一次。将它们放在安全的地方：它们现在才显示。
 account-totp-codes-saved = 我救了他们

@@ -712,6 +712,7 @@ account-totp-on-title = 2 段階サインインを有効にする
 account-totp-scan = このコードを認証アプリでスキャンし、表示される 6 桁のコードを入力します。
 account-totp-qr = QR code 認証アプリ用
 account-totp-manual = または、次のキーをアプリに入力します。
+account-totp-code = 6桁のコード
 account-totp-codes-title = リカバリコードを保存してください
 account-totp-codes-body = 携帯電話を紛失した場合でも、各コードで 1 回サインインできます。安全な場所に保管してください。表示されるのは今だけです。
 account-totp-codes-saved = 私は彼らを救った

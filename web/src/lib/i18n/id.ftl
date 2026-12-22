@@ -712,6 +712,7 @@ account-totp-on-title = Aktifkan masuk dua langkah
 account-totp-scan = Pindai kode ini dengan aplikasi autentikator, lalu masukkan kode enam digit yang ditampilkan.
 account-totp-qr = QR code untuk aplikasi pengautentikasi Anda
 account-totp-manual = Atau ketik kunci ini ke dalam aplikasi:
+account-totp-code = Kode enam digit
 account-totp-codes-title = Simpan kode pemulihan Anda
 account-totp-codes-body = Setiap kode membuat Anda login satu kali jika ponsel Anda hilang. Simpan di tempat yang aman: hanya ditampilkan sekarang.
 account-totp-codes-saved = Saya menyelamatkan mereka

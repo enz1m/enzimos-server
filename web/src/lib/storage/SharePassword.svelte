@@ -107,7 +107,7 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={showGenerated} title={t("share-password-generated-title")}>
+<Dialog bind:open={showGenerated} dismissible={false} title={t("share-password-generated-title")}>
   <div class="generated">
     <code>{generated}</code>
     <p>{t("share-password-generated-body", { name })}</p>

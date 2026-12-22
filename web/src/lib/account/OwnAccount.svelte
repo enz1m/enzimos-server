@@ -115,7 +115,7 @@
   <SharePassword name={account.name} has={account.sharePassword} self {onchanged} {preview} />
 </Section>
 
-<Dialog bind:open {title}>
+<Dialog bind:open {title} dismissible={mode?.kind !== "totp-codes"}>
   <div class="form">
     {#if mode?.kind === "password"}
       <TextField label={t("account-password-current")} type="password" autocomplete="current-password" bind:value={current} />
@@ -125,7 +125,7 @@
       <p>{t("account-totp-scan")}</p>
       <img class="qr" src={`data:image/svg+xml;utf8,${encodeURIComponent(mode.setup.qrSvg)}`} alt={t("account-totp-qr")} width="184" height="184" />
       <p class="secret">{t("account-totp-manual")} <code>{mode.setup.secret}</code></p>
-      <TextField label={t("login-code")} autocomplete="one-time-code" bind:value={code} />
+      <TextField label={t("account-totp-code")} autocomplete="one-time-code" bind:value={code} />
     {:else if mode?.kind === "totp-codes"}
       <p>{t("account-totp-codes-body")}</p>
       <ul class="codes">{#each mode.codes as c (c)}<li><code>{c}</code></li>{/each}</ul>

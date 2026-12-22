@@ -715,6 +715,7 @@ account-totp-on-title = दो-चरणीय साइन-इन चालू 
 account-totp-scan = इस कोड को ऑथेंटिकेटर ऐप से स्कैन करें, फिर दिखाई देने वाला छह अंकों का कोड दर्ज करें।
 account-totp-qr = आपके प्रमाणक ऐप के लिए QR code
 account-totp-manual = या ऐप में यह कुंजी टाइप करें:
+account-totp-code = छह अंकों का कोड
 account-totp-codes-title = अपने पुनर्प्राप्ति कोड सहेजें
 account-totp-codes-body = यदि आप अपना फ़ोन खो देते हैं तो प्रत्येक कोड आपको एक बार साइन इन करता है। उन्हें कहीं सुरक्षित रखें: वे केवल अभी दिखाए गए हैं।
 account-totp-codes-saved = मैंने उन्हें बचा लिया

@@ -1878,7 +1878,7 @@
   }}
 />
 
-<Dialog bind:open={recoveryModalOpen} wide title={t("pool-recovery-title")}>
+<Dialog bind:open={recoveryModalOpen} wide dismissible={false} title={t("pool-recovery-title")}>
   <div class="form">
     <p class="enc-warning">{t("pool-recovery-warning")}</p>
     <div class="recovery-key-box"><code>{recoveryKey}</code></div>

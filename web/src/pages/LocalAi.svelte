@@ -854,7 +854,7 @@
 </Dialog>
 
 <!-- One-time LAN API key reveal dialog -->
-<Dialog bind:open={keyDialogOpen} title={t("local-ai-lan-created-title")}>
+<Dialog bind:open={keyDialogOpen} dismissible={false} title={t("local-ai-lan-created-title")}>
   <div class="dialog-stack">
     <p class="muted">{t("local-ai-lan-created-hint")}</p>
     <code class="key-box">{revealedKey}</code>

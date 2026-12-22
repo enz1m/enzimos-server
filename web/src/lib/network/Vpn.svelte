@@ -227,7 +227,7 @@
   ondone={refresh}
 />
 
-<Dialog bind:open={addOpen} title={added ? t("vpn-added-title", { name: added.peer.name }) : t("vpn-add")} wide={!!added}>
+<Dialog bind:open={addOpen} title={added ? t("vpn-added-title", { name: added.peer.name }) : t("vpn-add")} wide={!!added} dismissible={!added}>
   {#if added}
     <div class="added">
       <div class="qr" aria-label={t("vpn-qr")}>{@html added.qrSvg}</div>

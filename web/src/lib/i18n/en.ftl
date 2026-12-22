@@ -748,6 +748,7 @@ account-totp-on-title = Turn on two-step sign-in
 account-totp-scan = Scan this code with an authenticator app, then enter the six-digit code it shows.
 account-totp-qr = QR code for your authenticator app
 account-totp-manual = Or type this key into the app:
+account-totp-code = Six-digit code
 account-totp-codes-title = Save your recovery codes
 account-totp-codes-body = Each code signs you in once if you lose your phone. Keep them somewhere safe: they are shown only now.
 account-totp-codes-saved = I saved them

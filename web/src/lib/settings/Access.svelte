@@ -104,7 +104,7 @@
     <Row icon="lock" title="Sign in locally to manage credentials" />
   {/if}
 </Section>
-<Dialog bind:open title={titles[mode]} wide={mode === "configure"} dismissible={!busy}>
+<Dialog bind:open title={titles[mode]} wide={mode === "configure"} dismissible={!busy && mode !== "show"}>
   <div class="form">
     {#if mode === "create"}
       <TextField label="Key name" bind:value={label} placeholder="Backup monitor" />

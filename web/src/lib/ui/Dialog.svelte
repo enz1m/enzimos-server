@@ -15,7 +15,7 @@
     title: string;
     children: Snippet;
     actions?: Snippet;
-    /** False while something runs that must not be walked away from. */
+    /** False while something runs that must not be walked away from, or shows a secret once. */
     dismissible?: boolean;
     /** The medium width, for reviews with lists. */
     wide?: boolean;
@@ -39,6 +39,12 @@
     };
   });
 </script>
+
+<!-- Browsers close on a second Escape even when `cancel` is prevented. On the
+     window, because focus can be outside the dialog after its content changed. -->
+<svelte:window onkeydown={(e) => {
+  if (open && !dismissible && e.key === "Escape") e.preventDefault();
+}} />
 
 <dialog
   bind:this={element}
