@@ -51,10 +51,9 @@ fn leg<'a>(layout: &'a Layout, id: &str) -> Result<&'a Member> {
         .find(|m| m.records_guid == id)
         .ok_or_else(|| invalid("unknown leg"))
 }
-fn sync(pool: &str, a: &Area) -> Result<String> {
+fn online(pool: &str, a: &Area) -> Result<String> {
     let path = activation::path(pool, &a.fs_uuid);
     require(mounted(&path, &a.fs_uuid, 5)?, "area offline")?;
-    command("btrfs", &["filesystem", "sync", &path])?;
     Ok(path)
 }
 
@@ -110,10 +109,15 @@ pub(super) fn measure(
     pool: &str,
     layout: &Layout,
     a: &Area,
-) -> Result<(health::SyncedSpace, activation::VerifiedArea)> {
-    let path = sync(pool, a)?;
+) -> Result<(health::LiveSpace, activation::VerifiedArea)> {
+    let path = online(pool, a)?;
     let v = activation::probe(pool, layout, a)?;
     require(v.status.writable, "area not writable")?;
+    // The chunk tree on disk is one commit behind. Read the live totals after
+    // it, and count what they have more as taken from the unallocated space.
+    let uncommitted = health::uncommitted(a.preset, &v.tree, |kind| {
+        allocation(&a.fs_uuid, &format!("{kind}/total_bytes"))
+    })?;
     let mut device_bytes = BTreeMap::new();
     for (&id, member) in &v.devices {
         let (lv, size) = sizes(pool, leg(layout, member)?, &a.fs_uuid, id)?;
@@ -130,8 +134,9 @@ pub(super) fn measure(
         .map_err(invalid)?
         .checked_mul(size.parse().map_err(invalid)?)
         .ok_or_else(|| invalid("statfs overflow"))?;
-    let space = health::SyncedSpace {
+    let space = health::LiveSpace {
         device_bytes,
+        uncommitted,
         free_data: chunk_headroom(&a.fs_uuid, "data")?,
         free_metadata: chunk_headroom(&a.fs_uuid, "metadata")?,
         global_reserve: allocation(&a.fs_uuid, "global_rsv_size")?,
@@ -153,7 +158,7 @@ fn budget(pool: &str, layout: &Layout, a: &Area, already_allocated: bool) -> Res
         })
         .ok_or_else(|| invalid("no qualified estimate"))
 }
-fn existing_budget(space: &health::SyncedSpace) -> Option<u64> {
+fn existing_budget(space: &health::LiveSpace) -> Option<u64> {
     let data = space
         .free_data
         .min(space.statfs_available)
@@ -163,8 +168,9 @@ fn existing_budget(space: &health::SyncedSpace) -> Option<u64> {
 }
 #[test]
 fn transfer_fallback_does_not_spend_unallocated_chunks_or_reserves() {
-    let mut s = health::SyncedSpace {
+    let mut s = health::LiveSpace {
         device_bytes: BTreeMap::new(),
+        uncommitted: 0,
         free_data: 32 << 20,
         statfs_available: 24 << 20,
         free_metadata: 32 << 20,
@@ -204,7 +210,7 @@ pub(super) fn exact_steps(
         delta > 0 && delta.is_multiple_of(QUANTUM),
         "invalid growth quantum",
     )?;
-    sync(pool, a)?;
+    online(pool, a)?;
     let v = activation::probe(pool, l, a)?;
     require(v.status.writable, "area frozen")?;
     let mut steps = Vec::new();

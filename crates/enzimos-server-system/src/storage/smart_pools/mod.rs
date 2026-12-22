@@ -104,6 +104,9 @@ pub(super) fn pool_busy(pool: &str) -> bool {
         .unwrap_or(true)
 }
 
+/// A lock was not free in time. The pools themselves are fine.
+pub(crate) const BUSY: &str = "Smart storage is busy. Try again shortly.";
+
 const CHECKS: [&str; 2] = ["smart-pool-scrub", "smart-parity-set-scrub"];
 
 /// A check reads a pool for hours. Saving, access changes, new folders and

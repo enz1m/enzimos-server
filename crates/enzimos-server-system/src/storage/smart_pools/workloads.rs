@@ -431,7 +431,7 @@ pub(crate) fn pause(name: &str) -> Result<()> {
     crate::apps::backup::cancel_home(name);
     let _change = crate::apps::backup::CHANGE.blocking_lock();
     want(
-        &Store::open_wait(mount.clone(), Duration::from_secs(3))?.journal,
+        &Store::open_wait(mount.clone(), Duration::from_secs(20))?.journal,
         name,
         false,
     )?;
@@ -473,7 +473,9 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
     let Some(mount) = inventory::SMART.get() else {
         return Ok(serde_json::json!([]));
     };
-    let mut store = Store::open_wait(mount.clone(), Duration::from_secs(3))?;
+    // Someone waits for a named home. The plain list is only a refresh.
+    let wait = Duration::from_secs(if name.is_some() { 20 } else { 3 });
+    let mut store = Store::open_wait(mount.clone(), wait)?;
     let mut list = Vec::new();
     for pool in store.enrolled_pools()? {
         let Ok(layout) = store.verified_layout(&pool) else {

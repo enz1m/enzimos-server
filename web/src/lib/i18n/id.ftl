@@ -4282,3 +4282,5 @@ app-key-save = Save the key
 backups-apps-live = App data is copied as it was at one moment, while the app runs. For databases, App Vault is safer: it stops the app first.
 smart-destroy-damaged = This pool has damage or a missing disk. Copy the files you still need before you delete it.
 smart-destroy-not-erased = The disk with serial number { $serials } did not answer and was not erased.
+ui-pools-busy = Penyimpanan sedang sibuk
+ui-pools-busy-hint = Halaman ini menampilkan keadaan terakhir yang diketahui dan diperbarui sendiri.

@@ -485,7 +485,8 @@ pub fn assess(
         floor,
         charge.metadata,
     )?;
-    let tail = health::common_tail(home.preset, &live.tree, &space.device_bytes)?;
+    let tail = health::common_tail(home.preset, &live.tree, &space.device_bytes)?
+        .saturating_sub(space.uncommitted);
     let reserve = if deficit == 0 {
         0
     } else {

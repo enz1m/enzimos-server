@@ -244,12 +244,37 @@ pub fn assess(
     result
 }
 
-pub struct SyncedSpace {
+pub struct LiveSpace {
     pub device_bytes: BTreeMap<u64, u64>,
+    /// Bytes per device in chunks the tree does not list yet.
+    pub uncommitted: u64,
     pub free_data: u64,
     pub free_metadata: u64,
     pub global_reserve: u64,
     pub statfs_available: u64,
+}
+
+/// Most bytes per device that new chunks took since `tree` was committed.
+pub(super) fn uncommitted(
+    p: SmartPreset,
+    tree: &str,
+    total: impl Fn(&str) -> Result<u64>,
+) -> Result<u64> {
+    let mut listed = BTreeMap::new();
+    for c in parse(tree)? {
+        *listed.entry(c.kind.to_lowercase()).or_insert(0u64) += c.length;
+    }
+    let mut sum = 0;
+    for kind in ["data", "metadata", "system"] {
+        let new = total(kind)?.saturating_sub(listed.get(kind).copied().unwrap_or(0));
+        // Striped chunks spread their length over at least two devices.
+        sum += if kind == "data" && p == SmartPreset::Fast {
+            new.div_ceil(2)
+        } else {
+            new
+        };
+    }
+    Ok(sum)
 }
 
 /// Common suffix after the last physical stripe on every participating
@@ -305,7 +330,7 @@ pub(super) fn safe_tail(tree: &str, sizes: &BTreeMap<u64, u64>) -> Result<u64> {
 
 /// Estimate only the geometries qualified by the fill tests. Physical gaps
 /// never span an allocated range, even if aggregate space is ample.
-pub fn estimate(p: SmartPreset, tree: &str, space: &SyncedSpace) -> Option<u64> {
+pub fn estimate(p: SmartPreset, tree: &str, space: &LiveSpace) -> Option<u64> {
     let (data, floor) = data_and_metadata(p, tree, space)?;
     (space.free_metadata.checked_sub(space.global_reserve)? >= floor).then_some(data)
 }
@@ -316,7 +341,7 @@ pub fn estimate(p: SmartPreset, tree: &str, space: &SyncedSpace) -> Option<u64> 
 pub(super) fn data_and_metadata(
     p: SmartPreset,
     tree: &str,
-    space: &SyncedSpace,
+    space: &LiveSpace,
 ) -> Option<(u64, u64)> {
     const M: u64 = 1 << 20;
     let n = space.device_bytes.len();
@@ -356,7 +381,9 @@ pub(super) fn data_and_metadata(
                 return None;
             }
         }
-        let tail = common_tail(p, tree, &space.device_bytes).ok()?;
+        let tail = common_tail(p, tree, &space.device_bytes)
+            .ok()?
+            .saturating_sub(space.uncommitted);
         let logical = space.free_data.checked_add(tail)?;
         return Some((
             logical.saturating_sub(8 * M).min(space.statfs_available),
@@ -394,6 +421,8 @@ pub(super) fn data_and_metadata(
             64 << 10
         })?)?;
     }
+    let taken = if p == SmartPreset::Fast { 2 } else { 1 } * space.uncommitted;
+    let logical = logical.saturating_sub(taken);
     let data = ((logical / (4 * M)).saturating_sub(2) * 4 * M).min(space.statfs_available);
     Some((data, logical / 100 + 8 * M))
 }
@@ -423,8 +452,9 @@ mod tests {
             map = map.replace(&old, &format!("RAID1C3\nnum_stripes 3 sub_stripes 1\nstripe 0 devid 1 offset {offset}\nstripe 1 devid 2 offset {offset}\nstripe 2 devid 3 offset {offset}"));
         }
         for n in [3, 4] {
-            let space = SyncedSpace {
+            let space = LiveSpace {
                 device_bytes: (1..=n).map(|id| (id, 1 << 30)).collect(),
+                uncommitted: 0,
                 free_data: 0,
                 free_metadata: 64 << 20,
                 global_reserve: 8 << 20,
@@ -500,8 +530,9 @@ mod tests {
     }
     #[test]
     fn production_growth_keeps_the_metadata_target_separate_from_data() {
-        let s = SyncedSpace {
+        let s = LiveSpace {
             device_bytes: BTreeMap::from([(1, 32 << 30), (2, 32 << 30)]),
+            uncommitted: 0,
             free_data: 0,
             free_metadata: 256 << 20,
             global_reserve: 16 << 20,
@@ -518,8 +549,9 @@ mod tests {
     }
     #[test]
     fn estimate_requires_metadata_and_respects_statfs() {
-        let mut s = SyncedSpace {
+        let mut s = LiveSpace {
             device_bytes: BTreeMap::from([(1, 128 << 20), (2, 128 << 20)]),
+            uncommitted: 0,
             free_data: 0,
             free_metadata: 32 << 20,
             global_reserve: 1 << 20,
@@ -531,5 +563,25 @@ mod tests {
         );
         s.free_metadata = 0;
         assert_eq!(estimate(SmartPreset::Safe, &tree("RAID1"), &s), None);
+    }
+    #[test]
+    fn chunks_the_tree_does_not_list_yet_are_not_offered_again() {
+        let map = tree("RAID1");
+        let new = uncommitted(SmartPreset::Safe, &map, |kind| {
+            Ok(if kind == "data" { 41 << 20 } else { 1 << 20 })
+        })
+        .unwrap();
+        assert_eq!(new, 40 << 20);
+        let mut s = LiveSpace {
+            device_bytes: BTreeMap::from([(1, 128 << 20), (2, 128 << 20)]),
+            uncommitted: 0,
+            free_data: 0,
+            free_metadata: 32 << 20,
+            global_reserve: 1 << 20,
+            statfs_available: 1 << 30,
+        };
+        let before = estimate(SmartPreset::Safe, &map, &s).unwrap();
+        s.uncommitted = new;
+        assert_eq!(estimate(SmartPreset::Safe, &map, &s), Some(before - new));
     }
 }

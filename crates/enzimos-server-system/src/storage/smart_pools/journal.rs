@@ -706,7 +706,7 @@ fn lock_journal(root: &File, budget: std::time::Duration) -> Result<()> {
                 );
             }
             Err(TryLockError::WouldBlock) => {
-                return Err(unavailable("Smart storage is busy. Try again shortly."));
+                return Err(unavailable(super::BUSY));
             }
             Err(error) => return Err(unavailable(error)),
         }
@@ -747,7 +747,7 @@ fn dispatcher_only_retries_transient_contention_within_budget() {
     owner.try_lock().unwrap();
     let busy = lock_journal(&pending, Duration::ZERO).unwrap_err();
     assert_eq!(busy.0, "storage-state-unavailable");
-    assert_eq!(busy.1, "Smart storage is busy. Try again shortly.");
+    assert_eq!(busy.1, super::BUSY);
     let release = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(20));
         drop(owner);

@@ -196,6 +196,8 @@ export type Status = {
   pools: Pool[];
   hostBudget?: HostBudgetSummary;
   activity?: { id: string; kind: string; progress: string };
+  /** The storage did not answer in time. The pools are from the last answer. */
+  busy?: boolean;
 };
 export type Params = Record<string, unknown>;
 export type Draft = { kind: string; folderName?: string; pool?: Pool; folder?: Folder; area?: string };
@@ -263,8 +265,25 @@ function canonical(value: unknown): unknown {
   return value;
 }
 export const same = (a: unknown, b: unknown) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+/** What a reviewed change depends on. Used space and progress move by themselves. */
+export const standing = (p: Pool | undefined) =>
+  JSON.stringify(
+    p && [
+      p.revision,
+      p.recordState,
+      p.job?.id,
+      p.recovery,
+      p.repair,
+      p.decision,
+      p.inventory?.areas,
+      p.inventory?.health,
+      p.inventory?.parityHealth,
+      p.inventory?.fastMirrorHealth,
+      p.inventory?.cacheHealth,
+    ],
+  );
 export function resolved(op: Operation, data: Status) {
-  if (data.activity) return false;
+  if (data.activity || data.busy) return false;
   if (["completed", "cancelled", "failed"].includes(op.state)) return true;
   if (op.state !== "uncertain" || !data.supported || !op.planSha256) return false;
   const prior = (op.plan as { job?: { id: string; pool: string } })?.job;

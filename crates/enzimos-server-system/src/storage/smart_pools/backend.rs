@@ -6422,8 +6422,9 @@ impl Query for Status {
     fn name(&self) -> &'static str {
         "smart-pool-status"
     }
-    fn run(&self, _: &Value) -> Result<Value> {
-        let s = Store::review(self.0.clone())?;
+    fn run(&self, params: &Value) -> Result<Value> {
+        let wait = params["waitSeconds"].as_u64().unwrap_or(20).min(20);
+        let s = Store::review_within(self.0.clone(), std::time::Duration::from_secs(wait))?;
         let mut pools = Vec::new();
         for id in s.enrolled_pools()? {
             let entry = (|| -> Result<Value> {

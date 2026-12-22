@@ -149,7 +149,15 @@ impl Service {
         };
         let mut activity = running().await;
         if activity.as_ref().is_none_or(checks) {
-            let answer = self.answer("smart-pool-status", json!({})).await;
+            // With a known state to show, a busy pool need not be waited for.
+            let wait = if self.smart_status.lock().await.is_some() {
+                3
+            } else {
+                20
+            };
+            let answer = self
+                .answer("smart-pool-status", json!({"waitSeconds": wait}))
+                .await;
             let before = activity;
             activity = running().await;
             match (answer, &activity) {
@@ -159,7 +167,17 @@ impl Service {
                     }
                     return Ok(status);
                 }
-                (Err(e), None) => return Err(e),
+                (Err(e), None) => {
+                    let busy = matches!(&e, Error::Refused(m) if m.ends_with(crate::storage::smart_pools::BUSY));
+                    let known = self.smart_status.lock().await.clone();
+                    return match known.filter(|_| busy) {
+                        Some(mut status) => {
+                            status["busy"] = json!(true);
+                            Ok(status)
+                        }
+                        None => Err(e),
+                    };
+                }
                 (Ok(mut status), Some(now)) if checks(now) && settled(&status) => {
                     *self.smart_status.lock().await = Some(status.clone());
                     status["activity"] = now.clone();

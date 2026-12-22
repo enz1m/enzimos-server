@@ -91,7 +91,7 @@ impl Priority {
         state.writer = false;
         if late.timed_out() {
             self.changed.notify_all();
-            return Err(unavailable("Smart storage is busy. Try again shortly."));
+            return Err(unavailable(super::super::BUSY));
         }
         state.dispatch = true;
         Ok(Lease {
@@ -120,7 +120,7 @@ impl Priority {
         state.waiting.retain(|t| *t != ticket);
         if late.timed_out() {
             self.changed.notify_all();
-            return Err(unavailable("Smart storage is busy. Try again shortly."));
+            return Err(unavailable(super::super::BUSY));
         }
         state.holding = true;
         if state.writer {

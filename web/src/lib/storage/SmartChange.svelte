@@ -27,6 +27,7 @@
     holdMessage,
     review,
     same,
+    standing,
     writable,
     destroyable,
     type Draft,
@@ -67,7 +68,7 @@
   } = $props();
   const { kind, pool: p, folder: f } = untrack(() => draft);
   const original = untrack(() => stamp),
-    originalPool = JSON.stringify(p),
+    originalPool = standing(p),
     originalUsers = untrack(() => JSON.stringify(accounts));
   const i = p?.inventory,
     d = p?.decision,
@@ -244,13 +245,13 @@
       "abandon-provision",
     ].includes(kind) ||
     p?.recordState === "destroyed";
-  const available = $derived(
-    enabled &&
-      original === stamp &&
-      originalPool === JSON.stringify(current) &&
+  const unchanged = $derived(
+    original === stamp &&
+      originalPool === standing(current) &&
       originalUsers === JSON.stringify(accounts) &&
       (!p || recover || writable(p) || (kind === "destroy" && destroyable(p))),
   );
+  const available = $derived(enabled && unchanged);
   let estimates = $state<Record<string, string>>({});
   let free = $state<Record<string, number>>({});
   const slices = $derived(protectedSlices(kind === "create"
@@ -397,7 +398,7 @@
     if (!open && !busy) close();
   });
   $effect(() => {
-    if (!available && !submitted) {
+    if (!unchanged && !submitted) {
       invalid = true;
       agree = false;
       risk = false;
@@ -433,10 +434,15 @@
   async function run() {
     if (!planned || !agree || busy || invalid || submitted || !available) return;
     busy = true;
+    error = "";
     const { op, req } = planned;
     try {
-      if (!(await refresh(true))) throw Error("Check the pool again before approval.");
+      const checked = await refresh(true);
       await tick();
+      if (!checked && unchanged) {
+        error = t("error-storage-state-unavailable");
+        return;
+      }
       ensure(available && !invalid && request && same(req, request));
       review(op, req, p, disks, accounts);
       remember(op.id, preset);
@@ -509,7 +515,7 @@
   <div class="stack" bind:this={stack} class:creating={kind === "create"}>
     {#if invalid}<p class="danger" role="alert" id={alertId}>
         This change is blocked. The pool, accounts or disks changed. Close this dialog and check again.
-      </p>{/if}
+      </p>{:else if !enabled && !submitted}<p class="warning" role="status">{t("error-storage-state-unavailable")}</p>{/if}
     {#if kind === "destroy" && p && !recover && (!writable(p) || i?.paritySetStatus?.some((x) => x.state === "frozen" || x.state === "dirtyDegraded"))}<p class="warning">{t("smart-destroy-damaged")}</p>{/if}
     {#if recover && p && !reconnected}<p class="warning">{p.recovery.reason} {p.recovery.prerequisite} {p.recovery.effect}</p>{/if}
     {#if kind === "adjudicate" && d?.review}
