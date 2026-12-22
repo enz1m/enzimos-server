@@ -760,12 +760,7 @@ fn resolve_extra_mounts(
                 ),
             ));
         }
-        let host_path = if planned_new_share {
-            match m.subpath.as_deref().filter(|s| !s.is_empty()) {
-                Some(sub) => format!("{base_path}/{sub}"),
-                None => base_path,
-            }
-        } else {
+        if !planned_new_share {
             let base = Path::new(&base_path);
             let base_fd = crate::safe_fs::open_dir(base).map_err(|e| {
                 Refusal(
@@ -773,41 +768,38 @@ fn resolve_extra_mounts(
                     format!("cannot safely open mount root '{}': {e}", m.source),
                 )
             })?;
-            match m.subpath.as_deref().filter(|s| !s.is_empty()) {
-                Some(sub) => {
-                    let rel = Path::new(sub);
-                    if create_subpaths && !m.read_only {
-                        crate::safe_fs::ensure_dirs(&base_fd, rel, 0o2770).map_err(|e| {
-                            Refusal(
+            if let Some(sub) = m.subpath.as_deref().filter(|s| !s.is_empty()) {
+                let rel = Path::new(sub);
+                if create_subpaths && !m.read_only {
+                    crate::safe_fs::ensure_dirs(&base_fd, rel, 0o2770).map_err(|e| {
+                        Refusal(
+                            "policy",
+                            format!("mount subfolder '{}/{sub}' rejected: {e}", m.source),
+                        )
+                    })?;
+                } else {
+                    match crate::safe_fs::open_dir_beneath(&base_fd, rel) {
+                        Ok(_) => {}
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::NotFound
+                                && !m.read_only
+                                && !create_subpaths => {}
+                        Err(e) => {
+                            return Err(Refusal(
                                 "policy",
-                                format!("mount subfolder '{}/{sub}' rejected: {e}", m.source),
-                            )
-                        })?;
-                    } else {
-                        match crate::safe_fs::open_dir_beneath(&base_fd, rel) {
-                            Ok(_) => {}
-                            Err(e)
-                                if e.kind() == std::io::ErrorKind::NotFound
-                                    && !m.read_only
-                                    && !create_subpaths => {}
-                            Err(e) => {
-                                return Err(Refusal(
-                                    "policy",
-                                    format!(
-                                        "mount subfolder '{}/{sub}' is not a valid directory (symlinks are refused): {e}",
-                                        m.source
-                                    ),
-                                ));
-                            }
+                                format!(
+                                    "mount subfolder '{}/{sub}' is not a valid directory (symlinks are refused): {e}",
+                                    m.source
+                                ),
+                            ));
                         }
                     }
-                    format!("{base_path}/{sub}")
                 }
-                None => base_path,
             }
-        };
+        }
         resolved.push(ResolvedMount {
-            host_path,
+            host_path: base_path,
+            subpath: m.subpath.clone().filter(|s| !s.is_empty()),
             target: m.target.clone(),
             read_only: m.read_only || base_ro,
         });
@@ -2765,6 +2757,8 @@ fn configure(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, 
 
 /// Stops an app and removes its images, unless another app still uses them.
 fn stop_and_forget_images(apps: &Apps, id: &str) -> Result<(), Refusal> {
+    // Never `--volumes`: a chosen folder's volume is the share itself, and
+    // Docker empties a volume it removes. A volume left behind holds nothing.
     runtime::compose(id, &apps.compose_file(id), &["down", "--remove-orphans"])?;
     if let Some((_, app)) = apps.read(id) {
         for service in app.services.values() {

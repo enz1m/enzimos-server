@@ -37,6 +37,27 @@ pub fn compose(id: &str, file: &Path, args: &[&str]) -> Result<String, Refusal> 
     run("app-runtime-failed", "docker", &all)
 }
 
+/// From `docker.service`: unmounts the share folders a killed Docker left
+/// behind. Docker would never unmount them, and they keep the share busy.
+pub fn release_folders() {
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    for path in folder_mounts(&mounts) {
+        let _ = try_run("umount", &["--recursive", path]);
+    }
+}
+
+fn folder_mounts(mountinfo: &str) -> Vec<&str> {
+    mountinfo
+        .lines()
+        .filter_map(|l| l.split(' ').nth(4))
+        .filter(|p| {
+            p.split_once("/volumes/enzimos-app-")
+                .and_then(|(_, rest)| rest.split_once('/'))
+                .is_some_and(|(volume, inside)| volume.contains("_folder-") && inside == "_data")
+        })
+        .collect()
+}
+
 /// Extracts valid hexadecimal Docker object IDs from `docker ps -aq` / `network ls -q`.
 pub(crate) fn parse_object_ids(output: &str) -> Vec<String> {
     output
@@ -47,16 +68,13 @@ pub(crate) fn parse_object_ids(output: &str) -> Vec<String> {
         .collect()
 }
 
-/// Tears down all containers and networks for a Compose project, falling back to
-/// `docker rm --force --volumes` by project label so a failed install or start
-/// never leaves orphaned containers or overlay2 layer mounts behind.
+/// Tears down all containers and networks for a Compose project by its label, so
+/// a failed install or start never leaves orphaned containers or overlay2 layer
+/// mounts behind. `docker rm --volumes` removes only unnamed volumes; Compose
+/// would also remove the named ones, which stand for people's shares.
 pub fn cleanup_project(id: &str, file: &Path) {
     if file.exists() {
-        let _ = compose(
-            id,
-            file,
-            &["down", "--volumes", "--remove-orphans", "--timeout", "5"],
-        );
+        let _ = compose(id, file, &["stop", "--timeout", "5"]);
     }
     let filter = format!("label=com.docker.compose.project={}", project(id));
     if let Some(out) = try_run("docker", &["ps", "-aq", "--no-trunc", "--filter", &filter]) {
@@ -274,6 +292,19 @@ pub fn wait_healthy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_folder_volumes_are_released() {
+        let info = "\
+1 0 0:1 / /srv/pools/tank/media rw shared:1 - zfs tank/media rw
+2 0 0:1 / /srv/pools/tank/docker/volumes/enzimos-app-a_folder-12/_data rw - zfs tank/media rw
+3 0 0:2 / /srv/pools/tank/docker/volumes/enzimos-app-a_folder-12/_data/sub rw - zfs tank/media/sub rw
+4 0 0:1 / /srv/pools/tank/docker/volumes/other/_data rw - zfs tank/media rw";
+        assert_eq!(
+            folder_mounts(info),
+            ["/srv/pools/tank/docker/volumes/enzimos-app-a_folder-12/_data"]
+        );
+    }
 
     #[test]
     fn dashboard_groups_projects_and_defers_ambiguous_results() {

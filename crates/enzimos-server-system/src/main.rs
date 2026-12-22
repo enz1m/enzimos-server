@@ -94,6 +94,11 @@ async fn main() -> ExitCode {
                 vms::sync_forwarding_system();
                 return ExitCode::SUCCESS;
             }
+            // From docker.service, before Docker starts.
+            "--release-app-folders" => {
+                enzimos_server_system::apps::runtime::release_folders();
+                return ExitCode::SUCCESS;
+            }
             // Required by boot-complete.target: the system counts as started
             // once the dashboard answers.
             "--update-boot-check" => {

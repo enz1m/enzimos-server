@@ -423,6 +423,23 @@ pub fn check_rendered_with_overrides(
         .as_ref()
         .map(|w| w.service.as_str())
         .or_else(|| app.services.keys().next().map(String::as_str));
+    let folder_volumes: std::collections::BTreeMap<_, _> = allowed_paths
+        .iter()
+        .map(|p| {
+            crate::ResolvedMount {
+                host_path: p.clone(),
+                subpath: None,
+                target: String::new(),
+                read_only: true,
+            }
+            .volume()
+        })
+        .collect();
+    for (name, definition) in compose["volumes"].as_object().into_iter().flatten() {
+        if folder_volumes.get(name) != Some(definition) {
+            problems.push(format!("unexpected volume {name}"));
+        }
+    }
     for (name, service) in services {
         let Some(declared) = app.services.get(name) else {
             problems.push(format!("{name}: not in the template"));
@@ -580,7 +597,18 @@ pub fn check_rendered_with_overrides(
             let inside = allowed_paths
                 .iter()
                 .any(|p| source == p || source.starts_with(&format!("{p}/")));
-            if volume["type"] != "bind" || !inside || has_parent || has_raw_dollar {
+            // Docker keeps a subfolder of a volume inside that volume.
+            let subfolder = volume["type"] == "volume"
+                && is_primary
+                && folder_volumes.contains_key(source)
+                && !compose["volumes"][source].is_null()
+                && volume["volume"]["subpath"].as_str().is_some_and(|s| {
+                    !has_unescaped_dollar(s)
+                        && std::path::Path::new(s)
+                            .components()
+                            .all(|c| matches!(c, std::path::Component::Normal(_)))
+                });
+            if !(subfolder || volume["type"] == "bind" && inside) || has_parent || has_raw_dollar {
                 problems.push(format!("{name}: volume {source}"));
             }
             let target_declared = declared.mounts.iter().any(|m| m.target == target);

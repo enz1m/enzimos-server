@@ -90,9 +90,35 @@ pub struct ExtraMount {
 /// A validated, host-resolved extra mount passed to the renderer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedMount {
+    /// The share or external mount itself.
     pub host_path: String,
+    /// The subfolder to mount instead of all of it. People with access to
+    /// the share can replace it with a link at any time, so Docker resolves
+    /// it inside `host_path` at every start.
+    pub subpath: Option<String>,
     pub target: String,
     pub read_only: bool,
+}
+
+impl ResolvedMount {
+    /// The Docker volume standing for `host_path`, and its definition. Slave
+    /// propagation keeps Docker's unmount away from file systems mounted
+    /// inside the share.
+    pub fn volume(&self) -> (String, serde_json::Value) {
+        use sha2::Digest;
+        let hash = format!("{:x}", sha2::Sha256::digest(&self.host_path));
+        (
+            format!("folder-{}", &hash[..16]),
+            serde_json::json!({
+                "driver": "local",
+                "driver_opts": {
+                    "type": "none",
+                    "o": "rbind,rslave",
+                    "device": crate::custom::dollar(&self.host_path),
+                },
+            }),
+        )
+    }
 }
 
 /// Network mode choice for the primary service.

@@ -146,6 +146,7 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
     let vpn_tunnel = app.network.vpn_tunnel.as_ref().map(|v| v.service.as_str());
     let mut lan_attached = false;
     let mut services = Map::new();
+    let mut folder_volumes = Map::new();
     for (name, service) in &app.services {
         let mut s = Map::new();
         let is_primary = app
@@ -210,6 +211,18 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
         }
         if is_primary {
             for extra in &install.extra_mounts {
+                if let Some(subpath) = &extra.subpath {
+                    let (name, definition) = extra.volume();
+                    volumes.push(json!({
+                        "type": "volume",
+                        "source": name,
+                        "target": crate::custom::dollar(&extra.target),
+                        "read_only": extra.read_only,
+                        "volume": { "nocopy": true, "subpath": crate::custom::dollar(subpath) },
+                    }));
+                    folder_volumes.insert(name, definition);
+                    continue;
+                }
                 volumes.push(json!({
                     "type": "bind",
                     "source": crate::custom::dollar(&extra.host_path),
@@ -534,11 +547,15 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
     if lan_attached && let Some(lan) = &install.lan {
         networks["lan"] = json!({ "external": true, "name": lan.network });
     }
-    Ok(json!({
+    let mut compose = json!({
         "name": install.project,
         "services": services,
         "networks": networks,
-    }))
+    });
+    if !folder_volumes.is_empty() {
+        compose["volumes"] = folder_volumes.into();
+    }
+    Ok(compose)
 }
 
 #[cfg(test)]
@@ -697,6 +714,7 @@ mod tests {
             .into(),
             extra_mounts: vec![ResolvedMount {
                 host_path: "/srv/enzimos/tank/movies".into(),
+                subpath: Some("kids".into()),
                 target: "/movies".into(),
                 read_only: false,
             }],
@@ -715,13 +733,15 @@ mod tests {
         assert_eq!(server["labels"]["com.example.role"], "downloader");
         assert_eq!(server["command"], json!(["--confirm-legal-notice"]));
         assert!(server["deploy"]["resources"]["reservations"]["devices"].is_array());
-        assert!(
-            server["volumes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v["target"] == "/movies")
-        );
+        let movies = server["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["target"] == "/movies")
+            .unwrap();
+        assert_eq!(movies["volume"]["subpath"], "kids");
+        let volume = &compose["volumes"][movies["source"].as_str().unwrap()];
+        assert_eq!(volume["driver_opts"]["device"], "/srv/enzimos/tank/movies");
         let allowed = vec![
             "/srv/enzimos/tank/app-qbittorrent/data".to_owned(),
             "/srv/enzimos/tank/downloads".to_owned(),
@@ -730,6 +750,18 @@ mod tests {
         assert!(
             crate::policy::check_rendered_with_overrides(&app, &compose, &allowed, &advanced, None)
                 .is_empty()
+        );
+
+        assert_eq!(
+            crate::policy::check_rendered_with_overrides(
+                &app,
+                &compose,
+                &allowed[..2],
+                &advanced,
+                None
+            )
+            .len(),
+            2
         );
 
         // VPN container network mode
