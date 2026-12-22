@@ -4425,6 +4425,7 @@ ui-custom-import-env-file = Сервер не может прочитать эт
 ui-custom-import-build = Сервер не может сам собирать приложения. Используйте готовое к загрузке приложение и укажите его в строке image.
 ui-custom-import-full-access = Этому приложению нужен полный доступ к серверу.
 ui-custom-import-password = Введите { $name } ниже. Значение хранится в секрете.
+ui-custom-import-unused = Пропущено, потому что здесь это не нужно: { $lines }
 ui-custom-import-earlier-folders = Папки, которые использовались до сих пор: { $folders }.
 ui-custom-import-folder-shared = { $folder } используется в нескольких местах. Выберите для неё общую папку, чтобы все части приложения видели одни и те же файлы.
 ui-custom-import-folder-unnamed = Введите ниже имя для папки { $folder }.

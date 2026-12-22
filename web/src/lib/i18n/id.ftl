@@ -4395,6 +4395,7 @@ ui-custom-import-env-file = Server tidak bisa membaca berkas itu. Hapus baris in
 ui-custom-import-build = Server tidak bisa membuat aplikasi sendiri. Gunakan aplikasi yang siap diunduh dan tulis namanya di baris image.
 ui-custom-import-full-access = Aplikasi ini memerlukan akses penuh ke server.
 ui-custom-import-password = Masukkan { $name } di bawah. Nilainya dirahasiakan.
+ui-custom-import-unused = Tidak disertakan karena tidak diperlukan di sini: { $lines }
 ui-custom-import-earlier-folders = Folder yang dipakai sampai sekarang: { $folders }.
 ui-custom-import-folder-shared = { $folder } dipakai di lebih dari satu tempat. Pilih folder bersama untuknya, supaya semua bagian aplikasi melihat berkas yang sama.
 ui-custom-import-folder-unnamed = Masukkan nama untuk folder { $folder } di bawah.

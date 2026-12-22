@@ -160,3 +160,25 @@ assert.equal(run.restarts, false);
 
 await import("./custom-apps-component.mjs");
 console.log("Custom import checks passed");
+
+// A published README's Compose example: lines that change nothing here are left out and named.
+const readme = convert(`name: news
+version: "3.4"
+services:
+  app:
+    image: busybox:1.37
+    container_name: news
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: postgres:17
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "app"]
+      interval: 10s`);
+assert.deepEqual(readme.stack.services.app.dependsOn, ["db"]);
+assert.deepEqual(readme.notes.filter((n) => n.code === "unused"), [
+  { code: "unused", service: "app", args: { lines: "container_name" } },
+  { code: "unused", service: "db", args: { lines: "healthcheck" } },
+]);
+assert.throws(() => convert("services: {app: {image: a, depends_on: {db: {condition: service_completed_successfully}}}, db: {image: b}}"));

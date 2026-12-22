@@ -4395,6 +4395,7 @@ ui-custom-import-env-file = サーバはそのファイルを読み取れませ�
 ui-custom-import-build = サーバ自体ではアプリをビルドできません。ダウンロードできるアプリを使い、image の行に名前を書いてください。
 ui-custom-import-full-access = このアプリにはサーバへのフルアクセスが必要です。
 ui-custom-import-password = 下に { $name } を入力してください。値は非公開で保存されます。
+ui-custom-import-unused = ここでは不要なため省略しました: { $lines }
 ui-custom-import-earlier-folders = これまで使っていたフォルダ: { $folders }。
 ui-custom-import-folder-shared = { $folder } は複数の場所で使われています。アプリのすべての部分が同じファイルを見られるように、共有フォルダを選んでください。
 ui-custom-import-folder-unnamed = フォルダ { $folder } の名前を下に入力してください。

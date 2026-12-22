@@ -4398,6 +4398,7 @@ ui-custom-import-env-file = সার্ভার ওই ফাইল পড়�
 ui-custom-import-build = সার্ভার নিজে অ্যাপ তৈরি করতে পারে না। ডাউনলোডের জন্য প্রস্তুত অ্যাপ ব্যবহার করুন এবং image লাইনে তার নাম দিন।
 ui-custom-import-full-access = এই অ্যাপের সার্ভারে পূর্ণ অ্যাক্সেস দরকার।
 ui-custom-import-password = নিচে { $name } লিখুন। এটি গোপন রাখা হয়।
+ui-custom-import-unused = এখানে দরকার নেই বলে বাদ দেওয়া হয়েছে: { $lines }
 ui-custom-import-earlier-folders = এ পর্যন্ত ব্যবহৃত ফোল্ডার: { $folders }।
 ui-custom-import-folder-shared = { $folder } একাধিক জায়গায় ব্যবহার করা হয়েছে। এর জন্য একটি শেয়ার বেছে নিন, যাতে অ্যাপের সব অংশ একই ফাইল দেখে।
 ui-custom-import-folder-unnamed = { $folder } ফোল্ডারের জন্য নিচে একটি নাম লিখুন।

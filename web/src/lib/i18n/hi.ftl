@@ -4398,6 +4398,7 @@ ui-custom-import-env-file = सर्वर वह फ़ाइल नहीं 
 ui-custom-import-build = सर्वर खुद ऐप नहीं बना सकता। डाउनलोड के लिए तैयार ऐप इस्तेमाल करें और उसका नाम image पंक्ति में लिखें।
 ui-custom-import-full-access = इस ऐप को सर्वर पर पूर्ण पहुँच चाहिए।
 ui-custom-import-password = नीचे { $name } दर्ज करें। इसे गुप्त रखा जाता है।
+ui-custom-import-unused = यहाँ ज़रूरी न होने से छोड़ा गया: { $lines }
 ui-custom-import-earlier-folders = अब तक इस्तेमाल हुए फ़ोल्डर: { $folders }।
 ui-custom-import-folder-shared = { $folder } एक से ज़्यादा जगह इस्तेमाल हुआ है। इसके लिए साझा फ़ोल्डर चुनें, ताकि ऐप के सभी भाग एक जैसी फ़ाइलें देखें।
 ui-custom-import-folder-unnamed = { $folder } फ़ोल्डर के लिए नीचे एक नाम दर्ज करें।

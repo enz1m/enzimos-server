@@ -26,6 +26,8 @@ export class ImportError extends Error{
   readonly remarks:Remark[];
   constructor(remarks:Remark[]){super(remarks.map(r=>r.code).join(", "));this.remarks=remarks;}
 }
+/** Common Compose lines that change nothing here. */
+const UNUSED=["container_name","expose","healthcheck","labels","logging","stdin_open","tty"];
 const refuse=(code:string,args?:Record<string,string>)=>new ImportError([{code,args}]);
 type Fields=Record<string,unknown>;
 function map(v:unknown):v is Fields{return !!v&&typeof v==="object"&&!Array.isArray(v);}
@@ -114,7 +116,7 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
   const data=/^docker\s+run\s/.test(raw.trim())?docker(raw.trim()):compose(raw);
   const services = new Map<string, Service>();
   const stack:Stack={version:1,name,pool,dataGib,services:{},registries:[]};
-  for(const k of Object.keys(data))if(!["services","volumes"].includes(k))errors.push({code:"line",field:k});
+  for(const k of Object.keys(data))if(!["name","services","version","volumes"].includes(k))errors.push({code:"line",field:k});
   if(data.volumes!==undefined){
     if(!map(data.volumes))errors.push({code:"volume-options",field:"volumes"});
     else for(const [k,v] of Object.entries(data.volumes))if(v!==null&&(!map(v)||Object.keys(v).length))errors.push({code:"volume-options",field:"volumes · "+k});
@@ -158,14 +160,23 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
     const before=previous?.services[key];
     if(before)s.readOnlySystem=readOnlySystem(before);
     services.set(key,s);
+    const unused=Object.keys(body).filter(k=>UNUSED.includes(k));
+    if(unused.length)notes.push({code:"unused",service:key,args:{lines:unused.join(", ")}});
     for(const [field,v] of Object.entries(body)){
+      if(UNUSED.includes(field))continue;
       const expect=(condition:boolean,code:string)=>{if(!condition)throw refuse(code);};
       try{
         switch(field){
           case "image": break;
-          case "command":case "entrypoint":case "devices":case "depends_on":{
+          case "command":case "entrypoint":case "devices":{
             if(!Array.isArray(v)||v.some(x=>typeof x!=="string"))throw refuse("list");
-            s[field==="depends_on"?"dependsOn":field]=v;break;
+            s[field]=v;break;
+          }
+          case "depends_on":{
+            const waits=(x:unknown)=>x===null||map(x)&&x.condition!=="service_completed_successfully";
+            const names=map(v)&&Object.values(v).every(waits)?Object.keys(v):v;
+            if(!Array.isArray(names)||names.some(x=>typeof x!=="string"))throw refuse("list");
+            s.dependsOn=names;break;
           }
           case "restart":{
             expect(typeof v==="string"&&["no","always","unless-stopped","on-failure"].includes(v),"restart");

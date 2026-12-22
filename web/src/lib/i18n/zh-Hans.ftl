@@ -4395,6 +4395,7 @@ ui-custom-import-env-file = 服务器无法读取该文件。请删除此行，�
 ui-custom-import-build = 服务器无法自行构建应用。请使用可直接下载的应用，并在 image 行中写明其名称。
 ui-custom-import-full-access = 此应用需要对服务器的完全访问权限。
 ui-custom-import-password = 请在下方输入 { $name }，其内容会保密。
+ui-custom-import-unused = 此处不需要，已略去：{ $lines }
 ui-custom-import-earlier-folders = 目前使用的文件夹：{ $folders }。
 ui-custom-import-folder-shared = { $folder } 在多个位置使用。请为其选择一个共享文件夹，让应用的各部分看到相同的文件。
 ui-custom-import-folder-unnamed = 请在下方为文件夹 { $folder } 输入名称。

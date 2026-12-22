@@ -4435,6 +4435,7 @@ ui-custom-import-env-file = The server can't read that file. Remove this line an
 ui-custom-import-build = The server can't build apps itself. Use an app that is ready to download and name it in the image line.
 ui-custom-import-full-access = This app needs full access to the server.
 ui-custom-import-password = Enter { $name } below. It is kept secret.
+ui-custom-import-unused = Left out because it isn’t needed here: { $lines }
 ui-custom-import-earlier-folders = Folders used until now: { $folders }.
 ui-custom-import-folder-shared = { $folder } is used in more than one place. Choose a share for it, so that all parts of the app see the same files.
 ui-custom-import-folder-unnamed = Enter a name below for the folder { $folder }.
