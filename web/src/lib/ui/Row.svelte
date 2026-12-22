@@ -87,6 +87,12 @@
     max-width: 55%;
     color: var(--enz-text-muted);
   }
+  /* Buttons that do not fit beside the text go below it. */
+  @media (max-width: 480px) {
+    .row:not(.action):has(.trailing) { flex-wrap: wrap; }
+    .row:not(.action) .text { flex-basis: 50%; }
+    .row:not(.action) .trailing { max-width: 100%; margin-inline-start: auto; }
+  }
   .chevron { color: var(--enz-text-subtle); }
   .leading.custom { width: auto; }
   .line { display: flex; align-items: center; gap: var(--enz-space-3); }

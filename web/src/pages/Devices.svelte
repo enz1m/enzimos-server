@@ -231,7 +231,7 @@
 </Dialog>
 
 <style>
-  .actions { display: inline-flex; align-items: center; gap: var(--enz-space-2); }
+  .actions { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--enz-space-2); }
   .loading { color: var(--enz-text-muted); }
   .form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
