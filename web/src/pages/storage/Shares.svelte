@@ -47,6 +47,7 @@
     storage,
     accounts,
     server,
+    currentUser,
     openPools,
     onchanged,
     open: initiallyOpen,
@@ -55,6 +56,7 @@
     storage: StorageOverview;
     accounts: Account[];
     server: string;
+    currentUser?: string;
     onchanged: () => void;
     open?: string;
   } = $props();
@@ -160,7 +162,8 @@
   const createClientsOk = $derived(nfsClientsValid(createClients));
 
   function openCreate() {
-    createDraft = draftFromShare(null, accounts, unshared[0] ?? "", storage.groups);
+    const owner = currentUser || accounts.find((a) => a.role === "admin")?.name;
+    createDraft = draftFromShare(null, accounts, unshared[0] ?? "", storage.groups, owner);
     createOpen = true;
   }
 

@@ -202,7 +202,7 @@
   {#await pages.shares()}
     <p class="loading" role="status">{t("loading")}</p>
   {:then { default: Shares }}
-    <Shares openPools={onnavigate?()=>{poolTab="pools";onnavigate?.("pools")}:undefined} {storage} {accounts} {server} onchanged={refresh} open={openShare} />
+    <Shares openPools={onnavigate?()=>{poolTab="pools";onnavigate?.("pools")}:undefined} {storage} {accounts} {server} currentUser={me} onchanged={refresh} open={openShare} />
   {:catch}
     <LoadError />
   {/await}

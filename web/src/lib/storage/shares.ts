@@ -170,12 +170,18 @@ export function draftFromShare(
   accounts: Account[],
   defaultDataset: string,
   groups: ShareGroup[] = [],
+  defaultOwner?: string,
 ): ShareDraft {
   return {
     name: share?.name ?? "",
     dataset: share?.source ?? defaultDataset,
     visibility: share?.guest ? "public" : "restricted",
-    levels: Object.fromEntries(accounts.map((a) => [a.name, ownLevel(share, a.name)])),
+    levels: Object.fromEntries(
+      accounts.map((a) => [
+        a.name,
+        share ? ownLevel(share, a.name) : defaultOwner && a.name === defaultOwner ? "write" : "",
+      ]),
+    ),
     groupLevels: Object.fromEntries(groups.map((g) => [g.id, groupLevel(share, g.id)])),
     anyone: share?.guest ?? "read",
     previousVersions: share?.previousVersions ?? true,
