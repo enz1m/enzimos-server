@@ -756,6 +756,7 @@
 
   .inline-field > :global(:first-child) {
     flex: 1;
+    min-width: 0;
   }
 
   .smart-row {
