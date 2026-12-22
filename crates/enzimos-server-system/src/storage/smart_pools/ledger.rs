@@ -1122,6 +1122,19 @@ impl AdmissionLedger {
     }
 }
 
+impl AdmissionLedger {
+    /// Drops everything a destroyed pool was charged for.
+    pub(super) fn release_pool(&mut self, pool: &str) {
+        self.mappings.retain(|_, v| v.pool != pool);
+        self.dedicated_homes.retain(|_, v| v.pool != pool);
+        self.cache_attachments.retain(|_, v| v.pool != pool);
+        self.fast_mirrors.retain(|_, v| v.pool != pool);
+        self.pool_coverage.remove(pool);
+        self.quarantined_pools.remove(pool);
+        self.parity_quarantined_pools.remove(pool);
+    }
+}
+
 impl Store {
     pub fn admission_ledger(&self) -> Result<AdmissionLedger> {
         if !self.journal.exists(LEDGER_PATH)? {

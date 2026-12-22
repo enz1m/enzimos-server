@@ -408,6 +408,7 @@ impl Operation {
                             | "smart-fast-mirror-replace"
                             | "smart-parity-set-scrub"
                             | "smart-pool-scrub"
+                            | "smart-pool-destroy"
                     ),
                 "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.",
             )?;
@@ -2354,6 +2355,18 @@ impl Operation {
                 return Ok(json!({"pool": id, "checked": checked}));
             }
             "smart-pool-destroy" => {
+                let writers = super::writers::cohort::Cohort::lookup_all(id);
+                require(
+                    !writers.iter().any(|c| c.hosts_workloads()),
+                    WRITERS_ACTIVE_REFUSAL,
+                )?;
+                for c in &writers {
+                    require(c.close_admission()?, "files are still being saved")?;
+                    super::readiness::stop_area_folders(id, &c.area)?;
+                    super::readiness::detach_area_folders(&layout, &c.area)?;
+                    c.retire(&mut s)?;
+                }
+                let (base, layout) = s.ready(id)?;
                 s.schedule_destroy(&base, &layout, &digest, &layout.name)?;
             }
             "smart-folder-preset-set" => {

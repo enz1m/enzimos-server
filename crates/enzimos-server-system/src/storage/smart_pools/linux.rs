@@ -337,6 +337,35 @@ pub(super) fn area_path(j: &Job, id: &str) -> Result<String> {
         Err(invalid("unknown area"))
     }
 }
+fn cache_on<'a>(j: &'a Job, area: &'a str) -> impl Iterator<Item = &'a str> {
+    let caches = j.layout.cache_attachments.iter();
+    caches
+        .filter(move |c| c.origin_uuid == area)
+        .map(|c| c.home_id.as_str())
+}
+
+/// Whether nothing is left open between an unmounted home and its volumes.
+fn home_closed(j: &Job, area: &str) -> bool {
+    let sets = j.layout.parity_sets.iter().filter(|p| p.fs_uuid == area);
+    let mirrors = j.layout.fast_mirrors.iter().filter(|m| m.fs_uuid == area);
+    cache_on(j, area).all(|id| super::ssd_tier::cache_closed(&j.pool, id))
+        && { sets }.all(|p| super::parity::verify_parity_mappings_closed(&j.pool, p))
+        && { mirrors }.all(|m| super::ssd_tier::fast_mirror_closed(&j.pool, &m.home_id))
+}
+
+fn close_home(j: &Job, area: &str) -> Result<()> {
+    for id in cache_on(j, area) {
+        super::ssd_tier::stop_cache_kernel_stack_strict(&j.pool, id)?;
+    }
+    for p in j.layout.parity_sets.iter().filter(|p| p.fs_uuid == area) {
+        super::parity::withdraw_and_close_parity_set(&j.pool, p)?;
+    }
+    for m in j.layout.fast_mirrors.iter().filter(|m| m.fs_uuid == area) {
+        super::ssd_tier::close_fast_mirror(&j.pool, &m.home_id)?;
+    }
+    Ok(())
+}
+
 fn folder_path(j: &Job, id: &str) -> Result<(String, String, u64)> {
     let f = j
         .layout
@@ -584,7 +613,9 @@ impl Provider for Linux {
                 require(inactive(folder)?, "consumer still active")?;
                 removed(!mounted(&path, &id, sub)?)
             }
-            Step::UnmountArea { area } => removed(!mounted(&area_path(j, area)?, area, 5)?),
+            Step::UnmountArea { area } => {
+                removed(!mounted(&area_path(j, area)?, area, 5)? && home_closed(j, area))
+            }
             Step::RetireRecords { member: id } => {
                 let m = member(j, id)?;
                 let disk = RecordDisk::open(m.clone())?;
@@ -643,7 +674,8 @@ impl Provider for Linux {
                 command("umount", &[&folder_path(j, folder)?.0])?;
             }
             Step::UnmountArea { area } => {
-                command("umount", &[&area_path(j, area)?])?;
+                super::guard::verified_unmount_opt(&area_path(j, area)?, Some(area), None)?;
+                close_home(j, area)?;
             }
             Step::RetireRecords { member: id } => {
                 let disk = RecordDisk::open(member(j, id)?.clone())?;

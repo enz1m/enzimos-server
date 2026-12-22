@@ -856,10 +856,11 @@ impl Store {
                 folder: f.id.clone(),
             });
         }
-        for a in &layout.areas {
-            steps.push(Step::UnmountArea {
-                area: a.fs_uuid.clone(),
-            });
+        let areas = layout.areas.iter().map(|a| &a.fs_uuid);
+        let parity = layout.parity_sets.iter().map(|p| &p.fs_uuid);
+        let mirrors = layout.fast_mirrors.iter().map(|m| &m.fs_uuid);
+        for area in areas.chain(parity).chain(mirrors) {
+            steps.push(Step::UnmountArea { area: area.clone() });
         }
         for m in &layout.members {
             steps.push(Step::RetireRecords {
@@ -900,6 +901,9 @@ impl Store {
             self.tombstone_for_job(base, &job.plan_digest)?;
         }
         self.execute(job, provider)?;
+        let mut ledger = self.admission_ledger()?;
+        ledger.release_pool(&job.pool);
+        self.save_admission_ledger(&ledger)?;
         self.end_job(job)
     }
 }

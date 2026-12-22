@@ -5280,6 +5280,50 @@ pub fn probe_cache_status(
     }
 }
 
+/// Stops the arrays and closes the mappings of an unmounted Fast mirror.
+pub fn close_fast_mirror(pool: &str, home_id: &str) -> Result<()> {
+    let stop = |md: String| {
+        if Path::new(&md).try_exists().map_err(unavailable)? {
+            super::linux::command("mdadm", &["--stop", &md])?;
+        }
+        Ok(())
+    };
+    stop(fast_mirror_md_path(pool, home_id))?;
+    for side in ["ssd", "hdd"] {
+        super::guard::verified_dm_close(
+            &fast_mirror_integrity_name(pool, home_id, side),
+            None,
+            None,
+        )?;
+        stop(fast_mirror_side_md_path(pool, home_id, &side[..1]))?;
+    }
+    require(
+        fast_mirror_closed(pool, home_id),
+        "Fast mirror devices remain open",
+    )
+}
+
+pub fn fast_mirror_closed(pool: &str, home_id: &str) -> bool {
+    ["ssd", "hdd"].iter().all(|side| {
+        let mapping = fast_mirror_integrity_name(pool, home_id, side);
+        !Path::new(&format!("/dev/mapper/{mapping}")).exists()
+            && !Path::new(&fast_mirror_side_md_path(pool, home_id, &side[..1])).exists()
+    }) && !Path::new(&fast_mirror_md_path(pool, home_id)).exists()
+}
+
+pub fn cache_closed(pool: &str, home_id: &str) -> bool {
+    [
+        cache_dm_name(pool, home_id),
+        cache_data_linear_name(pool, home_id),
+        cache_meta_linear_name(pool, home_id),
+        cache_integrity_name(pool, home_id, 0),
+        cache_integrity_name(pool, home_id, 1),
+    ]
+    .iter()
+    .all(|name| !Path::new(&format!("/dev/mapper/{name}")).exists())
+        && !Path::new(&cache_md_path(pool, home_id)).exists()
+}
+
 /// Guard-backed teardown of an aborted (pre-Decide) FastMirrorCreateJob:
 /// unmounts, stops md RAID1, closes integrity mappings, stops side RAID0s, and removes
 /// ONLY job-tagged LVs validated through `guard::validate_lv_removal_batch` + `mutate_pv`.
