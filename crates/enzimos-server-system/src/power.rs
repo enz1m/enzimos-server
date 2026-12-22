@@ -27,12 +27,7 @@ impl Provider for SystemPower {
                 "action is restart or shutdown".into(),
             ));
         }
-        let apps: Vec<String> = self
-            .0
-            .installed()
-            .into_iter()
-            .map(|(i, _)| i.name)
-            .collect();
+        let apps = self.0.kept_running();
         let vms = running_vm_names();
         Ok(json!({
             "action": action,

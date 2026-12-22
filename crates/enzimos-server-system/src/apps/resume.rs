@@ -67,9 +67,53 @@ impl Apps {
         })
     }
 
+    /// The names of the apps that return by themselves after a restart.
+    pub fn kept_running(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .installed()
+            .into_iter()
+            .filter(|(app, _)| !self.stopped(&app.id))
+            .map(|(app, _)| app.name)
+            .chain(super::custom::kept_running().unwrap_or_default())
+            .collect();
+        names.sort();
+        names
+    }
+
     fn stopped(&self, id: &str) -> bool {
         self.compose_file(id)
             .with_file_name(runtime::STOPPED)
             .exists()
     }
+}
+
+#[test]
+fn a_restart_review_leaves_out_apps_their_owner_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let apps = Apps {
+        state: dir.path().into(),
+        storage: crate::storage::state::StateFiles::new(
+            dir.path().join("durable.json"),
+            dir.path().join("runtime.json"),
+        ),
+    };
+    for id in ["gotify", "it-tools"] {
+        std::fs::create_dir_all(apps.dir(id)).unwrap();
+        let install = serde_json::json!({
+            "id": id, "name": id, "version": "1", "sha256": "", "pool": "tank",
+            "dataset": "", "dataPath": "", "storage": {}, "shares": {}, "gpu": false, "secrets": {},
+        });
+        std::fs::write(apps.dir(id).join("install.json"), install.to_string()).unwrap();
+        let template = format!(
+            "{}/../../catalogue/{id}/app.toml",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::copy(template, apps.dir(id).join("app.toml")).unwrap();
+    }
+    std::fs::write(
+        apps.compose_file("gotify").with_file_name(runtime::STOPPED),
+        "",
+    )
+    .unwrap();
+    assert_eq!(apps.kept_running(), ["it-tools"]);
 }
