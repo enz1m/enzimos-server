@@ -4202,6 +4202,11 @@ backups-shared-title = アプリのバックアップ先 { $folder } は共有�
 backups-shared-change = バックアップ先を変更
 backups-shared-older = 以前のバックアップは { $folder } に残っており、編集権限を持つユーザーが削除できます。
 backups-restore-original-hint = 既存のファイルは置き換えられません。ファイルがまだ残っている場合は、別の場所を選択してください。
+backups-restored = { $count ->
+    [one] 1 件を復元しました。
+   *[other] { $count } 件を復元しました。
+}
+backups-restored-renamed = 同じ名前があったため、次の名前で保存しました: { $names }
 plan-power-vms-restart = These virtual machines will stop (check autostart if they should start again): { $vms }
 plan-power-vms-shutdown = These virtual machines stop: { $vms }
 workload-verified = { $name } is ready. Start any apps or virtual machines that are still stopped.

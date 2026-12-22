@@ -4205,6 +4205,11 @@ backups-shared-title = ऐप बैकअप { $folder } में जाते
 backups-shared-change = गंतव्य बदलें
 backups-shared-older = पुराने बैकअप अभी भी { $folder } में हैं, जहाँ संपादन की अनुमति वाले लोग उन्हें हटा सकते हैं।
 backups-restore-original-hint = मौजूदा फ़ाइलें कभी बदली नहीं जातीं। यदि फ़ाइल अभी भी वहाँ है, तो कोई दूसरी जगह चुनें।
+backups-restored = { $count ->
+    [one] 1 आइटम पुनर्स्थापित किया गया।
+   *[other] { $count } आइटम पुनर्स्थापित किए गए।
+}
+backups-restored-renamed = यह नाम पहले से मौजूद था, इसलिए इन्हें देखें: { $names }
 plan-power-vms-restart = These virtual machines will stop (check autostart if they should start again): { $vms }
 plan-power-vms-shutdown = These virtual machines stop: { $vms }
 workload-verified = { $name } is ready. Start any apps or virtual machines that are still stopped.

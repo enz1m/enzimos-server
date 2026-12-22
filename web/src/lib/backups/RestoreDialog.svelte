@@ -171,6 +171,13 @@
     }
   }
 
+  /** Items whose name was taken come back under a numbered name; say which. */
+  function restoredNotice(paths: string[], restored: string[]): string {
+    const renamed = restored.filter((name, i) => name !== paths[i]);
+    const done = t("backups-restored", { count: restored.length });
+    return renamed.length ? `${done} ${t("backups-restored-renamed", { names: renamed.join(", ") })}` : done;
+  }
+
   async function restoreLocalSelected() {
     if (!localShare || !localSnap || !localSelected.length || localLoading) return;
     busy = true;
@@ -182,7 +189,7 @@
       const res = await files.restore(share, localSnap, paths);
       localSelected = [];
       if ("restored" in res) {
-        notice = `Restored ${res.restored.length} ${res.restored.length === 1 ? "item" : "items"}.`;
+        notice = restoredNotice(paths, res.restored);
         showToast("success", notice);
         onchanged?.();
       } else if ("job" in res) {
@@ -192,7 +199,7 @@
           const st = await files.restoreStatus(share, res.job);
           if ("restored" in st) {
             localRestoreJob = null;
-            notice = `Restored ${st.restored.length} ${st.restored.length === 1 ? "item" : "items"}.`;
+            notice = restoredNotice(paths, st.restored);
             showToast("success", notice);
             onchanged?.();
             break;
@@ -205,7 +212,7 @@
           }
           if (st.done) {
             localRestoreJob = null;
-            notice = `Restored ${paths.length} ${paths.length === 1 ? "item" : "items"}.`;
+            notice = restoredNotice(paths, paths);
             showToast("success", notice);
             onchanged?.();
             break;
@@ -639,7 +646,7 @@
       {#if localRestoreJob}
         <div class="job-progress" role="status">
           <span>
-            Restoring… {localRestoreJob.files ? `${localRestoreJob.files} files · ` : ""}{localRestoreJob.bytes ? bytes(localRestoreJob.bytes) : ""}
+            Restoring… {localRestoreJob.files ? `${localRestoreJob.files} ${localRestoreJob.files === 1 ? "file" : "files"} · ` : ""}{localRestoreJob.bytes ? bytes(localRestoreJob.bytes) : ""}
           </span>
           <Button onclick={cancelLocalRestore}>Cancel</Button>
         </div>
@@ -831,7 +838,7 @@
                       error={cloudInvalidFolder
                         ? "Enter a folder name without slashes."
                         : cloudSamePath
-                          ? "Choose Original location to use this path."
+                          ? t("ui-cloud-same-path")
                           : undefined}
                     />
                   {/if}

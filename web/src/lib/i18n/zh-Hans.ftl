@@ -4202,6 +4202,11 @@ backups-shared-title = 应用备份保存在已共享的 { $folder } 中。
 backups-shared-change = 更改备份目标
 backups-shared-older = 旧备份仍在 { $folder } 中，拥有编辑权限的用户可以删除它们。
 backups-restore-original-hint = 现有文件绝不会被替换。如果文件仍在原处，请选择其他位置。
+backups-restored = { $count ->
+    [one] 已恢复 1 个项目。
+   *[other] 已恢复 { $count } 个项目。
+}
+backups-restored-renamed = 该名称已被占用，请查找：{ $names }
 plan-power-vms-restart = These virtual machines will stop (check autostart if they should start again): { $vms }
 plan-power-vms-shutdown = These virtual machines stop: { $vms }
 workload-verified = { $name } is ready. Start any apps or virtual machines that are still stopped.

@@ -919,6 +919,14 @@ fn publish(
     nix::unistd::fsync(dir).map_err(errno)
 }
 
+/// Photo libraries and sync tools sort by a file's own date.
+fn keep_date(from: &std::fs::File, to: &std::fs::File) -> Result<(), Refusal> {
+    from.metadata()
+        .and_then(|m| m.modified())
+        .and_then(|date| to.set_modified(date))
+        .map_err(io)
+}
+
 fn copy(
     from: &OwnedFd,
     name: &str,
@@ -1001,6 +1009,7 @@ fn copy(
             job.chunk(to, n as u64)?;
             target.write_all(&buffer[..n]).map_err(io)?;
         }
+        keep_date(&source, &target)?;
         target.sync_all().map_err(io)?;
         job.copied();
     }
@@ -1083,6 +1092,24 @@ mod tests {
         assert_eq!(free_name(&root, "report.pdf").unwrap(), "report (3).pdf");
         assert_eq!(free_name(&root, "new.txt").unwrap(), "new.txt");
         assert_eq!(free_name(&root, ".hidden").unwrap(), ".hidden");
+    }
+
+    #[test]
+    fn a_restored_file_keeps_its_own_date() {
+        let (old, live) = (temp(), temp());
+        let date = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::write(old.path().join("beach.jpg"), "x").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(old.path().join("beach.jpg"))
+            .and_then(|f| f.set_modified(date))
+            .unwrap();
+        let from = open_root(old.path().to_str().unwrap()).unwrap();
+        let to = open_root(live.path().to_str().unwrap()).unwrap();
+        let job = restores::Job::default();
+        copy(&from, "beach.jpg", &to, "beach.jpg", &job, None, 0).unwrap();
+        let restored = std::fs::metadata(live.path().join("beach.jpg")).unwrap();
+        assert_eq!(restored.modified().unwrap(), date);
     }
 
     #[test]

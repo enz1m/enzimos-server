@@ -323,6 +323,9 @@ impl Item {
                         bytes -= n;
                         left -= n as u64;
                     }
+                    if left == 0 {
+                        keep_date(&source, &output)?;
+                    }
                     output.sync_all().map_err(io)?;
                     if left == 0 {
                         job.copied();

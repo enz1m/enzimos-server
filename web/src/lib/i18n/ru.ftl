@@ -4231,6 +4231,12 @@ backups-shared-title = Резервные копии приложений сох
 backups-shared-change = Изменить место назначения
 backups-shared-older = Старые резервные копии остались в { $folder }, где их могут удалить пользователи с правом изменения.
 backups-restore-original-hint = Существующие файлы никогда не заменяются. Если файл ещё на месте, выберите другое место.
+backups-restored = { $count ->
+    [one] Восстановлен { $count } элемент.
+    [few] Восстановлено { $count } элемента.
+   *[other] Восстановлено { $count } элементов.
+}
+backups-restored-renamed = Такое имя уже занято, ищите: { $names }
 plan-power-vms-restart = These virtual machines will stop (check autostart if they should start again): { $vms }
 plan-power-vms-shutdown = These virtual machines stop: { $vms }
 workload-verified = { $name } is ready. Start any apps or virtual machines that are still stopped.

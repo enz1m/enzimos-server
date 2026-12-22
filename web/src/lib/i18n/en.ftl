@@ -4243,6 +4243,11 @@ backups-shared-title = App backups go to { $folder }, which is shared.
 backups-shared-change = Change destination
 backups-shared-older = Older backups are still in { $folder }, where people with Edit can delete them.
 backups-restore-original-hint = Existing files are never replaced. If the file is still there, choose another place.
+backups-restored = { $count ->
+    [one] Restored 1 item.
+   *[other] Restored { $count } items.
+}
+backups-restored-renamed = That name was taken, so look for: { $names }
 plan-power-vms-restart = These virtual machines will stop (check autostart if they should start again): { $vms }
 plan-power-vms-shutdown = These virtual machines stop: { $vms }
 smart-writers-active-error = App or VM storage is currently writable on this pool. Pause app or VM storage on the Apps or Virtual Machines page first, then try again.

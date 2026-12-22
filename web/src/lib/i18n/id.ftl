@@ -4202,6 +4202,11 @@ backups-shared-title = Cadangan aplikasi disimpan di { $folder }, yang dibagikan
 backups-shared-change = Ubah tujuan
 backups-shared-older = Cadangan lama masih ada di { $folder }, tempat orang dengan izin Edit dapat menghapusnya.
 backups-restore-original-hint = Berkas yang ada tidak pernah diganti. Jika berkas masih ada di sana, pilih tempat lain.
+backups-restored = { $count ->
+    [one] 1 item dipulihkan.
+   *[other] { $count } item dipulihkan.
+}
+backups-restored-renamed = Nama itu sudah dipakai, jadi cari: { $names }
 plan-power-vms-restart = These virtual machines will stop (check autostart if they should start again): { $vms }
 plan-power-vms-shutdown = These virtual machines stop: { $vms }
 workload-verified = { $name } is ready. Start any apps or virtual machines that are still stopped.
