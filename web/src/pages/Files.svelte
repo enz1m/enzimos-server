@@ -486,7 +486,7 @@
     {:else if kind === "audio"}
       <audio src={url} controls></audio>
     {:else if kind === "text"}
-      <pre class="text">{previewText || t("loading")}</pre>
+      <pre class="preview-text">{previewText || t("loading")}</pre>
     {/if}
   {/if}
   {#snippet actions()}
@@ -615,7 +615,7 @@
   .error { color: var(--enz-error); }
   .drop-hint { margin: var(--enz-space-4) var(--enz-space-3) var(--enz-space-2); font-size: var(--enz-text-footnote); color: var(--enz-text-muted); text-align: center; }
   .preview { display: block; width: 100%; max-height: 70vh; object-fit: contain; border-radius: var(--enz-shape-card); background: #000; }
-  .text { margin: 0; max-height: 60vh; overflow: auto; padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-surface-alt); font-family: var(--enz-font-mono); font-size: var(--enz-text-label); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .preview-text { margin: 0; max-height: 60vh; overflow: auto; padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-surface-alt); font-family: var(--enz-font-mono); font-size: var(--enz-text-label); white-space: pre-wrap; overflow-wrap: anywhere; }
   .form { display: flex; flex-direction: column; gap: var(--enz-space-5); color: var(--enz-text); }
   .form p { margin: 0; color: var(--enz-text-muted); }
   .form ul { margin: 0; padding-inline-start: var(--enz-space-8); }
