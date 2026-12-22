@@ -26,6 +26,24 @@ export function groupNameValid(name: string): boolean {
   return length >= 1 && length <= 40;
 }
 
+export function groupNameError(
+  name: string,
+  accounts: Pick<Account, "name">[],
+  groups: Pick<ShareGroup, "name">[],
+): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "";
+  if ([...trimmed].length > 40) return "Up to 40 characters.";
+  const lower = trimmed.toLowerCase();
+  if (accounts.some((a) => a.name.toLowerCase() === lower)) {
+    return "A person already has this name. Choose a different name for the group.";
+  }
+  if (groups.some((g) => g.name.toLowerCase() === lower)) {
+    return "A group already has this name.";
+  }
+  return "";
+}
+
 /** Builds a `share-group-set` payload adding or removing one member. */
 export function buildMembershipUpdate(group: ShareGroup, user: string, member: boolean): ChangeRequest {
   const others = group.members.filter((m) => m !== user);

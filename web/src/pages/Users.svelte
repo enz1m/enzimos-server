@@ -15,6 +15,7 @@
     buildMembershipUpdate,
     buildUserShareUpdate,
     filterAccounts,
+    groupNameError,
     groupNameValid,
     sortAccounts,
     userNeedsSetup,
@@ -91,6 +92,7 @@
   let groupOpen = $state(false);
   let groupName = $state("");
   let groupMembers = $state<string[]>([]);
+  const newGroupError = $derived(groupNameError(groupName, accounts, groups));
 
   function startGroup() {
     groupName = "";
@@ -565,7 +567,7 @@
   title={t("groups-new")}
   confirm={t("groups-save")}
   done={t("groups-saved", { name: groupName.trim() })}
-  request={() => (groupNameValid(groupName) ? { operation: "share-group-set", params: { name: groupName.trim(), members: groupMembers } } : null)}
+  request={() => (groupNameValid(groupName) && !newGroupError ? { operation: "share-group-set", params: { name: groupName.trim(), members: groupMembers } } : null)}
   ondone={(op) => {
     selectedGroupId = (op.result as { id?: string } | null)?.id ?? null;
     onchanged();
@@ -578,7 +580,7 @@
         bind:value={groupName}
         autocomplete="off"
         hint={t("groups-name-hint")}
-        error={groupName && !groupNameValid(groupName) ? t("groups-name-hint") : undefined}
+        error={newGroupError || undefined}
       />
       <GroupMembers accounts={ordered} bind:members={groupMembers} />
     </div>
