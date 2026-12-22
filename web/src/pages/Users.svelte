@@ -35,6 +35,7 @@
     Row,
     SearchField,
     Segmented,
+    SplitView,
     TextField,
     UserAvatar,
     showToast,
@@ -228,8 +229,8 @@
   <PageHeader title={t("account-title")} description={t("account-description")} />
   <OwnAccount {account} {onchanged} {preview} titled={false} />
 {:else}
-  <div class="split" class:mobile-detail={mobileInspector}>
-    <aside class="list-pane" aria-label={t("users-title")}>
+  <SplitView label={t("users-title")} open={mobileInspector} width="368px">
+    {#snippet list()}
       <div class="list-head">
         <div class="list-title-row">
           <h1>{t("users-title")}</h1>
@@ -349,7 +350,7 @@
           {/if}
         </div>
       {/if}
-    </aside>
+    {/snippet}
 
     {#if view === "groups"}
       <section class="inspector" aria-label={selectedGroup?.name ?? t("groups-title")}>
@@ -517,7 +518,7 @@
         {/if}
       </section>
     {/if}
-  </div>
+  </SplitView>
 {/if}
 
 <Dialog bind:open title={dialogTitle}>
@@ -629,20 +630,6 @@
   .lasting p { margin: 0; overflow-wrap: anywhere; }
   .check { display: flex; align-items: flex-start; gap: var(--enz-space-3); }
   .check small { display: block; color: var(--enz-text-muted); }
-  .split {
-    display: grid;
-    grid-template-columns: 368px minmax(0, 1fr);
-    flex: 1;
-    min-height: 0;
-    border-top: 1px solid var(--enz-border);
-  }
-  .list-pane {
-    display: flex;
-    flex-direction: column;
-    background: var(--enz-surface);
-    border-right: 1px solid var(--enz-border);
-    min-height: 0;
-  }
   .list-head {
     padding: var(--enz-space-8) var(--enz-space-8) var(--enz-space-6);
     display: flex;
@@ -651,7 +638,6 @@
     border-bottom: 1px solid var(--enz-border);
   }
   .list-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-4); }
-  .list-title-row h1 { margin: 0; font-size: var(--enz-text-large-title); font-weight: var(--enz-weight-extrabold); letter-spacing: -0.02em; }
   .filters { display: flex; gap: var(--enz-space-2); flex-wrap: wrap; }
   .pill {
     border: 1px solid transparent;
@@ -821,14 +807,9 @@
   .error { color: var(--enz-error); }
 
   @media (max-width: 1080px) {
-    .split { grid-template-columns: 320px minmax(0, 1fr); }
     .inspector { padding: var(--enz-space-8); }
   }
   @media (max-width: 820px) {
-    .split { grid-template-columns: 1fr; }
-    .split:not(.mobile-detail) .inspector { display: none; }
-    .split.mobile-detail .list-pane { display: none; }
-    .list-pane { border-right: 0; }
     .mobile-back { display: inline-flex; }
     .inspector { padding: var(--enz-space-6) var(--enz-space-6) var(--enz-space-12); }
   }

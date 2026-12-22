@@ -1,7 +1,7 @@
 <script lang="ts">
   import {
     AppShell, Badge, Button, Dialog, IconButton, Meter, PageHeader, Row, SearchField, Section, Segmented, Select, Sidebar,
-    Switch, TextField, Toasts, showToast, type SidebarGroup,
+    SplitView, Switch, TextField, Toasts, showToast, type SidebarGroup,
   } from "./lib/ui";
 
   // A component gallery laid out like a real screen, used for design review.
@@ -40,12 +40,14 @@
   let password = $state("");
   let search = $state("");
   let dialogOpen = $state(false);
+  let picked = $state("");
+  const pools = [{ name: "tank", detail: "ZFS mirror · 2 disks" }, { name: "fast", detail: "Btrfs · 1 disk" }];
 
   showToast("success", "Backup finished", "anna-laptop · 2.1 GB in 4 minutes", 0);
   showToast("warning", "Disk needs attention", "D3 has 12 reallocated sectors.", 0);
 </script>
 
-<AppShell>
+<AppShell flush={page === "pools"}>
   {#snippet sidebar()}<Sidebar title="tower" {groups} bind:selected={page} />{/snippet}
   {#snippet leading()}
     <IconButton icon="chevron-left" label="Back" />
@@ -56,6 +58,22 @@
     <IconButton icon="bell" label="Notifications" />
     <IconButton icon="settings" label="Settings" filled />
   {/snippet}
+  {#if page === "pools"}
+    <SplitView label="Pools" open={!!picked}>
+      {#snippet list()}
+        <div class="pane">
+          <h1>Pools</h1>
+          {#each pools as pool (pool.name)}
+            <Row icon="database" title={pool.name} subtitle={pool.detail} onclick={() => (picked = pool.name)} />
+          {/each}
+        </div>
+      {/snippet}
+      <div class="pane">
+        <PageHeader title={picked || pools[0].name} />
+        <Button icon="chevron-left" onclick={() => (picked = "")}>All pools</Button>
+      </div>
+    </SplitView>
+  {:else}
   <PageHeader title="Storage" description="Pools, shares and the disks behind them.">
     {#snippet actions()}
       <Button icon="refresh-cw" variant="ghost" size="lg">Rescan</Button>
@@ -127,6 +145,7 @@
       </div>
     </div>
   </Section>
+  {/if}
 </AppShell>
 
 <Dialog bind:open={dialogOpen} title="Replace disk D3?">
@@ -139,6 +158,7 @@
 <Toasts />
 
 <style>
+  .pane { display: flex; flex-direction: column; align-items: flex-start; gap: var(--enz-space-6); padding: var(--enz-space-8); }
   .meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--enz-space-10); padding: var(--enz-space-6) var(--enz-space-5); }
   .meters div { display: flex; flex-direction: column; gap: var(--enz-space-4); }
   .meter-label { display: flex; justify-content: space-between; color: var(--enz-text-muted); }

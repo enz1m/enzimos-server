@@ -6,6 +6,8 @@
   // The window layout of every screen: sidebar, toolbar with a centred search,
   // and a full-width scroller around a capped content column. Below 960 px
   // the sidebar narrows; below 720 px it becomes a drawer behind a button.
+  // Over a SplitView the toolbar floats above the details, so the list and its
+  // line reach the top.
   let {
     sidebar, route,
     leading,
@@ -77,6 +79,14 @@
     min-height: 0;
   }
   .menu, .scrim { display: none; }
+
+  @media (min-width: 821px) {
+    .main:has(:global(.split-view)):not(:has(:global(.above-split > *))) {
+      position: relative;
+      --split-toolbar: var(--enz-toolbar-height);
+      .toolbar { position: absolute; inset-block-start: 0; inset-inline-end: 0; z-index: 1; }
+    }
+  }
 
   @media (max-width: 960px) {
     .sidebar { --enz-sidebar-width: 220px; }

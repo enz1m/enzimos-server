@@ -37,6 +37,7 @@
     SearchField,
     Section,
     Select,
+    SplitView,
     Switch,
     TextField,
     UserAvatar,
@@ -260,8 +261,8 @@
     </div>
   </div>
 {:else}
-  <div class="split" class:mobile-detail={mobileInspector}>
-    <aside class="list-pane" aria-label={t("shares-title")}>
+  <SplitView label={t("shares-title")} open={mobileInspector} width="372px">
+    {#snippet list()}
       <div class="list-head">
         <div class="list-title-row">
           <h1>{t("shares-title")}</h1>
@@ -366,7 +367,7 @@
           {/each}
         {/if}
       </div>
-    </aside>
+    {/snippet}
 
     {#if selected}
       <section class="inspector" aria-label={t("share-edit", { name: selected.name })}>
@@ -524,7 +525,7 @@
         </div>
       </section>
     {/if}
-  </div>
+  </SplitView>
 {/if}
 
 <!-- Inline inspector save confirmation (plan -> review -> run) -->
@@ -696,21 +697,7 @@
   }
 
   /* ── Split Workspace ───────────────────────────────────────────────── */
-  .split {
-    display: grid;
-    grid-template-columns: 372px minmax(0, 1fr);
-    flex: 1;
-    min-height: 0;
-    border-top: 1px solid var(--enz-border);
-  }
 
-  .list-pane {
-    display: flex;
-    flex-direction: column;
-    background: var(--enz-surface);
-    border-right: 1px solid var(--enz-border);
-    min-height: 0;
-  }
 
   .list-head {
     padding: var(--enz-space-8) var(--enz-space-8) var(--enz-space-6);
@@ -725,12 +712,6 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--enz-space-4);
-  }
-  .list-title-row h1 {
-    margin: 0;
-    font-size: var(--enz-text-large-title);
-    font-weight: var(--enz-weight-extrabold);
-    letter-spacing: -0.02em;
   }
 
   .filters {
@@ -1089,16 +1070,11 @@
 
   /* ── Responsive (narrow & mobile 390x844) ──────────────────────────── */
   @media (max-width: 1080px) {
-    .split { grid-template-columns: 320px minmax(0, 1fr); }
     .inspector { padding: var(--enz-space-8); }
     .toggles-grid { grid-template-columns: 1fr; }
   }
 
   @media (max-width: 820px) {
-    .split { grid-template-columns: 1fr; }
-    .split:not(.mobile-detail) .inspector { display: none; }
-    .split.mobile-detail .list-pane { display: none; }
-    .list-pane { border-right: 0; }
     .mobile-back { display: inline-flex; }
     .inspector { padding: var(--enz-space-6) var(--enz-space-6) var(--enz-space-12); }
     .empty-wrap { padding: var(--enz-space-6); }

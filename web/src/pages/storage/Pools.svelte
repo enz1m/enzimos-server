@@ -62,6 +62,7 @@
     SearchField,
     Segmented,
     Select,
+    SplitView,
     TextField,
     showToast,
   } from "../../lib/ui";
@@ -807,8 +808,8 @@
 
 <div class="sr" role="status" aria-live="polite" aria-atomic="true">{live}</div>
 
-<div class="split">
-  <!-- Mobile quick-switcher bar (replaces rail on <=820px) -->
+<SplitView label={t("nav-group-storage")} open={!(tab === "disks" && !mobileDiskDetail)} width="336px">
+  {#snippet switcher()}
   <div class="mobile-bar">
     <div class="mobile-pills">
       {#each items as item (item.pool)}
@@ -873,8 +874,9 @@
     />
   </div>
 
-  <!-- Left Rail -->
-  <aside class="list-pane" class:mobile-show={tab === "disks" && !mobileDiskDetail}>
+  {/snippet}
+
+  {#snippet list()}
     <div class="list-head">
       <div class="list-title-row">
         <h1>Storage</h1>
@@ -1161,10 +1163,10 @@
         {/if}
       {/if}
     </div>
-  </aside>
+  {/snippet}
 
   <!-- Right Inspector -->
-  <main class="inspector" class:mobile-hide={tab === "disks" && !mobileDiskDetail}>
+  <main class="inspector">
     {#if (unavailable || busy) && smart}
       <div class="callout" class:warning={!busy} class:info={busy} role="status">
         <Icon name={busy ? "clock" : "triangle-alert"} size={16} />
@@ -1702,7 +1704,7 @@
       </div>
     {/if}
   </main>
-</div>
+</SplitView>
 
 <!-- Rebuild / Activity Progress Popup -->
 {#if selectedClassic && classicRebuild}
@@ -1974,15 +1976,9 @@
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
   /* ── Split Workspace Layout ────────────────────────────────────────── */
-  .split {
-    display: grid;
-    grid-template-columns: 336px minmax(0, 1fr);
-    min-height: 100%;
-    height: 100%;
-  }
 
   .mobile-bar {
-    display: none;
+    display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--enz-space-3);
@@ -2029,13 +2025,6 @@
   }
 
   /* ── Left Rail ─────────────────────────────────────────────────────── */
-  .list-pane {
-    display: flex;
-    flex-direction: column;
-    background: var(--enz-surface);
-    border-right: 1px solid var(--enz-border);
-    min-height: 0;
-  }
   .list-head {
     padding: var(--enz-space-8) var(--enz-space-7) var(--enz-space-6);
     display: flex;
@@ -2048,12 +2037,6 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--enz-space-4);
-  }
-  .list-title-row h1 {
-    margin: 0;
-    font-size: var(--enz-text-large-title);
-    font-weight: var(--enz-weight-extrabold);
-    letter-spacing: -0.02em;
   }
   .list-head :global(.segmented) {
     width: 100%;
@@ -2527,15 +2510,9 @@
 
   /* ── Responsive (narrow & mobile 390×844) ──────────────────────────── */
   @media (max-width: 1080px) {
-    .split { grid-template-columns: 300px minmax(0, 1fr); }
     .inspector { padding: var(--enz-space-7); }
   }
   @media (max-width: 820px) {
-    .split { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
-    .mobile-bar { display: flex; }
-    .list-pane { display: none; border-right: 0; }
-    .list-pane.mobile-show { display: flex; }
-    .inspector.mobile-hide { display: none; }
     .mobile-back { display: inline-flex; }
     .inspector { padding: var(--enz-space-6) var(--enz-space-6) var(--enz-space-12); gap: var(--enz-space-6); }
     .card { padding: var(--enz-space-6); }

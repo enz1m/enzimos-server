@@ -11,7 +11,7 @@
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import WorkloadHomes, { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
-  import { Button, Icon, Meter, Row, SearchField, Section } from "../../lib/ui";
+  import { Button, Icon, Meter, Row, SearchField, Section, SplitView } from "../../lib/ui";
   import CreateVmModal from "../../lib/vms/CreateVmModal.svelte";
   import { sizeLabel, stateLabel } from "../../lib/vms/labels";
   import { source } from "../../lib/vms/source";
@@ -171,12 +171,12 @@
   </div>
 {:else}
   <div class="workspace-wrap">
-    <div class="homes-bar">
+    <div class="homes-bar above-split">
       <WorkloadHomes onchange={(next) => { homes = next; refresh(); }} />
     </div>
-    <div class="split" class:mobile-detail={mobileDetail}>
+    <SplitView label={t("vms-title")} open={mobileDetail} width="348px">
     <!-- ── Left Master List ───────────────────────────────────────── -->
-    <aside class="list-pane" aria-label={t("vms-title")}>
+    {#snippet list()}
       <div class="list-head">
         <h1>{t("vms-title")}</h1>
         <div class="list-actions">
@@ -242,7 +242,7 @@
         </div>
       </div>
 
-      {#if !overview.kvm}
+      {#if overview && !overview.kvm}
         <div class="pane-notice">
           <p class="vm-note warning">
             <Icon name="triangle-alert" size={15} />
@@ -361,7 +361,7 @@
           </div>
         </div>
       {/if}
-    </aside>
+    {/snippet}
 
     <!-- ── Right Inspector Pane ───────────────────────────────────── -->
     <main class="inspector">
@@ -439,7 +439,7 @@
         </div>
       {/if}
     </main>
-    </div>
+    </SplitView>
   </div>
 
   <CreateVmModal
@@ -493,22 +493,7 @@
     padding: var(--enz-space-5) var(--enz-space-7) 0;
     flex: none;
   }
-  .split {
-    display: grid;
-    grid-template-columns: 348px minmax(0, 1fr);
-    flex: 1;
-    min-height: 0;
-  }
 
-  .list-pane {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    max-width: 100%;
-    min-height: 0;
-    border-right: 1px solid var(--enz-border);
-    background: var(--enz-background);
-  }
 
   .list-head {
     display: flex;
@@ -518,12 +503,8 @@
     padding: var(--enz-space-8) var(--enz-space-7) var(--enz-space-5);
     flex: none;
   }
-  .list-head h1 {
-    margin: 0;
-    font-size: var(--enz-text-title);
-    font-weight: var(--enz-weight-extrabold);
-    letter-spacing: -0.02em;
-  }
+  /* The longest list title, next to two buttons. */
+  .list-head h1 { font-size: var(--enz-text-title); }
   .list-actions {
     display: flex;
     align-items: center;
@@ -882,18 +863,12 @@
   }
 
   @media (max-width: 1080px) {
-    .split {
-      grid-template-columns: 308px minmax(0, 1fr);
-    }
     .inspector {
       padding: var(--enz-space-8);
     }
   }
 
   @media (max-width: 820px) {
-    .split {
-      grid-template-columns: minmax(0, 1fr);
-    }
     .list-head {
       flex-wrap: wrap;
       padding: var(--enz-space-6) var(--enz-space-5) var(--enz-space-4);
@@ -903,19 +878,10 @@
       padding-left: var(--enz-space-5);
       padding-right: var(--enz-space-5);
     }
-    .list-pane :global(.vm-card),
-    .list-pane :global(.host-resources) {
+    :global(.vm-card),
+    :global(.host-resources) {
       min-width: 0;
       max-width: 100%;
-    }
-    .split:not(.mobile-detail) .inspector {
-      display: none;
-    }
-    .split.mobile-detail .list-pane {
-      display: none;
-    }
-    .list-pane {
-      border-right: 0;
     }
     .mobile-back {
       display: inline-flex;

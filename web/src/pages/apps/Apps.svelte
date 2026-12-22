@@ -44,6 +44,7 @@
     Section,
     SelectField,
     Sparkline,
+    SplitView,
     Switch,
     TextField,
     showToast,
@@ -1012,12 +1013,12 @@
         />
     </div>
   {:else}
-    <div class="split-workspace" class:mobile-detail={mobileDetailOpen}>
-      <aside class="master-pane" aria-label={t("apps-installed-label")}>
+    <SplitView label={t("apps-installed-label")} open={mobileDetailOpen}>
+      {#snippet list()}
         <div class="master-header">
           <div class="master-title-row">
             <div>
-              <h1 class="workspace-title">{t("apps-title")}</h1>
+              <h1>{t("apps-title")}</h1>
               <p class="workspace-sub">{inventory?.apps.length
                 ? t("apps-installed-count-custom", { count: entries.length, custom: inventory.apps.length })
                 : t("apps-installed-count", { count: entries.length })}</p>
@@ -1149,7 +1150,7 @@
             </div>
           {/if}
         </div>
-      </aside>
+      {/snippet}
 
       <section class="detail-pane" aria-label={t("apps-details-label")}>
         {#if task && inventory}
@@ -1447,7 +1448,7 @@
           </div>
         {/if}
       </section>
-    </div>
+    </SplitView>
   {/if}
 {/if}
 
@@ -1836,21 +1837,6 @@
 
 <style>
   /* --- Installed Apps: V1 Clean Tabbed Inspector (Master-Detail Split Workspace) --- */
-  .split-workspace {
-    display: grid;
-    grid-template-columns: 340px minmax(0, 1fr);
-    flex: 1;
-    min-height: 0;
-    height: 100%;
-    overflow: hidden;
-  }
-  .master-pane {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    border-inline-end: var(--enz-stroke-hairline) solid var(--enz-border);
-    background: var(--enz-surface-alt, var(--enz-surface));
-  }
   .master-header {
     display: flex;
     flex-direction: column;
@@ -1863,11 +1849,6 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--enz-space-3);
-  }
-  .workspace-title {
-    margin: 0;
-    font-size: var(--enz-text-title2);
-    font-weight: var(--enz-weight-semibold);
   }
   .workspace-sub {
     margin: 2px 0 0;
@@ -1931,9 +1912,8 @@
     background: var(--enz-surface-hover);
   }
   .app-row.selected {
-    background: var(--enz-surface);
-    border-color: var(--enz-border);
-    box-shadow: var(--enz-elevation-1);
+    background: var(--enz-accent-soft);
+    border-color: color-mix(in srgb, var(--enz-accent) 40%, transparent);
   }
   .row-copy {
     display: flex;
@@ -1977,7 +1957,7 @@
   .dot-success { background: var(--enz-success, #22c55e); }
   .dot-error { background: var(--enz-error, #ef4444); }
   .dot-accent { background: var(--enz-accent); }
-  .master-pane .row-badges :global(.badge.neutral) { background: var(--enz-overlay-hover); }
+  .row-badges :global(.badge.neutral) { background: var(--enz-overlay-hover); }
   .custom-error {
     display: flex;
     gap: var(--enz-space-4);
@@ -2555,16 +2535,7 @@
   .technical p { margin: var(--enz-space-3) 0 0; font-family: var(--enz-font-mono); font-size: var(--enz-text-label); overflow-wrap: anywhere; white-space: pre-wrap; }
   .logs { margin: 0; max-height: 55vh; overflow: auto; padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-surface); border: var(--enz-stroke-hairline) solid var(--enz-border); color: var(--enz-text); font-size: var(--enz-text-label); white-space: pre-wrap; word-break: break-all; }
 
-  @media (max-width: 860px) {
-    .split-workspace {
-      grid-template-columns: 1fr;
-    }
-    .split-workspace:not(.mobile-detail) .detail-pane {
-      display: none;
-    }
-    .split-workspace.mobile-detail .master-pane {
-      display: none;
-    }
+  @media (max-width: 820px) {
     .mobile-back {
       display: flex;
     }

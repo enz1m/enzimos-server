@@ -15,6 +15,7 @@ export { default as Select } from "./Select.svelte";
 export { default as SelectField } from "./SelectField.svelte";
 export { default as Sidebar } from "./Sidebar.svelte";
 export { default as Sparkline } from "./Sparkline.svelte";
+export { default as SplitView } from "./SplitView.svelte";
 export { default as Stat } from "./Stat.svelte";
 export { default as Switch } from "./Switch.svelte";
 export { default as TextArea } from "./TextArea.svelte";

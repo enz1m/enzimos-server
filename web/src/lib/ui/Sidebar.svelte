@@ -63,6 +63,7 @@
     padding: var(--enz-space-8) var(--enz-space-4);
     background: var(--enz-surface-alt);
     overflow-y: auto;
+    scrollbar-width: thin;
   }
   .title { display: flex; flex-direction: column; gap: var(--enz-space-4); padding: var(--enz-space-4) var(--enz-space-6) var(--enz-space-6); }
   .server { color: var(--enz-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
