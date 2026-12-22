@@ -467,13 +467,13 @@ pub(in super::super) fn withdraw_others(
 /// records changed in a way that ends their permits.
 pub(in super::super) struct Quiet {
     homes: Vec<Arc<Permits>>,
-    changes: u64,
+    changes: AtomicU64,
 }
 
 pub(in super::super) fn quiet(limit: Duration) -> Result<Quiet> {
     let mut quiet = Quiet {
         homes: Vec::new(),
-        changes: super::super::journal::changes(),
+        changes: super::super::journal::changes().into(),
     };
     let end = Instant::now() + limit;
     for h in homes() {
@@ -482,6 +482,17 @@ pub(in super::super) fn quiet(limit: Duration) -> Result<Quiet> {
         require_quiet(still)?;
     }
     Ok(quiet)
+}
+
+impl Quiet {
+    /// The change just made, the only one since `before`, ends no permit.
+    pub(in super::super) fn accept(&self, before: u64) {
+        if super::super::journal::changes() == before + 1 {
+            let _ = self
+                .changes
+                .compare_exchange(before, before + 1, SeqCst, SeqCst);
+        }
+    }
 }
 
 fn require_quiet(quiet: bool) -> Result<()> {
@@ -494,7 +505,7 @@ fn require_quiet(quiet: bool) -> Result<()> {
 
 impl Drop for Quiet {
     fn drop(&mut self) {
-        let same = self.changes == super::super::journal::changes();
+        let same = self.changes.load(SeqCst) == super::super::journal::changes();
         for h in &self.homes {
             if !same {
                 // The full check lets the edits go on.

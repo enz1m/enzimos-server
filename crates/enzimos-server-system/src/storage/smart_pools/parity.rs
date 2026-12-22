@@ -1097,6 +1097,8 @@ fn check_running_events(
 }
 
 /// The event count of each member, and whether md marked it as being written to.
+type Running = Vec<(u64, bool)>;
+
 fn running_events(
     dual: bool,
     uuid: &str,
@@ -1104,7 +1106,7 @@ fn running_events(
     width: usize,
     absent: &[usize],
     examine: impl Fn(usize) -> Result<String>,
-) -> Result<Vec<(u64, bool)>> {
+) -> Result<Running> {
     let mut counts = Vec::with_capacity(width);
     for slot in (0..width).filter(|slot| !absent.contains(slot)) {
         let m = parse_member_examine(&examine(slot)?)?;
@@ -1136,14 +1138,12 @@ fn only_saves(complete: bool, known: &[u64], now: &[(u64, bool)]) -> bool {
         })
 }
 
-/// Whether nothing but saves happened to the set since these counts. Doesn't
-/// wait for a pause between the saves, and not long for a disk that hangs.
-fn undisturbed(
-    pool: &str,
-    set: &ParitySet,
-    events: &[u64],
-    tiers: &BTreeMap<String, Vec<u64>>,
-) -> Result<bool> {
+/// The counts of a set and of each of its further groups.
+type Counts<T> = (Vec<T>, BTreeMap<String, Vec<T>>);
+
+/// What md counted on every disk of a set. Doesn't wait for a
+/// pause between the saves, and not long for a disk that hangs.
+fn read_events(pool: &str, set: &ParitySet) -> Result<Counts<(u64, bool)>> {
     let extra = set.extra_tiers.iter().flat_map(|tier| {
         let name = move |m: &ParityMember| {
             span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier.tier_index)
@@ -1172,20 +1172,55 @@ fn undisturbed(
         &absent_slots(&set.members),
         |slot| Ok(base[slot].clone()),
     )?;
-    if !only_saves(complete(&set.members), events, &base) || tiers.len() != set.extra_tiers.len() {
-        return Ok(false);
-    }
+    let mut tiers = BTreeMap::new();
     for tier in &set.extra_tiers {
         let read = next(&tier.members);
         let now = span::running_tier_events(tier, |slot| Ok(read[slot].clone()))?;
-        if !tiers
-            .get(&tier.md_uuid)
-            .is_some_and(|known| only_saves(complete(&tier.members), known, &now))
-        {
-            return Ok(false);
-        }
+        tiers.insert(tier.md_uuid.clone(), now);
     }
-    Ok(true)
+    Ok((base, tiers))
+}
+
+/// Whether nothing but saves happened to the set since these counts.
+fn undisturbed(
+    pool: &str,
+    set: &ParitySet,
+    events: &[u64],
+    tiers: &BTreeMap<String, Vec<u64>>,
+) -> Result<bool> {
+    let (base, extra) = read_events(pool, set)?;
+    Ok(only_saves(complete(&set.members), events, &base)
+        && tiers.len() == extra.len()
+        && set.extra_tiers.iter().all(|tier| {
+            let known = tiers.get(&tier.md_uuid).zip(extra.get(&tier.md_uuid));
+            known.is_some_and(|(known, now)| only_saves(complete(&tier.members), known, now))
+        }))
+}
+
+/// The counts of a set that nobody writes to.
+fn read_settled_events(pool: &str, set: &ParitySet) -> Result<Counts<u64>> {
+    let arrays = span::all_tier_md_paths(pool, set);
+    let settled = || arrays.iter().try_for_each(|md| array_settled(md));
+    let agreed = |counts: Running| {
+        if counts.iter().any(|(_, dirty)| *dirty) {
+            return Err(pending_clean());
+        }
+        let counts: Vec<u64> = counts.into_iter().map(|(count, _)| count).collect();
+        require(
+            counts.windows(2).all(|pair| pair[0] == pair[1]),
+            "running parity member event counts differ",
+        )?;
+        Ok(counts)
+    };
+    settled()?;
+    let (base, extra) = read_events(pool, set)?;
+    let base = agreed(base)?;
+    let extra = extra
+        .into_iter()
+        .map(|(md, counts)| Ok((md, agreed(counts)?)))
+        .collect::<Result<_>>()?;
+    settled()?;
+    Ok((base, extra))
 }
 
 /// Reads md's header on every mapping. A disk that takes too long proves
@@ -1230,21 +1265,25 @@ pub(super) fn pending(e: &crate::operation::Refusal) -> bool {
     e.0 == PENDING
 }
 
-fn sample_events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
-    let dev = std::fs::canonicalize(md_device_path(pool, &set.home_id)).map_err(unavailable)?;
+fn array_settled(md: &str) -> Result<()> {
+    let dev = std::fs::canonicalize(md).map_err(unavailable)?;
     let name = dev
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| invalid("invalid md name"))?;
     let state = format!("/sys/block/{name}/md/array_state");
-    let settled = || match std::fs::read_to_string(&state).map_err(unavailable)?.trim() {
+    match std::fs::read_to_string(state).map_err(unavailable)?.trim() {
         "clean" | "read-auto" | "readonly" => Ok(()),
         "active" | "active-idle" | "write-pending" => Err(pending_clean()),
         _ => Err(invalid("unexpected md state")),
-    };
-    settled()?;
+    }
+}
+
+fn sample_events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
+    let md = md_device_path(pool, &set.home_id);
+    array_settled(&md)?;
     let counts = clean_events(pool, set)?;
-    settled()?;
+    array_settled(&md)?;
     Ok(counts)
 }
 
@@ -1493,6 +1532,17 @@ fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result
     }
     if examine {
         events(pool, set)?;
+    }
+    Ok(())
+}
+
+/// A check that runs while the set is in use found no wrong parity so far.
+fn no_mismatches(pool: &str, set: &ParitySet) -> Result<()> {
+    for md in span::all_tier_md_paths(pool, set) {
+        require(
+            reshape::sys(&md, "mismatch_cnt")? == "0",
+            "parity mismatch count is nonzero",
+        )?;
     }
     Ok(())
 }
@@ -2070,6 +2120,10 @@ pub(super) fn observe_md_check(kname: &str) -> Result<ScrubProof> {
         }
     }
 
+    require(
+        !super::writers::cohort::stopping(),
+        "the server is stopping",
+    )?;
     std::fs::write(format!("{md_sys}/sync_min"), "0").map_err(unavailable)?;
     std::fs::write(format!("{md_sys}/sync_max"), "max").map_err(unavailable)?;
     std::fs::write(format!("{md_sys}/sync_action"), "check").map_err(unavailable)?;
@@ -2170,6 +2224,9 @@ pub(super) fn observe_md_check(kname: &str) -> Result<ScrubProof> {
             break;
         }
         if last_progress.elapsed() > SCRUB_STALL_TIMEOUT {
+            // Nobody follows this check anymore, and a check that goes on
+            // unnoticed looks like a fault.
+            std::fs::write(format!("{md_sys}/sync_action"), "idle").map_err(unavailable)?;
             break;
         }
         std::thread::sleep(Duration::from_millis(200));

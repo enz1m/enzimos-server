@@ -474,43 +474,82 @@ fn close_shares(mount: &IntentMount, id: &str, home_id: &str) -> Result<(Store, 
     Err(unavailable("not checked, its shares did not close"))
 }
 
-/// Checks one parity set and lets saving resume. The caller holds the pool's
-/// lease. Returns md's mismatch count.
+/// Lets people go on saving during the check when the set is healthy.
+fn begin_in_use(mount: &IntentMount, id: &str, home_id: &str) -> Result<Option<Box<Layout>>> {
+    let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+    require(
+        !super::writers::cohort::stopping(),
+        "the server is stopping",
+    )?;
+    let layout = s.verified_layout(id)?;
+    let set = layout
+        .parity_sets
+        .iter()
+        .find(|ps| ps.home_id == home_id)
+        .ok_or_else(|| invalid("unknown parity set"))?;
+    s.check_parity_admitted(id, home_id)?;
+    let ready = super::linux::mounted(&super::parity::mount_path(id, home_id), &set.fs_uuid, 5)?
+        && super::parity::session::begin_in_use(&s.journal, id, set)?;
+    Ok(ready.then_some(layout))
+}
+
+/// Checks one parity set. A healthy one stays in use, any other can be saved
+/// to again afterwards. The caller holds the pool's lease. Returns md's
+/// mismatch count.
 pub(super) fn check_parity_set(
     mount: &IntentMount,
     id: &str,
     home_id: &str,
     digest: &str,
 ) -> Result<u64> {
-    let (mut s, layout) = close_shares(mount, id, home_id)?;
+    let in_use = begin_in_use(mount, id, home_id)?;
+    let (s, layout) = match in_use {
+        Some(layout) => (None, layout),
+        None => {
+            let (s, layout) = close_shares(mount, id, home_id)?;
+            (Some(s), layout)
+        }
+    };
     let set = layout
         .parity_sets
         .iter()
         .find(|ps| ps.home_id == home_id)
         .ok_or_else(|| invalid("unknown parity set"))?
         .clone();
-    // Check parity admission BEFORE starting scrub!
-    s.check_parity_admitted(id, home_id)?;
-    require(
-        super::linux::mounted(&super::parity::mount_path(id, home_id), &set.fs_uuid, 5)?,
-        "not checked, this storage is offline",
-    )?;
-    if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &set.fs_uuid) {
-        require(c.close_admission()?, "parity writer still executing")?;
-        c.retire(&mut s)?;
-    }
-    // Persist unresolved scrub marker BEFORE starting so any crash/interruption
-    // retains the fence across restart until a verified clean scrub completes.
     let cache = layout
         .cache_attachments
         .iter()
         .find(|ca| ca.home_id == home_id);
     let journal = Journal::pin(mount.clone(), false)?;
-    let generation = super::parity::session::begin(&journal, id, &set)?;
-    // Release Store lock before long md check + btrfs scrub while holding `_lease`.
-    drop(s);
+    let generation = if let Some(mut s) = s {
+        // Check parity admission BEFORE starting scrub!
+        s.check_parity_admitted(id, home_id)?;
+        require(
+            super::linux::mounted(&super::parity::mount_path(id, home_id), &set.fs_uuid, 5)?,
+            "not checked, this storage is offline",
+        )?;
+        if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &set.fs_uuid) {
+            require(c.close_admission()?, "parity writer still executing")?;
+            c.retire(&mut s)?;
+        }
+        // Persist unresolved scrub marker BEFORE starting so any crash/interruption
+        // retains the fence across restart until a verified clean scrub completes.
+        // The Store lock ends here, before the long md check and btrfs scrub.
+        Some(super::parity::session::begin(&journal, id, &set)?)
+    } else {
+        None
+    };
 
     let md_res = super::parity::session::check(id, &set, cache);
+    // What the check itself found counts first.
+    let settled = match generation {
+        None => super::parity::session::settle(mount, id, &set),
+        Some(_) => Ok(()),
+    };
+    if generation.is_none() && super::writers::cohort::stopping() {
+        // The stop closes the set itself.
+        return Err(unavailable("the server stopped during the check"));
+    }
     let mut damage_reason: Option<String> = None;
     let mut incomplete_reason: Option<String> = None;
     let mismatch_cnt: u64;
@@ -550,6 +589,9 @@ pub(super) fn check_parity_set(
             return Err(e);
         }
     }
+    if damage_reason.is_none() {
+        settled?;
+    }
     if damage_reason.is_none() && incomplete_reason.is_none() {
         super::pause("parity-after-md-proof");
         let dir = super::parity::mount_path(id, home_id);
@@ -564,13 +606,24 @@ pub(super) fn check_parity_set(
     }
     if incomplete_reason.is_some() && super::writers::cohort::ended_by_stop() {
         // The next start checks again.
-        super::parity::session::fence(&journal, id, &set)?;
+        if generation.is_some() {
+            super::parity::session::fence(&journal, id, &set)?;
+        }
         return Err(unavailable("the server stopped during the check"));
     }
     if let Some(reason) = damage_reason {
         // Verify mount is RO/unmounted AND durably persist Frozen without suppressing errors.
         super::parity::session::fence(&journal, id, &set)?;
-        let mut st = Store::open_wait(mount.clone(), STORE_WAIT)?;
+        let mut st = if generation.is_some() {
+            Store::open_wait(mount.clone(), STORE_WAIT)?
+        } else {
+            let (mut s, _) = close_shares(mount, id, home_id)?;
+            if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &set.fs_uuid) {
+                require(c.close_admission()?, "parity writer still executing")?;
+                c.retire(&mut s)?;
+            }
+            s
+        };
         let cur_layout = st.verified_layout(id)?;
         let cur_h = st.history(id)?;
         let cur_tip = cur_h
@@ -603,6 +656,15 @@ pub(super) fn check_parity_set(
             "parity set damage detected ({reason}); set frozen read-only"
         )));
     }
+    let Some(generation) = generation else {
+        // Nothing was closed. What the check didn't finish is no fault.
+        return match incomplete_reason {
+            Some(reason) => Err(invalid(format!("parity set scrub incomplete ({reason})"))),
+            None => {
+                super::parity::session::require_in_use(&journal, id, &set).map(|()| mismatch_cnt)
+            }
+        };
+    };
     if let Some(reason) = incomplete_reason {
         // Retain unresolved scrub marker and withdraw writable mount.
         super::parity::session::fence(&journal, id, &set)?;

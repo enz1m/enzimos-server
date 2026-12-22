@@ -129,15 +129,29 @@ impl Journal {
     #[track_caller]
     pub(super) fn open_mode(mount: IntentMount, rescue: bool) -> Result<Self> {
         let mut journal = Self::take(mount, rescue, std::time::Duration::from_secs(20))?;
-        journal.hush()?;
+        journal.hush(std::time::Duration::from_secs(10))?;
         Ok(journal)
     }
 
     /// Edits wait until this journal is closed. They do not take its lock.
-    fn hush(&mut self) -> Result<()> {
-        self.quiet = Some(super::writers::permits::quiet(
-            std::time::Duration::from_secs(10),
-        )?);
+    pub(super) fn hush(&mut self, limit: std::time::Duration) -> Result<()> {
+        self.quiet = Some(super::writers::permits::quiet(limit)?);
+        Ok(())
+    }
+
+    /// Edits go on until `hush`, so that they wait no longer than needed.
+    pub(super) fn before_hush(mount: IntentMount) -> Result<Self> {
+        Self::take(mount, false, std::time::Duration::from_secs(20))
+    }
+
+    /// For a write of one record that says nothing about who may edit what.
+    /// The waiting edits go on at once, and the full check follows.
+    pub(super) fn quietly(&self, write: impl FnOnce(&Self) -> Result<()>) -> Result<()> {
+        let before = changes();
+        write(self)?;
+        if let Some(quiet) = &self.quiet {
+            quiet.accept(before);
+        }
         Ok(())
     }
 
@@ -170,7 +184,7 @@ impl Journal {
     #[track_caller]
     pub(super) fn open_wait(mount: IntentMount, budget: std::time::Duration) -> Result<Self> {
         let mut journal = Self::take(mount, false, budget)?;
-        journal.hush()?;
+        journal.hush(std::time::Duration::from_secs(10))?;
         Ok(journal)
     }
 

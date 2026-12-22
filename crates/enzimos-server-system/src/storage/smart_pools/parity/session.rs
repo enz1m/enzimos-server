@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::smart_pools::app_folders::Still;
 use crate::storage::smart_pools::journal::{IntentMount, Journal};
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -107,6 +108,63 @@ impl State {
         })
     }
 
+    /// People save to the set while it is checked. md counts nothing during
+    /// ordinary saves, but every one during a check, one disk after the
+    /// other. Its counters prove nothing until the check is over.
+    fn in_use(&self) -> bool {
+        self.checking && self.admitted.is_some()
+    }
+
+    fn healthy(&self, pool: &str, set: &ParitySet) -> Result<()> {
+        healthy(pool, set, false, self.checking)?;
+        if self.in_use() {
+            no_mismatches(pool, set)?;
+        }
+        Ok(())
+    }
+
+    fn count(&mut self, pool: &str, set: &ParitySet) -> Result<()> {
+        let now = (events(pool, set)?, span::all_extra_tier_events(pool, set)?);
+        (self.events, self.tier_events) = now;
+        Ok(())
+    }
+
+    /// Reads the counters until they agree and stay the same. A set that is
+    /// still being written to at `end` gives the reason and is no fault.
+    fn recount(&mut self, pool: &str, set: &ParitySet, end: Instant) -> Result<Option<Unsettled>> {
+        self.healthy(pool, set)?;
+        let nudge = Instant::now() + Duration::from_millis(500);
+        let mut nudged = false;
+        let mut before = None;
+        loop {
+            let counted = read_settled_events(pool, set);
+            if let Ok(now) = &counted
+                && before.as_ref() == Some(now)
+            {
+                (self.events, self.tier_events) = now.clone();
+                return self.healthy(pool, set).map(|()| None);
+            }
+            if Instant::now() > end {
+                return Ok(Some(match counted {
+                    Err(e) if e.0 == "smart-record-invalid" => Unsettled::Differs(e),
+                    Err(e) => Unsettled::Busy(e),
+                    Ok(_) => Unsettled::Busy(unavailable("md is still counting")),
+                }));
+            }
+            if !nudged && counted.is_err() && Instant::now() > nudge {
+                nudged = true;
+                for md in span::all_tier_md_paths(pool, set) {
+                    if let Err(e) = expire_safe_mode(&md) {
+                        tracing::warn!(md, %e, "md could not be asked to settle");
+                    }
+                }
+            }
+            let wait = if counted.is_ok() { 500 } else { 50 };
+            before = counted.ok();
+            std::thread::sleep(Duration::from_millis(wait));
+        }
+    }
+
     fn register(&mut self, j: &Journal, pool: &str, set: &ParitySet) {
         self.set = Some(set.clone());
         if let Ok(s) = read(j, pool, &set.home_id) {
@@ -151,7 +209,9 @@ impl State {
         if self.admitted.is_some() {
             self.paused = Some(Pause::Fault);
             self.faulted = Some(Instant::now());
-            self.intact = lost_member(pool, set);
+            // A check may have found wrong parity before the disk went away.
+            self.intact =
+                lost_member(pool, set) && (!self.checking || no_mismatches(pool, set).is_ok());
         }
         self.admitted = None;
         self.monitoring = false;
@@ -446,6 +506,9 @@ pub(in super::super) fn activate(
     }
     let live = s.admitted.is_some();
     let result: Result<bool> = (|| {
+        if s.in_use() {
+            return s.healthy(pool, set).map(|()| false);
+        }
         let eligible = s.open(j, pool, set)? && set.state == ParitySetState::Ready;
         let ro = assemble_parity_set_ex(
             pool,
@@ -526,9 +589,9 @@ pub(in super::super) fn validate<T>(
             s.admitted(j, pool, set),
             "parity home requires a verified scrub",
         )?;
-        healthy(pool, set, false, false)?;
+        s.healthy(pool, set)?;
         require(
-            undisturbed(pool, set, &s.events, &s.tier_events)?,
+            s.in_use() || undisturbed(pool, set, &s.events, &s.tier_events)?,
             "md events changed since parity check",
         )?;
         check()
@@ -625,14 +688,181 @@ pub(in super::super) fn begin(j: &Journal, pool: &str, set: &ParitySet) -> Resul
     Ok(s.generation)
 }
 
+/// Starts a check that lets people go on saving. Returns false when the set
+/// can't be saved to now and has to be proven first.
+pub(in super::super) fn begin_in_use(j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    let ready = s.admitted(j, pool, set) && !s.running;
+    s.checking |= ready;
+    Ok(ready)
+}
+
+/// Whether the set was open for saving all through its check.
+pub(in super::super) fn require_in_use(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    let h = home(pool, &set.home_id);
+    let s = h.lock().map_err(unavailable)?;
+    require(
+        s.admitted(j, pool, set),
+        "saving stopped during the check because of a problem",
+    )
+}
+
+fn stop_check(pool: &str, set: &ParitySet) -> Result<()> {
+    for md in span::all_tier_md_paths(pool, set) {
+        if reshape::sys(&md, "sync_action")? != "idle" {
+            command("mdadm", &["--action=idle", &md])?;
+        }
+    }
+    Ok(())
+}
+
+/// md goes on with a check when the service is killed, and refuses another one
+/// until it is over.
+fn stop_leftover(pool: &str, set: &ParitySet) -> Result<()> {
+    for md in span::all_tier_md_paths(pool, set) {
+        if reshape::sys(&md, "sync_action")? == "check" {
+            command("mdadm", &["--action=idle", &md])?;
+        }
+    }
+    Ok(())
+}
+
+/// Edits wait at most this long for the end of a check, apart from the last
+/// reading of the counters. Samba gives up after 15 seconds.
+const PAUSE: Duration = Duration::from_secs(6);
+
+/// Why the end of a check has to be tried again.
+enum Unsettled {
+    Busy(crate::operation::Refusal),
+    /// The counters differ although nothing is being written.
+    Differs(crate::operation::Refusal),
+}
+
+/// Ends the check of a set in use. Its counters say something again once md
+/// has written them to every disk, so edits wait for that moment. When it
+/// doesn't come in time, edits go on and it is tried again later. Only a fault
+/// ends the saving.
+pub(in super::super) fn settle(mount: &IntentMount, pool: &str, set: &ParitySet) -> Result<()> {
+    let h = home(pool, &set.home_id);
+    let mut rest = 2;
+    let mut differed = false;
+    loop {
+        // Leaves little to write while edits wait.
+        let _ = command("sync", &["-f", &mount_path(pool, &set.home_id)]);
+        let e = match settle_once(mount, pool, set, &h, differed)? {
+            None => return Ok(()),
+            Some(Unsettled::Busy(e)) => {
+                differed = false;
+                e
+            }
+            Some(Unsettled::Differs(e)) => {
+                differed = true;
+                e
+            }
+        };
+        tracing::info!(pool, home = %set.home_id, %e, "the end of the check is tried again");
+        for _ in 0..rest {
+            if !h.lock().map_err(unavailable)?.in_use() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        rest = (rest * 2).min(30);
+    }
+}
+
+fn settle_once(
+    mount: &IntentMount,
+    pool: &str,
+    set: &ParitySet,
+    h: &Mutex<State>,
+    differed: bool,
+) -> Result<Option<Unsettled>> {
+    let mut start = Instant::now();
+    let turn = Journal::before_hush(mount.clone()).and_then(|mut j| {
+        start = Instant::now();
+        j.hush(PAUSE / 2)?;
+        Ok(j)
+    });
+    let mut s = h.lock().map_err(unavailable)?;
+    if !s.in_use() {
+        // The server stops, or a problem ended the saving.
+        s.checking = false;
+        return Ok(None);
+    }
+    let j = match turn {
+        Ok(j) => j,
+        Err(e) => return Ok(Some(Unsettled::Busy(e))),
+    };
+    let end = start + PAUSE;
+    let settled = (|| {
+        let Some(_still) = still_until(mount_path(pool, &set.home_id), end)? else {
+            return Ok(Some(Unsettled::Busy(unavailable("the disks are busy"))));
+        };
+        match s.recount(pool, set, end)? {
+            None => j
+                .quietly(|j| s.write(j, pool, set, true, true))
+                .map(|()| None),
+            Some(Unsettled::Differs(e)) if differed => Err(e),
+            later => Ok(later),
+        }
+    })();
+    match &settled {
+        Ok(Some(_)) => {}
+        Ok(None) => s.checking = false,
+        Err(_) => {
+            // Edits still wait here.
+            let closed = s.incident(&j, pool, set);
+            s.checking = false;
+            closed?;
+        }
+    }
+    drop(j);
+    tracing::info!(pool, home = %set.home_id, ms = start.elapsed().as_millis(), "edits waited for the end of the check");
+    settled
+}
+
+/// Syncs the set and makes the apps that write to it wait, which edits already
+/// do. Returns nothing when the disks need longer. It then ends by itself.
+fn still_until(path: String, end: Instant) -> Result<Option<Option<Still>>> {
+    let (done, wait) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("parity-sync".into())
+        .spawn(move || {
+            let synced =
+                std::fs::File::open(&path).and_then(|f| rustix::fs::syncfs(&f).map_err(Into::into));
+            let _ =
+                done.send(synced.map(|()| crate::storage::smart_pools::app_folders::hold(&path)));
+        })
+        .map_err(unavailable)?;
+    match wait.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        Ok(still) => still.map(Some).map_err(unavailable),
+        Err(_) => Ok(None),
+    }
+}
+
+/// After the check of a set in use, `settle` has to follow.
 pub(in super::super) fn check(
     pool: &str,
     set: &ParitySet,
     cache: Option<&Cache>,
 ) -> Result<ScrubProof> {
     let h = home(pool, &set.home_id);
-    h.lock().map_err(unavailable)?.checking = true;
-    let result = check_twice(pool, set, cache);
+    let in_use = {
+        let mut s = h.lock().map_err(unavailable)?;
+        s.checking = true;
+        s.admitted.is_some()
+    };
+    let result = if in_use {
+        Ok(())
+    } else {
+        stop_leftover(pool, set)
+    }
+    .and_then(|()| check_twice(pool, set, cache));
+    if in_use {
+        return result;
+    }
     let mut s = h.lock().map_err(unavailable)?;
     s.checking = false;
     if result
@@ -865,13 +1095,15 @@ pub(in super::super) fn watch(j: Option<&Journal>) -> Result<()> {
             result = s.withdraw(pool, &set, saved).and(result);
             continue;
         }
-        let observed = healthy(pool, &set, false, s.checking).and_then(|()| {
+        let observed = s.healthy(pool, &set).and_then(|()| {
             if s.admitted.is_some() {
                 require(s.admitted(j, pool, &set), "parity proof unavailable")?;
                 // The next round looks again when a disk answers too slowly.
-                match undisturbed(pool, &set, &s.events, &s.tier_events) {
-                    Err(e) if pending(&e) => (),
-                    same => require(same?, "parity events changed")?,
+                if !s.in_use() {
+                    match undisturbed(pool, &set, &s.events, &s.tier_events) {
+                        Err(e) if pending(&e) => (),
+                        same => require(same?, "parity events changed")?,
+                    }
                 }
                 let dir = mount_path(pool, &set.home_id);
                 if mounted(&dir, &set.fs_uuid, 5)? {
@@ -923,6 +1155,11 @@ pub(in super::super) fn shutdown(mount: IntentMount, last: bool) -> Result<()> {
             // This writes the last data. The md headers have to be clean
             // again before their counters say anything.
             freeze_mount_readonly(&pool, &set)?;
+            if s.checking {
+                stop_check(&pool, &set)?;
+                s.count(&pool, &set)?;
+                s.checking = false;
+            }
             events(&pool, &set)
                 .map(drop)
                 .or_else(|e| if pending(&e) { Err(e) } else { Ok(()) })
