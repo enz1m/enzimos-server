@@ -60,7 +60,7 @@ const TOP: &str = "/run/enzimos-server/btrfs";
 /// Where mkinitcpio finds the kernel. It is on the boot partition, outside
 /// any restore point, so images are built from the kernel of the tree itself.
 const BOOT_KERNEL: &str = "/boot/vmlinuz-linux";
-pub const INITRAMFS: &str = "/var/lib/enzimos-server/boot/initramfs-linux.img";
+pub const INITRAMFS: &str = "/var/lib/enzimos-server-system/boot/initramfs-linux.img";
 /// While this exists, the kernel image hook stages the new image outside the
 /// boot menu; `secure-boot trial` puts it in the menu with three tries.
 pub const TRIAL_FLAG: &str = "/run/enzimos-server/update-trial";

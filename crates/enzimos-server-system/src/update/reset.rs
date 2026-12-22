@@ -60,10 +60,17 @@ fn prepare(root: &Path, smart: bool) -> Result<(), Refusal> {
         };
         Ok(())
     })?;
-    retain(&api, &["boot", "install.json", "tpm-seal-pending"]).map_err(failed)?;
+    retain(&api, &["install.json"]).map_err(failed)?;
     retain(
         &system,
-        &["storage.json", "pool-keys", "snapraid", "update"],
+        &[
+            "boot",
+            "storage.json",
+            "pool-keys",
+            "snapraid",
+            "tpm-seal-pending",
+            "update",
+        ],
     )
     .map_err(failed)?;
     if system.join("update").try_exists().map_err(failed)? {
@@ -312,7 +319,7 @@ mod tests {
         let system = root.join("var/lib/enzimos-server-system");
         for path in [
             api.join("tls"),
-            api.join("boot"),
+            system.join("boot"),
             system.join("pool-keys"),
             system.join("apps"),
             root.join("etc/libvirt/qemu/networks"),
@@ -339,7 +346,7 @@ mod tests {
         assert_eq!(data.pools[0].datasets, ["tank/docs"]);
         assert_eq!(data.shares[0].name, "docs");
         assert!(data.shares[0].access.is_empty() && data.shares[0].groups.is_empty());
-        assert!(api.join("boot").exists() && system.join("pool-keys").exists());
+        assert!(system.join("boot").exists() && system.join("pool-keys").exists());
         assert!(
             !api.join("tls").exists()
                 && !system.join("setup-closed").exists()

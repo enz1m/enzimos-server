@@ -50,7 +50,7 @@ pub fn describe(secure: Option<bool>, lockdown: Option<&str>) -> String {
 }
 
 const ROOT_MAPPING: &str = "enzimos-root";
-const SEAL_PENDING: &str = "/var/lib/enzimos-server/tpm-seal-pending";
+const SEAL_PENDING: &str = "/var/lib/enzimos-server-system/tpm-seal-pending";
 const OWNER_CERTIFICATE: &str = "/etc/enzimos-server/secure-boot/owner.crt";
 
 fn tokens<'a>(metadata: &'a Value, kind: &'a str) -> impl Iterator<Item = &'a Value> + 'a {
@@ -206,6 +206,20 @@ impl Query for BootSecurity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_root_signs_and_seals_is_kept_where_only_root_writes() {
+        let preset = include_str!("../../../packaging/secure-boot/linux.preset");
+        let script = include_str!("../../../packaging/secure-boot/enzimos-server-secure-boot");
+        let unit = include_str!("../../../packaging/secure-boot/enzimos-server-tpm-seal.service");
+        let initramfs = crate::update::INITRAMFS;
+        for path in [initramfs, SEAL_PENDING] {
+            assert!(path.starts_with("/var/lib/enzimos-server-system/"));
+        }
+        assert!(preset.contains(&format!("default_image=\"{initramfs}\"")));
+        assert!(script.contains(&format!("\npending={SEAL_PENDING}\n")));
+        assert!(unit.contains(&format!("ConditionPathExists={SEAL_PENDING}\n")));
+    }
 
     #[test]
     fn secure_boot_reads_the_byte_after_the_attributes() {

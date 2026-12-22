@@ -503,13 +503,18 @@ const SECURE_BOOT: &str = "/usr/lib/enzimos-server/secure-boot";
 /// Microsoft UEFI CA, the rest by this server's own owner key. With Secure
 /// Boot on, the owner certificate is enrolled in MokList on the first start.
 fn make_bootable(plan: &Plan, system: &str) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
     let uuid = run("cryptsetup", &["luksUUID", system])?;
     write(
         "/etc/kernel/cmdline",
         &plan::kernel_options(uuid.trim()),
         0o644,
     )?;
-    std::fs::create_dir_all(format!("{TARGET}/var/lib/enzimos-server/boot"))
+    // Only root may replace what gets signed below.
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(format!("{TARGET}/var/lib/enzimos-server-system/boot"))
         .map_err(|e| e.to_string())?;
     std::fs::copy(
         format!("{TARGET}/usr/share/enzimos-server/linux.preset"),
@@ -675,7 +680,7 @@ fn protect(system: &str) -> Result<Protection, String> {
                 system,
             ],
         )?;
-        write("/var/lib/enzimos-server/tpm-seal-pending", "", 0o600)?;
+        write("/var/lib/enzimos-server-system/tpm-seal-pending", "", 0o600)?;
     }
     run(
         "systemd-cryptenroll",
