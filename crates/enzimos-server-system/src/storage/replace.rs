@@ -178,11 +178,23 @@ impl Provider for DiskReplace {
         }
         let contents = super::erase::review(&[PlannedDisk::of(new)])?;
         let old = inventory.iter().find(|d| d.disk.id == old_id);
-        let needed = needed_size(pool, old_id, old, &inventory);
+        let needed = match old {
+            Some(old) if upgrade => old.disk.size_bytes,
+            _ => {
+                let sector = std::fs::read_to_string(format!(
+                    "/sys/block/{}/queue/logical_block_size",
+                    new.disk.name
+                ))
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(4096);
+                needed_size(pool, old_id, old, &inventory, sector)
+            }
+        };
         if new.disk.size_bytes < needed {
             return Err(Refusal(
                 "request-invalid",
-                format!("{} is smaller than the disk it replaces", new.disk.model),
+                format!("{} is too small for {pool_name}", new.disk.model),
             ));
         }
         let steps: &[&str] = match pool.kind {
@@ -255,12 +267,55 @@ fn last_parity_update(durable: &super::state::Durable, pool: &ManagedPool) -> Va
     json!({ "at": status.last_sync, "failed": failed })
 }
 
-/// The smallest size a replacement may have.
+/// The smallest whole disk `zpool replace` takes for the member that
+/// matches one of `needles`. `sizes` is `zpool list -Hpv -o name,size`.
+///
+/// ZFS compares the new disk's usable space with the member's share of its
+/// vdev, which a larger member doesn't raise.
+fn zfs_needed(status: &str, sizes: &str, needles: &[&str], sector: u64) -> Option<u64> {
+    const MIB: u64 = 1024 * 1024;
+    let member = zfs_vdev(status, needles)?;
+    let mut vdev = None;
+    let mut members = 0;
+    let mut found = false;
+    for line in status.lines().skip_while(|l| !l.trim().starts_with("NAME")) {
+        let body = line.trim_start_matches('\t');
+        let depth = (body.len() - body.trim_start_matches(' ').len()) / 2;
+        let name = body.split_whitespace().next().unwrap_or_default();
+        if depth < 2 {
+            if found {
+                break;
+            }
+            vdev = (depth == 1).then_some(name);
+            members = 0;
+        }
+        members += u64::from(depth == 2);
+        found |= name == member;
+    }
+    let vdev = vdev.filter(|_| found)?;
+    let size: u64 = sizes.lines().find_map(|line| {
+        let (name, size) = line.trim().split_once('\t')?;
+        (name == vdev).then(|| size.trim().parse().ok())?
+    })?;
+    let share = match vdev.split('-').next()? {
+        "mirror" => size,
+        "raidz1" | "raidz2" | "raidz3" => size.div_ceil(members),
+        _ => return None,
+    };
+    // Labels and boot area take 4.5 MiB of the partition, a multiple of 2048
+    // sectors. Outside it are 2048 sectors in front, 16384 reserved ones and
+    // the backup partition table.
+    let partition = (share + 4 * MIB + MIB / 2).next_multiple_of(2048 * sector);
+    Some(partition + (2048 + 16384 + 34) * sector)
+}
+
+/// The smallest size a replacement with `sector`-byte sectors may have.
 pub(super) fn needed_size(
     pool: &ManagedPool,
     old_id: &str,
     old: Option<&StorageDisk>,
     inventory: &[StorageDisk],
+    sector: u64,
 ) -> u64 {
     if let Some((slot, disk)) = array_slot(pool, old_id) {
         let array = pool.array.as_ref().expect("an array");
@@ -269,6 +324,15 @@ pub(super) fn needed_size(
         } else {
             disk.size_bytes
         };
+    }
+    if pool.kind == PoolKind::Zfs
+        && let Some(status) = try_run("zpool", &["status", "-P", &pool.name])
+        && let Some(sizes) = try_run("zpool", &["list", "-HpPv", "-o", "name,size", &pool.name])
+    {
+        let link = old.map_or("", |d| d.by_id.rsplit('/').next().unwrap_or_default());
+        if let Some(needed) = zfs_needed(&status, &sizes, &[link, id_needle(old_id)], sector) {
+            return needed;
+        }
     }
     if let Some(old) = old {
         return old.disk.size_bytes;
@@ -716,6 +780,28 @@ errors: No known data errors
     }
 
     #[test]
+    fn zfs_takes_a_disk_that_holds_the_members_share() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let sizes = format!("tank\t1\n\tmirror-0\t{}\n", 71 * GIB);
+        let gone = ["QEMU_QEMU_HARDDISK_ZB"];
+        assert_eq!(
+            zfs_needed(DEGRADED, &sizes, &gone, 512),
+            Some(71 * GIB + 14 * 1024 * 1024 + 34 * 512)
+        );
+        let raidz = DEGRADED.replace("mirror-0", "raidz1-0");
+        let sizes = format!("tank\t1\n\traidz1-0\t{}\n", 142 * GIB);
+        assert_eq!(
+            zfs_needed(&raidz, &sizes, &gone, 512),
+            Some(71 * GIB + 14 * 1024 * 1024 + 34 * 512)
+        );
+        assert_eq!(
+            zfs_needed(&raidz, &sizes, &gone, 4096),
+            Some(71 * GIB + 80 * 1024 * 1024 + 34 * 4096)
+        );
+        assert_eq!(zfs_needed(DEGRADED, "tank\t1\n", &gone, 512), None);
+    }
+
+    #[test]
     fn btrfs_finds_the_missing_device() {
         let show = "Label: 'fast'  uuid: 1234\n\tTotal devices 2 FS bytes used 1048576\n\tdevid    1 size 21474836480 used 2147483648 path /dev/sdb\n\tdevid    2 size 21474836480 used 2147483648 path <missing disk>\n";
         assert_eq!(btrfs_devid(show, None).as_deref(), Some("2"));
@@ -797,12 +883,12 @@ errors: No known data errors
         ];
 
         assert_eq!(
-            needed_size(&array_pool, "p0", None, &inventory),
+            needed_size(&array_pool, "p0", None, &inventory, 512),
             4_000_000_000_000
         );
-        assert!(3_999_999_999_999 < needed_size(&array_pool, "p0", None, &inventory));
+        assert!(3_999_999_999_999 < needed_size(&array_pool, "p0", None, &inventory, 512));
         assert_eq!(
-            needed_size(&array_pool, "d1", None, &inventory),
+            needed_size(&array_pool, "d1", None, &inventory, 512),
             2_000_000_000_000
         );
 
@@ -824,11 +910,11 @@ errors: No known data errors
             storage_disk("m2", 4_000_000_000_000),
         ];
         assert_eq!(
-            needed_size(&mirror_pool, "m3", None, &m_inv),
+            needed_size(&mirror_pool, "m3", None, &m_inv, 512),
             2_000_000_000_000
         );
         assert_eq!(
-            needed_size(&mirror_pool, "m2", Some(&m_inv[1]), &m_inv),
+            needed_size(&mirror_pool, "m2", Some(&m_inv[1]), &m_inv, 512),
             4_000_000_000_000
         );
     }

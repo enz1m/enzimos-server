@@ -238,10 +238,14 @@ impl Folder {
 const SELECTION_TTL_SECS: i64 = 60;
 const MAX_SELECTION_TICKETS: usize = 256;
 const MAX_TICKETS_PER_SESSION: usize = 4;
+const MAX_TICKETS_PER_ACCOUNT: usize = 8;
 const MAX_SELECTION_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+/// The part of the byte limit one account may use.
+const ACCOUNT_SHARE: usize = 4;
 const MAX_SELECTION_NAMES: usize = 100_000;
 
 struct SelectionTicket {
+    account: i64,
     token_hash: [u8; 32],
     share: Box<str>,
     path: Box<str>,
@@ -303,14 +307,6 @@ impl SelectionTickets {
         Some(removed)
     }
 
-    fn oldest_for_session(&self, token_hash: &[u8; 32]) -> Option<String> {
-        self.entries
-            .iter()
-            .filter(|(_, entry)| &entry.token_hash == token_hash)
-            .min_by_key(|(_, entry)| (entry.expires_at, entry.seq))
-            .map(|(k, _)| k.clone())
-    }
-
     fn insert(&mut self, now: i64, ticket: String, mut entry: SelectionTicket) -> Result<bool> {
         self.prune(now);
         let entry_bytes = ticket.len()
@@ -321,30 +317,31 @@ impl SelectionTickets {
             + std::mem::size_of::<SelectionTicket>();
         entry.bytes = entry_bytes;
 
-        let mut session_count = self
-            .entries
-            .values()
-            .filter(|e| e.token_hash == entry.token_hash)
-            .count();
-        while session_count >= MAX_TICKETS_PER_SESSION {
-            if let Some(oldest) = self.oldest_for_session(&entry.token_hash) {
-                self.remove_key(&oldest);
-                session_count -= 1;
-            } else {
+        // Room is only ever made from the caller's own older tickets.
+        loop {
+            let own = || self.entries.values().filter(|e| e.account == entry.account);
+            let session_full = own().filter(|e| e.token_hash == entry.token_hash).count()
+                >= MAX_TICKETS_PER_SESSION;
+            let own_bytes: usize = own().map(|e| e.bytes).sum();
+            if !session_full
+                && own().count() < MAX_TICKETS_PER_ACCOUNT
+                && own_bytes + entry_bytes <= self.max_total_bytes / ACCOUNT_SHARE
+                && self.total_bytes + entry_bytes <= self.max_total_bytes
+                && self.entries.len() < MAX_SELECTION_TICKETS
+            {
                 break;
             }
-        }
-
-        // If the global cap is full, only evict this caller's own older tickets;
-        // never displace another session's tickets.
-        while self.total_bytes.saturating_add(entry_bytes) > self.max_total_bytes
-            || self.entries.len() >= MAX_SELECTION_TICKETS
-        {
-            if let Some(oldest) = self.oldest_for_session(&entry.token_hash) {
-                self.remove_key(&oldest);
-            } else {
-                return Err(Error::too_many(SELECTION_TTL_SECS as u64));
-            }
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|(_, e)| {
+                    e.account == entry.account
+                        && (!session_full || e.token_hash == entry.token_hash)
+                })
+                .min_by_key(|(_, e)| (e.expires_at, e.seq))
+                .map(|(key, _)| key.clone())
+                .ok_or_else(|| Error::too_many(SELECTION_TTL_SECS as u64))?;
+            self.remove_key(&oldest);
         }
 
         self.next_seq = self.next_seq.wrapping_add(1);
@@ -456,6 +453,7 @@ pub(super) async fn create_selection(
             now,
             ticket.clone(),
             SelectionTicket {
+                account: me.account.id,
                 token_hash: me.token_hash,
                 share: share.into_boxed_str(),
                 path: body.path.into_boxed_str(),
@@ -956,58 +954,47 @@ mod tests {
     }
 
     #[test]
-    fn selection_tickets_cap_per_session_and_bytes_without_evicting_others() {
-        let user_a = [1_u8; 32];
-        let user_b = [2_u8; 32];
-        let mut store = SelectionTickets::with_max_bytes(1024);
-
-        let make = |token_hash: [u8; 32], payload: &str, expires_at: i64| SelectionTicket {
-            token_hash,
-            share: "photos".into(),
-            path: "".into(),
-            snapshot: None,
-            names_packed: payload.into(),
-            expires_at,
-            seq: 0,
-            bytes: 0,
+    fn selection_tickets_are_capped_per_session_and_account_without_evicting_others() {
+        let mut store = SelectionTickets::with_max_bytes(16 * 1024);
+        let add = |store: &mut SelectionTickets, account: i64, session: u8, name: &str| {
+            store.insert(
+                100,
+                name.into(),
+                SelectionTicket {
+                    account,
+                    token_hash: [session; 32],
+                    share: "photos".into(),
+                    path: "".into(),
+                    snapshot: None,
+                    names_packed: "x".repeat(if account == 1 { 20 } else { 3000 }).into(),
+                    expires_at: 160,
+                    seq: 0,
+                    bytes: 0,
+                },
+            )
         };
-
-        // Per-session cap replaces only that session's own oldest ticket.
-        for i in 0..5 {
-            store
-                .insert(100, format!("a-{i}"), make(user_a, "x.jpg", 160))
-                .unwrap();
+        add(&mut store, 2, 9, "other").unwrap();
+        for (session, name) in (1..=3).flat_map(|s| (0..5).map(move |i| (s, format!("{s}-{i}")))) {
+            add(&mut store, 1, session, &name).unwrap();
         }
-        assert!(store.take(100, "a-0", &user_a, "photos").is_none());
-        assert!(store.take(100, "a-1", &user_a, "photos").is_some());
-        assert!(store.take(100, "a-2", &user_a, "photos").is_some());
-        assert!(store.take(100, "a-3", &user_a, "photos").is_some());
-        assert!(store.take(100, "a-4", &user_a, "photos").is_some());
-        assert_eq!(store.total_bytes, 0);
-
-        // User B fills most of the global byte budget; User A's oversized request
-        // gets 429 Too Many Requests and does NOT evict User B's ticket.
-        let big = "a".repeat(600);
-        store
-            .insert(100, "b-1".into(), make(user_b, &big, 160))
-            .unwrap();
-        let err = store
-            .insert(100, "a-big".into(), make(user_a, &big, 160))
-            .unwrap_err();
-        assert_eq!(err.status, StatusCode::TOO_MANY_REQUESTS);
-        assert!(
-            store.take(100, "b-1", &user_b, "photos").is_some(),
-            "another user's ticket must survive global byte pressure"
+        let mut left: Vec<_> = store.entries.keys().cloned().collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "2-1", "2-2", "2-3", "2-4", "3-1", "3-2", "3-3", "3-4", "other"
+            ]
         );
-        assert_eq!(store.total_bytes, 0);
 
-        // Active pruning reclaims bytes once TTL passes.
-        store
-            .insert(100, "b-2".into(), make(user_b, &big, 160))
-            .unwrap();
-        assert!(store.total_bytes > 0);
+        // Many sessions of one account leave room for everybody else.
+        for session in 10..30 {
+            add(&mut store, 3, session, &format!("big-{session}")).unwrap();
+        }
+        assert!(store.entries.contains_key("other"));
+        assert!(store.entries.contains_key("3-4"));
+        add(&mut store, 4, 40, "newcomer").unwrap();
+
         store.prune(160);
-        assert_eq!(store.total_bytes, 0);
-        assert!(store.entries.is_empty());
+        assert_eq!((store.total_bytes, store.entries.len()), (0, 0));
     }
 }

@@ -158,7 +158,7 @@ pub fn annotate(pools: &mut [Pool], durable: &Durable, disks: &[StorageDisk], no
             .iter()
             .filter_map(|old_id| {
                 let old = disks.iter().find(|d| d.disk.id == *old_id);
-                let min = super::replace::needed_size(managed, old_id, old, disks);
+                let min = super::replace::needed_size(managed, old_id, old, disks, 512);
                 (min > 0).then(|| (old_id.clone(), min))
             })
             .collect();
