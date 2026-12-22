@@ -650,20 +650,21 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
     let next = projected(a, source, target.as_deref())?;
     let missing = j.layout.retired.iter().any(|m| &m.records_guid == source);
     if let Some(t) = target {
-        let copying = matches!(
-            target_state(j, id, t, a.devices[source].devid)?,
-            Target::Copying
-        );
-        if copying && missing {
+        let devid = a.devices[source].devid;
+        // btrfs can also have a replace on record whose target is gone.
+        if !missing {
+            settle_replace(&root)?;
+        }
+        if matches!(target_state(j, id, t, devid)?, Target::Copying) {
             let legs = activation::probe(&j.pool, &j.layout, a)?;
             command("umount", &[&root])?;
-            drop_copy(j, id, t, a.devices[source].devid, &legs, &root)?;
-            legs.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5", &root)?;
+            drop_copy(j, id, t, devid, &legs, &root)?;
+            let degraded = if missing { ",degraded" } else { "" };
+            legs.mount(
+                &format!("rw{degraded},nodev,nosuid,noexec,subvolid=5"),
+                &root,
+            )?;
             require(mounted(&root, id, 5)?, "administrative mount failed")?;
-        }
-        // btrfs can also have a replace on record whose target is gone.
-        if copying || !missing {
-            settle_replace(&root)?;
         }
     }
     if outcome(j, a, source, target.as_deref())?.is_none() {
@@ -1029,10 +1030,19 @@ pub(super) fn mount_maps(j: &Job, recovery: bool) -> Result<()> {
     Ok(())
 }
 
+/// After an error btrfs makes the file system read-only, but not its mount.
+fn failed(root: &str) -> Result<bool> {
+    let columns = ["-rn", "-o", "VFS-OPTIONS,FS-OPTIONS", "--mountpoint", root];
+    let found = command("findmnt", &columns)?;
+    let has = |options: Option<&str>, key| options.is_some_and(|o| o.split(',').any(|v| v == key));
+    let mut options = found.split_whitespace();
+    Ok(has(options.next(), "rw") && has(options.next(), "ro"))
+}
+
 fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bool) -> Result<()> {
     let a = area(j, id)?;
     let root = area_path(j, id)?;
-    let held = mounted(&root, id, 5)?;
+    let mut held = mounted(&root, id, 5)?;
     if held && recovery {
         return activation::protect(&root, id);
     }
@@ -1080,16 +1090,28 @@ fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bo
     let v = activation::probe(&j.pool, &j.layout, if completed { &done } else { a })?;
     require(v.status.readable, "no authoritative source")?;
     let readonly = recovery || (missing && !completed);
+    let refused = || {
+        invalid(
+            "The disk change can't continue, because the folder can't be opened for changes. This can happen after a file system error. The folder stays off the network. Keep all disks of this pool connected, and don't erase or reuse any of them.",
+        )
+    };
+    if held && copying && !readonly {
+        // Opened for writing here, btrfs would carry on with the paused copy
+        // and can finish it with a part missing. A new mount would forget a
+        // file system error.
+        if failed(&root)? {
+            return Err(refused());
+        }
+        command("umount", &[&root])?;
+        held = false;
+    }
     if held {
-        // Recovery closed this mount to writes. Reopening it keeps what the
-        // kernel knows: a paused copy carries on, and after a file system
-        // error it refuses. A new mount would forget the error.
+        // Recovery closed this mount to writes. After a file system error the
+        // kernel refuses to open it again.
         if !readonly {
             command("mount", &["-o", "remount,rw", &root]).map_err(|e| {
                 tracing::warn!(pool = %j.pool, area = id, %e, "area not reopened");
-                invalid(
-                    "The disk change can't continue, because the folder can't be opened for changes. This can happen after a file system error. The folder stays off the network. Keep all disks of this pool connected, and don't erase or reuse any of them.",
-                )
+                refused()
             })?;
         }
         return Ok(());
