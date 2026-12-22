@@ -121,6 +121,17 @@
     a.download = folder ? name + ".zip" : name;
     a.click();
   }
+  async function downloadSelection() {
+    try {
+      const { ticket } = await api.prepareSelection(share, path, selected, snapshot?.name);
+      const a = document.createElement("a");
+      a.href = api.selection(share, ticket);
+      a.download = "selection.zip";
+      a.click();
+    } catch (err) {
+      error = describe(err);
+    }
+  }
   const toggle = (name: string) => (selected = selected.includes(name) ? selected.filter((n) => n !== name) : [...selected, name]);
   const allSelected = $derived(visible.length > 0 && selected.length === visible.length);
 
@@ -343,7 +354,9 @@
       {#if selected.length}
         <span class="count">{t("files-selected", { count: selected.length })}</span>
         {@const kind = listing?.entries.find((e) => e.name === selected[0])?.kind}
-        {#if selected.length === 1 && kind === "folder"}
+        {#if selected.length > 1}
+          <Button icon="download" onclick={downloadSelection}>{t("files-download-zip")}</Button>
+        {:else if kind === "folder"}
           <Button icon="download" onclick={() => download(selected[0], true)}>{t("files-download-zip")}</Button>
         {:else if selected.length === 1 && kind === "file"}
           <Button icon="download" onclick={() => download(selected[0])}>{t("files-download")}</Button>

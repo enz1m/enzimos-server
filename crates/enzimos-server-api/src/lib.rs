@@ -115,6 +115,7 @@ type Pending = HashMap<String, (i64, i64, u32)>;
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) oidc_flows: Arc<Mutex<auth::oidc::Flows>>,
+    pub(crate) selection_tickets: Arc<Mutex<files::archive::SelectionTickets>>,
     pub(crate) access_limits: Arc<auth::keys::Limits>,
     pub store: Store,
     pub hasher: Hasher,
@@ -190,6 +191,7 @@ impl AppState {
             limiter: Arc::default(),
             access_limits: Arc::default(),
             oidc_flows: Arc::default(),
+            selection_tickets: Arc::default(),
             pending: Arc::default(),
             setup_token: Arc::new(Mutex::new(None)),
             restoring: Arc::default(),
@@ -231,6 +233,7 @@ impl AppState {
             limiter: Arc::default(),
             access_limits: Arc::default(),
             oidc_flows: Arc::default(),
+            selection_tickets: Arc::default(),
             pending: Arc::default(),
             setup_token: Arc::new(Mutex::new(Some("test-setup-code".into()))),
             restoring: Arc::default(),

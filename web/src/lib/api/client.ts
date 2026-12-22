@@ -362,6 +362,10 @@ export const files = {
   restore: (share: string, snapshot: string, paths: string[]) => request<RestoreResult>("POST", `${at(share)}/restore`, { snapshot, paths, background: true }),
   cancelRestore: (share: string, job: string) => request<RestoreResult>("POST", `${at(share)}/restore-cancel`, { job }),
   restoreStatus: (share: string, job: string) => request<RestoreResult>("POST", `${at(share)}/restore-status`, { job }),
+  prepareSelection: (share: string, path: string, names: string[], snapshot?: string) =>
+    request<{ ticket: string }>("POST", `${at(share)}/selection`, { path, names, snapshot }),
+  selection: (share: string, ticket: string) =>
+    `/api/v1${at(share)}/selection?${query({ ticket })}`,
   archive: (share: string, path: string, snapshot?: string) =>
     `/api/v1${at(share)}/archive?${query({ path, snapshot })}`,
   /** The address of a file, to download or (inline) to show. */

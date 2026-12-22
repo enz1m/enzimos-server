@@ -19,7 +19,7 @@ use crate::auth::SignedIn;
 use crate::error::{Error, Result};
 use crate::system::Call;
 
-mod archive;
+pub(crate) mod archive;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -27,6 +27,12 @@ pub fn routes() -> Router<AppState> {
         .route("/files/{share}/list", get(list))
         .route("/files/{share}/snapshots", get(snapshots))
         .route("/files/{share}/download", get(download))
+        .route(
+            "/files/{share}/selection",
+            post(archive::create_selection)
+                .get(archive::selection)
+                .layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
         .route("/files/{share}/archive", get(archive::download))
         .route(
             "/files/{share}/upload",
