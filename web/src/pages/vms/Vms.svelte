@@ -414,6 +414,7 @@
             {library}
             jobs={overview.jobs}
             onback={() => (mobileDetail = false)}
+            ondeleted={() => { mobileDetail = false; onnavigate?.("vms"); }}
             onopen={(nextName) => selectVm(nextName)}
             onchanged={refresh}
           />

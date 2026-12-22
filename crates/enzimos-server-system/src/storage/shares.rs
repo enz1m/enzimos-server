@@ -1141,6 +1141,7 @@ impl Provider for ShareSet {
             ));
         }
         let previous = durable.shares.iter().find(|s| s.name == name);
+        let recycled = previous.map_or(0, |s| s.recycle_days);
         let share = ShareConfig {
             name: name.to_owned(),
             path: format!("{POOL_ROOT}/{dataset}"),
@@ -1160,7 +1161,7 @@ impl Provider for ShareSet {
                     ));
                 }
             }),
-            recycle_days: days(params, previous.map_or(0, |s| s.recycle_days))?,
+            recycle_days: days(params, recycled)?,
             guest,
         };
         Ok(reviewed_share(
@@ -1168,7 +1169,7 @@ impl Provider for ShareSet {
                 "name": name,
                 "path": share.path,
                 "readOnly": false,
-                "recycleDays": share.recycle_days,
+                "recycleDays": (share.recycle_days != recycled).then_some(share.recycle_days),
                 "guest": guest,
                 "replaces": previous.map(|s| &s.source),
             }),

@@ -513,7 +513,7 @@ impl Provider for SnapshotCreate {
         {
             return Err(Refusal("name-taken", name.into()));
         }
-        Ok(json!({ "dataset": dataset, "name": name }))
+        Ok(json!({ "dataset": dataset, "name": name, "takes": "snapshot" }))
     }
 
     fn run(&self, plan: Value, _progress: ProgressFn) -> RunFuture {

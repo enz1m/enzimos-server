@@ -32,6 +32,7 @@
     jobs,
     tab: initialTab = "overview",
     onback,
+    ondeleted = onback,
     onopen,
     homes = [],
     onchanged,
@@ -42,6 +43,7 @@
     jobs: VmJobSummary[];
     tab?: string;
     onback?: () => void;
+    ondeleted?: () => void;
     onopen: (name: string) => void;
     homes?: Home[];
     onchanged: () => void;
@@ -556,7 +558,7 @@
     </div>
     <pre class="vm-pre">{logs}</pre>
   {:else if tab === "settings"}
-    <VmSettings {details} onchanged={changed} ondeleted={() => { onchanged(); onback?.(); }} />
+    <VmSettings {details} onchanged={changed} ondeleted={() => { onchanged(); ondeleted?.(); }} />
   {/if}
 {/if}
 

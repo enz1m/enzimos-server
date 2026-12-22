@@ -87,6 +87,8 @@
     ...(gpu && gpu.from !== gpu.to ? [t(gpu.to ? "plan-app-gpu-on" : "plan-app-gpu-off")] : []),
     ...configDiff.map((d) => `${diffLabel(d.field)}: ${d.from} → ${d.to}`),
   ]);
+  // Deleting a VM or something of it names what goes; no physical disk is erased.
+  const vmDelete = $derived(/(^|-)delete$/.test((plan.vm as { action?: string } | undefined)?.action ?? ""));
   type Policy = Record<"hourly" | "daily" | "weekly" | "monthly", number>;
   const KINDS = ["hourly", "daily", "weekly", "monthly"] as const;
   const keeps = (p: Policy) => KINDS.filter((k) => p[k]).map((k) => t(`keep-${k}`, { count: p[k] })).join(", ") || t("snapshots-off");
@@ -156,6 +158,12 @@
     </dl>
   {/if}
   {#if plan.vm}<VmPlan {plan} />{/if}
+  {#if plan.takes === "snapshot"}
+    <dl>
+      <dt>{t("snapshots-dataset")}</dt><dd>{datasetName(String(plan.dataset))}</dd>
+      <dt>{t("snapshot-name")}</dt><dd>{String(plan.name)}</dd>
+    </dl>
+  {/if}
   {#if schedule}
     <dl><dt>{t("snapshots-schedule")}</dt><dd>{keeps(schedule.policy)}</dd></dl>
     <dl><dt>{t("plan-schedule-folders")}</dt><dd>{schedule.folders.map(datasetName).join(", ")}</dd></dl>
@@ -196,7 +204,7 @@
     <p class="note danger"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-disk", { disk: [disks[0]?.model, identifier(disks[0]), typeof plan.device === "string" && plan.device ? `(${plan.device})` : ""].filter(Boolean).join(" ") })}</span></p>
   {:else if plan.erases === "parity"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-parity", { serial: disks[0]?.serial ?? "" })}</span></p>
-  {:else if typeof plan.erases === "string"}
+  {:else if typeof plan.erases === "string" && !vmDelete}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases")}</span></p>
   {/if}
   {#if plan.power === "restart" || plan.power === "shutdown"}
