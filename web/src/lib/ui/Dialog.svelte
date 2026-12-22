@@ -30,8 +30,18 @@
     if (!element) return;
     if (open && !element.open) {
       element.showModal();
-      // The browser focuses the first control; a marked one is meant instead.
-      element.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+      // The browser focuses the first control. A marked one is meant instead,
+      // and a dialog that only offers something destructive starts on its way out.
+      // A body that scrolls would take the focus before its own controls.
+      const actions = element.querySelector(":scope > .actions");
+      const wayOut = actions?.querySelector(".destructive") && !actions.querySelector(".primary")
+        ? actions.querySelector<HTMLElement>("button:not(.destructive, :disabled)")
+        : null;
+      const body = element.querySelector<HTMLElement>(":scope > .body");
+      const first = document.activeElement === body
+        ? body?.querySelector<HTMLElement>("a[href], button:not(:disabled, [tabindex='-1']), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary")
+        : null;
+      (element.querySelector<HTMLElement>("[data-autofocus]") ?? wayOut ?? first)?.focus();
     }
     if (!open && element.open) element.close();
     return () => {
@@ -64,19 +74,38 @@
 <style>
   dialog {
     width: min(var(--enz-dialog-width-sm), calc(100vw - 32px));
-    padding: var(--enz-space-10);
+    max-height: calc(100dvh - 32px);
+    padding: 0;
+    overflow: hidden;
     border: var(--enz-stroke-hairline) solid var(--enz-border);
     border-radius: var(--enz-shape-dialog);
     background: var(--enz-surface-elevated);
     color: var(--enz-text);
     box-shadow: var(--enz-elevation-4);
   }
+  /* The title and the buttons stay in view; only the body scrolls. */
+  dialog[open] { display: flex; flex-direction: column; }
   dialog.wide { width: min(var(--enz-dialog-width-md, 460px), calc(100vw - 32px)); }
   dialog.large { width: min(740px, calc(100vw - 32px)); }
-  .heading { margin: 0 0 var(--enz-space-6); }
-  .heading :global(h2) { margin: 0; }
+  .heading { flex: none; padding: var(--enz-space-10) var(--enz-space-10) calc(var(--enz-space-6) - 2px); }
+  .heading :global(h2) { margin: 0; padding: 0; }
   dialog::backdrop { background: var(--enz-overlay); }
-  h2 { margin: 0 0 var(--enz-space-4); font-size: var(--enz-text-title3); font-weight: var(--enz-weight-semibold); }
-  .body { color: var(--enz-text-muted); }
-  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--enz-space-4); margin-top: var(--enz-space-10); }
+  h2 { flex: none; margin: 0; padding: var(--enz-space-10) var(--enz-space-10) calc(var(--enz-space-4) - 2px); overflow-wrap: anywhere; font-size: var(--enz-text-title3); font-weight: var(--enz-weight-semibold); }
+  /* A line shows at an edge with more content behind it: the local layers scroll
+     along and cover it at the very top and bottom. */
+  .body {
+    min-height: 0;
+    padding: 4px var(--enz-space-10);
+    overflow-y: auto;
+    color: var(--enz-text-muted);
+    background:
+      linear-gradient(var(--enz-surface-elevated), var(--enz-surface-elevated)) top / 100% 2px local,
+      linear-gradient(var(--enz-surface-elevated), var(--enz-surface-elevated)) bottom / 100% 2px local,
+      linear-gradient(var(--enz-border), var(--enz-border)) top / 100% 1px,
+      linear-gradient(var(--enz-border), var(--enz-border)) bottom / 100% 1px;
+    background-repeat: no-repeat;
+  }
+  .body:focus-visible { outline-offset: -2px; }
+  .body:last-child { padding-bottom: var(--enz-space-10); }
+  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--enz-space-4); flex: none; padding: calc(var(--enz-space-8) - 2px) var(--enz-space-10) var(--enz-space-10); }
 </style>

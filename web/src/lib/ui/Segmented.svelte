@@ -38,8 +38,11 @@
     display: inline-flex;
     align-self: flex-start;
     gap: var(--enz-space-1);
+    max-width: 100%;
     padding: 3px;
-    border-radius: var(--enz-shape-button-group);
+    flex-wrap: wrap;
+    /* Half the height of one row, so that two rows keep the same corners. */
+    border-radius: 17px;
     background: var(--enz-surface-alt);
   }
   button {

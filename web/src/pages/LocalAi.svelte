@@ -833,24 +833,24 @@
     {/if}
     <TextField label={t("local-ai-import-path-label")} bind:value={importPath} placeholder="/srv/models/custom.gguf" />
     <TextField label={t("local-ai-import-title-label")} bind:value={importTitle} placeholder={t("local-ai-import-title-placeholder")} />
-    <div class="dialog-actions">
-      <Button onclick={() => (importOpen = false)}>{t("cancel")}</Button>
-      <Button variant="primary" disabled={importing || (!importFile && !importPath.trim())} onclick={submitImport}>
-        {importing ? t("local-ai-importing") : t("local-ai-import-submit")}
-      </Button>
-    </div>
   </div>
+  {#snippet actions()}
+    <Button onclick={() => (importOpen = false)}>{t("cancel")}</Button>
+    <Button variant="primary" disabled={importing || (!importFile && !importPath.trim())} onclick={submitImport}>
+      {importing ? t("local-ai-importing") : t("local-ai-import-submit")}
+    </Button>
+  {/snippet}
 </Dialog>
 
 <!-- Confirm remove model dialog -->
 <Dialog bind:open={removeOpen} title={t("local-ai-remove-confirm-title")}>
   <div class="dialog-stack">
     <p class="muted">{t("local-ai-remove-confirm-body", { name: removing?.title ?? "" })}</p>
-    <div class="dialog-actions">
-      <Button onclick={() => (removeOpen = false)}>{t("cancel")}</Button>
-      <Button variant="destructive" disabled={saving} onclick={confirmRemove}>{t("local-ai-remove")}</Button>
-    </div>
   </div>
+  {#snippet actions()}
+    <Button onclick={() => (removeOpen = false)}>{t("cancel")}</Button>
+    <Button variant="destructive" disabled={saving} onclick={confirmRemove}>{t("local-ai-remove")}</Button>
+  {/snippet}
 </Dialog>
 
 <!-- One-time LAN API key reveal dialog -->
@@ -858,11 +858,11 @@
   <div class="dialog-stack">
     <p class="muted">{t("local-ai-lan-created-hint")}</p>
     <code class="key-box">{revealedKey}</code>
-    <div class="dialog-actions">
-      <Button onclick={() => copyText(revealedKey)}>{t("copy")}</Button>
-      <Button variant="primary" onclick={() => (keyDialogOpen = false)}>{t("done")}</Button>
-    </div>
   </div>
+  {#snippet actions()}
+    <Button onclick={() => copyText(revealedKey)}>{t("copy")}</Button>
+    <Button variant="primary" onclick={() => (keyDialogOpen = false)}>{t("done")}</Button>
+  {/snippet}
 </Dialog>
 
 <style>
@@ -917,7 +917,6 @@
   }
   .security-note p { margin: var(--enz-space-2) 0 0; }
   .dialog-stack { display: flex; flex-direction: column; gap: var(--enz-space-4); }
-  .dialog-actions { display: flex; justify-content: flex-end; gap: var(--enz-space-3); margin-top: var(--enz-space-2); }
   .muted { color: var(--enz-text-muted); margin: 0; font-size: var(--enz-text-caption); }
   .file-drop {
     display: flex;
