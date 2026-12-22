@@ -407,9 +407,7 @@ pub fn ip_args(params: &Value) -> Result<Vec<String>, Refusal> {
         "manual" => {
             let address = v4["address"].as_str().unwrap_or("").trim();
             let gateway = v4["gateway"].as_str().unwrap_or("").trim();
-            if !valid_cidr(address, false) {
-                return Err(bad("the address needs its prefix, such as 192.168.1.20/24"));
-            }
+            validate_cidr(address, false)?;
             if !gateway.is_empty() && !same_network(address, gateway) {
                 return Err(bad(
                     "the gateway must be another address in the same network",
@@ -441,10 +439,9 @@ pub fn ip_args(params: &Value) -> Result<Vec<String>, Refusal> {
         "manual" => {
             let address = v6["address"].as_str().unwrap_or("").trim();
             let gateway = v6["gateway"].as_str().unwrap_or("").trim();
-            if !valid_cidr(address, true) || (!gateway.is_empty() && !valid_ip(gateway, true)) {
-                return Err(bad(
-                    "the IPv6 address needs its prefix, such as fd00::20/64",
-                ));
+            validate_cidr(address, true)?;
+            if !gateway.is_empty() && !valid_ip(gateway, true) {
+                return Err(bad("Enter a valid IPv6 gateway address."));
             }
             set("ipv6.method", "manual".into());
             set("ipv6.addresses", address.to_owned());
@@ -1459,5 +1456,50 @@ mod tests {
             ["lan", "vlan", "other"]
         );
         assert_eq!(b[0]["managed"], true);
+    }
+}
+
+fn validate_cidr(address: &str, v6: bool) -> Result<(), Refusal> {
+    if valid_cidr(address, v6) {
+        return Ok(());
+    }
+    let Some((ip, _prefix)) = address.split_once('/') else {
+        return Err(bad(if v6 {
+            "Include the IPv6 prefix length, such as fd00::20/64."
+        } else {
+            "Include the prefix length, such as 192.168.1.20/24."
+        }));
+    };
+    if !valid_ip(ip, v6) {
+        return Err(bad(if v6 {
+            "Enter a valid IPv6 address, such as fd00::20/64."
+        } else {
+            "Enter a valid IPv4 address, such as 192.168.1.20/24."
+        }));
+    }
+    Err(bad(if v6 {
+        "Enter a valid IPv6 prefix length between 1 and 128."
+    } else {
+        "Enter a valid IPv4 prefix length between 1 and 32."
+    }))
+}
+
+#[cfg(test)]
+mod cidr_error_tests {
+    use super::validate_cidr;
+
+    #[test]
+    fn distinguishes_missing_prefix_from_invalid_ip_and_prefix() {
+        assert!(validate_cidr("192.168.1.20/24", false).is_ok());
+
+        let invalid_octets = validate_cidr("999.999.1.1/24", false).unwrap_err().1;
+        assert!(invalid_octets.contains("valid IPv4 address"), "{invalid_octets}");
+        assert!(!invalid_octets.contains("prefix"), "{invalid_octets}");
+
+        let missing_prefix = validate_cidr("192.168.1.20", false).unwrap_err().1;
+        assert!(missing_prefix.contains("prefix"), "{missing_prefix}");
+
+        let bad_prefix = validate_cidr("192.168.1.20/33", false).unwrap_err().1;
+        assert!(bad_prefix.contains("1 and 32"), "{bad_prefix}");
     }
 }
