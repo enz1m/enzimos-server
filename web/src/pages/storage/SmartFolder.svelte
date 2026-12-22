@@ -38,7 +38,7 @@
     ? (folder.retainedFrom ? t("ui-smart-folder-old-copy") : t("ui-smart-folder-deleted")) +
       " "+t("ui-smart-folder-kept-until")+" " +
       new Date(folder.retainedUntil * 1000).toLocaleDateString()
-    : [t(layout.label), sharing, folder.snapshots + " "+t("ui-smart-folder-snapshots")].join(" · ")}
+    : [t(layout.label), sharing, folder.snapshots + " " + t(folder.snapshots === 1 ? "ui-smart-folder-snapshot-one" : "ui-smart-folder-snapshots")].join(" · ")}
   detail={failureSummary ?? (checked == null ? t("ui-smart-pool-file-coverage-not-checked") : checked + " "+t("ui-smart-pool-files-outside-protection-checks"))}
 >
   {#snippet trailing()}{#if !layout.readable}<Badge tone="warning">{t("ui-smart-pool-unavailable")}</Badge>{/if}{/snippet}

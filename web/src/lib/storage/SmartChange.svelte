@@ -198,7 +198,7 @@
         ? disk?.disk.serial
         : sourceMember
           ? sourceMember.disk.serial
-          : kind === "share"
+          : kind === "share" || kind === "snapshot"
             ? undefined
             : f
               ? f.name
@@ -378,7 +378,7 @@
           accept: "accept-conversion",
           retained: "restore-retained",
         }[kind];
-        return make("folder-" + suffix, { pool, folder, confirm, ...(needsName ? { name } : {}) });
+        return make("folder-" + suffix, { pool, folder, confirm: kind === "snapshot" ? f?.name : confirm, ...(needsName ? { name } : {}) });
       }
     }
   });
@@ -867,7 +867,7 @@
       {#if p && i && (topology || f || ["destroy", "discard-fast"].includes(kind))}
         <strong>Affected folders and shares</strong>
         {#each affected(p, q) as item}<p>
-            {item.name} · {item.snapshots} snapshots · {item.publication?.join(", ") ||
+            {item.name} · {item.snapshots} {item.snapshots === 1 ? t("ui-smart-folder-snapshot-one") : t("ui-smart-folder-snapshots")} · {item.publication?.join(", ") ||
               (item.publication ? "Not shared" : "Sharing unknown")}
           </p>{:else}<p>No folders</p>{/each}
         {#if f}<p>Access may pause during this change.</p>{/if}
