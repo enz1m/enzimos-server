@@ -282,10 +282,16 @@ async fn run_live_usb(
         Some(actor),
         op_name,
         client,
-        if outcome.is_ok() { "submitted" } else { "failed" },
+        if outcome.is_ok() {
+            "submitted"
+        } else {
+            "failed"
+        },
     )
     .await;
-    Ok(Json(serde_json::from_value(outcome?).map_err(Error::internal)?))
+    Ok(Json(
+        serde_json::from_value(outcome?).map_err(Error::internal)?,
+    ))
 }
 
 async fn usb_attach(
@@ -1350,48 +1356,22 @@ async fn remove_rom(
 /// never loopback, private, link-local (cloud metadata), shared, multicast
 /// or reserved ranges, also when written as IPv4 inside IPv6.
 pub fn public_ip(ip: std::net::IpAddr) -> bool {
-    use std::net::IpAddr;
-    match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            !(v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || v4.is_documentation()
-                || o[0] == 0
-                || (o[0] == 100 && (o[1] & 0xc0) == 64)
-                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
-                || (o[0] == 198 && (o[1] & 0xfe) == 18)
-                || o[0] >= 240)
+    use std::net::{IpAddr, Ipv6Addr};
+    // IPv6-only networks reach IPv4 hosts through 64:ff9b::/96.
+    let translated = |v6: Ipv6Addr| match v6.segments() {
+        [0x64, 0xff9b, 0, 0, 0, 0, high, low] => {
+            Some((u32::from(high) << 16 | u32::from(low)).into())
         }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return public_ip(IpAddr::V4(v4));
-            }
-            let s = v6.segments();
-            if s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
-                let v4 = std::net::Ipv4Addr::new(
-                    (s[6] >> 8) as u8,
-                    s[6] as u8,
-                    (s[7] >> 8) as u8,
-                    s[7] as u8,
-                );
-                return public_ip(IpAddr::V4(v4));
-            }
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] & 0xffc0) == 0xfe80
-                || (s[0] & 0xffc0) == 0xfec0
-                || (s[0] == 0x2001 && s[1] == 0x0db8)
-                || (s[0] == 0x0100 && s[1..4] == [0, 0, 0])
-                || s[0..6] == [0, 0, 0, 0, 0, 0])
-        }
-    }
+        _ => None,
+    };
+    let ip = match ip {
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .or_else(|| translated(v6))
+            .map_or(ip, IpAddr::V4),
+        v4 => v4,
+    };
+    enzimos_server_protocol::outbound::is_public_ip(ip)
 }
 
 /// An address checked for downloading: http(s), no credentials, and the
@@ -1887,6 +1867,8 @@ mod tests {
             "::ffff:127.0.0.1",
             "::ffff:10.0.0.1",
             "64:ff9b::a00:1",
+            "2002:a00:1::",
+            "2001:0:a00:1::",
             "2001:db8::1",
             "::",
         ] {
@@ -1897,6 +1879,7 @@ mod tests {
             "151.101.1.140",
             "2a04:4e42::644",
             "::ffff:1.1.1.1",
+            "64:ff9b::101:101",
         ] {
             assert!(public_ip(public.parse::<IpAddr>().unwrap()), "{public}");
         }
