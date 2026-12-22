@@ -5,6 +5,7 @@
   import type { StorageOverview } from "../api/generated/StorageOverview";
   import { describe } from "../errors";
   import { bytes } from "../format";
+  import { t } from "../i18n";
   import { targetOptions } from "./targets";
   import { restoreChoices, type Source } from "../settings/cloudRestore";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
@@ -246,8 +247,9 @@
   let cloudLoading = $state(false);
   let loadedCloudKey = "";
 
+  const sharedName = (folder: string) => t("backups-shared-folder", { folder });
   const cloudRestoringFolder = $derived(!!cloudChosenPath && cloudChosenPath === cloudFolder);
-  const cloudChoices = $derived(restoreChoices(cloudChosenPath, cloudSources, cloudRestoringFolder));
+  const cloudChoices = $derived(restoreChoices(cloudChosenPath, cloudSources, cloudRestoringFolder, sharedName));
   const cloudInvalidFolder = $derived(
     cloudRestoringFolder && (!cloudName.trim() || cloudName.includes("/") || cloudName === "." || cloudName === ".."),
   );
@@ -326,7 +328,7 @@
   function chooseCloudItem(path: string) {
     cloudChosenPath = path;
     const isFolder = path === cloudFolder;
-    const c = restoreChoices(path, cloudSources, isFolder);
+    const c = restoreChoices(path, cloudSources, isFolder, sharedName);
     cloudDest = c.destination;
     cloudName = c.name;
   }
@@ -816,7 +818,12 @@
               </div>
               {#if cloudChoices.options.length}
                 <div class="picker-row">
-                  <SelectField label="Destination share" bind:value={cloudDest} options={cloudChoices.options} />
+                  <SelectField
+                    label={t("ui-cloud-restore-to")}
+                    bind:value={cloudDest}
+                    options={cloudChoices.options}
+                    hint={cloudDest === "original" ? t("backups-restore-original-hint") : ""}
+                  />
                   {#if cloudDest && cloudDest !== "original"}
                     <TextField
                       label={cloudRestoringFolder ? "New folder name" : "Recovered file path"}

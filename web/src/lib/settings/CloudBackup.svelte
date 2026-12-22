@@ -64,7 +64,7 @@
   const leaf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
   const bytes = (n: number) => n < 1024 ? n + " B" : n < 1048576 ? Math.round(n / 1024) + " KiB" : (n / 1048576).toFixed(1) + " MiB";
   let restoringFolder = $derived(!!file && file === folder);
-  let choices = $derived(restoreChoices(file, sources, restoringFolder));
+  let choices = $derived(restoreChoices(file, sources, restoringFolder, (folder) => t("backups-shared-folder", { folder })));
   let invalidFolder = $derived(restoringFolder && (!name.trim() || name.includes("/") || name === "." || name === ".."));
   let samePath = $derived(!restoringFolder && sources.some(s => s.id === destination && s.path + "/" + name === file));
   const destTitle = (d: DestinationView) => d.label || d.plan?.endpoint || t("ui-cloud-repository");

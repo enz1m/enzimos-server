@@ -337,6 +337,11 @@
   );
 
   const sharedBackups = $derived(sharedAppBackups(appInventory, appPoints));
+  // Backups made before the destination changed stay where they are.
+  const olderShared = $derived(
+    [...new Set(appPoints.flatMap((p) => (p.target && appInventory?.shared?.[p.target] ? [p.target] : [])))]
+      .filter((target) => !sharedBackups.some((b) => b.target === target)),
+  );
   const scheduledApps = $derived(Object.keys(appInventory?.settings.schedules ?? {}));
   const appVaultSummary = $derived.by(() => {
     if (loadErrors.apps) return "Unavailable";
@@ -629,6 +634,10 @@
       </div>
       <Button onclick={() => { manageApp = sharedBackups[0].item; manageOpen = "apps"; }}>{t("backups-shared-change")}</Button>
     </div>
+  {/if}
+
+  {#if olderShared.length}
+    <p class="older-note">{t("backups-shared-older", { folder: olderShared.join(", ") })}</p>
   {/if}
 
   <!-- Concept 4 Recovery Timeline (desktop rail + thumb-friendly mobile strip) -->
@@ -1007,6 +1016,12 @@
 {/if}
 
 <style>
+  .older-note {
+    margin: 0;
+    color: var(--enz-text-muted);
+    font-size: var(--enz-text-footnote);
+  }
+
   .backups-page {
     display: flex;
     flex-direction: column;
