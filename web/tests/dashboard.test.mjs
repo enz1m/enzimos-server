@@ -1,3 +1,4 @@
+import { firstRunSteps } from "../src/lib/overview/telemetry.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -249,4 +250,36 @@ test("busy Smart Pool snapshots are retried until inventory returns", async (t) 
   }
   stop();
   assert.deepEqual(seen, [busy, busy, full]);
+});
+
+test("firstRunSteps waits for loaded data, hides completed steps, and hides on load failure", () => {
+  const emptyStorage = { pools: [], shares: [] };
+  assert.deepEqual(
+    firstRunSteps({ storage: null, smartPools: [], accounts: [{}], cloudStatus: {}, failed: false, dismissed: false }),
+    [],
+  );
+  assert.deepEqual(
+    firstRunSteps({ storage: emptyStorage, smartPools: [], accounts: [{}], cloudStatus: {}, failed: true, dismissed: false }),
+    [],
+  );
+  assert.deepEqual(
+    firstRunSteps({ storage: emptyStorage, smartPools: [], accounts: [{}], cloudStatus: {}, failed: false, dismissed: false }).map((s) => s.id),
+    ["pool", "folder", "share", "person", "backups"],
+  );
+  const coreStorage = {
+    pools: [{ datasets: [{ snapshotPolicy: { hourly: 0, daily: 0, weekly: 0, monthly: 0 } }] }],
+    shares: [{}],
+  };
+  assert.deepEqual(
+    firstRunSteps({ storage: coreStorage, smartPools: [], accounts: [{}], cloudStatus: {}, failed: false, dismissed: false }).map((s) => s.id),
+    ["person", "backups"],
+  );
+  assert.deepEqual(
+    firstRunSteps({ storage: coreStorage, smartPools: [], accounts: [{}], cloudStatus: {}, failed: false, dismissed: true }),
+    [],
+  );
+  assert.deepEqual(
+    firstRunSteps({ storage: coreStorage, smartPools: [], accounts: [{}, {}], cloudStatus: { plan: { provider: "s3" } }, failed: false, dismissed: false }),
+    [],
+  );
 });

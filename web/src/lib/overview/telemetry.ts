@@ -189,6 +189,7 @@ export function formatPoolLayout(kind: string, layout: string): string {
 }
 
 export type CloudStatus = {
+  plan?: { provider?: string } | null;
   last?: number | null;
   job?: { action: string; done: boolean; error?: string | null } | null;
 };
@@ -250,4 +251,72 @@ export function watchSmartPools<T extends { activity?: unknown }>(
     stopped = true;
     clearTimeout(timer);
   };
+}
+
+export type FirstRunStepId = "pool" | "folder" | "share" | "person" | "backups";
+
+export type FirstRunStep = {
+  id: FirstRunStepId;
+  icon: string;
+  route: string;
+  optional?: boolean;
+};
+
+export type FirstRunInput = {
+  storage: {
+    pools: {
+      datasets: {
+        snapshotPolicy: { hourly: number; daily: number; weekly: number; monthly: number };
+      }[];
+    }[];
+    shares: unknown[];
+    backups?: string;
+  } | null;
+  smartPools: {
+    recordState: string;
+    inventory?: { folders: { publication: string[] | null }[] };
+  }[] | null;
+  accounts: unknown[] | null;
+  cloudStatus: CloudStatus | null;
+  failed: boolean;
+  dismissed: boolean;
+};
+
+/** Returns remaining first-run setup steps once all lists have loaded cleanly. */
+export function firstRunSteps(input: FirstRunInput): FirstRunStep[] {
+  if (input.dismissed || input.failed || !input.storage || !input.smartPools || !input.accounts || !input.cloudStatus) {
+    return [];
+  }
+  const activeSmart = input.smartPools.filter((p) => p.recordState !== "destroyed");
+  // A busy pool can't list its folders, so nothing is known to be missing.
+  if (activeSmart.some((p) => !p.inventory)) return [];
+  const hasPool = input.storage.pools.length > 0 || activeSmart.length > 0;
+  const hasFolder =
+    input.storage.pools.some((p) => p.datasets.length > 0) ||
+    activeSmart.some((p) => (p.inventory?.folders.length ?? 0) > 0);
+  const hasShare =
+    input.storage.shares.length > 0 ||
+    activeSmart.some((p) => (p.inventory?.folders ?? []).some((f) => Boolean(f.publication?.length)));
+  const hasPerson = input.accounts.length > 1;
+  const hasBackups =
+    Boolean(input.cloudStatus.plan) ||
+    typeof input.cloudStatus.last === "number" ||
+    Boolean(input.storage.backups) ||
+    input.storage.pools.some((p) =>
+      p.datasets.some(
+        (d) =>
+          d.snapshotPolicy.hourly > 0 ||
+          d.snapshotPolicy.daily > 0 ||
+          d.snapshotPolicy.weekly > 0 ||
+          d.snapshotPolicy.monthly > 0,
+      ),
+    );
+
+  const steps: FirstRunStep[] = [];
+  if (!hasPool) steps.push({ id: "pool", icon: "hard-drive", route: "pools" });
+  if (!hasFolder) steps.push({ id: "folder", icon: "folder-plus", route: "pools" });
+  if (!hasShare) steps.push({ id: "share", icon: "share-2", route: "shares" });
+  if (!hasPerson) steps.push({ id: "person", icon: "user-plus", route: "users", optional: true });
+  if (!hasBackups) steps.push({ id: "backups", icon: "shield-check", route: "snapshots", optional: true });
+  return steps;
 }

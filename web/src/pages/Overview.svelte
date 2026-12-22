@@ -18,6 +18,7 @@
   import { isUpdateAvailable } from "../lib/settings/settings";
   import {
     backupResult,
+    firstRunSteps,
     prioritySensor,
     poolBreakdown,
     type CloudStatus,
@@ -31,7 +32,7 @@
     type TelemetryTab,
   } from "../lib/overview/telemetry";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
-  import { Badge, Button, Icon, Segmented } from "../lib/ui";
+  import { Badge, Button, Icon, Row, Section, Segmented } from "../lib/ui";
   import { stateLabel, stateTone } from "../lib/vms/labels";
   import { source as vmSource } from "../lib/vms/source";
 
@@ -114,7 +115,34 @@
   let ups = $state<UpsStatus | undefined>(undefined);
   let vmsOverview = $state<VmsOverview | null>(null);
   let updateStatus = $state<UpdateStatus | null>(null);
+  let cloudStatus = $state<CloudStatus | null>(null);
   let cloudLastRun = $state<ReturnType<typeof backupResult>>(null);
+  let accounts = $state<unknown[] | null>(null);
+  let nextStepsFailed = $state(false);
+  const NEXT_STEPS_KEY = "enzimos-overview-next-steps-dismissed";
+  let nextStepsDismissed = $state(
+    typeof localStorage !== "undefined" && localStorage.getItem(NEXT_STEPS_KEY) === "1",
+  );
+  function dismissNextSteps() {
+    nextStepsDismissed = true;
+    try {
+      localStorage.setItem(NEXT_STEPS_KEY, "1");
+    } catch {
+      // Ignore storage quota or private browsing errors.
+    }
+  }
+  const nextSteps = $derived(
+    admin
+      ? firstRunSteps({
+          storage,
+          smartPools,
+          accounts,
+          cloudStatus,
+          failed: nextStepsFailed,
+          dismissed: nextStepsDismissed,
+        })
+      : [],
+  );
   let recentActivity = $state<ActivityEntry[]>([]);
   let nowTick = $state(Date.now());
   function fmtRelative(at: number): string {
@@ -184,7 +212,8 @@
           installedUpdates = Object.fromEntries(installed.flatMap((a) => a.update ? [[a.id, a.update]] : []));
         }).catch(() => (installedUpdates = {}));
       }
-      loadStorage().then((s) => (storage = s)).catch(() => {});
+      loadStorage().then((s) => (storage = s)).catch(() => (nextStepsFailed = true));
+      api.accounts().then((list) => (accounts = list)).catch(() => (nextStepsFailed = true));
       void refreshUsage();
       loadSensors().then((s) => (sensors = s)).catch(() => {});
       loadUps().then((u) => (ups = u)).catch(() => {});
@@ -192,11 +221,19 @@
       loadUpdates().then((u) => (updateStatus = u)).catch(() => {});
       if (!activityOverride) {
         loadCloudStatus()
-          .then((status) => (cloudLastRun = backupResult(status)))
-          .catch(() => (cloudLastRun = null));
+          .then((status) => {
+            cloudStatus = status;
+            cloudLastRun = backupResult(status);
+          })
+          .catch(() => {
+            cloudLastRun = null;
+            nextStepsFailed = true;
+          });
         loadActivity()
           .then((rows) => (recentActivity = Array.isArray(rows) ? rows.slice(0, 3) : []))
           .catch(() => {});
+      } else {
+        cloudStatus = {};
       }
     }
   }
@@ -424,6 +461,27 @@
       </div>
     {/if}
   </header>
+
+  {#if nextSteps.length > 0}
+    <Section title={t("overview-next-steps-title")}>
+      {#snippet actions()}
+        <Button variant="ghost" onclick={dismissNextSteps}>{t("overview-next-steps-dismiss")}</Button>
+      {/snippet}
+      {#each nextSteps as step, i (step.id)}
+        <Row
+          icon={step.icon}
+          title={t(`overview-next-step-${step.id}-title`)}
+          subtitle={t(`overview-next-step-${step.id}-hint`)}
+        >
+          {#snippet trailing()}
+            <Button variant={i === 0 && !step.optional ? "primary" : "default"} onclick={() => onnavigate?.(step.route)}>
+              {t(`overview-next-step-${step.id}-action`)}
+            </Button>
+          {/snippet}
+        </Row>
+      {/each}
+    </Section>
+  {/if}
 
   <!-- Row 1: Hardware Monitor (Concept 4: 8-col chart + 4-col Drive Bays & Thermals) -->
   <div class="hw-grid" class:single={!admin}>
