@@ -282,7 +282,9 @@
   );
   const riskAckLabel = $derived.by(() => {
     if (preview.failuresTolerated === 0) {
-      return "I understand that if this disk fails, I’ll lose all files in this folder.";
+      return preview.participatingMembers.length > 1
+        ? "I understand that if any of these disks fails, I’ll lose all files in this folder."
+        : "I understand that if this disk fails, I’ll lose all files in this folder.";
     }
     if (preview.change?.smbEditingBecomesReadonly) {
       return "I understand that anyone editing over the network will lose the ability to save.";
