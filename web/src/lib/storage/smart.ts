@@ -282,25 +282,21 @@ export const standing = (p: Pool | undefined) =>
       p.inventory?.cacheHealth,
     ],
   );
+/** The server is idle and the operation has ended, whatever its result. */
 export function resolved(op: Operation, data: Status) {
   if (data.activity || data.busy) return false;
-  if (["completed", "cancelled", "failed"].includes(op.state)) return true;
-  if (op.state !== "uncertain" || !data.supported || !op.planSha256) return false;
-  const plan = op.plan as { job?: { id: string; pool: string }; params?: { pool?: string } } | null;
-  const prior = plan?.job;
-  // Folder changes leave the disks alone, so a pool with nothing to recover has none in progress.
-  if (
-    op.operation.startsWith("smart-folder-") &&
-    data.pools.some((p) => p.pool === plan?.params?.pool && p.recovery.action === "none" && !p.job)
-  )
-    return true;
-  return data.pools.some(
-    (p) =>
-      !["none", "inspect"].includes(p.recovery.action) &&
-      (p.job?.planSha256 === op.planSha256 ||
-        p.planSha256 === op.planSha256 ||
-        (prior && prior.pool === p.pool && prior.id === p.job?.id)),
+  return ["completed", "cancelled", "failed"].includes(op.state) || (op.state === "uncertain" && data.supported);
+}
+/** What is left of a change the service did not live to finish. */
+export function interruption(op: Operation, data: Status): "check" | "finish" | "unknown" {
+  const plan = op.plan as { job?: { pool?: string }; params?: { pool?: string }; revision?: { pool?: string } } | null;
+  const id = plan?.params?.pool ?? plan?.revision?.pool ?? plan?.job?.pool;
+  const pool = data.pools.find(
+    (p) => p.pool === id || (op.planSha256 && [p.planSha256, p.job?.planSha256].includes(op.planSha256)),
   );
+  // A pool is recorded before its disks are touched, so an unlisted one was not started or is gone.
+  if (!pool || pool.recovery.action === "none") return "check";
+  return pool.recovery.action === "inspect" ? "unknown" : "finish";
 }
 export function ensure(ok: unknown): asserts ok {
   if (!ok) throw Error("The server could not verify this change. Check the disks and review again.");

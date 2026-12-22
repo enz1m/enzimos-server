@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { distinctId, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, resolved, writable } from "../src/lib/storage/smart.ts";
+import { distinctId, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
   disk: { id, byId: "/dev/disk/by-id/" + id, serial: "duplicate", sizeBytes: 2 ** 40, model: "Disk" },
@@ -106,16 +106,17 @@ test("a stale connected member is excluded, offline and exact review required", 
   assert.ok(!ready({ ...pool, decision: { ...d, offlineReady: false } }));
   assert.ok(!ready({ ...pool, decision: { ...d, verified: ["a", "b", "c"] } }));
 });
-test("an uncertain operation needs matching durable evidence", () => {
-  const op = { ...operation("smart-pool-grow", {}), state: "uncertain" };
-  assert.ok(!resolved(op, data));
-  const pending = { ...pool, job: { id: "x", planSha256: op.planSha256 }, recovery: { ...recovery, action: "resume", job: "x" } };
-  assert.ok(resolved(op, { ...data, pools: [pending] }));
-  assert.ok(!resolved({ ...op, state: "running" }, { ...data, pools: [pending] }));
-  const share = { ...operation("smart-folder-share", { params: { pool: "photos" } }), state: "uncertain" };
-  assert.ok(resolved(share, data));
-  assert.ok(!resolved(share, { ...data, activity: { progress: "" } }));
-  assert.ok(!resolved(share, { ...data, pools: [] }));
+test("an interrupted change ends the wait and says what is left of it", () => {
+  const op = { ...operation("smart-pool-grow", { params: { pool: "photos" } }), state: "uncertain" };
+  const left = (action) => ({ ...data, pools: [{ ...pool, recovery: { ...recovery, action } }] });
+  assert.ok(resolved(op, data));
+  assert.ok(!resolved(op, { ...data, busy: true }));
+  assert.ok(!resolved(op, { ...data, activity: { progress: "" } }));
+  assert.ok(!resolved({ ...op, state: "running" }, data));
+  assert.equal(interruption(op, data), "check");
+  assert.equal(interruption(op, { ...data, pools: [] }), "check");
+  assert.equal(interruption(op, left("resume")), "finish");
+  assert.equal(interruption(op, left("inspect")), "unknown");
 });
 test("compare immutable principals, including when a login name is reused", () => {
   assert.ok(same({ a: 5, b: [1, 2] }, { b: [1, 2], a: 5 }));
@@ -190,7 +191,6 @@ test("a planned read is not an expiry result", () => {
   const op = operation("smart-pool-create", {});
   assert.ok(!resolved(op, data));
   assert.ok(resolved({ ...op, state: "cancelled", error: "plan-expired" }, data));
-  assert.ok(!resolved({ ...op, state: "uncertain" }, data));
 });
 
 test("a spare cannot replace itself, and the last member and minimum copies cannot be removed", () => {

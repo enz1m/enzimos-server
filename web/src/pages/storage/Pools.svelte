@@ -12,6 +12,7 @@
     status,
     writable,
     destroyable,
+    interruption,
     resolved,
     eligible,
     protect,
@@ -209,11 +210,22 @@
     pending = id;
     terminal = "";
   }
+  function forget(id: string) {
+    if (localStorage.getItem(pendingKey) === id) localStorage.removeItem(pendingKey);
+    pending = localStorage.getItem(pendingKey) ?? "";
+    onchanged();
+  }
   async function refresh(checkDisks = false) {
     const seq = ++revision;
     try {
       const id = pending;
-      const op = id ? await api.operation(id).catch(() => null) : null;
+      let gone = false;
+      const op = id
+        ? await api.operation(id).catch((e) => {
+            gone = e instanceof ApiFailure && e.code === "not-found";
+            return null;
+          })
+        : null;
       const data = status(await api.smartPools());
       // Under load the disk list takes seconds. The pools need not wait for it.
       if (seq === revision) {
@@ -240,6 +252,12 @@
           )
           .join(". ");
         if (pending) {
+          if (pending === id && gone && !data.busy) {
+            // The server no longer has a record of it, so nothing is left to wait for.
+            terminal = t("ui-pools-interrupted-check");
+            forget(id);
+            return true;
+          }
           if (pending !== id || !op || op.id !== id) return false;
           if (resolved(op, data)) {
             expired = op.error === "plan-expired";
@@ -257,15 +275,9 @@
               : op.state === "completed"
                 ? t(op.operation === "smart-pool-scrub" ? "ui-pools-check-completed" : "ui-pools-change-completed") + notErased(op.result)
                 : op.state === "uncertain"
-                  ? t(
-                      op.operation.startsWith("smart-folder-")
-                        ? "ui-pools-folder-change-interrupted"
-                        : "ui-pools-the-service-was-interrupted-check-recovery-before",
-                    )
+                  ? t(`ui-pools-interrupted-${interruption(op, data)}`)
                   : describeOperationError(op.error, op.result);
-            if (localStorage.getItem(pendingKey) === id) localStorage.removeItem(pendingKey);
-            pending = localStorage.getItem(pendingKey) ?? "";
-            onchanged();
+            forget(id);
             live = terminal + " " + live;
             if (continuation?.id === id) {
               const { pool: poolId, preset, name } = continuation;
