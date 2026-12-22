@@ -1,6 +1,7 @@
 //! Portable, encrypted application backups. Changes share the operation
 //! worker's exclusion gate. Keys and manifests never enter its public log.
 mod archive;
+mod interrupted;
 mod workloads;
 use super::{Apps, boundary, custom, private_dir, write_private};
 use crate::{
@@ -10,6 +11,8 @@ use crate::{
 };
 use data_encoding::HEXLOWER;
 use enzimos_server_protocol::PoolKind;
+pub use interrupted::settle_all;
+pub(crate) use interrupted::{refuse, settle, unsettled};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -500,6 +503,11 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
         let _guard = CHANGE.blocking_lock();
         let run = || -> Result<()> {
             job.check()?;
+            let item = match (request.action.as_str(), request.custom_id.as_str()) {
+                ("restore", id) if !id.is_empty() => format!("custom:{id}"),
+                _ => job.item.clone(),
+            };
+            settle(&apps, &item)?;
             let target = Target::open(&apps, &request.target, request.action == "backup")?;
             if request.action == "restore" {
                 let reader = target.reader(&request.id, &key(&apps, &request.key)?)?;

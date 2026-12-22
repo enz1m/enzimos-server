@@ -1,5 +1,7 @@
+use super::interrupted::{Mark, STAGE, earlier_definition};
 use super::{Apps, File, Job, Result, Value, archive, custom, fs, json, reason, storage};
 use crate::apps::{self, Installed, runtime};
+use std::cell::Cell;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -125,6 +127,7 @@ pub(super) fn capture(
             None,
             &job.workload_pool,
             &job.fenced,
+            &Cell::new(false),
             |config, path, _| write(config, path).map_err(|e| e.to_string()),
         )
         .map_err(Into::into),
@@ -203,36 +206,44 @@ fn replace(
     reader: archive::Reader<File>,
     job: &Job,
     users: &[OwnerMap],
+    mark: &mut Mark,
     activate: impl FnOnce(&mut bool) -> Result<()>,
 ) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let stage = tempfile::Builder::new()
-        .prefix(".restore-")
+        .prefix(STAGE)
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(root)?;
     let data = stage.path().join("new");
     let prior = stage.path().join("prior");
     fs::create_dir(&data)?;
     fs::create_dir(&prior)?;
-    unpack(&data, reader, job)?;
-    remap(&data, users, job)?;
-    let mut moves = Vec::new();
+    mark.start(root, stage.path())?;
+    // The mark says when it can go.
+    let _stage = stage.keep();
     let mut can_rollback = true;
     let result = (|| {
-        for (src, dst) in [(root, prior.as_path()), (data.as_path(), root)] {
-            let entries = fs::read_dir(src)?.collect::<std::io::Result<Vec<_>>>()?;
-            for entry in entries {
-                job.check()?;
-                if entry.path() == stage.path() || entry.file_name() == ".zfs" {
-                    continue;
-                }
-                let target = dst.join(entry.file_name());
-                if target.symlink_metadata().is_ok() {
-                    return Err("Restore path collision".into());
-                }
-                fs::rename(entry.path(), &target)?;
-                moves.push((entry.path(), target));
+        unpack(&data, reader, job)?;
+        remap(&data, users, job)?;
+        let list = |dir: &Path| -> Result<Vec<_>> {
+            let names = fs::read_dir(dir)?.map(|e| e.map(|e| e.file_name()));
+            Ok(names.collect::<std::io::Result<Vec<_>>>()?)
+        };
+        // Another restore folder can hold the only copy of older data.
+        let kept = |name: &std::ffi::OsStr| {
+            name == ".zfs" || name.as_encoded_bytes().starts_with(STAGE.as_bytes())
+        };
+        let old = list(root)?.into_iter().filter(|n| !kept(n));
+        let new: Vec<_> = list(&data)?.into_iter().filter(|n| !kept(n)).collect();
+        mark.moving(new.clone())?;
+        let old = old.map(|n| (root.join(&n), prior.join(&n)));
+        let new = new.iter().map(|n| (data.join(n), root.join(n)));
+        for (from, to) in old.chain(new) {
+            job.check()?;
+            if to.symlink_metadata().is_ok() {
+                return Err("Restore path collision".into());
             }
+            fs::rename(from, to)?;
         }
         File::open(root)?.sync_all()?;
         job.phase("activating");
@@ -241,19 +252,16 @@ fn replace(
     })();
     if let Err(error) = &result {
         if !can_rollback {
-            let _retained = stage.keep();
+            mark.stuck = true;
             return Err(format!("{error}. Prior data retained in restore folder").into());
         }
-        for (old, new) in moves.into_iter().rev() {
-            if old.symlink_metadata().is_ok() || fs::rename(new, old).is_err() {
-                let _retained = stage.keep();
-                return Err(
-                    "Rollback incomplete. Prior data retained in the restore folder".into(),
-                );
-            }
+        if mark.put_back().is_err() {
+            mark.stuck = true;
+            return Err("Rollback incomplete. Prior data retained in the restore folder".into());
         }
+        return result;
     }
-    result
+    mark.finish()
 }
 
 pub(super) fn restore(
@@ -268,11 +276,14 @@ pub(super) fn restore(
     if kind == "custom" {
         let config = reader.point.config.clone();
         let target = if custom_id.is_empty() { id } else { custom_id };
-        return custom::with_backup(
+        let mut mark = Mark::new(&apps.state, &format!("custom:{target}"), job);
+        let half = Cell::new(false);
+        let result = custom::with_backup(
             target,
             Some(&config),
             pool,
             &job.fenced,
+            &half,
             |local, path, activate| {
                 let mut users = Vec::new();
                 for (name, uid) in local["users"]
@@ -294,11 +305,17 @@ pub(super) fn restore(
                         });
                     }
                 }
-                replace(path, reader, job, &users, |safe| Ok(activate(safe)?))
-                    .map_err(|e| e.to_string())
+                let result = replace(path, reader, job, &users, &mut mark, |safe| {
+                    Ok(activate(safe)?)
+                });
+                half.set(mark.stuck);
+                result.map_err(|e| e.to_string())
             },
-        )
-        .map_err(Into::into);
+        );
+        if !mark.stuck {
+            mark.clear()?;
+        }
+        return result.map_err(Into::into);
     }
     if kind != "app" || !storage::valid_name(id) || !storage::valid_name(pool) {
         return Err("Choose a catalogue app and destination pool".into());
@@ -353,7 +370,12 @@ pub(super) fn restore(
     let path = mounted(apps, pool, id)?;
     let running = if fresh { vec![] } else { pause(apps, id, job)? };
     let previous = apps.state.join(format!("prior-{}", job.id));
-    let result = replace(Path::new(&path), reader, job, &[owners], |_| {
+    let mut mark = Mark::new(&apps.state, &job.item, job);
+    mark.pool = pool.into();
+    mark.dataset = placement.dataset.clone();
+    mark.running = running.clone();
+    mark.fresh = fresh;
+    let result = replace(Path::new(&path), reader, job, &[owners], &mut mark, |_| {
         if !fresh {
             fs::rename(apps.dir(id), &previous)?;
         }
@@ -361,15 +383,16 @@ pub(super) fn restore(
             .map_err(|_| "Restore failed. Check catalogue access, storage and required shares")?;
         Ok(())
     });
+    if mark.stuck {
+        return result;
+    }
     if result.is_err() {
         if fresh {
             if fs::read_dir(&path)?.next().is_none() {
                 apps::remove_dataset(apps, pool, &placement.dataset, &path);
             }
         } else {
-            if previous.exists() {
-                fs::rename(&previous, apps.dir(id))?;
-            }
+            earlier_definition(apps, id, &job.id)?;
             if !running.is_empty() {
                 job.restart_allowed()?;
                 mounted(apps, pool, id)?;
@@ -380,6 +403,7 @@ pub(super) fn restore(
     } else if previous.exists() {
         fs::remove_dir_all(previous)?;
     }
+    mark.clear()?;
     result
 }
 
@@ -393,8 +417,14 @@ mod tests {
         fs::create_dir(source.path().join("data")).unwrap();
         fs::write(source.path().join("data/report"), b"before").unwrap();
         fs::write(live.path().join("current"), b"after").unwrap();
+        fs::write(source.path().join("both"), b"before").unwrap();
+        fs::write(live.path().join("both"), b"after").unwrap();
         let archive = tempfile::NamedTempFile::new().unwrap();
         let job = Job::default();
+        let state = tempfile::tempdir().unwrap();
+        let mut mark = Mark::new(state.path(), "app:a", &job);
+        // Left by an earlier version, which kept no mark.
+        fs::create_dir(live.path().join(".restore-old")).unwrap();
         pack(source.path(), &job, |input| {
             archive::write(
                 &mut archive.as_file(),
@@ -407,14 +437,42 @@ mod tests {
         .unwrap();
         let read = || archive::Reader::open(archive.reopen().unwrap(), &[2; 32]).unwrap();
         assert!(
-            replace(live.path(), read(), &job, &[], |_| Err(
-                "Failed health check".into()
-            ))
+            replace(live.path(), read(), &job, &[], &mut mark, |_| {
+                Err("Failed health check".into())
+            })
             .is_err()
         );
         assert_eq!(fs::read(live.path().join("current")).unwrap(), b"after");
         assert!(!live.path().join("data").exists());
-        replace(live.path(), read(), &job, &[], |_| Ok(())).unwrap();
+        // Cut off after the restored app removed an entry that both sides have.
+        let cut = replace(live.path(), read(), &job, &[], &mut mark, |safe| {
+            *safe = false;
+            fs::create_dir(live.path().join("current"))?;
+            fs::remove_file(live.path().join("both"))?;
+            Err("Cut off".into())
+        });
+        assert!(cut.is_err() && mark.stuck && live.path().join("data").exists());
+        assert!(super::super::unsettled(state.path(), "app:a"));
+        // Cut off again once that entry is back.
+        let stage = fs::read_dir(live.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.join("new").exists())
+            .unwrap();
+        fs::write(stage.join("new/current"), b"").unwrap();
+        assert!(mark.put_back().is_err() && live.path().join("both").exists());
+        fs::remove_file(stage.join("new/current")).unwrap();
+        let saved = fs::read(state.path().join("restores/app-a.json")).unwrap();
+        let mut saved: Mark = serde_json::from_slice(&saved).unwrap();
+        saved.put_back().unwrap();
+        saved.put_back().unwrap();
+        assert_eq!(fs::read(live.path().join("current")).unwrap(), b"after");
+        assert_eq!(fs::read(live.path().join("both")).unwrap(), b"after");
+        assert!(!live.path().join("data").exists());
+        assert_eq!(fs::read_dir(live.path()).unwrap().count(), 3);
+        mark.clear().unwrap();
+        replace(live.path(), read(), &job, &[], &mut mark, |_| Ok(())).unwrap();
+        assert!(live.path().join(".restore-old").exists());
         assert_eq!(
             fs::read(live.path().join("data/report")).unwrap(),
             b"before"

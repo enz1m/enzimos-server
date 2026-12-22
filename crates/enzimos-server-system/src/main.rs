@@ -605,6 +605,7 @@ async fn main() -> ExitCode {
         let apps = apps.clone();
         tokio::task::spawn_blocking(move || {
             apps::guard_host_ports(&apps);
+            apps::backup::settle_all(&apps);
             apps.resume_smart();
             update::finish_start(|id| apps.start_checked(id));
         });
@@ -704,7 +705,9 @@ async fn main() -> ExitCode {
             interval.tick().await;
             let storage = storage.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                apps::backup::tick(&apps::Apps::system(storage.clone()), unix_now());
+                let apps = apps::Apps::system(storage.clone());
+                apps::backup::settle_all(&apps);
+                apps::backup::tick(&apps, unix_now());
                 snapshots::tick(&storage, unix_now());
                 shares::expire_recycle(&storage, unix_now());
                 health::tick(&storage, unix_now());

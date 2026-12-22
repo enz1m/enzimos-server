@@ -84,6 +84,7 @@ impl Apps {
                 && Self::docker_root().is_some()
                 && docker_storage(self, &app.pool).is_ok()
                 && runtime::ensure_docker().is_ok()
+                && super::backup::settle(self, &format!("app:{id}")).is_ok()
                 && self.start(id)
         })
     }

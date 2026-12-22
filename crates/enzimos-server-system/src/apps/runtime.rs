@@ -30,6 +30,12 @@ pub fn ensure_docker() -> Result<(), Refusal> {
 
 /// `docker compose` for an app's compose file.
 pub fn compose(id: &str, file: &Path, args: &[&str]) -> Result<String, Refusal> {
+    if let Some("up" | "start" | "restart") = args.first().copied()
+        && let Some(state) = file.ancestors().nth(3)
+    {
+        super::backup::refuse(state, &format!("app:{id}"))
+            .map_err(|e| Refusal("app-storage", e))?;
+    }
     let project = project(id);
     let file = file.to_string_lossy();
     let mut all = vec!["compose", "--project-name", &project, "--file", &file];

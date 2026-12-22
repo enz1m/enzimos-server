@@ -3344,6 +3344,8 @@ impl Provider for AppControl {
                     }
                     docker_storage(&apps, &installed.pool)?;
                     runtime::ensure_docker()?;
+                    backup::settle(&apps, &format!("app:{id}"))
+                        .map_err(|e| Refusal("app-storage", e.to_string()))?;
                 }
                 match param_str(&plan, "action")? {
                     "start" => runtime::compose(&id, &file, &["up", "--detach"])?,

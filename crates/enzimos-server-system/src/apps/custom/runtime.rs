@@ -476,6 +476,7 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
     let _pins = validate(&r.plan, db)?;
     let state = StateFiles::system();
     let apps = Apps::system(state);
+    crate::apps::backup::refuse(&apps.state, &format!("custom:{}", r.plan.id))?;
     if r.in_flight.is_some() {
         stop(r)?;
         r.in_flight = None;

@@ -573,7 +573,12 @@ pub fn supervise() {
         return;
     }
     let Ok(db) = State::read() else { return };
+    let apps = super::Apps::system(StateFiles::system());
     for id in db.apps.keys().cloned().collect::<Vec<_>>() {
+        // Its earlier data goes back first.
+        if super::backup::unsettled(&apps.state, &format!("custom:{id}")) {
+            continue;
+        }
         let mut r = db.apps[&id].clone();
         // An intentional storage pause is not a failed container launch.
         // Leave cleanup and approval state untouched until the verified mount returns.
@@ -814,6 +819,7 @@ pub(super) fn with_backup<T>(
     restore: Option<&Value>,
     pool: &str,
     fenced: &std::sync::atomic::AtomicBool,
+    half_moved: &std::cell::Cell<bool>,
     work: impl FnOnce(Value, &Path, &mut dyn FnMut(&mut bool) -> Result<()>) -> Result<T>,
 ) -> Result<T> {
     let _work = WORK.try_lock().map_err(|_| "App change in progress")?;
@@ -879,6 +885,7 @@ pub(super) fn with_backup<T>(
     })();
     if !activated
         && !blocked
+        && !half_moved.get()
         && let Err(restart) = resume(&mut r)
     {
         return Err(match outcome {
@@ -887,6 +894,33 @@ pub(super) fn with_backup<T>(
         });
     }
     outcome
+}
+
+/// Ends an interrupted restore of a stack with `work` while its services are
+/// gone. The supervisor starts them again. Returns false without the stack.
+pub(super) fn settle(
+    id: &str,
+    root: &Path,
+    done: bool,
+    work: impl FnOnce() -> Result<()>,
+) -> Result<bool> {
+    let _work = WORK.lock().map_err(|_| "App change failed")?;
+    let Some(mut r) = State::read()?.apps.remove(id) else {
+        return Ok(false);
+    };
+    if Path::new(&r.plan.storage.root) != root {
+        return Err("The stack now keeps its data elsewhere".into());
+    }
+    let _pins = storage::verify(&r.plan, &r.storage_id)?;
+    if !done {
+        runtime::stop(&r)?;
+        r.containers.clear();
+        r.in_flight = None;
+        r.cleanup_pending = false;
+        runtime::persist(&lock()?, &r)?;
+    }
+    work()?;
+    Ok(true)
 }
 
 pub(crate) fn last_logs(app: &str) -> Option<String> {
