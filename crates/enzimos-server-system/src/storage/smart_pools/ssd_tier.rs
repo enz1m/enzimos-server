@@ -1488,6 +1488,13 @@ pub struct FastMirrorRuntimeStatus {
     pub failures_tolerated: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_side: Option<String>,
+    /// The disks of the missing side are connected, so it can be rebuilt on
+    /// them.
+    #[serde(default)]
+    pub rebuild_in_place: bool,
+    /// The copies the owner may keep when the two do not match.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_sides: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1525,6 +1532,10 @@ pub struct MdExamineInfo {
     pub state: String,
     pub array_state: String,
     pub device_role: String,
+    /// When the side was last written, as mdadm prints it.
+    pub updated: String,
+    /// This side is the target of a rebuild that did not finish.
+    pub rebuilding: bool,
 }
 
 pub fn parse_md_examine(out: &str) -> Result<MdExamineInfo> {
@@ -1533,6 +1544,8 @@ pub fn parse_md_examine(out: &str) -> Result<MdExamineInfo> {
     let mut state = None;
     let mut array_state = None;
     let mut device_role = None;
+    let mut updated = None;
+    let mut rebuilding = false;
     for line in out.lines() {
         let Some((k, v)) = line.split_once(':') else {
             continue;
@@ -1552,6 +1565,8 @@ pub fn parse_md_examine(out: &str) -> Result<MdExamineInfo> {
                 array_state = val.split_whitespace().next().map(str::to_owned);
             }
             "Device Role" => device_role = Some(val.to_owned()),
+            "Update Time" => updated = Some(val.to_owned()),
+            "Recovery Offset" => rebuilding = true,
             _ => {}
         }
     }
@@ -1561,6 +1576,8 @@ pub fn parse_md_examine(out: &str) -> Result<MdExamineInfo> {
         state: state.unwrap_or_default(),
         array_state: array_state.unwrap_or_default(),
         device_role: device_role.unwrap_or_default(),
+        updated: updated.unwrap_or_default(),
+        rebuilding,
     })
 }
 
@@ -1622,6 +1639,9 @@ pub fn evaluate_p12_authority(
         let lower = a.to_ascii_lowercase();
         lower == "aa" || lower == "rr"
     };
+    let ran_alone = |info: &MdExamineInfo, side: &str| {
+        info.array_state == if side == "ssd" { "A." } else { ".A" }
+    };
     match (ssd, hdd) {
         (Some(s), Some(h)) => {
             if s.array_uuid != expected_md_uuid || h.array_uuid != expected_md_uuid {
@@ -1632,27 +1652,37 @@ pub fn evaluate_p12_authority(
                     ),
                 };
             }
+            // Only this side was written while the two ran apart. The other
+            // one is stale even if its counts look equal, and stays closed.
             if let Some(auth) = authority {
-                let stale = if auth.authoritative_side == "ssd" {
-                    "hdd"
-                } else {
-                    "ssd"
-                };
-                return P12Verdict::StaleSide {
-                    authoritative_side: auth.authoritative_side.clone(),
-                    stale_side: stale.to_owned(),
-                    reason: format!(
-                        "FastMirror {stale} side returned stale after degraded writer epoch {} on {}; explicit adjudication or side replacement required",
-                        auth.degraded_writer_epoch, auth.authoritative_side
-                    ),
+                return P12Verdict::DegradedSingleSide {
+                    side: auth.authoritative_side.clone(),
                 };
             }
+            // md writes its two superblocks one after the other, so a power cut
+            // between them leaves the counts one apart. Neither side ran alone
+            // while both still list their partner. md accepts this gap and
+            // copies what its bitmap marks.
+            if s.events.abs_diff(h.events) == 1
+                && full_active(&s.array_state)
+                && full_active(&h.array_state)
+            {
+                return P12Verdict::HealthyMatch;
+            }
             if s.events != h.events {
-                let (auth_side, stale_side) = if s.events > h.events {
-                    ("ssd", "hdd")
+                let (auth_side, stale_side, newer, older) = if s.events > h.events {
+                    ("ssd", "hdd", s, h)
                 } else {
-                    ("hdd", "ssd")
+                    ("hdd", "ssd", h, s)
                 };
+                // md records a missing partner before it accepts a write
+                // without it. The newer side did, the older one never did, so
+                // only the newer one ran alone.
+                if ran_alone(newer, auth_side) && full_active(&older.array_state) {
+                    return P12Verdict::DegradedSingleSide {
+                        side: auth_side.to_owned(),
+                    };
+                }
                 return P12Verdict::StaleSide {
                     authoritative_side: auth_side.to_owned(),
                     stale_side: stale_side.to_owned(),
@@ -1925,6 +1955,29 @@ pub fn verify_rebuilt_member(
     Ok(())
 }
 
+fn other_side(side: &str) -> &'static str {
+    if side == "ssd" { "hdd" } else { "ssd" }
+}
+
+/// Whether a replacement rebuilds `side` on the disks it is on now, rather
+/// than on others.
+pub fn rebuilds_in_place(
+    fm: &FastMirrorRecord,
+    side: &str,
+    replacement: &BTreeSet<String>,
+) -> Result<bool> {
+    let current = if side == "ssd" {
+        &fm.ssd_side
+    } else {
+        &fm.hdd_side
+    };
+    require(
+        replacement == current || replacement.is_disjoint(current),
+        "rebuild this side on all of its own disks, or on other disks only",
+    )?;
+    Ok(replacement == current)
+}
+
 /// Live pre-mutation check called by both Plan and Submit of `smart-fast-mirror-replace`.
 pub fn verify_degraded_fast_mirror_for_replace(
     pool: &str,
@@ -1932,6 +1985,13 @@ pub fn verify_degraded_fast_mirror_for_replace(
     side: &str,
 ) -> Result<()> {
     let md_path = fast_mirror_md_path(pool, &fm.home_id);
+    if let Some(found) = undecided(pool, &fm.home_id) {
+        // Choosing the side to rebuild also decides which one is kept.
+        return require(
+            found.can_keep(other_side(side)) && !Path::new(&md_path).exists(),
+            "this copy is incomplete, out of date or could not be read",
+        );
+    }
     require(
         Path::new(&md_path).try_exists().unwrap_or(false),
         "FastMirror md array must be assembled degraded before side replacement",
@@ -2024,17 +2084,39 @@ pub fn probe_fast_mirror_status(
         Some("hdd".into())
     } else if !ssd_ok && !hdd_ok {
         Some("both".into())
+    } else if md_degraded && mounted_any && !rebuilding {
+        let map = |side| {
+            let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
+            format!("/dev/mapper/{name}")
+        };
+        match detect_live_md_degraded_survivor(&md_path, &map("ssd"), &map("hdd")) {
+            Ok(Some(0)) => Some("hdd".into()),
+            Ok(Some(_)) => Some("ssd".into()),
+            _ => Some("unknown".into()),
+        }
     } else if md_degraded {
         Some("unknown".into())
     } else {
         None
     };
+    let undecided = undecided(pool, &fm.home_id).filter(|_| !mounted_any && ssd_ok && hdd_ok);
     let failures_tolerated = if mounted_any && !degraded && !rebuilding {
         1
     } else {
         0
     };
-    let (warning, next_action) = if !mounted_any {
+    let keep_sides = undecided
+        .as_ref()
+        .map(Undecided::choices)
+        .unwrap_or_default();
+    let (warning, next_action) = if let Some(found) = &undecided {
+        let action = if keep_sides.is_empty() {
+            "inspect"
+        } else {
+            "choose-copy"
+        };
+        (Some(found.explain()), Some(action.into()))
+    } else if !mounted_any {
         (
             Some("Fast mirror is offline (0 failures tolerated). Reconnect a surviving disk or inspect before mounting.".into()),
             Some("inspect".into()),
@@ -2058,9 +2140,18 @@ pub fn probe_fast_mirror_status(
         } else {
             "Files are currently read-only"
         };
+        let what = if ssd_ok && hdd_ok {
+            format!(
+                "the {side_label} side is out of date and not in use. {rw_note}, but losing the other side will lose this folder. Rebuild the {side_label} side."
+            )
+        } else {
+            format!(
+                "the {side_label} side is missing. {rw_note}, but losing the remaining side will lose this folder. Replace the {side_label} side."
+            )
+        };
         (
             Some(format!(
-                "Fast mirror is degraded (0 failures tolerated): the {side_label} side is missing. {rw_note}, but losing the remaining side will lose this folder. Replace the {side_label} side."
+                "Fast mirror is degraded (0 failures tolerated): {what}"
             )),
             Some("replace-side".into()),
         )
@@ -2076,6 +2167,8 @@ pub fn probe_fast_mirror_status(
         degraded,
         rebuild,
         failures_tolerated,
+        rebuild_in_place: missing_side.is_some() && ssd_ok && hdd_ok,
+        keep_sides,
         missing_side,
         warning,
         next_action,
@@ -2118,13 +2211,36 @@ pub struct FastMirrorReplaceJob {
     pub phase: FastMirrorReplacePhase,
     #[serde(default)]
     pub decided: bool,
+    /// The side is rebuilt on its own disks, so the layout never shows
+    /// whether it finished. `decided` does.
+    #[serde(default)]
+    pub in_place: bool,
 }
 
-/// Inspect a FastMirror side read-only via `integritysetup open --readonly` + `mdadm --examine`.
+impl FastMirrorReplaceJob {
+    /// The rebuilt side is verified and recorded.
+    pub fn committed(&self, layout: &super::Layout) -> bool {
+        if self.in_place {
+            return self.decided;
+        }
+        let replacement: BTreeSet<String> = self.replacement_members.iter().cloned().collect();
+        layout.fast_mirrors.iter().any(|f| {
+            f.home_id == self.home_id
+                && if self.side == "ssd" {
+                    f.ssd_side == replacement
+                } else {
+                    f.hdd_side == replacement
+                }
+        })
+    }
+}
+
+/// Reads a side's md superblock without writing to it. The newest superblock
+/// can still be in the integrity journal, which this ignores: use it to
+/// identify the side, never to judge which side is current.
 fn examine_side_readonly(backing: &str, tmp_name: &str) -> Result<MdExamineInfo> {
     let map = format!("/dev/mapper/{tmp_name}");
-    let already = Path::new(&map).try_exists().unwrap_or(false);
-    if !already {
+    if !Path::new(&map).try_exists().unwrap_or(false) {
         super::linux::command(
             "integritysetup",
             &[
@@ -2137,12 +2253,135 @@ fn examine_side_readonly(backing: &str, tmp_name: &str) -> Result<MdExamineInfo>
             ],
         )?;
     }
-    let res =
-        super::linux::command("mdadm", &["--examine", &map]).and_then(|out| parse_md_examine(&out));
-    if !already {
-        let _ = super::linux::command("integritysetup", &["close", tmp_name]);
+    let info = examine_mapping(&map);
+    let _ = super::linux::command("integritysetup", &["close", tmp_name]);
+    info
+}
+
+fn examine_mapping(map: &str) -> Result<MdExamineInfo> {
+    super::linux::command("mdadm", &["--examine", map]).and_then(|out| parse_md_examine(&out))
+}
+
+fn open_side(backing: &str, name: &str) -> Result<()> {
+    if Path::new(&format!("/dev/mapper/{name}"))
+        .try_exists()
+        .unwrap_or(false)
+    {
+        return Ok(());
     }
-    res
+    super::linux::command(
+        "integritysetup",
+        &[
+            "open",
+            "--integrity-recalculate",
+            "--buffer-sectors",
+            "128",
+            backing,
+            name,
+        ],
+    )
+    .map(drop)
+}
+
+/// Opens a side, which replays its integrity journal, and reads its md
+/// superblock. Replay writes to the disk, so the side must first prove that
+/// it belongs to this mirror.
+fn examine_side_replayed(backing: &str, name: &str, md_uuid: &str) -> Result<MdExamineInfo> {
+    let map = format!("/dev/mapper/{name}");
+    if !Path::new(&map).try_exists().unwrap_or(false) {
+        let found = examine_side_readonly(backing, &format!("{name}-ro"))?;
+        require(
+            found.array_uuid == md_uuid,
+            &format!(
+                "FastMirror side belongs to another mirror (expected {md_uuid}, got {})",
+                found.array_uuid
+            ),
+        )?;
+        open_side(backing, name)?;
+    }
+    examine_mapping(&map)
+}
+
+/// A mirror that stayed offline with both sides connected, and what each
+/// side's superblock said. The owner decides which side to keep.
+#[derive(Clone, Debug)]
+struct Undecided {
+    ssd: Option<MdExamineInfo>,
+    hdd: Option<MdExamineInfo>,
+    /// The only side written since the two parted, when that was recorded,
+    /// and its disks.
+    writer: Option<(String, String)>,
+}
+
+static UNDECIDED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::BTreeMap<(String, String), Undecided>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn set_undecided(pool: &str, home_id: &str, found: Option<Undecided>) {
+    let mut map = UNDECIDED.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (pool.to_owned(), home_id.to_owned());
+    match found {
+        Some(found) => map.insert(key, found),
+        None => map.remove(&key),
+    };
+}
+
+fn undecided(pool: &str, home_id: &str) -> Option<Undecided> {
+    let map = UNDECIDED.lock().unwrap_or_else(|e| e.into_inner());
+    map.get(&(pool.to_owned(), home_id.to_owned())).cloned()
+}
+
+impl Undecided {
+    fn side(&self, side: &str) -> Option<&MdExamineInfo> {
+        if side == "ssd" { &self.ssd } else { &self.hdd }.as_ref()
+    }
+
+    /// A half-rebuilt copy is never complete, and a copy that missed the
+    /// writes of a recorded writer is never the newest.
+    fn can_keep(&self, side: &str) -> bool {
+        self.side(side).is_some_and(|info| !info.rebuilding)
+            && self
+                .writer
+                .as_ref()
+                .is_none_or(|(writer, _)| writer == side)
+    }
+
+    fn choices(&self) -> Vec<String> {
+        ["ssd", "hdd"]
+            .into_iter()
+            .filter(|side| self.can_keep(side))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn explain(&self) -> String {
+        if let Some((side, disks)) = &self.writer
+            && self.side(side).is_none()
+        {
+            return format!(
+                "Fast mirror is offline. Its newest files are on the {} copy ({disks}), which could not be read. Reconnect that disk, then restart the server. The other copy is out of date and stays untouched.",
+                side.to_uppercase()
+            );
+        }
+        let last = |side: &str| match self.side(side) {
+            Some(info) if info.rebuilding => "was still being rebuilt and is incomplete".into(),
+            Some(info) => format!("was last written {}", info.updated),
+            None => "could not be read".into(),
+        };
+        let what = match self.choices().as_slice() {
+            [] => "Reconnect its disks, then restart the server.".into(),
+            [only] => format!(
+                "Only the {} copy can be kept. The other one is erased and rebuilt from it.",
+                only.to_uppercase()
+            ),
+            _ => "Choose the copy to keep. The other one is erased and rebuilt from it.".to_owned(),
+        };
+        format!(
+            "Fast mirror is offline because its two copies do not match. The SSD copy {}, the HDD copy {} (server time). {what}",
+            last("ssd"),
+            last("hdd")
+        )
+    }
 }
 
 /// Shared live-degradation detector for 2-leg RAID1 mirrors (used by both Stage C FastMirror
@@ -2676,10 +2915,59 @@ pub(super) fn validate_cache_for_smb(
     Ok(())
 }
 
+/// The device below a side's integrity layer, when all of its disks are here.
+fn side_backing(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    side: &str,
+    members: &[super::Member],
+) -> Option<String> {
+    let guids = if side == "ssd" {
+        &fm.ssd_side
+    } else {
+        &fm.hdd_side
+    };
+    let lv_name = fast_mirror_lv_name(&fm.home_id);
+    let mut lvs = Vec::new();
+    for g in guids {
+        let m = members.iter().find(|m| &m.records_guid == g)?;
+        let path = format!("/dev/{}/{lv_name}", super::provision::vg(pool, m));
+        if !Path::new(&path).try_exists().unwrap_or(false) {
+            return None;
+        }
+        lvs.push(path);
+    }
+    if lvs.len() < 2 {
+        return lvs.pop();
+    }
+    let r0 = fast_mirror_side_md_path(pool, &fm.home_id, &side[..1]);
+    if !Path::new(&r0).try_exists().unwrap_or(false) {
+        let mut args = vec!["--assemble", "--run", &r0];
+        args.extend(lvs.iter().map(String::as_str));
+        super::linux::command("mdadm", &args).ok()?;
+    }
+    Some(r0)
+}
+
+/// Integrity mappings opened to compare the sides. Those that don't end up in
+/// the mirror are closed again.
+#[derive(Default)]
+struct OpenedSides(Vec<String>);
+
+impl Drop for OpenedSides {
+    fn drop(&mut self) {
+        for name in &self.0 {
+            let _ = super::linux::command("integritysetup", &["close", name]);
+        }
+    }
+}
+
 /// Assemble and mount a committed Stage C FastMirror home during pool activation/boot.
 /// Strictly enforces P-12 freshness & durable writer-epoch authority BEFORE writable assembly:
 /// - Never silently assembles a stale or returning fenced side.
 /// - Persists `FastMirrorAuthority` before degraded RW assembly to prevent alternating-side split-brain.
+///
+/// `keep` is the side the owner chose when the two can't be told apart.
 ///
 /// Returns `Ok(true)` if assembled degraded, `Ok(false)` if healthy.
 pub(super) fn assemble_fast_mirror_home(
@@ -2687,6 +2975,7 @@ pub(super) fn assemble_fast_mirror_home(
     fm: &FastMirrorRecord,
     members: &[super::Member],
     journal: &super::journal::Journal,
+    keep: Option<&str>,
 ) -> Result<bool> {
     let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
     if super::linux::mounted_rw_timeout(&mount_dir, &fm.fs_uuid, std::time::Duration::from_secs(3))
@@ -2726,35 +3015,8 @@ pub(super) fn assemble_fast_mirror_home(
         )?;
         return Ok(false);
     }
-    let lv_name = fast_mirror_lv_name(&fm.home_id);
-    let try_side = |side_guids: &BTreeSet<String>, side_tag: &str| -> Option<String> {
-        let mut lvs = Vec::new();
-        for g in side_guids {
-            if let Some(m) = members.iter().find(|m| &m.records_guid == g) {
-                let path = format!("/dev/{}/{lv_name}", super::provision::vg(pool, m));
-                if Path::new(&path).try_exists().unwrap_or(false) {
-                    lvs.push(path);
-                }
-            }
-        }
-        if lvs.len() != side_guids.len() || lvs.is_empty() {
-            return None;
-        }
-        if lvs.len() == 1 {
-            Some(lvs.remove(0))
-        } else {
-            let r0 = fast_mirror_side_md_path(pool, &fm.home_id, side_tag);
-            if !Path::new(&r0).try_exists().unwrap_or(false) {
-                let mut args = vec!["--assemble".into(), "--run".into(), r0.clone()];
-                args.extend(lvs);
-                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                super::linux::command("mdadm", &refs).ok()?;
-            }
-            Some(r0)
-        }
-    };
-    let ssd_backing = try_side(&fm.ssd_side, "s");
-    let hdd_backing = try_side(&fm.hdd_side, "h");
+    let ssd_backing = side_backing(pool, fm, "ssd", members);
+    let hdd_backing = side_backing(pool, fm, "hdd", members);
     require(
         ssd_backing.is_some() || hdd_backing.is_some(),
         "both FastMirror sides are missing; keeping offline",
@@ -2775,17 +3037,50 @@ pub(super) fn assemble_fast_mirror_home(
         authority = None;
     }
 
-    // Read-only P-12 inspection BEFORE opening RW or calling mdadm --assemble.
     let ssd_int = fast_mirror_integrity_name(pool, &fm.home_id, "ssd");
     let hdd_int = fast_mirror_integrity_name(pool, &fm.home_id, "hdd");
-    let ssd_info = match &ssd_backing {
-        Some(b) => Some(examine_side_readonly(b, &format!("{ssd_int}-ro"))?),
-        None => None,
+    // Compare the sides only after replaying their integrity journals: a power
+    // cut can leave the newest superblock of either side in its journal.
+    let wanted = |side: &str| {
+        keep.or(authority.as_ref().map(|a| a.authoritative_side.as_str()))
+            .is_none_or(|only| only == side)
     };
-    let hdd_info = match &hdd_backing {
-        Some(b) => Some(examine_side_readonly(b, &format!("{hdd_int}-ro"))?),
-        None => None,
+    let mut sides = OpenedSides::default();
+    let mut examine = |side: &str, backing: &Option<String>, name: &str| {
+        let backing = backing.as_ref()?;
+        let info = if wanted(side) {
+            sides.0.push(name.to_owned());
+            examine_side_replayed(backing, name, &fm.md_uuid)
+        } else {
+            examine_side_readonly(backing, &format!("{name}-ro"))
+        };
+        info.inspect_err(
+            |e| tracing::warn!(pool, home = %fm.home_id, side, %e, "FastMirror side not readable"),
+        )
+        .ok()
     };
+    let ssd_info = examine("ssd", &ssd_backing, &ssd_int);
+    let hdd_info = examine("hdd", &hdd_backing, &hdd_int);
+    let both = ssd_backing.is_some() && hdd_backing.is_some();
+    let found = both.then(|| Undecided {
+        ssd: ssd_info.clone(),
+        hdd: hdd_info.clone(),
+        writer: authority.as_ref().map(|auth| {
+            let side = auth.authoritative_side.clone();
+            let guids = if side == "ssd" {
+                &fm.ssd_side
+            } else {
+                &fm.hdd_side
+            };
+            let disks: Vec<String> = members
+                .iter()
+                .filter(|m| guids.contains(&m.records_guid))
+                .map(|m| format!("{} {}", m.disk.model, m.disk.serial))
+                .collect();
+            (side, disks.join(", "))
+        }),
+    });
+    set_undecided(pool, &fm.home_id, None);
 
     let active_guids: BTreeSet<&str> = members.iter().map(|m| m.records_guid.as_str()).collect();
     let ssd_retired = fm
@@ -2796,14 +3091,42 @@ pub(super) fn assemble_fast_mirror_home(
         .hdd_side
         .iter()
         .any(|g| !active_guids.contains(g.as_str()));
-    let verdict = evaluate_p12_authority(
-        ssd_info.as_ref(),
-        hdd_info.as_ref(),
-        &fm.md_uuid,
-        authority.as_ref(),
-        ssd_retired,
-        hdd_retired,
-    );
+    let unreadable = |side: &str| P12Verdict::Ambiguous {
+        reason: format!("the {side} side of the FastMirror could not be read"),
+    };
+    let verdict = match (keep, &authority) {
+        (Some(side), _) => {
+            let info = if side == "ssd" { &ssd_info } else { &hdd_info };
+            match info {
+                Some(_) => P12Verdict::DegradedSingleSide { side: side.into() },
+                None => unreadable(side),
+            }
+        }
+        // Without a recorded writer an unreadable side counts as unknown, not
+        // as missing: it may hold newer data.
+        (None, None) if both && ssd_info.is_none() => unreadable("ssd"),
+        (None, None) if both && hdd_info.is_none() => unreadable("hdd"),
+        _ => evaluate_p12_authority(
+            ssd_info.as_ref(),
+            hdd_info.as_ref(),
+            &fm.md_uuid,
+            authority.as_ref(),
+            ssd_retired,
+            hdd_retired,
+        ),
+    };
+    let verdict = match verdict {
+        P12Verdict::DegradedSingleSide { side }
+            if (if side == "ssd" { &ssd_info } else { &hdd_info })
+                .as_ref()
+                .is_some_and(|info| info.rebuilding) =>
+        {
+            P12Verdict::Ambiguous {
+                reason: format!("the {side} side of the FastMirror is only partly rebuilt"),
+            }
+        }
+        verdict => verdict,
+    };
     let (selected_sides, degraded) = match verdict {
         P12Verdict::HealthyMatch => (
             vec![(&ssd_backing, &ssd_int), (&hdd_backing, &hdd_int)],
@@ -2849,6 +3172,7 @@ pub(super) fn assemble_fast_mirror_home(
         P12Verdict::StaleSide { reason, .. }
         | P12Verdict::FencedPeer { reason, .. }
         | P12Verdict::Ambiguous { reason } => {
+            set_undecided(pool, &fm.home_id, found);
             return Err(invalid(reason));
         }
     };
@@ -2856,23 +3180,12 @@ pub(super) fn assemble_fast_mirror_home(
     let mut assembled_maps = Vec::new();
     for (backing_opt, name) in selected_sides {
         if let Some(backing) = backing_opt {
-            let map = format!("/dev/mapper/{name}");
-            if !Path::new(&map).try_exists().unwrap_or(false) {
-                super::linux::command(
-                    "integritysetup",
-                    &[
-                        "open",
-                        "--integrity-recalculate",
-                        "--buffer-sectors",
-                        "128",
-                        backing,
-                        name,
-                    ],
-                )?;
-            }
-            assembled_maps.push(map);
+            open_side(backing, name)?;
+            sides.0.retain(|n| n != name);
+            assembled_maps.push(format!("/dev/mapper/{name}"));
         }
     }
+    drop(sides);
     let md_path = fast_mirror_md_path(pool, &fm.home_id);
     if !Path::new(&md_path).try_exists().unwrap_or(false) {
         let mut args = vec![
@@ -2890,6 +3203,15 @@ pub(super) fn assemble_fast_mirror_home(
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| unavailable("unreadable FastMirror md device name"))?;
+    if !degraded {
+        let missing = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/degraded"))
+            .map_err(unavailable)?;
+        if missing.trim() != "0" {
+            super::linux::command("mdadm", &["--stop", &md_path])?;
+            set_undecided(pool, &fm.home_id, found);
+            return Err(invalid("md did not accept both sides of the FastMirror"));
+        }
+    }
     let wb = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/bitmap/backlog"))
         .map_err(unavailable)?;
     require(
@@ -3253,6 +3575,13 @@ pub(super) fn replace_fast_mirror_side(
         "FastMirror replacement requires at least 1 replacement disk",
     )?;
     verify_degraded_fast_mirror_for_replace(pool, fm, &job.side)?;
+    if undecided(pool, &fm.home_id).is_some() {
+        assemble_fast_mirror_home(pool, fm, members, journal, Some(other_side(&job.side)))?;
+        verify_degraded_fast_mirror_for_replace(pool, fm, &job.side)?;
+    }
+    if job.in_place {
+        return rebuild_side_in_place(pool, fm, job, members, journal, job_path);
+    }
 
     let md_path = fast_mirror_md_path(pool, &fm.home_id);
     let lv_name = fast_mirror_lv_name(&fm.home_id);
@@ -3355,6 +3684,31 @@ pub(super) fn replace_fast_mirror_side(
     Ok(())
 }
 
+/// Rebuilds a stale side where it is. Its superblock is removed first, so md
+/// copies everything instead of trusting any of the old content.
+fn rebuild_side_in_place(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    job: &mut FastMirrorReplaceJob,
+    members: &[super::Member],
+    journal: &super::journal::Journal,
+    job_path: &str,
+) -> Result<()> {
+    let backing = side_backing(pool, fm, &job.side, members)
+        .ok_or_else(|| invalid("the side to rebuild is not connected"))?;
+    let name = fast_mirror_integrity_name(pool, &fm.home_id, &job.side);
+    let map = format!("/dev/mapper/{name}");
+    open_side(&backing, &name)?;
+    super::linux::command("mdadm", &["--zero-superblock", "--force", &map])?;
+    job.phase = FastMirrorReplacePhase::Rebuilding;
+    journal.replace(job_path, &Some(&*job))?;
+    let md_path = fast_mirror_md_path(pool, &fm.home_id);
+    let add = build_fast_mirror_replace_args(&md_path, &map, job.side == "hdd", true)?;
+    let add: Vec<&str> = add.iter().map(String::as_str).collect();
+    super::linux::command("mdadm", &add)?;
+    super::failpoint("fast-mirror-replace-mid-rebuild")
+}
+
 pub(super) fn finish_fast_mirror_replace_rebuild(
     pool: &str,
     fm: &FastMirrorRecord,
@@ -3411,6 +3765,9 @@ pub fn teardown_aborted_fast_mirror_replace(
         .unwrap_or(false)
     {
         super::linux::command("integritysetup", &["close", &int_name])?;
+    }
+    if job.in_place {
+        return Ok(());
     }
     let side_tag = if job.side == "ssd" { "s" } else { "h" };
     let r0 = fast_mirror_side_md_path(pool, &job.home_id, side_tag);
@@ -5279,19 +5636,45 @@ mod tests {
             P12Verdict::HealthyMatch
         );
 
-        // 2. Event divergence (SSD advanced while HDD absent) -> StaleSide (never silent assemble!).
+        // 2. The SSD advanced while the HDD was absent -> only the SSD is used.
         let s2 = sample(50, "clean", "A.");
         let h2 = sample(42, "clean", "AA");
-        assert!(matches!(
+        assert_eq!(
             evaluate_p12_authority(Some(&s2), Some(&h2), uuid, None, false, false),
-            P12Verdict::StaleSide {
-                ref authoritative_side,
-                ref stale_side,
-                ..
-            } if authoritative_side == "ssd" && stale_side == "hdd"
-        ));
+            P12Verdict::DegradedSingleSide { side: "ssd".into() }
+        );
+        // Counts one apart with both partners listed: a cut between the two superblock writes.
+        let ahead = sample(43, "active", "AA");
+        assert_eq!(
+            evaluate_p12_authority(Some(&ahead), Some(&h1), uuid, None, false, false),
+            P12Verdict::HealthyMatch
+        );
+        // Both ran alone, or nothing explains the newer events -> neither is used.
+        for (ssd, hdd) in [
+            (&s2, sample(44, "clean", ".A")),
+            (&sample(50, "clean", "AA"), h2),
+        ] {
+            assert!(matches!(
+                evaluate_p12_authority(Some(ssd), Some(&hdd), uuid, None, false, false),
+                P12Verdict::StaleSide { .. }
+            ));
+        }
 
-        // 3. Returning fenced peer after degraded writer authority -> StaleSide even if events looked equal.
+        // A half-rebuilt copy is never offered, nor one that missed a recorded writer's writes.
+        let half = parse_md_examine(&format!(
+            "  Array UUID : {uuid}\n  Events : 42\n  Recovery Offset : 2048 sectors\n"
+        ))
+        .unwrap();
+        let found = |hdd: &MdExamineInfo, ssd, writer: Option<&str>| Undecided {
+            ssd,
+            hdd: Some(hdd.clone()),
+            writer: writer.map(|side| (side.into(), "disk".into())),
+        };
+        assert_eq!(found(&h1, Some(s1.clone()), None).choices(), ["ssd", "hdd"]);
+        assert_eq!(found(&half, Some(s1.clone()), None).choices(), ["ssd"]);
+        assert!(found(&h1, None, Some("ssd")).choices().is_empty());
+
+        // 3. A returning fenced peer stays out even if events look equal: only the recorded writer is used.
         let auth = FastMirrorAuthority {
             authoritative_side: "hdd".into(),
             fenced_peer_members: vec!["ssd-1".into()],
@@ -5299,14 +5682,10 @@ mod tests {
             md_uuid: String::new(),
             authoritative_members: vec![],
         };
-        assert!(matches!(
+        assert_eq!(
             evaluate_p12_authority(Some(&s1), Some(&h1), uuid, Some(&auth), false, false),
-            P12Verdict::StaleSide {
-                ref authoritative_side,
-                ref stale_side,
-                ..
-            } if authoritative_side == "hdd" && stale_side == "ssd"
-        ));
+            P12Verdict::DegradedSingleSide { side: "hdd".into() }
+        );
 
         // 4. Alternating-side split-brain: only the fenced SSD side is present -> FencedPeer refused!
         assert!(matches!(
@@ -5487,6 +5866,7 @@ mod tests {
             base_generation: 7,
             phase: FastMirrorReplacePhase::Rebuilding,
             decided: false,
+            in_place: false,
         };
         let encoded = serde_json::to_string(&job).unwrap();
         let decoded: FastMirrorReplaceJob = serde_json::from_str(&encoded).unwrap();
@@ -5620,6 +6000,8 @@ mod tests {
             state: "clean".into(),
             array_state: "AA".into(),
             device_role: "Active device 0".into(),
+            updated: String::new(),
+            rebuilding: false,
         };
         let ex_degraded_dot_a = MdExamineInfo {
             array_uuid: array_uuid.into(),
@@ -5627,6 +6009,8 @@ mod tests {
             state: "clean".into(),
             array_state: ".A".into(),
             device_role: "Active device 1".into(),
+            updated: String::new(),
+            rebuilding: false,
         };
         let empty_retired = BTreeSet::new();
         let retired_a = BTreeSet::from([ssd_a.to_owned()]);
@@ -5647,6 +6031,8 @@ mod tests {
             state: "clean".into(),
             array_state: ".A".into(),
             device_role: "Active device 0".into(),
+            updated: String::new(),
+            rebuilding: false,
         };
         let ex_faulty_role = MdExamineInfo {
             array_uuid: array_uuid.into(),
@@ -5654,6 +6040,8 @@ mod tests {
             state: "clean".into(),
             array_state: ".A".into(),
             device_role: "faulty".into(),
+            updated: String::new(),
+            rebuilding: false,
         };
         assert!(
             validate_cache_mirror_survivor(&ca, ssd_a, &ex_failed_self_slot0, None, &retired_b)

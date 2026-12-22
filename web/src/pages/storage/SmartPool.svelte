@@ -644,24 +644,42 @@
       if (seq === request) message = t("ui-smart-pool-the-current-pool-could-not-be-verified");
     }
   }
-  async function replaceFastMirrorSide(fm: { homeId: string; missingSide?: string | null }) {
-    if (!fm.missingSide || (fm.missingSide !== "ssd" && fm.missingSide !== "hdd")) return;
-    const wantMedia = fm.missingSide;
-    const candidate = diskInfos.find((d) => d.media === wantMedia);
-    if (!candidate) {
-      poolNotice = t("ui-smart-pool-no-replacement-arg1-disk-is-available-in", {arg1: String(wantMedia.toUpperCase()), arg2: String(name)});
+  type MirrorSide = "ssd" | "hdd";
+  type Mirror = { homeId: string; rebuildInPlace?: boolean };
+  let mirrorRebuild = $state<{ fm: Mirror; side: MirrorSide }>();
+  let mirrorOpen = $state(false);
+  function startMirrorRebuild(fm: Mirror, side: MirrorSide) {
+    if (!fm.rebuildInPlace) {
+      void replaceFastMirrorSide(fm, side);
       return;
     }
+    mirrorRebuild = { fm, side };
+    mirrorOpen = true;
+  }
+  async function replaceFastMirrorSide(fm: Mirror, side: MirrorSide) {
+    const mirror = i?.fastMirrors?.find((m) => m.homeId === fm.homeId);
+    const own = (side === "ssd" ? mirror?.ssdSide : mirror?.hddSide) ?? [];
+    const used = [...own, ...((side === "ssd" ? mirror?.hddSide : mirror?.ssdSide) ?? [])];
+    const spare = diskInfos.find((d) => d.media === side && !used.includes(d.memberGuid));
+    const members = fm.rebuildInPlace ? own : spare ? [spare.memberGuid] : [];
+    if (!members.length) {
+      poolNotice = t("ui-smart-pool-no-replacement-arg1-disk-is-available-in", {arg1: side.toUpperCase(), arg2: String(name)});
+      return;
+    }
+    layoutSubmitting = true;
     try {
       await runReviewedOp("smart-fast-mirror-replace", {
         pool: pool.pool,
         homeId: fm.homeId,
-        side: fm.missingSide,
-        replacementMembers: [candidate.memberGuid],
+        side,
+        replacementMembers: members,
       });
-      poolNotice = t("ui-smart-pool-rebuilt-fast-mirror-arg1-side-on-arg2", {arg1: String(fm.missingSide.toUpperCase()), arg2: String(candidate.model)});
+      const models = diskInfos.filter((d) => members.includes(d.memberGuid)).map((d) => d.model);
+      poolNotice = t("ui-smart-pool-rebuilt-fast-mirror-arg1-side-on-arg2", {arg1: side.toUpperCase(), arg2: models.join(", ")});
     } catch (e) {
       poolNotice = e instanceof Error ? e.message : String(e);
+    } finally {
+      layoutSubmitting = false;
     }
   }
   const cacheDisks = $derived(new Set(i?.cacheAttachments?.flatMap((a) => a.cacheMembers)));
@@ -846,9 +864,16 @@
           {#if fm.warning}<span>{fm.warning}</span>{/if}
         </div>
         {#if fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
-          <Button size="md" disabled={layoutSubmitting} onclick={() => replaceFastMirrorSide(fm)}>
-            {t("ui-smart-pool-replace")} {fm.missingSide.toUpperCase()} {t("ui-smart-pool-side")}
+          {@const side = fm.missingSide}
+          <Button size="md" disabled={layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
+            {t(fm.rebuildInPlace ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}
           </Button>
+        {:else if fm.nextAction === "choose-copy"}
+          {#each fm.keepSides ?? [] as keep (keep)}
+            <Button size="md" disabled={layoutSubmitting} onclick={() => startMirrorRebuild({ ...fm, rebuildInPlace: true }, keep === "ssd" ? "hdd" : "ssd")}>
+              {t("smart-mirror-keep", { side: keep.toUpperCase() })}
+            </Button>
+          {/each}
         {/if}
       </div>
     {/each}
@@ -1271,6 +1296,25 @@
 {/if}
 
 <Dialog
+  bind:open={mirrorOpen}
+  title={t("smart-mirror-confirm", { side: (mirrorRebuild?.side ?? "").toUpperCase() })}
+>
+  <p>{t("smart-mirror-confirm-body", {
+    side: (mirrorRebuild?.side ?? "").toUpperCase(),
+    keep: mirrorRebuild?.side === "ssd" ? "HDD" : "SSD",
+  })}</p>
+  {#snippet actions()}
+    <Button autofocus onclick={() => (mirrorOpen = false)}>{t("cancel")}</Button>
+    <Button
+      variant="destructive"
+      onclick={() => {
+        mirrorOpen = false;
+        if (mirrorRebuild) void replaceFastMirrorSide(mirrorRebuild.fm, mirrorRebuild.side);
+      }}
+    >{t("smart-mirror-confirm-action")}</Button>
+  {/snippet}
+</Dialog>
+<Dialog
   bind:open
   wide
   title={(panel === "folder" ? folder?.name : panel === "changeLayout" && folder ? t("ui-smart-pool-change-layout-arg1", {arg1: String(folder.name)}) : titles[panel] ?? "") + (panel ? " · " : "") + name}
@@ -1329,9 +1373,16 @@
           {#if fm.warning}<div>{fm.warning}</div>{/if}
         </div>
         {#if fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
-          <button class="recovery" disabled={layoutSubmitting} onclick={() => replaceFastMirrorSide(fm)}>
-            {t("ui-smart-pool-replace")} {fm.missingSide.toUpperCase()} {t("ui-smart-pool-side")}
+          {@const side = fm.missingSide}
+          <button class="recovery" disabled={layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
+            {t(fm.rebuildInPlace ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}
           </button>
+        {:else if fm.nextAction === "choose-copy"}
+          {#each fm.keepSides ?? [] as keep (keep)}
+            <button class="recovery" disabled={layoutSubmitting} onclick={() => startMirrorRebuild({ ...fm, rebuildInPlace: true }, keep === "ssd" ? "hdd" : "ssd")}>
+              {t("smart-mirror-keep", { side: keep.toUpperCase() })}
+            </button>
+          {/each}
         {/if}
       </div>
     {/each}

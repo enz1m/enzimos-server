@@ -89,6 +89,8 @@ export type FastMirrorStatus = {
   rebuildHistory?: RebuildSample[];
   failuresTolerated: number;
   missingSide?: string | null;
+  rebuildInPlace?: boolean;
+  keepSides?: ("ssd" | "hdd")[];
   warning?: string | null;
   nextAction?: string | null;
 };
@@ -115,7 +117,7 @@ type Inventory = {
   folders: Folder[];
   usedBytes?: number | null;
   scrubVerified: boolean;
-  fastMirrors?: { fsUuid: string; homeId: string }[];
+  fastMirrors?: { fsUuid: string; homeId: string; ssdSide?: string[]; hddSide?: string[] }[];
   writersActive?: boolean;
   paritySets?: ParitySetRecord[];
   activeExpandJob?: ActiveExpandJob | null;

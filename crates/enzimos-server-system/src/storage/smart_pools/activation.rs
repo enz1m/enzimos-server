@@ -1350,32 +1350,20 @@ impl Store {
                 && let Some(fmrjob) = self
                     .journal
                     .single::<Option<super::ssd_tier::FastMirrorReplaceJob>>(&fmrjob_path)?
+                && fmrjob.committed(&layout)
             {
-                let rep_set: std::collections::BTreeSet<String> =
-                    fmrjob.replacement_members.iter().cloned().collect();
-                let committed = layout.fast_mirrors.iter().any(|f| {
-                    f.home_id == fmrjob.home_id
-                        && if fmrjob.side == "ssd" {
-                            f.ssd_side == rep_set
-                        } else {
-                            f.hdd_side == rep_set
-                        }
-                });
-                if committed {
-                    let auth_path =
-                        super::ssd_tier::fast_mirror_authority_path(pool, &fmrjob.home_id);
-                    tracing::info!(
-                        pool,
-                        home = %fmrjob.home_id,
-                        side = %fmrjob.side,
-                        "retiring authority & rolling forward committed FastMirrorReplaceJob before assembly"
-                    );
-                    self.journal
-                        .replace(&auth_path, &None::<super::ssd_tier::FastMirrorAuthority>)?;
-                    super::ssd_tier::clear_fast_mirror_authority_latch(pool, &fmrjob.home_id);
-                    self.journal
-                        .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
-                }
+                let auth_path = super::ssd_tier::fast_mirror_authority_path(pool, &fmrjob.home_id);
+                tracing::info!(
+                    pool,
+                    home = %fmrjob.home_id,
+                    side = %fmrjob.side,
+                    "retiring authority & rolling forward committed FastMirrorReplaceJob before assembly"
+                );
+                self.journal
+                    .replace(&auth_path, &None::<super::ssd_tier::FastMirrorAuthority>)?;
+                super::ssd_tier::clear_fast_mirror_authority_latch(pool, &fmrjob.home_id);
+                self.journal
+                    .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
             }
             // M-C1a: assemble committed FastMirror sets (healthy OR degraded) with strict P-12
             // authority & ledger-charge verification, then resume/clean any uncommitted replace job.
@@ -1398,6 +1386,7 @@ impl Store {
                     fm,
                     &layout.members,
                     &self.journal,
+                    None,
                 ) {
                     Ok(true) => {
                         tracing::warn!(
@@ -1413,7 +1402,7 @@ impl Store {
                 }
             }
             if self.journal.exists(&fmrjob_path)?
-                && let Some(fmrjob) = self
+                && let Some(mut fmrjob) = self
                     .journal
                     .single::<Option<super::ssd_tier::FastMirrorReplaceJob>>(&fmrjob_path)?
             {
@@ -1477,6 +1466,10 @@ impl Store {
                                         "skipping resumed FastMirrorReplaceJob commit: cutover verification failed; preserving job and authority"
                                     );
                                 } else {
+                                    if fmrjob.in_place {
+                                        fmrjob.decided = true;
+                                        self.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
+                                    }
                                     let mut next = layout.clone();
                                     if let Some(target_fm) = next
                                         .fast_mirrors

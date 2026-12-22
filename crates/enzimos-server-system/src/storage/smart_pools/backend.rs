@@ -888,6 +888,7 @@ impl Operation {
                     ),
                 )?;
             }
+            super::ssd_tier::rebuilds_in_place(fm, side, &rep)?;
             super::ssd_tier::verify_degraded_fast_mirror_for_replace(id, fm, side)?;
         } else if self.kind == "smart-cache-replace" {
             s.check_pool_admitted(id)?;
@@ -3174,6 +3175,7 @@ impl Operation {
                     base_generation: base.generation,
                     phase: super::ssd_tier::FastMirrorReplacePhase::Allocating,
                     decided: false,
+                    in_place: super::ssd_tier::rebuilds_in_place(&fm, &side, &rep)?,
                 };
                 s.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
                 pending_guard.arm(id);
@@ -3239,6 +3241,10 @@ impl Operation {
                     .ok_or_else(|| invalid("FastMirror disappeared before cutover"))?;
                 let verified_auth =
                     super::ssd_tier::verify_fast_mirror_cutover(id, &live_fm, &fmrjob, &s.journal)?;
+                if fmrjob.in_place {
+                    fmrjob.decided = true;
+                    s.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
+                }
                 let mut next = layout.clone();
                 if let Some(target_fm) = next.fast_mirrors.iter_mut().find(|f| f.home_id == home_id)
                 {
