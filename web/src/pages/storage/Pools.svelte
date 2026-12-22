@@ -217,7 +217,9 @@
       if (seq !== revision) return false;
       burnIns = allBurns;
       if (fresh) latest = fresh;
-      smart = data;
+      smart = data.activity && data.pools.length === 0 && smart?.pools.length
+        ? { ...data, pools: smart.pools }
+        : data;
       unavailable = false;
       if (data.activity) live = t("ui-pools-storage-change-in-progress");
       if (!data.activity) {
@@ -268,7 +270,6 @@
       return !data.activity;
     } catch {
       if (seq === revision) {
-        smart = null;
         unavailable = true;
       }
       return false;
@@ -316,8 +317,42 @@
             : t("pools-none-no-disks"),
   );
 
+  const SMART_ACTIVITY_LABELS: Record<string, string> = {
+    "preparing-disks": "Preparing disks…",
+    "checking-disks": "Checking disks…",
+    "smart-pool-create": "Creating Smart Pool…",
+    "smart-pool-area-create": "Setting up protection type…",
+    "smart-folder-create": "Creating folder…",
+    "smart-folder-delete": "Deleting folder…",
+    "smart-pool-disk-add": "Adding disk to pool…",
+    "smart-pool-disk-replace": "Replacing disk…",
+    "smart-pool-disk-remove": "Removing disk…",
+    "smart-pool-disk-rejoin": "Rejoining disk…",
+    "smart-pool-grow": "Growing storage area…",
+    "smart-pool-destroy": "Deleting Smart Pool…",
+    "smart-pool-adjudicate": "Resuming pool access…",
+    "smart-pool-import": "Importing Smart Pool…",
+  };
+  function activityText(raw: string | null | undefined): string {
+    if (!raw) return "";
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    if (SMART_ACTIVITY_LABELS[trimmed]) return SMART_ACTIVITY_LABELS[trimmed];
+    const key = `step-${trimmed}`;
+    const translated = t(key);
+    if (translated !== key) return translated;
+    if (/^[a-z0-9]+(-[a-z0-9]+)+$/.test(trimmed)) {
+      const words = trimmed.replace(/^smart-pool-/, "").replace(/^smart-/, "").replace(/-/g, " ");
+      return `${words.charAt(0).toUpperCase()}${words.slice(1)}…`;
+    }
+    return trimmed;
+  }
+
   // Filtered pools & disks.
   const totalPools = $derived(items.length + storage.pools.length);
+  const poolsConfirmedEmpty = $derived(
+    totalPools === 0 && smart !== null && !unavailable && !pending && !smart.activity,
+  );
   const poolAttentionCount = $derived(
     items.filter((p) => smartNeedsAttention(p)).length +
       storage.pools.filter((p) => classicNeedsAttention(p)).length,
@@ -899,7 +934,15 @@
       {#if tab === "pools"}
         {#if filteredSmart.length === 0 && filteredClassic.length === 0}
           <div class="no-matches">
-            {totalPools === 0 ? t("pools-none") : "No matching pools."}
+            {totalPools > 0
+              ? "No matching pools."
+              : poolsConfirmedEmpty
+                ? t("pools-none")
+                : pending || smart?.activity
+                  ? (activityText(smart?.activity?.progress) || t("ui-pools-storage-change-in-progress"))
+                  : unavailable
+                    ? t("ui-pools-smart-pools-couldn-t-be-checked")
+                    : t("loading")}
           </div>
         {/if}
 
@@ -1105,7 +1148,7 @@
         <Icon name="clock" size={16} />
         <div class="callout-body">
           <strong>{smart?.activity ? t("ui-pools-change-in-progress") : t("ui-pools-checking-whether-the-change-started")}</strong>
-          <span>{smart?.activity?.progress || t("ui-pools-waiting-for-a-verified-result-do") + " " + pending}</span>
+          <span>{activityText(smart?.activity?.progress) || t("ui-pools-waiting-for-a-verified-result-do") + (pending ? " " + pending : "")}</span>
         </div>
       </div>
     {:else if terminal}
@@ -1579,11 +1622,29 @@
       {/if}
     {:else}
       <div class="empty-state">
-        <Icon name="database" size={28} />
-        <h2>{t("pools-none")}</h2>
-        <p class="muted">{noPoolsHint}</p>
-        {#if empty.length > 0 || enabled}
+        <Icon name={poolsConfirmedEmpty ? "database" : unavailable ? "triangle-alert" : "clock"} size={28} />
+        <h2>
+          {poolsConfirmedEmpty
+            ? t("pools-none")
+            : pending || smart?.activity
+              ? t("ui-pools-change-in-progress")
+              : unavailable
+                ? t("ui-pools-smart-pools-couldn-t-be-checked")
+                : t("loading")}
+        </h2>
+        <p class="muted">
+          {poolsConfirmedEmpty
+            ? noPoolsHint
+            : pending || smart?.activity
+              ? (activityText(smart?.activity?.progress) || t("ui-pools-storage-change-in-progress"))
+              : unavailable
+                ? t("ui-pools-check-the-storage-service-and-disk")
+                : t("ui-pools-checking-burn-in-status")}
+        </p>
+        {#if poolsConfirmedEmpty && (empty.length > 0 || enabled)}
           <Button variant="primary" size="lg" icon="plus" onclick={() => triggerNewPool()}>{t("pools-new")}</Button>
+        {:else if unavailable}
+          <Button size="md" onclick={() => refresh(true)}>{t("ui-pools-retry")}</Button>
         {/if}
       </div>
     {/if}
