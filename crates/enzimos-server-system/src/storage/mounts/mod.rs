@@ -230,7 +230,9 @@ impl Profile {
         if fs::canonicalize(&path)? != Path::new(&path) || fs::read_dir(&path)?.next().is_some() {
             return Err("Unsafe or nonempty mount path".into());
         }
+        seal(&path, false);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000))?;
+        seal(&path, true);
         self.boot = boot();
         if self.boot.is_empty() {
             return Err("Boot identity unavailable".into());
@@ -367,6 +369,29 @@ pub(crate) fn destination(state: &StateFiles, name: &str) -> Result<Option<File>
     Ok(Some(file))
 }
 
+/// The mounted disk or network folder `name`, and whether it is read-only.
+pub(crate) fn mounted(state: &StateFiles, name: &str) -> Option<(String, bool)> {
+    load(state)
+        .ok()?
+        .into_iter()
+        .find(|p| p.name == name && !p.withdrawn && p.owns())
+        .map(|p| (p.path(), !p.write))
+}
+/// Names of everything mounted now.
+pub(crate) fn mounted_names(state: &StateFiles) -> Vec<String> {
+    load(state)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| !p.withdrawn && p.owns())
+        .map(|p| p.name)
+        .collect()
+}
+/// Containers running as root ignore permissions, so an unmounted folder is
+/// also immutable. Without that they would fill the system disk.
+fn seal(path: &str, on: bool) {
+    let _ = try_run("chattr", &[if on { "+i" } else { "-i" }, path]);
+}
+
 fn update_exports(state: &StateFiles) -> Result<()> {
     shares::apply(state).map_err(|e| e.1.into())
 }
@@ -465,6 +490,7 @@ fn change(state: &StateFiles, raw: &str) -> Result<Value> {
         }
         list.remove(i);
         save(state, &list)?;
+        seal(&p.path(), false);
         let _ = fs::remove_dir(p.path());
         return Ok(json!({}));
     }
@@ -642,6 +668,8 @@ mod tests {
                 .any(|s| s == p.password.as_bytes())
         );
         assert_eq!(load(&state).unwrap()[0].password, p.password);
+        // Saved but not mounted: apps must not get the empty folder.
+        assert!(mounted(&state, &p.name).is_none() && mounted_names(&state).is_empty());
         assert!(!p.view().to_string().contains(&p.password));
         assert!(p.view().get("username").is_none());
         assert_eq!(

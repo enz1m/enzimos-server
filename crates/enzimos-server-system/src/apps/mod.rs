@@ -541,25 +541,6 @@ fn resolve_vpn_container(apps: &Apps, vpn_app: &str) -> Result<String, Refusal> 
     Ok(format!("{}-{}-1", runtime::project(vpn_app), vpn.service))
 }
 
-fn list_external_mounts() -> Vec<String> {
-    const MOUNTS_ROOT: &str = "/srv/enzimos-mounts";
-    let mut out = Vec::new();
-    for entry in std::fs::read_dir(MOUNTS_ROOT)
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        if entry.path().is_dir() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.starts_with('.') {
-                out.push(name);
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
 fn parse_advanced(params: &Value) -> Result<AdvancedConfig, Refusal> {
     let mut adv: AdvancedConfig = if params.get("advanced").is_some_and(|v| !v.is_null()) {
         serde_json::from_value(params["advanced"].clone())
@@ -747,25 +728,12 @@ fn resolve_extra_mounts(
                 }
             }
             MountSourceKind::External => {
-                let root = Path::new("/srv/enzimos-mounts");
-                let root_fd = crate::safe_fs::open_dir(root).map_err(|_| {
+                crate::storage::mounts::mounted(&apps.storage, &m.source).ok_or_else(|| {
                     Refusal(
                         "not-found",
                         format!("external mount '{}' is not mounted", m.source),
                     )
-                })?;
-                let _ = crate::safe_fs::open_dir_beneath(&root_fd, Path::new(&m.source)).map_err(
-                    |_| {
-                        Refusal(
-                            "policy",
-                            format!(
-                                "external mount '{}' is not a valid mounted directory",
-                                m.source
-                            ),
-                        )
-                    },
-                )?;
-                (root.join(&m.source).to_string_lossy().into_owned(), false)
+                })?
             }
         };
         if base_ro && !m.read_only {
@@ -1126,7 +1094,7 @@ impl Query for DetailsQuery {
                     .collect(),
             ),
             vpn_apps: Some(available_vpn_apps(&self.0)),
-            external_mounts: Some(list_external_mounts()),
+            external_mounts: Some(crate::storage::mounts::mounted_names(&self.0.storage)),
             template_mounts: Some(
                 app.web
                     .as_ref()
