@@ -446,11 +446,7 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
     }
     state.update_durable(|s| {
         if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool_name) {
-            for id in p.disks.iter_mut() {
-                if *id == old_id {
-                    *id = new.id.clone();
-                }
-            }
+            replace_member_id(&mut p.disks, &old_id, &new.id);
         }
         Ok(())
     })?;
@@ -726,6 +722,16 @@ fn share_rebuilt(mount: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+fn replace_member_id(disks: &mut Vec<String>, old_id: &str, new_id: &str) {
+    for id in disks.iter_mut() {
+        if id == old_id {
+            *id = new_id.to_owned();
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    disks.retain(|id| seen.insert(id.clone()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -918,5 +924,12 @@ errors: No known data errors
             needed_size(&mirror_pool, "m2", Some(&m_inv[1]), &m_inv, 512),
             4_000_000_000_000
         );
+    }
+
+    #[test]
+    fn replace_member_id_deduplicates_when_new_disk_was_already_recorded() {
+        let mut disks = vec!["keep".into(), "old".into(), "new".into()];
+        replace_member_id(&mut disks, "old", "new");
+        assert_eq!(disks, vec!["keep", "new"]);
     }
 }

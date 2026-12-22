@@ -842,6 +842,9 @@ pub fn reconcile_members(state: &StateFiles) {
     let disks = inventory::passive();
     let mut found: Vec<(String, String)> = Vec::new();
     for pool in &durable.pools {
+        if super::health::pool_busy(&pool.name) {
+            continue;
+        }
         for name in live_names(pool) {
             if let Some(d) = disks.iter().find(|d| d.name == name)
                 && !pool.disks.contains(&d.id)

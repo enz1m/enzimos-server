@@ -711,13 +711,12 @@
   const classicSegments = $derived(selectedClassic ? classicCapacitySegments(selectedClassic) : []);
   const classicMemberDisks = $derived.by(() => {
     if (!selectedClassic) return [];
-    return selectedClassic.disks
-      .map((id) => ({ id, disk: member(id) ?? null, replaceable: selectedClassic.replaceable.includes(id) }))
-      .concat(
-        selectedClassic.replaceable
-          .filter((id) => !selectedClassic.disks.includes(id))
-          .map((id) => ({ id, disk: member(id) ?? null, replaceable: true })),
-      );
+    const ids = [...new Set([...selectedClassic.disks, ...selectedClassic.replaceable])];
+    return ids.map((id) => ({
+      id,
+      disk: member(id) ?? null,
+      replaceable: selectedClassic.replaceable.includes(id),
+    }));
   });
   const selectedMember = $derived(
     classicMemberDisks.find((m) => m.id === selectedMemberId) ?? classicMemberDisks[0] ?? null,
@@ -1243,7 +1242,7 @@
           </div>
         {/if}
 
-        {#each pool.replaceable as id (id)}
+        {#each [...new Set(pool.replaceable)] as id, i (`${id}-${i}`)}
           <div class="callout danger">
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
@@ -1316,7 +1315,7 @@
               <span class="kicker-meta">{t("pools-select-drive-smart")}</span>
             </div>
             <div class="disk-strip">
-              {#each classicMemberDisks as entry (entry.id)}
+              {#each classicMemberDisks as entry, i (`${entry.id}-${i}`)}
                 {@const d = entry.disk}
                 {@const bay = formatDiskSlot(d?.disk)}
                 {@const isSel = selectedMember?.id === entry.id}
@@ -1433,7 +1432,7 @@
             {/if}
           </div>
           <div class="rows-flush">
-            {#each classicMemberDisks as entry (entry.id)}
+            {#each classicMemberDisks as entry, i (`${entry.id}-${i}`)}
               {@const d = entry.disk}
               <Row
                 icon="hard-drive"

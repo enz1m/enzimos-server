@@ -846,7 +846,14 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                 size_bytes,
                 used_bytes,
                 path,
-                disks: pool.disks.clone(),
+                disks: {
+                    let mut seen = std::collections::HashSet::new();
+                    pool.disks
+                        .iter()
+                        .filter(|id| seen.insert((*id).clone()))
+                        .cloned()
+                        .collect()
+                },
                 datasets,
                 parity: pool.array.as_ref().map(super::array::parity_status),
                 checks: Vec::new(),
