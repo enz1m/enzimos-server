@@ -64,6 +64,48 @@ pub(super) fn estimate(pool: &str, layout: &Layout, a: &Area) -> Result<u64> {
 pub(super) fn transfer_budget(pool: &str, layout: &Layout, a: &Area) -> Result<u64> {
     budget(pool, layout, a, true)
 }
+pub(super) fn allocation(fs_uuid: &str, key: &str) -> Result<u64> {
+    std::fs::read_to_string(format!("/sys/fs/btrfs/{fs_uuid}/allocation/{key}"))
+        .map_err(unavailable)?
+        .trim()
+        .parse()
+        .map_err(invalid)
+}
+/// Bytes left in the chunks already allocated to `kind`. The counters change
+/// between reads while files are written, and metadata reservations may exceed
+/// the allocated chunks, so charges above the total mean nothing is left.
+pub(super) fn chunk_headroom(fs_uuid: &str, kind: &str) -> Result<u64> {
+    headroom(|key| allocation(fs_uuid, &format!("{kind}/{key}")))
+}
+fn headroom(read: impl Fn(&str) -> Result<u64>) -> Result<u64> {
+    let mut left = read("total_bytes")?;
+    for key in [
+        "bytes_used",
+        "bytes_reserved",
+        "bytes_may_use",
+        "bytes_pinned",
+        "bytes_readonly",
+    ] {
+        left = left.saturating_sub(read(key)?);
+    }
+    Ok(left)
+}
+#[test]
+fn reservations_above_the_allocated_chunks_leave_no_headroom() {
+    let sample = |may_use: u64| {
+        headroom(move |key| {
+            Ok(match key {
+                "total_bytes" => 1024,
+                "bytes_used" => 600,
+                "bytes_may_use" => may_use,
+                _ => 0,
+            })
+        })
+        .unwrap()
+    };
+    assert_eq!(sample(100), 324);
+    assert_eq!(sample(900), 0);
+}
 pub(super) fn measure(
     pool: &str,
     layout: &Layout,
@@ -78,28 +120,6 @@ pub(super) fn measure(
         require(lv == size, "resize pending")?;
         device_bytes.insert(id, size);
     }
-    let read = |key: &str| -> Result<u64> {
-        std::fs::read_to_string(format!("/sys/fs/btrfs/{}/allocation/{key}", a.fs_uuid))
-            .map_err(unavailable)?
-            .trim()
-            .parse()
-            .map_err(invalid)
-    };
-    let free = |kind: &str| -> Result<u64> {
-        let mut left = read(&format!("{kind}/total_bytes"))?;
-        for key in [
-            "bytes_used",
-            "bytes_reserved",
-            "bytes_may_use",
-            "bytes_pinned",
-            "bytes_readonly",
-        ] {
-            left = left
-                .checked_sub(read(&format!("{kind}/{key}"))?)
-                .ok_or_else(|| invalid("inconsistent free space"))?;
-        }
-        Ok(left)
-    };
     let out = command("stat", &["-f", "-c", "%a %S", &path])?;
     let (blocks, size) = out
         .trim()
@@ -112,9 +132,9 @@ pub(super) fn measure(
         .ok_or_else(|| invalid("statfs overflow"))?;
     let space = health::SyncedSpace {
         device_bytes,
-        free_data: free("data")?,
-        free_metadata: free("metadata")?,
-        global_reserve: read("global_rsv_size")?,
+        free_data: chunk_headroom(&a.fs_uuid, "data")?,
+        free_metadata: chunk_headroom(&a.fs_uuid, "metadata")?,
+        global_reserve: allocation(&a.fs_uuid, "global_rsv_size")?,
         statfs_available,
     };
     Ok((space, v))

@@ -249,16 +249,35 @@ fn validate(store: &Store, home: &Home, cohort: &Cohort) -> Result<()> {
     store.check_loss(&home.pool)?;
     let layout = cohort.validate(store)?;
     require(
-        writers::budget::assess(
-            &home.pool,
-            &layout,
-            &home.area,
-            RESERVE,
-            0,
-            &BTreeMap::new(),
-        )? == writers::Capacity::Ready,
+        headroom(home, &layout, 0)? == writers::Capacity::Ready,
         "insufficient workload headroom",
     )
+}
+
+fn headroom(home: &Home, layout: &Layout, preferred: u64) -> Result<writers::Capacity> {
+    writers::budget::assess(
+        &home.pool,
+        layout,
+        &home.area,
+        RESERVE,
+        preferred,
+        &BTreeMap::new(),
+    )
+}
+
+/// Extend the home ahead of its applications. They write without asking, so
+/// keep the same distance from a full volume as SMB writers do.
+fn keep_ahead(store: &mut Store, home: &Home, cohort: &Cohort) -> Result<()> {
+    store.check_loss(&home.pool)?;
+    let layout = cohort.validate(store)?;
+    let target = writers::budget::Load::default().target()?;
+    // Holding Store means no SMB write is in flight, so nothing is held.
+    if let writers::Capacity::Grow(delta) = headroom(home, &layout, target)?
+        && let Err(e) = cohort.extend(store, &layout, delta, &BTreeMap::new())
+    {
+        tracing::warn!(name=%home.name, %e, "home not extended, trying again");
+    }
+    validate(store, home, cohort)
 }
 
 /// Docker and QEMU do not send SMB permits. Recheck their backing devices,
@@ -290,7 +309,7 @@ pub fn watch(mount: super::IntentMount) {
     }
     // Avoid racing a maintenance transaction. Its own admission gate handles
     // withdrawal, and the loss watcher runs independently of the Store lock.
-    let Ok(store) = Store::open(mount) else {
+    let Ok(mut store) = Store::open(mount) else {
         return;
     };
     for home in active() {
@@ -298,7 +317,7 @@ pub fn watch(mount: super::IntentMount) {
             require(home.verified(), "workload mount changed")?;
             let cohort = Cohort::lookup_home(&home.pool, &home.area)
                 .ok_or_else(|| invalid("writer missing"))?;
-            validate(&store, &home, &cohort)
+            keep_ahead(&mut store, &home, &cohort)
         })();
         if let Err(e) = result {
             tracing::error!(name=%home.name,%e,"Smart workload fenced");

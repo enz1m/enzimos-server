@@ -280,28 +280,6 @@ pub fn assess_spanned_home(
     charge: Charge,
 ) -> Result<Capacity> {
     let fs_uuid = &ps.fs_uuid;
-    let read = |key: &str| -> Result<u64> {
-        std::fs::read_to_string(format!("/sys/fs/btrfs/{fs_uuid}/allocation/{key}"))
-            .map_err(super::super::unavailable)?
-            .trim()
-            .parse()
-            .map_err(invalid)
-    };
-    let free = |kind: &str| -> Result<u64> {
-        let mut left = read(&format!("{kind}/total_bytes"))?;
-        for key in [
-            "bytes_used",
-            "bytes_reserved",
-            "bytes_may_use",
-            "bytes_pinned",
-            "bytes_readonly",
-        ] {
-            left = left
-                .checked_sub(read(&format!("{kind}/{key}"))?)
-                .ok_or_else(|| invalid("inconsistent spanned-home btrfs free space"))?;
-        }
-        Ok(left)
-    };
     let out = super::super::linux::command("stat", &["-f", "-c", "%a %S", mount_dir])?;
     let (blocks, size) = out
         .trim()
@@ -344,12 +322,12 @@ pub fn assess_spanned_home(
         "mounted spanned Btrfs devices do not match committed parity tiers",
     )?;
     let telemetry = SpannedSpaceTelemetry {
-        free_data: free("data")?,
-        free_metadata: free("metadata")?,
-        global_reserve: read("global_rsv_size")?,
+        free_data: growth::chunk_headroom(fs_uuid, "data")?,
+        free_metadata: growth::chunk_headroom(fs_uuid, "metadata")?,
+        global_reserve: growth::allocation(fs_uuid, "global_rsv_size")?,
         tier_unallocated,
         statfs_available,
-        meta_chunk_size: read("metadata/chunk_size")?,
+        meta_chunk_size: growth::allocation(fs_uuid, "metadata/chunk_size")?,
         meta_profile_raid1,
         data_dup_factor,
     };
@@ -363,28 +341,6 @@ pub fn assess_fixed_home(
     mount_dir: &str,
     charge: Charge,
 ) -> Result<Capacity> {
-    let read = |key: &str| -> Result<u64> {
-        std::fs::read_to_string(format!("/sys/fs/btrfs/{fs_uuid}/allocation/{key}"))
-            .map_err(super::super::unavailable)?
-            .trim()
-            .parse()
-            .map_err(invalid)
-    };
-    let free = |kind: &str| -> Result<u64> {
-        let mut left = read(&format!("{kind}/total_bytes"))?;
-        for key in [
-            "bytes_used",
-            "bytes_reserved",
-            "bytes_may_use",
-            "bytes_pinned",
-            "bytes_readonly",
-        ] {
-            left = left
-                .checked_sub(read(&format!("{kind}/{key}"))?)
-                .ok_or_else(|| invalid("inconsistent fixed-home btrfs free space"))?;
-        }
-        Ok(left)
-    };
     let out = super::super::linux::command("stat", &["-f", "-c", "%a %S", mount_dir])?;
     let (blocks, size) = out
         .trim()
@@ -398,12 +354,12 @@ pub fn assess_fixed_home(
     let usage = super::super::linux::command("btrfs", &["filesystem", "usage", "-b", mount_dir])?;
     let (unallocated_bytes, meta_dup_factor, data_dup_factor) = parse_fixed_usage(&usage)?;
     let telemetry = FixedSpaceTelemetry {
-        free_data: free("data")?,
-        free_metadata: free("metadata")?,
-        global_reserve: read("global_rsv_size")?,
+        free_data: growth::chunk_headroom(fs_uuid, "data")?,
+        free_metadata: growth::chunk_headroom(fs_uuid, "metadata")?,
+        global_reserve: growth::allocation(fs_uuid, "global_rsv_size")?,
         unallocated_bytes,
         statfs_available,
-        meta_chunk_size: read("metadata/chunk_size")?,
+        meta_chunk_size: growth::allocation(fs_uuid, "metadata/chunk_size")?,
         meta_dup_factor,
         data_dup_factor,
     };

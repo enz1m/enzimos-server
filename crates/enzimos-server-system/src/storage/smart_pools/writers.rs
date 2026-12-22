@@ -371,10 +371,25 @@ impl Store {
             eligible(l, a) && is_growable_area(a),
             "unsupported writer geometry",
         )?;
-        let steps = growth::exact_steps(pool, l, a, delta, held_extents)?;
-        let digest = super::records::digest(&super::records::encode(&(base, &steps))?);
         self.check_loss(pool)?;
-        let job = self.begin_job(base, l, SmartOperation::SmartPoolGrow, &digest, steps)?;
+        // An extension that stopped halfway has to finish before another.
+        let unfinished = self.pending_job(pool)?.filter(|j| {
+            j.operation == SmartOperation::SmartPoolGrow
+                && j.base.as_ref() == Some(base)
+                && growth_target_area(j).as_deref() == Some(area)
+        });
+        let (job, delta) = if let Some(job) = unfinished {
+            let delta = job.steps.iter().find_map(|s| match s {
+                super::jobs::Step::Extend { from, to, .. } => to.checked_sub(*from),
+                _ => None,
+            });
+            (job, delta.ok_or_else(|| invalid("missing growth target"))?)
+        } else {
+            let steps = growth::exact_steps(pool, l, a, delta, held_extents)?;
+            let digest = super::records::digest(&super::records::encode(&(base, &steps))?);
+            let job = self.begin_job(base, l, SmartOperation::SmartPoolGrow, &digest, steps)?;
+            (job, delta)
+        };
         if l.writers_active.is_some() {
             self.drive_writer_growth(job)?;
         } else {

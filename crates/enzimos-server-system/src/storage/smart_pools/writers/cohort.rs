@@ -930,6 +930,35 @@ impl Cohort {
 }
 
 impl Cohort {
+    /// The caller holds Store, so no SMB write is in flight.
+    pub(in super::super) fn extend(
+        &self,
+        store: &mut Store,
+        layout: &Layout,
+        delta: u64,
+        held: &BTreeMap<String, u64>,
+    ) -> Result<Box<Layout>> {
+        let pool = &self.revision.pool;
+        let current = self.head()?;
+        let head = store.extend_home(&current, &self.area, delta, held, layout)?;
+        require(
+            head.generation == current.generation + 1
+                && head.parent.as_ref() == Some(&current.digest),
+            "growth decision changed",
+        )?;
+        let next = store.verified_layout(pool)?;
+        super::super::jobs::verify_layout(&head, &next)?;
+        require(
+            next.writers_active == layout.writers_active
+                && next.active_writer_homes == layout.active_writer_homes
+                && next.folders == layout.folders,
+            "growth changed writer scope",
+        )?;
+        readiness::advance_writers(&current, &head, &next)?;
+        Self::advance_pool_heads(pool, &head);
+        Ok(next)
+    }
+
     /// Serve an already scheduled request under Store. No client chooses
     /// displacement cost. The provider must supply a verified upper bound.
     pub fn serve(
@@ -966,7 +995,6 @@ impl Cohort {
             if let Capacity::Grow(delta) = decision {
                 // A scheduled turn has no permit yet. All earlier completions
                 // have completed their VFS callbacks. No waiting under Store.
-                let current = self.head()?;
                 require(
                     self.gate
                         .lock()
@@ -976,22 +1004,7 @@ impl Cohort {
                 )?;
                 let start = std::time::Instant::now();
                 let grown = (|| {
-                    let head = store.extend_home(&current, &self.area, delta, &held, &layout)?;
-                    require(
-                        head.generation == current.generation + 1
-                            && head.parent.as_ref() == Some(&current.digest),
-                        "growth decision changed",
-                    )?;
-                    let next = store.verified_layout(pool)?;
-                    super::super::jobs::verify_layout(&head, &next)?;
-                    require(
-                        next.writers_active == layout.writers_active
-                            && next.active_writer_homes == layout.active_writer_homes
-                            && next.folders == layout.folders,
-                        "growth changed writer scope",
-                    )?;
-                    readiness::advance_writers(&current, &head, &next)?;
-                    Self::advance_pool_heads(pool, &head);
+                    let next = self.extend(store, &layout, delta, &held)?;
                     require(
                         self.authorize(store, &request)? == binding,
                         "grant changed during growth",
