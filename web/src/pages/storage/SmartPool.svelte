@@ -1574,6 +1574,8 @@
             />
           {/if}
         {/each}
+      {:else if !enabled}
+        <p role="status">{t("ui-pools-busy")}. {t("ui-pools-busy-hint")}</p>
       {/if}
     {:else if panel === "disks" && i}
       {#each [...i.members, ...i.retired] as m (m.records_guid)}
