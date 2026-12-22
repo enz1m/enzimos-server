@@ -423,6 +423,46 @@ fn verify_withdrawal(p: &Profile, run: impl Fn(&str, &[&str]) -> Option<String>)
     }
     Err(failure.into())
 }
+/// The device number behind the mount at `path`, from mountinfo.
+fn device<'a>(info: &'a str, path: &str) -> Option<&'a str> {
+    info.lines().rev().find_map(|line| {
+        let fields: Vec<_> = line.split_whitespace().take(5).collect();
+        (fields.get(4) == Some(&path)).then(|| fields[2])
+    })
+}
+fn holds(info: &str, device: &str) -> bool {
+    info.lines()
+        .any(|line| line.split_whitespace().nth(2) == Some(device))
+}
+/// A running container that has `p` mounted. Containers keep their own copy
+/// of a mount, so the server could unmount the disk while an app still uses it.
+fn used_by(p: &Profile) -> Result<Option<String>> {
+    let own = fs::read_to_string("/proc/self/mountinfo")?;
+    let Some(device) = device(&own, &p.path()) else {
+        return Ok(None);
+    };
+    let ids = try_run("docker", &["ps", "--quiet", "--no-trunc"]).unwrap_or_default();
+    for id in ids.split_whitespace() {
+        let format =
+            r#"{{.State.Pid}} {{index .Config.Labels "com.docker.compose.project"}}{{.Name}}"#;
+        let Some(out) = try_run("docker", &["inspect", "--format", format, id]) else {
+            continue;
+        };
+        let Some((pid, name)) = out.trim().split_once(' ') else {
+            continue;
+        };
+        if fs::read_to_string(format!("/proc/{pid}/mountinfo")).is_ok_and(|i| holds(&i, device)) {
+            let (project, container) = name.split_once('/').unwrap_or((name, name));
+            let name = if project.is_empty() {
+                container
+            } else {
+                project
+            };
+            return Ok(Some(name.trim_start_matches("enzimos-app-").to_owned()));
+        }
+    }
+    Ok(None)
+}
 fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -447,6 +487,11 @@ fn change(state: &StateFiles, raw: &str) -> Result<Value> {
         let p = list[i].clone();
         if req["generation"].as_str() != Some(&p.generation) {
             return Err("The mount has changed. Refresh and retry.".into());
+        }
+        if p.owns()
+            && let Some(app) = used_by(&p)?
+        {
+            return Err(format!("An app is using it ({app}). Stop the app, then eject.").into());
         }
         if p.current()?.is_some() && !p.owns() {
             return Err("Mount identity changed. Nothing was unmounted.".into());
@@ -766,5 +811,11 @@ mod tests {
             mount_id(&info.replace("vault2", "vault"), &remote().path()).as_deref(),
             Some("8")
         );
+        let container = "965 956 1:2 / /disk ro - ext4 /dev/sdb ro";
+        assert!(holds(
+            container,
+            device(info, "/srv/enzimos-mounts/vault2").unwrap()
+        ));
+        assert!(!holds(container, "1:20") && device(info, &remote().path()).is_none());
     }
 }
