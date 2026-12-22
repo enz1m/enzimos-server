@@ -25,6 +25,7 @@
   import {
     folderLayout,
     holdsFiles,
+    olderFolder,
     sourceRefusal,
     actionLabel,
     allMembersCurrent,
@@ -39,6 +40,7 @@
     writable,
     destroyable,
     type Draft,
+    type FastMirrorStatus,
     type Pool,
     type Revision,
   } from "../../lib/storage/smart";
@@ -728,6 +730,24 @@
       poolNotice = e instanceof Error ? e.message : String(e);
     }
   }
+  let olderMirror = $state<FastMirrorStatus>();
+  let olderOpen = $state(false);
+  async function openOlderCopy(fm: FastMirrorStatus) {
+    if (!enabled || layoutSubmitting) return;
+    layoutSubmitting = true;
+    try {
+      await runReviewedOp("smart-pool-job-control", {
+        pool: pool.pool,
+        action: "open-older-copy",
+        homeId: fm.homeId,
+        acceptOlder: true,
+      });
+    } catch (e) {
+      poolNotice = e instanceof Error ? e.message : String(e);
+    } finally {
+      layoutSubmitting = false;
+    }
+  }
   async function continueRepair() {
     if (!enabled || layoutSubmitting) return;
     layoutSubmitting = true;
@@ -915,13 +935,22 @@
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">
-          <strong>{t("ui-smart-pool-fast-mirror")} {fm.mounted ? "degraded" : "offline"} {t("ui-smart-pool-0-failures-tolerated")}</strong>
-          {#if fm.warning}<span>{fm.warning}</span>{/if}
+          {#if fm.olderCopy}
+            <strong>{t(fm.olderCopy.certain ? "smart-older-title" : "smart-older-title-maybe", olderFolder(i, fm))}</strong>
+            <div>{t(fm.olderCopy.certain ? "smart-older-body" : "smart-older-body-maybe", olderFolder(i, fm))}</div>
+          {:else}
+            <strong>{t("ui-smart-pool-fast-mirror")} {fm.mounted ? "degraded" : "offline"} {t("ui-smart-pool-0-failures-tolerated")}</strong>
+          {/if}
+          {#if fm.warning && !fm.olderCopy}<span>{fm.warning}</span>{/if}
         </div>
         {#if fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
           {@const side = fm.missingSide}
           <Button size="md" disabled={layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
             {t(fm.rebuildInPlace ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}
+          </Button>
+        {:else if fm.nextAction === "open-older"}
+          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => { olderMirror = fm; olderOpen = true; }}>
+            {t("smart-older-open")}
           </Button>
         {:else if fm.nextAction === "choose-copy"}
           {#each fm.keepSides ?? [] as keep (keep)}
@@ -1400,6 +1429,23 @@
     >{t("smart-mirror-confirm-action")}</Button>
   {/snippet}
 </Dialog>
+{#if olderMirror}
+  {@const mirror = olderMirror}
+  <Dialog bind:open={olderOpen} title={t("smart-older-confirm", olderFolder(i, mirror))}>
+    <p>{t(mirror.olderCopy?.certain ? "smart-older-confirm-body" : "smart-older-confirm-body-maybe", olderFolder(i, mirror))}</p>
+    <p>{t("smart-older-confirm-effect")}</p>
+    {#snippet actions()}
+      <Button autofocus onclick={() => (olderOpen = false)}>{t("cancel")}</Button>
+      <Button
+        variant="destructive"
+        onclick={() => {
+          olderOpen = false;
+          void openOlderCopy(mirror);
+        }}
+      >{t("smart-older-open")}</Button>
+    {/snippet}
+  </Dialog>
+{/if}
 <Dialog
   bind:open
   wide
@@ -1455,13 +1501,22 @@
       <div class="warning">
         <Icon name="triangle-alert" size={18} />
         <div>
-          <strong>{t("ui-smart-pool-fast-mirror")} {fm.mounted ? "degraded" : "offline"} {t("ui-smart-pool-0-failures-tolerated")}</strong>
-          {#if fm.warning}<div>{fm.warning}</div>{/if}
+          {#if fm.olderCopy}
+            <strong>{t(fm.olderCopy.certain ? "smart-older-title" : "smart-older-title-maybe", olderFolder(i, fm))}</strong>
+            <div>{t(fm.olderCopy.certain ? "smart-older-body" : "smart-older-body-maybe", olderFolder(i, fm))}</div>
+          {:else}
+            <strong>{t("ui-smart-pool-fast-mirror")} {fm.mounted ? "degraded" : "offline"} {t("ui-smart-pool-0-failures-tolerated")}</strong>
+          {/if}
+          {#if fm.warning && !fm.olderCopy}<div>{fm.warning}</div>{/if}
         </div>
         {#if fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
           {@const side = fm.missingSide}
           <button class="recovery" disabled={layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
             {t(fm.rebuildInPlace ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}
+          </button>
+        {:else if fm.nextAction === "open-older"}
+          <button class="recovery" disabled={!enabled || layoutSubmitting} onclick={() => { olderMirror = fm; olderOpen = true; }}>
+            {t("smart-older-open")}
           </button>
         {:else if fm.nextAction === "choose-copy"}
           {#each fm.keepSides ?? [] as keep (keep)}

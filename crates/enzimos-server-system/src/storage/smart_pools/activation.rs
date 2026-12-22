@@ -1557,6 +1557,12 @@ impl Store {
                                                 &fmrjob_path,
                                                 &None::<super::ssd_tier::FastMirrorReplaceJob>,
                                             )?;
+                                            super::backend::follow_home(
+                                                self,
+                                                pool,
+                                                &next,
+                                                &fmrjob.home_id,
+                                            )?;
                                             tracing::info!(
                                                 pool,
                                                 home = %fmrjob.home_id,
@@ -2439,6 +2445,9 @@ impl Store {
 }
 
 fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
+    if let Err(e) = super::ssd_tier::record_sole_writers(pool, j) {
+        tracing::warn!(pool, %e, "remaining FastMirror side not recorded");
+    }
     let (lost, home_result) = super::parity::session::observe_loss(j, pool, || {
         let dir = format!("/run/enzimos-server/pools/{pool}");
         if !Path::new(&dir).try_exists().map_err(unavailable)? {
@@ -2809,6 +2818,11 @@ pub fn resume_pending_fast_mirror_jobs(mount: super::IntentMount) -> bool {
                         let _ = s
                             .journal
                             .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>);
+                        if let Err(e) =
+                            super::backend::follow_home(&s, &pool, &next, &fmjob.home_id)
+                        {
+                            tracing::warn!(pool, %e, "FastMirror not followed");
+                        }
                         super::store::set_cached_pool_pending_job(
                             &pool,
                             s.has_active_job(&pool).unwrap_or(false),

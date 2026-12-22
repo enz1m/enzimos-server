@@ -1510,10 +1510,21 @@ pub struct FastMirrorRuntimeStatus {
     /// The copies the owner may keep when the two do not match.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keep_sides: Vec<String>,
+    /// The only connected copy, when the missing one can be newer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_copy: Option<OlderCopy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_action: Option<String>,
+}
+
+/// A copy that the owner has to open explicitly, because newer files are or
+/// may be on the missing disk.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OlderCopy {
+    pub side: String,
+    pub certain: bool,
 }
 
 /// Durable per-home writer-epoch authority persisted to
@@ -1638,15 +1649,15 @@ pub fn authority_superseded_by_layout(auth: &FastMirrorAuthority, fm: &FastMirro
 
 /// Pure P-12 authority check over read-only `mdadm --examine` metadata + durable writer authority.
 ///
-/// `ssd_peer_retired` / `hdd_peer_retired` indicate whether the opposite side's member(s)
-/// were already retired by explicit owner pool adjudication.
+/// `seen_together` says whether this server ever saw both sides in sync. Without that a lone
+/// side can't be checked against anything. Going on without a disk never makes the other side
+/// current: only the owner can decide that, see `open_older_copy`.
 pub fn evaluate_p12_authority(
     ssd: Option<&MdExamineInfo>,
     hdd: Option<&MdExamineInfo>,
     expected_md_uuid: &str,
     authority: Option<&FastMirrorAuthority>,
-    ssd_retired: bool,
-    hdd_retired: bool,
+    seen_together: bool,
 ) -> P12Verdict {
     let clean_state = |s: &str| s.to_ascii_lowercase().contains("clean");
     let active_state = |s: &str| s.to_ascii_lowercase().contains("active");
@@ -1747,11 +1758,10 @@ pub fn evaluate_p12_authority(
                         ),
                     };
                 }
-            } else if !hdd_retired && full_active(&s.array_state) {
-                // Blocker #1: an unrecorded singleton whose superblock still claims full array
-                // state `AA` while its HDD peer is NOT retired could be a stale dropped side!
+            } else if !ran_alone(s, "ssd") || !seen_together {
                 return P12Verdict::Ambiguous {
-                    reason: "FastMirror SSD singleton has no prior degraded authority, HDD peer is not retired, and superblock still claims full array state AA; refusing to fence absent HDD without adjudication".into(),
+                    reason: "the HDD side of the FastMirror is missing and may hold newer files"
+                        .into(),
                 };
             }
             P12Verdict::DegradedSingleSide { side: "ssd".into() }
@@ -1776,11 +1786,10 @@ pub fn evaluate_p12_authority(
                         ),
                     };
                 }
-            } else if !ssd_retired && full_active(&h.array_state) {
-                // Blocker #1: an unrecorded singleton whose superblock still claims full array
-                // state `AA` while its SSD peer is NOT retired could be a stale dropped side!
+            } else if !ran_alone(h, "hdd") || !seen_together {
                 return P12Verdict::Ambiguous {
-                    reason: "FastMirror HDD singleton has no prior degraded authority, SSD peer is not retired, and superblock still claims full array state AA; refusing to fence absent SSD without adjudication".into(),
+                    reason: "the SSD side of the FastMirror is missing and may hold newer files"
+                        .into(),
                 };
             }
             P12Verdict::DegradedSingleSide { side: "hdd".into() }
@@ -2001,6 +2010,11 @@ pub fn verify_degraded_fast_mirror_for_replace(
 ) -> Result<()> {
     let md_path = fast_mirror_md_path(pool, &fm.home_id);
     if let Some(found) = undecided(pool, &fm.home_id) {
+        // A rebuild copies from the remaining side.
+        require(
+            !found.lone,
+            "the missing disk may have newer files. Open the older copy first",
+        )?;
         // Choosing the side to rebuild also decides which one is kept.
         return require(
             found.can_keep(other_side(side)) && !Path::new(&md_path).exists(),
@@ -2114,7 +2128,9 @@ pub fn probe_fast_mirror_status(
     } else {
         None
     };
-    let undecided = undecided(pool, &fm.home_id).filter(|_| !mounted_any && ssd_ok && hdd_ok);
+    let undecided = undecided(pool, &fm.home_id)
+        .filter(|found| !mounted_any && found.lone != (ssd_ok && hdd_ok));
+    let older_copy = undecided.as_ref().and_then(Undecided::older_copy);
     let failures_tolerated = if mounted_any && !degraded && !rebuilding {
         1
     } else {
@@ -2125,7 +2141,9 @@ pub fn probe_fast_mirror_status(
         .map(Undecided::choices)
         .unwrap_or_default();
     let (warning, next_action) = if let Some(found) = &undecided {
-        let action = if keep_sides.is_empty() {
+        let action = if older_copy.is_some() {
+            "open-older"
+        } else if keep_sides.is_empty() {
             "inspect"
         } else {
             "choose-copy"
@@ -2184,6 +2202,7 @@ pub fn probe_fast_mirror_status(
         failures_tolerated,
         rebuild_in_place: missing_side.is_some() && ssd_ok && hdd_ok,
         keep_sides,
+        older_copy,
         missing_side,
         warning,
         next_action,
@@ -2317,10 +2336,12 @@ fn examine_side_replayed(backing: &str, name: &str, md_uuid: &str) -> Result<MdE
     examine_mapping(&map)
 }
 
-/// A mirror that stayed offline with both sides connected, and what each
-/// side's superblock said. The owner decides which side to keep.
+/// A mirror that stayed offline because it is not clear which side is the
+/// newest, and what each side's superblock said. The owner decides.
 #[derive(Clone, Debug)]
 struct Undecided {
+    /// Only one side is connected.
+    lone: bool,
     ssd: Option<MdExamineInfo>,
     hdd: Option<MdExamineInfo>,
     /// The only side written since the two parted, when that was recorded,
@@ -2361,7 +2382,23 @@ impl Undecided {
                 .is_none_or(|(writer, _)| writer == side)
     }
 
+    /// The connected side of a lone copy, and whether the missing one is
+    /// known to be newer.
+    fn older_copy(&self) -> Option<OlderCopy> {
+        let side = ["ssd", "hdd"]
+            .into_iter()
+            .find(|side| self.side(side).is_some_and(|info| !info.rebuilding))
+            .filter(|_| self.lone)?;
+        Some(OlderCopy {
+            side: side.into(),
+            certain: self.writer.is_some(),
+        })
+    }
+
     fn choices(&self) -> Vec<String> {
+        if self.lone {
+            return vec![];
+        }
         ["ssd", "hdd"]
             .into_iter()
             .filter(|side| self.can_keep(side))
@@ -2370,6 +2407,20 @@ impl Undecided {
     }
 
     fn explain(&self) -> String {
+        if self.lone {
+            return match self.older_copy() {
+                Some(OlderCopy { certain: true, .. }) => {
+                    "Fast mirror is offline. The missing disk has newer files than this copy."
+                }
+                Some(_) => {
+                    "Fast mirror is offline. The missing disk may have newer files than this copy."
+                }
+                None => {
+                    "Fast mirror is offline. The remaining copy is incomplete or could not be read."
+                }
+            }
+            .into();
+        }
         if let Some((side, disks)) = &self.writer
             && self.side(side).is_none()
         {
@@ -2588,6 +2639,207 @@ pub(super) fn record_live_fast_mirror_authority(
         journal,
     )?;
     Ok(Some(next_auth))
+}
+
+/// Mirrors in use, so that the disk watcher can follow them without opening
+/// the pool's records.
+static LIVE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::BTreeMap<(String, String), FastMirrorRecord>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn seen_path(pool: &str, home_id: &str) -> String {
+    format!("pools/{pool}/fast-mirror-seen-{home_id}")
+}
+
+fn seen_together(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    journal: &super::journal::Journal,
+) -> Result<bool> {
+    let path = seen_path(pool, &fm.home_id);
+    Ok(journal.exists(&path)? && journal.single::<String>(&path)? == fm.md_uuid)
+}
+
+/// Follows a mirror that was just put into use.
+pub(super) fn follow_fast_mirror(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    journal: &super::journal::Journal,
+    healthy: bool,
+) -> Result<()> {
+    if healthy && !seen_together(pool, fm, journal)? {
+        journal.replace(&seen_path(pool, &fm.home_id), &fm.md_uuid)?;
+    }
+    let key = (pool.to_owned(), fm.home_id.clone());
+    PEEKED.lock().map_err(unavailable)?.remove(&key);
+    LIVE.lock().map_err(unavailable)?.insert(key, fm.clone());
+    Ok(())
+}
+
+/// Records the remaining side of every mirror that lost its other one as the
+/// only one that was written since. An operation on the pool keeps these
+/// records itself.
+pub(super) fn record_sole_writers(pool: &str, journal: &super::journal::Journal) -> Result<()> {
+    if super::pool_busy(pool) {
+        return Ok(());
+    }
+    let live: Vec<FastMirrorRecord> = LIVE
+        .lock()
+        .map_err(unavailable)?
+        .iter()
+        .filter(|((p, _), _)| p == pool)
+        .map(|(_, fm)| fm.clone())
+        .collect();
+    let mut result = Ok(());
+    for fm in live {
+        if let Err(e) = record_live_fast_mirror_authority(pool, &fm, journal) {
+            result = Err(e);
+        }
+    }
+    result
+}
+
+/// What a lone side's superblock said. It can't change while it is offline.
+static PEEKED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::BTreeMap<(String, String), bool>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Whether going on with only these disks would leave an older copy.
+pub(super) fn older_copy_without(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    kept: &[super::Member],
+    journal: &super::journal::Journal,
+) -> Result<Option<OlderCopy>> {
+    let has = |guids: &BTreeSet<String>| {
+        guids
+            .iter()
+            .all(|g| kept.iter().any(|m| &m.records_guid == g))
+    };
+    let side = match (has(&fm.ssd_side), has(&fm.hdd_side)) {
+        (true, false) => "ssd",
+        (false, true) => "hdd",
+        _ => return Ok(None),
+    };
+    if super::linux::mounted(&fast_mirror_mount_path(pool, &fm.home_id), &fm.fs_uuid, 5)? {
+        return Ok(None);
+    }
+    let older = |certain| {
+        Some(OlderCopy {
+            side: side.into(),
+            certain,
+        })
+    };
+    let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
+    if journal.exists(&auth_path)?
+        && let Some(auth) = journal.single::<Option<FastMirrorAuthority>>(&auth_path)?
+        && !authority_superseded_by_layout(&auth, fm)
+    {
+        return Ok((auth.authoritative_side != side)
+            .then(|| older(true))
+            .flatten());
+    }
+    if !seen_together(pool, fm, journal)? {
+        return Ok(older(false));
+    }
+    let key = (pool.to_owned(), fm.home_id.clone());
+    let known = PEEKED.lock().map_err(unavailable)?.get(&key).copied();
+    let newest = match (known, side_backing(pool, fm, side, kept)) {
+        (Some(newest), _) => newest,
+        (None, Some(dev)) => {
+            let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
+            let alone = if side == "ssd" { "A." } else { ".A" };
+            let newest = examine_side_readonly(&dev, &format!("{name}-ro"))
+                .is_ok_and(|info| info.array_state == alone);
+            PEEKED.lock().map_err(unavailable)?.insert(key, newest);
+            newest
+        }
+        (None, None) => false,
+    };
+    Ok((!newest).then(|| older(false)).flatten())
+}
+
+/// The disks that hold or may hold newer files than the copy in use. It stays
+/// on record after the mirror was rebuilt on other disks.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NewerCopy {
+    pub disks: Vec<super::Member>,
+    pub folders: Vec<String>,
+    pub md_uuid: String,
+    pub certain: bool,
+    pub opened: i64,
+}
+
+/// Makes the only connected copy the current one, as the owner decided. The
+/// next activation opens it.
+pub(super) fn open_older_copy(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    layout: &super::Layout,
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    let found = undecided(pool, &fm.home_id)
+        .and_then(|found| found.older_copy())
+        .ok_or_else(|| invalid("no older copy waits to be opened"))?;
+    let (own, other) = if found.side == "ssd" {
+        (&fm.ssd_side, &fm.hdd_side)
+    } else {
+        (&fm.hdd_side, &fm.ssd_side)
+    };
+    // One lost disk makes a side of several disks unreadable.
+    let on_other = |m: &&super::Member| other.contains(&m.records_guid);
+    require(
+        layout.retired.iter().any(|m| on_other(&m)),
+        "the disk with the newer files is still part of the pool",
+    )?;
+    let disks: Vec<_> = layout
+        .retired
+        .iter()
+        .chain(&layout.members)
+        .filter(on_other)
+        .cloned()
+        .collect();
+    let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
+    let existing: Option<FastMirrorAuthority> = if journal.exists(&auth_path)? {
+        journal.single(&auth_path)?
+    } else {
+        None
+    };
+    // The newer files are on record before the older copy can be written. A
+    // power cut before the second record brings the question back.
+    journal.replace(
+        &format!("pools/{pool}/fast-mirror-newer-{}", fm.home_id),
+        &Some(NewerCopy {
+            disks,
+            folders: layout
+                .folders
+                .iter()
+                .filter(|f| f.area == fm.fs_uuid && f.retained_until.is_none())
+                .map(|f| f.name.clone())
+                .collect(),
+            md_uuid: fm.md_uuid.clone(),
+            certain: found.certain,
+            opened: crate::storage::now(),
+        }),
+    )?;
+    super::failpoint("fast-mirror-older-before-authority")?;
+    persist_fast_mirror_authority_durable(
+        pool,
+        &fm.home_id,
+        &auth_path,
+        existing.as_ref(),
+        &FastMirrorAuthority {
+            authoritative_side: found.side,
+            fenced_peer_members: other.iter().cloned().collect(),
+            degraded_writer_epoch: existing
+                .as_ref()
+                .map_or(1, |a| a.degraded_writer_epoch.saturating_add(1)),
+            md_uuid: fm.md_uuid.clone(),
+            authoritative_members: own.iter().cloned().collect(),
+        },
+        journal,
+    )
 }
 
 pub(super) fn record_live_cache_mirror_authority(
@@ -3031,6 +3283,18 @@ pub(super) fn assemble_fast_mirror_home(
     journal: &super::journal::Journal,
     keep: Option<&str>,
 ) -> Result<bool> {
+    let degraded = assemble_sides(pool, fm, members, journal, keep)?;
+    follow_fast_mirror(pool, fm, journal, !degraded)?;
+    Ok(degraded)
+}
+
+fn assemble_sides(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    members: &[super::Member],
+    journal: &super::journal::Journal,
+    keep: Option<&str>,
+) -> Result<bool> {
     let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
     if super::linux::mounted_rw_timeout(&mount_dir, &fm.fs_uuid, std::time::Duration::from_secs(3))
         .unwrap_or(false)
@@ -3116,7 +3380,8 @@ pub(super) fn assemble_fast_mirror_home(
     let ssd_info = examine("ssd", &ssd_backing, &ssd_int);
     let hdd_info = examine("hdd", &hdd_backing, &hdd_int);
     let both = ssd_backing.is_some() && hdd_backing.is_some();
-    let found = both.then(|| Undecided {
+    let found = Some(Undecided {
+        lone: !both,
         ssd: ssd_info.clone(),
         hdd: hdd_info.clone(),
         writer: authority.as_ref().map(|auth| {
@@ -3136,15 +3401,6 @@ pub(super) fn assemble_fast_mirror_home(
     });
     set_undecided(pool, &fm.home_id, None);
 
-    let active_guids: BTreeSet<&str> = members.iter().map(|m| m.records_guid.as_str()).collect();
-    let ssd_retired = fm
-        .ssd_side
-        .iter()
-        .any(|g| !active_guids.contains(g.as_str()));
-    let hdd_retired = fm
-        .hdd_side
-        .iter()
-        .any(|g| !active_guids.contains(g.as_str()));
     let unreadable = |side: &str| P12Verdict::Ambiguous {
         reason: format!("the {side} side of the FastMirror could not be read"),
     };
@@ -3165,8 +3421,7 @@ pub(super) fn assemble_fast_mirror_home(
             hdd_info.as_ref(),
             &fm.md_uuid,
             authority.as_ref(),
-            ssd_retired,
-            hdd_retired,
+            seen_together(pool, fm, journal)?,
         ),
     };
     let verdict = match verdict {
@@ -5751,7 +6006,7 @@ mod tests {
         let s1 = sample(42, "clean", "AA");
         let h1 = sample(42, "clean", "AA");
         assert_eq!(
-            evaluate_p12_authority(Some(&s1), Some(&h1), uuid, None, false, false),
+            evaluate_p12_authority(Some(&s1), Some(&h1), uuid, None, true),
             P12Verdict::HealthyMatch
         );
 
@@ -5759,13 +6014,13 @@ mod tests {
         let s2 = sample(50, "clean", "A.");
         let h2 = sample(42, "clean", "AA");
         assert_eq!(
-            evaluate_p12_authority(Some(&s2), Some(&h2), uuid, None, false, false),
+            evaluate_p12_authority(Some(&s2), Some(&h2), uuid, None, true),
             P12Verdict::DegradedSingleSide { side: "ssd".into() }
         );
         // Counts one apart with both partners listed: a cut between the two superblock writes.
         let ahead = sample(43, "active", "AA");
         assert_eq!(
-            evaluate_p12_authority(Some(&ahead), Some(&h1), uuid, None, false, false),
+            evaluate_p12_authority(Some(&ahead), Some(&h1), uuid, None, true),
             P12Verdict::HealthyMatch
         );
         // Both ran alone, or nothing explains the newer events -> neither is used.
@@ -5774,7 +6029,7 @@ mod tests {
             (&sample(50, "clean", "AA"), h2),
         ] {
             assert!(matches!(
-                evaluate_p12_authority(Some(ssd), Some(&hdd), uuid, None, false, false),
+                evaluate_p12_authority(Some(ssd), Some(&hdd), uuid, None, true),
                 P12Verdict::StaleSide { .. }
             ));
         }
@@ -5785,6 +6040,7 @@ mod tests {
         ))
         .unwrap();
         let found = |hdd: &MdExamineInfo, ssd, writer: Option<&str>| Undecided {
+            lone: false,
             ssd,
             hdd: Some(hdd.clone()),
             writer: writer.map(|side| (side.into(), "disk".into())),
@@ -5802,13 +6058,13 @@ mod tests {
             authoritative_members: vec![],
         };
         assert_eq!(
-            evaluate_p12_authority(Some(&s1), Some(&h1), uuid, Some(&auth), false, false),
+            evaluate_p12_authority(Some(&s1), Some(&h1), uuid, Some(&auth), true),
             P12Verdict::DegradedSingleSide { side: "hdd".into() }
         );
 
         // 4. Alternating-side split-brain: only the fenced SSD side is present -> FencedPeer refused!
         assert!(matches!(
-            evaluate_p12_authority(Some(&s1), None, uuid, Some(&auth), false, false),
+            evaluate_p12_authority(Some(&s1), None, uuid, Some(&auth), true),
             P12Verdict::FencedPeer {
                 ref authoritative_side,
                 ref present_side,
@@ -5818,22 +6074,22 @@ mod tests {
 
         // 5. Authoritative HDD side alone -> DegradedSingleSide allowed.
         assert_eq!(
-            evaluate_p12_authority(None, Some(&h1), uuid, Some(&auth), true, false),
+            evaluate_p12_authority(None, Some(&h1), uuid, Some(&auth), true),
             P12Verdict::DegradedSingleSide { side: "hdd".into() }
         );
 
         // 6. Blocker #1: unrecorded singleton claiming full array state AA with non-retired peer -> Ambiguous!
         assert!(matches!(
-            evaluate_p12_authority(Some(&s1), None, uuid, None, false, false),
+            evaluate_p12_authority(Some(&s1), None, uuid, None, true),
             P12Verdict::Ambiguous { .. }
         ));
-        // But when the peer IS retired (owner adjudicated) OR superblock shows A. (degraded survivor) -> allowed!
+        // A side that recorded its missing partner is the newest, if this server knew both.
+        assert!(matches!(
+            evaluate_p12_authority(Some(&s2), None, uuid, None, false),
+            P12Verdict::Ambiguous { .. }
+        ));
         assert_eq!(
-            evaluate_p12_authority(Some(&s1), None, uuid, None, false, true),
-            P12Verdict::DegradedSingleSide { side: "ssd".into() }
-        );
-        assert_eq!(
-            evaluate_p12_authority(Some(&s2), None, uuid, None, false, false),
+            evaluate_p12_authority(Some(&s2), None, uuid, None, true),
             P12Verdict::DegradedSingleSide { side: "ssd".into() }
         );
 
@@ -5841,12 +6097,12 @@ mod tests {
         // Matching active state on both legs with equal events (e.g. reboot during background resync) -> HealthyMatch.
         let dirty = sample(42, "active", "AA");
         assert!(matches!(
-            evaluate_p12_authority(Some(&dirty), Some(&h1), uuid, None, false, false),
+            evaluate_p12_authority(Some(&dirty), Some(&h1), uuid, None, true),
             P12Verdict::Ambiguous { .. }
         ));
         let active_h = sample(42, "active", "AA");
         assert_eq!(
-            evaluate_p12_authority(Some(&dirty), Some(&active_h), uuid, None, false, false),
+            evaluate_p12_authority(Some(&dirty), Some(&active_h), uuid, None, true),
             P12Verdict::HealthyMatch
         );
 

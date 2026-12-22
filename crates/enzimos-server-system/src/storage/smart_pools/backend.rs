@@ -226,6 +226,16 @@ impl Operation {
             )?;
             return Ok(json!({"params":params,"revision":h.tip()}));
         }
+        if self.kind == "smart-pool-job-control" && params["action"] == "open-older-copy" {
+            require(
+                params["acceptOlder"] == true,
+                "Confirm that newer files on the missing disk stay out of this folder.",
+            )?;
+            s.check_pool_admitted(id)?;
+            require(!super::pool_busy(id), "pool is busy with another operation")?;
+            fast_mirror(s.verified_layout(id)?.as_ref(), params)?;
+            return Ok(json!({"params":params,"revision":h.tip()}));
+        }
         if self.kind == "smart-pool-job-control" && params["action"] == "finish-import" {
             require(
                 h.origin.is_some() && h.settled() && !h.destroyed && s.pending_job(id)?.is_none(),
@@ -2015,6 +2025,14 @@ impl Operation {
                 super::parity::rebuild::spawn(&self.mount, id)?;
                 return Ok(json!({"pool":id}));
             }
+            if params["action"] == "open-older-copy" {
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                let layout = s.verified_layout(id)?;
+                let fm = fast_mirror(&layout, params)?;
+                super::ssd_tier::open_older_copy(id, fm, &layout, &s.journal)?;
+                s.activate(id, false)?;
+                return Ok(json!({"pool":id}));
+            }
             if params["action"] == "discard-provision" {
                 s.discard_initial(id)?;
                 return Ok(json!({"discarded":id}));
@@ -3331,6 +3349,7 @@ impl Operation {
                 fmjob.decided = true;
                 s.journal
                     .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>)?;
+                follow_home(&s, id, &next, &home_id)?;
                 pending_guard.refresh_with(&s);
                 return Ok(json!({
                     "pool": id,
@@ -3533,6 +3552,7 @@ impl Operation {
                 super::ssd_tier::clear_fast_mirror_authority_latch(id, &home_id);
                 s.journal
                     .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
+                follow_home(&s, id, &next, &home_id)?;
                 super::store::set_cached_pool_pending_job(
                     id,
                     s.has_active_job(id).unwrap_or(false),
@@ -6248,16 +6268,35 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
             l.folders
                 .iter()
                 .filter(|f| {
-                    l.areas.iter().any(|a| {
-                        a.fs_uuid == f.area && a.legs.iter().any(|leg| !keep.contains(&leg))
-                    }) || l
-                        .parity_sets
+                    let lost = |leg: &String| !keep.contains(&leg);
+                    l.areas
                         .iter()
-                        .any(|ps| ps.fs_uuid == f.area && lacks(ps))
+                        .any(|a| a.fs_uuid == f.area && a.legs.iter().any(lost))
+                        || l.fast_mirrors.iter().any(|fm| {
+                            fm.fs_uuid == f.area && fm.ssd_side.iter().chain(&fm.hdd_side).any(lost)
+                        })
+                        || l.parity_sets
+                            .iter()
+                            .any(|ps| ps.fs_uuid == f.area && lacks(ps))
                 })
                 .map(|f| &f.name)
                 .collect::<Vec<_>>(),
         );
+    }
+    let mut older = BTreeMap::new();
+    let kept: Vec<_> = verified.iter().map(|d| d.member.clone()).collect();
+    for fm in resolved.iter().flat_map(|l| &l.fast_mirrors) {
+        if let Some(copy) = super::ssd_tier::older_copy_without(id, fm, &kept, &s.journal)? {
+            let newer = if copy.side == "ssd" {
+                &fm.hdd_side
+            } else {
+                &fm.ssd_side
+            };
+            older.insert(
+                fm.fs_uuid.clone(),
+                json!({"side":copy.side,"certain":copy.certain,"newer":newer}),
+            );
+        }
     }
     let choice=resolved.as_ref().map(|l|json!({"kind":"smart-pool-adjudicate","pool":id,"keep":keep,"confirm":l.name,"requiresOffline":true}));
     let issued = s.issued_filter()?;
@@ -6305,6 +6344,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
                     "legs": legs,
                     "parityP": parity_p,
                     "affected": affected,
+                    "olderCopy": older.get(&f.area),
                     "snapshots": f.snapshots.len(),
                     "previousVersions": f.previous_versions.unwrap_or(true),
                     "grants": grants,
@@ -6319,6 +6359,23 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     Ok(
         json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"revision":head.revision,"offlineReady":offline,"affected":affected,"poolName":decision_pool_name,"encrypted":decision_encrypted,"folders":decision_folders}),
     )
+}
+
+pub(super) fn follow_home(s: &Store, id: &str, l: &super::Layout, home_id: &str) -> Result<()> {
+    match l.fast_mirrors.iter().find(|fm| fm.home_id == home_id) {
+        Some(fm) => super::ssd_tier::follow_fast_mirror(id, fm, &s.journal, true),
+        None => Ok(()),
+    }
+}
+
+fn fast_mirror<'a>(
+    l: &'a super::Layout,
+    params: &Value,
+) -> Result<&'a super::ssd_tier::FastMirrorRecord> {
+    l.fast_mirrors
+        .iter()
+        .find(|fm| params["homeId"] == fm.home_id)
+        .ok_or_else(|| invalid("unknown FastMirror home"))
 }
 
 fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -> Result<Value> {

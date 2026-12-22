@@ -10,6 +10,7 @@
   import { t } from "../i18n";
   import { describe } from "../errors";
   import {
+    diskNames,
     protectedSlices,
     holdsFiles,
     sourceRefusal,
@@ -550,6 +551,12 @@
       {:else}
         <p>Disks left out won’t rejoin when plugged back in. Some folders may be unavailable. This won’t rebuild files.</p>
       {/if}
+      {#each (d.folders ?? []).filter((f) => f.olderCopy) as f (f.id)}
+        <p class="warning">{t(f.olderCopy?.certain ? "smart-older-decision" : "smart-older-decision-maybe", {
+          folder: f.name,
+          disks: diskNames(d.expected.map((row) => row.expected).filter((m) => f.olderCopy?.newer.includes(m.records_guid))),
+        })}</p>
+      {/each}
       <p>Folders affected · {d.affected?.join(", ") || (d.affected ? "None identified" : "Unknown")}</p>
     {/if}
     {#if kind === "discard-fast"}<p class="danger">

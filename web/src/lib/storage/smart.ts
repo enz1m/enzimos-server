@@ -71,6 +71,8 @@ export type ActiveExpandJob = {
   percent: number;
   resumable: boolean;
 };
+/** The only connected copy of a folder, when the missing one can be newer. */
+export type OlderCopy = { side: "ssd" | "hdd"; certain: boolean };
 export type FastMirrorStatus = {
   homeId: string;
   fsUuid: string;
@@ -87,6 +89,7 @@ export type FastMirrorStatus = {
   missingSide?: string | null;
   rebuildInPlace?: boolean;
   keepSides?: ("ssd" | "hdd")[];
+  olderCopy?: OlderCopy;
   warning?: string | null;
   nextAction?: string | null;
 };
@@ -147,6 +150,18 @@ export function folderLayout(inventory: Inventory | null | undefined, id: string
   };
 }
 
+export const diskNames = (list: Member[]) => list.map((m) => `${m.disk.model} (${m.disk.serial})`).join(", ");
+
+/** The folder of a closed older copy, and the disks that have or may have newer files. */
+export function olderFolder(inventory: Inventory | null | undefined, fm: FastMirrorStatus) {
+  const mirror = inventory?.fastMirrors?.find((m) => m.homeId === fm.homeId);
+  const other = (fm.olderCopy?.side === "ssd" ? mirror?.hddSide : mirror?.ssdSide) ?? [];
+  return {
+    folder: inventory?.folders.find((f) => f.area === fm.fsUuid)?.name ?? "",
+    disks: diskNames([...(inventory?.members ?? []), ...(inventory?.retired ?? [])].filter((m) => other.includes(m.records_guid))),
+  };
+}
+
 export function recoveryFolders(pool: Pool) {
   const decision = pool.decision;
   if (!decision || !same(decision.revision, pool.revision) || !Array.isArray(decision.folders)) return null;
@@ -154,7 +169,7 @@ export function recoveryFolders(pool: Pool) {
 }
 
 export type Decision = {
-  folders?: { id: string; name: string; affected: boolean }[] | null;
+  folders?: { id: string; name: string; affected: boolean; olderCopy?: (OlderCopy & { newer: string[] }) | null }[] | null;
   expected: { expected: Member; state: string }[];
   verified: string[];
   retired: Member[];
