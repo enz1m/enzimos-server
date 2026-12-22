@@ -849,12 +849,12 @@ impl Store {
         verify_layout(base, layout)?;
         require(layout.name == typed_name, "pool confirmation differs")?;
         let mut steps = Vec::new();
-        for f in &layout.folders {
+        for f in layout.folders.iter().filter(|f| f.retained_until.is_none()) {
             steps.push(Step::Fence {
                 folder: f.id.clone(),
             });
         }
-        for f in &layout.folders {
+        for f in layout.folders.iter().filter(|f| f.retained_until.is_none()) {
             steps.push(Step::UnmountFolder {
                 folder: f.id.clone(),
             });

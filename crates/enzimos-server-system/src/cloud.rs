@@ -164,6 +164,7 @@ impl Source {
 struct Job {
     id: String,
     action: String,
+    sources: Vec<String>,
     cancel: Arc<AtomicBool>,
     bytes: AtomicU64,
     total: AtomicU64,
@@ -188,6 +189,16 @@ pub(crate) fn cancel_home(name: &str) -> bool {
         return true;
     }
     false
+}
+
+/// Whether an off-site copy is reading `source` right now.
+pub(crate) fn copying(source: &str) -> bool {
+    let active = ACTIVE.lock().unwrap();
+    active.as_ref().is_some_and(|job| {
+        job.action == "backup"
+            && job.sources.iter().any(|s| s == source)
+            && job.result.lock().unwrap().is_none()
+    })
 }
 
 impl Job {
@@ -238,6 +249,7 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
     let job = Arc::new(Job {
         id: req.id.clone(),
         action: req.action.clone(),
+        sources: req.plan.sources.clone(),
         ..Job::default()
     });
     let status = job.status();

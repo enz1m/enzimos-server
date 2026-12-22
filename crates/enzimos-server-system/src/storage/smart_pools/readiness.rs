@@ -446,6 +446,86 @@ pub(crate) fn drained(report: &str, service: &str, path: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Who has a file of the share open, and on which device. A folder that is
+/// only shown in a window doesn't count: it is closed with the share.
+fn open_files(
+    report: &str,
+    path: &str,
+    users: &BTreeMap<String, String>,
+    folder: impl Fn(&Path) -> bool,
+) -> Result<BTreeSet<String>> {
+    let v: serde_json::Value = serde_json::from_str(report).map_err(invalid)?;
+    let rows = |v: &serde_json::Value| v.as_object().cloned().unwrap_or_default();
+    let sessions = rows(&v["sessions"]);
+    let mut people = BTreeSet::new();
+    for row in rows(&v["open_files"]).values() {
+        let dir = Path::new(row["service_path"].as_str().unwrap_or_default());
+        let name = row["filename"].as_str().unwrap_or_default();
+        if !dir.starts_with(path) || folder(&dir.join(name)) {
+            continue;
+        }
+        for open in rows(&row["opens"]).values() {
+            let pid = &open["server_id"]["pid"];
+            let session = sessions.values().find(|s| &s["server_id"]["pid"] == pid);
+            let text = |key: &str| {
+                session
+                    .and_then(|s| s[key].as_str())
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            let user = text("username");
+            let user = users.values().find(|u| u.eq_ignore_ascii_case(&user));
+            people.insert(match (user, text("remote_machine")) {
+                (Some(user), device) if !device.is_empty() => format!("{user} ({device})"),
+                (Some(user), _) => user.clone(),
+                (None, device) if !device.is_empty() => device,
+                _ => "Someone".into(),
+            });
+        }
+    }
+    Ok(people)
+}
+
+/// Gives people a moment to close their files, before anything is closed.
+pub(super) fn await_files(id: &str, patience: std::time::Duration) -> Result<()> {
+    let (path, users) = {
+        let _lock = runtime()?;
+        if !active()?.contains(id) {
+            return Ok(());
+        }
+        let b = read(id)?;
+        b.validate(id)?;
+        (target(&b.pool, &b.folder.name), b.users)
+    };
+    if command(
+        "systemctl",
+        &["show", "--property=ActiveState", "--value", "smb.service"],
+    )?
+    .trim()
+        != "active"
+    {
+        return Ok(());
+    }
+    let start = std::time::Instant::now();
+    loop {
+        let report = command("smbstatus", &["--json"])?;
+        let people = open_files(&report, &path, &users, |p| p.is_dir())?;
+        if people.is_empty() {
+            return Ok(());
+        }
+        if start.elapsed() >= patience {
+            let people = people.into_iter().collect::<Vec<_>>().join(", ");
+            return Err(crate::operation::Refusal(
+                "smart-folder-open",
+                format!(
+                    "Files in this folder are still open: {people}. Nothing was changed. Close them, then try again."
+                ),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 fn await_close(id: &str) -> Result<()> {
     await_smb(id, drained)
 }
@@ -465,6 +545,20 @@ fn await_smb(id: &str, closed: impl Fn(&str, &str, &str) -> Result<bool>) -> Res
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     Err(invalid("SMB handles still open"))
+}
+
+#[test]
+fn an_open_file_names_the_person_and_the_device() {
+    let report = r#"{"sessions":{"7":{"username":"anna","remote_machine":"192.168.1.5","server_id":{"pid":"70"}}},
+        "open_files":{
+            "a":{"service_path":"/srv/pools/p/docs","filename":".","opens":{"1":{"server_id":{"pid":"70"}}}},
+            "b":{"service_path":"/srv/pools/p/docs","filename":"plan.odt","opens":{"1":{"server_id":{"pid":"70"}}}}}}"#;
+    let users = BTreeMap::from([("u".into(), "anna".into())]);
+    let open = |path: &str, folder: fn(&Path) -> bool| open_files(report, path, &users, folder);
+    let people = open("/srv/pools/p/docs", |p| p.ends_with(".")).unwrap();
+    assert_eq!(people, BTreeSet::from(["anna (192.168.1.5)".into()]));
+    assert!(open("/srv/pools/p/docs", |_| true).unwrap().is_empty());
+    assert!(open("/srv/pools/p/docs2", |_| false).unwrap().is_empty());
 }
 
 #[test]
@@ -700,21 +794,16 @@ pub(super) fn stop_pool(pool: &str) -> Result<()> {
     result
 }
 
+/// A deleted folder is unmounted before that is recorded, and a new folder may
+/// already be mounted under its name.
+fn undeleted(layout: &Layout) -> impl Iterator<Item = &Folder> {
+    layout.folders.iter().filter(|f| f.retained_until.is_none())
+}
+
 // Cache transitions require all old exports of this home to be gone before switching devices.
 pub(super) fn detach_area_folders(layout: &Layout, area: &str) -> Result<()> {
-    for f in layout.folders.iter().filter(|f| f.area == area) {
-        let path = target(&layout.name, &f.name);
-        require(
-            !published(&f.id)? && super::linux::inactive(&f.id)?,
-            "folder still active",
-        )?;
-        if mounted(&path, &f.area, f.subvolume_id)? {
-            command("umount", &[&path])?;
-            require(
-                !mounted(&path, &f.area, f.subvolume_id)?,
-                "folder still mounted",
-            )?;
-        }
+    for f in undeleted(layout).filter(|f| f.area == area) {
+        detach_folder(layout, f)?;
     }
     Ok(())
 }
@@ -722,21 +811,55 @@ pub(super) fn detach_area_folders(layout: &Layout, area: &str) -> Result<()> {
 /// Never use a lazy unmount. An old consumer pinning a folder blocks
 /// verification even after Samba accepted a close-share request.
 pub(super) fn detach_folders(layout: &Layout) -> Result<()> {
-    for f in &layout.folders {
-        let path = target(&layout.name, &f.name);
-        require(
-            !published(&f.id)? && super::linux::inactive(&f.id)?,
-            "folder still active",
-        )?;
-        if mounted(&path, &f.area, f.subvolume_id)? {
-            command("umount", &[&path])?;
-            require(
-                !mounted(&path, &f.area, f.subvolume_id)?,
-                "folder still mounted",
-            )?;
-        }
+    for f in undeleted(layout) {
+        detach_folder(layout, f)?;
     }
     Ok(())
+}
+
+fn detach_folder(layout: &Layout, f: &Folder) -> Result<()> {
+    let path = target(&layout.name, &f.name);
+    require(
+        !published(&f.id)? && super::linux::inactive(&f.id)?,
+        "folder still active",
+    )?;
+    if mounted(&path, &f.area, f.subvolume_id)? {
+        command("umount", &[&path])?;
+        require(
+            !mounted(&path, &f.area, f.subvolume_id)?,
+            "folder still mounted",
+        )?;
+    }
+    Ok(())
+}
+
+/// Only the server itself can still use a folder whose share is closed.
+pub(super) fn release_folder(layout: &Layout, f: &Folder) -> Result<()> {
+    let start = std::time::Instant::now();
+    while let Err(e) = detach_folder(layout, f) {
+        if start.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            continue;
+        }
+        tracing::warn!(folder = %f.id, %e, "folder still in use");
+        return Err(crate::operation::Refusal(
+            "smart-folder-busy",
+            format!(
+                "The server is still reading or saving files in {}, for example for a backup or a restore. Nothing was changed. Try again when it has finished.",
+                f.name
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The name of a deleted folder can be used again.
+pub(super) fn forget_export(id: &str) -> Result<()> {
+    let _lock = runtime()?;
+    match std::fs::remove_file(format!("{ROOT}/{id}.export")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(unavailable(e)),
+        _ => Ok(()),
+    }
 }
 
 pub fn stop(id: &str) -> Result<()> {

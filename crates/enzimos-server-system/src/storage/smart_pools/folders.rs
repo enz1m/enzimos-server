@@ -103,14 +103,16 @@ pub(super) fn steps(
             }],
         ));
     }
-    let mut list = vec![
-        Step::Fence {
+    let mut list = Vec::new();
+    // A deleted folder is closed already, and its name may be in use again.
+    if f.retained_until.is_none() {
+        list.push(Step::Fence {
             folder: f.id.clone(),
-        },
-        Step::UnmountFolder {
+        });
+        list.push(Step::UnmountFolder {
             folder: f.id.clone(),
-        },
-    ];
+        });
+    }
     list.push(match op {
         SmartFolderDelete => Step::Retain {
             folder: f.id.clone(),
@@ -185,6 +187,18 @@ pub(super) fn check(path: &str, f: &Folder) -> Result<bool> {
     Ok(true)
 }
 
+/// Only the records say that a folder is deleted. Earlier versions also
+/// renamed it, and so does moving it to another layout.
+fn deleted_at(j: &Job, f: &Folder) -> Result<Option<String>> {
+    for renamed in [true, false] {
+        let path = location(j, &f.area, &f.id, renamed)?;
+        if check(&path, f)? {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
 pub(super) fn observe(j: &Job, step: &Step) -> Result<Observation> {
     use Observation::*;
     Ok(match step {
@@ -222,7 +236,7 @@ pub(super) fn observe(j: &Job, step: &Step) -> Result<Observation> {
                 f.area == *area && f.subvolume_id == *subvolume && f.retained_until.is_some(),
                 "wrong purge identity",
             )?;
-            if check(&location(j, area, id, true)?, f)? {
+            if deleted_at(j, f)?.is_some() {
                 Before
             } else {
                 After
@@ -261,11 +275,10 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
             super::failpoint("rename")?;
             to
         }
-        Step::RemoveFolder {
-            area, folder: id, ..
-        } => {
-            super::snapshots::purge(j, folder(&j.layout, id)?)?;
-            let path = location(j, area, id, true)?;
+        Step::RemoveFolder { folder: id, .. } => {
+            let f = folder(&j.layout, id)?;
+            super::snapshots::purge(j, f)?;
+            let path = deleted_at(j, f)?.ok_or_else(|| invalid("missing deleted folder"))?;
             command("btrfs", &["subvolume", "delete", "--commit-after", &path])?;
             path
         }
@@ -276,6 +289,20 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
         .and_then(Path::to_str)
         .ok_or_else(|| invalid("missing root"))?;
     command("btrfs", &["filesystem", "sync", root])?;
+    Ok(())
+}
+
+/// The records of a folder moved into Recently deleted, or back out of it.
+fn moved(l: &mut Layout, id: &str, until: Option<i64>, name: &str) -> Result<()> {
+    let f = l
+        .folders
+        .iter_mut()
+        .find(|f| f.id == id)
+        .ok_or_else(|| invalid("lost folder"))?;
+    f.retained_until = until;
+    f.retained_from = None;
+    f.name = name.into();
+    f.grants.clear();
     Ok(())
 }
 
@@ -306,17 +333,7 @@ pub(super) fn changed(j: &Job, new: Option<(u64, String)>) -> Result<Layout> {
             folder,
             until,
             name,
-        } => {
-            let f = l
-                .folders
-                .iter_mut()
-                .find(|f| f.id == *folder)
-                .ok_or_else(|| invalid("lost folder"))?;
-            f.retained_until = *until;
-            f.retained_from = None;
-            f.name = name.clone();
-            f.grants.clear();
-        }
+        } => moved(&mut l, folder, *until, name)?,
         s @ Step::Snapshot { folder, .. } => {
             let snap = super::snapshots::binding(j, s)?;
             l.folders
@@ -394,6 +411,57 @@ impl Store {
             tracing::warn!(%pool, %e, "unfinished subvolume left behind");
         }
         done
+    }
+
+    /// Move a folder into Recently deleted or back out of it. The records are
+    /// the only thing that decides, so there is nothing to undo or finish.
+    pub(super) fn record_folder(
+        &mut self,
+        base: &Revision,
+        layout: &Layout,
+        kind: &str,
+        plan: &Value,
+    ) -> Result<()> {
+        let (operation, steps) = steps(kind, layout, &plan["params"], crate::storage::now())?;
+        let job = Job {
+            id: String::new(),
+            pool: base.pool.clone(),
+            base: Some(base.clone()),
+            layout: layout.clone(),
+            operation,
+            plan_digest: super::records::digest(&super::records::encode(&(base, plan))?),
+            steps,
+        };
+        let step = job
+            .steps
+            .last()
+            .ok_or_else(|| invalid("missing folder step"))?;
+        let Step::Retain { folder: id, .. } = step else {
+            return Err(invalid("unexpected folder transition"));
+        };
+        let from = deleted_at(&job, folder(layout, id)?)?;
+        let from = from.ok_or_else(|| invalid("the folder's files are missing"))?;
+        // An earlier version left it under another name.
+        if operation == SmartFolderRestoreDeleted && observe(&job, step)? == Observation::Before {
+            tracing::debug!(%from, "deleted folder gets its name back");
+            apply(&job, step)?;
+        }
+        let next = changed(&job, None)?;
+        let disks = layout
+            .members
+            .iter()
+            .cloned()
+            .map(RecordDisk::open)
+            .collect::<Result<Vec<_>>>()?;
+        self.commit(
+            &base.pool,
+            Some(base),
+            operation,
+            &job.plan_digest,
+            &next,
+            &disks,
+        )?;
+        Ok(())
     }
 
     /// Tell live writers about a commit that kept their folders and epochs.

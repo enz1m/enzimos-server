@@ -92,6 +92,23 @@ pub(crate) async fn plan(
             .await?;
         req.params["principals"] = json!(verified);
     }
+    if req.operation == "smart-folder-delete"
+        && let Some(cloud) = &state.cloud
+        && let Some(folder) = req.params["folder"].as_str()
+    {
+        let copies = cloud
+            .copies_of(&state.sealer, &format!("smart:{folder}"))
+            .await?;
+        if !copies.is_empty() {
+            return Err(Error::bad_request(
+                "smart-folder-backed-up",
+                format!(
+                    "This folder is part of an off-site copy: {}. Take it out there first, then delete it.",
+                    copies.join(", ")
+                ),
+            ));
+        }
+    }
     let record = state
         .system
         .call(Call::Plan {

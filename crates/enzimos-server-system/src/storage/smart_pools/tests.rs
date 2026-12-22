@@ -1058,6 +1058,8 @@ fn purge_interruption_does_not_lock_out_owner_after_loss() {
             101,
         )
         .unwrap();
+        // Another folder may be mounted under the deleted one's name.
+        assert!(matches!(steps[..], [jobs::Step::RemoveFolder { .. }]));
         let j = s
             .begin_job(&base, &l, op, &digest(b"purge"), steps)
             .unwrap();

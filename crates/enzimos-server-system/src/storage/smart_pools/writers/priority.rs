@@ -195,9 +195,12 @@ pub(in super::super) fn turn(budget: Duration, first: bool) -> Result<Turn<'stat
 }
 
 pub(in super::super) fn policy(kind: &str) -> Result<Option<Lease<'static>>> {
-    matches!(kind, "smart-folder-share" | "smart-cache-replace")
-        .then(|| PRIORITY.policy(Duration::from_secs(10)))
-        .transpose()
+    matches!(
+        kind,
+        "smart-folder-share" | "smart-folder-delete" | "smart-cache-replace"
+    )
+    .then(|| PRIORITY.policy(Duration::from_secs(10)))
+    .transpose()
 }
 
 #[track_caller]

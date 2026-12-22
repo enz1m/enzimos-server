@@ -375,7 +375,7 @@ impl Operation {
                 )?;
             }
         }
-        let (revision, layout) = s.resolution(id, &disks)?;
+        let (revision, mut layout) = s.resolution(id, &disks)?;
         drop(disks);
         if owner {
             let mounted = super::linux::command("findmnt", &["-rn", "-o", "UUID"])?;
@@ -452,33 +452,13 @@ impl Operation {
             )?;
         }
         if !owner {
+            let degraded = super::activation::degraded(&layout);
+            // A repair goes on beside homes that a lost disk has fenced.
+            let idle = !degraded && homes_idle(id, &layout);
             require(
-                layout.writers_active.is_none()
-                    || super::activation::degraded(&layout)
-                    || matches!(
-                        self.kind,
-                        "smart-folder-share"
-                            | "smart-folder-snapshot"
-                            | "smart-folder-create"
-                            | "smart-pool-area-create"
-                            | "smart-parity-set-create"
-                            | "smart-unsafe-folder-create"
-                            | "smart-parity-folder-create"
-                            | "smart-fast-mirror-folder-create"
-                            | "smart-folder-device-change"
-                            | "smart-pool-schedule-set"
-                            | "smart-pool-audit"
-                            | "smart-cache-attach"
-                            | "smart-cache-replace"
-                            | "smart-cache-detach"
-                            | "smart-fast-mirror-replace"
-                            | "smart-parity-set-scrub"
-                            | "smart-pool-scrub"
-                            | "smart-pool-destroy"
-                    ),
+                layout.writers_active.is_none() || degraded || self.beside_writers() || idle,
                 "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.",
             )?;
-            let degraded = super::activation::degraded(&layout);
             if self.kind == "smart-pool-destroy" {
                 s.check_erasable(&revision, &layout)?;
             } else if degraded {
@@ -520,6 +500,11 @@ impl Operation {
                     inventory(s, id, &layout, &revision)?["health"] == "ok",
                     "pool not verified writable",
                 )?;
+            }
+            if idle && !self.beside_writers() {
+                // They are closed before the change starts.
+                layout.writers_active = None;
+                layout.active_writer_homes.clear();
             }
         }
         if self.kind == "smart-pool-reassign-owners" {
@@ -1782,9 +1767,8 @@ impl Operation {
             let (_, layout) = s.ready(id)?;
             require(layout.folders.contains(home), "folder changed meanwhile")
         });
-        if done.is_err() && writers.idle() && !super::pool_checking(id) {
-            super::readiness::stop_area_folders(id, &writers.area)?;
-            writers.retire(&mut s)?;
+        if done.is_err() {
+            s.close_idle(id, &writers)?;
         }
         done?;
         Ok((s, priority))
@@ -1806,11 +1790,24 @@ impl Operation {
 
     fn share(
         &self,
-        mut s: Store,
+        s: Store,
         priority: Option<super::writers::priority::Lease<'static>>,
         plan: &Value,
         folder: &str,
         accounts: &BTreeMap<String, String>,
+    ) -> Result<Value> {
+        self.restoring_shares(s, plan, folder, |s, change| {
+            self.change_people(s, priority, plan, folder, accounts, change)
+        })
+    }
+
+    /// A failed or interrupted change gives back every share as it was.
+    fn restoring_shares(
+        &self,
+        mut s: Store,
+        plan: &Value,
+        folder: &str,
+        change_folder: impl FnOnce(Store, &mut super::access::AccessChange) -> Result<Value>,
     ) -> Result<Value> {
         let id = pool(&plan["params"])?;
         let (_, layout) = s.ready(id)?;
@@ -1818,7 +1815,7 @@ impl Operation {
         let _changing = super::access::Changing::begin(id)?;
         let result = s
             .record_access_change(&change)
-            .and_then(|()| self.change_people(s, priority, plan, folder, accounts, &mut change));
+            .and_then(|()| change_folder(s, &mut change));
         // The record outlives a failure here and the next refresh or
         // service start settles it.
         if let Err(e) = Store::for_dispatch(self.mount.clone())
@@ -1897,9 +1894,8 @@ impl Operation {
                 c.unprepare_folder(folder);
                 if edit {
                     c.prepare_folder(&s, &changed)?;
-                } else if c.idle() && !super::pool_checking(id) {
-                    super::readiness::stop_area_folders(id, &area)?;
-                    c.retire(&mut s)?;
+                } else {
+                    s.close_idle(id, &c)?;
                 }
                 let (r, layout) = s.ready(id)?;
                 (*layout, r)
@@ -1918,6 +1914,58 @@ impl Operation {
         Ok(json!({"pool":id,"folder":folder,"readOnly":!edit}))
     }
 
+    /// Changes that work while folders of the pool are open for editing.
+    fn beside_writers(&self) -> bool {
+        matches!(
+            self.kind,
+            "smart-folder-share"
+                | "smart-folder-snapshot"
+                | "smart-folder-create"
+                | "smart-folder-delete"
+                | "smart-folder-restore-deleted"
+                | "smart-pool-area-create"
+                | "smart-parity-set-create"
+                | "smart-unsafe-folder-create"
+                | "smart-parity-folder-create"
+                | "smart-fast-mirror-folder-create"
+                | "smart-folder-device-change"
+                | "smart-pool-schedule-set"
+                | "smart-pool-audit"
+                | "smart-cache-attach"
+                | "smart-cache-replace"
+                | "smart-cache-detach"
+                | "smart-fast-mirror-replace"
+                | "smart-parity-set-scrub"
+                | "smart-pool-scrub"
+                | "smart-pool-destroy"
+        )
+    }
+
+    /// Closes homes that stayed open although nobody edits them any more, if
+    /// this change needs them closed. A folder the server still uses is found
+    /// before that, so that everything can go on as it was.
+    fn close_homes(&self, s: &mut Store, id: &str, reviewed: &Value) -> Result<bool> {
+        if reviewed["layout"].is_null()
+            || self.beside_writers()
+            || matches!(
+                self.kind,
+                "smart-pool-adjudicate" | "smart-pool-job-control"
+            )
+        {
+            return Ok(false);
+        }
+        let layout = s.verified_layout(id)?;
+        if super::activation::degraded(&layout) || !homes_idle(id, &layout) {
+            return Ok(false);
+        }
+        super::readiness::stop_pool(id)?;
+        for f in layout.folders.iter().filter(|f| f.retained_until.is_none()) {
+            super::readiness::release_folder(&layout, f)?;
+        }
+        super::writers::cohort::Cohort::retire_all(id, s)?;
+        Ok(true)
+    }
+
     /// Changes people make while others use the pool.
     fn everyday(&self) -> bool {
         matches!(
@@ -1927,6 +1975,78 @@ impl Operation {
                 | "smart-folder-create"
                 | "smart-pool-schedule-set"
         )
+    }
+
+    /// Into Recently deleted or back, which only changes the pool's records.
+    fn moves_folder(&self) -> bool {
+        matches!(
+            self.kind,
+            "smart-folder-delete" | "smart-folder-restore-deleted"
+        )
+    }
+
+    /// Closes one folder and records it as deleted. Until the record is
+    /// written nothing but its share has changed, and `share` gives that back.
+    fn delete_folder(
+        &self,
+        mut s: Store,
+        priority: Option<super::writers::priority::Lease<'static>>,
+        plan: &Value,
+        folder: &str,
+        change: &mut super::access::AccessChange,
+    ) -> Result<Value> {
+        use super::writers::cohort::Cohort;
+        let id = pool(&plan["params"])?;
+        let (_, layout) = s.ready(id)?;
+        super::folders::validate(self.kind, &layout, &plan["params"])?;
+        let find = |l: &super::Layout| l.folders.iter().find(|f| f.id == folder).cloned();
+        let reviewed = find(&layout).ok_or_else(|| invalid("missing folder"))?;
+        if crate::cloud::copying(&format!("smart:{folder}")) {
+            return Err(crate::operation::Refusal(
+                "smart-folder-busy",
+                "An off-site copy is saving the files in this folder. Nothing was changed. Try again when the copy has finished, or cancel it in Settings.".into(),
+            ));
+        }
+        // Samba drains while its workers may still wait for Store.
+        drop(s);
+        drop(priority);
+        super::readiness::await_files(folder, std::time::Duration::from_secs(10))?;
+        super::pause("folder-delete-close");
+        super::readiness::stop(folder)?;
+        super::pause("folder-delete-unmount");
+        super::readiness::release_folder(&layout, &reviewed)?;
+        let _priority = super::writers::priority::policy(self.kind)?;
+        s = Store::for_dispatch(self.mount.clone())?;
+        let (base, layout) = s.ready(id)?;
+        let mut now = find(&layout);
+        if let Some(f) = &mut now {
+            // An automatic snapshot may have been taken meanwhile.
+            f.snapshots.clone_from(&reviewed.snapshots);
+        }
+        require(
+            now.as_ref() == Some(&reviewed),
+            "folder changed during withdrawal",
+        )?;
+        super::pause("folder-delete-commit");
+        s.record_folder(&base, &layout, self.kind, plan)?;
+        super::pause("folder-delete-recorded");
+        change.earlier = None;
+        change.shares.remove(folder);
+        // The folder is deleted now, so nothing below may report a failure.
+        let mut finish = || -> Result<()> {
+            s.advance_live(&base)?;
+            s.record_access_change(change)?;
+            super::readiness::forget_export(folder)?;
+            if let Some(c) = Cohort::lookup_home(id, &reviewed.area) {
+                c.unprepare_folder(folder);
+                s.close_idle(id, &c)?;
+            }
+            Ok(())
+        };
+        if let Err(e) = finish() {
+            tracing::warn!(%folder, %e, "deleted folder not fully put away");
+        }
+        Ok(json!({"pool":id}))
     }
 
     fn perform(&self, plan: &Value, progress: &ProgressFn) -> Result<Value> {
@@ -1961,9 +2081,20 @@ impl Operation {
         let id = pool(params)?;
         let current = self.review(&s, params)?;
         require(
-            current == *plan || (self.everyday() && same_folder(plan, &current)),
+            current == *plan
+                || ((self.everyday() || self.moves_folder()) && same_folder(plan, &current)),
             "reviewed plan changed",
         )?;
+        let current = if self.close_homes(&mut s, id, &current)? {
+            let closed = self.review(&s, params)?;
+            require(
+                ["layout", "steps"].iter().all(|k| closed[k] == current[k]),
+                "reviewed plan changed",
+            )?;
+            closed
+        } else {
+            current
+        };
         let plan = &current;
         if self.kind == "smart-pool-job-control" {
             if matches!(
@@ -2626,6 +2757,23 @@ impl Operation {
                     (s, priority) = self.replace_people(s, priority, plan, &folder)?;
                 }
                 return self.share(s, priority, plan, &folder, &accounts);
+            }
+            "smart-folder-delete" => {
+                if let Some(prior) = s.access_change(id)? {
+                    s.settle_access_change(&prior)?;
+                    return Err(invalid("pool changed, review the change again"));
+                }
+                let folder = params["folder"].as_str().unwrap_or_default();
+                return self.restoring_shares(s, plan, folder, |s, change| {
+                    self.delete_folder(s, priority, plan, folder, change)
+                });
+            }
+            "smart-folder-restore-deleted" => {
+                s.record_folder(&base, &layout, self.kind, plan)?;
+                if let Err(e) = s.advance_live(&base) {
+                    tracing::warn!(pool = id, %e, "writers not told about the restored folder");
+                }
+                return Ok(json!({"pool":id}));
             }
             "smart-parity-set-create" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
@@ -5683,6 +5831,16 @@ fn same_folder(reviewed: &Value, current: &Value) -> bool {
         && subject(reviewed).is_some_and(|s| subject(current) == Some(s))
 }
 
+/// Whether homes are open that nobody edits and no application uses.
+fn homes_idle(pool: &str, layout: &super::Layout) -> bool {
+    use super::writers::cohort::Cohort;
+    let open = layout.active_writer_home_ids();
+    !open.is_empty()
+        && open
+            .iter()
+            .all(|area| Cohort::lookup_home(pool, area).is_some_and(|c| c.idle()))
+}
+
 /// Editing needs the home open. The first editor of a home opens it.
 fn open_home(
     s: &mut Store,
@@ -5809,6 +5967,11 @@ impl Provider for Operation {
                 }
                 checked => checked?,
             }
+        }
+        if self.kind == "smart-folder-delete"
+            && let Some(folder) = params["folder"].as_str()
+        {
+            super::readiness::await_files(folder, std::time::Duration::ZERO)?;
         }
         Ok(plan)
     }

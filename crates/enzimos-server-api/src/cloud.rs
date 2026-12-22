@@ -334,6 +334,22 @@ impl Service {
         index
     }
 
+    /// The names of the off-site copies that `source` is part of.
+    pub(crate) async fn copies_of(&self, key: &Sealer, source: &str) -> Result<Vec<String>> {
+        let _guard = self.lock.lock().await;
+        let record = self.load(key)?;
+        Ok(std::iter::once(&record)
+            .chain(&record.extra)
+            .filter(|d| {
+                [&d.plan, &d.pending]
+                    .into_iter()
+                    .flatten()
+                    .any(|p| p.policy.sources.iter().any(|s| s == source))
+            })
+            .map(Record::name)
+            .collect())
+    }
+
     fn load(&self, key: &Sealer) -> Result<Record> {
         let path = self.dir.join("plan.sealed");
         if !path.try_exists().map_err(Error::internal)? {

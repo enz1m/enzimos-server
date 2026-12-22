@@ -8,7 +8,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -207,13 +207,33 @@ impl Store {
                     .find(|f| f.id == *id)
                     .ok_or_else(|| invalid("missing folder"))?;
                 cohort.prepare_folder(self, folder)?;
-            } else if cohort.idle() {
-                readiness::stop_area_folders(pool, area)?;
-                cohort.retire(self)?;
+            } else {
+                self.close_idle(pool, &cohort)?;
             }
             return Ok(());
         }
         Ok(())
+    }
+
+    /// Closes a home that nobody edits any more, unless that would close a
+    /// share. Closing the last open home closes every share of the pool. A
+    /// home left open does no harm.
+    pub(super) fn close_idle(&mut self, pool: &str, home: &Arc<Cohort>) -> Result<()> {
+        if !home.idle() || super::pool_checking(pool) {
+            return Ok(());
+        }
+        let last = Cohort::lookup_all(pool).len() == 1;
+        let shared = |f: &Folder| f.retained_until.is_none() && !f.grants.is_empty();
+        if self
+            .verified_layout(pool)?
+            .folders
+            .iter()
+            .any(|f| shared(f) && (last || f.area == home.area))
+        {
+            return Ok(());
+        }
+        readiness::stop_area_folders(pool, &home.area)?;
+        home.retire(self)
     }
 
     fn access_intact(&self, current: &Folder, earlier: &Folder) -> Result<bool> {
