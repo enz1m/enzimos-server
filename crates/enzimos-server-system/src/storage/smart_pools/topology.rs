@@ -1247,6 +1247,8 @@ mod parity_retirement_tests {
         };
         assert!(member_in_use(&layout, &m1.records_guid));
         assert!(!member_in_use(&layout, &m4.records_guid));
+        let home = &layout.parity_sets[0].home_id;
+        assert!(super::super::ssd_tier::check_cacheable(&layout, home).is_err());
         for (m, allowed) in [(&m1, false), (&m4, true), (&m5, false)] {
             let params =
                 serde_json::json!({"member": m.records_guid, "confirm": m.disk.serial});

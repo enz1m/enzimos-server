@@ -922,6 +922,7 @@ impl Operation {
                 .as_str()
                 .filter(|v| super::policy::valid_home_id(v))
                 .ok_or_else(|| invalid("invalid cache origin homeId"))?;
+            super::ssd_tier::check_cacheable(&layout, home_id)?;
             let (_, origin, _) = super::ssd_tier::resolve_cache_origin(id, home_id, &layout)?;
             require(
                 !layout
@@ -3338,6 +3339,7 @@ impl Operation {
                     .filter(|v| super::policy::valid_home_id(v))
                     .ok_or_else(|| invalid("invalid cache origin homeId"))?
                     .to_owned();
+                super::ssd_tier::check_cacheable(&layout, &home_id)?;
                 let (origin_dev, origin_uuid, mount_dir) =
                     super::ssd_tier::resolve_cache_origin(id, &home_id, &layout)?;
                 let mut base = base;

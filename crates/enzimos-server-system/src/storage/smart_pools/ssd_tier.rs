@@ -3879,6 +3879,17 @@ pub fn teardown_aborted_fast_mirror_replace(
     Ok(())
 }
 
+/// A cache sits on one device. A set with several groups has one per group.
+pub fn check_cacheable(layout: &super::Layout, home_id: &str) -> Result<()> {
+    require(
+        !layout
+            .parity_sets
+            .iter()
+            .any(|p| p.home_id == home_id && p.is_spanned()),
+        "This Parity folder was grown onto more disks, so it can't use an SSD cache",
+    )
+}
+
 /// Resolve `(origin_dev, origin_uuid, mount_dir)` for a Stage D cache `home_id`.
 /// Supports ParitySet origins (`/dev/md/ezp-...`) and single-leg Area origins (`/dev/{vg}/a{fs_uuid}`).
 pub fn resolve_cache_origin(
