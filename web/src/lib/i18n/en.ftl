@@ -360,6 +360,19 @@ pool-replace-confirm = Erase and replace
 pool-replaced = The disk in { $name } is replaced
 pool-degraded-unprotected = A disk is missing
 pool-degraded-unprotected-hint = This pool keeps no copies or parity, so the disk can't be rebuilt. Reconnect it to reach its files.
+pool-unavailable-title = Pool is unavailable
+pool-unavailable-missing = Missing { $count ->
+    [one] disk
+   *[other] disks
+}: { $disks }. Reconnect { $count ->
+    [one] it
+   *[other] them
+} and check the cables. The pool comes back by itself once its { $count ->
+    [one] disk is
+   *[other] disks are
+} connected.
+pool-unavailable-reconnecting = All recorded disks are connected, but the pool is not online yet. Wait a moment for it to reconnect, or check the server console.
+pool-unavailable-folders = Folders cannot be viewed or created while the pool is unavailable.
 check-scrub = Scrub
 check-sync = Parity update
 check-schedule = { $check } schedule

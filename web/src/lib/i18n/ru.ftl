@@ -333,6 +333,19 @@ pool-replace-confirm = Стереть и заменить
 pool-replaced = Диск в { $name } заменен.
 pool-degraded-unprotected = Диск отсутствует
 pool-degraded-unprotected-hint = В этом пуле нет копий или четности, поэтому диск невозможно перестроить. Переподключите его, чтобы получить доступ к его файлам.
+pool-unavailable-title = Пул недоступен
+pool-unavailable-missing = { $count ->
+    [one] Отсутствует диск
+   *[other] Отсутствуют диски
+}: { $disks }. Подключите { $count ->
+    [one] его
+   *[other] их
+} снова и проверьте кабели. Пул вернется сам, когда { $count ->
+    [one] диск будет подключен
+   *[other] диски будут подключены
+}.
+pool-unavailable-reconnecting = Все записанные диски подключены, но пул еще не в сети. Подождите немного или проверьте консоль сервера.
+pool-unavailable-folders = Нельзя просматривать или создавать папки, пока пул недоступен.
 check-scrub = Проверка целостности
 check-sync = Обновление четности
 check-schedule = { $check } расписание

@@ -333,6 +333,13 @@ pool-replace-confirm = মুছে ফেলুন এবং প্রতিস
 pool-replaced = { $name } এর ডিস্ক প্রতিস্থাপিত হয়েছে
 pool-degraded-unprotected = একটি ডিস্ক অনুপস্থিত
 pool-degraded-unprotected-hint = এই পুলটি কোনও অনুলিপি বা সমতা রাখে না, তাই ডিস্কটি পুনর্নির্মাণ করা যাবে না। এটির ফাইলগুলিতে পৌঁছানোর জন্য এটি পুনরায় সংযোগ করুন৷
+pool-unavailable-title = পুল অনুপলব্ধ
+pool-unavailable-missing = অনুপস্থিত ডিস্ক: { $disks }। { $count ->
+    [one] এটি
+   *[other] এগুলো
+} পুনরায় সংযোগ করুন এবং কেবল পরীক্ষা করুন। ডিস্ক সংযুক্ত হলে পুলটি নিজেই ফিরে আসবে।
+pool-unavailable-reconnecting = সব নথিভুক্ত ডিস্ক সংযুক্ত আছে, কিন্তু পুলটি এখনো অনলাইন হয়নি। পুনরায় সংযোগের জন্য একটু অপেক্ষা করুন বা সার্ভার কনসোল দেখুন।
+pool-unavailable-folders = পুল অনুপলব্ধ থাকা অবস্থায় ফোল্ডার দেখা বা তৈরি করা যাবে না।
 check-scrub = স্ক্রাব
 check-sync = সমতা আপডেট
 check-schedule = { $check } সময়সূচী

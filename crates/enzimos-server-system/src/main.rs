@@ -574,6 +574,7 @@ async fn main() -> ExitCode {
         let storage = storage.clone();
         let apps = apps.clone();
         tokio::task::spawn_blocking(move || {
+            enzimos_server_system::storage::pools::reconnect(&storage);
             enzimos_server_system::config_backup::on_start(&storage, &apps);
         });
     }
@@ -674,14 +675,20 @@ async fn main() -> ExitCode {
     });
     let mounts = storage.clone();
     tokio::spawn(async move {
+        let mut tick = 0u8;
         loop {
             let state = mounts.clone();
+            let run_mounts = tick == 0;
+            tick = (tick + 1) % 3;
             let _ = tokio::task::spawn_blocking(move || {
-                enzimos_server_system::storage::mounts::reconnect(&state);
-                shares::retry(&state);
+                enzimos_server_system::storage::pools::reconnect(&state);
+                if run_mounts {
+                    enzimos_server_system::storage::mounts::reconnect(&state);
+                    shares::retry(&state);
+                }
             })
             .await;
-            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         }
     });
     let schedule = tokio::spawn(async move {

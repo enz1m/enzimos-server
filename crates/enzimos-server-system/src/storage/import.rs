@@ -27,6 +27,17 @@ pub struct ScannedPool {
     pub state: String,
     /// The `status:` text, if any.
     pub status: String,
+    /// Present leaf devices listed under `config:`.
+    pub devices: Vec<String>,
+}
+
+fn is_vdev_header(name: &str) -> bool {
+    matches!(name, "logs" | "cache" | "spares" | "special" | "dedup" | "NAME")
+        || name.starts_with("mirror-")
+        || name.starts_with("raidz")
+        || name.starts_with("draid")
+        || name.starts_with("replacing-")
+        || name.starts_with("spare-")
 }
 
 /// Parses `zpool import` (the scan that lists importable pools).
@@ -34,6 +45,7 @@ pub fn parse_zpool_scan(output: &str) -> Vec<ScannedPool> {
     let mut pools = Vec::new();
     let mut current: Option<ScannedPool> = None;
     let mut in_status = false;
+    let mut in_config = false;
     for line in output.lines() {
         let trimmed = line.trim();
         if let Some(name) = trimmed.strip_prefix("pool: ") {
@@ -43,6 +55,7 @@ pub fn parse_zpool_scan(output: &str) -> Vec<ScannedPool> {
                 ..ScannedPool::default()
             });
             in_status = false;
+            in_config = false;
             continue;
         }
         let Some(pool) = current.as_mut() else {
@@ -51,20 +64,46 @@ pub fn parse_zpool_scan(output: &str) -> Vec<ScannedPool> {
         if let Some(id) = trimmed.strip_prefix("id: ") {
             pool.guid = id.trim().to_owned();
             in_status = false;
+            in_config = false;
         } else if let Some(state) = trimmed.strip_prefix("state: ") {
             pool.state = state.trim().to_owned();
             in_status = false;
+            in_config = false;
         } else if let Some(status) = trimmed.strip_prefix("status: ") {
             pool.status = status.trim().to_owned();
             in_status = true;
+            in_config = false;
+        } else if trimmed.starts_with("config:") {
+            in_status = false;
+            in_config = true;
         } else if trimmed.starts_with("action:")
-            || trimmed.starts_with("config:")
             || trimmed.starts_with("see:")
+            || trimmed.starts_with("errors:")
+            || trimmed.starts_with("comment:")
         {
             in_status = false;
+            in_config = false;
         } else if in_status && !trimmed.is_empty() {
             pool.status.push(' ');
             pool.status.push_str(trimmed);
+        } else if in_config && !trimmed.is_empty() {
+            if trimmed.contains(':') && trimmed.split_whitespace().next().is_some_and(|w| w.ends_with(':')) {
+                in_config = false;
+                continue;
+            }
+            let mut cols = trimmed.split_whitespace();
+            let Some(dev) = cols.next() else {
+                continue;
+            };
+            let state = cols.next().unwrap_or_default();
+            if dev == pool.name
+                || is_vdev_header(dev)
+                || dev.chars().all(|c| c.is_ascii_digit())
+                || !matches!(state, "ONLINE" | "DEGRADED")
+            {
+                continue;
+            }
+            pool.devices.push(dev.to_owned());
         }
     }
     pools.extend(current);

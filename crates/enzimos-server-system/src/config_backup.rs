@@ -1745,6 +1745,7 @@ mod tests {
             guid: guid.into(),
             state: "ONLINE".into(),
             status: status.into(),
+            devices: Vec::new(),
         };
         let tank = pool("tank");
         assert_eq!(

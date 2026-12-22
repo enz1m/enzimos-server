@@ -333,6 +333,13 @@ pool-replace-confirm = मिटाएँ और बदलें
 pool-replaced = { $name } में डिस्क को बदल दिया गया है
 pool-degraded-unprotected = एक डिस्क गुम है
 pool-degraded-unprotected-hint = यह पूल कोई प्रतियाँ या समता नहीं रखता है, इसलिए डिस्क का पुनर्निर्माण नहीं किया जा सकता है। इसकी फ़ाइलों तक पहुँचने के लिए इसे पुनः कनेक्ट करें।
+pool-unavailable-title = पूल उपलब्ध नहीं है
+pool-unavailable-missing = गुम डिस्क: { $disks }। { $count ->
+    [one] इसे
+   *[other] इन्हें
+} फिर से जोड़ें और केबल जांचें। डिस्क जुड़ते ही पूल अपने आप वापस आ जाएगा।
+pool-unavailable-reconnecting = सभी दर्ज डिस्क जुड़ी हैं, लेकिन पूल अभी ऑनलाइन नहीं है। इसके फिर से जुड़ने के लिए थोड़ा इंतज़ार करें या सर्वर कंसोल देखें।
+pool-unavailable-folders = पूल उपलब्ध न होने पर फ़ोल्डर देखे या बनाए नहीं जा सकते।
 check-scrub = डेटा जाँच
 check-sync = समता अद्यतन
 check-schedule = { $check } शेड्यूल

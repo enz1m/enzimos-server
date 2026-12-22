@@ -663,6 +663,7 @@
 
   function changes(pool: Pool): { mode: ChangeMode; icon: string; advanced?: boolean }[] {
     if (pool.kind === "array") return [];
+    if (pool.health === "unavailable") return [{ mode: "delete", icon: "trash-2", advanced: true }];
     const zfs = pool.kind === "zfs";
     const data = pool.vdevs.filter((v) => v.role === "data");
     const oneVdev = data.length === 1;
@@ -1251,7 +1252,9 @@
               </Button>
             {/if}
             {#if poolChanges.length}
-              <Button variant="primary" size="md" icon="plus" onclick={() => startAddDisk(pool)}>Add disk</Button>
+              {#if pool.health !== "unavailable"}
+                <Button variant="primary" size="md" icon="plus" onclick={() => startAddDisk(pool)}>Add disk</Button>
+              {/if}
               <Button variant="ghost" size="md" icon="sliders-horizontal" onclick={() => choose(pool)}>Manage</Button>
             {/if}
           {/if}
@@ -1295,6 +1298,21 @@
             <Button variant="primary" size="md" icon="arrow-right-left" onclick={() => startReplace(pool, id)}>{t("pool-replace")}</Button>
           </div>
         {/each}
+
+        {#if pool.health === "unavailable" && !locked}
+          {@const missingIds = classicMemberDisks.filter((e) => !e.disk).map((e) => shortId(e.id))}
+          <div class="callout danger">
+            <Icon name="triangle-alert" size={16} />
+            <div class="callout-body">
+              <strong>{t("pool-unavailable-title")}</strong>
+              <span>
+                {missingIds.length > 0
+                  ? t("pool-unavailable-missing", { count: missingIds.length, disks: missingIds.join(", ") })
+                  : t("pool-unavailable-reconnecting")}
+              </span>
+            </div>
+          </div>
+        {/if}
 
         {#if pool.health === "degraded" && pool.replaceable.length === 0 && !classicRebuild}
           <div class="callout danger">
@@ -1443,11 +1461,13 @@
                 {#if pool.datasets.length > 4}
                   <Button variant="ghost" size="md" onclick={() => (activeTab = "folders")}>View all</Button>
                 {/if}
-                <Button variant="ghost" size="md" icon="plus" onclick={() => startDataset(pool)}>{t("dataset-new")}</Button>
+                {#if pool.health !== "unavailable"}
+                  <Button variant="ghost" size="md" icon="plus" onclick={() => startDataset(pool)}>{t("dataset-new")}</Button>
+                {/if}
               </div>
             </div>
             {#if pool.datasets.length === 0}
-              <p class="muted">{t("dataset-hint")}</p>
+              <p class="muted">{pool.health === "unavailable" ? t("pool-unavailable-folders") : t("dataset-hint")}</p>
             {:else}
               <div class="rows-flush">
                 {#each pool.datasets.slice(0, 4) as dataset (dataset.name)}
@@ -1470,7 +1490,7 @@
         <div class="card">
           <div class="card-head-row">
             <h3>Member disks</h3>
-            {#if !locked && poolChanges.length}
+            {#if !locked && pool.health !== "unavailable" && poolChanges.length}
               <Button variant="primary" size="md" icon="plus" onclick={() => startAddDisk(pool)}>Add disk</Button>
             {/if}
           </div>
@@ -1534,7 +1554,9 @@
                 {#if openShares && pool.health === "online" && pool.datasets.length}
                   <Button variant="ghost" size="md" icon="share-2" onclick={openShares}>{t("pool-open-shares")}</Button>
                 {/if}
-                <Button variant="primary" size="md" icon="plus" onclick={() => startDataset(pool)}>{t("dataset-new")}</Button>
+                {#if pool.health !== "unavailable"}
+                  <Button variant="primary" size="md" icon="plus" onclick={() => startDataset(pool)}>{t("dataset-new")}</Button>
+                {/if}
               </div>
             {/if}
           </div>

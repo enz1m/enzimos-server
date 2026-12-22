@@ -458,16 +458,22 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
             commands.iter().try_for_each(|c| exec(c).map(|_| ()))
         })
         .map_err(|e| changes.fail(e))?;
-        if kind == PoolKind::Btrfs {
-            let _ = try_run("udevadm", &["settle"]);
-            uuid = run(
-                "command-failed",
-                "blkid",
-                &["-s", "UUID", "-o", "value", &disks[0].by_id],
-            )?
-            .trim()
-            .to_owned();
-            mount_btrfs(&name, &uuid)?;
+        match kind {
+            PoolKind::Zfs => {
+                pool_guid = super::pool_crypto::zfs_pool_guid(&name)?;
+            }
+            PoolKind::Btrfs => {
+                let _ = try_run("udevadm", &["settle"]);
+                uuid = run(
+                    "command-failed",
+                    "blkid",
+                    &["-s", "UUID", "-o", "value", &disks[0].by_id],
+                )?
+                .trim()
+                .to_owned();
+                mount_btrfs(&name, &uuid)?;
+            }
+            PoolKind::Array => {}
         }
     }
     state.update_durable(|s| {
@@ -864,6 +870,289 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
         .collect()
 }
 
+/// Picks the scanned ZFS pool that matches a known managed pool by recorded
+/// identity (pool GUID and recorded disk IDs), never by name alone.
+fn select_known_import<'a>(
+    pool: &ManagedPool,
+    scanned: &'a [super::import::ScannedPool],
+    resolve_disk: &impl Fn(&str) -> Option<String>,
+) -> Option<&'a super::import::ScannedPool> {
+    if pool.kind != PoolKind::Zfs || pool.disks.is_empty() {
+        return None;
+    }
+    let mut matched = scanned.iter().filter(|candidate| {
+        if !matches!(candidate.state.as_str(), "ONLINE" | "DEGRADED")
+            || candidate.guid.is_empty()
+            || candidate.name != pool.name
+            || candidate.devices.is_empty()
+        {
+            return false;
+        }
+        let resolved: Vec<Option<String>> = candidate
+            .devices
+            .iter()
+            .map(|dev| resolve_disk(dev))
+            .collect();
+        if !pool.pool_guid.is_empty() {
+            candidate.guid == pool.pool_guid
+                && resolved
+                    .iter()
+                    .flatten()
+                    .any(|id| pool.disks.contains(id))
+        } else {
+            // Pools saved without a GUID still require every present member
+            // to match a recorded disk identity.
+            resolved
+                .iter()
+                .all(|id| id.as_ref().is_some_and(|id| pool.disks.contains(id)))
+        }
+    });
+    let first = matched.next()?;
+    matched.next().is_none().then_some(first)
+}
+
+const RECONNECT_SETTLE: std::time::Duration = std::time::Duration::from_secs(60);
+const RECONNECT_RETRY: std::time::Duration = std::time::Duration::from_secs(600);
+const RECONNECT_EARLY_RETRY: std::time::Duration = std::time::Duration::from_secs(20);
+
+#[derive(Default)]
+struct ReconnectState {
+    pools: std::collections::BTreeMap<String, PoolPresence>,
+}
+
+struct PoolPresence {
+    present: Vec<String>,
+    changed_at: std::time::Instant,
+    last_scan: Option<std::time::Instant>,
+    scans: u8,
+}
+
+static RECONNECT_STATE: std::sync::LazyLock<std::sync::Mutex<ReconnectState>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(ReconnectState::default()));
+
+/// Decides which offline ZFS pools are ready for a `zpool import` scan.
+/// Skips pools with no recorded disks present, waits 60 s after the last
+/// presence change when only some disks are present, and after three
+/// quick tries scans an unchanged disk set only every 10 minutes.
+fn plan_reconnect(
+    state: &mut ReconnectState,
+    offline: &[ManagedPool],
+    present_disks: &std::collections::BTreeSet<String>,
+    now: std::time::Instant,
+) -> Vec<String> {
+    let offline_names: std::collections::BTreeSet<&str> =
+        offline.iter().map(|p| p.name.as_str()).collect();
+    state
+        .pools
+        .retain(|name, _| offline_names.contains(name.as_str()));
+
+    let mut ready = Vec::new();
+    for pool in offline {
+        let mut expected: Vec<&str> = pool.disks.iter().map(String::as_str).collect();
+        expected.sort_unstable();
+        expected.dedup();
+        let present: Vec<String> = expected
+            .iter()
+            .filter(|id| present_disks.contains(**id))
+            .map(|id| (*id).to_owned())
+            .collect();
+        if present.is_empty() {
+            state.pools.remove(&pool.name);
+            continue;
+        }
+        let all_present = present.len() == expected.len();
+        let entry = state
+            .pools
+            .entry(pool.name.clone())
+            .or_insert_with(|| PoolPresence {
+                present: present.clone(),
+                changed_at: now,
+                last_scan: None,
+                scans: 0,
+            });
+        if entry.present != present {
+            entry.present = present;
+            entry.changed_at = now;
+            entry.last_scan = None;
+            entry.scans = 0;
+        }
+        if !all_present && now.saturating_duration_since(entry.changed_at) < RECONNECT_SETTLE {
+            continue;
+        }
+        let due = match entry.last_scan {
+            None => true,
+            // Device links can appear a moment after the disks themselves.
+            Some(last) => {
+                let wait = if entry.scans < 3 {
+                    RECONNECT_EARLY_RETRY
+                } else {
+                    RECONNECT_RETRY
+                };
+                now.saturating_duration_since(last) >= wait
+            }
+        };
+        if due {
+            entry.last_scan = Some(now);
+            entry.scans = entry.scans.saturating_add(1);
+            ready.push(pool.name.clone());
+        }
+    }
+    ready
+}
+
+/// Imports known ZFS pools whose disks are present again, and backfills
+/// missing pool GUIDs for already-imported managed ZFS pools.
+pub fn reconnect(state: &StateFiles) {
+    let durable = state.durable();
+    let zfs_pools: Vec<ManagedPool> = durable
+        .pools
+        .iter()
+        .filter(|p| p.kind == PoolKind::Zfs)
+        .cloned()
+        .collect();
+    if zfs_pools.is_empty() {
+        return;
+    }
+    let live: std::collections::BTreeMap<String, String> =
+        try_run("zpool", &["list", "-H", "-p", "-o", "name,guid"])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let (name, guid) = line.split_once('\t')?;
+                Some((name.trim().to_owned(), guid.trim().to_owned()))
+            })
+            .collect();
+
+    let mut backfills: Vec<(String, String)> = Vec::new();
+    let mut offline: Vec<ManagedPool> = Vec::new();
+    for pool in zfs_pools {
+        if let Some(guid) = live.get(&pool.name) {
+            if pool.pool_guid.is_empty() && !guid.is_empty() {
+                backfills.push((pool.name.clone(), guid.clone()));
+            }
+        } else if !super::health::pool_busy(&pool.name)
+            && (pool.pool_guid.is_empty() || !live.values().any(|g| g == &pool.pool_guid))
+        {
+            offline.push(pool);
+        }
+    }
+    if !backfills.is_empty() {
+        let _ = state.update_durable(|s| {
+            for (name, guid) in &backfills {
+                if let Some(p) = s.pools.iter_mut().find(|p| &p.name == name)
+                    && p.pool_guid.is_empty()
+                {
+                    p.pool_guid = guid.clone();
+                }
+            }
+            Ok(())
+        });
+    }
+    if offline.is_empty() {
+        if let Ok(mut guard) = RECONNECT_STATE.lock() {
+            guard.pools.clear();
+        }
+        return;
+    }
+    let disks = inventory::passive();
+    let present_disks: std::collections::BTreeSet<String> =
+        disks.iter().map(|d| d.id.clone()).collect();
+    let ready: std::collections::BTreeSet<String> = match RECONNECT_STATE.lock() {
+        Ok(mut guard) => plan_reconnect(&mut guard, &offline, &present_disks, std::time::Instant::now())
+            .into_iter()
+            .collect(),
+        Err(_) => return,
+    };
+    if ready.is_empty() {
+        return;
+    }
+    let Some(scan_out) = try_run("zpool", &["import", "-d", "/dev/disk/by-id"]) else {
+        return;
+    };
+    let scanned = super::import::parse_zpool_scan(&scan_out);
+    if scanned.is_empty() {
+        return;
+    }
+    let resolve_disk = |dev: &str| -> Option<String> {
+        let path = if dev.starts_with('/') {
+            dev.to_owned()
+        } else {
+            let by_id = format!("/dev/disk/by-id/{dev}");
+            if std::path::Path::new(&by_id).exists() {
+                by_id
+            } else {
+                format!("/dev/{dev}")
+            }
+        };
+        let kernel = super::layout::kernel_disk(&path)?;
+        disks.iter().find(|d| d.name == kernel).map(|d| d.id.clone())
+    };
+
+    let mut imported_any = false;
+    for pool in offline.iter().filter(|p| ready.contains(&p.name)) {
+        let Some(candidate) = select_known_import(pool, &scanned, &resolve_disk) else {
+            continue;
+        };
+        // Re-check durable state before importing in case the pool was deleted.
+        let still_known = state.durable().pools.iter().any(|p| {
+            p.name == pool.name
+                && p.kind == PoolKind::Zfs
+                && (p.pool_guid.is_empty() || p.pool_guid == candidate.guid)
+        });
+        if !still_known || super::health::pool_busy(&pool.name) {
+            continue;
+        }
+        let ok = if pool.encrypted {
+            let imported = try_run(
+                "zpool",
+                &["import", "-N", "-d", "/dev/disk/by-id", &candidate.guid],
+            )
+            .is_some();
+            if imported
+                && pool.tpm_auto_unlock
+                && let Err(e) = super::pool_crypto::unlock_zfs_pool_tpm(pool)
+            {
+                tracing::warn!(pool = %pool.name, error = %e.1, "TPM unlock failed after pool reconnect");
+            }
+            imported
+        } else {
+            try_run(
+                "zpool",
+                &[
+                    "import",
+                    "-d",
+                    "/dev/disk/by-id",
+                    "-o",
+                    "cachefile=/etc/zfs/zpool.cache",
+                    &candidate.guid,
+                ],
+            )
+            .is_some()
+        };
+        if ok {
+            tracing::info!(pool = %pool.name, guid = %candidate.guid, "reconnected known ZFS pool");
+            imported_any = true;
+            if pool.pool_guid.is_empty() {
+                let name = pool.name.clone();
+                let guid = candidate.guid.clone();
+                let _ = state.update_durable(|s| {
+                    if let Some(p) = s.pools.iter_mut().find(|p| p.name == name)
+                        && p.pool_guid.is_empty()
+                    {
+                        p.pool_guid = guid;
+                    }
+                    Ok(())
+                });
+            }
+        }
+    }
+    if imported_any
+        && let Err(e) = super::shares::apply(state)
+    {
+        tracing::warn!(error = %e.1, "cannot apply shares after pool reconnect");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1011,5 +1300,110 @@ mod tests {
         ]));
         let btrfs = create_commands(PoolKind::Btrfs, PoolLayout::Mirror, "fast", &disks);
         assert!(btrfs[0].windows(2).any(|w| w == ["-d", "raid1"]));
+    }
+
+    #[test]
+    fn reconnect_matches_recorded_identity_only() {
+        let scan = super::super::import::parse_zpool_scan(
+            "   pool: usb\n               id: 11111111111111111111\n            state: ONLINE\n           config:\n           \n           \tusb                          ONLINE\n           \t  scsi-usb1-part1            ONLINE\nerrors: No known data errors\ncomment: pool note\n           \n              pool: usb\n                id: 22222222222222222222\n             state: ONLINE\n            config:\n            \n            \tusb                          ONLINE\n            \t  scsi-foreign-part1         ONLINE\n            \n              pool: foreign\n                id: 33333333333333333333\n             state: ONLINE\n            config:\n            \n            \tforeign                      ONLINE\n            \t  scsi-other-part1           ONLINE\n",
+        );
+        let resolve = |dev: &str| match dev {
+            "scsi-usb1-part1" => Some("serial-usb1".to_owned()),
+            "scsi-foreign-part1" => Some("serial-foreign".to_owned()),
+            "scsi-other-part1" => Some("serial-other".to_owned()),
+            _ => None,
+        };
+        let known = ManagedPool {
+            name: "usb".into(),
+            kind: PoolKind::Zfs,
+            layout: PoolLayout::Single,
+            disks: vec!["serial-usb1".into()],
+            uuid: String::new(),
+            datasets: Vec::new(),
+            array: None,
+            encrypted: false,
+            tpm_auto_unlock: false,
+            pool_guid: "11111111111111111111".into(),
+            luks_members: Vec::new(),
+        };
+        assert_eq!(
+            select_known_import(&known, &scan, &resolve).map(|p| p.guid.as_str()),
+            Some("11111111111111111111")
+        );
+
+        let wrong_guid = ManagedPool {
+            pool_guid: "99999999999999999999".into(),
+            ..known.clone()
+        };
+        assert!(select_known_import(&wrong_guid, &scan, &resolve).is_none());
+
+        let no_guid_known_disk = ManagedPool {
+            pool_guid: String::new(),
+            ..known.clone()
+        };
+        assert_eq!(
+            select_known_import(&no_guid_known_disk, &scan, &resolve).map(|p| p.guid.as_str()),
+            Some("11111111111111111111")
+        );
+
+        let no_guid_wrong_disk = ManagedPool {
+            pool_guid: String::new(),
+            disks: vec!["serial-missing".into()],
+            ..known.clone()
+        };
+        assert!(select_known_import(&no_guid_wrong_disk, &scan, &resolve).is_none());
+
+        let mirror = ManagedPool {
+            name: "mirror".into(),
+            layout: PoolLayout::Mirror,
+            disks: vec!["d1".into(), "d2".into()],
+            ..known
+        };
+        let mut rstate = ReconnectState::default();
+        let t0 = std::time::Instant::now();
+        let empty = std::collections::BTreeSet::new();
+        assert!(plan_reconnect(&mut rstate, std::slice::from_ref(&mirror), &empty, t0).is_empty());
+
+        // Partial disk presence waits 60 s, tries three times, then slows down.
+        let one: std::collections::BTreeSet<String> = ["d1".into()].into_iter().collect();
+        for (secs, scans) in [
+            (0, false),
+            (59, false),
+            (60, true),
+            (70, false),
+            (80, true),
+            (100, true),
+            (120, false),
+            (699, false),
+            (700, true),
+        ] {
+            let now = t0 + std::time::Duration::from_secs(secs);
+            let ready = plan_reconnect(&mut rstate, std::slice::from_ref(&mirror), &one, now);
+            assert_eq!(!ready.is_empty(), scans, "after {secs} s");
+        }
+
+        // When all recorded disks are present, scan immediately without waiting 60 s.
+        let both: std::collections::BTreeSet<String> =
+            ["d1".into(), "d2".into()].into_iter().collect();
+        assert_eq!(
+            plan_reconnect(
+                &mut rstate,
+                std::slice::from_ref(&mirror),
+                &both,
+                t0 + std::time::Duration::from_secs(710)
+            ),
+            vec!["mirror"]
+        );
+        assert!(
+            plan_reconnect(
+                &mut rstate,
+                std::slice::from_ref(&mirror),
+                &both,
+                t0 + std::time::Duration::from_secs(720)
+            )
+            .is_empty()
+        );
+        assert!(plan_reconnect(&mut rstate, &[], &both, t0 + std::time::Duration::from_secs(730)).is_empty());
+        assert!(rstate.pools.is_empty());
     }
 }
