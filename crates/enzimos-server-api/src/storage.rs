@@ -142,6 +142,7 @@ pub const OPERATIONS: &[(&str, Confirm)] = &[
     ("vpn-set", Session),
     ("vpn-peer-remove", Session),
     ("disk-replace", Session),
+    ("pool-use-disks", Session),
     ("share-set", Session),
     ("share-remove", Session),
     ("share-group-set", Session),

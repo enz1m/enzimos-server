@@ -15,6 +15,7 @@ pub mod import;
 pub mod inventory;
 pub mod layout;
 pub mod lvm;
+pub mod mirror;
 pub mod mounts;
 pub mod nfs;
 pub mod pool_crypto;

@@ -2071,6 +2071,7 @@ pub fn unlock_all_at_boot(state: &StateFiles) -> Result<(), Refusal> {
         r.locked_pools = locked;
         Ok(())
     });
+    super::mirror::check_at_boot(state);
     // Publish runtime SMB & NFS exports into tmpfs without calling systemctl
     // (ordered Before=smb.service nfsv4-server.service nfs-server.service).
     super::shares::sync_runtime_exports_at_boot(state)?;

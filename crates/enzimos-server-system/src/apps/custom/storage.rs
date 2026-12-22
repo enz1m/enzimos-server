@@ -38,6 +38,7 @@ fn pool(state: &StateFiles, name: &str) -> Result<(PoolKind, String)> {
         .iter()
         .find(|p| p.name == name && storage::valid_name(name))
         .ok_or(refusal::POOL_UNKNOWN)?;
+    state.require_unlocked(name).map_err(|e| e.1)?;
     let path = format!("{POOL_ROOT}/{name}");
     let uuid = match p.kind {
         PoolKind::Zfs => {

@@ -12,6 +12,10 @@ export function roleLabel(role: DiskRole): { label: string; tone: Tone } {
       return { label: t("role-system"), tone: "neutral" };
     case "pool":
       return { label: t("role-pool", { pool: role.pool }), tone: "neutral" };
+    case "replaced":
+      return { label: t("role-replaced", { pool: role.pool }), tone: "warning" };
+    case "unfinished":
+      return { label: t("role-unfinished", { pool: role.pool }), tone: "warning" };
     case "zfsMember":
       return { label: t("role-zfs", { pool: role.pool || "?" }), tone: "neutral" };
     case "unraidData":
@@ -38,6 +42,10 @@ export function roleNote(role: DiskRole): string {
   switch (role.kind) {
     case "zfsMember":
       return role.lastHost ? t("role-note-zfs-host", { host: role.lastHost }) : "";
+    case "replaced":
+      return t("role-note-replaced", { pool: role.pool });
+    case "unfinished":
+      return t("role-note-unfinished", { pool: role.pool });
     case "inUse":
     case "unknown":
       return role.reason;

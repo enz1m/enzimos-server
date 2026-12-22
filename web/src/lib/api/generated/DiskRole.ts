@@ -4,7 +4,7 @@
  * What a disk holds, as the inventory classifies it. Only `empty` disks can
  * be used for a new pool; everything else is shown and never written.
  */
-export type DiskRole = { "kind": "empty" } | { "kind": "system" } | { "kind": "pool", pool: string, } | { "kind": "zfsMember", pool: string, guid: string, 
+export type DiskRole = { "kind": "empty" } | { "kind": "system" } | { "kind": "pool", pool: string, } | { "kind": "replaced", pool: string, } | { "kind": "unfinished", pool: string, } | { "kind": "zfsMember", pool: string, guid: string, 
 /**
  * The host that last imported the pool, from its label.
  */

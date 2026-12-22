@@ -2042,7 +2042,10 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
                 ),
             )
             .await?;
-        } else if matches!(pool.health.as_str(), "online" | "degraded") {
+        } else if pool.health == "degraded" || !pool.replaceable.is_empty() {
+            // It stopped without giving the pool its second copy back.
+            crate::inbox::clear(state, rebuild_key).await?;
+        } else if pool.health == "online" {
             resolve_condition(
                 state,
                 "pools",
@@ -2348,6 +2351,7 @@ mod tests {
             parity: None,
             checks: vec![],
             replaceable: replaceable.iter().map(|s| s.to_string()).collect(),
+            replace_interrupted: false,
             replaceable_min_bytes: None,
             vdevs: vec![],
             activity: None,

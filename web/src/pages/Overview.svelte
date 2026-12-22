@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { displayedPoolHealth, smartNeedsAttention } from "../lib/storage/pools";
+  import { displayedPoolHealth, isPoolClosed, smartNeedsAttention } from "../lib/storage/pools";
   import { nameOf, status, type Pool as SmartPool } from "../lib/storage/smart";
   import { activityTitle, loadActivity as fetchActivity, type ActivityEntry } from "../lib/overview/activity";
   import { activityLabel, smartUsage, watchSmartPools } from "../lib/overview/telemetry";
@@ -731,6 +731,7 @@
               {/each}
               {#each storage?.pools ?? [] as pool (pool.name)}
                 {@const isLocked = pool.health === "locked" || Boolean(pool.locked)}
+                {@const closed = isPoolClosed(pool)}
                 {@const segs = isLocked ? [] : poolBreakdown(pool, t("overview-pool-other"))}
                 {@const scrub = scrubSummary(pool)}
                 <div class="pool-item">
@@ -750,8 +751,12 @@
                     <div class="pool-right">
                       {#if !isLocked}
                         <span class="pool-usage">
-                          <strong>{bytes(pool.usedBytes)}</strong>
-                          <span class="muted">{t("overview-of-total", { total: bytes(pool.sizeBytes) })}</span>
+                          {#if closed}
+                            <span class="muted">{t("pool-size-closed")}</span>
+                          {:else}
+                            <strong>{bytes(pool.usedBytes)}</strong>
+                            <span class="muted">{t("overview-of-total", { total: bytes(pool.sizeBytes) })}</span>
+                          {/if}
                         </span>
                         <Badge tone={poolTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>
                       {:else}
@@ -763,7 +768,7 @@
                     </div>
                   </div>
 
-                  {#if !isLocked}
+                  {#if !isLocked && !closed}
                     <div class="seg-track" role="img" aria-label="{pool.name} usage">
                       {#each segs as seg, i}
                         <span

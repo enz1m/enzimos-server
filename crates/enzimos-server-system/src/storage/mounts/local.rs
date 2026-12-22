@@ -132,6 +132,19 @@ fn single_btrfs(device: &str) -> bool {
             .any(|l| l.split_whitespace().eq(["num_devices", "1"]))
     })
 }
+/// Whether btrfs was copying this file system to another disk when that
+/// stopped. Opened for writing, it would go on and leave a part out.
+fn copy_paused(uuid: &str) -> bool {
+    let tag = format!("UUID={uuid}");
+    try_run("blkid", &["-c", "/dev/null", "-t", &tag, "-o", "device"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|d| try_run("btrfs", &["inspect-internal", "dump-super", d.trim()]))
+        .any(|s| {
+            s.lines()
+                .any(|l| l.split_whitespace().eq(["dev_item.devid", "0"]))
+        })
+}
 fn options(kind: &str, rw: bool) -> Result<String> {
     Ok(match (kind, rw) {
         ("ext4", false) => "noload".into(),
@@ -176,6 +189,9 @@ pub(super) fn attach(state: &StateFiles, p: &mut Profile) -> Result<()> {
     }
     let pin = File::open(format!("/dev/{}", v.name))?;
     let device = format!("/proc/{}/fd/{}", std::process::id(), pin.as_raw_fd());
+    if kind == "btrfs" && p.write && copy_paused(&v.uuid) {
+        return Err("Copying this file system to another disk was interrupted. Connect it read-only to copy your files.".into());
+    }
     let driver = if kind == "ntfs" { "ntfs3" } else { kind };
     let opts = options(kind, p.write)?;
     if try_run("blkid", &["-p", "-s", "UUID", "-o", "value", &device])

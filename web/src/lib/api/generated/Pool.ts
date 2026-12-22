@@ -31,6 +31,10 @@ checks: Array<PoolCheck>,
  */
 replaceable: Array<string>, 
 /**
+ * Whether a disk's replacement was started and never finished.
+ */
+replaceInterrupted: boolean, 
+/**
  * Minimum replacement size in bytes for each replaceable member, keyed by disk id.
  */
 replaceableMinBytes?: Record<string, number>, 

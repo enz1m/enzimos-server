@@ -205,6 +205,9 @@
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-rollback-undoes")}</span></p>
     <p class="note warning"><Icon name="power" size={16} /><span>{stoppedApps.length ? t("plan-rollback-restart-apps", { apps: stoppedApps.join(", ") }) : t("plan-rollback-restart")}</span></p>
   {/if}
+  {#if Array.isArray(plan.use)}
+    <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-use-disks", { name: String(plan.pool) })}</span></p>
+  {/if}
   {#if plan.erases === "replace"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-replace", { serial: disks[0]?.serial ?? "" })}</span></p>
   {:else if plan.erases === "disk"}

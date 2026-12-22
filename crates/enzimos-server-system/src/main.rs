@@ -304,6 +304,9 @@ async fn main() -> ExitCode {
         .with(replace::DiskReplace {
             state: storage.clone(),
         })
+        .with(enzimos_server_system::storage::mirror::UseDisks {
+            state: storage.clone(),
+        })
         .with(layout::PoolAdd {
             state: storage.clone(),
         })
@@ -715,6 +718,7 @@ async fn main() -> ExitCode {
             let run_mounts = tick == 0;
             tick = (tick + 1) % 3;
             let _ = tokio::task::spawn_blocking(move || {
+                enzimos_server_system::storage::mirror::check(&state);
                 enzimos_server_system::storage::pools::reconnect(&state);
                 if run_mounts {
                     enzimos_server_system::storage::mounts::reconnect(&state);

@@ -153,6 +153,17 @@ pub fn annotate(pools: &mut [Pool], durable: &Durable, disks: &[StorageDisk], no
             })
             .collect();
         pool.replaceable = replaceable(managed, disks);
+        // One that was started can be finished, whatever the disk says now.
+        for r in durable.replacements.values() {
+            if r.pool == pool.name
+                && pool.disks.contains(&r.old)
+                && !pool.replaceable.contains(&r.old)
+            {
+                pool.replaceable.push(r.old.clone());
+            }
+            pool.replace_interrupted |=
+                r.pool == pool.name && pool.disks.contains(&r.old) && !pool_busy(&pool.name);
+        }
         let min_bytes: std::collections::BTreeMap<String, u64> = pool
             .replaceable
             .iter()

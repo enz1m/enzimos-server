@@ -1,0 +1,1412 @@
+//! Which disks a btrfs mirror is mounted from.
+//!
+//! Every disk of a btrfs file system carries the same file system id, and so
+//! does a disk that was replaced and is connected again later. The kernel
+//! can then mount the pool with the old disk in place of the new one and
+//! read outdated data from it, without an error. So the mount names every
+//! disk of the mirror, and what is mounted is compared with the pool's own
+//! list afterwards. A mirror with the wrong disk is closed: whatever uses it
+//! is stopped, and it opens again once all its own disks are there.
+//!
+//! Replacing a disk can be cut short at any point. What was intended is
+//! saved before the copy starts, and the disks themselves then tell how far
+//! it came.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use enzimos_server_protocol::{PoolKind, PoolLayout};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::state::{ManagedPool, StateFiles};
+use super::{POOL_ROOT, health, inventory, run, try_run};
+use crate::operation::Refusal;
+use crate::provider::{ProgressFn, Provider, RunFuture};
+
+/// Closed: it was opened with a disk that was replaced before.
+const WRONG_DISK: &str = "wrong-disk";
+/// Closed: it was opened with a disk that isn't in the pool's list.
+const UNKNOWN_DISK: &str = "unknown-disk";
+/// On the way to one of the two above.
+const CLOSING: &str = "wrong-disk-closing";
+/// Like the two above, but something still uses it. The names follow a colon.
+const IN_USE: &str = "wrong-disk-in-use";
+/// Open with a disk missing, only for the replacement.
+const REBUILDING: &str = "rebuilding";
+
+/// Closed: its data is complete, but on other disks than its list says. Their
+/// ids follow a colon.
+const OTHER_DISKS: &str = "other-disks";
+/// Closed: one of its disks holds older data than the others. Its id follows
+/// a colon.
+const OLD_DATA: &str = "old-data";
+
+/// Whether a pool is fenced for a reason from here.
+pub fn is_fence(reason: &str) -> bool {
+    [WRONG_DISK, UNKNOWN_DISK, CLOSING, REBUILDING].contains(&reason)
+        || reason.starts_with(IN_USE)
+        || reason.starts_with(OTHER_DISKS)
+        || reason.starts_with(OLD_DATA)
+}
+
+/// A replacement that hasn't finished.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Replacement {
+    pub pool: String,
+    pub old: String,
+}
+
+/// What was stopped to close a pool, started again when it is back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Stopped {
+    pub docker: bool,
+    pub containers: BTreeSet<String>,
+    pub vms: BTreeSet<String>,
+}
+
+/// The devices each pool was last found mounted from, all of them its own.
+static CHECKED: LazyLock<Mutex<BTreeMap<String, Vec<String>>>> = LazyLock::new(Mutex::default);
+/// The disks that were connected when a closed pool was last tried.
+static TRIED: LazyLock<Mutex<BTreeMap<String, BTreeSet<String>>>> = LazyLock::new(Mutex::default);
+/// When a pool's second copies were last tried.
+static COPIED: LazyLock<Mutex<BTreeMap<String, Instant>>> = LazyLock::new(Mutex::default);
+
+/// Looks at a pool's disks again at the next check.
+pub fn recheck(pool: &str) {
+    CHECKED.lock().expect("checked pools").remove(pool);
+}
+
+fn is_mirror(pool: &ManagedPool) -> bool {
+    pool.kind == PoolKind::Btrfs && pool.layout == PoolLayout::Mirror
+}
+
+/// The kernel names of the devices a mounted btrfs file system uses.
+pub fn mounted_devices(uuid: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(format!("/sys/fs/btrfs/{uuid}/devices"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+fn is_connected(device: &str) -> bool {
+    Path::new("/sys/class/block").join(device).exists()
+}
+
+/// The ids of the connected disks a mounted file system uses. One that died
+/// or was pulled is still among the devices, but isn't a wrong disk.
+fn live_disks(uuid: &str) -> Result<Vec<String>, Refusal> {
+    let devices: Vec<String> = mounted_devices(uuid)
+        .into_iter()
+        .filter(|name| is_connected(name))
+        .collect();
+    let disks = inventory::passive();
+    devices
+        .iter()
+        .map(|name| {
+            super::layout::kernel_disk(&format!("/dev/{name}"))
+                .and_then(|disk| disks.iter().find(|d| d.name == disk))
+                .map(|d| d.id.clone())
+                .ok_or_else(|| Refusal("lsblk-failed", format!("{name} can't be identified now")))
+        })
+        .collect()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Own,
+    /// An expansion that was cut short added these.
+    Grown(Vec<String>),
+    /// Has a disk that was replaced before.
+    Old,
+    /// Has a disk that isn't known, in place of one of its own.
+    Unknown,
+}
+
+/// What a file system on the `live` disks is to a pool with the `recorded`
+/// ones, of which some were `replaced` and some are just being added.
+fn judge(recorded: &[String], replaced: &[String], adding: &[String], live: &[String]) -> Verdict {
+    let extra: Vec<String> = live
+        .iter()
+        .filter(|d| !recorded.contains(d) && !adding.contains(d))
+        .cloned()
+        .collect();
+    if extra.is_empty() {
+        Verdict::Own
+    } else if extra.iter().any(|d| replaced.contains(d)) {
+        Verdict::Old
+    } else if recorded.iter().all(|d| live.contains(d)) {
+        Verdict::Grown(extra)
+    } else {
+        Verdict::Unknown
+    }
+}
+
+/// The new disks of a pool's unfinished replacements, with the old ones. A
+/// record whose old disk has been replaced by another one since is over.
+fn replacements(state: &StateFiles, pool: &str) -> Vec<(String, String)> {
+    let durable = state.durable();
+    let own = durable.pools.iter().find(|p| p.name == pool);
+    durable
+        .replacements
+        .into_iter()
+        .filter(|(_, r)| r.pool == pool && own.is_some_and(|p| p.disks.contains(&r.old)))
+        .map(|(new, r)| (new, r.old))
+        .collect()
+}
+
+fn verdict(state: &StateFiles, pool: &ManagedPool) -> Result<Verdict, Refusal> {
+    let live = live_disks(&pool.uuid)?;
+    if let Some(id) = live.iter().find(|id| id.starts_with("name-")) {
+        // It can't be told apart from another disk.
+        return Err(Refusal(
+            "disk-no-identity",
+            format!("{id} has no serial number"),
+        ));
+    }
+    let replacements = replacements(state, &pool.name);
+    // The copy was complete, and yet the old disk is used.
+    if replacements
+        .iter()
+        .any(|(new, old)| live.contains(old) && !live.contains(new) && has_taken_over(pool, new))
+    {
+        return Ok(Verdict::Old);
+    }
+    let durable = state.durable();
+    let replaced: Vec<String> = durable
+        .replaced_disks
+        .into_iter()
+        .filter(|(_, p)| *p == pool.name)
+        .map(|(id, _)| id)
+        .collect();
+    let adding: Vec<String> = replacements.into_iter().map(|(new, _)| new).collect();
+    Ok(judge(&pool.disks, &replaced, &adding, &live))
+}
+
+/// Disks a mounted btrfs pool has that its record misses, from an expansion
+/// that was cut short.
+pub fn grown(state: &StateFiles, pool: &ManagedPool) -> Vec<String> {
+    let fenced = state.runtime().locked_pools.contains_key(&pool.name);
+    match verdict(state, pool) {
+        Ok(Verdict::Grown(ids)) if !fenced => ids,
+        _ => Vec::new(),
+    }
+}
+
+/// What a disk says about the btrfs file system it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Super {
+    /// Its device id there: 0 while it is still being copied to.
+    device: u64,
+    /// Counts up with every write to the file system.
+    generation: u64,
+    /// How many devices the file system has.
+    devices: u64,
+}
+
+fn superblock(path: &str, uuid: &str) -> Option<Super> {
+    let shown = try_run("btrfs", &["inspect-internal", "dump-super", path])?;
+    parse_super(&shown, uuid)
+}
+
+fn device_id(pool: &ManagedPool, disk: &str) -> Option<u64> {
+    superblock(&by_id(disk)?, &pool.uuid).map(|s| s.device)
+}
+
+fn parse_super(shown: &str, uuid: &str) -> Option<Super> {
+    let field = |name: &str| {
+        shown.lines().find_map(|l| {
+            let (key, value) = l.split_once(char::is_whitespace)?;
+            (key == name).then(|| value.trim())
+        })
+    };
+    if field("fsid")? != uuid {
+        return None;
+    }
+    let number = |name| field(name)?.parse().ok();
+    Some(Super {
+        device: number("dev_item.devid")?,
+        generation: number("generation")?,
+        devices: number("num_devices")?,
+    })
+}
+
+/// Whether a disk has everything written to its file system up to the
+/// `newest` generation. A power cut can come between writing two disks, so
+/// one may be a single step behind.
+fn up_to_date(disk: &Super, newest: u64) -> bool {
+    disk.generation + 1 >= newest
+}
+
+fn newest(found: &BTreeMap<String, Super>) -> Option<u64> {
+    found
+        .values()
+        .filter(|s| s.device > 0)
+        .map(|s| s.generation)
+        .max()
+}
+
+/// The disks that together hold all of a mirror's newest data: every device
+/// of the file system once. One that was replaced or away stayed behind.
+fn complete(found: &BTreeMap<String, Super>) -> Option<Vec<String>> {
+    let newest = newest(found)?;
+    let own: Vec<(&String, &Super)> = found
+        .iter()
+        .filter(|(_, s)| s.device > 0 && up_to_date(s, newest))
+        .collect();
+    let devices: BTreeSet<u64> = own.iter().map(|(_, s)| s.device).collect();
+    let all = own.len() > 1
+        && own.len() == devices.len()
+        && own.iter().all(|(_, s)| s.devices == own.len() as u64);
+    all.then(|| own.into_iter().map(|(id, _)| id.clone()).collect())
+}
+
+/// The first of a pool's `own` disks that stayed behind the newest data.
+fn behind(found: &BTreeMap<String, Super>, own: &[String]) -> Option<String> {
+    let newest = newest(found)?;
+    own.iter()
+        .find(|id| {
+            found
+                .get(*id)
+                .is_some_and(|s| s.device > 0 && !up_to_date(s, newest))
+        })
+        .cloned()
+}
+
+/// What the connected disks say about a closed mirror; none when two of them
+/// can't be told apart.
+fn on_disks(pool: &ManagedPool) -> BTreeMap<String, Super> {
+    let mut found = BTreeMap::new();
+    if !is_mirror(pool) || pool.encrypted || !mounted_devices(&pool.uuid).is_empty() {
+        return found;
+    }
+    let links = inventory::by_id_links(Path::new("/dev/disk/by-id"));
+    for disk in inventory::passive() {
+        let Some(on_disk) = links
+            .get(&disk.name)
+            .and_then(|path| superblock(path, &pool.uuid))
+        else {
+            continue;
+        };
+        if disk.id.starts_with("name-") || found.insert(disk.id, on_disk).is_some() {
+            return BTreeMap::new();
+        }
+    }
+    found
+}
+
+/// The connected disks with all of a closed mirror's newest data, when they
+/// aren't the ones in its list: the list is from before a disk was replaced,
+/// or a disk is connected in another way now. Never with one that was
+/// `replaced`: opened by mistake, it can be as new as the others.
+pub fn other_disks(pool: &ManagedPool, replaced: &BTreeMap<String, String>) -> Option<Vec<String>> {
+    complete(&on_disks(pool)).filter(|disks| {
+        disks.iter().collect::<BTreeSet<_>>() != pool.disks.iter().collect::<BTreeSet<_>>()
+            && !disks.iter().any(|d| replaced.get(d) == Some(&pool.name))
+    })
+}
+
+/// Opens a mirror from restored settings, which can be older than its last
+/// replacement. `true` when it uses other disks than the settings say.
+pub fn mount_restored(
+    state: &StateFiles,
+    pool: &mut ManagedPool,
+    durable: &mut super::state::Durable,
+) -> Result<bool, Refusal> {
+    let found = on_disks(pool);
+    let other = other_disks(pool, &durable.replaced_disks);
+    if let Some(now) = &other {
+        take_disks(pool, durable, now);
+    } else if let Some(old) = behind(&found, &pool.disks) {
+        // Not known to have been away, so it could be one that was replaced.
+        durable.one_copy.remove(&pool.name);
+        fence(state, &pool.name, Some(&format!("{OLD_DATA}:{old}")))?;
+        return Err(Refusal(
+            "missing-member",
+            format!("{old} holds older data than the pool's other disks"),
+        ));
+    }
+    mount(state, pool)?;
+    Ok(other.is_some())
+}
+
+/// Makes these disks the pool's own, and connected ones they take the place
+/// of old. One that isn't connected may be the same disk under another id.
+fn take_disks(pool: &mut ManagedPool, durable: &mut super::state::Durable, now: &[String]) {
+    let connected: Vec<String> = inventory::passive().into_iter().map(|d| d.id).collect();
+    for old in pool
+        .disks
+        .iter()
+        .filter(|d| !now.contains(d) && connected.contains(d))
+    {
+        durable
+            .replaced_disks
+            .insert(old.clone(), pool.name.clone());
+    }
+    for id in now {
+        durable.replaced_disks.remove(id);
+    }
+    durable.replacements.retain(|_, r| r.pool != pool.name);
+    // Compared once more, as the list may be out of date in other ways too.
+    durable.one_copy.insert(pool.name.clone());
+    pool.disks = now.to_vec();
+    if let Some(p) = durable.pools.iter_mut().find(|p| p.name == pool.name) {
+        p.disks = now.to_vec();
+    }
+}
+
+/// `pool-use-disks`: `{pool}`. Goes on with the disks that hold a closed
+/// mirror's newest data, whatever its list says.
+pub struct UseDisks {
+    pub state: StateFiles,
+}
+
+impl Provider for UseDisks {
+    fn name(&self) -> &'static str {
+        "pool-use-disks"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let name = super::param_str(params, "pool")?;
+        let durable = self.state.durable_checked()?;
+        let (pool, now) = usable(&durable, name)?;
+        let disks: Vec<Value> = inventory::passive()
+            .into_iter()
+            .filter(|d| now.contains(&d.id))
+            .map(|d| {
+                json!({ "id": d.id, "model": d.model, "serial": d.serial, "sizeBytes": d.size_bytes })
+            })
+            .collect();
+        Ok(json!({
+            "pool": name,
+            "use": now,
+            "disks": disks,
+            "was": pool.disks,
+            "stepIds": ["use-disks"],
+        }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let state = self.state.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || use_disks(&state, &plan, &progress))
+                .await
+                .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
+fn usable(
+    durable: &super::state::Durable,
+    name: &str,
+) -> Result<(ManagedPool, Vec<String>), Refusal> {
+    let pools = &durable.pools;
+    let pool = pools
+        .iter()
+        .find(|p| p.name == name)
+        .ok_or_else(|| Refusal("pool-not-found", name.into()))?;
+    let now = other_disks(pool, &durable.replaced_disks).ok_or_else(|| {
+        Refusal(
+            "plan-stale",
+            format!("the connected disks don't hold all of {name}'s newest data"),
+        )
+    })?;
+    if let Some((id, other)) = now.iter().find_map(|id| {
+        let other = pools
+            .iter()
+            .find(|p| p.name != name && p.disks.contains(id))?;
+        Some((id, &other.name))
+    }) {
+        return Err(Refusal("disk-in-use", format!("{id} is part of {other}")));
+    }
+    Ok((pool.clone(), now))
+}
+
+fn use_disks(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
+    let name = super::param_str(plan, "pool")?;
+    let key = format!("{name}/replace");
+    if health::pool_busy(name) || !health::claim(&key) {
+        return Err(Refusal("operation-running", format!("{name} is busy")));
+    }
+    let used = (|| {
+        progress("use-disks");
+        let (_, now) = usable(&state.durable_checked()?, name)?;
+        if json!(now) != plan["use"] {
+            return Err(Refusal(
+                "plan-stale",
+                format!("the disks of {name} changed since the review"),
+            ));
+        }
+        let pool = state.update_durable(|s| {
+            let Some(mut pool) = s.pools.iter().find(|p| p.name == name).cloned() else {
+                return Err(Refusal("pool-not-found", name.into()));
+            };
+            take_disks(&mut pool, s, &now);
+            Ok(pool)
+        })?;
+        TRIED.lock().expect("tried pools").remove(name);
+        reopen(state, &pool, false)?;
+        if mounted_devices(&pool.uuid).is_empty() {
+            return Err(Refusal("mount-failed", format!("{name} did not open")));
+        }
+        Ok(json!({ "pool": name, "disks": now }))
+    })();
+    health::release(&key);
+    used
+}
+
+/// Whether the new disk of a replacement took the old one's place: from then
+/// on the pool's data is on it, whatever the saved list says.
+pub fn has_taken_over(pool: &ManagedPool, new: &str) -> bool {
+    device_id(pool, new).is_some_and(|id| id > 0)
+}
+
+/// Whether a disk carries a copy for the pool that never finished.
+pub fn is_unfinished(pool: &ManagedPool, disk: &str) -> bool {
+    device_id(pool, disk) == Some(0)
+}
+
+fn by_id(disk: &str) -> Option<String> {
+    let links = inventory::by_id_links(Path::new("/dev/disk/by-id"));
+    let disks = inventory::passive();
+    let name = &disks.iter().find(|d| d.id == disk)?.name;
+    links.get(name).cloned()
+}
+
+/// The lasting names (`/dev/disk/by-id/…`) of disks.
+pub fn named(state: &StateFiles, ids: &[String]) -> Result<Vec<String>, Refusal> {
+    let mut disks = inventory::passive();
+    if ids.iter().any(|id| !disks.iter().any(|d| d.id == *id)) {
+        // Some disks only tell their serial number through SMART.
+        disks = inventory::gather(&state.durable_checked()?)?
+            .into_iter()
+            .map(|d| d.disk)
+            .collect();
+    }
+    let links = inventory::by_id_links(Path::new("/dev/disk/by-id"));
+    ids.iter()
+        .map(|id| {
+            disks
+                .iter()
+                .find(|d| d.id == *id)
+                .and_then(|d| links.get(&d.name).cloned())
+                .ok_or_else(|| Refusal("missing-member", format!("{id} is not connected")))
+        })
+        .collect()
+}
+
+pub const OPTIONS: &str = "noatime,compress=zstd:1";
+
+/// Mounts a pool from exactly these devices without its unit. With one
+/// missing, or one more that is being copied to, systemd would wait for the
+/// disks to be complete.
+pub fn mount_directly(pool: &ManagedPool, base: &str, devices: &[String]) -> Result<(), Refusal> {
+    let first = devices.first().ok_or_else(|| {
+        Refusal(
+            "missing-member",
+            format!("no disk of {} is left", pool.name),
+        )
+    })?;
+    let options = options(base, devices);
+    let path = format!("{POOL_ROOT}/{}", pool.name);
+    let args = ["-t", "btrfs", "-o", &options, first, &path];
+    run("mount-failed", "mount", &args).map(|_| ())
+}
+
+/// Mount options that name the devices to use, after `base`.
+pub fn options(base: &str, devices: &[String]) -> String {
+    devices
+        .iter()
+        .fold(base.to_owned(), |o, d| format!("{o},device={d}"))
+}
+
+/// Makes the kernel forget every btrfs device that isn't mounted, so that a
+/// mount uses exactly the devices it names.
+pub fn forget() -> Result<(), Refusal> {
+    run("command-failed", "btrfs", &["device", "scan", "--forget"]).map(|_| ())
+}
+
+/// Writes the pool's mount unit, with all disks of a mirror named, and
+/// mounts it when it isn't.
+pub fn mount(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
+    let devices = if is_mirror(pool) && !pool.encrypted {
+        named(state, &pool.disks)?
+    } else {
+        Vec::new()
+    };
+    if devices.is_empty() || super::mounted_at(&format!("{POOL_ROOT}/{}", pool.name)) {
+        return super::pools::mount_btrfs(&pool.name, &pool.uuid, &devices);
+    }
+    open_from(pool, &devices)
+}
+
+/// Mounts a closed mirror from its own disks. A copy to a new disk that was
+/// interrupted is ended first: btrfs would go on behind the part it was at,
+/// leave the rest of that part out, and call the copy finished.
+fn open_from(pool: &ManagedPool, names: &[String]) -> Result<(), Refusal> {
+    let mount = || super::pools::mount_btrfs(&pool.name, &pool.uuid, names);
+    if !clear_targets(pool, None) {
+        forget()?;
+        let Err(e) = mount() else {
+            return Ok(());
+        };
+        // With the new disk of a copy gone, only a degraded mount works. It
+        // is safe while the pool's own disks can all be read.
+        let whole = names
+            .iter()
+            .all(|path| superblock(path, &pool.uuid).is_some_and(|s| s.device > 0));
+        if !whole || super::mounted_at(&format!("{POOL_ROOT}/{}", pool.name)) {
+            return Err(e);
+        }
+        end_copy(pool, names).map_err(|_| e)?;
+        return mount();
+    }
+    end_copy(pool, names)?;
+    mount()
+}
+
+/// Takes the unfinished btrfs headers off all disks a copy for this closed
+/// pool was going to, except from `keep`: that one is erased against its
+/// review. `true` when there were any.
+pub fn clear_targets(pool: &ManagedPool, keep: Option<&str>) -> bool {
+    let targets: Vec<String> = inventory::passive()
+        .into_iter()
+        .map(|d| d.id)
+        .filter(|id| Some(id.as_str()) != keep && is_unfinished(pool, id))
+        .collect();
+    targets.iter().for_each(|id| clear_target(pool, id));
+    !targets.is_empty()
+}
+
+fn fence(state: &StateFiles, pool: &str, reason: Option<&str>) -> Result<bool, Refusal> {
+    state.update_runtime(|r| {
+        let before = r.locked_pools.get(pool).cloned();
+        match reason {
+            Some(reason) => {
+                r.locked_pools.insert(pool.to_owned(), reason.to_owned());
+            }
+            None if before.as_deref().is_some_and(is_fence) => {
+                r.locked_pools.remove(pool);
+            }
+            None => {}
+        }
+        Ok(before != r.locked_pools.get(pool).cloned())
+    })
+}
+
+/// Compares every btrfs mirror with its own list of disks, closes one that
+/// was mounted with another disk, opens a closed one whose disks are all
+/// there, and finishes what a replacement left to do.
+pub fn check(state: &StateFiles) {
+    check_all(state, false);
+}
+
+/// [`check`] before the shares and apps have started. The caller writes the
+/// exports afterwards: reloading a service here would wait for it forever.
+pub fn check_at_boot(state: &StateFiles) {
+    check_all(state, true);
+}
+
+fn check_all(state: &StateFiles, boot: bool) {
+    for pool in state.durable().pools {
+        if pool.kind != PoolKind::Btrfs || health::pool_busy(&pool.name) {
+            continue;
+        }
+        // Closing the one before can take a while, and this one may be gone.
+        let Some(pool) = state
+            .durable()
+            .pools
+            .into_iter()
+            .find(|p| p.name == pool.name)
+        else {
+            continue;
+        };
+        if let Err(e) = check_pool(state, &pool, boot) {
+            tracing::warn!(pool = pool.name, %e, "a pool could not be checked or opened");
+        }
+    }
+}
+
+fn check_pool(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refusal> {
+    let devices = mounted_devices(&pool.uuid);
+    if devices.is_empty() {
+        // The same names can belong to other disks next time.
+        CHECKED.lock().expect("checked pools").remove(&pool.name);
+        return if pool.encrypted {
+            Ok(())
+        } else {
+            reopen(state, pool, boot)
+        };
+    }
+    if !is_mirror(pool) {
+        return Ok(());
+    }
+    let recorded = state.durable().one_copy.contains(&pool.name);
+    if !recorded && devices.iter().any(|d| !is_connected(d)) {
+        // One dropped out. The kernel goes on writing to the others.
+        state.update_durable(|s| {
+            s.one_copy.insert(pool.name.clone());
+            Ok(())
+        })?;
+    }
+    let known = CHECKED.lock().expect("checked pools").get(&pool.name) == Some(&devices);
+    if known {
+        if !boot && recorded {
+            copy_later(state, pool);
+        }
+        return Ok(());
+    }
+    match verdict(state, pool) {
+        Ok(Verdict::Own | Verdict::Grown(_)) => settle(state, pool, boot),
+        Ok(found) => {
+            tracing::error!(
+                pool = pool.name,
+                ?devices,
+                "mounted with a disk that isn't the pool's"
+            );
+            let reason = if found == Verdict::Old {
+                WRONG_DISK
+            } else {
+                UNKNOWN_DISK
+            };
+            close(state, pool, reason, boot)?;
+            if pool.encrypted {
+                return Ok(());
+            }
+            reopen(state, pool, boot)
+        }
+        Err(e) if e.0 == "disk-no-identity" => {
+            // Said once: nothing changes until the disks do.
+            CHECKED
+                .lock()
+                .expect("checked pools")
+                .insert(pool.name.clone(), devices);
+            Err(e)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// What is left to do for a pool that is mounted from its own disks.
+fn settle(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refusal> {
+    let live = live_disks(&pool.uuid)?;
+    let path = format!("{POOL_ROOT}/{}", pool.name);
+    for (new, old) in replacements(state, &pool.name) {
+        if !live.contains(&new) {
+            continue;
+        }
+        if live.contains(&old) || !has_taken_over(pool, &new) {
+            // The next check sees the pool without it.
+            return cancel(&path);
+        }
+        finish(state, pool, &old, &new, boot)?;
+        return Ok(());
+    }
+    let complete = pool.disks.iter().all(|d| live.contains(d));
+    let fenced = state.runtime().locked_pools.get(&pool.name).cloned();
+    if fenced.as_deref() == Some(REBUILDING) && !complete {
+        // The replacement it was opened for is over.
+        return close(state, pool, REBUILDING, boot)
+            .and_then(|()| fence(state, &pool.name, None).map(|_| ()));
+    }
+    if !pool.encrypted && complete {
+        mount(state, pool)?;
+    }
+    release(state, pool, boot)?;
+    if !boot && state.durable().one_copy.contains(&pool.name) {
+        copy_later(state, pool);
+    }
+    CHECKED
+        .lock()
+        .expect("checked pools")
+        .insert(pool.name.clone(), mounted_devices(&pool.uuid));
+    if !super::mounted_at(&path) {
+        return Err(Refusal(
+            "command-failed",
+            format!("{path} is not mounted, though its file system is in use"),
+        ));
+    }
+    Ok(())
+}
+
+/// Lifts the fence and starts what was stopped for it.
+fn release(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refusal> {
+    let changed = fence(state, &pool.name, None)?;
+    let stopped = state.durable().stopped.remove(&pool.name);
+    if changed || stopped.is_some() {
+        start_binds(&pool.name);
+    }
+    if boot {
+        return Ok(());
+    }
+    if changed {
+        super::shares::sync_runtime_exports(state)?;
+    }
+    let Some(stopped) = stopped else {
+        return Ok(());
+    };
+    if stopped.docker {
+        let _ = try_run("systemctl", &["start", "docker.socket", "docker.service"]);
+    }
+    for id in &stopped.containers {
+        if let Err(e) = run("command-failed", "docker", &["start", id]) {
+            tracing::warn!(%e, "an app did not start again");
+        }
+    }
+    for vm in &stopped.vms {
+        if let Err(e) = crate::vms::virsh("command-failed", &["start", vm]) {
+            tracing::warn!(%e, "a VM did not start again");
+        }
+    }
+    state.update_durable(|s| {
+        s.stopped.remove(&pool.name);
+        Ok(())
+    })
+}
+
+/// Opens a closed pool once its disks are connected, trying again when other
+/// disks are.
+fn reopen(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refusal> {
+    let by_uuid = format!("/dev/disk/by-uuid/{}", pool.uuid);
+    // A disk's lasting name appears a moment after the disk.
+    let links = inventory::by_id_links(Path::new("/dev/disk/by-id"));
+    let connected: BTreeSet<String> = inventory::passive()
+        .into_iter()
+        .filter(|d| links.contains_key(&d.name))
+        .map(|d| d.id)
+        .collect();
+    let connected_now = connected.clone();
+    let mut disks = pool.disks.clone();
+    let mut done = None;
+    for (new, old) in replacements(state, &pool.name) {
+        if connected.contains(&new) && has_taken_over(pool, &new) {
+            disks.retain(|d| *d != old);
+            disks.push(new.clone());
+            done = Some((new, old));
+            break;
+        }
+    }
+    let ready = if is_mirror(pool) {
+        disks.iter().all(|d| connected.contains(d))
+    } else {
+        Path::new(&by_uuid).exists()
+    };
+    if TRIED
+        .lock()
+        .expect("tried pools")
+        .insert(pool.name.clone(), connected.clone())
+        == Some(connected)
+    {
+        return Ok(());
+    }
+    if done.is_none() {
+        let fenced = state.runtime().locked_pools.get(&pool.name).cloned();
+        if let Some(other) = other_disks(pool, &state.durable().replaced_disks) {
+            let reason = format!("{OTHER_DISKS}:{}", other.join(","));
+            fence(state, &pool.name, Some(&reason))?;
+            return Ok(());
+        }
+        // One that was away is known, and brought up to date afterwards.
+        let away = state.durable().one_copy.contains(&pool.name);
+        if !away && let Some(old) = behind(&on_disks(pool), &pool.disks) {
+            fence(state, &pool.name, Some(&format!("{OLD_DATA}:{old}")))?;
+            return Ok(());
+        }
+        if fenced.is_some_and(|f| f.starts_with(OTHER_DISKS) || f.starts_with(OLD_DATA)) {
+            fence(state, &pool.name, None)?;
+        }
+    }
+    if !ready {
+        return Ok(());
+    }
+    if !is_mirror(pool) {
+        mount(state, pool)?;
+        start_binds(&pool.name);
+        return if boot {
+            Ok(())
+        } else {
+            restart_containers(&pool.name);
+            super::shares::sync_runtime_exports(state)
+        };
+    }
+    for (id, of) in state.durable().replaced_disks {
+        if of == pool.name && connected_now.contains(&id) && !disks.contains(&id) {
+            clear_target(pool, &id);
+        }
+    }
+    let names = match named(state, &disks) {
+        Ok(names) => names,
+        Err(e) => {
+            // The names appear a moment after the disks.
+            TRIED.lock().expect("tried pools").remove(&pool.name);
+            return Err(e);
+        }
+    };
+    open_from(pool, &names)?;
+    if let Some((new, old)) = done {
+        return finish(state, pool, &old, &new, boot);
+    }
+    match verdict(state, pool)? {
+        Verdict::Own | Verdict::Grown(_) => {}
+        Verdict::Old => return close(state, pool, WRONG_DISK, boot),
+        Verdict::Unknown => return close(state, pool, UNKNOWN_DISK, boot),
+    }
+    settle(state, pool, boot)?;
+    start_binds(&pool.name);
+    if boot {
+        return Ok(());
+    }
+    restart_containers(&pool.name);
+    super::shares::sync_runtime_exports(state)
+}
+
+/// Fences a pool that is about to be opened with a disk missing, only to
+/// replace it. New data would have one copy, so nothing may use it.
+pub fn open_for_rebuild(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
+    state.update_durable(|s| {
+        s.one_copy.insert(pool.name.clone());
+        Ok(())
+    })?;
+    fence(state, &pool.name, Some(REBUILDING))?;
+    super::shares::sync_runtime_exports(state)
+}
+
+/// Closes a pool that was opened for a replacement which failed.
+pub fn close_after_rebuild(state: &StateFiles, pool: &ManagedPool) {
+    if !mounted_devices(&pool.uuid).is_empty()
+        && let Err(e) = close(state, pool, REBUILDING, false)
+    {
+        tracing::error!(pool = pool.name, %e, "still open with a disk missing");
+        return;
+    }
+    if let Err(e) = fence(state, &pool.name, None) {
+        tracing::error!(pool = pool.name, %e, "fence");
+    }
+}
+
+/// Ends all attempts to replace `old` with a disk other than `new`. Those
+/// disks stay erasable.
+pub fn end_attempts(
+    state: &StateFiles,
+    pool: &ManagedPool,
+    old: &str,
+    new: &str,
+) -> Result<(), Refusal> {
+    let tried = state.update_durable(|s| {
+        let tried: Vec<String> = s
+            .replacements
+            .iter()
+            .filter(|(id, r)| *id != new && r.pool == pool.name && r.old == old)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &tried {
+            s.replacements.remove(id);
+            s.replaced_disks.insert(id.clone(), pool.name.clone());
+        }
+        Ok(tried)
+    })?;
+    tried.iter().for_each(|id| clear_target(pool, id));
+    Ok(())
+}
+
+/// Ends an interrupted copy while its new disk is out of btrfs' sight, with
+/// all of the pool's own disks connected.
+fn end_copy(pool: &ManagedPool, names: &[String]) -> Result<(), Refusal> {
+    let path = format!("{POOL_ROOT}/{}", pool.name);
+    forget()?;
+    mount_directly(pool, &format!("degraded,{OPTIONS}"), names)?;
+    let ended = cancel(&path);
+    run("unmount-failed", "umount", &[&path])?;
+    ended
+}
+
+/// Cancels a copy, and makes sure that none is left to go on later.
+pub fn cancel(path: &str) -> Result<(), Refusal> {
+    let _ = try_run("btrfs", &["replace", "cancel", path]);
+    let status = run(
+        "replace-failed",
+        "btrfs",
+        &["replace", "status", "-1", path],
+    )?;
+    if copy_left(&status) {
+        return Err(Refusal(
+            "replace-failed",
+            format!("an earlier copy could not be ended: {}", status.trim()),
+        ));
+    }
+    Ok(())
+}
+
+fn copy_left(status: &str) -> bool {
+    status.contains("% done") || status.contains(" suspended on ")
+}
+
+/// Takes the unfinished btrfs header off the new disk of an attempt that is
+/// over, as btrfs does itself when a copy is cancelled. With it connected,
+/// btrfs refuses to mount the pool from its own disks.
+fn clear_target(pool: &ManagedPool, disk: &str) {
+    if device_id(pool, disk) != Some(0) {
+        return;
+    }
+    if let Some(path) = by_id(disk)
+        && let Err(e) = run("command-failed", "wipefs", &["-a", "-t", "btrfs", &path])
+    {
+        tracing::warn!(pool = pool.name, %e, "an unfinished copy");
+    }
+}
+
+/// Records that the new disk took the old one's place, and opens the pool to
+/// everything again. Done before the last clean-up, which can fail.
+pub fn finish(
+    state: &StateFiles,
+    pool: &ManagedPool,
+    old: &str,
+    new: &str,
+    boot: bool,
+) -> Result<(), Refusal> {
+    end_attempts(state, pool, old, new)?;
+    let mut now = pool.clone();
+    super::replace::replace_member_id(&mut now.disks, old, new);
+    state.update_durable(|s| {
+        if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool.name) {
+            p.disks = now.disks.clone();
+        }
+        s.replacements.remove(new);
+        s.replaced_disks.remove(new);
+        s.replaced_disks.insert(old.to_owned(), pool.name.clone());
+        s.one_copy.insert(pool.name.clone());
+        Ok(())
+    })?;
+    CHECKED.lock().expect("checked pools").remove(&pool.name);
+    if !pool.encrypted {
+        mount(state, &now)?;
+    }
+    release(state, &now, boot)
+}
+
+/// Runs `work`, which waits for a copy, and cancels the copy once the new
+/// disk can't be written. Btrfs only counts such errors: it would call the
+/// copy finished, let go of the old disk, and could then refuse to open the
+/// pool for writing.
+pub fn while_writable<T>(pool: &ManagedPool, work: impl FnOnce() -> T) -> T {
+    let path = format!("{POOL_ROOT}/{}", pool.name);
+    // The new disk has the number 0 until it takes over.
+    let errors = format!("/sys/fs/btrfs/{}/devinfo/0/error_stats", pool.uuid);
+    let (done, wait) = mpsc::channel::<()>();
+    std::thread::scope(|threads| {
+        threads.spawn(move || {
+            while wait.recv_timeout(Duration::from_millis(500)) == Err(RecvTimeoutError::Timeout) {
+                if std::fs::read_to_string(&errors).is_ok_and(|e| has_write_errors(&e)) {
+                    tracing::error!(pool = pool.name, "the new disk can't be written");
+                    let _ = try_run("btrfs", &["replace", "cancel", &path]);
+                }
+            }
+        });
+        let result = work();
+        drop(done);
+        result
+    })
+}
+
+/// Lines such as `write_errs 0`.
+fn has_write_errors(stats: &str) -> bool {
+    stats
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .any(|(what, count)| matches!(what, "write_errs" | "flush_errs") && count.trim() != "0")
+}
+
+/// Gives data that was written while a disk was missing its second copy, at
+/// most once an hour, and then compares both disks.
+fn copy_later(state: &StateFiles, pool: &ManagedPool) {
+    const AGAIN: Duration = Duration::from_secs(60 * 60);
+    let copied = || COPIED.lock().expect("copied pools");
+    if copied()
+        .get(&pool.name)
+        .is_some_and(|t| t.elapsed() < AGAIN)
+    {
+        return;
+    }
+    let live = live_disks(&pool.uuid).unwrap_or_default();
+    if !pool.disks.iter().all(|d| live.contains(d)) {
+        return;
+    }
+    let key = format!("{}/replace", pool.name);
+    // Busy: the next check tries again.
+    if !health::claim(&key) {
+        return;
+    }
+    copied().insert(pool.name.clone(), Instant::now());
+    let (state, name) = (state.clone(), pool.name.clone());
+    std::thread::spawn(move || {
+        let result = two_copies(&state, &name);
+        health::release(&key);
+        if let Err(e) = result.and_then(|()| health::start(&state, &name, "scrub")) {
+            tracing::error!(pool = name, %e, "second copies");
+        }
+    });
+}
+
+/// Converts what has only one copy, and makes sure nothing is left.
+pub fn two_copies(state: &StateFiles, pool: &str) -> Result<(), Refusal> {
+    let path = format!("{POOL_ROOT}/{pool}");
+    // The kernel continues one that was interrupted.
+    while try_run("btrfs", &["balance", "status", &path]).is_none() {
+        std::thread::sleep(Duration::from_secs(5));
+        if !super::mounted_at(&path) {
+            return Err(Refusal("replace-failed", format!("{pool} is not open")));
+        }
+    }
+    run(
+        "replace-failed",
+        "btrfs",
+        &[
+            "balance",
+            "start",
+            "-dconvert=raid1,soft",
+            "-mconvert=raid1,soft",
+            &path,
+        ],
+    )?;
+    let shown = run("replace-failed", "btrfs", &["filesystem", "df", &path])?;
+    if let Some(left) = one_copy_left(&shown) {
+        return Err(Refusal(
+            "replace-failed",
+            format!("part of {pool} still has one copy: {left}"),
+        ));
+    }
+    state.update_durable(|s| {
+        s.one_copy.remove(pool);
+        Ok(())
+    })
+}
+
+/// The first line of `btrfs filesystem df` that isn't mirrored.
+fn one_copy_left(shown: &str) -> Option<&str> {
+    shown
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("GlobalReserve") && !l.contains(", RAID1"))
+}
+
+/// Stops everything that uses a pool and unmounts it. It is closed only once
+/// the kernel has let its file system go; until then the fence says by what
+/// it is still in use, and the next check tries again.
+fn close(state: &StateFiles, pool: &ManagedPool, reason: &str, boot: bool) -> Result<(), Refusal> {
+    let fenced = state.runtime().locked_pools.get(&pool.name).cloned();
+    let closing = if reason == REBUILDING {
+        reason
+    } else {
+        CLOSING
+    };
+    let again = fenced.is_some_and(|f| f.starts_with(IN_USE));
+    let new = !again && fence(state, &pool.name, Some(closing))?;
+    CHECKED.lock().expect("checked pools").remove(&pool.name);
+    TRIED.lock().expect("tried pools").remove(&pool.name);
+    if new && reason != REBUILDING {
+        // Its own missing disk may lack what was written meanwhile.
+        state.update_durable(|s| {
+            s.one_copy.insert(pool.name.clone());
+            Ok(())
+        })?;
+    }
+    if new
+        && !boot
+        && let Err(e) = super::shares::sync_runtime_exports(state)
+    {
+        tracing::error!(%e, "exports");
+    }
+    let path = format!("{POOL_ROOT}/{}", pool.name);
+    let places = mount_points(&pool.uuid);
+    // Folders shown elsewhere go at once: apps and VMs take a while to stop.
+    let (own, elsewhere): (Vec<_>, Vec<_>) = places.iter().partition(|p| below(p, &path));
+    elsewhere.iter().for_each(|p| unmount(p));
+    if !boot {
+        stop_users(state, &pool.name, &places)?;
+        elsewhere.iter().for_each(|p| unmount(p));
+    }
+    // The longest first: mounts below others go before them.
+    let mut own = own;
+    own.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    own.iter().for_each(|p| unmount(p));
+    for _ in 0..20 {
+        if mounted_devices(&pool.uuid).is_empty() {
+            fence(state, &pool.name, Some(reason))?;
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let left = mount_points(&pool.uuid);
+    let users = holders(&pool.uuid, &left);
+    fence(
+        state,
+        &pool.name,
+        Some(&format!("{IN_USE}:{}", users.join(", "))),
+    )?;
+    for place in &left {
+        if let Err(e) = run("command-failed", "mount", &["-o", "remount,ro,bind", place]) {
+            tracing::error!(%e, "a pool with a wrong disk can still be written to");
+        }
+    }
+    Err(Refusal(
+        "disk-in-use",
+        format!("{} is still in use by {}", pool.name, users.join(", ")),
+    ))
+}
+
+fn unmount(place: &str) {
+    if let Some(unit) = try_run("systemd-escape", &["--path", "--suffix=mount", place])
+        && let Err(e) = run("command-failed", "systemctl", &["stop", unit.trim()])
+    {
+        tracing::warn!(%e, "unmounting");
+    }
+}
+
+/// Where a file system is mounted, for the whole system.
+fn mount_points(uuid: &str) -> Vec<String> {
+    let devices = mounted_devices(uuid);
+    let table = std::fs::read_to_string("/proc/1/mountinfo").unwrap_or_default();
+    parse_mount_points(&table, &devices)
+}
+
+fn parse_mount_points(table: &str, devices: &[String]) -> Vec<String> {
+    table
+        .lines()
+        .filter_map(|line| {
+            let (mount, source) = line.split_once(" - ")?;
+            let device = source.split(' ').nth(1)?;
+            let name = Path::new(device).canonicalize();
+            let name = name.as_deref().unwrap_or(Path::new(device)).file_name()?;
+            devices
+                .iter()
+                .any(|d| name == d.as_str())
+                .then(|| mount.split(' ').nth(4).map(str::to_owned))?
+        })
+        .collect()
+}
+
+fn below(path: &str, place: &str) -> bool {
+    path == place
+        || path
+            .strip_prefix(place)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Running containers that have one of these places mounted.
+fn containers(places: &[String]) -> Vec<String> {
+    // Asking a stopped Docker would start it.
+    if try_run("systemctl", &["is-active", "docker.service"]).is_none() {
+        return Vec::new();
+    }
+    let ids = try_run("docker", &["ps", "--quiet", "--no-trunc"]).unwrap_or_default();
+    let ids: Vec<&str> = ids.lines().collect();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let shown = try_run("docker", &[&["inspect"], ids.as_slice()].concat()).unwrap_or_default();
+    let shown: Vec<Value> = serde_json::from_str(&shown).unwrap_or_default();
+    shown
+        .iter()
+        .filter(|c| {
+            c["Mounts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m["Source"].as_str())
+                .any(|s| places.iter().any(|p| below(s, p) || below(p, s)))
+        })
+        .filter_map(|c| c["Id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Containers that started before their pool was open have the empty folder
+/// under it.
+fn restart_containers(pool: &str) {
+    let ids = containers(&[format!("{POOL_ROOT}/{pool}")]);
+    for id in ids {
+        if let Err(e) = run("command-failed", "docker", &["restart", &id]) {
+            tracing::warn!(%e, "an app did not restart");
+        }
+    }
+}
+
+/// Stops the apps and VMs that use these places, remembering them first.
+fn stop_users(state: &StateFiles, pool: &str, places: &[String]) -> Result<(), Refusal> {
+    let docker = crate::apps::Apps::docker_root()
+        .is_some_and(|root| places.iter().any(|p| below(&root, p)))
+        && try_run("systemctl", &["is-active", "docker.service"]).is_some();
+    let containers = if docker {
+        Vec::new()
+    } else {
+        containers(places)
+    };
+    let vms: Vec<String> = crate::vms::virsh("internal", &["list", "--name"])
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .filter(|name| {
+            crate::vms::virsh("internal", &["dumpxml", name]).is_ok_and(|xml| {
+                places
+                    .iter()
+                    .any(|p| xml.contains(&format!("'{p}/")) || xml.contains(&format!("'{p}'")))
+            })
+        })
+        .map(str::to_owned)
+        .collect();
+    if !docker && containers.is_empty() && vms.is_empty() {
+        return Ok(());
+    }
+    state.update_durable(|s| {
+        let stopped = s.stopped.entry(pool.to_owned()).or_default();
+        stopped.docker |= docker;
+        stopped.containers.extend(containers.iter().cloned());
+        stopped.vms.extend(vms.iter().cloned());
+        Ok(())
+    })?;
+    if docker {
+        let _ = try_run("systemctl", &["stop", "docker.service", "docker.socket"]);
+    }
+    for id in &containers {
+        let _ = try_run("docker", &["stop", id]);
+    }
+    for vm in &vms {
+        let _ = crate::vms::virsh("internal", &["shutdown", vm]);
+    }
+    let patience = Instant::now() + Duration::from_secs(60);
+    for vm in &vms {
+        let running = || {
+            crate::vms::virsh("internal", &["domstate", vm]).is_ok_and(|s| s.trim() != "shut off")
+        };
+        while running() && Instant::now() < patience {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        if running() {
+            let _ = crate::vms::virsh("internal", &["destroy", vm]);
+        }
+    }
+    Ok(())
+}
+
+/// The programs that keep a file system in use: with a file open in it, or
+/// with a mount of their own.
+fn holders(uuid: &str, places: &[String]) -> Vec<String> {
+    let devices = mounted_devices(uuid);
+    let mut names = BTreeSet::new();
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let dir = entry.path();
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+        {
+            continue;
+        }
+        let inside = |link: &Path| {
+            std::fs::read_link(link)
+                .is_ok_and(|t| places.iter().any(|p| below(&t.to_string_lossy(), p)))
+        };
+        let uses = inside(&dir.join("cwd"))
+            || inside(&dir.join("root"))
+            || std::fs::read_dir(dir.join("fd"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|fd| inside(&fd.path()))
+            || (places.is_empty()
+                && std::fs::read_to_string(dir.join("mountinfo"))
+                    .is_ok_and(|table| !parse_mount_points(&table, &devices).is_empty()));
+        if uses && let Ok(name) = std::fs::read_to_string(dir.join("comm")) {
+            names.insert(name.trim().to_owned());
+        }
+    }
+    names.into_iter().take(5).collect()
+}
+
+/// Starts the mounts that show a folder of this pool somewhere else.
+fn start_binds(pool: &str) {
+    let needs = format!("RequiresMountsFor={POOL_ROOT}/{pool}/");
+    for entry in std::fs::read_dir("/etc/systemd/system")
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".mount")
+            && std::fs::read_to_string(entry.path()).is_ok_and(|unit| unit.contains(&needs))
+            && let Err(e) = run("command-failed", "systemctl", &["start", &name])
+        {
+            tracing::warn!(%e, "a folder of the pool");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_copy_that_could_go_on_counts_as_left() {
+        let ended = "Started on 23.Dec 03:01:02, canceled on 23.Dec 03:04:05 at 0.0%, 0 write errs, 0 uncorr. read errs";
+        assert!(!copy_left("Never started"));
+        assert!(!copy_left(ended));
+        assert!(copy_left(&ended.replace("canceled", "suspended")));
+        assert!(copy_left("6.1% done, 0 write errs, 0 uncorr. read errs"));
+    }
+
+    #[test]
+    fn a_mirror_accepts_its_own_disks_and_no_others() {
+        let ids = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        let judged =
+            |adding: &str, live: &str| judge(&ids("a b"), &ids("old"), &ids(adding), &ids(live));
+        assert_eq!(judged("", "a b"), Verdict::Own);
+        // One disk died, or a new one is being copied to.
+        assert_eq!(judged("", "a"), Verdict::Own);
+        assert_eq!(judged("c", "a b c"), Verdict::Own);
+        assert_eq!(judged("c", "a c"), Verdict::Own);
+        assert_eq!(judged("", "a b c"), Verdict::Grown(ids("c")));
+        // Never taken in, not even beside all the others.
+        assert_eq!(judged("", "a old"), Verdict::Old);
+        assert_eq!(judged("", "a b old"), Verdict::Old);
+        assert_eq!(judged("", "a c"), Verdict::Unknown);
+    }
+
+    #[test]
+    fn only_a_complete_and_newest_set_of_disks_is_offered() {
+        let offered = |disks: &[(&str, u64, u64)]| {
+            let found = disks.iter().map(|&(id, device, generation)| {
+                let on_disk = Super {
+                    device,
+                    generation,
+                    devices: 2,
+                };
+                (id.to_owned(), on_disk)
+            });
+            complete(&found.collect())
+        };
+        let new = Some(vec!["a".to_owned(), "new".to_owned()]);
+        assert_eq!(offered(&[("a", 1, 90), ("new", 2, 90)]), new);
+        assert_eq!(
+            offered(&[("a", 1, 90), ("new", 2, 90), ("old", 2, 50)]),
+            new
+        );
+        // The disk that is left with one that stayed behind, or alone.
+        assert_eq!(offered(&[("a", 1, 90), ("old", 2, 50)]), None);
+        assert_eq!(offered(&[("a", 1, 90)]), None);
+        // An unfinished copy, and two disks that both claim one place.
+        assert_eq!(offered(&[("a", 1, 90), ("new", 0, 90)]), None);
+        assert_eq!(offered(&[("a", 1, 90), ("b", 2, 90), ("c", 2, 90)]), None);
+        // A power cut between writing the two disks isn't old data.
+        assert_eq!(offered(&[("a", 1, 90), ("new", 2, 89)]), new);
+    }
+}

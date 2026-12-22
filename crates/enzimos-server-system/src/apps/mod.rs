@@ -3572,7 +3572,8 @@ impl Apps {
 
     /// Starts an installed app again.
     pub fn start(&self, id: &str) -> bool {
-        self.read(id).is_some()
+        self.read(id)
+            .is_some_and(|(app, _)| self.storage.require_unlocked(&app.dataset).is_ok())
             && runtime::compose(id, &self.compose_file(id), &["up", "--detach"]).is_ok()
     }
 }
@@ -3660,6 +3661,7 @@ impl Provider for AppControl {
                     let (installed, _) = apps
                         .read(&id)
                         .ok_or_else(|| Refusal("not-found", id.clone()))?;
+                    apps.storage.require_unlocked(&installed.dataset)?;
                     if !crate::storage::mounted_exactly(
                         &apps.storage,
                         &installed.dataset,

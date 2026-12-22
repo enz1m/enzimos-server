@@ -593,6 +593,14 @@ pub(crate) fn gather_with(
                     role,
                     arrays.get(&disk.id).or(recorded_owner(managed, &disk.id)),
                 );
+                let role = match role {
+                    DiskRole::Pool { pool } if replaced(managed, &pool, &disk) => {
+                        DiskRole::Replaced { pool }
+                    }
+                    DiskRole::Empty | DiskRole::System | DiskRole::InUse { .. } => role,
+                    role => unfinished(managed, &disk)
+                        .map_or(role, |pool| DiskRole::Unfinished { pool }),
+                };
                 let role = if protected.contains(&disk.id)
                     || block.all().iter().any(|d| {
                         d.raw["parttype"].as_str().is_some_and(|t| {
@@ -628,6 +636,27 @@ pub fn recorded_owner<'a>(managed: &'a Durable, id: &str) -> Option<&'a String> 
         .iter()
         .find(|p| p.disks.iter().any(|d| d == id))
         .map(|p| &p.name)
+}
+
+/// Whether a disk was replaced in this pool and is out of use since: it
+/// still looks like a member, but holds old data and may be erased.
+fn replaced(managed: &Durable, pool: &str, disk: &enzimos_server_protocol::Disk) -> bool {
+    managed.replaced_disks.get(&disk.id).map(String::as_str) == Some(pool)
+        && managed.pools.iter().all(|p| {
+            !p.disks.contains(&disk.id)
+                && !super::mirror::mounted_devices(&p.uuid).contains(&disk.name)
+        })
+}
+
+/// The pool a disk was being copied to for when that stopped: it isn't a
+/// member and may be erased, or used for another try. Only while it still
+/// carries that copy: it may have been used for something else since.
+fn unfinished(managed: &Durable, disk: &enzimos_server_protocol::Disk) -> Option<String> {
+    let name = &managed.replacements.get(&disk.id)?.pool;
+    let pool = managed.pools.iter().find(|p| p.name == *name)?;
+    let used = managed.pools.iter().any(|p| p.disks.contains(&disk.id))
+        || super::mirror::mounted_devices(&pool.uuid).contains(&disk.name);
+    (!used && super::mirror::is_unfinished(pool, &disk.id)).then(|| name.clone())
 }
 
 /// The role of a disk that a pool owns, whatever its contents say.

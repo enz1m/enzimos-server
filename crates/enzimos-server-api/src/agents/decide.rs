@@ -80,6 +80,7 @@ const RULES: &[(&str, Rule)] = &[
     ("pool-create", Never),
     ("pool-destroy", Never),
     ("pool-remove-device", Never),
+    ("pool-use-disks", Never),
     ("power-settings-set", Never),
     ("share-group-remove", Never),
     ("share-group-set", Never),

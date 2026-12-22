@@ -1,6 +1,6 @@
 //! Read-only storage queries.
 
-use enzimos_server_protocol::{PoolKind, StorageOverview};
+use enzimos_server_protocol::{PoolKind, PoolLayout, StorageOverview};
 use serde_json::{Value, json};
 
 use super::encryption::PENDING_SECRETS;
@@ -27,10 +27,36 @@ impl Query for Storage {
         let scan = import::scan(&durable, &disks);
         let mut listed = pools::list(&durable);
         for pool in &mut listed {
-            if pool.locked == Some(true)
-                && let Some(reason) = runtime.locked_pools.get(&pool.name)
+            if let Some(reason) = runtime.locked_pools.get(&pool.name)
+                && (pool.locked == Some(true) || super::mirror::is_fence(reason))
             {
                 pool.lock_reason = Some(reason.clone());
+                if super::mirror::is_fence(reason) && pool.health == "online" {
+                    pool.health = "degraded".into();
+                }
+            }
+            // Btrfs keeps a mirror open on the disks that are left.
+            if pool.kind == PoolKind::Btrfs
+                && pool.layout == PoolLayout::Mirror
+                && pool.health == "online"
+                && pool
+                    .disks
+                    .iter()
+                    .any(|id| !disks.iter().any(|d| d.disk.id == *id))
+            {
+                pool.health = "degraded".into();
+            }
+            // Not healthy before all of its data has a second copy again.
+            let one_copy = durable.one_copy.contains(&pool.name);
+            if one_copy && pool.health == "online" {
+                pool.health = "degraded".into();
+            }
+            if pool.kind == PoolKind::Btrfs
+                && (one_copy || durable.replacements.values().any(|r| r.pool == pool.name))
+            {
+                pool.activity = super::replace::btrfs_progress(&pool.path).or_else(|| {
+                    super::health::pool_busy(&pool.name).then(|| "Rebuild in progress".to_owned())
+                });
             }
         }
         super::health::annotate(&mut listed, &durable, &disks, super::now());
@@ -193,6 +219,9 @@ impl Query for PoolUnlock {
             r.locked_pools.remove(name);
             Ok(())
         });
+        if pool.kind == PoolKind::Btrfs {
+            super::mirror::check(&self.state);
+        }
         shares::sync_runtime_exports(&self.state)?;
         Ok(json!({ "unlocked": true, "name": name }))
     }

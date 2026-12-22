@@ -486,7 +486,11 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
                 )?
                 .trim()
                 .to_owned();
-                mount_btrfs(&name, &uuid)?;
+                let devices: Vec<String> = match layout {
+                    PoolLayout::Mirror => disks.iter().map(|d| d.by_id.clone()).collect(),
+                    _ => Vec::new(),
+                };
+                mount_btrfs(&name, &uuid, &devices)?;
             }
             PoolKind::Array => {}
         }
@@ -510,8 +514,82 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
     Ok(json!({ "pool": name, "path": format!("{POOL_ROOT}/{name}"), "encrypted": encrypted }))
 }
 
+/// The mount unit of a btrfs pool. `devices` names all its disks, with
+/// their device units, so that no other disk with the same file system id
+/// takes the place of one; without them it is found by that id.
+fn btrfs_unit(name: &str, uuid: &str, path: &str, devices: &[(String, String)]) -> String {
+    let base = super::mirror::OPTIONS;
+    let (what, wants, options) = match devices {
+        [] => (
+            format!("/dev/disk/by-uuid/{uuid}"),
+            String::new(),
+            base.to_owned(),
+        ),
+        [(first, _), ..] => {
+            let units: Vec<&str> = devices.iter().map(|(_, u)| u.as_str()).collect();
+            let units = units.join(" ");
+            let paths: Vec<String> = devices.iter().map(|(p, _)| p.clone()).collect();
+            (
+                first.clone(),
+                format!("Wants={units}\nAfter={units}\n"),
+                super::mirror::options(base, &paths),
+            )
+        }
+    };
+    format!(
+        "# Written by enzimOS Server for the pool {name}.\n[Unit]\nDescription=enzimOS Server pool {name}\n{wants}\n[Mount]\nWhat={what}\nWhere={path}\nType=btrfs\nOptions={options}\n\n[Install]\nWantedBy=local-fs.target\n"
+    )
+}
+
+/// Writes a unit so that a power cut leaves the old one or the new one.
+fn write_unit(path: &str, contents: &str) -> Result<(), Refusal> {
+    use std::io::Write;
+    let write = || -> std::io::Result<()> {
+        let dir = std::path::Path::new(path)
+            .parent()
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
+        std::fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(contents.as_bytes())?;
+        file.as_file()
+            .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        std::fs::File::open(dir)?.sync_all()
+    };
+    write().map_err(|e| Refusal("command-failed", format!("{path}: {e}")))
+}
+
+/// Lets the start-up wait only shortly for these devices of a pool, and no
+/// longer specially for others it had before: with a disk missing the pool
+/// stays closed and everything else starts.
+pub fn limit_waits(pool: &str, units: &[String]) -> Result<(), Refusal> {
+    const DIR: &str = "/etc/systemd/system";
+    let file = format!("50-enzimos-pool-{pool}.conf");
+    for entry in std::fs::read_dir(DIR).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(unit) = name.strip_suffix(".d")
+            && unit.ends_with(".device")
+            && !units.iter().any(|u| u == unit)
+        {
+            let _ = std::fs::remove_file(entry.path().join(&file));
+            let _ = std::fs::remove_dir(entry.path());
+        }
+    }
+    let _ = std::fs::File::open(DIR).and_then(|d| d.sync_all());
+    for unit in units {
+        write_unit(
+            &format!("{DIR}/{unit}.d/{file}"),
+            &format!(
+                "# Written by enzimOS Server for the pool {pool}.\n[Unit]\nJobRunningTimeoutSec=30\n"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
 /// Mounts a btrfs pool now and at every boot through a systemd mount unit.
-pub fn mount_btrfs(name: &str, uuid: &str) -> Result<(), Refusal> {
+pub fn mount_btrfs(name: &str, uuid: &str, devices: &[String]) -> Result<(), Refusal> {
     let path = format!("{POOL_ROOT}/{name}");
     let unit = run(
         "command-failed",
@@ -520,15 +598,75 @@ pub fn mount_btrfs(name: &str, uuid: &str) -> Result<(), Refusal> {
     )?
     .trim()
     .to_owned();
-    let contents = format!(
-        "# Written by enzimOS Server for the pool {name}.\n[Unit]\nDescription=enzimOS Server pool {name}\n\n[Mount]\nWhat=/dev/disk/by-uuid/{uuid}\nWhere={path}\nType=btrfs\nOptions=noatime,compress=zstd:1\n\n[Install]\nWantedBy=local-fs.target\n"
-    );
+    let devices = devices
+        .iter()
+        .map(|d| {
+            let args = ["--path", "--suffix=device", d.as_str()];
+            Ok((
+                d.clone(),
+                run("command-failed", "systemd-escape", &args)?
+                    .trim()
+                    .to_owned(),
+            ))
+        })
+        .collect::<Result<Vec<_>, Refusal>>()?;
+    let contents = btrfs_unit(name, uuid, &path, &devices);
     std::fs::create_dir_all(&path).map_err(|e| Refusal("command-failed", e.to_string()))?;
-    std::fs::write(format!("/etc/systemd/system/{unit}"), contents)
-        .map_err(|e| Refusal("command-failed", e.to_string()))?;
+    let file = format!("/etc/systemd/system/{unit}");
+    if std::fs::read_to_string(&file).is_ok_and(|now| now == contents) && super::mounted_at(&path) {
+        return Ok(());
+    }
+    write_unit(&file, &contents)?;
+    let units: Vec<String> = devices.iter().map(|(_, u)| u.clone()).collect();
+    limit_waits(name, &units)?;
     run("command-failed", "systemctl", &["daemon-reload"])?;
+    if super::mounted_at(&path) {
+        // Starting it would wait for the disks' units, which can lag behind.
+        return run("command-failed", "systemctl", &["enable", &unit]).map(|_| ());
+    }
+    if !devices.is_empty() {
+        // systemd waits for a btrfs disk until the kernel knows all the
+        // others of its file system.
+        let names = || devices.iter().map(|(d, _)| d.as_str());
+        let _ = try_run(
+            "btrfs",
+            &["device", "scan"]
+                .into_iter()
+                .chain(names())
+                .collect::<Vec<_>>(),
+        );
+        let _ = try_run(
+            "udevadm",
+            &["trigger", "--settle", "--action=change"]
+                .into_iter()
+                .chain(names())
+                .collect::<Vec<_>>(),
+        );
+    }
     run("command-failed", "systemctl", &["enable", "--now", &unit])?;
     Ok(())
+}
+
+/// Removes a pool's mount unit, so that only the server opens the pool. An
+/// open pool stays open. `mount_btrfs` writes the unit again.
+pub fn remove_unit(name: &str) -> Result<(), Refusal> {
+    let path = format!("{POOL_ROOT}/{name}");
+    let args = ["--path", "--suffix=mount", path.as_str()];
+    let unit = run("command-failed", "systemd-escape", &args)?
+        .trim()
+        .to_owned();
+    let _ = try_run("systemctl", &["disable", &unit]);
+    let file = format!("/etc/systemd/system/{unit}");
+    match std::fs::remove_file(&file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(Refusal("command-failed", format!("{file}: {e}")));
+        }
+        _ => {}
+    }
+    std::fs::File::open("/etc/systemd/system")
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| Refusal("command-failed", e.to_string()))?;
+    run("command-failed", "systemctl", &["daemon-reload"]).map(|_| ())
 }
 
 fn dataset_quota(params: &Value, kind: &PoolKind) -> Result<Option<u64>, Refusal> {
@@ -576,6 +714,7 @@ impl Provider for DatasetCreate {
         }
         let durable = self.state.durable_checked()?;
         let pool = find_pool(&durable, pool_name)?;
+        self.state.require_unlocked(pool_name)?;
         let full = format!("{pool_name}/{name}");
         if enzimos_server_vms::names::is_reserved_dataset(&full) {
             return Err(Refusal(
@@ -775,7 +914,8 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                     let missing = !mounted
                         && try_run("btrfs", &["filesystem", "show", &pool.uuid])
                             .is_some_and(|o| o.contains("missing"));
-                    let (size, used) = usage(&path);
+                    // Unmounted, the path is a folder on the system disk.
+                    let (size, used) = if mounted { usage(&path) } else { (0, 0) };
                     let datasets = pool
                         .datasets
                         .iter()
@@ -877,6 +1017,7 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                 parity: pool.array.as_ref().map(super::array::parity_status),
                 checks: Vec::new(),
                 replaceable: Vec::new(),
+                replace_interrupted: false,
                 replaceable_min_bytes: None,
             }
         })
@@ -1274,6 +1415,19 @@ mod tests {
         assert_eq!(
             check_identities(&planned, &before[..1]).unwrap_err().0,
             "plan-stale"
+        );
+    }
+
+    #[test]
+    fn a_mirror_is_mounted_from_its_own_disks_by_name() {
+        let disk = |n: &str| (format!("/dev/disk/by-id/{n}"), format!("{n}.device"));
+        let unit = btrfs_unit("tank", "u-1", "/srv/pools/tank", &[disk("a"), disk("b")]);
+        assert!(unit.contains("\nWants=a.device b.device\nAfter=a.device b.device\n"));
+        assert!(unit.contains("\nWhat=/dev/disk/by-id/a\n"));
+        assert!(unit.contains(",device=/dev/disk/by-id/a,device=/dev/disk/by-id/b\n"));
+        assert!(
+            !unit.contains("u-1"),
+            "the shared id would match an old disk too"
         );
     }
 

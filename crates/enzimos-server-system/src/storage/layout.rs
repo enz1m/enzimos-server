@@ -226,6 +226,7 @@ impl Provider for PoolAdd {
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let pool = find_pool(&self.state, param_str(params, "pool")?)?;
         let role = param_str(params, "role")?;
+        self.state.require_unlocked(&pool.name)?;
         if super::health::pool_busy(&pool.name) {
             return Err(busy_pool(&pool.name));
         }
@@ -284,18 +285,38 @@ fn add(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value,
     {
         return Err(Refusal("operation-running", busy));
     }
-    if super::health::pool_busy(&pool.name) {
+    state.require_unlocked(&pool.name)?;
+    // Until all disks are recorded, the pool has some that aren't on its list.
+    let key = format!("{}/add", pool.name);
+    if super::health::pool_busy(&pool.name) || !super::health::claim(&key) {
         return Err(busy_pool(&pool.name));
     }
+    let result = add_claimed(state, plan, &pool, role, &disks, progress);
+    super::health::release(&key);
+    result
+}
+
+fn add_claimed(
+    state: &StateFiles,
+    plan: &Value,
+    pool: &ManagedPool,
+    role: &str,
+    disks: &[PlannedDisk],
+    progress: &ProgressFn,
+) -> Result<Value, Refusal> {
     // From the checked plan values, never from a stored command list.
-    let commands = add_commands(&pool, role, &disks)?;
+    let commands = add_commands(pool, role, disks)?;
     commands.iter().take(1).try_for_each(|c| rehearse(c))?;
     progress("pool-add");
     let Some((first, rest)) = commands.split_first() else {
         return Err(Refusal("plan-invalid", "nothing to do".into()));
     };
     let mut changes = super::erase::Changes::default();
-    let prepared = super::erase::erase_all(plan, &disks, &mut changes)?;
+    let prepared = super::erase::erase_all(plan, disks, &mut changes)?;
+    state.update_durable(|s| {
+        disks.iter().for_each(|d| s.disk_erased(&d.id));
+        Ok(())
+    })?;
     let args: Vec<&str> = first[1..].iter().map(String::as_str).collect();
     super::erase::handoff(&prepared, || run("command-failed", &first[0], &args))
         .map_err(|e| changes.fail(e))?;
@@ -845,6 +866,12 @@ pub fn reconcile_members(state: &StateFiles) {
         if super::health::pool_busy(&pool.name) {
             continue;
         }
+        if pool.kind == PoolKind::Btrfs {
+            for id in super::mirror::grown(state, pool) {
+                found.push((pool.name.clone(), id));
+            }
+            continue;
+        }
         for name in live_names(pool) {
             if let Some(d) = disks.iter().find(|d| d.name == name)
                 && !pool.disks.contains(&d.id)
@@ -867,6 +894,9 @@ pub fn reconcile_members(state: &StateFiles) {
         }
         Ok(())
     });
+    for (pool, _) in &found {
+        super::mirror::recheck(pool);
+    }
 }
 
 /// Whether the reviewed pool is the same pool on the same disks now.
@@ -1041,6 +1071,26 @@ fn destroy(
     plan: &Value,
     progress: &ProgressFn,
 ) -> Result<Value, Refusal> {
+    // Otherwise a pool that is unmounted but still listed is opened again.
+    let name = param_str(plan, "name")?;
+    let key = format!("{name}/destroy");
+    if super::health::pool_busy(name) || !super::health::claim(&key) {
+        return Err(Refusal(
+            "operation-running",
+            format!("{name} is busy with a check or a replacement"),
+        ));
+    }
+    let destroyed = destroy_claimed(state, apps, plan, progress);
+    super::health::release(&key);
+    destroyed
+}
+
+fn destroy_claimed(
+    state: &StateFiles,
+    apps: &Apps,
+    plan: &Value,
+    progress: &ProgressFn,
+) -> Result<Value, Refusal> {
     let name = param_str(plan, "name")?.to_owned();
     if param_str(plan, "confirm")? != name {
         return Err(Refusal("plan-invalid", "unconfirmed".into()));
@@ -1177,8 +1227,13 @@ fn destroy(
         s.snapshot_policies
             .retain(|k, _| k != &name && !k.starts_with(&prefix));
         s.checks.retain(|k, _| !k.starts_with(&prefix));
+        s.replaced_disks.retain(|_, p| p != &name);
+        s.replacements.retain(|_, r| r.pool != name);
+        s.one_copy.remove(&name);
+        s.stopped.remove(&name);
         Ok(())
     })?;
+    super::pools::limit_waits(&name, &[])?;
     // The disks keep their old data until the owner erases them.
     Ok(json!({ "destroyed": name, "disks": disks.len() }))
 }

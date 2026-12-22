@@ -17,6 +17,12 @@ pub enum DiskRole {
     System,
     /// A member of a pool this server manages.
     Pool { pool: String },
+    /// Was a member of this pool until it was replaced, and still holds its
+    /// old data.
+    Replaced { pool: String },
+    /// Was being copied to for a replacement in this pool that stopped. It
+    /// can be used for another try, or erased.
+    Unfinished { pool: String },
     /// A member of a ZFS pool this server does not manage, such as one from
     /// TrueNAS or Proxmox.
     #[serde(rename_all = "camelCase")]
@@ -155,6 +161,9 @@ pub struct Pool {
     /// Member disks that are missing or failed and can be replaced.
     #[serde(default)]
     pub replaceable: Vec<String>,
+    /// Whether a disk's replacement was started and never finished.
+    #[serde(default)]
+    pub replace_interrupted: bool,
     /// Minimum replacement size in bytes for each replaceable member, keyed by disk id.
     #[ts(optional, type = "Record<string, number>")]
     #[serde(default, skip_serializing_if = "Option::is_none")]

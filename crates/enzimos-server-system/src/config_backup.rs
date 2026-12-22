@@ -28,6 +28,7 @@ use crate::apps::{Apps, Installed};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 use crate::storage::access::check_entries;
+use crate::storage::mirror;
 use crate::storage::state::{Durable, ManagedPool, PowerSettings, ShareConfig, StateFiles};
 use crate::storage::{POOL_ROOT, groups, run, shares, try_run, valid_name};
 use crate::ups;
@@ -973,10 +974,25 @@ pub fn restore(
     }
     let mut restored = Vec::new();
     let mut failed = Vec::new();
+    let mut closed = Vec::new();
+    let mut durable = plan.durable.clone();
     for (pool, guid, force) in &plan.pools {
         let done = match pool.kind {
             PoolKind::Zfs => import_zfs(pool, guid, *force, plan.durable.backups.as_deref()),
-            PoolKind::Btrfs => crate::storage::pools::mount_btrfs(&pool.name, &pool.uuid),
+            PoolKind::Btrfs => {
+                let opened = mirror::mount_restored(state, &mut pool.clone(), &mut durable);
+                if matches!(opened, Ok(true)) {
+                    notes.push(format!(
+                        "pool {}: a disk was replaced since the backup; it uses the disks with its newest data",
+                        pool.name
+                    ));
+                }
+                if opened.is_err() {
+                    // It is there, and opens once its disks are.
+                    closed.push(pool.name.clone());
+                }
+                opened.map(|_| ())
+            }
             PoolKind::Array => continue,
         };
         match done {
@@ -985,14 +1001,17 @@ pub fn restore(
         }
     }
     // What lives on a pool that didn't come back is left out with it.
-    let mut durable = plan.durable.clone();
-    let on = |d: &str| restored.iter().any(|p| p == pool_of(d));
-    durable.pools.retain(|p| restored.contains(&p.name));
+    let kept = [restored.as_slice(), closed.as_slice()].concat();
+    let on = |d: &str| kept.iter().any(|p| p == pool_of(d));
+    durable.pools.retain(|p| kept.contains(&p.name));
     durable.shares.retain(|s| on(&s.source));
     // A share goes on the network only from its own dataset, mounted where
     // it belongs: not from a locked dataset's empty folder or a stand-in.
     let pools = durable.pools.clone();
     durable.shares.retain(|s| {
+        if closed.iter().any(|p| p == pool_of(&s.source)) {
+            return true;
+        }
         let here = crate::storage::mounted_exactly_in(
             &pools,
             &s.source,
@@ -1023,7 +1042,7 @@ pub fn restore(
     let staged: Vec<&Installed> = plan
         .apps
         .iter()
-        .filter(|a| restored.contains(&a.pool))
+        .filter(|a| kept.contains(&a.pool))
         .collect();
     write_private(
         &apps_path(),
@@ -1050,13 +1069,13 @@ pub fn restore(
     let apps_now: Vec<&Installed> = plan
         .apps
         .iter()
-        .filter(|a| restored.contains(&a.pool))
+        .filter(|a| kept.contains(&a.pool))
         .collect();
     let mut waiting = plan.apps_waiting.clone();
     waiting.extend(
         plan.apps
             .iter()
-            .filter(|a| !restored.contains(&a.pool))
+            .filter(|a| !kept.contains(&a.pool))
             .map(|a| a.name.clone()),
     );
     let report = json!({

@@ -1249,6 +1249,10 @@ impl Provider for DiskErase {
                 }
                 progress("disk-erase");
                 erase(&confirmed, &reviewed(&plan, &confirmed)?)?;
+                state.update_durable(|s| {
+                    s.disk_erased(&confirmed.id);
+                    Ok(())
+                })?;
                 Ok(json!({ "erased": confirmed.id }))
             })
             .await

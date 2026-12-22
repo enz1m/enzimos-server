@@ -125,10 +125,19 @@ impl Provider for DiskReplace {
                 format!("{pool_name} keeps no copies or parity, so a lost disk can't be rebuilt"),
             ));
         }
+        if pool.encrypted && pool.kind == PoolKind::Btrfs {
+            return Err(encrypted_mirror(pool_name));
+        }
         if health::pool_busy(pool_name) {
             return Err(Refusal(
                 "operation-running",
                 format!("{pool_name} is busy with a check or a replacement"),
+            ));
+        }
+        if super::mirror::other_disks(pool, &durable.replaced_disks).is_some() {
+            return Err(Refusal(
+                "request-invalid",
+                format!("{pool_name} has all its disks; open it with them first"),
             ));
         }
         let inventory = inventory::gather(&durable)?;
@@ -153,6 +162,10 @@ impl Provider for DiskReplace {
         } else if !health::replaceable(pool, &inventory)
             .iter()
             .any(|d| d == old_id)
+            && !durable
+                .replacements
+                .values()
+                .any(|r| r.pool == pool_name && r.old == old_id)
         {
             return Err(Refusal(
                 "request-invalid",
@@ -163,7 +176,7 @@ impl Provider for DiskReplace {
             .iter()
             .find(|d| d.disk.id == new_id)
             .ok_or_else(|| Refusal("disk-not-found", new_id.into()))?;
-        if new.role != DiskRole::Empty {
+        if !can_take(&new.role, pool_name) {
             return Err(Refusal(
                 "disk-not-empty",
                 format!("{} is not empty", new.disk.model),
@@ -377,7 +390,7 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
     super::burnin::guard([(new.id.as_str(), new.by_id.as_str())])?;
     // The new disk must still be the empty disk that was reviewed.
     match inventory.iter().find(|d| d.disk.id == new.id) {
-        Some(d) if d.role == DiskRole::Empty && !d.identity_shared => {}
+        Some(d) if can_take(&d.role, &pool_name) && !d.identity_shared => {}
         _ => {
             return Err(Refusal(
                 "plan-stale",
@@ -427,7 +440,10 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
                 progress,
             )?;
         }
-        PoolKind::Btrfs => replace_btrfs(&pool, &old_by_id, new, &reviewed, progress)?,
+        PoolKind::Btrfs => {
+            replace_btrfs(state, &pool, &old_id, &old_by_id, new, &reviewed, progress)?;
+            return Ok(json!({ "pool": pool_name, "replaced": old_id, "with": new.id }));
+        }
         PoolKind::Array => {
             let member = replace_array(&pool, &old_id, new, &reviewed, progress)?;
             state.update_durable(|s| {
@@ -448,6 +464,7 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
         if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool_name) {
             replace_member_id(&mut p.disks, &old_id, &new.id);
         }
+        s.disk_erased(&new.id);
         Ok(())
     })?;
     Ok(json!({ "pool": pool_name, "replaced": old_id, "with": new.id }))
@@ -543,73 +560,154 @@ fn replace_zfs(
     Ok(())
 }
 
+/// An empty disk, or the one an earlier attempt for the same pool left
+/// unfinished.
+fn can_take(role: &DiskRole, pool: &str) -> bool {
+    match role {
+        DiskRole::Empty => true,
+        DiskRole::Unfinished { pool: p } => p == pool,
+        _ => false,
+    }
+}
+
+/// The new disk would have to be encrypted too.
+fn encrypted_mirror(pool: &str) -> Refusal {
+    Refusal(
+        "pool-unsupported",
+        format!("replacing a disk of the encrypted btrfs pool {pool} is not supported yet"),
+    )
+}
+
+/// Replaces a disk of a btrfs mirror. What is intended is saved first, and
+/// the new list as soon as the new disk holds the data, so that a restart at
+/// any point leaves a pool that can be opened or tried again.
 fn replace_btrfs(
+    state: &StateFiles,
     pool: &ManagedPool,
+    old_id: &str,
+    old_by_id: &str,
+    new: &ImportDisk,
+    reviewed: &Contents,
+    progress: &ProgressFn,
+) -> Result<(), Refusal> {
+    if pool.encrypted {
+        return Err(encrypted_mirror(&pool.name));
+    }
+    state.update_durable(|s| {
+        s.disk_erased(&new.id);
+        s.replacements.insert(
+            new.id.clone(),
+            super::mirror::Replacement {
+                pool: pool.name.clone(),
+                old: old_id.to_owned(),
+            },
+        );
+        Ok(())
+    })?;
+    let opened = !super::mounted_at(&format!("{POOL_ROOT}/{}", pool.name));
+    // At start-up its unit would let btrfs go on with an interrupted copy.
+    super::pools::remove_unit(&pool.name)?;
+    let copied = if opened {
+        super::mirror::open_for_rebuild(state, pool)
+            .and_then(|()| mount_degraded(state, pool, old_id, &new.id))
+    } else {
+        Ok(())
+    }
+    .and_then(|()| copy_btrfs(state, pool, old_id, old_by_id, new, reviewed, progress));
+    if let Err(e) = copied {
+        if opened {
+            super::mirror::close_after_rebuild(state, pool);
+        } else if let Err(e) = super::mirror::mount(state, pool) {
+            tracing::warn!(pool = pool.name, %e, "the pool's mount unit");
+        }
+        return Err(e);
+    }
+    super::mirror::finish(state, pool, old_id, &new.id, false)?;
+    progress("balancing");
+    super::mirror::two_copies(state, &pool.name)
+}
+
+/// How far a mounted pool's replacement is, while it is copying.
+pub fn btrfs_progress(path: &str) -> Option<String> {
+    let status = try_run("btrfs", &["replace", "status", "-1", path])?;
+    let done = status.split_once("% done")?.0.trim();
+    Some(format!("Rebuild in progress, {done}% done"))
+}
+
+fn copy_btrfs(
+    state: &StateFiles,
+    pool: &ManagedPool,
+    old_id: &str,
     old_by_id: &str,
     new: &ImportDisk,
     reviewed: &Contents,
     progress: &ProgressFn,
 ) -> Result<(), Refusal> {
     let path = format!("{POOL_ROOT}/{}", pool.name);
-    let mounted = try_run("findmnt", &["-n", "--mountpoint", &path]).is_some();
-    // A mirror missing a disk only mounts degraded, and only for the
-    // replacement.
-    if !mounted {
-        run(
-            "mount-failed",
-            "mount",
-            &[
-                "-t",
-                "btrfs",
-                "-o",
-                "degraded,noatime,compress=zstd:1",
-                &format!("/dev/disk/by-uuid/{}", pool.uuid),
-                &path,
-            ],
-        )?;
-    }
     let show = run(
         "command-failed",
         "btrfs",
         &["filesystem", "show", "--raw", &path],
     )?;
     let present = !old_by_id.is_empty() && Path::new(old_by_id).exists();
+    // Btrfs may have let go of it in an earlier attempt.
     let devid = btrfs_devid(&show, present.then_some(old_by_id))
+        .or_else(|| btrfs_devid(&show, None))
         .ok_or_else(|| Refusal("plan-stale", "btrfs does not list the old disk".into()))?;
     progress("replacing");
+    // One that was interrupted before would make btrfs refuse every new one.
+    super::mirror::cancel(&path)?;
+    super::mirror::end_attempts(state, pool, old_id, &new.id)?;
     let mut changes = Changes::default();
     let prepared = super::erase::erase(&new.into(), reviewed)?;
     changes.done(format!("{} {} was erased", new.model, new.serial));
     super::erase::handoff(&[prepared], || {
-        run(
-            "replace-failed",
-            "btrfs",
-            &["replace", "start", "-B", "-f", &devid, &new.by_id, &path],
-        )
+        super::mirror::while_writable(pool, || {
+            run(
+                "replace-failed",
+                "btrfs",
+                &["replace", "start", "-B", "-f", &devid, &new.by_id, &path],
+            )
+        })
     })
     .map_err(|e| changes.fail(e))?;
-    progress("balancing");
-    run(
-        "replace-failed",
-        "btrfs",
-        &[
-            "balance",
-            "start",
-            "-dconvert=raid1,soft",
-            "-mconvert=raid1,soft",
-            &path,
-        ],
-    )?;
-    if !mounted {
-        run("command-failed", "umount", &[&path])?;
-        let unit = run(
-            "command-failed",
-            "systemd-escape",
-            &["--path", "--suffix=mount", &path],
-        )?;
-        run("mount-failed", "systemctl", &["restart", unit.trim()])?;
+    // It also ends without an error when it was cancelled.
+    if !super::mirror::has_taken_over(pool, &new.id) {
+        return Err(changes.fail(Refusal(
+            "replace-failed",
+            format!("the copy to {} {} was stopped", new.model, new.serial),
+        )));
     }
     Ok(())
+}
+
+/// Mounts a mirror that misses a disk, only for the replacement, from
+/// exactly the disks that are left.
+fn mount_degraded(
+    state: &StateFiles,
+    pool: &ManagedPool,
+    old_id: &str,
+    new_id: &str,
+) -> Result<(), Refusal> {
+    let left: Vec<String> = pool
+        .disks
+        .iter()
+        .filter(|d| *d != old_id)
+        .cloned()
+        .collect();
+    let left = super::mirror::named(state, &left)?;
+    super::mirror::clear_targets(pool, Some(new_id));
+    // A failing disk still helps when it is connected and can be read.
+    let failing = super::mirror::named(state, &[old_id.to_owned()]).unwrap_or_default();
+    let mount = |devices: &[String]| {
+        super::mirror::forget()?;
+        let options = format!("degraded,{}", super::mirror::OPTIONS);
+        super::mirror::mount_directly(pool, &options, devices)
+    };
+    if !failing.is_empty() && mount(&[left.as_slice(), failing.as_slice()].concat()).is_ok() {
+        return Ok(());
+    }
+    mount(&left)
 }
 
 fn replace_array(
@@ -722,7 +820,7 @@ fn share_rebuilt(mount: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn replace_member_id(disks: &mut Vec<String>, old_id: &str, new_id: &str) {
+pub fn replace_member_id(disks: &mut Vec<String>, old_id: &str, new_id: &str) {
     for id in disks.iter_mut() {
         if id == old_id {
             *id = new_id.to_owned();

@@ -849,6 +849,7 @@ pub fn start_checks(vms: &Vms, config: &VmConfig, paths: &VmPaths) -> Result<(),
             ),
         ));
     }
+    vms.storage.require_unlocked(&config.pool)?;
     if !vms.pool_mounted(&config.pool) {
         return Err(Refusal(
             "pool-not-mounted",

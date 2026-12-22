@@ -27,6 +27,8 @@ pub fn describe(role: &DiskRole) -> String {
         DiskRole::Empty => "empty".into(),
         DiskRole::System => "the running installer".into(),
         DiskRole::Pool { pool } => format!("the enzimOS Server pool “{pool}”"),
+        DiskRole::Unfinished { pool } => format!("an unfinished copy of the pool “{pool}”"),
+        DiskRole::Replaced { pool } => format!("old data of the pool “{pool}”"),
         DiskRole::ZfsMember { pool, .. } => {
             format!("the ZFS pool “{pool}” (TrueNAS, Proxmox or similar)")
         }

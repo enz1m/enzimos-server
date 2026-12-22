@@ -33,6 +33,7 @@
     filterSmartPools,
     formatDiskSlot,
     formatPowerOnHours,
+    isPoolClosed,
     isPoolLocked,
     smartNeedsAttention,
     smartRebuildInfo,
@@ -622,17 +623,28 @@
   const isLocked = isPoolLocked;
   function lockReasonText(p: Pool): string {
     if (p.kind === "array") return t("pool-locked-hint", { name: p.name });
-    const key = p.lockReason ? `pool-lock-reason-${p.lockReason}` : "pool-lock-reason-default";
-    const resolvedText = t(key, { name: p.name });
+    const [, reason, names] = /^([^:]*)(?::(.*))?$/.exec(p.lockReason ?? "default") ?? [];
+    const key = `pool-lock-reason-${reason}${names === "" ? "-unknown" : ""}`;
+    const shown = reason === "other-disks" || reason === "old-data" ? (names ?? "").split(",").map((id) => shortId(id)).join(", ") : (names ?? "");
+    const resolvedText = t(key, { name: p.name, names: shown });
     return resolvedText === key ? t("pool-lock-reason-default", { name: p.name }) : resolvedText;
   }
+
+  // A closed mirror whose data is complete, but on other disks than its list says.
+  const hasOtherDisks = (p: Pool) => !!p.lockReason?.startsWith("other-disks");
+  let useDisksPool = $state<Pool | null>(null);
+  let useDisksOpen = $state(false);
 
   // Replacing a missing or failing disk.
   let replacePool = $state<Pool | null>(null);
   let replaceOld = $state("");
   let replaceNew = $state("");
   let replaceOpen = $state(false);
-  const replaceCandidates = $derived(eligibleReplacementDisks(replacePool, replaceOld, empty));
+  const replaceCandidates = $derived(eligibleReplacementDisks(replacePool, replaceOld, [
+    // An interrupted try can go on with its disk.
+    ...storage.disks.filter((d) => d.role.kind === "unfinished" && d.role.pool === replacePool?.name && !!d.byId && !d.identityShared),
+    ...empty,
+  ]));
   function startReplace(pool: Pool, old: string) {
     replacePool = pool;
     replaceOld = old;
@@ -701,7 +713,8 @@
 
   function changes(pool: Pool): { mode: ChangeMode; icon: string; advanced?: boolean }[] {
     if (pool.kind === "array") return [];
-    if (pool.health === "unavailable") return [{ mode: "delete", icon: "trash-2", advanced: true }];
+    if (pool.lockReason && !isPoolClosed(pool)) return [];
+    if (isPoolClosed(pool)) return [{ mode: "delete", icon: "trash-2", advanced: true }];
     const zfs = pool.kind === "zfs";
     const data = pool.vdevs.filter((v) => v.role === "data");
     const oneVdev = data.length === 1;
@@ -1069,7 +1082,11 @@
                 <span class="enc-tag"><Icon name="lock" size={11} /></span>
               {/if}
             </div>
-            {#if !locked}
+            {#if isPoolClosed(pool)}
+              <div class="pool-card-foot">
+                <span>{t("pool-size-closed")}</span>
+              </div>
+            {:else if !locked}
               <div class="mini-bar" aria-hidden="true">
                 <div class="mini-bar-fill" style:width="{pct}%"></div>
               </div>
@@ -1244,6 +1261,7 @@
     {:else if selectedClassic}
       {@const pool = selectedClassic}
       {@const locked = isLocked(pool)}
+      {@const closed = isPoolClosed(pool)}
       {@const pct = pool.sizeBytes > 0 ? Math.min(100, Math.round((pool.usedBytes / pool.sizeBytes) * 100)) : 0}
       {@const poolChanges = changes(pool)}
 
@@ -1293,7 +1311,7 @@
               </Button>
             {/if}
             {#if poolChanges.length}
-              {#if pool.health !== "unavailable"}
+              {#if !closed}
                 <Button variant="primary" size="md" icon="plus" onclick={() => startAddDisk(pool)}>Add disk</Button>
               {/if}
               <Button variant="ghost" size="md" icon="sliders-horizontal" onclick={() => choose(pool)}>Manage</Button>
@@ -1310,7 +1328,7 @@
           Disks &amp; SMART <span class="tab-count">{classicMemberDisks.length}</span>
         </button>
         <button type="button" role="tab" aria-selected={activeTab === "folders"} class:active={activeTab === "folders"} onclick={() => (activeTab = "folders")}>
-          Folders <span class="tab-count">{pool.datasets.length}</span>
+          Folders {#if !closed}<span class="tab-count">{pool.datasets.length}</span>{/if}
         </button>
         <button type="button" role="tab" aria-selected={activeTab === "details"} class:active={activeTab === "details"} onclick={() => (activeTab = "details")}>
           Details &amp; Checks
@@ -1329,7 +1347,17 @@
           </div>
         {/if}
 
-        {#each [...new Set(pool.replaceable)] as id, i (`${id}-${i}`)}
+        {#if !locked && pool.lockReason}
+          <div class="callout {pool.lockReason === "rebuilding" ? "warning" : "danger"}">
+            <Icon name="triangle-alert" size={16} />
+            <div class="callout-body"><span>{lockReasonText(pool)}</span></div>
+            {#if hasOtherDisks(pool)}
+              <Button variant="primary" size="md" onclick={() => { useDisksPool = pool; useDisksOpen = true; }}>{t("pool-use-disks")}</Button>
+            {/if}
+          </div>
+        {/if}
+
+        {#each pool.lockReason === "rebuilding" || hasOtherDisks(pool) || (pool.kind === "btrfs" && classicRebuild?.kind === "rebuild") ? [] : [...new Set(pool.replaceable)] as id, i (`${id}-${i}`)}
           <div class="callout danger">
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
@@ -1340,7 +1368,17 @@
           </div>
         {/each}
 
-        {#if pool.health === "unavailable" && !locked}
+        {#if pool.replaceInterrupted && pool.lockReason !== "rebuilding" && classicRebuild?.kind !== "rebuild"}
+          <div class="callout danger">
+            <Icon name="triangle-alert" size={16} />
+            <div class="callout-body">
+              <strong>{t("pool-unfinished-title")}</strong>
+              <span>{t("pool-unfinished")}</span>
+            </div>
+          </div>
+        {/if}
+
+        {#if closed && !pool.lockReason}
           {@const missingIds = classicMemberDisks.filter((e) => !e.disk).map((e) => shortId(e.id))}
           <div class="callout danger">
             <Icon name="triangle-alert" size={16} />
@@ -1355,7 +1393,7 @@
           </div>
         {/if}
 
-        {#if pool.health === "degraded" && pool.replaceable.length === 0 && !classicRebuild}
+        {#if pool.health === "degraded" && pool.replaceable.length === 0 && !pool.lockReason && !classicRebuild}
           <div class="callout danger">
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
@@ -1383,28 +1421,32 @@
           <div class="card">
             <div class="card-head-row">
               <span class="card-kicker">STORAGE CAPACITY</span>
-              <span class="kicker-meta">{pct}% used</span>
+              {#if !closed}<span class="kicker-meta">{pct}% used</span>{/if}
             </div>
-            <div class="cap-headline">
-              <strong>{bytes(pool.usedBytes)}</strong>
-              <span>of {bytes(pool.sizeBytes)} usable</span>
-            </div>
-            {#if classicSegments.length > 0}
-              <div class="seg-bar" aria-label={t("pool-usage", { used: bytes(pool.usedBytes), size: bytes(pool.sizeBytes) })}>
-                {#each classicSegments as seg (seg.id)}
-                  <span style:width="{seg.percent}%" style:background={seg.color}></span>
-                {/each}
-              </div>
-              <div class="seg-legend">
-                {#each classicSegments as seg (seg.id)}
-                  <span class="seg-item">
-                    <span class="seg-dot" style:background={seg.color}></span>
-                    <span>{seg.label} ({bytes(seg.bytes)})</span>
-                  </span>
-                {/each}
-              </div>
+            {#if closed}
+              <p class="muted">{t("pool-size-closed")}</p>
             {:else}
-              <Meter label={pool.name} value={pool.usedBytes} max={Math.max(pool.sizeBytes, 1)} />
+              <div class="cap-headline">
+                <strong>{bytes(pool.usedBytes)}</strong>
+                <span>of {bytes(pool.sizeBytes)} usable</span>
+              </div>
+              {#if classicSegments.length > 0}
+                <div class="seg-bar" aria-label={t("pool-usage", { used: bytes(pool.usedBytes), size: bytes(pool.sizeBytes) })}>
+                  {#each classicSegments as seg (seg.id)}
+                    <span style:width="{seg.percent}%" style:background={seg.color}></span>
+                  {/each}
+                </div>
+                <div class="seg-legend">
+                  {#each classicSegments as seg (seg.id)}
+                    <span class="seg-item">
+                      <span class="seg-dot" style:background={seg.color}></span>
+                      <span>{seg.label} ({bytes(seg.bytes)})</span>
+                    </span>
+                  {/each}
+                </div>
+              {:else}
+                <Meter label={pool.name} value={pool.usedBytes} max={Math.max(pool.sizeBytes, 1)} />
+              {/if}
             {/if}
           </div>
         {/if}
@@ -1494,7 +1536,7 @@
         {#if !locked}
           <div class="card">
             <div class="card-head-row">
-              <span class="card-kicker">FOLDERS ({pool.datasets.length})</span>
+              <span class="card-kicker">FOLDERS{closed ? "" : ` (${pool.datasets.length})`}</span>
               <div class="btn-group">
                 {#if openShares && pool.health === "online" && pool.datasets.length && !storage.shares.length}
                   <Button variant="ghost" size="md" icon="share-2" onclick={openShares}>{t("pool-open-shares")}</Button>
@@ -1502,13 +1544,13 @@
                 {#if pool.datasets.length > 4}
                   <Button variant="ghost" size="md" onclick={() => (activeTab = "folders")}>View all</Button>
                 {/if}
-                {#if pool.health !== "unavailable"}
+                {#if !closed && !pool.lockReason}
                   <Button variant="ghost" size="md" icon="plus" onclick={() => startDataset(pool)}>{t("dataset-new")}</Button>
                 {/if}
               </div>
             </div>
             {#if pool.datasets.length === 0}
-              <p class="muted">{pool.health === "unavailable" ? t("pool-unavailable-folders") : t("dataset-hint")}</p>
+              <p class="muted">{closed ? t("pool-unavailable-folders") : t("dataset-hint")}</p>
             {:else}
               <div class="rows-flush">
                 {#each pool.datasets.slice(0, 4) as dataset (dataset.name)}
@@ -1531,7 +1573,7 @@
         <div class="card">
           <div class="card-head-row">
             <h3>Member disks</h3>
-            {#if !locked && pool.health !== "unavailable" && poolChanges.length}
+            {#if !locked && !closed && poolChanges.length}
               <Button variant="primary" size="md" icon="plus" onclick={() => startAddDisk(pool)}>Add disk</Button>
             {/if}
           </div>
@@ -1595,7 +1637,7 @@
                 {#if openShares && pool.health === "online" && pool.datasets.length}
                   <Button variant="ghost" size="md" icon="share-2" onclick={openShares}>{t("pool-open-shares")}</Button>
                 {/if}
-                {#if pool.health !== "unavailable"}
+                {#if !closed && !pool.lockReason}
                   <Button variant="primary" size="md" icon="plus" onclick={() => startDataset(pool)}>{t("dataset-new")}</Button>
                 {/if}
               </div>
@@ -1921,6 +1963,17 @@
 </Dialog>
 
 <ChangeDialog
+  icon="hard-drive"
+  bind:open={useDisksOpen}
+  guard={stamp}
+  title={t("pool-use-disks-title", { name: useDisksPool?.name ?? "" })}
+  confirm={t("pool-use-disks-confirm")}
+  done={t("pool-use-disks-done", { name: useDisksPool?.name ?? "" })}
+  request={() => (useDisksPool ? { operation: "pool-use-disks", params: { pool: useDisksPool.name } } : null)}
+  ondone={onchanged}
+/>
+
+<ChangeDialog
   bind:open={replaceOpen}
   guard={stamp}
   title={t("pool-replace-title", { name: replacePool?.name ?? "" })}
@@ -1941,7 +1994,7 @@
       <p class="intro">{t(replacePool?.kind === "array" ? "pool-replace-intro-array" : "pool-replace-intro", { old: memberTitle(replaceOld) })}</p>
       <fieldset>
         <legend>{t("pool-replace-with")}</legend>
-        {#if !empty.length}<p>{t("ops-no-disks")}</p>{/if}
+        {#if !replaceCandidates.length}<p>{t("ops-no-disks")}</p>{/if}
         {#each replaceCandidates as d (d.disk.id)}
           <label class="disk">
             <input type="radio" name="replace-new" value={d.disk.id} bind:group={replaceNew} />

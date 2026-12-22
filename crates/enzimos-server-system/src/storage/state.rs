@@ -146,6 +146,25 @@ pub struct Durable {
     pub smart_tests: BTreeMap<String, i64>,
     /// The power button and disk spin-down.
     pub power: PowerSettings,
+    /// Disks that were replaced in a btrfs pool, by disk id. Connected
+    /// again, one still carries the pool's file system id.
+    pub replaced_disks: BTreeMap<String, String>,
+    /// Replacements in btrfs mirrors that haven't finished, by the new
+    /// disk's id.
+    pub replacements: BTreeMap<String, super::mirror::Replacement>,
+    /// Mirrors that were open with a disk missing: some data may have one
+    /// copy.
+    pub one_copy: BTreeSet<String>,
+    /// What was stopped to close a pool, by pool.
+    pub stopped: BTreeMap<String, super::mirror::Stopped>,
+}
+
+impl Durable {
+    /// Forgets what a disk was before it is erased.
+    pub fn disk_erased(&mut self, id: &str) {
+        self.replaced_disks.remove(id);
+        self.replacements.remove(id);
+    }
 }
 
 /// What the power button does, and when idle spinning disks spin down.
@@ -310,13 +329,17 @@ impl StateFiles {
 
     pub(crate) fn require_unlocked(&self, dataset: &str) -> Result<(), Refusal> {
         let pool = dataset.split('/').next().unwrap_or_default();
-        if read_checked::<Runtime>(&self.runtime)?
+        match read_checked::<Runtime>(&self.runtime)?
             .locked_pools
-            .contains_key(pool)
+            .get(pool)
         {
-            return Err(Refusal("pool-locked", format!("Unlock {pool} first")));
+            None => Ok(()),
+            Some(reason) if super::mirror::is_fence(reason) => Err(Refusal(
+                "pool-fenced",
+                format!("{pool} can't be used right now; Pools says why"),
+            )),
+            Some(_) => Err(Refusal("pool-locked", format!("Unlock {pool} first"))),
         }
-        Ok(())
     }
 
     pub fn runtime(&self) -> Runtime {

@@ -138,6 +138,11 @@ export function isPoolLocked(pool: Pool): boolean {
   return Boolean(pool.locked) || pool.health === "locked";
 }
 
+/** Not open, though not because it needs a key: its size and folders can't be read. */
+export function isPoolClosed(pool: Pool): boolean {
+  return !isPoolLocked(pool) && pool.sizeBytes === 0;
+}
+
 export function classicRebuildInfo(pool: Pool): RebuildInfo | null {
   const activity = pool.activity?.trim();
   if (activity) {
@@ -149,7 +154,7 @@ export function classicRebuildInfo(pool: Pool): RebuildInfo | null {
       kind: isRebuild ? "rebuild" : "activity",
       title: isRebuild ? "Rebuilding pool" : "Pool activity in progress",
       reassurance:
-        pool.health === "degraded" || pool.health === "online"
+        !pool.lockReason && (pool.health === "degraded" || pool.health === "online")
           ? "Your files remain online and readable while redundancy is restored."
           : "Background storage work is running on this pool.",
       detail: activity,
