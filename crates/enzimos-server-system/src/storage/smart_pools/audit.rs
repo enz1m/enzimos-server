@@ -383,11 +383,125 @@ fn only_entries_of_deleted_accounts_are_passed_over() {
     assert!(!deleted(20001, None).unwrap());
 }
 
+/// What giving a folder to other people would rewrite.
+pub(super) struct Entries {
+    pub(super) files: u64,
+    /// Accounts the files name that no longer exist.
+    pub(super) deleted: usize,
+}
+
+/// Only for folders whose files all came from sharing. An app or another
+/// system may rely on the owners and modes of its own files.
+pub(super) fn entries(pool: &str, layout: &Layout, folder: &super::Folder) -> Result<Entries> {
+    let dir = root_in_layout(pool, Some(layout), folder)?;
+    let mut files = 0;
+    let mut uids = BTreeSet::new();
+    walk(&dir, 0, &mut BTreeSet::new(), &mut |file, m| {
+        if m.uid() != 0 && !(FIRST_UID..30000).contains(&m.uid()) {
+            return Err(crate::operation::Refusal(
+                "smart-folder-foreign",
+                "Some files in this folder belong to an app or another system, so their access can't be changed here.".into(),
+            ));
+        }
+        files += 1;
+        uids.extend(named(&read_acl(file, ACL_ACCESS)?.unwrap_or_default()).into_keys());
+        Ok(())
+    })?;
+    let mut deleted = 0;
+    for uid in uids {
+        let user = nix::unistd::User::from_uid(uid.into()).map_err(unavailable)?;
+        deleted += usize::from(user.is_none());
+    }
+    Ok(Entries { files, deleted })
+}
+
+/// Each file can move a metadata block that a snapshot still holds.
+pub(super) fn check_room(
+    pool: &str,
+    layout: &Layout,
+    folder: &super::Folder,
+    files: u64,
+) -> Result<()> {
+    use super::{growth, writers::budget};
+    use std::os::fd::AsRawFd;
+    let dir = root_in_layout(pool, Some(layout), folder)?;
+    let path = format!("/proc/{}/fd/{}", std::process::id(), dir.as_raw_fd());
+    let usage = super::linux::command("btrfs", &["filesystem", "usage", "-b", &path])?;
+    let (unallocated, copies, _) = budget::parse_fixed_usage(&usage)?;
+    let room = (growth::chunk_headroom(&folder.area, "metadata")? + unallocated / copies.max(1))
+        .saturating_sub(growth::allocation(&folder.area, "global_rsv_size")?);
+    if room < files.saturating_mul(4096) + (64 << 20) {
+        return Err(crate::operation::Refusal(
+            "smart-folder-room",
+            "There isn't enough free space to change the access of all files in this folder. Free up some space first.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Gives every file exactly these people. The folder is shared with nobody
+/// meanwhile, and stays so when this doesn't reach its end.
+pub(super) fn replace_people(
+    pool: &str,
+    layout: &Layout,
+    folder: &super::Folder,
+    users: &BTreeMap<String, String>,
+    editors: Option<&BTreeSet<String>>,
+) -> Result<()> {
+    let unshared = || {
+        require(
+            super::linux::inactive(&folder.id)? && !super::readiness::published(&folder.id)?,
+            "folder must be offline",
+        )
+    };
+    require(folder.grants.is_empty(), "folder still has people")?;
+    unshared()?;
+    let roles = named_roles(
+        users
+            .values()
+            .map(|name| (name.as_str(), editors.is_some_and(|e| e.contains(name)))),
+    )?;
+    let dir = root_in_layout(pool, Some(layout), folder)?;
+    let set = |file: &File, m: &std::fs::Metadata| -> Result<()> {
+        if m.uid() != 0 && roles.get(&m.uid()) != Some(&true) {
+            fs::fchown(file, Some(fs::Uid::ROOT), None).map_err(unavailable)?;
+        }
+        let acl = managed_acl(&roles, m.is_dir());
+        fs::fsetxattr(file, ACL_ACCESS, &acl, fs::XattrFlags::empty()).map_err(unavailable)?;
+        if m.is_dir() {
+            fs::fsetxattr(file, ACL_DEFAULT, &acl, fs::XattrFlags::empty()).map_err(unavailable)?;
+        }
+        Ok(())
+    };
+    let mut done = 0u64;
+    walk(&dir, 0, &mut BTreeSet::new(), &mut |file, m| {
+        // The folder itself comes last, as the sign that all files are done.
+        if m.ino() == 256 {
+            return Ok(());
+        }
+        require(
+            !super::writers::cohort::stopping(),
+            "The server is stopping. The folder stays closed until its access is changed again.",
+        )?;
+        set(file, m)?;
+        done += 1;
+        if done.is_multiple_of(4096) {
+            fs::syncfs(&dir).map_err(unavailable)?;
+        }
+        Ok(())
+    })?;
+    fs::syncfs(&dir).map_err(unavailable)?;
+    unshared()?;
+    set(&dir, &dir.metadata().map_err(unavailable)?)?;
+    fs::syncfs(&dir).map_err(unavailable)
+}
+
 /// The refusal of a change that existing files don't allow.
+pub(super) const OTHER_PEOPLE: &str = "smart-folder-people";
 fn other_people() -> crate::operation::Refusal {
     crate::operation::Refusal(
-        "smart-folder-people",
-        "The files already in this folder were saved for different people or different access, so nothing was changed. Choose the people and access the files were saved with, or create a new folder for the new people and copy the files into it.".into(),
+        OTHER_PEOPLE,
+        "The files already in this folder were saved for different people or different access, so nothing was changed.".into(),
     )
 }
 

@@ -531,9 +531,13 @@ type Plan = {
   job: { pool: string; id: string; operation: string; plan_digest: string; layout: Inventory; steps: Step[] };
   layout: Inventory;
   transfer: { bound: number; target: string };
+  replacement?: Replacement;
   principals?: Record<string, string>;
 };
+/** What giving a folder with files to other people changes. */
+export type Replacement = { files: number; deletedAccounts: number; gains: string[]; loses: string[] };
 export type Review = {
+  replacement?: Replacement;
   erase: { disk: Disk; contents?: Contents; spare: boolean }[];
   allocation: { disk: Disk; from: number; to: number; amount: number }[];
   total: number;
@@ -701,6 +705,13 @@ export function review(
           x.principal === chosen[0].uid128,
       );
       result.toUid = count(x.to);
+    }
+    if (q.replaceAccess && plan.replacement) {
+      const change = plan.replacement;
+      count(change.files);
+      count(change.deletedAccounts);
+      ensure(change.gains.every((n) => users.includes(n)) && !change.loses.some((n) => users.includes(n)));
+      result.replacement = change;
     }
     ensure(chosen.length === users.length && same(echo.principals, Object.fromEntries(chosen.map((a) => [a.uid128, a.name]))));
   }

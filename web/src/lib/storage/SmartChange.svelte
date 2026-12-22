@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import { api } from "../api/client";
+  import { api, ApiFailure } from "../api/client";
   import type { Account } from "../api/generated/Account";
   import type { SmartPreset } from "../api/generated/SmartPreset";
   import type { StorageDisk } from "../api/generated/StorageDisk";
@@ -163,6 +163,10 @@
   let users = $state(kind === "share" ? validGrants.map((g) => g.nameAtGrant) : []);
   let selectedEditors = $state<string[]>(validGrants.filter((g) => g.edit).map((g) => g.nameAtGrant));
   const editors = $derived(f?.canEdit ? selectedEditors.filter((name) => users.includes(name)) : []);
+  // Agreeing to change the files counts only for the people chosen then.
+  const people = $derived(JSON.stringify([users, editors]));
+  let mismatch = $state("");
+  let replaceFor = $state("");
   let kit = $state<{ revision: Revision; members: Member[] } | undefined>(
     p?.provision?.revision && p.provision.members ? { revision: p.provision.revision, members: p.provision.members } : undefined,
   );
@@ -362,7 +366,14 @@
       case "audit":
         return make("pool-" + kind, { pool });
       case "share":
-        return make("folder-share", { pool, folder, users, previousVersions, ...(editors.length ? { editors } : {}) });
+        return make("folder-share", {
+          pool,
+          folder,
+          users,
+          previousVersions,
+          ...(editors.length ? { editors } : {}),
+          ...(replaceFor === people ? { replaceAccess: true } : {}),
+        });
       case "owners":
         return users.length === 1 && from && (f?.recordedGrants ?? f?.grants?.length) === 0
           ? make("pool-reassign-owners", { pool, folder, confirm, users, fromUid: Number(from) })
@@ -412,6 +423,7 @@
     busy = true;
     error = "";
     writersBlocked = false;
+    mismatch = "";
     try {
       const op = await api.plan(req.operation, req.params);
       ensure(available && !invalid && same(req, request));
@@ -419,6 +431,7 @@
       agree = false;
     } catch (e) {
       const msg = describe(e);
+      if (users.length && e instanceof ApiFailure && e.code === "smart-folder-people") mismatch = people;
       if (msg.includes("App or VM storage is currently writable")) {
         writersBlocked = true;
         error = t("smart-writers-active-error");
@@ -874,6 +887,17 @@
             .map((g) => g.nameAtGrant)
             .join(", ") || "None"}
         </p>{/if}
+      {#if summary.replacement}
+        {@const change = summary.replacement}
+        <p class="warning">
+          <strong>{t("smart-people-files", { count: change.files })}</strong><br />
+          {t("smart-people-gains", { names: change.gains.join(", ") || t("smart-people-nobody") })}<br />
+          {t("smart-people-loses", { names: change.loses.join(", ") || t("smart-people-nobody") })}
+          {#if change.deletedAccounts}<br />{t("smart-people-deleted", { count: change.deletedAccounts })}{/if}
+        </p>
+        <p>{t("smart-people-closed")}</p>
+        {#if f?.snapshots && previousVersions}<p>{t("smart-people-versions")}</p>{/if}
+      {/if}
       {#if kind === "snapshot"}<p>This snapshot remains in the same pool. Keep an independent backup.</p>{/if}
       {#if kind === "delete"}<p>Sharing stops. Keep the folder in Recently deleted for seven days.</p>{/if}
       {#if kind === "restore" || kind === "retained"}<p>Restore separately without sharing or overwriting another folder.</p>{/if}
@@ -893,6 +917,19 @@
     {/if}
     {#if error}
       <p role="alert" class="danger">{error}</p>
+      {#if mismatch && mismatch === people}
+        <div class="writers-links">
+          <Button
+            disabled={busy}
+            onclick={() => {
+              replaceFor = people;
+              void tick().then(plan);
+            }}
+          >
+            {t("smart-people-change")}
+          </Button>
+        </div>
+      {/if}
       {#if writersBlocked && (openApps || openVms)}
         <div class="writers-links">
           {#if openApps}

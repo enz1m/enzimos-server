@@ -1681,6 +1681,103 @@ impl Operation {
         super::audit::check_people(pool, layout, home, &accounts, editors.as_ref())
     }
 
+    /// Reviews giving a folder with files to other people.
+    fn replacement(s: &Store, pool: &str, layout: &super::Layout, params: &Value) -> Result<Value> {
+        let (folder, accounts) = super::readiness::validate(layout, params)?;
+        let home = layout
+            .folders
+            .iter()
+            .find(|f| f.id == folder)
+            .ok_or_else(|| invalid("missing folder"))?;
+        require(!awaits_check(s, pool, layout, &home.area), AWAITS_CHECK)?;
+        require(!accounts.is_empty(), "choose people first")?;
+        let found = super::audit::entries(pool, layout, home)?;
+        super::audit::check_room(pool, layout, home, found.files)?;
+        let issued = s.issued_filter()?;
+        let had: BTreeSet<_> = home
+            .grants
+            .iter()
+            .filter(|g| issued(&home.id, g))
+            .map(|g| (&g.account_uid, &g.name_at_grant))
+            .collect();
+        let now: BTreeSet<_> = accounts.iter().collect();
+        let names = |all: &BTreeSet<(&String, &String)>, but: &BTreeSet<(&String, &String)>| {
+            all.difference(but).map(|x| x.1.clone()).collect::<Vec<_>>()
+        };
+        Ok(json!({
+            "files": found.files,
+            "deletedAccounts": found.deleted,
+            "gains": names(&now, &had),
+            "loses": names(&had, &now),
+        }))
+    }
+
+    /// Closes the folder for everybody, then rewrites its files while other
+    /// folders go on. Every way out before the end leaves it closed.
+    fn replace_people(
+        &self,
+        s: Store,
+        priority: Option<super::writers::priority::Lease<'static>>,
+        plan: &Value,
+        folder: &str,
+    ) -> Result<(Store, Option<super::writers::priority::Lease<'static>>)> {
+        let id = pool(&plan["params"])?;
+        let mut closing = plan.clone();
+        closing["params"] = json!({"pool": id, "folder": folder, "users": [], "principals": {}});
+        self.share(s, priority, &closing, folder, &BTreeMap::new())?;
+        let mut s = Store::for_dispatch(self.mount.clone())?;
+        let (revision, layout) = s.ready(id)?;
+        let (_, users) = super::readiness::validate(&layout, &plan["params"])?;
+        let editors: Option<BTreeSet<String>> = plan["params"]
+            .get("editors")
+            .map(|v| serde_json::from_value(v.clone()).map_err(invalid))
+            .transpose()?;
+        let home = layout
+            .folders
+            .iter()
+            .find(|f| f.id == folder)
+            .ok_or_else(|| invalid("missing folder"))?;
+        require(!super::home_checking(id, &layout, &home.area), AWAITS_CHECK)?;
+        let writers = open_home(&mut s, &revision, &home.area)?;
+        drop(s);
+        let done = super::audit::replace_people(id, &layout, home, &users, editors.as_ref());
+        let priority = super::writers::priority::policy(self.kind)?;
+        let mut s = Store::for_dispatch(self.mount.clone())?;
+        let (_, layout) = s.ready(id)?;
+        let done = done.and_then(|()| Self::check_people(&s, id, &layout, &plan["params"]));
+        if done.is_err() && writers.idle() && !super::pool_checking(id) {
+            super::readiness::stop_area_folders(id, &writers.area)?;
+            writers.retire(&mut s)?;
+        }
+        done?;
+        Ok((s, priority))
+    }
+
+    fn share(
+        &self,
+        mut s: Store,
+        priority: Option<super::writers::priority::Lease<'static>>,
+        plan: &Value,
+        folder: &str,
+        accounts: &BTreeMap<String, String>,
+    ) -> Result<Value> {
+        let id = pool(&plan["params"])?;
+        let (_, layout) = s.ready(id)?;
+        let mut change = super::access::AccessChange::capture(&s, id, &layout, folder)?;
+        let _changing = super::access::Changing::begin(id)?;
+        let result = s
+            .record_access_change(&change)
+            .and_then(|()| self.change_people(s, priority, plan, folder, accounts, &mut change));
+        // The record outlives a failure here and the next refresh or
+        // service start settles it.
+        if let Err(e) = Store::for_dispatch(self.mount.clone())
+            .and_then(|mut s| s.settle_access_change(&change))
+        {
+            tracing::warn!(pool = id, %e, "shares not restored after an access change");
+        }
+        result
+    }
+
     /// Other folders of the same home stay shared and writable. Only the
     /// changed folder is withdrawn, and its editors join the running writers.
     fn change_people(
@@ -1757,23 +1854,7 @@ impl Operation {
                 (*layout, r)
             }
             None if edit && !super::home_checking(id, &next, &area) => {
-                use super::writers::budget::{Charge, Load, Preparation};
-                let target = Load::default().target()?;
-                let Preparation::Ready(head) = s.prepare_writers(
-                    &r,
-                    &area,
-                    Charge {
-                        data: 0,
-                        metadata: 4 << 20,
-                        allocate: false,
-                    },
-                    target,
-                    &Default::default(),
-                )?
-                else {
-                    return Err(invalid("insufficient initial writer headroom"));
-                };
-                let c = s.begin_writers(&head, &area)?;
+                let c = open_home(&mut s, &r, &area)?;
                 c.prepare_folder(&s, &changed)?;
                 (*c.validate(&s)?, c.revision.clone())
             }
@@ -2431,20 +2512,14 @@ impl Operation {
                     s.settle_access_change(&prior)?;
                     return Err(invalid("pool changed, review the change again"));
                 }
-                Self::check_people(&s, id, &layout, params)?;
-                let mut change = super::access::AccessChange::capture(&s, id, &layout, &folder)?;
-                let _changing = super::access::Changing::begin(id)?;
-                let result = s.record_access_change(&change).and_then(|()| {
-                    self.change_people(s, priority, plan, &folder, &accounts, &mut change)
-                });
-                // The record outlives a failure here and the next refresh or
-                // service start settles it.
-                if let Err(e) = Store::for_dispatch(self.mount.clone())
-                    .and_then(|mut s| s.settle_access_change(&change))
-                {
-                    tracing::warn!(pool = id, %e, "shares not restored after an access change");
+                match Self::check_people(&s, id, &layout, params) {
+                    Err(e) if replaces(&e, params) => {
+                        Self::replacement(&s, id, &layout, params)?;
+                        (s, priority) = self.replace_people(s, priority, plan, &folder)?;
+                    }
+                    checked => checked?,
                 }
-                return result;
+                return self.share(s, priority, plan, &folder, &accounts);
             }
             "smart-parity-set-create" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
@@ -3799,43 +3874,38 @@ impl Operation {
                 // Recheck 3 Blocker 1: reuse activation's exact parity admission, unresolved-scrub
                 // marker (fail-closed on unreadable markers), and fresh geometry verification BEFORE
                 // mounting the bare origin on direct detach!
-                let bare_mount_ro: Option<bool> =
-                    if let Some(ps) = next.parity_sets.iter().find(|p| p.home_id == home_id) {
-                        if (ps.state == super::records::ParitySetState::Ready
-                            || ps.state == super::records::ParitySetState::Frozen)
-                            && s.check_parity_admitted(id, &home_id).is_ok()
-                        {
-                            super::parity::session::activate(
-                                &s.journal,
-                                id,
-                                ps,
-                                &next.members,
-                                true,
-                            )?
+                let bare_mount_ro: Option<bool> = if let Some(ps) =
+                    next.parity_sets.iter().find(|p| p.home_id == home_id)
+                {
+                    if (ps.state == super::records::ParitySetState::Ready
+                        || ps.state == super::records::ParitySetState::Frozen)
+                        && s.check_parity_admitted(id, &home_id).is_ok()
+                    {
+                        super::parity::session::activate(&s.journal, id, ps, &next.members, true)?
                             .map(|ro| {
                                 ro || next.writer_epoch_for(&ps.fs_uuid).is_some()
                                     || super::activation::degraded(&next)
                             })
-                        } else {
-                            None
-                        }
                     } else {
-                        let area_unwritable = next
-                            .areas
-                            .iter()
-                            .find(|a| a.fs_uuid.replace('-', "") == home_id || a.fs_uuid == home_id)
-                            .map(|area| {
-                                super::activation::probe(id, &next, area)
-                                    .map(|v| !v.status.writable)
-                                    .unwrap_or(true)
-                            })
-                            .unwrap_or(true);
-                        Some(
-                            next.writers_active.is_some()
-                                || super::activation::degraded(&next)
-                                || area_unwritable,
-                        )
-                    };
+                        None
+                    }
+                } else {
+                    let area_unwritable = next
+                        .areas
+                        .iter()
+                        .find(|a| a.fs_uuid.replace('-', "") == home_id || a.fs_uuid == home_id)
+                        .map(|area| {
+                            super::activation::probe(id, &next, area)
+                                .map(|v| !v.status.writable)
+                                .unwrap_or(true)
+                        })
+                        .unwrap_or(true);
+                    Some(
+                        next.writers_active.is_some()
+                            || super::activation::degraded(&next)
+                            || area_unwritable,
+                    )
+                };
                 if let Some(bare_ro) = bare_mount_ro {
                     super::parity::session::mount_origin(
                         &s.journal,
@@ -5479,6 +5549,35 @@ fn same_folder(reviewed: &Value, current: &Value) -> bool {
         && subject(reviewed).is_some_and(|s| subject(current) == Some(s))
 }
 
+/// Editing needs the home open. The first editor of a home opens it.
+fn open_home(
+    s: &mut Store,
+    revision: &super::Revision,
+    area: &str,
+) -> Result<std::sync::Arc<super::writers::cohort::Cohort>> {
+    use super::writers::budget::{Charge, Load, Preparation};
+    if let Some(c) = super::writers::cohort::Cohort::lookup_home(&revision.pool, area) {
+        return Ok(c);
+    }
+    let target = Load::default().target()?;
+    let charge = Charge {
+        data: 0,
+        metadata: 4 << 20,
+        allocate: false,
+    };
+    let Preparation::Ready(head) =
+        s.prepare_writers(revision, area, charge, target, &Default::default())?
+    else {
+        return Err(invalid("insufficient initial writer headroom"));
+    };
+    s.begin_writers(&head, area)
+}
+
+/// The review said whose access the files get, and the owner agreed.
+fn replaces(refused: &crate::operation::Refusal, params: &Value) -> bool {
+    refused.0 == super::audit::OTHER_PEOPLE && params["replaceAccess"] == true
+}
+
 const AWAITS_CHECK: &str =
     "This folder is read-only until its disk check has passed. Try again after that.";
 
@@ -5520,10 +5619,15 @@ impl Provider for Operation {
             plan["installation"] = json!(s.installation());
             return Ok(plan);
         }
-        let plan = self.review(&s, params)?;
+        let mut plan = self.review(&s, params)?;
         if self.kind == "smart-folder-share" {
             let layout = serde_json::from_value(plan["layout"].clone()).map_err(invalid)?;
-            Self::check_people(&s, pool(params)?, &layout, params)?;
+            match Self::check_people(&s, pool(params)?, &layout, params) {
+                Err(e) if replaces(&e, params) => {
+                    plan["replacement"] = Self::replacement(&s, pool(params)?, &layout, params)?;
+                }
+                checked => checked?,
+            }
         }
         Ok(plan)
     }
@@ -5836,10 +5940,12 @@ fn inventory(
         .areas
         .iter()
         .any(|a| a.legs.iter().any(|leg| !present.contains(leg)));
-    let parity_missing = layout
-        .parity_sets
-        .iter()
-        .any(|ps| layout.retired.iter().any(|m| ps.has_member(&m.records_guid)));
+    let parity_missing = layout.parity_sets.iter().any(|ps| {
+        layout
+            .retired
+            .iter()
+            .any(|m| ps.has_member(&m.records_guid))
+    });
     // R10: keep Stage A area health independent of unrelated parity-set faults (per-home isolation).
     let health = if !areas.is_empty() && !areas.iter().any(|a| a.readable) {
         SmartHealth::Offline
@@ -6444,9 +6550,8 @@ impl Query for Status {
         "smart-pool-status"
     }
     fn run(&self, params: &Value) -> Result<Value> {
-        let mut wait = std::time::Duration::from_secs(
-            params["waitSeconds"].as_u64().unwrap_or(20).min(20),
-        );
+        let mut wait =
+            std::time::Duration::from_secs(params["waitSeconds"].as_u64().unwrap_or(20).min(20));
         // Let waiting writes go first between pools. All waits share one limit.
         let mut review = || {
             let start = std::time::Instant::now();
