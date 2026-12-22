@@ -254,9 +254,13 @@
   let cloudLoading = $state(false);
   let loadedCloudKey = "";
 
-  const sharedName = (folder: string) => t("backups-shared-folder", { folder });
+  const restoreLabels = $derived({
+    original: t("ui-cloud-original-location"),
+    choose: t("ui-cloud-choose-location"),
+    shared: (folder: string) => t("backups-shared-folder", { folder }),
+  });
   const cloudRestoringFolder = $derived(!!cloudChosenPath && cloudChosenPath === cloudFolder);
-  const cloudChoices = $derived(restoreChoices(cloudChosenPath, cloudSources, cloudRestoringFolder, sharedName));
+  const cloudChoices = $derived(restoreChoices(cloudChosenPath, cloudSources, cloudRestoringFolder, restoreLabels));
   const cloudInvalidFolder = $derived(
     cloudRestoringFolder && (!cloudName.trim() || cloudName.includes("/") || cloudName === "." || cloudName === ".."),
   );
@@ -335,7 +339,7 @@
   function chooseCloudItem(path: string) {
     cloudChosenPath = path;
     const isFolder = path === cloudFolder;
-    const c = restoreChoices(path, cloudSources, isFolder, sharedName);
+    const c = restoreChoices(path, cloudSources, isFolder, restoreLabels);
     cloudDest = c.destination;
     cloudName = c.name;
   }
