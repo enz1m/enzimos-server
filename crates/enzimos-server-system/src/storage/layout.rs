@@ -10,7 +10,7 @@
 use enzimos_server_protocol::{PoolKind, PoolLayout, PoolVdev, StorageDisk};
 use serde_json::{Value, json};
 
-use super::pools::{PlannedDisk, capacity, check_identities, select_empty};
+use super::pools::{PlannedDisk, capacity, check_identities, rehearse, select_empty, uneven};
 use super::state::{ManagedPool, StateFiles};
 use super::{POOL_ROOT, inventory, param_str, run, try_run};
 use crate::apps::Apps;
@@ -142,7 +142,9 @@ pub fn add_commands(
     let name = pool.name.as_str();
     let n = disks.len();
     let zpool_add = |group: &[&str]| {
-        let mut c: Vec<String> = ["zpool", "add", "-o", "ashift=12", name]
+        // ZFS wants -f for disks of different sizes, and for a group that is
+        // built differently from the pool's others.
+        let mut c: Vec<String> = ["zpool", "add", "-f", "-o", "ashift=12", name]
             .map(String::from)
             .into();
         c.extend(group.iter().map(|s| s.to_string()));
@@ -204,6 +206,13 @@ pub fn add_commands(
     }
 }
 
+fn busy_pool(name: &str) -> Refusal {
+    Refusal(
+        "operation-running",
+        format!("{name} is busy with a check or a replacement"),
+    )
+}
+
 /// `pool-add`: `{pool, role: data | cache | special, disks: [id]}`.
 pub struct PoolAdd {
     pub state: StateFiles,
@@ -218,14 +227,12 @@ impl Provider for PoolAdd {
         let pool = find_pool(&self.state, param_str(params, "pool")?)?;
         let role = param_str(params, "role")?;
         if super::health::pool_busy(&pool.name) {
-            return Err(Refusal(
-                "operation-running",
-                format!("{} is busy with a check or a replacement", pool.name),
-            ));
+            return Err(busy_pool(&pool.name));
         }
         let inventory = inventory::gather(&self.state.durable_checked()?)?;
         let disks = select_empty(&ids(params)?, &inventory)?;
         let commands = add_commands(&pool, role, &disks)?;
+        commands.iter().take(1).try_for_each(|c| rehearse(c))?;
         let sizes: Vec<u64> = disks.iter().map(|d| d.size_bytes).collect();
         let added = match role {
             "data" if pool.kind == PoolKind::Zfs => capacity(PoolKind::Zfs, pool.layout, &sizes)?,
@@ -244,6 +251,7 @@ impl Provider for PoolAdd {
             "role": role,
             "disks": disks,
             "addedBytes": added,
+            "usedPerDiskBytes": if role == "cache" { None } else { uneven(pool.kind, &sizes) },
             "contents": super::erase::review(&disks)?,
             "commands": commands,
             "erases": "Everything on these disks is replaced.",
@@ -276,8 +284,12 @@ fn add(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value,
     {
         return Err(Refusal("operation-running", busy));
     }
+    if super::health::pool_busy(&pool.name) {
+        return Err(busy_pool(&pool.name));
+    }
     // From the checked plan values, never from a stored command list.
     let commands = add_commands(&pool, role, &disks)?;
+    commands.iter().take(1).try_for_each(|c| rehearse(c))?;
     progress("pool-add");
     let Some((first, rest)) = commands.split_first() else {
         return Err(Refusal("plan-invalid", "nothing to do".into()));
@@ -314,6 +326,23 @@ fn add(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value,
 /// makes or widens a mirror. ZFS copies in the background.
 pub struct PoolAttach {
     pub state: StateFiles,
+}
+
+/// An older pool can lack the feature, and ZFS would then refuse the disk
+/// after it was erased.
+fn check_expandable(pool: &str) -> Result<(), Refusal> {
+    let feature = run(
+        "command-failed",
+        "zpool",
+        &["get", "-H", "-o", "value", "feature@raidz_expansion", pool],
+    )?;
+    if matches!(feature.trim(), "enabled" | "active") {
+        return Ok(());
+    }
+    Err(Refusal(
+        "pool-unsupported",
+        format!("{pool} was made by an older ZFS that can't widen RAIDZ"),
+    ))
 }
 
 fn attach_target<'a>(vdevs: &'a [PoolVdev], name: &str) -> Result<&'a PoolVdev, Refusal> {
@@ -357,6 +386,9 @@ impl Provider for PoolAttach {
             ));
         }
         let raidz = target.kind.starts_with("raidz");
+        if raidz {
+            check_expandable(&pool.name)?;
+        }
         // A lone disk or a mirror: name one member; RAIDZ: the vdev itself.
         let vdev_arg = if raidz {
             target.name.clone()
@@ -400,6 +432,9 @@ impl Provider for PoolAttach {
                     return Err(Refusal("plan-stale", "the vdev changed".into()));
                 }
                 let raidz = target.kind.starts_with("raidz");
+                if raidz {
+                    check_expandable(&pool.name)?;
+                }
                 let vdev_arg = if raidz {
                     target.name.clone()
                 } else {
@@ -1242,19 +1277,19 @@ errors: No known data errors
         let c = add_commands(&pool(PoolLayout::Raidz1), "cache", &[disk(1)]).unwrap();
         assert_eq!(
             c[0].join(" "),
-            "zpool add -o ashift=12 tank cache /dev/disk/by-id/ata-1"
+            "zpool add -f -o ashift=12 tank cache /dev/disk/by-id/ata-1"
         );
         let c = add_commands(&pool(PoolLayout::Raidz1), "special", &[disk(1), disk(2)]).unwrap();
         assert_eq!(
             c[0].join(" "),
-            "zpool add -o ashift=12 tank special mirror /dev/disk/by-id/ata-1 /dev/disk/by-id/ata-2"
+            "zpool add -f -o ashift=12 tank special mirror /dev/disk/by-id/ata-1 /dev/disk/by-id/ata-2"
         );
         assert_eq!(c[1].join(" "), "zfs set special_small_blocks=64K tank");
         assert!(add_commands(&pool(PoolLayout::Raidz1), "special", &[disk(1)]).is_err());
         let c = add_commands(&pool(PoolLayout::Mirror), "data", &[disk(1), disk(2)]).unwrap();
         assert_eq!(
             c[0].join(" "),
-            "zpool add -o ashift=12 tank mirror /dev/disk/by-id/ata-1 /dev/disk/by-id/ata-2"
+            "zpool add -f -o ashift=12 tank mirror /dev/disk/by-id/ata-1 /dev/disk/by-id/ata-2"
         );
         assert_eq!(c[1].join(" "), "zpool set autoexpand=on tank");
         assert!(add_commands(&pool(PoolLayout::Mirror), "data", &[disk(1)]).is_err());

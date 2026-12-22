@@ -214,6 +214,7 @@ plan-adopts = これらのディスクに書き込むと、Unraid のパリテ�
 plan-writes-nothing = これらのディスクには何も書き込まれません。いつでも元のシステムに戻すことができます。
 plan-keeps-files = ファイルはそのままの場所に残ります。シェアだけが残ります。
 plan-capacity = 使用可能なスペース
+plan-uneven-disks = These disks have different sizes. Only { $size } of each is used.
 plan-path = 場所
 plan-disks = { $count ->
     [one]ディスク1枚

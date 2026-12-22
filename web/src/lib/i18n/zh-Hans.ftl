@@ -214,6 +214,7 @@ plan-adopts = 写入这些磁盘会使 Unraid 的奇偶校验过时。在您在�
 plan-writes-nothing = 没有任何内容写入这些磁盘。您可以随时将它们返回到原来的系统。
 plan-keeps-files = 文件保留在原处；只有份额会消失。
 plan-capacity = 可用空间
+plan-uneven-disks = These disks have different sizes. Only { $size } of each is used.
 plan-path = 位置
 plan-disks = { $count ->
     [one]1盘

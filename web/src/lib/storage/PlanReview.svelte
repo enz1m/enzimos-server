@@ -354,6 +354,9 @@
       <dd>{t("plan-layout-value", { layout: t(`layout-${layout}`), kind: t(`kind-${plan.kind}`) })}</dd>
     </dl>
   {/if}
+  {#if typeof plan.usedPerDiskBytes === "number"}
+    <p class="note warning"><Icon name="hard-drive" size={16} /><span>{t("plan-uneven-disks", { size: bytes(plan.usedPerDiskBytes) })}</span></p>
+  {/if}
   {#if typeof plan.capacityBytes === "number"}
     <dl><dt>{t("plan-capacity")}</dt><dd>{bytes(plan.capacityBytes)}</dd></dl>
   {/if}

@@ -636,6 +636,7 @@ fn replace_array(
         .trim()
         .to_owned())
     };
+    array::check_key_home(array_config, old_id)?;
     progress("replace-format");
     // Nothing may write to the old disk's place until it is rebuilt.
     let _ = try_run("systemctl", &["stop", &unit(&merged)?]);

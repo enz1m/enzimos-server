@@ -232,6 +232,7 @@ pub fn prepare_disk(
     mount: &str,
     label: &str,
 ) -> Result<ArrayDisk, Refusal> {
+    check_key_home(array, &disk.id)?;
     let prepared = super::erase::erase(disk, reviewed)?;
     let mut changes = super::erase::Changes::default();
     changes.done(format!("{} {} was erased", disk.model, disk.serial));
@@ -320,6 +321,23 @@ fn format_disk(
     Ok(disk)
 }
 
+/// An encrypted array keeps a new disk's key on its unlocked passphrase
+/// disks. Refuses when none is left without `except`.
+pub fn check_key_home(array: &ArrayConfig, except: &str) -> Result<(), Refusal> {
+    let kept = |d: &&ArrayDisk| d.key == "passphrase" && d.id != except && mounted(&d.mount);
+    if encrypted(array) && !array.disks.iter().any(|d| kept(&d)) {
+        return Err(no_key_home());
+    }
+    Ok(())
+}
+
+fn no_key_home() -> Refusal {
+    Refusal(
+        "locked",
+        "no unlocked passphrase disk to keep the new disk's key on".into(),
+    )
+}
+
 /// Keeps a key on every mounted passphrase disk, readable only by root.
 fn store_key(array: &ArrayConfig, mapper: &str, key: &[u8]) -> Result<(), Refusal> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -352,10 +370,7 @@ fn store_key(array: &ArrayConfig, mapper: &str, key: &[u8]) -> Result<(), Refusa
         kept += 1;
     }
     if kept == 0 {
-        return Err(Refusal(
-            "locked",
-            "no unlocked passphrase disk to keep the new disk's key on".into(),
-        ));
+        return Err(no_key_home());
     }
     Ok(())
 }

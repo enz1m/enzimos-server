@@ -175,9 +175,12 @@ pub fn create_commands(
     let devices = disks.iter().map(|d| d.by_id.clone());
     match kind {
         PoolKind::Zfs => {
+            // Without -f ZFS refuses disks of different sizes. The disks are
+            // erased and checked before this runs.
             let mut zpool: Vec<String> = [
                 "zpool",
                 "create",
+                "-f",
                 "-o",
                 "ashift=12",
                 "-o",
@@ -233,6 +236,36 @@ pub fn create_commands(
     }
 }
 
+/// The size every disk of a group is used up to, when they differ.
+pub fn uneven(kind: PoolKind, sizes: &[u64]) -> Option<u64> {
+    let smallest = *sizes.iter().min()?;
+    (kind == PoolKind::Zfs && sizes.iter().any(|s| *s != smallest)).then_some(smallest)
+}
+
+/// Lets ZFS check a `zpool create` or `zpool add` without changing anything,
+/// so whatever it refuses is known before a disk is erased.
+pub fn rehearse(command: &[String]) -> Result<(), Refusal> {
+    match command {
+        [zpool, verb, rest @ ..] if zpool == "zpool" => {
+            let mut args = vec![verb.as_str(), "-n"];
+            args.extend(rest.iter().map(String::as_str));
+            run("request-invalid", "zpool", &args).map(drop)
+        }
+        _ => Ok(()),
+    }
+}
+
+fn check_name_free(durable: &Durable, name: &str) -> Result<(), Refusal> {
+    if durable.pools.iter().any(|p| p.name == name)
+        || try_run("zpool", &["list", "-H", "-o", "name"])
+            .is_some_and(|l| l.lines().any(|p| p == name))
+        || std::path::Path::new(POOL_ROOT).join(name).exists()
+    {
+        return Err(Refusal("name-taken", format!("a pool named {name} exists")));
+    }
+    Ok(())
+}
+
 fn param_layout(params: &Value) -> Result<(PoolKind, PoolLayout), Refusal> {
     let kind = serde_json::from_value(params["kind"].clone())
         .map_err(|_| Refusal("request-invalid", "kind is zfs or btrfs".into()))?;
@@ -276,13 +309,7 @@ impl Provider for PoolCreate {
         }
         let (kind, layout) = param_layout(params)?;
         let durable = self.state.durable_checked()?;
-        if durable.pools.iter().any(|p| p.name == name)
-            || try_run("zpool", &["list", "-H", "-o", "name"])
-                .is_some_and(|l| l.lines().any(|p| p == name))
-            || std::path::Path::new(POOL_ROOT).join(name).exists()
-        {
-            return Err(Refusal("name-taken", format!("a pool named {name} exists")));
-        }
+        check_name_free(&durable, name)?;
         let ids: Vec<String> = serde_json::from_value(params["disks"].clone())
             .map_err(|_| Refusal("request-invalid", "disks is a list of disk ids".into()))?;
         let inventory = inventory::gather(&durable)?;
@@ -316,12 +343,15 @@ impl Provider for PoolCreate {
                 super::encryption::tpm_seal_preconditions()?;
             }
         }
+        let commands = create_commands(kind, layout, name, &disks);
+        commands.iter().try_for_each(|c| rehearse(c))?;
         Ok(json!({
             "kind": kind,
             "name": name,
             "layout": layout,
             "path": format!("{POOL_ROOT}/{name}"),
             "capacityBytes": capacity,
+            "usedPerDiskBytes": uneven(kind, &sizes),
             "contents": super::erase::review(&disks)?,
             "disks": disks,
             "encrypted": encrypted,
@@ -329,7 +359,7 @@ impl Provider for PoolCreate {
             "prepId": if encrypted { Value::String(prep_id) } else { Value::Null },
             "prepActor": if encrypted { Value::String(prep_actor) } else { Value::Null },
             "prepSession": if encrypted { Value::String(prep_session) } else { Value::Null },
-            "commands": create_commands(kind, layout, name, &disks),
+            "commands": commands,
             "erases": "Everything on these disks is replaced by the new pool.",
         }))
     }
@@ -350,7 +380,9 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
     let disks: Vec<PlannedDisk> = serde_json::from_value(plan["disks"].clone())
         .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
     progress("checking-disks");
-    let inventory = inventory::gather(&state.durable_checked()?)?;
+    let durable = state.durable_checked()?;
+    check_name_free(&durable, &name)?;
+    let inventory = inventory::gather(&durable)?;
     check_identities(&disks, &inventory)?;
     crate::vms::refuse_vm_disks(
         state,
@@ -358,6 +390,16 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
     )?;
     let encrypted = plan["encrypted"] == true;
     let tpm_auto_unlock = plan["tpmAutoUnlock"] == true;
+    if encrypted {
+        super::encryption::check_secret_environment()?;
+        if tpm_auto_unlock {
+            super::encryption::tpm_seal_preconditions()?;
+        }
+    }
+    // The commands come from the checked plan values, not from the stored
+    // command list, so a tampered record cannot run anything else.
+    let commands = create_commands(kind, layout, &name, &disks);
+    commands.iter().try_for_each(|c| rehearse(c))?;
     let pending_secret = if encrypted {
         let prep_id = plan["prepId"].as_str().unwrap_or("");
         let prep_actor = plan["prepActor"].as_str().unwrap_or("");
@@ -367,9 +409,6 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
         None
     };
 
-    // The commands come from the checked plan values, not from the stored
-    // command list, so a tampered record cannot run anything else.
-    let commands = create_commands(kind, layout, &name, &disks);
     let mut changes = super::erase::Changes::default();
     let prepared = super::erase::erase_all(plan, &disks, &mut changes)?;
     progress("creating");
@@ -954,7 +993,10 @@ mod tests {
         )
         .unwrap();
         let zfs = create_commands(PoolKind::Zfs, PoolLayout::Mirror, "tank", &disks);
-        assert_eq!(zfs[0][..2], ["zpool", "create"]);
+        assert_eq!(zfs[0][..3], ["zpool", "create", "-f"]);
+        assert_eq!(uneven(PoolKind::Zfs, &[10, 10]), None);
+        assert_eq!(uneven(PoolKind::Zfs, &[20, 10]), Some(10));
+        assert_eq!(uneven(PoolKind::Btrfs, &[20, 10]), None);
         assert!(zfs[0].ends_with(&[
             "mirror".into(),
             "/dev/disk/by-id/virtio-A1".into(),

@@ -214,6 +214,7 @@ plan-adopts = Writing to these disks makes Unraid's parity out of date. The arra
 plan-writes-nothing = Nothing is written to these disks. You can return them to the system they came from at any time.
 plan-keeps-files = The files stay where they are; only the share goes.
 plan-capacity = Usable space
+plan-uneven-disks = These disks have different sizes. Only { $size } of each is used.
 plan-path = Location
 plan-disks = { $count ->
     [one] 1 disk

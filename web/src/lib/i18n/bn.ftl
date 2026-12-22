@@ -214,6 +214,7 @@ plan-adopts = এই ডিস্কগুলিতে লেখার ফলে
 plan-writes-nothing = এই ডিস্কগুলিতে কিছুই লেখা নেই। যেকোন সময় যে সিস্টেম থেকে তারা এসেছে সেখানে আপনি তাদের ফিরিয়ে দিতে পারেন।
 plan-keeps-files = ফাইল যেখানে আছে সেখানেই থাকে; শুধুমাত্র ভাগ যায়.
 plan-capacity = ব্যবহারযোগ্য স্থান
+plan-uneven-disks = These disks have different sizes. Only { $size } of each is used.
 plan-path = অবস্থান
 plan-disks = { $count ->
     [one]1টি ডিস্ক

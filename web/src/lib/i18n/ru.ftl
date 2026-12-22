@@ -214,6 +214,7 @@ plan-adopts = Запись на эти диски приводит к устар
 plan-writes-nothing = На эти диски ничего не записывается. Вы можете вернуть их в систему, из которой они пришли, в любое время.
 plan-keeps-files = Файлы остаются там, где они есть; уходит только доля.
 plan-capacity = Полезная площадь
+plan-uneven-disks = These disks have different sizes. Only { $size } of each is used.
 plan-path = Расположение
 plan-disks = { $count ->
     [one]1 диск

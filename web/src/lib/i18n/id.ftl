@@ -214,6 +214,7 @@ plan-adopts = Menulis ke disk ini membuat paritas Unraid menjadi ketinggalan jam
 plan-writes-nothing = Tidak ada yang ditulis ke disk ini. Anda dapat mengembalikannya ke sistem asalnya kapan saja.
 plan-keeps-files = File-file tersebut tetap berada di tempatnya; hanya bagiannya yang habis.
 plan-capacity = Ruang yang dapat digunakan
+plan-uneven-disks = These disks have different sizes. Only { $size } of each is used.
 plan-path = Lokasi
 plan-disks = { $count ->
     [one]1 disk
