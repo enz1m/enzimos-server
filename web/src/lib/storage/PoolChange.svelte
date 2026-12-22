@@ -86,6 +86,8 @@
   confirm={t(`pool-change-${mode}-confirm`)}
   {destructive}
   done={t(`pool-change-${mode}-done`, { name: pool.name })}
+  backgroundOnSteps={mode === "upgrade" ? ["resilvering", "balancing"] : undefined}
+  backgroundNotice={t("pool-replace-background")}
   {request}
   ondone={onchanged}
 >

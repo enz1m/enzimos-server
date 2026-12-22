@@ -1888,7 +1888,7 @@
   destructive
   done={t("pool-replaced", { name: replacePool?.name ?? "" })}
   backgroundOnSteps={["resilvering", "balancing", "replace-rebuild"]}
-  backgroundNotice="Disk replacement started. You can keep using the server while the pool rebuilds."
+  backgroundNotice={t("pool-replace-background")}
   request={() =>
     replacePool && replaceOld && replaceCandidates.some((d) => d.disk.id === replaceNew)
       ? { operation: "disk-replace", params: { pool: replacePool.name, old: replaceOld, new: replaceNew } }

@@ -331,6 +331,7 @@ pool-replace-no-disk = 连接一个至少与其替换的磁盘一样大的空磁
 pool-replace-review = 擦除新磁盘并更换？
 pool-replace-confirm = 擦除并替换
 pool-replaced = { $name } 中的磁盘被替换
+pool-replace-background = 已开始更换磁盘。存储池重建期间，您可以继续使用服务器。
 pool-degraded-unprotected = 缺少一个磁盘
 pool-degraded-unprotected-hint = 该池不保留副本或奇偶校验，因此无法重建磁盘。重新连接以访问其文件。
 pool-unavailable-title = 存储池不可用

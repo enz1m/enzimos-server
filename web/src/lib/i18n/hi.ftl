@@ -331,6 +331,7 @@ pool-replace-no-disk = एक खाली डिस्क को कम से 
 pool-replace-review = नई डिस्क मिटाएँ और बदलें?
 pool-replace-confirm = मिटाएँ और बदलें
 pool-replaced = { $name } में डिस्क को बदल दिया गया है
+pool-replace-background = डिस्क बदलना शुरू हो गया है। पूल के दोबारा बनने के दौरान आप सर्वर का उपयोग करते रह सकते हैं।
 pool-degraded-unprotected = एक डिस्क गुम है
 pool-degraded-unprotected-hint = यह पूल कोई प्रतियाँ या समता नहीं रखता है, इसलिए डिस्क का पुनर्निर्माण नहीं किया जा सकता है। इसकी फ़ाइलों तक पहुँचने के लिए इसे पुनः कनेक्ट करें।
 pool-unavailable-title = पूल उपलब्ध नहीं है

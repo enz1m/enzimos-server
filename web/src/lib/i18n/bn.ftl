@@ -331,6 +331,7 @@ pool-replace-no-disk = একটি খালি ডিস্ককে অন্
 pool-replace-review = নতুন ডিস্ক মুছে ফেলবেন এবং প্রতিস্থাপন করবেন?
 pool-replace-confirm = মুছে ফেলুন এবং প্রতিস্থাপন করুন
 pool-replaced = { $name } এর ডিস্ক প্রতিস্থাপিত হয়েছে
+pool-replace-background = ডিস্ক প্রতিস্থাপন শুরু হয়েছে। পুল পুনর্গঠনের সময় আপনি সার্ভার ব্যবহার করতে পারবেন।
 pool-degraded-unprotected = একটি ডিস্ক অনুপস্থিত
 pool-degraded-unprotected-hint = এই পুলটি কোনও অনুলিপি বা সমতা রাখে না, তাই ডিস্কটি পুনর্নির্মাণ করা যাবে না। এটির ফাইলগুলিতে পৌঁছানোর জন্য এটি পুনরায় সংযোগ করুন৷
 pool-unavailable-title = পুল অনুপলব্ধ

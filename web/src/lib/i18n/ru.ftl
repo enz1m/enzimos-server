@@ -331,6 +331,7 @@ pool-replace-no-disk = Подключите пустой диск не мень�
 pool-replace-review = Стереть новый диск и заменить?
 pool-replace-confirm = Стереть и заменить
 pool-replaced = Диск в { $name } заменен.
+pool-replace-background = Замена диска началась. Пока пул восстанавливается, сервером можно пользоваться.
 pool-degraded-unprotected = Диск отсутствует
 pool-degraded-unprotected-hint = В этом пуле нет копий или четности, поэтому диск невозможно перестроить. Переподключите его, чтобы получить доступ к его файлам.
 pool-unavailable-title = Пул недоступен

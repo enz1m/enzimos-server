@@ -358,6 +358,7 @@ pool-replace-no-disk = Connect an empty disk at least as large as the one it rep
 pool-replace-review = Erase the new disk and replace?
 pool-replace-confirm = Erase and replace
 pool-replaced = The disk in { $name } is replaced
+pool-replace-background = Disk replacement started. You can keep using the server while the pool rebuilds.
 pool-degraded-unprotected = A disk is missing
 pool-degraded-unprotected-hint = This pool keeps no copies or parity, so the disk can't be rebuilt. Reconnect it to reach its files.
 pool-unavailable-title = Pool is unavailable

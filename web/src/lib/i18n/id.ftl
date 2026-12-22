@@ -331,6 +331,7 @@ pool-replace-no-disk = Hubungkan disk kosong setidaknya sebesar disk penggantiny
 pool-replace-review = Hapus disk baru dan ganti?
 pool-replace-confirm = Hapus dan ganti
 pool-replaced = Disk di { $name } diganti
+pool-replace-background = Penggantian disk dimulai. Anda tetap dapat memakai server selama pool dibangun ulang.
 pool-degraded-unprotected = Ada disk yang hilang
 pool-degraded-unprotected-hint = Kumpulan ini tidak menyimpan salinan atau paritas, sehingga disk tidak dapat dibuat ulang. Hubungkan kembali untuk mencapai file-nya.
 pool-unavailable-title = Kumpulan tidak tersedia

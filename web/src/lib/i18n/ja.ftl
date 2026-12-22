@@ -331,6 +331,7 @@ pool-replace-no-disk = 少なくとも交換するディスクと同じサイズ
 pool-replace-review = 新しいディスクを消去して交換しますか?
 pool-replace-confirm = 消去して置き換える
 pool-replaced = { $name } のディスクが交換されました
+pool-replace-background = ディスクの交換を開始しました。プールの再構築中もサーバーを使えます。
 pool-degraded-unprotected = ディスクがありません
 pool-degraded-unprotected-hint = このプールにはコピーやパリティが保持されないため、ディスクを再構築できません。ファイルにアクセスするには、再接続します。
 pool-unavailable-title = プールは利用できません
