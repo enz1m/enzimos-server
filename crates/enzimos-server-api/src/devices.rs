@@ -1172,11 +1172,14 @@ fn derive_smart_folder(
             .filter_map(|m| m["records_guid"].as_str())
             .collect();
         let member_missing = !present_members.is_empty()
-            && ps["members"].as_array().is_some_and(|ms| {
-                ms.iter()
-                    .filter_map(|pm| pm["member_guid"].as_str())
-                    .any(|guid| !present_members.contains(guid))
-            });
+            && ps["extra_tiers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain([ps])
+                .flat_map(|group| group["members"].as_array().into_iter().flatten())
+                .filter_map(|pm| pm["member_guid"].as_str())
+                .any(|guid| !present_members.contains(guid));
         let health = if !mounted {
             ShareHealth::Offline
         } else if rebuilding {

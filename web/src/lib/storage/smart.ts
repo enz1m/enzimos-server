@@ -211,11 +211,26 @@ export const writable = (p: Pool) =>
   p.inventory?.health === "ok" &&
   p.inventory.areas.length > 0 &&
   p.inventory.areas.every((a) => a.readable === true && a.writable === true);
+/** Names of the Parity folders that keep a part on this disk, in any of their groups. */
+const parityFolders = (i: Inventory, guid: string) =>
+  (i.paritySets ?? [])
+    .filter((p) => [p, ...(p.extra_tiers ?? [])].some((g) => g.members?.some((m) => m.member_guid === guid)))
+    .map((p) => i.folders.find((f) => f.area === p.fs_uuid && !f.retainedUntil)?.name ?? "deleted folder");
+/** Whether anything in the pool is stored on this disk. */
+export const holdsFiles = (i: Inventory, guid: string) =>
+  i.bindings.some((b) => b.legs.includes(guid)) ||
+  parityFolders(i, guid).length > 0 ||
+  Boolean(i.fastMirrors?.some((m) => m.ssdSide?.includes(guid) || m.hddSide?.includes(guid))) ||
+  Boolean(i.cacheAttachments?.some((c) => c.cacheMembers.includes(guid)));
 export function sourceRefusal(kind: string, pool: Pool, guid: string) {
   const i = pool.inventory;
   if (!i) return "Inventory unavailable.";
   if (i.members.length === 1) return "This is the last disk.";
+  const parity = parityFolders(i, guid);
+  if (parity.length)
+    return `This disk holds part of the Parity folder ${parity.join(", ")}. It can’t be taken out of the pool. Keep it connected.`;
   const levels = i.bindings.filter((a) => a.legs.includes(guid));
+  if (!levels.length && holdsFiles(i, guid)) return "This disk belongs to a Fast mirror or an SSD cache. Change that first.";
   if (kind === "replace" && !levels.length) return "This disk is a spare.";
   if (kind === "remove" && levels.some((a) => a.legs.length <= minimum[a.preset]))
     return "This disk is needed to maintain protection. Replace it first.";
@@ -385,7 +400,7 @@ export function status(raw: unknown): Status {
                 i.members.some(
                   (m) =>
                     m.records_guid === t &&
-                    !i.bindings.some((b) => b.legs.includes(t)) &&
+                    !holdsFiles(i, t) &&
                     (m.disk.id === i.retired.find((old) => old.records_guid === p.repair?.member)?.disk.id) ===
                       (p.repair?.action === "rejoin"),
                 ),
@@ -429,7 +444,7 @@ export function protect(disks: StorageDisk[], s: Status | null) {
         m = i.members.find((m) => m.disk.id === d.disk.id);
       const reason = !m
         ? "Retired from " + i.name + " · data may remain"
-        : i.bindings.some((a) => a.legs.includes(m.records_guid))
+        : holdsFiles(i, m.records_guid)
           ? "Smart pool · " + i.name
           : "Unused in " + i.name;
       return { ...d, role: { kind: "inUse" as const, reason } };

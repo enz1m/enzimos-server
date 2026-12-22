@@ -3147,6 +3147,7 @@ ui-smart-pool-add-or-remove-disks-or-switch = Добавить или удали
 ui-smart-pool-missing-2 = Отсутствующий
 ui-smart-pool-retired-data-may-remain = Выведен из эксплуатации · данные могут оставаться
 ui-smart-pool-unused-in = Неиспользованный в
+ui-smart-pool-in-use = In use
 ui-smart-pool-pool-id = ID пула ·
 ui-smart-pool-no-verified-history-is-available-here = Проверенная история здесь не доступна. Не инициализировать эти диски. Проверьте оригинальные члены в консоли.
 ui-smart-pool-take-the-pool-offline-and-deactivate = Переведите пул в автономный режим и отключите исключенные диски на консоли.

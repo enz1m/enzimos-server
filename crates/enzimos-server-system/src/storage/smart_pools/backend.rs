@@ -5774,11 +5774,10 @@ fn inventory(
         .areas
         .iter()
         .any(|a| a.legs.iter().any(|leg| !present.contains(leg)));
-    let parity_missing = layout.parity_sets.iter().any(|ps| {
-        ps.members
-            .iter()
-            .any(|pm| !present.contains(&pm.member_guid))
-    });
+    let parity_missing = layout
+        .parity_sets
+        .iter()
+        .any(|ps| layout.retired.iter().any(|m| ps.has_member(&m.records_guid)));
     // R10: keep Stage A area health independent of unrelated parity-set faults (per-home isolation).
     let health = if !areas.is_empty() && !areas.iter().any(|a| a.readable) {
         SmartHealth::Offline
@@ -5945,6 +5944,12 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     let resolved = s.resolution(id, &verified).ok().map(|(_, l)| l);
     let mut offline = false;
     let mut affected = None;
+    let lacks = |ps: &super::records::ParitySet| {
+        head.required
+            .iter()
+            .chain(&head.retired)
+            .any(|m| !keep.contains(&&m.records_guid) && ps.has_member(&m.records_guid))
+    };
     if let Some(l) = &resolved {
         let mounted = super::linux::command("findmnt", &["-rn", "-o", "UUID"])?;
         offline = l
@@ -5968,7 +5973,10 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
                 .filter(|f| {
                     l.areas.iter().any(|a| {
                         a.fs_uuid == f.area && a.legs.iter().any(|leg| !keep.contains(&leg))
-                    })
+                    }) || l
+                        .parity_sets
+                        .iter()
+                        .any(|ps| ps.fs_uuid == f.area && lacks(ps))
                 })
                 .map(|f| &f.name)
                 .collect::<Vec<_>>(),
@@ -5997,7 +6005,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
                             missing,
                         )
                     } else if let Some(ps) = l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
-                        let missing = ps.members.iter().any(|pm| !keep.contains(&&pm.member_guid));
+                        let missing = lacks(ps);
                         let p = match ps.policy.recipe {
                             super::policy::Recipe::Parity { p } => Some(p),
                             _ => Some(1),
@@ -6546,10 +6554,14 @@ impl Query for LayoutPreviewQuery {
                     .parity_sets
                     .iter()
                     .flat_map(|ps| {
-                        ps.members
+                        std::iter::once((ps.member_bytes, &ps.members))
+                            .chain(ps.extra_tiers.iter().map(|t| (t.member_bytes, &t.members)))
+                    })
+                    .flat_map(|(bytes, members)| {
+                        members
                             .iter()
                             .filter(|pm| pm.member_guid == m.records_guid)
-                            .map(move |pm| ps.member_bytes.saturating_add(pm.journal_size))
+                            .map(move |pm| bytes.saturating_add(pm.journal_size))
                     })
                     .sum();
                 let allocated = area_used.saturating_add(parity_used);

@@ -193,6 +193,8 @@ test("a spare cannot replace itself, and the last member and minimum copies cann
   assert.match(sourceRefusal("replace", pool, "c"), /spare/);
   assert.equal(sourceRefusal("remove", pool, "c"), "");
   assert.match(sourceRefusal("remove", pool, "a"), /protection/);
+  const paritySets = [{ fs_uuid: "f", members: [], extra_tiers: [{ members: [{ member_guid: "c" }] }] }];
+  assert.match(sourceRefusal("remove", { ...pool, inventory: { ...pool.inventory, paritySets } }, "c"), /Parity folder/);
   assert.match(sourceRefusal("remove", { ...pool, inventory: { ...pool.inventory, members: [members[0]] } }, "a"), /last/);
 });
 

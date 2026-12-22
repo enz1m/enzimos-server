@@ -24,6 +24,7 @@
   } from "../../lib/storage/layout";
   import {
     folderLayout,
+    holdsFiles,
     sourceRefusal,
     actionLabel,
     allMembersCurrent,
@@ -85,7 +86,7 @@
   const action = $derived(r.action === "adjudicate" && !ready(pool) ? "inspect" : r.action);
   const folders = $derived(i?.folders.filter((f) => !f.retainedUntil) ?? []);
   const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable || i?.fastMirrorStatus?.some(m => m.fsUuid === f.area && m.mounted)).map((f) => f.name));
-  const missing = $derived(i?.retired.filter((m) => i?.bindings.some((a) => a.legs.includes(m.records_guid))) ?? []);
+  const missing = $derived(i?.retired.filter((m) => holdsFiles(i, m.records_guid)) ?? []);
   let panel = $state(""),
     open = $state(false),
     selected = $state(""),
@@ -578,13 +579,16 @@
     if (!i) return t("ui-smart-pool-inventory-unavailable");
     if (kind === "add" && i.members.length >= 32) return t("ui-smart-pool-this-pool-already-has-32-disks");
     if (["replace", "remove"].includes(kind) && i.members.length === 1) return t("ui-smart-pool-this-is-the-last-disk");
-    const used = (guid: string) => i!.bindings.some((a) => a.legs.includes(guid));
-    if (kind === "remove" && i.members.every((m) => !m.disk.serial || sourceRefusal(kind, pool, m.records_guid)))
-      return t("ui-smart-pool-no-disk-can-be-removed-while-maintaining");
+    const used = (guid: string) => holdsFiles(i!, guid);
+    if (kind === "remove") {
+      const reasons = new Set(i.members.filter((m) => m.disk.serial).map((m) => sourceRefusal(kind, pool, m.records_guid)));
+      if (!reasons.has(""))
+        return reasons.size === 1 ? [...reasons][0] : t("ui-smart-pool-no-disk-can-be-removed-while-maintaining");
+    }
     if (kind === "replace" && !i.members.some((m) => !used(m.records_guid))) return t("ui-smart-pool-add-a-spare-disk-first");
     if (
       ["replace", "remove"].includes(kind) &&
-      !i.members.some((m) => m.disk.serial && (kind === "remove" || used(m.records_guid)))
+      !i.members.some((m) => m.disk.serial && (kind === "remove" || !sourceRefusal(kind, pool, m.records_guid)))
     )
       return t("ui-smart-pool-a-source-disk-with-a-serial-number");
     if (kind === "snapshot" && (folder?.snapshots ?? 0) >= 256) return t("ui-smart-pool-the-limit-is-256-snapshots");
@@ -1164,7 +1168,7 @@
             : i.bindings
                 .filter((a) => a.legs.includes(m.records_guid))
                 .map((a) => t("smart-" + a.preset))
-                .join(", ") || t("ui-smart-pool-unused-in") + " " + name}
+                .join(", ") || (holdsFiles(i, m.records_guid) ? t("ui-smart-pool-in-use") : t("ui-smart-pool-unused-in") + " " + name)}
           <Row
             icon="hard-drive"
             title={`${phys?.disk.name ? `${phys.disk.name} · ` : ""}${m.disk.model}`}
@@ -1579,7 +1583,7 @@
             : i.bindings
                 .filter((a) => a.legs.includes(m.records_guid))
                 .map((a) => t("smart-" + a.preset))
-                .join(", ") || t("ui-smart-pool-unused-in")+" " + name}
+                .join(", ") || (holdsFiles(i, m.records_guid) ? t("ui-smart-pool-in-use") : t("ui-smart-pool-unused-in") + " " + name)}
         />
       {/each}
     {:else if panel === "rescue"}

@@ -3138,6 +3138,7 @@ ui-smart-pool-add-or-remove-disks-or-switch = Tambah atau buang disk, atau ganti
 ui-smart-pool-missing-2 = Hilang
 ui-smart-pool-retired-data-may-remain = Ditarik · data mungkin tetap ada
 ui-smart-pool-unused-in = Tidak digunakan dalam
+ui-smart-pool-in-use = In use
 ui-smart-pool-pool-id = ID Pool ·
 ui-smart-pool-no-verified-history-is-available-here = Tidak ada sejarah yang diverifikasi tersedia di sini. Jangan inisialisasikan diska ini. Periksa anggota asli di konsol.
 ui-smart-pool-take-the-pool-offline-and-deactivate = Melakukan pool offline dan menonaktifkan disk yang dieksklusifkan pada konsol.

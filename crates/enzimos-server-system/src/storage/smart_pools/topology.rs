@@ -55,13 +55,9 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
         }
         Some(m.records_guid.clone())
     };
-    // Blocker #5: Stage A disk retirement/replacement must never silently retire a
-    // parity-set member or an Exact-pinned member without explicit parity/pin handling.
     require(
-        !l.parity_sets
-            .iter()
-            .any(|ps| ps.members.iter().any(|pm| pm.member_guid == source)),
-        "disk participates in a parity set; replace or evacuate the parity set first",
+        !l.parity_sets.iter().any(|ps| ps.has_member(source)),
+        "This disk holds part of a Parity folder, so it can't be taken out of the pool",
     )?;
     require(
         !l.fast_mirrors
@@ -874,10 +870,7 @@ pub(super) fn member_in_use(l: &Layout, guid: &str) -> bool {
                 &a.policy,
                 Some(pol) if matches!(&pol.scope, super::policy::DiskScope::Exact { members } if members.contains(guid))
             )
-    }) || l
-        .parity_sets
-        .iter()
-        .any(|ps| ps.members.iter().any(|pm| pm.member_guid == guid))
+    }) || l.parity_sets.iter().any(|ps| ps.has_member(guid))
         || l.fast_mirrors
             .iter()
             .any(|fm| fm.ssd_side.contains(guid) || fm.hdd_side.contains(guid))
@@ -1185,7 +1178,9 @@ fn mount_unmoved(pool: &str, layout: &Layout, a: &Area) -> Result<SmartArea> {
 mod parity_retirement_tests {
     use super::*;
     use crate::storage::smart_pools::policy::{DiskScope, LayoutPolicy, MediaFilter, Recipe};
-    use crate::storage::smart_pools::records::{ParityMember, ParitySet, ParitySetState};
+    use crate::storage::smart_pools::records::{
+        ParityMember, ParitySet, ParitySetState, ParityTier, TierKind,
+    };
     use std::collections::BTreeSet;
 
     #[test]
@@ -1206,11 +1201,22 @@ mod parity_retirement_tests {
             media: MediaFilter::Any,
             cache: None,
         };
+        let part = |g: &str| ParityMember {
+            member_guid: g.into(),
+            lv_uuid: "a".into(),
+            dm_uuid: "b".into(),
+            provided_data_sectors: 1000,
+            sector_size: 4096,
+            tag_size: 4,
+            journal_size: 8 << 20,
+            verified: true,
+        };
+        let m5 = super::super::tests::member(5);
         let layout = Layout {
             writers_active: None,
             active_writer_homes: Default::default(),
             name: "p".into(),
-            members: vec![m1.clone(), m2.clone(), m3.clone(), m4.clone()],
+            members: vec![m1.clone(), m2.clone(), m3.clone(), m4.clone(), m5.clone()],
             retired: vec![],
             areas: vec![],
             fast_mirrors: vec![],
@@ -1224,34 +1230,30 @@ mod parity_retirement_tests {
                 member_bytes: 512 << 20,
                 state: ParitySetState::Ready,
                 policy: parity_policy,
-                members: vec![
-                    m1.records_guid.clone(),
-                    m2.records_guid.clone(),
-                    m3.records_guid.clone(),
-                ]
-                .into_iter()
-                .map(|g| ParityMember {
-                    member_guid: g,
-                    lv_uuid: "a".into(),
-                    dm_uuid: "b".into(),
-                    provided_data_sectors: 1000,
-                    sector_size: 4096,
-                    tag_size: 4,
-                    journal_size: 8 << 20,
-                    verified: true,
-                })
-                .collect(),
-                extra_tiers: vec![],
+                members: [&m1, &m2, &m3].map(|m| part(&m.records_guid)).to_vec(),
+                extra_tiers: vec![ParityTier {
+                    tier_index: 1,
+                    kind: TierKind::Raid1Mirror,
+                    md_uuid: "00000000:00000000:00000000:00000002".into(),
+                    devid: 2,
+                    data_offset_sectors: 262_144,
+                    chunk_bytes: 0,
+                    member_bytes: 512 << 20,
+                    state: ParitySetState::Ready,
+                    members: vec![part(&m1.records_guid), part(&m5.records_guid)],
+                }],
             }],
             folders: vec![],
         };
         assert!(member_in_use(&layout, &m1.records_guid));
         assert!(!member_in_use(&layout, &m4.records_guid));
-        // Stage A disk-remove must refuse to retire a disk held by a parity set.
-        let remove_params = serde_json::json!({
-            "member": m1.records_guid,
-            "confirm": m1.disk.serial,
-        });
-        assert!(plan(&layout, &remove_params, "smart-pool-disk-remove").is_err());
+        for (m, allowed) in [(&m1, false), (&m4, true), (&m5, false)] {
+            let params =
+                serde_json::json!({"member": m.records_guid, "confirm": m.disk.serial});
+            assert_eq!(
+                plan(&layout, &params, "smart-pool-disk-remove").is_ok(),
+                allowed
+            );
+        }
     }
 }

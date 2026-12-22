@@ -723,6 +723,17 @@ impl Store {
             },
             "operation cannot change this membership",
         )?;
+        // Only the decision to go on without a missing disk leaves its parts
+        // in the layout, because they are rebuilt from there.
+        require(
+            owner
+                || layout
+                    .retired
+                    .iter()
+                    .filter(|m| !retired.contains(m))
+                    .all(|m| !super::topology::member_in_use(layout, &m.records_guid)),
+            "this disk still holds files of the pool",
+        )?;
         require(
             devices.len() == layout.members.len(),
             "required disk count differs",

@@ -3138,6 +3138,7 @@ ui-smart-pool-add-or-remove-disks-or-switch = ディスクを追加・削除、�
 ui-smart-pool-missing-2 = ない
 ui-smart-pool-retired-data-may-remain = 退役 · データは残るかもしれません
 ui-smart-pool-unused-in = 未使用の
+ui-smart-pool-in-use = In use
 ui-smart-pool-pool-id = プールID
 ui-smart-pool-no-verified-history-is-available-here = ここには確認済みの履歴がありません。これらのディスクを初期化しないでください。コンソールでオリジナルのメンバーを確認してください。
 ui-smart-pool-take-the-pool-offline-and-deactivate = プールをオフラインにし、コンソールで除外されたディスクを無効にします。

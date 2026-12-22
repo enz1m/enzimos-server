@@ -11,6 +11,7 @@
   import { describe } from "../errors";
   import {
     protectedSlices,
+    holdsFiles,
     sourceRefusal,
     actionLabel,
     allMembersCurrent,
@@ -189,7 +190,7 @@
     i?.members.filter(
       (m) =>
         m.records_guid !== source &&
-        !i.bindings.some((a) => a.legs.includes(m.records_guid)) &&
+        !holdsFiles(i, m.records_guid) &&
         (!repair || repair.targets?.includes(m.records_guid)),
     ) ?? [],
   );

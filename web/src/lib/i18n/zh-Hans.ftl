@@ -3138,6 +3138,7 @@ ui-smart-pool-add-or-remove-disks-or-switch = 添加或删除磁盘,或切换预
 ui-smart-pool-missing-2 = 丢失的
 ui-smart-pool-retired-data-may-remain = 退役 · 数据可能仍然存在
 ui-smart-pool-unused-in = 未使用
+ui-smart-pool-in-use = In use
 ui-smart-pool-pool-id = 存储池 ID ·
 ui-smart-pool-no-verified-history-is-available-here = 此处没有可用的经验证的历史记录。 不要初始化这些磁盘。 在控制台中检查原始成员。
 ui-smart-pool-take-the-pool-offline-and-deactivate = 在控制台上将池脱机并停用排除的磁盘。

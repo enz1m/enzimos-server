@@ -3141,6 +3141,7 @@ ui-smart-pool-add-or-remove-disks-or-switch = डिस्क जोड़ें
 ui-smart-pool-missing-2 = गुम
 ui-smart-pool-retired-data-may-remain = सेवानिवृत्त · डाटा शेष रह सकता है
 ui-smart-pool-unused-in = इसमें उपयोग में नहीं
+ui-smart-pool-in-use = In use
 ui-smart-pool-pool-id = पूल आईडी
 ui-smart-pool-no-verified-history-is-available-here = यहाँ कोई सत्यापित इतिहास उपलब्ध नहीं है. इन डिस्कों को प्रारंभ न करें. कंसोल पर मूल सदस्यों को जाँचें.
 ui-smart-pool-take-the-pool-offline-and-deactivate = पूल ऑफ़लाइन ले जाएँ और कंसॉल पर बाहरी डिस्क निष्क्रिय करें.

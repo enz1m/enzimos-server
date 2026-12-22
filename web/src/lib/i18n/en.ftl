@@ -3181,6 +3181,7 @@ ui-smart-pool-add-or-remove-disks-or-switch = Add or remove disks, or switch pre
 ui-smart-pool-missing-2 = Missing
 ui-smart-pool-retired-data-may-remain = Retired · data may remain
 ui-smart-pool-unused-in = Unused in
+ui-smart-pool-in-use = In use
 ui-smart-pool-pool-id = Pool ID ·
 ui-smart-pool-no-verified-history-is-available-here = No verified history is available here. Do not initialize these disks. Check the original members at the console.
 ui-smart-pool-take-the-pool-offline-and-deactivate = Take the pool offline and deactivate excluded disks at the console.
