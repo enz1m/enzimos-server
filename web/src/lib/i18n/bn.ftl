@@ -3334,6 +3334,7 @@ ui-pools-this-plan-expired-nothing-was-changed = এই পরিকল্পন
 ui-pools-change-completed = পরিবর্তন সম্পন্ন হয়েছে ।
 ui-pools-check-completed = পরীক্ষা সম্পন্ন হয়েছে।
 ui-pools-the-service-was-interrupted-check-recovery-before = সার্ভিসটি বিঘ্নিত হয়েছে । আরেকটি পরিবর্তন করার আগে পুনরুদ্ধার পরীক্ষা করুন ।
+ui-pools-folder-change-interrupted = এই পরিবর্তনের সময় সার্ভিসটি পুনরায় চালু হয়েছে। ফোল্ডারটি পরীক্ষা করুন, পরিবর্তনটি না হয়ে থাকলে আবার করুন।
 ui-automation-disk-check = ডিস্ক পরীক্ষা
 ui-automation-could-not-read-the-run-history = চালানোর ইতিহাস পড়া যায়নি ।
 ui-automation-automation-is-unavailable = স্বয়ংক্রিয়করণ উপলব্ধ নয় ।

@@ -3340,6 +3340,7 @@ ui-pools-this-plan-expired-nothing-was-changed = Этот план истек, �
 ui-pools-change-completed = Изменение завершено.
 ui-pools-check-completed = Проверка завершена.
 ui-pools-the-service-was-interrupted-check-recovery-before = Служба была прервана. Проверьте восстановление, прежде чем вносить другие изменения.
+ui-pools-folder-change-interrupted = Во время этого изменения служба перезапустилась. Проверьте папку и повторите изменение, если оно не применилось.
 ui-automation-disk-check = Проверка диска
 ui-automation-could-not-read-the-run-history = Не удалось прочитать историю выполнения.
 ui-automation-automation-is-unavailable = Автоматизация недоступна.

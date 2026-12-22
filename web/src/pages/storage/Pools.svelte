@@ -257,7 +257,11 @@
               : op.state === "completed"
                 ? t(op.operation === "smart-pool-scrub" ? "ui-pools-check-completed" : "ui-pools-change-completed") + notErased(op.result)
                 : op.state === "uncertain"
-                  ? t("ui-pools-the-service-was-interrupted-check-recovery-before")
+                  ? t(
+                      op.operation.startsWith("smart-folder-")
+                        ? "ui-pools-folder-change-interrupted"
+                        : "ui-pools-the-service-was-interrupted-check-recovery-before",
+                    )
                   : describeOperationError(op.error, op.result);
             if (localStorage.getItem(pendingKey) === id) localStorage.removeItem(pendingKey);
             pending = localStorage.getItem(pendingKey) ?? "";

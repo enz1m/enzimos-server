@@ -3331,6 +3331,7 @@ ui-pools-this-plan-expired-nothing-was-changed = Rencana ini sudah berakhir, tak
 ui-pools-change-completed = Perubahan selesai.
 ui-pools-check-completed = Pemeriksaan selesai.
 ui-pools-the-service-was-interrupted-check-recovery-before = Layanan terganggu. Periksa pemulihan sebelum melakukan perubahan lain.
+ui-pools-folder-change-interrupted = Layanan dimulai ulang selama perubahan ini. Periksa folder, lalu ulangi perubahan jika belum diterapkan.
 ui-automation-disk-check = Periksa Diska
 ui-automation-could-not-read-the-run-history = Tidak dapat membaca sejarah jalankan.
 ui-automation-automation-is-unavailable = Otomatisasi tidak tersedia.

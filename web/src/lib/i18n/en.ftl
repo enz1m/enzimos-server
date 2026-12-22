@@ -3374,6 +3374,7 @@ ui-pools-this-plan-expired-nothing-was-changed = This plan expired. Nothing was 
 ui-pools-change-completed = Change completed.
 ui-pools-check-completed = Check completed.
 ui-pools-the-service-was-interrupted-check-recovery-before = The service was interrupted. Check recovery before making another change.
+ui-pools-folder-change-interrupted = The service restarted during this change. Check the folder, then make the change again if it is missing.
 ui-automation-disk-check = Disk check
 ui-automation-could-not-read-the-run-history = Could not read the run history.
 ui-automation-automation-is-unavailable = Automation is unavailable.

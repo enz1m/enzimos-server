@@ -3331,6 +3331,7 @@ ui-pools-this-plan-expired-nothing-was-changed = 这个计划已经过期，没�
 ui-pools-change-completed = 已完成更改。
 ui-pools-check-completed = 检查已完成。
 ui-pools-the-service-was-interrupted-check-recovery-before = 服务中断。 在进行其他更改之前检查恢复。
+ui-pools-folder-change-interrupted = 进行此更改时服务重新启动了。请检查该文件夹，如果更改未生效，请重新进行更改。
 ui-automation-disk-check = 磁盘检查
 ui-automation-could-not-read-the-run-history = 无法读取运行历史记录。
 ui-automation-automation-is-unavailable = 自动化不可用。

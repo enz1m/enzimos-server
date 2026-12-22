@@ -286,7 +286,14 @@ export function resolved(op: Operation, data: Status) {
   if (data.activity || data.busy) return false;
   if (["completed", "cancelled", "failed"].includes(op.state)) return true;
   if (op.state !== "uncertain" || !data.supported || !op.planSha256) return false;
-  const prior = (op.plan as { job?: { id: string; pool: string } })?.job;
+  const plan = op.plan as { job?: { id: string; pool: string }; params?: { pool?: string } } | null;
+  const prior = plan?.job;
+  // Folder changes leave the disks alone, so a pool with nothing to recover has none in progress.
+  if (
+    op.operation.startsWith("smart-folder-") &&
+    data.pools.some((p) => p.pool === plan?.params?.pool && p.recovery.action === "none" && !p.job)
+  )
+    return true;
   return data.pools.some(
     (p) =>
       !["none", "inspect"].includes(p.recovery.action) &&

@@ -112,6 +112,10 @@ test("an uncertain operation needs matching durable evidence", () => {
   const pending = { ...pool, job: { id: "x", planSha256: op.planSha256 }, recovery: { ...recovery, action: "resume", job: "x" } };
   assert.ok(resolved(op, { ...data, pools: [pending] }));
   assert.ok(!resolved({ ...op, state: "running" }, { ...data, pools: [pending] }));
+  const share = { ...operation("smart-folder-share", { params: { pool: "photos" } }), state: "uncertain" };
+  assert.ok(resolved(share, data));
+  assert.ok(!resolved(share, { ...data, activity: { progress: "" } }));
+  assert.ok(!resolved(share, { ...data, pools: [] }));
 });
 test("compare immutable principals, including when a login name is reused", () => {
   assert.ok(same({ a: 5, b: [1, 2] }, { b: [1, 2], a: 5 }));

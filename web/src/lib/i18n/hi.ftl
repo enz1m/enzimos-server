@@ -3334,6 +3334,7 @@ ui-pools-this-plan-expired-nothing-was-changed = इस योजना की �
 ui-pools-change-completed = परिवर्तन सम्पन्न.
 ui-pools-check-completed = जाँच पूरी हुई।
 ui-pools-the-service-was-interrupted-check-recovery-before = सेवा अवरुद्ध है. अन्य परिवर्तन करने से पहले बहाल करें.
+ui-pools-folder-change-interrupted = इस बदलाव के दौरान सेवा फिर से शुरू हुई। फ़ोल्डर जाँचें और बदलाव न हुआ हो तो उसे दोबारा करें।
 ui-automation-disk-check = डिस्क जाँच
 ui-automation-could-not-read-the-run-history = रन इतिहास पढ़ नहीं सका.
 ui-automation-automation-is-unavailable = स्वचालित उपलब्ध नहीं है.
