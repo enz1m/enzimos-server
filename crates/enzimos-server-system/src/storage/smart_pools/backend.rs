@@ -213,6 +213,19 @@ impl Operation {
             }
             return Ok(json!({"params":params,"revision":h.tip(),"reshape":job}));
         }
+        if self.kind == "smart-pool-job-control" && params["action"] == "continue-repair" {
+            let job = super::parity::rebuild::current(&s.journal, id, &*s.verified_layout(id)?)?
+                .ok_or_else(|| invalid("no pending disk repair"))?;
+            require(!super::pool_busy(id), "disk repair still running")?;
+            return Ok(json!({"params":params,"revision":h.tip(),"rebuild":job}));
+        }
+        if self.kind == "smart-pool-job-control" && params["action"] == "forget-findings" {
+            require(
+                super::parity::rebuild::pending(&s.journal, id)?.is_none(),
+                "Finish the repair first.",
+            )?;
+            return Ok(json!({"params":params,"revision":h.tip()}));
+        }
         if self.kind == "smart-pool-job-control" && params["action"] == "finish-import" {
             require(
                 h.origin.is_some() && h.settled() && !h.destroyed && s.pending_job(id)?.is_none(),
@@ -383,6 +396,14 @@ impl Operation {
             "finish adoption first",
         )?;
         // R6 & Row 5: single per-pool ownership fence & shared M-B1 job check before ANY mutation.
+        if let Some(job) = super::parity::rebuild::current(&s.journal, id, &layout)? {
+            require(
+                self.kind == "smart-pool-adjudicate"
+                    || self.kind == "smart-pool-destroy" && !job.unattended()
+                    || self.everyday() && job.checking(),
+                "a lost disk is being replaced. Finish that repair first",
+            )?;
+        }
         require(
             self.everyday() || !super::pool_checking(id),
             "A check is running on this pool. Try again when it has finished.",
@@ -503,7 +524,17 @@ impl Operation {
         }
         if self.kind.starts_with("smart-pool-disk-") && self.kind != "smart-pool-disk-add" {
             let (op, steps) = super::topology::plan(&layout, params, self.kind)?;
-            super::topology::capacity(id, &layout, &steps)?;
+            super::topology::capacity(id, &layout, params, &steps)?;
+            if op == enzimos_server_protocol::SmartOperation::SmartPoolDiskReplace {
+                super::parity::rebuild::admit(
+                    &s.journal,
+                    id,
+                    &layout,
+                    params["member"].as_str().unwrap_or_default(),
+                    params["target"].as_str().unwrap_or_default(),
+                    params["acceptDamage"] == true,
+                )?;
+            }
             return Ok(
                 json!({"params":params,"revision":revision,"layout":layout,"operation":op,"steps":steps}),
             );
@@ -1973,6 +2004,17 @@ impl Operation {
                 )?;
                 return Ok(json!({"pool":id}));
             }
+            if params["action"] == "forget-findings" {
+                super::parity::rebuild::forget_findings(&s.journal, id)?;
+                return Ok(json!({"pool":id}));
+            }
+            if params["action"] == "continue-repair" {
+                super::parity::rebuild::pending(&s.journal, id)?
+                    .ok_or_else(|| invalid("no pending disk repair"))?
+                    .resume(&s.journal, id)?;
+                super::parity::rebuild::spawn(&self.mount, id)?;
+                return Ok(json!({"pool":id}));
+            }
             if params["action"] == "discard-provision" {
                 s.discard_initial(id)?;
                 return Ok(json!({"discarded":id}));
@@ -2447,6 +2489,29 @@ impl Operation {
                         }));
                     }
                 }
+                return Ok(json!({"pool":id}));
+            }
+            "smart-pool-disk-replace"
+                if !super::parity::rebuild::affected(
+                    &layout,
+                    params["member"].as_str().unwrap_or_default(),
+                )
+                .is_empty() =>
+            {
+                pending_guard.arm(id);
+                super::parity::rebuild::start(&s, id, &layout, params, &digest)?;
+                let steps: Vec<super::jobs::Step> =
+                    serde_json::from_value(plan["steps"].clone()).map_err(invalid)?;
+                if steps
+                    .iter()
+                    .any(|s| matches!(s, super::jobs::Step::Reconfigure { .. }))
+                {
+                    let op = serde_json::from_value(plan["operation"].clone()).map_err(invalid)?;
+                    s.begin_job(&base, &layout, op, &digest, steps)?;
+                    s.resume_linux(id)?;
+                }
+                pending_guard.refresh_with(&s);
+                super::parity::rebuild::spawn(&self.mount, id)?;
                 return Ok(json!({"pool":id}));
             }
             "smart-pool-reassign-owners"
@@ -3776,16 +3841,30 @@ impl Operation {
                 // Step 1: Drain with cleaner, suspend, verify post-suspend barrier + zero holders + origin health.
                 // NEVER falls through when target is absent & unreconstructable!
                 // Retain cache-detach-job if the target remains suspended (Finding 3).
-                if let Err(e) = super::ssd_tier::drain_and_suspend_cache(
-                    id,
-                    &ca,
-                    &origin_dev,
-                    &mount_dir,
-                    &layout,
-                    &s.journal,
-                ) {
+                let unassembled = !Path::new(&origin_dev)
+                    .try_exists()
+                    .map_err(super::unavailable)?;
+                let drained = if unassembled {
+                    // A write-through cache holds nothing the disks lack.
+                    require(
+                        ca.exclusively_write_through(),
+                        "The SSD cache holds files that aren't on the other disks yet. Reconnect the missing disk, then try again.",
+                    )
+                } else {
+                    super::ssd_tier::drain_and_suspend_cache(
+                        id,
+                        &ca,
+                        &origin_dev,
+                        &mount_dir,
+                        &layout,
+                        &s.journal,
+                    )
+                };
+                if let Err(e) = drained {
                     let dm_name = super::ssd_tier::cache_dm_name(id, &home_id);
-                    if !super::ssd_tier::dm_target_is_suspended(&dm_name).unwrap_or(true) {
+                    if unassembled
+                        || !super::ssd_tier::dm_target_is_suspended(&dm_name).unwrap_or(true)
+                    {
                         let _ = s
                             .journal
                             .replace(&cdjob_path, &None::<super::ssd_tier::CacheDetachJob>);
@@ -3814,9 +3893,16 @@ impl Operation {
                 } else {
                     let mut handoff_layout = layout.clone();
                     let mut updated_ca = ca.clone();
-                    updated_ca.ownership = super::ssd_tier::CacheOwnership::CleanHandoff {
-                        attachment_generation: ca.attachment_generation,
-                        origin_uuid: ca.origin_uuid.clone(),
+                    updated_ca.ownership = if unassembled {
+                        super::ssd_tier::CacheOwnership::Bypassed {
+                            attachment_generation: ca.attachment_generation,
+                            origin_uuid: ca.origin_uuid.clone(),
+                        }
+                    } else {
+                        super::ssd_tier::CacheOwnership::CleanHandoff {
+                            attachment_generation: ca.attachment_generation,
+                            origin_uuid: ca.origin_uuid.clone(),
+                        }
                     };
                     if let Some(slot) = handoff_layout
                         .cache_attachments
@@ -5709,6 +5795,9 @@ impl Query for Forecast {
                 json!({"schema":1,"revision":revision,"members":layout.members,"areas":layout.areas,"folders":folders,"readOnly":true}),
             );
         }
+        if self.kind == "smart-pool-repair-findings" {
+            return Ok(json!(super::parity::rebuild::findings(&s.journal, id)?));
+        }
         if self.kind == "smart-pool-space" {
             let disks = layout
                 .members
@@ -6233,6 +6322,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
 }
 
 fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -> Result<Value> {
+    use super::parity::rebuild;
     use enzimos_server_protocol::SmartPreset;
     if let Some(a) = l.areas.iter().find(|a| {
         a.preset == SmartPreset::Fast
@@ -6242,11 +6332,10 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
     }) {
         return Ok(json!({"action":"discard-fast","area":a.fs_uuid}));
     }
-    let Some(m) = l
-        .retired
-        .iter()
-        .find(|m| l.areas.iter().any(|a| a.legs.contains(&m.records_guid)))
-    else {
+    let Some(m) = l.retired.iter().find(|m| {
+        l.areas.iter().any(|a| a.legs.contains(&m.records_guid))
+            || !rebuild::affected(l, &m.records_guid).is_empty()
+    }) else {
         return Ok(Value::Null);
     };
     let inspect = |reason: &str| Ok(json!({"action":"inspect","reason":reason}));
@@ -6254,6 +6343,16 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         return inspect(
             "The failed disk has no recorded serial. Check its identity at the console before repair.",
         );
+    }
+    let parity = rebuild::affected(l, &m.records_guid);
+    if let Some(reason) = rebuild::refusal(l, &m.records_guid) {
+        return inspect(reason);
+    }
+    if l.fast_mirrors
+        .iter()
+        .any(|f| f.ssd_side.contains(&m.records_guid) || f.hdd_side.contains(&m.records_guid))
+    {
+        return inspect("Repair the Fast mirror first, then the other folders on the lost disk.");
     }
     let Ok(legs) = super::topology::replacement_legs(pool, l, &m.records_guid) else {
         return inspect(
@@ -6277,7 +6376,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         if super::topology::fits(&space, legs.iter().copied()).is_err() {
             continue;
         }
-        let same = spare.disk.id == m.disk.id;
+        let same = parity.is_empty() && spare.disk.id == m.disk.id;
         let params = json!({"member":m.records_guid,"target":spare.records_guid,"confirm":m.disk.serial,"acceptSingleSurvivor":true});
         super::topology::plan(
             l,
@@ -6337,6 +6436,10 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         }
         "add"
     };
+    let mut may_be_damaged = false;
+    for set in &parity {
+        may_be_damaged |= rebuild::may_be_damaged(&s.journal, pool, set)?;
+    }
     let single = l.areas.iter().any(|a| {
         a.legs.contains(&m.records_guid)
             && a.legs
@@ -6345,13 +6448,136 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
                 .count()
                 == 2
     });
-    Ok(
-        json!({"action":action,"candidates":candidates,"member":m.records_guid,"targets":targets,"single":single}),
+    Ok(json!({
+        "action": action,
+        "candidates": candidates,
+        "member": m.records_guid,
+        "targets": targets,
+        "single": single,
+        "mayBeDamaged": may_be_damaged,
+        "offline": l
+            .folders
+            .iter()
+            .filter(|f| f.retained_until.is_none())
+            .filter(|f| parity.iter().any(|set| set.fs_uuid == f.area))
+            .map(|f| &f.name)
+            .collect::<Vec<_>>(),
+    }))
+}
+
+/// What to tell the owner about a running or stopped parity repair.
+fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static str) {
+    let names = |v: &Value| {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let folders = names(&r["folders"]).join(", ");
+    if r["broken"] == true {
+        return (
+            "inspect",
+            if r["findings"]["unsaved"] == true {
+                "The newest saves were damaged when the power was lost, and are missing."
+            } else {
+                "The folder structure was damaged when the power was lost."
+            },
+            "Copy everything you can still open to another place. The repair has stopped so that nothing more is lost.".into(),
+            "The folders stay read-only.",
+        );
+    }
+    if r["review"] == true {
+        let count = |key: &str| r["findings"][key].as_u64().unwrap_or(0);
+        let (damaged, unchecked, unlisted) =
+            (count("damaged"), count("unchecked"), count("unlisted"));
+        let mut text = String::new();
+        if damaged > 0 {
+            let some = names(&r["findings"]["examples"]);
+            text += &format!(
+                "These files can't be read correctly any more: {}",
+                some.join(", ")
+            );
+            text += &match damaged - some.len() as u64 {
+                0 => ". ".into(),
+                more => format!(" and {more} more. "),
+            };
+        }
+        if unchecked > 0 {
+            text += &match unchecked {
+                1 => "One file has no checksums, for example a VM disk, so this server can't tell whether it is damaged. ".into(),
+                n => format!(
+                    "{n} files, for example VM disks, have no checksums, so this server can't tell whether they are damaged. "
+                ),
+            };
+        }
+        text += &match (unlisted, unchecked) {
+            (0, 0) => "All other files are fine and can be opened. ".into(),
+            (0, _) => "All other files are fine. ".into(),
+            (n, _) => format!("{n} more files are affected and don't fit on the list. "),
+        };
+        text += if damaged > 0 {
+            "Continue the repair, then replace the damaged files from a backup."
+        } else {
+            "Open these files to check them, then continue the repair."
+        };
+        return (
+            "continue-repair",
+            if damaged > 0 {
+                "Some files were damaged when the power was lost."
+            } else {
+                "Some files may have been damaged when the power was lost."
+            },
+            text,
+            "The folders go offline again while the new disk is rebuilt.",
+        );
+    }
+    if let Some(reason) = r["failed"].as_str() {
+        let end = if reason.ends_with('.') { "" } else { "." };
+        return (
+            "continue-repair",
+            "The repair has stopped.",
+            format!(
+                "{reason}{end} The files on the remaining disks were not changed. Check that all disks are connected, then continue."
+            ),
+            "The repair goes on from where it stopped.",
+        );
+    }
+    let percent = r["percent"].as_u64();
+    let stage = match (r["stage"].as_str(), percent) {
+        (Some("check"), _) => "Checking all files before saving is allowed again.".to_owned(),
+        (Some("rebuild"), Some(n)) => {
+            let left = match r["etaSeconds"].as_u64().map(|s| s.div_ceil(60)) {
+                None => String::new(),
+                Some(0 | 1) => ", about 1 minute left".into(),
+                Some(m @ 2..=90) => format!(", about {m} minutes left"),
+                Some(m) => format!(", about {} hours left", m.div_ceil(60)),
+            };
+            format!("Rebuilding: {n}% done{left}.")
+        }
+        (_, Some(n)) => format!("Preparing the new disk: {n}% done."),
+        _ => "Preparing the new disk.".into(),
+    };
+    let offline = if folders.is_empty() {
+        String::new()
+    } else {
+        format!(" Offline until the repair is finished: {folders}.")
+    };
+    (
+        "repairing",
+        "The lost disk is being replaced.",
+        format!("{stage}{offline} The repair continues by itself after a restart."),
+        "Saving is possible again after the final check.",
     )
 }
 
 fn guidance(v: &Value) -> Value {
     let state = v["recordState"].as_str().unwrap_or("unknown");
+    if v["rebuild"].is_object() {
+        let (action, reason, prerequisite, effect) = rebuild_guidance(&v["rebuild"]);
+        return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect});
+    }
     let explicit = v["nextAction"]
         .as_str()
         .or(v["provision"]["action"].as_str())
@@ -6461,6 +6687,11 @@ fn guidance(v: &Value) -> Value {
             "Fast folders have lost a disk.",
             "Check read-only rescue before discarding.",
             "Remove the lost Fast folders permanently.",
+        ),
+        "add" | "replace" if v["repair"]["mayBeDamaged"] == true => (
+            "A disk is missing, and power was lost while files were being saved.",
+            "The parity folders stay offline because these files may be damaged. Replace the disk to repair the folders.",
+            "You will see which files are damaged before the new disk is filled.",
         ),
         "add" => (
             "A replacement disk is needed.",
@@ -6677,8 +6908,19 @@ impl Query for Status {
                     let layout = s.verified_layout(&id)?;
                     let revision = h.tip().ok_or_else(|| invalid("missing head"))?;
                     value["inventory"] = inventory(&s, &id, &layout, revision)?;
+                    if let Some(found) = super::parity::rebuild::findings(&s.journal, &id)? {
+                        value["findings"] = found.summary();
+                    }
                     if layout.areas.is_empty() && layout.folders.is_empty() {
                         value["nextAction"] = json!("destroy");
+                    } else if let Some(job) =
+                        super::parity::rebuild::current(&s.journal, &id, &layout)?
+                    {
+                        value["rebuild"] = super::parity::rebuild::status(&id, &layout, &job);
+                        value["rebuild"]["findings"] = value["findings"].clone();
+                    } else if super::pool_repairing(&id) {
+                        // The repair is done and opens the other folders for writing again.
+                        value["rebuild"] = json!({"stage": "check"});
                     } else if super::activation::degraded(&layout) {
                         value["repair"] = repair_choice(&s, &self.1, &id, &layout)
                             .unwrap_or_else(|_| json!({"action":"inspect"}));
@@ -6977,6 +7219,7 @@ pub fn register(
         .with(LayoutPreviewQuery);
     for kind in [
         "smart-pool-space",
+        "smart-pool-repair-findings",
         "smart-pool-failure-preview",
         "smart-pool-recovery-kit",
     ] {

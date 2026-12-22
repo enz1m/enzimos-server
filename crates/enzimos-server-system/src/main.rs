@@ -759,6 +759,7 @@ async fn main() -> ExitCode {
         _ = tokio::signal::ctrl_c() => {}
         _ = sigterm.recv() => {}
     }
+    enzimos_server_system::storage::smart_pools::writers::cohort::begin_stop();
     // Let a running operation finish and keep the next one from starting.
     let _turn = tokio::time::timeout(
         std::time::Duration::from_secs(60),

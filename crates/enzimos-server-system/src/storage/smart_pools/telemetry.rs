@@ -57,6 +57,15 @@ pub(super) fn sample(dir: Option<&Path>, uuid: &str) -> Rebuild {
 }
 
 impl Rebuild {
+    /// Percent done and the seconds left.
+    pub(super) fn progress(&self) -> (Option<u64>, Option<u64>) {
+        let percent = self.rebuild_progress.as_deref().and_then(|s| {
+            let (done, total) = s.split_once('/')?;
+            let total = total.trim().parse::<u64>().ok().filter(|n| *n > 0)?;
+            Some(done.trim().parse::<u64>().ok()? * 100 / total)
+        });
+        (percent, self.rebuild_eta_seconds)
+    }
     fn record(&mut self, history: &mut History, uuid: &str, action: String, now: u64) {
         if !self.rebuilding {
             history.remove(uuid);

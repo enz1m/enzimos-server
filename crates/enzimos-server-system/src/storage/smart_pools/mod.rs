@@ -107,7 +107,10 @@ pub(super) fn pool_busy(pool: &str) -> bool {
 /// A lock was not free in time. The pools themselves are fine.
 pub(crate) const BUSY: &str = "Smart storage is busy. Try again shortly.";
 
-const CHECKS: [&str; 2] = ["smart-pool-scrub", "smart-parity-set-scrub"];
+/// The repair of parity storage after a disk was lost. Only the storage that
+/// is being rebuilt is closed for writing.
+pub(super) const REPAIR: &str = "smart-parity-repair";
+const CHECKS: [&str; 3] = ["smart-pool-scrub", "smart-parity-set-scrub", REPAIR];
 
 /// A check reads a pool for hours. Saving, access changes, new folders and
 /// snapshots go on beside it. Changes to disks and homes wait for its end.
@@ -115,6 +118,12 @@ pub(super) fn pool_checking(pool: &str) -> bool {
     pool_owners()
         .lock()
         .is_ok_and(|map| matches!(map.get(pool), Some((owner, _)) if CHECKS.contains(&&**owner)))
+}
+
+pub(super) fn pool_repairing(pool: &str) -> bool {
+    pool_owners()
+        .lock()
+        .is_ok_and(|map| map.get(pool).is_some_and(|(owner, _)| owner == REPAIR))
 }
 
 /// Owned by an operation that nothing else may run beside.

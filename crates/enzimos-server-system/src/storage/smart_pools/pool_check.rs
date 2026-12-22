@@ -13,6 +13,13 @@ const STORE_WAIT: Duration = Duration::from_secs(15 * 60);
 /// Runs what is due on every pool. Checks take hours and get their own
 /// threads, so other pools stay maintained.
 pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
+    require(
+        !super::writers::cohort::stopping(),
+        "the server is stopping",
+    )?;
+    if let Err(e) = super::parity::rebuild::resume_all(mount) {
+        tracing::warn!(%e, "disk repairs deferred");
+    }
     let mut store = Store::open(mount.clone())?;
     require(
         !super::writers::cohort::stopping(),

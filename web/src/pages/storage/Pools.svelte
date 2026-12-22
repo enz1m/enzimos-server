@@ -274,7 +274,13 @@
             terminal = expired
               ? t("ui-pools-this-plan-expired-nothing-was-changed")
               : op.state === "completed"
-                ? t(op.operation === "smart-pool-scrub" ? "ui-pools-check-completed" : "ui-pools-change-completed") + notErased(op.result)
+                ? t(
+                    data.pools.some((p) => p.pool === (op.result as { pool?: string } | null)?.pool && p.recovery.action === "repairing")
+                      ? "smart-repair-started"
+                      : op.operation === "smart-pool-scrub"
+                        ? "ui-pools-check-completed"
+                        : "ui-pools-change-completed",
+                  ) + notErased(op.result)
                 : op.state === "uncertain"
                   ? t(`ui-pools-interrupted-${interruption(op, data)}`)
                   : describeOperationError(op.error, op.result);

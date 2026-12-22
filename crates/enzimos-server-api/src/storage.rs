@@ -45,6 +45,7 @@ async fn forecast(
         "space" => "smart-pool-space",
         "failure-preview" => "smart-pool-failure-preview",
         "layout-preview" => "smart-pool-layout-preview",
+        "repair-findings" => "smart-pool-repair-findings",
         _ => return Err(Error::bad_request("request-invalid", "unknown forecast")),
     };
     Ok(Json(

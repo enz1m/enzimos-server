@@ -971,6 +971,7 @@ fn verify_running_md_geometry(
     Ok(())
 }
 
+pub(super) mod rebuild;
 pub(super) mod reshape;
 pub(super) mod session;
 pub(super) mod span;
@@ -1309,7 +1310,7 @@ fn assemble_parity_set_ex(
                         == set.fs_uuid,
                     "unexpected assembled parity filesystem",
                 )?;
-                mount_root(&md_dev, &dir, ro)?;
+                mount_root(&md_dev, &dir, if ro { "ro" } else { "rw" })?;
             }
             require(
                 super::guard::verify_mount_for_teardown(&dir, Some(&set.fs_uuid), Some(&md_dev))?,
@@ -1424,6 +1425,11 @@ fn assemble_parity_set_ex(
     match decision {
         ExamineDecision::AmbiguousOffline | ExamineDecision::DirtyDegradedOffline => {
             close_opened(&opened_names);
+            rebuild::note_dirty(
+                pool,
+                &set.home_id,
+                decision == ExamineDecision::DirtyDegradedOffline,
+            );
             // Tier-independent salvage: if Tier 0 lost >= 2 disks (e.g. both small disks dead),
             // assemble surviving extra tiers and mount ro,degraded,rescue=nologreplay.
             if set.is_spanned()
@@ -1532,7 +1538,7 @@ fn assemble_parity_set_ex(
             span::mount_spanned_salvage(pool, set, &md_dev)?;
             return Ok(true);
         }
-        mount_root(&md_dev, &dir, effective_ro)?;
+        mount_root(&md_dev, &dir, if effective_ro { "ro" } else { "rw" })?;
         // Re-check running degraded state immediately after writable mount (Row 2):
         // if a member dropped between examine and mount, withdraw rw immediately and propagate any withdrawal failure!
         if !effective_ro
@@ -1550,9 +1556,8 @@ fn assemble_parity_set_ex(
 }
 
 // A read-only recovery mount permits Btrfs tree-log replay. It grants no SMB access.
-fn mount_root(dev: &str, dir: &str, ro: bool) -> Result<()> {
+fn mount_root(dev: &str, dir: &str, mode: &str) -> Result<()> {
     super::activation::private_dir(dir)?;
-    let mode = if ro { "ro" } else { "rw" };
     command(
         "mount",
         &[
@@ -1565,7 +1570,7 @@ fn mount_root(dev: &str, dir: &str, ro: bool) -> Result<()> {
         ],
     )?;
     require(
-        super::activation::option(dir, mode)?,
+        super::activation::option(dir, &mode[..2])?,
         "unexpected parity mount mode",
     )
 }

@@ -114,12 +114,14 @@
   let panelSession = $state(0);
   let maintOpen = $state(false);
   let maintSet = $state<ParitySetStatus | null>(null);
+  const repairFirst = $derived(["add", "replace", "rejoin", "repairing", "continue-repair"].includes(r?.action ?? ""));
   const recoveryBanners = $derived(
     buildRecoveryBanners({
       t,
       quarantinedReason: i?.quarantinedReason ?? null,
       parityQuarantinedReason: i?.parityQuarantinedReason ?? null,
-      paritySets: i?.paritySetStatus ?? [],
+      // A missing disk has to be repaired before a disk check can help.
+      paritySets: (i?.paritySetStatus ?? []).filter((s) => s.state !== "ready" || !repairFirst),
     }),
   );
   const diskInfos = $derived<DiskInfo[]>(
@@ -708,6 +710,35 @@
   }
   const cacheDisks = $derived(new Set(i?.cacheAttachments?.flatMap((a) => a.cacheMembers)));
   let spares = $state<Record<string, string>>({});
+  let findings = $state<{ damaged: string[]; unchecked: string[]; unlisted: number }>();
+  let findingsOpen = $state(false);
+  async function showFindings() {
+    try {
+      findings = (await api.smartForecast("repair-findings", { pool: pool.pool })) as typeof findings;
+      findingsOpen = Boolean(findings);
+    } catch (e) {
+      poolNotice = e instanceof Error ? e.message : String(e);
+    }
+  }
+  async function forgetFindings() {
+    findingsOpen = false;
+    try {
+      await runReviewedOp("smart-pool-job-control", { pool: pool.pool, action: "forget-findings" });
+    } catch (e) {
+      poolNotice = e instanceof Error ? e.message : String(e);
+    }
+  }
+  async function continueRepair() {
+    if (!enabled || layoutSubmitting) return;
+    layoutSubmitting = true;
+    try {
+      await runReviewedOp("smart-pool-job-control", { pool: pool.pool, action: "continue-repair" });
+    } catch (e) {
+      poolNotice = e instanceof Error ? e.message : String(e);
+    } finally {
+      layoutSubmitting = false;
+    }
+  }
   async function replaceCache(homeId?: string, member?: string, abort = false) {
     if (!enabled || layoutSubmitting) return;
     layoutSubmitting = true;
@@ -730,7 +761,7 @@
         pool: pool.pool,
         homeId: ca.homeId,
       });
-      poolNotice = t("ui-smart-pool-drained-and-detached-ssd-cache-cleanly");
+      poolNotice = t(missing.length ? "smart-cache-off" : "ui-smart-pool-drained-and-detached-ssd-cache-cleanly");
     } catch (e) {
       poolNotice = e instanceof Error ? e.message : String(e);
     }
@@ -913,6 +944,19 @@
         {/if}
       </div>
     {/each}
+    {#if pool.findings && pool.findings.damaged + pool.findings.unchecked + pool.findings.unlisted}
+      <div class="callout warning">
+        <Icon name="triangle-alert" size={16} />
+        <div class="callout-body">
+          <strong>{t("smart-findings-title")}</strong>
+          <span>{t(pool.findings.damaged + pool.findings.unlisted ? "smart-findings-body" : "smart-findings-body-unchecked", {
+            damaged: pool.findings.damaged + pool.findings.unlisted,
+            unchecked: pool.findings.unchecked,
+          })}</span>
+        </div>
+        <Button size="md" onclick={showFindings}>{t("smart-findings-show")}</Button>
+      </div>
+    {/if}
     {#if blocked}
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
@@ -931,9 +975,9 @@
             <span class="banner-meta">Reconnect the missing disk if possible. Otherwise, stop workloads and restart the server from Settings. Return here to review surviving disks before resuming access.</span>
           {:else if pool.decision && !ready(pool)}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
         </div>
-        <div class="callout-actions">
-          <Button size="md" variant="primary" disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : begin(action)}>
-            {action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(allMembersCurrent(pool) ? "smart-reconnected-review" : "ui-smart-pool-review-surviving-disks") : actionLabel(action, pool)}
+        {#if action !== "repairing"}<div class="callout-actions">
+          <Button size="md" variant="primary" disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" ? continueRepair() : begin(action)}>
+            {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(allMembersCurrent(pool) ? "smart-reconnected-review" : "ui-smart-pool-review-surviving-disks") : actionLabel(action, pool)}
           </Button>
           {#if destroyable(pool) && action !== "destroy"}
             <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => begin("destroy")}>{labels.destroy}</Button>
@@ -941,7 +985,7 @@
           {#if action === "resume-cache-replace" && pool.canAbortCacheReplacement}
             <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => replaceCache(undefined, undefined, true)}>{t("ui-smart-pool-cancel-replacement-and-restore-original-cache")}</Button>
           {/if}
-        </div>
+        </div>{/if}
       </div>
     {/if}
 
@@ -1322,6 +1366,21 @@
   </Dialog>
 {/if}
 
+<Dialog bind:open={findingsOpen} wide title={t("smart-findings-title")}>
+  {#if findings?.damaged.length}
+    <strong>{t("smart-findings-damaged")}</strong>
+    <pre class="findings">{findings.damaged.join("\n")}</pre>
+  {/if}
+  {#if findings?.unchecked.length}
+    <strong>{t("smart-findings-unchecked")}</strong>
+    <pre class="findings">{findings.unchecked.join("\n")}</pre>
+  {/if}
+  {#if findings?.unlisted}<p>{t("smart-findings-more", { count: findings.unlisted })}</p>{/if}
+  {#snippet actions()}
+    {#if !pool.rebuild}<Button onclick={forgetFindings}>{t("smart-findings-forget")}</Button>{/if}
+    <Button autofocus onclick={() => (findingsOpen = false)}>{t("close")}</Button>
+  {/snippet}
+</Dialog>
 <Dialog
   bind:open={mirrorOpen}
   title={t("smart-mirror-confirm", { side: (mirrorRebuild?.side ?? "").toUpperCase() })}
@@ -1988,5 +2047,12 @@
     .kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .card { padding: var(--enz-space-6); }
     .disk-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .findings {
+    max-height: 40vh;
+    overflow: auto;
+    user-select: text;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 </style>

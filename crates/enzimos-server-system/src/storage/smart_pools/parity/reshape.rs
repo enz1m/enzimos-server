@@ -332,7 +332,7 @@ fn field<'a>(out: &'a str, key: &str) -> Result<&'a str> {
         .map(|(_, v)| v.trim())
         .ok_or_else(|| invalid(format!("missing {key}")))
 }
-fn sys(md: &str, key: &str) -> Result<String> {
+pub(super) fn sys(md: &str, key: &str) -> Result<String> {
     let real = std::fs::canonicalize(md).map_err(unavailable)?;
     let name = real
         .file_name()
@@ -420,7 +420,7 @@ fn resize_fs(pool: &str, set: &ParitySet, size: &str) -> Result<()> {
         command("blkid", &["-s", "UUID", "-o", "value", &md])?.trim() == set.fs_uuid,
         "unexpected filesystem on parity array",
     )?;
-    mount_root(&md, &dir, false)?;
+    mount_root(&md, &dir, "rw")?;
     let result = check_source(pool, set, None)
         .and_then(|()| command("btrfs", &["filesystem", "resize", size, &dir]));
     guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), Some(&md))?;
@@ -628,7 +628,7 @@ impl Array<'_> {
     }
 }
 
-fn reserve(s: &mut Store, pool: &str, set: &ParitySet, count: usize) -> Result<()> {
+pub(super) fn reserve(s: &mut Store, pool: &str, set: &ParitySet, count: usize) -> Result<()> {
     let key = format!("{pool}:{}:steady", set.home_id);
     let mut ledger = s.admission_ledger()?;
     let mut entry = ledger
@@ -647,16 +647,20 @@ fn reserve(s: &mut Store, pool: &str, set: &ParitySet, count: usize) -> Result<(
 
 // Before the first zero-proof checkpoint only the exact disk and job tag
 // identify this slice. Bind cleanup to the recorded UUIDs once available.
-fn remove_incoming_slice(pool: &str, layout: &Layout, disk: &Member, job: &Job) -> Result<()> {
-    let set = &job.before;
+pub(super) fn remove_incoming_slice(
+    pool: &str,
+    layout: &Layout,
+    disk: &Member,
+    set: &ParitySet,
+    added: Option<&ParityMember>,
+    progress: Option<&ZeroProofProgress>,
+) -> Result<()> {
     let ids = BTreeSet::from([disk.records_guid.clone()]);
     let lv = parity_lv_name(&set.home_id);
-    let binding = job
-        .added
-        .as_ref()
+    let binding = added
         .map(|m| (&m.lv_uuid, &m.dm_uuid))
-        .or_else(|| job.progress.as_ref().map(|p| (&p.lv_uuid, &p.dm_uuid)));
-    if let (Some(m), Some(p)) = (&job.added, &job.progress) {
+        .or_else(|| progress.map(|p| (&p.lv_uuid, &p.dm_uuid)));
+    if let (Some(m), Some(p)) = (added, progress) {
         require(
             m.lv_uuid == p.lv_uuid && m.dm_uuid == p.dm_uuid,
             "incoming proof identity changed",
@@ -835,7 +839,14 @@ fn offline(
                 .find(|m| m.records_guid == guid)
                 .ok_or_else(|| invalid("missing incoming disk"))?;
             if replay && job.progress.is_none() && !job.prepared {
-                remove_incoming_slice(pool, layout, disk, job)?;
+                remove_incoming_slice(
+                    pool,
+                    layout,
+                    disk,
+                    &before,
+                    job.added.as_ref(),
+                    job.progress.as_ref(),
+                )?;
             }
             let pm = provision_and_prove_member(
                 pool,
@@ -951,7 +962,14 @@ fn rollback(s: &mut Store, pool: &str, layout: &Layout, job: &Job) -> Result<()>
             .iter()
             .find(|d| &d.records_guid == guid)
             .ok_or_else(|| invalid("missing incoming disk"))?;
-        remove_incoming_slice(pool, layout, disk, job)?;
+        remove_incoming_slice(
+            pool,
+            layout,
+            disk,
+            set,
+            job.added.as_ref(),
+            job.progress.as_ref(),
+        )?;
     }
     if job.change == Change::Shrink {
         // A crash can land after Btrfs relocation but before the md prepare
@@ -1111,7 +1129,8 @@ mod tests {
         let fits = fixture(495);
         let full = fixture(496);
         full.validate(s.installation()).unwrap();
-        let admission = || sp::writers::cohort::check_no_blocking_intent_jobs(&s, &pool).unwrap();
+        let admission =
+            || sp::writers::cohort::check_no_blocking_intent_jobs(&s, &pool, "").unwrap();
         admission();
         sp::linux::fixture::without_commands(|| {
             for action in ["grow", "dual"] {

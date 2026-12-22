@@ -1153,6 +1153,27 @@ pub fn assess_smart_pool_with_name(
             format!("Smart pool {name} is locked"),
             format!("The encrypted disks in {name} are locked. Open Pools to unlock it."),
         )),
+        _ if pool["rebuild"].is_object() => {
+            let text = |key: &str| pool["recovery"][key].as_str().unwrap_or_default();
+            let running = pool["rebuild"]["unattended"] == true;
+            Some((
+                if running {
+                    NotificationLevel::Warning
+                } else {
+                    NotificationLevel::Error
+                },
+                if running {
+                    format!("A lost disk in Smart pool {name} is being replaced")
+                } else {
+                    format!("The disk repair in Smart pool {name} needs you")
+                },
+                if running {
+                    "Some folders are offline until the repair is finished. Open Pools to see how far it is.".into()
+                } else {
+                    format!("{} Open Pools to continue.", text("reason"))
+                },
+            ))
+        }
         _ => {
             let health = inv["health"].as_str().unwrap_or("ok");
             let parity_health = inv["parityHealth"].as_str().unwrap_or("ok");

@@ -165,6 +165,9 @@ export type Decision = {
 };
 export type Pool = {
   pool: string;
+  rebuild?: unknown;
+  /** Files that a repair found damaged, or could not check. */
+  findings?: { damaged: number; unchecked: number; unlisted: number };
   recordState: string;
   canAbortCacheReplacement?: boolean;
   revision: Revision | null;
@@ -175,7 +178,7 @@ export type Pool = {
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string };
   provision?: { action: string; confirm: string; revision?: Revision; members?: Member[] };
-  repair?: { action: string; area?: string; member?: string; candidates?: string[]; targets?: string[]; single?: boolean };
+  repair?: { action: string; area?: string; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; mayBeDamaged?: boolean; offline?: string[] };
   recovery: {
     action: string;
     pool: string;
@@ -232,11 +235,13 @@ export function sourceRefusal(kind: string, pool: Pool, guid: string) {
   if (!i) return "Inventory unavailable.";
   if (i.members.length === 1) return "This is the last disk.";
   const parity = parityFolders(i, guid);
-  if (parity.length)
+  // A lost disk can still be replaced: its part is rebuilt from the others.
+  const lost = kind === "replace" && i.retired?.some((m) => m.records_guid === guid);
+  if (parity.length && !lost)
     return `This disk holds part of the Parity folder ${parity.join(", ")}. It can’t be taken out of the pool. Keep it connected.`;
   const levels = i.bindings.filter((a) => a.legs.includes(guid));
-  if (!levels.length && holdsFiles(i, guid)) return "This disk belongs to a Fast mirror or an SSD cache. Change that first.";
-  if (kind === "replace" && !levels.length) return "This disk is a spare.";
+  if (!levels.length && !parity.length && holdsFiles(i, guid)) return "This disk belongs to a Fast mirror or an SSD cache. Change that first.";
+  if (kind === "replace" && !levels.length && !parity.length) return "This disk is a spare.";
   if (kind === "remove" && levels.some((a) => a.legs.length <= minimum[a.preset]))
     return "This disk is needed to maintain protection. Replace it first.";
   return "";
@@ -369,6 +374,8 @@ export function status(raw: unknown): Status {
           "discard-provision",
           "resume",
           "resume-cache-replace",
+          "repairing",
+          "continue-repair",
           "cancel",
         ].includes(r.action),
       );
@@ -426,8 +433,8 @@ export function status(raw: unknown): Status {
                   (m) =>
                     m.records_guid === t &&
                     !holdsFiles(i, t) &&
-                    (m.disk.id === i.retired.find((old) => old.records_guid === p.repair?.member)?.disk.id) ===
-                      (p.repair?.action === "rejoin"),
+                    (p.repair?.action === "replace" ||
+                      m.disk.id === i.retired.find((old) => old.records_guid === p.repair?.member)?.disk.id),
                 ),
               ) &&
               typeof p.repair.single === "boolean",

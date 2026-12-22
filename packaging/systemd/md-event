@@ -7,6 +7,10 @@ case $1 in
 esac
 dev=$(readlink -f -- "$2")
 md=/sys/class/block/${dev##*/}/md
+# Smart Pools report their own arrays by the name of the pool.
+for own in /dev/md/ezp-* /dev/md/ezfm-*; do
+    [[ $own -ef $dev ]] && exit 0
+done
 uuid=${MD_UUID:-$(mdadm --detail --export "$dev" | sed -n "s/^MD_UUID=//p")}
 [[ -n $uuid ]]
 read -r degraded <"$md/degraded"

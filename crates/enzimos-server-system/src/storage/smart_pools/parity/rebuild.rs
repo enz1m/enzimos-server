@@ -1,0 +1,1297 @@
+//! Rebuilds the parity slices of a lost disk on a spare. The surviving disks
+//! are the only source: the new slice always starts empty and is added as a new
+//! member, so md can never trust old blocks on it.
+use super::super::journal::{IntentMount, Journal};
+use super::super::records::TierKind;
+use super::super::{Layout, RecordDisk, Store, guard, policy::DiskScope};
+use super::*;
+use enzimos_server_protocol::SmartOperation;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+const STORE_WAIT: Duration = Duration::from_secs(15 * 60);
+/// A longer list of files is cut and says so.
+const MAX_LIST: usize = 2 << 20;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Slice {
+    progress: Option<ZeroProofProgress>,
+    added: Option<ParityMember>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Home {
+    id: String,
+    slices: BTreeMap<u32, Slice>,
+    /// The files were read once with the surviving disks.
+    checked: bool,
+    /// The owner has to look at the findings.
+    found: bool,
+    /// The folder tree itself is damaged, so the storage must not be used on.
+    broken: bool,
+    /// The owner saw the damaged files and wants to go on.
+    accepted: bool,
+    /// Which disk holds the slice is recorded in the pool. Only checks remain.
+    committed: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in super::super) struct Job {
+    source: String,
+    target: String,
+    digest: String,
+    /// The owner agreed that files saved during a power loss may be damaged.
+    accept_damage: bool,
+    home: Option<Home>,
+    failed: Option<String>,
+}
+
+fn path(pool: &str) -> String {
+    format!("pools/{pool}/parity-rebuild-job")
+}
+
+/// Set while md trusts stripes that were being written. Assembly clears the
+/// array's own mark, and a repair can start over with another disk.
+fn forced_path(pool: &str, home: &str) -> String {
+    format!("pools/{pool}/parity-forced-{home}")
+}
+
+fn forced(j: &Journal, pool: &str, home: &str) -> Result<bool> {
+    let key = forced_path(pool, home);
+    Ok(j.exists(&key)? && j.single(&key)?)
+}
+
+/// What a repair found in the files. It outlives the repair, because the owner
+/// needs the names to restore them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(in super::super) struct Findings {
+    /// Files that can't be read back correctly.
+    damaged: Vec<String>,
+    /// Files without checksums. Damage in them can't be recognised.
+    unchecked: Vec<String>,
+    /// Files that didn't fit into the lists.
+    unlisted: u64,
+    /// The newest saves could not be replayed.
+    unsaved: bool,
+}
+
+impl Findings {
+    fn worth_a_look(&self) -> bool {
+        !self.damaged.is_empty() || !self.unchecked.is_empty() || self.unlisted > 0
+    }
+    /// A short form for the status of the pool.
+    pub(in super::super) fn summary(&self) -> Value {
+        serde_json::json!({
+            "damaged": self.damaged.len(),
+            "unchecked": self.unchecked.len(),
+            "unlisted": self.unlisted,
+            "unsaved": self.unsaved,
+            "examples": self.damaged.iter().take(20).collect::<Vec<_>>(),
+        })
+    }
+}
+
+fn findings_path(pool: &str) -> String {
+    format!("pools/{pool}/repair-findings")
+}
+
+fn all_findings(j: &Journal, pool: &str) -> Result<BTreeMap<String, Findings>> {
+    let key = findings_path(pool);
+    if j.exists(&key)? {
+        j.single(&key)
+    } else {
+        Ok(BTreeMap::new())
+    }
+}
+
+/// Everything repairs of this pool found, as one list.
+pub(in super::super) fn findings(j: &Journal, pool: &str) -> Result<Option<Findings>> {
+    let all = all_findings(j, pool)?;
+    let mut sum = Findings::default();
+    for f in all.into_values() {
+        sum.damaged.extend(f.damaged);
+        sum.unchecked.extend(f.unchecked);
+        sum.unlisted += f.unlisted;
+        sum.unsaved |= f.unsaved;
+    }
+    Ok((sum.worth_a_look() || sum.unsaved).then_some(sum))
+}
+
+pub(in super::super) fn forget_findings(j: &Journal, pool: &str) -> Result<()> {
+    j.replace(&findings_path(pool), &BTreeMap::<String, Findings>::new())
+}
+
+pub(in super::super) fn pending(j: &Journal, pool: &str) -> Result<Option<Job>> {
+    let key = path(pool);
+    if j.exists(&key)? {
+        j.single(&key)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Whether the repair keeps this storage closed for writing. Everything else
+/// in the pool stays in use.
+pub(in super::super) fn blocks(j: &Journal, pool: &str, l: &Layout, area: &str) -> Result<bool> {
+    let Some(job) = pending(j, pool)? else {
+        return Ok(false);
+    };
+    Ok(l.parity_sets.iter().any(|set| {
+        set.fs_uuid == area
+            && (job.home.as_ref().is_some_and(|h| h.id == set.home_id)
+                || !slices(set, &job.source).is_empty())
+    }))
+}
+
+/// The repair of this pool, unless its new disk was lost as well. The owner
+/// then repairs the pool again with another disk.
+pub(in super::super) fn current(j: &Journal, pool: &str, l: &Layout) -> Result<Option<Job>> {
+    Ok(pending(j, pool)?.filter(|job| l.members.iter().any(|m| m.records_guid == job.target)))
+}
+
+impl Job {
+    fn save(&self, j: &Journal, pool: &str) -> Result<()> {
+        j.replace(&path(pool), &Some(self))
+    }
+    fn needs_review(&self) -> bool {
+        self.home.as_ref().is_some_and(|h| h.found && !h.accepted)
+    }
+    /// The new disk is in place. What remains is a check of the files.
+    pub(in super::super) fn checking(&self) -> bool {
+        self.home.as_ref().is_some_and(|h| h.committed) && self.unattended()
+    }
+    /// Whether the repair goes on without the owner.
+    pub(in super::super) fn unattended(&self) -> bool {
+        self.failed.is_none() && !self.needs_review()
+    }
+    /// Whether the owner should review files that a restart closed.
+    fn closed(&self, pool: &str, l: &Layout) -> Result<bool> {
+        let Some(home) = self.home.as_ref().filter(|h| !h.committed || h.broken) else {
+            return Ok(false);
+        };
+        let Some(set) = l.parity_sets.iter().find(|s| s.home_id == home.id) else {
+            return Ok(false);
+        };
+        Ok(self.failed.is_none() && !mounted(&mount_path(pool, &home.id), &set.fs_uuid, 5)?)
+    }
+    /// A half-built home stays closed, or its members would drift apart.
+    pub(in super::super) fn holds(&self, home: &str) -> bool {
+        self.home
+            .as_ref()
+            .is_some_and(|h| h.id == home && !h.committed && !self.needs_review())
+    }
+    /// Slices of a home that exist in addition to the recorded ones.
+    pub(in super::super) fn extra_slices(&self, set: &ParitySet) -> usize {
+        match &self.home {
+            Some(h) if h.id == set.home_id => slices(set, &self.source).len(),
+            _ => 0,
+        }
+    }
+    pub(in super::super) fn resume(&mut self, j: &Journal, pool: &str) -> Result<()> {
+        if let Some(home) = &mut self.home
+            && home.found
+        {
+            require(
+                !home.broken,
+                "The folder structure is damaged. Copy the files you can still open to another place first.",
+            )?;
+            home.accepted = true;
+        }
+        self.failed = None;
+        self.save(j, pool)
+    }
+}
+
+/// Homes whose surviving members were left in the middle of a write.
+static DIRTY: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
+
+pub(super) fn note_dirty(pool: &str, home: &str, dirty: bool) {
+    if let Ok(mut homes) = DIRTY.lock() {
+        let key = (pool.to_owned(), home.to_owned());
+        if dirty {
+            homes.insert(key);
+        } else {
+            homes.remove(&key);
+        }
+    }
+}
+
+/// Two-parity storage has no write journal. After a power loss a rebuild can
+/// return wrong contents for the files that were being saved.
+pub(in super::super) fn may_be_damaged(j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
+    if !dual(set) {
+        return Ok(false);
+    }
+    let dirty = DIRTY
+        .lock()
+        .is_ok_and(|h| h.contains(&(pool.to_owned(), set.home_id.clone())));
+    Ok(dirty || forced(j, pool, &set.home_id)?)
+}
+
+/// The slices a disk holds, as (tier, bytes).
+pub(in super::super) fn slices(set: &ParitySet, disk: &str) -> Vec<(u32, u64)> {
+    let base = set.members.iter().any(|m| m.member_guid == disk);
+    base.then_some((0, set.member_bytes))
+        .into_iter()
+        .chain(set.extra_tiers.iter().filter_map(|t| {
+            let m = t.members.iter().find(|m| m.member_guid == disk)?;
+            Some((t.tier_index, t.member_bytes + m.journal_size))
+        }))
+        .collect()
+}
+
+pub(in super::super) fn affected<'a>(l: &'a Layout, disk: &str) -> Vec<&'a ParitySet> {
+    l.parity_sets
+        .iter()
+        .filter(|s| !slices(s, disk).is_empty())
+        .collect()
+}
+
+fn missing(l: &Layout, members: &[ParityMember], except: &str) -> usize {
+    members
+        .iter()
+        .filter(|m| m.member_guid != except)
+        .filter(|m| l.retired.iter().any(|d| d.records_guid == m.member_guid))
+        .count()
+}
+
+/// Why the parity storage on a lost disk can't be rebuilt yet.
+pub(in super::super) fn refusal(l: &Layout, source: &str) -> Option<&'static str> {
+    affected(l, source).into_iter().find_map(|set| {
+        if set.state != ParitySetState::Ready {
+            return Some(
+                "The parity storage reported damage. Copy the files you can still open to another place first.",
+            );
+        }
+        if l.cache_attachments.iter().any(|c| c.home_id == set.home_id) {
+            return Some(
+                "Turn off the SSD cache of the parity folders first, then repair the disk. The SSD can hold the only good copy of some data, so copy your important files to another place before that.",
+            );
+        }
+        let lost = missing(l, &set.members, source) > usize::from(dual(set))
+            || set
+                .extra_tiers
+                .iter()
+                .any(|t| missing(l, &t.members, source) > 0);
+        lost.then_some("More disks are missing than these parity folders can lose.")
+    })
+}
+
+/// Refuses what this repair can't handle before anything changes.
+pub(in super::super) fn admit(
+    j: &Journal,
+    pool: &str,
+    l: &Layout,
+    source: &str,
+    target: &str,
+    accept_damage: bool,
+) -> Result<()> {
+    if let Some(reason) = refusal(l, source) {
+        return Err(invalid(reason));
+    }
+    for set in affected(l, source) {
+        require(
+            slices(set, target).is_empty(),
+            "This disk already holds a part of the same parity folders. Choose another one.",
+        )?;
+        require(
+            accept_damage || !may_be_damaged(j, pool, set)?,
+            "Power was lost while files were being saved. Confirm that these files may be damaged.",
+        )?;
+    }
+    Ok(())
+}
+
+pub(in super::super) fn start(
+    s: &Store,
+    pool: &str,
+    l: &Layout,
+    request: &Value,
+    digest: &str,
+) -> Result<()> {
+    require(
+        current(&s.journal, pool, l)?.is_none(),
+        "a repair is already running",
+    )?;
+    let disk = |key: &str| {
+        request[key]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| invalid("missing disk"))
+    };
+    Job {
+        source: disk("member")?,
+        target: disk("target")?,
+        digest: digest.into(),
+        accept_damage: request["acceptDamage"] == true,
+        home: None,
+        failed: None,
+    }
+    .save(&s.journal, pool)
+}
+
+/// Runs the repair to its end, or to the point where the owner has to decide.
+/// The caller holds the pool's lease but not the store.
+fn run(mount: &IntentMount, pool: &str) -> Result<()> {
+    let result = Repair {
+        journal: Journal::pin(mount.clone(), false)?,
+        mount,
+        pool,
+    }
+    .run();
+    if let Err(e) = &result {
+        if super::super::writers::cohort::ended_by_stop() {
+            // The next start goes on by itself.
+            return result;
+        }
+        let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+        if let Some(mut job) = pending(&s.journal, pool)? {
+            job.failed = Some(e.1.clone());
+            job.save(&s.journal, pool)?;
+        }
+    }
+    let shown = Store::open_wait(mount.clone(), STORE_WAIT)?.after_repair(pool);
+    result.and(shown)
+}
+
+/// Continues repairs that a restart interrupted.
+pub(in super::super) fn resume_all(mount: &IntentMount) -> Result<()> {
+    // Someone watching the pool page asks for its status all the time.
+    let s = Store::open_wait(mount.clone(), Duration::from_secs(30))?;
+    let waits = |pool: &str| -> Result<bool> {
+        Ok(!super::super::pool_busy(pool)
+            && match pending(&s.journal, pool)? {
+                Some(j) => j.unattended() || j.closed(pool, s.verified_layout(pool)?.as_ref())?,
+                None => false,
+            }
+            && !s.history(pool)?.destroyed
+            && s.pending_job(pool)?.is_none()
+            && current(&s.journal, pool, s.verified_layout(pool)?.as_ref())?.is_some())
+    };
+    let mut waiting = s.enrolled_pools()?;
+    waiting.retain(|pool| {
+        waits(pool).unwrap_or_else(|e| {
+            tracing::warn!(pool, %e, "disk repair can't continue");
+            false
+        })
+    });
+    drop(s);
+    waiting.iter().try_for_each(|pool| spawn(mount, pool))
+}
+
+/// Repairs in the background. It can take many hours, and the server has to
+/// stay usable meanwhile.
+pub(in super::super) fn spawn(mount: &IntentMount, pool: &str) -> Result<()> {
+    let (mount, pool) = (mount.clone(), pool.to_owned());
+    std::thread::Builder::new()
+        .name("pool-repair".into())
+        .spawn(move || {
+            let result = super::super::acquire_pool_lease(&pool, super::super::REPAIR)
+                .and_then(|_lease| run(&mount, &pool));
+            if let Err(e) = result {
+                tracing::warn!(pool, %e, "disk repair stopped");
+            }
+        })
+        .map(drop)
+        .map_err(unavailable)
+}
+
+struct Tier<'a> {
+    index: u32,
+    md: String,
+    uuid: &'a str,
+    offset: u64,
+    members: &'a [ParityMember],
+    kind: Option<TierKind>,
+}
+
+fn tiers<'a>(pool: &str, set: &'a ParitySet) -> Vec<Tier<'a>> {
+    std::iter::once(Tier {
+        index: 0,
+        md: md_device_path(pool, &set.home_id),
+        uuid: &set.md_uuid,
+        offset: set.data_offset_sectors,
+        members: &set.members,
+        kind: None,
+    })
+    .chain(set.extra_tiers.iter().map(|t| Tier {
+        index: t.tier_index,
+        md: span::tier_md_path(pool, &set.home_id, t.tier_index),
+        uuid: &t.md_uuid,
+        offset: t.data_offset_sectors,
+        members: &t.members,
+        kind: Some(t.kind),
+    }))
+    .collect()
+}
+
+struct Repair<'a> {
+    journal: Journal,
+    mount: &'a IntentMount,
+    pool: &'a str,
+}
+
+impl Repair<'_> {
+    fn store(&self) -> Result<Store> {
+        let s = Store::open_wait(self.mount.clone(), STORE_WAIT)?;
+        require(
+            !super::super::writers::cohort::stopping(),
+            "the server is stopping",
+        )?;
+        Ok(s)
+    }
+
+    fn run(&self) -> Result<()> {
+        loop {
+            let mut s = self.store()?;
+            let Some(mut job) = pending(&s.journal, self.pool)? else {
+                return Ok(());
+            };
+            s.check_pool_admitted(self.pool)?;
+            let layout = (*s.verified_layout(self.pool)?).clone();
+            if s.pending_job(self.pool)?.is_some() {
+                // The copies outside the parity storage come first.
+                return Ok(());
+            }
+            let home = match &job.home {
+                Some(h) => Some(h.id.clone()),
+                None => affected(&layout, &job.source)
+                    .first()
+                    .map(|s| s.home_id.clone()),
+            };
+            let Some(home) = home else {
+                return self.clear(&s);
+            };
+            let set = layout
+                .parity_sets
+                .iter()
+                .find(|p| p.home_id == home)
+                .ok_or_else(|| invalid("missing parity storage"))?
+                .clone();
+            if job.home.is_none() {
+                admit(
+                    &s.journal,
+                    self.pool,
+                    &layout,
+                    &job.source,
+                    &job.target,
+                    job.accept_damage,
+                )?;
+                job.home = Some(Home {
+                    id: home.clone(),
+                    slices: slices(&set, &job.source)
+                        .into_iter()
+                        .map(|(tier, _)| (tier, Slice::default()))
+                        .collect(),
+                    checked: false,
+                    found: false,
+                    broken: false,
+                    accepted: false,
+                    committed: false,
+                });
+                job.save(&s.journal, self.pool)?;
+            }
+            if job.needs_review() {
+                drop(s);
+                if let Err(e) = self.reopen(&mut job, &layout, &set) {
+                    tracing::warn!(pool = self.pool, %e, "damaged parity folders stay offline");
+                }
+                return Ok(());
+            }
+            s.check_parity_admitted(self.pool, &home)?;
+            let committed = slices(&set, &job.source).is_empty();
+            let count = set.total_slice_count() + job.extra_slices(&set);
+            reshape::reserve(&mut s, self.pool, &set, count)?;
+            session::fence(&s.journal, self.pool, &set)?;
+            let set = if committed {
+                drop(s);
+                set
+            } else {
+                drop(s);
+                if !self.rebuild(&mut job, &layout, &set)? {
+                    return Ok(());
+                }
+                self.commit(&mut job, &set)?
+            };
+            // With another disk still missing there is nothing to check
+            // against. The files stay read-only until it is replaced too.
+            if missing(&layout, &set.members, &job.source) == 0
+                && !self.verify(&mut job, &layout, &set)?
+            {
+                return Ok(());
+            }
+            let mut s = self.store()?;
+            s.check_loss(self.pool)?;
+            reshape::reserve(&mut s, self.pool, &set, set.total_slice_count())?;
+            job.home = None;
+            job.save(&s.journal, self.pool)?;
+        }
+    }
+
+    fn clear(&self, s: &Store) -> Result<()> {
+        s.journal.replace(&path(self.pool), &None::<Job>)?;
+        super::super::store::set_cached_pool_pending_job(self.pool, s.has_active_job(self.pool)?);
+        Ok(())
+    }
+
+    fn home<'a>(&self, job: &'a mut Job) -> Result<&'a mut Home> {
+        job.home
+            .as_mut()
+            .ok_or_else(|| invalid("missing parity repair"))
+    }
+
+    /// Lets the owner open the files again after a restart.
+    fn reopen(&self, job: &mut Job, layout: &Layout, set: &ParitySet) -> Result<()> {
+        let home = self.home(job)?;
+        if home.committed {
+            // A damaged log keeps the normal activation from mounting it.
+            if !home.broken || assemble_readonly(self.pool, set, &layout.members).is_ok() {
+                return Ok(());
+            }
+        } else {
+            for tier in tiers(self.pool, set) {
+                self.assemble(job, layout, set, &tier)?;
+            }
+        }
+        let dir = mount_path(self.pool, &set.home_id);
+        self.mount(set, &dir).map(drop)
+    }
+
+    /// Mounts for reading. Returns true when the newest saves are missing,
+    /// because their log is damaged and can't be replayed.
+    fn mount(&self, set: &ParitySet, dir: &str) -> Result<bool> {
+        if !mounted(dir, &set.fs_uuid, 5)? {
+            let md = md_device_path(self.pool, &set.home_id);
+            if let Err(e) = mount_root(&md, dir, "ro") {
+                tracing::warn!(pool = self.pool, %e, "mounting without the newest saves");
+                mount_root(&md, dir, "ro,rescue=nologreplay").map_err(|_| e)?;
+            }
+        }
+        let options = command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", dir])?;
+        Ok(options.contains("nologreplay"))
+    }
+
+    /// Returns false when the owner has to look at damaged files first.
+    fn rebuild(&self, job: &mut Job, layout: &Layout, set: &ParitySet) -> Result<bool> {
+        let dir = mount_path(self.pool, &set.home_id);
+        guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None)?;
+        let target = layout
+            .members
+            .iter()
+            .find(|m| m.records_guid == job.target)
+            .ok_or_else(|| invalid("the new disk is missing"))?
+            .clone();
+        for tier in tiers(self.pool, set) {
+            self.assemble(job, layout, set, &tier)?;
+        }
+        let forced = forced(&self.journal, self.pool, &set.home_id)?;
+        if forced && !self.home(job)?.checked {
+            let (found, broken) = self.inspect(layout, set, true)?;
+            let home = self.home(job)?;
+            home.checked = true;
+            home.broken = broken;
+            home.found = broken || found.worth_a_look();
+            self.keep_findings(set, found)?;
+            job.save(&self.journal, self.pool)?;
+            if job.needs_review() {
+                return Ok(false);
+            }
+            guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None)?;
+        }
+        for tier in tiers(self.pool, set) {
+            let Some(slot) = tier
+                .members
+                .iter()
+                .position(|m| m.member_guid == job.source)
+            else {
+                continue;
+            };
+            let new = self.slice(job, layout, set, &tier, &target)?;
+            let dev = self.device(set, tier.index, &new.member_guid);
+            // An array stays read-only after assembly until its first write.
+            if reshape::sys(&tier.md, "array_state")?.starts_with("read") {
+                command("mdadm", &["--readwrite", &tier.md])?;
+            }
+            if self.slot(set, &tier, &new)?.is_none() {
+                // md may skip blocks of a device that carries an old header of
+                // the same array.
+                if !blank_header(&dev)? {
+                    command("mdadm", &["--zero-superblock", &dev])?;
+                }
+                super::super::failpoint("parity-rebuild-before-add")?;
+                command("mdadm", &["--manage", &tier.md, "--add", &dev])?;
+            }
+            settle(&tier.md, missing(layout, tier.members, &job.source))?;
+            require(
+                self.slot(set, &tier, &new)? == Some(Some(slot)),
+                "the new disk is not in the expected place",
+            )?;
+        }
+        if forced {
+            // The check bits of a stripe that was being written can be stale.
+            // The files were read and reviewed, so derive them again.
+            self.derive_parity(layout, set, &job.source)?;
+        }
+        Ok(true)
+    }
+
+    fn derive_parity(&self, layout: &Layout, set: &ParitySet, source: &str) -> Result<()> {
+        for tier in tiers(self.pool, set).iter().filter(|t| t.kind.is_none()) {
+            std::fs::write(sysfs(&tier.md, "sync_action")?, "repair").map_err(unavailable)?;
+            settle(&tier.md, missing(layout, tier.members, source))?;
+        }
+        self.journal
+            .replace(&forced_path(self.pool, &set.home_id), &false)
+    }
+
+    fn device(&self, set: &ParitySet, tier: u32, member: &str) -> String {
+        format!(
+            "/dev/mapper/{}",
+            span::tier_dm_name(self.pool, member, &set.home_id, tier)
+        )
+    }
+
+    /// Provisions the new slice, or carries on with a proven part of it.
+    fn slice(
+        &self,
+        job: &mut Job,
+        layout: &Layout,
+        set: &ParitySet,
+        tier: &Tier,
+        target: &Member,
+    ) -> Result<ParityMember> {
+        let slice = self
+            .home(job)?
+            .slices
+            .get(&tier.index)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(new) = slice.added {
+            return Ok(new);
+        }
+        let mut job_copy = job.clone();
+        let on_range = |p: &ZeroProofProgress| {
+            self.home(&mut job_copy)?
+                .slices
+                .entry(tier.index)
+                .or_default()
+                .progress = Some(p.clone());
+            job_copy.save(&self.journal, self.pool)
+        };
+        let journal_bytes = tier.members[0].journal_size;
+        let new = if tier.index == 0 {
+            let progress = slice.progress.filter(|p| p.next_offset > 0);
+            if progress.is_none() {
+                reshape::remove_incoming_slice(self.pool, layout, target, set, None, None)?;
+            }
+            provision_and_prove_member(
+                self.pool,
+                target,
+                &set.home_id,
+                set.member_bytes,
+                journal_bytes,
+                progress,
+                on_range,
+            )?
+        } else {
+            let bytes = set
+                .extra_tiers
+                .iter()
+                .find(|t| t.tier_index == tier.index)
+                .ok_or_else(|| invalid("missing parity tier"))?
+                .member_bytes;
+            span::provision_and_prove_tier_member(
+                self.pool,
+                target,
+                &set.home_id,
+                tier.index,
+                bytes,
+                journal_bytes,
+                slice.progress,
+                on_range,
+            )?
+        };
+        require(
+            new.provided_data_sectors >= tier.members[0].provided_data_sectors,
+            "the new slice is too small",
+        )?;
+        *job = job_copy;
+        self.home(job)?.slices.entry(tier.index).or_default().added = Some(new.clone());
+        job.save(&self.journal, self.pool)?;
+        Ok(new)
+    }
+
+    /// The place of a member in the running array: None when it is not part of
+    /// it, Some(None) while it is only waiting.
+    fn slot(
+        &self,
+        set: &ParitySet,
+        tier: &Tier,
+        member: &ParityMember,
+    ) -> Result<Option<Option<usize>>> {
+        let detail = command("mdadm", &["--detail", &tier.md])?;
+        let name = |guid: &str| span::tier_dm_name(self.pool, guid, &set.home_id, tier.index);
+        let allowed = tier
+            .members
+            .iter()
+            .chain([member])
+            .map(|m| name(&m.member_guid))
+            .collect();
+        guard::validate_md_components(&tier.md, &detail, Some(tier.uuid), &allowed)?;
+        for (slot, dev) in guard::parse_md_detail_components(&detail)? {
+            if guard::resolve_md_component_dm_name(&dev)? == name(&member.member_guid) {
+                return Ok(Some(slot));
+            }
+        }
+        Ok(None)
+    }
+
+    fn open(
+        &self,
+        layout: &Layout,
+        set: &ParitySet,
+        tier: u32,
+        pm: &ParityMember,
+    ) -> Result<String> {
+        let disk = layout
+            .members
+            .iter()
+            .find(|d| d.records_guid == pm.member_guid)
+            .ok_or_else(|| invalid("missing parity disk"))?;
+        let lv = span::tier_lv_path(self.pool, disk, &set.home_id, tier);
+        require(
+            lvm("lvs", &["--noheadings", "-o", "lv_uuid", &lv])?.trim() == pm.lv_uuid,
+            "parity volume identity changed",
+        )?;
+        let name = span::tier_dm_name(self.pool, &pm.member_guid, &set.home_id, tier);
+        if !guard::verify_dm_identity(&name, Some(&pm.dm_uuid), Some(&lv))? {
+            command(
+                "integritysetup",
+                &["open", "--buffer-sectors", "128", &lv, &name],
+            )?;
+            require(
+                guard::verify_dm_identity(&name, Some(&pm.dm_uuid), Some(&lv))?,
+                "missing integrity mapping",
+            )?;
+        }
+        Ok(format!("/dev/mapper/{name}"))
+    }
+
+    /// Starts one array from the surviving members and a new one that md
+    /// already knows.
+    fn assemble(&self, job: &mut Job, layout: &Layout, set: &ParitySet, tier: &Tier) -> Result<()> {
+        if Path::new(&tier.md).try_exists().map_err(unavailable)? {
+            return Ok(());
+        }
+        let mut devices = vec![];
+        let mut roles = BTreeSet::new();
+        let mut dirty = false;
+        for pm in tier.members.iter().filter(|pm| {
+            layout
+                .members
+                .iter()
+                .any(|m| m.records_guid == pm.member_guid)
+        }) {
+            let dev = self.open(layout, set, tier.index, pm)?;
+            let out = command("mdadm", &["--examine", &dev])?;
+            let head = match tier.kind {
+                Some(kind) => span::parse_tier_member_examine(&out, kind)?,
+                None => parse_member_examine(&out)?,
+            };
+            require(
+                head.array_uuid == tier.uuid
+                    && head.data_offset_sectors == tier.offset
+                    && head.raid_devices as usize == tier.members.len()
+                    && roles.insert(head.device_role)
+                    && tier
+                        .members
+                        .get(head.device_role as usize)
+                        .is_some_and(|m| m.member_guid == pm.member_guid),
+                "a surviving parity disk doesn't match the pool's records",
+            )?;
+            dirty |= head.state_dirty;
+            devices.push(dev);
+        }
+        let added = self
+            .home(job)?
+            .slices
+            .get(&tier.index)
+            .and_then(|s| s.added.clone());
+        if let Some(new) = &added {
+            let dev = self.open(layout, set, tier.index, new)?;
+            if !blank_header(&dev)?
+                && command("mdadm", &["--examine", &dev]).is_ok_and(|out| out.contains(tier.uuid))
+            {
+                devices.push(dev);
+            }
+        }
+        let force = dirty && tier.kind.is_none() && dual(set);
+        require(
+            !force || job.accept_damage,
+            "Power was lost while files were being saved. Confirm that these files may be damaged.",
+        )?;
+        if force {
+            self.journal
+                .replace(&forced_path(self.pool, &set.home_id), &true)?;
+        }
+        let uuid = format!("--uuid={}", tier.uuid);
+        let mut args = vec!["--assemble", "--run", &tier.md, &uuid];
+        if force {
+            args.push("--force");
+        }
+        args.extend(devices.iter().map(String::as_str));
+        command("mdadm", &args)?;
+        if tier.index > 0 {
+            command("btrfs", &["device", "scan", &tier.md])?;
+        }
+        note_dirty(self.pool, &set.home_id, false);
+        Ok(())
+    }
+
+    /// Reads everything through the file system checksums. Returns what the
+    /// owner should know, and whether folders can't be read either. After a
+    /// forced start it also names the files that have no checksums.
+    fn inspect(&self, layout: &Layout, set: &ParitySet, forced: bool) -> Result<(Findings, bool)> {
+        let dir = mount_path(self.pool, &set.home_id);
+        let unsaved = self.mount(set, &dir)?;
+        let clean = scrub(&dir, true)?;
+        let mut found = Damage {
+            root: format!("{dir}/"),
+            layout,
+            read: !clean,
+            unchecked: forced,
+            broken: unsaved,
+            list: Findings {
+                unsaved,
+                ..Default::default()
+            },
+            room: MAX_LIST,
+        };
+        if !clean || forced {
+            found.walk(Path::new(&dir))?;
+        }
+        if !clean && found.list.damaged.is_empty() && found.list.unlisted == 0 {
+            // Damage without a readable name: nothing the owner could restore.
+            found.broken = true;
+            found.list.damaged.push("storage records".into());
+        }
+        Ok((found.list, found.broken))
+    }
+
+    fn commit(&self, job: &mut Job, set: &ParitySet) -> Result<ParitySet> {
+        let mut s = self.store()?;
+        let base = s
+            .history(self.pool)?
+            .tip()
+            .cloned()
+            .ok_or_else(|| invalid("missing pool head"))?;
+        let source = job.source.clone();
+        let target = job.target.clone();
+        let home = self.home(job)?;
+        let added = |tier: u32| -> Result<ParityMember> {
+            home.slices
+                .get(&tier)
+                .and_then(|s| s.added.clone())
+                .ok_or_else(|| invalid("missing rebuilt slice"))
+        };
+        // Other folders can have changed since the repair began.
+        let mut next = (*s.verified_layout(self.pool)?).clone();
+        let slot = next
+            .parity_sets
+            .iter_mut()
+            .find(|p| *p == set)
+            .ok_or_else(|| invalid("parity storage changed during the repair"))?;
+        for m in slot.members.iter_mut().filter(|m| m.member_guid == source) {
+            *m = added(0)?;
+        }
+        for tier in &mut slot.extra_tiers {
+            let index = tier.tier_index;
+            for m in tier.members.iter_mut().filter(|m| m.member_guid == source) {
+                *m = added(index)?;
+            }
+        }
+        if let DiskScope::Exact { members } = &mut slot.policy.scope
+            && members.remove(&source)
+        {
+            members.insert(target);
+        }
+        let set = slot.clone();
+        super::super::policy::check_record_budget(&next, true)?;
+        super::super::failpoint("parity-rebuild-before-commit")?;
+        next.validate(s.installation())?;
+        s.check_loss(self.pool)?;
+        let disks = next
+            .members
+            .iter()
+            .cloned()
+            .map(RecordDisk::open)
+            .collect::<Result<Vec<_>>>()?;
+        let head = s.commit(
+            self.pool,
+            Some(&base),
+            SmartOperation::SmartPoolDiskReplace,
+            &job.digest,
+            &next,
+            &disks,
+        )?;
+        use super::super::writers::cohort::Cohort;
+        if !Cohort::lookup_all(self.pool).is_empty() {
+            super::super::readiness::advance_writers(&base, &head, &next)?;
+            Cohort::advance_pool_heads(self.pool, &head);
+        }
+        self.home(job)?.committed = true;
+        job.save(&s.journal, self.pool)?;
+        Ok(set)
+    }
+
+    /// Saving resumes only after a full check of the rebuilt storage.
+    fn verify(&self, job: &mut Job, layout: &Layout, set: &ParitySet) -> Result<bool> {
+        self.home(job)?.committed = true;
+        let mut generation = session::begin(&self.journal, self.pool, set)?;
+        if let Err(e) = assemble_readonly(self.pool, set, &layout.members) {
+            // Without the newest saves the files can at least be copied.
+            if !self
+                .mount(set, &mount_path(self.pool, &set.home_id))
+                .unwrap_or(false)
+            {
+                return Err(e);
+            }
+            let home = self.home(job)?;
+            (home.found, home.broken) = (true, true);
+            self.keep_findings(
+                set,
+                Findings {
+                    unsaved: true,
+                    ..Default::default()
+                },
+            )?;
+            job.save(&self.journal, self.pool)?;
+            return Ok(false);
+        }
+        check_source(self.pool, set, None)?;
+        let proof = session::check(self.pool, set, None)?;
+        // Which files a wrong stripe belongs to is only known for those with
+        // checksums, so the others are named as well.
+        let wrong = proof.mismatch_cnt > 0 || forced(&self.journal, self.pool, &set.home_id)?;
+        if proof.mismatch_cnt == 0 {
+            verify_scrub_completion(&proof)?;
+        }
+        let (found, broken) = self.inspect(layout, set, wrong)?;
+        let known = all_findings(&self.journal, self.pool)?
+            .remove(&set.home_id)
+            .unwrap_or_default();
+        let home = self.home(job)?;
+        let news = found.damaged.iter().any(|f| !known.damaged.contains(f));
+        if broken || found.worth_a_look() && (news || !home.accepted) {
+            home.accepted = false;
+            home.broken = broken;
+            home.found = true;
+            self.keep_findings(
+                set,
+                Findings {
+                    unchecked: if wrong {
+                        found.unchecked
+                    } else {
+                        known.unchecked
+                    },
+                    ..found
+                },
+            )?;
+            job.save(&self.journal, self.pool)?;
+            return Ok(false);
+        }
+        if wrong {
+            // The files are what the owner saw. Derive the parity from them,
+            // and prove it with another check.
+            self.derive_parity(layout, set, "")?;
+            let proof = session::check(self.pool, set, None)?;
+            require(
+                proof.mismatch_cnt == 0,
+                "The disks keep returning different data. Replace the disk that reports errors.",
+            )?;
+            verify_scrub_completion(&proof)?;
+            // The wrong parity counted as an incident until now.
+            generation = session::begin(&self.journal, self.pool, set)?;
+        }
+        session::finish(&self.journal, self.pool, set, generation, None, || {
+            restore(self.pool, set)
+        })?;
+        // Rewrites single bad copies of records that have a second one.
+        scrub(&mount_path(self.pool, &set.home_id), false)?;
+        Ok(true)
+    }
+
+    fn keep_findings(&self, set: &ParitySet, found: Findings) -> Result<()> {
+        let mut all = all_findings(&self.journal, self.pool)?;
+        all.insert(set.home_id.clone(), found);
+        self.journal.replace(&findings_path(self.pool), &all)
+    }
+}
+
+/// Reads everything, and returns whether every block has a good copy.
+fn scrub(dir: &str, readonly: bool) -> Result<bool> {
+    let mut args = vec!["scrub", "start", "-B"];
+    if readonly {
+        args.push("-r");
+    }
+    let out = std::process::Command::new("btrfs")
+        .args(args)
+        .arg(dir)
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(unavailable)?;
+    // 3 stands for a finished scrub that found errors it can't correct. With
+    // any other code the status can be that of an earlier scrub.
+    require(
+        matches!(out.status.code(), Some(0 | 3)),
+        "The files could not be checked. Check that all disks are connected.",
+    )?;
+    let text = command("btrfs", &["scrub", "status", dir])?;
+    Ok(super::super::linux::clean_scrub(&text) || every_block_has_a_copy(&text))
+}
+
+fn every_block_has_a_copy(status: &str) -> bool {
+    let value = |key: &str| {
+        status
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(k, _)| k.trim() == key)
+            .map(|(_, v)| v.trim())
+    };
+    value("Status") == Some("finished")
+        && value("Uncorrectable") == Some("0")
+        && value("Unverified") == Some("0")
+}
+
+struct Damage<'a> {
+    root: String,
+    layout: &'a Layout,
+    /// Read every file to find the damaged ones.
+    read: bool,
+    /// Name the files that have no checksums.
+    unchecked: bool,
+    broken: bool,
+    list: Findings,
+    room: usize,
+}
+
+impl Damage<'_> {
+    fn add(&mut self, path: &Path, damaged: bool) {
+        let path = path.to_string_lossy();
+        let path = path.strip_prefix(&self.root).unwrap_or(&path);
+        let (top, rest) = path.split_once('/').unwrap_or((path, ""));
+        let folder = self
+            .layout
+            .folders
+            .iter()
+            .find(|f| top == format!("f{}", f.id))
+            .map_or(top, |f| f.name.as_str());
+        let name = format!("{folder}/{rest}");
+        let Some(room) = self.room.checked_sub(name.len() + 3) else {
+            self.list.unlisted += 1;
+            return;
+        };
+        self.room = room;
+        if damaged {
+            self.list.damaged.push(name);
+        } else {
+            self.list.unchecked.push(name);
+        }
+    }
+    fn walk(&mut self, dir: &Path) -> Result<()> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            self.broken = true;
+            self.add(dir, true);
+            return Ok(());
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                self.broken = true;
+                self.add(dir, true);
+                break;
+            };
+            let path = entry.path();
+            match entry.metadata() {
+                Err(_) => {
+                    self.broken = true;
+                    self.add(&path, true);
+                }
+                Ok(m) if m.is_dir() => self.walk(&path)?,
+                Ok(m) if m.is_file() => {
+                    if self.read && unreadable(&path) {
+                        self.add(&path, true);
+                    } else if self.unchecked && m.len() > 0 && !has_checksums(&path) {
+                        self.add(&path, false);
+                    }
+                }
+                Ok(_) => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+fn has_checksums(path: &Path) -> bool {
+    std::fs::File::open(path)
+        .map_err(unavailable)
+        .and_then(|f| rustix::fs::ioctl_getflags(&f).map_err(unavailable))
+        .is_ok_and(|flags| !flags.contains(rustix::fs::IFlags::NOCOW))
+}
+
+fn unreadable(path: &Path) -> bool {
+    let mut buf = vec![0u8; 1 << 20];
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return true;
+    };
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => return false,
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+    }
+}
+
+/// Waits until md has nothing left to rebuild. `lost` members stay missing.
+fn settle(md: &str, lost: usize) -> Result<()> {
+    let mut previous = String::new();
+    let mut updated = Instant::now();
+    loop {
+        let action = reshape::sys(md, "sync_action")?;
+        if action == "idle" && reshape::sys(md, "degraded")? == lost.to_string() {
+            return Ok(());
+        }
+        let progress = reshape::sys(md, "sync_completed")?;
+        if progress != previous {
+            previous = progress;
+            updated = Instant::now();
+        }
+        require(
+            updated.elapsed() < SCRUB_STALL_TIMEOUT,
+            "The rebuild makes no progress. Check that all disks are connected.",
+        )?;
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn blank_header(dev: &str) -> Result<bool> {
+    let mut header = [0u8; 4096];
+    std::fs::File::open(dev)
+        .and_then(|f| f.read_exact_at(&mut header, 4096))
+        .map_err(unavailable)?;
+    Ok(header.iter().all(|b| *b == 0))
+}
+
+fn sysfs(md: &str, key: &str) -> Result<std::path::PathBuf> {
+    let real = std::fs::canonicalize(md).map_err(unavailable)?;
+    let name = real
+        .file_name()
+        .ok_or_else(|| invalid("invalid md device"))?;
+    Ok(Path::new("/sys/block").join(name).join("md").join(key))
+}
+
+/// What the page shows while a repair is recorded.
+pub(in super::super) fn status(pool: &str, layout: &Layout, job: &Job) -> Value {
+    let set = job.home.as_ref().map_or_else(
+        || affected(layout, &job.source).first().copied(),
+        |h| layout.parity_sets.iter().find(|s| s.home_id == h.id),
+    );
+    let folders: Vec<&str> = layout
+        .folders
+        .iter()
+        .filter(|f| f.retained_until.is_none() && set.is_some_and(|s| s.fs_uuid == f.area))
+        .map(|f| f.name.as_str())
+        .collect();
+    let home = job.home.as_ref();
+    let mut percent = None;
+    let mut eta = None;
+    let stage = if home.is_some_and(|h| h.committed) {
+        "check"
+    } else if let Some(running) = set.and_then(|set| {
+        tiers(pool, set).into_iter().find_map(|t| {
+            let dir = super::super::telemetry::md_dir(&t.md);
+            let sample = super::super::telemetry::sample(dir.as_deref(), t.uuid);
+            sample.rebuilding.then_some(sample)
+        })
+    }) {
+        (percent, eta) = running.progress();
+        "rebuild"
+    } else if home.is_some_and(|h| h.slices.values().all(|s| s.added.is_some())) {
+        "check"
+    } else {
+        percent = home
+            .and_then(|h| {
+                h.slices
+                    .values()
+                    .find(|s| s.added.is_none())?
+                    .progress
+                    .as_ref()
+            })
+            .filter(|p| p.size_bytes > 0)
+            .map(|p| p.next_offset * 100 / p.size_bytes);
+        "prepare"
+    };
+    serde_json::json!({
+        "folders": folders,
+        "stage": stage,
+        "percent": percent,
+        "etaSeconds": eta,
+        "failed": job.failed,
+        "review": job.needs_review(),
+        "broken": home.is_some_and(|h| h.broken),
+        "unattended": job.unattended(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repair_waits_for_the_owner_when_files_are_damaged() {
+        let mut job = Job {
+            source: "a".into(),
+            target: "b".into(),
+            digest: String::new(),
+            accept_damage: true,
+            home: Some(Home {
+                id: "h".into(),
+                slices: BTreeMap::new(),
+                checked: true,
+                found: false,
+                broken: false,
+                accepted: false,
+                committed: false,
+            }),
+            failed: None,
+        };
+        assert!(job.unattended() && job.holds("h") && !job.holds("other"));
+        job.home.as_mut().unwrap().found = true;
+        // The owner has to be able to open the files while deciding.
+        assert!(!job.unattended() && !job.holds("h"));
+        let dir = tempfile::tempdir().unwrap();
+        let j = Journal::fixture(dir.path());
+        j.initialize().unwrap();
+        std::fs::create_dir_all(dir.path().join("pools/p")).unwrap();
+        job.resume(&j, "p").unwrap();
+        assert!(job.unattended() && job.holds("h"));
+        job.home.as_mut().unwrap().broken = true;
+        assert!(job.resume(&j, "p").is_err());
+    }
+
+    #[test]
+    fn a_scrub_with_one_bad_copy_is_not_damage() {
+        let status = |bad: u32| {
+            format!(
+                "Status:           finished\nError summary:    csum=2\n  Corrected:      2\n  Uncorrectable:  {bad}\n  Unverified:     0\n"
+            )
+        };
+        assert!(every_block_has_a_copy(&status(0)));
+        assert!(!every_block_has_a_copy(&status(1)));
+    }
+}

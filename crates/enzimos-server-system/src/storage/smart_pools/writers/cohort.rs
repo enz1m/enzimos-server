@@ -66,12 +66,23 @@ impl Registry {
 static POOLS: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
 
 /// Verify no unsettled pool/home intent job blocks SMB writer admission or completion (Follow-up #4).
-pub(in super::super) fn check_no_blocking_intent_jobs(store: &Store, pool: &str) -> Result<()> {
+pub(in super::super) fn check_no_blocking_intent_jobs(
+    store: &Store,
+    pool: &str,
+    area: &str,
+) -> Result<()> {
     require(
         !super::super::crypto::changing(&store.journal, pool)?
             && super::super::parity::reshape::pending_job(&store.journal, pool)?.is_none(),
         "offline parity change in progress",
     )?;
+    if super::super::parity::rebuild::pending(&store.journal, pool)?.is_some() {
+        let l = store.verified_layout(pool)?;
+        require(
+            !super::super::parity::rebuild::blocks(&store.journal, pool, &l, area)?,
+            "disk repair in progress",
+        )?;
+    }
     let pjob_path = format!("pools/{pool}/parity-create-job");
     if store.journal.exists(&pjob_path)? {
         let pjob: Option<super::super::parity::ParityCreateJob> =
@@ -206,7 +217,7 @@ impl Store {
         // Blocker D: consult the central per-pool admission fence at writer admission.
         self.check_pool_admitted(&base.pool)?;
         // Blocker A & Follow-up #4: enforce all durable intent fences at writer admission.
-        check_no_blocking_intent_jobs(self, &base.pool)?;
+        check_no_blocking_intent_jobs(self, &base.pool, area)?;
         let before = {
             let pools = POOLS
                 .lock()
@@ -434,7 +445,7 @@ impl Cohort {
     }
     fn verify(&self, store: &Store) -> Result<Box<Layout>> {
         let pool = &self.revision.pool;
-        check_no_blocking_intent_jobs(store, pool)?;
+        check_no_blocking_intent_jobs(store, pool, &self.area)?;
         let l = store.verified_layout(pool)?;
         super::super::jobs::verify_layout(&self.head()?, &l)?;
         require(
@@ -672,10 +683,27 @@ pub(crate) fn stopping() -> bool {
     STOPPING.load(std::sync::atomic::Ordering::Acquire)
 }
 
+/// Called as soon as the service is asked to stop.
+pub fn begin_stop() {
+    STOPPING.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether work failed only because the service stops. The programs it runs
+/// are told to end at the same moment, and can be gone before the service has
+/// noticed.
+pub(crate) fn ended_by_stop() -> bool {
+    (0..20).any(|_| {
+        stopping() || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            false
+        }
+    })
+}
+
 /// Finish the writes in flight and close every home. The epochs stay open and
 /// the next start verifies the disks before anyone may edit again.
 pub fn shutdown(mount: IntentMount) {
-    STOPPING.store(true, std::sync::atomic::Ordering::Release);
+    begin_stop();
     let cohorts: Vec<_> = POOLS
         .lock()
         .map(|pools| pools.active.values().cloned().collect())
@@ -1185,7 +1213,7 @@ pub(in super::super) fn cleanup_turn<T>(
     folder: &super::super::Folder,
     action: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    check_no_blocking_intent_jobs(store, pool)?;
+    check_no_blocking_intent_jobs(store, pool, &folder.area)?;
     if let Some(cohort) = Cohort::lookup_home(pool, &folder.area) {
         cohort.validate(store)?;
         let ticket = {

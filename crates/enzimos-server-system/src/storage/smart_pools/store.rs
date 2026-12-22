@@ -896,6 +896,15 @@ impl Store {
         ) {
             return Ok(true);
         }
+        if super::parity::rebuild::pending(&self.journal, pool)?.is_some()
+            && !matches!(
+                self.verified_layout(pool)
+                    .and_then(|l| super::parity::rebuild::current(&self.journal, pool, &l)),
+                Ok(None)
+            )
+        {
+            return Ok(true);
+        }
         let pc_path = format!("pools/{pool}/parity-create-job");
         if self.journal.exists(&pc_path)? {
             match self

@@ -551,7 +551,7 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
                     None => {
                         use writers::budget::Preparation;
                         require(!super::pool_held(&pool), "pool is busy")?;
-                        writers::cohort::check_no_blocking_intent_jobs(&store, &pool)?;
+                        writers::cohort::check_no_blocking_intent_jobs(&store, &pool, &h.area)?;
                         let Preparation::Ready(head) =
                             store.prepare_writers(&head, &h.area, RESERVE, 0, &BTreeMap::new())?
                         else {

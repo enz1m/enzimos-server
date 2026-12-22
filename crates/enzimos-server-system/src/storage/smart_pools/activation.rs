@@ -1353,8 +1353,11 @@ impl Store {
         } else if !recovered {
             let mut parity_ro_homes: std::collections::BTreeMap<String, bool> =
                 std::collections::BTreeMap::new();
+            let rebuild = super::parity::rebuild::current(&self.journal, pool, &layout)?;
             for set in &layout.parity_sets {
-                if set.state == super::records::ParitySetState::Initialising {
+                if set.state == super::records::ParitySetState::Initialising
+                    || rebuild.as_ref().is_some_and(|j| j.holds(&set.home_id))
+                {
                     continue;
                 }
                 // Blocker D: consult central parity admission fence before opening ANY parity set!

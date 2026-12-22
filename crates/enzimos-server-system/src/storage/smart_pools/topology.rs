@@ -44,7 +44,7 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
             .find(|m| p["target"] == m.records_guid)
             .ok_or_else(|| invalid("enroll a spare first"))?;
         require(
-            m.records_guid != source && !member_in_use(l, &m.records_guid),
+            m.records_guid != source && (retired || !member_in_use(l, &m.records_guid)),
             "target is not a spare",
         )?;
         if op == SmartPoolDiskRejoin {
@@ -56,7 +56,8 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
         Some(m.records_guid.clone())
     };
     require(
-        !l.parity_sets.iter().any(|ps| ps.has_member(source)),
+        op == SmartPoolDiskReplace && retired
+            || super::parity::rebuild::affected(l, source).is_empty(),
         "This disk holds part of a Parity folder, so it can't be taken out of the pool",
     )?;
     require(
@@ -86,6 +87,10 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
     for a in l.areas.iter().filter(|a| a.devices.contains_key(source)) {
         let n = a.legs.len() - usize::from(target.is_none());
         health::profiles(a.preset, n)?;
+        require(
+            target.as_ref().is_none_or(|t| !a.devices.contains_key(t)),
+            "target already holds a copy",
+        )?;
         require(
             !retired || a.preset != SmartPreset::Fast,
             "lost Fast data cannot be rebuilt",
@@ -129,7 +134,9 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
         });
     }
     require(
-        !steps.is_empty() || op == SmartPoolDiskRemove,
+        !steps.is_empty()
+            || op == SmartPoolDiskRemove
+            || !super::parity::rebuild::affected(l, source).is_empty(),
         "source has no live legs",
     )?;
     steps.push(Step::RetireMember {
@@ -182,13 +189,25 @@ pub(super) fn replacement_legs(pool: &str, l: &Layout, source: &str) -> Result<V
                 .bytes,
         );
     }
+    legs.extend(parity_legs(l, source));
     require(!legs.is_empty(), "no verified replacement legs")?;
     Ok(legs)
 }
 
-pub(super) fn capacity(pool: &str, l: &Layout, steps: &[Step]) -> Result<()> {
-    let mut legs = Vec::new();
-    let mut spare = None;
+fn parity_legs<'a>(l: &'a Layout, source: &'a str) -> impl Iterator<Item = u64> + 'a {
+    super::parity::rebuild::affected(l, source)
+        .into_iter()
+        .flat_map(|set| super::parity::rebuild::slices(set, source))
+        .map(|(_, bytes)| bytes)
+}
+
+pub(super) fn capacity(pool: &str, l: &Layout, p: &Value, steps: &[Step]) -> Result<()> {
+    let mut legs: Vec<u64> = p["member"]
+        .as_str()
+        .into_iter()
+        .flat_map(|source| parity_legs(l, source))
+        .collect();
+    let mut spare = l.members.iter().find(|m| p["target"] == m.records_guid);
     for step in steps {
         if let Step::Reconfigure {
             area,

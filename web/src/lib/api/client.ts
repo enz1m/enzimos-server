@@ -281,7 +281,7 @@ export const api = {
   markRead: (upTo: number) => request<void>("POST", "/notifications/read", { upTo }),
   smartPools: () => inventory<unknown>("/storage/smart-pools"),
   smartForecast: (
-    kind: "space" | "failure-preview" | "recovery-kit" | "layout-preview",
+    kind: "space" | "failure-preview" | "recovery-kit" | "layout-preview" | "repair-findings",
     params: Record<string, unknown>,
   ) => request<unknown>("POST", "/storage/smart-pools/" + kind, params),
   storage: () => inventory<StorageOverview>("/storage"),

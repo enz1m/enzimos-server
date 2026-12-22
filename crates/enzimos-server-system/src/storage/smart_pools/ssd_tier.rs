@@ -75,6 +75,21 @@ pub struct CacheAttachmentRecord {
     pub cache_lv_uuids: std::collections::BTreeMap<String, String>,
 }
 
+impl CacheAttachmentRecord {
+    /// Whether every save also went to the origin, so that the cache can go without being read.
+    pub(super) fn exclusively_write_through(&self) -> bool {
+        match self.ownership {
+            CacheOwnership::Attached {
+                mode: CacheMode::WriteThrough,
+                exclusively_writethrough,
+                ..
+            } => exclusively_writethrough && self.mode == CacheMode::WriteThrough,
+            CacheOwnership::CleanHandoff { .. } | CacheOwnership::Bypassed { .. } => true,
+            _ => false,
+        }
+    }
+}
+
 /// Deterministic LV name for a FastMirror set leg on each SSD/HDD member VG.
 pub fn fast_mirror_lv_name(home_id: &str) -> String {
     let short = &home_id[..home_id.len().min(12)];
@@ -4397,7 +4412,7 @@ pub fn mount_cache_home(
     let status_out = super::linux::command("dmsetup", &["status", &dm_name])?;
     let parsed = parse_dm_cache_status(&status_out)?;
     parsed.verify_active_mode(ca.mode)?;
-    std::fs::create_dir_all(mount_dir).map_err(unavailable)?;
+    private_mountpoint(mount_dir)?;
     let opts = if read_only {
         "ro,nodev,nosuid,noexec"
     } else {
@@ -4488,7 +4503,7 @@ pub fn teardown_aborted_cache_attach(
     if Path::new(origin_dev).try_exists().unwrap_or(false)
         && !verify_mount_source(mount_dir, origin_dev).unwrap_or(false)
     {
-        std::fs::create_dir_all(mount_dir).map_err(unavailable)?;
+        private_mountpoint(mount_dir)?;
         super::linux::command(
             "mount",
             &[
@@ -4812,7 +4827,10 @@ pub fn stop_cache_after_handoff(
             if target_present {
                 super::linux::command("dmsetup", &["remove", &dm_name])?;
             }
-            verify_origin_healthy(origin_dev, ca.origin_sectors)?;
+            // The parity set can be offline; mounting it checks it again.
+            if Path::new(origin_dev).try_exists().unwrap_or(true) {
+                verify_origin_healthy(origin_dev, ca.origin_sectors)?;
+            }
         }
         _ => {
             return Err(invalid(
@@ -5067,6 +5085,13 @@ fn enforce_mount_readonly_or_withdraw(pool: &str, mount_dir: &str) -> Result<()>
     }
 }
 
+/// The parity storage mounts here too and only accepts a private folder.
+fn private_mountpoint(dir: &str) -> Result<()> {
+    // Removes only an unused empty folder.
+    let _ = std::fs::remove_dir(dir);
+    super::activation::private_dir(dir)
+}
+
 /// Mount bare origin after durable CleanHandoff or Bypassed commit, enforcing `read_only`
 /// even when the bare origin is already mounted, and verifying actual source + mount mode!
 pub fn mount_bare_origin(
@@ -5083,7 +5108,7 @@ pub fn mount_bare_origin(
         }
         return Ok(());
     }
-    std::fs::create_dir_all(mount_dir).map_err(unavailable)?;
+    private_mountpoint(mount_dir)?;
     let opts = if read_only {
         "ro,nodev,nosuid,noexec"
     } else {

@@ -225,6 +225,7 @@
   );
   const discard = kind === "discard-fast" ? "Discard Fast data" : kind === "discard-provision" ? "Erase incomplete pool" : "";
   const single = ["replace", "rejoin"].includes(kind) && repair?.single;
+  const damaged = kind === "replace" && repair?.mayBeDamaged;
   const fast = $derived(
     preset === "fast" || ((kind === "move" || kind === "folder") && i?.areas.find((a) => a.id === area)?.preset === "fast"),
   );
@@ -293,7 +294,7 @@
       invalid ||
       (required !== undefined && (!required || required !== typed)) ||
       discard !== phrase ||
-      ((fast || single) && !risk) ||
+      ((fast || single || damaged) && !risk) ||
       (needsName && !validName.test(name))
     )
       return;
@@ -340,6 +341,7 @@
               confirm,
               ...(kind === "remove" ? {} : { target }),
               ...(single ? { acceptSingleSurvivor: true } : {}),
+              ...(damaged ? { acceptDamage: true } : {}),
             })
           : undefined;
       case "destroy":
@@ -802,11 +804,12 @@
           <p>Applying this change ends editing for the pool. Review sharing again to grant editing after verification.</p>
         {/if}
       {/if}
-      {#if fast || single}<label class="warning">
+      {#if (fast || single) && !damaged}<label class="warning">
           <input type="checkbox" bind:checked={risk} />{single
             ? "Only one copy remains. I understand that losing it during rebuilding could lose these files."
             : "I understand that a single disk failure can lose every Fast folder."}
         </label>{/if}
+      {#if damaged}<label class="warning"><input type="checkbox" bind:checked={risk} />{t("smart-repair-accept-damage")}</label>{/if}
       {#if required !== undefined}<TextField
           label={"Type " + required + " to confirm" + (topology ? " the source disk" : "")}
           bind:value={typed}
@@ -861,10 +864,11 @@
         {#each spare.filter((m) => m.records_guid === target) as m}<p>
             Replacement · {m.disk.model} · {m.disk.serial} · {m.disk.id}
           </p>{/each}
-        <p class="warning">
+        {#if !i?.retired.some((m) => m.records_guid === source)}<p class="warning">
           Folders and shares below will go offline during relocation and checks. Moves may become irreversible once started. Keep
           the disk attached until removal is verified. Data may remain on the old disk.
-        </p>
+        </p>{/if}
+        {#if kind === "replace" && repair?.offline?.length}<p class="warning">{t("smart-repair-offline", { folders: repair.offline.join(", ") })}</p>{/if}
         {#if single}<p>Only one copy remains. Another failure during rebuilding can lose these files.</p>{/if}
       {/if}
       {#if kind === "import"}<p>
