@@ -22,7 +22,7 @@
     type LayoutPolicySpec,
     type LayoutPreviewResult,
     type PresetKey,
-    formatInitialAllocation,
+    formatInitialAllocation, isDiskLowSpace,
   } from "./layout";
 
   let {
@@ -299,7 +299,7 @@
     beforeBytes: number;
     afterBytes: number;
     status: "added" | "removed" | "kept";
-    fitsOneTb: boolean;
+    lowSpace: boolean;
   }
 
   const combinedBars = $derived.by<CombinedBar[]>(() => {
@@ -321,7 +321,9 @@
         beforeBytes: b?.modeledBytesPerTb ?? 0,
         afterBytes: a?.modeledBytesPerTb ?? 0,
         status: !b && a ? "added" : b && !a ? "removed" : "kept",
-        fitsOneTb: a ? a.fitsOneTb : true,
+        // Only the server knows how much of a disk is free.
+        lowSpace:
+          previewState === "verified" && a && d ? isDiskLowSpace(d.sizeBytes, a.allocatableBytes, a.incrementalLvBytes) : false,
       });
     }
     return rows;
@@ -704,7 +706,7 @@
                     {:else if preview.change && row.status === "removed"}
                       <Badge tone="warning">Removed</Badge>
                     {/if}
-                    {#if !row.fitsOneTb}
+                    {#if row.lowSpace}
                       <Badge tone="warning">Low space</Badge>
                     {/if}
                   </span>

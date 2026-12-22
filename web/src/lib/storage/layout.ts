@@ -834,3 +834,10 @@ export function formatInitialAllocation(
   }
   return `${gib} GiB on ${count} disk${count === 1 ? "" : "s"}`;
 }
+
+const LOW_SPACE_FREE_SHARE = 0.15;
+
+/** Whether a disk has little free space left, or less than a change needs. */
+export function isDiskLowSpace(sizeBytes: number, freeBytes: number, neededBytes = 0): boolean {
+  return freeBytes < neededBytes || freeBytes < sizeBytes * LOW_SPACE_FREE_SHARE;
+}

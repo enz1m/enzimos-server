@@ -1329,7 +1329,7 @@
                   onclick={() => (selectedMemberId = entry.id)}
                 >
                   <div class="tile-top">
-                    <span class="tile-name">{d ? d.disk.name : shortId(entry.id).slice(0, 8)}</span>
+                    <span class="tile-name" title={d ? d.disk.name : shortId(entry.id)}>{d ? d.disk.name : shortId(entry.id)}</span>
                     {#if d?.disk.asleep}
                       <Icon name="moon" size={12} />
                     {:else}
