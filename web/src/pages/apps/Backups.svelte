@@ -13,7 +13,7 @@
 
   type Schedule = { target: string; daily: number; weekly: number; hour: number };
   type Last = { at: number; status: string };
-  type Inventory = { keySaved?: boolean; customPools: Record<string,string>; items: string[]; targets: string[]; shared?: Record<string,string[]>; pools: string[]; settings: {
+  type Inventory = { keySaved?: boolean; customPools: Record<string,string>; customNames?: Record<string,string>; items: string[]; targets: string[]; shared?: Record<string,string[]>; pools: string[]; settings: {
     schedules: Record<string, Schedule>; last: Record<string, Last>;
   }};
   type Point = { id: string; item: string; at: number; scheduled: boolean };
@@ -51,8 +51,10 @@
   const active = $derived(!!job && !job.done);
   function label(item: string) {
     const [kind, id] = item.split(":");
-    if (kind === "app") return catalogue.find(app => app.id === id)?.name ?? id;
-    return t(kind === "vm" ? "app-backup-vm-settings" : "app-backup-stack-name", { id });
+    const gone = t("backups-app-removed");
+    if (kind === "app") return catalogue.find(app => app.id === id)?.name ?? (catalogue.length ? gone : id);
+    if (kind === "vm") return t("app-backup-vm-settings", { id });
+    return t("app-backup-stack-name", { id: inventory?.customNames?.[id] ?? gone });
   }
   const sources = (values: string[]) => values.map(value => ({ value, label: label(value) }));
   const names = (values: string[]) => values.map(value => ({ value, label: homeLabel(homes,value) }));

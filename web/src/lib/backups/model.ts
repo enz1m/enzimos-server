@@ -103,6 +103,7 @@ export type AppBackupInventory = {
   /** Somebody downloaded the recovery key that is in use now. */
   keySaved?: boolean;
   customPools: Record<string, string>;
+  customNames?: Record<string, string>;
   items: string[];
   targets: string[];
   /** The shares that reach into a target; targets nobody shares are absent. */
@@ -346,7 +347,7 @@ export function describeCron(cron: string): string {
 /** Classifies whether a cloud backup error looks like an expired/invalid key or auth failure. */
 export function isCloudAuthError(error?: string | null): boolean {
   if (!error) return false;
-  return /\b(401|403|unauthorized|forbidden|invalidaccesskeyid|signaturedoesnotmatch|expired|auth|credential|access denied|permission denied|application key|publickey)\b/i.test(
+  return /\b(401|403|unauthorized|forbidden|invalidaccesskeyid|signaturedoesnotmatch|expired|auth|access key|credential|access denied|permission denied|application key|publickey)\b/i.test(
     error,
   );
 }
@@ -398,9 +399,10 @@ export function cloudProviderLabel(plan?: { kind: string; endpoint: string }): s
   return "S3 backup";
 }
 
+/** `appNames[""]` is what an app without a known name is called. */
 export function appDisplayName(item: string, appNames: Record<string, string>): string {
   const [kind, id] = item.split(":");
-  if (kind === "app") return appNames[id] ?? id;
+  if (kind === "app" || kind === "custom") return appNames[id] ?? appNames[""] ?? id;
   if (kind === "vm") return `${id} (VM settings only, no disks)`;
   return id || item;
 }
@@ -909,7 +911,7 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
     const sourceLabels = (dest.plan?.policy.sources ?? []).map((id) => {
       if (id === "config") return "Settings";
       if (id.startsWith("share:")) return id.slice(6);
-      if (id.startsWith("app:")) return input.appNames[id.slice(4)] ?? id.slice(4);
+      if (id.startsWith("app:")) return appDisplayName(id, input.appNames);
       if (id.startsWith("smart:")) {
         const src = input.cloudSources.find((s) => s.id === id);
         return src ? src.path.split("/").pop() || src.path : id.slice(6);

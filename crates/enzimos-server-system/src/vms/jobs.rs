@@ -15,7 +15,7 @@ use enzimos_server_protocol::{
 };
 use enzimos_server_vms::backup::{self, Manifest};
 use enzimos_server_vms::layout::{self, VmPaths};
-use enzimos_server_vms::names::{new_mac, new_uuid, snapshot_id};
+use enzimos_server_vms::names::{BACKUP_SNAPSHOT, new_mac, new_uuid, snapshot_id};
 use enzimos_server_vms::schedule;
 use sha2::{Digest, Sha256};
 
@@ -272,28 +272,20 @@ fn backup_job(
     scheduled: bool,
 ) -> Result<String, Refusal> {
     super::ops::ensure_backups_root(vms, pool)?;
-    let (paths, snapshot) = {
+    let stamp = snapshot_id(super::now())
+        .trim_start_matches("vm-")
+        .to_owned();
+    let snapshot = format!("{BACKUP_SNAPSHOT}{stamp}");
+    let paths = {
         // Locked through the snapshot: what is backed up is the snapshot's
         // own configuration and disks, whatever changes afterwards.
         let lock = vms.guards.vm(vm);
         let _held = hold(&lock);
         let (_, paths) = vms.find(vm)?;
-        let snapshot = {
-            let existing: Vec<String> = super::queries::snapshots(&paths)
-                .into_iter()
-                .map(|s| s.id)
-                .collect();
-            let mut t = super::now();
-            while existing.contains(&snapshot_id(t)) {
-                t += 1;
-            }
-            snapshot_id(t)
-        };
         jobs.update(id, |j| j.detail = "snapshot".into());
         super::ops::take_snapshot(vm, &paths, &snapshot, "Backup")?;
-        (paths, snapshot)
+        paths
     };
-    let stamp = snapshot.trim_start_matches("vm-").to_owned();
     let dir = layout::backup_dir(pool, vm, &stamp);
     let result = snapshot_config(&paths, &snapshot).and_then(|config| {
         write_backup(&dir, |stage| {
@@ -323,6 +315,35 @@ fn backup_job(
         }
     }
     Ok(layout::backup_id(pool, vm, &stamp))
+}
+
+/// Removes the snapshots of backups that never finished.
+fn remove_snapshots(vms: &Vms) {
+    for (config, paths) in vms.configs() {
+        let left: Vec<String> = super::ops::snapshot_inventory(&paths)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| match paths.kind {
+                PoolKind::Zfs => s.strip_prefix(&format!("{}@", paths.dataset())),
+                PoolKind::Btrfs | PoolKind::Array => Some(s.as_str()),
+            })
+            .filter(|id| id.starts_with(BACKUP_SNAPSHOT))
+            .map(String::from)
+            .collect();
+        if left.is_empty() {
+            continue;
+        }
+        let lock = vms.guards.vm(&config.name);
+        let _held = hold(&lock);
+        for id in left {
+            for c in paths.snapshot_delete(&id) {
+                if let Err(e) = run_command("internal", &c) {
+                    tracing::warn!(?e, "leftover backup snapshot");
+                }
+            }
+            let _ = super::ops::set_label(&paths, &id, None);
+        }
+    }
 }
 
 /// Removes what backups that never finished left in a pool's backup folder.
@@ -653,6 +674,7 @@ pub async fn run_jobs(vms: Vms) {
         // Jobs run one after another, so nothing writes a backup here.
         let v = vms.clone();
         let _ = tokio::task::spawn_blocking(move || {
+            remove_snapshots(&v);
             for (pool, _) in v.pools() {
                 if super::trust::named_state(&pool, super::trust::BACKUPS)
                     == super::trust::Root::Trusted

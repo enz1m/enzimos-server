@@ -5,18 +5,23 @@
   let {
     selected = $bindable(),
     sources,
+    customApps = [],
     failed = false,
-  }: { selected: string[]; sources: Source[]; failed?: boolean } = $props();
+  }: { selected: string[]; sources: Source[]; customApps?: string[]; failed?: boolean } = $props();
 
   const label = (source: Source) =>
     source.id.startsWith("smart:")
       ? `Smart · ${source.path}`
       : source.id
           .replace("share:", t("ui-cloud-share-prefix") + " · ")
-          .replace("app:", t("ui-cloud-app-prefix") + " · ");
+          .replace(/^app:.*/, () => `${t("ui-cloud-app-prefix")} · ${source.name ?? source.id.slice(4)}`);
   // Kept in the list, so that saving the plan doesn't drop them unseen.
   const missing = $derived(selected.filter((id) => id !== "config" && !sources.some((s) => s.id === id)));
-  const leftOut = $derived(sources.filter((s) => s.id.startsWith("app:") && !selected.includes(s.id)).map((s) => s.id.slice(4)));
+  // Off-site backups can't save custom apps.
+  const leftOut = $derived([
+    ...sources.filter((s) => s.id.startsWith("app:") && !selected.includes(s.id)).map((s) => s.name ?? s.id.slice(4)),
+    ...customApps,
+  ]);
 </script>
 
 <fieldset>
@@ -27,7 +32,7 @@
       <label><input type="checkbox" value={source.id} bind:group={selected} />{label(source)}</label>
     {/each}
     {#each missing as id (id)}
-      <label><input type="checkbox" value={id} bind:group={selected} />{id} · {t("ui-cloud-unavailable")}</label>
+      <label><input type="checkbox" value={id} bind:group={selected} />{id.startsWith("app:") ? t("backups-app-removed") : id} · {t("ui-cloud-unavailable")}</label>
     {/each}
   </div>
   {#if failed}

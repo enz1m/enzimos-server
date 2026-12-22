@@ -429,10 +429,10 @@
         <TextField label="Repeat password (for new repo)" type="password" autocomplete="new-password" error={cConfirmError} bind:value={cConfirmPassword} />
         <TextField label="Dashboard password" type="password" autocomplete="current-password" bind:value={cCurrentPassword} />
       </div>
-      <SourceList bind:selected={() => cSelected, (ids) => (cPicked = ids)} sources={cloudSources} failed={cloudSourcesFailed} />
+      <SourceList bind:selected={() => cSelected, (ids) => (cPicked = ids)} sources={cloudSources} customApps={Object.values(appInventory?.customNames ?? {})} failed={cloudSourcesFailed} />
     {:else if cloudStatus?.plan}
       <div class="endpoint-pill">{cloudStatus.plan.endpoint}</div>
-      <SourceList bind:selected={() => cSelected, (ids) => (cPicked = ids)} sources={cloudSources} failed={cloudSourcesFailed} />
+      <SourceList bind:selected={() => cSelected, (ids) => (cPicked = ids)} sources={cloudSources} customApps={Object.values(appInventory?.customNames ?? {})} failed={cloudSourcesFailed} />
 
       <div class="grid three">
         <SelectField label="Daily schedule" bind:value={cHour} options={cloudHours} />

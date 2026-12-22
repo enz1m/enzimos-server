@@ -798,6 +798,13 @@ pub(super) fn backup_pools() -> Result<std::collections::BTreeMap<String, String
         .map(|(id, r)| (id, r.plan.stack.pool))
         .collect())
 }
+pub(super) fn backup_names() -> Result<std::collections::BTreeMap<String, String>> {
+    Ok(State::read()?
+        .apps
+        .into_iter()
+        .map(|(id, r)| (id, r.plan.stack.name))
+        .collect())
+}
 pub(super) fn confirm_pool(selected: &str, installed: &str) -> Result<()> {
     if selected.is_empty() || selected != installed {
         return Err("Choose the installed custom stack’s storage home or review a new stack on the selected home".into());

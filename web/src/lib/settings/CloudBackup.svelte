@@ -35,7 +35,7 @@
   let destinations = $derived(status.destinations ?? []);
   let activeDest = $state("default");
   let adding = $state(false);
-  let sources = $state<Source[]>([]), sourcesFailed = $state(false);
+  let sources = $state<Source[]>([]), sourcesFailed = $state(false), customApps = $state<string[]>([]);
   let shares: Share[] = [];
   let open = $state(false), busy = $state(false), error = $state(""), notice = $state("");
   let kind = $state("s3"), endpoint = $state(""), region = $state(""), access = $state(""), destLabel = $state("");
@@ -188,6 +188,8 @@
     adding=false;
     if (open) {
       await send("status",{},true);
+      const apps = await api.appBackup<{ customNames?: Record<string, string> }>("list").catch(() => null);
+      customApps = Object.values(apps?.customNames ?? {});
       try {
         [sources, { shares }] = await Promise.all([api.cloudBackup<Source[]>("sources"), api.storage()]);
         sourcesFailed = false;
@@ -322,7 +324,7 @@
           <TextField label={t("ui-cloud-repeat-password")} type="password" bind:value={confirmPassword} autocomplete="new-password" />
           <TextField label={t("ui-cloud-current-password")} type="password" bind:value={currentPassword} autocomplete="current-password" />
         </div>
-        <SourceList bind:selected {sources} failed={sourcesFailed} />
+        <SourceList bind:selected {sources} {customApps} failed={sourcesFailed} />
         <div class="actions">
           {#if adding}
             <Button disabled={busy} onclick={() => { adding = false; activeDest = status.id || "default"; }}>{t("ui-cloud-cancel")}</Button>
@@ -373,7 +375,7 @@
         {/if}
         <strong>{t("ui-cloud-plan-heading")}</strong>
         <p>{t("ui-cloud-live-files-hint")}</p>
-        <SourceList bind:selected {sources} failed={sourcesFailed} />
+        <SourceList bind:selected {sources} {customApps} failed={sourcesFailed} />
         <div class="grid">
           <div>{t("ui-cloud-daily-utc")} · <Select label={t("ui-cloud-daily-utc")} bind:value={hour} options={[{label:t("ui-cloud-manual-only"),value:"off"},...Array.from({length:24},(_,i)=>({label:String(i).padStart(2,"0")+":00",value:String(i)}))]} /></div>
           <TextField inputmode="numeric" label={t("ui-cloud-keep-snapshots")} bind:value={keep} />

@@ -598,7 +598,7 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
                 .collect();
             let key_saved = key_saved(&apps, &settings);
             Ok(
-                json!({"keySaved":key_saved,"customPools":custom::backup_pools()?,"items":items(&apps)?,"targets":targets,"shared":shared,"pools":pools,"settings":settings}),
+                json!({"keySaved":key_saved,"customPools":custom::backup_pools()?,"customNames":custom::backup_names()?,"items":items(&apps)?,"targets":targets,"shared":shared,"pools":pools,"settings":settings}),
             )
         }
         "status" => Ok(json!(ACTIVE.lock().unwrap().as_ref().map(|j| j.status()))),

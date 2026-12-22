@@ -1274,7 +1274,7 @@ impl Provider for VmDelete {
 
 /// Every snapshot below a VM, its volumes' included; an error when they
 /// cannot all be listed.
-fn snapshot_inventory(paths: &VmPaths) -> Result<Vec<String>, Refusal> {
+pub fn snapshot_inventory(paths: &VmPaths) -> Result<Vec<String>, Refusal> {
     let unknown =
         |e: std::io::Error| Refusal("vm-state-unknown", format!("{}: {e}", paths.snapshot_dir()));
     let mut out: Vec<String> = match paths.kind {
@@ -1325,7 +1325,10 @@ fn snapshot_summary(kind: PoolKind, inventory: &[String]) -> String {
     ids.dedup();
     let foreign = ids
         .iter()
-        .filter(|id| enzimos_server_vms::names::parse_snapshot_id(id).is_none())
+        .filter(|id| {
+            enzimos_server_vms::names::parse_snapshot_id(id).is_none()
+                && !id.starts_with(enzimos_server_vms::names::BACKUP_SNAPSHOT)
+        })
         .count();
     let all = match ids.len() {
         1 => "1 snapshot".to_owned(),

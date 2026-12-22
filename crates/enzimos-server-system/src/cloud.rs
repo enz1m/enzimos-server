@@ -27,6 +27,17 @@ type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Check the repository, credentials and backup options.";
 const FAILED: &str =
     "Restic failed. Check connectivity, repository password, permissions and available space.";
+const PASSWORD: &str = "Repository password rejected.";
+const KEY: &str = "The storage server refused the access key or sign-in. Update the credentials.";
+const HOST_KEY: &str = "The storage server's host key does not match the saved one. If you did not change the server, do not continue.";
+const UNREACHABLE: &str =
+    "The storage server could not be reached. Check that it is online and the address is right.";
+const NO_SPACE: &str = "There is not enough free space for the backup.";
+const NOT_ALLOWED: &str =
+    "The key or folder does not allow this. Check its permissions at the destination.";
+const NO_REPOSITORY: &str = "There is no backup repository at this address.";
+const LOCKED: &str = "Another backup is using this repository. Try again later.";
+const UNREADABLE: &str = "Some files could not be read, so the backup is not complete.";
 const UNAVAILABLE: &str = "A selected location is unavailable or no longer mounted.";
 const NO_DISK: &str = "The backup disk is not connected, or it is shared or read-only. Connect it under Disks. Nothing was saved.";
 const NO_POOL: &str = "The pool or folder for this backup is not available. Nothing was saved.";
@@ -80,6 +91,8 @@ struct Source {
     smart: Option<storage::smart_pools::Folder>,
     /// An app's dataset, which is in use while it is copied.
     live: Option<(PoolKind, String)>,
+    /// What an app is called.
+    name: Option<String>,
 }
 fn inventory(apps: &Apps, req: &Request) -> Result<Vec<Source>> {
     let mut sources = Vec::new();
@@ -93,6 +106,7 @@ fn inventory(apps: &Apps, req: &Request) -> Result<Vec<Source>> {
                 writable: !s.read_only,
                 smart: None,
                 live: None,
+                name: None,
             });
         }
     }
@@ -105,6 +119,7 @@ fn inventory(apps: &Apps, req: &Request) -> Result<Vec<Source>> {
                 writable: true,
                 smart: None,
                 live: kind.map(|p| (p.kind, app.dataset)),
+                name: Some(app.name),
             });
         }
     }
@@ -117,6 +132,7 @@ fn inventory(apps: &Apps, req: &Request) -> Result<Vec<Source>> {
             writable: storage::smart_pools::readiness::can_restore(&folder, &req.uid, &req.account),
             smart: Some(folder),
             live: None,
+            name: None,
         });
     }
     Ok(sources)
@@ -176,7 +192,7 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
         return Ok(Value::Array(
             inventory(&apps, &req)?
                 .iter()
-                .map(|s| json!({"id":s.id,"path":s.path,"writable":s.writable}))
+                .map(|s| json!({"id":s.id,"path":s.path,"writable":s.writable,"name":s.name}))
                 .collect(),
         ));
     }
@@ -390,7 +406,7 @@ fn repository(p: &Plan, dir: &Path) -> Result<Command> {
         .current_dir(dir)
         .process_group(0)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .stdout(Stdio::piped())
         .args([
             "--no-cache",
@@ -556,6 +572,73 @@ enum Output<'a> {
     Folder(&'a OwnedFd, u32, u32, Inventory),
 }
 
+/// Why restic failed, in fixed words: its own output can hold addresses and
+/// credentials and stays here.
+fn reason(code: Option<i32>, output: &str) -> &'static str {
+    match code {
+        Some(3) => return UNREADABLE,
+        Some(10) => return NO_REPOSITORY,
+        Some(11) => return LOCKED,
+        Some(12) => return PASSWORD,
+        _ => {}
+    }
+    let output = output.to_lowercase();
+    let known = |text: &str| {
+        let any = |parts: &[&str]| parts.iter().any(|p| text.contains(p));
+        if any(&["host key verification failed", "host key mismatch"]) {
+            Some(HOST_KEY)
+        } else if any(&[
+            "permission denied (",
+            "too many authentication failures",
+            "access key id",
+            "invalidaccesskeyid",
+            "signaturedoesnotmatch",
+            "signature we calculated",
+            "invalid_grant",
+            "invalid_client",
+            "unauthorized",
+            "couldn't fetch token",
+        ]) {
+            Some(KEY)
+        } else if any(&[
+            "no space left",
+            "disk quota exceeded",
+            "storagequotaexceeded",
+            "insufficient_space",
+            "quotalimitreached",
+        ]) {
+            Some(NO_SPACE)
+        } else if any(&[
+            "connection refused",
+            "connection timed out",
+            "connection reset",
+            "i/o timeout",
+            "no such host",
+            "could not resolve hostname",
+            "no route to host",
+            "network is unreachable",
+            "tls handshake timeout",
+        ]) {
+            Some(UNREACHABLE)
+        } else if any(&[
+            "permission denied",
+            "access denied",
+            "accessdenied",
+            "read-only file system",
+            "insufficientfilepermissions",
+        ]) {
+            Some(NOT_ALLOWED)
+        } else {
+            None
+        }
+    };
+    // Earlier lines can be about something that worked when tried again.
+    let last = output.lines().rfind(|l| l.starts_with("fatal:"));
+    last.and_then(known)
+        .or_else(|| known(&output))
+        .unwrap_or(FAILED)
+}
+
 fn execute(
     job: &Job,
     mut cmd: Command,
@@ -566,8 +649,19 @@ fn execute(
     *job.phase.lock().unwrap() = phase.into();
     let mut child = cmd.spawn().map_err(|_| "Cannot start restic.")?;
     let out = child.stdout.take().ok_or(FAILED)?;
+    let err = child.stderr.take();
     let start = Instant::now();
     std::thread::scope(|scope| {
+        let errors = scope.spawn(move || {
+            let (mut tail, mut buf) = (Vec::new(), [0; 4096]);
+            if let Some(mut err) = err {
+                while let Ok(n @ 1..) = err.read(&mut buf) {
+                    tail.extend_from_slice(&buf[..n]);
+                    tail.drain(..tail.len().saturating_sub(16 * 1024));
+                }
+            }
+            String::from_utf8_lossy(&tail).into_owned()
+        });
         let reader = scope.spawn(move || {
             let mut input = BufReader::new(out);
             let mut data = Vec::new();
@@ -655,17 +749,16 @@ fn execute(
             }
             std::thread::sleep(Duration::from_millis(100));
         };
-        let result = reader.join();
+        let result = reader.join().map_err(|_| FAILED)?;
+        let errors = errors.join().map_err(|_| FAILED)?;
         job.check()?;
-        let data = result.map_err(|_| FAILED)??;
-        if !status.success() {
-            return Err(if status.code() == Some(12) {
-                "Repository password rejected."
-            } else {
-                FAILED
-            });
+        match result {
+            Err(e) if e != FAILED => Err(e),
+            // Restic keeps trying a server that does not answer.
+            _ if stop.is_some() && timeout == 300 => Err(UNREACHABLE),
+            _ if !status.success() => Err(reason(status.code(), &errors)),
+            result => result,
         }
-        Ok(data)
     })
 }
 
@@ -1264,6 +1357,33 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], dir: &Path) -> Result<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn restic_failures_are_named_without_its_output() {
+        for (code, output, expected) in [
+            (
+                1,
+                "subprocess ssh: u@198.51.100.7: Permission denied (publickey).\nFatal: unable to open repository at sftp://u@198.51.100.7:22/x: unexpected EOF",
+                KEY,
+            ),
+            (
+                1,
+                "subprocess ssh: ssh: connect to host 198.51.100.7 port 22: Connection refused",
+                UNREACHABLE,
+            ),
+            (
+                1,
+                "Load(<key/1>) returned error, retrying: connection reset\nFatal: write /x: no space left on device",
+                NO_SPACE,
+            ),
+            (1, "Fatal: open /x/keys: permission denied", NOT_ALLOWED),
+            (3, "error: open /home/a: permission denied", UNREADABLE),
+            (12, "", PASSWORD),
+            (1, "Fatal: something at https://key@host", FAILED),
+        ] {
+            assert_eq!(reason(Some(code), output), expected, "{output}");
+        }
+    }
+
     use super::*;
 
     fn example() -> Plan {
@@ -1484,6 +1604,7 @@ mod tests {
                 writable: true,
                 smart: None,
                 live: None,
+                name: None,
             },
             Source {
                 id: "share:Docs".into(),
@@ -1491,6 +1612,7 @@ mod tests {
                 writable: true,
                 smart: None,
                 live: None,
+                name: None,
             },
         ];
         let mut req = Request {

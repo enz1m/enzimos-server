@@ -114,6 +114,10 @@ pub fn snapshot_id(unix: i64) -> String {
     format!("vm-{}", t.strftime("%Y%m%d-%H%M%S"))
 }
 
+/// Starts the names of the snapshots backups copy from. Nobody can give a
+/// snapshot such a name here, and none is listed.
+pub const BACKUP_SNAPSHOT: &str = ".enzimos-backup-";
+
 /// The time a snapshot id names, if it is one of ours.
 pub fn parse_snapshot_id(id: &str) -> Option<i64> {
     let stamp = id.strip_prefix("vm-")?;

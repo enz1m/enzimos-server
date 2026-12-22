@@ -83,7 +83,10 @@
   let appInventory = $state<AppBackupInventory | null>(null);
   let appPoints = $state<AppBackupPoint[]>([]);
   let appJob = $state<AppBackupJob | null>(null);
-  let appNames = $state<Record<string, string>>({});
+  let catalogueNames = $state<Record<string, string>>({});
+  const appNames = $derived(
+    Object.keys(catalogueNames).length ? { "": t("backups-app-removed"), ...catalogueNames, ...appInventory?.customNames } : {},
+  );
   let cloudStatus = $state<CloudStatus | null>(null);
   let cloudSnapshots = $state<CloudSnapshot[]>([]);
   let cloudSources = $state<Source[]>([]);
@@ -130,7 +133,7 @@
       smartFolders = demoData.smartFolders;
       appInventory = demoData.appInventory;
       appPoints = demoData.appPoints;
-      appNames = demoData.appNames;
+      catalogueNames = demoData.appNames;
       cloudStatus = demoData.cloudStatus;
       cloudSnapshots = demoData.cloudSnapshots;
       cloudSources = demoData.cloudSources;
@@ -221,7 +224,7 @@
       api
         .apps(false)
         .then((overview) => {
-          appNames = Object.fromEntries(overview.catalogue.map((a) => [a.id, a.name]));
+          catalogueNames = Object.fromEntries([...overview.catalogue, ...overview.installed].map((a) => [a.id, a.name]));
         })
         .catch(() => {}),
 
