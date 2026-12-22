@@ -5,6 +5,7 @@
   import { onMount, untrack } from "svelte";
   import { api as serverApi, files as liveFiles, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
   import { matchingEntries } from "../lib/files/filter";
+  import { shareTitle } from "../lib/files/names";
   import { dropped, picked, transfer } from "../lib/files/transfers";
   import { describe } from "../lib/errors";
   import { bytes, relativeTime } from "../lib/format";
@@ -24,7 +25,7 @@
   let selected = $state<string[]>([]);
   let error = $state("");
   const current = $derived(shares?.find((s) => s.name === share));
-  const shareLabel = (s: FileShare | undefined, fallback = "") => s?.displayName || s?.name || fallback;
+  const shareLabel = (s: FileShare | undefined, fallback = "") => (s && shareTitle(s, shares ?? [])) || fallback;
   const writable = $derived(!!listing?.writable && !snapshot);
   const crumbs = $derived(path ? path.split("/") : []);
   const isRecycleRoot = (entry: FileEntry) => path === "" && entry.kind === "folder" && entry.name === ".recycle";

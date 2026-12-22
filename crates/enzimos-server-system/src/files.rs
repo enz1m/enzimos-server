@@ -39,6 +39,11 @@ pub struct Visible {
 }
 
 impl Visible {
+    fn pool(&self) -> Option<&str> {
+        let below = self.path.strip_prefix(POOL_ROOT)?.strip_prefix('/')?;
+        below.split('/').next().filter(|name| !name.is_empty())
+    }
+
     fn imported(&self) -> bool {
         self.read_only && self.history.is_none() && !self.source.contains('/')
     }
@@ -351,7 +356,7 @@ pub fn handle(
                 .map(|s| {
                     let snapshots = s.history.is_some() || snapshot_root(state, &s, "x").is_ok();
                     json!({
-                        "name": s.name, "displayName": s.display_name, "level": s.level,
+                        "name": s.name, "displayName": s.display_name, "pool": s.pool(), "level": s.level,
                         "readOnly": s.read_only, "snapshots": snapshots, "restore":restorable(&s,params["uid"].as_str().unwrap_or_default(),account)
                     })
                 })
