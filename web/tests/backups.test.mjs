@@ -215,11 +215,10 @@ test("computeHealth does not mark unscheduled empty local snapshots healthy and 
 
   const summary = formatSnapshotScheduleSummary(
     [{ snapshotPolicy: { hourly: 6, daily: 7, weekly: 4, monthly: 3 } }],
-    0,
   );
   assert.equal(summary, "Hourly (6) · Daily (7) · Weekly (4) · Monthly (3)");
   assert.equal(
-    formatSnapshotScheduleSummary([{ snapshotPolicy: { hourly: 0, daily: 0, weekly: 0, monthly: 2 } }], 0),
+    formatSnapshotScheduleSummary([{ snapshotPolicy: { hourly: 0, daily: 0, weekly: 0, monthly: 2 } }]),
     "Monthly (2)",
   );
 });
@@ -238,4 +237,34 @@ test("nextTabIndex handles arrows, Home, End, and wrap-around for timeline tabs"
   assert.equal(nextTabIndex("Home", 7, 14), 0);
   assert.equal(nextTabIndex("End", 2, 14), 13);
   assert.equal(nextTabIndex("Tab", 2, 14), null);
+});
+
+test("only a folder with a schedule and a recent automatic snapshot counts as backed up", () => {
+  const now = 1_800_000_000;
+  const off = { hourly: 0, daily: 0, weekly: 0, monthly: 0 };
+  const health = (policies, snaps) =>
+    computeHealth({
+      nowSec: now,
+      storage: { pools: [{ name: "tank", kind: "zfs", datasets: Object.entries(policies).map(([name, p]) => ({ name: `tank/${name}`, snapshotPolicy: { ...off, ...p } })) }] },
+      datasetSnapshots: Object.fromEntries(Object.entries(snaps).map(([name, [createdAt, automatic]]) => [`tank/${name}`, [{ createdAt, automatic }]])),
+      smartFolders: [],
+      appInventory: null,
+      appPoints: [],
+      cloudStatus: null,
+      cloudSnapshots: [],
+      replication: null,
+    });
+
+  const manual = health({ docs: {}, docker: {} }, { docs: [now - 60, false] });
+  assert.deepEqual(manual.snapshotCoverage, { covered: 0, total: 1, status: "off", lastManual: now - 60 });
+  assert.equal(manual.total, 0);
+  assert.equal(manual.automatic, false);
+
+  const daily = { daily: 7 };
+  const status = (...args) => health(...args).snapshotCoverage.status;
+  assert.equal(status({ docs: daily, media: {} }, { docs: [now - 60, true], media: [now - 60, false] }), "partial");
+  assert.equal(status({ docs: daily }, { docs: [now - 60, false] }), "scheduled");
+  assert.equal(status({ docs: daily }, { docs: [now - 3 * DAY, true] }), "overdue");
+  assert.equal(status({ docs: daily }, { docs: [now - DAY, true] }), "healthy");
+  assert.equal(health({ docs: daily }, { docs: [now - DAY, true] }).secondCopy, false);
 });

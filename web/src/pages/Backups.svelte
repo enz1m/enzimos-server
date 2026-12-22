@@ -13,6 +13,8 @@
     defaultSelectedDayKey,
     describeCron,
     formatShortTime,
+    formatDayLabel,
+    dayKey,
     formatSnapshotScheduleSummary,
     type AppBackupInventory,
     type AppBackupJob,
@@ -299,36 +301,36 @@
   const loadErrorList = $derived(Object.entries(loadErrors) as [DestinationKind, string][]);
 
   // Helper summaries for right-rail cards
-  const totalSnapshotCount = $derived(
-    Object.values(datasetSnapshots).reduce((sum, list) => sum + list.length, 0) +
-      smartFolders.reduce((sum, sf) => sum + (sf.folder.snapshots ?? 0), 0),
+  const SNAPSHOT_BADGE = {
+    off: ["neutral", "Off"],
+    partial: ["warning", "Partial"],
+    scheduled: ["neutral", "Scheduled"],
+    healthy: ["success", "Healthy"],
+    overdue: ["warning", "Overdue"],
+  } as const;
+  const snapshotBadge = $derived(
+    loadErrors.snapshots ? (["warning", "Unavailable"] as const) : SNAPSHOT_BADGE[health.snapshotCoverage.status],
   );
-
-  const hasSnapshotSchedule = $derived(
-    datasets.some(
-      (d) =>
-        d.snapshotPolicy &&
-        (d.snapshotPolicy.hourly || d.snapshotPolicy.daily || d.snapshotPolicy.weekly || d.snapshotPolicy.monthly),
-    ),
-  );
-  const snapshotsActive = $derived(hasSnapshotSchedule || totalSnapshotCount > 0);
-  const snapPartial = $derived(
-    health.snapshotCoverage.total > 1 &&
-      health.snapshotCoverage.covered > 0 &&
-      health.snapshotCoverage.covered < health.snapshotCoverage.total,
-  );
-  const snapHealthy = $derived(health.snapshotCoverage.hasData && !snapPartial);
   const snapshotScheduleSummary = $derived.by(() => {
-    const base = formatSnapshotScheduleSummary(datasets, totalSnapshotCount, Boolean(loadErrors.snapshots));
+    const base = formatSnapshotScheduleSummary(datasets, Boolean(loadErrors.snapshots));
     if (loadErrors.snapshots) return base;
-    const { covered, total, hasData } = health.snapshotCoverage;
-    if (covered === 0 && !hasData) return base;
-    const parts: string[] = [];
-    if (total > 1 && covered < total) parts.push(`${covered} of ${total} folders covered`);
-    else if (base) parts.push(base);
-    if (!hasData) parts.push("No snapshots yet");
-    return parts.join(" · ");
+    const { covered, total, status, lastManual } = health.snapshotCoverage;
+    if (status === "off") return lastManual ? `Last taken by hand: ${formatDayLabel(lastManual * 1000, dayKey(nowSec * 1000)).shortLabel}, ${formatShortTime(lastManual)}` : base;
+    const summary = covered < total ? `${covered} of ${total} folders scheduled` : base;
+    if (status === "overdue") return `${summary} · a scheduled snapshot is missing`;
+    return status === "scheduled" ? `${summary} · No snapshots yet` : summary;
   });
+  const cloudAutomatic = $derived(typeof cloudStatus?.plan?.policy.hour === "number");
+  // Says nothing while a part of the answer is unknown.
+  const backupGap = $derived(
+    loading || loadErrorList.length || !health.snapshotCoverage.total
+      ? null
+      : !health.automatic
+        ? "automatic"
+        : !health.secondCopy
+          ? "copy"
+          : null,
+  );
 
   const scheduledApps = $derived(Object.keys(appInventory?.settings.schedules ?? {}));
   const appVaultSummary = $derived.by(() => {
@@ -341,7 +343,9 @@
     }
     const names = scheduledApps.slice(0, 3).map((i) => appDisplayName(i, appNames));
     const suffix = scheduledApps.length > 3 ? ` +${scheduledApps.length - 3}` : "";
-    return names.length ? names.join(", ") + suffix : `${appPoints.length} archives`;
+    return names.length
+      ? names.join(", ") + suffix
+      : `No schedule · ${appPoints.length} ${appPoints.length === 1 ? "archive" : "archives"}`;
   });
 
   const peerName = (id: string) => peers.find((p) => p.id === id)?.name ?? "Linked server";
@@ -556,6 +560,8 @@
           <Badge tone="warning">
             {health.healthy > 0 ? `${health.healthy} healthy · ` : ""}{health.issues} {health.issues === 1 ? "issue" : "issues"}
           </Badge>
+        {:else if backupGap === "copy"}
+          <Badge tone="neutral">No second copy</Badge>
         {:else if health.healthy > 0}
           <Badge tone="success">{health.healthy} healthy</Badge>
         {:else if health.scheduled > 0}
@@ -580,6 +586,30 @@
         </span>
       </div>
       <Button onclick={() => { loading = true; void loadAll(); }}>Retry</Button>
+    </div>
+  {/if}
+
+  {#if backupGap}
+    <div class="warn-bar">
+      <div class="job-info">
+        <Icon name="triangle-alert" size={16} />
+        <span>
+          {#if backupGap === "copy"}
+            <strong>There is no second copy of your files.</strong>
+            Snapshots and app archives stay on this server's disks.
+          {:else}
+            <strong>No automatic backup is set up.</strong>
+            {#if health.snapshotCoverage.lastManual}
+              Snapshots taken by hand don't repeat and stay on the same disks.
+            {/if}
+          {/if}
+        </span>
+      </div>
+      {#if backupGap === "automatic" && datasets.length}
+        <Button onclick={() => (manageOpen = "snapshots")}>Set a schedule</Button>
+      {:else}
+        <Button onclick={() => openAddCloud(null)}>Add destination</Button>
+      {/if}
     </div>
   {/if}
 
@@ -781,8 +811,8 @@
                 {/if}
               </div>
             </div>
-            <Badge tone={loadErrors.cloud ? "warning" : health.cloudHasRun ? "success" : "neutral"}>
-              {loadErrors.cloud ? "Unavailable" : health.cloudHasRun ? "Healthy" : cloudStatus?.plan ? "Scheduled" : "Set up"}
+            <Badge tone={loadErrors.cloud ? "warning" : health.cloudHasRun && cloudAutomatic ? "success" : "neutral"}>
+              {loadErrors.cloud ? "Unavailable" : !cloudStatus?.plan ? "Set up" : !cloudAutomatic ? "By hand" : health.cloudHasRun ? "Healthy" : "Scheduled"}
             </Badge>
           </div>
         </button>
@@ -871,9 +901,10 @@
           <div class="dest-meta">
             <div class="dest-name">Local snapshots</div>
             <div class="dest-sub">{snapshotScheduleSummary}</div>
+            <div class="dest-sub">Kept on the same disks</div>
           </div>
-          <Badge tone={loadErrors.snapshots ? "warning" : snapHealthy ? "success" : snapPartial ? "warning" : "neutral"}>
-            {loadErrors.snapshots ? "Unavailable" : snapHealthy ? "Healthy" : snapPartial ? "Partial" : snapshotsActive ? "Scheduled" : "Off"}
+          <Badge tone={snapshotBadge[0]}>
+            {snapshotBadge[1]}
           </Badge>
         </div>
       </button>
@@ -1023,6 +1054,10 @@
     gap: 8px;
     flex-wrap: wrap;
     color: inherit;
+  }
+
+  .warn-bar .job-info {
+    flex-wrap: nowrap;
   }
 
   .job-info .muted {

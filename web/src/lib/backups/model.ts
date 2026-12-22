@@ -225,6 +225,16 @@ export type BackupsInput = {
   loadErrors?: Partial<Record<DestinationKind, string>>;
 };
 
+/** Hourly, daily, weekly and monthly snapshots count as missed after these many seconds. */
+const SNAPSHOT_GRACE = [
+  ["hourly", 3 * 3600],
+  ["daily", 2 * 86400],
+  ["weekly", 9 * 86400],
+  ["monthly", 33 * 86400],
+] as const;
+
+export type SnapshotStatus = "off" | "partial" | "scheduled" | "healthy" | "overdue";
+
 export type HealthSummary = {
   healthy: number;
   scheduled: number;
@@ -236,7 +246,12 @@ export type HealthSummary = {
   cloudHasRun: boolean;
   appsHasRun: boolean;
   replicationHasRun: boolean;
-  snapshotCoverage: { covered: number; total: number; hasData: boolean };
+  /** Only folders with a schedule are covered. */
+  snapshotCoverage: { covered: number; total: number; status: SnapshotStatus; lastManual: number | null };
+  /** Something is backed up without anyone starting it. */
+  automatic: boolean;
+  /** Files are also kept off this server's disks. */
+  secondCopy: boolean;
   failedAppItems: string[];
   failedReplicationJobs: ReplicationJob[];
 };
@@ -342,29 +357,40 @@ export function isReplicationJobFailing(job: ReplicationJob): boolean {
 export function computeHealth(input: BackupsInput): HealthSummary {
   const errs = input.loadErrors ?? {};
 
-  const datasets = input.storage?.pools.filter((p) => p.kind !== "array").flatMap((p) => p.datasets) ?? [];
-  const coveredDatasets = datasets.filter(
-    (d) =>
-      (d.snapshotPolicy &&
-        (d.snapshotPolicy.hourly || d.snapshotPolicy.daily || d.snapshotPolicy.weekly || d.snapshotPolicy.monthly)) ||
-      (input.datasetSnapshots[d.name]?.length ?? 0) > 0,
-  ).length;
-  const coveredSmart = input.smartFolders.filter((sf) => (sf.folder.snapshots ?? 0) > 0).length;
+  // Docker's own dataset only holds images that can be downloaded again.
+  const datasets = (input.storage?.pools ?? [])
+    .filter((p) => p.kind !== "array")
+    .flatMap((p) => p.datasets.filter((d) => d.name !== `${p.name}/docker`));
+  const scheduledDatasets = datasets.flatMap((d) => {
+    const grace = SNAPSHOT_GRACE.find(([kind]) => d.snapshotPolicy?.[kind])?.[1];
+    if (!grace) return [];
+    const last = Math.max(0, ...(input.datasetSnapshots[d.name] ?? []).filter((s) => s.automatic).map((s) => s.createdAt));
+    return [{ last, overdue: last > 0 && last < input.nowSec - grace }];
+  });
+  // Smart Pool folders have no snapshot schedule.
   const totalFolders = datasets.length + input.smartFolders.length;
-  const coveredFolders = coveredDatasets + coveredSmart;
-  const hasSnapshotData =
-    Object.values(input.datasetSnapshots).some((list) => list.length > 0) ||
-    input.smartFolders.some((sf) => (sf.folder.snapshots ?? 0) > 0);
-  const hasLocalSnapshots = coveredFolders > 0 || hasSnapshotData;
-  const snapshotsFullyCovered = totalFolders === 0 || coveredFolders >= totalFolders;
+  const coveredFolders = scheduledDatasets.length;
+  const manualTimes = [
+    ...Object.values(input.datasetSnapshots).flatMap((list) => list.filter((s) => !s.automatic)),
+    ...input.smartFolders.flatMap((sf) => sf.folder.history ?? []),
+  ].map((s) => s.createdAt);
+  const snapshotStatus: SnapshotStatus = !coveredFolders
+    ? "off"
+    : scheduledDatasets.some((d) => d.overdue)
+      ? "overdue"
+      : coveredFolders < totalFolders
+        ? "partial"
+        : scheduledDatasets.every((d) => d.last > 0)
+          ? "healthy"
+          : "scheduled";
 
-  const hasAppSchedules =
-    Object.keys(input.appInventory?.settings.schedules ?? {}).length > 0 || input.appPoints.length > 0;
+  const hasAppSchedules = Object.keys(input.appInventory?.settings.schedules ?? {}).length > 0;
   const appsHasRun =
-    input.appPoints.length > 0 ||
-    Object.values(input.appInventory?.settings.last ?? {}).some(
-      (last) => last.status === "complete" || last.history?.some((h) => h.action === "backup" && h.result === "success"),
-    );
+    hasAppSchedules &&
+    (input.appPoints.length > 0 ||
+      Object.values(input.appInventory?.settings.last ?? {}).some(
+        (last) => last.status === "complete" || last.history?.some((h) => h.action === "backup" && h.result === "success"),
+      ));
 
   const hasReplication =
     (input.replication?.jobs.length ?? 0) > 0 || (input.replication?.targets.length ?? 0) > 0;
@@ -373,6 +399,7 @@ export function computeHealth(input: BackupsInput): HealthSummary {
     (input.replication?.targets ?? []).some((t) => t.points.length > 0);
 
   const hasCloud = !!input.cloudStatus?.plan;
+  const cloudAutomatic = typeof input.cloudStatus?.plan?.policy.hour === "number";
   const cloudHasRun =
     Boolean(input.cloudStatus?.last) ||
     input.cloudSnapshots.length > 0 ||
@@ -404,17 +431,14 @@ export function computeHealth(input: BackupsInput): HealthSummary {
   let issues = 0;
 
   if (errs.snapshots) issues++;
-  else if (hasLocalSnapshots) {
-    if (hasSnapshotData && snapshotsFullyCovered) healthy++;
-    else scheduled++;
-  }
+  else if (snapshotStatus === "overdue") issues++;
+  else if (snapshotStatus === "healthy") healthy++;
+  else if (snapshotStatus !== "off") scheduled++;
 
   if (errs.apps) issues++;
-  else if (hasAppSchedules) {
-    if (failedAppItems.length > 0) issues++;
-    else if (appsHasRun) healthy++;
-    else scheduled++;
-  }
+  else if (failedAppItems.length > 0) issues++;
+  else if (appsHasRun) healthy++;
+  else if (hasAppSchedules) scheduled++;
 
   if (errs.replication) issues++;
   else if (hasReplication) {
@@ -426,8 +450,8 @@ export function computeHealth(input: BackupsInput): HealthSummary {
   if (errs.cloud) issues++;
   else if (hasCloud) {
     if (cloudFailed) issues++;
-    else if (cloudHasRun) healthy++;
-    else scheduled++;
+    else if (cloudAutomatic && cloudHasRun) healthy++;
+    else if (cloudAutomatic) scheduled++;
   }
 
   return {
@@ -441,7 +465,15 @@ export function computeHealth(input: BackupsInput): HealthSummary {
     cloudHasRun,
     appsHasRun,
     replicationHasRun,
-    snapshotCoverage: { covered: coveredFolders, total: totalFolders, hasData: hasSnapshotData },
+    snapshotCoverage: {
+      covered: coveredFolders,
+      total: totalFolders,
+      status: snapshotStatus,
+      lastManual: manualTimes.length ? Math.max(...manualTimes) : null,
+    },
+    automatic:
+      coveredFolders > 0 || hasAppSchedules || cloudAutomatic || !!input.replication?.jobs.some((j) => j.enabled),
+    secondCopy: hasCloud || !!input.replication?.jobs.length,
     failedAppItems,
     failedReplicationJobs,
   };
@@ -512,8 +544,8 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
         title: displayName,
         detail:
           (list.length > 1
-            ? `${list.length} snapshots · latest ${formatShortTime(latest.createdAt)}`
-            : `${latest.automatic ? "Automatic" : "Manual"} snapshot · ${formatShortTime(latest.createdAt)}`) +
+            ? `${list.length} snapshots · latest ${formatShortTime(latest.createdAt)}${latest.automatic ? "" : ", taken by hand"}`
+            : `${latest.automatic ? "Automatic snapshot" : "Taken by hand"} · ${formatShortTime(latest.createdAt)}`) +
           sizeSuffix(refSize),
         at: latest.createdAt,
         status: "ok",
@@ -550,8 +582,8 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
         title: sf.folder.name,
         detail:
           list.length > 1
-            ? `${list.length} snapshots · latest ${formatShortTime(latest.createdAt)}`
-            : `Smart folder snapshot · ${formatShortTime(latest.createdAt)}`,
+            ? `${list.length} snapshots · latest ${formatShortTime(latest.createdAt)}, taken by hand`
+            : `Taken by hand · ${formatShortTime(latest.createdAt)}`,
         at: latest.createdAt,
         status: "ok",
         count: list.length,
@@ -943,7 +975,6 @@ export function defaultSelectedDayKey(days: TimelineDay[]): string {
 /** Summarises the first active dataset snapshot schedule, including monthly retention. */
 export function formatSnapshotScheduleSummary(
   datasets: { snapshotPolicy?: { hourly?: number; daily?: number; weekly?: number; monthly?: number } | null }[],
-  totalSnapshotCount: number,
   unavailable = false,
 ): string {
   if (unavailable) return "Unavailable";
@@ -953,7 +984,7 @@ export function formatSnapshotScheduleSummary(
       (d.snapshotPolicy.hourly || d.snapshotPolicy.daily || d.snapshotPolicy.weekly || d.snapshotPolicy.monthly),
   );
   if (!withPolicy?.snapshotPolicy) {
-    return totalSnapshotCount ? `${totalSnapshotCount} snapshots` : "No schedule set";
+    return "No schedule set";
   }
   const p = withPolicy.snapshotPolicy;
   const parts: string[] = [];
