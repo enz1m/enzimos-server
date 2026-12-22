@@ -224,6 +224,7 @@ pub(super) fn perform(s: &mut Store, plan: &Value) -> Result<Value> {
         revision,
         required: layout.members.clone(),
         retired: layout.retired.clone(),
+        released: layout.released(),
     };
     // Blocker D: admit against transient combined ledger (persistent + live `/run` rescue)
     // and persist ONLY durable imported pool obligations BEFORE enrolling or committing.

@@ -20,6 +20,9 @@ pub(super) struct Decision {
     pub revision: Revision,
     pub required: Vec<Member>,
     pub retired: Vec<Member>,
+    /// Retired members whose disks may be erased and used elsewhere.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub released: Vec<String>,
 }
 
 impl Decision {
@@ -809,6 +812,7 @@ impl Store {
                 revision: revision.clone(),
                 required: layout.members.clone(),
                 retired: layout.retired.clone(),
+                released: layout.released(),
             },
             operation,
             supersedes: h.tip().filter(|_| h.unfinished).map(|r| r.txid.clone()),

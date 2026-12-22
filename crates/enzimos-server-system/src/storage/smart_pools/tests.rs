@@ -109,6 +109,19 @@ fn wider_writer_homes_require_all_distinct_equal_bindings() {
 }
 
 #[test]
+fn a_retired_disk_is_released_once_no_folder_uses_it() {
+    let (_dir, _, _, mut layout, _, _) = setup();
+    let gone = layout.members.pop().unwrap();
+    let kept = layout.members[0].records_guid.clone();
+    layout.retired.push(gone.clone());
+    layout.areas[0].legs = vec![kept.clone(), gone.records_guid.clone()];
+    assert!(layout.released().is_empty());
+    layout.areas[0].legs.pop();
+    layout.areas[0].devices.remove(&gone.records_guid);
+    assert_eq!(layout.released(), vec![gone.records_guid]);
+}
+
+#[test]
 fn discard_requires_an_adjudicated_fast_loss() {
     let (_dir, store, _, mut layout, _, _) = setup();
     let id = layout.areas[0].fs_uuid.clone();
@@ -887,6 +900,7 @@ fn adoption_advances_foreign_history_and_permanently_excludes_prior_grants() {
                 revision: base.clone(),
                 required: l.members.clone(),
                 retired: vec![],
+                released: vec![],
             },
             &l.name,
         )

@@ -274,6 +274,16 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// Removed members that nothing in this pool refers to any more. A lost
+    /// member stays out of this list until its files are restored elsewhere.
+    pub(super) fn released(&self) -> Vec<String> {
+        self.retired
+            .iter()
+            .map(|m| m.records_guid.clone())
+            .filter(|id| !super::topology::member_in_use(self, id))
+            .collect()
+    }
+
     pub fn has_home_fs_uuid(&self, fs_uuid: &str) -> bool {
         self.areas.iter().any(|a| a.fs_uuid == fs_uuid)
             || self.parity_sets.iter().any(|p| p.fs_uuid == fs_uuid)

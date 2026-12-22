@@ -100,19 +100,30 @@ struct Operation {
 }
 
 impl Store {
-    /// Records partitions of deleted pools. A disk that was away during the
-    /// deletion still has one.
-    pub(crate) fn destroyed_records(&self) -> Result<BTreeSet<String>> {
+    /// No change is under way that could still need a retired disk.
+    fn retirement_settled(&self, pool: &str, h: &super::store::History) -> Result<bool> {
+        Ok(h.settled()
+            && self.pending_job(pool)?.is_none()
+            && super::cache_replace::pending(self, pool)?.is_none())
+    }
+
+    /// Records partitions that no pool needs any more: those of deleted pools
+    /// and of removed or replaced disks.
+    pub(crate) fn released_records(&self) -> Result<BTreeSet<String>> {
         let mut ids = BTreeSet::new();
         for pool in self.enrolled_pools()? {
             let h = self.history(&pool)?;
+            let settled = self.retirement_settled(&pool, &h)?;
+            let Some(head) = h.head else { continue };
             if h.destroyed && self.pending_job(&pool)?.is_none() {
                 ids.extend(
-                    h.head
+                    head.required
                         .into_iter()
-                        .flat_map(|head| head.required.into_iter().chain(head.retired))
+                        .chain(head.retired)
                         .map(|m| m.records_guid),
                 );
+            } else if settled {
+                ids.extend(head.released);
             }
         }
         Ok(ids)
@@ -126,12 +137,15 @@ impl Store {
             if h.destroyed && job.is_none() {
                 continue;
             }
+            let settled = self.retirement_settled(&pool, &h)?;
             if let Some(head) = h.head.or(h.origin) {
+                let released =
+                    |m: &super::Member| settled && head.released.contains(&m.records_guid);
                 ids.extend(
                     head.required
-                        .into_iter()
-                        .chain(head.retired)
-                        .map(|m| m.disk.id),
+                        .iter()
+                        .chain(head.retired.iter().filter(|m| !released(m)))
+                        .map(|m| m.disk.id.clone()),
                 );
             } else {
                 let initial: Value = self.journal.single(&format!("pools/{pool}/provision"))?;
@@ -6067,8 +6081,14 @@ fn inventory(
             None
         }
     };
+    let released = layout.released();
+    let retired: Vec<_> = layout
+        .retired
+        .iter()
+        .filter(|m| !released.contains(&m.records_guid))
+        .collect();
     Ok(
-        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 

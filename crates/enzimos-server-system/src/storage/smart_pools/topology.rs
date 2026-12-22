@@ -733,6 +733,30 @@ fn explained(j: &Job, e: crate::storage::Refusal) -> crate::storage::Refusal {
     };
     crate::storage::Refusal(e.0, text.into())
 }
+/// Lets go of the removed disk, so that it can be erased without a restart.
+fn close_source(j: &Job) {
+    let Some(Step::RetireMember { source }) = j.steps.last() else {
+        return;
+    };
+    let mut members = j.layout.members.iter();
+    let Some(m) = members.find(|m| &m.records_guid == source) else {
+        return;
+    };
+    let close = || -> Result<()> {
+        let records = format!("/dev/disk/by-partuuid/{}", m.records_guid);
+        if std::path::Path::new(&records)
+            .try_exists()
+            .map_err(unavailable)?
+        {
+            lvm("vgchange", &["-an", &provision::vg(&j.pool, m)])?;
+            super::crypto::close(m)?;
+        }
+        Ok(())
+    };
+    if let Err(e) = close() {
+        tracing::warn!(pool = %j.pool, member = %source, %e, "removed disk is still open");
+    }
+}
 impl Store {
     pub(super) fn run_topology(
         &mut self,
@@ -741,7 +765,9 @@ impl Store {
     ) -> Result<()> {
         let encrypted = j.layout.members.iter().any(|m| m.luks.is_some());
         if !j.degraded_repair() && !encrypted {
-            return self.relocate(j, provider).map_err(|e| explained(j, e));
+            self.relocate(j, provider).map_err(|e| explained(j, e))?;
+            close_source(j);
+            return Ok(());
         }
         let pool = &j.pool;
         require(
@@ -781,6 +807,7 @@ impl Store {
         }
         let result = activation::isolated(pool, &ids, || self.relocate(j, provider));
         if result.is_ok() {
+            close_source(j);
             self.after_repair(pool)?;
         } else if j.degraded_repair()
             && self.history(pool)?.tip() == j.base.as_ref()

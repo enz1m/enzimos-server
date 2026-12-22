@@ -509,7 +509,7 @@ pub(crate) fn gather_with(
         .transpose()?
         .unwrap_or_default();
     let released = store
-        .map(|s| s.destroyed_records())
+        .map(|s| s.released_records())
         .transpose()?
         .unwrap_or_default();
     let listing = super::run(
