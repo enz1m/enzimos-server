@@ -6376,6 +6376,45 @@ fn guidance(v: &Value) -> Value {
     json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect})
 }
 
+/// Whole-disk size of the members at hand, and what the pool's data takes up.
+fn pool_space(item: &Value) -> Value {
+    let decision = &item["decision"];
+    let members: Vec<&Value> = match item["inventory"]["members"].as_array() {
+        Some(members) if !members.is_empty() => members.iter().collect(),
+        _ => decision["expected"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| &m["expected"])
+            .filter(|m| {
+                decision["verified"]
+                    .as_array()
+                    .is_some_and(|v| v.contains(&m["records_guid"]))
+            })
+            .collect(),
+    };
+    let size: u64 = members
+        .iter()
+        .filter_map(|m| m["disk"]["sizeBytes"].as_u64())
+        .sum();
+    json!({"sizeBytes":(size > 0).then_some(size),"usedBytes":item["inventory"]["usedBytes"]})
+}
+
+#[test]
+fn pool_space_counts_whole_disks_and_only_verified_ones_without_an_inventory() {
+    let disk = |id: &str| json!({"records_guid":id,"disk":{"sizeBytes":100}});
+    assert_eq!(
+        pool_space(&json!({"inventory":{"usedBytes":7,"members":[disk("a"),disk("b")]}})),
+        json!({"sizeBytes":200,"usedBytes":7})
+    );
+    assert_eq!(
+        pool_space(
+            &json!({"decision":{"expected":[{"expected":disk("a")},{"expected":disk("b")}],"verified":["b"]}})
+        ),
+        json!({"sizeBytes":100,"usedBytes":null})
+    );
+}
+
 struct Status(IntentMount, StateFiles);
 impl Query for Status {
     fn name(&self) -> &'static str {
@@ -6489,6 +6528,7 @@ impl Query for Status {
                 status
             });
             item["recovery"] = guidance(&item);
+            item["space"] = pool_space(&item);
             pools.push(item);
         }
         let host_budget = s.host_budget().ok();

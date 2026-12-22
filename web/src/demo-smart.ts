@@ -313,7 +313,13 @@ export function smartDemo(path: string, init?: RequestInit) {
         supported: true,
         version: 2,
         protected: (isMb2 ? mb2All : all).map((m) => m.disk.id),
-        pools: [p],
+        pools: [{
+          ...p,
+          space: {
+            sizeBytes: p.inventory?.members.reduce((sum, m) => sum + m.disk.sizeBytes, 0) || null,
+            usedBytes: p.inventory?.usedBytes ?? null,
+          },
+        }],
         ...(isMb2 ? { hostBudget: mb2HostBudget } : {}),
       }
     : { supported: false, pools: [] };

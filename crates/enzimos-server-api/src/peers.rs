@@ -478,20 +478,6 @@ fn smart_peer_pools(status: &serde_json::Value) -> (Vec<PeerPool>, Vec<String>) 
         };
         let inv = &entry["inventory"];
         let name = assessment.name;
-        let size_bytes: u64 = inv["members"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| {
-                m["disk"]["sizeBytes"]
-                    .as_u64()
-                    .or_else(|| m["disk"]["size_bytes"].as_u64())
-            })
-            .sum();
-        let used_bytes = inv["usedBytes"]
-            .as_u64()
-            .or_else(|| inv["used_bytes"].as_u64())
-            .unwrap_or(0);
         let healthy = assessment.problem.is_none()
             && inv["health"]
                 .as_str()
@@ -503,8 +489,8 @@ fn smart_peer_pools(status: &serde_json::Value) -> (Vec<PeerPool>, Vec<String>) 
         pools.push(PeerPool {
             name,
             health,
-            size_bytes,
-            used_bytes,
+            size_bytes: entry["space"]["sizeBytes"].as_u64(),
+            used_bytes: entry["space"]["usedBytes"].as_u64(),
         });
     }
     (pools, attention)
@@ -533,8 +519,8 @@ pub async fn this_summary(state: &AppState) -> PeerSummary {
             pools.push(PeerPool {
                 name: pool.name,
                 health: pool.health,
-                size_bytes: pool.size_bytes,
-                used_bytes: pool.used_bytes,
+                size_bytes: (pool.size_bytes > 0).then_some(pool.size_bytes),
+                used_bytes: (pool.size_bytes > 0).then_some(pool.used_bytes),
             });
         }
     }
@@ -772,28 +758,15 @@ mod smart_pool_summary_tests {
                 {
                     "pool": "sp-1",
                     "recordState": "current",
-                    "inventory": {
-                        "name": "vault",
-                        "health": "ok",
-                        "usedBytes": 123456,
-                        "members": [
-                            { "disk": { "sizeBytes": 1_000_000 } },
-                            { "disk": { "sizeBytes": 1_000_000 } }
-                        ]
-                    }
+                    "inventory": { "name": "vault", "health": "ok" },
+                    "space": { "sizeBytes": 2_000_000, "usedBytes": 123456 }
                 },
                 {
                     "pool": "sp-2",
                     "recordState": "needsDecision",
                     "decision": { "poolName": "archive" },
-                    "inventory": {
-                        "name": "archive",
-                        "health": "degraded",
-                        "usedBytes": 500,
-                        "members": [
-                            { "disk": { "sizeBytes": 2_000_000 } }
-                        ]
-                    }
+                    "inventory": { "name": "archive", "health": "degraded" },
+                    "space": { "sizeBytes": 1_000_000, "usedBytes": null }
                 },
                 {
                     "pool": "sp-3",
@@ -806,10 +779,12 @@ mod smart_pool_summary_tests {
         assert_eq!(pools.len(), 2);
         assert_eq!(pools[0].name, "vault");
         assert_eq!(pools[0].health, "Healthy");
-        assert_eq!(pools[0].size_bytes, 2_000_000);
-        assert_eq!(pools[0].used_bytes, 123456);
+        assert_eq!(pools[0].size_bytes, Some(2_000_000));
+        assert_eq!(pools[0].used_bytes, Some(123_456));
         assert_eq!(pools[1].name, "archive");
         assert_eq!(pools[1].health, "Attention");
+        assert_eq!(pools[1].size_bytes, Some(1_000_000));
+        assert_eq!(pools[1].used_bytes, None);
         assert_eq!(attention, vec!["Pool archive needs attention"]);
     }
 }

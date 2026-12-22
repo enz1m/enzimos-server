@@ -4088,3 +4088,6 @@ plan-share-access = Share access
 plan-share-access-none = No users have access to this share.
 share-level-read = Read
 share-level-write = Read and write
+
+servers-pool-size-unknown = Size unavailable
+servers-pool-raw = { $total } raw

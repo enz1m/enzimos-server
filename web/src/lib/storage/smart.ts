@@ -170,6 +170,8 @@ export type Pool = {
   recordState: string;
   canAbortCacheReplacement?: boolean;
   revision: Revision | null;
+  /** Whole-disk size of the disks at hand, and what the pool's data takes up. */
+  space?: { sizeBytes: number | null; usedBytes: number | null };
   inventory?: Inventory;
   decision?: Decision;
   planSha256?: string;

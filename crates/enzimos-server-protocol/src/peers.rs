@@ -74,10 +74,12 @@ pub struct PeerPool {
     pub name: String,
     /// `ONLINE`, `DEGRADED` and so on, as the pool reports it.
     pub health: String,
-    #[ts(type = "number")]
-    pub size_bytes: u64,
-    #[ts(type = "number")]
-    pub used_bytes: u64,
+    #[ts(type = "number | null")]
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    #[ts(type = "number | null")]
+    #[serde(default)]
+    pub used_bytes: Option<u64>,
 }
 }
 

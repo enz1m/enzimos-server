@@ -2036,17 +2036,29 @@ mod tests {
 
 const AUTOMATION_REPEAT_THRESHOLD: u64 = 5;
 const AUTOMATION_REPEAT_COOLDOWN_SECS: i64 = 3600;
+const AUTOMATION_TRACKER_SETTING: &str = "automation.failure_tracker";
 
-#[derive(Default)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ScriptFailureState {
     notified_first: bool,
     last_notified_at: i64,
     last_notified_run_id: String,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct AutomationFailureTracker {
     scripts: std::collections::HashMap<String, ScriptFailureState>,
+}
+
+impl AutomationFailureTracker {
+    fn from_setting(raw: Option<&str>) -> Self {
+        raw.and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default()
+    }
+
+    fn to_setting(&self) -> Option<String> {
+        serde_json::to_string(self).ok()
+    }
 }
 
 enum AutomationAlert {
@@ -2105,7 +2117,13 @@ impl AutomationFailureTracker {
 
 fn spawn_automation_watch(state: AppState) {
     tokio::spawn(async move {
-        let mut tracker = AutomationFailureTracker::default();
+        let initial = state
+            .store
+            .run(|conn| store::setting(conn, AUTOMATION_TRACKER_SETTING))
+            .await
+            .ok()
+            .flatten();
+        let mut tracker = AutomationFailureTracker::from_setting(initial.as_deref());
         let mut interval = tokio::time::interval(Duration::from_secs(30));
         loop {
             interval.tick().await;
@@ -2116,6 +2134,7 @@ fn spawn_automation_watch(state: AppState) {
                 continue;
             };
             let now = state.now();
+            let mut dirty = false;
             for item in scripts {
                 let Some(id) = item["id"].as_str() else {
                     continue;
@@ -2128,12 +2147,24 @@ fn spawn_automation_watch(state: AppState) {
                 match tracker.observe(id, name, consecutive, latest_run_id, latest_status, now) {
                     Some(AutomationAlert::Clear) => {
                         let _ = crate::inbox::clear(&state, key).await;
+                        dirty = true;
                     }
                     Some(AutomationAlert::Notify(level, title, body)) => {
                         let _ = condition(&state, "automation", &key, level, title, body).await;
+                        dirty = true;
                     }
                     None => {}
                 }
+            }
+            if dirty
+                && let Some(encoded) = tracker.to_setting()
+            {
+                let _ = state
+                    .store
+                    .run(move |conn| {
+                        store::set_setting(conn, AUTOMATION_TRACKER_SETTING, Some(&encoded))
+                    })
+                    .await;
             }
         }
     });
@@ -2142,6 +2173,30 @@ fn spawn_automation_watch(state: AppState) {
 #[cfg(test)]
 mod automation_failure_notify_tests {
     use super::*;
+
+    #[test]
+    fn persists_tracker_state_across_restart_so_old_failures_are_not_resent_and_warnings_clear() {
+        let mut before = AutomationFailureTracker::default();
+        assert!(matches!(
+            before.observe("s1", "nightly", 1, Some("r1"), Some("exit 42"), 1_000),
+            Some(AutomationAlert::Notify(NotificationLevel::Warning, _, _))
+        ));
+
+        // Simulate API restart by round-tripping through the persisted setting.
+        let saved = before.to_setting().expect("serializes");
+        let mut after = AutomationFailureTracker::from_setting(Some(&saved));
+
+        // Same failed run after restart must NOT re-send the notification.
+        assert!(after
+            .observe("s1", "nightly", 1, Some("r1"), Some("exit 42"), 1_200)
+            .is_none());
+
+        // When the script later succeeds after restart, the warning MUST clear.
+        assert!(matches!(
+            after.observe("s1", "nightly", 0, Some("r2"), Some("exit 0"), 1_500),
+            Some(AutomationAlert::Clear)
+        ));
+    }
 
     #[test]
     fn notifies_on_first_failure_and_again_after_threshold_and_cooldown() {

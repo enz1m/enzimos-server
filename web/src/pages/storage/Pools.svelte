@@ -911,8 +911,8 @@
           {@const verifiedMembers = item.inventory?.members?.length
             ? item.inventory.members
             : (item.decision?.expected ?? []).filter((r) => item.decision?.verified.includes(r.expected.records_guid)).map((r) => r.expected)}
-          {@const rawBytes = verifiedMembers.reduce((n, m) => n + m.disk.sizeBytes, 0)}
-          {@const usedBytes = item.inventory?.usedBytes ?? null}
+          {@const rawBytes = item.space?.sizeBytes ?? 0}
+          {@const usedBytes = item.space?.usedBytes ?? null}
           {@const pct = usedBytes != null && rawBytes > 0 ? Math.min(100, Math.round((usedBytes / rawBytes) * 100)) : null}
           {@const folderCount = item.inventory?.folders.filter((f) => !f.retainedUntil).length ?? recoveryFolders(item)?.length}
           <button

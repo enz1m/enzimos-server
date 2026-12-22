@@ -7,4 +7,4 @@ export type PeerPool = { name: string,
 /**
  * `ONLINE`, `DEGRADED` and so on, as the pool reports it.
  */
-health: string, sizeBytes: number, usedBytes: number, };
+health: string, sizeBytes: number | null, usedBytes: number | null, };

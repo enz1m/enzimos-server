@@ -82,8 +82,14 @@
         {#each summary.pools as pool (pool.name)}
           <div class="pool">
             <span class="pool-name">{pool.name}</span>
-            <Meter value={pool.usedBytes} max={pool.sizeBytes} label={t("servers-pool-used", { name: pool.name })} tone={pool.sizeBytes && pool.usedBytes / pool.sizeBytes > 0.9 ? "warning" : "accent"} />
-            <span class="pool-used">{t("servers-of", { used: bytes(pool.usedBytes), total: bytes(pool.sizeBytes) })}</span>
+            {#if pool.sizeBytes && pool.usedBytes != null}
+              <Meter value={pool.usedBytes} max={pool.sizeBytes} label={t("servers-pool-used", { name: pool.name })} tone={pool.usedBytes / pool.sizeBytes > 0.9 ? "warning" : "accent"} />
+              <span class="pool-used">{t("servers-of", { used: bytes(pool.usedBytes), total: bytes(pool.sizeBytes) })}</span>
+            {:else if pool.sizeBytes}
+              <span class="pool-used">{t("servers-pool-raw", { total: bytes(pool.sizeBytes) })}</span>
+            {:else}
+              <span class="pool-used">{t("servers-pool-size-unknown")}</span>
+            {/if}
           </div>
         {/each}
       </div>

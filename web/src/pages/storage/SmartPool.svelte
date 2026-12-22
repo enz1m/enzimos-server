@@ -66,7 +66,7 @@
     if (previewRebuildPopup) rebuildOpen = true;
   });
   const rebuildInfo = $derived(smartRebuildInfo(pool));
-  const totalRawBytes = $derived((pool.inventory?.members ?? []).reduce((sum, m) => sum + m.disk.sizeBytes, 0));
+  const totalRawBytes = $derived(pool.space?.sizeBytes ?? 0);
   const selectedMember = $derived(
     (pool.inventory?.members ?? []).find((m) => m.records_guid === selectedMemberGuid) ??
       pool.inventory?.members[0] ??
