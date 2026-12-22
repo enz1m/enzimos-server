@@ -27,6 +27,24 @@
   const shareLabel = (s: FileShare | undefined, fallback = "") => s?.displayName || s?.name || fallback;
   const writable = $derived(!!listing?.writable && !snapshot);
   const crumbs = $derived(path ? path.split("/") : []);
+  const isRecycleRoot = (entry: FileEntry) => path === "" && entry.kind === "folder" && entry.name === ".recycle";
+  function onKeyDown(e: KeyboardEvent) {
+    if (!writable || !selected.length || changeOpen || previewOpen || snapshotsOpen) return;
+    if ((e.target as HTMLElement | null)?.closest('input:not([type="checkbox"]), textarea, select')) return;
+    if (e.key === "Delete") {
+      e.preventDefault();
+      start("delete");
+    } else if (e.key === "F2" && selected.length === 1) {
+      e.preventDefault();
+      start("rename");
+    }
+  }
+  function actOnPreview(next: Change) {
+    if (!previewing) return;
+    selected = [previewing.name];
+    previewOpen = false;
+    start(next);
+  }
   const join = (...parts: string[]) => parts.filter(Boolean).join("/");
 
   onMount(async () => {
@@ -332,10 +350,16 @@
   });
 </script>
 
+<svelte:window onkeydown={onKeyDown} />
+
 <PageHeader title={t("files-title")} description={t("files-description")}>
   {#snippet actions()}
     {#if shares && shares.length > 1}
-      <Select label={t("files-share")} value={share} options={shares.map((s) => ({ value: s.name, label: shareLabel(s) }))} onchange={(v) => open(v, "")} />
+      <div class="share-picker">
+        <Icon name="share-2" size={14} />
+        <span class="share-label">{t("files-share")}</span>
+        <Select label={t("files-share")} value={share} options={shares.map((s) => ({ value: s.name, label: shareLabel(s) }))} onchange={(v) => open(v, "")} />
+      </div>
     {/if}
     {#if writable}
       <Button size="lg" icon="folder-plus" onclick={() => start("mkdir")}>{t("files-new-folder")}</Button>
@@ -358,7 +382,7 @@
         <button type="button" onclick={() => open(share, crumbs.slice(0, i + 1).join("/"))}>{crumb}</button>
       {/each}
     </nav>
-    <div class="tools">
+    <div class="tools" role="toolbar" aria-label={t("files-actions")}>
       {#if selected.length}
         <span class="count">{t("files-selected", { count: selected.length })}</span>
         {@const kind = listing?.entries.find((e) => e.name === selected[0])?.kind}
@@ -375,6 +399,8 @@
           {#if selected.length === 1}<Button icon="pencil" onclick={() => start("rename")}>{t("files-rename")}</Button>{/if}
           <Button icon="folder-input" onclick={() => start("move")}>{t("files-move")}</Button>
           <Button variant="destructive" icon="trash-2" onclick={() => start("delete")}>{t("files-delete")}</Button>
+        {:else if !snapshot}
+          <span class="readonly-tag">{t("files-read-only-tag")}</span>
         {/if}
       {:else if current?.snapshots}
         <Button icon="history" onclick={chooseSnapshot}>{snapshot ? t("files-other-snapshot") : t("files-snapshots")}</Button>
@@ -422,10 +448,12 @@
         <div class="entry" class:on={selected.includes(entry.name)} role="row">
           <input type="checkbox" aria-label={t("files-select", { name: entry.name })} checked={selected.includes(entry.name)} onchange={() => toggle(entry.name)} />
           <button type="button" class="name" ondblclick={() => activate(entry)} onclick={() => (entry.kind === "folder" || kindOf(entry) !== "file" ? activate(entry) : toggle(entry.name))}>
-            <span class="icon {kindOf(entry)}"><Icon name={iconOf[kindOf(entry)]} size={18} /></span>
-            <span class="label">{entry.name}
+            <span class="icon {kindOf(entry)}"><Icon name={isRecycleRoot(entry) ? "trash-2" : iconOf[kindOf(entry)]} size={18} /></span>
+            <span class="label">{isRecycleRoot(entry) ? t("files-recycle-bin") : entry.name}
               {#if snapshot}
                 <small class="muted">{comparison(entry)}</small>
+              {:else if isRecycleRoot(entry)}
+                <small class="muted">{t("files-recycle-bin-hint")}</small>
               {/if}
             </span>
           </button>
@@ -462,7 +490,14 @@
     {/if}
   {/if}
   {#snippet actions()}
-    {#if previewing}{@const name = previewing.name}<Button icon="download" onclick={() => download(name)}>{t("files-download")}</Button>{/if}
+    {#if previewing}{@const name = previewing.name}
+      <Button icon="download" onclick={() => download(name)}>{t("files-download")}</Button>
+      {#if writable}
+        <Button icon="pencil" onclick={() => actOnPreview("rename")}>{t("files-rename")}</Button>
+        <Button icon="folder-input" onclick={() => actOnPreview("move")}>{t("files-move")}</Button>
+        <Button variant="destructive" icon="trash-2" onclick={() => actOnPreview("delete")}>{t("files-delete")}</Button>
+      {/if}
+    {/if}
     <Button autofocus onclick={() => (previewOpen = false)}>{t("close")}</Button>
   {/snippet}
 </Dialog>
@@ -538,6 +573,24 @@
   .crumbs button:hover { background: var(--enz-overlay-hover); }
   .crumbs.small { font-size: var(--enz-text-label); }
   .tools { display: flex; align-items: center; gap: var(--enz-space-3); flex-wrap: wrap; }
+  .share-picker {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--enz-space-2);
+    padding: 0 var(--enz-space-1) 0 var(--enz-space-4);
+    border: var(--enz-stroke-hairline) solid var(--enz-border-strong, var(--enz-border));
+    border-radius: var(--enz-shape-pill, 999px);
+    background: var(--enz-surface);
+    color: var(--enz-text-muted);
+  }
+  .share-label { font-size: var(--enz-text-label); font-weight: var(--enz-weight-medium); }
+  .readonly-tag {
+    padding: var(--enz-space-1) var(--enz-space-3);
+    border-radius: var(--enz-shape-pill, 999px);
+    background: var(--enz-surface-alt);
+    color: var(--enz-text-muted);
+    font-size: var(--enz-text-label);
+  }
   .count { color: var(--enz-text-muted); font-size: var(--enz-text-label); margin-inline-end: var(--enz-space-2); }
   .banner { display: flex; align-items: center; gap: var(--enz-space-4); padding: var(--enz-space-3) var(--enz-space-6); border-radius: var(--enz-shape-card); background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
   .banner span { flex: 1; }
