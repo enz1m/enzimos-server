@@ -2780,6 +2780,7 @@ pub fn uninstall(apps: &Apps, id: &str) -> Result<(), Refusal> {
     stop_and_forget_images(apps, id)?;
     std::fs::remove_dir_all(apps.dir(id))
         .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
+    backup::forget(apps, &format!("app:{id}"));
     sync_firewall(apps);
     Ok(())
 }
@@ -2829,6 +2830,7 @@ impl Provider for AppRemove {
                 }
                 std::fs::remove_dir_all(apps.dir(&id))
                     .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
+                backup::forget(&apps, &format!("app:{id}"));
                 sync_firewall(&apps);
                 Ok(json!({ "removed": id, "dataKept": plan["keepData"] != false }))
             })
@@ -3261,6 +3263,7 @@ impl Apps {
     /// Forgets an app whose containers and images went with their pool.
     pub fn forget_app(&self, id: &str) {
         let _ = std::fs::remove_dir_all(self.dir(id));
+        backup::forget(self, &format!("app:{id}"));
     }
 
     /// Reserve the whole dataset even if Docker uses a fresh subdirectory.

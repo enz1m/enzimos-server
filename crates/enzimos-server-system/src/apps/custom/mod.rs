@@ -540,6 +540,10 @@ pub fn request(actor: &str, session: &str, raw: &str) -> Result<Value> {
                 stopped.in_flight = None;
             }
             db.save(&g)?;
+            if req.action == "custom-remove" {
+                let apps = super::Apps::system(StateFiles::system());
+                super::backup::forget(&apps, &format!("custom:{id}"));
+            }
             g.audit(actor, &req.action, &req.revision, "complete")
                 .map_err(|_| "Audit unavailable")?;
             Ok(json!({}))

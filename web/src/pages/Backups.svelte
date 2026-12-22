@@ -343,13 +343,24 @@
       .filter((target) => !sharedBackups.some((b) => b.target === target)),
   );
   const scheduledApps = $derived(Object.keys(appInventory?.settings.schedules ?? {}));
+  const appVaultBadge = $derived.by(() => {
+    if (loadErrors.apps) return ["warning", "Unavailable"] as const;
+    if (health.failedAppItems.length) return ["error", "Failed"] as const;
+    if (health.overdueAppItems.length) return ["warning", t("backups-overdue")] as const;
+    if (health.appsHasRun) return ["success", "Healthy"] as const;
+    return ["neutral", scheduledApps.length ? "Scheduled" : "Off"] as const;
+  });
   const appVaultSummary = $derived.by(() => {
     if (loadErrors.apps) return "Unavailable";
+    const nameList = (items: string[]) => items.map((i) => appDisplayName(i, appNames)).join(", ");
+    if (health.failedAppItems.length) return t("backups-apps-failed", { names: nameList(health.failedAppItems) });
+    if (health.overdueAppItems.length) return t("backups-apps-overdue", { names: nameList(health.overdueAppItems) });
     if (!scheduledApps.length && !appPoints.length) return "Not scheduled";
-    if (!health.appsHasRun && scheduledApps.length > 0) {
-      const firstHour = appInventory?.settings.schedules[scheduledApps[0]]?.hour;
+    if (health.newAppItems.length) {
+      const waiting = health.newAppItems;
+      const firstHour = appInventory?.settings.schedules[waiting[0]]?.hour;
       const when = firstHour !== undefined ? `First backup at ${String(firstHour).padStart(2, "0")}:00` : "No backup yet";
-      return `${scheduledApps.length === 1 ? appDisplayName(scheduledApps[0], appNames) : `${scheduledApps.length} apps`} · ${when}`;
+      return `${waiting.length === 1 ? appDisplayName(waiting[0], appNames) : `${waiting.length} apps`} · ${when}`;
     }
     const names = scheduledApps.slice(0, 3).map((i) => appDisplayName(i, appNames));
     const suffix = scheduledApps.length > 3 ? ` +${scheduledApps.length - 3}` : "";
@@ -899,25 +910,7 @@
             </div>
             <div class="dest-sub">{appVaultSummary}</div>
           </div>
-          <Badge
-            tone={loadErrors.apps
-              ? "warning"
-              : health.failedAppItems.length > 0
-                ? "error"
-                : health.appsHasRun
-                  ? "success"
-                  : "neutral"}
-          >
-            {loadErrors.apps
-              ? "Unavailable"
-              : health.failedAppItems.length > 0
-                ? "Failed"
-                : health.appsHasRun
-                  ? "Healthy"
-                  : scheduledApps.length
-                    ? "Scheduled"
-                    : "Off"}
-          </Badge>
+          <Badge tone={appVaultBadge[0]}>{appVaultBadge[1]}</Badge>
         </div>
       </button>
 

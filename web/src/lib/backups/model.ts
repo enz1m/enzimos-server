@@ -240,6 +240,9 @@ export type BackupsInput = {
   loadErrors?: Partial<Record<DestinationKind, string>>;
 };
 
+/** A daily app backup counts as missed after this many seconds. */
+const APP_GRACE = 2 * 86400;
+
 /** Hourly, daily, weekly and monthly snapshots count as missed after these many seconds. */
 const SNAPSHOT_GRACE = [
   ["hourly", 3 * 3600],
@@ -268,6 +271,10 @@ export type HealthSummary = {
   /** Files are also kept off this server's disks. */
   secondCopy: boolean;
   failedAppItems: string[];
+  /** Scheduled items without any backup yet. */
+  newAppItems: string[];
+  /** Scheduled items whose newest backup is too old. */
+  overdueAppItems: string[];
   failedReplicationJobs: ReplicationJob[];
 };
 
@@ -408,13 +415,23 @@ export function computeHealth(input: BackupsInput): HealthSummary {
           ? "healthy"
           : "scheduled";
 
-  const hasAppSchedules = Object.keys(input.appInventory?.settings.schedules ?? {}).length > 0;
-  const appsHasRun =
-    hasAppSchedules &&
-    (input.appPoints.length > 0 ||
-      Object.values(input.appInventory?.settings.last ?? {}).some(
-        (last) => last.status === "complete" || last.history?.some((h) => h.action === "backup" && h.result === "success"),
-      ));
+  const scheduledItems = Object.keys(input.appInventory?.settings.schedules ?? {});
+  const hasAppSchedules = scheduledItems.length > 0;
+  const lastAppBackup = (item: string) => {
+    const last = input.appInventory?.settings.last[item];
+    return Math.max(
+      0,
+      ...input.appPoints.filter((p) => p.item === item).map((p) => p.at),
+      ...(last?.history ?? []).filter((h) => h.action === "backup" && h.result === "success").map((h) => h.at),
+      !last?.history && last?.status === "complete" ? last.at : 0,
+    );
+  };
+  const newAppItems = scheduledItems.filter((item) => !lastAppBackup(item));
+  const appsHasRun = hasAppSchedules && !newAppItems.length;
+  const overdueAppItems = scheduledItems.filter((item) => {
+    const at = lastAppBackup(item);
+    return at > 0 && at < input.nowSec - APP_GRACE;
+  });
 
   const hasReplication =
     (input.replication?.jobs.length ?? 0) > 0 || (input.replication?.targets.length ?? 0) > 0;
@@ -441,6 +458,8 @@ export function computeHealth(input: BackupsInput): HealthSummary {
   const cloudAuthError = cloudFailed && isCloudAuthError(cloudErrorMessage);
 
   const failedAppItems = Object.entries(input.appInventory?.settings.last ?? {})
+    // A removed app can't be backed up again, so its last failure no longer counts.
+    .filter(([item]) => scheduledItems.includes(item) || input.appInventory?.items.includes(item))
     .filter(([, last]) => {
       const latestBackup = last.history?.find((h) => h.action === "backup");
       if (latestBackup) return latestBackup.result === "failed";
@@ -460,7 +479,7 @@ export function computeHealth(input: BackupsInput): HealthSummary {
   else if (snapshotStatus !== "off") scheduled++;
 
   if (errs.apps) issues++;
-  else if (failedAppItems.length > 0) issues++;
+  else if (failedAppItems.length > 0 || overdueAppItems.length > 0) issues++;
   else if (appsHasRun) healthy++;
   else if (hasAppSchedules) scheduled++;
 
@@ -500,6 +519,8 @@ export function computeHealth(input: BackupsInput): HealthSummary {
     // A repository on one of this server's own pools is lost with the server.
     secondCopy: (hasCloud && !input.cloudStatus?.plan?.endpoint.startsWith("/srv/pools/")) || !!input.replication?.jobs.length,
     failedAppItems,
+    newAppItems,
+    overdueAppItems,
     failedReplicationJobs,
   };
 }

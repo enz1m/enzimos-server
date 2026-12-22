@@ -156,6 +156,17 @@ fn edit(apps: &Apps, update: impl FnOnce(&mut Settings)) -> Result<()> {
     write_private(&apps.state.join("backups.json"), &serde_json::to_vec(&s)?).map_err(reason)?;
     Ok(())
 }
+/// Drops the schedule of a workload that was removed. Its archives stay.
+pub(crate) fn forget(apps: &Apps, item: &str) {
+    if settings(apps).is_ok_and(|s| !s.schedules.contains_key(item)) {
+        return;
+    }
+    if let Err(e) = edit(apps, |s| {
+        s.schedules.remove(item);
+    }) {
+        tracing::warn!(item, %e, "cannot remove the backup schedule");
+    }
+}
 fn key(apps: &Apps, provided: &str) -> Result<[u8; 32]> {
     if !provided.is_empty() {
         return HEXLOWER
@@ -659,6 +670,20 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
 }
 
 pub fn tick(apps: &Apps, now: i64) {
+    start_due(apps, now, launch);
+}
+
+/// Starts the first due backup. One that cannot start is recorded as failed
+/// for the day, so that it never holds up the ones after it.
+fn start_due(
+    apps: &Apps,
+    now: i64,
+    launch: impl Fn(Apps, Request, i64, Option<Schedule>) -> Result<Value>,
+) {
+    let running = || {
+        let active = ACTIVE.lock().unwrap();
+        active.as_ref().is_some_and(|j| !j.done.load(Relaxed))
+    };
     let Ok(s) = settings(apps) else { return };
     for (item, p) in s.schedules {
         let start = now.div_euclid(DAY) * DAY + i64::from(p.hour) * 3600;
@@ -669,18 +694,31 @@ pub fn tick(apps: &Apps, now: i64) {
                 .unwrap_or(0)
                 < start
         {
-            let _ = launch(
+            if running() {
+                return;
+            }
+            let started = launch(
                 apps.clone(),
                 Request {
                     action: "backup".into(),
-                    item,
+                    item: item.clone(),
                     target: p.target.clone(),
                     ..Default::default()
                 },
                 now,
                 Some(p),
             );
-            break;
+            let Err(error) = started else { return };
+            // A backup started by hand in the meantime: this one stays due.
+            if running() {
+                return;
+            }
+            tracing::warn!(item, %error, "scheduled backup did not start");
+            let status: String = error.to_string().chars().take(360).collect();
+            let _ = edit(apps, |s| {
+                let last = s.last.entry(item).or_insert(json!({}));
+                record_run(last, now, "backup", &status, true);
+            });
         }
     }
 }
@@ -791,6 +829,39 @@ mod tests {
         let good = make(3);
         verify_and_retain(&target, &key, &good, Some(&policy)).unwrap();
         assert!(!target.path(&old.id).unwrap().exists());
+    }
+    #[test]
+    fn a_backup_that_cannot_start_is_recorded_and_the_next_one_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut apps = Apps::system(storage::state::StateFiles::system());
+        apps.state = dir.path().join("apps");
+        let schedule = Schedule {
+            target: "pool/copies".into(),
+            hour: 0,
+            daily: 1,
+            weekly: 0,
+        };
+        edit(&apps, |s| {
+            for item in ["app:gone", "app:kept"] {
+                s.schedules.insert(item.into(), schedule.clone());
+            }
+        })
+        .unwrap();
+        let started = Mutex::new(Vec::new());
+        start_due(&apps, DAY, |_, request, _, _| {
+            started.lock().unwrap().push(request.item.clone());
+            if request.item == "app:gone" {
+                return Err("App is no longer installed".into());
+            }
+            Ok(json!({}))
+        });
+        assert_eq!(*started.lock().unwrap(), ["app:gone", "app:kept"]);
+        let last = settings(&apps).unwrap().last;
+        assert_eq!(last["app:gone"]["history"][0]["result"], "failed");
+        assert_eq!(last["app:gone"]["scheduledAt"], DAY);
+        forget(&apps, "app:gone");
+        let schedules = settings(&apps).unwrap().schedules;
+        assert_eq!(schedules.keys().collect::<Vec<_>>(), ["app:kept"]);
     }
     #[test]
     fn a_destination_is_shared_when_a_share_covers_it() {

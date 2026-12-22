@@ -1265,6 +1265,8 @@ impl Provider for VmDelete {
             run_all("vm-delete-failed", &paths.destroy())?;
             let _ = std::fs::remove_file(labels_file(&paths));
             let _ = std::fs::remove_file(guard::rollback_journal(&paths));
+            let apps = crate::apps::Apps::system(vms.storage.clone());
+            crate::apps::backup::forget(&apps, &format!("vm:{name}"));
             Ok(json!({ "deleted": name }))
         })
     }
