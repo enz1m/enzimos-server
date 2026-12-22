@@ -18,6 +18,7 @@
   import VmIconBadge from "../../lib/vms/VmIconBadge.svelte";
   import VmOsIcon from "../../lib/vms/VmOsIcon.svelte";
   import {
+    canCreateVm,
     computeHostHeadroom,
     filterVms,
     isActiveState,
@@ -126,8 +127,9 @@
   );
 
   const canCreate = $derived(
-    Boolean(overview?.kvm && (host?.pools.length || !homes.length)),
+    canCreateVm(Boolean(overview?.kvm), host?.pools.length ?? 0),
   );
+  const needsPool = $derived(Boolean(host && !host.pools.length && !homes.length));
 
   function selectVm(name: string) {
     selectedName = name;
@@ -189,12 +191,14 @@
           >
             <Icon name="archive" size={15} />
           </button>
-          <Button
-            variant="primary"
-            icon="plus"
-            disabled={!canCreate}
-            onclick={() => (createOpen = true)}
-          >{t("vms-new")}</Button>
+          <span title={needsPool ? t("vms-need-pool") : undefined}>
+            <Button
+              variant="primary"
+              icon="plus"
+              disabled={!canCreate}
+              onclick={() => (createOpen = true)}
+            >{t("vms-new")}</Button>
+          </span>
         </div>
       </div>
 
@@ -265,6 +269,10 @@
         {#if visibleVms.length === 0}
           <div class="list-empty">
             <p>{allVms.length === 0 ? t("vms-none") : t("vms-no-matches")}</p>
+            {#if allVms.length === 0 && needsPool}
+              <p class="list-empty-hint">{t("vms-need-pool")}</p>
+              <Button variant="primary" onclick={() => onnavigate?.("pools")}>{t("apps-create-pool")}</Button>
+            {/if}
           </div>
         {:else}
           {#each visibleVms as vm, i (vm.name)}
@@ -416,9 +424,15 @@
           <h2>{t("vms-none")}</h2>
           <p>{host.pools.length ? t("vms-none-hint") : homes.length ? t("workload-paused") : t("vms-need-pool")}</p>
           <div class="empty-actions">
-            <Button variant="primary" size="lg" icon="plus" disabled={!canCreate} onclick={() => (createOpen = true)}>
-              {t("vms-new")}
-            </Button>
+            {#if needsPool}
+              <Button variant="primary" size="lg" onclick={() => onnavigate?.("pools")}>
+                {t("apps-create-pool")}
+              </Button>
+            {:else}
+              <Button variant="primary" size="lg" icon="plus" disabled={!canCreate} onclick={() => (createOpen = true)}>
+                {t("vms-new")}
+              </Button>
+            {/if}
             <Button size="lg" icon="archive" onclick={openLibrary}>{t("vms-library")}</Button>
           </div>
         </div>

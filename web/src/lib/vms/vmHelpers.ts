@@ -226,3 +226,8 @@ export function parseWholeNumber(value: string | number | null | undefined): num
   const text = String(value ?? "").trim();
   return /^\d+$/.test(text) ? Number(text) : NaN;
 }
+
+/** True only when KVM is available and at least one usable pool (classic or active Smart Pool) exists. */
+export function canCreateVm(kvm: boolean, usablePools: number): boolean {
+  return kvm && usablePools > 0;
+}

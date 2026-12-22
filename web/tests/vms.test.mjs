@@ -1,3 +1,4 @@
+import { canCreateVm } from "../src/lib/vms/vmHelpers.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -229,4 +230,10 @@ test("parseWholeNumber accepts both string and numeric input values", () => {
   assert.ok(Number.isNaN(parseWholeNumber(-1)));
   assert.ok(Number.isNaN(parseWholeNumber(1.5)));
   assert.ok(Number.isNaN(parseWholeNumber("abc")));
+});
+
+test("canCreateVm requires both KVM and at least one usable pool", () => {
+  assert.equal(canCreateVm(true, 0), false);
+  assert.equal(canCreateVm(false, 1), false);
+  assert.equal(canCreateVm(true, 1), true);
 });
