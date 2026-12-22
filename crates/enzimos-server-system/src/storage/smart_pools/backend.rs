@@ -1933,8 +1933,10 @@ impl Operation {
                         check_md_healthy(&md_path)?;
                     }
                     // Check live disk inventory for missing or SMART-failing pool members (fail closed on gather error).
-                    let live_disks = crate::storage::inventory::gather(&self.state.durable())
-                        .map_err(|_| invalid(steer))?;
+                    let live_disks = crate::storage::inventory::gather_with(
+                        &self.state.durable_checked()?,
+                        Some(s),
+                    )?;
                     for m in &cur.members {
                         let found = live_disks.iter().find(|d| d.disk.id == m.disk.id);
                         require(
