@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { displayedPoolHealth } from "../../lib/storage/pools";
+  import { displayedPoolHealth, eligibleReplacementDisks } from "../../lib/storage/pools";
   import DatasetActions from "../../lib/storage/DatasetActions.svelte";
   import { diskReadings } from "../../lib/storage/pools";
   import SmartPool from "./SmartPool.svelte";
@@ -557,6 +557,7 @@
   let replaceOld = $state("");
   let replaceNew = $state("");
   let replaceOpen = $state(false);
+  const replaceCandidates = $derived(eligibleReplacementDisks(replacePool, replaceOld, empty));
   function startReplace(pool: Pool, old: string) {
     replacePool = pool;
     replaceOld = old;
@@ -1708,7 +1709,7 @@
               <input type="checkbox" checked={chosen.includes(d.disk.id)} onchange={() => toggle(d.disk.id)} />
             {/if}
             <span class="model">{d.disk.model || d.disk.name}</span>
-            <span class="detail">{bytes(d.disk.sizeBytes)}{#if transportName(d.disk.transport)} · {transportName(d.disk.transport)}{/if} · {d.disk.serial} · {d.disk.id}</span>
+            <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, d.disk.id].filter(Boolean).join(" · ")}</span>
           </label>
         {/each}
       </fieldset>
@@ -1803,7 +1804,7 @@
   destructive
   done={t("pool-replaced", { name: replacePool?.name ?? "" })}
   request={() =>
-    replacePool && replaceOld && empty.some((d) => d.disk.id === replaceNew)
+    replacePool && replaceOld && replaceCandidates.some((d) => d.disk.id === replaceNew)
       ? { operation: "disk-replace", params: { pool: replacePool.name, old: replaceOld, new: replaceNew } }
       : null}
   ondone={onchanged}
@@ -1814,7 +1815,7 @@
       <fieldset>
         <legend>{t("pool-replace-with")}</legend>
         {#if !empty.length}<p>{t("ops-no-disks")}</p>{/if}
-        {#each empty as d (d.disk.id)}
+        {#each replaceCandidates as d (d.disk.id)}
           <label class="disk">
             <input type="radio" name="replace-new" value={d.disk.id} bind:group={replaceNew} />
             <span class="model">{d.disk.model || d.disk.name}</span>

@@ -1746,6 +1746,7 @@ mod tests {
             parity: None,
             checks: vec![],
             replaceable: replaceable.iter().map(|s| s.to_string()).collect(),
+            replaceable_min_bytes: None,
             vdevs: vec![],
             activity: None,
             encrypted: None,

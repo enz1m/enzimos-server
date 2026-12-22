@@ -368,3 +368,19 @@ export function formatPowerOnHours(hours?: number | null): string {
   if (hours < 24 * 365) return `${Math.round(hours / 24)} d`;
   return `${(hours / 8766).toFixed(1)} yr`;
 }
+
+/**
+ * Filter candidate empty disks for replacing a Classic pool member using the
+ * server-supplied minimum size (`replaceableMinBytes`). If the server did not
+ * supply a minimum for that member, return all empty disks and let the server
+ * validate.
+ */
+export function eligibleReplacementDisks(
+  pool: Pick<Pool, "replaceableMinBytes"> | null | undefined,
+  replaceOld: string,
+  empty: StorageDisk[],
+): StorageDisk[] {
+  const minBytes = replaceOld ? pool?.replaceableMinBytes?.[replaceOld] : undefined;
+  if (minBytes == null || minBytes <= 0) return empty;
+  return empty.filter((d) => d.disk.sizeBytes >= minBytes);
+}

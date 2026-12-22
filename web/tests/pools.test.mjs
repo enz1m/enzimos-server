@@ -18,6 +18,7 @@ import {
   filterClassicPools,
   filterDisks,
   formatPowerOnHours,
+  eligibleReplacementDisks,
 } from "../src/lib/storage/pools.ts";
 
 test("parseProgressPercent, parseEta, and parseRate extract rebuild details", () => {
@@ -337,4 +338,37 @@ test("SMART detail readings respect unavailable temperatures and inventory fallb
   assert.equal(diskTemperature({ health: "unknown" }, 0), undefined);
   assert.equal(diskTemperature({ health: "unknown", temperatureCelsius: 21 }, 0), 21);
   assert.equal(diskTemperature({ health: "good", temperatureCelsius: 21 }, 0), 0);
+});
+
+test("eligibleReplacementDisks filters by server-supplied minimum size across array and mixed pools", () => {
+  const empty = [
+    { disk: { id: "d-small", sizeBytes: 1_000_000_000_000 } },
+    { disk: { id: "d-almost-2t", sizeBytes: 1_999_999_999_999 } },
+    { disk: { id: "d-2t", sizeBytes: 2_000_000_000_000 } },
+    { disk: { id: "d-almost-4t", sizeBytes: 3_999_999_999_999 } },
+    { disk: { id: "d-4t", sizeBytes: 4_000_000_000_000 } },
+  ];
+  const mixedArray = {
+    replaceableMinBytes: {
+      "parity-missing": 4_000_000_000_000,
+      "data-missing": 2_000_000_000_000,
+    },
+  };
+
+  assert.deepEqual(
+    eligibleReplacementDisks(mixedArray, "parity-missing", empty).map((d) => d.disk.id),
+    ["d-4t"],
+  );
+  assert.deepEqual(
+    eligibleReplacementDisks(mixedArray, "data-missing", empty).map((d) => d.disk.id),
+    ["d-2t", "d-almost-4t", "d-4t"],
+  );
+  assert.deepEqual(
+    eligibleReplacementDisks({ replaceableMinBytes: {} }, "unknown-member", empty).map((d) => d.disk.id),
+    empty.map((d) => d.disk.id),
+  );
+  assert.deepEqual(
+    eligibleReplacementDisks({}, "unknown-member", empty).map((d) => d.disk.id),
+    empty.map((d) => d.disk.id),
+  );
 });

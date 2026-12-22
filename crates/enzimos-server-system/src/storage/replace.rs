@@ -256,7 +256,7 @@ fn last_parity_update(durable: &super::state::Durable, pool: &ManagedPool) -> Va
 }
 
 /// The smallest size a replacement may have.
-fn needed_size(
+pub(super) fn needed_size(
     pool: &ManagedPool,
     old_id: &str,
     old: Option<&StorageDisk>,
@@ -730,6 +730,106 @@ errors: No known data errors
         assert_eq!(
             id_needle("wwn-0x5000c500a1b2c3d4"),
             "wwn-0x5000c500a1b2c3d4"
+        );
+    }
+
+    #[test]
+    fn needed_size_covers_mixed_array_parity_data_and_mirror_members() {
+        use crate::storage::state::{ArrayConfig, ArrayDisk};
+        use enzimos_server_protocol::{Disk, DiskHealth, DiskRole, PoolKind, PoolLayout};
+
+        let storage_disk = |id: &str, size_bytes: u64| StorageDisk {
+            disk: Disk {
+                name: id.into(),
+                id: id.into(),
+                model: "Test".into(),
+                serial: id.into(),
+                size_bytes,
+                rotational: true,
+                transport: "sata".into(),
+                health: DiskHealth::Good,
+                health_notes: Vec::new(),
+                temperature_celsius: None,
+                power_on_hours: None,
+                asleep: false,
+                slot: None,
+            },
+            role: DiskRole::Pool { pool: "arr".into() },
+            by_id: String::new(),
+            identity_shared: false,
+        };
+
+        let array_disk = |id: &str, size_bytes: u64| ArrayDisk {
+            id: id.into(),
+            by_id: String::new(),
+            filesystem: "xfs".into(),
+            size_bytes,
+            mount: String::new(),
+            encrypted: false,
+            key: String::new(),
+            mapper: String::new(),
+        };
+
+        let array_pool = ManagedPool {
+            name: "arr".into(),
+            kind: PoolKind::Array,
+            layout: PoolLayout::Independent,
+            disks: vec!["p0".into(), "d1".into(), "d2".into()],
+            uuid: String::new(),
+            datasets: Vec::new(),
+            array: Some(ArrayConfig {
+                source: "unraid".into(),
+                disks: vec![
+                    array_disk("d1", 2_000_000_000_000),
+                    array_disk("d2", 4_000_000_000_000),
+                ],
+                parity_mode: "snapraid".into(),
+                parity_disk: Some(array_disk("p0", 4_000_000_000_000)),
+            }),
+            encrypted: false,
+            tpm_auto_unlock: false,
+            pool_guid: String::new(),
+            luks_members: Vec::new(),
+        };
+        let inventory = vec![
+            storage_disk("d1", 2_000_000_000_000),
+            storage_disk("d2", 4_000_000_000_000),
+        ];
+
+        assert_eq!(
+            needed_size(&array_pool, "p0", None, &inventory),
+            4_000_000_000_000
+        );
+        assert!(3_999_999_999_999 < needed_size(&array_pool, "p0", None, &inventory));
+        assert_eq!(
+            needed_size(&array_pool, "d1", None, &inventory),
+            2_000_000_000_000
+        );
+
+        let mirror_pool = ManagedPool {
+            name: "mir".into(),
+            kind: PoolKind::Zfs,
+            layout: PoolLayout::Mirror,
+            disks: vec!["m1".into(), "m2".into(), "m3".into()],
+            uuid: String::new(),
+            datasets: Vec::new(),
+            array: None,
+            encrypted: false,
+            tpm_auto_unlock: false,
+            pool_guid: String::new(),
+            luks_members: Vec::new(),
+        };
+        let m_inv = vec![
+            storage_disk("m1", 2_000_000_000_000),
+            storage_disk("m2", 4_000_000_000_000),
+        ];
+        assert_eq!(
+            needed_size(&mirror_pool, "m3", None, &m_inv),
+            2_000_000_000_000
+        );
+        assert_eq!(
+            needed_size(&mirror_pool, "m2", Some(&m_inv[1]), &m_inv),
+            4_000_000_000_000
         );
     }
 }

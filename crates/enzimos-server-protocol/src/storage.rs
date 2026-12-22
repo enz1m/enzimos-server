@@ -155,6 +155,10 @@ pub struct Pool {
     /// Member disks that are missing or failed and can be replaced.
     #[serde(default)]
     pub replaceable: Vec<String>,
+    /// Minimum replacement size in bytes for each replaceable member, keyed by disk id.
+    #[ts(optional, type = "Record<string, number>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaceable_min_bytes: Option<std::collections::BTreeMap<String, u64>>,
     /// ZFS: how the pool is built, by role; empty for other kinds.
     #[serde(default)]
     pub vdevs: Vec<PoolVdev>,

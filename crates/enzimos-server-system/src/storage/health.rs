@@ -153,6 +153,16 @@ pub fn annotate(pools: &mut [Pool], durable: &Durable, disks: &[StorageDisk], no
             })
             .collect();
         pool.replaceable = replaceable(managed, disks);
+        let min_bytes: std::collections::BTreeMap<String, u64> = pool
+            .replaceable
+            .iter()
+            .filter_map(|old_id| {
+                let old = disks.iter().find(|d| d.disk.id == *old_id);
+                let min = super::replace::needed_size(managed, old_id, old, disks);
+                (min > 0).then(|| (old_id.clone(), min))
+            })
+            .collect();
+        pool.replaceable_min_bytes = (!min_bytes.is_empty()).then_some(min_bytes);
     }
 }
 

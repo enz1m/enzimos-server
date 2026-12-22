@@ -31,6 +31,10 @@ checks: Array<PoolCheck>,
  */
 replaceable: Array<string>, 
 /**
+ * Minimum replacement size in bytes for each replaceable member, keyed by disk id.
+ */
+replaceableMinBytes?: Record<string, number>, 
+/**
  * ZFS: how the pool is built, by role; empty for other kinds.
  */
 vdevs: Array<PoolVdev>, 
