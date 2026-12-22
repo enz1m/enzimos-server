@@ -369,7 +369,7 @@ async fn link_back(
     auth: DeviceAuth,
     Json(req): Json<PeerLinkBack>,
 ) -> Result<StatusCode> {
-    auth.require(DeviceFeature::Peer)?;
+    auth.require_linked_server()?;
     let (host, port) = split_address(&req.host)?;
     let port = if req.port == 0 { port } else { req.port };
     let device_id = auth.device.id.clone();
@@ -625,7 +625,7 @@ pub async fn this_summary(state: &AppState) -> PeerSummary {
 
 /// `GET /api/v1/peer/summary`, for linked servers.
 async fn summary(State(state): State<AppState>, auth: DeviceAuth) -> Result<Json<PeerSummary>> {
-    auth.require(DeviceFeature::Peer)?;
+    auth.require_linked_server()?;
     Ok(Json(this_summary(&state).await))
 }
 

@@ -1839,7 +1839,9 @@ async fn set_device_access(
     let updated = state
         .store
         .run(move |conn| {
-            let Some(dev) = store::device(conn, &device_id)? else {
+            let Some(dev) = store::device(conn, &device_id)?
+                .filter(|d| !d.features.contains(&DeviceFeature::Peer))
+            else {
                 return Ok(false);
             };
             let mut features = dev.features;
@@ -1851,6 +1853,7 @@ async fn set_device_access(
                 features.retain(|f| *f != DeviceFeature::Ai);
             }
             store::set_device_features(conn, &device_id, &features)?;
+            store::set_device_ai_blocked(conn, &device_id, !req.allowed)?;
             Ok(true)
         })
         .await?;

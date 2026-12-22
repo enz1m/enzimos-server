@@ -1190,3 +1190,69 @@ async fn transfers_finish_and_stop_when_the_session_ends() {
     .expect("the unfinished file must be discarded");
     assert!(!actions.lock().unwrap().contains(&"commit".to_owned()));
 }
+
+#[tokio::test]
+async fn devices_cannot_widen_their_own_features() {
+    let mut s = Server::new();
+    s.state.system = Arc::new(Files::default());
+    let admin = s.set_up().await;
+    s.post(
+        "/accounts",
+        json!({"name":"ben","password":PASSWORD,"role":"member"}),
+        &admin,
+    )
+    .await;
+    s.state
+        .store
+        .run(|conn| {
+            for (id, name, features, cert) in [
+                ("laptop", "ben", "ai", [1_u8; 32]),
+                ("server", "anna", "peer", [2; 32]),
+                ("odd", "ben", "peer", [3; 32]),
+            ] {
+                conn.execute(
+                    "INSERT INTO devices (id, account_id, name, features, cert_sha256, paired_at)
+                     SELECT ?1, id, ?1, ?3, ?4, 1 FROM accounts WHERE name = ?2",
+                    rusqlite::params![id, name, features, cert.as_slice()],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let device = async |cert: u8, method: &str, path: &str, features: Value| {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(format!("/api/v1{path}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "features": features }).to_string()))
+            .unwrap();
+        req.extensions_mut()
+            .insert(PeerCertificate(Some([cert; 32])));
+        let status = router(s.state.clone()).oneshot(req).await.unwrap().status();
+        status.as_u16()
+    };
+    let path = "/device/features";
+
+    assert_eq!(device(1, "PUT", path, json!(["peer"])).await, 403);
+    assert_eq!(device(2, "PUT", path, json!(["peer", "files"])).await, 403);
+    assert_eq!(device(2, "PUT", path, json!([])).await, 403);
+    assert_eq!(device(2, "GET", "/peer/summary", json!([])).await, 200);
+    assert_eq!(device(3, "GET", "/peer/summary", json!([])).await, 403);
+
+    assert_eq!(device(1, "PUT", path, json!([])).await, 200);
+    assert_eq!(device(1, "PUT", path, json!(["ai"])).await, 200);
+    let access = "/ai/devices/laptop";
+    for (allowed, status) in [(false, 403), (true, 200)] {
+        // The answer needs the AI service; the decision is stored before it.
+        s.send(
+            "PUT",
+            access,
+            Some(json!({ "allowed": allowed })),
+            &admin,
+            &[],
+        )
+        .await;
+        assert_eq!(device(1, "PUT", path, json!(["ai"])).await, status);
+    }
+}

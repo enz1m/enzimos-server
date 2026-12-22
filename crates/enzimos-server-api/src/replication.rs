@@ -10,7 +10,7 @@ use crate::{
 };
 use axum::{Json, Router, extract::State, http::header, response::IntoResponse, routing::post};
 use enzimos_server_link::{Paired, client::fingerprint};
-use enzimos_server_protocol::DeviceFeature;
+use enzimos_server_protocol::Role;
 use serde_json::{Value, json};
 // One 256 KiB binary frame becomes 349,528 bytes in base64. Reserve 4 KiB
 // for the closed transfer envelope. Keep the 64 KiB dashboard limit.
@@ -42,9 +42,11 @@ async fn link(
                 })
                 .ok_or_else(denied)?;
             let d = store::device(conn, &row.device_id)?
-                .filter(|d| d.features.contains(&DeviceFeature::Peer))
+                .filter(store::DeviceRow::is_linked_server)
                 .ok_or_else(denied)?;
-            if !store::account_by_id(conn, d.account_id)?.is_some_and(|a| !a.disabled) {
+            if !store::account_by_id(conn, d.account_id)?
+                .is_some_and(|a| !a.disabled && a.role == Role::Admin)
+            {
                 return Err(denied());
             }
             Ok((row, d.cert_sha256))
@@ -77,7 +79,7 @@ async fn incoming(
     auth: DeviceAuth,
     Json(v): Json<Value>,
 ) -> Result<impl IntoResponse> {
-    auth.require(DeviceFeature::Peer)?;
+    auth.require_linked_server()?;
     let (identity, _) = link(&state, None, Some(&auth.device.id)).await?;
     let result = local(&state, "peer", identity, v).await?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)))

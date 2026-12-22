@@ -409,6 +409,7 @@ async fn finish(
         last_seen: 0,
         cleanup_until: 0,
         quota_bytes: 0,
+        ai_blocked: false,
     };
     let insert = row.clone();
     state
@@ -467,6 +468,19 @@ impl DeviceAuth {
                 feature.as_str()
             )))
         }
+    }
+
+    /// Only a server that an administrator linked.
+    pub fn require_linked_server(&self) -> Result<()> {
+        if !self.device.is_linked_server() {
+            return Err(Error::forbidden("this is not a linked server"));
+        }
+        if self.account.role != Role::Admin {
+            return Err(Error::forbidden(
+                "the account that linked this server is no longer an administrator",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -1334,11 +1348,30 @@ async fn set_features(
     let mut features = req.features;
     features.sort();
     features.dedup();
+    if features.contains(&DeviceFeature::Peer) {
+        return Err(Error::forbidden(
+            "a paired computer cannot become a linked server",
+        ));
+    }
     let id = auth.device.id.clone();
     let stored = features.clone();
     state
         .store
-        .run(move |conn| store::set_device_features(conn, &id, &stored))
+        .run(move |conn| {
+            // Read again: an administrator may have changed it meanwhile.
+            let device = store::device(conn, &id)?.ok_or_else(Error::unauthorized)?;
+            if device.features.contains(&DeviceFeature::Peer) {
+                return Err(Error::forbidden(
+                    "a linked server cannot change its features",
+                ));
+            }
+            if device.ai_blocked && stored.contains(&DeviceFeature::Ai) {
+                return Err(Error::forbidden(
+                    "an administrator turned off Local AI for this computer",
+                ));
+            }
+            store::set_device_features(conn, &id, &stored)
+        })
         .await?;
     if features.contains(&DeviceFeature::Files) {
         crate::accounts::ensure_device_share_password(&state, auth.device.account_id).await?;

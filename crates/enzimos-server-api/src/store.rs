@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 
 const SCHEMA: &str = "
 CREATE TABLE accounts (
@@ -220,7 +220,7 @@ impl Store {
         let upgrade_3 = format!(
             "{SCHEMA_3} INSERT INTO settings (key, value) VALUES ('{CLEAR_SHARE_LOGINS}', '1');"
         );
-        let steps: [(i64, &str); 10] = [
+        let steps: [(i64, &str); 11] = [
             (1, SCHEMA),
             (2, SCHEMA_2),
             (3, &upgrade_3),
@@ -236,6 +236,10 @@ impl Store {
             (
                 10,
                 "CREATE TABLE ai_usage (device_id TEXT NOT NULL, day INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (device_id, day));",
+            ),
+            (
+                11,
+                "ALTER TABLE devices ADD COLUMN ai_blocked INTEGER NOT NULL DEFAULT 0;",
             ),
         ];
         for (to, sql) in steps {
@@ -340,6 +344,14 @@ pub struct DeviceRow {
     pub last_seen: i64,
     pub cleanup_until: i64,
     pub quota_bytes: i64,
+    /// An administrator turned Local AI off for this device.
+    pub ai_blocked: bool,
+}
+
+impl DeviceRow {
+    pub fn is_linked_server(&self) -> bool {
+        self.features == [enzimos_server_protocol::DeviceFeature::Peer]
+    }
 }
 
 fn device_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRow> {
@@ -358,6 +370,7 @@ fn device_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRow> {
         last_seen: row.get("last_seen")?,
         cleanup_until: row.get("cleanup_until")?,
         quota_bytes: row.get("quota_bytes")?,
+        ai_blocked: row.get("ai_blocked")?,
     })
 }
 
@@ -433,6 +446,14 @@ pub fn set_device_features(
     conn.execute(
         "UPDATE devices SET features = ?2 WHERE id = ?1",
         params![id, names.join(",")],
+    )?;
+    Ok(())
+}
+
+pub fn set_device_ai_blocked(conn: &Connection, id: &str, blocked: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE devices SET ai_blocked = ?2 WHERE id = ?1",
+        params![id, blocked],
     )?;
     Ok(())
 }
@@ -1093,7 +1114,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, SCHEMA_VERSION);
         record_ai_usage(&conn, "dev-1", 100).unwrap();
         record_ai_usage(&conn, "dev-1", 100).unwrap();
         record_ai_usage(&conn, "dev-1", 95).unwrap();
