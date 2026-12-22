@@ -157,11 +157,19 @@
   type Change = "mkdir" | "rename" | "delete" | "move" | "restore";
   let change = $state<Change | null>(null);
   let changeOpen = $state(false);
+  let deleteHasSnapshots = $state(false);
   let newName = $state("");
   let busy = $state(false);
   let progress = $state("");
   let changeError = $state("");
   function start(next: Change) {
+    deleteHasSnapshots = false;
+    if (next === "delete" && current?.snapshots) {
+      const targetShare = share;
+      void api.snapshots(targetShare).then((list) => {
+        if (share === targetShare) deleteHasSnapshots = list.length > 0;
+      }).catch(() => {});
+    }
     change = next;
     changeError = "";
     newName = next === "rename" ? selected[0] : "";
@@ -464,7 +472,7 @@
     {#if change === "mkdir" || change === "rename"}
       <TextField label={t("files-name")} bind:value={newName} autocomplete="off" />
     {:else if change === "delete"}
-      <p>{current?.snapshots ? t("files-delete-body-snapshots") : t("files-delete-body")}</p>
+      <p>{deleteHasSnapshots ? t("files-delete-body-snapshots") : t("files-delete-body")}</p>
       <ul>{#each selected.slice(0, 8) as n (n)}<li>{n}</li>{/each}{#if selected.length > 8}<li>…</li>{/if}</ul>
     {:else if change === "restore" && snapshot}
       <p>{t("files-restore-body", { when: when(snapshot.createdAt) })}</p>

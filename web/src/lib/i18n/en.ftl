@@ -1408,7 +1408,7 @@ files-delete-title = { $count ->
    *[other] Delete { $count } items?
 }
 files-delete-body = Deleted files are gone for good.
-files-delete-body-snapshots = You can get them back from an earlier version while its snapshot is kept.
+files-delete-body-snapshots = Only files already saved in an earlier snapshot can be brought back.
 files-delete-confirm = Delete
 files-delete-done = { $count ->
     [one] Deleted
