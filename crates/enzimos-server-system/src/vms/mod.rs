@@ -296,12 +296,8 @@ impl Vms {
         (isos, list(&base.join("vbios"), ".rom"))
     }
 
-    /// Share names with their directories.
-    pub fn share_paths(&self) -> Vec<(String, String)> {
+    fn shares(&self) -> Vec<enzimos_server_protocol::Share> {
         crate::storage::shares::list(&self.storage)
-            .into_iter()
-            .map(|s| (s.name, s.path))
-            .collect()
     }
 
     /// Disks the host does not use, which VMs may take over: empty disks
@@ -391,9 +387,11 @@ impl Vms {
                         format!("cannot tell which devices the server needs: {e}"),
                     )
                 })?;
-        let sriov_rules =
-            std::fs::read_to_string(self.root.join(bootopts::SRIOV_UDEV_RULES.trim_start_matches('/')))
-                .unwrap_or_default();
+        let sriov_rules = std::fs::read_to_string(
+            self.root
+                .join(bootopts::SRIOV_UDEV_RULES.trim_start_matches('/')),
+        )
+        .unwrap_or_default();
         let configured_sriov = bootopts::parse_sriov_udev_rules(&sriov_rules);
         host::attach_gpu_sharing(&self.root, &mut devices, &configured_sriov);
         for d in &mut devices {
@@ -419,10 +417,7 @@ impl Vms {
         let uses = self.host_uses()?;
         for want in usb {
             let matcher = enzimos_server_vms::usb::UsbMatcher::from_config(want);
-            let matches: Vec<&UsbDevice> = plugged
-                .iter()
-                .filter(|d| matcher.matches(d))
-                .collect();
+            let matches: Vec<&UsbDevice> = plugged.iter().filter(|d| matcher.matches(d)).collect();
             if matches.len() > 1 {
                 return Err(Refusal(
                     "usb-ambiguous",
@@ -447,10 +442,7 @@ impl Vms {
                 {
                     return Err(Refusal(
                         "device-busy",
-                        format!(
-                            "{} is currently attached to running VM {owner}",
-                            want.name
-                        ),
+                        format!("{} is currently attached to running VM {owner}", want.name),
                     ));
                 }
             }
@@ -471,8 +463,7 @@ impl Vms {
             return Some(format!("it carries the server's network ({iface})"));
         }
         for disk in host::usb_disks(&self.root, &d.port) {
-            let host_disk =
-                uses.system_disks.contains(&disk) || uses.pool_disks.contains(&disk);
+            let host_disk = uses.system_disks.contains(&disk) || uses.pool_disks.contains(&disk);
             if let Some(why) = host_disk
                 .then(|| format!("{disk} is a system or pool disk"))
                 .or_else(|| guard::disk_in_use(&disk))
@@ -491,9 +482,9 @@ impl Vms {
             d.used_by = configs
                 .iter()
                 .filter(|(c, _)| {
-                    c.usb.iter().any(|u| {
-                        enzimos_server_vms::usb::UsbMatcher::from_config(u).matches(d)
-                    })
+                    c.usb
+                        .iter()
+                        .any(|u| enzimos_server_vms::usb::UsbMatcher::from_config(u).matches(d))
                 })
                 .map(|(c, _)| c.name.clone())
                 .collect();
@@ -511,7 +502,11 @@ impl Vms {
             memory: host::memory(&self.root),
             interfaces: host::interfaces(&self.root),
             pools: self.pools(),
-            shares: self.share_paths().into_iter().map(|(n, _)| n).collect(),
+            shares: self
+                .shares()
+                .into_iter()
+                .map(|s| (s.name, s.read_only))
+                .collect(),
             library,
             disks: self.passthrough_disks(&configs),
             others: configs
@@ -549,8 +544,16 @@ impl Vms {
             let mut y = b.vfio.clone();
             x.sort();
             y.sort();
-            let mut sx: Vec<_> = a.sriov_vfs.iter().map(|s| (&s.address, s.num_vfs)).collect();
-            let mut sy: Vec<_> = b.sriov_vfs.iter().map(|s| (&s.address, s.num_vfs)).collect();
+            let mut sx: Vec<_> = a
+                .sriov_vfs
+                .iter()
+                .map(|s| (&s.address, s.num_vfs))
+                .collect();
+            let mut sy: Vec<_> = b
+                .sriov_vfs
+                .iter()
+                .map(|s| (&s.address, s.num_vfs))
+                .collect();
             sx.sort();
             sy.sort();
             x == y
@@ -606,7 +609,7 @@ impl Vms {
             disks: self.passthrough_disks(&configs),
             graphics,
             pools: self.pools().into_iter().map(|(n, _)| n).collect(),
-            shares: self.share_paths().into_iter().map(|(n, _)| n).collect(),
+            shares: self.shares().into_iter().map(|s| s.name).collect(),
             pci,
             boot,
         }
@@ -623,7 +626,14 @@ impl Vms {
 
     /// Writes the libvirt domain for `config`.
     pub fn define(&self, config: &VmConfig, paths: &VmPaths) -> Result<(), Refusal> {
-        let shares = self.share_paths();
+        let shares = self.shares();
+        let mut config = config.clone();
+        // A share may have become read-only since it was added to the VM.
+        for folder in &mut config.shared_folders {
+            folder.read_only |= shares.iter().any(|s| s.name == folder.share && s.read_only);
+        }
+        let config = &config;
+        let shares: Vec<_> = shares.into_iter().map(|s| (s.name, s.path)).collect();
         let needs_egl = config.graphics.accel3d || config.mdev.iter().any(|m| m.display);
         let auto_render_node = if needs_egl && config.graphics.render_node.is_empty() {
             let pci = host::pci_devices(

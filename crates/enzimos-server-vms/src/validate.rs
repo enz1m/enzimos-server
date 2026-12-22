@@ -30,7 +30,8 @@ pub struct HostView {
     pub memory: Memory,
     pub interfaces: Vec<HostInterface>,
     pub pools: Vec<(String, PoolKind)>,
-    pub shares: Vec<String>,
+    /// Share names, and whether each is read-only.
+    pub shares: Vec<(String, bool)>,
     pub library: Vec<String>,
     pub disks: Vec<PassthroughDisk>,
     /// Every other VM.
@@ -418,10 +419,19 @@ pub fn check(c: &VmConfig, host: &HostView) -> Result<Vec<String>, Problem> {
     }
     let mut tags = BTreeSet::new();
     for folder in &c.shared_folders {
-        if !host.shares.contains(&folder.share) {
+        let Some((_, read_only)) = host.shares.iter().find(|(n, _)| *n == folder.share) else {
             return Err(problem(
                 "share-not-found",
                 format!("there is no share {}", folder.share),
+            ));
+        };
+        if *read_only && !folder.read_only {
+            return Err(problem(
+                "read-only",
+                format!(
+                    "{} is read-only; add it to the VM as read-only",
+                    folder.share
+                ),
             ));
         }
         if !valid_tag(&folder.tag) || !tags.insert(folder.tag.as_str()) {
@@ -511,7 +521,7 @@ mod tests {
                 ("tank".into(), PoolKind::Zfs),
                 ("fast".into(), PoolKind::Btrfs),
             ],
-            shares: vec!["media".into()],
+            shares: vec![("media".into(), false), ("archive".into(), true)],
             library: vec!["debian.iso".into()],
             disks: vec![PassthroughDisk {
                 disk_id: "wwn-0x5".into(),
@@ -763,6 +773,10 @@ mod tests {
         assert!(check(&c, &host()).is_ok());
         c.shared_folders[0].share = "nope".into();
         assert_eq!(code(&c, &host()), "share-not-found");
+        c.shared_folders[0].share = "archive".into();
+        assert!(check(&c, &host()).is_ok());
+        c.shared_folders[0].read_only = false;
+        assert_eq!(code(&c, &host()), "read-only");
         let mut c = linux();
         c.template = true;
         c.autostart.enabled = true;
