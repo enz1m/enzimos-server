@@ -222,6 +222,9 @@ export function sourceRefusal(kind: string, pool: Pool, guid: string) {
   return "";
 }
 export const eligible = (d: StorageDisk) => d.role.kind === "empty" && !!d.byId && !d.identityShared;
+/** The ID, unless it only repeats the serial number shown beside it. */
+export const distinctId = (d: { id: string; serial: string }) =>
+  d.id === d.serial || d.id === `serial-${d.serial}` ? "" : d.id;
 export const stable = (d: StorageDisk) => [
   d.disk.id,
   d.byId,

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, resolved, writable, renewalMessage } from "../src/lib/storage/smart.ts";
+import { distinctId, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, resolved, writable, renewalMessage } from "../src/lib/storage/smart.ts";
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
   disk: { id, byId: "/dev/disk/by-id/" + id, serial: "duplicate", sizeBytes: 2 ** 40, model: "Disk" },
@@ -51,6 +51,12 @@ test("exclude returning and ambiguous disks but keep unrelated identities", () =
   assert.deepEqual(protect(disks, { ...data, pools: [] }).map(eligible), [true, true, false]);
   assert.ok(protect(disks, null).every((d) => !eligible(d)));
   assert.ok(!eligible({ ...disks[0], identityShared: true }));
+});
+test("hide an ID that only repeats the serial", () => {
+  assert.equal(distinctId({ id: "serial-ABC", serial: "ABC" }), "");
+  assert.equal(distinctId({ id: "ABC", serial: "ABC" }), "");
+  assert.equal(distinctId({ id: "wwn-0x5000", serial: "ABC" }), "wwn-0x5000");
+  assert.equal(distinctId({ id: "serial-ABC", serial: "" }), "serial-ABC");
 });
 test("distinct IDs despite duplicate serials, spare included, no missing erase entry", () => {
   const request = { name: "archive", preset: "safe", bytes: 2 ** 30, disks: ["a", "b", "c"] };

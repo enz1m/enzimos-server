@@ -15,6 +15,7 @@
     actionLabel,
     allMembersCurrent,
     affected,
+    distinctId,
     eligible,
     ensure,
     labels,
@@ -33,6 +34,7 @@
     type Review,
     type Revision,
   } from "./smart";
+  import { transportName } from "./roles";
 
   let {
     draft,
@@ -566,9 +568,17 @@
                 />{/if}
               <span>
                 <strong>
-                  {[entry.disk.model || "Model unavailable", bytes(entry.disk.sizeBytes), entry.disk.transport].filter(Boolean).join(" · ")}
-                </strong>{entry.disk.serial || (kind === "add" ? "Serial required to add this disk" : "No serial")} · {entry.disk
-                  .id}
+                  {[
+                    entry.disk.model || "Model unavailable",
+                    bytes(entry.disk.sizeBytes),
+                    t(entry.disk.rotational ? "disk-kind-hdd" : "disk-kind-ssd"),
+                    transportName(entry.disk.transport),
+                  ].filter(Boolean).join(" · ")}
+                </strong>{[
+                  entry.disk.name,
+                  entry.disk.serial || (kind === "add" ? "Serial required to add this disk" : "No serial"),
+                  distinctId(entry.disk),
+                ].filter(Boolean).join(" · ")}
               </span>
             </label>
           {:else}<p>No eligible empty disks. Check disk ownership and contents on Disks.</p>{/each}
@@ -701,7 +711,7 @@
                   typed = "";
                 }}
               /><span>
-                {m.disk.model} · {bytes(m.disk.sizeBytes)} · {m.disk.serial || "Serial required for replacement"} · {m.disk.id}
+                {m.disk.model} · {bytes(m.disk.sizeBytes)} · {m.disk.serial || "Serial required for replacement"}{distinctId(m.disk) ? " · " + distinctId(m.disk) : ""}
                 {sourceReason(m.records_guid)}
               </span>
             </label>
@@ -711,8 +721,7 @@
           <fieldset>
             <legend>Replacement spare</legend>
             {#each spare as m}<label class="choice">
-                <input type="radio" bind:group={target} value={m.records_guid} />{m.disk.model} · {bytes(m.disk.sizeBytes)} · {m
-                  .disk.serial} · {m.disk.id}
+                <input type="radio" bind:group={target} value={m.records_guid} />{[m.disk.model, bytes(m.disk.sizeBytes), m.disk.serial, distinctId(m.disk)].filter(Boolean).join(" · ")}
               </label>
             {:else}<p>Add an unused disk first. A spare does not grow the level.</p>{/each}
           </fieldset>
