@@ -485,15 +485,36 @@ pub fn router(state: AppState) -> Router {
     let proxy_state = state.clone();
     let mut app = Router::new().nest(API_PREFIX, api).with_state(state);
     if let Some(dir) = ui_dir {
-        // Client-side routes resolve to index.html; real assets are served as files.
-        // A missing hashed URL can also resolve to the SPA. Mark the fallback
-        // itself so it never inherits an immutable policy from the request.
+        // Real files are served directly; only page addresses fall back to the
+        // app shell so missing API or asset paths return 404.
         let index = SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-cache"),
         )
         .layer(ServeFile::new(dir.join("index.html")));
-        let files = ServeDir::new(&dir).precompressed_gzip().fallback(index);
+        let not_found = tower::service_fn(move |request: axum::extract::Request| {
+            let index = index.clone();
+            let serve_shell = matches!(
+                *request.method(),
+                axum::http::Method::GET | axum::http::Method::HEAD
+            ) && is_page_route(request.uri().path());
+            async move {
+                if serve_shell {
+                    let response = index.oneshot(request).await?;
+                    Ok::<_, std::convert::Infallible>(response.into_response())
+                } else {
+                    Ok((
+                        StatusCode::NOT_FOUND,
+                        [(header::CACHE_CONTROL, "no-cache")],
+                        "Not found",
+                    )
+                        .into_response())
+                }
+            }
+        });
+        let files = ServeDir::new(&dir)
+            .precompressed_gzip()
+            .fallback(not_found);
         let vary = SetResponseHeaderLayer::appending(
             header::VARY,
             HeaderValue::from_static("Accept-Encoding"),
@@ -540,6 +561,19 @@ pub fn router(state: AppState) -> Router {
         proxy_state,
         app_names::route,
     ))
+}
+
+fn is_page_route(path: &str) -> bool {
+    if path == "/assets"
+        || path.starts_with("/assets/")
+        || path == "/api"
+        || path.starts_with("/api/")
+    {
+        return false;
+    }
+    let trimmed = path.trim_end_matches('/');
+    let last = trimmed.rsplit('/').next().unwrap_or_default();
+    !last.contains('.')
 }
 
 // Vite emits /assets/<name>-<eight URL-safe hash characters>.<extension>.
@@ -694,7 +728,6 @@ mod tests {
             ("/", "no-cache"),
             ("/index.html", "no-cache"),
             ("/storage/pools", "no-cache"),
-            ("/assets/missing-12345678.js", "no-cache"),
             ("/assets/plain.js", "no-cache"),
             ("/assets/doc-12345678.html", "no-cache"),
             ("/app-12345678.js", "no-cache"),
@@ -719,8 +752,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("index.html"), "<!DOCTYPE html>ui").unwrap();
         let app = router(AppState::for_tests(Some(dir.path().into())).0);
-        let (status, body) = get_path(app, "/storage/pools").await;
+        let (status, body) = get_path(app.clone(), "/pools").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, b"<!DOCTYPE html>ui");
+        let (status, _) = get_path(app.clone(), "/assets/missing-12345678.js").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = get_path(app.clone(), "/missing.png").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = get_path(app, "/api/v1/does-not-exist").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }

@@ -86,9 +86,16 @@
     }
   }
 
+  $effect(() => {
+    selectedName = open ?? null;
+    if (open) {
+      rightView = "vm";
+      mobileDetail = true;
+    }
+  });
+
   onMount(() => {
     refresh();
-    if (initial.open) onnavigate?.("vms");
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") {
         source
@@ -127,6 +134,7 @@
     rightView = "vm";
     activeTab = "overview";
     mobileDetail = true;
+    onnavigate?.(`vm:${name}`);
   }
 
   function openLibrary() {
@@ -145,6 +153,7 @@
     event.preventDefault();
     selectedName = visibleVms[next].name;
     rightView = "vm";
+    onnavigate?.(`vm:${visibleVms[next].name}`);
     const list = (event.currentTarget as HTMLElement).parentElement;
     (list?.children[next] as HTMLElement | undefined)?.focus();
   }

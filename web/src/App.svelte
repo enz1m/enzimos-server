@@ -1,7 +1,7 @@
 <script lang="ts">
   import { clearTransientToasts } from "./lib/ui/toast.svelte";
   import LoadError from "./lib/LoadError.svelte";
-  import { pages, preload } from "./pages/routes";
+  import { pages, parseLocation, preload, routePath } from "./pages/routes";
   import { onMount } from "svelte";
   import { ApiFailure, api, setCsrfToken } from "./lib/api/client";
   import type { Session } from "./lib/api/generated/Session";
@@ -19,29 +19,34 @@
   let view = $state<View>({ kind: "loading" });
   let session = $state<Session | null>(null);
   let server = $state("");
-  function isUnknownPath(): boolean {
-    if (typeof location === "undefined") return false;
-    const p = location.pathname;
-    return p !== "/" && p !== "/index.html";
-  }
-  let page = $state(
-    isUnknownPath()
-      ? "not-found"
-      : typeof location !== "undefined" && location.hash.startsWith("#settings")
-        ? "settings"
-        : "overview",
-  );
+  const initialRoute =
+    typeof location === "undefined"
+      ? { page: "overview", poolTab: "pools" }
+      : parseLocation(location.pathname, location.hash);
+  let page = $state(initialRoute.page);
   let fileTarget = $state<{share:string;snapshot:import("./lib/api/client").FileSnapshot}>();
   $effect(()=>{const _p = page; clearTransientToasts(); if(_p!=="files") fileTarget=undefined;});
-  let poolTab = $state("pools");
+  let poolTab = $state(initialRoute.poolTab);
+  $effect(() => {
+    if (view.kind !== "app" || page !== "pools" || typeof history === "undefined" || typeof location === "undefined") return;
+    const target = routePath("pools", poolTab);
+    if (location.pathname !== target) {
+      history.pushState({ page: "pools", poolTab }, "", target);
+    }
+  });
   let appsReset = $state(0);
   // Links between pages; "disks" is the pools page's disks, "backups" opens the unified backups page.
-  function go(next: string) {
-    if (isUnknownPath() && typeof history !== "undefined") {
-      history.replaceState(null, "", "/");
+  function go(next: string, push = true) {
+    const nextPoolTab = next === "disks" ? "disks" : "pools";
+    const nextPage = next === "disks" ? "pools" : next === "backups" ? "snapshots" : next;
+    poolTab = nextPoolTab;
+    page = nextPage;
+    if (push && typeof history !== "undefined" && typeof location !== "undefined" && nextPage !== "not-found") {
+      const target = routePath(nextPage, nextPoolTab);
+      if (location.pathname !== target || location.hash) {
+        history.pushState({ page: nextPage, poolTab: nextPoolTab }, "", target);
+      }
     }
-    poolTab = next === "disks" ? "disks" : "pools";
-    page = next === "disks" ? "pools" : next === "backups" ? "snapshots" : next;
   }
   let stats = $state<SystemStats | null>(null);
   let cpuHistory = $state<number[]>([]);
@@ -72,13 +77,17 @@
 
   onMount(() => {
     start();
-    const onHash = () => {
-      if (location.hash.startsWith("#settings")) page = "settings";
+    const syncFromUrl = () => {
+      const next = parseLocation(location.pathname, location.hash);
+      page = next.page;
+      poolTab = next.poolTab;
     };
-    window.addEventListener("hashchange", onHash);
+    window.addEventListener("popstate", syncFromUrl);
+    window.addEventListener("hashchange", syncFromUrl);
     return () => {
       events?.close();
-      window.removeEventListener("hashchange", onHash);
+      window.removeEventListener("popstate", syncFromUrl);
+      window.removeEventListener("hashchange", syncFromUrl);
     };
   });
 
@@ -185,6 +194,11 @@
     } finally {
       session = null;
       setCsrfToken("");
+      page = "overview";
+      poolTab = "pools";
+      if (typeof history !== "undefined" && typeof location !== "undefined" && location.pathname !== "/") {
+        history.replaceState(null, "", "/");
+      }
       view = { kind: "login" };
     }
   }
@@ -218,7 +232,7 @@
   <p class="center" role="status">{t("loading")}</p>
 {:else if view.kind === "app" && session}
   <AppShell route={page} flush={page === "shares" || (page === "users" && admin) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications"}>
-    {#snippet sidebar()}<Sidebar {preload} title={server || t("app-name")} {groups} bind:selected={page} onselect={(id) => { if (id === "apps") appsReset += 1; }} />{/snippet}
+    {#snippet sidebar()}<Sidebar {preload} title={server || t("app-name")} {groups} selected={page} onselect={(id) => { if (id === "apps") appsReset += 1; go(id); }} />{/snippet}
     {#snippet trailing()}
       <NotificationBell onnavigate={go} refreshSignal={notifRefresh} onchanged={() => notifRefresh++} />
       <span class="account">{session?.account.name}</span>
@@ -311,6 +325,12 @@
       {/await}
     {:else if admin}
       <Workspace appsReset={appsReset} browse={(share,snapshot)=>{fileTarget={share,snapshot};go("files")}} {page} account={session.account} {server} {stats} onnavigate={go} onaccount={refreshSession} bind:poolTab />
+    {:else}
+      <section class="not-found">
+        <h1>{t("not-found-title")}</h1>
+        <p>{t("not-found-description")}</p>
+        <Button variant="primary" onclick={() => go("overview")}>{t("not-found-action")}</Button>
+      </section>
     {/if}
   </AppShell>
 {/if}

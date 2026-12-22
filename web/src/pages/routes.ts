@@ -20,6 +20,58 @@ export const pages = {
   snapshots: () => import("./Backups.svelte"),
 };
 
+const KNOWN_PAGES = new Set([
+  "overview",
+  "notifications",
+  "apps",
+  "app-store",
+  "local-ai",
+  "files",
+  "devices",
+  "pools",
+  "shares",
+  "snapshots",
+  "import",
+  "vms",
+  "network",
+  "automation",
+  "servers",
+  "users",
+  "system-devices",
+  "settings",
+]);
+
+export function parseLocation(pathname: string, hash = ""): { page: string; poolTab: string } {
+  const clean = pathname.replace(/\/+$/, "") || "/";
+  if (clean === "/" || clean === "/index.html") {
+    return { page: hash.startsWith("#settings") ? "settings" : "overview", poolTab: "pools" };
+  }
+  if (clean === "/disks") return { page: "pools", poolTab: "disks" };
+  if (clean === "/backups" || clean === "/snapshots") return { page: "snapshots", poolTab: "pools" };
+  if (clean.startsWith("/vms/")) {
+    const rest = clean.slice(5);
+    if (rest && !rest.includes("/")) {
+      try {
+        return { page: `vm:${decodeURIComponent(rest)}`, poolTab: "pools" };
+      } catch {
+        return { page: "not-found", poolTab: "pools" };
+      }
+    }
+    return { page: "not-found", poolTab: "pools" };
+  }
+  const slug = clean.slice(1);
+  if (KNOWN_PAGES.has(slug)) return { page: slug, poolTab: "pools" };
+  return { page: "not-found", poolTab: "pools" };
+}
+
+export function routePath(page: string, poolTab = "pools"): string {
+  if (page === "overview") return "/";
+  if (page === "pools") return poolTab === "disks" ? "/disks" : "/pools";
+  if (page === "snapshots" || page === "backups") return "/backups";
+  if (page.startsWith("vm:")) return `/vms/${encodeURIComponent(page.slice(3))}`;
+  return `/${page}`;
+}
+
 export function preload(page: string) {
   const key = page.startsWith("vm:") ? "vms"
     : page === "app-store" ? "apps"
