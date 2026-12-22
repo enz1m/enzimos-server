@@ -22,6 +22,14 @@ for(const raw of [
   "services: {app: {image: a, environment: [__proto__=x]}}",
   "services: {app: {image: a, ports: [{target: 80, mode: host}]}}",
 ]) assert.throws(()=>convert(raw));
+// Every line that can't be used is reported with its place.
+assert.throws(
+  () => convert("services: {app: {image: a, cap_add: [NET_ADMIN], env_file: .env}}"),
+  (e) => {
+    assert.deepEqual(e.remarks.map((r) => [r.service, r.field, r.code]), [["app", "cap_add", "line"], ["app", "env_file", "env-file"]]);
+    return true;
+  },
+);
 assert.equal(Object.getPrototypeOf(run.stack.services), Object.prototype);
 
 // Relative folder conversion: shared sources must become explicit share selections, never split.
@@ -36,7 +44,7 @@ assert.equal(shared.stack.services.web.mounts[0].kind, "share");
 assert.equal(shared.stack.services.web.mounts[0].source, "");
 assert.equal(shared.stack.services.worker.mounts[0].kind, "share");
 assert.equal(shared.stack.services.worker.mounts[0].source, "");
-assert.ok(shared.notes.some(n => n.includes("Share")));
+assert.ok(shared.notes.some(n => n.code === "folder-shared"));
 
 // Relative folder conversion: reordering must never swap destinations.
 const first = convert(`services:
@@ -75,7 +83,7 @@ const replaced = parse(`services:
     volumes: ["./data:/data", "./config:/config"]`, "Example", "tank", 42, priorStack);
 assert.equal(replaced.stack.dataGib, 42);
 assert.deepEqual(replaced.stack.services.app.mounts.map(m => m.source), ["", ""]);
-assert.ok(replaced.notes.some(n => n.includes("app-1 → /config") && n.includes("app-2 → /data")));
+assert.ok(replaced.notes.some(n => n.code === "earlier-folders" && n.args.folders === "app-1 → /config, app-2 → /data"));
 
 // Distinct relative sources with colliding slugs require explicit names.
 const colliding = convert(`services:
@@ -104,7 +112,7 @@ const workerUploads = parse(`services:
     image: busybox:1.37
     volumes: ["./uploads:/work"]`, "Example", "tank", 10, webUploads.stack);
 assert.equal(workerUploads.stack.services.worker.mounts[0].source, "");
-assert.ok(workerUploads.notes.some(n => n.includes("uploads") && n.includes("web") && n.includes("/uploads")));
+assert.ok(workerUploads.notes.some(n => n.code === "folder-taken" && n.args.name === "uploads" && n.args.owner === "web" && n.args.path === "/uploads"));
 
 // Cross-revision ambiguous slug: ./a/b -> ./a-b (and ./a-b -> ./a/b) must require explicit confirmation naming previous owner.
 const slashPrior = convert(`services:
@@ -117,7 +125,7 @@ const dashReplace = parse(`services:
     image: busybox:1.37
     volumes: ["./a-b:/data"]`, "Example", "tank", 10, slashPrior.stack);
 assert.equal(dashReplace.stack.services.app.mounts[0].source, "");
-assert.ok(dashReplace.notes.some(n => n.includes("a-b") && n.includes("app") && n.includes("/data")));
+assert.ok(dashReplace.notes.some(n => n.code === "folder-taken" && n.args.name === "a-b" && n.args.owner === "app" && n.args.path === "/data"));
 
 const slashReplace = parse(`services:
   app:
@@ -132,7 +140,7 @@ const slashReplace = parse(`services:
   },
 });
 assert.equal(slashReplace.stack.services.app.mounts[0].source, "");
-assert.ok(slashReplace.notes.some(n => n.includes("a-b") && n.includes("app") && n.includes("/data")));
+assert.ok(slashReplace.notes.some(n => n.code === "folder-taken" && n.args.name === "a-b" && n.args.owner === "app" && n.args.path === "/data"));
 
 // Explicit empty command/entrypoint must remain empty, while bare docker run inherits image defaults.
 const bare = convert("docker run busybox:1.37");

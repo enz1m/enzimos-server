@@ -41,7 +41,7 @@ try {
     revision: "rev-2",
     desired: true,
     previousDefinition: true,
-    status: "running",
+    state: { code: "running" },
     plan: {
       id: "c123",
       full: false,
@@ -72,7 +72,7 @@ try {
             environment: {},
             secrets: [],
             mounts: [],
-            ports: [],
+            ports: [{ hostIp: "0.0.0.0", published: 8080, target: 80, protocol: "tcp" }],
             devices: [],
             dependsOn: [],
             privileged: false,
@@ -93,6 +93,7 @@ try {
     window: win,
     document: win.document,
     navigator: win.navigator,
+    location: win.location,
     HTMLElement: win.HTMLElement,
     HTMLInputElement: win.HTMLInputElement,
     HTMLTextAreaElement: win.HTMLTextAreaElement,
@@ -156,7 +157,7 @@ try {
         };
       }
       const list = String(_url).endsWith("/apps/usage") ? [] : {
-        apps: [sampleApp],
+        apps: [sampleApp, { ...sampleApp, id: "c124", previousDefinition: false, state: { code: "stopped" } }],
         pools: ["tank"],
         shares: ["media"],
         enabled: true,
@@ -204,6 +205,10 @@ try {
     el.dispatchEvent(new win.Event("change", { bubbles: true }));
     flushSync();
   };
+
+  // A running app opens. A stopped one says why it can't.
+  const openLinks = () => [...target.querySelectorAll(".open-link")].map((e) => [e.tagName, e.title]);
+  assert.deepEqual(openLinks(), [["A", ""], ["SPAN", "The app isn't running."]]);
 
   // Import the example via the UI with a custom data quota.
   button("Paste from README").click();

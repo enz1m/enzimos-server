@@ -5,7 +5,7 @@
   import { onMount } from "svelte";
   import { api } from "../../lib/api/client";
   import { Button, Badge, Section } from "../../lib/ui";
-  import { parse, service, full, type Stack } from "./import";
+  import { parse, service, full, ImportError, type Remark, type Stack } from "./import";
   let { homes = [], recovered, onconsume }: {
     homes?: Home[];
     recovered?: { stack: Stack; secrets: Record<string,Record<string,string>> };
@@ -13,7 +13,8 @@
   } = $props();
   type Image={registry:string;repository:string;reference:string;config:string;manifest:string;index:string;entrypoint:string[];command:string[];health:boolean};
   type Plan={id:string;stack:Stack;images:Record<string,Image>;users:Record<string,number>;full:boolean;secret_versions:Record<string,Record<string,string>>};
-  type RecordView={id:string;revision:string;plan:Plan;desired:boolean;previousDefinition:boolean;status:string;snapshot?:string};
+  type AppState={code:string;service?:string;exit?:number|null;detail?:string};
+  type RecordView={id:string;revision:string;plan:Plan;desired:boolean;previousDefinition:boolean;state:AppState;snapshot?:string};
   type Inventory={apps:RecordView[];pools:string[];shares:string[];enabled:boolean};
   type Review={ticket:string;revision:string;plan:Plan;previous?:Plan};
   const empty=():Stack=>({version:1,name:"",pool:"",dataGib:10,registries:[],services:{web:service("")}});
@@ -69,10 +70,25 @@
   function convert(){
     try{
       const converted=parse(raw,draft.name,draft.pool,draft.dataGib,existing?.plan.stack);
-      draft=converted.stack;notes=[...(converted.restarts?[t("ui-custom-apps-restarts-by-itself")]:[]),...converted.notes];
+      draft=converted.stack;notes=[...(converted.restarts?[t("ui-custom-apps-restarts-by-itself")]:[]),...converted.notes.map(remarkText)];
       secrets=Object.fromEntries(Object.keys(draft.services).map(k=>[k,{}]));
       raw=error="";mode="form";
-    }catch(e){error=(e as Error).message;}
+    }catch(e){
+      if(!(e instanceof ImportError))throw e;
+      error=e.remarks.map(remarkText).join("\n");
+    }
+  }
+  function remarkText({code,service,field,args}:Remark){
+    const where=[service,field].filter(Boolean).join(" · ");
+    return (where?where+": ":"")+t("ui-custom-import-"+code,args);
+  }
+  function stateText({state,plan}:RecordView){
+    const text=t("ui-custom-state-"+state.code)+(state.detail?" · "+state.detail:"")+(state.exit!=null?" · "+t("ui-custom-state-exit",{code:String(state.exit)}):"");
+    return state.service&&Object.keys(plan.stack.services).length>1?state.service+": "+text:text;
+  }
+  function closed({code}:AppState){
+    if(code==="running")return "";
+    return code==="starting"||code==="downloading"?t("ui-custom-state-open-starting"):t("ui-custom-state-open-stopped");
   }
   async function inspect(item?:RecordView,prior=false){
     reverting=prior;
@@ -127,8 +143,8 @@
   {#each inventory.apps as item (item.id)}
     <Section title={item.plan.stack.name}>
       <div class="card">
-        <div class="line"><Badge>{t("ui-custom-apps-custom-supplied-by-you")}</Badge><Badge tone={item.plan.full?"warning":"neutral"}>{item.plan.full?t("ui-automation-full-access-root"):t("ui-custom-apps-standard")}</Badge><span>{item.status}</span></div>
-        <ContainerTools id={item.id} stack={item.plan.stack} running={item.status === "running"}/>
+        <div class="line"><Badge>{t("ui-custom-apps-custom-supplied-by-you")}</Badge><Badge tone={item.plan.full?"warning":"neutral"}>{item.plan.full?t("ui-automation-full-access-root"):t("ui-custom-apps-standard")}</Badge><span>{stateText(item)}</span></div>
+        <ContainerTools id={item.id} stack={item.plan.stack} closed={closed(item.state)}/>
         {#each Object.entries(item.plan.images) as [key,image]}
           <details><summary>{key} · {image.registry}/{image.repository}</summary><code>{image.manifest}</code></details>
         {/each}

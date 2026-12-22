@@ -7,7 +7,8 @@
   import { usage, totals } from "./usage";
   import type { Stack } from "./import";
 
-  let { id, stack, running = true }: { id: string; stack?: Stack; running?: boolean } = $props();
+  // `closed` says why the app can't be opened now.
+  let { id, stack, closed = "" }: { id: string; stack?: Stack; closed?: string } = $props();
   let selected = $state<Sample>();
   let challenge = $state("");
   let code = $state("");
@@ -64,11 +65,13 @@
   {#if stack}
     <Button onclick={() => show()}>{t("apps-logs")}</Button>
     {#each links(stack) as link}
-      {#if running}
-        <a class="open-link" href={link.url} target="_blank" rel="noopener noreferrer">{t("apps-open")} · {link.service} ({link.port})</a>
+      {#if closed}
+        <span class="open-link disabled" role="link" aria-disabled="true" title={closed}>{t("apps-open")} · {link.service} ({link.port})</span>
       {:else}
-        <span class="open-link disabled" aria-disabled="true">{t("apps-open")} · {link.service} ({link.port})</span>
+        <a class="open-link" href={link.url} target="_blank" rel="noopener noreferrer">{t("apps-open")} · {link.service} ({link.port})</a>
       {/if}
+    {:else}
+      <span class="open-link disabled" role="link" aria-disabled="true" title={t("ui-custom-state-no-page")}>{t("apps-open")}</span>
     {/each}
   {/if}
   {#each $usage.filter((r) => r.app === id) as row (row.container)}
@@ -114,6 +117,6 @@
     overflow: auto;
   }
   .open-link { color: var(--enz-accent); text-decoration: none; font-weight: var(--enz-weight-medium); }
-  .open-link:hover { text-decoration: underline; }
-  .open-link.disabled { color: var(--enz-text-muted); opacity: 0.6; cursor: not-allowed; pointer-events: none; }
+  a.open-link:hover { text-decoration: underline; }
+  .open-link.disabled { color: var(--enz-text-muted); opacity: 0.6; cursor: not-allowed; }
 </style>

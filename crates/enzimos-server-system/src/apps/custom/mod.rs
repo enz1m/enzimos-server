@@ -3,6 +3,7 @@
 mod lan;
 mod registry;
 mod runtime;
+mod status;
 mod storage;
 use crate::automation::{
     authority::{DIR, Guard},
@@ -498,13 +499,13 @@ pub fn request(actor: &str, session: &str, raw: &str) -> Result<Value> {
                 .map_err(|_| "Storage unavailable")?;
             let apps: Vec<_> = db.apps.values().map(|r| {
                 let name = &r.plan.stack.pool;
-                let status = if crate::storage::smart_pools::workloads::is_alias(name)
+                let state = if crate::storage::smart_pools::workloads::is_alias(name)
                     && !storage.pools.iter().any(|p| p.name == *name) {
-                    "Smart storage paused · Check the home before restarting"
+                    json!({"code":"paused"})
                 } else {
-                    &r.status
+                    status::state(&r.status, r.cleanup_pending)
                 };
-                json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"status":status,"desired":r.desired,"snapshot":r.snapshot,"previousDefinition":r.prior.is_some()})
+                json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"state":state,"desired":r.desired,"snapshot":r.snapshot,"previousDefinition":r.prior.is_some()})
             }).collect();
             Ok(
                 json!({"apps":apps,"enabled":lock()?.state.enabled(),"pools":storage.pools.iter().filter(|p|p.kind!=enzimos_server_protocol::PoolKind::Array).map(|p|&p.name).collect::<Vec<_>>(),"shares":storage.shares.iter().map(|s|&s.name).collect::<Vec<_>>() }),

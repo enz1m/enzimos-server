@@ -18,6 +18,13 @@ export function service(image:string):Service{
 export function full(s:Service){
   return s.privileged||s.hostNetwork||s.hostPid||s.hostIpc||s.rootUser||s.devices.length>0||s.mounts.some(m=>m.kind==="host");
 }
+/** One thing to tell about the pasted text: `ui-custom-import-<code>` with these arguments. */
+export type Remark = {code:string; service?:string; field?:string; args?:Record<string,string>};
+export class ImportError extends Error{
+  readonly remarks:Remark[];
+  constructor(remarks:Remark[]){super(remarks.map(r=>r.code).join(", "));this.remarks=remarks;}
+}
+const refuse=(code:string,args?:Record<string,string>)=>new ImportError([{code,args}]);
 type Fields=Record<string,unknown>;
 function map(v:unknown):v is Fields{return !!v&&typeof v==="object"&&!Array.isArray(v);}
 function tokens(raw:string){
@@ -29,10 +36,10 @@ function tokens(raw:string){
       else text+=ch;
     }else if(ch==="'"||ch==='"'){quote=ch;started=true;}
     else if(/\s/.test(ch)){if(started)out.push(text);started=false;text="";}
-    else if(";|&<>$()\u0060\\".includes(ch)) throw Error("Remove shell operators or expansions. Enter literal values instead.");
+    else if(";|&<>$()\u0060\\".includes(ch)) throw refuse("shell");
     else {text+=ch;started=true;}
   }
-  if(quote)throw Error("Close the quoted argument.");
+  if(quote)throw refuse("quote");
   if(started)out.push(text);
   return out;
 }
@@ -53,7 +60,7 @@ function docker(raw:string):Fields{
     if(["--network","--pid","--ipc","--restart","--user","-u"].includes(option)){
       app[option==="--network"?"network_mode":option==="-u"?"user":option.slice(2)]=value();continue;
     }
-    throw Error(option+" is unsupported. Remove it and use the explicit service fields.");
+    throw refuse("option",{name:option});
   }
   app.image=args.shift();
   if(args.length)app.command=args;
@@ -61,31 +68,31 @@ function docker(raw:string):Fields{
 }
 function compose(raw:string):Fields{
   const doc=parseDocument(raw,{schema:"core",uniqueKeys:true,strict:true,prettyErrors:false});
-  if(doc.errors.length||doc.warnings.length)throw Error("Check YAML syntax, duplicate keys and unsupported tags.");
+  if(doc.errors.length||doc.warnings.length)throw refuse("yaml");
   visit(doc,(_,node,path)=>{
-    if(path.length>24||isAlias(node)||node&&typeof node==="object"&&("tag" in node&&node.tag||"anchor" in node&&node.anchor))throw Error("Remove tags, anchors, aliases and deep nesting.");
-    if(isMap(node)&&node.items.some(p=>String(p.key)==="<<"))throw Error("YAML merges are not supported.");
-    if(isSeq(node)&&node.items.length>128)throw Error("Use at most 128 entries per list.");
+    if(path.length>24||isAlias(node)||node&&typeof node==="object"&&("tag" in node&&node.tag||"anchor" in node&&node.anchor))throw refuse("yaml-tags");
+    if(isMap(node)&&node.items.some(p=>String(p.key)==="<<"))throw refuse("yaml-tags");
+    if(isSeq(node)&&node.items.length>128)throw refuse("list-long");
   });
   const result=doc.toJS({maxAliasCount:0});
-  if(!map(result))throw Error("Paste one Compose document.");
+  if(!map(result))throw refuse("no-services");
   return result;
 }
 function port(v:unknown):Port{
   if(typeof v==="string"){
     const [main,proto,...tail]=v.split("/");
     const parts=main.split(":");
-    if(tail.length||![2,3].includes(parts.length))throw Error("Specify a published port and container port.");
+    if(tail.length||![2,3].includes(parts.length))throw refuse("port");
     v={target:parts.pop(),published:parts.pop(),host_ip:parts.pop(),protocol:proto};
   }
-  if(!map(v)||Object.keys(v).some(k=>!["target","published","protocol","host_ip"].includes(k)))throw Error("Use target, published, protocol and host_ip only.");
+  if(!map(v)||Object.keys(v).some(k=>!["target","published","protocol","host_ip"].includes(k)))throw refuse("port");
   const {published,target,protocol="tcp",host_ip="0.0.0.0"}=v;
-  if(!/^\d+$/.test(String(published))||!/^\d+$/.test(String(target))||typeof host_ip!=="string"||(protocol!=="tcp"&&protocol!=="udp"))throw Error("Use one numeric port per TCP or UDP mapping.");
+  if(!/^\d+$/.test(String(published))||!/^\d+$/.test(String(target))||typeof host_ip!=="string"||(protocol!=="tcp"&&protocol!=="udp"))throw refuse("port");
   return {published:Number(published),target:Number(target),protocol,hostIp:host_ip};
 }
 function normalizeRelative(source:string){
   const parts=source.split("/").filter(p=>p&&p!==".");
-  if(parts.some(p=>p===".."))throw Error("Use an explicit folder name without parent traversal.");
+  if(parts.some(p=>p===".."))throw refuse("folder-parent");
   return parts.join("/");
 }
 function folderSlug(rel:string){
@@ -98,18 +105,18 @@ function volumeSource(item:unknown):string|null{
   return null;
 }
 export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:Stack){
-  if(new TextEncoder().encode(raw).length>131072)throw Error("Limit imports to 128 KiB.");
-  const notes:string[]=[],errors:string[]=[];
+  if(new TextEncoder().encode(raw).length>131072)throw refuse("too-long");
+  const notes:Remark[]=[],errors:Remark[]=[];
   let restarts=false;
   const data=/^docker\s+run\s/.test(raw.trim())?docker(raw.trim()):compose(raw);
   const services = new Map<string, Service>();
   const stack:Stack={version:1,name,pool,dataGib,services:{},registries:[]};
-  for(const k of Object.keys(data))if(!["services","volumes"].includes(k))errors.push(k+" is unsupported. Use only services and named volumes.");
+  for(const k of Object.keys(data))if(!["services","volumes"].includes(k))errors.push({code:"line",field:k});
   if(data.volumes!==undefined){
-    if(!map(data.volumes))errors.push("Declare volumes by name.");
-    else for(const [k,v] of Object.entries(data.volumes))if(v!==null&&(!map(v)||Object.keys(v).length))errors.push(k+" needs a managed folder without external options.");
+    if(!map(data.volumes))errors.push({code:"volume-options",field:"volumes"});
+    else for(const [k,v] of Object.entries(data.volumes))if(v!==null&&(!map(v)||Object.keys(v).length))errors.push({code:"volume-options",field:"volumes · "+k});
   }
-  if(!map(data.services))throw Error("Define services with an image.");
+  if(!map(data.services))throw refuse("no-services");
   const priorOwners=new Map<string,{service:string;target:string}>();
   if(previous){
     for(const [svc,body] of Object.entries(previous.services)){
@@ -142,42 +149,42 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
     }
   }
   for(const [key,body] of Object.entries(data.services)){
-    if(!map(body)||typeof body.image!=="string"){errors.push(key+" needs an image.");continue;}
-    if(!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(key)||["constructor","prototype"].includes(key)){errors.push("Use simple lowercase service names.");continue;}
+    if(!map(body)||typeof body.image!=="string"){errors.push({code:"image",service:key});continue;}
+    if(!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(key)||["constructor","prototype"].includes(key)){errors.push({code:"service-name",service:key});continue;}
     const s=service(body.image);
     services.set(key,s);
     for(const [field,v] of Object.entries(body)){
-      const expect=(condition:boolean,hint:string)=>{if(!condition)throw Error(hint);};
+      const expect=(condition:boolean,code:string)=>{if(!condition)throw refuse(code);};
       try{
         switch(field){
           case "image": break;
           case "command":case "entrypoint":case "devices":case "depends_on":{
-            if(!Array.isArray(v)||v.some(x=>typeof x!=="string"))throw Error("Use a list of strings.");
+            if(!Array.isArray(v)||v.some(x=>typeof x!=="string"))throw refuse("list");
             s[field==="depends_on"?"dependsOn":field]=v;break;
           }
           case "restart":{
-            expect(typeof v==="string"&&["no","always","unless-stopped","on-failure"].includes(v),"Select a supported restart policy.");
+            expect(typeof v==="string"&&["no","always","unless-stopped","on-failure"].includes(v),"restart");
             restarts=true;
             break;
           }
-          case "user":expect(["root","0","0:0",0].includes(v as string),"Use the allocated non-root user or explicitly request root.");s.rootUser=true;break;
-          case "privileged":expect(typeof v==="boolean","Use true or false.");s.privileged=v===true;break;
-          case "network_mode":case "pid":case "ipc":expect(v==="host","Use the private project network and namespaces, or request host access.");s[field==="pid"?"hostPid":field==="ipc"?"hostIpc":"hostNetwork"]=true;break;
-          case "ports":if(!Array.isArray(v))throw Error("Use a port list.");s.ports=v.map(port);break;
+          case "user":expect(["root","0","0:0",0].includes(v as string),"user");s.rootUser=true;break;
+          case "privileged":expect(typeof v==="boolean","yes-no");s.privileged=v===true;break;
+          case "network_mode":case "pid":case "ipc":expect(v==="host","host-only");s[field==="pid"?"hostPid":field==="ipc"?"hostIpc":"hostNetwork"]=true;break;
+          case "ports":if(!Array.isArray(v))throw refuse("list");s.ports=v.map(port);break;
           case "volumes":{
-            if(!Array.isArray(v))throw Error("Use a list of explicit mounts.");
+            if(!Array.isArray(v))throw refuse("list");
             const prior=previous?.services[key]?.mounts??[];
             let showedPrior=false;
             for(let item of v){
               if(typeof item==="string"){
                 const [source,target,access,...tail]=item.split(":");
-                expect(!tail.length&&(!access||access==="ro"||access==="rw"),"Use source:target[:ro].");
+                expect(!tail.length&&(!access||access==="ro"||access==="rw"),"folder");
                 item={source,target,read_only:access==="ro"};
               }
-              if(!map(item)||Object.keys(item).some(k=>!["type","source","target","read_only"].includes(k)))throw Error("Use source, target, type and read_only only.");
+              if(!map(item)||Object.keys(item).some(k=>!["type","source","target","read_only"].includes(k)))throw refuse("folder");
               const {type,source,target,read_only=false}=item;
-              if(typeof source!=="string"||typeof target!=="string"||typeof read_only!=="boolean"||!(type===undefined||type==="bind"||type==="volume"))throw Error("Choose an explicit bind or managed volume.");
-              if(type==="volume"&&source.startsWith("/"))throw Error("Use a named folder.");
+              if(typeof source!=="string"||typeof target!=="string"||typeof read_only!=="boolean"||!(type===undefined||type==="bind"||type==="volume"))throw refuse("folder");
+              if(type==="volume"&&source.startsWith("/"))throw refuse("folder");
               const host=source.startsWith("/");
               const relative=(source.includes("/")||source===".")&&!host;
               if(!relative){
@@ -186,11 +193,11 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
               }
               if(prior.length&&!showedPrior){
                 showedPrior=true;
-                notes.push("Prior "+key+" mappings: "+prior.map(m=>m.kind+" · "+m.source+" → "+m.target).join(", ")+".");
+                notes.push({code:"earlier-folders",service:key,args:{folders:prior.map(m=>m.source+" → "+m.target).join(", ")}});
               }
               const rel=normalizeRelative(source);
               if((relCounts.get(rel)??0)>1){
-                notes.push(key+" · "+source+" is shared across multiple mounts. Select a Share explicitly so data is not split.");
+                notes.push({code:"folder-shared",service:key,args:{folder:source}});
                 s.mounts.push({kind:"share",source:"",target,readOnly:read_only});
                 continue;
               }
@@ -202,44 +209,41 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
               let folder=slug;
               if(collides){
                 folder="";
-                notes.push(key+" · "+source+" needs an explicit managed folder name. No local files are read.");
-              }else if(owner&&owner.service!==key){
+                notes.push({code:"folder-unnamed",service:key,args:{folder:source}});
+              }else if(owner&&(owner.service!==key||owner.target!==target||ambiguousSlug)){
                 folder="";
-                notes.push(key+" · "+source+" would reuse managed folder "+slug+" previously owned by "+owner.service+" ("+owner.target+"). Enter the folder name explicitly to confirm reuse or choose a new name.");
-              }else if(owner&&owner.target!==target){
-                folder="";
-                notes.push(key+" · "+source+" → "+target+" conflicts with managed folder "+slug+" previously owned by "+owner.service+" ("+owner.target+"). Enter the folder name explicitly.");
-              }else if(owner&&ambiguousSlug){
-                folder="";
-                notes.push(key+" · "+source+" maps to "+slug+", which is ambiguous with existing managed folder "+slug+" previously owned by "+owner.service+" ("+owner.target+"). Enter the folder name explicitly to confirm reuse or choose a new name.");
+                notes.push({code:"folder-taken",service:key,args:{folder:source,name:slug,owner:owner.service,path:owner.target}});
               }else if(previous&&priorTarget&&!(priorTarget.kind==="data"&&priorTarget.source===slug)){
                 folder="";
-                notes.push(key+" · "+source+" → "+target+" differs from prior mapping ("+priorTarget.kind+" · "+priorTarget.source+"). Enter the managed folder name explicitly.");
+                notes.push({code:"folder-changed",service:key,args:{folder:source,path:target,old:priorTarget.source}});
               }else{
-                notes.push(key+" · "+source+" maps to managed folder "+folder+". No local files are read.");
+                notes.push({code:"folder-new",service:key,args:{folder:source,name:folder}});
               }
               s.mounts.push({kind:"data",source:folder,target,readOnly:read_only});
             } break;
           }
           case "environment":{
             const entries=Array.isArray(v)?v.map(x=>{
-              if(typeof x!=="string"||!x.includes("="))throw Error("Specify NAME=value without inheritance.");
+              if(typeof x!=="string"||!x.includes("="))throw refuse("setting-value");
               return [x.slice(0,x.indexOf("=")),x.slice(x.indexOf("=")+1)];
             }):map(v)?Object.entries(v):null;
-            if(!entries)throw Error("Use explicit environment values.");
+            if(!entries)throw refuse("setting-value");
             for(const [k,value] of entries){
-              if(typeof value!=="string"||!/^[A-Za-z_][A-Za-z_0-9]*$/.test(k)||k in s.environment||s.secrets.includes(k))throw Error("Quote values and remove duplicate names.");
-              if(/password|token|key|secret|credential/i.test(k)||/^\$\{[a-zA-Z0-9_]+\}$/.test(value)){s.secrets.push(k);notes.push(key+" · Enter "+k+" separately.");}
+              if(typeof value!=="string"||!/^[A-Za-z_][A-Za-z_0-9]*$/.test(k)||k in s.environment||s.secrets.includes(k))throw refuse("setting-name");
+              if(/password|token|key|secret|credential/i.test(k)||/^\$\{[a-zA-Z0-9_]+\}$/.test(value)){s.secrets.push(k);notes.push({code:"password",service:key,args:{name:k}});}
               else s.environment[k]=value;
             }break;
           }
-          default:throw Error(field==="env_file"?"Enter variables separately. Files are never read.":field==="build"?"Publish an image first.":"Unsupported option. Use the reviewed service controls.");
+          default:throw refuse(field==="env_file"?"env-file":field==="build"?"build":"line");
         }
-      }catch(e){errors.push(key+" · "+field+" · "+(e as Error).message);}
+      }catch(e){
+        if(!(e instanceof ImportError))throw e;
+        errors.push({...e.remarks[0],service:key,field});
+      }
     }
-    if(full(s))notes.push(key+" needs Full access (root).");
+    if(full(s))notes.push({code:"full-access",service:key});
   }
-  if(errors.length)throw Error(errors.join("\n"));
+  if(errors.length)throw new ImportError(errors);
   stack.services=Object.fromEntries(services);
   return {stack,notes,restarts};
 }
