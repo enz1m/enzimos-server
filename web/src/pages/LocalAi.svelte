@@ -66,11 +66,16 @@
 
   let pollTimer: ReturnType<typeof setInterval> | undefined;
 
-  function syncForms(o: AiOverview) {
-    ramCapMib = String(o.limits.ramCapMib);
-    vramCapMib = String(o.limits.vramCapMib);
-    maxConcurrent = String(o.limits.maxConcurrent);
-    idleUnload = String(o.limits.idleUnloadSeconds);
+  let shownLimits: AiOverview["limits"] | undefined;
+
+  // A refresh leaves a limit alone while its new value isn't saved yet.
+  function syncForms(o: AiOverview, saved = false) {
+    const was = saved ? undefined : shownLimits;
+    if (!was || ramCapMib === String(was.ramCapMib)) ramCapMib = String(o.limits.ramCapMib);
+    if (!was || vramCapMib === String(was.vramCapMib)) vramCapMib = String(o.limits.vramCapMib);
+    if (!was || maxConcurrent === String(was.maxConcurrent)) maxConcurrent = String(o.limits.maxConcurrent);
+    if (!was || idleUnload === String(was.idleUnloadSeconds)) idleUnload = String(o.limits.idleUnloadSeconds);
+    shownLimits = o.limits;
     if (!benchModel && o.defaultModel) benchModel = o.defaultModel;
   }
 
@@ -241,7 +246,7 @@
         maxConcurrent: Number.isFinite(conc) ? Math.round(conc) : undefined,
         idleUnloadSeconds: Number.isFinite(idle) ? Math.round(idle) : undefined,
       });
-      syncForms(data);
+      syncForms(data, true);
       showToast("success", t("local-ai-saved"));
     } catch (e) {
       showToast("error", t("local-ai-save-failed"), describe(e));
