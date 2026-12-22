@@ -39,6 +39,20 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
   let cronError = $derived(validateCron(draft.cron));
   let needsCode = $derived(pending === "terminal-open" ? terminalMode === "root" : root && ["run","arm"].includes(pending));
 
+  function triggerLabel(trigger: string): string {
+    if (trigger === "manual") return t("ui-automation-trigger-manual");
+    if (trigger === "cron") return t("ui-automation-trigger-scheduled");
+    return trigger;
+  }
+  function statusLabel(status: string): string {
+    if (status === "exit 0") return t("ui-automation-status-finished");
+    if (status === "running") return t("ui-automation-status-running");
+    if (status === "interrupted") return t("ui-automation-status-stopped");
+    if (status === "launch failed") return t("ui-automation-status-not-started");
+    const m = /^exit (-?\d+)$/.exec(status);
+    if (m) return t("ui-automation-status-failed", { code: m[1] });
+    return status;
+  }
   function select(s?: Script) {
     saved = s;
     draft = s ? {...s.draft} : {name:"",mode:"sandbox",source:"",cron:"",zone:library.zone};
@@ -140,7 +154,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
     <Row icon="monitor" title={t("ui-automation-interactive-bash")} subtitle={t("ui-automation-no-transcripts-closes-after-10-minutes")}>
       {#snippet trailing()}
       <select aria-label={t("ui-automation-terminal-mode")} disabled={!!pending || busy} bind:value={terminalMode} onchange={() => (terminalError = "")}><option value="sandbox">{t("ui-automation-sandbox")}</option><option value="root">{t("ui-automation-full-access-root")}</option></select>
-      <Button disabled={busy || !!pending} onclick={() => terminalMode === "root" ? review("terminal-open") : act("terminal-open")}>{t("ui-automation-open-terminal")}</Button>
+      <Button disabled={busy || !!pending || (terminalMode === "root" && !library.enabled)} onclick={() => terminalMode === "root" ? review("terminal-open") : act("terminal-open")}>{t("ui-automation-open-terminal")}</Button>
       {/snippet}
     </Row>
     {#if terminalMode === "root" && !library.enabled}
@@ -188,7 +202,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
     <div class="stack">
       {#each runs as run}
         <details open={run === runs[0]}>
-          <summary>{new Date(run.started*1000).toLocaleString()} · {run.mode === "root" ? t("ui-automation-full-access-root") : t("ui-automation-sandbox")} · {run.dry_run ? t("ui-automation-preview-only-no-files-copied")+" " : ""}{run.actor} · {run.trigger} · {run.status}</summary>
+          <summary>{new Date(run.started*1000).toLocaleString()} · {run.mode === "root" ? t("ui-automation-full-access-root") : t("ui-automation-sandbox")} · {run.dry_run ? t("ui-automation-preview-only-no-files-copied")+" " : ""}{run.actor} · {triggerLabel(run.trigger)} · {statusLabel(run.status)}</summary>
           {#if run.mode === "sandbox"}<small>{t("ui-automation-report-age-at-refresh")} {Math.max(0, Math.floor(Date.now()/1000)-run.started)} s</small>{/if}
           {#if run.status === "running"}<Button onclick={() => act("stop",run.id)}>{t("ui-automation-stop")}</Button>{/if}
           <pre>{run.output}{run.truncated ? "\nOutput truncated." : ""}</pre>
