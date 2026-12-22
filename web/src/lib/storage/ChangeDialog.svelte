@@ -107,6 +107,12 @@
     }
   }
 
+  function stepText(step: string) {
+    const key = `step-${step}`;
+    const text = t(key);
+    return step && text !== key ? text : t("change-running");
+  }
+
   let reconnecting = $state("");
   async function submitAndFollow(op: Operation) {
     const until = performance.now() + 430_000;
@@ -186,7 +192,7 @@
       </svelte:boundary>
       {#if invalidated}<p role="alert">Disk ownership changed. Go back and review the disks again.</p>{/if}
     {:else if stage.kind === "running"}
-      <p class="status" role="status" aria-live="polite">{reconnecting || (stage.step ? t(`step-${stage.step}`) : t("change-running"))}</p>
+      <p class="status" role="status" aria-live="polite">{reconnecting || stepText(stage.step)}</p>
     {:else if stage.kind === "planning"}
       <p class="status" role="status" aria-live="polite">{t("change-planning")}</p>
     {:else if form}
