@@ -235,6 +235,7 @@ const CODES: &[&str] = &[
     "permissions-expanded",
     "app-runtime-failed",
     "app-unhealthy",
+    "custom-app",
     "update-rolled-back",
     "update-rollback-failed",
     "docker-unavailable",

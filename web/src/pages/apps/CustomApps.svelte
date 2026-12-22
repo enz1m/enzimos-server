@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { t } from "../../lib/i18n";
-  import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import { onMount } from "svelte";
-  import { describe } from "../../lib/errors";
-  import { Button, Badge, Section } from "../../lib/ui";
-  import { parse, service, full, readOnlySystem, ImportError, type Remark, type Stack } from "./import";
-  import { send, type Inventory, type Plan, type Task } from "./custom";
+  import { t } from "../../lib/i18n";
+  import { customReason, customReasonText, describe } from "../../lib/errors";
+  import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
+  import { Button, Dialog, Icon, IconButton, Segmented, SelectField, Switch, TextArea, TextField } from "../../lib/ui";
+  import { full, ImportError, parse, service, type Mount, type Port, type Remark, type Service, type Stack } from "./import";
+  import { send, type Inventory, type Review, type Task } from "./custom";
+  import CustomReview from "./CustomReview.svelte";
+
   let { homes = [], inventory, task, onclose }: {
     homes?: Home[];
     inventory: Inventory;
@@ -13,229 +15,485 @@
     /** `id` is the app that was saved, if one was. */
     onclose: (id?: string) => void;
   } = $props();
-  type Review={ticket:string;revision:string;plan:Plan;previous?:Plan};
-  type ReviewRequest={read_only_system?:Record<string,boolean>;[key:string]:unknown};
-  const empty=():Stack=>({version:1,name:"",pool:"",dataGib:10,registries:[],services:{web:service("")}});
-  const example="docker run -d -p 8080:8080 busybox:1.37 httpd -f -p 8080 -h /tmp";
-  const folderKinds={data:"ui-custom-apps-app-data",share:"ui-custom-apps-share",host:"ui-custom-apps-host-root"};
-  let draft=$state<Stack>(empty());
-  let raw=$state("");
-  let variableNames=$state<Record<string,string>>({});
-  let notes=$state<string[]>([]);
-  let error=$state("");
-  let busy=$state(false);
-  let mode=$state<"form"|"import"|"looking"|"review">("form");
-  const existing=$derived(task.kind==="add"?undefined:task.app);
-  const updating=$derived(task.kind==="review");
-  const reverting=$derived(task.kind==="review"&&!!task.prior);
-  let review=$state<Review>();
-  let request:ReviewRequest={};
-  let secrets=$state<Record<string,Record<string,string>>>({});
-  let code=$state("");
-  let challenge=$state("");
-  let accepted=$state(false);
-  let approvedRegistry=$state(false);
-  let pendingReuse=$state<string[]>([]);
-  let confirmedReuse=$state(false);
-  let root=$derived(Object.values(draft.services).some(full));
-  let registries=$derived([...new Set(Object.values(draft.services).map(s=>s.image.includes("/")?s.image.split("/")[0]:"").filter(v=>v.includes(".")&&!["ghcr.io","docker.io","lscr.io"].includes(v)))]);
-  onMount(()=>{
-    if(task.kind==="review"){mode="looking";void run(inspect);return;}
-    const saved=existing?.plan.stack;
-    if(task.kind==="add"&&task.recovered){draft=task.recovered.stack;secrets=task.recovered.secrets;return;}
-    draft.name=saved?.name??"";draft.pool=saved?.pool??inventory.pools[0]??"";draft.dataGib=saved?.dataGib??10;
-    mode="import";
+
+  const EXAMPLE = "docker run -d -p 8080:8080 busybox:1.37 httpd -f -p 8080 -h /tmp";
+  const DEFAULT_REGISTRIES = ["ghcr.io", "docker.io", "lscr.io"];
+  /** Ports the server uses itself. */
+  const RESERVED = [5353, 8443, 8471];
+
+  const existing = $derived(task.kind === "add" ? undefined : task.app);
+  let draft = $state<Stack>({ version: 1, name: "", pool: "", dataGib: 10, registries: [], services: { app: service("") } });
+  let secrets = $state<Record<string, Record<string, string>>>({});
+  let how = $state<"paste" | "hand">("paste");
+  /** The pasted text was read and the form shows what it says. */
+  let converted = $state(false);
+  let raw = $state("");
+  let notes = $state<string[]>([]);
+  let unread = $state<string[]>([]);
+  let more = $state<Record<string, boolean>>({});
+  let newSetting = $state<Record<string, string | undefined>>({});
+  let askRegistry = $state(false);
+
+  /** What to correct, by field, and what is about no single field. */
+  let problems = $state<Record<string, string>>({});
+  let error = $state("");
+  let missingFolders = $state<{ service: string; folders: string[] }>();
+  let busy = $state(false);
+
+  let review = $state.raw<Review>();
+  let request: { read_only_system?: Record<string, boolean>; [key: string]: unknown } = {};
+  let retained = $state<string[]>([]);
+
+  const services = $derived(Object.entries(draft.services));
+  const several = $derived(services.length > 1);
+  const needsFull = $derived(services.some(([, s]) => full(s)));
+  const registries = $derived([
+    ...new Set(services.map(([, s]) => (s.image.includes("/") ? s.image.split("/")[0] : "")).filter((r) => r.includes(".") && !DEFAULT_REGISTRIES.includes(r))),
+  ]);
+  const showForm = $derived(how === "hand" || converted);
+
+  onMount(() => {
+    if (task.kind === "review") {
+      void run(() => inspect());
+      return;
+    }
+    if (task.kind === "add" && task.recovered) {
+      draft = task.recovered.stack;
+      secrets = task.recovered.secrets;
+      how = "hand";
+      return;
+    }
+    const saved = existing?.plan.stack;
+    draft.name = saved?.name ?? "";
+    draft.pool = saved?.pool ?? inventory.pools[0] ?? "";
+    draft.dataGib = saved?.dataGib ?? 10;
   });
-  async function run(fn:()=>Promise<void>){
-    if(busy)return;
-    busy=true;error="";
-    try{await fn();}catch(e){error=describe(e);}finally{busy=false;}
-  }
-  function convert(){
-    try{
-      const converted=parse(raw,draft.name,draft.pool,draft.dataGib,existing?.plan.stack);
-      draft=converted.stack;notes=[...(converted.restarts?[t("ui-custom-apps-restarts-by-itself")]:[]),...converted.notes.map(remarkText)];
-      secrets=Object.fromEntries(Object.keys(draft.services).map(k=>[k,{}]));
-      raw=error="";mode="form";
-    }catch(e){
-      if(!(e instanceof ImportError))throw e;
-      error=e.remarks.map(remarkText).join("\n");
+
+  async function run(work: () => Promise<void>) {
+    if (busy) return;
+    busy = true;
+    error = "";
+    try {
+      await work();
+    } catch (e) {
+      explain(e);
+    } finally {
+      busy = false;
     }
   }
-  function remarkText({code,service,field,args}:Remark){
-    const where=[service,field].filter(Boolean).join(" · ");
-    return (where?where+": ":"")+t("ui-custom-import-"+code,args);
+
+  /** Puts a refusal at the field it is about. */
+  function explain(e: unknown) {
+    const reason = customReason(e);
+    if (reason?.code === "data-exists") {
+      retained = (reason.detail ?? "").split(", ");
+      return;
+    }
+    if (!reason || task.kind === "review") {
+      error = describe(e);
+      return;
+    }
+    const key = reason.service && draft.services[reason.service] ? reason.service : services[0][0];
+    const text = customReasonText(reason);
+    const portAt = (match: (p: Port) => boolean) => services.flatMap(([k, s]) => s.ports.map((p, i) => ({ id: `port:${k}:${i}`, p }))).find(({ p }) => match(p))?.id;
+    let field: string | undefined;
+    if (["image-name", "not-found", "platform", "download", "too-big"].includes(reason.code)) field = "image:" + key;
+    else if (reason.code === "port-taken") field = portAt((p) => String(p.published) === reason.detail);
+    else if (reason.code === "address-taken") field = "address";
+    const folders = reason.code === "folders-missing" ? (reason.detail ?? "").split(", ").filter(Boolean) : [];
+    if (folders.length) {
+      missingFolders = { service: key, folders };
+      error = t("custom-form-check");
+    } else if (field) problems = { ...problems, [field]: text };
+    else error = [several ? reason.service : "", text].filter(Boolean).join(": ");
+    if (["limits", "address-taken", "device"].includes(reason.code)) more[key] = true;
   }
-  async function inspect(){
-    const base=existing?{id:existing.id,revision:existing.revision}:{};
-    const confirm_reuse=confirmedReuse?pendingReuse:[];
-    const body:ReviewRequest=task.kind==="review"
-      ?{...base,previous_definition:reverting,confirm_reuse,...(task.writable?{read_only_system:Object.fromEntries(task.writable.map(key=>[key,false]))}:{})}
-      :{...base,previous_definition:false,stack:{...draft,registries:approvedRegistry?registries:[]},secrets,confirm_reuse};
-    try{
-      review=await send<Review>("review",body);
-      request=body;
-      pendingReuse=[];confirmedReuse=false;
-      accepted=false;code=challenge="";mode="review";
-    }catch(e){
-      const msg=e instanceof Error?e.message:"";
-      const prefix="Existing retained data folder requires explicit reuse confirmation: ";
-      if(msg.includes(prefix)){
-        pendingReuse=msg.slice(msg.indexOf(prefix)+prefix.length).split(",").map(s=>s.trim()).filter(Boolean);
-        confirmedReuse=false;
-      }
-      throw e;
+
+  /** Names the part only where the text has several. */
+  function remark({ code, service, field, args }: Remark, _: number, all: Remark[]) {
+    const where = [new Set(all.map((r) => r.service)).size > 1 || several ? service : "", field].filter(Boolean).join(" · ");
+    return (where ? where + ": " : "") + t("ui-custom-import-" + code, args);
+  }
+
+  /** A name to start with, from the text itself: calibre-web is Calibre-Web. */
+  function suggestedName(stack: Stack) {
+    const [[key, { image }]] = Object.entries(stack.services);
+    const name = ["app", "web", "server"].includes(key) ? image.split("/").pop()!.split(/[:@]/)[0] : key;
+    return name.replace(/(^|[-_])([a-z])/g, (_, dash, letter) => (dash === "_" ? " " : dash) + letter.toUpperCase());
+  }
+
+  function convert() {
+    unread = [];
+    try {
+      const read = parse(raw, draft.name, draft.pool, draft.dataGib, existing?.plan.stack);
+      draft = read.stack;
+      draft.name ||= suggestedName(read.stack);
+      notes = [...(read.restarts ? [t("ui-custom-apps-restarts-by-itself")] : []), ...read.notes.map(remark)];
+      secrets = Object.fromEntries(Object.keys(draft.services).map((key) => [key, {}]));
+      problems = {};
+      error = "";
+      converted = true;
+    } catch (e) {
+      if (!(e instanceof ImportError)) throw e;
+      unread = e.remarks.map(remark);
     }
   }
-  async function setReadOnly(key:string,on:boolean){
-    if(!review)return;
-    const next={...request,confirm_reuse:review.plan.confirmed_reuse??[],read_only_system:{...request.read_only_system,[key]:on}};
-    review=await send<Review>("review",next);
-    request=next;
-    if(!updating&&draft.services[key])draft.services[key].readOnlySystem=on;
-    accepted=false;code=challenge="";
+
+  function check() {
+    const found: Record<string, string> = {};
+    const empty = t("custom-form-required");
+    if (!draft.name.trim()) found.name = empty;
+    const used = new Set<string>();
+    for (const [key, s] of services) {
+      if (!s.image.trim()) found["image:" + key] = empty;
+      s.ports.forEach((p, i) => {
+        const port = p.published + "/" + p.protocol;
+        if (!(p.published >= 1024 && p.published <= 65535) || RESERVED.includes(p.published)) found[`port:${key}:${i}`] = t("custom-refusal-port");
+        else if (used.has(port)) found[`port:${key}:${i}`] = t("custom-form-port-twice");
+        if (!(p.target >= 1 && p.target <= 65535)) found[`target-port:${key}:${i}`] = empty;
+        used.add(port);
+      });
+      s.mounts.forEach((m, i) => {
+        if (!m.source) found[`source:${key}:${i}`] = empty;
+        else if (m.kind === "data" && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(m.source)) found[`source:${key}:${i}`] = t("ui-custom-import-service-name");
+        if (!/^\/[^:]*$/.test(m.target) || m.target === "/") found[`target:${key}:${i}`] = t("custom-form-path");
+      });
+      const kept = existing?.plan.stack.services[key]?.secrets ?? [];
+      for (const name of s.secrets) if (!secrets[key]?.[name] && !kept.includes(name)) found[`secret:${key}:${name}`] = empty;
+    }
+    problems = found;
+    return !Object.keys(found).length;
   }
-  async function submit(){
-    if(!review)return;
-    const attempt={ticket:review.ticket,revision:review.revision,challenge,code};
-    code=challenge="";
-    const next=await send<{challenge?:string;id?:string}>("apply",attempt);
-    if(next.challenge){challenge=next.challenge;return;}
-    onclose(next.id??existing?.id);
+
+  function submit() {
+    missingFolders = undefined;
+    error = "";
+    if (!check()) return;
+    void run(() => inspect());
+  }
+
+  async function inspect(confirm_reuse: string[] = []) {
+    const base = existing ? { id: existing.id, revision: existing.revision } : {};
+    const body = task.kind === "review"
+      ? { ...base, previous_definition: !!task.prior, confirm_reuse, ...(task.writable ? { read_only_system: Object.fromEntries(task.writable.map((key) => [key, false])) } : {}) }
+      : { ...base, previous_definition: false, stack: { ...draft, registries: askRegistry ? registries : [] }, secrets, confirm_reuse };
+    review = await send<Review>("review", body);
+    request = body;
+    retained = [];
+  }
+
+  async function setReadOnly(key: string, on: boolean) {
+    if (!review) return;
+    const next = { ...request, confirm_reuse: review.plan.confirmed_reuse ?? [], read_only_system: { ...request.read_only_system, [key]: on } };
+    review = await send<Review>("review", next);
+    request = next;
+    if (task.kind !== "review") draft.services[key].readOnlySystem = on;
+  }
+
+  function leaveReview() {
+    review = undefined;
+    if (task.kind === "review") onclose();
+  }
+
+  const set = (s: Service, field: "command" | "entrypoint", text: string) => {
+    const lines = text.split("\n").filter(Boolean);
+    s[field] = lines.length ? lines : undefined;
+  };
+  const freeName = (key: string, target = "") => {
+    const taken = services.flatMap(([, s]) => s.mounts.map((m) => m.source));
+    const wanted = target.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || key + "-data";
+    let name = wanted;
+    for (let n = 2; taken.includes(name); n++) name = wanted + "-" + n;
+    return name;
+  };
+  function addFolders(key: string, targets: string[]) {
+    for (const target of targets) draft.services[key].mounts.push({ kind: "data", source: freeName(key, target), target, readOnly: false });
+    missingFolders = undefined;
+    error = "";
+  }
+  function addSetting(key: string, s: Service) {
+    const name = newSetting[key] ?? "";
+    if (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(name) || name in s.environment || s.secrets.includes(name)) {
+      problems = { ...problems, ["setting:" + key]: t("ui-custom-apps-use-a-unique-variable-name") };
+      return;
+    }
+    delete problems["setting:" + key];
+    newSetting[key] = undefined;
+    if (/password|token|key|secret|credential/i.test(name)) keepSecret(key, s, name);
+    else s.environment[name] = "";
+  }
+  function keepSecret(key: string, s: Service, name: string) {
+    delete s.environment[name];
+    s.secrets.push(name);
+    (secrets[key] ??= {})[name] = "";
   }
 </script>
 
-{#if error}<p role="alert">{error}</p>{/if}
-{#if mode==="looking"}
-  <div class="bar"><h2>{existing?.plan.stack.name}</h2><Button onclick={()=>onclose()}>{t("ui-certificate-cancel")}</Button></div>
-  {#if busy}<p role="status">{t("ui-custom-apps-resolving-images")}</p>
-  {:else if pendingReuse.length}
-    <label class="line"><input type="checkbox" bind:checked={confirmedReuse}/> {t("ui-custom-apps-explicitly-reuse-existing-retained-data-folder")} {pendingReuse.join(", ")}.</label>
-    <div class="line"><Button variant="primary" disabled={!confirmedReuse} onclick={()=>run(inspect)}>{t("ui-custom-apps-confirm-rollback-review")}</Button></div>
-  {/if}
-{:else if mode==="review"&&review}
-  {@const plan=review.plan}
-  <div class="bar"><h2>{t("ui-custom-apps-review")} {plan.stack.name}</h2><Badge tone={plan.full?"warning":"neutral"}>{plan.full?t("ui-automation-full-access-root"):t("ui-custom-apps-standard")}</Badge></div>
-  {#if reverting}<p role="alert">{t("ui-custom-apps-this-restores-the-prior-image-digests")}</p>{/if}
-  {#if plan.full}<p role="alert">{t("ui-custom-apps-this-stack-can-control-the-server")}</p>{/if}
-  <p>{t("ui-custom-apps-public-images-linux-amd64-publisher-unverified")}</p>
-  {#each Object.entries(plan.stack.services) as [key,s]}
-    {@const image=plan.images[key]}
-    {@const old=review.previous?.images[key]}
-    {@const effEntrypoint=s.entrypoint??image.entrypoint}
-    {@const effCommand=s.command??(s.entrypoint!==undefined?[]:image.command)}
-    <Section title={key}><div class="card">
-      <strong>{s.image} {t("ui-custom-apps-uid")} {plan.users[key]}</strong>
-      {#if old}<span>{t("ui-custom-apps-previous-manifest")}</span><code>{old.manifest}</code>{/if}
-      <span>{t("ui-custom-apps-reviewed-manifest")}</span><code>{image.manifest}</code>
-      <p>{t("ui-custom-apps-starts")} {JSON.stringify([...effEntrypoint,...effCommand])}</p>
-      <p>{s.memoryMib} {t("ui-custom-apps-mib-memory")} {s.cpus} {t("ui-custom-apps-cpu")} {s.pids} {t("ui-custom-apps-processes")} {s.scratchMib} {t("ui-custom-apps-mib-scratch-30-mib-logs")}</p>
-      <label class="line"><input type="checkbox" checked={readOnlySystem(s)} disabled={busy} onchange={e=>{const on=e.currentTarget.checked;e.currentTarget.checked=!on;void run(()=>setReadOnly(key,on));}}/> {t("ui-custom-apps-keep-system-files-read-only")}</label>
-      <p>{readOnlySystem(s)?t("ui-custom-apps-writes-only-to-folders"):t("ui-custom-apps-system-files-are-lost")}</p>
-      {#each s.mounts as m}<div>{t(folderKinds[m.kind])} · {m.source} → {m.target} · {m.readOnly?t("ui-custom-apps-read-only"):t("ui-custom-apps-can-write")}</div>{/each}
-      {#each s.ports as p}<div>{p.hostIp}:{p.published} → {p.target}/{p.protocol}</div>{/each}
-      {#if s.secrets.length}<p>{t("ui-custom-apps-receives")} {s.secrets.join(", ")}{t("ui-custom-apps-the-container-can-read-and-log")}</p>{/if}
-      {#if full(s)}<strong>{t("ui-custom-apps-full-access")} {[s.privileged&&t("ui-custom-apps-privileged-container"),s.rootUser&&t("ui-custom-apps-root-user"),s.hostNetwork&&t("ui-custom-apps-host-network"),s.hostPid&&t("ui-custom-apps-host-pid"),s.hostIpc&&t("ui-custom-apps-host-ipc"),s.mounts.some(m=>m.kind==="host")&&t("ui-custom-apps-host-path"),...s.devices].filter(Boolean).join(" · ")}</strong>{/if}
-    </div></Section>
-  {/each}
-  {#if plan.stack.lan}<p role="alert">{t("ui-custom-apps-all-listeners-on")} {plan.stack.lan.address} {t("ui-custom-apps-may-be-reachable-from-the-lan")}</p>{/if}
-  <p>{plan.stack.dataGib} {t("ui-custom-apps-gib-on")} {homeLabel(homes, plan.stack.pool)}{t("ui-custom-apps-a-pre-update-snapshot-covers-managed")}</p>
-  {#if review.previous}<details><summary>{t("ui-custom-apps-previous-revision")}</summary><pre>{JSON.stringify(review.previous,null,2)}</pre></details>{/if}
-  <details><summary>{t("ui-custom-apps-reviewed-plan-without-secret-values")}</summary><pre>{JSON.stringify(plan,null,2)}</pre></details>
-  <label class="line"><input type="checkbox" bind:checked={accepted}/> {t("ui-custom-apps-i-approve-these-permissions-and-network")}</label>
-  {#if challenge}<label>{t("ui-custom-apps-root-authenticator-code")}<input type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="6" bind:value={code}/></label>{/if}
-  <div class="line">
-    <Button disabled={busy} onclick={()=>{if(updating)onclose();else mode="form";}}>{t("ui-custom-apps-back")}</Button>
-    <Button variant="primary" disabled={!accepted||busy||!!challenge&&code.length!==6} onclick={()=>run(submit)}>{plan.full&&!challenge?t("ui-custom-apps-request-code"):t("ui-custom-apps-apply-reviewed-revision")}</Button>
+{#snippet numberField(label: string, get: () => number, set: (value: number) => void, field = "", hint = "")}
+  <TextField {label} type="number" bind:value={() => String(get() || ""), (value) => set(Number(value))} error={problems[field]} hint={hint || undefined} />
+{/snippet}
+
+{#snippet option(label: string, hint: string, get: () => boolean, set: (on: boolean) => void)}
+  <div class="option">
+    <span><strong>{label}</strong>{#if hint}<span class="hint">{hint}</span>{/if}</span>
+    <Switch {label} bind:checked={get, set} />
   </div>
-{:else}
-  <div class="bar"><div><h2>{existing?existing.plan.stack.name:t("ui-custom-apps-custom-container")}</h2>{#if !existing}<p>{t("ui-custom-apps-install-an-image-or-bring-a")}</p>{/if}</div><Button onclick={()=>onclose()}>{t("ui-certificate-cancel")}</Button></div>
-  <div class="line"><label>{t("ui-custom-apps-app-name")}<input bind:value={draft.name} maxlength="80"/></label>
-    {#if !inventory.pools.length}<p>{t("apps-need-pool")} · {t("apps-need-pool-hint")}</p>{:else}
-    <label>{t("ui-custom-apps-pool")}<select disabled={!!existing} bind:value={draft.pool}>{#each inventory.pools as p}<option value={p}>{homeLabel(homes,p)}</option>{/each}</select></label>{/if}
-    <label>{t("ui-custom-apps-data-limit-gib")}<input type="number" min="1" max="4096" bind:value={draft.dataGib}/></label>
-  </div>
-  {#if !existing}<div class="line">
-    <Button disabled={mode==="import"} onclick={()=>mode="import"}>{t("ui-custom-apps-paste-from-readme")}</Button>
-    <Button disabled={mode==="form"} onclick={()=>mode="form"}>{t("custom-app-by-hand")}</Button>
-  </div>{/if}
-  {#if mode==="import"}
-    <label>{t("ui-custom-apps-docker-run-or-compose")}<textarea spellcheck="false" rows="12" bind:value={raw} placeholder={example}></textarea></label>
-    <p>{t("ui-custom-apps-paste-a-definition-without-passwords-no")}</p>
-    <div class="line"><Button onclick={()=>raw=example}>{t("ui-custom-apps-use-example")}</Button><Button variant="primary" disabled={!raw} onclick={convert}>{t("ui-custom-apps-check-and-convert")}</Button></div>
-  {:else}
-    {#each notes as note}<p>{note}</p>{/each}
-    {#each Object.entries(draft.services) as [key,s]}
-      <Section title={key}><div class="card">
-        <label>{t("ui-custom-apps-image-and-tag")}<input bind:value={s.image} placeholder={t("ui-custom-apps-busybox-1-37")} oninput={()=>approvedRegistry=false}/></label>
-        <label>{t("ui-custom-apps-command-arguments-one-per-line")}<textarea rows="3" value={(s.command??[]).join("\n")} oninput={e=>{const lines=e.currentTarget.value.split("\n").filter(Boolean);s.command=lines.length?lines:undefined;}}></textarea></label>
-        {#if s.command!==undefined&&s.command.length===0}<label class="line"><input type="checkbox" checked onchange={e=>{if(!e.currentTarget.checked)s.command=undefined;}}/> {t("ui-custom-apps-clear-image-default-command-explicit-empty")}</label>{/if}
-        {#if s.entrypoint!==undefined}<label>{t("ui-custom-apps-entrypoint-override-one-per-line")}<textarea rows="2" value={s.entrypoint.join("\n")} oninput={e=>{s.entrypoint=e.currentTarget.value.split("\n").filter(Boolean);}}></textarea></label><label class="line"><input type="checkbox" checked onchange={e=>{if(!e.currentTarget.checked)s.entrypoint=undefined;}}/> {t("ui-custom-apps-override-image-entrypoint")}{s.entrypoint.length===0?" "+t("ui-custom-apps-explicit-empty-list"):""}</label>{/if}
-        <div class="line">
-          <label>{t("ui-custom-apps-memory-mib")}<input type="number" min="64" bind:value={s.memoryMib}/></label>
-          <label>{t("ui-custom-apps-cpus")}<input type="number" min="1" bind:value={s.cpus}/></label>
-          <label>{t("ui-custom-apps-processes-2")}<input type="number" min="16" bind:value={s.pids}/></label>
-          <label>{t("ui-custom-apps-scratch-mib")}<input type="number" min="16" bind:value={s.scratchMib}/></label>
-        </div>
-        <p>{readOnlySystem(s)?t("ui-custom-apps-writes-only-to-folders"):t("ui-custom-apps-system-files-are-lost")}</p>
-        {#each s.ports as p,i}
-          <div class="line"><label>{t("ui-custom-apps-host-address")}<input bind:value={p.hostIp}/></label><label>{t("ui-custom-apps-host-port")}<input type="number" bind:value={p.published}/></label><label>{t("ui-custom-apps-container-port")}<input type="number" bind:value={p.target}/></label><select aria-label={t("ui-custom-apps-protocol")} bind:value={p.protocol}><option>tcp</option><option>udp</option></select><Button onclick={()=>s.ports.splice(i,1)}>{t("ui-custom-apps-remove-port")}</Button></div>
-        {/each}
-        <div class="line"><Button onclick={()=>s.ports.push({hostIp:"0.0.0.0",published:8080,target:8080,protocol:"tcp"})}>{t("ui-custom-apps-publish-a-port")}</Button>
-        <Button onclick={()=>s.mounts.push({kind:"data",source:key+"-"+(s.mounts.length+1),target:"/data",readOnly:false})}>{t("ui-custom-apps-add-folder")}</Button></div>
-        {#each s.mounts as m,i}
-          <div class="line">
-            <label>{t("ui-custom-apps-access")}<select bind:value={m.kind} onchange={()=>{m.source="";m.readOnly=true;}}><option value="data">{t("ui-custom-apps-app-data")}</option><option value="share">{t("ui-custom-apps-share")}</option><option value="host">{t("ui-custom-apps-host-root")}</option></select></label>
-            {#if m.kind==="share"}<label>{t("ui-custom-apps-share")}<select bind:value={m.source}><option value="">{t("ui-custom-apps-select")}</option>{#each inventory.shares as share}<option>{share}</option>{/each}</select></label>{:else}<label>{t("ui-custom-apps-source")}<input bind:value={m.source}/></label>{/if}
-            <label>{t("ui-custom-apps-destination")}<input bind:value={m.target}/></label><label class="line"><input type="checkbox" bind:checked={m.readOnly}/> {t("ui-custom-apps-read-only")}</label><Button onclick={()=>s.mounts.splice(i,1)}>{t("ui-custom-apps-remove-folder")}</Button>
-          </div>
-        {/each}
-        <div class="line"><label>{t("ui-custom-apps-environment-variable-name")}<input bind:value={variableNames[key]}/></label>
-          <Button onclick={()=>{
-            const name=variableNames[key]??"";
-            if(!/^[A-Za-z_][A-Za-z_0-9]*$/.test(name)||name in s.environment||s.secrets.includes(name)){error=t("ui-custom-apps-use-a-unique-variable-name");return;}
-            error="";variableNames[key]="";
-            if(/password|token|key|secret|credential/i.test(name)){s.secrets.push(name);secrets[key]??={};}
-            else s.environment[name]="";
-          }}>{t("ui-custom-apps-add-variable")}</Button>
-        </div>
-        {#each Object.entries(s.environment) as [k,v]}
-          <div class="line"><label>{k}<input value={v} oninput={e=>s.environment[k]=e.currentTarget.value}/></label><Button onclick={()=>{delete s.environment[k];s.secrets.push(k);secrets[key]??={};}}>{t("ui-custom-apps-make-secret")}</Button></div>
-        {/each}
-        {#each s.secrets as k}<label>{t("ui-custom-apps-secret")} {k}<input type="password" autocomplete="new-password" bind:value={secrets[key][k]} /></label>{/each}
-        <details><summary>{t("ui-automation-full-access-root")}</summary>
-          <label>{t("ui-custom-apps-device-paths-one-per-line")}<textarea rows="2" value={s.devices.join("\n")} oninput={e=>s.devices=e.currentTarget.value.split("\n").filter(Boolean)}></textarea></label>
-          <label class="line"><input type="checkbox" bind:checked={s.rootUser}/> {t("ui-custom-apps-run-as-root")}</label>
-          <label class="line"><input type="checkbox" bind:checked={s.privileged}/> {t("ui-custom-apps-privileged-container")}</label>
-          <label class="line"><input type="checkbox" bind:checked={s.hostNetwork}/> {t("ui-custom-apps-host-network-2")}</label>
-          <label class="line"><input type="checkbox" bind:checked={s.hostPid}/> {t("ui-custom-apps-host-processes")}</label>
-          <label class="line"><input type="checkbox" bind:checked={s.hostIpc}/> {t("ui-custom-apps-host-ipc-2")}</label>
-        </details>
-      </div></Section>
-    {/each}
-    <label class="line"><input type="checkbox" checked={!!draft.lan} onchange={e=>draft.lan=e.currentTarget.checked?{parent:"enzimos-lan",service:Object.keys(draft.services)[0],address:"",reserved:false,exposed:false}:undefined}/> {t("ui-custom-apps-give-one-service-its-own-lan")}</label>
-    {#if draft.lan}
-      <p>{t("ui-custom-apps-parent-enzimos-lan-remove-published-ports")}</p>
-      <div class="line"><label>{t("ui-custom-apps-service")}<select bind:value={draft.lan.service}>{#each Object.keys(draft.services) as k}<option>{k}</option>{/each}</select></label><label>{t("ui-custom-apps-lan-ipv4")}<input bind:value={draft.lan.address}/></label></div>
-      <label class="line"><input type="checkbox" bind:checked={draft.lan.reserved}/> {t("ui-custom-apps-i-reserved-this-address-outside-dhcp")}</label>
-      <label class="line"><input type="checkbox" bind:checked={draft.lan.exposed}/> {t("ui-custom-apps-allow-lan-access-to-all-listening")}</label>
+{/snippet}
+
+{#snippet folder(key: string, s: Service, m: Mount, i: number)}
+  <div class="line folder">
+    <SelectField label={t("ui-custom-apps-access")} bind:value={() => m.kind, (kind) => { m.kind = kind as Mount["kind"]; m.source = ""; m.readOnly = kind !== "data"; }}
+      options={[{ value: "data", label: t("ui-custom-apps-app-data") }, { value: "share", label: t("ui-custom-apps-share") }, { value: "host", label: t("ui-custom-apps-host-root") }]} />
+    {#if m.kind === "share"}
+      <SelectField label={t("ui-custom-apps-share")} bind:value={m.source} hint={problems[`source:${key}:${i}`]} options={[{ value: "", label: t("ui-custom-apps-select") }, ...inventory.shares.map((share) => ({ value: share, label: share }))]} />
+    {:else}
+      <TextField label={t(m.kind === "host" ? "custom-app-server-folder" : "custom-form-folder-name")} bind:value={m.source} error={problems[`source:${key}:${i}`]} />
     {/if}
-    {#if registries.length}<label class="line"><input type="checkbox" bind:checked={approvedRegistry}/> {t("ui-custom-apps-also-contact")} {registries.join(", ")} {t("ui-custom-apps-over-https-for-this-review")}</label>{/if}
-    {#if pendingReuse.length}<label class="line"><input type="checkbox" bind:checked={confirmedReuse}/> {t("ui-custom-apps-explicitly-reuse-existing-retained-data-folder-2")} {pendingReuse.join(", ")}.</label>{/if}
-    {#if root&&!inventory.enabled}<p role="alert">{t("ui-custom-apps-this-stack-needs-full-access-enroll")}</p>{/if}
-    <div class="line"><Badge tone={root?"warning":"neutral"}>{root?t("ui-automation-full-access-root"):t("ui-custom-apps-standard")}</Badge><Button variant="primary" disabled={busy||!draft.pool||!draft.name||root&&!inventory.enabled||!!registries.length&&!approvedRegistry} onclick={()=>run(inspect)}>{busy?t("ui-custom-apps-resolving-images"):t("ui-custom-apps-contact-registries-and-review")}</Button></div>
+    <TextField label={t("ui-custom-apps-destination")} bind:value={m.target} error={problems[`target:${key}:${i}`]} />
+    <SelectField label={t("custom-app-access")} bind:value={() => (m.readOnly ? "read" : "write"), (value) => (m.readOnly = value === "read")}
+      options={[{ value: "write", label: t("ui-custom-apps-can-write") }, { value: "read", label: t("ui-custom-apps-read-only") }]} />
+    <span class="remove"><IconButton icon="x" label={t("ui-custom-apps-remove-folder")} onclick={() => s.mounts.splice(i, 1)} /></span>
+  </div>
+{/snippet}
+
+{#snippet part(key: string, s: Service)}
+  <div class="part">
+    <div class="head">
+      <h3>{t("custom-form-folders")}</h3>
+      <Button icon="plus" onclick={() => s.mounts.push({ kind: "data", source: freeName(key), target: "", readOnly: false })}>{t("ui-custom-apps-add-folder")}</Button>
+    </div>
+    {#if missingFolders?.service === key}
+      <div class="note error" role="alert">
+        <Icon name="triangle-alert" size={16} />
+        <div><span>{t("custom-refusal-folders-missing", { detail: missingFolders.folders.join(", ") })}</span><Button onclick={() => addFolders(key, missingFolders!.folders)}>{t("custom-form-add-missing")}</Button></div>
+      </div>
+    {/if}
+    <div class="box">
+      {#each s.mounts as m, i}{@render folder(key, s, m, i)}{:else}<p class="hint">{t("custom-form-no-folders")}</p>{/each}
+    </div>
+  </div>
+
+  <div class="part">
+    <div class="head">
+      <h3>{t("custom-form-page-settings")}</h3>
+      <span class="buttons">
+        {#if !draft.lan && !s.hostNetwork}<Button icon="plus" onclick={() => s.ports.push({ hostIp: "0.0.0.0", published: 8080, target: 8080, protocol: "tcp" })}>{t("ui-custom-apps-publish-a-port")}</Button>{/if}
+        <Button icon="plus" onclick={() => (newSetting[key] ??= "")}>{t("ui-custom-apps-add-variable")}</Button>
+      </span>
+    </div>
+    <div class="box">
+      {#each s.ports as p, i}
+        <div class="line port">
+          {@render numberField(t("ui-custom-apps-host-port"), () => p.published, (v) => (p.published = v), `port:${key}:${i}`)}
+          {@render numberField(t("ui-custom-apps-container-port"), () => p.target, (v) => (p.target = v), `target-port:${key}:${i}`)}
+          <SelectField label={t("custom-form-port-kind")} bind:value={p.protocol} options={[{ value: "tcp", label: t("custom-form-port-page") }, { value: "udp", label: "UDP" }]} />
+          <span class="remove"><IconButton icon="x" label={t("ui-custom-apps-remove-port")} onclick={() => s.ports.splice(i, 1)} /></span>
+        </div>
+      {/each}
+      {#each Object.keys(s.environment) as name (name)}
+        <div class="line setting">
+          <TextField label={name} bind:value={s.environment[name]} />
+          <span class="remove">
+            <IconButton icon="lock" label={t("custom-form-keep-secret", { name })} onclick={() => keepSecret(key, s, name)} />
+            <IconButton icon="x" label={t("custom-form-remove-setting", { name })} onclick={() => delete s.environment[name]} />
+          </span>
+        </div>
+      {/each}
+      {#each s.secrets as name, i (name)}
+        <div class="line setting">
+          <TextField label={name} type="password" autocomplete="new-password" hint={t("custom-form-secret-hint")} error={problems[`secret:${key}:${name}`]}
+            bind:value={() => secrets[key]?.[name] ?? "", (value) => ((secrets[key] ??= {})[name] = value)} />
+          <span class="remove"><IconButton icon="x" label={t("custom-form-remove-setting", { name })} onclick={() => { s.secrets.splice(i, 1); delete secrets[key]?.[name]; }} /></span>
+        </div>
+      {/each}
+      {#if newSetting[key] !== undefined}
+        <form class="line setting" onsubmit={(e) => { e.preventDefault(); addSetting(key, s); }}>
+          <TextField label={t("ui-custom-apps-environment-variable-name")} bind:value={() => newSetting[key] ?? "", (value) => (newSetting[key] = value)} error={problems["setting:" + key]} />
+          <span class="remove"><Button type="submit">{t("custom-form-add")}</Button></span>
+        </form>
+      {:else if !s.ports.length && !s.secrets.length && !Object.keys(s.environment).length}
+        <p class="hint">{t("custom-form-no-settings")}</p>
+      {/if}
+    </div>
+  </div>
+
+  <div class="part">
+    <h3>{t("custom-form-limits")}</h3>
+    <div class="box">
+      <button type="button" class="more" aria-expanded={!!more[key]} onclick={() => (more[key] = !more[key])}>
+        <span><strong>{t("custom-form-more")}</strong><span class="hint">{t("custom-form-more-hint", { memory: String(s.memoryMib), cpus: s.cpus })}</span></span>
+        <Icon name={more[key] ? "chevron-down" : "chevron-right"} size={16} />
+      </button>
+      {#if more[key]}
+        <div class="two">
+          {@render numberField(t("ui-custom-apps-memory-mib"), () => s.memoryMib, (v) => (s.memoryMib = v))}
+          {@render numberField(t("custom-form-cpus"), () => s.cpus, (v) => (s.cpus = v))}
+          {@render numberField(t("ui-custom-apps-processes-2"), () => s.pids, (v) => (s.pids = v))}
+          {@render numberField(t("ui-custom-apps-scratch-mib"), () => s.scratchMib, (v) => (s.scratchMib = v))}
+          <TextArea label={t("ui-custom-apps-command-arguments-one-per-line")} bind:value={() => (s.command ?? []).join("\n"), (text) => set(s, "command", text)} hint={t("custom-form-command-hint")} />
+          <TextArea label={t("ui-custom-apps-entrypoint-override-one-per-line")} bind:value={() => (s.entrypoint ?? []).join("\n"), (text) => set(s, "entrypoint", text)} hint={t("custom-form-command-hint")} />
+          {#each s.ports as p}
+            <TextField label={t("custom-form-port-address", { port: String(p.published) })} bind:value={p.hostIp} hint={t("custom-form-port-address-hint")} />
+          {/each}
+        </div>
+        {@render option(t("ui-custom-apps-give-one-service-its-own-lan"), t("ui-custom-apps-parent-enzimos-lan-remove-published-ports"), () => draft.lan?.service === key, (on) => (draft.lan = on ? { parent: "enzimos-lan", service: key, address: "", reserved: false, exposed: false } : undefined))}
+        {#if draft.lan?.service === key}
+          {@const lan = draft.lan}
+          <div class="two"><TextField label={t("ui-custom-apps-lan-ipv4")} placeholder="192.168.1.50" bind:value={lan.address} error={problems.address} /></div>
+          {@render option(t("custom-form-address-free"), t("ui-custom-apps-i-reserved-this-address-outside-dhcp"), () => lan.reserved, (on) => (lan.reserved = on))}
+          {@render option(t("custom-form-address-open"), t("ui-custom-apps-allow-lan-access-to-all-listening"), () => lan.exposed, (on) => (lan.exposed = on))}
+        {/if}
+        <strong class="group">{t("custom-app-full")}</strong>
+        <p class="hint">{t("custom-form-full-hint")}</p>
+        {@render option(t("custom-form-root"), t("custom-form-root-hint"), () => s.rootUser, (on) => (s.rootUser = on))}
+        {@render option(t("custom-form-host-network"), t("custom-form-host-network-hint"), () => s.hostNetwork, (on) => (s.hostNetwork = on))}
+        {@render option(t("custom-form-host-programs"), "--pid host", () => s.hostPid, (on) => (s.hostPid = on))}
+        {@render option(t("custom-form-host-memory"), "--ipc host", () => s.hostIpc, (on) => (s.hostIpc = on))}
+        {@render option(t("custom-form-privileged"), "--privileged", () => s.privileged, (on) => (s.privileged = on))}
+        <TextArea label={t("ui-custom-apps-device-paths-one-per-line")} rows={2} placeholder="/dev/ttyUSB0" bind:value={() => s.devices.join("\n"), (text) => (s.devices = text.split("\n").filter(Boolean))} />
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
+<header>
+  <div>
+    <h2>{existing ? existing.plan.stack.name : t("ui-custom-apps-custom-container")}</h2>
+    <p class="hint">{t(task.kind === "add" ? "ui-custom-apps-install-an-image-or-bring-a" : task.kind === "replace" ? "custom-app-change-hint" : "custom-app-review-first")}</p>
+  </div>
+  <Button disabled={busy && task.kind !== "review"} onclick={() => onclose()}>{t("ui-certificate-cancel")}</Button>
+</header>
+
+{#if task.kind === "review"}
+  {#if busy && !review}<p class="hint" role="status">{t("ui-custom-apps-resolving-images")}</p>{/if}
+  {#if error}<div class="note error" role="alert"><Icon name="triangle-alert" size={16} /><div><span>{error}</span><Button onclick={() => run(() => inspect())}>{t("custom-form-try-again")}</Button></div></div>{/if}
+{:else if !inventory.pools.length}
+  <div class="note"><Icon name="info" size={16} /><div><strong>{t("apps-need-pool")}</strong><span>{t("apps-need-pool-hint")}</span></div></div>
+{:else}
+  {#if task.kind === "add"}
+    <Segmented label={t("custom-form-how")} bind:value={how} options={[{ value: "paste", label: t("ui-custom-apps-paste-from-readme") }, { value: "hand", label: t("custom-app-by-hand") }]} />
+  {/if}
+  {#if !showForm}
+    <TextArea label={t("custom-form-text")} rows={12} placeholder={EXAMPLE} bind:value={raw} invalid={unread.length > 0} hint={t("custom-form-text-hint")} />
+    {#if unread.length}
+      <div class="note error" role="alert"><Icon name="triangle-alert" size={16} /><div><strong>{t("custom-form-unread")}</strong><ul>{#each unread as line}<li>{line}</li>{/each}</ul></div></div>
+    {/if}
+    <div class="end">
+      <Button onclick={() => (raw = EXAMPLE)}>{t("ui-custom-apps-use-example")}</Button>
+      <Button variant="primary" disabled={!raw.trim()} onclick={convert}>{t("ui-custom-apps-check-and-convert")}</Button>
+    </div>
+  {:else}
+    {#if converted && how === "paste"}
+      <div class="note">
+        <Icon name="info" size={16} />
+        <div>
+          <strong>{t("custom-form-read")}</strong>
+          {#if notes.length}<ul>{#each notes as note}<li>{note}</li>{/each}</ul>{/if}
+          <Button onclick={() => (converted = false)}>{t("custom-form-change-text")}</Button>
+        </div>
+      </div>
+    {/if}
+    <div class="part">
+      <h3>{t("custom-form-app")}</h3>
+      <div class="box">
+        <div class="two">
+          <TextField label={t("ui-custom-apps-app-name")} bind:value={draft.name} error={problems.name} />
+          {#each services as [key, s] (key)}
+            <TextField label={t("custom-field-image") + (several ? " · " + key : "")} placeholder="busybox:1.37" bind:value={() => s.image, (value) => { s.image = value; askRegistry = false; }} error={problems["image:" + key]} hint={t("custom-form-image-hint")} />
+          {/each}
+          <SelectField label={t("custom-form-pool")} disabled={!!existing} bind:value={draft.pool} options={inventory.pools.map((pool) => ({ value: pool, label: homeLabel(homes, pool) }))} />
+          {@render numberField(t("custom-form-data-limit"), () => draft.dataGib, (v) => (draft.dataGib = v))}
+        </div>
+        {#if registries.length}
+          {@render option(t("custom-form-registry", { names: registries.join(", ") }), t("custom-form-registry-hint"), () => askRegistry, (on) => (askRegistry = on))}
+        {/if}
+      </div>
+    </div>
+    {#each services as [key, s] (key)}
+      {#if several}<h2 class="service">{key}</h2>{/if}
+      {@render part(key, s)}
+    {/each}
+    {#if needsFull}
+      <div class="note warning">
+        <Icon name="triangle-alert" size={16} />
+        <div><strong>{t("ui-custom-import-full-access")}</strong><span>{t(inventory.enabled ? "ui-custom-apps-this-stack-can-control-the-server" : "ui-custom-apps-this-stack-needs-full-access-enroll")}</span></div>
+      </div>
+    {/if}
+    {#if error || Object.keys(problems).length}
+      <div class="note error" role="alert"><Icon name="triangle-alert" size={16} /><div><span>{error || t("custom-form-check")}</span></div></div>
+    {/if}
+    <div class="end">
+      <span class="hint" role="status">{t(busy ? "ui-custom-apps-resolving-images" : "custom-form-next")}</span>
+      <Button variant="primary" disabled={busy || (needsFull && !inventory.enabled) || (registries.length > 0 && !askRegistry)} onclick={submit}>{t("ui-custom-apps-contact-registries-and-review")}</Button>
+    </div>
   {/if}
 {/if}
+
+{#if review}
+  <CustomReview {review} {task} {homes} onreadonly={setReadOnly} onback={leaveReview} onstart={(id) => onclose(id ?? existing?.id)} />
+{/if}
+
+{#if retained.length}
+  {@const leave = () => { retained = []; if (task.kind === "review") onclose(); }}
+  <Dialog bind:open={() => true, (open) => { if (!open) leave(); }} dismissible={!busy} title={t("custom-reuse-title")}>
+    <p>{t("custom-reuse-text", { folders: retained.join(", ") })}</p>
+    {#if error}<p class="failed" role="alert">{error}</p>{/if}
+    {#snippet actions()}
+      <Button disabled={busy} onclick={leave}>{t("ui-certificate-cancel")}</Button>
+      <Button variant="primary" disabled={busy} onclick={() => run(() => inspect(retained))}>{t("custom-reuse-button")}</Button>
+    {/snippet}
+  </Dialog>
+{/if}
+
 <style>
-  .bar,.line{display:flex;flex-wrap:wrap;gap:var(--enz-space-3);align-items:center}
-  .bar{justify-content:space-between;margin-block:var(--enz-space-5)}
-  .card{padding:var(--enz-space-4);display:grid;gap:var(--enz-space-3)}
-  label{display:grid;gap:.4rem;margin-block:.6rem;min-width:0}
-  input,select,textarea,pre{font:inherit;color:inherit;background:transparent;border:1px solid currentColor;border-radius:.55rem;padding:.55rem;min-width:0;max-width:100%;box-sizing:border-box}
-  input[type="number"]{width:7rem}
-  textarea,pre,code{font: .85rem/1.5 monospace;white-space:pre-wrap;overflow-wrap:anywhere}
-  textarea{width:100%;resize:vertical}
-  p{margin-block:.5rem;line-height:1.45}
-  p[role="alert"]{white-space:pre-line;color:var(--enz-text-danger,currentColor);font-weight:550}
-  summary{cursor:pointer;overflow-wrap:anywhere}
+  header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--enz-space-6); }
+  header > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  h2, h3, p, ul { margin: 0; }
+  h2 { font-size: var(--enz-text-title); font-weight: var(--enz-weight-semibold); overflow-wrap: anywhere; }
+  h3 { font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-semibold); color: var(--enz-text-muted); text-transform: uppercase; letter-spacing: 0.03em; }
+  .service { margin-top: var(--enz-space-4); font-size: var(--enz-text-body); }
+  .hint { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); line-height: 1.4; }
+  .failed { margin-top: var(--enz-space-4); color: var(--enz-error); }
+  .part { display: flex; flex-direction: column; gap: var(--enz-space-4); min-width: 0; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-4); }
+  .buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--enz-space-3); }
+  .box {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-6);
+    padding: var(--enz-space-6);
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    border-radius: var(--enz-shape-card);
+    background: var(--enz-surface);
+  }
+  .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--enz-space-6); align-items: start; }
+  /* Lines up with the inputs, whatever note stands under a field. */
+  .line { display: grid; gap: var(--enz-space-4); align-items: start; }
+  .line :global(input), .line :global(select) { width: 100%; min-width: 0; box-sizing: border-box; }
+  .folder { grid-template-columns: repeat(4, minmax(0, 1fr)) auto; }
+  .port { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
+  .setting { grid-template-columns: minmax(0, 1fr) auto; }
+  .remove { display: flex; align-items: center; height: var(--enz-field-height); margin-top: calc(var(--enz-text-footnote) * 1.4 + var(--enz-space-2)); }
+  .option, .more { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
+  .option > span, .more > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .option strong, .more strong { font-weight: var(--enz-weight-medium); }
+  .group { margin-top: var(--enz-space-4); font-weight: var(--enz-weight-semibold); }
+  .group + .hint { margin-top: calc(var(--enz-space-4) * -1); }
+  .more { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+  .note { display: flex; gap: var(--enz-space-5); padding: var(--enz-space-5) var(--enz-space-6); border-radius: var(--enz-shape-card); background: var(--enz-info-soft); line-height: 1.45; }
+  .note > :global(.icon) { margin-top: 1px; }
+  .note > div { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+  .note ul { padding-inline-start: 16px; }
+  .note.warning { background: var(--enz-warning-soft); }
+  .note.error { border: var(--enz-stroke-hairline) solid var(--enz-error); background: var(--enz-surface); }
+  .note.error > :global(.icon) { color: var(--enz-error); }
+  .end { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--enz-space-4); }
+  @media (max-width: 700px) {
+    .head { flex-wrap: wrap; }
+    .two { grid-template-columns: minmax(0, 1fr); }
+    .folder, .port { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; }
+    .folder .remove, .port .remove { grid-area: 1 / 3; }
+    .port > :global(:nth-child(3)) { grid-column: 1 / 3; }
+    .folder + .folder, .port + .port { padding-top: var(--enz-space-6); border-top: var(--enz-stroke-hairline) solid var(--enz-border); }
+  }
 </style>

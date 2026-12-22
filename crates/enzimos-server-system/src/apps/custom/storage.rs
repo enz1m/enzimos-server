@@ -207,6 +207,9 @@ pub(super) fn owned_data_mounts(
     out
 }
 
+pub(super) const RETAINED: &str =
+    "Existing retained data folder requires explicit reuse confirmation: ";
+
 pub(super) fn retained_reuses(
     root: &Path,
     proposed: &Stack,
@@ -251,10 +254,7 @@ pub(super) fn prepare_folders(
         .cloned()
         .collect::<Vec<_>>();
     if !missing.is_empty() {
-        return Err(format!(
-            "Existing retained data folder requires explicit reuse confirmation: {}",
-            missing.join(", ")
-        ));
+        return Err(format!("{RETAINED}{}", missing.join(", ")));
     }
     let root = crate::safe_fs::open_dir(root_path).map_err(|_| "Unsafe data path")?;
     for (key, s) in &plan.stack.services {

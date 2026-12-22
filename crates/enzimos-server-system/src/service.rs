@@ -553,7 +553,14 @@ impl Service {
             .await
             .map_err(|_| Error::Refused("internal: automation unavailable".into()))?
             .map(|v| v.to_string())
-            .map_err(|e| Error::Refused(format!("request-invalid: {e}")))
+            .map_err(|e| e.to_string())
+            .map_err(|e| {
+                Error::Refused(if e.starts_with("custom-app: ") {
+                    e
+                } else {
+                    format!("request-invalid: {e}")
+                })
+            })
     }
 
     /// Answers a read-only query, such as `disks`, with JSON. Queries change

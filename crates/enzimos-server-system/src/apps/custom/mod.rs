@@ -252,10 +252,7 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
         .cloned()
         .collect::<Vec<_>>();
     if !unconfirmed.is_empty() {
-        return Err(format!(
-            "Existing retained data folder requires explicit reuse confirmation: {}",
-            unconfirmed.join(", ")
-        ));
+        return Err(format!("{}{}", storage::RETAINED, unconfirmed.join(", ")));
     }
     let parent = stack
         .lan
@@ -310,16 +307,18 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
                 .ok_or("Missing pinned image")?
                 .clone()
         } else {
-            registry::resolve(&s.image)?
+            registry::resolve(&s.image).map_err(|e| format!("{key}: {e}"))?
         };
-        if image
+        let missing = image
             .volumes
             .iter()
-            .any(|d| !s.mounts.iter().any(|m| &m.target == d))
-        {
+            .filter(|d| !s.mounts.iter().any(|m| &m.target == *d))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
             return Err(format!(
                 "{key}: map all declared image volumes before installing: {}",
-                image.volumes.join(", ")
+                missing.join(", ")
             ));
         }
         images.insert(key.clone(), image);
@@ -417,10 +416,7 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
         .cloned()
         .collect::<Vec<_>>();
     if !missing_reuse.is_empty() {
-        return Err(format!(
-            "Existing retained data folder requires explicit reuse confirmation: {}",
-            missing_reuse.join(", ")
-        ));
+        return Err(format!("{}{}", storage::RETAINED, missing_reuse.join(", ")));
     }
     let _pins = validate(plan, &db)?;
     let mut guard = lock()?;
@@ -510,6 +506,9 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
     Ok(json!({"id":id}))
 }
 pub fn request(actor: &str, session: &str, raw: &str) -> Result<Value> {
+    answer(actor, session, raw).map_err(status::refusal)
+}
+fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
     let req: Request = serde_json::from_str(raw).map_err(|_| "Invalid custom app fields")?;
     match req.action.as_str() {
         "custom-list" => {

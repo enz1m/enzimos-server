@@ -1,11 +1,13 @@
 import { api } from "../../lib/api/client";
+import { customReasonText, type CustomReason } from "../../lib/errors";
 import { t } from "../../lib/i18n";
 import { readOnlySystem, type Stack } from "./import";
 
 export type Image = { registry: string; repository: string; reference: string; config: string; manifest: string; index: string; entrypoint: string[]; command: string[]; health: boolean };
 export type Plan = { id: string; stack: Stack; images: Record<string, Image>; users: Record<string, number>; full: boolean; secret_versions: Record<string, Record<string, string>>; confirmed_reuse?: string[] };
-export type AppState = { code: string; service?: string; exit?: number | null; detail?: string };
+export type AppState = { code: string; service?: string; exit?: number | null; detail?: string; reason?: CustomReason };
 export type CustomApp = { id: string; revision: string; plan: Plan; desired: boolean; previousDefinition: boolean; state: AppState; snapshot?: string; log?: string | null };
+export type Review = { ticket: string; revision: string; plan: Plan; previous?: Plan };
 export type Inventory = { apps: CustomApp[]; pools: string[]; shares: string[]; enabled: boolean };
 
 /** Adding an app, giving one a new definition, or reviewing a saved one. */
@@ -26,10 +28,12 @@ export function stateTone({ code }: AppState): "success" | "accent" | "neutral" 
 export function stateText({ state, plan }: CustomApp) {
   const text = [
     t("ui-custom-state-" + state.code),
+    state.reason && customReasonText(state.reason),
     state.detail,
     state.exit == null ? "" : t("ui-custom-state-exit", { code: String(state.exit) }),
   ].filter(Boolean).join(" · ");
-  return state.service && Object.keys(plan.stack.services).length > 1 ? state.service + ": " + text : text;
+  const service = state.service ?? state.reason?.service;
+  return service && Object.keys(plan.stack.services).length > 1 ? service + ": " + text : text;
 }
 
 export function pages(stack: Stack) {

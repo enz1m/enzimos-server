@@ -23,8 +23,21 @@ const KNOWN = new Set([
   "exists",
 ]);
 
+/** Why the server refused a custom app or couldn't start it. */
+export type CustomReason = { code: string; service?: string; detail?: string };
+
+export function customReason(error: unknown): CustomReason | undefined {
+  return error instanceof ApiFailure && error.code === "custom-app" ? JSON.parse(error.message) : undefined;
+}
+
+export function customReasonText({ code, detail = "" }: CustomReason): string {
+  return t("custom-refusal-" + code, { detail });
+}
+
 /** A sentence for the person, from an API failure or anything else thrown. */
 export function describe(error: unknown): string {
+  const reason = customReason(error);
+  if (reason) return [reason.service, customReasonText(reason)].filter(Boolean).join(": ");
   if (error instanceof ApiFailure) {
     if (error.code === "too-many-attempts") return t("error-too-many-attempts", { seconds: error.retryAfter ?? 1 });
     if (KNOWN.has(error.code)) return t(`error-${error.code}`);

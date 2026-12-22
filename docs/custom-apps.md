@@ -1,7 +1,8 @@
 # Custom apps
 
-In Apps, open Custom and choose Add container or Paste from README. Use
-a public Linux amd64 image. For example, try this temporary HTTP service.
+In Apps, choose Add custom app. Paste the text from the app's README or
+fill in the form by hand. Use a public Linux amd64 image. For example,
+try this temporary HTTP service.
 
 ```sh
 docker run -d -p 8080:8080 busybox:1.37 httpd -f -p 8080 -h /tmp
@@ -38,7 +39,8 @@ change the last argument to /www for a persistent document root.
   stays stopped. On a pool that is 95% full, so is an app that holds more
   there than what is left on the pool. Its folders are kept. The size is
   checked every few minutes, and only after something was written.
-- Use the secret control before review. Verify every recipient and publisher.
+- Keep passwords secret with the lock beside a setting. Verify every
+  recipient and publisher.
   Approval pins the selected image, including its defaults. The service can
   send data to its peers, the host, LAN and internet as routing permits.
 - Docker Hub, ghcr.io and lscr.io are the default registries. Other public

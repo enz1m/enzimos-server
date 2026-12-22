@@ -39,4 +39,7 @@
   select:focus-visible { outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring); outline-offset: 0; }
   .control :global(.icon) { position: absolute; right: var(--enz-space-5); pointer-events: none; }
   .hint { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+  @media (pointer: coarse), (max-width: 720px) {
+    select { min-height: 36px; }
+  }
 </style>

@@ -17,6 +17,7 @@ export { default as Sidebar } from "./Sidebar.svelte";
 export { default as Sparkline } from "./Sparkline.svelte";
 export { default as Stat } from "./Stat.svelte";
 export { default as Switch } from "./Switch.svelte";
+export { default as TextArea } from "./TextArea.svelte";
 export { default as TextField } from "./TextField.svelte";
 export { default as Toasts } from "./Toasts.svelte";
 export { default as UserAvatar } from "./UserAvatar.svelte";
