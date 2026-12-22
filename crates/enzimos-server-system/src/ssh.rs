@@ -170,10 +170,12 @@ fn socket(interface: &str) -> Result<String> {
         "[Socket]\nListenStream=22\n{binding}Accept=yes\nMaxConnections=32\nMaxConnectionsPerSource=6\n"
     ))
 }
+// The "-" keeps a rejected login, which ends sshd with an error, from leaving
+// a failed unit behind.
 const SESSION: &str = "[Unit]
 PartOf=enzimos-ssh.socket
 [Service]
-ExecStart=/usr/bin/sshd -i -e -f /run/enzimos-ssh/config
+ExecStart=-/usr/bin/sshd -i -e -f /run/enzimos-ssh/config
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
