@@ -6,7 +6,7 @@ use super::{
     state::{ShareConfig, StateFiles},
     try_run,
 };
-use enzimos_server_protocol::{NfsExport, ShareAccess, ShareLevel};
+use enzimos_server_protocol::{AccessLevel, NfsExport, ShareAccess};
 use nix::mount::{MsFlags, mount, umount};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -296,9 +296,9 @@ pub(super) fn exports(state: &StateFiles, shares: &mut Vec<ShareConfig>) -> Resu
             vec![ShareAccess {
                 user: p.smb.clone(),
                 level: if p.write {
-                    ShareLevel::Write
+                    AccessLevel::Write
                 } else {
-                    ShareLevel::Read
+                    AccessLevel::Read
                 },
             }]
         };
@@ -308,6 +308,7 @@ pub(super) fn exports(state: &StateFiles, shares: &mut Vec<ShareConfig>) -> Resu
             path: p.path(),
             read_only: !p.write,
             access,
+            groups: vec![],
             guest: None,
             previous_versions: Some(false),
             recycle_days: 0,

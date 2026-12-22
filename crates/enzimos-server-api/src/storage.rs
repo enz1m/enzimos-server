@@ -124,6 +124,8 @@ pub const OPERATIONS: &[&str] = &[
     "disk-replace",
     "share-set",
     "share-remove",
+    "share-group-set",
+    "share-group-remove",
     "snapshot-policy-set",
     "snapshot-create",
     "dataset-change",

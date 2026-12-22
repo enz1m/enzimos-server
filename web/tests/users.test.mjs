@@ -6,6 +6,9 @@ import {
   userNeedsSetup,
   userShares,
   buildUserShareUpdate,
+  buildGroupShareUpdate,
+  buildMembershipUpdate,
+  groupNameValid,
 } from "../src/lib/account/users.ts";
 
 const ACCOUNTS = [
@@ -25,6 +28,11 @@ const SHARES = [
       { user: "anna", level: "write" },
       { user: "ben", level: "read" },
     ],
+    groups: [],
+    effective: [
+      { user: "anna", level: "write", reason: { kind: "direct" } },
+      { user: "ben", level: "read", reason: { kind: "public" } },
+    ],
     nfs: { clients: ["192.168.1.0/24"], readOnly: true },
     timeMachine: null,
     guest: "read",
@@ -36,6 +44,11 @@ const SHARES = [
     source: "old/archive",
     readOnly: true,
     access: [{ user: "anna", level: "read" }],
+    groups: [{ group: "a1", level: "read" }],
+    effective: [
+      { user: "anna", level: "read", reason: { kind: "direct" } },
+      { user: "ben", level: "none", reason: { kind: "unlisted" } },
+    ],
     nfs: null,
     timeMachine: null,
     guest: null,
@@ -60,7 +73,7 @@ test("filterAccounts and userNeedsSetup filter by role, setup status, and query"
 
 test("userShares and buildUserShareUpdate preserve other grants and share settings", () => {
   assert.deepEqual(
-    userShares("anna", SHARES).map((g) => `${g.share.name}:${g.level}`),
+    userShares("anna", SHARES).map((g) => `${g.share.name}:${g.access.level}`),
     ["media:write", "archive:read"],
   );
 
@@ -72,7 +85,6 @@ test("userShares and buildUserShareUpdate preserve other grants and share settin
   ]);
   assert.deepEqual(req.params.nfs, SHARES[0].nfs);
   assert.equal(req.params.previousVersions, true);
-  assert.equal(req.params.guest, "read");
 
   const roReq = buildUserShareUpdate(SHARES[1], "ben", "read");
   assert.equal(roReq.params.dataset, undefined);
@@ -80,4 +92,34 @@ test("userShares and buildUserShareUpdate preserve other grants and share settin
     { user: "anna", level: "read" },
     { user: "ben", level: "read" },
   ]);
+});
+
+test("choosing a level on a public share makes it restricted, and removing an entry does not", () => {
+  assert.equal(buildUserShareUpdate(SHARES[0], "ben", "none").params.guest, null);
+  assert.equal(buildUserShareUpdate(SHARES[0], "ben", "read").params.guest, null);
+  const removed = buildUserShareUpdate(SHARES[0], "ben", "");
+  assert.equal(removed.params.guest, "read");
+  assert.deepEqual(removed.params.access, [{ user: "anna", level: "write" }]);
+  assert.equal(buildGroupShareUpdate(SHARES[0], "a1", "read").params.guest, null);
+  assert.equal(buildGroupShareUpdate(SHARES[0], "a1", "none").params.guest, "read");
+});
+
+test("changing one entry keeps the groups, and changing a group keeps the people", () => {
+  assert.deepEqual(buildUserShareUpdate(SHARES[1], "ben", "none").params.groups, [{ group: "a1", level: "read" }]);
+  const update = buildGroupShareUpdate(SHARES[1], "a2", "read");
+  assert.deepEqual(update.params.access, SHARES[1].access);
+  assert.deepEqual(update.params.groups, [
+    { group: "a1", level: "read" },
+    { group: "a2", level: "read" },
+  ]);
+  assert.deepEqual(buildGroupShareUpdate(SHARES[1], "a1", "none").params.groups, []);
+});
+
+test("membership updates keep the group's name and its other members", () => {
+  const family = { id: "a1", name: "Family", members: ["anna"] };
+  assert.deepEqual(buildMembershipUpdate(family, "ben", true).params, { id: "a1", name: "Family", members: ["anna", "ben"] });
+  assert.deepEqual(buildMembershipUpdate(family, "anna", false).params.members, []);
+  assert.equal(groupNameValid("Család"), true);
+  assert.equal(groupNameValid("  "), false);
+  assert.equal(groupNameValid("x".repeat(41)), false);
 });

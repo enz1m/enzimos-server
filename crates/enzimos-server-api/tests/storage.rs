@@ -281,6 +281,8 @@ async fn operations_are_for_administrators_and_carry_the_actor() {
     for operation in [
         "dataset-change",
         "smb-options",
+        "share-group-set",
+        "share-group-remove",
         "smart-folder-create",
         "smart-folder-delete",
         "smart-folder-restore-deleted",

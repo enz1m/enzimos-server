@@ -41,6 +41,7 @@ impl Query for Storage {
             imports: import::candidates(&disks, &durable, &runtime, &scan),
             pools: listed,
             shares: shares::list(&self.state),
+            groups: durable.groups.clone(),
             disks,
             backups: durable.backups.clone(),
         };

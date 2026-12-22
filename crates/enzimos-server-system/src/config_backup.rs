@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 
-use enzimos_server_protocol::PoolKind;
+use enzimos_server_protocol::{PoolKind, ShareGroup};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -27,8 +27,9 @@ use sha2::{Digest, Sha256};
 use crate::apps::{Apps, Installed};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
+use crate::storage::access::check_entries;
 use crate::storage::state::{Durable, ManagedPool, PowerSettings, ShareConfig, StateFiles};
-use crate::storage::{POOL_ROOT, run, shares, try_run, valid_name};
+use crate::storage::{POOL_ROOT, groups, run, shares, try_run, valid_name};
 use crate::ups;
 use crate::ups::write_private;
 use std::path::Path;
@@ -78,7 +79,7 @@ fn bad(what: impl Into<String>) -> Refusal {
 }
 
 /// `(name, uid)` of every server account, from `/etc/passwd`.
-fn accounts(passwd: &str) -> Vec<(String, u32)> {
+pub(crate) fn accounts(passwd: &str) -> Vec<(String, u32)> {
     passwd
         .lines()
         .filter_map(|l| {
@@ -234,7 +235,11 @@ pub struct Plan {
 }
 
 /// Checks a share from a backup and derives its path from its dataset.
-fn check_share(s: &ShareConfig, users: &[String]) -> Result<ShareConfig, Refusal> {
+fn check_share(
+    s: &ShareConfig,
+    users: &[String],
+    known: &[ShareGroup],
+) -> Result<ShareConfig, Refusal> {
     if !crate::storage::shares::valid_share_name(&s.name) {
         return Err(bad(format!("share {:?} has no valid name", s.name)));
     }
@@ -260,18 +265,36 @@ fn check_share(s: &ShareConfig, users: &[String]) -> Result<ShareConfig, Refusal
             s.name, stranger.user
         )));
     }
+    let groups = shares::parse_groups(&json!({ "groups": s.groups }), &[], known)?;
+    let nfs = shares::parse_nfs(&json!({ "nfs": s.nfs }))?;
+    check_entries(s.guest, &access, &groups, nfs.as_ref(), Some(s))?;
     Ok(ShareConfig {
         name: s.name.clone(),
         path,
         source: s.source.clone(),
         read_only: s.read_only,
         access,
-        nfs: shares::parse_nfs(&json!({ "nfs": s.nfs }))?,
+        groups,
+        nfs,
         time_machine: shares::parse_time_machine(&json!({ "timeMachine": s.time_machine }))?,
         previous_versions: s.previous_versions,
         recycle_days: s.recycle_days,
         guest: shares::parse_guest(&json!({ "guest": s.guest }))?,
     })
+}
+
+/// Checks the groups from a backup against its accounts.
+fn check_groups(saved: &[ShareGroup], users: &[String]) -> Result<Vec<ShareGroup>, Refusal> {
+    for (i, group) in saved.iter().enumerate() {
+        if !groups::valid_group_id(&group.id)
+            || saved[..i].iter().any(|g| g.id == group.id)
+            || group.members.iter().any(|m| !users.contains(m))
+        {
+            return Err(bad(format!("group {:?} is not valid", group.name)));
+        }
+        groups::check(group, saved)?;
+    }
+    Ok(saved.to_vec())
 }
 
 /// Checks the whole bundle against this system without changing anything.
@@ -398,10 +421,11 @@ pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan
     // Settings, through the same checks as the dashboard's changes.
     let mut durable = Durable {
         pools: plan.pools.iter().map(|(p, ..)| p.clone()).collect(),
+        groups: check_groups(&saved.groups, &names)?,
         ..Durable::default()
     };
     for share in &saved.shares {
-        let checked = check_share(share, &names)?;
+        let checked = check_share(share, &names, &durable.groups)?;
         if on(&checked.source) {
             durable.shares.push(checked);
         }
@@ -661,7 +685,7 @@ pub fn abandon_restore(state: &StateFiles, code: &str) -> Result<(), Refusal> {
     let gate = GATE.lock().expect("gate");
     gate.may_discard()?;
     discard_unfinished(state)?;
-    shares::apply(state)
+    shares::apply_removal(state)
 }
 
 fn discard_unfinished(state: &StateFiles) -> Result<(), Refusal> {
@@ -671,6 +695,7 @@ fn discard_unfinished(state: &StateFiles) -> Result<(), Refusal> {
     }
     state.update_durable(|s| {
         s.shares.clear();
+        s.groups.clear();
         Ok(())
     })?;
     for path in [journal_path(), apps_path()] {
@@ -1523,11 +1548,17 @@ mod tests {
                     source: "tank/public".into(),
                     read_only: false,
                     access: vec![],
+                    groups: vec![],
                     nfs: None,
                     time_machine: None,
                     previous_versions: None,
                     recycle_days: 0,
                     guest: Some(enzimos_server_protocol::ShareLevel::Write),
+                });
+                s.groups.push(enzimos_server_protocol::ShareGroup {
+                    id: "g1".into(),
+                    name: "Family".into(),
+                    members: vec!["anna".into()],
                 });
                 Ok(())
             })
@@ -1540,7 +1571,7 @@ mod tests {
         })
         .unwrap();
         discard_unfinished(&state).unwrap();
-        assert!(state.durable().shares.is_empty());
+        assert!(state.durable().shares.is_empty() && state.durable().groups.is_empty());
         assert!(journal().is_none());
         assert_eq!(discard_unfinished(&state).unwrap_err().0, "not-found");
         TEST_JOURNAL.with(|d| *d.borrow_mut() = None);
@@ -1610,7 +1641,7 @@ mod tests {
         );
     }
     use crate::storage::import::ScannedPool;
-    use enzimos_server_protocol::{PoolLayout, ShareAccess, ShareLevel};
+    use enzimos_server_protocol::{AccessLevel, GroupAccess, PoolLayout, ShareAccess, ShareLevel};
 
     fn pool(name: &str) -> ManagedPool {
         ManagedPool {
@@ -1636,8 +1667,9 @@ mod tests {
             read_only: false,
             access: vec![ShareAccess {
                 user: "anna".into(),
-                level: ShareLevel::Write,
+                level: AccessLevel::Write,
             }],
+            groups: vec![],
             nfs: None,
             time_machine: None,
             previous_versions: None,
@@ -1655,27 +1687,55 @@ mod tests {
     #[test]
     fn a_share_s_folder_is_its_dataset_and_nothing_else() {
         let users = vec!["anna".to_owned()];
-        assert!(check_share(&share("media", "tank/media"), &users).is_ok());
+        assert!(check_share(&share("media", "tank/media"), &users, &[]).is_ok());
         // A valid dataset with a host folder as its path.
         let mut etc = share("media", "tank/media");
         etc.path = "/etc".into();
-        assert!(check_share(&etc, &users).is_err());
+        assert!(check_share(&etc, &users, &[]).is_err());
         let mut climb = share("media", "tank/media");
         climb.source = "tank/../etc".into();
         climb.path = format!("{POOL_ROOT}/tank/../etc");
-        assert!(check_share(&climb, &users).is_err());
+        assert!(check_share(&climb, &users, &[]).is_err());
         let mut stranger = share("media", "tank/media");
         stranger.access[0].user = "mallory".into();
-        assert!(check_share(&stranger, &users).is_err());
+        assert!(check_share(&stranger, &users, &[]).is_err());
         let mut nfs = share("media", "tank/media");
         nfs.nfs = Some(enzimos_server_protocol::NfsExport {
             clients: vec!["*".into()],
             read_only: false,
         });
         assert!(
-            check_share(&nfs, &users).is_err(),
+            check_share(&nfs, &users, &[]).is_err(),
             "NFS to everyone is refused as in the dashboard"
         );
+    }
+
+    #[test]
+    fn groups_in_a_backup_name_its_own_accounts_and_shares() {
+        let users = vec!["anna".to_owned()];
+        let family = ShareGroup {
+            id: "0123456789abcdef".into(),
+            name: "Family".into(),
+            members: vec!["anna".into()],
+        };
+        let groups = check_groups(std::slice::from_ref(&family), &users).unwrap();
+        let mut stranger = family.clone();
+        stranger.members.push("mallory".into());
+        assert!(check_groups(&[stranger], &users).is_err());
+        assert!(check_groups(&[family.clone(), family], &users).is_err());
+
+        let mut granted = share("media", "tank/media");
+        granted.groups = vec![GroupAccess {
+            group: "0123456789abcdef".into(),
+            level: ShareLevel::Read,
+        }];
+        assert_eq!(
+            check_share(&granted, &users, &groups).unwrap().groups,
+            granted.groups
+        );
+        assert!(check_share(&granted, &users, &[]).is_err());
+        granted.guest = Some(ShareLevel::Read);
+        assert!(check_share(&granted, &users, &groups).is_err());
     }
 
     #[test]

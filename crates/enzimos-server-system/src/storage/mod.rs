@@ -3,11 +3,13 @@
 //! Pool creation accepts only empty disks. Imports stay read-only. Writing
 //! a foreign filesystem requires an explicit unassigned-device mount.
 
+pub mod access;
 pub mod array;
 pub mod backups;
 pub mod burnin;
 pub mod encryption;
 pub mod erase;
+pub mod groups;
 pub mod health;
 pub mod import;
 pub mod inventory;

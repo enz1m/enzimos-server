@@ -758,6 +758,7 @@
               {missing.join(", ")} {missing.length === 1 ? "is" : "are"} not listed because {missing.length === 1 ? "it has" : "they have"} no share password yet. Set one in Users to grant share access.
             </p>
           {/if}
+          {#if kind === "share"}<p class="muted">{t("groups-smart-note")}</p>{/if}
         </fieldset>
         {#if kind === "share"}
           <label class="choice"><input type="checkbox" bind:checked={previousVersions} />{t("share-previous-versions")}</label>

@@ -10,6 +10,8 @@ import {
   isShareDirty,
   buildShareRequest,
   shareUsedBytes,
+  hasWriter,
+  nfsConflict,
 } from "../src/lib/storage/shares.ts";
 
 test("share candidates exclude private workload trees", () => {
@@ -25,7 +27,8 @@ const ACCOUNTS = [
   { name: "elena", role: "member", totpEnabled: true, sharePassword: true, uid128: "u5" },
 ];
 
-const STORAGE = {
+const direct = (access) => access.map((a) => ({ ...a, reason: { kind: "direct" } }));
+const RAW = {
   disks: [],
   imports: [],
   pools: [
@@ -110,6 +113,16 @@ const STORAGE = {
   ],
 };
 
+const STORAGE = {
+  ...RAW,
+  groups: [],
+  shares: RAW.shares.map((s) => ({ ...s, groups: [], effective: direct(s.access) })),
+};
+const GROUPS = [
+  { id: "a1", name: "Family", members: ["ben"] },
+  { id: "a2", name: "Empty", members: [] },
+];
+
 test("stackedAccessUsers caps visible avatars and reports +N overflow with avatarUrl fallback", () => {
   const stack = stackedAccessUsers(STORAGE.shares[0], ACCOUNTS, 3);
   assert.equal(stack.visible.length, 3);
@@ -159,4 +172,68 @@ test("recycle retention can be changed and explicitly disabled", () => {
   draft.recycleDays="0";
   assert.ok(isShareDirty(share,draft,ACCOUNTS));
   assert.equal(buildShareRequest(draft,share).params.recycleDays,0);
+});
+
+test("a new share is restricted and names nobody", () => {
+  const draft = draftFromShare(null, ACCOUNTS, "tank/new", GROUPS);
+  draft.name = "new";
+  const { params } = buildShareRequest(draft, null, GROUPS);
+  assert.equal(params.guest, null);
+  assert.deepEqual(params.access, []);
+  assert.deepEqual(params.groups, []);
+});
+
+test("restricted shares send groups and an explicit No access, public ones send neither", () => {
+  const share = STORAGE.shares[1];
+  const draft = draftFromShare(share, ACCOUNTS, "", GROUPS);
+  draft.levels.ben = "none";
+  draft.groupLevels.a1 = "write";
+  assert.ok(isShareDirty(share, draft, ACCOUNTS, GROUPS));
+  const { params } = buildShareRequest(draft, share, GROUPS);
+  assert.deepEqual(params.access, [
+    { user: "anna", level: "write" },
+    { user: "ben", level: "none" },
+  ]);
+  assert.deepEqual(params.groups, [{ group: "a1", level: "write" }]);
+
+  draft.visibility = "public";
+  draft.anyone = "read";
+  draft.tmOn = false;
+  const open = buildShareRequest(draft, share, GROUPS).params;
+  assert.equal(open.guest, "read");
+  assert.deepEqual(open.access, []);
+  assert.deepEqual(open.groups, []);
+});
+
+test("a public share keeps its type and entries until someone changes them", () => {
+  const share = STORAGE.shares[0];
+  const draft = draftFromShare(share, ACCOUNTS, "", GROUPS);
+  draft.previousVersions = false;
+  const kept = buildShareRequest(draft, share, GROUPS).params;
+  assert.equal(kept.guest, "read");
+  assert.deepEqual(kept.access, share.access);
+
+  draft.visibility = "restricted";
+  const restricted = buildShareRequest(draft, share, GROUPS).params;
+  assert.equal(restricted.guest, null);
+  assert.deepEqual(restricted.access, share.access);
+});
+
+test("NFS refuses groups and No access because it has no sign-in", () => {
+  const share = STORAGE.shares[0];
+  const draft = draftFromShare(share, ACCOUNTS, "", GROUPS);
+  draft.visibility = "restricted";
+  assert.equal(nfsConflict(draft), false);
+  draft.groupLevels.a1 = "read";
+  assert.equal(nfsConflict(draft), true);
+  assert.equal(buildShareRequest(draft, share, GROUPS), null);
+});
+
+test("Time Machine needs a person or a group with members who can edit", () => {
+  const draft = draftFromShare(null, ACCOUNTS, "tank/tm", GROUPS);
+  assert.equal(hasWriter(draft, null, GROUPS), false);
+  draft.groupLevels.a2 = "write";
+  assert.equal(hasWriter(draft, null, GROUPS), false);
+  draft.groupLevels.a1 = "write";
+  assert.equal(hasWriter(draft, null, GROUPS), true);
 });

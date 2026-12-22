@@ -2,12 +2,13 @@
 import type { ImportCandidate } from "./ImportCandidate";
 import type { Pool } from "./Pool";
 import type { Share } from "./Share";
+import type { ShareGroup } from "./ShareGroup";
 import type { StorageDisk } from "./StorageDisk";
 
 /**
  * `GET /api/v1/storage`: everything the storage pages show.
  */
-export type StorageOverview = { disks: Array<StorageDisk>, pools: Array<Pool>, imports: Array<ImportCandidate>, shares: Array<Share>, 
+export type StorageOverview = { disks: Array<StorageDisk>, pools: Array<Pool>, imports: Array<ImportCandidate>, shares: Array<Share>, groups: Array<ShareGroup>, 
 /**
  * The dataset holding paired devices' backups, once set up.
  */

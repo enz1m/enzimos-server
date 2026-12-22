@@ -5,7 +5,7 @@ use enzimos_server_system::apps;
 use enzimos_server_system::query::Disks;
 use enzimos_server_system::storage::state::StateFiles;
 use enzimos_server_system::storage::{
-    array, backups, burnin, health, import, layout, pools, queries, replace, shares, smart,
+    array, backups, burnin, groups, health, import, layout, pools, queries, replace, shares, smart,
     snapshots,
 };
 use enzimos_server_system::vms;
@@ -332,6 +332,12 @@ async fn main() -> ExitCode {
             state: storage.clone(),
         })
         .with(shares::ShareRemove {
+            state: storage.clone(),
+        })
+        .with(groups::GroupSet {
+            state: storage.clone(),
+        })
+        .with(groups::GroupRemove {
             state: storage.clone(),
         })
         .with(snapshots::PolicySet {
@@ -671,7 +677,8 @@ async fn main() -> ExitCode {
         loop {
             let state = mounts.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                enzimos_server_system::storage::mounts::reconnect(&state)
+                enzimos_server_system::storage::mounts::reconnect(&state);
+                shares::retry(&state);
             })
             .await;
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;

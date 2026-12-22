@@ -10,7 +10,7 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use enzimos_server_protocol::{LockedDataset, ShareAccess, ShareLevel};
+use enzimos_server_protocol::{AccessLevel, LockedDataset, ShareAccess};
 use serde_json::{Value, json};
 
 use super::state::{ShareConfig, StateFiles};
@@ -187,7 +187,7 @@ pub fn unlock(state: &StateFiles, dataset: &str, secret: &str) -> Result<Value, 
         .iter()
         .map(|user| ShareAccess {
             user: user.clone(),
-            level: ShareLevel::Read,
+            level: AccessLevel::Read,
         })
         .collect();
     let mut taken: Vec<String> = state
@@ -212,6 +212,7 @@ pub fn unlock(state: &StateFiles, dataset: &str, secret: &str) -> Result<Value, 
                 source: active.id.clone(),
                 read_only: true,
                 access: readers.clone(),
+                groups: vec![],
                 nfs: None,
                 time_machine: None,
                 previous_versions: None,

@@ -354,13 +354,70 @@ pub enum ShareLevel {
     Write,
 }
 
-/// One user's access to a share.
+/// What a user's own entry on a share grants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum AccessLevel {
+    /// Keeps the user out, whatever their groups grant.
+    None,
+    Read,
+    Write,
+}
+
+/// One user's own entry on a share. It wins over their groups.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub struct ShareAccess {
     pub user: String,
+    pub level: AccessLevel,
+}
+
+/// What a share grants every member of a group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct GroupAccess {
+    /// The group's id.
+    pub group: String,
     pub level: ShareLevel,
+}
+
+/// A group of users. Membership grants access to shares and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct ShareGroup {
+    /// Stays the same when the group is renamed and is never reused.
+    pub id: String,
+    pub name: String,
+    pub members: Vec<String>,
+}
+
+/// Where a user's access to a share comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AccessReason {
+    /// Neither the user nor a group of theirs is listed.
+    Unlisted,
+    /// The user's own entry.
+    Direct,
+    /// The groups that grant the effective level, by name.
+    Groups { groups: Vec<String> },
+    /// The share is open to everyone.
+    Public,
+}
+
+/// What one user may do on a share, after groups and their own entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveAccess {
+    pub user: String,
+    pub level: AccessLevel,
+    pub reason: AccessReason,
 }
 
 /// A network (SMB) share.
@@ -375,14 +432,19 @@ pub struct Share {
     /// Shares of imported storage are always read-only.
     pub read_only: bool,
     pub access: Vec<ShareAccess>,
+    #[serde(default)]
+    pub groups: Vec<GroupAccess>,
+    /// Every server account's resulting access.
+    #[serde(default)]
+    pub effective: Vec<EffectiveAccess>,
     /// Also exported over NFS.
     #[serde(default)]
     pub nfs: Option<NfsExport>,
     /// A Time Machine backup destination for Macs.
     #[serde(default)]
     pub time_machine: Option<TimeMachine>,
-    /// What anyone on the network may do without a password (SMB guest
-    /// access); none when everyone must sign in.
+    /// What anyone on the network may do without a password on a public
+    /// share; none for a restricted share, where everyone must sign in.
     #[serde(default)]
     pub guest: Option<ShareLevel>,
     #[serde(default = "previous_versions_default")]
@@ -461,6 +523,8 @@ pub struct StorageOverview {
     pub pools: Vec<Pool>,
     pub imports: Vec<ImportCandidate>,
     pub shares: Vec<Share>,
+    #[serde(default)]
+    pub groups: Vec<ShareGroup>,
     /// The dataset holding paired devices' backups, once set up.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]

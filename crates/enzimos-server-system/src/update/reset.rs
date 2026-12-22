@@ -48,6 +48,7 @@ fn prepare(root: &Path, smart: bool) -> Result<(), Refusal> {
     storage.update_durable(|data| {
         for share in &mut data.shares {
             share.access.clear();
+            share.groups.clear();
             share.guest = None;
             share.nfs = None;
         }
@@ -323,7 +324,8 @@ mod tests {
         let state = system.join("storage.json");
         fs::write(&state,serde_json::to_vec(&json!({
             "pools":[{"name":"tank","kind":"btrfs","layout":"single","disks":["one"],"datasets":["tank/docs"]}],
-            "shares":[{"name":"docs","path":"/srv/pools/tank/docs","source":"tank/docs","readOnly":false,"access":[{"user":"owner","level":"read"}]}]
+            "shares":[{"name":"docs","path":"/srv/pools/tank/docs","source":"tank/docs","readOnly":false,"access":[{"user":"owner","level":"read"}],"groups":[{"group":"g1","level":"read"}]}],
+            "groups":[{"id":"g1","name":"Family","members":["owner"]}]
         })).unwrap()).unwrap();
         fs::write(root.join("etc/libvirt/qemu/old.xml"), "old").unwrap();
         prepare(root, true).unwrap();
@@ -336,7 +338,7 @@ mod tests {
             .unwrap();
         assert_eq!(data.pools[0].datasets, ["tank/docs"]);
         assert_eq!(data.shares[0].name, "docs");
-        assert!(data.shares[0].access.is_empty());
+        assert!(data.shares[0].access.is_empty() && data.shares[0].groups.is_empty());
         assert!(api.join("boot").exists() && system.join("pool-keys").exists());
         assert!(
             !api.join("tls").exists()

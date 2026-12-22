@@ -540,6 +540,19 @@ fn device_view(
     }
 }
 
+/// Whether `account` may only read `share`; none when it can't open it.
+fn opens_read_only(share: &serde_json::Value, account: &str) -> Option<bool> {
+    let access = share["effective"]
+        .as_array()?
+        .iter()
+        .find(|a| a["user"] == account)?;
+    match access["level"].as_str()? {
+        "read" => Some(true),
+        "write" => Some(false),
+        _ => None,
+    }
+}
+
 /// The shares `account` can open, from the root service (Classic shares and
 /// published Smart Pool folders).
 async fn shares_for(state: &AppState, account: &str) -> Vec<DeviceShare> {
@@ -551,14 +564,9 @@ async fn shares_for(state: &AppState, account: &str) -> Vec<DeviceShare> {
                 .into_iter()
                 .flatten()
                 .filter_map(|share| {
-                    let access = share["access"]
-                        .as_array()?
-                        .iter()
-                        .find(|a| a["user"] == account)?;
                     Some(DeviceShare {
                         name: share["name"].as_str()?.to_owned(),
-                        read_only: share["readOnly"].as_bool().unwrap_or(false)
-                            || access["level"] != "write",
+                        read_only: opens_read_only(share, account)?,
                         display_name: None,
                     })
                 }),
@@ -657,18 +665,13 @@ pub(crate) fn build_share_protections(
     if let Some(storage) = storage {
         let pools = storage["pools"].as_array();
         for share in storage["shares"].as_array().into_iter().flatten() {
-            let Some(access) = share["access"]
-                .as_array()
-                .and_then(|arr| arr.iter().find(|a| a["user"] == account))
-            else {
+            let Some(read_only) = opens_read_only(share, account) else {
                 continue;
             };
             let Some(name) = share["name"].as_str() else {
                 continue;
             };
             let source = share["source"].as_str().unwrap_or_default();
-            let read_only =
-                share["readOnly"].as_bool().unwrap_or(false) || access["level"] != "write";
             let pool_name_candidate = source.split('/').next().unwrap_or_default();
             let pool = pools.and_then(|arr| {
                 arr.iter()
@@ -1765,20 +1768,20 @@ mod share_protection_tests {
                     "source": "tank/family",
                     "readOnly": false,
                     "previousVersions": true,
-                    "access": [{"user": "alice", "level": "write"}]
+                    "effective": [{"user": "alice", "level": "write"}]
                 },
                 {
                     "name": "vault",
                     "source": "archive/vault",
                     "readOnly": true,
                     "previousVersions": false,
-                    "access": [{"user": "alice", "level": "read"}]
+                    "effective": [{"user": "alice", "level": "read"}]
                 },
                 {
                     "name": "private",
                     "source": "tank/private",
                     "readOnly": false,
-                    "access": [{"user": "bob", "level": "write"}]
+                    "effective": [{"user": "alice", "level": "none"}, {"user": "bob", "level": "write"}]
                 }
             ]
         });
@@ -1925,11 +1928,11 @@ mod share_protection_tests {
                 {"name": "a2", "kind": "array", "layout": "independent", "health": "online", "sizeBytes": 2000u64, "usedBytes": 500u64}
             ],
             "shares": [
-                {"name": "s-btrfs-m", "source": "b1/data", "readOnly": false, "access": [{"user": "alice", "level": "write"}]},
-                {"name": "s-btrfs-s", "source": "b2/data", "readOnly": false, "access": [{"user": "alice", "level": "write"}]},
-                {"name": "s-snap", "source": "a1/data", "readOnly": false, "access": [{"user": "alice", "level": "write"}]},
-                {"name": "s-ind", "source": "a2/data", "readOnly": false, "access": [{"user": "alice", "level": "write"}]},
-                {"name": "s-imp", "source": "import:old", "readOnly": true, "access": [{"user": "alice", "level": "read"}]}
+                {"name": "s-btrfs-m", "source": "b1/data", "readOnly": false, "effective": [{"user": "alice", "level": "write"}]},
+                {"name": "s-btrfs-s", "source": "b2/data", "readOnly": false, "effective": [{"user": "alice", "level": "write"}]},
+                {"name": "s-snap", "source": "a1/data", "readOnly": false, "effective": [{"user": "alice", "level": "write"}]},
+                {"name": "s-ind", "source": "a2/data", "readOnly": false, "effective": [{"user": "alice", "level": "write"}]},
+                {"name": "s-imp", "source": "import:old", "readOnly": true, "effective": [{"user": "alice", "level": "read"}]}
             ]
         });
         let smart = json!({

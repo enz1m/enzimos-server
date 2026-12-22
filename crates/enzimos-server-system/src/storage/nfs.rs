@@ -204,6 +204,7 @@ mod tests {
             source: format!("tank/{name}"),
             read_only: false,
             access: vec![],
+            groups: vec![],
             nfs,
             time_machine: None,
             previous_versions: None,

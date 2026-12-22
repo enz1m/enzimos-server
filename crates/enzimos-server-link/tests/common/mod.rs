@@ -56,11 +56,11 @@ impl Server {
             "storage",
             json!({"shares": [
                 {"name": "photos", "path": "/p", "source": "tank/photos", "readOnly": false,
-                 "access": [{"user": "anna", "level": "write"}]},
+                 "effective": [{"user": "anna", "level": "write"}]},
                 {"name": "media", "path": "/m", "source": "tank/media", "readOnly": false,
-                 "access": [{"user": "anna", "level": "read"}, {"user": "ben", "level": "write"}]},
+                 "effective": [{"user": "anna", "level": "read"}, {"user": "ben", "level": "write"}]},
                 {"name": "ben", "path": "/b", "source": "tank/ben", "readOnly": false,
-                 "access": [{"user": "ben", "level": "write"}]}
+                 "effective": [{"user": "ben", "level": "write"}]}
             ]}),
         );
         let backups = dir.path().join("backups");

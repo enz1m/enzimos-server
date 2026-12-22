@@ -2,21 +2,26 @@
 //!
 //! Every server account is also a share login: a system user in the
 //! `enzimos-shares` group with no shell and no home, and a Samba password set
-//! whenever the account's password is set. Access per share is enforced by
-//! Samba (`valid users`, `read list`, `write list`); on disk, share folders
-//! belong to the group so that Samba's checks are the ones that matter.
-//! Samba is configured for SMB3 only, with signing required. Guests exist
-//! only while a share lets anyone in: unknown names then map to the
-//! `enzimos-guest` account, which only those shares accept.
+//! whenever the account's password is set. Access per share, which
+//! [`super::access`] decides, is enforced by Samba (`valid users`,
+//! `write list`); on disk, share folders belong to the group so that Samba's
+//! checks are the ones that matter. Samba is configured for SMB3 only, with
+//! signing required. Guests exist only while a share is public: unknown
+//! names then map to the `enzimos-guest` account, which only those shares
+//! accept.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard};
 
-use enzimos_server_protocol::{Share, ShareAccess, ShareLevel};
+use enzimos_server_protocol::{
+    AccessLevel, EffectiveAccess, GroupAccess, Share, ShareAccess, ShareGroup, ShareLevel,
+};
 use serde_json::{Value, json};
 
-use super::state::{ShareConfig, StateFiles};
+use super::access::{Change, View, changes, check_entries, effective, named, public_level};
+use super::state::{Durable, Runtime, ShareConfig, StateFiles};
 use super::{POOL_ROOT, param_str, run, try_run, valid_name};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
@@ -195,10 +200,10 @@ pub(crate) fn valid_share_name(name: &str) -> bool {
 }
 
 /// The whole `smb.conf` for these shares.
-pub fn render(shares: &[ShareConfig]) -> String {
-    configured(shares, false)
+pub fn render(shares: &[ShareConfig], groups: &[ShareGroup]) -> String {
+    configured(shares, groups, false)
 }
-fn configured(shares: &[ShareConfig], multichannel: bool) -> String {
+fn configured(shares: &[ShareConfig], groups: &[ShareGroup], multichannel: bool) -> String {
     let mut out = String::from(
         "# Written by enzimOS Server; changes here are replaced.\n\
          [global]\n\
@@ -225,7 +230,7 @@ fn configured(shares: &[ShareConfig], multichannel: bool) -> String {
     } else {
         "\tserver multi channel support = no\n"
     });
-    if shares.iter().any(|s| s.guest.is_some()) {
+    if shares.iter().any(|s| public_level(s).is_some()) {
         out.push_str(&format!(
             "\tmap to guest = Bad User\n\tguest account = {GUEST}\n"
         ));
@@ -250,35 +255,33 @@ fn configured(shares: &[ShareConfig], multichannel: bool) -> String {
         if !valid_share_name(&share.name) {
             continue;
         }
-        // Anyone's access joins the lists as the guest account.
-        let guest = share.guest.map(|level| ShareAccess {
-            user: GUEST.into(),
-            level: if share.read_only {
-                ShareLevel::Read
-            } else {
-                level
-            },
+        let guest = public_level(share);
+        let everyone = guest.into_iter().flat_map(|level| {
+            let level = match level {
+                ShareLevel::Read => AccessLevel::Read,
+                ShareLevel::Write => AccessLevel::Write,
+            };
+            // Samba checks a signed-in user against the lists, never as the
+            // guest, so a public share lists both.
+            [GUEST.to_owned(), format!("@{GROUP}")].map(|user| (user, level))
         });
-        // Signed-in accounts get at least what anyone gets: Samba checks a
-        // signed-in user against the lists, never as the guest.
-        let everyone = guest.as_ref().map(|g| ShareAccess {
-            user: format!("@{GROUP}"),
-            level: g.level,
-        });
-        let users = |level: Option<ShareLevel>| {
-            share
-                .access
+        let entries: Vec<(String, AccessLevel)> = named(share, groups)
+            .into_iter()
+            .map(|EffectiveAccess { user, level, .. }| (user, level))
+            .filter(|(_, level)| *level != AccessLevel::None)
+            .chain(everyone)
+            .collect();
+        let users = |writers: bool| {
+            entries
                 .iter()
-                .chain(guest.as_ref())
-                .chain(everyone.as_ref())
-                .filter(|a| level.is_none_or(|l| a.level == l))
-                .map(|a| a.user.as_str())
+                .filter(|(_, level)| !writers || *level == AccessLevel::Write)
+                .map(|(user, _)| user.as_str())
                 .collect::<Vec<_>>()
                 .join(" ")
         };
         out.push_str(&format!("\n[{}]\n\tpath = {}\n", share.name, share.path));
         // An empty list would mean "everyone" to Samba; nobody is meant.
-        let valid = users(None);
+        let valid = users(false);
         out.push_str(&format!(
             "\tvalid users = {}\n",
             if valid.is_empty() {
@@ -288,7 +291,7 @@ fn configured(shares: &[ShareConfig], multichannel: bool) -> String {
             }
         ));
         out.push_str(&format!(
-            "\tread only = yes\n\tbrowseable = yes\n\tguest ok = {}\n",
+            "\tread only = yes\n\tbrowseable = yes\n\taccess based share enum = yes\n\tguest ok = {}\n",
             if guest.is_some() { "yes" } else { "no" }
         ));
         if share.read_only && !share.source.starts_with("mount:") {
@@ -318,7 +321,7 @@ fn configured(shares: &[ShareConfig], multichannel: bool) -> String {
                     super::shadow::ROOT, share.source, share.path));
                 }
             }
-            let writers = users(Some(ShareLevel::Write));
+            let writers = users(true);
             if !writers.is_empty() {
                 out.push_str(&format!("\twrite list = {writers}\n"));
             }
@@ -436,7 +439,8 @@ pub fn sync_runtime_exports_at_boot(state: &StateFiles) -> Result<(), Refusal> {
         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
     super::nfs::write_runtime_exports(&shares)?;
     shares.retain(smb_enabled);
-    let full = configured(&shares, state.durable_checked()?.multichannel);
+    let durable = state.durable_checked()?;
+    let full = configured(&shares, &durable.groups, durable.multichannel);
     let share_stanzas = match full.find("\n[") {
         Some(idx) => &full[idx + 1..],
         None => "",
@@ -453,7 +457,70 @@ pub fn sync_runtime_exports_at_boot(state: &StateFiles) -> Result<(), Refusal> {
 /// Writes `smb.conf` (global + include of tmpfs `RUNTIME_SHARES_CONF`) and makes
 /// Samba use it: running while there are verified unlocked shares, stopped otherwise.
 pub fn apply(state: &StateFiles) -> Result<(), Refusal> {
-    apply_config(state).map(drop)
+    finish(state, configure(state)?)
+}
+
+/// Like [`apply`], after a change that takes shares away. Stops SMB when the
+/// new configuration can't be used, so the old one doesn't stay in force.
+pub fn apply_removal(state: &StateFiles) -> Result<(), Refusal> {
+    finish(state, configure_or_stop(state)?)
+}
+
+fn finish(state: &StateFiles, applied: Applied) -> Result<(), Refusal> {
+    let now = View::new(&state.durable_checked()?, &state.runtime());
+    if let Err(e) = close_withdrawn(&applied.shares, &now, &[], try_run) {
+        tracing::warn!(%e, "SMB sessions not checked");
+    }
+    applied.other
+}
+
+/// Like [`apply_removal`], and fails unless everyone who had more access
+/// `before` was disconnected.
+pub fn apply_access(state: &StateFiles, before: &View) -> Result<(), Refusal> {
+    let applied = configure_or_stop(state)?;
+    let now = View::new(&state.durable_checked()?, &state.runtime());
+    let mut users = logins();
+    users.push(GUEST.to_owned());
+    let mut lowered = changes(before, &now, &users);
+    lowered.retain(|c| c.from == AccessLevel::Write);
+    close_withdrawn(&applied.shares, &now, &lowered, try_run)?;
+    applied.other
+}
+
+/// Shares left out because their folder failed its check, and whether SMB was
+/// stopped because its configuration couldn't be applied.
+static PENDING: Mutex<(Vec<PathBuf>, bool)> = Mutex::new((Vec::new(), false));
+
+fn pending() -> MutexGuard<'static, (Vec<PathBuf>, bool)> {
+    PENDING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn configure_or_stop(state: &StateFiles) -> Result<Applied, Refusal> {
+    configure(state).map_err(|e| {
+        pending().1 = true;
+        let stopped = try_run("systemctl", &["stop", "smb.service"]).is_some();
+        tracing::error!(error = %e.1, stopped, "SMB configuration not applied");
+        let then = if stopped {
+            "SMB was stopped so that nobody keeps the old access. It starts again once the problem is fixed"
+        } else {
+            "SMB could not be stopped either. Restart the server to end the old access"
+        };
+        Refusal(
+            "share-config-failed",
+            format!("The change is saved, but Samba could not use it. {then}. {}", e.1),
+        )
+    })
+}
+
+/// Tries again when a share's folder is back or SMB had to be stopped.
+pub fn retry(state: &StateFiles) {
+    let (left_out, stopped) = pending().clone();
+    let back = |path: &PathBuf| crate::apps::boundary::check_share(state, path).is_ok();
+    if (stopped || left_out.iter().any(back))
+        && let Err(e) = apply(state)
+    {
+        tracing::warn!(%e, "shares not applied again");
+    }
 }
 
 fn smb_enabled(s: &ShareConfig) -> bool {
@@ -461,19 +528,54 @@ fn smb_enabled(s: &ShareConfig) -> bool {
 }
 
 pub(super) fn apply_config(state: &StateFiles) -> Result<bool, Refusal> {
+    let applied = configure(state)?;
+    applied.other.map(|()| applied.smart)
+}
+
+struct Applied {
+    /// Whether Samba also serves Smart Pool folders.
+    smart: bool,
+    /// The shares Samba serves.
+    shares: Vec<ShareConfig>,
+    /// The outcome of network discovery and NFS, once Samba is configured.
+    other: Result<(), Refusal>,
+}
+
+/// Splits off the paths of the writable shares that fail `check`. One missing
+/// folder must not keep changes to the other shares from Samba.
+fn leave_out(
+    shares: &mut Vec<ShareConfig>,
+    check: impl Fn(&Path) -> Result<(), Refusal>,
+) -> Vec<PathBuf> {
+    let mut left_out = Vec::new();
+    shares.retain(|share| {
+        let path = Path::new(&share.path);
+        let Err(e) = (if share.read_only { Ok(()) } else { check(path) }) else {
+            return true;
+        };
+        tracing::warn!(share = %share.name, error = %e.1, "share left out");
+        left_out.push(path.to_owned());
+        false
+    });
+    left_out
+}
+
+fn configure(state: &StateFiles) -> Result<Applied, Refusal> {
+    // An older view of the shares must not replace a newer one.
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut shares = eligible_shares(state)?;
-    for share in &shares {
-        if !share.read_only {
-            crate::apps::boundary::check_share(state, Path::new(&share.path))?;
-        }
-    }
+    let left_out = leave_out(&mut shares, |path| {
+        crate::apps::boundary::check_share(state, path).map(drop)
+    });
     // Render share stanzas into tmpfs so reboot always starts with zero stale exports.
     super::shadow::refresh(state, &shares)?;
     super::mounts::exports(state, &mut shares)
         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
     let nfs_shares = shares.clone();
     shares.retain(smb_enabled);
-    let full = configured(&shares, state.durable_checked()?.multichannel);
+    let durable = state.durable_checked()?;
+    let full = configured(&shares, &durable.groups, durable.multichannel);
     let (global_part, share_stanzas) = match full.find("\n[") {
         Some(idx) => (&full[..=idx], &full[idx + 1..]),
         None => (full.as_str(), ""),
@@ -533,7 +635,7 @@ pub(super) fn apply_config(state: &StateFiles) -> Result<bool, Refusal> {
             let _ = try_run("firewall-offline-cmd", &["--zone=enzimos-server", &service]);
         }
     }
-    crate::network::discovery::refresh(!shares.is_empty() || smart)?;
+    let discovery = crate::network::discovery::refresh(!shares.is_empty() || smart);
     if shares.is_empty() && !smart {
         let _ = try_run("systemctl", &["disable", "--now", "smb.service"]);
     } else {
@@ -560,14 +662,141 @@ pub(super) fn apply_config(state: &StateFiles) -> Result<bool, Refusal> {
             let _ = std::fs::remove_file(AVAHI_SMB);
         }
     }
-    super::nfs::apply(&nfs_shares)?;
-    Ok(smart)
+    *pending() = (left_out, false);
+    Ok(Applied {
+        smart,
+        shares,
+        other: super::nfs::apply(&nfs_shares).and(discovery),
+    })
+}
+
+/// Disconnects open SMB connections to shares their user may no longer open,
+/// to shares in `now` that Samba no longer serves, and those of the `lowered`
+/// users. Samba checks a user's access when a share is opened, and never takes
+/// write access from an open connection.
+fn close_withdrawn(
+    served: &[ShareConfig],
+    now: &View,
+    lowered: &[Change],
+    run: impl Fn(&str, &[&str]) -> Option<String>,
+) -> Result<(), Refusal> {
+    if served.is_empty() && now.shares.is_empty()
+        || run("systemctl", &["is-active", "--quiet", "smb.service"]).is_none()
+    {
+        return Ok(());
+    }
+    let unconfirmed = |name: &str| {
+        Refusal(
+            "share-config-failed",
+            format!(
+                "The change is saved, but open connections to {name} could not be closed. Restart the server to close them"
+            ),
+        )
+    };
+    for share in served {
+        run("smbcontrol", &["smbd", "close-denied-share", &share.name])
+            .ok_or_else(|| unconfirmed(&share.name))?;
+    }
+    let denied = |c: &Connection| {
+        let named = |s: &&ShareConfig| s.name.eq_ignore_ascii_case(&c.share);
+        match served.iter().find(named) {
+            Some(s) => effective(s, &now.groups, &c.user).level == AccessLevel::None,
+            None => now.shares.iter().any(|s| named(&s)),
+        }
+    };
+    let mut outdated: Option<Vec<String>> = None;
+    let mut left = None;
+    for attempt in 0..60 {
+        left = run("smbstatus", &["--json"])
+            .and_then(|report| open_connections(&report))
+            .map(|mut open| {
+                let outdated = outdated.get_or_insert_with(|| {
+                    open.iter()
+                        .filter(|c| {
+                            lowered
+                                .iter()
+                                .any(|l| l.share.eq_ignore_ascii_case(&c.share) && l.user == c.user)
+                        })
+                        .map(|c| c.id.clone())
+                        .collect()
+                });
+                open.retain(|c| denied(c) || outdated.contains(&c.id));
+                open
+            });
+        let Some(open) = &left else {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            continue;
+        };
+        if open.is_empty() {
+            return Ok(());
+        }
+        if attempt % 10 == 0 {
+            for c in open {
+                // The first message also makes the process read the new
+                // configuration, so a client that reconnects gets it.
+                run("smbcontrol", &[&c.process, "close-denied-share", &c.share]);
+                run("smbcontrol", &[&c.process, "close-share", &c.share]);
+                // Samba can't finish closing a share whose folder is gone.
+                // Ending the process disconnects only this client.
+                if attempt >= 20 {
+                    run("smbcontrol", &[&c.process, "shutdown"]);
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(unconfirmed(
+        left.as_ref()
+            .and_then(|open| open.first())
+            .map_or("the shares", |c| &c.share),
+    ))
+}
+
+/// One share a client has open.
+#[derive(Debug, PartialEq, Eq)]
+struct Connection {
+    id: String,
+    process: String,
+    share: String,
+    user: String,
+}
+
+/// The open connections in an `smbstatus --json` report.
+fn open_connections(report: &str) -> Option<Vec<Connection>> {
+    let report: Value = serde_json::from_str(report).ok()?;
+    let sessions = report["sessions"].as_object()?;
+    report["tcons"]
+        .as_object()?
+        .values()
+        .map(|tcon| {
+            let user = sessions
+                .values()
+                .find(|s| s["session_id"] == tcon["session_id"])
+                .and_then(|s| s["username"].as_str())
+                .unwrap_or_default();
+            Some(Connection {
+                id: tcon["tcon_id"].as_str()?.to_owned(),
+                process: tcon["server_id"]["pid"].as_str()?.to_owned(),
+                share: tcon["service"].as_str()?.to_owned(),
+                user: user.to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// Whether `name` is a share login this server created.
 pub(super) fn is_ours(name: &str) -> Option<bool> {
     let entry = try_run("getent", &["passwd", name])?;
     Some(entry.split(':').nth(4) == Some(COMMENT))
+}
+
+/// Every account's share login.
+pub fn logins() -> Vec<String> {
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    crate::config_backup::accounts(&passwd)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
 }
 
 /// Creates the share login if needed and sets its Samba password. An empty
@@ -654,11 +883,16 @@ pub fn remove_user(state: &StateFiles, name: &str) -> Result<(), Refusal> {
     if !valid_user(name) || is_ours(name) == Some(false) {
         return Err(Refusal("request-invalid", "not a share login".into()));
     }
-    state.update_durable(|s| {
+    let runtime = state.runtime();
+    let before = state.update_durable(|s| {
+        let before = View::new(s, &runtime);
         for share in &mut s.shares {
             share.access.retain(|a| a.user != name);
         }
-        Ok(())
+        for group in &mut s.groups {
+            group.members.retain(|m| m != name);
+        }
+        Ok(before)
     })?;
     state.update_runtime(|r| {
         for share in r.imports.iter_mut().flat_map(|i| i.shares.iter_mut()) {
@@ -666,14 +900,14 @@ pub fn remove_user(state: &StateFiles, name: &str) -> Result<(), Refusal> {
         }
         Ok(())
     })?;
-    super::mounts::remove_user(state, name)
-        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
-    apply(state)?;
+    let unmounted = super::mounts::remove_user(state, name)
+        .map_err(|e| Refusal("share-config-failed", e.to_string()));
+    let closed = apply_access(state, &before);
     if is_ours(name) == Some(true) {
         let _ = try_run("smbpasswd", &["-x", name]);
         run("user-failed", "userdel", &[name])?;
     }
-    Ok(())
+    closed.and(unmounted)
 }
 
 pub(crate) fn parse_access(params: &Value) -> Result<Vec<ShareAccess>, Refusal> {
@@ -701,8 +935,99 @@ pub(crate) fn parse_access(params: &Value) -> Result<Vec<ShareAccess>, Refusal> 
     Ok(access)
 }
 
-/// `share-set`: `{name, dataset, access}` creates or changes a share of a
-/// dataset; `{name, access}` changes who may read an imported share.
+/// `groups`: absent to keep `current`, or a list of `{group, level}` naming
+/// known groups. The level `none` drops the entry.
+pub(crate) fn parse_groups(
+    params: &Value,
+    current: &[GroupAccess],
+    known: &[ShareGroup],
+) -> Result<Vec<GroupAccess>, Refusal> {
+    let Some(entries) = params.get("groups") else {
+        return Ok(current.to_vec());
+    };
+    let bad = || {
+        Refusal(
+            "request-invalid",
+            "groups is a list of {group, level}".into(),
+        )
+    };
+    let mut groups: Vec<GroupAccess> = Vec::new();
+    for entry in entries.as_array().ok_or_else(bad)? {
+        let id = entry["group"].as_str().ok_or_else(bad)?;
+        let level: AccessLevel =
+            serde_json::from_value(entry["level"].clone()).map_err(|_| bad())?;
+        let level = match level {
+            AccessLevel::None => continue,
+            AccessLevel::Read => ShareLevel::Read,
+            AccessLevel::Write => ShareLevel::Write,
+        };
+        if !known.iter().any(|g| g.id == id) {
+            return Err(Refusal(
+                "not-found",
+                "One of these groups no longer exists".into(),
+            ));
+        }
+        if groups.iter().any(|g| g.group == id) {
+            return Err(Refusal("request-invalid", "a group is listed twice".into()));
+        }
+        groups.push(GroupAccess {
+            group: id.to_owned(),
+            level,
+        });
+    }
+    Ok(groups)
+}
+
+/// Replaces a share of a dataset, or the access of an imported share.
+fn put_share(durable: &mut Durable, runtime: &mut Runtime, share: ShareConfig) {
+    let imported = runtime
+        .imports
+        .iter_mut()
+        .flat_map(|i| i.shares.iter_mut())
+        .find(|s| s.name == share.name);
+    match imported {
+        Some(current) => *current = share,
+        None => {
+            durable.shares.retain(|s| s.name != share.name);
+            durable.shares.push(share);
+            durable.shares.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+    }
+}
+
+/// The share a `share-set` plan describes.
+fn planned_share(plan: &Value) -> Result<ShareConfig, Refusal> {
+    serde_json::from_value(plan["share"].clone())
+        .map_err(|e| Refusal("plan-invalid", e.to_string()))
+}
+
+/// Adds to `plan` the share it sets and who gains or loses access.
+fn reviewed_share(
+    mut plan: Value,
+    share: &ShareConfig,
+    durable: &Durable,
+    runtime: &Runtime,
+) -> Value {
+    let before = View::new(durable, runtime);
+    let was_public = before
+        .shares
+        .iter()
+        .find(|s| s.name == share.name)
+        .is_some_and(|s| s.guest.is_some());
+    let (mut next, mut next_runtime) = (durable.clone(), runtime.clone());
+    put_share(&mut next, &mut next_runtime, share.clone());
+    let after = View::new(&next, &next_runtime);
+    plan["share"] = json!(share);
+    plan["effective"] = json!(named(share, &after.groups));
+    plan["requiresSignIn"] = json!(was_public && share.guest.is_none());
+    plan["accessChanges"] = json!(changes(&before, &after, &logins()));
+    plan["basis"] = json!(before.digest());
+    plan
+}
+
+/// `share-set`: `{name, dataset, access, groups, guest}` creates or changes a
+/// share of a dataset; without `dataset` it changes who may read an imported
+/// share. Without `groups` or `guest` those settings stay as they are.
 pub struct ShareSet {
     pub state: StateFiles,
 }
@@ -728,18 +1053,29 @@ impl Provider for ShareSet {
         let access = parse_access(params)?;
         let nfs = parse_nfs(params)?;
         let time_machine = parse_time_machine(params)?;
-        let guest = parse_guest(params)?;
-        let durable = self.state.durable();
+        let durable = self.state.durable_checked()?;
         let runtime = self.state.runtime();
-        if let Some(imported) = runtime
+        let imported = runtime
             .imports
             .iter()
             .flat_map(|i| &i.shares)
-            .find(|s| s.name == name)
-        {
+            .find(|s| s.name == name);
+        let current = imported.or_else(|| durable.shares.iter().find(|s| s.name == name));
+        let guest = match (params.get("guest"), current) {
+            (None, Some(current)) => current.guest,
+            _ => parse_guest(params)?,
+        };
+        let groups = parse_groups(
+            params,
+            current.map_or(&[], |c| c.groups.as_slice()),
+            &durable.groups,
+        )?;
+        check_entries(guest, &access, &groups, nfs.as_ref(), current)?;
+        if let Some(imported) = imported {
             crate::apps::Apps::system(self.state.clone())
                 .check_bindings(Some((name, Some(&imported.path))), None)?;
-            if access.iter().any(|a| a.level == ShareLevel::Write)
+            if access.iter().any(|a| a.level == AccessLevel::Write)
+                || groups.iter().any(|g| g.level == ShareLevel::Write)
                 || guest == Some(ShareLevel::Write)
             {
                 return Err(Refusal("read-only", "imported storage is read-only".into()));
@@ -750,9 +1086,18 @@ impl Provider for ShareSet {
                     "imported storage is shared read-only over SMB only".into(),
                 ));
             }
-            return Ok(
-                json!({ "name": name, "path": imported.path, "source": imported.source, "readOnly": true, "access": access, "guest": guest }),
-            );
+            let share = ShareConfig {
+                access,
+                groups,
+                guest,
+                ..imported.clone()
+            };
+            return Ok(reviewed_share(
+                json!({ "name": name, "path": share.path, "readOnly": true, "guest": guest }),
+                &share,
+                &durable,
+                &runtime,
+            ));
         }
         let dataset = param_str(params, "dataset")?;
         if enzimos_server_vms::names::is_reserved_dataset(dataset) {
@@ -795,23 +1140,42 @@ impl Provider for ShareSet {
                 format!("{dataset} is shared as {}", other.name),
             ));
         }
-        Ok(json!({
-            "name": name,
-            "path": format!("{POOL_ROOT}/{dataset}"),
-            "source": dataset,
-            "readOnly": false,
-            "access": access,
-            "nfs": nfs,
-            "timeMachine": time_machine,
-            "recycleDays":days(params,durable.shares.iter().find(|s|s.name==name).map_or(0,|s|s.recycle_days))?,
-            "previousVersions": match params.get("previousVersions") {
+        let previous = durable.shares.iter().find(|s| s.name == name);
+        let share = ShareConfig {
+            name: name.to_owned(),
+            path: format!("{POOL_ROOT}/{dataset}"),
+            source: dataset.to_owned(),
+            read_only: false,
+            access,
+            groups,
+            nfs,
+            time_machine,
+            previous_versions: Some(match params.get("previousVersions") {
                 Some(Value::Bool(value)) => *value,
-                None => durable.shares.iter().find(|s| s.name == name).and_then(|s| s.previous_versions).unwrap_or(true),
-                _ => return Err(Refusal("request-invalid", "previousVersions must be boolean".into())),
-            },
-            "guest": guest,
-            "replaces": durable.shares.iter().find(|s| s.name == name).map(|s| &s.source),
-        }))
+                None => previous.and_then(|s| s.previous_versions).unwrap_or(true),
+                _ => {
+                    return Err(Refusal(
+                        "request-invalid",
+                        "previousVersions must be boolean".into(),
+                    ));
+                }
+            }),
+            recycle_days: days(params, previous.map_or(0, |s| s.recycle_days))?,
+            guest,
+        };
+        Ok(reviewed_share(
+            json!({
+                "name": name,
+                "path": share.path,
+                "readOnly": false,
+                "recycleDays": share.recycle_days,
+                "guest": guest,
+                "replaces": previous.map(|s| &s.source),
+            }),
+            &share,
+            &durable,
+            &runtime,
+        ))
     }
 
     fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
@@ -822,11 +1186,11 @@ impl Provider for ShareSet {
                 let _guard = crate::apps::custom::storage_guard()?;
                 crate::apps::custom::check_storage(None, Some(&name))?;
                 crate::apps::Apps::system(state.clone()).check_bindings(Some((&name,Some(param_str(&plan,"path")?))),None)?;
-                let access = parse_access(&plan)?;
-                let nfs = parse_nfs(&plan)?;
-                let time_machine = parse_time_machine(&plan)?;
-                let guest = parse_guest(&plan)?;
-                for entry in &access {
+                let share = planned_share(&plan)?;
+                if share.name != name {
+                    return Err(Refusal("plan-invalid", name));
+                }
+                for entry in &share.access {
                     if is_ours(&entry.user) != Some(true) {
                         return Err(Refusal(
                             "user-not-found",
@@ -835,25 +1199,23 @@ impl Provider for ShareSet {
                     }
                 }
                 progress("configuring");
-                if plan["readOnly"] == true {
+                let before = if plan["readOnly"] == true {
+                    let mut durable = state.durable_checked()?;
                     state.update_runtime(|r| {
-                        let share = r
-                            .imports
-                            .iter_mut()
-                            .flat_map(|i| i.shares.iter_mut())
-                            .find(|s| s.name == name)
-                            .ok_or_else(|| Refusal("not-found", name.clone()))?;
-                        share.access = access.clone();
-                        share.guest = guest.map(|_| ShareLevel::Read);
-                        Ok(())
-                    })?;
+                        let before = View::new(&durable, r);
+                        before.require_reviewed(&plan)?;
+                        put_share(&mut durable, r, share.clone());
+                        Ok(before)
+                    })?
                 } else {
-                    let source = param_str(&plan, "source")?.to_owned();
+                    let source = share.source.clone();
                     state.require_unlocked(&source)?;
                     let path = format!("{POOL_ROOT}/{source}");
-                    if !valid_dataset(&source) || plan["path"] != path.as_str() {
+                    if !valid_dataset(&source) || share.path != path {
                         return Err(Refusal("plan-invalid", source));
                     }
+                    let mut runtime = state.runtime();
+                    View::new(&state.durable_checked()?, &runtime).require_reviewed(&plan)?;
                     let (fd, _) = crate::apps::boundary::check_share(&state, Path::new(&path))?;
                     let group = nix::unistd::Group::from_name(GROUP)
                         .ok()
@@ -861,7 +1223,7 @@ impl Provider for ShareSet {
                         .ok_or_else(|| {
                             Refusal("share-config-failed", "Missing share group".into())
                         })?;
-                    if days(&plan,0)?>0{
+                    if share.recycle_days > 0 {
                         recycle_root(&fd,Some(group.gid.as_raw())).map_err(|e|Refusal("share-config-failed",format!("Cannot prepare .recycle. Move any existing unmanaged folder first. {e}")))?;
                     }
                     nix::unistd::fchown(&fd, None, Some(group.gid))
@@ -873,24 +1235,13 @@ impl Provider for ShareSet {
                         })
                         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
                     state.update_durable(|s| {
-                        s.shares.retain(|x| x.name != name);
-                        s.shares.push(ShareConfig {
-                            name: name.clone(),
-                            path: path.clone(),
-                            source: source.clone(),
-                            read_only: false,
-                            access: access.clone(),
-                            nfs: nfs.clone(),
-                            time_machine: time_machine.clone(),
-                            previous_versions: plan["previousVersions"].as_bool(),
-                            recycle_days: days(&plan, 0)?,
-                            guest,
-                        });
-                        s.shares.sort_by(|a, b| a.name.cmp(&b.name));
-                        Ok(())
-                    })?;
-                }
-                apply(&state)?;
+                        let before = View::new(s, &runtime);
+                        before.require_reviewed(&plan)?;
+                        put_share(s, &mut runtime, share.clone());
+                        Ok(before)
+                    })?
+                };
+                apply_access(&state, &before)?;
                 Ok(json!({ "share": name }))
             })
             .await
@@ -1005,7 +1356,9 @@ impl Provider for ShareRemove {
                     s.shares.retain(|x| x.name != name);
                     Ok(())
                 })?;
-                apply(&state)?;
+                let applied = apply_removal(&state);
+                let _ = try_run("smbcontrol", &["smbd", "close-share", &name]);
+                applied?;
                 Ok(json!({ "removed": name }))
             })
             .await
@@ -1016,16 +1369,21 @@ impl Provider for ShareRemove {
 
 /// The shares for the overview.
 pub fn list(state: &StateFiles) -> Vec<Share> {
-    let mut configs = state.durable().shares;
-    configs.extend(state.runtime().imports.into_iter().flat_map(|i| i.shares));
-    configs
+    let View { shares, groups } = View::new(&state.durable(), &state.runtime());
+    let logins = logins();
+    shares
         .into_iter()
         .map(|c| Share {
+            effective: logins
+                .iter()
+                .map(|user| effective(&c, &groups, user))
+                .collect(),
             name: c.name,
             path: c.path,
             source: c.source,
             read_only: c.read_only,
             access: c.access,
+            groups: c.groups,
             nfs: c.nfs,
             time_machine: c.time_machine,
             previous_versions: c.previous_versions.unwrap_or(true),
@@ -1041,11 +1399,11 @@ mod tests {
 
     #[test]
     fn external_mounts_never_force_root_or_enable_smb_without_a_login() {
-        let mut disk = share("travel", true, &[("anna", ShareLevel::Read)]);
+        let mut disk = share("travel", true, &[("anna", AccessLevel::Read)]);
         disk.source = "mount:travel".into();
         disk.previous_versions = Some(false);
         assert!(smb_enabled(&disk));
-        let config = render(std::slice::from_ref(&disk));
+        let config = render(std::slice::from_ref(&disk), &[]);
         assert!(config.contains("valid users = anna"));
         assert!(!config.contains("force user = root"));
         assert!(!config.contains("write list"));
@@ -1057,11 +1415,11 @@ mod tests {
     fn reserved_sections_never_render() {
         for name in ["global", "homes", "Printers", "print$", "IPC$"] {
             assert!(!valid_share_name(name));
-            assert_eq!(render(&[share(name, false, &[])]), render(&[]));
+            assert_eq!(render(&[share(name, false, &[])], &[]), render(&[], &[]));
         }
     }
 
-    fn share(name: &str, read_only: bool, access: &[(&str, ShareLevel)]) -> ShareConfig {
+    fn share(name: &str, read_only: bool, access: &[(&str, AccessLevel)]) -> ShareConfig {
         ShareConfig {
             name: name.into(),
             path: format!("/srv/pools/tank/{name}"),
@@ -1072,6 +1430,7 @@ mod tests {
             previous_versions: None,
             recycle_days: 0,
             guest: None,
+            groups: vec![],
             access: access
                 .iter()
                 .map(|(u, l)| ShareAccess {
@@ -1103,7 +1462,7 @@ mod tests {
     fn recycle_composes_with_shadow_and_is_bounded() {
         let mut s = share("docs", false, &[]);
         s.recycle_days = 10;
-        let cfg = configured(&[s], true);
+        let cfg = configured(&[s], &[], true);
         assert!(cfg.contains("server multi channel support = yes"));
         assert!(cfg.contains("shadow_copy2 recycle"));
         assert!(days(&json!({"recycleDays":366}), 0).is_err());
@@ -1111,30 +1470,30 @@ mod tests {
     }
     #[test]
     fn previous_versions_are_optional_and_keep_apple_extensions() {
-        let mut s = share("docs", false, &[("reader", ShareLevel::Read)]);
-        assert!(render(&[s.clone()]).contains("vfs objects = shadow_copy2"));
+        let mut s = share("docs", false, &[("reader", AccessLevel::Read)]);
+        assert!(render(&[s.clone()], &[]).contains("vfs objects = shadow_copy2"));
         s.time_machine = Some(enzimos_server_protocol::TimeMachine { max_bytes: None });
-        assert!(render(&[s.clone()]).contains("catia fruit streams_xattr shadow_copy2"));
+        assert!(render(&[s.clone()], &[]).contains("catia fruit streams_xattr shadow_copy2"));
         s.previous_versions = Some(false);
-        assert!(!render(&[s]).contains("shadow_copy2"));
-        assert!(!render(&[share("import", true, &[])]).contains("shadow_copy2"));
+        assert!(!render(&[s], &[]).contains("shadow_copy2"));
+        assert!(!render(&[share("import", true, &[])], &[]).contains("shadow_copy2"));
     }
 
     #[test]
     fn time_machine_turns_on_apple_extensions_and_advertises_the_share() {
-        let plain = vec![share("media", false, &[("anna", ShareLevel::Write)])];
-        assert!(!render(&plain).contains("fruit"));
+        let plain = vec![share("media", false, &[("anna", AccessLevel::Write)])];
+        assert!(!render(&plain, &[]).contains("fruit"));
         let avahi_plain = avahi(&plain).unwrap();
         assert!(avahi_plain.contains("<type>_smb._tcp</type><port>445</port>"));
         assert!(!avahi_plain.contains("_adisk"));
         assert_eq!(avahi(&[]), None);
 
-        let mut backups = share("macs", false, &[("anna", ShareLevel::Write)]);
+        let mut backups = share("macs", false, &[("anna", AccessLevel::Write)]);
         backups.time_machine = Some(enzimos_server_protocol::TimeMachine {
             max_bytes: Some(500 << 30),
         });
         let shares = vec![plain[0].clone(), backups];
-        let conf = render(&shares);
+        let conf = render(&shares, &[]);
         assert!(conf.contains("\tvfs objects = catia fruit streams_xattr\n"));
         assert!(conf.contains("\tmulticast dns register = no\n"));
         let macs = conf.split("[macs]").nth(1).unwrap();
@@ -1159,15 +1518,15 @@ mod tests {
 
     #[test]
     fn anyone_reads_or_writes_only_the_shares_that_let_them_in() {
-        let mut open = share("public", false, &[("anna", ShareLevel::Write)]);
+        let mut open = share("public", false, &[("anna", AccessLevel::Write)]);
         open.guest = Some(ShareLevel::Write);
         let mut looking = share("photos", false, &[]);
         looking.guest = Some(ShareLevel::Read);
         // Imported storage stays read-only for guests too.
         let mut imported = share("old", true, &[]);
         imported.guest = Some(ShareLevel::Write);
-        let closed = share("private", false, &[("anna", ShareLevel::Write)]);
-        let conf = render(&[open, looking, imported, closed]);
+        let closed = share("private", false, &[("anna", AccessLevel::Write)]);
+        let conf = render(&[open, looking, imported, closed], &[]);
         assert!(conf.contains("map to guest = Bad User\n\tguest account = enzimos-guest"));
         assert_eq!(conf.matches("map to guest =").count(), 1);
         assert!(conf.contains("server signing = mandatory"));
@@ -1191,8 +1550,219 @@ mod tests {
     }
 
     #[test]
+    fn groups_expand_to_members_and_a_denied_member_is_left_out() {
+        let groups = [ShareGroup {
+            id: "g1".into(),
+            name: "Family Members".into(),
+            members: vec!["anna".into(), "ben".into(), "carla".into()],
+        }];
+        let mut photos = share(
+            "photos",
+            false,
+            &[("ben", AccessLevel::None), ("carla", AccessLevel::Read)],
+        );
+        photos.groups = vec![GroupAccess {
+            group: "g1".into(),
+            level: ShareLevel::Write,
+        }];
+        let conf = render(std::slice::from_ref(&photos), &groups);
+        assert!(conf.contains("\tvalid users = carla anna\n"));
+        assert!(conf.contains("\twrite list = anna\n"));
+        assert!(conf.contains("\tguest ok = no\n"));
+        assert!(!conf.contains("Bad User"));
+
+        let conf = render(&[photos], &[]);
+        assert!(conf.contains("\tvalid users = carla\n"));
+    }
+
+    #[test]
+    fn a_review_lists_the_access_groups_and_own_entries_give() {
+        let mut team = share(
+            "team",
+            false,
+            &[("anna", AccessLevel::Write), ("ben", AccessLevel::None)],
+        );
+        team.groups = vec![GroupAccess {
+            group: "g1".into(),
+            level: ShareLevel::Read,
+        }];
+        let durable = Durable {
+            groups: vec![ShareGroup {
+                id: "g1".into(),
+                name: "Family".into(),
+                members: vec!["ben".into(), "clara".into()],
+            }],
+            ..Durable::default()
+        };
+        let plan = reviewed_share(json!({}), &team, &durable, &Runtime::default());
+        let listed: Vec<_> = plan["effective"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["user"].as_str().unwrap(), e["level"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            listed,
+            [("anna", "write"), ("ben", "none"), ("clara", "read")]
+        );
+    }
+
+    #[test]
+    fn a_contradictory_share_never_turns_on_guests() {
+        let mut closed = share("private", false, &[("ben", AccessLevel::None)]);
+        closed.guest = Some(ShareLevel::Write);
+        let conf = render(&[closed], &[]);
+        assert!(conf.contains("map to guest = never"));
+        assert!(conf.contains("guest ok = no"));
+        assert!(conf.contains("valid users = @nobody-has-access"));
+        assert!(!conf.contains(GUEST));
+    }
+
+    /// Runs `close_withdrawn` against connections `(id, user)` to the share
+    /// `media`, which each close when their process is told to. Returns
+    /// whether it was confirmed and what stays open. Samba may have stopped
+    /// serving the share because its folder is missing.
+    fn withdraw(
+        level: AccessLevel,
+        lowered: &[Change],
+        open: &[(&str, &str)],
+        reachable: bool,
+        served: bool,
+    ) -> (bool, Vec<String>) {
+        use std::cell::RefCell;
+        let media = share("media", false, &[("anna", level)]);
+        let now = View {
+            shares: vec![media.clone()],
+            groups: vec![],
+        };
+        let served = if served { vec![media] } else { vec![] };
+        let open = RefCell::new(open.to_vec());
+        let report = || {
+            let by_id = |entry: &dyn Fn(&str, &str) -> Value| {
+                let open = open.borrow();
+                let entries = open.iter().map(|(id, u)| ((*id).to_owned(), entry(id, u)));
+                entries.collect::<serde_json::Map<_, _>>()
+            };
+            json!({
+                "sessions": by_id(&|id, user| json!({ "session_id": id, "username": user })),
+                "tcons": by_id(&|id, _| json!({
+                    "session_id": id, "tcon_id": id, "service": "media", "server_id": { "pid": id },
+                })),
+            })
+            .to_string()
+        };
+        let result = close_withdrawn(&served, &now, lowered, |program, args| {
+            match (program, args) {
+                ("systemctl", _) => Some(String::new()),
+                ("smbcontrol", [process, "shutdown"]) => {
+                    open.borrow_mut().retain(|(id, _)| id != process);
+                    Some(String::new())
+                }
+                ("smbcontrol", [process, verb, _]) => {
+                    if *verb == "close-share" && !served.is_empty() {
+                        assert_ne!(*process, "smbd", "other people stay connected");
+                        open.borrow_mut().retain(|(id, _)| id != process);
+                    }
+                    reachable.then(String::new)
+                }
+                ("smbstatus", _) => Some(report()),
+                _ => None,
+            }
+        });
+        let left = open.into_inner();
+        (
+            result.is_ok(),
+            left.iter().map(|(id, _)| (*id).to_owned()).collect(),
+        )
+    }
+
+    #[test]
+    fn connections_that_lost_access_are_closed_and_confirmed() {
+        let open = [("1", "anna"), ("2", "ben"), ("3", GUEST)];
+        let kept = vec!["1".to_owned()];
+        assert_eq!(
+            withdraw(AccessLevel::Write, &[], &open, true, true),
+            (true, kept)
+        );
+        assert!(!withdraw(AccessLevel::Write, &[], &open, false, true).0);
+        assert_eq!(open_connections("{}"), None);
+    }
+
+    #[test]
+    fn a_share_with_a_missing_folder_is_left_out_and_its_connections_closed() {
+        let mut shares = vec![
+            share("gone", false, &[("anna", AccessLevel::Write)]),
+            share("media", false, &[("anna", AccessLevel::Write)]),
+        ];
+        let gone = PathBuf::from(&shares[0].path);
+        let left_out = leave_out(&mut shares, |path| {
+            if path == gone {
+                return Err(Refusal("app-storage", String::new()));
+            }
+            Ok(())
+        });
+        assert_eq!(left_out, [gone]);
+        assert_eq!(shares.len(), 1);
+        assert_eq!(shares[0].name, "media");
+        let open = [("1", "anna")];
+        assert_eq!(
+            withdraw(AccessLevel::Write, &[], &open, true, false),
+            (true, vec![])
+        );
+    }
+
+    #[test]
+    fn a_connection_opened_for_writing_is_closed_when_its_user_may_only_read() {
+        let lowered = [Change {
+            user: "anna".into(),
+            share: "media".into(),
+            from: AccessLevel::Write,
+            to: AccessLevel::Read,
+        }];
+        let open = [("1", "anna")];
+        assert_eq!(
+            withdraw(AccessLevel::Read, &lowered, &open, true, true),
+            (true, vec![])
+        );
+        assert_eq!(
+            withdraw(AccessLevel::Read, &[], &open, true, true),
+            (true, vec!["1".to_owned()])
+        );
+    }
+
+    #[test]
+    fn group_entries_name_known_groups_once() {
+        let known = [ShareGroup {
+            id: "g1".into(),
+            name: "Family".into(),
+            members: vec![],
+        }];
+        let current = [GroupAccess {
+            group: "g1".into(),
+            level: ShareLevel::Read,
+        }];
+        let parse = |groups: Value| parse_groups(&json!({ "groups": groups }), &current, &known);
+        assert_eq!(parse_groups(&json!({}), &current, &known).unwrap(), current);
+        assert_eq!(
+            parse(json!([{ "group": "g1", "level": "write" }])).unwrap()[0].level,
+            ShareLevel::Write
+        );
+        assert!(
+            parse(json!([{ "group": "g1", "level": "none" }]))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(parse(json!([{ "group": "g2", "level": "read" }])).is_err());
+        assert!(parse(json!([{ "group": "g1", "level": "admin" }])).is_err());
+        let twice =
+            json!([{ "group": "g1", "level": "read" }, { "group": "g1", "level": "write" }]);
+        assert!(parse(twice).is_err());
+        assert!(parse(Value::Null).is_err());
+    }
+
+    #[test]
     fn global_settings_require_signing_and_refuse_guests() {
-        let conf = render(&[]);
+        let conf = render(&[], &[]);
         for line in [
             "server signing = mandatory",
             "server min protocol = SMB3_00",
@@ -1206,15 +1776,18 @@ mod tests {
 
     #[test]
     fn per_user_access() {
-        let conf = render(&[
-            share(
-                "media",
-                false,
-                &[("anna", ShareLevel::Write), ("ben", ShareLevel::Read)],
-            ),
-            share("empty", false, &[]),
-            share("old", true, &[("anna", ShareLevel::Read)]),
-        ]);
+        let conf = render(
+            &[
+                share(
+                    "media",
+                    false,
+                    &[("anna", AccessLevel::Write), ("ben", AccessLevel::Read)],
+                ),
+                share("empty", false, &[]),
+                share("old", true, &[("anna", AccessLevel::Read)]),
+            ],
+            &[],
+        );
         let section = |name: &str| {
             let start = conf.find(&format!("[{name}]")).unwrap();
             let rest = &conf[start + 1..];

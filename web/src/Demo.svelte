@@ -20,7 +20,7 @@
   import { navigation } from "./lib/storage/navigation";
   import PlanReview from "./lib/storage/PlanReview.svelte";
   import { Button, Dialog } from "./lib/ui";
-  import { storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, lockedEncrypted, rebuilding, replacePlan, arrayReplacePlan, realImports, cachePlan, destroyPlan, erasePlan } from "./demo-storage";
+  import { withAccess, storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, lockedEncrypted, rebuilding, replacePlan, arrayReplacePlan, realImports, cachePlan, destroyPlan, erasePlan } from "./demo-storage";
   import { apps as demoApps, immichDetails, installPlan } from "./demo-apps";
   import { devices as demoDevices, linkPairing as demoLinkPairing, pairing as demoPairing } from "./demo-devices";
   import { rollbackPlan, unsupported, upToDate, updatePlan, updates as demoUpdates } from "./demo-updates";
@@ -248,6 +248,7 @@
           { name: "elena", role: "member" as const, totpEnabled: true, sharePassword: true, uid128: "00000000-0000-4000-8000-000000000005" },
         ]
       : accounts;
+  const demoUsers = demoAccounts.map((a) => a.name);
   const demoStorage =
     initial === "shares-many" || initial === "users-many"
       ? {
@@ -269,7 +270,7 @@
             },
           ],
           shares: [
-            {
+            withAccess({
               ...storage.shares[0],
               access: [
                 { user: "anna", level: "write" as const },
@@ -278,9 +279,9 @@
                 { user: "david", level: "read" as const },
                 { user: "elena", level: "read" as const },
               ],
-            },
+            }, demoUsers),
             storage.shares[1],
-            {
+            withAccess({
               name: "backups",
               path: "/srv/pools/tank/backups",
               source: "tank/backups",
@@ -290,23 +291,25 @@
                 { user: "ben", level: "write" as const },
                 { user: "clara", level: "write" as const },
               ],
+              groups: [],
               nfs: null,
               timeMachine: { maxBytes: null },
               guest: null,
               recycleDays: 0, previousVersions: false,
-            },
-            {
+            }, demoUsers),
+            withAccess({
               name: "documents",
               path: "/srv/pools/vault/documents",
               source: "vault/documents",
               readOnly: false,
               access: [{ user: "anna", level: "write" as const }],
+              groups: [],
               nfs: null,
               timeMachine: null,
               guest: null,
               recycleDays: 0, previousVersions: true,
-            },
-            {
+            }, demoUsers),
+            withAccess({
               name: "old-archive",
               path: "/srv/imports/tower/archive",
               source: "legacy/archive",
@@ -315,11 +318,12 @@
                 { user: "anna", level: "read" as const },
                 { user: "ben", level: "read" as const },
               ],
+              groups: [],
               nfs: null,
               timeMachine: null,
               guest: null,
               recycleDays: 0, previousVersions: false,
-            },
+            }, demoUsers),
           ],
         }
       : storage;

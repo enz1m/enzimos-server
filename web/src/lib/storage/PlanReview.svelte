@@ -3,11 +3,14 @@
   // returned. Every operation's plan uses some of these fields.
   import { bytes, day, relativeTime } from "../format";
   import { t } from "../i18n";
+  import type { AccessLevel } from "../api/generated/AccessLevel";
   import type { AppExpansion } from "../api/generated/AppExpansion";
+  import type { EffectiveAccess } from "../api/generated/EffectiveAccess";
   import { shownVersion } from "../apps/apps";
   import { describeExpansion } from "../apps/permissions";
   import { Icon } from "../ui";
   import VmPlan from "../vms/VmPlan.svelte";
+  import { describeAccess, levelName } from "./accessText";
   import { classifyPlanChanges } from "./planChanges";
 
   type PlanDisk = { id?: string; model: string; serial: string; sizeBytes: number; filesystem?: string };
@@ -69,6 +72,14 @@
   const configDiff = $derived(Array.isArray(plan.diff) ? (plan.diff as ConfigDiff[]) : []);
   const createShares = $derived(Array.isArray(plan.createShares) ? (plan.createShares as string[]) : []);
   const diffLabel = (field: string) => t(`apps-diff-${field}`);
+  type GroupPlan = { name: string; id?: string | null; from?: string | null; members: string[]; added?: string[]; removed?: string[]; deleted?: boolean };
+  const group = $derived(plan.group && typeof plan.group === "object" ? (plan.group as GroupPlan) : undefined);
+  type AccessChange = { user: string; share: string; from: AccessLevel; to: AccessLevel };
+  const accessChanges = $derived((plan.accessChanges as AccessChange[] | undefined) ?? []);
+  const lostAccess = $derived(accessChanges.filter((c) => c.to === "none"));
+  const otherAccess = $derived(accessChanges.filter((c) => c.to !== "none"));
+  const withdraws = $derived(accessChanges.some((c) => c.to === "none" || (c.from === "write" && c.to === "read")));
+  const nfsClients = $derived((plan.share as { nfs?: { clients: string[] } | null } | undefined)?.nfs?.clients ?? []);
   const configureLines = $derived([
     ...(coral && coral.from!==coral.to ? [t("apps-coral")+" · "+t(coral.to?"ops-on":"ops-off")] : []),
     ...(lan && lan.from!==lan.to ? [t("apps-macvlan-address")+" · "+(lan.from??"–")+" → "+(lan.to??"–")] : []),
@@ -77,6 +88,17 @@
     ...configDiff.map((d) => `${diffLabel(d.field)}: ${d.from} → ${d.to}`),
   ]);
 </script>
+
+{#snippet accessList(title: string, changes: AccessChange[])}
+  {#if changes.length}
+    <h3>{title}</h3>
+    <ul class="packages">
+      {#each changes as change (change.user + "/" + change.share)}
+        <li><span><strong>{change.user}</strong> · {change.share}</span><span class="detail">{levelName(change.from)} → {levelName(change.to)}</span></li>
+      {/each}
+    </ul>
+  {/if}
+{/snippet}
 
 <div class="review">
   {#if plan.identity && plan.action}
@@ -209,13 +231,13 @@
       {/each}
     </ul>
   {/if}
-  {#if Array.isArray(plan.access)}
-    {@const grants = (plan.access as { user?: string; level?: string }[]).filter((a) => a && typeof a.user === "string")}
+  {#if Array.isArray(plan.effective) && !plan.guest}
+    {@const people = plan.effective as EffectiveAccess[]}
     <h3>{t("plan-share-access")}</h3>
-    {#if grants.length}
+    {#if people.some((p) => p.level !== "none")}
       <ul class="allowed">
-        {#each grants as g (g.user)}
-          <li><strong>{g.user}</strong> · {g.level === "write" ? t("share-level-write") : t("share-level-read")}</li>
+        {#each people as person (person.user)}
+          <li><strong>{person.user}</strong> · {describeAccess(person)}</li>
         {/each}
       </ul>
     {:else}
@@ -225,6 +247,28 @@
   {#if typeof plan.recycleDays==="number"}<p>{t("ops-recycle")} · {plan.recycleDays || t("ops-off")}</p>{/if}
   {#if plan.guest === "read" || plan.guest === "write"}
     <p class="note warning"><Icon name="globe" size={16} /><span>{t(`plan-guest-${plan.guest}`)}</span></p>
+  {/if}
+  {#if plan.requiresSignIn === true}
+    <p class="note warning"><Icon name="lock" size={16} /><span>{t("plan-requires-sign-in", { share: String(plan.name) })}</span></p>
+  {/if}
+  {#if nfsClients.length && !plan.guest}
+    <p class="note warning"><Icon name="network" size={16} /><span>{t("plan-nfs-no-sign-in", { clients: nfsClients.join(", ") })}</span></p>
+  {/if}
+  {#if group?.deleted}
+    <p class="note warning"><Icon name="users" size={16} /><span>{t("plan-group-deleted", { name: group.name })}</span></p>
+  {:else if group}
+    <ul class="allowed">
+      {#if !group.id}<li>{t("plan-group-new", { name: group.name })}</li>{:else if group.from !== group.name}<li>{t("plan-group-renamed", { from: group.from ?? "", name: group.name })}</li>{/if}
+      {#if group.added?.length}<li>{t("plan-group-added", { people: group.added.join(", ") })}</li>{/if}
+      {#if group.removed?.length}<li>{t("plan-group-removed", { people: group.removed.join(", ") })}</li>{/if}
+    </ul>
+  {/if}
+  {@render accessList(t("plan-access-lost"), lostAccess)}
+  {@render accessList(t("plan-access-changed"), otherAccess)}
+  {#if withdraws}
+    <p class="hint">{t("plan-access-now")}</p>
+  {:else if group && !accessChanges.length}
+    <p class="hint">{t("plan-access-same")}</p>
   {/if}
   {#if plan.adopts === true}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-adopts")}</span></p>

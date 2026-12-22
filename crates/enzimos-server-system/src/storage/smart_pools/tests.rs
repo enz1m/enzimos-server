@@ -1549,3 +1549,32 @@ fn an_interrupted_access_change_is_reverted_after_a_restart() {
     let grant = &next.folders[0].grants[0];
     assert!(s.permits(&id, grant, Some((&anna, "anna"))).unwrap());
 }
+
+#[test]
+fn smart_folders_refuse_groups() {
+    let (_dir, _store, _pool, mut layout, _disks, _files) = setup();
+    let id = nonce().unwrap();
+    layout.folders.push(records::Folder {
+        previous_versions: None,
+        snapshots: vec![],
+        retained_from: None,
+        id: id.clone(),
+        name: "docs".into(),
+        area: layout.areas[0].fs_uuid.clone(),
+        subvolume_id: 257,
+        subvolume_uuid: "40000000-0000-0000-0000-000000000001".into(),
+        grants: vec![],
+        retained_until: None,
+    });
+    let mut params = serde_json::json!({
+        "folder": id,
+        "users": ["anna"],
+        "principals": {nonce().unwrap(): "anna"},
+    });
+    readiness::validate(&layout, &params).unwrap();
+    params["groups"] = serde_json::json!([]);
+    readiness::validate(&layout, &params).unwrap();
+    params["groups"] = serde_json::json!([{"group": "family", "level": "read"}]);
+    let error = readiness::validate(&layout, &params).unwrap_err();
+    assert!(error.to_string().contains("groups can't be used"));
+}

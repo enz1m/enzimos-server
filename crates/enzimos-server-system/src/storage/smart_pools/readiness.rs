@@ -1008,6 +1008,13 @@ pub(super) fn validate(
             && users.values().collect::<BTreeSet<_>>() == names.iter().collect::<BTreeSet<_>>(),
         "account mapping changed",
     )?;
+    // File ACLs in these folders name each person, so a change of members
+    // would have to rewrite every file.
+    require(
+        p.get("groups")
+            .is_none_or(|g| g.as_array().is_some_and(Vec::is_empty)),
+        "groups can't be used with Smart Pool folders; choose people instead",
+    )?;
     if let Some(value) = p.get("editors") {
         let names: Vec<String> = serde_json::from_value(value.clone()).map_err(invalid)?;
         require(

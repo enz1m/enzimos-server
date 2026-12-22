@@ -166,7 +166,7 @@
   {#await pages.users()}
     <p class="loading" role="status">{t("loading")}</p>
   {:then { default: Users }}
-    <Users {account} admin {accounts} shares={storage?.shares ?? []} onchanged={() => { refresh(); onaccount?.(); }} open={openUser} />
+    <Users {account} admin {accounts} shares={storage?.shares ?? []} groups={storage?.groups ?? []} onchanged={() => { refresh(); onaccount?.(); }} open={openUser} />
   {:catch}
     <LoadError />
   {/await}

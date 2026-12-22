@@ -1,7 +1,9 @@
+import type { AccessLevel } from "../api/generated/AccessLevel";
 import type { Account } from "../api/generated/Account";
 import type { Pool } from "../api/generated/Pool";
 import type { Share } from "../api/generated/Share";
-import type { ShareLevel } from "../api/generated/ShareLevel";
+import type { ShareAccess } from "../api/generated/ShareAccess";
+import type { ShareGroup } from "../api/generated/ShareGroup";
 import type { StorageOverview } from "../api/generated/StorageOverview";
 
 export const SHARE_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -12,7 +14,12 @@ export type ShareFilter = "all" | "nfs" | "timeMachine" | "attention";
 export type ShareDraft = {
   name: string;
   dataset: string;
+  visibility: string;
+  /** Each account's own entry; empty when it has none and its groups decide. */
   levels: Record<string, string>;
+  /** Each group's level by group id; `none` without an entry. */
+  groupLevels: Record<string, string>;
+  /** What everyone may do while the share is public. */
   anyone: string;
   previousVersions: boolean;
   recycleDays: string;
@@ -28,7 +35,7 @@ export type AvatarEntry = {
   initials: string;
   color: string;
   avatarUrl: string | null;
-  level: ShareLevel;
+  level: AccessLevel;
 };
 
 const AVATAR_PALETTE = [
@@ -84,7 +91,8 @@ export function stackedAccessUsers(
   maxVisible = 3,
 ): { visible: AvatarEntry[]; overflow: number; total: number; label: string } {
   const byName = new Map(accounts.map((a) => [a.name, a]));
-  const entries: AvatarEntry[] = share.access.map((grant) => {
+  const people = share.effective.filter((e) => e.level !== "none" && e.reason.kind !== "public");
+  const entries: AvatarEntry[] = people.map((grant) => {
     const acc = byName.get(grant.user);
     return {
       name: grant.user,
@@ -139,7 +147,7 @@ export function filterShares(
     return (
       s.name.toLowerCase().includes(q) ||
       s.source.toLowerCase().includes(q) ||
-      s.access.some((a) => a.user.toLowerCase().includes(q))
+      s.effective.some((a) => a.level !== "none" && a.user.toLowerCase().includes(q))
     );
   });
 }
@@ -157,14 +165,19 @@ export function timeMachineLimitValid(raw: string): boolean {
   return trimmed === "" || (/^\d+$/.test(trimmed) && Number(trimmed) >= 10);
 }
 
-export function draftFromShare(share: Share | null, accounts: Account[], defaultDataset: string): ShareDraft {
+export function draftFromShare(
+  share: Share | null,
+  accounts: Account[],
+  defaultDataset: string,
+  groups: ShareGroup[] = [],
+): ShareDraft {
   return {
     name: share?.name ?? "",
     dataset: share?.source ?? defaultDataset,
-    levels: Object.fromEntries(
-      accounts.map((a) => [a.name, share?.access.find((x) => x.user === a.name)?.level ?? "none"]),
-    ),
-    anyone: share?.guest ?? "none",
+    visibility: share?.guest ? "public" : "restricted",
+    levels: Object.fromEntries(accounts.map((a) => [a.name, ownLevel(share, a.name)])),
+    groupLevels: Object.fromEntries(groups.map((g) => [g.id, groupLevel(share, g.id)])),
+    anyone: share?.guest ?? "read",
     previousVersions: share?.previousVersions ?? true,
     recycleDays: String(share?.recycleDays ?? 0),
     tmOn: !!share?.timeMachine,
@@ -175,9 +188,60 @@ export function draftFromShare(share: Share | null, accounts: Account[], default
   };
 }
 
-export function isShareDirty(share: Share, draft: ShareDraft, accounts: Account[]): boolean {
-  const base = draftFromShare(share, accounts, share.source);
-  if (draft.anyone !== base.anyone) return true;
+export function ownLevel(share: Share | null, user: string): string {
+  return share?.access.find((a) => a.user === user)?.level ?? "";
+}
+
+export function groupLevel(share: Share | null, group: string): string {
+  return share?.groups.find((g) => g.group === group)?.level ?? "none";
+}
+
+/** The people with their own entry on a public share, which the entry may let do more than everyone. */
+export function keptAccess(share: Share | null): ShareAccess[] {
+  return share?.guest ? share.access : [];
+}
+
+function draftEntries(draft: ShareDraft, editing: Share | null) {
+  if (draft.visibility === "public") {
+    return { access: keptAccess(editing), groups: [], guest: draft.anyone };
+  }
+  return {
+    access: Object.entries(draft.levels)
+      .filter(([, level]) => level !== "")
+      .map(([user, level]) => ({ user, level })),
+    groups: Object.entries(draft.groupLevels)
+      .filter(([, level]) => level !== "none")
+      .map(([group, level]) => ({ group, level })),
+    guest: null,
+  };
+}
+
+/** Whether someone who signs in can change files: a person, or a member of a group. */
+export function hasWriter(draft: ShareDraft, editing: Share | null, groups: ShareGroup[]): boolean {
+  const entries = draftEntries(draft, editing);
+  return (
+    entries.access.some((a) => a.level === "write") ||
+    entries.groups.some((e) => e.level === "write" && groups.some((g) => g.id === e.group && g.members.length > 0))
+  );
+}
+
+/** NFS has no sign-in, so it can't be combined with groups or an explicit "No access". */
+export function nfsConflict(draft: ShareDraft): boolean {
+  if (!draft.nfsOn || draft.visibility === "public") return false;
+  return (
+    Object.values(draft.levels).includes("none") || Object.values(draft.groupLevels).some((level) => level !== "none")
+  );
+}
+
+export function isShareDirty(
+  share: Share,
+  draft: ShareDraft,
+  accounts: Account[],
+  groups: ShareGroup[] = [],
+): boolean {
+  const base = draftFromShare(share, accounts, share.source, groups);
+  if (draft.visibility !== base.visibility) return true;
+  if (draft.visibility === "public" && draft.anyone !== base.anyone) return true;
   if (draft.recycleDays !== base.recycleDays) return true;
   if (draft.previousVersions !== base.previousVersions) return true;
   if (draft.tmOn !== base.tmOn) return true;
@@ -187,28 +251,26 @@ export function isShareDirty(share: Share, draft: ShareDraft, accounts: Account[
     if (draft.nfsReadOnly !== base.nfsReadOnly) return true;
     if (parseNfsClients(draft.nfsClients).join(" ") !== parseNfsClients(base.nfsClients).join(" ")) return true;
   }
-  for (const acc of accounts) {
-    if ((draft.levels[acc.name] ?? "none") !== (base.levels[acc.name] ?? "none")) return true;
-  }
-  return false;
+  if (draft.visibility === "public") return false;
+  if (accounts.some((a) => (draft.levels[a.name] ?? "") !== base.levels[a.name])) return true;
+  return groups.some((g) => (draft.groupLevels[g.id] ?? "none") !== base.groupLevels[g.id]);
 }
 
 export function buildShareRequest(
   draft: ShareDraft,
   editing: Share | null,
+  knownGroups: ShareGroup[] = [],
 ): { operation: string; params: Record<string, unknown> } | null {
   if (!SHARE_NAME.test(draft.name)) return null;
-  const access = Object.entries(draft.levels)
-    .filter(([, level]) => level !== "none")
-    .map(([user, level]) => ({ user, level }));
-  const guest = draft.anyone === "none" ? null : draft.anyone;
+  const { access, groups, guest } = draftEntries(draft, editing);
   if (editing?.readOnly) {
-    return { operation: "share-set", params: { name: draft.name, access, guest } };
+    return { operation: "share-set", params: { name: draft.name, access, groups, guest } };
   }
   const clients = parseNfsClients(draft.nfsClients);
   if (!/^\d{1,3}$/.test(draft.recycleDays ?? "0") || Number(draft.recycleDays)>365) return null;
   if (draft.nfsOn && !nfsClientsValid(clients)) return null;
-  if (draft.tmOn && (!timeMachineLimitValid(draft.tmLimit) || !Object.values(draft.levels).includes("write"))) {
+  if (nfsConflict(draft)) return null;
+  if (draft.tmOn && (!timeMachineLimitValid(draft.tmLimit) || !hasWriter(draft, editing, knownGroups))) {
     return null;
   }
   const nfs = draft.nfsOn ? { clients, readOnly: draft.nfsReadOnly } : null;
@@ -222,6 +284,7 @@ export function buildShareRequest(
           name: draft.name,
           dataset: draft.dataset,
           access,
+          groups,
           nfs,
           timeMachine,
           previousVersions: draft.previousVersions,

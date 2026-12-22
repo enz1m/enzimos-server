@@ -2,6 +2,9 @@
 // the disks of an Unraid server connected for import.
 import type { Account } from "./lib/api/generated/Account";
 import type { Disk } from "./lib/api/generated/Disk";
+import type { EffectiveAccess } from "./lib/api/generated/EffectiveAccess";
+import type { Share } from "./lib/api/generated/Share";
+import type { ShareGroup } from "./lib/api/generated/ShareGroup";
 import type { Snapshot } from "./lib/api/generated/Snapshot";
 import type { StorageDisk } from "./lib/api/generated/StorageDisk";
 import type { StorageOverview } from "./lib/api/generated/StorageOverview";
@@ -17,6 +20,24 @@ function disk(name: string, model: string, serial: string, size: number, transpo
     byId: `/dev/disk/by-id/ata-${model.replace(/ /g, "_")}_${serial}`,
     identityShared: false,
   };
+}
+
+const groups: ShareGroup[] = [
+  { id: "00000000000000a1", name: "Family", members: ["anna", "ben"] },
+  { id: "00000000000000a2", name: "Team", members: ["anna"] },
+];
+
+/** Sample answers, as the server would give them for these simple entries. */
+export function withAccess(share: Omit<Share, "effective">, users = ["anna", "ben"]): Share {
+  const effective = users.map((user): EffectiveAccess => {
+    const own = share.access.find((a) => a.user === user);
+    if (own) return { user, level: own.level, reason: { kind: "direct" } };
+    if (share.guest) return { user, level: share.guest, reason: { kind: "public" } };
+    const entry = share.groups.find((e) => groups.some((g) => g.id === e.group && g.members.includes(user)));
+    if (!entry) return { user, level: "none", reason: { kind: "unlisted" } };
+    return { user, level: entry.level, reason: { kind: "groups", groups: groups.filter((g) => g.id === entry.group).map((g) => g.name) } };
+  });
+  return { ...share, effective };
 }
 
 export const storage: StorageOverview = {
@@ -77,9 +98,10 @@ export const storage: StorageOverview = {
       lockedDatasets: [],
     },
   ],
+  groups,
   shares: [
-    { name: "media", path: "/srv/pools/tank/media", source: "tank/media", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "read" }], nfs: { clients: ["192.168.1.0/24"], readOnly: false }, recycleDays: 0, previousVersions: true, timeMachine: null, guest: "read" },
-    { name: "photos", path: "/srv/pools/tank/photos", source: "tank/photos", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "write" }], nfs: null, recycleDays: 0, previousVersions: true, timeMachine: { maxBytes: 1000000000000 }, guest: null },
+    withAccess({ name: "media", path: "/srv/pools/tank/media", source: "tank/media", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "read" }], groups: [], nfs: { clients: ["192.168.1.0/24"], readOnly: false }, recycleDays: 0, previousVersions: true, timeMachine: null, guest: "read" }),
+    withAccess({ name: "photos", path: "/srv/pools/tank/photos", source: "tank/photos", readOnly: false, access: [{ user: "anna", level: "write" }], groups: [{ group: "00000000000000a1", level: "write" }], nfs: null, recycleDays: 0, previousVersions: true, timeMachine: { maxBytes: 1000000000000 }, guest: null }),
   ],
 };
 

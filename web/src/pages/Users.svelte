@@ -3,22 +3,28 @@
   import { api } from "../lib/api/client";
   import type { Account } from "../lib/api/generated/Account";
   import type { Share } from "../lib/api/generated/Share";
+  import type { ShareGroup } from "../lib/api/generated/ShareGroup";
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
   import AccountAccess from "../lib/account/AccountAccess.svelte";
+  import GroupDetails from "../lib/account/GroupDetails.svelte";
+  import GroupMembers from "../lib/account/GroupMembers.svelte";
   import OwnAccount from "../lib/account/OwnAccount.svelte";
   import {
     USER_NAME,
+    buildMembershipUpdate,
     buildUserShareUpdate,
     filterAccounts,
+    groupNameValid,
     sortAccounts,
     userNeedsSetup,
     userShares,
     type UserFilter,
   } from "../lib/account/users";
+  import { describeAccess, ownOptions } from "../lib/storage/accessText";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import SharePassword from "../lib/storage/SharePassword.svelte";
-  import { accountAvatarUrl } from "../lib/storage/shares";
+  import { accountAvatarUrl, ownLevel } from "../lib/storage/shares";
   import {
     Badge,
     Button,
@@ -38,6 +44,7 @@
     admin,
     accounts = [],
     shares = [],
+    groups = [],
     onchanged,
     open: initiallyOpen,
     preview,
@@ -46,6 +53,7 @@
     admin: boolean;
     accounts?: Account[];
     shares?: Share[];
+    groups?: ShareGroup[];
     onchanged: () => void;
     open?: string;
     preview?: "generated" | "change" | "off";
@@ -75,6 +83,32 @@
       });
     }
   });
+
+  let view = $state("people");
+  let selectedGroupId = $state<string | null>(null);
+  const visibleGroups = $derived(groups.filter((g) => g.name.toLowerCase().includes(query.trim().toLowerCase())));
+  const selectedGroup = $derived(groups.find((g) => g.id === selectedGroupId) ?? visibleGroups[0] ?? groups[0]);
+  let groupOpen = $state(false);
+  let groupName = $state("");
+  let groupMembers = $state<string[]>([]);
+
+  function startGroup() {
+    groupName = "";
+    groupMembers = [];
+    groupOpen = true;
+  }
+
+  function selectGroup(group: ShareGroup) {
+    selectedGroupId = group.id;
+    mobileInspector = true;
+  }
+
+  let membership = $state<{ group: ShareGroup; user: string; member: boolean }>();
+  let membershipOpen = $state(false);
+  function changeMembership(group: ShareGroup, user: string, member: boolean) {
+    membership = { group, user, member };
+    membershipOpen = true;
+  }
 
   // Dialog state (create user, change password, remove user)
   type Mode = { kind: "add" } | { kind: "password"; name: string } | { kind: "remove"; name: string };
@@ -158,8 +192,7 @@
   let shareSaveOpen = $state(false);
 
   function changeShareAccess(share: Share, user: string, nextLevel: string) {
-    const current = share.access.find((a) => a.user === user)?.level ?? "none";
-    if (current === nextLevel) return;
+    if (ownLevel(share, user) === nextLevel) return;
     pendingShare = { share, user, level: nextLevel };
     shareSaveOpen = true;
   }
@@ -169,25 +202,20 @@
     mobileInspector = true;
   }
 
-  function handleListKeydown(event: KeyboardEvent, index: number) {
-    if (visibleAccounts.length === 0) return;
+  function handleListKeydown(event: KeyboardEvent, index: number, count: number, select: (index: number) => void) {
+    if (count === 0) return;
     let next = -1;
-    if (event.key === "ArrowDown") next = (index + 1) % visibleAccounts.length;
-    else if (event.key === "ArrowUp") next = (index - 1 + visibleAccounts.length) % visibleAccounts.length;
+    if (event.key === "ArrowDown") next = (index + 1) % count;
+    else if (event.key === "ArrowUp") next = (index - 1 + count) % count;
     else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = visibleAccounts.length - 1;
+    else if (event.key === "End") next = count - 1;
     if (next < 0) return;
     event.preventDefault();
-    selectedName = visibleAccounts[next].name;
+    select(next);
     const list = (event.currentTarget as HTMLElement).parentElement;
     (list?.children[next] as HTMLElement | undefined)?.focus();
   }
 
-  const levelOptions = (readOnly: boolean) => [
-    { value: "none", label: t("access-none") },
-    { value: "read", label: t("access-read") },
-    ...(readOnly ? [] : [{ value: "write", label: t("access-write") }]),
-  ];
 </script>
 
 {#if !admin}
@@ -199,184 +227,275 @@
       <div class="list-head">
         <div class="list-title-row">
           <h1>{t("users-title")}</h1>
-          <Button variant="primary" icon="user-plus" onclick={() => start({ kind: "add" })}>
-            {t("users-add")}
-          </Button>
-        </div>
-
-        <SearchField bind:value={query} placeholder={t("ui-users-filter-users")} />
-
-        <div class="filters" role="group" aria-label={t("ui-users-filter-users-2")}>
-          <button type="button" class="pill" class:active={filter === "all"} aria-pressed={filter === "all"} onclick={() => (filter = "all")}>
-            {t("ui-shares-all")} {ordered.length}
-          </button>
-          <button type="button" class="pill" class:active={filter === "admins"} aria-pressed={filter === "admins"} onclick={() => (filter = "admins")}>
-            {t("role-admin")} · {adminCount}
-          </button>
-          {#if setupCount > 0}
-            <button type="button" class="pill warn" class:active={filter === "needsSetup"} aria-pressed={filter === "needsSetup"} onclick={() => (filter = "needsSetup")}>
-              {t("ui-users-needs-setup")} {setupCount}
-            </button>
+          {#if view === "groups"}
+            <Button variant="primary" icon="plus" onclick={startGroup}>{t("groups-new")}</Button>
+          {:else}
+            <Button variant="primary" icon="user-plus" onclick={() => start({ kind: "add" })}>
+              {t("users-add")}
+            </Button>
           {/if}
         </div>
+
+        <Segmented
+          label={t("users-title")}
+          bind:value={() => view, (next) => {
+            view = next;
+            query = "";
+          }}
+          options={[
+            { value: "people", label: t("groups-people") },
+            { value: "groups", label: t("groups-title") },
+          ]}
+        />
+
+        <SearchField bind:value={query} placeholder={t(view === "groups" ? "groups-filter" : "ui-users-filter-users")} />
+
+        {#if view === "people"}
+          <div class="filters" role="group" aria-label={t("ui-users-filter-users-2")}>
+            <button type="button" class="pill" class:active={filter === "all"} aria-pressed={filter === "all"} onclick={() => (filter = "all")}>
+              {t("ui-shares-all")} {ordered.length}
+            </button>
+            <button type="button" class="pill" class:active={filter === "admins"} aria-pressed={filter === "admins"} onclick={() => (filter = "admins")}>
+              {t("role-admin")} · {adminCount}
+            </button>
+            {#if setupCount > 0}
+              <button type="button" class="pill warn" class:active={filter === "needsSetup"} aria-pressed={filter === "needsSetup"} onclick={() => (filter = "needsSetup")}>
+                {t("ui-users-needs-setup")} {setupCount}
+              </button>
+            {/if}
+          </div>
+        {/if}
       </div>
 
-      <div class="items" role="listbox" aria-label={t("users-title")}>
-        {#if visibleAccounts.length === 0}
-          <div class="no-matches">{t("ui-users-no-users-match-your-filter")}</div>
-        {:else}
-          {#each visibleAccounts as user, i (user.name)}
-            {@const isSel = selected.name === user.name}
-            {@const grants = userShares(user.name, shares)}
+      {#if view === "groups"}
+        <div class="items" role="listbox" aria-label={t("groups-title")}>
+          {#each visibleGroups as group, i (group.id)}
+            {@const used = shares.filter((s) => s.groups.some((g) => g.group === group.id)).length}
             <button
               type="button"
               role="option"
-              aria-selected={isSel}
+              aria-selected={selectedGroup?.id === group.id}
               class="item"
-              class:selected={isSel}
-              onclick={() => selectUser(user)}
-              onkeydown={(e) => handleListKeydown(e, i)}
+              class:selected={selectedGroup?.id === group.id}
+              onclick={() => selectGroup(group)}
+              onkeydown={(e) => handleListKeydown(e, i, visibleGroups.length, (n) => (selectedGroupId = visibleGroups[n].id))}
             >
-              <UserAvatar name={user.name} src={accountAvatarUrl(user)} size={34} />
-
+              <span class="group-mark"><Icon name="users" size={17} /></span>
               <span class="item-body">
-                <span class="item-top">
-                  <span class="item-name">{user.name}</span>
-                  {#if user.name === me}
-                    <span class="you-pill">{t("user-you")}</span>
-                  {/if}
-                </span>
-                <span class="item-sub">{t(`role-${user.role}`)}</span>
+                <span class="item-name">{group.name}</span>
+                <span class="item-sub">{t("groups-member-count", { count: group.members.length })}</span>
               </span>
-
-              <span class="item-meta">
-                <span class="item-count">{grants.length} {grants.length === 1 ? "share" : "shares"}</span>
-                <span class="sec-icons" aria-label={`${user.totpEnabled ? t("ui-users-two-step-sign-in-on") : t("ui-users-two-step-sign-in-off")}, ${user.sharePassword ? t("ui-users-share-password-set") : t("ui-users-no-share-password")}`}>
-                  <span class="sec-ic" class:ok={user.totpEnabled}>
-                    <Icon name="shield-check" size={13} />
-                  </span>
-                  <span class="sec-ic" class:warn={!user.sharePassword}>
-                    <Icon name="key-round" size={13} />
-                  </span>
-                </span>
-              </span>
+              <span class="item-count">{t("groups-share-count", { count: used })}</span>
             </button>
+          {:else}
+            <div class="no-matches">{t(groups.length ? "groups-no-matches" : "groups-none")}</div>
           {/each}
-        {/if}
-      </div>
-    </aside>
-
-    <section class="inspector" aria-label={selected.name}>
-      <button type="button" class="mobile-back" onclick={() => (mobileInspector = false)}>
-        <Icon name="chevron-left" size={16} />
-        <span>{t("users-title")}</span>
-      </button>
-
-      <header class="profile-head">
-        <div class="profile-id">
-          <UserAvatar name={selected.name} src={accountAvatarUrl(selected)} size={52} />
-          <div>
-            <div class="profile-title-row">
-              <h2>{selected.name}</h2>
-              <Badge tone={selected.role === "admin" ? "accent" : "neutral"}>{t(`role-${selected.role}`)}</Badge>
-              {#if selected.totpEnabled}
-                <Badge tone="success">{t("account-totp-short")}</Badge>
-              {/if}
-              {#if selected.name === me}
-                <Badge>{t("user-you")}</Badge>
-              {/if}
-            </div>
-            {#if selected.name === me || selected.sharePassword}
-              <p class="profile-sub">
-                {selected.name === me ? t("account-signed-in") : t("share-password-set")}
-              </p>
-            {/if}
-          </div>
-        </div>
-        {#if selected.name !== me}
-          <Button variant="destructive" icon="trash-2" onclick={() => start({ kind: "remove", name: selected.name })}>
-            {t("user-remove")}
-          </Button>
-        {/if}
-      </header>
-
-      {#if !selected.sharePassword}
-        <div class="callout warning" role="status">
-          <Icon name="triangle-alert" size={16} />
-          <span>{selected.name === me ? t("share-password-none-self") : t("share-password-none")}</span>
-        </div>
-      {/if}
-
-      {#key `${selected.uid128}-${resets}`}
-        <div class="card">
-          <AccountAccess user={selected} self={selected.name === me} {onchanged} />
-        </div>
-      {/key}
-      {#if selected.name === me}
-        <div class="own-wrap">
-          <OwnAccount {account} {onchanged} {preview} titled={false} />
         </div>
       {:else}
-        <div class="card">
-          <h3>{t("ui-users-security-credentials")}</h3>
-          <div class="rows">
-            <Row icon="lock" title={t("user-sign-in-password")} subtitle={t("user-sign-in-password-hint")}>
-              {#snippet trailing()}
-                <Button onclick={() => start({ kind: "password", name: selected.name })}>{t("user-change")}</Button>
-              {/snippet}
-            </Row>
-            <Row
-              icon="shield-check"
-              title={t("account-totp")}
-              subtitle={selected.totpEnabled ? t("account-totp-short") : undefined}
-            >
-              {#snippet trailing()}
-                <Badge tone={selected.totpEnabled ? "success" : "neutral"}>
-                  {selected.totpEnabled ? t("ui-users-on") : t("ui-smart-pool-off")}
-                </Badge>
-              {/snippet}
-            </Row>
-            <SharePassword name={selected.name} has={selected.sharePassword} self={false} showEmptySubtitle={false} {onchanged} />
-          </div>
+        <div class="items" role="listbox" aria-label={t("users-title")}>
+          {#if visibleAccounts.length === 0}
+            <div class="no-matches">{t("ui-users-no-users-match-your-filter")}</div>
+          {:else}
+            {#each visibleAccounts as user, i (user.name)}
+              {@const isSel = selected.name === user.name}
+              {@const grants = userShares(user.name, shares)}
+              <button
+                type="button"
+                role="option"
+                aria-selected={isSel}
+                class="item"
+                class:selected={isSel}
+                onclick={() => selectUser(user)}
+                onkeydown={(e) => handleListKeydown(e, i, visibleAccounts.length, (n) => (selectedName = visibleAccounts[n].name))}
+              >
+                <UserAvatar name={user.name} src={accountAvatarUrl(user)} size={34} />
+
+                <span class="item-body">
+                  <span class="item-top">
+                    <span class="item-name">{user.name}</span>
+                    {#if user.name === me}
+                      <span class="you-pill">{t("user-you")}</span>
+                    {/if}
+                  </span>
+                  <span class="item-sub">{t(`role-${user.role}`)}</span>
+                </span>
+
+                <span class="item-meta">
+                  <span class="item-count">{grants.length} {grants.length === 1 ? "share" : "shares"}</span>
+                  <span class="sec-icons" aria-label={`${user.totpEnabled ? t("ui-users-two-step-sign-in-on") : t("ui-users-two-step-sign-in-off")}, ${user.sharePassword ? t("ui-users-share-password-set") : t("ui-users-no-share-password")}`}>
+                    <span class="sec-ic" class:ok={user.totpEnabled}>
+                      <Icon name="shield-check" size={13} />
+                    </span>
+                    <span class="sec-ic" class:warn={!user.sharePassword}>
+                      <Icon name="key-round" size={13} />
+                    </span>
+                  </span>
+                </span>
+              </button>
+            {/each}
+          {/if}
         </div>
       {/if}
+    </aside>
 
-      {#if shares.length > 0}
-        <div class="card">
-          <div class="card-head">
-            <h3>{t("shares-title")}</h3>
-            <span class="card-hint">{t("ui-users-folder-access-for")} {selected.name}</span>
+    {#if view === "groups"}
+      <section class="inspector" aria-label={selectedGroup?.name ?? t("groups-title")}>
+        <button type="button" class="mobile-back" onclick={() => (mobileInspector = false)}>
+          <Icon name="chevron-left" size={16} />
+          <span>{t("groups-title")}</span>
+        </button>
+        {#if selectedGroup}
+          <GroupDetails
+            group={selectedGroup}
+            accounts={ordered}
+            {shares}
+            {onchanged}
+            ondeleted={() => {
+              selectedGroupId = null;
+              mobileInspector = false;
+            }}
+          />
+        {:else}
+          <div class="card">
+            <h3>{t("groups-none")}</h3>
+            <p>{t("groups-none-hint")}</p>
+            <Button icon="plus" onclick={startGroup}>{t("groups-new")}</Button>
           </div>
-          <div class="share-list">
-            {#each shares as share (share.name)}
-              {@const level = share.access.find((a) => a.user === selected.name)?.level ?? "none"}
-              <div class="share-row">
-                <div class="share-info">
-                  <Icon name={share.readOnly ? "folder-lock" : "share-2"} size={15} />
-                  <div>
-                    <strong>{share.name}</strong>
-                    <small>{share.source}{share.readOnly ? ` · ${t("share-read-only")}` : ""}</small>
+        {/if}
+      </section>
+    {:else}
+      <section class="inspector" aria-label={selected.name}>
+        <button type="button" class="mobile-back" onclick={() => (mobileInspector = false)}>
+          <Icon name="chevron-left" size={16} />
+          <span>{t("users-title")}</span>
+        </button>
+
+        <header class="profile-head">
+          <div class="profile-id">
+            <UserAvatar name={selected.name} src={accountAvatarUrl(selected)} size={52} />
+            <div>
+              <div class="profile-title-row">
+                <h2>{selected.name}</h2>
+                <Badge tone={selected.role === "admin" ? "accent" : "neutral"}>{t(`role-${selected.role}`)}</Badge>
+                {#if selected.totpEnabled}
+                  <Badge tone="success">{t("account-totp-short")}</Badge>
+                {/if}
+                {#if selected.name === me}
+                  <Badge>{t("user-you")}</Badge>
+                {/if}
+              </div>
+              {#if selected.name === me || selected.sharePassword}
+                <p class="profile-sub">
+                  {selected.name === me ? t("account-signed-in") : t("share-password-set")}
+                </p>
+              {/if}
+            </div>
+          </div>
+          {#if selected.name !== me}
+            <Button variant="destructive" icon="trash-2" onclick={() => start({ kind: "remove", name: selected.name })}>
+              {t("user-remove")}
+            </Button>
+          {/if}
+        </header>
+
+        {#if !selected.sharePassword}
+          <div class="callout warning" role="status">
+            <Icon name="triangle-alert" size={16} />
+            <span>{selected.name === me ? t("share-password-none-self") : t("share-password-none")}</span>
+          </div>
+        {/if}
+
+        {#key `${selected.uid128}-${resets}`}
+          <div class="card">
+            <AccountAccess user={selected} self={selected.name === me} {onchanged} />
+          </div>
+        {/key}
+        {#if selected.name === me}
+          <div class="own-wrap">
+            <OwnAccount {account} {onchanged} {preview} titled={false} />
+          </div>
+        {:else}
+          <div class="card">
+            <h3>{t("ui-users-security-credentials")}</h3>
+            <div class="rows">
+              <Row icon="lock" title={t("user-sign-in-password")} subtitle={t("user-sign-in-password-hint")}>
+                {#snippet trailing()}
+                  <Button onclick={() => start({ kind: "password", name: selected.name })}>{t("user-change")}</Button>
+                {/snippet}
+              </Row>
+              <Row
+                icon="shield-check"
+                title={t("account-totp")}
+                subtitle={selected.totpEnabled ? t("account-totp-short") : undefined}
+              >
+                {#snippet trailing()}
+                  <Badge tone={selected.totpEnabled ? "success" : "neutral"}>
+                    {selected.totpEnabled ? t("ui-users-on") : t("ui-smart-pool-off")}
+                  </Badge>
+                {/snippet}
+              </Row>
+              <SharePassword name={selected.name} has={selected.sharePassword} self={false} showEmptySubtitle={false} {onchanged} />
+            </div>
+          </div>
+        {/if}
+
+        {#if groups.length > 0}
+          <div class="card">
+            <div class="card-head">
+              <h3>{t("groups-title")}</h3>
+              <span class="card-hint">{t("groups-user-hint", { name: selected.name })}</span>
+            </div>
+            <div class="rows">
+              {#each groups as group (group.id)}
+                {@const member = group.members.includes(selected.name)}
+                <Row icon="users" title={group.name} subtitle={t(member ? "groups-member" : "groups-not-member")}>
+                  {#snippet trailing()}
+                    <Button onclick={() => changeMembership(group, selected.name, !member)}>{t(member ? "groups-remove" : "groups-add")}</Button>
+                  {/snippet}
+                </Row>
+              {/each}
+            </div>
+          </div>
+        {/if}
+
+        {#if shares.length > 0}
+          <div class="card">
+            <div class="card-head">
+              <h3>{t("shares-title")}</h3>
+              <span class="card-hint">{t("ui-users-folder-access-for")} {selected.name}</span>
+            </div>
+            <div class="share-list">
+              {#each shares as share (share.name)}
+                {@const level = ownLevel(share, selected.name)}
+                <div class="share-row">
+                  <div class="share-info">
+                    <Icon name={share.readOnly ? "folder-lock" : "share-2"} size={15} />
+                    <div>
+                      <strong>{share.name}</strong>
+                      <small>{describeAccess(share.effective.find((e) => e.user === selected.name))}</small>
+                    </div>
+                  </div>
+                  <div class="share-quick" role="group" aria-label={t("share-access-for", { user: `${selected.name} on ${share.name}` })}>
+                    {#each ownOptions(share.readOnly, groups.length > 0, level, share) as opt (opt.value)}
+                      <button
+                        type="button"
+                        class="mini-seg"
+                        class:active={level === opt.value}
+                        aria-pressed={level === opt.value}
+                        onclick={() => changeShareAccess(share, selected.name, opt.value)}
+                      >
+                        {opt.label}
+                      </button>
+                    {/each}
                   </div>
                 </div>
-                <div class="share-quick" role="group" aria-label={t("share-access-for", { user: `${selected.name} on ${share.name}` })}>
-                  {#each levelOptions(share.readOnly) as opt (opt.value)}
-                    <button
-                      type="button"
-                      class="mini-seg"
-                      class:active={level === opt.value}
-                      aria-pressed={level === opt.value}
-                      onclick={() => changeShareAccess(share, selected.name, opt.value)}
-                    >
-                      {opt.label}
-                    </button>
-                  {/each}
-                </div>
-              </div>
-            {/each}
+              {/each}
+            </div>
+            <p class="card-hint">{groups.length ? `${t("share-own-wins")} ` : ""}{t("share-no-access-note")}</p>
           </div>
-        </div>
-      {/if}
-    </section>
+        {/if}
+      </section>
+    {/if}
   </div>
 {/if}
 
@@ -440,6 +559,40 @@
     </Button>
   {/snippet}
 </Dialog>
+
+<ChangeDialog
+  bind:open={groupOpen}
+  title={t("groups-new")}
+  confirm={t("groups-save")}
+  done={t("groups-saved", { name: groupName.trim() })}
+  request={() => (groupNameValid(groupName) ? { operation: "share-group-set", params: { name: groupName.trim(), members: groupMembers } } : null)}
+  ondone={(op) => {
+    selectedGroupId = (op.result as { id?: string } | null)?.id ?? null;
+    onchanged();
+  }}
+>
+  {#snippet form()}
+    <div class="form">
+      <TextField
+        label={t("groups-name")}
+        bind:value={groupName}
+        autocomplete="off"
+        hint={t("groups-name-hint")}
+        error={groupName && !groupNameValid(groupName) ? t("groups-name-hint") : undefined}
+      />
+      <GroupMembers accounts={ordered} bind:members={groupMembers} />
+    </div>
+  {/snippet}
+</ChangeDialog>
+
+<ChangeDialog
+  bind:open={membershipOpen}
+  title={t("groups-edit", { name: membership?.group.name ?? "" })}
+  confirm={t("groups-save")}
+  done={t("groups-saved", { name: membership?.group.name ?? "" })}
+  request={() => (membership ? buildMembershipUpdate(membership.group, membership.user, membership.member) : null)}
+  ondone={onchanged}
+/>
 
 <ChangeDialog
   bind:open={shareSaveOpen}
@@ -515,6 +668,16 @@
   .item.selected {
     background: var(--enz-sidebar-selected-bg);
     border-color: color-mix(in srgb, var(--enz-accent) 28%, transparent);
+  }
+  .group-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--enz-radius-full);
+    background: var(--enz-accent-soft);
+    color: var(--enz-accent-ink-on-soft);
+    display: grid;
+    place-items: center;
+    flex: none;
   }
   .item-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   .item-top { display: flex; align-items: center; gap: 6px; }

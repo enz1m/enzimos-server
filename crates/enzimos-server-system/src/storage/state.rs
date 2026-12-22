@@ -6,7 +6,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use enzimos_server_protocol::{PoolKind, PoolLayout, ShareAccess, SnapshotPolicy};
+use enzimos_server_protocol::{
+    GroupAccess, PoolKind, PoolLayout, ShareAccess, ShareGroup, SnapshotPolicy,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::operation::Refusal;
@@ -100,6 +102,8 @@ pub struct ShareConfig {
     pub read_only: bool,
     pub access: Vec<ShareAccess>,
     #[serde(default)]
+    pub groups: Vec<GroupAccess>,
+    #[serde(default)]
     pub nfs: Option<enzimos_server_protocol::NfsExport>,
     #[serde(default)]
     pub time_machine: Option<enzimos_server_protocol::TimeMachine>,
@@ -120,6 +124,7 @@ pub struct Durable {
     pub multichannel: bool,
     pub pools: Vec<ManagedPool>,
     pub shares: Vec<ShareConfig>,
+    pub groups: Vec<ShareGroup>,
     /// Snapshot policy per dataset (`pool/name`).
     pub snapshot_policies: BTreeMap<String, SnapshotPolicy>,
     /// The dataset holding paired devices' backups, once set up.

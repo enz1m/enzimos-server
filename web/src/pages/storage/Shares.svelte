@@ -8,15 +8,17 @@
   import { t } from "../../lib/i18n";
   let smbOpen = $state(false);
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
+  import ShareAccessForm from "../../lib/storage/ShareAccessForm.svelte";
   import {
     SHARE_NAME,
-    accountAvatarUrl,
     buildShareRequest,
     draftFromShare,
     shareableDataset,
     filterShares,
+    hasWriter,
     isShareDirty,
     nfsClientsValid,
+    nfsConflict,
     parseNfsClients,
     shareNeedsAttention,
     sharePool,
@@ -34,7 +36,6 @@
     Row,
     SearchField,
     Section,
-    Segmented,
     Select,
     Switch,
     TextField,
@@ -94,8 +95,10 @@
   let draft = $state<ShareDraft>({
     name: "",
     dataset: "",
+    visibility: "restricted",
     levels: {},
-    anyone: "none",
+    groupLevels: {},
+    anyone: "read",
     previousVersions: true,
     recycleDays: "0",
     tmOn: false,
@@ -106,7 +109,7 @@
   });
 
   function syncDraft(share: Share | null) {
-    draft = draftFromShare(share, accounts, unshared[0] ?? "");
+    draft = draftFromShare(share, accounts, unshared[0] ?? "", storage.groups);
   }
 
   $effect(() => {
@@ -121,15 +124,16 @@
   $effect(() => {
     const share = selected;
     void accounts;
+    void storage.groups;
     untrack(() => syncDraft(share));
   });
 
-  const dirty = $derived(selected ? isShareDirty(selected, draft, accounts) : false);
+  const dirty = $derived(selected ? isShareDirty(selected, draft, accounts, storage.groups) : false);
   const draftClients = $derived(parseNfsClients(draft.nfsClients));
   const draftClientsOk = $derived(nfsClientsValid(draftClients));
   const draftTmLimitOk = $derived(timeMachineLimitValid(draft.tmLimit));
-  const draftHasWriter = $derived(Object.values(draft.levels).includes("write"));
-  const draftRequest = $derived(selected ? buildShareRequest(draft, selected) : null);
+  const draftHasWriter = $derived(hasWriter(draft, selected, storage.groups));
+  const draftRequest = $derived(selected ? buildShareRequest(draft, selected, storage.groups) : null);
 
   // Dialog states: save inline edits, create new share, or remove share
   let saveOpen = $state(false);
@@ -137,8 +141,10 @@
   let createDraft = $state<ShareDraft>({
     name: "",
     dataset: "",
+    visibility: "restricted",
     levels: {},
-    anyone: "none",
+    groupLevels: {},
+    anyone: "read",
     previousVersions: true,
     recycleDays: "0",
     tmOn: false,
@@ -154,7 +160,7 @@
   const createClientsOk = $derived(nfsClientsValid(createClients));
 
   function openCreate() {
-    createDraft = draftFromShare(null, accounts, unshared[0] ?? "");
+    createDraft = draftFromShare(null, accounts, unshared[0] ?? "", storage.groups);
     createOpen = true;
   }
 
@@ -190,12 +196,6 @@
     }
   }
 
-  const levelOptions = (readOnly: boolean) => [
-    { value: "none", label: t("access-none") },
-    { value: "read", label: t("access-read") },
-    ...(readOnly ? [] : [{ value: "write", label: t("access-write") }]),
-  ];
-
   function rowSubtitle(share: Share): string {
     const pool = sharePool(share, storage);
     if (pool?.locked) return `${share.source} · Locked`;
@@ -203,7 +203,7 @@
       share.source,
       share.nfs ? t("share-nfs-badge") : "",
       share.timeMachine ? t("share-tm-badge") : "",
-      share.guest ? t("share-anyone-badge") : "",
+      share.guest ? t("share-public") : "",
       share.readOnly ? t("share-read-only") : "",
     ].filter(Boolean);
     return tags.join(" · ");
@@ -384,7 +384,7 @@
                 <Badge tone="success">{t("ui-shares-online")}</Badge>
               {/if}
               {#if selected.guest}
-                <Badge tone="warning">{t("share-anyone-badge")}</Badge>
+                <Badge tone="warning">{t("share-public")}</Badge>
               {/if}
               {#if selectedPool?.encrypted && !selectedPool.locked}
                 <Badge>{t("ui-shares-encrypted")}</Badge>
@@ -443,48 +443,7 @@
             <span class="card-hint">{t("shares-description", { server })}</span>
           </div>
 
-          <div class="access-list">
-            {#each accounts as account (account.name)}
-              <div class="access-row">
-                <div class="person">
-                  <UserAvatar name={account.name} src={accountAvatarUrl(account)} size={28} />
-                  <div class="person-text">
-                    <strong>{account.name}</strong>
-                    <small>
-                      {account.sharePassword ? t(`role-${account.role}`) : t("share-password-none-short")}
-                    </small>
-                  </div>
-                </div>
-                <Segmented
-                  label={t("share-access-for", { user: account.name })}
-                  bind:value={draft.levels[account.name]}
-                  options={levelOptions(selected.readOnly)}
-                />
-              </div>
-            {/each}
-
-            <div class="access-row anyone-row">
-              <div class="person">
-                <span class="globe-avatar" aria-hidden="true"><Icon name="globe" size={15} /></span>
-                <div class="person-text">
-                  <strong>{t("share-anyone")}</strong>
-                  <small>{t("ui-shares-open-without-a-password-over-smb")}</small>
-                </div>
-              </div>
-              <Segmented
-                label={t("share-anyone")}
-                bind:value={draft.anyone}
-                options={levelOptions(selected.readOnly)}
-              />
-            </div>
-
-            {#if draft.anyone !== "none"}
-              <p class="callout warning">
-                <Icon name="triangle-alert" size={16} />
-                <span>{t(draft.anyone === "write" ? "share-anyone-warning-write" : "share-anyone-warning-read")}</span>
-              </p>
-            {/if}
-          </div>
+          <ShareAccessForm bind:draft share={selected} {accounts} groups={storage.groups} saved={!dirty} />
         </div>
 
         {#if !selected.readOnly}
@@ -506,7 +465,7 @@
               <p class="muted">{t("share-tm-hint")}</p>
               {#if draft.tmOn}
                 {#if !draftHasWriter}
-                  <p class="error-text" role="alert">{t("share-tm-no-writer")}</p>
+                  <p class="error-text" role="alert">{t(draft.visibility === "public" ? "share-tm-public" : "share-tm-no-writer")}</p>
                 {/if}
                 <TextField
                   label={t("share-tm-limit")}
@@ -528,6 +487,7 @@
                 <Icon name="triangle-alert" size={16} />
                 <span>{t("share-nfs-warning")}</span>
               </p>
+              {#if nfsConflict(draft)}<p class="error-text" role="alert">{t("share-nfs-conflict")}</p>{/if}
               <div class="nfs-fields">
                 <TextField
                   label={t("share-nfs-clients")}
@@ -580,7 +540,7 @@
   title={t("shares-new")}
   confirm={t("share-save")}
   done={t("share-saved", { name: createDraft.name })}
-  request={() => buildShareRequest(createDraft, null)}
+  request={() => buildShareRequest(createDraft, null, storage.groups)}
   ondone={() => {
     selectedName = createDraft.name;
     onchanged();
@@ -605,29 +565,7 @@
 
       <div class="create-section">
         <span class="legend">{t("share-access")}</span>
-        {#each accounts as account (account.name)}
-          <div class="line">
-            <span class="person-inline">
-              <UserAvatar name={account.name} src={accountAvatarUrl(account)} size={22} />
-              <span>{account.name}</span>
-            </span>
-            <Select
-              label={t("share-access-for", { user: account.name })}
-              bind:value={createDraft.levels[account.name]}
-              options={levelOptions(false)}
-            />
-          </div>
-        {/each}
-        <div class="line">
-          <span class="person-inline"><Icon name="globe" size={16} />{t("share-anyone")}</span>
-          <Select label={t("share-anyone")} bind:value={createDraft.anyone} options={levelOptions(false)} />
-        </div>
-        {#if createDraft.anyone !== "none"}
-          <p class="callout warning">
-            <Icon name="triangle-alert" size={16} />
-            <span>{t(createDraft.anyone === "write" ? "share-anyone-warning-write" : "share-anyone-warning-read")}</span>
-          </p>
-        {/if}
+        <ShareAccessForm bind:draft={createDraft} share={null} {accounts} groups={storage.groups} compact />
       </div>
 
       <div class="create-section">
@@ -641,6 +579,7 @@
           <Switch label={t("share-nfs")} bind:checked={createDraft.nfsOn} />
         </div>
         {#if createDraft.nfsOn}
+          {#if nfsConflict(createDraft)}<p class="error-text" role="alert">{t("share-nfs-conflict")}</p>{/if}
           <TextField
             label={t("share-nfs-clients")}
             bind:value={createDraft.nfsClients}
@@ -1050,46 +989,7 @@
     overflow-wrap: anywhere;
   }
 
-  .access-list {
-    display: flex;
-    flex-direction: column;
-    gap: var(--enz-space-4);
-  }
-  .access-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--enz-space-6);
-    padding-top: var(--enz-space-4);
-    border-top: 1px solid color-mix(in srgb, var(--enz-border) 65%, transparent);
-    flex-wrap: wrap;
-  }
-  .access-row:first-child { padding-top: 0; border-top: 0; }
-  .anyone-row { border-top-color: var(--enz-border); }
 
-  .person {
-    display: flex;
-    align-items: center;
-    gap: var(--enz-space-5);
-    min-width: 0;
-  }
-  .person-text {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-  .person-text strong { font-size: var(--enz-text-body); font-weight: var(--enz-weight-semibold); }
-  .person-text small { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
-  .globe-avatar {
-    width: 28px;
-    height: 28px;
-    border-radius: var(--enz-radius-full);
-    background: var(--enz-warning-soft);
-    color: var(--enz-tone-warning-fg);
-    display: grid;
-    place-items: center;
-    flex: none;
-  }
 
   .toggles-grid {
     display: grid;
@@ -1165,7 +1065,6 @@
   .create-form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
   .create-section { display: flex; flex-direction: column; gap: var(--enz-space-3); }
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
-  .person-inline { display: inline-flex; align-items: center; gap: var(--enz-space-4); }
   .legend { font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); }
 
   /* ── Responsive (narrow & mobile 390x844) ──────────────────────────── */

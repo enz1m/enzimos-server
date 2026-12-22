@@ -1,8 +1,11 @@
 import type { Account } from "../api/generated/Account";
+import type { EffectiveAccess } from "../api/generated/EffectiveAccess";
 import type { Share } from "../api/generated/Share";
-import type { ShareLevel } from "../api/generated/ShareLevel";
+import type { ShareGroup } from "../api/generated/ShareGroup";
 
 export const USER_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+
+type ChangeRequest = { operation: string; params: Record<string, unknown> };
 
 export type UserFilter = "all" | "admins" | "needsSetup";
 
@@ -10,13 +13,48 @@ export function userNeedsSetup(account: Account): boolean {
   return !account.sharePassword;
 }
 
-export function userShares(accountName: string, shares: Share[]): Array<{ share: Share; level: ShareLevel }> {
-  const result: Array<{ share: Share; level: ShareLevel }> = [];
-  for (const share of shares) {
-    const grant = share.access.find((a) => a.user === accountName);
-    if (grant) result.push({ share, level: grant.level });
-  }
-  return result;
+/** The shares an account can open, for whatever reason. */
+export function userShares(accountName: string, shares: Share[]): Array<{ share: Share; access: EffectiveAccess }> {
+  return shares.flatMap((share) => {
+    const access = share.effective.find((e) => e.user === accountName);
+    return access && access.level !== "none" ? [{ share, access }] : [];
+  });
+}
+
+export function groupNameValid(name: string): boolean {
+  const length = [...name.trim()].length;
+  return length >= 1 && length <= 40;
+}
+
+/** Builds a `share-group-set` payload adding or removing one member. */
+export function buildMembershipUpdate(group: ShareGroup, user: string, member: boolean): ChangeRequest {
+  const others = group.members.filter((m) => m !== user);
+  return {
+    operation: "share-group-set",
+    params: { id: group.id, name: group.name, members: member ? [...others, user] : others },
+  };
+}
+
+function withAccess(share: Share, entries: Record<string, unknown>): ChangeRequest {
+  if (share.readOnly) return { operation: "share-set", params: { name: share.name, ...entries } };
+  return {
+    operation: "share-set",
+    params: {
+      name: share.name,
+      dataset: share.source,
+      nfs: share.nfs,
+      timeMachine: share.timeMachine,
+      previousVersions: share.previousVersions,
+      ...entries,
+    },
+  };
+}
+
+/** Builds a `share-set` payload changing one group's level on `share`, which makes a public share restricted. */
+export function buildGroupShareUpdate(share: Share, group: string, nextLevel: string): ChangeRequest {
+  const others = share.groups.filter((g) => g.group !== group);
+  const groups = nextLevel === "none" ? others : [...others, { group, level: nextLevel }];
+  return withAccess(share, { access: share.access, groups, guest: groups.length ? null : share.guest });
 }
 
 export function sortAccounts(accounts: Account[], currentName: string): Account[] {
@@ -39,39 +77,13 @@ export function filterAccounts(accounts: Account[], query: string, filter: UserF
 }
 
 /**
- * Builds a `share-set` operation payload updating a single user's access level
- * on `share` while preserving all other users and share settings verbatim.
+ * Builds a `share-set` operation payload updating a single user's own entry
+ * on `share` while preserving all other users, groups and share settings.
+ * An empty level removes the entry; any other one makes a public share
+ * restricted.
  */
-export function buildUserShareUpdate(
-  share: Share,
-  userName: string,
-  nextLevel: string,
-): { operation: string; params: Record<string, unknown> } {
-  const filtered = share.access.filter((a) => a.user !== userName);
-  const access =
-    nextLevel === "read" || nextLevel === "write"
-      ? [...filtered, { user: userName, level: nextLevel }]
-      : filtered;
-  if (share.readOnly) {
-    return {
-      operation: "share-set",
-      params: {
-        name: share.name,
-        access,
-        guest: share.guest,
-      },
-    };
-  }
-  return {
-    operation: "share-set",
-    params: {
-      name: share.name,
-      dataset: share.source,
-      access,
-      nfs: share.nfs,
-      timeMachine: share.timeMachine,
-      previousVersions: share.previousVersions,
-      guest: share.guest,
-    },
-  };
+export function buildUserShareUpdate(share: Share, userName: string, nextLevel: string): ChangeRequest {
+  const others = share.access.filter((a) => a.user !== userName);
+  const access = nextLevel ? [...others, { user: userName, level: nextLevel }] : others;
+  return withAccess(share, { access, groups: share.groups, guest: nextLevel ? null : share.guest });
 }

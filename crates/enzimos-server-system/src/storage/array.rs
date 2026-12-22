@@ -683,6 +683,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
             source: dataset.clone(),
             read_only: false,
             access: access.clone(),
+            groups: vec![],
             nfs: None,
             time_machine: None,
             previous_versions: None,

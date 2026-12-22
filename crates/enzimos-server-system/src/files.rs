@@ -14,10 +14,11 @@ use std::os::fd::OwnedFd;
 
 use nix::sys::stat::Mode;
 
-use enzimos_server_protocol::{PoolKind, ShareLevel};
+use enzimos_server_protocol::{AccessLevel, PoolKind, ShareLevel};
 use serde_json::{Value, json};
 
 use crate::operation::Refusal;
+use crate::storage::access::effective;
 use crate::storage::shares::GROUP;
 use crate::storage::smart_pools::{Folder, readiness};
 use crate::storage::state::StateFiles;
@@ -44,17 +45,15 @@ impl Visible {
 /// The shares `account` may open, with what it may do there.
 pub fn shares(state: &StateFiles, account: &str) -> Vec<Visible> {
     let configs = crate::storage::shares::eligible_shares(state).unwrap_or_default();
+    let groups = state.durable().groups;
     configs
         .into_iter()
         .filter_map(|s| {
-            let own = s.access.iter().find(|a| a.user == account).map(|a| a.level);
-            // Anyone's access covers signed-in people too.
-            let level = match (own, s.guest) {
-                (Some(ShareLevel::Write), _) | (_, Some(ShareLevel::Write)) => ShareLevel::Write,
-                (Some(ShareLevel::Read), _) | (_, Some(ShareLevel::Read)) => ShareLevel::Read,
-                (None, None) => return None,
+            let level = match effective(&s, &groups, account).level {
+                AccessLevel::None => return None,
+                AccessLevel::Read => ShareLevel::Read,
+                AccessLevel::Write => ShareLevel::Write,
             };
-            let level = if s.read_only { ShareLevel::Read } else { level };
             Some(Visible {
                 name: s.name,
                 display_name: None,
@@ -1163,6 +1162,39 @@ mod tests {
                 .all(|n| (n[0].to_lowercase(), &n[0]) < (n[1].to_lowercase(), &n[1]))
         );
         assert!(list(&view, Some("bad")).is_err());
+    }
+
+    #[test]
+    fn groups_decide_what_the_browser_shows_until_membership_ends() {
+        let dir = temp();
+        let state = StateFiles::new(dir.path().join("storage"), dir.path().join("runtime"));
+        state
+            .update_durable(|d| {
+                *d = serde_json::from_value(json!({
+                    "groups": [{ "id": "g1", "name": "Family", "members": ["anna", "ben"] }],
+                    "shares": [{
+                        "name": "docs", "path": "/srv/pools/tank/docs", "source": "tank/docs",
+                        "readOnly": false, "access": [{ "user": "ben", "level": "none" }],
+                        "groups": [{ "group": "g1", "level": "write" }],
+                    }],
+                }))
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let level = |account: &str| shares(&state, account).first().map(|s| s.level);
+        assert_eq!(level("anna"), Some(ShareLevel::Write));
+        assert_eq!(level("ben"), None);
+        assert_eq!(level("stranger"), None);
+        assert_eq!(level(crate::storage::shares::GUEST), None);
+        state
+            .update_durable(|d| {
+                d.groups[0].members.retain(|m| m != "anna");
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(level("anna"), None);
+        assert!(place(&state, "anna", &json!({ "share": "docs" }), false).is_err());
     }
 
     #[test]

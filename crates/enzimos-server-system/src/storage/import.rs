@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use enzimos_server_protocol::{
-    DiskRole, ImportCandidate, ImportKind, ImportNote, ShareAccess, ShareLevel, StorageDisk,
+    AccessLevel, DiskRole, ImportCandidate, ImportKind, ImportNote, ShareAccess, StorageDisk,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -500,7 +500,7 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
         .iter()
         .map(|user| ShareAccess {
             user: user.clone(),
-            level: ShareLevel::Read,
+            level: AccessLevel::Read,
         })
         .collect();
     let mut folders: Vec<(String, String)> = Vec::new();
@@ -681,6 +681,7 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
                 source: id.clone(),
                 read_only: true,
                 access: access.clone(),
+                groups: vec![],
                 nfs: None,
                 time_machine: None,
                 previous_versions: None,
