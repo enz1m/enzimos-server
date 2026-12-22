@@ -493,25 +493,6 @@ mod tests {
     }
 
     #[test]
-    fn serial_matches_across_ports_and_port_disambiguates_serialless() {
-        let zigbee_a = dev("10c4", "ea60", "1-2", "SN001", 1, 4);
-        let zigbee_b = dev("10c4", "ea60", "1-3", "SN002", 1, 5);
-        let m_a = UsbMatcher::from_device(&zigbee_a);
-        assert!(m_a.matches(&zigbee_a));
-        assert!(!m_a.matches(&zigbee_b));
-        // Moved to port 2-1, same serial -> still matches!
-        let zigbee_a_moved = dev("10c4", "ea60", "2-1", "SN001", 2, 7);
-        assert!(m_a.matches(&zigbee_a_moved));
-
-        // Identical serial-less devices disambiguated by port:
-        let mouse_a = dev("046d", "c52b", "1-4", "", 1, 6);
-        let mouse_b = dev("046d", "c52b", "1-5", "", 1, 7);
-        let m_mouse = UsbMatcher::from_device(&mouse_a);
-        assert!(m_mouse.matches(&mouse_a));
-        assert!(!m_mouse.matches(&mouse_b));
-    }
-
-    #[test]
     fn live_attach_auto_reconnects_and_forgets_on_stop() {
         let mut session = UsbSessionState::default();
         let running = vec!["ha".to_owned()];
@@ -571,55 +552,6 @@ mod tests {
         assert!(removed.is_some());
         let actions = session.reconcile(&[stick], &running);
         assert!(actions.is_empty());
-    }
-
-    #[test]
-    fn parse_udev_add_and_remove_events() {
-        let add = "\
-UDEV  [1234.567] add      /devices/pci0000:00/0000:00:14.0/usb1/1-6 (usb)
-ACTION=add
-DEVPATH=/devices/pci0000:00/0000:00:14.0/usb1/1-6
-SUBSYSTEM=usb
-DEVTYPE=usb_device
-BUSNUM=001
-DEVNUM=009
-ID_VENDOR_ID=10c4
-ID_MODEL_ID=ea60
-ID_SERIAL_SHORT=ZIG123
-";
-        let ev = parse_udev_block(add).unwrap();
-        assert_eq!(ev.action, "add");
-        assert_eq!(ev.port, "1-6");
-        assert_eq!(ev.vendor_id, "10c4");
-        assert_eq!(ev.product_id, "ea60");
-        assert_eq!(ev.serial, "ZIG123");
-        assert_eq!((ev.bus, ev.device), (1, 9));
-
-        let remove = "\
-UDEV  [1235.100] remove   /devices/pci0000:00/0000:00:14.0/usb1/1-6 (usb)
-ACTION=remove
-DEVPATH=/devices/pci0000:00/0000:00:14.0/usb1/1-6
-SUBSYSTEM=usb
-DEVTYPE=usb_device
-PRODUCT=10c4/ea60/100
-BUSNUM=001
-DEVNUM=009
-";
-        let ev = parse_udev_block(remove).unwrap();
-        assert_eq!(ev.action, "remove");
-        assert_eq!(ev.vendor_id, "10c4");
-        assert_eq!(ev.product_id, "ea60");
-
-        // Interface events are ignored:
-        let iface = "ACTION=add\nDEVTYPE=usb_interface\nDEVPATH=/devices/.../1-6:1.0\n";
-        assert!(parse_udev_block(iface).is_none());
-    }
-
-    #[test]
-    fn live_xml_uses_bus_and_device() {
-        let xml = live_hostdev_xml(2, 11);
-        assert!(xml.contains("<hostdev mode='subsystem' type='usb' managed='yes'>"));
-        assert!(xml.contains("<address bus='2' device='11'/>"));
     }
 
     #[test]

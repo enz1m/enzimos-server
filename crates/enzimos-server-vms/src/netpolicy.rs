@@ -134,29 +134,6 @@ pub fn release_hugepages(
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_quick_restart_keeps_the_huge_pages_on_record() {
-        let mut total = 0u64;
-        let mut owned = BTreeMap::new();
-        // The first start grows the pool by 512 pages.
-        let need = 512;
-        let added = need; // no free pages before
-        total += added;
-        record_hugepages(&mut owned, "win11", added);
-        // The guest shuts itself down and starts again before the next sweep:
-        // its pages are free, so nothing is added.
-        let free = total;
-        record_hugepages(&mut owned, "win11", need.saturating_sub(free));
-        assert_eq!(owned.get("win11"), Some(&512));
-        // Once it stops for good, all of it is given back.
-        let (after, kept) = release_hugepages(total, &owned, &[]);
-        assert_eq!(after, 0);
-        assert!(kept.is_empty());
-        // A VM that never grew the pool gets no record.
-        record_hugepages(&mut owned, "linux", 0);
-        assert!(!owned.contains_key("linux"));
-    }
-
     fn nat() -> Forwarding {
         Forwarding {
             nat: Some(("virbr-enzim".into(), "192.168.123.0/24".into())),

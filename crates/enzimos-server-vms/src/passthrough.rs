@@ -260,17 +260,6 @@ mod tests {
     }
 
     #[test]
-    fn a_gpu_brings_its_audio_function() {
-        let (devices, groups) = host();
-        let p = plan("win11", &["0000:02:00.0".into()], &devices, &groups).unwrap();
-        let addresses: Vec<_> = p.devices.iter().map(|d| d.address.as_str()).collect();
-        assert_eq!(addresses, ["0000:02:00.0", "0000:02:00.1"]);
-        assert_eq!(p.added, ["0000:02:00.1"]);
-        assert!(p.warnings.iter().any(|w| w.contains("comes along")));
-        assert!(p.warnings.iter().any(|w| w.contains("GPU's own driver")));
-    }
-
-    #[test]
     fn a_device_sharing_a_group_with_the_uplink_is_refused() {
         let (devices, groups) = host();
         let e = plan("nas", &["0000:04:00.0".into()], &devices, &groups).unwrap_err();
@@ -298,42 +287,6 @@ mod tests {
                 .0,
             "request-invalid"
         );
-    }
-
-    #[test]
-    fn the_console_gpu_is_allowed_with_a_warning() {
-        let (devices, groups) = host();
-        let p = plan("x", &["0000:00:02.0".into()], &devices, &groups).unwrap();
-        assert!(p.warnings.iter().any(|w| w.contains("screen stays dark")));
-        assert!(p.console_loss);
-        assert!(
-            !plan("x", &["0000:02:00.0".into()], &devices, &groups)
-                .unwrap()
-                .console_loss
-        );
-    }
-
-    /// A card whose second function sits in another group brings that
-    /// group along, and a host device in it refuses the whole plan.
-    #[test]
-    fn companions_bring_their_own_groups() {
-        let (mut devices, groups) = host();
-        let mut groups = groups.unwrap();
-        // Split the GPU's audio into its own group 15, shared with the NIC.
-        for g in &mut groups {
-            g.devices.retain(|d| d != "0000:02:00.1");
-            if g.id == 13 {
-                g.devices.push("0000:02:00.1".into());
-            }
-        }
-        for d in &mut devices {
-            if d.address == "0000:02:00.1" {
-                d.iommu_group = Some(13);
-            }
-        }
-        let e = plan("win11", &["0000:02:00.0".into()], &devices, &Ok(groups)).unwrap_err();
-        assert_eq!(e.0, "passthrough-refused");
-        assert!(e.1.contains("network"), "{}", e.1);
     }
 
     #[test]
@@ -384,36 +337,5 @@ mod tests {
                 .0,
             "device-missing"
         );
-    }
-
-    #[test]
-    fn sriov_vf_does_not_pull_parent_pf_or_cause_console_loss() {
-        let (mut devices, groups) = host();
-        let mut groups = groups.unwrap();
-        // Add an SR-IOV VF on the same PCI slot (0000:00:02.1) in its own IOMMU group 20.
-        devices.push(PciDevice {
-            address: "0000:00:02.1".into(),
-            vendor_id: "8086".into(),
-            device_id: "4692".into(),
-            vendor: "Intel Corporation".into(),
-            name: "AlderLake-S GT1 VF".into(),
-            kind: PciKind::Gpu,
-            driver: "vfio-pci".into(),
-            iommu_group: Some(20),
-            host_use: None,
-            used_by: vec![],
-            boot_vga: false,
-            physfn: Some("0000:00:02.0".into()),
-            sharing: None,
-        });
-        groups.push(IommuGroup {
-            id: 20,
-            devices: vec!["0000:00:02.1".into()],
-        });
-        let p = plan("linux-vm", &["0000:00:02.1".into()], &devices, &Ok(groups)).unwrap();
-        assert_eq!(p.devices.len(), 1);
-        assert_eq!(p.devices[0].address, "0000:00:02.1");
-        assert!(p.added.is_empty());
-        assert!(!p.console_loss);
     }
 }

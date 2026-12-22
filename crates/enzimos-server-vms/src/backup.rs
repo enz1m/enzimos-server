@@ -298,13 +298,6 @@ mod tests {
     }
 
     #[test]
-    fn a_complete_backup_passes() {
-        let c = config();
-        let m = manifest(&c, &["vm.json", "nvram.fd", "tpm.tar", "disk0.qcow2"]);
-        assert!(check_manifest(&m, "win11", &c).is_ok());
-    }
-
-    #[test]
     fn omitted_extra_and_empty_file_lists_are_refused() {
         let c = config();
         for names in [

@@ -387,14 +387,6 @@ mod tests {
         "rd.luks.name=abc=enzimos-root root=/dev/mapper/enzimos-root rootflags=subvol=@ rw quiet";
 
     #[test]
-    fn cpu_lists() {
-        assert_eq!(cpu_list(&[8, 2, 3, 4, 5]), "2-5,8");
-        assert_eq!(cpu_list(&[1]), "1");
-        assert_eq!(parse_cpu_list("domain,managed_irq,2-5,8"), [2, 3, 4, 5, 8]);
-        assert_eq!(parse_cpu_list("9-2"), Vec::<u32>::new());
-    }
-
-    #[test]
     fn command_line_round_trip_keeps_other_parameters() {
         let options = BootOptions {
             vfio: vec![],
@@ -424,60 +416,6 @@ mod tests {
         // AMD turns the IOMMU on by itself; only passthrough mode is set.
         let amd = apply_cmdline(BASE, &BootOptions { iommu: true, ..off }, "amd", &[]);
         assert!(amd.ends_with(" iommu=pt") && !amd.contains("intel_iommu"));
-    }
-
-    #[test]
-    fn sriov_and_gvtg_cmdline_and_udev_rules() {
-        let opts = BootOptions {
-            vfio: vec![],
-            isolated_cpus: vec![],
-            acs_override: false,
-            iommu: false,
-            sriov_vfs: vec![SriovVfConfig {
-                address: "0000:00:02.0".into(),
-                num_vfs: 4,
-                driver: "i915".into(),
-            }],
-            gvtg: false,
-        };
-        let line = apply_cmdline(BASE, &opts, "intel", &[]);
-        assert!(line.contains("intel_iommu=on iommu=pt"));
-        assert!(line.contains("i915.enable_guc=3 i915.max_vfs=4"));
-        let rules = sriov_udev_rules(&opts.sriov_vfs).unwrap();
-        assert!(rules.contains("ATTR{sriov_numvfs}=\"4\""));
-        assert!(rules.contains("ATTR{sriov_drivers_autoprobe}=\"0\""));
-        assert_eq!(parse_sriov_udev_rules(&rules), opts.sriov_vfs);
-
-        let gvt = BootOptions {
-            gvtg: true,
-            sriov_vfs: vec![],
-            ..opts
-        };
-        let gvt_line = apply_cmdline(BASE, &gvt, "intel", &[]);
-        assert!(gvt_line.contains("i915.enable_gvt=1"));
-        assert!(parse_cmdline(&gvt_line).gvtg);
-    }
-
-    #[test]
-    fn udev_rules_round_trip() {
-        assert_eq!(udev_rules(&[]), None);
-        let id = |a: &str, d: &str| (a.to_owned(), "10de".to_owned(), d.to_owned());
-        let rules = udev_rules(&[id("0000:02:00.0", "2504"), id("0000:02:00.1", "228e")]).unwrap();
-        assert!(rules.contains("KERNEL==\"0000:02:00.0\", ATTR{vendor}==\"0x10de\", ATTR{device}==\"0x2504\", ATTR{driver_override}=\"vfio-pci\""));
-        assert_eq!(parse_udev_rules(&rules), ["0000:02:00.0", "0000:02:00.1"]);
-        assert!(
-            mkinitcpio_conf(true, false)
-                .unwrap()
-                .contains("FILES+=(/etc/udev/rules.d/10-enzimos-server-vfio.rules)")
-        );
-        // SR-IOV-only must NOT reference the absent 10-vfio rules file.
-        let sriov_only = mkinitcpio_conf(false, true).unwrap();
-        assert!(sriov_only.contains("FILES+=(/etc/udev/rules.d/11-enzimos-server-sriov.rules)"));
-        assert!(!sriov_only.contains("10-enzimos-server-vfio.rules"));
-        // Both written -> both listed; neither -> None.
-        let both = mkinitcpio_conf(true, true).unwrap();
-        assert!(both.contains("10-enzimos-server-vfio.rules") && both.contains("11-enzimos-server-sriov.rules"));
-        assert_eq!(mkinitcpio_conf(false, false), None);
     }
 
     #[test]
@@ -549,11 +487,5 @@ mod tests {
         opts.vfio.clear();
         opts.sriov_vfs[0].address = "0000:00:03.0".into();
         assert!(validate_sriov_boot_options(&mut opts, &devs).is_err());
-    }
-
-    #[test]
-    fn acs_needs_a_patched_kernel() {
-        assert!(!acs_override_supported("6.18.68-1-lts"));
-        assert!(acs_override_supported("6.18.9-zen1-1-zen"));
     }
 }

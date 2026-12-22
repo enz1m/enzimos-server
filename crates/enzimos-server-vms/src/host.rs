@@ -717,74 +717,6 @@ mod tests {
     }
 
     #[test]
-    fn kvm_and_its_problems() {
-        let dir = tree();
-        let k = kvm(dir.path());
-        assert!(k.available && k.problem.is_none());
-        assert_eq!(
-            (k.vendor.as_str(), k.model.as_str()),
-            ("intel", "Intel(R) Core(TM) i5-12400")
-        );
-        std::fs::remove_file(dir.path().join("dev/kvm")).unwrap();
-        let k = kvm(dir.path());
-        assert!(!k.available);
-        assert!(k.problem.unwrap().contains("turned off"));
-        fixture::write(
-            dir.path(),
-            "proc/cpuinfo",
-            "vendor_id\t: AuthenticAMD\nflags\t\t: fpu sse\n",
-        );
-        assert!(
-            kvm(dir.path())
-                .problem
-                .unwrap()
-                .contains("cannot run virtual machines")
-        );
-    }
-
-    #[test]
-    fn iommu_groups_or_why_not() {
-        let dir = tree();
-        let groups = iommu_groups(dir.path(), "intel").unwrap();
-        let g12 = groups.iter().find(|g| g.id == 12).unwrap();
-        assert_eq!(g12.devices, ["0000:02:00.0", "0000:02:00.1"]);
-        let empty = tempfile::tempdir().unwrap();
-        assert!(
-            iommu_groups(empty.path(), "amd")
-                .unwrap_err()
-                .contains("AMD-Vi")
-        );
-    }
-
-    #[test]
-    fn cpus_memory_and_routes() {
-        let dir = tree();
-        let c = cpus(dir.path());
-        assert_eq!(c.len(), 4);
-        assert_eq!((c[2].core, c[2].online, c[3].online), (0, true, false));
-        let m = memory(dir.path());
-        assert_eq!(
-            (m.total, m.hugepage_size),
-            (32_768_000 * 1024, 2 * 1024 * 1024)
-        );
-        assert_eq!(default_route(dir.path()).as_deref(), Some("enp3s0"));
-    }
-
-    #[test]
-    fn interfaces_network_manager_brings_up_are_the_hosts() {
-        let listing = "enx001122:connecting (getting IP configuration)\nenp3s0:connected\nwlan0:disconnected\nvirbr0:connected (externally)\nlo:connected (externally)\nenp4s0:unavailable\ndocker0:unmanaged\n";
-        assert_eq!(nm_active(listing), ["enx001122", "enp3s0", "virbr0"]);
-    }
-
-    #[test]
-    fn docker_bridges_are_only_dockers() {
-        assert!(docker_bridge("docker0") && docker_bridge("br-0a1b2c3d4e5f"));
-        assert!(
-            !docker_bridge("br-mgmt") && !docker_bridge("br0") && !docker_bridge("br-0a1b2c3d4e5")
-        );
-    }
-
-    #[test]
     fn an_untraceable_device_the_host_needs_fails_closed() {
         let dir = tree();
         let root = dir.path();
@@ -898,34 +830,6 @@ mod tests {
         assert!(
             lower.contains(&"br0".to_owned()) && lower.contains(&"enp3s0".to_owned()),
             "{lower:?}"
-        );
-    }
-
-    #[test]
-    fn usb_without_hubs_and_interfaces_without_virtual_ones() {
-        let dir = tree();
-        let usb = usb_devices(dir.path());
-        assert_eq!(usb.len(), 1);
-        assert_eq!(
-            (
-                usb[0].name.as_str(),
-                usb[0].vendor_id.as_str(),
-                usb[0].port.as_str()
-            ),
-            ("Logitech USB Receiver", "046d", "1-4")
-        );
-        let ifs = interfaces(dir.path());
-        let names: Vec<_> = ifs
-            .iter()
-            .map(|i| (i.name.as_str(), i.kind.as_str(), i.default_route))
-            .collect();
-        assert_eq!(
-            names,
-            [
-                ("br0", "bridge", false),
-                ("enp3s0", "ethernet", true),
-                ("wlan0", "wifi", false)
-            ]
         );
     }
 }

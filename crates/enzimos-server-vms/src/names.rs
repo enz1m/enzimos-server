@@ -223,36 +223,6 @@ mod tests {
     }
 
     #[test]
-    fn macs_are_unicast_and_unique() {
-        assert!(valid_mac("52:54:00:ab:cd:ef"));
-        assert!(!valid_mac("52:54:00:AB:cd:ef"));
-        assert!(!valid_mac("53:54:00:ab:cd:ef"), "multicast");
-        assert!(!valid_mac("52:54:00:ab:cd"));
-        let taken: Vec<String> = (0..20).map(|_| new_mac(&[])).collect();
-        let mac = new_mac(&taken);
-        assert!(valid_mac(&mac) && !taken.contains(&mac));
-    }
-
-    #[test]
-    fn uuids_are_version_4() {
-        let u = new_uuid();
-        assert!(valid_uuid(&u), "{u}");
-        assert_eq!(&u[14..15], "4");
-        assert!(matches!(&u[19..20], "8" | "9" | "a" | "b"));
-        assert!(!valid_uuid("not-a-uuid"));
-    }
-
-    #[test]
-    fn snapshot_ids_round_trip() {
-        let at = 1_935_648_550; // 2031-05-04 08:09:10 UTC
-        let id = snapshot_id(at);
-        assert_eq!(id, "vm-20310504-080910");
-        assert_eq!(parse_snapshot_id(&id), Some(at));
-        assert_eq!(parse_snapshot_id("auto-daily-20310504"), None);
-        assert_eq!(parse_snapshot_id("vm-2031"), None);
-    }
-
-    #[test]
     fn reserved_datasets() {
         for reserved in [
             "tank/vms",

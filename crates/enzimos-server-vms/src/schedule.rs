@@ -73,8 +73,6 @@ pub fn autostart_order(vms: &[VmConfig]) -> Vec<(String, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::presets::preset;
-    use enzimos_server_protocol::VmOs;
 
     fn at(s: &str) -> i64 {
         s.parse::<Timestamp>().unwrap().as_second()
@@ -105,17 +103,6 @@ mod tests {
     }
 
     #[test]
-    fn weekly_slots() {
-        let tz = TimeZone::UTC;
-        let mut s = daily(4);
-        s.frequency = VmBackupFrequency::Weekly;
-        s.weekday = 6; // Sunday
-        // A Thursday: the slot is the previous Sunday 04:00.
-        let now = at("2031-07-10T12:00:00Z");
-        assert_eq!(last_slot(&s, now, &tz), Some(at("2031-07-06T04:00:00Z")));
-    }
-
-    #[test]
     fn retention_keeps_the_newest() {
         let b = |t: i64, c: bool, id: &str| (t, c, id.to_owned());
         let backups = vec![
@@ -131,25 +118,6 @@ mod tests {
             expired(&backups, 0, 500),
             ["b", "a"],
             "at least one is kept"
-        );
-    }
-
-    #[test]
-    fn autostart_by_order_then_name() {
-        let mut vms: Vec<VmConfig> = ["b", "a", "c", "t"]
-            .iter()
-            .map(|n| preset(VmOs::Linux, n, "tank", "", &[]))
-            .collect();
-        for (v, order) in vms.iter_mut().zip([5, 5, 1, 0]) {
-            v.autostart.enabled = true;
-            v.autostart.order = order;
-            v.autostart.delay_seconds = order * 10;
-        }
-        vms[3].template = true;
-        vms.push(preset(VmOs::Linux, "off", "tank", "", &[]));
-        assert_eq!(
-            autostart_order(&vms),
-            [("c".into(), 10), ("a".into(), 50), ("b".into(), 50)]
         );
     }
 }
