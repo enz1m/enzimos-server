@@ -51,7 +51,7 @@
     /** Close the dialog and continue in the background once one of these steps starts. */
     backgroundOnSteps?: string[];
     backgroundNotice?: string;
-    /** What to say when the server finds everything as asked already. */
+    /** What to say when the server finds everything as asked already, if not the usual sentence. */
     nothingToChange?: string;
   } = $props();
 
@@ -101,7 +101,7 @@
     try {
       stage = { kind: "review", op: await api.plan(req.operation, req.params) };
     } catch (e) {
-      nothing = Boolean(nothingToChange) && e instanceof ApiFailure && e.message.startsWith("unchanged:");
+      nothing = e instanceof ApiFailure && e.code === "unchanged" && (!!nothingToChange || e.message === "nothing to change");
       if (!nothing) error = describe(e);
       stage = { kind: "form" };
     }
@@ -192,7 +192,7 @@
     {:else if form}
       {@render form()}
     {/if}
-    {#if nothing}<p class="status" role="status">{nothingToChange}</p>{/if}
+    {#if nothing}<p class="status" role="status">{nothingToChange ?? t("change-nothing")}</p>{/if}
     {#if outcome}<p class="outcome">{t(`change-failed-${outcome}`)}</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>

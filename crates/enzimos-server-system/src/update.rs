@@ -1061,8 +1061,23 @@ fn plan_changes(channel: &Channel, dir: &Path) -> Result<(Vec<Change>, u64), Ref
     )
     .map_err(|e| refuse("state-write-failed", e.to_string()))?;
     let conf = conf.to_string_lossy();
-    run("pacman", &["--config", &conf, "-Sy", "--noconfirm"])
-        .map_err(|e| refuse("channel-unreachable", e.1))?;
+    run("pacman", &["--config", &conf, "-Sy", "--noconfirm"]).map_err(|e| {
+        let untrusted = [
+            "signature",
+            "PGP",
+            "unknown trust",
+            "required key missing",
+            "could not be looked up",
+        ];
+        if untrusted.iter().any(|text| e.1.contains(text)) {
+            refuse(
+                "channel-signature",
+                "the signature on the update packages is not one this server trusts",
+            )
+        } else {
+            refuse("channel-unreachable", e.1)
+        }
+    })?;
     let local = run("pacman", &["-Q"])?;
     let sync_dir = db.join("sync");
     let repo_linux = read_sync_desc(&sync_dir, "core", "linux");

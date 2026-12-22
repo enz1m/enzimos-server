@@ -65,5 +65,6 @@ export function formatIommuProblem(problem: string | null | undefined): string {
   if (!problem) return "";
   const m = /Turn on ([^.]+) in the server's firmware settings/.exec(problem);
   if (m) return t("devices-sys-iommu-off-hint", { feature: m[1] });
+  if (problem.includes("under System devices")) return t("devices-sys-iommu-option-off-hint", { option: t("devices-sys-iommu-option") });
   return problem;
 }

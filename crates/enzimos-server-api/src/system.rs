@@ -302,6 +302,7 @@ const CODES: &[&str] = &[
     "balloon-with-hugepages",
     "hugepages-unavailable",
     "no-change",
+    "unchanged",
     "update-pending",
     "acs-unsupported",
     "backup-damaged",
@@ -353,7 +354,13 @@ pub fn refusal(message: &str) -> Error {
             };
             Error::new(status, code, detail)
         }
-        None => Error::new(StatusCode::CONFLICT, "refused", message),
+        None => {
+            let named = code
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            let text = if named { detail } else { message };
+            Error::new(StatusCode::CONFLICT, "refused", text)
+        }
     }
 }
 
@@ -640,5 +647,22 @@ pub struct SeedBytes(pub(crate) Vec<u8>);
 impl std::fmt::Debug for SeedBytes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("<private seed>")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_shows_its_sentence_without_the_internal_code() {
+        for (raw, code, text) in [
+            ("unchanged: nothing to change", "unchanged", "nothing to change"),
+            ("busy: a restore is running", "refused", "a restore is running"),
+            ("Disk sdb: not ready", "refused", "Disk sdb: not ready"),
+        ] {
+            let error = refusal(raw);
+            assert_eq!((error.code, error.message.as_str()), (code, text));
+        }
     }
 }

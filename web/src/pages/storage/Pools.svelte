@@ -247,7 +247,7 @@
             terminal = expired
               ? t("ui-pools-this-plan-expired-nothing-was-changed")
               : op.state === "completed"
-                ? t("ui-pools-change-completed")
+                ? t(op.operation === "smart-pool-scrub" ? "ui-pools-check-completed" : "ui-pools-change-completed")
                 : op.state === "uncertain"
                   ? t("ui-pools-the-service-was-interrupted-check-recovery-before")
                   : describeOperationError(op.error, op.result);

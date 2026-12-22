@@ -106,6 +106,13 @@ pub fn iommu_groups(root: &Path, vendor: &str) -> Result<Vec<IommuGroup>, String
         .collect();
     groups.sort_by_key(|g| g.id);
     if groups.is_empty() {
+        // The firmware offers it, but this start did not ask the kernel for it.
+        if root.join("sys/firmware/acpi/tables/DMAR").exists() && vendor != "amd" {
+            return Err(
+                "The IOMMU is off, so PCI devices cannot be given to VMs. Turn on \u{201c}Let VMs use this server\u{2019}s hardware directly\u{201d} under System devices, then restart."
+                    .into(),
+            );
+        }
         return Err(format!(
             "The IOMMU is off, so PCI devices cannot be given to VMs. Turn on {} in the server's firmware settings, then restart.",
             if vendor == "amd" {

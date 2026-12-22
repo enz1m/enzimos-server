@@ -1249,7 +1249,7 @@
       </div>
       <p class="muted">
         {t("ui-smart-pool-checks")} {pool.schedule?.days ? `${t("ui-smart-pool-every")} ${pool.schedule.days} ${t("ui-smart-pool-days")}` : t("ui-smart-pool-off")}
-        · {t("ui-smart-pool-last-completed")} {pool.schedule?.lastCompleted ? new Date(pool.schedule.lastCompleted * 1000).toLocaleString() : t("ui-smart-pool-unknown")}
+        {#if pool.schedule?.lastCompleted} · {t("ui-smart-pool-last-completed")} {new Date(pool.schedule.lastCompleted * 1000).toLocaleString()}{/if}
         {#if pool.schedule?.next} · {t("ui-smart-pool-next-due")} {new Date(pool.schedule.next * 1000).toLocaleString()}{/if}
       </p>
       <div class="rows-flush">
@@ -1500,10 +1500,8 @@
         {/if}
       {/each}
       <p>
-        {t("ui-smart-pool-checks")} {pool.schedule?.days ? t("ui-smart-pool-every")+" " + pool.schedule.days + " "+t("ui-smart-pool-days") : t("ui-smart-pool-off")} {t("ui-smart-pool-last-completed")} {pool.schedule
-          ?.lastCompleted
-          ? new Date(pool.schedule.lastCompleted * 1000).toLocaleString()
-          : t("ui-smart-pool-unknown")}
+        {t("ui-smart-pool-checks")} {pool.schedule?.days ? t("ui-smart-pool-every")+" " + pool.schedule.days + " "+t("ui-smart-pool-days") : t("ui-smart-pool-off")}
+        {#if pool.schedule?.lastCompleted}· {t("ui-smart-pool-last-completed")} {new Date(pool.schedule.lastCompleted * 1000).toLocaleString()}{/if}
         {#if pool.schedule?.failedAt}
           {t("ui-smart-pool-failed")} {new Date(pool.schedule.failedAt * 1000).toLocaleString()}{/if}
         {#if pool.schedule?.next}
