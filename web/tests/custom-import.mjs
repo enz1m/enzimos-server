@@ -146,11 +146,9 @@ const cleared = convert(`services:
 assert.deepEqual(cleared.stack.services.app.entrypoint, []);
 assert.deepEqual(cleared.stack.services.app.command, []);
 
-// Restart policy notes must name the original policy and explain relaunch behavior.
-const restartNo = convert("docker run --restart=no busybox:1.37");
-assert.ok(restartNo.notes.some(n => n.includes("restart: no") && n.includes("clean exit") && n.includes("reboot")));
-const restartFail = convert("docker run --restart=on-failure busybox:1.37");
-assert.ok(restartFail.notes.some(n => n.includes("restart: on-failure") && n.includes("clean exit") && n.includes("reboot")));
+// Every restart policy, even "no", must tell people that the server starts the app again.
+for (const policy of ["no", "on-failure"]) assert.ok(convert(`docker run --restart=${policy} busybox:1.37`).restarts);
+assert.equal(run.restarts, false);
 
 await import("./custom-apps-component.mjs");
 console.log("Custom import checks passed");

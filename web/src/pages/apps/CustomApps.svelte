@@ -69,7 +69,7 @@
   function convert(){
     try{
       const converted=parse(raw,draft.name,draft.pool,draft.dataGib,existing?.plan.stack);
-      draft=converted.stack;notes=converted.notes;
+      draft=converted.stack;notes=[...(converted.restarts?[t("ui-custom-apps-restarts-by-itself")]:[]),...converted.notes];
       secrets=Object.fromEntries(Object.keys(draft.services).map(k=>[k,{}]));
       raw=error="";mode="form";
     }catch(e){error=(e as Error).message;}

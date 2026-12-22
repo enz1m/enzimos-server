@@ -36,7 +36,7 @@ function tokens(raw:string){
   if(started)out.push(text);
   return out;
 }
-function docker(raw:string,notes:string[]):Fields{
+function docker(raw:string):Fields{
   const args=tokens(raw).slice(2);
   const app:Fields={ports:[],volumes:[],environment:[],devices:[]};
   const multi:Record<string,string>={"-p":"ports","--publish":"ports","-e":"environment","--env":"environment","-v":"volumes","--volume":"volumes","--device":"devices"};
@@ -46,7 +46,7 @@ function docker(raw:string,notes:string[]):Fields{
     const option=arg.split("=")[0];
     const value=()=>arg.includes("=")?arg.slice(option.length+1):args.shift()??"";
     if(option==="--")break;
-    if(arg==="-d"||arg==="--detach"){notes.push("The supervisor runs services in the background.");continue;}
+    if(arg==="-d"||arg==="--detach")continue;
     if(arg==="--privileged"){app.privileged=true;continue;}
     if(option==="--name"){key=value();continue;}
     if(Object.hasOwn(multi,option)){(app[multi[option]] as string[]).push(value());continue;}
@@ -100,7 +100,8 @@ function volumeSource(item:unknown):string|null{
 export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:Stack){
   if(new TextEncoder().encode(raw).length>131072)throw Error("Limit imports to 128 KiB.");
   const notes:string[]=[],errors:string[]=[];
-  const data=/^docker\s+run\s/.test(raw.trim())?docker(raw.trim(),notes):compose(raw);
+  let restarts=false;
+  const data=/^docker\s+run\s/.test(raw.trim())?docker(raw.trim()):compose(raw);
   const services = new Map<string, Service>();
   const stack:Stack={version:1,name,pool,dataGib,services:{},registries:[]};
   for(const k of Object.keys(data))if(!["services","volumes"].includes(k))errors.push(k+" is unsupported. Use only services and named volumes.");
@@ -156,12 +157,7 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
           }
           case "restart":{
             expect(typeof v==="string"&&["no","always","unless-stopped","on-failure"].includes(v),"Select a supported restart policy.");
-            const detail=v==="no"
-              ?'Unlike "no", the supervisor relaunches the service after a reboot or clean exit until you stop it.'
-              :v==="on-failure"
-                ?'Unlike "on-failure", the supervisor relaunches the service after a clean exit as well as after a reboot until you stop it.'
-                :"The supervisor relaunches the service after a reboot or exit until you stop it.";
-            notes.push(key+" · restart: "+v+" becomes supervisor-managed (Docker restart is disabled). "+detail);
+            restarts=true;
             break;
           }
           case "user":expect(["root","0","0:0",0].includes(v as string),"Use the allocated non-root user or explicitly request root.");s.rootUser=true;break;
@@ -245,5 +241,5 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
   }
   if(errors.length)throw Error(errors.join("\n"));
   stack.services=Object.fromEntries(services);
-  return {stack,notes};
+  return {stack,notes,restarts};
 }

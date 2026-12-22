@@ -211,7 +211,7 @@ try {
   setVal(inputByLabel("Data limit (GiB)"), "42");
   button("Use example").click();
   flushSync();
-  button("Check and convert").click();
+  button("Continue").click();
   flushSync();
   assert.equal(
     inputByLabel("Data limit (GiB)").value,
@@ -238,7 +238,7 @@ try {
 
   // Edit the folder's source and destination.
   const srcInput = inputByLabel("Source");
-  const dstInput = inputByLabel("Destination");
+  const dstInput = inputByLabel("Where the app sees it");
   setVal(srcInput, "webdata");
   setVal(dstInput, "/www");
   assert.equal(srcInput.value, "webdata");
@@ -256,25 +256,25 @@ try {
   );
 
   // Change image to a non-default registry and verify derived registry confirmation appears.
-  const imgInput = inputByLabel("Image and tag");
+  const imgInput = inputByLabel("App image and version");
   assert.ok(!target.textContent.includes("quay.io"));
   setVal(imgInput, "quay.io/example/demo:1");
   assert.ok(
-    target.textContent.includes("Also contact quay.io over HTTPS for this review."),
+    target.textContent.includes("Also look for the app on quay.io for this review."),
     "Changing imported service image must update derived registry list"
   );
 
   // Change back to a default registry and verify the confirmation disappears.
   setVal(imgInput, "busybox:1.37");
   assert.ok(
-    !target.textContent.includes("Also contact quay.io"),
+    !target.textContent.includes("Also look for the app on quay.io"),
     "Changing back to default registry must clear derived registry list"
   );
 
   // Return to list mode and test rollback confirmation for a retained folder.
   button("Cancel").click();
   flushSync();
-  button("Review previous definition").click();
+  button("Go back to the previous version").click();
   await new Promise((r) => setTimeout(r, 20));
   flushSync();
   assert.equal(reviewRequests.length, 1);
@@ -282,14 +282,14 @@ try {
   assert.equal("stack" in reviewRequests[0], false);
   assert.equal("secrets" in reviewRequests[0], false);
   assert.ok(
-    target.textContent.includes("Explicitly reuse existing retained data folder(s) for rollback: uploads"),
+    target.textContent.includes("Use the data that is still there from before: uploads"),
     "Rollback refusal must offer retained-folder confirmation on the app card"
   );
-  const rbCheckbox = inputByLabel("Explicitly reuse existing retained data folder(s) for rollback");
+  const rbCheckbox = inputByLabel("Use the data that is still there from before");
   rbCheckbox.checked = true;
   rbCheckbox.dispatchEvent(new win.Event("change", { bubbles: true }));
   flushSync();
-  button("Confirm rollback review").click();
+  button("Continue").click();
   await new Promise((r) => setTimeout(r, 20));
   flushSync();
   assert.equal(reviewRequests.length, 2);
