@@ -340,7 +340,7 @@ impl Operation {
                 disks.push(disk);
             }
         }
-        for m in &head.retired {
+        for m in head.kept() {
             if Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid))
                 .try_exists()
                 .map_err(super::unavailable)?

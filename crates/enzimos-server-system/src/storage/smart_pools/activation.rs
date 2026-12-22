@@ -260,12 +260,12 @@ impl Store {
         if let Some(head) = h.head {
             check_inventory(&head.required)?;
             check_inventory(&head.retired)?;
-            for m in head.required.into_iter().chain(head.retired) {
+            for m in head.required.iter().chain(head.kept()) {
                 if Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid))
                     .try_exists()
                     .map_err(unavailable)?
                 {
-                    devices.push(RecordDisk::open(m)?);
+                    devices.push(RecordDisk::open(m.clone())?);
                 }
             }
         }
@@ -293,7 +293,7 @@ impl Store {
             )?;
             members.push(disk);
         }
-        for m in &head.retired {
+        for m in head.kept() {
             if Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid))
                 .try_exists()
                 .map_err(unavailable)?

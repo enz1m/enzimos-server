@@ -31,6 +31,14 @@ impl Decision {
             .iter()
             .filter(|m| !std::path::Path::new(&m.disk.by_id).exists())
     }
+
+    /// Retired members this pool still depends on. The disks of the others may
+    /// be in use elsewhere, or be erased at this moment.
+    pub(super) fn kept(&self) -> impl Iterator<Item = &Member> {
+        self.retired
+            .iter()
+            .filter(|m| !self.released.contains(&m.records_guid))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
