@@ -19,4 +19,15 @@ describe("formatInitialAllocation", () => {
       "100 GiB per disk · 300 GiB before filesystem and integrity overhead",
     );
   });
+
+  it("rounds fractional GiB values cleanly", () => {
+    assert.equal(
+      formatInitialAllocation({ kind: "fastMirror" }, 43.921875, 4),
+      "43.9 GiB on 4 disks",
+    );
+    assert.equal(
+      formatInitialAllocation({ kind: "fastMirror" }, 44.0, 4),
+      "44 GiB on 4 disks",
+    );
+  });
 });

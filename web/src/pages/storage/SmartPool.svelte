@@ -155,7 +155,7 @@
       review(planned, { operation, params }, pool, storageDisks);
     }
     const opId = planned.id;
-    onProgress?.(t("ui-smart-pool-queued-operation-arg1", {arg1: String(opId.slice(0, 8))}));
+    onProgress?.(t("ui-smart-pool-queued"));
     let op = await api.submit(opId, planned.planSha256);
     const deadline = Date.now() + 180_000;
     while (
@@ -163,10 +163,12 @@
       (op.state === "planned" || op.state === "queued" || op.state === "running") &&
       Date.now() < deadline
     ) {
+      const stepKey = op.progress ? `step-${op.progress}` : "";
+      const stepLabel = stepKey && t(stepKey) !== stepKey ? t(stepKey) : t("ui-smart-pool-working");
       onProgress?.(
         op.state === "queued"
-          ? t("ui-smart-pool-queued-operation-arg1", {arg1: String(opId.slice(0, 8))})
-          : t("ui-smart-pool-still-running-arg1", {arg1: String(op.progress || opId.slice(0, 8))}),
+          ? t("ui-smart-pool-queued")
+          : stepLabel,
       );
       await new Promise((res) => setTimeout(res, 450));
       op = await api.operation(opId);
