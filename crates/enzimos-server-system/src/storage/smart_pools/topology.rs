@@ -714,6 +714,21 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
     }
     super::failpoint("relocate")
 }
+/// The page shows this. The command and its output belong in the log.
+fn explained(j: &Job, e: crate::storage::Refusal) -> crate::storage::Refusal {
+    if e.0 != "smart-provider-failed" {
+        return e;
+    }
+    tracing::warn!(%e, "disk change stopped");
+    let text = if !e.1.contains("No space left on device") {
+        "The disk change stopped because a disk command failed. No files were deleted. Check that all disks of this pool are connected and healthy, then resume it."
+    } else if j.operation == enzimos_server_protocol::SmartOperation::SmartPoolDiskRemove {
+        "The other disks don't have enough free space for the files on this disk. No files were deleted. Cancel the removal, then delete files or add a disk before you try again."
+    } else {
+        "The pool doesn't have enough free space to finish the disk change. No files were deleted. Keep all disks of this pool connected."
+    };
+    crate::storage::Refusal(e.0, text.into())
+}
 impl Store {
     pub(super) fn run_topology(
         &mut self,
@@ -722,7 +737,7 @@ impl Store {
     ) -> Result<()> {
         let encrypted = j.layout.members.iter().any(|m| m.luks.is_some());
         if !j.degraded_repair() && !encrypted {
-            return self.relocate(j, provider);
+            return self.relocate(j, provider).map_err(|e| explained(j, e));
         }
         let pool = &j.pool;
         require(
@@ -757,7 +772,7 @@ impl Store {
         {
             tracing::warn!(%pool,%e,"repair remains offline");
         }
-        result
+        result.map_err(|e| explained(j, e))
     }
 
     fn relocate(&mut self, j: &Job, provider: &mut impl Provider) -> Result<()> {
@@ -946,12 +961,12 @@ pub(super) fn mount_maps(j: &Job, recovery: bool) -> Result<()> {
 fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bool) -> Result<()> {
     let a = area(j, id)?;
     let root = area_path(j, id)?;
-    if mounted(&root, id, 5)? {
-        return if recovery {
-            activation::protect(&root, id)
-        } else {
-            Ok(())
-        };
+    let held = mounted(&root, id, 5)?;
+    if held && recovery {
+        return activation::protect(&root, id);
+    }
+    if held && activation::option(&root, "rw")? {
+        return Ok(());
     }
     let recorded = &a.devices[source];
     let mut done = projected(a, source, target)?;
@@ -994,6 +1009,20 @@ fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bo
     let mut v = activation::probe(&j.pool, &j.layout, if completed { &done } else { a })?;
     require(v.status.readable, "no authoritative source")?;
     let readonly = recovery || (missing && !completed);
+    if held {
+        // Recovery closed this mount to writes. Reopening it keeps what the
+        // kernel knows: a paused copy carries on, and after a file system
+        // error it refuses. A new mount would forget both.
+        if !readonly {
+            command("mount", &["-o", "remount,rw", &root]).map_err(|e| {
+                tracing::warn!(pool = %j.pool, area = id, %e, "area not reopened");
+                invalid(
+                    "The disk change can't continue, because the folder can't be opened for changes. This can happen after a file system error. The folder stays off the network. Keep all disks of this pool connected, and don't erase or reuse any of them.",
+                )
+            })?;
+        }
+        return Ok(());
+    }
     if copying && let Some(t) = target {
         let lv = activation::lv_path(&j.pool, member(j, t)?, id);
         if readonly {
