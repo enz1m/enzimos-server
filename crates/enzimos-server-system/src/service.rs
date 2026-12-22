@@ -237,7 +237,8 @@ impl Service {
     }
 }
 
-/// Runs queued operations one at a time.
+/// Runs queued operations one at a time, except for pool checks. Those hold
+/// their own claim on the pool.
 pub struct Worker {
     service: Service,
     receiver: mpsc::UnboundedReceiver<String>,
@@ -259,52 +260,65 @@ impl Worker {
                 // Cancelled or already handled.
                 Err(_) => continue,
             };
+            let beside = record.is_check();
             let _ = Service::changed(&emitter, &id, "running").await;
-            let Some(provider) = service.registry.get(&record.operation) else {
-                let _ = service.store.lock().await.finish(
-                    &id,
-                    Err(Refusal("unknown-operation", record.operation.clone())),
-                    now,
-                );
-                let _ = Service::changed(&emitter, &id, "failed").await;
-                continue;
-            };
-            let progress_store = service.store.clone();
-            let progress_clock = service.clock.clone();
-            let progress_id = id.clone();
-            let handle = tokio::runtime::Handle::current();
-            let progress = Arc::new(move |step: &str| {
-                let store = progress_store.clone();
-                let (id, step, now) = (progress_id.clone(), step.to_owned(), progress_clock());
-                handle.spawn(async move {
-                    let _ = store.lock().await.progress(&id, &step, now);
-                });
-            });
-            let outcome = {
+            let work = perform(self.service.clone(), emitter.to_owned(), record);
+            if beside {
+                tokio::spawn(work);
+            } else {
                 let _guard = crate::apps::backup::CHANGE.lock().await;
-                provider.run(record.plan.clone(), progress).await
-            };
-            if let Err(e) = &outcome {
-                tracing::warn!(id, operation = record.operation, %e, "operation failed");
-            }
-            let finished = service
-                .store
-                .lock()
-                .await
-                .finish(&id, outcome, (service.clock)());
-            match finished {
-                Ok(record) => {
-                    tracing::info!(id, operation = record.operation, actor = record.actor, state = ?record.state, "operation finished");
-                    let state = if record.state == crate::State::Completed {
-                        "completed"
-                    } else {
-                        "failed"
-                    };
-                    let _ = Service::changed(&emitter, &id, state).await;
-                }
-                Err(e) => tracing::error!(id, %e, "cannot record the outcome"),
+                work.await;
             }
         }
+    }
+}
+
+async fn perform(
+    service: Service,
+    emitter: SignalEmitter<'static>,
+    record: crate::operation::Record,
+) {
+    let id = record.id.clone();
+    let Some(provider) = service.registry.get(&record.operation) else {
+        let _ = service.store.lock().await.finish(
+            &id,
+            Err(Refusal("unknown-operation", record.operation.clone())),
+            (service.clock)(),
+        );
+        let _ = Service::changed(&emitter, &id, "failed").await;
+        return;
+    };
+    let progress_store = service.store.clone();
+    let progress_clock = service.clock.clone();
+    let progress_id = id.clone();
+    let handle = tokio::runtime::Handle::current();
+    let progress = Arc::new(move |step: &str| {
+        let store = progress_store.clone();
+        let (id, step, now) = (progress_id.clone(), step.to_owned(), progress_clock());
+        handle.spawn(async move {
+            let _ = store.lock().await.progress(&id, &step, now);
+        });
+    });
+    let outcome = provider.run(record.plan.clone(), progress).await;
+    if let Err(e) = &outcome {
+        tracing::warn!(id, operation = record.operation, %e, "operation failed");
+    }
+    let finished = service
+        .store
+        .lock()
+        .await
+        .finish(&id, outcome, (service.clock)());
+    match finished {
+        Ok(record) => {
+            tracing::info!(id, operation = record.operation, actor = record.actor, state = ?record.state, "operation finished");
+            let state = if record.state == crate::State::Completed {
+                "completed"
+            } else {
+                "failed"
+            };
+            let _ = Service::changed(&emitter, &id, state).await;
+        }
+        Err(e) => tracing::error!(id, %e, "cannot record the outcome"),
     }
 }
 

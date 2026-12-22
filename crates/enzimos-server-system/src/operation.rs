@@ -133,6 +133,17 @@ fn canonicalize(value: &Value) -> Value {
     }
 }
 
+impl Record {
+    /// Pool checks take hours and only read, so the pools and everything else
+    /// stay in use meanwhile.
+    pub(crate) fn is_check(&self) -> bool {
+        matches!(
+            self.operation.as_str(),
+            "smart-pool-scrub" | "smart-parity-set-scrub"
+        )
+    }
+}
+
 /// The record directory and the records in it.
 pub struct Store {
     dir: PathBuf,
@@ -201,10 +212,11 @@ impl Store {
 
     pub(crate) fn smart_activity(&self) -> Option<Value> {
         self.records.values().filter(|r| {
-            r.operation.starts_with("smart-pool-")
-                || r.operation.starts_with("smart-folder-")
-                || r.operation.starts_with("smart-parity-")
-                || r.operation == "smart-fast-discard"
+            !r.is_check()
+                && (r.operation.starts_with("smart-pool-")
+                    || r.operation.starts_with("smart-folder-")
+                    || r.operation.starts_with("smart-parity-")
+                    || r.operation == "smart-fast-discard")
         })
             .filter(|r|matches!(r.state,State::Running|State::Queued))
             .min_by_key(|r|(r.state != State::Running,r.updated_at))
