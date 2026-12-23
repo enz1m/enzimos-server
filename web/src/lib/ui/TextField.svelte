@@ -7,6 +7,7 @@
     inputmode,
     autocomplete,
     autofocus = false,
+    maxlength,
     hint,
     error,
   }: {
@@ -18,6 +19,7 @@
     autocomplete?: AutoFill;
     /** Receives focus when its dialog opens. */
     autofocus?: boolean;
+    maxlength?: number;
     /** Help shown under the field until there is an error. */
     hint?: string;
     error?: string;
@@ -27,7 +29,7 @@
 
 <div class="field" class:invalid={!!error}>
   <label for={id}>{label}</label>
-  <input {id} {type} {inputmode} {placeholder} {autocomplete} data-autofocus={autofocus || undefined} {value} oninput={(e) => (value = e.currentTarget.value)} aria-invalid={!!error} aria-describedby={error || hint ? `${id}-note` : undefined} />
+  <input {id} {type} {inputmode} {placeholder} {autocomplete} {maxlength} data-autofocus={autofocus || undefined} {value} oninput={(e) => (value = e.currentTarget.value)} aria-invalid={!!error} aria-describedby={error || hint ? `${id}-note` : undefined} />
   {#if error}<span class="error" id="{id}-note" role="alert">{error}</span>{:else if hint}<span class="hint" id="{id}-note">{hint}</span>{/if}
 </div>
 

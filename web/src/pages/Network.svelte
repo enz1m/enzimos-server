@@ -1683,6 +1683,7 @@
     border-top: 1px solid var(--enz-border);
     flex-wrap: wrap;
   }
+  .bridge-row { flex-wrap: nowrap; }
   .bridge-row:first-child, .remote-row:first-child { border-top: 0; }
   .bridge-left, .remote-left {
     display: flex;
@@ -1919,5 +1920,8 @@
       display: inline-flex;
       align-items: center;
     }
+    /* The taller touch targets reach into the space between the lines. */
+    .iface-title-btn { margin-block: calc(-1 * var(--enz-space-4)); }
+    .iface-foot { margin-block: calc(-1 * var(--enz-space-4)); }
   }
 </style>

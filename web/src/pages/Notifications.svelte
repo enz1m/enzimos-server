@@ -181,7 +181,7 @@
       <p>{t("notifications-empty")}</p>
     </div>
   {:else}
-    <div class="categories">
+    <div class="categories" class:single={groups.length === 1}>
       {#each groups as group (group.category)}
         <section class="cat-section">
           <div class="cat-head">
@@ -192,9 +192,6 @@
               <h2>{t(`notifications-cat-${group.category}`)}</h2>
               <span class="cat-count">{group.items.length}</span>
             </div>
-            {#if group.hasPinned}
-              <span class="cat-pinned-note">{t("notifications-pinned-heading")}</span>
-            {/if}
           </div>
 
           <div class="card-grid">
@@ -382,11 +379,9 @@
     color: var(--enz-text-muted);
   }
 
-  .categories {
-    display: flex;
-    flex-direction: column;
-    gap: var(--enz-space-10);
-  }
+  /* Categories fill the columns one after another; a single one uses the whole width. */
+  .categories:not(.single) { columns: 310px; column-gap: var(--enz-space-8); }
+  .categories:not(.single) .cat-section { break-inside: avoid; margin-bottom: var(--enz-space-9); }
   .cat-section {
     display: flex;
     flex-direction: column;
@@ -432,18 +427,9 @@
     font-size: var(--enz-text-label);
     font-weight: var(--enz-weight-semibold);
   }
-  .cat-pinned-note {
-    font-size: var(--enz-text-label);
-    font-weight: var(--enz-weight-semibold);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--enz-tone-error-fg);
-  }
-
-  /* Responsive 2-3 column grid on desktop, 1 column on narrow mobile */
   .card-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
     gap: var(--enz-space-6);
   }
 

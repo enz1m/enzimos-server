@@ -13,7 +13,7 @@
   import { describe, describeOperationError } from "../../lib/errors";
   import { binaryBytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
-  import { Badge, Button, Icon, Question, Row, Section, Select, showToast } from "../../lib/ui";
+  import { Badge, Button, Icon, Menu, Question, Row, Section, Select, showToast } from "../../lib/ui";
   import Backups from "../../lib/vms/Backups.svelte";
   import Hardware from "../../lib/vms/Hardware.svelte";
   import { stateLabel } from "../../lib/vms/labels";
@@ -92,8 +92,6 @@
 
   // Power action state
   let busy = $state("");
-  let menuOpen = $state(false);
-  let menuWrap = $state<HTMLDivElement>();
   let forceOffOpen = $state(false);
   let copiedIp = $state(false);
 
@@ -112,19 +110,7 @@
   onMount(() => {
     load();
     const stop = pollVisible(load, 5000);
-    function onDocClick(e: MouseEvent) {
-      if (menuOpen && menuWrap && !menuWrap.contains(e.target as Node)) menuOpen = false;
-    }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape" && menuOpen) menuOpen = false;
-    }
-    document.addEventListener("click", onDocClick);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      stop();
-      document.removeEventListener("click", onDocClick);
-      document.removeEventListener("keydown", onKey);
-    };
+    return stop;
   });
 
   function loadLogs() {
@@ -139,7 +125,6 @@
   });
 
   async function runPower(action: string) {
-    menuOpen = false;
     if (action === "force-off" && !forceOffOpen) {
       forceOffOpen = true;
       return;
@@ -306,39 +291,17 @@
         </Button>
       {/if}
 
-      <div class="more-wrap" bind:this={menuWrap}>
-        <button
-          type="button"
-          class="more-btn"
-          aria-label={t("vm-more-actions")}
-          aria-expanded={menuOpen}
-          onclick={() => (menuOpen = !menuOpen)}
-        >
-          <Icon name="ellipsis" size={16} />
-        </button>
-        {#if menuOpen}
-          <div class="more-menu" role="menu">
-            {#if details.state === "running"}
-              <button type="button" role="menuitem" disabled={!!busy} onclick={() => runPower("pause")}>
-                <Icon name="pause" size={14} />{t("vm-action-pause")}
-              </button>
-              <button type="button" role="menuitem" class="danger" disabled={!!busy} onclick={() => runPower("force-off")}>
-                <Icon name="x" size={14} />{t("vm-action-force-off")}
-              </button>
-            {/if}
-            <button
-              type="button"
-              role="menuitem"
-              onclick={() => {
-                menuOpen = false;
-                tab = "logs";
-              }}
-            >
-              <Icon name="scroll-text" size={14} />{t("vm-tab-logs")}
-            </button>
-          </div>
-        {/if}
-      </div>
+      <Menu
+        items={[
+          ...(details.state === "running"
+            ? [
+                { label: t("vm-action-pause"), icon: "pause", disabled: !!busy, onselect: () => runPower("pause") },
+                { label: t("vm-action-force-off"), icon: "x", danger: true, disabled: !!busy, onselect: () => runPower("force-off") },
+              ]
+            : []),
+          { label: t("vm-tab-logs"), icon: "scroll-text", onselect: () => (tab = "logs") },
+        ]}
+      />
     </div>
   </header>
 
@@ -665,59 +628,6 @@
     gap: var(--enz-space-3);
     flex-wrap: wrap;
   }
-  .more-wrap {
-    position: relative;
-  }
-  .more-btn {
-    display: inline-grid;
-    place-items: center;
-    width: var(--enz-control-height);
-    height: var(--enz-control-height);
-    border: 1px solid var(--enz-border-strong);
-    border-radius: var(--enz-radius-full);
-    background: var(--enz-button-bg);
-    color: var(--enz-text);
-    cursor: pointer;
-  }
-  .more-btn:hover {
-    background: var(--enz-button-hover-bg);
-  }
-  .more-menu {
-    position: absolute;
-    top: calc(100% + 6px);
-    right: 0;
-    z-index: 30;
-    min-width: 164px;
-    padding: var(--enz-space-2);
-    border: 1px solid var(--enz-border);
-    border-radius: var(--enz-shape-popover);
-    background: var(--enz-surface-elevated);
-    box-shadow: var(--enz-elevation-3);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .more-menu button {
-    display: flex;
-    align-items: center;
-    gap: var(--enz-space-3);
-    padding: 7px 10px;
-    border: 0;
-    border-radius: var(--enz-shape-row);
-    background: transparent;
-    color: var(--enz-text);
-    font: inherit;
-    font-size: var(--enz-text-body);
-    text-align: start;
-    cursor: pointer;
-  }
-  .more-menu button:hover {
-    background: var(--enz-overlay-hover);
-  }
-  .more-menu button.danger {
-    color: var(--enz-destructive);
-  }
-
   .tab-bar {
     display: flex;
     flex-shrink: 0;

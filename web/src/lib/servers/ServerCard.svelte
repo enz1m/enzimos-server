@@ -142,6 +142,11 @@
   @media (max-width: 720px) {
     .server { padding: var(--enz-space-5) var(--enz-space-6); }
     .figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 480px) {
     header { flex-wrap: wrap; }
+    .names { flex-basis: 60%; }
+    .where { white-space: normal; }
+    .actions { flex-basis: 100%; }
   }
 </style>

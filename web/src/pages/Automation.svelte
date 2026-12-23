@@ -5,7 +5,7 @@
   import { validateCron } from "../lib/automation/cron";
   import { describe } from "../lib/errors";
   import { browserTimeZones, zoneLabel } from "../lib/timezones";
-  import { Badge, Button, Dialog, PageHeader, Question, Row, Section, TextField } from "../lib/ui";
+  import { Badge, Button, Dialog, PageHeader, Question, Row, Section, Select, SelectField, TextArea, TextField } from "../lib/ui";
   import Terminal from "./Terminal.svelte";
   import { pollVisible } from "../lib/poll";
 
@@ -37,6 +37,10 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
   let root = $derived(draft.mode === "root");
   let timeZones = $derived([...new Set([library.zone, draft.zone, ...browserTimeZones()].filter(Boolean))].sort((a, b) => a.localeCompare(b)));
   let changed = $derived(!saved || JSON.stringify(draft) !== JSON.stringify(saved.draft));
+  const modes = $derived([
+    { value: "sandbox", label: t("ui-automation-sandbox") },
+    ...(library.enabled || draft.mode === "root" ? [{ value: "root", label: t("ui-automation-full-access-root") }] : []),
+  ]);
   let cronError = $derived(validateCron(draft.cron));
   let needsCode = $derived(pending === "terminal-open" ? terminalMode === "root" : root && ["run","arm"].includes(pending));
 
@@ -179,7 +183,12 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
   <Section title={t("ui-automation-terminal")}>
     <Row icon="monitor" title={t("ui-automation-interactive-bash")} subtitle={t("ui-automation-no-transcripts-closes-after-10-minutes")}>
       {#snippet trailing()}
-      <select aria-label={t("ui-automation-terminal-mode")} disabled={!!pending || busy} bind:value={terminalMode} onchange={() => (terminalError = "")}><option value="sandbox">{t("ui-automation-sandbox")}</option><option value="root">{t("ui-automation-full-access-root")}</option></select>
+      <Select
+        label={t("ui-automation-terminal-mode")}
+        disabled={!!pending || busy}
+        bind:value={() => terminalMode, (v) => { terminalMode = v as Mode; terminalError = ""; }}
+        options={[{ value: "sandbox", label: t("ui-automation-sandbox") }, { value: "root", label: t("ui-automation-full-access-root") }]}
+      />
       <Button disabled={busy || !!pending || (terminalMode === "root" && !library.enabled)} onclick={() => terminalMode === "root" ? review("terminal-open") : act("terminal-open")}>{t("ui-automation-open-terminal")}</Button>
       {/snippet}
     </Row>
@@ -192,28 +201,29 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
 {/if}
 <Section title={t("ui-automation-scripts")} description={library.enabled ? t("ui-automation-full-access-is-available-new-scripts") : t("ui-automation-full-access-is-off-press-alt")}>
   <fieldset disabled={busy || !!pending} class="stack">
-    {#if library.scripts.length}
-      <div class="buttons">{#each library.scripts as s}<Button variant={s.id === saved?.id ? "primary" : "default"} onclick={() => { if (s.id !== saved?.id) guardedSwitch(() => select(s)); }}>{s.draft.name}{s.armed ? " "+t("ui-automation-armed") : ""}</Button>{/each}</div>
-    {/if}
-    <div class="buttons"><Button onclick={() => guardedSwitch(() => {select();draft.name="Disk check";draft.source=report;})}>{t("ui-automation-disk-check-example")}</Button>
-      <Button disabled={!library.enabled} onclick={() => guardedSwitch(() => {select();draft.name="Nightly rsync preview";draft.mode="root";draft.source=preview;draft.cron="0 2 * * *";})}>{t("ui-automation-rsync-preview")}</Button></div>
     <div class="buttons">
-      <label>{t("ui-automation-name")}<input bind:value={draft.name} maxlength="100" /></label>
-      <label>{t("ui-automation-mode")}<select bind:value={draft.mode}><option value="sandbox">{t("ui-automation-sandbox")}</option><option value="root" disabled={!library.enabled}>{t("ui-automation-full-access-root")}</option></select></label>
-      {#if root}<Badge tone="warning">{t("ui-automation-full-access-root")}</Badge>{/if}
-      {#if saved}<Badge tone={saved.armed ? "success" : "neutral"}>{saved.armed ? t("ui-automation-armed-2") : t("ui-automation-disarmed")}</Badge>{/if}
+      {#each library.scripts as s}<Button variant={s.id === saved?.id ? "primary" : "default"} onclick={() => { if (s.id !== saved?.id) guardedSwitch(() => select(s)); }}>{s.draft.name}{s.armed ? " "+t("ui-automation-armed") : ""}</Button>{/each}
+      <Button variant="ghost" icon="plus" onclick={() => guardedSwitch(() => {select();draft.name="Disk check";draft.source=report;})}>{t("ui-automation-disk-check-example")}</Button>
+      <Button variant="ghost" icon="plus" disabled={!library.enabled} onclick={() => guardedSwitch(() => {select();draft.name="Nightly rsync preview";draft.mode="root";draft.source=preview;draft.cron="0 2 * * *";})}>{t("ui-automation-rsync-preview")}</Button>
+    </div>
+    <div class="fields">
+      <TextField label={t("ui-automation-name")} maxlength={100} bind:value={draft.name} />
+      <SelectField label={t("ui-automation-mode")} bind:value={() => draft.mode, (v) => (draft.mode = v as Mode)} options={modes} />
     </div>
     {#if draft.source === report}<small>{t("ui-automation-example-output-media-87-no-output")}</small>{/if}
     {#if draft.source === preview}<strong>{t("ui-automation-preview-only-no-files-copied-set")}</strong>{/if}
-    <label>{t("ui-automation-bash-source")}<textarea rows="9" spellcheck="false" bind:value={draft.source}></textarea></label>
-    <div class="buttons">
-      <label>{t("ui-automation-cron-schedule-optional")}<input placeholder="0 2 * * *" bind:value={draft.cron} aria-invalid={!!cronError} />{#if cronError}<small class="field-error" role="alert">{cronError}</small>{/if}</label>
-      <label>{t("ui-automation-time-zone")}<select bind:value={draft.zone}>{#each timeZones as z (z)}<option value={z}>{zoneLabel(z)}</option>{/each}</select></label>
+    <TextArea label={t("ui-automation-bash-source")} rows={9} bind:value={draft.source} />
+    <div class="fields">
+      <TextField label={t("ui-automation-cron-schedule-optional")} placeholder="0 2 * * *" bind:value={draft.cron} error={cronError || undefined} />
+      <SelectField label={t("ui-automation-time-zone")} bind:value={draft.zone} options={timeZones.map((z) => ({ value: z, label: zoneLabel(z) }))} />
     </div>
     {#if saved?.armed && !changed && draft.cron}
       <small>{saved.next ? t("ui-automation-next-run") + " · " + saved.next.replace("T"," ") + " " + draft.zone : t("ui-automation-no-matching-time-in-eight-years")}</small>
     {/if}
-    <small>{t("ui-automation-minute-hour-day-of-month-month")}</small>
+    <div class="buttons">
+      {#if saved}<Badge tone={saved.armed ? "success" : "neutral"}>{saved.armed ? t("ui-automation-armed-2") : t("ui-automation-disarmed")}</Badge>{/if}
+      <small>{t("ui-automation-minute-hour-day-of-month-month")}</small>
+    </div>
     <div class="buttons">
       <Button variant="primary" disabled={!changed || !draft.name.trim() || !draft.source.trim() || !!cronError} onclick={() => act("save")}>{t("ui-automation-save")}</Button>
       <Button disabled={changed || (root && !library.enabled)} onclick={() => review("run")}>{t("ui-automation-run-once-2")}</Button>
@@ -238,18 +248,16 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
   </Section>
 {/if}
 <style>
-  .stack,label {display:flex;flex-direction:column;gap:var(--enz-space-4)}
+  .stack {display:flex;flex-direction:column;gap:var(--enz-space-4)}
   .ask {display:flex;flex-direction:column;gap:var(--enz-space-5)}
   .ask pre {margin:0;padding:var(--enz-space-4) var(--enz-space-5);border-radius:var(--enz-shape-row);background:var(--enz-surface-alt);color:var(--enz-text)}
   .ask p {margin:0}
   .stack {padding:var(--enz-space-7);border:0;min-width:0;margin:0}
   .buttons {display:flex;gap:var(--enz-space-4);align-items:center;flex-wrap:wrap}
-  label {gap:var(--enz-space-2);flex:1;min-width:150px}
-  input,textarea,select {font:inherit;color:var(--enz-text);background:var(--enz-field);border:1px solid var(--enz-field-border);border-radius:var(--enz-shape-field);padding:8px}
-  pre,textarea {font:14px/1.5 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;overflow:auto}
+  .fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:var(--enz-space-5);align-items:start}
+  pre {font:14px/1.5 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;overflow:auto}
   small {color:var(--enz-text-muted)}
-  [role=alert], .field-error {color:var(--enz-error)}
-  input[aria-invalid="true"] {border-color:var(--enz-error)}
+  [role=alert] {color:var(--enz-error)}
   .terminal-note {margin:0;padding:0 var(--enz-space-7) var(--enz-space-5)}
   summary {cursor:pointer}
 </style>

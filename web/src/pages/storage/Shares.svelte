@@ -779,7 +779,7 @@
   /* ── Split Workspace ───────────────────────────────────────────────── */
 
 
-  .multichannel { margin-inline-start: calc(-1 * var(--enz-space-4)); }
+  .multichannel { margin-inline-start: calc(-1 * var(--enz-space-7)); }
   .list-head {
     padding: var(--enz-space-8) var(--enz-space-8) var(--enz-space-6);
     display: flex;

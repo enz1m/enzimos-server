@@ -12,7 +12,7 @@
   import { t } from "../lib/i18n";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import { status as parseSmartPools, type Pool as SmartPool } from "../lib/storage/smart";
-  import { Button, Dialog, PageHeader, Question, Row, Section, Select, TextField, showToast } from "../lib/ui";
+  import { Button, Dialog, Menu, PageHeader, Question, Row, Section, Select, TextField, showToast } from "../lib/ui";
 
   let {
     admin,
@@ -170,17 +170,23 @@
     {#each list.devices as device (device.id)}
       <Row icon="laptop" title={device.name} subtitle={subtitle(device)} detail={usage(device) || undefined}>
         {#snippet trailing()}
-          <span class="actions">
-            {#if admin && list?.backupsReady && device.features.includes("backups")}
-              {#if device.cleanupUntil}
-                <Button onclick={() => stopCleanup(device)}>{t("device-cleanup-stop")}</Button>
-              {:else}
-                <Button onclick={() => allowCleanup(device)}>{t("device-cleanup")}</Button>
-              {/if}
-              <Button onclick={() => startQuota(device)}>{t("device-quota")}</Button>
+          {@const remove = () => { removing = device; removeOpen = true; }}
+          {#if admin && list?.backupsReady && device.features.includes("backups")}
+            {@const quota = { label: t("device-quota"), onselect: () => startQuota(device) }}
+            {#if device.cleanupUntil}
+              <Button onclick={() => stopCleanup(device)}>{t("device-cleanup-stop")}</Button>
+            {:else}
+              <Button onclick={quota.onselect}>{quota.label}</Button>
             {/if}
-            <Button variant="destructive" onclick={() => { removing = device; removeOpen = true; }}>{t("device-remove")}</Button>
-          </span>
+            <Menu
+              items={[
+                device.cleanupUntil ? quota : { label: t("device-cleanup"), onselect: () => allowCleanup(device) },
+                { label: t("device-remove"), danger: true, onselect: remove },
+              ]}
+            />
+          {:else}
+            <Button variant="destructive" onclick={remove}>{t("device-remove")}</Button>
+          {/if}
         {/snippet}
       </Row>
     {:else}
@@ -236,7 +242,6 @@
 </Dialog>
 
 <style>
-  .actions { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--enz-space-2); }
   .loading { color: var(--enz-text-muted); }
   .form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }

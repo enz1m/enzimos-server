@@ -6,6 +6,7 @@ export { default as Dialog } from "./Dialog.svelte";
 export { default as Icon } from "./Icon.svelte";
 export { default as IconButton } from "./IconButton.svelte";
 export { default as Indicator } from "./Indicator.svelte";
+export { default as Menu } from "./Menu.svelte";
 export { default as Meter } from "./Meter.svelte";
 export { default as PageHeader } from "./PageHeader.svelte";
 export { default as Question } from "./Question.svelte";

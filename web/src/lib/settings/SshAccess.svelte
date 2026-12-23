@@ -81,9 +81,11 @@
       </Row>
     {/each}
   {:else if !busy}
-    <Button onclick={() => change("list")}>{t("ssh-refresh")}</Button>
+    <Row icon="triangle-alert" title={t("ssh-title")} subtitle={error}>
+      {#snippet trailing()}<Button onclick={() => change("list")}>{t("ssh-refresh")}</Button>{/snippet}
+    </Row>
   {/if}
-  {#if error && !open}<p role="alert">{error}</p>{/if}
+  {#if status && error && !open}<p role="alert">{error}</p>{/if}
 </Section>
 <Dialog bind:open icon="key-round" title={t(removal ? "ssh-remove" : "ssh-add")} dismissible={!busy}>
   {#if removal}

@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    AppShell, Badge, Button, Dialog, IconButton, Indicator, Meter, PageHeader, Question, Row, SearchField, Section, Segmented, Select, Sidebar,
+    AppShell, Badge, Button, Dialog, IconButton, Indicator, Menu, Meter, PageHeader, Question, Row, SearchField, Section, Segmented, Select, Sidebar,
     SplitView, Switch, TextField, Toasts, showToast, type SidebarGroup,
   } from "./lib/ui";
 
@@ -102,6 +102,9 @@
     </Row>
     <Row icon="archive" title="Unraid array (read-only)" subtitle="4 data disks · parity left untouched">
       {#snippet trailing()}<Badge tone="accent">Read-only</Badge>{/snippet}
+    </Row>
+    <Row icon="laptop" title="anna-laptop" subtitle="Less used actions sit in the menu">
+      {#snippet trailing()}<Button>Backup space…</Button><Menu items={[{ label: "Allow cleanup", onselect: () => {} }, { label: "Remove…", danger: true, onselect: () => {} }]} />{/snippet}
     </Row>
     <Row icon="hard-drive" title="Disk D3" subtitle="WDC WD40EFRX · 12 reallocated sectors" onclick={() => (dialogOpen = true)}>
       {#snippet trailing()}<Badge tone="warning">Attention</Badge>{/snippet}

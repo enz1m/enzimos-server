@@ -915,7 +915,8 @@
     </div>
 
     {#if spotlight}
-      <div class="spotlight">
+      {@const shot = (spotlight.screenshots ?? 0) > 0 && !brokenShots[spotlight.id]}
+      <div class="spotlight" class:plain={!shot}>
         <div class="spotlight-copy">
           <span class="spotlight-eyebrow">{t("apps-featured")}</span>
           <div class="spotlight-title">
@@ -938,31 +939,24 @@
             </Button>
           </div>
         </div>
-        <button type="button" class="spotlight-media" onclick={() => openApp(spotlight)} aria-label={spotlight.name}>
-          {#if (spotlight.screenshots ?? 0) > 0 && !brokenShots[spotlight.id]}
+        {#if shot}
+          <button type="button" class="spotlight-media" onclick={() => openApp(spotlight)} aria-label={spotlight.name}>
             <img src={screenshotUrl(spotlight.id, 0)} alt="" onerror={() => markShotBroken(spotlight.id)} />
-          {:else}
-            <div class="shot-fallback">
-              <AppTile id={spotlight.id} name={spotlight.name} hasIcon={spotlight.hasIcon} size={56} />
-            </div>
-          {/if}
-        </button>
+          </button>
+        {/if}
       </div>
     {/if}
 
     <div class="store-grid">
       {#each shown as app (app.id)}
+        {@const shot = (app.screenshots ?? 0) > 0 && !brokenShots[app.id]}
         <button type="button" class="store-card" onclick={() => openApp(app)}>
           <div class="store-thumb">
-            {#if (app.screenshots ?? 0) > 0 && !brokenShots[app.id]}
+            {#if shot}
               <img src={screenshotUrl(app.id, 0)} alt="" loading="lazy" onerror={() => markShotBroken(app.id)} />
-            {:else}
-              <div class="shot-fallback">
-                <AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={44} />
-              </div>
             {/if}
-            <div class="thumb-icon">
-              <AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={36} />
+            <div class="thumb-icon" class:covered={shot}>
+              <AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={shot ? 36 : 44} />
             </div>
           </div>
           <div class="store-body">
@@ -2236,6 +2230,7 @@
     background: var(--enz-surface);
     border: var(--enz-stroke-hairline) solid var(--enz-border);
   }
+  .spotlight.plain { grid-template-columns: 1fr; }
   .spotlight-copy {
     display: flex;
     flex-direction: column;
@@ -2321,20 +2316,29 @@
     height: 100%;
     object-fit: cover;
   }
-  .shot-fallback {
+  .thumb-icon {
     display: grid;
     place-items: center;
-    width: 100%;
     height: 100%;
   }
-  .thumb-icon {
+  .thumb-icon.covered {
     position: absolute;
     left: var(--enz-space-4);
     bottom: var(--enz-space-3);
+    height: auto;
     border-radius: 10px;
     box-shadow: var(--enz-elevation-2);
   }
+  /* A list on narrow screens: the icon beside the text, without pictures. */
+  @media (max-width: 720px) {
+    .store-grid { grid-template-columns: 1fr; gap: var(--enz-space-4); }
+    .store-card { flex-direction: row; }
+    .store-thumb { flex: none; width: auto; aspect-ratio: auto; padding: var(--enz-space-5); padding-inline-end: 0; background: none; }
+    .store-thumb img { display: none; }
+    .thumb-icon, .thumb-icon.covered { position: static; display: block; box-shadow: none; }
+  }
   .store-body {
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: var(--enz-space-2);

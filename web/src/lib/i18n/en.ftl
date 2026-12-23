@@ -20,6 +20,8 @@ setup-password-confirm = Repeat the password
 setup-submit = Create administrator
 setup-passwords-differ = The passwords are different.
 login-title = Sign in to { $server }
+login-sso = Continue with single sign-on
+login-local = Or use a local account
 login-name = User name
 login-password = Password
 login-submit = Sign in
@@ -432,7 +434,7 @@ dataset-created = Folder { $name } created
 ## Shares
 
 shares-title = Shares
-shares-description = In Windows, open \\{ $server } in File Explorer. On a Mac, use Finder → Go → Connect to Server and enter smb://{ $server }. When prompted, use your user name and the separate share password set in Users.
+shares-description = Windows: open \\{ $server } in File Explorer. Mac: Finder → Go → Connect to Server, then smb://{ $server }. Sign in with your user name and your share password from Users.
 shares-new = New share
 shares-all-shared = Every folder is already shared. Create a new folder in Pools first.
 shares-no-folders = There are no folders yet. Create one in Pools first.
@@ -535,7 +537,7 @@ share-removed = { $name } is no longer shared
 share-tm = Use for Time Machine backups
 share-tm-badge = Time Machine
 share-tm-no-writer = Give at least one person Read and write so they can back up.
-share-tm-hint = Macs on your network find this share in Time Machine settings. People who can edit this share can back up to it and can see each other's backups, so turn on Encrypt backups on each Mac.
+share-tm-hint = Macs find this share in Time Machine settings. People who can edit it can see each other's backups, so turn on Encrypt backups on each Mac.
 share-tm-limit = Space for all backups (GB)
 share-tm-limit-hint = Leave empty to use the whole share. Time Machine removes old backups when it's full.
 share-tm-limit-invalid = Use a whole number of at least 10, or leave it empty
@@ -543,10 +545,10 @@ share-nfs = Also share over NFS
 share-nfs-badge = NFS
 share-nfs-summary = NFS: { $clients }
 share-nfs-clients = Computers that may mount it
-share-nfs-clients-hint = One or more addresses separated by spaces. 192.168.1.0/24 means every device from 192.168.1.1 to 192.168.1.254.
+share-nfs-clients-hint = Separate addresses with spaces. 192.168.1.0/24 means the whole 192.168.1 network.
 share-nfs-clients-invalid = Use addresses or networks such as 192.168.1.20 or 192.168.1.0/24. Sharing with every address on the internet isn't allowed.
 share-nfs-read-only = Read-only over NFS
-share-nfs-warning = NFS has no passwords and ignores the people listed above. Every device at these addresses, including guests on your Wi-Fi, can open the share and change its files unless Read-only over NFS is on. Files written over NFS belong to the share group, not to a person.
+share-nfs-warning = NFS has no passwords and ignores the people listed above. Any device at these addresses, guests on your Wi-Fi included, can open the share and change its files unless Read-only over NFS is on.
 share-nfs-mount = On a Linux computer, mount it with:
 ## Snapshots
 
@@ -2610,7 +2612,7 @@ files-live-same = Same size and modification time
 files-live-now = Now · { $details }
 files-restore-progress = Restoring… { $count } files copied · { $size }
 
-share-previous-help = Older versions keep the permissions they had at the time. Changing access to a file now may leave older copies readable over SMB.
+share-previous-help = Older versions keep the access they had then, so people you remove later may still read them.
 files-load-more = Load more
 
 app-backups = Backups
@@ -2793,7 +2795,7 @@ ops-smart-access = Open Pools and choose a folder to manage read and write acces
 ops-on = Enable
 ops-off = Disable
 ops-recycle = SMB Recycle Bin retention (days)
-ops-recycle-help = Enter 1–365 days, or 0 to turn off recycling. Deleted files go to .recycle in the share. Expired files are permanently removed.
+ops-recycle-help = Deleted files stay in .recycle for this many days (up to 365), then they are gone for good. 0 turns this off.
 ops-general = General
 ops-access = Access
 ops-choose = Choose…

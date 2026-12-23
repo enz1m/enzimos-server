@@ -182,13 +182,14 @@
   {/if}
 </Section>
 
-<Hardware />
+<div class="next"><Hardware /></div>
 
 {#if showUps && ups}
   <UpsDialog bind:open={upsOpen} overview={ups} {loadDevices} save={saveUps} {server} onsaved={refreshUps} />
 {/if}
 
 <style>
+  .next { margin-top: var(--enz-space-8); }
   .drives { display: flex; flex-direction: column; margin-left: 44px; }
   .toggle { display: inline-flex; align-items: center; gap: var(--enz-space-2); align-self: flex-start; margin: 0 0 var(--enz-space-2); padding: var(--enz-space-2) var(--enz-space-3); border: 0; border-radius: var(--enz-shape-row); background: none; color: var(--enz-text); font: inherit; font-size: var(--enz-text-label); cursor: pointer; }
   .toggle:hover { background: var(--enz-surface-hover); }

@@ -62,8 +62,8 @@
   <AuthCard title={t("login-title", { server })}>
     <form onsubmit={signIn}>
       {#if sso}
-        <Button size="lg" icon="shield" onclick={() => location.assign("/api/v1/auth/oidc/start")}>Continue with single sign-on</Button>
-        <div class="local">Or use a local account</div>
+        <Button size="lg" icon="shield" onclick={() => location.assign("/api/v1/auth/oidc/start")}>{t("login-sso")}</Button>
+        <div class="local">{t("login-local")}</div>
       {/if}
       <TextField label={t("login-name")} bind:value={name} autocomplete="username" />
       <TextField label={t("login-password")} type="password" bind:value={password} autocomplete="current-password" />
