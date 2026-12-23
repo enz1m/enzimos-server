@@ -460,6 +460,9 @@ impl Service {
             None
         };
         let is_cancelled = job["error"] == "Cancelled";
+        // A restore never replaces a file. Whoever asked sees that at once, and
+        // the backups are fine.
+        let is_refused = job["refused"] == true;
         let is_rotation = job["action"] == "update-credentials";
         if let Some(tok) = refreshed_token
             && let Some(plan) = t.plan.as_mut()
@@ -497,7 +500,7 @@ impl Service {
             Some(false) => {
                 crate::inbox::clear(state, key).await?;
             }
-            None if !is_cancelled => {
+            None if !is_cancelled && !is_refused => {
                 warn(
                     state,
                     &key,
@@ -1053,6 +1056,27 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn only_a_restore_that_went_wrong_raises_an_alert() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir);
+        let state = AppState::for_tests(None).0;
+        let mut r = Record {
+            plan: Some(example()),
+            ..Record::default()
+        };
+        for (refused, alerts) in [(true, 0), (false, 1)] {
+            let job = json!({"action":"restore","done":true,"error":"x","refused":refused});
+            svc.finish(&state, &mut r, job).await.unwrap();
+            let notices = state
+                .store
+                .run(|db| crate::store::notifications(db, 100))
+                .await
+                .unwrap();
+            assert_eq!(notices.len(), alerts);
+        }
     }
 
     #[tokio::test]

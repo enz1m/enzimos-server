@@ -46,6 +46,8 @@ export type CloudJob = {
   total: number;
   phase: string;
   error?: string;
+  /** A restore found its name taken. The backups are fine. */
+  refused?: boolean;
   data?: CloudSnapshot[] | CloudEntry[] | { restored: string };
 };
 
@@ -366,15 +368,14 @@ export function defaultSources(sources: Source[], shares: { name: string; timeMa
   return ["config", ...sources.map((s) => s.id).filter((id) => !id.startsWith("app:") && !macs.has(id))];
 }
 
+/** What went wrong in the last job, if anything did. */
+function jobFailure({ job }: CloudStatus): string {
+  return job?.done && !job.refused && job.error !== "Cancelled" ? (job.error ?? "") : "";
+}
+
 function cloudHealth(dest: CloudStatus, snapshots: CloudSnapshot[]): CloudHealth {
   const latest = dest.history?.[0];
-  const jobError = dest.job?.done ? (dest.job.error ?? "") : "";
-  const message =
-    jobError && jobError !== "Cancelled"
-      ? jobError
-      : latest?.result === "failed"
-        ? (latest.error ?? "Cloud backup failed")
-        : "";
+  const message = jobFailure(dest) || (latest?.result === "failed" ? (latest.error ?? "Cloud backup failed") : "");
   return {
     dest,
     failed: !!message,
@@ -1029,8 +1030,8 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
           });
         }
       }
-      const cloudErr = dest.job?.done ? dest.job.error : undefined;
-      if (cloudErr && cloudErr !== "Cancelled") {
+      const cloudErr = jobFailure(dest);
+      if (cloudErr) {
         const targetDay = ordered[ordered.length - 1];
         if (targetDay) {
           targetDay.layers.cloud = "failed";

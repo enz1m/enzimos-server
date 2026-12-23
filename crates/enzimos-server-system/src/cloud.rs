@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     fs::File,
     io::{BufRead, BufReader, Read, Write},
     os::fd::{AsRawFd, OwnedFd},
@@ -46,6 +47,7 @@ const SNAPSHOT: &str =
 const PLACE: &str = "Choose a folder on a pool or on a disk connected under Disks.";
 const INSIDE: &str = "The backup folder is inside a folder it would save. Choose another place.";
 const DEST: &str = "Choose a writable location and a new name. Existing files are never replaced.";
+const EXISTS: &str = "There is already something with this name. Nothing was replaced. Choose another name or place.";
 const TAG: &str = "enzimos-cloud";
 const CONFIG: &str = "settings.enzimos-backup";
 
@@ -172,7 +174,7 @@ impl Job {
         let result = self.result.lock().unwrap();
         let mut status = json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),
             "bytesAdded":*self.added.lock().unwrap(),"repositoryBytes":*self.repository_bytes.lock().unwrap(),"phase":*self.phase.lock().unwrap(),"done":result.is_some(),
-            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok())});
+            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS)))});
         if let Some(tok) = self.refreshed_token.lock().unwrap().as_ref() {
             status["refreshedToken"] = json!(tok);
         }
@@ -541,6 +543,10 @@ fn repository(p: &Plan, dir: &Path) -> Result<Command> {
 
 const SMART_DEST: &str = "Smart restore needs editor access, an existing folder, a new name and available storage. If the share is busy, try again.";
 
+fn smart_error(e: crate::operation::Refusal) -> &'static str {
+    if e.0 == "exists" { EXISTS } else { SMART_DEST }
+}
+
 fn smart_download(
     job: &Job,
     mut input: impl Read,
@@ -554,7 +560,7 @@ fn smart_download(
         let n = remaining.min(MAX_PAYLOAD as u64) as usize;
         input.read_exact(&mut buf[..n]).map_err(|_| FAILED)?;
         job.check()?;
-        sink(&buf[..n]).map_err(|_| SMART_DEST)?;
+        sink(&buf[..n]).map_err(smart_error)?;
         remaining -= n as u64;
         job.bytes.fetch_add(n as u64, Relaxed);
     }
@@ -894,7 +900,7 @@ fn unpack_smart(
             Item::File(size) => Part::File(name, size),
         };
         job.bytes
-            .fetch_add(batch.push(part, sink).map_err(|_| SMART_DEST)?, Relaxed);
+            .fetch_add(batch.push(part, sink).map_err(smart_error)?, Relaxed);
         if let Item::File(mut remaining) = item {
             while remaining > 0 {
                 job.check()?;
@@ -902,7 +908,7 @@ fn unpack_smart(
                 let mut data = vec![0; n];
                 entry.read_exact(&mut data).map_err(|_| FAILED)?;
                 job.bytes.fetch_add(
-                    batch.push(Part::Data(data), sink).map_err(|_| SMART_DEST)?,
+                    batch.push(Part::Data(data), sink).map_err(smart_error)?,
                     Relaxed,
                 );
                 remaining -= n as u64;
@@ -912,7 +918,7 @@ fn unpack_smart(
     })?;
     job.check()?;
     job.bytes
-        .fetch_add(batch.flush(sink).map_err(|_| SMART_DEST)?, Relaxed);
+        .fetch_add(batch.flush(sink).map_err(smart_error)?, Relaxed);
     Ok(())
 }
 
@@ -957,6 +963,23 @@ fn unpack_folder(
     })
 }
 
+/// Looked at before the download, so a taken name is refused at once.
+fn vacant(folder: &OwnedFd, name: &OsStr) -> Result<()> {
+    match fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(_) => Err(DEST),
+        Ok(_) => Err(EXISTS),
+    }
+}
+
+fn taken_or(e: rustix::io::Errno, other: &'static str) -> &'static str {
+    if e == rustix::io::Errno::EXIST {
+        EXISTS
+    } else {
+        other
+    }
+}
+
 fn restore_folder(
     job: &Job,
     cmd: Command,
@@ -968,12 +991,7 @@ fn restore_folder(
         return Err(FOLDER_DEST);
     }
     let base = safe_fs::open_dir(root).map_err(|_| FOLDER_DEST)?;
-    if !matches!(
-        fs::statat(&base, name, AtFlags::SYMLINK_NOFOLLOW),
-        Err(rustix::io::Errno::NOENT)
-    ) {
-        return Err(FOLDER_DEST);
-    }
+    vacant(&base, name.as_ref())?;
     let owner = fs::fstat(&base).map_err(|_| DEST)?;
     // Keep the entire tree private until restic exits successfully. Pin the
     // staging directory so renaming it cannot redirect extraction or cleanup.
@@ -1022,7 +1040,7 @@ fn restore_folder(
             name,
             fs::RenameFlags::NOREPLACE,
         )
-        .map_err(|_| FOLDER_DEST)?;
+        .map_err(|e| taken_or(e, FOLDER_DEST))?;
         fs::fsync(&base).map_err(|_| DEST)?;
         Ok(json!({"restored":root.join(name)}))
     })();
@@ -1039,7 +1057,7 @@ fn finish_smart_restore(
     let error = match result {
         Ok(Ok(())) => return Ok(json!({"restored":path})),
         Ok(Err(error)) => error,
-        Err(_) => SMART_DEST,
+        Err(refusal) => smart_error(refusal),
     };
     job.check()?;
     Err(error)
@@ -1147,6 +1165,7 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
     let name = rel.file_name().ok_or(DEST)?;
     let base = safe_fs::open_dir(root).map_err(|_| DEST)?;
     let folder = safe_fs::ensure_dirs(&base, rel.parent().ok_or(DEST)?, 0o770).map_err(|_| DEST)?;
+    vacant(&folder, name)?;
     let info = fs::fstat(&folder).map_err(|_| DEST)?;
     let fd = fs::openat(
         &folder,
@@ -1164,7 +1183,7 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
     safe_fs::own(&fd, info.st_uid, info.st_gid, 0o660).map_err(|_| DEST)?;
     fs::fsync(&fd).map_err(|_| DEST)?;
     job.check()?;
-    fs::linkat(&fd, "", &folder, name, AtFlags::EMPTY_PATH).map_err(|_| DEST)?;
+    fs::linkat(&fd, "", &folder, name, AtFlags::EMPTY_PATH).map_err(|e| taken_or(e, DEST))?;
     fs::fsync(&folder).map_err(|_| DEST)?;
     Ok(json!({"restored":root.join(rel)}))
 }
@@ -1436,7 +1455,7 @@ mod tests {
         assert!(copy.join("empty").is_dir());
         assert_eq!(std::fs::read(copy.join("photo")).unwrap(), b"image");
         std::fs::write(copy.join("photo"), b"new").unwrap();
-        assert_eq!(recover("copy"), Err(FOLDER_DEST));
+        assert_eq!(recover("copy"), Err(EXISTS));
         assert_eq!(std::fs::read(copy.join("photo")).unwrap(), b"new");
         for bad in ["", ".", "..", "/absolute", "sub/name"] {
             assert_eq!(recover(bad), Err(FOLDER_DEST));
@@ -1677,7 +1696,7 @@ mod tests {
         req.path = file.to_str().unwrap().into();
         req.destination = "original".into();
         std::fs::write(&file, b"existing").unwrap();
-        assert_eq!(call("restore", &mut req), Err(DEST));
+        assert_eq!(call("restore", &mut req), Err(EXISTS));
         assert_eq!(std::fs::read(&file).unwrap(), b"existing");
         req.destination = "share:Docs".into();
         req.name = "recovered/note".into();
