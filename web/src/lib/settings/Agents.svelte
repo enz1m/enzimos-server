@@ -9,6 +9,7 @@
   import { t } from "../i18n";
   import { Button, Dialog, IconButton, Question, Row, Section, Switch, TextField, showToast } from "../ui";
   import AgentAccessFields from "./AgentAccessFields.svelte";
+  import { allowed } from "./agents";
 
   let { load = agentsApi.overview, preview }: { load?: () => Promise<AgentOverview>; preview?: "turn-on" | "change" } = $props();
 
@@ -117,11 +118,8 @@
       error = describe(e);
     }
   }
-  function allowed(agent: AgentConnection) {
-    const parts = [];
-    if (agent.access.level !== "none") parts.push(t(`agents-level-${agent.access.level}`));
-    if (agent.access.sandboxes) parts.push(t("agents-sandboxes"));
-    return [...parts, t("agents-allowed-by", { name: agent.account })].join(" · ");
+  function summary(agent: AgentConnection) {
+    return [...allowed(agent.access), t("agents-allowed-by", { name: agent.account })].join(" · ");
   }
   function used(agent: AgentConnection) {
     const last = agent.lastUsed == null
@@ -148,7 +146,7 @@
     {#if overview.connections.length}
       <Section title={t("agents-connected")}>
         {#each overview.connections as agent (agent.id)}
-          <Row icon="sparkles" title={agent.name} subtitle={allowed(agent)} detail={used(agent)} onclick={agent.mine ? () => change(agent) : undefined}
+          <Row icon="sparkles" title={agent.name} subtitle={summary(agent)} detail={used(agent)} onclick={agent.mine ? () => change(agent) : undefined}
             {...agent.mine ? { aside: off } : { trailing: off }} />
           {#snippet off()}<Button variant="destructive" disabled={busy} onclick={() => remove(agent)}>{t("agents-disconnect")}</Button>{/snippet}
         {/each}
@@ -183,12 +181,12 @@
 <Dialog bind:open={changing} icon="sparkles" title={shown?.name ?? ""} dismissible={!busy}>
   {#if shown && overview}
     <form onsubmit={(e) => { e.preventDefault(); void save(); }}>
-      <AgentAccessFields bind:access bind:days levels={overview.levels} sandboxes={overview.sandboxes} ends={date(shown.expiresAt)} />
-      {#if wider}
-        <TextField label={t("server-password")} type="password" autocomplete="current-password" bind:value={password} {error} />
-      {:else if error}
-        <p class="error" role="alert">{error}</p>
-      {/if}
+      <AgentAccessFields bind:access bind:days levels={overview.levels} sandboxes={overview.sandboxes} ends={date(shown.expiresAt)}>
+        {#if wider}
+          <TextField label={t("server-password")} type="password" autocomplete="current-password" bind:value={password} {error} />
+        {/if}
+      </AgentAccessFields>
+      {#if error && !wider}<p class="error" role="alert">{error}</p>{/if}
     </form>
   {/if}
   {#snippet actions()}

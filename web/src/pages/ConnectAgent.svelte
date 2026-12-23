@@ -7,7 +7,9 @@
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
   import AgentAccessFields from "../lib/settings/AgentAccessFields.svelte";
-  import { AuthCard, Button, TextField } from "../lib/ui";
+  import Logo from "../lib/brand/Logo.svelte";
+  import { allowed } from "../lib/settings/agents";
+  import { AuthCard, Button, Dialog, TextField } from "../lib/ui";
 
   let {
     server,
@@ -28,7 +30,10 @@
 
   onMount(async () => {
     try {
-      asker = await load(query);
+      const asking = await load(query);
+      // Sandboxes are never chosen in advance, and neither is the server beside them.
+      if (asking.sandboxes) access.level = "none";
+      asker = asking;
     } catch (e) {
       refused = describe(e);
     }
@@ -39,8 +44,7 @@
     done = true;
     location.replace(address);
   }
-  async function connect(event: SubmitEvent) {
-    event.preventDefault();
+  async function connect() {
     if (!ready) return;
     busy = true;
     error = "";
@@ -63,28 +67,41 @@
   <AuthCard title={t("connect-agent-done")}><p>{t("connect-agent-done-hint")}</p></AuthCard>
 {:else if asker}
   {@const asking = asker}
-  <AuthCard dense title={t("connect-agent-title", { server })} intro={t("connect-agent-name", { name: asking.name })}>
-    <form onsubmit={connect}>
-      <p>{t("connect-agent-account", { account })}</p>
-      <h2>{t("agents-access")}</h2>
-      <AgentAccessFields bind:access bind:days levels={asking.levels} sandboxes={asking.sandboxes} />
-      <TextField label={t("server-password")} type="password" autocomplete="current-password" bind:value={password} {error} />
-      <p class="note">{t("connect-agent-browser")}</p>
-      <div class="actions">
-        <Button size="lg" disabled={busy} onclick={() => leave(asking.decline)}>{t("cancel")}</Button>
-        <Button size="lg" variant="primary" type="submit" disabled={!ready}>{t("connect-agent-connect")}</Button>
-      </div>
-    </form>
-  </AuthCard>
+  <div class="page">
+    <Logo variant="horizontal" height={24} />
+    <Dialog
+      open
+      dismissible={false}
+      icon="sparkles"
+      title={t("connect-agent-title", { server })}
+      facts={[
+        { label: t("connect-agent-name"), value: asking.name },
+        { label: t("connect-agent-account"), value: account },
+        ...(allowed(access).length ? [{ label: t("connect-agent-can"), value: allowed(access).join(", ") }] : []),
+      ]}
+    >
+      <form onsubmit={(e) => { e.preventDefault(); void connect(); }}>
+        <p>{t("connect-agent-check")}</p>
+        <AgentAccessFields bind:access bind:days levels={asking.levels} sandboxes={asking.sandboxes}>
+          <TextField label={t("server-password")} type="password" autocomplete="current-password" bind:value={password} {error} />
+        </AgentAccessFields>
+        <p class="note">{t("connect-agent-browser")}</p>
+      </form>
+      {#snippet actions()}
+        <Button disabled={busy} onclick={() => leave(asking.decline)}>{t("cancel")}</Button>
+        <Button variant="primary" disabled={!ready} onclick={connect}>{t("connect-agent-connect")}</Button>
+      {/snippet}
+    </Dialog>
+  </div>
 {:else}
   <p class="loading" role="status">{t("loading")}</p>
 {/if}
 
 <style>
+  .page { display: grid; justify-items: center; align-content: start; min-height: 100vh; padding: var(--enz-space-10); }
+  .page :global(dialog::backdrop) { background: none; }
   form { display: flex; flex-direction: column; gap: var(--enz-space-6); }
-  h2 { margin: 0; font-size: var(--enz-text-body); font-weight: var(--enz-weight-semibold); }
   p { margin: 0; color: var(--enz-text-muted); }
   .note { font-size: var(--enz-text-footnote); }
-  .actions { display: flex; justify-content: flex-end; gap: var(--enz-space-4); }
   .loading { display: grid; place-items: center; min-height: 100vh; }
 </style>

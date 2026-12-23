@@ -381,11 +381,11 @@
   {:catch}
     <LoadError />
   {/await}
-{:else if screen === "connect-agent"}
+{:else if screen === "connect-agent" || screen === "connect-agent-sandboxes"}
   {#await pages["connect-agent"]()}
     <p role="status">{t("loading")}</p>
   {:then { default: ConnectAgent }}
-    <ConnectAgent server="tower" account="anna" query="" load={async () => ({ name: "Codex", decline: "", levels: demoAiAgents.levels, sandboxes: false })} />
+    <ConnectAgent server="tower" account="anna" query="" load={async () => ({ name: "Codex", decline: "", levels: demoAiAgents.levels, sandboxes: screen === "connect-agent-sandboxes" })} />
   {:catch}
     <LoadError />
   {/await}
