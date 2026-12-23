@@ -238,7 +238,7 @@ impl<'a> Place<'a> {
     fn rename(&self, to: &Self) -> Result<()> {
         if self.pool.kind != PoolKind::Zfs {
             let root = safe_fs::open_dir(&Path::new(POOL_ROOT).join(&self.pool.name));
-            let root = root.map_err(|_| NO_POOL)?;
+            let root = root.map_err(|_| NOT_HERE)?;
             let name = |p: &Self| p.path.file_name().map(OsStr::to_owned).ok_or(NOT_MADE);
             let (from, to) = (name(self)?, name(to)?);
             let kept = fs::renameat_with(&root, &from, &root, &to, fs::RenameFlags::NOREPLACE);
@@ -390,14 +390,18 @@ fn copy_subvolume(from: &Path, to: &Path, read_only: bool) -> Result<()> {
 }
 
 fn pool(state: &storage::state::Durable, name: &str) -> Result<ManagedPool> {
-    let pool = state.pools.iter().find(|p| p.name == name).ok_or(NO_POOL)?;
+    let pool = state
+        .pools
+        .iter()
+        .find(|p| p.name == name)
+        .ok_or(NOT_HERE)?;
     let there = match pool.kind {
         PoolKind::Array => storage::array::whole(pool),
         _ => storage::mounted_at(&format!("{POOL_ROOT}/{name}")),
     };
     match there {
         true => Ok(pool.clone()),
-        false => Err(NO_POOL),
+        false => Err(NOT_HERE),
     }
 }
 
@@ -521,8 +525,8 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
         return Err(INVALID);
     }
     let state = &vms.storage;
-    let durable = state.workloads_checked().map_err(|_| NO_POOL)?;
-    state.require_unlocked(home).map_err(|_| NO_POOL)?;
+    let durable = state.workloads_checked().map_err(|_| NOT_HERE)?;
+    state.require_unlocked(home).map_err(|_| NOT_HERE)?;
     let pool = pool(&durable, home)?;
     if app.is_some() && pool.kind == PoolKind::Array {
         return Err(NO_APPS);
@@ -601,7 +605,7 @@ fn own_id(id: &str) -> bool {
 
 /// Removes what unfinished jobs of a run left behind, and tells what is gone.
 pub(super) fn forget(r: &Request, vms: &Vms) -> Result<Value> {
-    let durable = vms.storage.workloads_checked().map_err(|_| NO_POOL)?;
+    let durable = vms.storage.workloads_checked().map_err(|_| NOT_HERE)?;
     let stage = |id: &str| stage_name(&r.run, id);
     let gone = r
         .left

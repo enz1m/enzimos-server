@@ -6,7 +6,8 @@
   import { bytes } from "../format";
   import { currentLocale, t } from "../i18n";
   import type { Source } from "../settings/cloudRestore";
-  import { Badge, Button, Dialog, Icon, TextField, showToast } from "../ui";
+  import { Button, Dialog, TextField, showToast } from "../ui";
+  import Choice from "./Choice.svelte";
   import InternetPlace, { internetReady, newInternet, type Internet } from "./InternetPlace.svelte";
   import type { CloudStatus } from "./model";
   import WhatList, { sum } from "./WhatList.svelte";
@@ -152,13 +153,8 @@
   };
 </script>
 
-{#snippet choice(id: string, icon: string, name: string, text: string, suggested = false, disabled = false)}
-  <label class="choice" class:chosen={chosen === id} class:disabled>
-    <Icon name={icon} size={20} />
-    <span class="text"><b>{name}</b><small>{text}</small></span>
-    {#if suggested}<Badge tone="accent">{t("backup-setup-suggested")}</Badge>{/if}
-    <input type="radio" name="backup-place" value={id} {disabled} checked={chosen === id} onchange={() => (picked = id)} />
-  </label>
+{#snippet choice(id: string, icon: string, title: string, text: string, suggested = false, disabled = false)}
+  <Choice bind:picked={() => chosen, (v) => (picked = v)} name="backup-place" value={id} {icon} {title} {text} {suggested} {disabled} />
 {/snippet}
 
 <Dialog
@@ -227,14 +223,6 @@
   p { margin: 0; line-height: 1.5; }
   .fine { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
   .alert { padding: 8px 12px; border-radius: var(--enz-radius-md); background: var(--enz-danger-soft); color: var(--enz-tone-error-fg); font-size: var(--enz-text-footnote); }
-  .choice { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid var(--enz-border-strong); border-radius: var(--enz-shape-card); cursor: pointer; }
-  .choice.chosen { border-color: var(--enz-accent); box-shadow: 0 0 0 1px var(--enz-accent); }
-  .choice.disabled { opacity: 0.55; cursor: default; }
-  .choice:focus-within:has(:focus-visible) { outline: 2px solid var(--enz-focus-ring); outline-offset: 2px; }
-  .choice input { width: 16px; height: 16px; margin: 0; accent-color: var(--enz-accent); }
-  .text { flex: 1; display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
-  b { color: var(--enz-text); }
-  small { color: var(--enz-text-muted); font-size: var(--enz-text-footnote); }
   .key { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: var(--enz-shape-card); background: var(--enz-background); }
   .key code { display: flex; flex-wrap: wrap; gap: 4px 12px; font-family: var(--enz-font-mono); font-size: var(--enz-text-body); }
   .two { display: flex; flex-wrap: wrap; gap: 8px; }

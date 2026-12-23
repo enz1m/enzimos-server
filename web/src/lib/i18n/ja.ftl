@@ -4672,8 +4672,8 @@ backups-app-removed = 削除されたアプリ
 backups-apps-left-out = このバックアップに含まれないもの: { $names }
 backups-folders-unshared = まだ共有されていないため、このバックアップに含まれません: { $names }。バックアップするには、先にフォルダーを共有してください。
 backups-off-site = 外部のバックアップ
-backups-restore-from = 復元元
-backups-restore-point = 復元ポイント
+backups-restore-from = バックアップの保存先
+backups-restore-point = バックアップの日時
 backups-private-folder = { $pool } の非公開フォルダー
 backups-shared-folder = { $folder } · 共有中
 backups-shared-warning = この共有の編集権限を持つユーザーは、これらのバックアップを削除できます。
@@ -5024,8 +5024,8 @@ backups-vault-off = アプリのバックアップのスケジュールをオフ
 backups-vault-started = { $name } のバックアップを開始しました。
 backups-vault-none = バックアップできるアプリはまだありません。
 backups-servers-title = ほかのサーバーへのコピー
-backups-restore-title = ファイルやアプリを復元
-backups-restore-title-day = { $day } から復元
+backups-restore-title = ファイルやアプリを元に戻す
+backups-restore-title-day = { $day } から元に戻す
 backups-restore-source = 復元元
 backups-restoring = 復元中…
 backups-restore-no-snaps = スナップショットのある共有フォルダーはまだありません。
@@ -5086,3 +5086,101 @@ smart-held-folders = Read-only until the disk is replaced, so that a power cut c
 smart-left-out = Disks left out won’t rejoin when plugged back in. Some folders may be unavailable. This won’t rebuild files.
 smart-left-out-live = The disk you leave out is never used again as it is. If it comes back, you can erase it and add it back. Folders that need it stay read-only until a replacement holds their files again.
 smart-old-disk = This pool’s old disk. Its files no longer match. Choosing it erases it.
+bring-whole = すべて、またはフォルダー、アプリ、仮想マシンを丸ごと元に戻す
+bring-whole-help = 利用者、権限、設定も一緒に戻ります。
+bring-what = 何を元に戻しますか？
+bring-where = ファイルをどこに置きますか？
+bring-there = { $count } 件がすでにここにあります
+bring-start = 元に戻す準備ができました
+bring-from = いつの分
+bring-amount = 戻す量
+bring-pool-gone = 見つからないか、ロック中
+bring-reading = バックアップの中身を読み込んでいます。1 分ほどかかることがあります。
+bring-night = バックアップの日時
+bring-unable = 次のものはこのバックアップから自動では戻せません: { $names }。
+bring-pool-held = { $pool } には { $names } がありました。
+bring-pool-again = { $pool } をもう一度作る
+bring-pool-again-help = 空のディスクに同じ名前で作り、そのあとここに戻ってください。
+bring-pool-other = { $pool } に置く
+bring-pool-free = 空き { $free }。
+bring-pool-later = 今はしない
+bring-pool-later-help = バックアップに残ります。ほかのものは戻ります。
+bring-there-help = このサーバーにもあります: { $names }。
+bring-keep = ここにあるものを残す
+bring-keep-help = それらは元に戻しません。
+bring-beside = バックアップを隣に置く
+bring-beside-help = { $names } として置きます。
+bring-nothing-replaced = ここにあるものは置き換えられません。
+bring-apps-stay = 次のアプリはすでにあり、そのまま残ります: { $names }。以前のコピーに戻すには「アプリ」を開いてください。
+bring-start-help = バックグラウンドで進み、再起動後も続きます。すべて戻るまで、この保存先への新しいバックアップは待機します。仮想マシンは起動するまで停止したままです。
+bring-nothing = 選んだものはすべてここにあります。戻って別のものを選んでください。
+bring-back = 元に戻す
+bring-running = 元に戻しています
+bring-running-count = { $total } 件中 { $back } 件が戻りました。
+bring-left-hours = 残り約 { $count } 時間です。
+bring-left-minutes = 残り約 { $count } 分です。
+bring-running-help = 戻ったものはもう使えます。すべて戻るまで新しいバックアップは待機します（{ $since }から）。
+bring-stuck = { $count } 件がまだ戻っていません
+bring-stuck-help = 解決するまで新しいバックアップは待機します（{ $since }から）。
+bring-done = すべて戻りました
+bring-done-help = 新しいバックアップは予定どおり再開します。
+bring-progress = { $total } 中 { $done }
+bring-older = { $date }の最後の完全なコピー
+bring-missing = { $pool } にあと { $size } 必要です
+bring-bad = バックアップ内で { $count } 個のファイルが壊れていました
+bring-vm-off = 起動するまで停止しています
+bring-vm-without = 割り当てていたディスクとデバイスは含まれません
+bring-files = ファイルを表示
+bring-another-pool = 別のプール
+bring-item-back = 戻りました
+bring-item-kept = 元からあったものを保持
+bring-item-left = 戻っていません
+bring-list-from = { $place } から、{ $date }
+bring-end = 残りを戻さずに終える
+bring-end-title = 残りを戻さずに終えますか？
+bring-end-help = まだ戻っていないもの: { $names }。バックアップには残り、新しいバックアップが再開します。すでに戻ったものはそのまま残り、進行中のコピーは停止します。
+bring-end-confirm = 終える
+bring-move-title = { $name } をどこに置きますか？
+bring-bad-title = 戻らなかったファイル
+bring-bad-help = バックアップ内で壊れています。以前の日のバックアップには無事に残っているかもしれません。
+bring-uses = これらのアプリが使えるもの
+bring-uses-help = バックアップにそう書かれています。正しいと思う場合だけ許可してください。
+bring-allow = 許可して元に戻す
+bring-use-folder = { $write ->
+    [yes] 共有フォルダー { $name } の読み取りと変更
+    [no] 共有フォルダー { $name } の読み取り
+   *[other] 共有フォルダー { $name } の使用
+}
+bring-use-external = { $write ->
+    [yes] プール外の { $name } の読み取りと変更
+    [no] プール外の { $name } の読み取り
+   *[other] プール外の { $name } の使用
+}
+bring-use-server = { $write ->
+    [yes] サーバー自体のフォルダー { $name } の読み取りと変更
+    [no] サーバー自体のフォルダー { $name } の読み取り
+   *[other] サーバー自体のフォルダー { $name } の使用
+}
+bring-use-port = ポート { $name } でネットワークに応答
+bring-use-address = ネットワーク上の専用アドレス { $name }
+bring-use-network = サーバーのネットワークを直接使用
+bring-use-vpn = VPN アプリ { $name } を経由
+bring-use-device = デバイス { $name } の使用
+bring-use-right = サーバー上の追加の権限: { $name }
+bring-use-user = アカウント番号 { $name } として動作
+bring-use-group = グループ番号 { $name } として動作
+bring-use-image = プログラム { $name } の実行
+bring-use-command = { $name } で起動
+bring-use-variables = 独自の設定：{ $name }
+bring-use-everything = このサーバーであらゆる操作
+bring-use-root = サーバーの管理者として動作
+bring-use-programs = サーバーのほかのプログラムの参照
+bring-use-full = 「アプリ」でもう一度フルアクセスを許可するまで停止したままです。
+bring-use-internet = このサーバー経由のインターネット
+bring-use-home = ネットワークに直接接続
+bring-app-off = 「アプリ」で許可するまで停止
+bring-app-install = データは戻りました。使うにはストアからインストールしてください
+bring-same-name = 長い名前を縮めると { $name } になり、別のフォルダーが使っています
+bring-done-kept = { $count } 件は元に戻していません
+bring-done-kept-help = { $names }: すでにここにあったものを残しました。バックアップにはコピーが残っています。ほかはすべて戻り、新しいバックアップが再開します。
+bring-settings = アカウントと設定は含まれません。バックアップにある場合は settings.enzimos-backup というファイルに入っています。「{ $action }」で取り出し、サーバーのセットアップ時に選んでください。

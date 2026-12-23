@@ -37,7 +37,7 @@ fn run_all(commands: &[Vec<String>]) -> Result<()> {
 fn passes(e: &str) -> bool {
     matches!(
         e,
-        NO_DISK | NO_POOL | UNREACHABLE | LOCKED | IN_USE | "Cancelled"
+        NO_DISK | NO_POOL | NOT_HERE | UNREACHABLE | LOCKED | IN_USE | "Cancelled"
     )
 }
 
@@ -62,7 +62,7 @@ fn stream(
             return Err(NO_FILE);
         }
         if checked <= at {
-            let space = fs::fstatvfs(pool).map_err(|_| NO_POOL)?;
+            let space = fs::fstatvfs(pool).map_err(|_| NOT_HERE)?;
             bring::room(job, &space, SPARE)?;
             checked = at + (64 << 20);
         }
@@ -228,10 +228,10 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
     {
         return Err(INVALID);
     }
-    vms.storage.require_unlocked(home).map_err(|_| NO_POOL)?;
-    let kind = vms.pool_kind(home).map_err(|_| NO_POOL)?;
+    vms.storage.require_unlocked(home).map_err(|_| NOT_HERE)?;
+    let kind = vms.pool_kind(home).map_err(|_| NOT_HERE)?;
     if !vms.pool_mounted(home) {
-        return Err(NO_POOL);
+        return Err(NOT_HERE);
     }
     vms.require_kvm().map_err(|_| NO_KVM)?;
     job.homes.lock().unwrap().push(home.into());

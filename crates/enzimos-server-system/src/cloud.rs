@@ -47,6 +47,7 @@ const NOT_ALLOWED: &str =
 const NO_REPOSITORY: &str = "There is no backup repository at this address.";
 const LOCKED: &str = "Another backup is using this repository. Try again later.";
 const IN_USE: &str = "Another computer is using this backup place. Try again later.";
+const NOT_HERE: &str = "Its pool is not here, or it is locked.";
 const UNREADABLE: &str = "Some files could not be read, so the backup is not complete.";
 const UNAVAILABLE: &str = "A selected location is unavailable or no longer mounted.";
 const NO_DISK: &str = "The backup disk is not connected, or it is shared or read-only. Connect it under Disks. Nothing was saved.";
@@ -336,7 +337,7 @@ impl Job {
         let result = self.result.lock().unwrap();
         let mut status = json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),"missing":self.missing.load(Relaxed),
             "bytesAdded":*self.added.lock().unwrap(),"repositoryBytes":*self.repository_bytes.lock().unwrap(),"phase":*self.phase.lock().unwrap(),"stopped":*self.stopped.lock().unwrap(),"done":result.is_some(),
-            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"away":matches!(&*result,Some(Err(NO_DISK|NO_POOL|UNREACHABLE|LOCKED|IN_USE|crate::apps::back::NO_DOCKER))),"gaveWay":matches!(&*result,Some(Err(GAVE_WAY))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
+            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"away":matches!(&*result,Some(Err(NO_DISK|NO_POOL|NOT_HERE|UNREACHABLE|LOCKED|IN_USE|crate::apps::back::NO_DOCKER))),"gaveWay":matches!(&*result,Some(Err(GAVE_WAY))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
         if let Some(tok) = self.refreshed_token.lock().unwrap().as_ref() {
             status["refreshedToken"] = json!(tok);
         }

@@ -4735,8 +4735,8 @@ backups-app-removed = Removed app
 backups-apps-left-out = Not in this backup: { $names }
 backups-folders-unshared = Not shared yet, so not in this backup: { $names }. Share a folder first to back it up.
 backups-off-site = Off-site
-backups-restore-from = Restore from
-backups-restore-point = Recovery point
+backups-restore-from = Backup place
+backups-restore-point = Backup from
 backups-private-folder = Private folder on { $pool }
 backups-shared-folder = { $folder } · Shared
 backups-shared-warning = People with Edit on this share can delete these backups.
@@ -5102,8 +5102,8 @@ backups-vault-off = App backup schedule turned off.
 backups-vault-started = Backup of { $name } started.
 backups-vault-none = No apps can be backed up yet.
 backups-servers-title = Copies on other servers
-backups-restore-title = Restore files or apps
-backups-restore-title-day = Restore from { $day }
+backups-restore-title = Bring back files or apps
+backups-restore-title-day = Bring back from { $day }
 backups-restore-source = Where to restore from
 backups-restoring = Restoring…
 backups-restore-no-snaps = No shared folder has snapshots yet.
@@ -5148,3 +5148,113 @@ backups-fix-hint = The storage refuses the saved key. Type a new one.
 backups-fix-save = Save and back up
 settings-backups-hint = Where the backups are and what they hold
 backups-sentence = { $text }.
+bring-whole = Bring back everything, or whole folders, apps and virtual machines
+bring-whole-help = With their people, rights and settings.
+bring-what = What should come back?
+bring-where = Where should your files go?
+bring-there = { $count ->
+    [one] One thing is here already
+   *[other] { $count } things are here already
+}
+bring-start = Ready to bring back
+bring-from = From
+bring-amount = To bring back
+bring-pool-gone = Not found, or locked
+bring-reading = Reading what the backup holds. This can take a minute.
+bring-night = Backup from
+bring-unable = These can’t come back from this backup by themselves: { $names }.
+bring-pool-held = { $pool } held { $names }.
+bring-pool-again = Make { $pool } again
+bring-pool-again-help = On empty disks, with the same name. Then come back here.
+bring-pool-other = Put it on { $pool }
+bring-pool-free = { $free } free.
+bring-pool-later = Not now
+bring-pool-later-help = It stays in the backup. Everything else comes back.
+bring-there-help = Also on this server: { $names }.
+bring-keep = Keep what is here
+bring-keep-help = Those are not brought back.
+bring-beside = Put the backup beside it
+bring-beside-help = As { $names }.
+bring-nothing-replaced = Nothing that is here is replaced.
+bring-apps-stay = These apps are here already and stay as they are: { $names }. Under Apps you can take one back to an earlier copy.
+bring-start-help = It runs in the background and goes on after a restart. New backups to this place wait until everything is back. Virtual machines stay off until you start them.
+bring-nothing = Everything you chose is here already. Go back to choose something else.
+bring-back = Bring back
+bring-running = Your things are coming back
+bring-running-count = { $back } of { $total } are back.
+bring-left-hours = About { $count } hours left.
+bring-left-minutes = About { $count } min left.
+bring-running-help = You can use what is back already. New backups wait until everything is back, since { $since }.
+bring-stuck = { $count ->
+    [one] One thing is not back yet
+   *[other] { $count } things are not back yet
+}
+bring-stuck-help = New backups wait until this is settled, since { $since }.
+bring-done = Everything is back
+bring-done-help = New backups run again as planned.
+bring-progress = { $done } of { $total }
+bring-older = From { $date }, the last whole copy
+bring-missing = { $pool } needs { $size } more
+bring-bad = { $count ->
+    [one] 1 file was damaged in the backup
+   *[other] { $count } files were damaged in the backup
+}
+bring-vm-off = Switched off until you start it
+bring-vm-without = Without the disks and devices that were given to it
+bring-files = Show files
+bring-another-pool = Another pool
+bring-item-back = Back
+bring-item-kept = Kept what was here
+bring-item-left = Not back
+bring-list-from = From { $place }, { $date }
+bring-end = Finish without the rest
+bring-end-title = Finish without the rest?
+bring-end-help = Not back yet: { $names }. They stay in the backup, and new backups run again. What is back already stays, and a copy that runs is stopped.
+bring-end-confirm = Finish
+bring-move-title = Where should { $name } go?
+bring-bad-title = These files didn’t come back
+bring-bad-help = They are damaged in the backup. An earlier night may still have them whole.
+bring-uses = What these apps may use
+bring-uses-help = The backup says this. Allow it only if it looks right to you.
+bring-allow = Allow and bring back
+bring-use-folder = { $write ->
+    [yes] Read and change the shared folder { $name }
+    [no] Read the shared folder { $name }
+   *[other] Use the shared folder { $name }
+}
+bring-use-external = { $write ->
+    [yes] Read and change { $name }, which is outside the pools
+    [no] Read { $name }, which is outside the pools
+   *[other] Use { $name }, which is outside the pools
+}
+bring-use-server = { $write ->
+    [yes] Read and change the server’s own folder { $name }
+    [no] Read the server’s own folder { $name }
+   *[other] Use the server’s own folder { $name }
+}
+bring-use-port = Answer your network on port { $name }
+bring-use-address = Have its own address on your network, { $name }
+bring-use-network = Use the server’s network directly
+bring-use-vpn = Go through the VPN app { $name }
+bring-use-device = Use the device { $name }
+bring-use-right = Extra right on the server: { $name }
+bring-use-user = Act as account number { $name }
+bring-use-group = Act as group number { $name }
+bring-use-image = Run the program { $name }
+bring-use-command = Start with { $name }
+bring-use-variables = Its own settings: { $name }
+bring-use-everything = Do anything on this server
+bring-use-root = Run as the server’s administrator
+bring-use-programs = See the server’s other programs
+bring-use-full = It stays off until you give it full access again under Apps.
+bring-use-internet = Internet through this server
+bring-use-home = Directly on your network
+bring-app-off = Off until you allow it under Apps
+bring-app-install = Its data is back. Install it from the Store to use it
+bring-same-name = Its long name would shorten to { $name }, which another folder has now
+bring-done-kept = { $count ->
+    [one] One thing was not brought back
+   *[other] { $count } things were not brought back
+}
+bring-done-kept-help = { $names }: there was something here already, and it was kept. The backup still has its copy. Everything else is back, and new backups run again.
+bring-settings = Accounts and settings are not part of this. If the backup has them, they are in the file settings.enzimos-backup. Get it with “{ $action }” and choose it when you set up a server.

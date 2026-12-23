@@ -4675,8 +4675,8 @@ backups-app-removed = हटाया गया ऐप
 backups-apps-left-out = इस बैकअप में नहीं है: { $names }
 backups-folders-unshared = अभी साझा नहीं किए गए, इसलिए इस बैकअप में नहीं हैं: { $names }। बैकअप लेने के लिए पहले फ़ोल्डर साझा करें।
 backups-off-site = बाहरी बैकअप
-backups-restore-from = यहाँ से पुनर्स्थापित करें
-backups-restore-point = रिकवरी पॉइंट
+backups-restore-from = बैकअप की जगह
+backups-restore-point = बैकअप का समय
 backups-private-folder = { $pool } पर निजी फ़ोल्डर
 backups-shared-folder = { $folder } · साझा
 backups-shared-warning = इस शेयर पर संपादन की अनुमति वाले लोग ये बैकअप हटा सकते हैं।
@@ -5096,3 +5096,110 @@ smart-held-folders = Read-only until the disk is replaced, so that a power cut c
 smart-left-out = Disks left out won’t rejoin when plugged back in. Some folders may be unavailable. This won’t rebuild files.
 smart-left-out-live = The disk you leave out is never used again as it is. If it comes back, you can erase it and add it back. Folders that need it stay read-only until a replacement holds their files again.
 smart-old-disk = This pool’s old disk. Its files no longer match. Choosing it erases it.
+bring-whole = सब कुछ, या पूरे फ़ोल्डर, ऐप और वर्चुअल मशीनें वापस लाएँ
+bring-whole-help = उनके लोगों, अधिकारों और सेटिंग के साथ।
+bring-what = क्या वापस लाना है?
+bring-where = आपकी फ़ाइलें कहाँ जाएँ?
+bring-there = { $count ->
+    [one] एक चीज़ पहले से यहाँ है
+   *[other] { $count } चीज़ें पहले से यहाँ हैं
+}
+bring-start = वापस लाने के लिए तैयार
+bring-from = कब का
+bring-amount = वापस आएगा
+bring-pool-gone = नहीं मिला, या लॉक है
+bring-reading = बैकअप में क्या है, यह पढ़ा जा रहा है। इसमें एक मिनट लग सकता है।
+bring-night = बैकअप का समय
+bring-unable = ये इस बैकअप से अपने आप वापस नहीं आ सकते: { $names }।
+bring-pool-held = { $pool } में था: { $names }।
+bring-pool-again = { $pool } फिर से बनाएँ
+bring-pool-again-help = खाली डिस्क पर, उसी नाम से। फिर यहाँ लौटें।
+bring-pool-other = { $pool } पर रखें
+bring-pool-free = { $free } खाली।
+bring-pool-later = अभी नहीं
+bring-pool-later-help = यह बैकअप में रहता है। बाकी सब वापस आता है।
+bring-there-help = इस सर्वर पर भी है: { $names }।
+bring-keep = जो यहाँ है उसे रखें
+bring-keep-help = उन्हें वापस नहीं लाया जाता।
+bring-beside = बैकअप को उसके पास रखें
+bring-beside-help = { $names } नाम से।
+bring-nothing-replaced = यहाँ मौजूद कुछ भी बदला नहीं जाता।
+bring-apps-stay = ये ऐप पहले से यहाँ हैं और जैसे हैं वैसे ही रहते हैं: { $names }। ऐप पेज पर किसी को पुरानी कॉपी पर लौटा सकते हैं।
+bring-start-help = यह बैकग्राउंड में चलता है और रीस्टार्ट के बाद भी जारी रहता है। सब कुछ वापस आने तक इस जगह के नए बैकअप रुके रहते हैं। वर्चुअल मशीनें तब तक बंद रहती हैं जब तक आप उन्हें चालू न करें।
+bring-nothing = आपने जो चुना है वह सब पहले से यहाँ है। कुछ और चुनने के लिए वापस जाएँ।
+bring-back = वापस लाएँ
+bring-running = आपकी चीज़ें वापस आ रही हैं
+bring-running-count = { $total } में से { $back } वापस आ चुके हैं।
+bring-left-hours = लगभग { $count } घंटे बाकी।
+bring-left-minutes = लगभग { $count } मिनट बाकी।
+bring-running-help = जो वापस आ चुका है उसे अभी इस्तेमाल कर सकते हैं। सब कुछ वापस आने तक नए बैकअप रुके हैं, { $since } से।
+bring-stuck = { $count ->
+    [one] एक चीज़ अभी वापस नहीं आई
+   *[other] { $count } चीज़ें अभी वापस नहीं आईं
+}
+bring-stuck-help = इसका हल होने तक नए बैकअप रुके हैं, { $since } से।
+bring-done = सब कुछ वापस आ गया
+bring-done-help = नए बैकअप फिर योजना के अनुसार चलेंगे।
+bring-progress = { $total } में से { $done }
+bring-older = { $date } की, आख़िरी पूरी कॉपी
+bring-missing = { $pool } में { $size } और चाहिए
+bring-bad = बैकअप में { $count } फ़ाइलें ख़राब थीं
+bring-vm-off = जब तक आप चालू न करें, बंद
+bring-vm-without = इसे दी गई डिस्क और डिवाइस के बिना
+bring-files = फ़ाइलें दिखाएँ
+bring-another-pool = दूसरा पूल
+bring-item-back = वापस
+bring-item-kept = जो यहाँ था वही रखा
+bring-item-left = वापस नहीं आया
+bring-list-from = { $place } से, { $date }
+bring-end = बाकी के बिना पूरा करें
+bring-end-title = बाकी के बिना पूरा करें?
+bring-end-help = अभी वापस नहीं आए: { $names }। ये बैकअप में रहते हैं, और नए बैकअप फिर चलेंगे। जो वापस आ चुका है वह रहेगा, और चल रही कॉपी रोक दी जाएगी।
+bring-end-confirm = पूरा करें
+bring-move-title = { $name } कहाँ जाए?
+bring-bad-title = ये फ़ाइलें वापस नहीं आईं
+bring-bad-help = ये बैकअप में ख़राब हैं। हो सकता है किसी पिछली रात के बैकअप में ये सही हों।
+bring-uses = ये ऐप क्या इस्तेमाल कर सकते हैं
+bring-uses-help = बैकअप में यही लिखा है। सही लगे तभी अनुमति दें।
+bring-allow = अनुमति दें और वापस लाएँ
+bring-use-folder = { $write ->
+    [yes] साझा फ़ोल्डर { $name } पढ़ना और बदलना
+    [no] साझा फ़ोल्डर { $name } पढ़ना
+   *[other] साझा फ़ोल्डर { $name } इस्तेमाल करना
+}
+bring-use-external = { $write ->
+    [yes] पूल के बाहर { $name } पढ़ना और बदलना
+    [no] पूल के बाहर { $name } पढ़ना
+   *[other] पूल के बाहर { $name } इस्तेमाल करना
+}
+bring-use-server = { $write ->
+    [yes] सर्वर का अपना फ़ोल्डर { $name } पढ़ना और बदलना
+    [no] सर्वर का अपना फ़ोल्डर { $name } पढ़ना
+   *[other] सर्वर का अपना फ़ोल्डर { $name } इस्तेमाल करना
+}
+bring-use-port = पोर्ट { $name } पर आपके नेटवर्क को जवाब देना
+bring-use-address = आपके नेटवर्क पर अपना पता, { $name }
+bring-use-network = सर्वर का नेटवर्क सीधे इस्तेमाल करना
+bring-use-vpn = VPN ऐप { $name } से होकर जाना
+bring-use-device = डिवाइस { $name } इस्तेमाल करना
+bring-use-right = सर्वर पर अतिरिक्त अधिकार: { $name }
+bring-use-user = खाता नंबर { $name } के रूप में चलना
+bring-use-group = समूह नंबर { $name } के रूप में चलना
+bring-use-image = प्रोग्राम { $name } चलाना
+bring-use-command = { $name } से शुरू होना
+bring-use-variables = इसकी अपनी सेटिंग: { $name }
+bring-use-everything = इस सर्वर पर कुछ भी करना
+bring-use-root = सर्वर के एडमिनिस्ट्रेटर के रूप में चलना
+bring-use-programs = सर्वर के दूसरे प्रोग्राम देखना
+bring-use-full = जब तक आप ऐप में इसे फिर पूरा ऐक्सेस न दें, यह बंद रहता है।
+bring-use-internet = इस सर्वर से इंटरनेट
+bring-use-home = सीधे आपके नेटवर्क पर
+bring-app-off = ऐप में अनुमति देने तक बंद
+bring-app-install = इसका डेटा वापस है। इस्तेमाल के लिए स्टोर से इंस्टॉल करें
+bring-same-name = लंबा नाम छोटा होकर { $name } बनता, जो अब दूसरे फ़ोल्डर का है
+bring-done-kept = { $count ->
+    [one] एक चीज़ वापस नहीं लाई गई
+   *[other] { $count } चीज़ें वापस नहीं लाई गईं
+}
+bring-done-kept-help = { $names }: यहाँ पहले से कुछ था और वही रखा गया। बैकअप में इसकी कॉपी अब भी है। बाकी सब वापस आ गया है और नए बैकअप फिर चलेंगे।
+bring-settings = खाते और सेटिंग इसमें शामिल नहीं हैं। अगर बैकअप में हैं, तो वे settings.enzimos-backup फ़ाइल में हैं। “{ $action }” से फ़ाइल लें और सर्वर सेट अप करते समय उसे चुनें।

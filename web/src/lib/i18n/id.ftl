@@ -4672,8 +4672,8 @@ backups-app-removed = Aplikasi yang dihapus
 backups-apps-left-out = Tidak ada di cadangan ini: { $names }
 backups-folders-unshared = Belum dibagikan, jadi tidak ada di cadangan ini: { $names }. Bagikan folder dulu untuk mencadangkannya.
 backups-off-site = Cadangan luar
-backups-restore-from = Pulihkan dari
-backups-restore-point = Titik pemulihan
+backups-restore-from = Tempat cadangan
+backups-restore-point = Cadangan dari
 backups-private-folder = Folder pribadi di { $pool }
 backups-shared-folder = { $folder } · Dibagikan
 backups-shared-warning = Orang dengan izin Edit pada berbagi ini dapat menghapus cadangan ini.
@@ -5024,8 +5024,8 @@ backups-vault-off = Jadwal pencadangan aplikasi dimatikan.
 backups-vault-started = Pencadangan { $name } dimulai.
 backups-vault-none = Belum ada aplikasi yang dapat dicadangkan.
 backups-servers-title = Salinan di server lain
-backups-restore-title = Pulihkan file atau aplikasi
-backups-restore-title-day = Pulihkan dari { $day }
+backups-restore-title = Kembalikan file atau aplikasi
+backups-restore-title-day = Kembalikan dari { $day }
 backups-restore-source = Pulihkan dari mana
 backups-restoring = Memulihkan…
 backups-restore-no-snaps = Belum ada folder bersama yang memiliki snapshot.
@@ -5086,3 +5086,101 @@ smart-held-folders = Read-only until the disk is replaced, so that a power cut c
 smart-left-out = Disks left out won’t rejoin when plugged back in. Some folders may be unavailable. This won’t rebuild files.
 smart-left-out-live = The disk you leave out is never used again as it is. If it comes back, you can erase it and add it back. Folders that need it stay read-only until a replacement holds their files again.
 smart-old-disk = This pool’s old disk. Its files no longer match. Choosing it erases it.
+bring-whole = Kembalikan semuanya, atau seluruh folder, aplikasi, dan mesin virtual
+bring-whole-help = Beserta orang, hak akses, dan pengaturannya.
+bring-what = Apa yang ingin dikembalikan?
+bring-where = Ke mana file Anda harus disimpan?
+bring-there = { $count } hal sudah ada di sini
+bring-start = Siap dikembalikan
+bring-from = Dari
+bring-amount = Akan dikembalikan
+bring-pool-gone = Tidak ditemukan, atau terkunci
+bring-reading = Membaca isi cadangan. Ini bisa memakan waktu semenit.
+bring-night = Cadangan dari
+bring-unable = Ini tidak bisa dikembalikan otomatis dari cadangan ini: { $names }.
+bring-pool-held = { $pool } berisi { $names }.
+bring-pool-again = Buat { $pool } lagi
+bring-pool-again-help = Di disk kosong, dengan nama yang sama. Lalu kembali ke sini.
+bring-pool-other = Simpan di { $pool }
+bring-pool-free = { $free } kosong.
+bring-pool-later = Jangan sekarang
+bring-pool-later-help = Tetap ada di cadangan. Yang lainnya dikembalikan.
+bring-there-help = Juga ada di server ini: { $names }.
+bring-keep = Pertahankan yang ada di sini
+bring-keep-help = Yang itu tidak dikembalikan.
+bring-beside = Letakkan cadangan di sebelahnya
+bring-beside-help = Sebagai { $names }.
+bring-nothing-replaced = Tidak ada yang diganti di sini.
+bring-apps-stay = Aplikasi ini sudah ada dan dibiarkan apa adanya: { $names }. Di Aplikasi Anda dapat mengembalikannya ke salinan sebelumnya.
+bring-start-help = Ini berjalan di latar belakang dan berlanjut setelah mulai ulang. Cadangan baru ke tempat ini menunggu sampai semuanya kembali. Mesin virtual tetap mati sampai Anda menyalakannya.
+bring-nothing = Semua yang Anda pilih sudah ada di sini. Kembali untuk memilih yang lain.
+bring-back = Kembalikan
+bring-running = Milik Anda sedang dikembalikan
+bring-running-count = { $back } dari { $total } sudah kembali.
+bring-left-hours = Sekitar { $count } jam lagi.
+bring-left-minutes = Sekitar { $count } menit lagi.
+bring-running-help = Yang sudah kembali bisa langsung dipakai. Cadangan baru menunggu sampai semuanya kembali, sejak { $since }.
+bring-stuck = { $count } hal belum kembali
+bring-stuck-help = Cadangan baru menunggu sampai ini diselesaikan, sejak { $since }.
+bring-done = Semuanya sudah kembali
+bring-done-help = Cadangan baru berjalan lagi sesuai jadwal.
+bring-progress = { $done } dari { $total }
+bring-older = Dari { $date }, salinan utuh terakhir
+bring-missing = { $pool } perlu { $size } lagi
+bring-bad = { $count } file rusak di cadangan
+bring-vm-off = Mati sampai Anda menyalakannya
+bring-vm-without = Tanpa disk dan perangkat yang diberikan kepadanya
+bring-files = Tampilkan file
+bring-another-pool = Pool lain
+bring-item-back = Kembali
+bring-item-kept = Tetap memakai yang ada
+bring-item-left = Belum kembali
+bring-list-from = Dari { $place }, { $date }
+bring-end = Selesai tanpa sisanya
+bring-end-title = Selesai tanpa sisanya?
+bring-end-help = Belum kembali: { $names }. Semuanya tetap ada di cadangan, dan cadangan baru berjalan lagi. Yang sudah kembali tetap ada, dan penyalinan yang sedang berjalan dihentikan.
+bring-end-confirm = Selesai
+bring-move-title = Ke mana { $name } harus disimpan?
+bring-bad-title = File ini tidak kembali
+bring-bad-help = File ini rusak di cadangan. Cadangan malam sebelumnya mungkin masih utuh.
+bring-uses = Yang boleh dipakai aplikasi ini
+bring-uses-help = Ini yang tertulis di cadangan. Izinkan hanya jika menurut Anda benar.
+bring-allow = Izinkan dan kembalikan
+bring-use-folder = { $write ->
+    [yes] Membaca dan mengubah folder bersama { $name }
+    [no] Membaca folder bersama { $name }
+   *[other] Memakai folder bersama { $name }
+}
+bring-use-external = { $write ->
+    [yes] Membaca dan mengubah { $name } di luar pool
+    [no] Membaca { $name } di luar pool
+   *[other] Memakai { $name } di luar pool
+}
+bring-use-server = { $write ->
+    [yes] Membaca dan mengubah folder server { $name }
+    [no] Membaca folder server { $name }
+   *[other] Memakai folder server { $name }
+}
+bring-use-port = Melayani jaringan Anda di port { $name }
+bring-use-address = Punya alamat sendiri di jaringan Anda, { $name }
+bring-use-network = Memakai jaringan server secara langsung
+bring-use-vpn = Lewat aplikasi VPN { $name }
+bring-use-device = Memakai perangkat { $name }
+bring-use-right = Hak tambahan di server: { $name }
+bring-use-user = Berjalan sebagai akun nomor { $name }
+bring-use-group = Berjalan sebagai grup nomor { $name }
+bring-use-image = Menjalankan program { $name }
+bring-use-command = Dimulai dengan { $name }
+bring-use-variables = Setelannya sendiri: { $name }
+bring-use-everything = Melakukan apa saja di server ini
+bring-use-root = Berjalan sebagai administrator server
+bring-use-programs = Melihat program lain di server
+bring-use-full = Tetap mati sampai Anda memberinya akses penuh lagi di Aplikasi.
+bring-use-internet = Internet lewat server ini
+bring-use-home = Langsung di jaringan Anda
+bring-app-off = Mati sampai Anda mengizinkannya di Aplikasi
+bring-app-install = Datanya sudah kembali. Pasang dari Store untuk memakainya
+bring-same-name = Nama panjangnya akan disingkat menjadi { $name }, yang kini dipakai folder lain
+bring-done-kept = { $count } hal tidak dikembalikan
+bring-done-kept-help = { $names }: sudah ada sesuatu di sini, dan itu dipertahankan. Salinannya masih ada di cadangan. Yang lainnya sudah kembali, dan cadangan baru berjalan lagi.
+bring-settings = Akun dan pengaturan tidak termasuk di sini. Jika ada di cadangan, semuanya ada di file settings.enzimos-backup. Ambil lewat “{ $action }” lalu pilih saat menyiapkan server.

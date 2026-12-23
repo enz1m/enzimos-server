@@ -33,6 +33,8 @@ struct Item {
     /// What the app may use, as somebody saw and allowed it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     agreed: String,
+    #[serde(default)]
+    bytes: Option<u64>,
     state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -55,6 +57,9 @@ pub(super) struct Bring {
     ended: Option<i64>,
     #[serde(default)]
     reminded: bool,
+    /// It ends without the rest, as soon as the copy that runs has stopped.
+    #[serde(default)]
+    ending: bool,
     items: Vec<Item>,
 }
 
@@ -128,6 +133,7 @@ impl Bring {
                 name: text("name"),
                 snapshot: text("snapshot")?,
                 time: found["time"].clone(),
+                bytes: found["bytes"].as_u64(),
                 path: text("path")?,
                 id: w.id,
                 place,
@@ -151,11 +157,15 @@ impl Bring {
             since: now,
             ended: None,
             reminded: false,
+            ending: false,
             items,
         })
     }
     pub(super) fn running(&self) -> bool {
         self.ended.is_none()
+    }
+    pub(super) fn open(&self) -> bool {
+        self.running() && !self.ending
     }
     /// The next one to bring back, as the request for it.
     fn next(&self, now: i64) -> Option<Value> {
@@ -221,7 +231,7 @@ impl Bring {
         left.map(|i| litter_of(&self.run, i))
     }
     pub(super) fn view(&self) -> Value {
-        json!({"since":self.since,"ended":self.ended,"items":self.items})
+        json!({"since":self.since,"ended":self.ended,"ending":self.ending,"items":self.items})
     }
 }
 
@@ -238,7 +248,23 @@ impl Record {
             if bring.ended.is_some() {
                 self.litter.extend(bring.left());
             }
+            if bring.ending {
+                self.end_bring();
+            }
         }
+    }
+    /// Ends the list. Returns whether a copy has to stop first.
+    pub(super) fn end_bring(&mut self) -> Option<bool> {
+        let bring = self.bring.as_mut()?;
+        if self.now_back.is_some() {
+            (bring.ending, self.cancelled) = (true, true);
+            return Some(true);
+        }
+        if bring.running() {
+            self.litter.extend(bring.left());
+        }
+        self.bring = None;
+        Some(false)
     }
     /// The next leftovers to remove, all of one run.
     fn sweep(&mut self, now: i64) -> Option<Value> {
@@ -380,5 +406,14 @@ mod tests {
         assert_eq!(next(&bring, 100).unwrap().1, "tank/x");
         bring.finish("folder:old/x", &json!({"data":{}}), 200);
         assert_eq!((bring.running(), bring.ended), (false, Some(200)));
+
+        // Finishing without the rest stops the copy that runs first.
+        record.bring = Some(Bring::new(&list, &wanted, 10).unwrap());
+        record.now_back = Some("share:Docs".into());
+        assert_eq!(record.end_bring(), Some(true));
+        assert!(record.bringing() && record.cancelled);
+        record.brought(&json!({"error":"Cancelled"}), 20);
+        assert!(record.bring.is_none());
+        assert_eq!(record.litter.len(), 5);
     }
 }

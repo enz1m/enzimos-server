@@ -4713,8 +4713,8 @@ backups-app-removed = Удалённое приложение
 backups-apps-left-out = Не входит в эту копию: { $names }
 backups-folders-unshared = Ещё нет общего доступа, поэтому не входят в эту копию: { $names }. Чтобы сохранить папку, сначала откройте к ней доступ.
 backups-off-site = Внешние копии
-backups-restore-from = Откуда восстановить
-backups-restore-point = Точка восстановления
+backups-restore-from = Место копии
+backups-restore-point = Копия от
 backups-private-folder = Личная папка на { $pool }
 backups-shared-folder = { $folder } · Общая
 backups-shared-warning = Пользователи с правом изменения в этой общей папке могут удалить эти резервные копии.
@@ -5089,8 +5089,8 @@ backups-vault-off = Расписание копирования приложен
 backups-vault-started = Копирование { $name } началось.
 backups-vault-none = Пока нет приложений для копирования.
 backups-servers-title = Копии на других серверах
-backups-restore-title = Восстановить файлы или приложения
-backups-restore-title-day = Восстановить за { $day }
+backups-restore-title = Вернуть файлы или приложения
+backups-restore-title-day = Вернуть за { $day }
 backups-restore-source = Откуда восстановить
 backups-restoring = Восстановление…
 backups-restore-no-snaps = Ни у одной общей папки пока нет снимков.
@@ -5151,3 +5151,121 @@ smart-held-folders = Read-only until the disk is replaced, so that a power cut c
 smart-left-out = Disks left out won’t rejoin when plugged back in. Some folders may be unavailable. This won’t rebuild files.
 smart-left-out-live = The disk you leave out is never used again as it is. If it comes back, you can erase it and add it back. Folders that need it stay read-only until a replacement holds their files again.
 smart-old-disk = This pool’s old disk. Its files no longer match. Choosing it erases it.
+bring-whole = Вернуть всё или целые папки, приложения и виртуальные машины
+bring-whole-help = Вместе с людьми, правами и настройками.
+bring-what = Что вернуть?
+bring-where = Куда поместить файлы?
+bring-there = { $count ->
+    [one] { $count } объект уже здесь
+    [few] { $count } объекта уже здесь
+    [many] { $count } объектов уже здесь
+   *[other] { $count } объекта уже здесь
+}
+bring-start = Всё готово к возвращению
+bring-from = Копия от
+bring-amount = Будет возвращено
+bring-pool-gone = Не найден или заблокирован
+bring-reading = Читаем содержимое копии. Это может занять минуту.
+bring-night = Копия от
+bring-unable = Это нельзя вернуть из этой копии автоматически: { $names }.
+bring-pool-held = На пуле { $pool } были: { $names }.
+bring-pool-again = Создать { $pool } заново
+bring-pool-again-help = На пустых дисках, с тем же именем. Затем вернитесь сюда.
+bring-pool-other = Поместить на { $pool }
+bring-pool-free = Свободно { $free }.
+bring-pool-later = Не сейчас
+bring-pool-later-help = Останется в копии. Всё остальное вернётся.
+bring-there-help = Есть и на этом сервере: { $names }.
+bring-keep = Оставить то, что здесь
+bring-keep-help = Они не возвращаются.
+bring-beside = Поместить копию рядом
+bring-beside-help = Под именем { $names }.
+bring-nothing-replaced = Ничего из того, что здесь есть, не заменяется.
+bring-apps-stay = Эти приложения уже есть и останутся как есть: { $names }. В разделе «Приложения» можно вернуть более раннюю копию.
+bring-start-help = Это идёт в фоне и продолжится после перезапуска. Новые копии в это место подождут, пока всё не вернётся. Виртуальные машины останутся выключенными, пока вы их не запустите.
+bring-nothing = Всё, что вы выбрали, уже здесь. Вернитесь, чтобы выбрать другое.
+bring-back = Вернуть
+bring-running = Ваши данные возвращаются
+bring-running-count = Вернулось { $back } из { $total }.
+bring-left-hours = Осталось около { $count } ч.
+bring-left-minutes = Осталось около { $count } мин.
+bring-running-help = То, что вернулось, уже можно использовать. Новые копии ждут, пока всё не вернётся, с { $since }.
+bring-stuck = { $count ->
+    [one] { $count } объект ещё не вернулся
+    [few] { $count } объекта ещё не вернулись
+    [many] { $count } объектов ещё не вернулись
+   *[other] { $count } объекта ещё не вернулись
+}
+bring-stuck-help = Новые копии ждут, пока это не решится, с { $since }.
+bring-done = Всё вернулось
+bring-done-help = Новые копии снова создаются по плану.
+bring-progress = { $done } из { $total }
+bring-older = От { $date }, последняя целая копия
+bring-missing = На { $pool } нужно ещё { $size }
+bring-bad = { $count ->
+    [one] { $count } файл в копии был повреждён
+    [few] { $count } файла в копии были повреждены
+    [many] { $count } файлов в копии были повреждены
+   *[other] { $count } файла в копии были повреждены
+}
+bring-vm-off = Выключена, пока вы её не запустите
+bring-vm-without = Без переданных ей дисков и устройств
+bring-files = Показать файлы
+bring-another-pool = Другой пул
+bring-item-back = Вернулось
+bring-item-kept = Оставлено прежнее
+bring-item-left = Не вернулось
+bring-list-from = Из { $place }, { $date }
+bring-end = Закончить без остального
+bring-end-title = Закончить без остального?
+bring-end-help = Ещё не вернулось: { $names }. Это останется в копии, а новые копии снова будут создаваться. То, что уже вернулось, останется, а идущее копирование остановится.
+bring-end-confirm = Закончить
+bring-move-title = Куда поместить { $name }?
+bring-bad-title = Эти файлы не вернулись
+bring-bad-help = Они повреждены в копии. В более ранней копии они могут быть целы.
+bring-uses = Что могут использовать эти приложения
+bring-uses-help = Так записано в копии. Разрешайте, только если всё верно.
+bring-allow = Разрешить и вернуть
+bring-use-folder = { $write ->
+    [yes] Читать и изменять общую папку { $name }
+    [no] Читать общую папку { $name }
+   *[other] Использовать общую папку { $name }
+}
+bring-use-external = { $write ->
+    [yes] Читать и изменять { $name } вне пулов
+    [no] Читать { $name } вне пулов
+   *[other] Использовать { $name } вне пулов
+}
+bring-use-server = { $write ->
+    [yes] Читать и изменять папку самого сервера { $name }
+    [no] Читать папку самого сервера { $name }
+   *[other] Использовать папку самого сервера { $name }
+}
+bring-use-port = Отвечать в вашей сети на порту { $name }
+bring-use-address = Свой адрес в вашей сети, { $name }
+bring-use-network = Напрямую использовать сеть сервера
+bring-use-vpn = Выходить через VPN-приложение { $name }
+bring-use-device = Использовать устройство { $name }
+bring-use-right = Дополнительное право на сервере: { $name }
+bring-use-user = Действовать как учётная запись № { $name }
+bring-use-group = Действовать как группа № { $name }
+bring-use-image = Запускать программу { $name }
+bring-use-command = Запускаться командой { $name }
+bring-use-variables = Собственные настройки: { $name }
+bring-use-everything = Делать на этом сервере что угодно
+bring-use-root = Работать от имени администратора сервера
+bring-use-programs = Видеть другие программы сервера
+bring-use-full = Останется выключенным, пока вы снова не дадите полный доступ в разделе «Приложения».
+bring-use-internet = Интернет через этот сервер
+bring-use-home = Напрямую в вашей сети
+bring-app-off = Выключено, пока вы не разрешите в «Приложениях»
+bring-app-install = Данные вернулись. Чтобы пользоваться, установите из магазина
+bring-same-name = Длинное имя сократилось бы до { $name }, а так уже называется другая папка
+bring-done-kept = { $count ->
+    [one] { $count } объект не возвращён
+    [few] { $count } объекта не возвращены
+    [many] { $count } объектов не возвращены
+   *[other] { $count } объекта не возвращены
+}
+bring-done-kept-help = { $names }: здесь уже что-то было, и это оставлено. В резервной копии всё сохранилось. Остальное вернулось, новые копии снова создаются.
+bring-settings = Учётные записи и настройки сюда не входят. Если они есть в копии, то лежат в файле settings.enzimos-backup. Получите его через «{ $action }» и выберите при настройке сервера.

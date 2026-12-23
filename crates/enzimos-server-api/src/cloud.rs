@@ -1148,7 +1148,16 @@ async fn handle(
         audit(&state, name, "cloud-key", client, "ok").await;
         return Ok(reply(json!({"key":r.key,"others":others})));
     }
-    if r.any_busy() && action != "cancel" {
+    let meanwhile = match action {
+        "cancel" | "bring-end" => true,
+        // This only changes the list, unless that one is just being copied.
+        "bring-again" => {
+            let copying = r.target_mut(dest_id)?.now_back.as_deref();
+            args["item"].as_str().is_some_and(|i| copying != Some(i))
+        }
+        _ => false,
+    };
+    if r.any_busy() && !meanwhile {
         return Err(Error::bad_request("busy", "A cloud job is running."));
     }
     let adds = args["addDestination"] == true;
@@ -1263,20 +1272,22 @@ async fn handle(
         }
         "bring-again" => {
             let t = r.target_mut(dest_id)?;
-            let list = t.bring.as_mut().filter(|b| b.running());
+            let list = t.bring.as_mut().filter(|b| b.open());
             list.ok_or_else(invalid)?.again(&args, &mut t.litter)?;
             svc.save(&state.sealer, &r)?;
             "cloud-restore"
         }
         "bring-end" => {
             let t = r.target_mut(dest_id)?;
-            let list = t.bring.take().ok_or_else(invalid)?;
-            if list.running() {
-                t.litter.extend(list.left());
-            }
-            let key = t.notice("waits");
+            let copying = t.end_bring().ok_or_else(invalid)?;
+            let (key, job_id) = (t.notice("waits"), t.job["id"].clone());
             svc.save(&state.sealer, &r)?;
             crate::inbox::clear(&state, key).await?;
+            if copying {
+                let call = cloud_call(json!({"action":"cancel","id":job_id}));
+                // The next look at the job asks for it again.
+                let _ = state.system.call(call).await;
+            }
             "cloud-restore"
         }
         "disconnect" => {

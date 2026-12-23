@@ -9,7 +9,7 @@
   import { targetOptions } from "./targets";
   import { restoreChoices, type Source } from "../settings/cloudRestore";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
-  import { Badge, Button, Dialog, Icon, Question, Segmented, SelectField, TextField, showToast } from "../ui";
+  import { Badge, Button, Dialog, Icon, Question, Row, Segmented, SelectField, TextField, showToast } from "../ui";
   import {
     smartHistory,
     cloudDestinations,
@@ -52,6 +52,7 @@
     replication,
     peers,
     browseInFiles,
+    onwhole,
     onchanged,
     demoCloudEntries,
     demoLocalEntries,
@@ -70,6 +71,8 @@
     replication: ReplicationInventory | null;
     peers: Peer[];
     browseInFiles?: (share: string, snapshot: FileSnapshot) => void;
+    /** Whole folders, apps and virtual machines come back in a list of their own. */
+    onwhole?: () => void;
     onchanged?: () => void;
     /** Optional fixture entries for Demo/screenshot mode. */
     demoCloudEntries?: CloudEntry[];
@@ -817,6 +820,7 @@
       {#if !cloud}
         <p class="empty">{t("backups-restore-no-place")}</p>
       {:else}
+        {#if onwhole}<Row icon="rotate-ccw" title={t("bring-whole")} subtitle={t("bring-whole-help")} onclick={onwhole} />{/if}
         {#if clouds.length > 1}
           <SelectField
             label={t("backups-restore-from")}

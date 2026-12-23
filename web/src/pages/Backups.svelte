@@ -4,6 +4,8 @@
   import { api, files, iconUrl, type FileEntry, type FileSnapshot, type SnapshotWithSize } from "../lib/api/client";
   import type { Peer } from "../lib/api/generated/Peer";
   import type { StorageOverview } from "../lib/api/generated/StorageOverview";
+  import BringList from "../lib/backups/BringList.svelte";
+  import type { Contents } from "../lib/backups/bring";
   import FixPlace from "../lib/backups/FixPlace.svelte";
   import type { ManageKind } from "../lib/backups/ManageDialogs.svelte";
   import {
@@ -48,6 +50,8 @@
     replication: ReplicationInventory;
     peers: Peer[];
     openRestore?: RestoreTarget | null;
+    /** Shows the questions of bringing back whole things. */
+    contents?: Contents;
     demoCloudEntries?: CloudEntry[];
     demoLocalEntries?: FileEntry[];
   };
@@ -100,6 +104,7 @@
   let manageOpen = $state<ManageKind>(null);
   let manageApp = $state("");
   let setupOpen = $state(false), setupLoaded = $state(false);
+  let bringOpen = $state(false), bringLoaded = $state(false);
   let whatOpen = $state(false), whatLoaded = $state(false);
   let cloudManaged = $state("");
   let triedOpen = $state(false), triedPlace = $state("");
@@ -136,6 +141,7 @@
         restoreTarget = demoData.openRestore;
         restoreOpen = true;
       }
+      if (demoData.contents) openBring();
       return;
     }
 
@@ -275,7 +281,7 @@
     if (demoData) return;
     return pollVisible(() => {
       const appBusy = appJob && !appJob.done;
-      if (all.some((p) => p.running || p.trying) || appBusy) void loadAll();
+      if (all.some((p) => p.running || p.trying || (p.dest.bring && !p.dest.bring.ended)) || appBusy) void loadAll();
     }, 3000);
   });
 
@@ -289,6 +295,8 @@
   ]);
   /** The disk or pool that has to come back first. */
   const away = $derived("place" in main && main.place?.gone ? main.place.local : null);
+  /** Things come back from here, and the page is about nothing else. */
+  const bringing = $derived(all.find((p) => p.dest.bring)?.dest);
   const placeTried = $derived(all.find((p) => p.dest.id === triedPlace)?.dest.tried);
   const asleep = $derived(list.filter((i) => i.state === "locked").map((i) => i.name));
   const running = $derived(all.find((p) => p.running) ?? null);
@@ -409,6 +417,10 @@
   function openSetup() {
     setupLoaded = setupOpen = true;
   }
+  function openBring() {
+    restoreOpen = false;
+    bringLoaded = bringOpen = true;
+  }
   function openWhat() {
     whatLoaded = whatOpen = true;
   }
@@ -508,6 +520,9 @@
   {#snippet tile()}<img class="tile" src={iconUrl(i.id.slice(4))} alt="" />{/snippet}
 {/snippet}
 
+{#if bringing}
+  <BringList dest={bringing} places={localPlaces ?? []} {nowSec} demo={!!demoData} onchanged={() => void loadAll()} />
+{:else}
 <PageHeader title={t("backups-title")}>
   {#snippet actions()}
     {#if !loading && (all.length || appPoints.length || versions.often || smartFolders.length)}
@@ -631,6 +646,24 @@
   </Section>
 {/if}
 
+{/if}
+
+{#if bringLoaded}
+  {#await import("../lib/backups/BringDialog.svelte") then { default: BringDialog }}
+    <BringDialog
+      bind:open={bringOpen}
+      dests={all.filter((p) => !p.gone).map((p) => p.dest)}
+      sources={cloudSources}
+      places={localPlaces ?? []}
+      demo={demoData?.contents}
+      onopenpools={onopenstorage && (() => onopenstorage("pools"))}
+      onstarted={() => void loadAll()}
+    />
+  {:catch}
+    <LoadError />
+  {/await}
+{/if}
+
 {#if restoreLoaded}
   {#await import("../lib/backups/RestoreDialog.svelte")}
     <p role="status">{t("loading")}</p>
@@ -650,6 +683,7 @@
       {replication}
       {peers}
       browseInFiles={browse}
+      onwhole={all.some((p) => !p.gone) ? openBring : undefined}
       onchanged={() => {
         onchanged();
         void loadAll();

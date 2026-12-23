@@ -2,6 +2,7 @@ import type { SnapshotPolicy } from "../api/generated/SnapshotPolicy";
 import type { StorageOverview } from "../api/generated/StorageOverview";
 import type { Source } from "../settings/cloudRestore";
 import type { Folder } from "../storage/smart";
+import type { Bring } from "./bring";
 
 export type RunResult = "success" | "partial" | "failed" | "cancelled";
 
@@ -85,6 +86,10 @@ export type CloudStatus = {
   uncleaned?: boolean;
   /** When a check of the whole backup found damage. */
   unsound?: number | null;
+  /** Parts of a server that come back from this place. Backups to it wait. */
+  bring?: Bring | null;
+  /** The part that comes back now. */
+  bringing?: string | null;
   /** Is tried as soon as nothing else runs. */
   trying?: boolean;
   /** Every destination, on the reply for one of them. */

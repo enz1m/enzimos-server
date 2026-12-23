@@ -4672,8 +4672,8 @@ backups-app-removed = 已移除的应用
 backups-apps-left-out = 不在此备份中：{ $names }
 backups-folders-unshared = 尚未共享，因此不在此备份中：{ $names }。要备份文件夹，请先共享它。
 backups-off-site = 异地备份
-backups-restore-from = 恢复来源
-backups-restore-point = 恢复点
+backups-restore-from = 备份位置
+backups-restore-point = 备份时间
 backups-private-folder = { $pool } 上的私有文件夹
 backups-shared-folder = { $folder } · 已共享
 backups-shared-warning = 对此共享拥有编辑权限的用户可以删除这些备份。
@@ -5086,3 +5086,101 @@ smart-held-folders = Read-only until the disk is replaced, so that a power cut c
 smart-left-out = Disks left out won’t rejoin when plugged back in. Some folders may be unavailable. This won’t rebuild files.
 smart-left-out-live = The disk you leave out is never used again as it is. If it comes back, you can erase it and add it back. Folders that need it stay read-only until a replacement holds their files again.
 smart-old-disk = This pool’s old disk. Its files no longer match. Choosing it erases it.
+bring-whole = 恢复全部内容，或整个文件夹、应用和虚拟机
+bring-whole-help = 连同其用户、权限和设置。
+bring-what = 要恢复哪些内容？
+bring-where = 文件要放在哪里？
+bring-there = { $count } 项内容已在此处
+bring-start = 准备恢复
+bring-from = 备份时间
+bring-amount = 恢复大小
+bring-pool-gone = 未找到或已锁定
+bring-reading = 正在读取备份内容，可能需要一分钟。
+bring-night = 备份时间
+bring-unable = 以下内容无法从此备份自动恢复：{ $names }。
+bring-pool-held = { $pool } 中曾有：{ $names }。
+bring-pool-again = 重新创建 { $pool }
+bring-pool-again-help = 在空磁盘上使用相同名称创建，然后返回此处。
+bring-pool-other = 放到 { $pool }
+bring-pool-free = 可用 { $free }。
+bring-pool-later = 暂不恢复
+bring-pool-later-help = 它会保留在备份中，其余内容照常恢复。
+bring-there-help = 此服务器上也有：{ $names }。
+bring-keep = 保留现有内容
+bring-keep-help = 这些内容不会恢复。
+bring-beside = 将备份放在旁边
+bring-beside-help = 命名为 { $names }。
+bring-nothing-replaced = 现有内容不会被替换。
+bring-apps-stay = 这些应用已存在，将保持不变：{ $names }。可在“应用”中将其恢复到较早的副本。
+bring-start-help = 恢复在后台进行，重启后会继续。全部恢复之前，此位置的新备份会等待。虚拟机会保持关闭，直到您启动它们。
+bring-nothing = 所选内容均已存在。请返回选择其他内容。
+bring-back = 恢复
+bring-running = 正在恢复您的内容
+bring-running-count = 已恢复 { $back } 项，共 { $total } 项。
+bring-left-hours = 大约还需 { $count } 小时。
+bring-left-minutes = 大约还需 { $count } 分钟。
+bring-running-help = 已恢复的内容现在即可使用。自 { $since } 起，新备份会等到全部恢复后再进行。
+bring-stuck = { $count } 项内容尚未恢复
+bring-stuck-help = 自 { $since } 起，新备份会等到此问题解决后再进行。
+bring-done = 全部内容已恢复
+bring-done-help = 新备份已恢复按计划运行。
+bring-progress = { $done } / { $total }
+bring-older = 来自 { $date } 的最后一份完整副本
+bring-missing = { $pool } 还需要 { $size }
+bring-bad = 备份中有 { $count } 个文件已损坏
+bring-vm-off = 在您启动前保持关闭
+bring-vm-without = 不含分配给它的磁盘和设备
+bring-files = 显示文件
+bring-another-pool = 其他存储池
+bring-item-back = 已恢复
+bring-item-kept = 已保留原有内容
+bring-item-left = 未恢复
+bring-list-from = 来自 { $place }，{ $date }
+bring-end = 不恢复其余内容并结束
+bring-end-title = 不恢复其余内容并结束？
+bring-end-help = 尚未恢复：{ $names }。它们会保留在备份中，新备份将继续运行。已恢复的内容会保留，正在进行的复制会停止。
+bring-end-confirm = 结束
+bring-move-title = { $name } 要放在哪里？
+bring-bad-title = 这些文件未能恢复
+bring-bad-help = 它们在备份中已损坏。更早的备份中可能仍有完好的副本。
+bring-uses = 这些应用可以使用的内容
+bring-uses-help = 这是备份中的记录。确认无误后再允许。
+bring-allow = 允许并恢复
+bring-use-folder = { $write ->
+    [yes] 读取和更改共享文件夹 { $name }
+    [no] 读取共享文件夹 { $name }
+   *[other] 使用共享文件夹 { $name }
+}
+bring-use-external = { $write ->
+    [yes] 读取和更改存储池之外的 { $name }
+    [no] 读取存储池之外的 { $name }
+   *[other] 使用存储池之外的 { $name }
+}
+bring-use-server = { $write ->
+    [yes] 读取和更改服务器自身的文件夹 { $name }
+    [no] 读取服务器自身的文件夹 { $name }
+   *[other] 使用服务器自身的文件夹 { $name }
+}
+bring-use-port = 在端口 { $name } 上响应您的网络
+bring-use-address = 在您的网络中拥有自己的地址 { $name }
+bring-use-network = 直接使用服务器的网络
+bring-use-vpn = 通过 VPN 应用 { $name } 连接
+bring-use-device = 使用设备 { $name }
+bring-use-right = 服务器上的额外权限：{ $name }
+bring-use-user = 以账户编号 { $name } 运行
+bring-use-group = 以组编号 { $name } 运行
+bring-use-image = 运行程序 { $name }
+bring-use-command = 以 { $name } 启动
+bring-use-variables = 自己的设置：{ $name }
+bring-use-everything = 在此服务器上执行任何操作
+bring-use-root = 以服务器管理员身份运行
+bring-use-programs = 查看服务器上的其他程序
+bring-use-full = 在“应用”中再次授予完全访问权限之前，它会保持关闭。
+bring-use-internet = 通过此服务器访问互联网
+bring-use-home = 直接接入您的网络
+bring-app-off = 在“应用”中允许之前保持关闭
+bring-app-install = 数据已恢复。请从商店安装后使用
+bring-same-name = 长名称会缩短为 { $name }，而该名称已被另一个文件夹使用
+bring-done-kept = { $count } 项内容未恢复
+bring-done-kept-help = { $names }：此处已有内容，因此予以保留。备份中仍有其副本。其余内容均已恢复，新备份将继续运行。
+bring-settings = 这里不包含账户和设置。如果备份中有，它们位于文件 settings.enzimos-backup 中。请通过“{ $action }”取回该文件，并在设置服务器时选择它。

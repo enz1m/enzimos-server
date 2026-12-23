@@ -12,7 +12,7 @@
   import { Icon } from "../ui";
   import { sourceName } from "./model";
 
-  let { except = $bindable(), sources, failed = false, stops = true }: { except: string[]; sources: Source[]; failed?: boolean; /** Apps stop for a moment, which only a plan for everything does. */ stops?: boolean } = $props();
+  let { except = $bindable(), sources, failed = false, stops = true, config = true }: { except: string[]; sources: Source[]; failed?: boolean; /** Apps stop for a moment, which only a plan for everything does. */ stops?: boolean; /** The settings and accounts can be ticked too. */ config?: boolean } = $props();
   let unfolded = $state("");
 
   const has = (kinds: string[]) => sources.filter((s) => kinds.includes(s.id.split(":")[0]));
@@ -49,13 +49,13 @@
     </div>
   {/if}
 {/each}
-<div class="what">
+{#if config}<div class="what">
   <label>
     <input type="checkbox" checked={!except.includes("config")} onchange={(e) => toggle(["config"], e.currentTarget.checked)} />
     <Icon name="settings" size={18} />
     <span class="text"><b>{t("backup-setup-settings")}</b><small>{t("backup-setup-settings-help")}</small></span>
   </label>
-</div>
+</div>{/if}
 
 <style>
   .alert { margin: 0; padding: 8px 12px; border-radius: var(--enz-radius-md); background: var(--enz-danger-soft); color: var(--enz-tone-error-fg); font-size: var(--enz-text-footnote); }
