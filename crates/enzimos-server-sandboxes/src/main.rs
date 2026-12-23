@@ -11,7 +11,7 @@ use enzimos_server_sandboxes::command::Refusal;
 use enzimos_server_sandboxes::image::PINNED;
 use enzimos_server_sandboxes::manager::{Manager, clean_up};
 use enzimos_server_sandboxes::network::Reach;
-use enzimos_server_sandboxes::store::{Settings, Store, Wish};
+use enzimos_server_sandboxes::store::{Settings, Span, Store, Wish};
 use enzimos_server_sandboxes::{BUS_NAME, OBJECT_PATH};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -75,7 +75,27 @@ impl Sandboxes {
     }
 
     async fn stop_all(&self) -> Result<(), Error> {
-        self.work(Manager::stop_all).await
+        self.work(|m| m.stop_all(None)).await
+    }
+
+    /// Stops all sandboxes of one agent.
+    async fn stop_owned(&self, owner: String) -> Result<(), Error> {
+        self.work(move |m| m.stop_all(Some(&owner))).await
+    }
+
+    /// Notes that somebody did something with a sandbox, so that it runs on.
+    async fn touch(&self, id: String) -> Result<(), Error> {
+        self.work(move |m| {
+            m.touch(&id);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Takes `idleMinutes` and `keepDays` in JSON.
+    async fn set_span(&self, id: String, span: String) -> Result<(), Error> {
+        let span: Span = read(&span)?;
+        self.work(move |m| m.set_span(&id, span)).await
     }
 
     async fn delete(&self, id: String) -> Result<(), Error> {
@@ -143,6 +163,8 @@ fn watch(manager: &Arc<Manager>) {
     }
     let kept = manager.clone();
     std::thread::spawn(move || kept.follow_images());
+    let aged = manager.clone();
+    std::thread::spawn(move || aged.follow_life());
     let looked_up = manager.clone();
     std::thread::spawn(move || looked_up.follow_public_address());
 }
@@ -157,7 +179,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .build()
         .await?;
     asked_to_end.recv().await;
-    tokio::task::spawn_blocking(move || manager.stop_all())
+    tokio::task::spawn_blocking(move || manager.stop_all(None))
         .await?
         .map_err(|e| e.to_string().into())
 }

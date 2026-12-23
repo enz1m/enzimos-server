@@ -21,6 +21,10 @@ pub struct Settings {
     pub folder: PathBuf,
     pub max_running: usize,
     pub max_existing: usize,
+    pub max_running_per_agent: usize,
+    pub max_existing_per_agent: usize,
+    /// How long a stopped sandbox may be kept before it is deleted.
+    pub max_keep_days: u32,
     /// For all running sandboxes together.
     pub max_memory_mib: u64,
     /// For all running sandboxes together.
@@ -75,9 +79,18 @@ pub(crate) fn plain(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
+/// What sandboxes may still take where they are, in bytes. The last 5% are for
+/// everything else there, and at least 1 GB.
+pub fn spare_storage(settings: &Settings) -> std::io::Result<u64> {
+    let storage = rustix::fs::statvfs(&settings.folder)?;
+    let bytes = |blocks: u64| blocks * storage.f_frsize;
+    let kept = (bytes(storage.f_blocks) / 20).max(GIB);
+    Ok(bytes(storage.f_bavail).saturating_sub(kept))
+}
+
 /// What a new sandbox should be like.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Wish {
     /// Also the machine's own name.
     pub name: String,
@@ -85,6 +98,40 @@ pub struct Wish {
     pub memory_mib: u64,
     pub disk_gib: u64,
     pub reach: Reach,
+    /// The agent it is for. `None` when a person made it, which must be said,
+    /// because the limits for one agent don't apply then.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub owner: Option<String>,
+    #[serde(flatten)]
+    pub span: Span,
+}
+
+/// How long a sandbox runs and stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Span {
+    /// Stopped after this time without use or work.
+    pub idle_minutes: u32,
+    /// Deleted this long after it stopped.
+    pub keep_days: u32,
+}
+
+impl Span {
+    /// # Errors
+    ///
+    /// When it is above a limit.
+    pub fn check(self, settings: &Settings) -> Result<(), Refusal> {
+        within("idle-limit", self.idle_minutes.into(), 5, 480)?;
+        let most = settings.max_keep_days;
+        within("keep-limit", self.keep_days.into(), 0, most.into())
+    }
+}
+
+fn within(what: &'static str, value: u64, least: u64, most: u64) -> Result<(), Refusal> {
+    if (least..=most).contains(&value) {
+        return Ok(());
+    }
+    Err(Refusal(what, format!("{least} to {most}")))
 }
 
 impl Wish {
@@ -104,12 +151,10 @@ impl Wish {
                 "use 1 to 40 small letters, digits and hyphens".into(),
             ));
         }
-        let within = |what: &'static str, value: u64, least: u64, most: u64| {
-            if (least..=most).contains(&value) {
-                return Ok(());
-            }
-            Err(Refusal(what, format!("{least} to {most}")))
-        };
+        if !self.owner.as_deref().is_none_or(plain) {
+            return Err(Refusal("owner-invalid", "not the ID of an agent".into()));
+        }
+        self.span.check(settings)?;
         within(
             "cpus-limit",
             self.cpus.into(),
@@ -141,7 +186,7 @@ pub fn check_reach(reach: Reach, settings: &Settings) -> Result<(), Refusal> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Record {
     pub id: String,
     pub name: String,
@@ -153,7 +198,13 @@ pub struct Record {
     pub image: String,
     /// The machine's own SSH key, to recognise it by.
     pub host_key: String,
+    pub owner: Option<String>,
+    #[serde(flatten)]
+    pub span: Span,
     pub created_at: u64,
+    /// Whether it was ever started.
+    pub started: bool,
+    /// `None` while it runs, and until the clock can be trusted.
     pub stopped_at: Option<u64>,
     /// Its file can't be read, and this stands in for it.
     #[serde(skip)]
@@ -242,7 +293,13 @@ impl Store<'_> {
             reach: Reach::Nothing,
             image: String::new(),
             host_key: String::new(),
+            owner: None,
+            span: Span {
+                idle_minutes: 0,
+                keep_days: 0,
+            },
             created_at: 0,
+            started: true,
             stopped_at: None,
             damaged: true,
         }
@@ -377,7 +434,10 @@ impl Store<'_> {
             reach: wish.reach,
             image,
             host_key: host_key.trim().to_owned(),
+            owner: wish.owner.clone(),
+            span: wish.span,
             created_at: now(),
+            started: false,
             stopped_at: None,
             damaged: false,
         };
@@ -450,6 +510,9 @@ mod tests {
             folder: folder.into(),
             max_running: 4,
             max_existing: 12,
+            max_running_per_agent: 3,
+            max_existing_per_agent: 6,
+            max_keep_days: 14,
             max_memory_mib: 6144,
             max_cpus: 4,
             max_storage_gib: 100,
@@ -466,6 +529,11 @@ mod tests {
             memory_mib: 4096,
             disk_gib: 20,
             reach: Reach::Internet,
+            owner: None,
+            span: Span {
+                idle_minutes: 30,
+                keep_days: 3,
+            },
         };
         assert_eq!(wish.check(&settings), Ok(()));
         let code = |change: fn(&mut Wish)| {

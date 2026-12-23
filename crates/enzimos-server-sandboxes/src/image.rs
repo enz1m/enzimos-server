@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::command::{Refusal, as_nobody};
-use crate::store::{GIB, Settings, plain};
+use crate::store::{Settings, plain, spare_storage};
 
 /// Written by `packaging/sandbox/build`.
 pub const PINNED: &str = "/usr/share/enzimos-server/sandbox-image.json";
@@ -240,8 +240,7 @@ impl Images {
             .recursive(true)
             .mode(0o700)
             .create(&unfinished)?;
-        let free = rustix::fs::statvfs(&unfinished).map_err(std::io::Error::from)?;
-        if free.f_bavail * free.f_frsize < image.bytes() + GIB {
+        if spare_storage(settings)? < image.bytes() {
             return Err(Refusal(
                 "storage-short",
                 "not enough space for the image".into(),

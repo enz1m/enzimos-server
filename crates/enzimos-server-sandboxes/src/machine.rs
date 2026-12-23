@@ -13,6 +13,7 @@ use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, socket
 use serde_json::json;
 
 use crate::command::{Refusal, run};
+use crate::life::Load;
 use crate::link::{self, TAP};
 use crate::network::{Interface, Link, Range};
 use crate::store::{Record, Settings, path};
@@ -63,6 +64,28 @@ pub fn memory_used_mib(id: &str) -> u64 {
                 .find_map(|l| l.strip_prefix("anon ")?.parse().ok())
         })
         .map_or(0, |bytes: u64| bytes >> 20)
+}
+
+/// What the sandbox took since it was started.
+pub fn load(id: &str) -> Load {
+    let read = |file: &str| std::fs::read_to_string(control_group(id).join(file));
+    let cpu = read("cpu.stat").ok().and_then(|s| {
+        s.lines()
+            .find_map(|l| l.strip_prefix("usage_usec ")?.parse().ok())
+    });
+    let io = read("io.stat").unwrap_or_default();
+    Load {
+        cpu: Duration::from_micros(cpu.unwrap_or(0)),
+        io_bytes: io
+            .split_whitespace()
+            .filter_map(|w| {
+                w.strip_prefix("rbytes=")
+                    .or(w.strip_prefix("wbytes="))?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .sum(),
+    }
 }
 
 /// Whether any process of the sandbox is left.
@@ -185,6 +208,7 @@ pub fn start(
     let limits = [
         memory.as_str(),
         "MemorySwapMax=0",
+        "IOAccounting=yes",
         "TasksMax=32",
         "LimitCORE=0",
         "OOMScoreAdjust=900",

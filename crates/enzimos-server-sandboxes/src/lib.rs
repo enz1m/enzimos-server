@@ -4,10 +4,12 @@
 //! machine in a network namespace of its own; [`network`] decides what it may
 //! reach, and [`manager::Manager`] makes, starts, stops and deletes them.
 
+pub mod clock;
 pub mod command;
 pub mod firewall;
 pub mod forwarding;
 pub mod image;
+pub mod life;
 pub mod link;
 pub mod machine;
 pub mod manager;

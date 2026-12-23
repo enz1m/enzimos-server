@@ -77,7 +77,7 @@ package_enzimos-server-system() {
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/target/release/enzimos-server-system" "$pkgdir/usr/lib/enzimos-server/enzimos-server-system"
     install -Dm755 "$srcdir/target/release/enzimos-server-sandboxes" "$pkgdir/usr/lib/enzimos-server/enzimos-server-sandboxes"
-    install -Dm644 packaging/systemd/enzimos-server-sandboxes.service packaging/systemd/enzimos_sandboxes.slice -t "$pkgdir/usr/lib/systemd/system"
+    install -Dm644 packaging/systemd/enzimos-server-sandboxes.{service,timer} packaging/systemd/enzimos_sandboxes.slice -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 packaging/dbus/dev.enzim.ServerSandboxes1.conf -t "$pkgdir/usr/share/dbus-1/system.d"
     install -Dm644 packaging/dbus/dev.enzim.ServerSandboxes1.service -t "$pkgdir/usr/share/dbus-1/system-services"
     install -Dm644 packaging/sandbox/image.json "$pkgdir/usr/share/enzimos-server/sandbox-image.json"

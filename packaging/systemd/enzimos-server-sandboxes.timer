@@ -1,0 +1,10 @@
+[Unit]
+Description=Start the service for sandboxes after a restart of the server
+# Stopped sandboxes are deleted after some days, also when nobody asks for them.
+ConditionPathExists=/var/lib/enzimos-server-sandboxes/settings.json
+
+[Timer]
+OnBootSec=2min
+
+[Install]
+WantedBy=timers.target

@@ -10,14 +10,16 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::clock::{Clock, Trust};
 use crate::command::{Refusal, run};
 use crate::firewall::{self, Firewall};
 use crate::forwarding::Forwarding;
 use crate::image::{self, Images};
+use crate::life::Life;
 use crate::network::{
     INTERFACE_PREFIX, Interface, Link, Policy, PublicAddress, Range, Reach, Sandbox,
 };
-use crate::store::{Record, Settings, Store, Wish, check_reach, now};
+use crate::store::{GIB, Record, Settings, Span, Store, Wish, check_reach, now, spare_storage};
 use crate::surroundings::{Surroundings, Uplink, public_address};
 use crate::{link, machine};
 
@@ -27,6 +29,15 @@ const STOP_TIME: Duration = Duration::from_secs(10);
 /// How often the public address is looked up while a sandbox runs.
 const ADDRESS_AGE: Duration = Duration::from_secs(600);
 const ADDRESS_RETRY: Duration = Duration::from_secs(10);
+const DAY: u64 = 24 * 3600;
+/// One that was never started stays at least this long.
+const UNUSED_TIME: u64 = 3600;
+/// How often the load of the sandboxes is measured.
+const LIFE_CHECK: Duration = Duration::from_secs(30);
+/// A sandbox can fill a disk within seconds.
+const STORAGE_CHECK: Duration = Duration::from_secs(2);
+/// Below this, the server itself is in trouble, and sandboxes give way.
+const LEAST_MEMORY_MIB: u64 = 512;
 const IMAGE_CHECK: Duration = Duration::from_secs(3600);
 const IMAGE_RETRY: Duration = Duration::from_secs(60);
 
@@ -49,6 +60,8 @@ struct Running {
     reach: Reach,
     phase: Phase,
     memory_mib: u64,
+    owner: Option<String>,
+    life: Life,
 }
 
 /// A sandbox as others see it.
@@ -61,6 +74,10 @@ pub struct Shown {
     /// Whether the home's public address is still unknown, so that a sandbox
     /// has no internet yet.
     pub waits_for_internet: bool,
+    /// When it is stopped, if nothing happens until then.
+    pub stops_at: Option<u64>,
+    /// When it is deleted, if it isn't started before.
+    pub deleted_at: Option<u64>,
 }
 
 struct State {
@@ -125,6 +142,15 @@ impl Manager {
                 };
                 Shown {
                     phase: running.map_or(resting, |r| r.phase),
+                    stops_at: running.map(|r| {
+                        let idle = Duration::from_secs(60 * u64::from(record.span.idle_minutes));
+                        let ends = r.life.ends(idle);
+                        now() + ends.saturating_duration_since(Instant::now()).as_secs()
+                    }),
+                    deleted_at: match running {
+                        Some(_) => None,
+                        None => deletion(&record, record.stopped_at.unwrap_or_else(now)),
+                    },
                     waits_for_internet: state.public == PublicAddress::Unknown
                         && running.is_some_and(|r| r.reach > Reach::Nothing),
                     record,
@@ -150,6 +176,12 @@ impl Manager {
             let most = settings.max_existing;
             return Err(Refusal("too-many", format!("at most {most} can exist")));
         }
+        if wish.owner.is_some() {
+            let most = settings.max_existing_per_agent;
+            if existing.iter().filter(|r| r.owner == wish.owner).count() >= most {
+                return Err(Refusal("too-many", format!("at most {most} for one agent")));
+            }
+        }
         let used: u64 = existing.iter().map(|r| r.disk_gib).sum();
         if used + wish.disk_gib > settings.max_storage_gib {
             let left = settings.max_storage_gib.saturating_sub(used);
@@ -165,11 +197,13 @@ impl Manager {
     /// When it is above a limit, or doesn't start; it is stopped then.
     pub fn start(&self, id: &str) -> Result<(), Refusal> {
         let settings = self.settings()?;
-        let record = Store(&settings).read(id)?;
-        check_reach(record.reach, &settings)?;
-        self.images.check(&settings, &record.image)?;
+        let image = Store(&settings).read(id)?.image;
+        self.images.check(&settings, &image)?;
         {
             let mut state = self.state();
+            // It may have been changed meanwhile.
+            let record = Store(&settings).read(id)?;
+            check_reach(record.reach, &settings)?;
             state.admit(&settings, &record)?;
             let started = state.bring_up(&settings, &record);
             self.lookup_due.notify_all();
@@ -214,17 +248,22 @@ impl Manager {
             }
         }
         let settings = self.settings().ok();
-        let mut state = self.state();
-        state.take_down(settings.as_ref(), id)
+        self.state().take_down(settings.as_ref(), id)
     }
 
-    /// Stops all sandboxes, each like [`Self::stop`].
+    /// Stops all sandboxes, or all of one agent, each like [`Self::stop`].
     ///
     /// # Errors
     ///
     /// The first of theirs.
-    pub fn stop_all(&self) -> Result<(), Refusal> {
-        let ids: Vec<String> = self.state().running.keys().cloned().collect();
+    pub fn stop_all(&self, owner: Option<&str>) -> Result<(), Refusal> {
+        let ids: Vec<String> = self
+            .state()
+            .running
+            .iter()
+            .filter(|(_, r)| owner.is_none() || r.owner.as_deref() == owner)
+            .map(|(id, _)| id.clone())
+            .collect();
         std::thread::scope(|s| {
             let stops: Vec<_> = ids.iter().map(|id| s.spawn(|| self.stop(id))).collect();
             stops
@@ -255,6 +294,134 @@ impl Manager {
         }
         self.images_due.notify_all();
         store.delete(id)
+    }
+
+    /// Notes that somebody did something with a running sandbox.
+    pub fn touch(&self, id: &str) {
+        if let Some(r) = self.state().running.get_mut(id) {
+            r.life.touch(Instant::now());
+        }
+    }
+
+    /// Changes how long a sandbox runs and stays.
+    ///
+    /// # Errors
+    ///
+    /// When it is above a limit.
+    pub fn set_span(&self, id: &str, span: Span) -> Result<(), Refusal> {
+        let settings = self.settings()?;
+        span.check(&settings)?;
+        let store = Store(&settings);
+        let _state = self.state();
+        let mut record = store.read(id)?;
+        record.span = span;
+        store.write(&record)
+    }
+
+    /// Stops sandboxes when the storage runs low or nobody uses them, and
+    /// deletes those whose days are over. Never returns.
+    pub fn follow_life(&self) -> ! {
+        let mut clock = Clock::start();
+        let mut measured = Instant::now();
+        loop {
+            std::thread::sleep(STORAGE_CHECK);
+            let settings = self.settings();
+            if let Ok(settings) = &settings {
+                self.keep_storage(settings);
+            }
+            if measured.elapsed() < LIFE_CHECK {
+                continue;
+            }
+            measured = Instant::now();
+            let trust = clock.check();
+            if let Ok(settings) = &settings {
+                self.stop_due(settings);
+                if let Err(e) = self.delete_due(settings, &trust) {
+                    tracing::warn!(%e, "cannot look for sandboxes whose days are over");
+                }
+            }
+        }
+    }
+
+    fn keep_storage(&self, settings: &Settings) {
+        let short = match spare_storage(settings) {
+            Ok(spare) => spare == 0,
+            Err(e) => {
+                tracing::warn!(%e, "cannot tell how full the storage is");
+                false
+            }
+        };
+        if short && !self.state().running.is_empty() {
+            tracing::warn!("stopping all sandboxes, because the storage is almost full");
+            if let Err(e) = self.stop_all(None) {
+                tracing::warn!(%e, "cannot stop a sandbox");
+            }
+        }
+    }
+
+    /// Stops those nobody uses, and the one unused the longest when the server
+    /// is short of memory.
+    fn stop_due(&self, settings: &Settings) {
+        let store = Store(settings);
+        let mut due = BTreeSet::new();
+        {
+            let mut state = self.state();
+            let measured = Instant::now();
+            for (id, r) in &mut state.running {
+                r.life.measured(measured, machine::load(id));
+                let Ok(record) = store.read(id) else {
+                    continue;
+                };
+                let idle = Duration::from_secs(60 * u64::from(record.span.idle_minutes));
+                if r.phase == Phase::Running && r.life.ends(idle) <= measured {
+                    due.insert(id.clone());
+                }
+            }
+            match memory() {
+                Ok(memory) if memory.free < LEAST_MEMORY_MIB => {
+                    let running = state.running.iter();
+                    let longest_unused = running
+                        .filter(|(_, r)| r.phase != Phase::Stopping)
+                        .min_by_key(|(_, r)| r.life.last_used());
+                    due.extend(longest_unused.map(|(id, _)| id.clone()));
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(%e, "cannot tell how much memory is free"),
+            }
+        }
+        for id in due {
+            tracing::info!(id, "stopping a sandbox that is due");
+            if let Err(e) = self.stop(&id) {
+                tracing::warn!(%e, id, "cannot stop a sandbox");
+            }
+        }
+    }
+
+    /// Lets the days of stopped sandboxes count, and deletes those whose days
+    /// are over.
+    fn delete_due(&self, settings: &Settings, trust: &Trust) -> Result<(), Refusal> {
+        let store = Store(settings);
+        let state = self.state();
+        for mut record in store.list()? {
+            if record.damaged || state.running.contains_key(&record.id) {
+                continue;
+            }
+            let mut done = Ok(());
+            if record.stopped_at.is_none() && trust.note {
+                record.stopped_at = Some(now());
+                done = store.write(&record);
+            }
+            let ends = record.stopped_at.and_then(|at| deletion(&record, at));
+            if trust.delete && ends.is_some_and(|at| at <= now()) {
+                tracing::info!(id = record.id, "deleting a sandbox whose days are over");
+                done = store.delete(&record.id);
+                self.images_due.notify_all();
+            }
+            if let Err(e) = done {
+                tracing::warn!(%e, id = record.id, "cannot delete or change a sandbox");
+            }
+        }
+        Ok(())
     }
 
     /// The state of the image new sandboxes start from.
@@ -340,7 +507,7 @@ impl Manager {
             Ok(settings) => settings,
             Err(e) => {
                 tracing::warn!(%e, "ending all sandboxes");
-                state.end_all(None);
+                state.end_all();
                 return;
             }
         };
@@ -398,7 +565,7 @@ impl Manager {
             if !state.running.is_empty() {
                 match self.settings() {
                     Ok(settings) => drop(state.enforce(&settings)),
-                    Err(_) => state.end_all(None),
+                    Err(_) => state.end_all(),
                 }
             }
         }
@@ -418,19 +585,26 @@ impl State {
         if self.running.len() >= most {
             return Err(Refusal("too-many", format!("at most {most} can run")));
         }
+        let most = settings.max_running_per_agent;
+        if record.owner.is_some()
+            && self
+                .running
+                .values()
+                .filter(|r| r.owner == record.owner)
+                .count()
+                >= most
+        {
+            return Err(Refusal(
+                "too-many",
+                format!("at most {most} can run for one agent"),
+            ));
+        }
         let used: u64 = self.running.values().map(|r| r.memory_mib).sum();
         if used + record.memory_mib > settings.max_memory_mib {
             let left = settings.max_memory_mib.saturating_sub(used);
             return Err(Refusal("memory-limit", format!("{left} MB are left")));
         }
-        let memory = std::fs::read_to_string("/proc/meminfo")?;
-        let mib = |what: &str| -> Option<u64> {
-            let line = memory.lines().find_map(|l| l.strip_prefix(what))?;
-            Some(line.trim().strip_suffix(" kB")?.parse::<u64>().ok()? / 1024)
-        };
-        let (Some(total), Some(free)) = (mib("MemTotal:"), mib("MemAvailable:")) else {
-            return Err(Refusal("internal", "free memory is unknown".into()));
-        };
+        let Memory { total, free } = memory()?;
         let still_to_take: u64 = self
             .running
             .iter()
@@ -438,6 +612,12 @@ impl State {
             .sum();
         if free < record.memory_mib + still_to_take + (total / 10).max(1024) {
             return Err(Refusal("memory-short", "not enough free memory".into()));
+        }
+        if spare_storage(settings)? < GIB {
+            return Err(Refusal(
+                "storage-short",
+                "the storage is almost full".into(),
+            ));
         }
         if !std::path::Path::new("/dev/kvm").exists() {
             return Err(Refusal(
@@ -471,8 +651,15 @@ impl State {
                 reach: record.reach,
                 phase: Phase::Starting,
                 memory_mib: record.memory_mib,
+                owner: record.owner.clone(),
+                life: Life::new(Instant::now()),
             },
         );
+        Store(settings).write(&Record {
+            started: true,
+            stopped_at: None,
+            ..record.clone()
+        })?;
         self.load(settings)?;
         link::connect(&interface, link, machine::uid(slot))?;
         self.open()?;
@@ -553,7 +740,7 @@ impl State {
         let done = self.load(settings).and_then(|()| self.open());
         if let Err(e) = &done {
             tracing::error!(%e, "ending all sandboxes, because their rules can't be kept");
-            self.end_all(Some(settings));
+            self.end_all();
         }
         done
     }
@@ -581,8 +768,7 @@ impl State {
             None => Ok(()),
         };
         firewall::forget_connections(address)?;
-        kept?;
-        settings.map_or(Ok(()), |settings| note_stop(settings, id))
+        kept
     }
 
     /// Takes everything back that [`Self::load`] and [`Self::open`] did.
@@ -592,7 +778,7 @@ impl State {
         self.firewall.remove()
     }
 
-    fn end_all(&mut self, settings: Option<&Settings>) {
+    fn end_all(&mut self) {
         // All machines end before anything slow is done for the first.
         std::thread::scope(|s| {
             for id in self.running.keys() {
@@ -606,8 +792,6 @@ impl State {
             if let Err(e) = done {
                 tracing::error!(%e, id, "a sandbox is not completely gone");
                 self.running.insert(id, r);
-            } else if let Some(settings) = settings {
-                let _ = note_stop(settings, &id);
             }
         }
         if self.running.is_empty()
@@ -618,14 +802,30 @@ impl State {
     }
 }
 
-/// Writes down when a sandbox stopped. A damaged record stays as it is.
-fn note_stop(settings: &Settings, id: &str) -> Result<(), Refusal> {
-    let store = Store(settings);
-    let Ok(mut record) = store.read(id) else {
-        return Ok(());
+struct Memory {
+    total: u64,
+    free: u64,
+}
+
+/// The server's memory in MiB.
+fn memory() -> Result<Memory, Refusal> {
+    let memory = std::fs::read_to_string("/proc/meminfo")?;
+    let mib = |what: &str| -> Option<u64> {
+        let line = memory.lines().find_map(|l| l.strip_prefix(what))?;
+        Some(line.trim().strip_suffix(" kB")?.parse::<u64>().ok()? / 1024)
     };
-    record.stopped_at = Some(now());
-    store.write(&record)
+    match (mib("MemTotal:"), mib("MemAvailable:")) {
+        (Some(total), Some(free)) => Ok(Memory { total, free }),
+        _ => Err(Refusal("internal", "free memory is unknown".into())),
+    }
+}
+
+/// When a sandbox is deleted that stopped at `stopped`. A damaged one waits for
+/// a person.
+fn deletion(record: &Record, stopped: u64) -> Option<u64> {
+    let kept = DAY * u64::from(record.span.keep_days);
+    let least = if record.started { 0 } else { UNUSED_TIME };
+    (!record.damaged).then(|| stopped + kept.max(least))
 }
 
 /// Removes everything a service that ended has left running.
