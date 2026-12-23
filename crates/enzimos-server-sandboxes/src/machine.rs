@@ -3,12 +3,13 @@
 
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, chown};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, chown};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rustix::fs::{CWD, FileType, Mode, OFlags, fstat, openat};
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, socket_with};
 use serde_json::json;
 
 use crate::command::{Refusal, run};
@@ -52,6 +53,18 @@ fn root(id: &str) -> PathBuf {
     jail(id).join("root")
 }
 
+/// How much memory the sandbox really takes now, without files the kernel
+/// could drop.
+pub fn memory_used_mib(id: &str) -> u64 {
+    std::fs::read_to_string(control_group(id).join("memory.stat"))
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("anon ")?.parse().ok())
+        })
+        .map_or(0, |bytes: u64| bytes >> 20)
+}
+
 /// Whether any process of the sandbox is left.
 pub fn alive(id: &str) -> bool {
     control_group(id).exists()
@@ -92,7 +105,21 @@ pub fn start(
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(&root)?;
+        .create(jail(id))?;
+    // Whoever breaks out of the machine can write here, but not fill the
+    // server's disk.
+    run(
+        "mount",
+        &[
+            "-t",
+            "tmpfs",
+            "-o",
+            "size=16M,nr_inodes=64,mode=0700,nosuid",
+            "sandbox",
+            path(&jail(id)),
+        ],
+    )?;
+    std::fs::DirBuilder::new().mode(0o700).create(&root)?;
 
     let arguments = format!(
         "{KERNEL_ARGUMENTS} sandbox.address={}/{} sandbox.gateway={}",
@@ -278,7 +305,17 @@ fn connect(id: &str, socket: &str) -> std::io::Result<UnixStream> {
     if FileType::from_raw_mode(fstat(&socket)?.st_mode) != FileType::Socket {
         return Err(std::io::Error::other("not a socket"));
     }
-    let stream = UnixStream::connect(format!("/proc/self/fd/{}", socket.as_raw_fd()))?;
+    // Connecting would wait without end for a process that accepts nobody.
+    let address = SocketAddrUnix::new(format!("/proc/self/fd/{}", socket.as_raw_fd()))?;
+    let stream = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+        None,
+    )?;
+    rustix::net::connect(&stream, &address)?;
+    let stream = UnixStream::from(stream);
+    stream.set_nonblocking(false)?;
     let patience = Some(Duration::from_millis(500));
     stream.set_read_timeout(patience)?;
     stream.set_write_timeout(patience)?;
@@ -303,7 +340,14 @@ pub fn end(id: &str) -> Result<(), Refusal> {
 }
 
 fn remove_jail(id: &str) -> Result<(), Refusal> {
-    match std::fs::remove_dir_all(jail(id)) {
+    let jail = jail(id);
+    let mounted = |path: &Path| std::fs::metadata(path).map(|m| m.dev());
+    if let (Ok(inside), Ok(outside)) = (mounted(&jail), mounted(Path::new(JAILS)))
+        && inside != outside
+    {
+        run("umount", &["--lazy", path(&jail)])?;
+    }
+    match std::fs::remove_dir_all(jail) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
         _ => Ok(()),
     }

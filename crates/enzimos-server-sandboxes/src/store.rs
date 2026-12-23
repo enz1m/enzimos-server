@@ -157,6 +157,9 @@ pub struct Record {
     pub host_key: String,
     pub created_at: u64,
     pub stopped_at: Option<u64>,
+    /// Its file can't be read, and this stands in for it.
+    #[serde(skip)]
+    pub damaged: bool,
 }
 
 pub fn now() -> u64 {
@@ -181,6 +184,17 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// Replaces the record in `folder`, so that a power cut leaves the old or the
+/// new one.
+fn write_record(folder: &Path, record: &Record) -> Result<(), Refusal> {
+    let new = folder.join("sandbox.json.new");
+    std::fs::write(&new, serde_json::to_vec(record).expect("json"))?;
+    std::fs::File::open(&new)?.sync_all()?;
+    std::fs::rename(new, folder.join("sandbox.json"))?;
+    std::fs::File::open(folder)?.sync_all()?;
+    Ok(())
 }
 
 fn private_folder(path: &Path) -> std::io::Result<()> {
@@ -212,17 +226,41 @@ impl Store<'_> {
         Ok(record)
     }
 
+    /// Whether there is a sandbox `id`, also with a damaged record.
+    pub fn exists(&self, id: &str) -> bool {
+        valid_id(id) && self.folder(id).join("key").exists()
+    }
+
+    /// Stands in for a record that can't be read. It takes as much storage as
+    /// its disk may.
+    fn damaged(&self, id: &str) -> Record {
+        let disk = std::fs::metadata(self.folder(id).join("disk"));
+        Record {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            cpus: 0,
+            memory_mib: 0,
+            disk_gib: disk.map_or(0, |d| d.len().div_ceil(GIB)),
+            reach: Reach::Nothing,
+            image: String::new(),
+            host_key: String::new(),
+            created_at: 0,
+            stopped_at: None,
+            damaged: true,
+        }
+    }
+
     /// Every sandbox, the oldest first.
     ///
     /// # Errors
     ///
-    /// When the folder or one of the records can't be read.
+    /// When the folder can't be read.
     pub fn list(&self) -> Result<Vec<Record>, Refusal> {
         let mut all = Vec::new();
         for entry in std::fs::read_dir(&self.0.folder)? {
             let name = entry?.file_name();
-            if let Some(id) = name.to_str().filter(|n| valid_id(n)) {
-                all.push(self.read(id)?);
+            if let Some(id) = name.to_str().filter(|n| self.exists(n)) {
+                all.push(self.read(id).unwrap_or_else(|_| self.damaged(id)));
             }
         }
         all.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
@@ -233,12 +271,7 @@ impl Store<'_> {
     ///
     /// When the record isn't safely on the disk.
     pub fn write(&self, record: &Record) -> Result<(), Refusal> {
-        let folder = self.folder(&record.id);
-        let new = folder.join("sandbox.json.new");
-        std::fs::write(&new, serde_json::to_vec(record).expect("json"))?;
-        std::fs::File::open(&new)?.sync_all()?;
-        std::fs::rename(new, folder.join("sandbox.json"))?;
-        Ok(())
+        write_record(&self.folder(&record.id), record)
     }
 
     /// Makes the files of a new sandbox under a name no list shows, and
@@ -342,11 +375,10 @@ impl Store<'_> {
             host_key: host_key.trim().to_owned(),
             created_at: now(),
             stopped_at: None,
+            damaged: false,
         };
-        std::fs::write(
-            folder.join("sandbox.json"),
-            serde_json::to_vec(&record).expect("json"),
-        )?;
+        std::fs::File::open(&key)?.sync_all()?;
+        write_record(folder, &record)?;
         Ok(record)
     }
 
@@ -409,10 +441,9 @@ fn new_key(file: &Path) -> Result<(), Refusal> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_wish_above_a_limit_or_with_a_strange_name_is_refused() {
-        let settings = Settings {
-            folder: "/srv/sandboxes".into(),
+    fn settings(folder: &Path) -> Settings {
+        Settings {
+            folder: folder.into(),
             image: "1".into(),
             max_running: 4,
             max_existing: 12,
@@ -420,7 +451,12 @@ mod tests {
             max_cpus: 4,
             max_storage_gib: 100,
             home_allowed: false,
-        };
+        }
+    }
+
+    #[test]
+    fn a_wish_above_a_limit_or_with_a_strange_name_is_refused() {
+        let settings = settings(Path::new("/srv/sandboxes"));
         let wish = Wish {
             name: "photo-site".into(),
             cpus: 2,
@@ -444,5 +480,29 @@ mod tests {
             code(|w| w.reach = Reach::InternetAndHome),
             "home-not-allowed"
         );
+    }
+
+    #[test]
+    fn a_damaged_record_is_listed_and_can_be_deleted() {
+        let folder = std::env::temp_dir().join(format!("sandboxes-{}", new_id().unwrap()));
+        for id in ["aaaaaaaa", "bbbbbbbb"] {
+            std::fs::create_dir_all(folder.join(id)).unwrap();
+            std::fs::write(folder.join(id).join("key"), "").unwrap();
+            std::fs::write(folder.join(id).join("sandbox.json"), "").unwrap();
+        }
+        let settings = settings(&folder);
+        let store = Store(&settings);
+        let mut good = store.damaged("aaaaaaaa");
+        good.created_at = 1;
+        store.write(&good).unwrap();
+        let listed = || -> Vec<(String, bool)> {
+            let all = store.list().unwrap();
+            all.into_iter().map(|r| (r.id, r.damaged)).collect()
+        };
+        let [bad, good] = [("bbbbbbbb".into(), true), ("aaaaaaaa".into(), false)];
+        assert_eq!(listed(), [bad, good.clone()]);
+        store.delete("bbbbbbbb").unwrap();
+        assert_eq!(listed(), [good]);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

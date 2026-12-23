@@ -216,7 +216,9 @@ impl Policy {
             .collect()
     }
 
-    /// The nftables script that replaces the whole table in one step.
+    /// The nftables script that replaces the whole table in one step. Only the
+    /// two sets that count connections stay, or every change would start the
+    /// limits again from zero.
     pub fn script(&self) -> String {
         const PREFIX: &str = INTERFACE_PREFIX;
         const NETWORKS: &str = "type ipv4_addr; flags interval; auto-merge;";
@@ -246,24 +248,30 @@ impl Policy {
             .chain(public.map(|a| a.to_string()))
             .collect();
 
-        let mut out = format!("table inet {TABLE} {{}}\ndelete table inet {TABLE}\n");
+        let lists = [
+            ("sources", "type ifname . ipv4_addr;", sources),
+            ("to_internet", "type ifname;", self.interfaces(internet)),
+            (
+                "to_home",
+                "type ifname;",
+                self.interfaces(&[Reach::InternetAndHome]),
+            ),
+            ("uplinks", "type ifname;", uplinks),
+            ("home", NETWORKS, home),
+            ("blocked", NETWORKS, blocked),
+        ];
+        let mut out = format!("table inet {TABLE} {{\n");
+        for (name, kind, _) in &lists {
+            set(&mut out, name, kind, &[]);
+        }
+        let _ = writeln!(out, "}}\nflush table inet {TABLE}");
+        for (name, ..) in &lists {
+            let _ = writeln!(out, "delete set inet {TABLE} {name}");
+        }
         let _ = writeln!(out, "table inet {TABLE} {{");
-        set(&mut out, "sources", "type ifname . ipv4_addr;", &sources);
-        set(
-            &mut out,
-            "to_internet",
-            "type ifname;",
-            &self.interfaces(internet),
-        );
-        set(
-            &mut out,
-            "to_home",
-            "type ifname;",
-            &self.interfaces(&[Reach::InternetAndHome]),
-        );
-        set(&mut out, "uplinks", "type ifname;", &uplinks);
-        set(&mut out, "home", NETWORKS, &home);
-        set(&mut out, "blocked", NETWORKS, &blocked);
+        for (name, kind, elements) in &lists {
+            set(&mut out, name, kind, elements);
+        }
         // `leave` runs after connection tracking and before address translation:
         // it knows replies and still sees the address the sandbox asked for.
         // `pass` checks the reach again: a connection opened before it was

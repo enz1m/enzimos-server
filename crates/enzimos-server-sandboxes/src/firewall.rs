@@ -6,7 +6,7 @@ use enzimos_server_vms::netpolicy;
 use serde_json::Value;
 
 use crate::command::{Refusal, run, run_with_input};
-use crate::network::{Policy, RULE_TAG, TABLE};
+use crate::network::{Interface, Policy, RULE_TAG, TABLE};
 
 /// The rules as they were last loaded.
 #[derive(Default)]
@@ -44,6 +44,15 @@ impl Firewall {
         self.loaded = None;
         let script = format!("table inet {TABLE} {{}}\ndelete table inet {TABLE}\n");
         run_with_input("nft", &["-f", "-"], &script).map(drop)
+    }
+}
+
+/// Drops the counters of an interface that is gone, which would otherwise fill
+/// their sets one by one. There may be none.
+pub fn forget_counters(interface: &Interface) {
+    for set in ["new_connections", "open_connections"] {
+        let element = format!("{{ \"{}\" }}", interface.as_str());
+        let _ = run("nft", &["delete", "element", "inet", TABLE, set, &element]);
     }
 }
 

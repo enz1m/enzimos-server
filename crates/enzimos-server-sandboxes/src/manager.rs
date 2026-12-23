@@ -34,6 +34,8 @@ pub enum Phase {
     Running,
     Stopping,
     Stopped,
+    /// Its record can't be read. It can only be deleted.
+    Damaged,
 }
 
 struct Running {
@@ -43,6 +45,7 @@ struct Running {
     /// What the rules in place allow, never more than the settings do.
     reach: Reach,
     phase: Phase,
+    memory_mib: u64,
 }
 
 /// A sandbox as others see it.
@@ -108,8 +111,13 @@ impl Manager {
             .into_iter()
             .map(|record| {
                 let running = state.running.get(&record.id);
+                let resting = if record.damaged {
+                    Phase::Damaged
+                } else {
+                    Phase::Stopped
+                };
                 Shown {
-                    phase: running.map_or(Phase::Stopped, |r| r.phase),
+                    phase: running.map_or(resting, |r| r.phase),
                     waits_for_internet: state.public == PublicAddress::Unknown
                         && running.is_some_and(|r| r.reach > Reach::Nothing),
                     record,
@@ -228,7 +236,9 @@ impl Manager {
     pub fn delete(&self, id: &str) -> Result<(), Refusal> {
         let settings = self.settings()?;
         let store = Store(&settings);
-        store.read(id)?;
+        if !store.exists(id) {
+            return Err(Refusal("not-found", "no such sandbox".into()));
+        }
         self.stop(id)?;
         let state = self.state();
         if state.running.contains_key(id) {
@@ -273,7 +283,7 @@ impl Manager {
         let ended: Vec<String> = state
             .running
             .iter()
-            .filter(|(id, r)| r.phase == Phase::Running && !machine::alive(id))
+            .filter(|(id, r)| r.phase != Phase::Starting && !machine::alive(id))
             .map(|(id, _)| id.clone())
             .collect();
         for id in ended {
@@ -344,11 +354,7 @@ impl State {
         if self.running.len() >= most {
             return Err(Refusal("too-many", format!("at most {most} can run")));
         }
-        let store = Store(settings);
-        let mut used = 0;
-        for id in self.running.keys() {
-            used += store.read(id)?.memory_mib;
-        }
+        let used: u64 = self.running.values().map(|r| r.memory_mib).sum();
         if used + record.memory_mib > settings.max_memory_mib {
             let left = settings.max_memory_mib.saturating_sub(used);
             return Err(Refusal("memory-limit", format!("{left} MB are left")));
@@ -361,7 +367,12 @@ impl State {
         let (Some(total), Some(free)) = (mib("MemTotal:"), mib("MemAvailable:")) else {
             return Err(Refusal("internal", "free memory is unknown".into()));
         };
-        if free < record.memory_mib + (total / 10).max(1024) {
+        let still_to_take: u64 = self
+            .running
+            .iter()
+            .map(|(id, r)| r.memory_mib.saturating_sub(machine::memory_used_mib(id)))
+            .sum();
+        if free < record.memory_mib + still_to_take + (total / 10).max(1024) {
             return Err(Refusal("memory-short", "not enough free memory".into()));
         }
         if !std::path::Path::new("/dev/kvm").exists() {
@@ -395,6 +406,7 @@ impl State {
                 link,
                 reach: record.reach,
                 phase: Phase::Starting,
+                memory_mib: record.memory_mib,
             },
         );
         self.load(settings)?;
@@ -430,7 +442,8 @@ impl State {
         let store = Store(settings);
         let mut lowered = Vec::new();
         for (id, r) in &mut self.running {
-            let reach = store.read(id)?.reach.min(allowed);
+            let wanted = store.read(id).map_or(Reach::Nothing, |record| record.reach);
+            let reach = wanted.min(allowed);
             if reach < r.reach {
                 lowered.push(r.link);
             }
@@ -496,6 +509,7 @@ impl State {
         let address = r.link.sandbox;
         machine::end(id)?;
         link::disconnect(r.interface.as_str())?;
+        firewall::forget_counters(&r.interface);
         self.running.remove(id);
         let kept = match settings {
             _ if self.running.is_empty() => self.close(),
@@ -504,13 +518,7 @@ impl State {
         };
         firewall::forget_connections(address)?;
         kept?;
-        if let Some(settings) = settings {
-            let store = Store(settings);
-            let mut record = store.read(id)?;
-            record.stopped_at = Some(now());
-            store.write(&record)?;
-        }
-        Ok(())
+        settings.map_or(Ok(()), |settings| note_stop(settings, id))
     }
 
     /// Takes everything back that [`Self::load`] and [`Self::open`] did.
@@ -535,11 +543,7 @@ impl State {
                 tracing::error!(%e, id, "a sandbox is not completely gone");
                 self.running.insert(id, r);
             } else if let Some(settings) = settings {
-                let store = Store(settings);
-                let _ = store.read(&id).and_then(|mut record| {
-                    record.stopped_at = Some(now());
-                    store.write(&record)
-                });
+                let _ = note_stop(settings, &id);
             }
         }
         if self.running.is_empty()
@@ -548,6 +552,16 @@ impl State {
             tracing::error!(%e, "cannot remove the sandboxes' rules");
         }
     }
+}
+
+/// Writes down when a sandbox stopped. A damaged record stays as it is.
+fn note_stop(settings: &Settings, id: &str) -> Result<(), Refusal> {
+    let store = Store(settings);
+    let Ok(mut record) = store.read(id) else {
+        return Ok(());
+    };
+    record.stopped_at = Some(now());
+    store.write(&record)
 }
 
 /// Removes everything a service that ended has left running.
