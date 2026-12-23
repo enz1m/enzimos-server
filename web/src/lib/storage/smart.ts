@@ -93,6 +93,8 @@ export type FastMirrorStatus = {
   rebuildInPlace?: boolean;
   keepSides?: ("ssd" | "hdd")[];
   olderCopy?: OlderCopy;
+  /** The disks with the newer files, after the owner opened the older copy. */
+  newerCopy?: { disks: Member[]; certain: boolean; opened: number };
   warning?: string | null;
   nextAction?: string | null;
 };

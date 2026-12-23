@@ -1513,6 +1513,9 @@ pub struct FastMirrorRuntimeStatus {
     /// The only connected copy, when the missing one can be newer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub older_copy: Option<OlderCopy>,
+    /// The disks with the newer files, after the owner opened the older copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newer_copy: Option<NewerCopy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2203,6 +2206,7 @@ pub fn probe_fast_mirror_status(
         rebuild_in_place: missing_side.is_some() && ssd_ok && hdd_ok,
         keep_sides,
         older_copy,
+        newer_copy: None,
         missing_side,
         warning,
         next_action,
@@ -2761,14 +2765,38 @@ pub(super) fn older_copy_without(
 
 /// The disks that hold or may hold newer files than the copy in use. It stays
 /// on record after the mirror was rebuilt on other disks.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(super) struct NewerCopy {
+pub struct NewerCopy {
     pub disks: Vec<super::Member>,
     pub folders: Vec<String>,
     pub md_uuid: String,
     pub certain: bool,
     pub opened: i64,
+}
+
+fn newer_copy_path(pool: &str, home_id: &str) -> String {
+    format!("pools/{pool}/fast-mirror-newer-{home_id}")
+}
+
+/// The disks to keep because of newer files. A disk that serves this pool
+/// again was erased for that.
+pub(super) fn newer_copy(
+    pool: &str,
+    home_id: &str,
+    members: &[super::Member],
+    journal: &super::journal::Journal,
+) -> Result<Option<NewerCopy>> {
+    let path = newer_copy_path(pool, home_id);
+    if !journal.exists(&path)? {
+        return Ok(None);
+    }
+    let copy: Option<NewerCopy> = journal.single(&path)?;
+    Ok(copy.and_then(|mut copy| {
+        copy.disks
+            .retain(|d| members.iter().all(|m| m.disk.serial != d.disk.serial));
+        (!copy.disks.is_empty()).then_some(copy)
+    }))
 }
 
 /// Makes the only connected copy the current one, as the owner decided. The
@@ -2809,7 +2837,7 @@ pub(super) fn open_older_copy(
     // The newer files are on record before the older copy can be written. A
     // power cut before the second record brings the question back.
     journal.replace(
-        &format!("pools/{pool}/fast-mirror-newer-{}", fm.home_id),
+        &newer_copy_path(pool, &fm.home_id),
         &Some(NewerCopy {
             disks,
             folders: layout

@@ -6218,7 +6218,16 @@ fn inventory(
     let fm_statuses: Vec<super::ssd_tier::FastMirrorRuntimeStatus> = layout
         .fast_mirrors
         .iter()
-        .map(|fm| super::ssd_tier::probe_fast_mirror_status(id, fm, &layout.members))
+        .map(|fm| {
+            let mut status = super::ssd_tier::probe_fast_mirror_status(id, fm, &layout.members);
+            status.newer_copy =
+                super::ssd_tier::newer_copy(id, &fm.home_id, &layout.members, &s.journal)
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(pool = id, %e, "record of newer files unreadable");
+                        None
+                    });
+            status
+        })
         .collect();
     for fm in &fm_statuses {
         let fm_path = super::ssd_tier::fast_mirror_mount_path(id, &fm.home_id);

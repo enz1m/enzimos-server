@@ -34,6 +34,7 @@
     nameOf,
     recoveryFolders,
     ready,
+    diskNames,
     holdMessage,
     parityOutlook,
     review,
@@ -103,6 +104,7 @@
   let heading = $state<HTMLElement>();
   let region = $state<HTMLElement>();
   const folder = $derived(i?.folders.find((f) => f.id === selected));
+  const newer = $derived(folder && i?.fastMirrorStatus?.find((fm) => fm.fsUuid === folder.area)?.newerCopy);
   const level = $derived(i?.areas.find((a) => a.id === selected));
   const titles: Record<string, string> = {
     folder: t("ui-smart-pool-folder"),
@@ -1701,6 +1703,9 @@
       </p>
       {#if !folder.editors?.length && folder.editingHold}
         <p>{holdMessage(folder.editingHold)}</p>
+      {/if}
+      {#if newer}
+        <p>{t(newer.certain ? "smart-newer-kept" : "smart-newer-kept-maybe", { date: new Date(newer.opened * 1000).toLocaleDateString(), disks: diskNames(newer.disks) })}</p>
       {/if}
       {#if can}
         {#if !folder.retainedUntil}
