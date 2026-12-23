@@ -1847,11 +1847,13 @@ impl Store {
         };
         let mut keep = BTreeSet::new();
         let mut live = None;
+        let mut left = self.member_left(pool)?;
         let mut result = self.publish_pool(pool, enabled, &mut keep, &mut live);
         // Reads fail while a disk is being pulled out. Its loss is on record a
         // moment later, and folders without a part on it must not close for that.
         for _ in 0..3 {
-            if result.is_ok() || !self.member_gone(pool)? {
+            left |= self.member_left(pool)?;
+            if result.is_ok() || !left {
                 break;
             }
             tracing::info!(%pool, "a disk is gone, checking the folders again");

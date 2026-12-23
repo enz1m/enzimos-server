@@ -417,12 +417,32 @@ impl Store {
     }
 
     pub(super) fn member_gone(&self, pool: &str) -> Result<bool> {
+        Ok(!self.members_gone(pool)?.is_empty())
+    }
+
+    fn members_gone(&self, pool: &str) -> Result<BTreeSet<String>> {
         let head: Option<super::store::Decision> =
             self.journal.single(&super::store::head(pool))?;
-        Ok(head.is_some_and(|h| {
-            let there = h.required.iter().filter(|m| attached(m)).count();
-            there > 0 && there < h.required.len()
-        }))
+        let required = head.map(|h| h.required).unwrap_or_default();
+        let gone: BTreeSet<String> = required
+            .iter()
+            .filter(|m| !attached(m))
+            .map(|m| m.records_guid.clone())
+            .collect();
+        Ok(if gone.len() < required.len() {
+            gone
+        } else {
+            BTreeSet::new()
+        })
+    }
+
+    /// Whether a member is gone that was still there at the last call.
+    pub(super) fn member_left(&self, pool: &str) -> Result<bool> {
+        static GONE: Mutex<BTreeMap<String, BTreeSet<String>>> = Mutex::new(BTreeMap::new());
+        let gone = self.members_gone(pool)?;
+        let mut known = GONE.lock().unwrap_or_else(|e| e.into_inner());
+        let before = known.insert(pool.to_owned(), gone.clone());
+        Ok(!gone.is_subset(&before.unwrap_or_default()))
     }
 
     /// The name this pool had when a disk was last given up.
