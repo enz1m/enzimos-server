@@ -144,6 +144,14 @@ const RULES: &[(&str, Rule)] = &[
     ("vpn-set", Never),
 ];
 
+/// The level a change needs.
+pub(super) fn needed(operation: &str) -> AgentLevel {
+    match RULES.iter().find(|(name, _)| *name == operation) {
+        Some((_, Checked(needs, _))) => *needs,
+        _ => AgentLevel::Manage,
+    }
+}
+
 pub(super) fn decide(level: AgentLevel, operation: &str, params: &Value, plan: &Value) -> Decision {
     match RULES.iter().find(|(name, _)| *name == operation) {
         Some((_, Checked(needs, check))) if level >= *needs => check(params, plan),

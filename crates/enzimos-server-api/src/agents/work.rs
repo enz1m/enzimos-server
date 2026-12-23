@@ -10,8 +10,8 @@ use enzimos_server_protocol::{AgentLevel, AppUpdatePolicy, InstalledApp, Operati
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
-use super::decide::{Decision, decide};
-use super::{access_from, in_good_standing, look, not_connected};
+use super::decide::{Decision, decide, needed};
+use super::{access_from, in_good_standing, level_name, level_named, look, not_connected};
 use crate::error::{Error, Result};
 use crate::store::AgentChange;
 use crate::system::Call;
@@ -419,7 +419,7 @@ pub(super) async fn snapshot_vm(state: &AppState, asker: &Asker, vm: &str) -> Re
         .count();
     room_for_snapshot(state, &now.config.pool, by_agents).await?;
     // Never words of the agent's choice: another one could take them for facts.
-    let agent: String = holder(state, &asker.connection)
+    let agent: String = holder(state, &asker.connection, AgentLevel::Everyday)
         .await?
         .agent
         .chars()
@@ -466,7 +466,7 @@ pub(super) async fn start(
         // On its own, so that a dropped call can't leave it half done.
         let (state, asker, job) = (state.clone(), asker.clone(), id.clone());
         let work = tokio::spawn(async move {
-            let who = match holder(&state, &asker.connection).await {
+            let who = match holder(&state, &asker.connection, AgentLevel::Everyday).await {
                 Ok(who) => who,
                 Err(e) => {
                     let note = Some(told(e));
@@ -485,8 +485,8 @@ pub(super) async fn start(
             let submitted = submit(&state, &asker.connection, &entry, &change.params).await;
             let (step, note) = match submitted {
                 Ok(id) => {
-                    record(&state, entry.clone()).await;
-                    finish(&state, &asker.connection, &job, id, entry).await
+                    let needs = needed(operation);
+                    finish(&state, &asker.connection, needs, &job, id, entry).await
                 }
                 Err(e) => {
                     let outcome = Step::Refused.name();
@@ -505,14 +505,14 @@ pub(super) async fn start(
     state.agent_jobs.show(&asker.connection, &id)
 }
 
-/// Who a connection belongs to, while it still may make everyday changes.
+/// Who a connection belongs to, while it still has the level that is needed.
 struct Holder {
     level: AgentLevel,
     account: String,
     agent: String,
 }
 
-async fn holder(state: &AppState, connection: &str) -> Result<Holder> {
+async fn holder(state: &AppState, connection: &str, needs: AgentLevel) -> Result<Holder> {
     let (now, connection) = (state.now(), connection.to_owned());
     state
         .store
@@ -536,7 +536,7 @@ async fn holder(state: &AppState, connection: &str) -> Result<Holder> {
             };
             let account = store::account_by_id(conn, owner)?
                 .filter(|account| in_good_standing(account, &password))
-                .filter(|_| level >= AgentLevel::Everyday)
+                .filter(|_| level >= needs)
                 .ok_or_else(not_connected)?;
             Ok(Holder {
                 level,
@@ -583,7 +583,7 @@ async fn submit(
     };
     let planned = operations::operation(state.system.call(plan).await?)?;
     // Access can have ended while the server was planning.
-    let decision = match holder(state, connection).await {
+    let decision = match holder(state, connection, AgentLevel::Everyday).await {
         Ok(who) => decide(who.level, operation, params, &planned.plan),
         Err(e) => {
             cancel(state, &id).await;
@@ -617,12 +617,17 @@ async fn submit(
     Ok(id)
 }
 
+/// Puts a change in the activity list and keeps it until its end is there too.
 async fn remember(state: &AppState, id: &str, connection: &str, entry: &AgentChange) -> Result<()> {
     let (id, connection, entry) = (id.to_owned(), connection.to_owned(), entry.clone());
+    let (now, needs) = (state.now(), level_name(needed(&entry.action)));
     let keep = move |conn: &mut rusqlite::Connection| {
-        conn.execute(
-            "INSERT INTO agent_changes (operation, connection, actor, agent, action, detail, client)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        let tx = conn.transaction()?;
+        store::audit_agent_change(&tx, now, &entry)?;
+        tx.execute(
+            "INSERT INTO agent_changes
+             (operation, connection, actor, agent, action, detail, client, needs)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 id,
                 connection,
@@ -630,9 +635,11 @@ async fn remember(state: &AppState, id: &str, connection: &str, entry: &AgentCha
                 entry.agent,
                 entry.action,
                 entry.detail,
-                entry.client
+                entry.client,
+                needs
             ],
         )?;
+        tx.commit()?;
         Ok(())
     };
     state.store.run(keep).await
@@ -664,17 +671,21 @@ pub(crate) async fn resume(state: AppState) {
                     outcome: "submitted",
                 };
                 let id: String = r.get("operation")?;
-                Ok((id, r.get::<_, String>("connection")?, entry))
+                let needs: String = r.get("needs")?;
+                let needs = level_named(&needs).unwrap_or(AgentLevel::Manage);
+                Ok((id, r.get::<_, String>("connection")?, needs, entry))
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .await;
     match kept {
         Ok(kept) => {
-            for (id, connection, entry) in kept {
+            for (id, connection, needs, entry) in kept {
                 let state = state.clone();
                 // Its job was forgotten with the restart.
-                tokio::spawn(async move { finish(&state, &connection, "", id, entry).await });
+                tokio::spawn(
+                    async move { finish(&state, &connection, needs, "", id, entry).await },
+                );
             }
         }
         Err(e) => tracing::error!(error = %e.message, "the changes of agents are out of sight"),
@@ -682,39 +693,44 @@ pub(crate) async fn resume(state: AppState) {
 }
 
 /// Waits for the end of a submitted change and puts it in the activity list
-/// if it didn't work.
+/// if it didn't work. Without an answer it stays kept for the next start.
 async fn finish(
     state: &AppState,
     connection: &str,
+    needs: AgentLevel,
     job: &str,
     id: String,
     entry: AgentChange,
 ) -> (Step, Option<String>) {
-    let (step, note) = follow(state, connection, job, id.clone()).await;
+    let (step, note, known) = follow(state, connection, needs, job, id.clone()).await;
     if step != Step::Done {
         let outcome = step.name();
         record(state, AgentChange { outcome, ..entry }).await;
     }
-    forget(state, id).await;
+    if known {
+        forget(state, id).await;
+    }
     (step, note)
 }
 
-/// Waits for the end of a submitted change. One that hasn't begun when the
-/// agent's access ends never does.
+/// Waits for the end of a submitted change, and says whether the server gave
+/// an answer about it. One that hasn't begun when the agent's access ends
+/// never does.
 async fn follow(
     state: &AppState,
     connection: &str,
+    needs: AgentLevel,
     job: &str,
     id: String,
-) -> (Step, Option<String>) {
-    let mut silent = 0;
+) -> (Step, Option<String>, bool) {
+    let (mut silent, mut known) = (0, true);
     let (step, note) = loop {
         match operations::status(state, id.clone()).await {
             Ok(operation) => {
                 silent = 0;
                 let step = match operation.state {
-                    OperationState::Completed => return (Step::Done, None),
-                    OperationState::Cancelled => return (Step::Cancelled, None),
+                    OperationState::Completed => return (Step::Done, None, true),
+                    OperationState::Cancelled => return (Step::Cancelled, None, true),
                     OperationState::Failed => {
                         break (Step::Failed, "It didn't work. The dashboard says more.");
                     }
@@ -726,18 +742,19 @@ async fn follow(
                     }
                     OperationState::Running => Step::Running,
                     OperationState::Planned | OperationState::Queued => {
-                        let gone = holder(state, connection).await;
+                        let gone = holder(state, connection, needs).await;
                         if gone.is_err_and(|e| e.code == "not-found") && cancel(state, &id).await {
-                            return (Step::Cancelled, None);
+                            return (Step::Cancelled, None, true);
                         }
                         Step::Waiting
                     }
                 };
                 state.agent_jobs.set(job, step, None, state.now());
             }
-            Err(_) => {
+            Err(e) => {
                 silent += 1;
                 if silent == SILENCE {
+                    known = !matches!(e.code, "internal" | "unavailable");
                     break (
                         Step::Unknown,
                         "The server gave no answer. Look before trying again.",
@@ -747,7 +764,7 @@ async fn follow(
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     };
-    (step, Some(note.into()))
+    (step, Some(note.into()), known)
 }
 
 /// Why a change was refused. Only sentences known to hold nothing private:

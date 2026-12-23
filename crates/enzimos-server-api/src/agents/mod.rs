@@ -147,13 +147,15 @@ fn level_name(level: AgentLevel) -> &'static str {
     LEVELS[level as usize].0
 }
 
+fn level_named(name: &str) -> Option<AgentLevel> {
+    let found = LEVELS.iter().find(|(n, _)| *n == name);
+    found.map(|(_, level)| *level)
+}
+
 fn access_from(row: &Row<'_>) -> rusqlite::Result<AgentAccess> {
     let name: String = row.get("level")?;
     Ok(AgentAccess {
-        level: LEVELS
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map_or(AgentLevel::None, |(_, level)| *level),
+        level: level_named(&name).unwrap_or(AgentLevel::None),
         sandboxes: row.get("sandboxes")?,
     })
 }

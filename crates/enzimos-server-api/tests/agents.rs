@@ -578,7 +578,12 @@ async fn agents_only_carry_out_known_plans_while_connected() {
         .collect();
     assert_eq!(outcomes, ["cancelled", "submitted", "refused", "submitted"]);
 
-    // One that was still waiting when the service stopped.
+    // One that was still waiting when the service stopped, and needs more
+    // than its agent may do by now.
+    let on = json!({"enabled": true, "password": PASSWORD});
+    api(&state, &anna, "PUT", "/agents/enabled", on).await;
+    let client = register(&state).await;
+    connect(&state, &anna, &client, PASSWORD).await;
     let left = async || {
         let count = "SELECT count(*) FROM agent_changes";
         state
@@ -588,13 +593,20 @@ async fn agents_only_carry_out_known_plans_while_connected() {
             .unwrap()
     };
     assert_eq!(left().await, 0);
-    let row = "INSERT INTO agent_changes VALUES
-        ('00000000000000000000000000000000', 'gone', 'anna', 'Codex', 'app-control', 'stop Immich', 'a')";
+    let row = "UPDATE agent_connections SET level = 'everyday';
+        INSERT INTO agent_changes
+        SELECT '00000000000000000000000000000000', id, 'anna', 'Codex', 'app-control',
+            'stop Immich', 'a', 'manage' FROM agent_connections LIMIT 1;";
     state
         .store
-        .run(move |conn| Ok(conn.execute(row, [])?))
+        .run(move |conn| Ok(conn.execute_batch(row)?))
         .await
         .unwrap();
+    system.set("status", json!("refused:unavailable: made up"));
+    enzimos_server_api::resume_agent_changes(state.clone()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(310)).await;
+    assert_eq!(left().await, 1);
+    answers("queued", json!({}));
     let before = system.calls().len();
     enzimos_server_api::resume_agent_changes(state.clone()).await;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
