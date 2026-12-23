@@ -2,10 +2,11 @@
 //! the first side effect. A command exit status cannot advance the cursor.
 //! Every replay first checks the real provider postcondition.
 use super::records::{digest, encode};
-use super::{Layout, Result, Revision, Store, invalid, nonce, require};
+use super::{Folder, Layout, Result, Revision, Store, invalid, nonce, require};
 use crate::operation::valid_id;
 use enzimos_server_protocol::SmartOperation;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -512,10 +513,6 @@ impl Store {
         review: &str,
         steps: Vec<Step>,
     ) -> Result<Job> {
-        require(
-            layout.writers_active.is_none() || operation != SmartOperation::SmartFolderPurgeDeleted,
-            "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.",
-        )?;
         self.journal.admit()?;
         let pool = &base.pool;
         let h = self.history(pool)?;
@@ -980,6 +977,30 @@ impl Store {
         }
         Ok((due, result))
     }
+    /// The folders whose time in Recently deleted is over. The clock may have been
+    /// wrong when it was deleted, so the days also count from when it was
+    /// first known to be right.
+    fn expired<'a>(&self, pool: &str, layout: &'a Layout, now: i64) -> Result<Vec<&'a Folder>> {
+        if !clock_synchronized() {
+            return Ok(Vec::new());
+        }
+        let path = format!("pools/{pool}/deleted-since");
+        let known: BTreeMap<String, (i64, i64)> = if self.journal.exists(&path)? {
+            self.journal.single(&path)?
+        } else {
+            BTreeMap::new()
+        };
+        let since = deleted_since(&known, layout, now);
+        if since != known {
+            self.journal.replace(&path, &since)?;
+        }
+        let due = |f: &&Folder| {
+            since
+                .get(&f.id)
+                .is_some_and(|(until, seen)| *until.max(&(seen + 7 * 86400)) <= now)
+        };
+        Ok(layout.folders.iter().filter(due).collect())
+    }
     /// Whether a check is due.
     fn tick(&mut self, id: &str, now: i64) -> Result<bool> {
         let log = self.job_log(id)?;
@@ -1002,47 +1023,62 @@ impl Store {
         {
             return Ok(false);
         }
-        if layout.has_active_writers() {
+        let editable = layout.has_active_writers();
+        if editable && super::writers::cohort::Cohort::lookup_all(id).is_empty() {
             // A check would keep editing from being restored after a restart.
-            let restored = !super::writers::cohort::Cohort::lookup_all(id).is_empty();
-            if restored && log.due().is_some_and(|t| t <= now) {
-                super::activation::writable(id, &layout)?;
-                return Ok(true);
-            }
-            if layout
-                .folders
-                .iter()
-                .any(|f| f.retained_until.is_some_and(|t| t <= now))
-            {
-                tracing::warn!(
-                    pool = id,
-                    "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again."
-                );
-            }
             return Ok(false);
         }
         super::activation::writable(id, &layout)?;
         let base = h.tip().ok_or_else(|| invalid("missing head"))?;
-        if let Some(f) = layout
-            .folders
-            .iter()
-            .find(|f| f.retained_until.is_some_and(|t| t <= now))
-        {
-            let p = serde_json::json!({"folder":f.id,"confirm":f.name});
-            let (op, steps) =
-                super::folders::steps("smart-folder-purge-deleted", &layout, &p, now)?;
-            self.begin_job(base, &layout, op, &digest(&encode(f)?), steps)?;
-        } else if log.due().is_some_and(|t| t <= now) {
-            return Ok(true);
+        // An unfinished change resumes only from the records it started with.
+        let expired = if self.has_active_job(id)? {
+            Vec::new()
         } else {
-            if self.recent_scan(base, now).is_none() {
-                self.scan(base, &layout, now)?;
+            self.expired(id, &layout, now)?
+        };
+        for f in expired {
+            let plan = serde_json::json!({"params":{"folder":f.id,"confirm":f.name}});
+            match self.record_folder(base, &layout, "smart-folder-purge-deleted", &plan) {
+                Ok(()) => return self.advance_live(base).map(|()| false),
+                // The home may need the check below before it can be changed.
+                Err(e) => tracing::warn!(folder = %f.id, %e, "deleted folder not removed yet"),
             }
-            return Ok(false);
         }
-        self.resume_linux(id).map(|()| false)
+        if log.due().is_some_and(|t| t <= now) {
+            return Ok(true);
+        }
+        if !editable && self.recent_scan(base, now).is_none() {
+            self.scan(base, &layout, now)?;
+        }
+        Ok(false)
     }
 }
+
+/// Each deleted folder with its end date and the time it was first seen.
+fn deleted_since(
+    known: &BTreeMap<String, (i64, i64)>,
+    layout: &Layout,
+    now: i64,
+) -> BTreeMap<String, (i64, i64)> {
+    layout
+        .folders
+        .iter()
+        .filter_map(|f| {
+            let until = f.retained_until?;
+            let before = known.get(&f.id).filter(|(end, _)| *end == until);
+            Some((f.id.clone(), (until, before.map_or(now, |(_, seen)| *seen))))
+        })
+        .collect()
+}
+
+/// Like systemd, which ignores STA_UNSYNC because time services also set it to
+/// keep the kernel away from the hardware clock.
+#[allow(unsafe_code, reason = "adjtimex only fills a plain struct")]
+fn clock_synchronized() -> bool {
+    let mut state: libc::timex = unsafe { std::mem::zeroed() };
+    (unsafe { libc::adjtimex(&mut state) }) >= 0 && state.maxerror < 16_000_000
+}
+
 #[test]
 fn schedule_is_disabled_until_set_and_never_implies_completion() {
     let mut log = Log::default();

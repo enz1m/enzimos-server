@@ -1923,6 +1923,8 @@ impl Operation {
                 | "smart-folder-create"
                 | "smart-folder-delete"
                 | "smart-folder-restore-deleted"
+                | "smart-folder-purge-deleted"
+                | "smart-folder-accept-conversion"
                 | "smart-pool-area-create"
                 | "smart-parity-set-create"
                 | "smart-unsafe-folder-create"
@@ -1977,11 +1979,15 @@ impl Operation {
         )
     }
 
-    /// Into Recently deleted or back, which only changes the pool's records.
+    /// Into Recently deleted, back, or out of it for good. No folder in use
+    /// has to close for the last two.
     fn moves_folder(&self) -> bool {
         matches!(
             self.kind,
-            "smart-folder-delete" | "smart-folder-restore-deleted"
+            "smart-folder-delete"
+                | "smart-folder-restore-deleted"
+                | "smart-folder-purge-deleted"
+                | "smart-folder-accept-conversion"
         )
     }
 
@@ -2768,10 +2774,12 @@ impl Operation {
                     self.delete_folder(s, priority, plan, folder, change)
                 });
             }
-            "smart-folder-restore-deleted" => {
+            "smart-folder-restore-deleted"
+            | "smart-folder-purge-deleted"
+            | "smart-folder-accept-conversion" => {
                 s.record_folder(&base, &layout, self.kind, plan)?;
                 if let Err(e) = s.advance_live(&base) {
-                    tracing::warn!(pool = id, %e, "writers not told about the restored folder");
+                    tracing::warn!(pool = id, %e, "writers not told about the changed folder");
                 }
                 return Ok(json!({"pool":id}));
             }

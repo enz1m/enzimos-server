@@ -105,13 +105,13 @@ fn checked(pool: &str, layout: &Layout, f: &Folder, s: &Snapshot) -> Result<Opti
     immutable(&p)?;
     Ok(Some(p))
 }
-pub(super) fn purge(j: &Job, f: &Folder) -> Result<()> {
+/// Where the snapshots of a folder that still exist are.
+pub(super) fn paths(j: &Job, f: &Folder) -> Result<Vec<String>> {
+    let mut found = Vec::new();
     for s in &f.snapshots {
-        if let Some(p) = checked(&j.pool, &j.layout, f, s)? {
-            remove(&p)?
-        }
+        found.extend(checked(&j.pool, &j.layout, f, s)?);
     }
-    Ok(())
+    Ok(found)
 }
 pub(super) fn bound(pool: &str, layout: &Layout, f: &Folder, mut bytes: u64) -> Result<u64> {
     for s in &f.snapshots {

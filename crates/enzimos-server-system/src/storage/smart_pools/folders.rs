@@ -236,10 +236,10 @@ pub(super) fn observe(j: &Job, step: &Step) -> Result<Observation> {
                 f.area == *area && f.subvolume_id == *subvolume && f.retained_until.is_some(),
                 "wrong purge identity",
             )?;
-            if deleted_at(j, f)?.is_some() {
-                Before
-            } else {
+            if deleted_at(j, f)?.is_none() && super::snapshots::paths(j, f)?.is_empty() {
                 After
+            } else {
+                Before
             }
         }
         _ => Ambiguous,
@@ -277,10 +277,18 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
         }
         Step::RemoveFolder { folder: id, .. } => {
             let f = folder(&j.layout, id)?;
-            super::snapshots::purge(j, f)?;
-            let path = deleted_at(j, f)?.ok_or_else(|| invalid("missing deleted folder"))?;
-            command("btrfs", &["subvolume", "delete", "--commit-after", &path])?;
-            path
+            // The snapshots go only once the folder is gone.
+            for left in [
+                Vec::from_iter(deleted_at(j, f)?),
+                super::snapshots::paths(j, f)?,
+            ] {
+                if !left.is_empty() {
+                    let mut args = vec!["subvolume", "delete", "--commit-after"];
+                    args.extend(left.iter().map(String::as_str));
+                    command("btrfs", &args)?;
+                }
+            }
+            location(j, &f.area, id, true)?
         }
         _ => return Err(invalid("unexpected folder step")),
     };
@@ -413,8 +421,9 @@ impl Store {
         done
     }
 
-    /// Move a folder into Recently deleted or back out of it. The records are
-    /// the only thing that decides, so there is nothing to undo or finish.
+    /// Move a folder into Recently deleted, back out of it, or remove it for
+    /// good. The records are the only thing that decides, so there is nothing
+    /// to undo. A removal that stops halfway keeps its record and is repeated.
     pub(super) fn record_folder(
         &mut self,
         base: &Revision,
@@ -436,15 +445,29 @@ impl Store {
             .steps
             .last()
             .ok_or_else(|| invalid("missing folder step"))?;
-        let Step::Retain { folder: id, .. } = step else {
-            return Err(invalid("unexpected folder transition"));
-        };
-        let from = deleted_at(&job, folder(layout, id)?)?;
-        let from = from.ok_or_else(|| invalid("the folder's files are missing"))?;
-        // An earlier version left it under another name.
-        if operation == SmartFolderRestoreDeleted && observe(&job, step)? == Observation::Before {
-            tracing::debug!(%from, "deleted folder gets its name back");
-            apply(&job, step)?;
+        match step {
+            Step::Retain { folder: id, .. } => {
+                let from = deleted_at(&job, folder(layout, id)?)?;
+                let from = from.ok_or_else(|| invalid("the folder's files are missing"))?;
+                // An earlier version left it under another name.
+                if operation == SmartFolderRestoreDeleted
+                    && observe(&job, step)? == Observation::Before
+                {
+                    tracing::debug!(%from, "deleted folder gets its name back");
+                    apply(&job, step)?;
+                }
+            }
+            Step::RemoveFolder { area, .. } => {
+                if let Some(set) = layout.parity_sets.iter().find(|p| p.fs_uuid == *area) {
+                    super::parity::session::writable(&self.journal, &base.pool, set)?;
+                }
+                self.check_loss(&base.pool)?;
+                if observe(&job, step)? == Observation::Before {
+                    apply(&job, step)?;
+                }
+                super::pause("folder-removed");
+            }
+            _ => return Err(invalid("unexpected folder transition")),
         }
         let next = changed(&job, None)?;
         let disks = layout
