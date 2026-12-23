@@ -249,11 +249,17 @@ pub struct AppFolder {
 #[serde(rename_all = "camelCase")]
 pub struct AppsOverview {
     pub catalogue: Vec<CatalogueApp>,
-    /// Why the catalogue could not be fetched, if it could not; the last
-    /// verified one is shown meanwhile.
+    /// Why there is no catalogue at all.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalogue_problem: Option<String>,
+    /// A check for a newer catalogue is running: ask again soon.
+    #[serde(default)]
+    pub catalogue_checking: bool,
+    /// Days since the last good check, once that is worth a note.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue_old_days: Option<u32>,
     /// Apps in the catalogue that need a newer server.
     #[serde(default)]
     pub newer_apps: Vec<NewerApp>,

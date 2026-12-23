@@ -815,5 +815,10 @@ mod tests {
         std::fs::remove_file(repo.join(format!("targets/{wiki}.toml"))).unwrap();
         assert!(client.check().await.is_err(), "a new app without template");
         assert_eq!(shown(), (3, "gallery 3.0, notes 1.0".into()));
+
+        let checked = path("state/catalogue/checked");
+        let good: i64 = std::fs::read_to_string(&checked).unwrap().parse().unwrap();
+        assert_eq!(client.old_days(good + 13 * 86_400), None);
+        assert_eq!(client.old_days(good + 15 * 86_400), Some(15));
     }
 }

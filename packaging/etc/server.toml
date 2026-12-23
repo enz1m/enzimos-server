@@ -8,10 +8,10 @@
 # rendering = "auto"
 
 [apps]
-# Where the app catalogue comes from: "local" is the one installed with the
-# server (updated with it); "online" is the signed catalogue at the addresses
-# below.
-# source = "local"
+# Where the app catalogue comes from: "online" checks the signed catalogue at
+# the addresses below about once a day; "local" uses only the one installed
+# with the server.
+# source = "online"
 # local_dir = "/usr/share/enzimos-server-apps"
 # The online catalogue's trusted root is shipped in the package; plain-HTTP
 # addresses need lab_http = true (test setups only).

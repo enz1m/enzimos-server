@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
 use enzimos_server_apps::App;
@@ -25,6 +26,45 @@ const FILE_TIMEOUT: Duration = Duration::from_secs(60);
 const DOWNLOADS: usize = 6;
 /// Apps still offered in an earlier version, with its catalogue's sequence.
 const KEPT: &str = "kept.json";
+const HOUR: i64 = 3600;
+/// How long to leave the server alone after a failed check.
+const RETRY: i64 = HOUR / 2;
+const DAY: i64 = 24 * HOUR;
+/// Days without a good check before the page mentions it.
+const OLD_DAYS: i64 = 14;
+
+static CHECKING: AtomicBool = AtomicBool::new(false);
+static LAST_TRY: AtomicI64 = AtomicI64::new(0);
+static LAST_FAILED: AtomicBool = AtomicBool::new(false);
+
+pub fn unix_now() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
+/// A check of the online catalogue is running.
+pub fn checking() -> bool {
+    CHECKING.load(Ordering::Relaxed)
+}
+
+fn between(low: i64, high: i64) -> Duration {
+    let mut random = [0u8; 4];
+    let _ = getrandom::fill(&mut random);
+    let span = u32::from_le_bytes(random) as i64 % (high - low);
+    Duration::from_secs((low + span) as u64)
+}
+
+/// Checks soon after the start and then about daily, sooner after a failure.
+pub async fn keep_current(client: impl Fn() -> Client) {
+    tokio::time::sleep(between(300, 1800)).await;
+    loop {
+        let next = if client().check_if_due().await {
+            between(20 * HOUR, 28 * HOUR)
+        } else {
+            between(RETRY, HOUR)
+        };
+        tokio::time::sleep(next).await;
+    }
+}
 
 fn refuse(e: impl std::fmt::Display) -> Refusal {
     Refusal("catalogue-unavailable", e.to_string())
@@ -191,9 +231,63 @@ impl Client {
         if self.settings.source == Source::Local {
             return Ok(());
         }
-        tokio::time::timeout(CHECK_TIMEOUT, self.fetch())
+        let result = tokio::time::timeout(CHECK_TIMEOUT, self.fetch())
             .await
-            .map_err(|_| refuse("the catalogue took too long"))?
+            .unwrap_or_else(|_| Err(refuse("the catalogue took too long")));
+        let now = unix_now();
+        if result.is_ok() || self.checked().is_none_or(|t| t > now) {
+            write(&self.cache.join("checked"), now.to_string().as_bytes())?;
+        }
+        result
+    }
+
+    /// When the last good check was, or the first try if none was good yet.
+    fn checked(&self) -> Option<i64> {
+        std::fs::read_to_string(self.cache.join("checked"))
+            .ok()?
+            .parse()
+            .ok()
+    }
+
+    /// How many days ago the last good check was, once that is worth showing.
+    pub fn old_days(&self, now: i64) -> Option<u32> {
+        let days = (now - self.checked()?) / DAY;
+        (self.settings.source == Source::Online && days >= OLD_DAYS)
+            .then(|| u32::try_from(days).unwrap_or(u32::MAX))
+    }
+
+    /// Checks unless the last try was within the hour, or half of it if that
+    /// failed. `false` if the last check failed.
+    async fn check_if_due(&self) -> bool {
+        let now = unix_now();
+        let last = LAST_TRY.load(Ordering::Relaxed);
+        let wait = if LAST_FAILED.load(Ordering::Relaxed) {
+            RETRY
+        } else {
+            HOUR
+        };
+        let recent = (0..wait).contains(&(now - last));
+        if recent
+            || self.settings.source == Source::Local
+            || LAST_TRY
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+            || CHECKING.swap(true, Ordering::Relaxed)
+        {
+            return !LAST_FAILED.load(Ordering::Relaxed);
+        }
+        let result = self.check().await;
+        LAST_FAILED.store(result.is_err(), Ordering::Relaxed);
+        CHECKING.store(false, Ordering::Relaxed);
+        if let Err(e) = &result {
+            tracing::warn!(error = %e.1, "the online app catalogue was not updated");
+        }
+        result.is_ok()
+    }
+
+    /// Starts a check in the background if one is due.
+    pub fn check_in_background(self) {
+        tokio::spawn(async move { self.check_if_due().await });
     }
 
     async fn fetch(&self) -> Result<(), Refusal> {
@@ -234,7 +328,9 @@ impl Client {
                 .get(id)
                 .and_then(|entry| Some((entry, self.local(&entry.template, "toml")?)));
             let Some((entry, body)) = earlier else {
-                return Err(refuse(format!("the template of {id} is missing or damaged")));
+                return Err(refuse(format!(
+                    "the template of {id} is missing or damaged"
+                )));
             };
             self.keep(&entry.template, "toml", &body)?;
             kept.push(entry.clone());

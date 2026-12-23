@@ -157,7 +157,7 @@ impl Apps {
         }
     }
 
-    fn client(&self) -> catalogue::Client {
+    pub fn client(&self) -> catalogue::Client {
         catalogue::Client::new(&self.state, crate::settings::apps())
     }
 
@@ -1006,7 +1006,12 @@ impl Query for AppsQuery {
             }).collect();
             return Ok(json!({"installed": routes}));
         }
-        let catalogue = apps.client().held();
+        let client = apps.client();
+        if params["refresh"] == true {
+            client.clone().check_in_background();
+        }
+        let catalogue_checking = params["refresh"] == true || catalogue::checking();
+        let catalogue = client.held();
         let problem = catalogue.as_ref().err().map(|e| e.1.clone());
         let catalogue = catalogue.unwrap_or_default();
         let entries = &catalogue.apps;
@@ -1118,6 +1123,8 @@ impl Query for AppsQuery {
                 })
                 .collect(),
             catalogue_problem: problem,
+            catalogue_checking,
+            catalogue_old_days: client.old_days(catalogue::unix_now()),
             newer_apps: catalogue
                 .newer
                 .iter()

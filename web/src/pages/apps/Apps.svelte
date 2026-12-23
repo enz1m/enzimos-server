@@ -908,7 +908,9 @@
   <WorkloadHomes onchange={(next) => (homes = next)} />
   {#key homes.filter((h) => h.active).map((h) => h.name).join()}
     {#if apps.catalogueProblem}
-      <Section><Row icon="triangle-alert" title={t("apps-catalogue-problem")} subtitle={apps.catalogueProblem} /></Section>
+      <Section><Row icon="triangle-alert" title={t("catalogue-unavailable")} subtitle={apps.catalogueProblem} /></Section>
+    {:else if apps.catalogueOldDays}
+      <Section><Row icon="info" title={t("apps-catalogue-old", { days: apps.catalogueOldDays })} subtitle={t("apps-catalogue-old-hint")} /></Section>
     {/if}
     {#if !targets.length && !homes.length}
       <Section><Row icon="database" title={t("apps-need-pool")} subtitle={t("apps-need-pool-hint")} /></Section>

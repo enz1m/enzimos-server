@@ -888,7 +888,8 @@ apps-installed = { $count ->
 }
 apps-search = Search apps
 apps-no-match = No app matches
-apps-catalogue-problem = The catalogue could not be refreshed; showing the last one
+apps-catalogue-old = No new app list for { $days } days
+apps-catalogue-old-hint = The server can't get a newer one right now. Your installed apps keep working.
 apps-need-pool = Create a pool first
 apps-need-pool-hint = Each app keeps its data in its own folder on a pool, so it can be snapshotted before updates.
 apps-badge-installed = Installed

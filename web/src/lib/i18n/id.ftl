@@ -826,7 +826,8 @@ apps-installed = { $count ->
 }
 apps-search = Cari aplikasi
 apps-no-match = Tidak ada aplikasi yang cocok
-apps-catalogue-problem = Katalog tidak dapat disegarkan; menunjukkan yang terakhir
+apps-catalogue-old = Tidak ada daftar aplikasi baru selama { $days } hari
+apps-catalogue-old-hint = Server belum bisa mengambil daftar yang lebih baru. Aplikasi yang terpasang tetap berjalan.
 apps-need-pool = Buat pool terlebih dahulu
 apps-need-pool-hint = Setiap aplikasi menyimpan datanya dalam foldernya sendiri di kumpulan, sehingga dapat diambil snapshotnya sebelum pembaruan.
 apps-badge-installed = Dipasang

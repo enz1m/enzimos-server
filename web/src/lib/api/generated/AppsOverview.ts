@@ -6,10 +6,17 @@ import type { NewerApp } from "./NewerApp";
 
 export type AppsOverview = { catalogue: Array<CatalogueApp>, 
 /**
- * Why the catalogue could not be fetched, if it could not; the last
- * verified one is shown meanwhile.
+ * Why there is no catalogue at all.
  */
 catalogueProblem?: string, 
+/**
+ * A check for a newer catalogue is running: ask again soon.
+ */
+catalogueChecking: boolean, 
+/**
+ * Days since the last good check, once that is worth a note.
+ */
+catalogueOldDays?: number, 
 /**
  * Apps in the catalogue that need a newer server.
  */

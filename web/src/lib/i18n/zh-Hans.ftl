@@ -826,7 +826,8 @@ apps-installed = { $count ->
 }
 apps-search = 搜索应用程序
 apps-no-match = 没有应用匹配
-apps-catalogue-problem = 目录无法刷新；显示最后一张
+apps-catalogue-old = 应用列表已有 { $days } 天未更新
+apps-catalogue-old-hint = 服务器目前无法获取更新的列表。已安装的应用可继续使用。
 apps-need-pool = 首先创建一个池
 apps-need-pool-hint = 每个应用程序将其数据保存在池中自己的文件夹中，因此可以在更新之前对其进行快照。
 apps-badge-installed = 已安装

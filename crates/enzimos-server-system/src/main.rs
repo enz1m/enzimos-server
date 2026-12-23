@@ -670,6 +670,10 @@ async fn main() -> ExitCode {
             }
         });
     }
+    if state_dir == std::path::Path::new("/var/lib/enzimos-server-system") {
+        let apps = apps.clone();
+        tokio::spawn(apps::catalogue::keep_current(move || apps.client()));
+    }
     if automation_ready {
         tokio::spawn(async {
             loop {

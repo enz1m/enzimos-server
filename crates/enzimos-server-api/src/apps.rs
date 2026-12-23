@@ -257,7 +257,7 @@ pub(crate) async fn run_scheduled_updates(state: &AppState) {
     let Ok(answer) = query(
         state,
         "apps",
-        json!({ "refresh": true, "dashboard": false }),
+        json!({ "refresh": false, "dashboard": false }),
     )
     .await
     else {
@@ -476,6 +476,8 @@ mod tests {
         let overview = AppsOverview {
             catalogue: vec![],
             catalogue_problem: None,
+            catalogue_checking: false,
+            catalogue_old_days: None,
             newer_apps: vec![],
             installed: vec![
                 sample_app(

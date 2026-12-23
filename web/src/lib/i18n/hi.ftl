@@ -829,7 +829,8 @@ apps-installed = { $count ->
 }
 apps-search = ऐप्स खोजें
 apps-no-match = कोई ऐप मेल नहीं खाता
-apps-catalogue-problem = कैटलॉग को ताज़ा नहीं किया जा सका; आखिरी दिखा रहा हूँ
+apps-catalogue-old = { $days } दिनों से ऐप की नई सूची नहीं आई
+apps-catalogue-old-hint = सर्वर अभी नई सूची नहीं ला पा रहा है। इंस्टॉल किए गए ऐप चलते रहेंगे।
 apps-need-pool = पहले एक पूल बनाएं
 apps-need-pool-hint = प्रत्येक ऐप अपने डेटा को पूल में अपने फ़ोल्डर में रखता है, ताकि अपडेट से पहले इसे स्नैपशॉट किया जा सके।
 apps-badge-installed = स्थापित

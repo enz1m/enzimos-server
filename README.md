@@ -17,11 +17,11 @@ copy of anything you store on it.
 - **Desktop backups.** A paired desktop backs up through the desktop's own
   Backups settings. Each desktop has a separate repository that only it can
   open.
-- **Apps.** Apps come from the catalogue installed with the server
-  ([catalogue/](catalogue/README.md)), with their logos and screenshots, and
-  run in Docker under policies the server enforces. Images are pinned by
-  digest, and each app's data is snapshotted before it updates. A signed
-  online catalogue can replace it in `/etc/enzimos-server/server.toml`.
+- **Apps.** Apps come from a signed online catalogue that the server
+  checks about once a day. A copy is installed with the server
+  ([catalogue/](catalogue/README.md)). Apps run in Docker under policies the server enforces. Images are pinned by
+  digest, and each app's data is snapshotted before it updates.
+  `/etc/enzimos-server/server.toml` can turn the online catalogue off.
 - **AI offload.** Paired desktops can send AI requests to models that run on
   the server.
 - **Updates.** The server installs releases from its signed update channel,

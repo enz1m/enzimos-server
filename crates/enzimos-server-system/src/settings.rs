@@ -8,8 +8,9 @@ pub const PATH: &str = "/etc/enzimos-server/server.toml";
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Apps {
-    /// `local`: the catalogue installed with the server, updated with it.
-    /// `online`: the signed catalogue at `metadata_url` and `targets_url`.
+    /// `online`: the signed catalogue at `metadata_url` and `targets_url`, or
+    /// the installed one while that is newer.
+    /// `local`: only the one installed with the server.
     pub source: Source,
     /// The installed catalogue, as `enzimos-server-app-catalog build` writes it.
     pub local_dir: String,
@@ -24,7 +25,7 @@ pub struct Apps {
 impl Default for Apps {
     fn default() -> Self {
         Self {
-            source: Source::Local,
+            source: Source::Online,
             local_dir: "/usr/share/enzimos-server-apps".into(),
             root: "/usr/share/enzimos-server/app-catalogue-root.json".into(),
             metadata_url: "https://apps.enzim.dev/server/metadata/".into(),

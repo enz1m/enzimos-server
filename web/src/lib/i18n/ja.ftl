@@ -826,7 +826,8 @@ apps-installed = { $count ->
 }
 apps-search = アプリを検索する
 apps-no-match = 一致するアプリはありません
-apps-catalogue-problem = カタログを更新できませんでした。最後のものを見せています
+apps-catalogue-old = アプリ一覧が { $days } 日間更新されていません
+apps-catalogue-old-hint = サーバーは現在、新しい一覧を取得できません。インストール済みのアプリは引き続き使えます。
 apps-need-pool = まずプールを作成します
 apps-need-pool-hint = 各アプリはプール上の独自のフォルダーにデータを保持するため、更新前にスナップショットを作成できます。
 apps-badge-installed = インストール済み

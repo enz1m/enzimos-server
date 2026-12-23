@@ -87,11 +87,17 @@
   let error = $state("");
   let apps = $state<AppsOverview | null>(null);
   let appsError = $state("");
+  const onApps = $derived(page === "apps" || page === "app-store");
 
+  let appsCheck: ReturnType<typeof setTimeout> | undefined;
   async function refreshApps(fresh = false) {
     appsError = "";
+    clearTimeout(appsCheck);
     try {
       apps = await loadApps(fresh);
+      clearTimeout(appsCheck);
+      // The server looks for a newer catalogue while the held one is shown.
+      if (apps.catalogueChecking && onApps) appsCheck = setTimeout(refreshApps, 3000);
     } catch (e) {
       appsError = describe(e);
     }
@@ -137,8 +143,9 @@
     return cancelRefresh;
   });
   $effect(() => {
-    // The first visit fetches the catalogue; later ones use the last one.
-    if (page === "apps" || page === "app-store") refreshApps(untrack(() => apps === null));
+    if (!onApps) return;
+    void untrack(() => refreshApps(true));
+    return () => clearTimeout(appsCheck);
   });
 </script>
 

@@ -829,7 +829,8 @@ apps-installed = { $count ->
 }
 apps-search = অ্যাপস অনুসন্ধান করুন
 apps-no-match = কোনো অ্যাপ মেলে না
-apps-catalogue-problem = ক্যাটালগ রিফ্রেশ করা যায়নি; শেষটা দেখাচ্ছে
+apps-catalogue-old = { $days } দিন ধরে অ্যাপের নতুন তালিকা আসেনি
+apps-catalogue-old-hint = সার্ভার এখন নতুন তালিকা আনতে পারছে না। ইনস্টল করা অ্যাপগুলো চলতে থাকবে।
 apps-need-pool = প্রথমে একটি পুল তৈরি করুন
 apps-need-pool-hint = প্রতিটি অ্যাপ একটি পুলের নিজস্ব ফোল্ডারে তার ডেটা রাখে, তাই আপডেটের আগে এটি স্ন্যাপশট করা যেতে পারে।
 apps-badge-installed = ইনস্টল করা হয়েছে
