@@ -81,23 +81,19 @@
     try {
       const { ticket } = await source.consoleTicket(name);
       if (seq !== connectSeq) return;
-      const { Terminal, FitAddon } = await import("../xterm");
+      const { openTerminal } = await import("../xterm");
       if (seq !== connectSeq || !serialHost) return;
 
       serialHost.innerHTML = "";
-      const term = new Terminal({
+      const shown = openTerminal(serialHost, {
         scrollback: 2000,
         fontSize: 13,
         fontFamily: 'var(--enz-font-mono), ui-monospace, monospace',
         cursorBlink: true,
         theme: { background: "#111114", foreground: "#e6e6eb" },
       });
-      const fit = new FitAddon();
-      term.loadAddon(fit);
-      term.open(serialHost);
-      const resize = new ResizeObserver(() => fit.fit());
-      resize.observe(serialHost);
-      fit.fit();
+      const { term } = shown;
+      shown.fit();
 
       const scheme = location.protocol === "https:" ? "wss" : "ws";
       const url = `${scheme}://${location.host}/api/v1/vms/${encodeURIComponent(name)}/console/ws?serial=true&ticket=${encodeURIComponent(ticket)}`;
@@ -144,9 +140,8 @@
 
       cleanupSerial = () => {
         onData.dispose();
-        resize.disconnect();
         if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close();
-        term.dispose();
+        shown.dispose();
       };
     } catch (e) {
       if (seq !== connectSeq) return;

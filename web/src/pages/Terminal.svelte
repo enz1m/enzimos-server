@@ -22,13 +22,10 @@
       end();
     }
     async function setup() {
-      const { Terminal, FitAddon } = await import("../lib/xterm");
+      const { openTerminal } = await import("../lib/xterm");
       if (ended) return;
-      const term = new Terminal({ scrollback: 500, fontSize: 14, linkHandler: {activate() {}} });
-      const fit = new FitAddon();
-      term.loadAddon(fit);
-      term.open(host);
-      for (const id of [8, 52]) term.parser.registerOscHandler(id, () => true);
+      const shown = openTerminal(host, { scrollback: 500, fontSize: 14 });
+      const { term } = shown;
       let queue = Promise.resolve();
       // Protocol replies and keystrokes share onData. Only actual
       // keyboard and paste events extend the input deadline.
@@ -46,12 +43,10 @@
         }
       });
       term.onResize(({rows, cols}) => { void send("resize", {rows, cols}).catch(failed); });
-      const resize = new ResizeObserver(() => fit.fit());
-      resize.observe(host);
-      fit.fit();
+      shown.fit();
       term.focus();
       const heartbeat = setInterval(() => { void send("heartbeat").catch(failed); }, 10000);
-      dispose = () => { host.removeEventListener("paste",activity,true); clearInterval(heartbeat); resize.disconnect(); term.dispose(); };
+      dispose = () => { host.removeEventListener("paste",activity,true); clearInterval(heartbeat); shown.dispose(); };
       while (!ended) {
         const {bytes} = await send("read");
         if (ended) break;
