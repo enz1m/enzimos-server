@@ -114,6 +114,18 @@ pub fn fast_mirror_md_path(pool: &str, home_id: &str) -> String {
     format!("/dev/md/ezfm-{p8}-{h8}")
 }
 
+/// md goes on with a check when the service is killed, and the mirror stays
+/// closed until it is over.
+pub(super) fn stop_leftover_check(pool: &str, fm: &FastMirrorRecord) -> Result<()> {
+    let md = fast_mirror_md_path(pool, &fm.home_id);
+    if std::path::Path::new(&md).exists()
+        && super::parity::reshape::sys(&md, "sync_action")? == "check"
+    {
+        super::linux::command("mdadm", &["--action=idle", &md])?;
+    }
+    Ok(())
+}
+
 /// Deterministic dm-integrity mapper name for a FastMirror side ("ssd" or "hdd").
 pub fn fast_mirror_integrity_name(pool: &str, home_id: &str, side: &str) -> String {
     let p8 = &pool[..pool.len().min(8)];
@@ -2087,7 +2099,7 @@ pub fn probe_fast_mirror_status(
     )
     .unwrap_or(false);
     let mounted_any =
-        mounted_rw || super::linux::mounted(&mount_dir, &fm.fs_uuid, 2).unwrap_or(false);
+        mounted_rw || super::linux::mounted(&mount_dir, &fm.fs_uuid, 5).unwrap_or(false);
     let lv_name = fast_mirror_lv_name(&fm.home_id);
     let side_present = |guids: &BTreeSet<String>| {
         guids.iter().all(|g| {
@@ -3083,7 +3095,7 @@ pub(super) fn validate_fast_mirror_for_smb(
         };
         verify_dm_integrity_zero_mismatches(surv_int)?;
     }
-    super::linux::command("btrfs", &["device", "stats", "-c", &mount_dir])?;
+    super::linux::no_device_errors(&mount_dir)?;
     Ok(mount_dir)
 }
 
@@ -3131,7 +3143,9 @@ pub(super) fn verify_fast_mirror_cutover(
     journal: &super::journal::Journal,
 ) -> Result<Option<FastMirrorAuthority>> {
     super::failpoint("fast-mirror-replace-before-cutover-verify")?;
-    verify_live_mirror(pool, fm, &job.side, journal)
+    let found = verify_live_mirror(pool, fm, &job.side, journal)?;
+    super::linux::no_device_errors(&fast_mirror_mount_path(pool, &fm.home_id))?;
+    Ok(found)
 }
 
 fn verify_live_mirror(
@@ -3223,15 +3237,16 @@ fn verify_live_mirror(
     )?;
     verify_dm_integrity_zero_mismatches(&ssd_int)?;
     verify_dm_integrity_zero_mismatches(&hdd_int)?;
-    super::linux::command("btrfs", &["device", "stats", "-c", &mount_dir])?;
     Ok(existing_auth)
 }
 
 /// Compares both sides of a healthy mirror and reads every file block. md
-/// alone would only read the SSD side.
+/// alone would only read the SSD side. Earlier errors don't matter, because
+/// this read decides about them, but it must not find new ones.
 pub(super) fn check_fast_mirror(
     pool: &str,
     fm: &FastMirrorRecord,
+    layout: &super::Layout,
     journal: &super::journal::Journal,
 ) -> Result<()> {
     let healthy = || {
@@ -3257,11 +3272,14 @@ pub(super) fn check_fast_mirror(
     )?;
     super::parity::verify_scrub_completion(&proof)?;
     let dir = fast_mirror_mount_path(pool, &fm.home_id);
-    super::linux::command("btrfs", &["scrub", "start", "-B", "-r", &dir])?;
-    let status = super::linux::command("btrfs", &["scrub", "status", &dir])?;
+    let before = super::writers::recent::errors_of(&dir)?;
+    let status = super::linux::scrub_status(&dir, true)?;
+    if !super::linux::clean_scrub(&status) {
+        return Err(invalid(super::damage::unreadable_files(&dir, layout)));
+    }
     require(
-        super::linux::clean_scrub(&status),
-        "the Fast mirror check found damaged files",
+        super::writers::recent::errors_of(&dir)? == before,
+        "a disk reported errors during the check",
     )?;
     healthy()
 }
@@ -3309,7 +3327,7 @@ pub(super) fn validate_cache_for_smb(
         verify_dm_integrity_zero_mismatches(&cache_integrity_name(pool, &ca.home_id, 0))?;
         verify_dm_integrity_zero_mismatches(&cache_integrity_name(pool, &ca.home_id, 1))?;
     }
-    super::linux::command("btrfs", &["device", "stats", "-c", mount_dir])?;
+    super::linux::no_device_errors(mount_dir)?;
     Ok(())
 }
 
@@ -3783,7 +3801,7 @@ pub fn wait_and_verify_fast_mirror_rebuild(
         job.side == "hdd",
     )?;
     let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
-    if super::linux::mounted(&mount_dir, &fm.fs_uuid, 2).unwrap_or(false) {
+    if super::linux::mounted(&mount_dir, &fm.fs_uuid, 5).unwrap_or(false) {
         super::linux::command("btrfs", &["filesystem", "sync", &mount_dir])?;
     }
     Ok(())

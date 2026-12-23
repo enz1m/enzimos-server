@@ -586,6 +586,20 @@ pub(super) fn scrub_paths(j: &Job, id: &str) -> Result<Vec<String>> {
     }
     Ok(vec![area_path(j, id)?])
 }
+/// A new disk takes over the device ID of the one it replaces.
+pub(super) fn member_with(j: &Job, id: &str, devid: u64) -> Option<String> {
+    let a = area(j, id).ok()?;
+    let old = a.devices.iter().find(|(_, d)| d.devid == devid)?.0;
+    let new = j.steps.iter().find_map(|step| match step {
+        Step::Reconfigure {
+            area,
+            source,
+            target,
+        } if area == id && source == old => target.clone(),
+        _ => None,
+    });
+    Some(new.unwrap_or_else(|| old.clone()))
+}
 pub(super) fn observe(j: &Job, step: &Step) -> Result<Observation> {
     match step {
         Step::KeepSource { .. } | Step::RetireMember { .. } => Ok(Observation::After),
@@ -661,7 +675,7 @@ pub(super) fn verify_stop(j: &Job, cursor: usize) -> Result<()> {
         "original profile unavailable",
     )
 }
-pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
+pub(super) fn apply(journal: &super::journal::Journal, j: &Job, step: &Step) -> Result<()> {
     let Step::Reconfigure {
         area: id,
         source,
@@ -767,7 +781,22 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
             super::failpoint("enospc")?;
             convert(&root, &next)?;
             // The disk only leaves once the others are known to be good.
-            super::disk_move::make_sound(&root)?;
+            let home = super::damage::Home {
+                pool: &j.pool,
+                area: id,
+                layout: &j.layout,
+                root: &root,
+            };
+            super::disk_move::make_sound(
+                &root,
+                || {
+                    let counts = super::writers::recent::errors_of(&root)?;
+                    super::damage::accept_new(journal, &home, counts, |devid| {
+                        member_with(j, id, devid)
+                    })
+                },
+                || super::damage::forget(journal, &j.pool, id),
+            )?;
             command("btrfs", &["device", "remove", &devid, &root])?;
         }
         command("btrfs", &["filesystem", "sync", &root])?;

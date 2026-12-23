@@ -263,6 +263,10 @@ impl State {
 
     fn incident(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
         super::super::writers::cohort::fence_home(pool, &set.fs_uuid);
+        let root = mount_path(pool, &set.home_id);
+        if let Err(e) = super::super::damage::note_stopped(j, pool, &root, &set.fs_uuid) {
+            tracing::error!(pool, %e, "file system error not recorded");
+        }
         let saved = self.invalidate(j, pool, set);
         self.withdraw(pool, set, saved)
     }
@@ -472,6 +476,16 @@ pub(in super::super) fn fence(j: &Journal, pool: &str, set: &ParitySet) -> Resul
     s.incident(j, pool, set)
 }
 
+/// Closes the set for a check that is about to start. If it never does, the
+/// server starts it later.
+pub(in super::super) fn fence_for_check(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    if let Ok(mut s) = home(pool, &set.home_id).lock() {
+        s.paused = Some(Pause::CheckInterrupted);
+        s.began = false;
+    }
+    fence(j, pool, set)
+}
+
 pub(in super::super) fn paused(pool: &str, id: &str) -> Option<Pause> {
     let h = home(pool, id);
     let s = h.lock().ok()?;
@@ -487,14 +501,19 @@ pub(in super::super) fn changing(pool: &str, id: &str) -> bool {
     super::super::pool_held(pool) && !home(pool, id).lock().is_ok_and(|s| s.running)
 }
 
-/// Whether only a stop of the server keeps the home from saving. A check that
-/// already failed since then needs the owner.
+/// Whether a stop of the server or a disk that left and came back unchanged
+/// keeps the home from saving. A check that already failed since then needs the
+/// owner.
 pub(in super::super) fn interrupted(pool: &str, id: &str) -> bool {
     let h = home(pool, id);
     h.lock().is_ok_and(|s| {
         !s.began
             && s.admitted.is_none()
-            && matches!(s.paused, Some(Pause::UncleanStop | Pause::CheckInterrupted))
+            && match s.paused {
+                Some(Pause::UncleanStop | Pause::CheckInterrupted) => true,
+                Some(Pause::Fault) => s.intact,
+                _ => false,
+            }
     })
 }
 

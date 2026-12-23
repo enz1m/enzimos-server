@@ -136,6 +136,14 @@
   let maintOpen = $state(false);
   let maintSet = $state<ParitySetStatus | null>(null);
   const repairFirst = $derived(["add", "replace", "rejoin", "repairing", "continue-repair", "changing", "resume-reshape"].includes(r?.action ?? ""));
+  const diskErrors = $derived.by(() => {
+    const { repaired = [], failed = [], unchecked = [] } = pool.checkFindings ?? {};
+    const worn = repaired.filter((d) => (d.history ?? []).filter((e) => e.damaged > 0).length > 1);
+    if (unchecked.length) return { key: "smart-check-unchecked", disks: failed };
+    if (worn.length) return { key: "smart-check-worn", disks: worn };
+    if (repaired.length) return { key: "smart-check-repaired", disks: repaired };
+    return failed.length ? { key: "smart-check-failed-disk", disks: failed } : null;
+  });
   const disksOut = $derived(
     new Set((i?.paritySets ?? []).filter((p) => i?.degradedHomes?.includes(p.fs_uuid)).map((p) => p.home_id)),
   );
@@ -1054,12 +1062,12 @@
         </div>
       </div>
     {/if}
-    {#if pool.checkFindings?.repaired.length}
+    {#if diskErrors}
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">
-          <strong>{t("smart-check-repaired")}</strong>
-          <span>{t("smart-check-repaired-body", { disks: pool.checkFindings.repaired.map((d) => `${d.model} (${d.serial})`).join(", ") })}</span>
+          <strong>{t(diskErrors.key)}</strong>
+          <span>{t(`${diskErrors.key}-body`, { disks: diskErrors.disks.map((d) => `${d.model} (${d.serial})`).join(", "), files: (pool.checkFindings?.unchecked ?? []).slice(0, 5).join(", ") })}</span>
         </div>
       </div>
     {/if}

@@ -1625,7 +1625,7 @@ pub(super) fn validate_parity_for_smb(
                         )?,
                     "bypassed parity root mount or backing device mismatch",
                 )?;
-                command("btrfs", &["device", "stats", "-c", &mount_dir])?;
+                super::linux::no_device_errors(&mount_dir)?;
             }
             None => {
                 require(
@@ -1635,7 +1635,7 @@ pub(super) fn validate_parity_for_smb(
                         )?,
                     "bare parity root mount or backing device mismatch",
                 )?;
-                command("btrfs", &["device", "stats", "-c", &mount_dir])?;
+                super::linux::no_device_errors(&mount_dir)?;
             }
             Some(_) => {
                 return Err(invalid(

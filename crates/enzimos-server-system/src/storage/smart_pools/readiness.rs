@@ -1932,6 +1932,10 @@ impl Store {
         *live = Some(names.map(|f| f.name.clone()).collect());
         let mut layout = layout;
         super::damage::record(&self.journal, pool, &layout)?;
+        super::damage::note_reads(&self.journal, pool, &layout)?;
+        if let Err(e) = self.note_disk_errors(pool, &layout) {
+            tracing::warn!(pool, %e, "disk errors not looked at");
+        }
         layout.local.damaged = super::damage::recorded(&self.journal, pool)?;
         if unmoved.is_none() && !super::pool_busy(pool) && !self.all_served(pool, &layout)? {
             let key = (pool.to_owned(), "without".to_owned());

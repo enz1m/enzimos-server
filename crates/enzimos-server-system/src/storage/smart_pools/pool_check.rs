@@ -14,6 +14,9 @@ use std::time::Duration;
 /// storage read-only, so outlast long changes to other pools.
 pub(super) const STORE_WAIT: Duration = Duration::from_secs(15 * 60);
 
+/// The time until a home is read again whose check did not pass.
+const RETRY: i64 = 24 * 60 * 60;
+
 /// Runs what is due on every pool. Checks take hours and get their own
 /// threads, so other pools stay maintained.
 pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
@@ -30,25 +33,37 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
     if let Err(e) = super::disk_move::resume_all(mount) {
         tracing::warn!(%e, "interrupted disk changes deferred");
     }
-    let (due, unseen, stopped, full, result) = {
+    let (due, unseen, stopped, reported, full, result) = {
         let mut s = Store::open(mount.clone())?;
         require(
             !super::writers::cohort::stopping(),
             "the server is stopping",
         )?;
         let (due, unseen, result) = s.maintenance(now)?;
+        let mut reported = s.enrolled_pools()?;
+        reported.retain(|pool| {
+            !due.contains(pool)
+                && !super::pool_busy(pool)
+                && !to_read(&s, pool, now)
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(pool, %e, "check after disk errors deferred");
+                        vec![]
+                    })
+                    .is_empty()
+        });
         let mut stopped = s.enrolled_pools()?;
         let mut full = stopped.clone();
         full.retain(|pool| !due.contains(pool) && super::compact::due(&s, pool).unwrap_or(false));
         stopped.retain(|pool| {
             !due.contains(pool)
+                && !reported.contains(pool)
                 && !super::pool_busy(pool)
                 && interrupted(&s, pool).unwrap_or_else(|e| {
                     tracing::warn!(pool, %e, "interrupted parity check deferred");
                     false
                 })
         });
-        (due, unseen, stopped, full, result)
+        (due, unseen, stopped, reported, full, result)
     };
     if super::writers::cohort::stopping() {
         return result;
@@ -69,13 +84,24 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
             })
             .map_err(invalid)?;
     }
+    for pool in reported {
+        let mount = mount.clone();
+        std::thread::Builder::new()
+            .name("pool-check".into())
+            .spawn(move || {
+                if let Err(e) = check_reported(&mount, &pool, now) {
+                    tracing::warn!(pool, %e, "check after disk errors did not pass");
+                }
+            })
+            .map_err(invalid)?;
+    }
     for pool in due {
         let review = hash(&encode(&(&pool, now))?);
         let mount = mount.clone();
         std::thread::Builder::new()
             .name("pool-check".into())
             .spawn(move || {
-                if let Err(e) = check_pool(&mount, &pool, &review) {
+                if let Err(e) = check_pool(&mount, &pool, &review, false) {
                     tracing::warn!(pool, %e, "scheduled pool check did not pass");
                 }
             })
@@ -152,6 +178,65 @@ fn check_interrupted(mount: &IntentMount, pool: &str, now: i64) -> Result<()> {
     Err(invalid(problem))
 }
 
+/// Homes that closed because their disks reported errors, and that the server
+/// can check now.
+fn to_read(s: &Store, pool: &str, now: i64) -> Result<Vec<String>> {
+    let homes = super::damage::reported(&s.journal, pool)?;
+    let h = s.history(pool)?;
+    if homes.is_empty()
+        || h.destroyed
+        || !h.settled()
+        || h.tip().is_none()
+        || s.pending_job(pool)?.is_some()
+        || super::disk_move::open_job(s, pool)?.is_some()
+        || super::parity::reshape::pending_job(&s.journal, pool)?.is_some()
+        || super::parity::rebuild::pending(&s.journal, pool)?.is_some()
+    {
+        return Ok(vec![]);
+    }
+    let layout = s.verified_layout(pool)?;
+    let closed = super::damage::file_system_errors(&s.journal, pool)?;
+    Ok(homes
+        .into_iter()
+        .filter(|(area, tried)| {
+            now - tried >= RETRY
+                && !closed.contains(area)
+                && layout.homes().any(|home| home == area)
+                && !layout.home_uses(area, |m| layout.lost(m))
+        })
+        .map(|(area, _)| area)
+        .collect())
+}
+
+fn check_reported(mount: &IntentMount, pool: &str, now: i64) -> Result<()> {
+    let _lease = super::acquire_pool_lease(pool, "smart-pool-scrub")?;
+    let journal = Journal::pin(mount.clone(), false)?;
+    let (homes, layout) = {
+        let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+        (to_read(&s, pool, now)?, s.verified_layout(pool)?)
+    };
+    let review = hash(&encode(&(pool, now))?);
+    let mut problems = BTreeMap::new();
+    for area in &homes {
+        let set = layout.parity_sets.iter().find(|set| set.fs_uuid == *area);
+        let checked = check_damaged(mount, pool, area, false).and_then(|_| match set {
+            Some(set) => check_parity_set(mount, pool, &set.home_id, &review).map(drop),
+            None => Ok(()),
+        });
+        if checked.is_err() && super::writers::cohort::ended_by_stop() {
+            return checked;
+        }
+        super::damage::tried(&journal, pool, area, now)?;
+        note(&mut problems, &layout, area, checked);
+    }
+    let mut found = Findings::read(&journal, pool)?;
+    found.problems.retain(|area, _| !homes.contains(area));
+    let problem = summary(&problems);
+    found.problems.extend(problems);
+    found.save(&journal, pool)?;
+    problem.map_or(Ok(()), |problem| Err(invalid(problem)))
+}
+
 /// What the last check of a pool means for its owner.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -160,6 +245,86 @@ pub(super) struct Findings {
     problems: BTreeMap<String, String>,
     /// Damaged blocks of each member, repaired from the other disks.
     repaired: BTreeMap<String, u64>,
+}
+
+/// Errors that a clean check settled. Older versions refuse new fields in the
+/// findings, so this has its own file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Settled {
+    /// Failed reads and writes of each member.
+    failed: BTreeMap<String, u64>,
+    /// The latest errors of each member, oldest first.
+    history: BTreeMap<String, Vec<Errors>>,
+    /// Files without checksums that were there when a write failed.
+    unchecked: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Errors {
+    at: i64,
+    damaged: u64,
+    failed: u64,
+    unchecked: Vec<String>,
+}
+
+/// Keeps what a clean check settled, by member: damaged blocks, and failed
+/// reads and writes.
+pub(super) fn keep_errors(
+    j: &Journal,
+    pool: &str,
+    seen: BTreeMap<String, (u64, u64)>,
+    unchecked: &[String],
+) -> Result<()> {
+    if seen.is_empty() {
+        return Ok(());
+    }
+    let mut found = Findings::read(j, pool)?;
+    let mut settled = Settled::read(j, pool)?;
+    for (member, (damaged, failed)) in seen {
+        for (all, n) in [
+            (&mut found.repaired, damaged),
+            (&mut settled.failed, failed),
+        ] {
+            if n > 0 {
+                *all.entry(member.clone()).or_default() += n;
+            }
+        }
+        let history = settled.history.entry(member).or_default();
+        history.push(Errors {
+            at: crate::storage::now(),
+            damaged,
+            failed,
+            unchecked: unchecked.to_vec(),
+        });
+        let old = history.len().saturating_sub(20);
+        history.drain(..old);
+    }
+    for name in unchecked {
+        if !settled.unchecked.contains(name) {
+            settled.unchecked.push(name.clone());
+        }
+    }
+    settled.save(j, pool)?;
+    found.save(j, pool)
+}
+
+impl Settled {
+    fn path(pool: &str) -> String {
+        format!("pools/{pool}/disk-history")
+    }
+    fn read(j: &Journal, pool: &str) -> Result<Self> {
+        let key = Self::path(pool);
+        if j.exists(&key)? {
+            j.single(&key)
+        } else {
+            Ok(Self::default())
+        }
+    }
+    fn save(&self, j: &Journal, pool: &str) -> Result<()> {
+        j.replace(&Self::path(pool), self)
+    }
 }
 
 impl Findings {
@@ -177,6 +342,20 @@ impl Findings {
     fn save(&self, j: &Journal, pool: &str) -> Result<()> {
         j.replace(&Self::path(pool), self)
     }
+}
+
+#[test]
+fn settled_errors_leave_the_findings_readable_for_older_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("pools/p")).unwrap();
+    let j = Journal::fixture(dir.path());
+    let seen = BTreeMap::from([("disk".to_owned(), (3, 1))]);
+    keep_errors(&j, "p", seen, &["Media/a".into()]).unwrap();
+    let raw = encode(&Findings::read(&j, "p").unwrap()).unwrap();
+    assert_eq!(raw, br#"{"problems":{},"repaired":{"disk":3}}"#);
+    let settled = Settled::read(&j, "p").unwrap();
+    assert_eq!(settled.failed["disk"], 1);
+    assert_eq!(settled.history["disk"][0].unchecked, ["Media/a"]);
 }
 
 fn summary(problems: &BTreeMap<String, String>) -> Option<String> {
@@ -211,33 +390,49 @@ pub(super) fn findings(j: &Journal, pool: &str, layout: &Layout) -> Result<Optio
     found
         .problems
         .retain(|area, _| area.is_empty() || known.contains(area));
-    if found == Findings::default() {
+    let settled = Settled::read(j, pool)?;
+    if found == Findings::default() && settled.failed.is_empty() {
         return Ok(None);
     }
-    let disks: Vec<Value> = layout
-        .members
-        .iter()
-        .filter_map(|m| {
-            let blocks = found.repaired.get(&m.records_guid)?;
-            Some(json!({"model": m.disk.model, "serial": m.disk.serial, "blocks": blocks}))
-        })
-        .collect();
+    let disks = |of: &BTreeMap<String, u64>| -> Vec<Value> {
+        let members = layout.members.iter();
+        members
+            .filter_map(|m| {
+                let blocks = of.get(&m.records_guid)?;
+                let history = settled.history.get(&m.records_guid);
+                Some(json!({
+                    "model": m.disk.model,
+                    "serial": m.disk.serial,
+                    "blocks": blocks,
+                    "history": history,
+                }))
+            })
+            .collect()
+    };
     let areas: Vec<&String> = found.problems.keys().filter(|a| !a.is_empty()).collect();
     Ok(Some(json!({
         "problem": summary(&found.problems),
         "areas": areas,
-        "repaired": disks,
+        "repaired": disks(&found.repaired),
+        "failed": disks(&settled.failed),
+        "unchecked": settled.unchecked,
     })))
 }
 
 /// Returns the names of the folders it checked. Fails when anything was
 /// left out or damaged, and names it.
-pub(super) fn check_pool(mount: &IntentMount, pool: &str, review: &str) -> Result<Vec<String>> {
+pub(super) fn check_pool(
+    mount: &IntentMount,
+    pool: &str,
+    review: &str,
+    by_owner: bool,
+) -> Result<Vec<String>> {
     let _lease = super::acquire_pool_lease(pool, "smart-pool-scrub")?;
     let journal = Journal::pin(mount.clone(), false)?;
     let before = Findings::read(&journal, pool)?;
+    let settled = Settled::read(&journal, pool)?;
     let mut problems = BTreeMap::new();
-    let result = check_everything(mount, pool, review, &mut problems);
+    let result = check_everything(mount, pool, review, by_owner, &mut problems);
     if result.is_err() && super::writers::cohort::ended_by_stop() {
         // Says nothing about the disks. The next start checks again.
         return result;
@@ -253,6 +448,12 @@ pub(super) fn check_pool(mount: &IntentMount, pool: &str, review: &str) -> Resul
         found.repaired.clear();
     }
     found.save(&journal, pool)?;
+    let mut now = Settled::read(&journal, pool)?;
+    if result.is_ok() && by_owner && now == settled {
+        now.failed.clear();
+        now.unchecked.clear();
+        now.save(&journal, pool)?;
+    }
     if result.is_err() {
         // Also stops a failing scheduled check from starting over at once.
         Store::open_wait(mount.clone(), STORE_WAIT)?.scrub_missed(pool, crate::storage::now())?;
@@ -264,6 +465,7 @@ fn check_everything(
     mount: &IntentMount,
     pool: &str,
     review: &str,
+    by_owner: bool,
     problems: &mut BTreeMap<String, String>,
 ) -> Result<Vec<String>> {
     let layout = {
@@ -271,18 +473,18 @@ fn check_everything(
         s.check_pool_admitted(pool)?;
         s.verified_layout(pool)?
     };
-    let mut damaged = BTreeSet::new();
+    let mut done = BTreeSet::new();
     for area in &layout.local.damaged {
-        let checked = check_damaged(mount, pool, area);
-        if checked.is_err() {
-            damaged.insert(area.clone());
+        let checked = check_damaged(mount, pool, area, by_owner);
+        if !matches!(checked, Ok(false)) {
+            done.insert(area.clone());
         }
-        note(problems, &layout, area, checked);
+        note(problems, &layout, area, checked.map(drop));
     }
     for set in layout
         .parity_sets
         .iter()
-        .filter(|s| !damaged.contains(&s.fs_uuid))
+        .filter(|s| !done.contains(&s.fs_uuid))
     {
         let checked = match set.state {
             ParitySetState::Ready if set.absent().is_empty() => {
@@ -295,9 +497,9 @@ fn check_everything(
     for mirror in layout
         .fast_mirrors
         .iter()
-        .filter(|m| !damaged.contains(&m.fs_uuid))
+        .filter(|m| !done.contains(&m.fs_uuid))
     {
-        let checked = check_fast_mirror(mount, pool, mirror);
+        let checked = check_fast_mirror(mount, pool, &layout, mirror);
         note(problems, &layout, &mirror.fs_uuid, checked);
     }
     let mut scrubbed = BTreeSet::new();
@@ -311,7 +513,7 @@ fn check_everything(
             .and_then(|s| {
                 super::activation::home_writable(pool, &*s.verified_layout(pool)?, &area.fs_uuid)
             })
-            .and_then(|()| super::linux::scrub(&super::activation::path(pool, &area.fs_uuid)));
+            .and_then(|()| read_area(mount, pool, &layout, &area.fs_uuid, by_owner));
         note(problems, &layout, &area.fs_uuid, checked);
         scrubbed.insert(area.fs_uuid.clone());
     }
@@ -340,25 +542,22 @@ fn check_everything(
         .collect())
 }
 
-/// Checks a home that Linux stopped writing to after a file system error. Only
-/// a clean result lets anyone save there again.
-fn check_damaged(mount: &IntentMount, pool: &str, area: &str) -> Result<()> {
+/// Checks a home that Linux stopped writing to after a file system error, or
+/// whose disks reported errors. Only a clean result lets anyone save there
+/// again. Returns whether everything was read, or the usual check has to follow.
+fn check_damaged(mount: &IntentMount, pool: &str, area: &str, by_owner: bool) -> Result<bool> {
     use super::linux::command;
-    let unmount = |s: &Store| -> Result<()> {
-        let layout = s.verified_layout(pool)?;
-        let root = super::writers::home_mount_path(pool, &layout, area)?;
-        super::writers::cohort::fence_home(pool, area);
-        super::readiness::stop_area_folders(pool, area)?;
-        super::readiness::detach_area_folders(&layout, area)?;
-        super::guard::verified_unmount(&root, area)
-    };
+    let journal = Journal::pin(mount.clone(), false)?;
+    if !super::damage::file_system_errors(&journal, pool)?.contains(area) {
+        return check_reads(mount, &journal, pool, area, by_owner);
+    }
     let dev = {
         let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
         let layout = s.verified_layout(pool)?;
         let root = super::writers::home_mount_path(pool, &layout, area)?;
         let args = ["-rn", "-o", "SOURCE", "--mountpoint", &root];
         let dev = command("findmnt", &args)?.trim().to_owned();
-        unmount(&s)?;
+        unmount(&s, pool, area)?;
         dev
     };
     let consistent = command("btrfs", &["check", "--readonly", &dev]);
@@ -368,48 +567,188 @@ fn check_damaged(mount: &IntentMount, pool: &str, area: &str) -> Result<()> {
         return Err(invalid("its file system is damaged"));
     }
     let layout = s.verified_layout(pool)?;
-    let root = super::writers::home_mount_path(pool, &layout, area)?;
-    if layout.fast_mirrors.iter().any(|f| f.fs_uuid == area) {
-        // Only one side is open. Both have to take part in the first write.
-        super::damage::clear(&s.journal, pool, area)?;
-        s.activate(pool, false)?;
-        return command("btrfs", &["device", "stats", "-z", &root]).map(drop);
+    if let Some(mirror) = layout.fast_mirrors.iter().find(|f| f.fs_uuid == area) {
+        drop(s);
+        check_mirror(mount, pool, &layout, mirror)?;
+        return Ok(true);
     }
-    // The errors counted so far belong to the problem being checked. The mount
-    // also finishes what was saved last, which a read-only one can't.
-    let options = "rw,nodev,nosuid,noexec,subvolid=5";
-    // Behind a cache, the disk alone lacks what only the cache holds.
-    let cached = super::writers::cache_attachment_for_home(&layout, area).is_some();
-    if let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == area && !cached) {
-        super::activation::probe(pool, &layout, a)?.mount(options, &root)?;
-    } else {
-        command("mount", &["-t", "btrfs", "-o", options, &dev, &root])?;
-    }
-    let reset = command("btrfs", &["device", "stats", "-z", &root])
-        .and_then(|_| command("btrfs", &["filesystem", "sync", &root]));
-    super::guard::verified_unmount(&root, area)?;
-    s.activate(pool, false)?;
-    reset?;
+    let counts = finish_saves(&mut s, pool, &layout, area, &dev)?;
+    let mut read = false;
     if let Some(set) = layout.parity_sets.iter().find(|p| p.fs_uuid == area) {
         // The full check that follows keeps it read-only until it is done.
-        super::parity::session::fence(&s.journal, pool, set)?;
+        super::damage::accept(&s.journal, pool, area, counts)?;
+        super::parity::session::fence_for_check(&s.journal, pool, set)?;
     } else {
         drop(s);
-        command("btrfs", &["scrub", "start", "-B", "-r", &root])?;
-        let status = command("btrfs", &["scrub", "status", &root])?;
-        require(
-            super::linux::clean_scrub(&status),
-            "damaged files were found",
-        )?;
+        read_and_repair(mount, pool, &layout, area, by_owner)?;
+        read = true;
         s = Store::open_wait(mount.clone(), STORE_WAIT)?;
     }
-    unmount(&s)?;
+    unmount(&s, pool, area)?;
+    reopen_checked(&mut s, pool, area)?;
+    Ok(read)
+}
+
+/// Mounts a closed home once for writing. That finishes what was saved last,
+/// which a read-only mount can't.
+fn finish_saves(
+    s: &mut Store,
+    pool: &str,
+    layout: &Layout,
+    area: &str,
+    dev: &str,
+) -> Result<super::writers::recent::ErrorCounts> {
+    use super::linux::command;
+    let root = super::writers::home_mount_path(pool, layout, area)?;
+    let alone = layout
+        .areas
+        .iter()
+        .any(|a| a.fs_uuid == area && a.legs.iter().any(|leg| layout.lost(leg)));
+    let options = if alone {
+        "rw,degraded,nodev,nosuid,noexec,subvolid=5"
+    } else {
+        "rw,nodev,nosuid,noexec,subvolid=5"
+    };
+    // Behind a cache, the disk alone lacks what only the cache holds.
+    let cached = super::writers::cache_attachment_for_home(layout, area).is_some();
+    if let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == area && !cached) {
+        super::activation::probe(pool, layout, a)?.mount(options, &root)?;
+    } else {
+        command("mount", &["-t", "btrfs", "-o", options, dev, &root])?;
+    }
+    let counts = command("btrfs", &["filesystem", "sync", &root])
+        .and_then(|_| super::writers::recent::errors_of(&root));
+    super::guard::verified_unmount(&root, area)?;
+    s.activate(pool, false)?;
+    counts
+}
+
+/// Reads a home whose file system is in order while its folders stay readable.
+fn check_reads(
+    mount: &IntentMount,
+    journal: &Journal,
+    pool: &str,
+    area: &str,
+    by_owner: bool,
+) -> Result<bool> {
+    let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+    let layout = s.verified_layout(pool)?;
+    let root = super::writers::home_mount_path(pool, &layout, area)?;
+    if let Some(set) = layout.parity_sets.iter().find(|p| p.fs_uuid == area) {
+        // The full check that follows keeps it read-only until it is done.
+        super::parity::session::fence_for_check(journal, pool, set)?;
+        super::damage::accept(
+            journal,
+            pool,
+            area,
+            super::writers::recent::errors_of(&root)?,
+        )?;
+        super::damage::clear(journal, pool, area)?;
+        return Ok(false);
+    }
+    if let Some(mirror) = layout.fast_mirrors.iter().find(|m| m.fs_uuid == area) {
+        unmount(&s, pool, area)?;
+        drop(s);
+        check_mirror(mount, pool, &layout, mirror)?;
+        return Ok(true);
+    }
+    let args = ["-rn", "-o", "SOURCE", "--mountpoint", &root];
+    let dev = super::linux::command("findmnt", &args)?.trim().to_owned();
+    // The kernel refuses to open a mount for writing that left a log behind.
+    if super::activation::unreplayed(std::slice::from_ref(&dev)) {
+        unmount(&s, pool, area)?;
+        finish_saves(&mut s, pool, &layout, area, &dev)?;
+    }
+    drop(s);
+    read_and_repair(mount, pool, &layout, area, by_owner)?;
+    let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+    reopen_checked(&mut s, pool, area)?;
+    Ok(true)
+}
+
+fn unmount(s: &Store, pool: &str, area: &str) -> Result<()> {
+    let layout = s.verified_layout(pool)?;
+    let root = super::writers::home_mount_path(pool, &layout, area)?;
+    super::writers::cohort::fence_home(pool, area);
+    super::readiness::stop_area_folders(pool, area)?;
+    super::readiness::detach_area_folders(&layout, area)?;
+    super::guard::verified_unmount(&root, area)
+}
+
+/// Compares both sides of a mirror that is closed, and opens it for saving when
+/// they agree and everything can be read.
+fn check_mirror(
+    mount: &IntentMount,
+    pool: &str,
+    layout: &Layout,
+    mirror: &super::ssd_tier::FastMirrorRecord,
+) -> Result<()> {
+    let area = mirror.fs_uuid.as_str();
+    let root = super::ssd_tier::fast_mirror_mount_path(pool, &mirror.home_id);
+    let both = super::damage::Check::begin(pool, area);
+    Store::open_wait(mount.clone(), STORE_WAIT)?.activate(pool, false)?;
+    let counts = super::writers::recent::errors_of(&root)?;
+    check_fast_mirror(mount, pool, layout, mirror)?;
+    let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+    super::damage::accept(&s.journal, pool, area, counts)?;
+    reopen_checked(&mut s, pool, area)?;
+    drop(both);
+    Ok(())
+}
+
+fn reopen_checked(s: &mut Store, pool: &str, area: &str) -> Result<()> {
     super::damage::clear(&s.journal, pool, area)?;
     s.activate(pool, false)?;
     if s.verified_layout(pool)?.unverified_homes().contains(area) {
         s.verify_returned(pool, area)?;
     }
     Ok(())
+}
+
+/// Repairing needs a writable mount. The shares on it stay read-only.
+fn read_and_repair(
+    mount: &IntentMount,
+    pool: &str,
+    layout: &Layout,
+    area: &str,
+    by_owner: bool,
+) -> Result<()> {
+    use super::linux::command;
+    let root = super::activation::path(pool, area);
+    command("mount", &["-o", "remount,rw", &root])?;
+    let checked = read_area(mount, pool, layout, area, by_owner);
+    let closed = command("mount", &["-o", "remount,ro", &root]);
+    if let Err(e) = &closed {
+        tracing::error!(pool, area, %e, "storage still open for writing after its check");
+    }
+    checked?;
+    closed.map(drop)
+}
+
+fn read_area(
+    mount: &IntentMount,
+    pool: &str,
+    layout: &Layout,
+    area: &str,
+    by_owner: bool,
+) -> Result<()> {
+    let journal = Journal::pin(mount.clone(), false)?;
+    let root = super::activation::path(pool, area);
+    let devices = layout.areas.iter().find(|a| a.fs_uuid == area);
+    let member = |devid| {
+        let mut devices = devices.into_iter().flat_map(|a| &a.devices);
+        devices
+            .find(|(_, d)| d.devid == devid)
+            .map(|(m, _)| m.clone())
+    };
+    let paths = super::writers::recent::paths_to_read(&root)?;
+    let home = super::damage::Home {
+        pool,
+        area,
+        layout,
+        root: &root,
+    };
+    super::damage::read_clean(&journal, &home, &paths, by_owner, member)
 }
 
 fn note(problems: &mut BTreeMap<String, String>, layout: &Layout, area: &str, checked: Result<()>) {
@@ -425,7 +764,7 @@ fn note(problems: &mut BTreeMap<String, String>, layout: &Layout, area: &str, ch
     } else {
         names.join(", ")
     };
-    let problem = format!("{what}: {e}");
+    let problem = format!("{what}: {}", e.1);
     problems
         .entry(area.to_owned())
         .and_modify(|p| *p = format!("{p}; {problem}"))
@@ -435,10 +774,11 @@ fn note(problems: &mut BTreeMap<String, String>, layout: &Layout, area: &str, ch
 fn check_fast_mirror(
     mount: &IntentMount,
     pool: &str,
+    layout: &Layout,
     mirror: &super::ssd_tier::FastMirrorRecord,
 ) -> Result<()> {
     let journal = Journal::pin(mount.clone(), false)?;
-    super::ssd_tier::check_fast_mirror(pool, mirror, &journal)
+    super::ssd_tier::check_fast_mirror(pool, mirror, layout, &journal)
 }
 
 /// Closes the shares of one parity set before its check. Samba finishes the
@@ -557,11 +897,9 @@ pub(super) fn check_parity_set(
         Ok(proof) => {
             mismatch_cnt = proof.mismatch_cnt;
             if !proof.repaired.is_empty() {
-                let mut found = Findings::read(&journal, id)?;
-                for (member, blocks) in &proof.repaired {
-                    *found.repaired.entry(member.clone()).or_default() += blocks;
-                }
-                found.save(&journal, id)?;
+                let repaired = proof.repaired.iter();
+                let seen = repaired.map(|(member, blocks)| (member.clone(), (*blocks, 0)));
+                keep_errors(&journal, id, seen.collect(), &[])?;
             }
             if proof.mismatch_cnt > 0 {
                 damage_reason = Some(format!(

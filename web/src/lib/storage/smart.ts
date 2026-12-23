@@ -277,6 +277,12 @@ export type Decision = {
   revision: Revision;
   review: null | { pool: string; kind: string; keep: string[]; confirm: string; requiresOffline: boolean };
 };
+export type DiskErrors = {
+  model: string;
+  serial: string;
+  blocks: number;
+  history: { at: number; damaged: number; failed: number }[] | null;
+};
 export type Pool = {
   pool: string;
   rebuild?: unknown;
@@ -285,7 +291,11 @@ export type Pool = {
     problem: string | null;
     /** The storage that did not pass the last check. */
     areas: string[];
-    repaired: { model: string; serial: string; blocks: number }[];
+    repaired: DiskErrors[];
+    /** Disks with failed reads or writes, although all files are complete. */
+    failed: DiskErrors[];
+    /** Files without checksums, whose copies may differ after a failed write. */
+    unchecked: string[];
   };
   findings?: { damaged: number; unchecked: number; unlisted: number; unsaved: boolean };
   recordState: string;

@@ -7,11 +7,12 @@ use linux_raw_sys::btrfs::{
     btrfs_ioctl_dev_info_args as DevInfo, btrfs_ioctl_fs_info_args as FsInfo,
     btrfs_ioctl_get_dev_stats as DevStats,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const VALID: Duration = Duration::from_secs(60);
@@ -263,13 +264,25 @@ pub(in super::super) fn fs_info(dir: &File) -> Result<FsInfo> {
     Ok(info)
 }
 
-/// Whether this device was missing when the filesystem was mounted. One that
-/// fails later keeps its path.
+/// Write, read, flush, corruption and generation errors by device ID.
+pub(in super::super) type ErrorCounts = BTreeMap<u64, [u64; 5]>;
+
+/// The errors of each filesystem that a clean check has settled.
+static SETTLED: LazyLock<Mutex<HashMap<[u8; 16], ErrorCounts>>> = LazyLock::new(Default::default);
+
+pub(in super::super) fn settle(area: &str, counts: ErrorCounts) -> Result<()> {
+    let id = journal::uuid_bytes(area)?;
+    SETTLED.lock().map_err(unavailable)?.insert(id, counts);
+    Ok(())
+}
+
+/// The path of a device, or nothing when it was missing as the filesystem was
+/// mounted. One that fails later keeps its path.
 #[allow(
     unsafe_code,
     reason = "Linux Btrfs device query uses a fixed-size in/out buffer"
 )]
-fn mounted_without(dir: &File, devid: u64) -> Result<bool> {
+fn device_path(dir: &File, devid: u64) -> Result<Option<String>> {
     // SAFETY: The argument is a kernel UAPI structure made of integers, so zero
     // is valid. The kernel writes only this exclusively borrowed argument of
     // the size encoded in the request, and the directory stays open.
@@ -290,25 +303,33 @@ fn mounted_without(dir: &File, devid: u64) -> Result<bool> {
         .iter()
         .position(|b| *b == 0)
         .unwrap_or(info.path.len());
-    Ok(matches!(&info.path[..end], b"" | b"<missing disk>"))
+    Ok(match &info.path[..end] {
+        b"" | b"<missing disk>" => None,
+        path => Some(String::from_utf8_lossy(path).into_owned()),
+    })
 }
 
-/// The mounted filesystem accepts writes and none of the devices it was mounted
-/// with is gone or has reported an error. Returns the identity of the mount.
+/// The devices to read for a complete check. A scrub of the whole filesystem
+/// never completes without a lost disk.
+pub(in super::super) fn paths_to_read(root: &str) -> Result<Vec<String>> {
+    let dir = File::open(root).map_err(unavailable)?;
+    let mut paths = Vec::new();
+    let mut lost = false;
+    for devid in error_devices(&dir, &fs_info(&dir)?)?.into_keys() {
+        match device_path(&dir, devid)? {
+            Some(path) => paths.push(path),
+            None => lost = true,
+        }
+    }
+    Ok(if lost { paths } else { vec![root.to_owned()] })
+}
+
 #[allow(
     unsafe_code,
     reason = "Linux Btrfs device query uses a fixed-size in/out buffer"
 )]
-pub(super) fn intact(dir: &File) -> Result<u64> {
-    require(
-        !rustix::fs::fstatvfs(dir)
-            .map_err(unavailable)?
-            .f_flag
-            .contains(rustix::fs::StatVfsMountFlags::RDONLY),
-        "writer home became read-only",
-    )?;
-    let info = fs_info(dir)?;
-    let mut present = 0;
+fn error_devices(dir: &File, info: &FsInfo) -> Result<ErrorCounts> {
+    let mut counts = ErrorCounts::new();
     for devid in 1..=info.max_id {
         // SAFETY: The argument is a kernel UAPI structure made of integers, so
         // zero is valid. The kernel writes only this exclusively borrowed
@@ -324,15 +345,59 @@ pub(super) fn intact(dir: &File) -> Result<u64> {
             )
         };
         if rc == 0 {
-            present += 1;
-            require(
-                // Btrfs keeps the errors of a lost disk with the filesystem.
-                stats.values.iter().all(|v| *v == 0) || mounted_without(dir, devid)?,
-                "writer device reported errors",
-            )?;
+            counts.insert(devid, stats.values);
         }
     }
-    require(present == info.num_devices, "writer device missing")?;
+    require(
+        counts.len() as u64 == info.num_devices,
+        "writer device missing",
+    )?;
+    Ok(counts)
+}
+
+/// The errors of every device the filesystem was mounted with. Btrfs keeps the
+/// errors of a lost disk with the filesystem, so those are left out.
+fn error_counts(dir: &File, info: &FsInfo) -> Result<ErrorCounts> {
+    let mut counts = ErrorCounts::new();
+    for (devid, errors) in error_devices(dir, info)? {
+        if errors.iter().any(|v| *v != 0) && device_path(dir, devid)?.is_some() {
+            counts.insert(devid, errors);
+        }
+    }
+    Ok(counts)
+}
+
+pub(in super::super) fn errors_of(root: &str) -> Result<ErrorCounts> {
+    let dir = File::open(root).map_err(unavailable)?;
+    error_counts(&dir, &fs_info(&dir)?)
+}
+
+/// Whether a device reported errors since the last clean check that may have
+/// left a bad copy. A failed read does not. A count that went down belongs to
+/// another device or to a check that was never saved.
+pub(in super::super) fn new_errors(dir: &File) -> Result<bool> {
+    let info = fs_info(dir)?;
+    let counts = error_counts(dir, &info)?;
+    let settled = SETTLED.lock().map_err(unavailable)?;
+    let settled = settled.get(&info.fsid);
+    let without_reads = |n: &[u64; 5]| [n[0], n[2], n[3], n[4]];
+    Ok(counts.iter().any(|(devid, n)| {
+        let known = settled.and_then(|s| s.get(devid)).unwrap_or(&[0; 5]);
+        without_reads(known) != without_reads(n)
+    }))
+}
+
+/// The mounted filesystem accepts writes and none of the devices it was mounted
+/// with is gone or has reported a new error. Returns the identity of the mount.
+pub(super) fn intact(dir: &File) -> Result<u64> {
+    require(
+        !rustix::fs::fstatvfs(dir)
+            .map_err(unavailable)?
+            .f_flag
+            .contains(rustix::fs::StatVfsMountFlags::RDONLY),
+        "writer home became read-only",
+    )?;
+    require(!new_errors(dir)?, "writer device reported errors")?;
     Ok(dir.metadata().map_err(unavailable)?.dev())
 }
 

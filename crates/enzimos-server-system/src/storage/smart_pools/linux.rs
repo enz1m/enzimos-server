@@ -738,7 +738,7 @@ impl Provider for Linux {
             Step::Reassign { .. } => {
                 super::audit::reassign(j, step, true)?;
             }
-            Step::Reconfigure { .. } => super::topology::apply(j, step)?,
+            Step::Reconfigure { .. } => super::topology::apply(&store.journal, j, step)?,
 
             Step::Extend { .. } | Step::Resize { .. } => {
                 super::growth::run(j, step, true)?;
@@ -747,9 +747,16 @@ impl Provider for Linux {
                 super::failpoint("scrub")?;
                 let paths = super::topology::scrub_paths(j, area)?;
                 require(!paths.is_empty(), "no verified scrub target")?;
-                for path in paths {
-                    scrub(&path)?;
-                }
+                let home = super::damage::Home {
+                    pool: &j.pool,
+                    area,
+                    layout: &j.layout,
+                    root: &area_path(j, area)?,
+                };
+                // The owner started this change, and is told what it accepts.
+                super::damage::read_clean(&store.journal, &home, &paths, true, |devid| {
+                    super::topology::member_with(j, area, devid)
+                })?;
                 self.scrubbed.insert(area.clone());
             }
             Step::Fence { folder } => {
@@ -813,20 +820,12 @@ impl Provider for Linux {
     }
 }
 
-/// btrfs also counts what it could not write to a disk that is gone.
 pub(super) fn no_device_errors(root: &str) -> Result<()> {
-    let stats = command("btrfs", &["device", "stats", root])?;
-    let mut counts = stats.lines().filter(|l| l.starts_with("[/"));
+    let dir = std::fs::File::open(root).map_err(super::unavailable)?;
     require(
-        counts.clone().next().is_some() && counts.all(|l| l.split_whitespace().last() == Some("0")),
+        !super::writers::recent::new_errors(&dir)?,
         "a disk of this storage reported errors",
     )
-}
-
-pub(super) fn scrub(path: &str) -> Result<()> {
-    command("btrfs", &["scrub", "start", "-B", path])?;
-    let status = command("btrfs", &["scrub", "status", path])?;
-    require(clean_scrub(&status), "scrub incomplete or reported errors")
 }
 
 /// Reads everything, and returns what btrfs says about it. Fails when the
@@ -849,6 +848,19 @@ pub(super) fn scrub_status(path: &str, readonly: bool) -> Result<String> {
         "The files could not be checked. Check that all disks are connected.",
     )?;
     command("btrfs", &["scrub", "status", path])
+}
+
+pub(super) fn every_block_has_a_copy(status: &str) -> bool {
+    let value = |key: &str| {
+        status
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(k, _)| k.trim() == key)
+            .map(|(_, v)| v.trim())
+    };
+    value("Status") == Some("finished")
+        && value("Uncorrectable") == Some("0")
+        && value("Unverified") == Some("0")
 }
 
 pub(super) fn clean_scrub(text: &str) -> bool {

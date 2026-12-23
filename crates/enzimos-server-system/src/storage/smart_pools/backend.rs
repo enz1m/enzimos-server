@@ -2976,7 +2976,7 @@ impl Operation {
             "smart-pool-scrub" => {
                 drop(s);
                 drop(priority);
-                let checked = super::pool_check::check_pool(&self.mount, id, &digest)?;
+                let checked = super::pool_check::check_pool(&self.mount, id, &digest, true)?;
                 return Ok(json!({"pool": id, "checked": checked}));
             }
             "smart-pool-destroy" => {
@@ -7841,7 +7841,7 @@ impl Query for Status {
                         // The repair is done and opens the other folders for writing again.
                         value["rebuild"] =
                             json!({"stage": "check", "changed": true, "unattended": true});
-                    } else if !layout.local.damaged.is_empty() {
+                    } else if super::damage::waits_for_owner(&s.journal, &id)? {
                         value["repair"] = json!({"action":"scrub"});
                     } else if super::activation::degraded(&layout) {
                         value["repair"] = repair_choice(&s, &self.1, &id, &layout)

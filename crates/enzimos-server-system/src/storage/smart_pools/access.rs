@@ -1,7 +1,7 @@
 //! A change of people withdraws shares before its outcome is known. The
 //! record kept until they are published again lets a failed or interrupted
 //! change return every share of the pool to its earlier state.
-use super::writers::cohort::Cohort;
+use super::writers::{self, cohort::Cohort};
 use super::{
     Assembly, Folder, Layout, RecordDisk, Result, Revision, Store, audit, invalid, readiness,
     require, unavailable,
@@ -133,7 +133,24 @@ impl Store {
         let Some(change) = self.access_change(pool)? else {
             return Ok(());
         };
-        self.settle_access_change(&change)
+        let key = (pool.to_owned(), "access".to_owned());
+        if !writers::due(&key) || self.access_waits(pool, &change)? {
+            return Ok(());
+        }
+        let settled = self.settle_access_change(&change);
+        // Each attempt can close every folder of the pool for a moment.
+        writers::settled(key, settled.is_err());
+        settled
+    }
+
+    /// Nothing can be put back in a home that is read-only until its check.
+    fn access_waits(&self, pool: &str, change: &AccessChange) -> Result<bool> {
+        let Some(earlier) = &change.earlier else {
+            return Ok(false);
+        };
+        let layout = self.verified_layout(pool)?;
+        let area = &earlier.folder.area;
+        Ok(layout.home_closed(area) || writers::awaits_check(pool, &layout, area))
     }
 
     /// The record stays until access is back as it was. A share that then

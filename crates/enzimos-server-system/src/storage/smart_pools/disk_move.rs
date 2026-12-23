@@ -3,6 +3,7 @@
 //! can always go on, and every step can be repeated.
 use super::activation::{self, VerifiedArea, lv_path};
 use super::health::{self, Chunk};
+use super::journal::Journal;
 use super::linux::{command, mounted};
 use super::live_change::{
     DeviceChangeJob, DeviceChangePhase, ReclaimEntry, parse_chunk_tree_dev_items,
@@ -12,6 +13,7 @@ use super::pool_check::STORE_WAIT;
 use super::records::Device;
 use super::store::IntentMount;
 use super::writers::cohort::{Cohort, stopping};
+use super::writers::recent::errors_of;
 use super::{Area, Layout, Member, Result, Store, invalid, provision, require, unavailable};
 use enzimos_server_protocol::{Salvage, SmartArea, SmartPreset};
 use serde::{Deserialize, Serialize};
@@ -1052,7 +1054,7 @@ fn repeat(dir: &str, filters: &[String], left: impl Fn(&Chunk) -> bool) -> Resul
 }
 
 /// Does what is left of a move. The folder is open, and nobody edits it.
-fn carry(layout: &Layout, job: &DeviceChangeJob) -> Result<()> {
+fn carry(mount: &IntentMount, layout: &Layout, job: &DeviceChangeJob) -> Result<()> {
     let goal = Goal::new(layout, job)?;
     let area = &job.area_uuid;
     let dir = &activation::path(&job.pool, area);
@@ -1107,9 +1109,16 @@ fn carry(layout: &Layout, job: &DeviceChangeJob) -> Result<()> {
             tracing::info!(pool = %job.pool, %area, %e, "some files are on fewer disks");
         }
     }
+    let check = || {
+        make_sound(
+            dir,
+            || keep_errors(mount, layout, job),
+            || super::damage::forget(&Journal::pin(mount.clone(), false)?, &job.pool, area),
+        )
+    };
     if job.lost.is_empty() {
         // The old copies stay until the new ones are known to be good.
-        make_sound(dir)?;
+        check()?;
     }
     while missing(area)? > 0 {
         let left = missing(area)?;
@@ -1128,7 +1137,7 @@ fn carry(layout: &Layout, job: &DeviceChangeJob) -> Result<()> {
         }
     }
     command("btrfs", &["filesystem", "sync", dir])?;
-    make_sound(dir)?;
+    check()?;
     super::failpoint("device-change-before-commit")
 }
 
@@ -1164,16 +1173,41 @@ fn repair(dir: &str) -> Result<()> {
     step(&["scrub", "start", "-B", dir], &["scrub", "cancel", dir])
 }
 
+/// The owner hears of the errors before the disks forget them.
+fn keep_errors(mount: &IntentMount, layout: &Layout, job: &DeviceChangeJob) -> Result<()> {
+    let (pool, area) = (&job.pool, &job.area_uuid);
+    let counts = errors_of(&activation::path(pool, area))?;
+    let legs = look(pool, layout, job)?.legs;
+    let journal = Journal::pin(mount.clone(), false)?;
+    let home = super::damage::Home {
+        pool,
+        area,
+        layout,
+        root: &activation::path(pool, area),
+    };
+    super::damage::accept_new(&journal, &home, counts, |devid| {
+        let mut legs = legs.iter();
+        legs.find(|(_, d)| d.devid == devid)
+            .map(|(id, _)| id.clone())
+    })
+}
+
 /// Repairs what a disk missed, then reads everything once more. The errors are
 /// only forgotten after the repair, so a power cut can't hide them.
-pub(super) fn make_sound(dir: &str) -> Result<()> {
+pub(super) fn make_sound(
+    dir: &str,
+    keep: impl Fn() -> Result<()>,
+    forget: impl Fn() -> Result<()>,
+) -> Result<()> {
     if sound(dir) {
-        return Ok(());
+        return forget();
     }
     repair(dir)?;
     let errors = command("btrfs", &["device", "stats", dir])?;
     tracing::warn!(%errors, "disk errors after repairing a moved folder");
+    keep()?;
     command("btrfs", &["device", "stats", "-z", dir])?;
+    forget()?;
     repair(dir)?;
     require(sound(dir), "a disk of the folder has errors")
 }
@@ -1227,12 +1261,12 @@ pub(super) fn finish(mount: &IntentMount, pool: &str) -> Result<()> {
         };
         let dir = activation::path(pool, &job.area_uuid);
         let carried = if !job.missed_writes() {
-            carry(&layout, &job)
+            carry(mount, &layout, &job)
         } else if job.lost.is_empty() {
-            repair(&dir).and_then(|()| carry(&layout, &job))
+            repair(&dir).and_then(|()| carry(mount, &layout, &job))
         } else {
             // Everything needs its second copy before a repair can use it.
-            carry(&layout, &job).and_then(|()| repair(&dir))
+            carry(mount, &layout, &job).and_then(|()| repair(&dir))
         };
         require(!stopping(), "the server is stopping")?;
         let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;

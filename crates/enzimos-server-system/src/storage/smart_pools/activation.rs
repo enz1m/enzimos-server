@@ -1338,6 +1338,13 @@ impl Store {
                     && !a.legs.iter().any(|leg| layout.local.missing.contains(leg));
                 let opts = if degraded && !readonly {
                     "rw,degraded,nodev,nosuid,noexec,subvolid=5"
+                } else if degraded
+                    && !rescue
+                    && layout.local.damaged.contains(&a.fs_uuid)
+                    && !a.legs.iter().any(|leg| layout.local.missing.contains(leg))
+                    && !unreplayed(&verified.paths)
+                {
+                    "ro,degraded,nodev,nosuid,noexec,subvolid=5"
                 } else if degraded {
                     "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
                 } else if !rescue
@@ -1515,7 +1522,7 @@ impl Store {
                     );
                     continue;
                 }
-                if layout.home_held(&fm.fs_uuid) {
+                if layout.home_held(&fm.fs_uuid) && !super::damage::under_check(pool, &fm.fs_uuid) {
                     if let Err(e) =
                         super::ssd_tier::hold_fast_mirror(pool, fm, &present, &self.journal)
                     {
@@ -2460,7 +2467,7 @@ impl Store {
 }
 
 /// Whether a log on these disks holds saves that a mount still has to replay.
-fn unreplayed(paths: &[String]) -> bool {
+pub(super) fn unreplayed(paths: &[String]) -> bool {
     paths.iter().any(|lv| {
         command("btrfs", &["inspect-internal", "dump-super", lv])
             .and_then(|sb| super::growth::field(&sb, "log_root"))

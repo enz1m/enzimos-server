@@ -1109,20 +1109,8 @@ impl Repair<'_> {
 /// Reads everything, and returns whether every block has a good copy.
 fn scrub(dir: &str, readonly: bool) -> Result<bool> {
     let text = super::super::linux::scrub_status(dir, readonly)?;
-    Ok(super::super::linux::clean_scrub(&text) || every_block_has_a_copy(&text))
-}
-
-fn every_block_has_a_copy(status: &str) -> bool {
-    let value = |key: &str| {
-        status
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .find(|(k, _)| k.trim() == key)
-            .map(|(_, v)| v.trim())
-    };
-    value("Status") == Some("finished")
-        && value("Uncorrectable") == Some("0")
-        && value("Unverified") == Some("0")
+    Ok(super::super::linux::clean_scrub(&text)
+        || super::super::linux::every_block_has_a_copy(&text))
 }
 
 struct Damage<'a> {
@@ -1191,6 +1179,47 @@ impl Damage<'_> {
         }
         Ok(())
     }
+}
+
+/// Reads every file. Returns the names of the first damaged ones, and how many
+/// more there are.
+pub(in super::super) fn unreadable_files(root: &str, layout: &Layout) -> (Vec<String>, usize) {
+    let mut damage = Damage {
+        root: format!("{root}/"),
+        layout,
+        read: true,
+        unchecked: false,
+        broken: false,
+        list: Findings::default(),
+        room: 1 << 16,
+    };
+    if damage.walk(Path::new(root)).is_err() {
+        return Default::default();
+    }
+    let mut names = damage.list.damaged;
+    let more = names.len().saturating_sub(5) + damage.list.unlisted as usize;
+    names.truncate(5);
+    (names, more)
+}
+
+/// The files whose copies can't be proven equal by reading them.
+pub(in super::super) fn unchecked_files(root: &str, layout: &Layout) -> Result<Vec<String>> {
+    let mut damage = Damage {
+        root: format!("{root}/"),
+        layout,
+        read: false,
+        unchecked: true,
+        broken: false,
+        list: Findings::default(),
+        room: 1 << 12,
+    };
+    damage.walk(Path::new(root))?;
+    let list = damage.list;
+    let mut names = list.unchecked;
+    if list.unlisted > 0 {
+        names.push(format!("{} more files", list.unlisted));
+    }
+    Ok(names)
 }
 
 fn has_checksums(path: &Path) -> bool {
@@ -1350,7 +1379,11 @@ mod tests {
                 "Status:           finished\nError summary:    csum=2\n  Corrected:      2\n  Uncorrectable:  {bad}\n  Unverified:     0\n"
             )
         };
-        assert!(every_block_has_a_copy(&status(0)));
-        assert!(!every_block_has_a_copy(&status(1)));
+        assert!(super::super::super::linux::every_block_has_a_copy(&status(
+            0
+        )));
+        assert!(!super::super::super::linux::every_block_has_a_copy(
+            &status(1)
+        ));
     }
 }

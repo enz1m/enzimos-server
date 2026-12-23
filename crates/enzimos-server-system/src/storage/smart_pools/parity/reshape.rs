@@ -433,7 +433,7 @@ fn field<'a>(out: &'a str, key: &str) -> Result<&'a str> {
         .map(|(_, v)| v.trim())
         .ok_or_else(|| invalid(format!("missing {key}")))
 }
-pub(super) fn sys(md: &str, key: &str) -> Result<String> {
+pub(in super::super) fn sys(md: &str, key: &str) -> Result<String> {
     let real = std::fs::canonicalize(md).map_err(unavailable)?;
     let name = real
         .file_name()

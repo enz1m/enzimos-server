@@ -714,7 +714,9 @@ async fn report_stuck_snapshots(state: &AppState, pool: &serde_json::Value) -> R
         Some("There is too little space. Delete files you don't need or add a disk.".to_owned())
     } else {
         waiting("limit").map(|folder| {
-            format!("{folder} has 256 snapshots, which is the most it can have. Remove some of them.")
+            format!(
+                "{folder} has 256 snapshots, which is the most it can have. Remove some of them."
+            )
         })
     };
     let say = {
@@ -1308,6 +1310,104 @@ pub fn assess_smart_pool(pool: &serde_json::Value) -> Option<SmartPoolAssessment
     assess_smart_pool_with_name(pool, None)
 }
 
+fn unchecked_files(found: &serde_json::Value) -> Option<String> {
+    let files = found["unchecked"].as_array().into_iter().flatten();
+    let files: Vec<&str> = files.filter_map(|f| f.as_str()).take(5).collect();
+    (!files.is_empty()).then(|| files.join(", "))
+}
+
+/// Errors that a clean check of the pool has settled.
+fn disk_errors(
+    pool: &str,
+    found: &serde_json::Value,
+) -> Option<(NotificationLevel, String, String)> {
+    let disks = |key: &str, of: &dyn Fn(&serde_json::Value) -> bool| -> Vec<String> {
+        let all = found[key].as_array().into_iter().flatten();
+        all.filter(|d| of(d))
+            .map(|d| {
+                let text = |key: &str| d[key].as_str().unwrap_or_default();
+                disk_label(text("model"), text("serial"), "", "a disk")
+            })
+            .collect()
+    };
+    let again = |d: &serde_json::Value| {
+        let history = d["history"].as_array().into_iter().flatten();
+        history.filter(|e| e["damaged"].as_u64() > Some(0)).count() > 1
+    };
+    let worn = disks("repaired", &again);
+    let repaired = disks("repaired", &|_| true);
+    let failed = disks("failed", &|_| true);
+    let (title, body) = if let Some(files) = unchecked_files(found) {
+        (
+            format!("A disk in Smart pool {pool} missed a write"),
+            format!(
+                "These files have no checksums, so the check can't tell whether both copies are the same: {files}. Look at them, and check the cable of {}.",
+                failed.join(", ")
+            ),
+        )
+    } else if !worn.is_empty() {
+        (
+            format!("A disk in Smart pool {pool} keeps returning damaged data"),
+            format!(
+                "The check repaired it again and no files were lost. Replace this disk: {}.",
+                worn.join(", ")
+            ),
+        )
+    } else if !repaired.is_empty() {
+        (
+            format!("A disk in Smart pool {pool} returned damaged data"),
+            format!(
+                "The check repaired it from the other disks, and no files were lost. If this happens again, replace the disk: {}.",
+                repaired.join(", ")
+            ),
+        )
+    } else if !failed.is_empty() {
+        (
+            format!("A disk in Smart pool {pool} had read or write errors"),
+            format!(
+                "All files are complete. Check the cable of {}, then start a check. If the errors come back, replace the disk.",
+                failed.join(", ")
+            ),
+        )
+    } else {
+        return None;
+    };
+    Some((NotificationLevel::Warning, title, body))
+}
+
+#[test]
+fn a_disk_with_repeated_damage_should_be_replaced() {
+    let title = |key: &str, damaged: &[u64]| {
+        let history: Vec<_> = damaged
+            .iter()
+            .map(|n| serde_json::json!({"damaged": n}))
+            .collect();
+        let disk = serde_json::json!({"serial": "S1", "history": history});
+        disk_errors("tank", &serde_json::json!({key: [disk]})).map(|(_, title, _)| title)
+    };
+    assert!(
+        title("repaired", &[3])
+            .unwrap()
+            .ends_with("returned damaged data")
+    );
+    assert!(
+        title("repaired", &[3, 0])
+            .unwrap()
+            .ends_with("returned damaged data")
+    );
+    assert!(
+        title("repaired", &[3, 1])
+            .unwrap()
+            .contains("keeps returning")
+    );
+    assert!(
+        title("failed", &[0])
+            .unwrap()
+            .contains("read or write errors")
+    );
+    assert!(title("other", &[]).is_none());
+}
+
 pub fn assess_smart_pool_with_name(
     pool: &serde_json::Value,
     known_name: Option<&str>,
@@ -1433,10 +1533,15 @@ pub fn assess_smart_pool_with_name(
             let parity_health = inv["parityHealth"].as_str().unwrap_or("ok");
             let fm_health = inv["fastMirrorHealth"].as_str().unwrap_or("ok");
             let cache_health = inv["cacheHealth"].as_str().unwrap_or("ok");
-            let has_repair = pool["repair"].is_object();
+            // A check needs no new disk.
+            let has_repair = pool["repair"].is_object() && pool["repair"]["action"] != "scrub";
 
-            let fm_offline = fm_health.eq_ignore_ascii_case("offline")
-                || mirrors.clone().any(|m| m["mounted"] == false);
+            // A check closes a Fast mirror for a while.
+            let mut folders = inv["folders"].as_array().into_iter().flatten();
+            let closed = folders.any(|f| f["editingHold"] == "checking");
+            let fm_offline = !closed
+                && (fm_health.eq_ignore_ascii_case("offline")
+                    || mirrors.clone().any(|m| m["mounted"] == false));
             // The first copy to the SSD has both sides in place.
             let copying = |m: &serde_json::Value| {
                 m["nextAction"] == "rebuilding" && m["missingSide"].is_null()
@@ -1574,7 +1679,7 @@ pub fn assess_smart_pool_with_name(
                     NotificationLevel::Error,
                     format!("{folder} on {name} is read-only"),
                     format!(
-                        "A check of the disks in {name} found a problem, so nobody can change files there for now. Everything can still be opened. Go to Pools and check the disks."
+                        "A check of the disks in {name} found a problem, so nobody can change files there for now. Files can still be opened. Go to Pools to see what the check found."
                     ),
                 ))
             } else if cache_bad {
@@ -1602,25 +1707,7 @@ pub fn assess_smart_pool_with_name(
                     ),
                 ))
             } else {
-                let disks: Vec<String> = pool["checkFindings"]["repaired"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|d| {
-                        let text = |key: &str| d[key].as_str().unwrap_or_default();
-                        disk_label(text("model"), text("serial"), "", "a disk")
-                    })
-                    .collect();
-                (!disks.is_empty()).then(|| {
-                    (
-                        NotificationLevel::Warning,
-                        format!("A disk in Smart pool {name} returned damaged data"),
-                        format!(
-                            "The check repaired it from the other disks, and no files were lost. If this happens again, replace the disk: {}.",
-                            disks.join(", ")
-                        ),
-                    )
-                })
+                disk_errors(&name, &pool["checkFindings"])
             }
         }
     };

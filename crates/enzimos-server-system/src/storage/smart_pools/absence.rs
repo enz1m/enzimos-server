@@ -736,6 +736,14 @@ impl Store {
         let h = self.history(pool)?;
         let Some((_, layout)) = self.without_missing(pool)? else {
             if self.survivable(pool, &h)? {
+                // The server can stop between a decision and this note of it.
+                let lost = incident(&self.journal, pool)?;
+                if let Some(epoch) = self.loss_epoch(pool)?
+                    && let Some(head) = &h.head
+                    && !head.required.iter().any(|m| lost.contains(&m.records_guid))
+                {
+                    self.acknowledge_loss(pool, &epoch)?;
+                }
                 losses().insert(
                     pool.to_owned(),
                     Loss {

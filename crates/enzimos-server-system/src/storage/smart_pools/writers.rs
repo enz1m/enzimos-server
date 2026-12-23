@@ -744,8 +744,8 @@ impl Store {
                     .find(|m| a.legs.contains(&m.records_guid))
                     .ok_or_else(|| invalid("missing cached area origin member"))?;
                 let origin_lv = activation::lv_path(pool, m, fs_uuid);
+                self.no_errors_counted(pool, layout, fs_uuid, &root)?;
                 super::ssd_tier::validate_cache_for_smb(pool, ca, &origin_lv, &root)?;
-                super::linux::no_device_errors(&root)?;
                 self.check_home_loss(pool, layout, fs_uuid)
             }
             WriterHome::ParitySet { home_id, .. } => {
@@ -758,6 +758,7 @@ impl Store {
                 if activation::parity_unresolved_scrub(&self.journal, pool, &home_id) {
                     return super::parity::session::fence(&self.journal, pool, ps);
                 }
+                self.no_errors_counted(pool, layout, fs_uuid, &root)?;
                 let verify = || {
                     super::parity::validate_parity_for_smb(self, pool, layout, ps)?;
                     super::parity::session::validate(&self.journal, pool, ps, || {
@@ -765,7 +766,6 @@ impl Store {
                             mounted(&root, fs_uuid, 5)? && activation::option(&root, "ro")?,
                             "parity offline verification requires read-only mount",
                         )?;
-                        super::linux::no_device_errors(&root)?;
                         self.check_home_loss(pool, layout, fs_uuid)
                     })
                 };
@@ -791,11 +791,48 @@ impl Store {
                     mounted(&root, fs_uuid, 5)? && activation::option(&root, "ro")?,
                     "FastMirror home offline verification requires read-only mount",
                 )?;
+                self.no_errors_counted(pool, layout, fs_uuid, &root)?;
                 super::ssd_tier::validate_fast_mirror_for_smb(pool, fm, &self.journal)?;
-                super::linux::no_device_errors(&root)?;
                 Ok(())
             }
         }
+    }
+
+    /// A home with errors that no check has settled waits for one. The errors
+    /// of a lost disk are settled with its loss.
+    fn no_errors_counted(&self, pool: &str, layout: &Layout, area: &str, root: &str) -> Result<()> {
+        super::damage::load(&self.journal, pool)?;
+        let dir = std::fs::File::open(root).map_err(super::unavailable)?;
+        if !recent::new_errors(&dir)? {
+            return Ok(());
+        }
+        self.check_home_loss(pool, layout, area)?;
+        super::damage::report(&self.journal, pool, area)?;
+        Err(invalid("a disk of this storage reported errors"))
+    }
+
+    /// Reading can find damaged blocks while nobody saves. Closes such a home,
+    /// so that its check starts without waiting for the next save.
+    pub(super) fn note_disk_errors(&self, pool: &str, layout: &Layout) -> Result<()> {
+        if super::pool_busy(pool) {
+            return Ok(());
+        }
+        for area in layout.homes() {
+            let open = cohort::Cohort::lookup_home(pool, area).is_some_and(|c| c.admitting());
+            let gone = layout.members.iter().any(|m| {
+                layout.home_uses(area, |id| id == m.records_guid) && !super::absence::attached(m)
+            });
+            if !open || gone || self.check_home_loss(pool, layout, area).is_err() {
+                continue;
+            }
+            let dir = std::fs::File::open(home_mount_path(pool, layout, area)?)
+                .map_err(super::unavailable)?;
+            if recent::new_errors(&dir)? {
+                super::damage::report(&self.journal, pool, area)?;
+                cohort::fence_home(pool, area);
+            }
+        }
+        Ok(())
     }
 
     /// Every acknowledged write was synced to all replicas, so an interrupted
@@ -876,7 +913,7 @@ impl Store {
                     .is_some_and(|(old, new)| *old > 0 && new - old <= 1),
                 "writer replicas disagree",
             )?;
-            super::linux::no_device_errors(&root)?;
+            self.no_errors_counted(pool, layout, &a.fs_uuid, &root)?;
             require(
                 mounted(&root, &a.fs_uuid, 5)? && activation::option(&root, "ro")?,
                 "recovery mount changed",
@@ -1052,8 +1089,14 @@ impl Store {
         // alive. Even a failed reconciliation must not reuse those exports.
         let observed = cohort::offline_generation(pool);
         let stopped = super::readiness::stop_pool(pool);
+        super::damage::load(&self.journal, pool)?;
         if let Ok(layout) = self.verified_layout(pool) {
             super::damage::record(&self.journal, pool, &layout)?;
+            for fm in &layout.fast_mirrors {
+                if let Err(e) = super::ssd_tier::stop_leftover_check(pool, fm) {
+                    tracing::warn!(pool, home = %fm.home_id, %e, "check of an earlier run not stopped");
+                }
+            }
         }
         let h = self.history(pool)?;
         if h.head.is_none()
@@ -1172,7 +1215,12 @@ impl Store {
             return None;
         }
         if layout.local.damaged.contains(&folder.area) {
-            return Some(EditingHold::CheckFailed);
+            let itself = super::damage::checks_itself(&self.journal, pool, &folder.area);
+            return Some(if itself.unwrap_or(false) || super::pool_busy(pool) {
+                EditingHold::Checking
+            } else {
+                EditingHold::CheckFailed
+            });
         }
         if layout.home_closed(&folder.area) {
             return Some(match self.returned_to(pool, layout, &folder.area) {
@@ -1376,7 +1424,7 @@ impl Store {
     }
 }
 
-fn awaits_check(pool: &str, layout: &Layout, area: &str) -> bool {
+pub(super) fn awaits_check(pool: &str, layout: &Layout, area: &str) -> bool {
     super::home_checking(pool, layout, area)
         // Without one of its disks a set can't be checked.
         || !layout.home_degraded(area)
