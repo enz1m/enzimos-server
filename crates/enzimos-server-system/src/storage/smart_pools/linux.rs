@@ -432,19 +432,21 @@ fn folder_path(j: &Job, id: &str) -> Result<(String, String, u64)> {
     ))
 }
 pub(super) fn mounted(path: &str, area: &str, sub: u64) -> Result<bool> {
-    let mounts = std::fs::read_to_string("/proc/thread-self/mountinfo").map_err(unavailable)?;
-    let hits = mounts
-        .lines()
-        .filter(|l| l.split_whitespace().nth(4) == Some(path))
-        .count();
-    if hits == 0 {
-        return Ok(false);
+    let hits = || -> Result<usize> {
+        let mounts = std::fs::read_to_string("/proc/thread-self/mountinfo").map_err(unavailable)?;
+        let at = |l: &&str| l.split_whitespace().nth(4) == Some(path);
+        Ok(mounts.lines().filter(at).count())
+    };
+    match hits()? {
+        0 => return Ok(false),
+        n => require(n == 1, "stacked mounts")?,
     }
-    require(hits == 1, "stacked mounts")?;
-    let text = command(
-        "findmnt",
-        &["-rn", "-o", "FSTYPE,UUID,OPTIONS", "--mountpoint", path],
-    )?;
+    let columns = ["-rn", "-o", "FSTYPE,UUID,OPTIONS", "--mountpoint", path];
+    let text = match command("findmnt", &columns) {
+        // It was unmounted in the meantime.
+        Err(_) if hits()? == 0 => return Ok(false),
+        text => text?,
+    };
     let cols = text.split_whitespace().collect::<Vec<_>>();
     require(
         cols.len() == 3

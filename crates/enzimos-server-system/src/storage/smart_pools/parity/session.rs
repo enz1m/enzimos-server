@@ -1158,13 +1158,7 @@ pub(in super::super) fn watch(j: Option<&Journal>) -> Result<()> {
                     }
                 }
                 let dir = mount_path(pool, &set.home_id);
-                if mounted(&dir, &set.fs_uuid, 5)? {
-                    require(
-                        super::super::activation::option(&dir, "ro")?
-                            || super::super::activation::option(&dir, "rw")?,
-                        "unknown parity mount mode",
-                    )?;
-                } else {
+                if !mounted(&dir, &set.fs_uuid, 5)? {
                     require(
                         super::super::writers::cohort::Cohort::lookup_home(pool, &set.fs_uuid)
                             .is_none(),
