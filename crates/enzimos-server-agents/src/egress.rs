@@ -1,10 +1,12 @@
 //! The only way out of a vendor program's room: passes connections on to a
 //! fixed list of the vendor's names, and never into the server's own networks.
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::net::sockopt::socket_peercred;
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, TcpStream, ToSocketAddrs};
 use std::os::{fd::AsFd, unix::net::UnixListener, unix::net::UnixStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use std::{env, fs, process::exit, thread};
 
@@ -13,8 +15,10 @@ const IDLE: Duration = Duration::from_secs(60);
 /// For the request and the greeting together.
 const PATIENCE: Duration = Duration::from_secs(10);
 const LARGEST_HEAD: usize = 4096;
-const MOST: usize = 64;
-static OPEN: AtomicUsize = AtomicUsize::new(0);
+/// Connections open at once, in all and for one room's user, so that one room
+/// can't keep the others from going out.
+const MOST: usize = 128;
+const MOST_PER_USER: usize = 32;
 
 fn names(program: &str) -> &'static [&'static str] {
     match program {
@@ -39,7 +43,8 @@ fn names(program: &str) -> &'static [&'static str] {
 
 /// Antigravity's greeting always has a field for an encrypted second one, filled
 /// with a placeholder. Google's servers have no keys to open one. The others'
-/// network does, and would go by the hidden name.
+/// network does, and would go by the hidden name. Check this again with every new
+/// version of Antigravity.
 fn may_look_encrypted(program: &str) -> bool {
     program == "antigravity"
 }
@@ -51,10 +56,11 @@ fn main() {
         eprintln!("Start this through its socket, with the name of a program");
         exit(2)
     };
+    let open = Arc::new(Open::default());
     loop {
         let idle = Timespec::try_from(IDLE).ok();
         match poll(&mut [PollFd::new(&listener, PollFlags::IN)], idle.as_ref()) {
-            Ok(0) if OPEN.load(Ordering::SeqCst) == 0 => return,
+            Ok(0) if open.count() == 0 => return,
             Ok(1..) => {}
             _ => continue,
         }
@@ -62,12 +68,49 @@ fn main() {
             continue;
         };
         // Beyond the limit the connection just closes.
-        if OPEN.load(Ordering::SeqCst) < MOST {
-            OPEN.fetch_add(1, Ordering::SeqCst);
+        let user = socket_peercred(&near).map(|peer| peer.uid.as_raw());
+        if let Some(place) = user.ok().and_then(|user| open.take(user)) {
             thread::spawn(move || {
+                let _place = place;
                 let _ = serve(near, names, placeholder);
-                OPEN.fetch_sub(1, Ordering::SeqCst);
             });
+        }
+    }
+}
+
+/// How many connections each user has open.
+#[derive(Default)]
+struct Open(Mutex<HashMap<u32, usize>>);
+
+/// One open connection, counted until it is dropped.
+struct Place(Arc<Open>, u32);
+
+impl Open {
+    fn count(&self) -> usize {
+        let users = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        users.values().sum()
+    }
+
+    fn take(self: &Arc<Self>, user: u32) -> Option<Place> {
+        let mut users = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let all: usize = users.values().sum();
+        let own = users.get(&user).copied().unwrap_or(0);
+        if all >= MOST || own >= MOST_PER_USER {
+            return None;
+        }
+        users.insert(user, own + 1);
+        Some(Place(self.clone(), user))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut users = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(own) = users.get_mut(&self.1) {
+            *own -= 1;
+            if *own == 0 {
+                users.remove(&self.1);
+            }
         }
     }
 }
@@ -357,6 +400,19 @@ mod tests {
             assert!(hello(&mut &good[..end]).is_err() && greeted(&good[..end], false).is_none());
         }
         assert!(hello(&mut &b"GET / HTTP/1.1\r\n\r\n"[..]).is_err());
+    }
+
+    #[test]
+    fn one_user_cannot_take_every_place() {
+        let open = Arc::new(Open::default());
+        let mut places: Vec<_> = (0..MOST).map_while(|_| open.take(1)).collect();
+        assert_eq!(places.len(), MOST_PER_USER);
+        places.pop();
+        assert!(open.take(1).is_some());
+        let others: Vec<_> = (2..200).filter_map(|user| open.take(user)).collect();
+        assert_eq!(places.len() + others.len(), MOST);
+        drop((places, others));
+        assert_eq!(open.count(), 0);
     }
 
     #[test]

@@ -16,7 +16,7 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 PrivateIPC=yes
-PrivateUsers=yes
+# No PrivateUsers: the limit per room needs the real user of each connection.
 ProtectProc=invisible
 InaccessiblePaths=-/srv -/var/lib/enzimos-server -/run/docker.sock -/run/dbus
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
@@ -38,5 +38,5 @@ SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 SystemCallErrorNumber=EPERM
 MemoryMax=64M
-TasksMax=160
+TasksMax=300
 LimitCORE=0
