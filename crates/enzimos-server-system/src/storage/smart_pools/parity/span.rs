@@ -208,6 +208,7 @@ pub fn parse_tier_member_examine(out: &str, kind: TierKind) -> Result<super::Mem
         state_clean,
         state_dirty,
         array_degraded,
+        active: array_state.chars().map(|c| c == 'A').collect(),
         has_ppl,
         dual: false,
         protected: true,
@@ -513,6 +514,33 @@ pub fn assemble_extra_tier(
         }
         ExamineDecision::DirtyDegradedOffline | ExamineDecision::AmbiguousOffline => {
             close_opened(&opened_names);
+            let slot_of = |path: &String| {
+                tier.members.iter().position(|pm| {
+                    let name = tier_dm_name(pool, &pm.member_guid, home_id, tier.tier_index);
+                    *path == format!("/dev/mapper/{name}")
+                })
+            };
+            let headers: Option<Vec<_>> = dm_paths
+                .iter()
+                .zip(&refs)
+                .map(|(path, out)| {
+                    Some((
+                        slot_of(path)?,
+                        parse_tier_member_examine(out, tier.kind).ok()?,
+                    ))
+                })
+                .collect();
+            if let Some(slots) = headers.and_then(|headers| {
+                super::left_behind(
+                    &tier.members,
+                    &tier.md_uuid,
+                    tier.data_offset_sectors,
+                    1,
+                    &headers,
+                )
+            }) {
+                super::session::note_behind(pool, home_id, &tier.members, &slots);
+            }
             Err(invalid("extra parity tier failed examine gate"))
         }
     }

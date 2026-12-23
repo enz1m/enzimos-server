@@ -766,6 +766,8 @@ export function buildRecoveryBanners(opts: {
   // A check can't start while the folders are closed for this reason.
   const sets = opts.parityQuarantinedReason ? [] : (opts.paritySets ?? []);
   for (const ps of sets) {
+    // The page names closed folders on its own. A check needs an open one.
+    if (ps.state === "ready" && !ps.mounted) continue;
     const folders = ps.folders ?? [];
     if (ps.state === "frozen") {
       banners.push({
@@ -803,16 +805,6 @@ export function buildRecoveryBanners(opts: {
         affectedFolders: folders,
         actionLabel: t("smart-parity-check-start"),
         actionKind: "parity-check",
-        homeId: ps.homeId,
-      });
-    } else if (!ps.mounted && ps.state === "ready") {
-      banners.push({
-        tone: "warning",
-        title: "Parity set offline",
-        body: "Files in this parity set cannot be opened right now. Inspect connected disks or start guided maintenance.",
-        affectedFolders: folders,
-        actionLabel: "Guided maintenance",
-        actionKind: "maintenance",
         homeId: ps.homeId,
       });
     }

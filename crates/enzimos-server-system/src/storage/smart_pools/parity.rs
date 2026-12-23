@@ -169,6 +169,8 @@ pub struct MemberExamine {
     pub state_clean: bool,
     pub state_dirty: bool,
     pub array_degraded: bool,
+    /// Which slots this member still saw in use.
+    pub active: Vec<bool>,
     pub has_ppl: bool,
     pub dual: bool,
     /// Not so after a change of the disks was given up.
@@ -278,6 +280,7 @@ fn parse_member_header(out: &str) -> Result<MemberExamine> {
         state_clean,
         state_dirty,
         array_degraded,
+        active: array_state.chars().map(|c| c == 'A').collect(),
         has_ppl,
         dual,
         protected,
@@ -333,6 +336,43 @@ pub fn classify_per_member_examine(
         (true, false) => ExamineDecision::DirtyFullWidth,
         (true, true) => ExamineDecision::DirtyDegradedOffline,
     }
+}
+
+/// Slots that dropped out before the rest of the array stopped. Everyone else
+/// agrees and recorded them as gone, so nothing newer can be on them. Any other
+/// difference is not explained by that. The one that stopped first comes first.
+pub(super) fn left_behind(
+    members: &[ParityMember],
+    md_uuid: &str,
+    offset: u64,
+    spare: usize,
+    headers: &[(usize, MemberExamine)],
+) -> Option<Vec<usize>> {
+    let known = headers.len() == present(members)
+        && headers.iter().all(|(slot, m)| {
+            m.array_uuid == md_uuid
+                && m.data_offset_sectors == offset
+                && m.raid_devices as usize == members.len()
+                && m.device_role as usize == *slot
+                && !members[*slot].absent.0
+        });
+    let newest = headers.iter().map(|(_, m)| m.events).max()?;
+    let (ahead, behind): (Vec<_>, Vec<_>) = headers.iter().partition(|(_, m)| m.events == newest);
+    let kept: Vec<bool> = (0..members.len())
+        .map(|slot| ahead.iter().any(|(s, _)| *s == slot))
+        .collect();
+    let gone = members.len() - ahead.len();
+    let explained = ahead.iter().all(|(_, m)| m.active == kept)
+        // One that went on by itself would have given up the others. It never
+        // saw a disk that took a lost one's place later.
+        && behind.iter().all(|(_, m)| {
+            let unseen = ahead.iter().filter(|(slot, _)| m.active.get(*slot) != Some(&true));
+            unseen.count() <= spare.saturating_sub(gone)
+        });
+    let mut behind = behind;
+    behind.sort_by_key(|(_, m)| m.events);
+    (known && explained && !behind.is_empty() && gone <= spare)
+        .then(|| behind.iter().map(|(slot, _)| *slot).collect())
 }
 
 /// Whether a disk is missing and a write without a journal was cut off. The
@@ -1841,6 +1881,32 @@ fn assemble_parity_set_ex(
                 &set.home_id,
                 rebuild_may_damage(set.members.len(), &refs),
             );
+            let slot_of = |path: &String| {
+                set.members.iter().position(|pm| {
+                    *path
+                        == format!(
+                            "/dev/mapper/{}",
+                            dm_name(pool, &pm.member_guid, &set.home_id)
+                        )
+                })
+            };
+            let headers: Option<Vec<_>> = dm_paths
+                .iter()
+                .zip(&refs)
+                .map(|(path, out)| Some((slot_of(path)?, parse_member_header(out).ok()?)))
+                .collect();
+            if let Some(slots) = headers.and_then(|headers| {
+                let spare = 1 + usize::from(dual(set));
+                left_behind(
+                    &set.members,
+                    &set.md_uuid,
+                    set.data_offset_sectors,
+                    spare,
+                    &headers,
+                )
+            }) {
+                session::note_behind(pool, &set.home_id, &set.members, &slots);
+            }
             // Tier-independent salvage: if Tier 0 lost >= 2 disks (e.g. both small disks dead),
             // assemble surviving extra tiers and mount ro,degraded,rescue=nologreplay.
             if set.is_spanned()
@@ -2967,6 +3033,56 @@ mod tests {
 Consistency Policy : ppl
 "
         )
+    }
+
+    #[test]
+    fn only_a_member_the_others_gave_up_is_left_behind() {
+        let member = |guid: &str| ParityMember {
+            absent: Default::default(),
+            member_guid: guid.into(),
+            lv_uuid: guid.into(),
+            dm_uuid: guid.into(),
+            provided_data_sectors: 1024,
+            sector_size: 4096,
+            tag_size: 4,
+            journal_size: 8 << 20,
+            verified: true,
+        };
+        let members = ["a", "b", "c", "d"].map(member);
+        let behind = |states: &[(u64, &str)]| {
+            let headers: Vec<_> = (0..)
+                .zip(states)
+                .map(|(slot, (events, active))| {
+                    let out = hdr("u", slot as u32, *events, "active", active).replace(
+                        "Raid Devices : 3",
+                        &format!("Raid Devices : {}", states.len()),
+                    );
+                    (slot, parse_member_header(&out).unwrap())
+                })
+                .collect();
+            left_behind(
+                &members[..states.len()],
+                "u",
+                4096,
+                states.len() - 2,
+                &headers,
+            )
+        };
+        assert_eq!(behind(&[(9, "AA."), (9, "AA."), (7, "AAA")]), Some(vec![2]));
+        // The others differ, or did not record it as gone.
+        assert_eq!(behind(&[(9, "AA."), (8, "AA."), (7, "AAA")]), None);
+        assert_eq!(behind(&[(9, "AAA"), (9, "AAA"), (7, "AAA")]), None);
+        // It went on alone, or more are behind than the parity can replace.
+        assert_eq!(behind(&[(9, "AA."), (9, "AA."), (7, "..A")]), None);
+        assert_eq!(behind(&[(9, "A.."), (7, "AAA"), (7, "AAA")]), None);
+        // The last one stopped first.
+        let both = [(9, "AA.."), (9, "AA.."), (8, "AAA."), (7, "AAAA")];
+        assert_eq!(behind(&both), Some(vec![3, 2]));
+        // The second one stopped before the third was replaced.
+        let replaced = [(9, "A.AA"), (7, "AA.A"), (9, "A.AA"), (9, "A.AA")];
+        assert_eq!(behind(&replaced), Some(vec![1]));
+        let alone = [(9, "A.AA"), (7, ".AA."), (9, "A.AA"), (9, "A.AA")];
+        assert_eq!(behind(&alone), None);
     }
 
     #[test]

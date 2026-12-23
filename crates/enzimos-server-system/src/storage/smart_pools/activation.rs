@@ -1541,6 +1541,14 @@ impl Store {
                     }
                 }
             }
+            // A repair has parts on a new disk that no record names yet, so
+            // nothing can be closed for another loss until it is done.
+            if !self.has_other_job(pool)?
+                && super::absence::record_behind(&self.journal, pool, &layout)?
+            {
+                // Its homes open differently without the disk.
+                return self.activate_view(pool, rescue, recovered);
+            }
             if self.journal.exists(&fmrjob_path)?
                 && let Some(mut fmrjob) = self
                     .journal

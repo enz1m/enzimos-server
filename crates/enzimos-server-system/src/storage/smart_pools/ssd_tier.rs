@@ -2799,6 +2799,35 @@ pub(super) fn holds_newest<'a>(
     Ok(None)
 }
 
+/// Whether the side without these members has every file, because both sides are
+/// the same now or it is on record as the newest.
+pub(super) fn settled_without(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    members: &[super::Member],
+    gone: &BTreeSet<String>,
+    journal: &super::journal::Journal,
+) -> Result<bool> {
+    let kept = if fm.ssd_side.is_disjoint(gone) {
+        "ssd"
+    } else {
+        "hdd"
+    };
+    let job = format!("pools/{pool}/fast-mirror-replace-job");
+    let replaced = journal.exists(&job)?
+        && journal
+            .single::<Option<FastMirrorReplaceJob>>(&job)?
+            .is_some_and(|job| job.home_id == fm.home_id);
+    if replaced {
+        return Ok(false);
+    }
+    if let Some(newest) = newest_side(pool, fm, journal)? {
+        return Ok(newest == kept);
+    }
+    let status = probe_fast_mirror_status(pool, fm, members);
+    Ok(status.mounted && !status.degraded)
+}
+
 /// Whether going on with only these disks would leave an older copy.
 pub(super) fn older_copy_without(
     pool: &str,

@@ -60,6 +60,7 @@ impl Session {
 
 #[derive(Default)]
 struct State {
+    behind: Vec<String>,
     set: Option<ParitySet>,
     generation: u64,
     admitted: Option<Session>,
@@ -279,6 +280,22 @@ impl State {
         self.retry_incident = saved.is_err();
         self.retry_withdrawal = result.is_err();
         withdraw(saved, result)
+    }
+
+    /// Stop saving and write the last data. The md headers have to be clean
+    /// again before their counters say anything.
+    fn settle_down(&mut self, pool: &str, set: &ParitySet) -> Result<()> {
+        super::super::readiness::withdraw_home(pool, &set.fs_uuid)?;
+        freeze_mount_readonly(pool, set)?;
+        super::super::ssd_tier::hold_write_back(pool, &set.home_id, true)?;
+        if self.checking {
+            stop_check(pool, set)?;
+            self.count(pool, set)?;
+            self.checking = false;
+        }
+        events(pool, set)
+            .map(drop)
+            .or_else(|e| if pending(&e) { Err(e) } else { Ok(()) })
     }
 
     fn close(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
@@ -524,6 +541,40 @@ pub(in super::super) fn awaits_check(pool: &str, id: &str) -> bool {
     interrupted(pool, id) || home(pool, id).lock().is_ok_and(|s| s.running)
 }
 
+/// Members that stopped before the rest of their set, by pool and home.
+static BEHIND: Mutex<BTreeMap<(String, String), Vec<String>>> = Mutex::new(BTreeMap::new());
+
+pub(super) fn note_behind(
+    pool: &str,
+    home: &str,
+    members: &[super::ParityMember],
+    slots: &[usize],
+) {
+    if let Ok(mut homes) = BEHIND.lock() {
+        let behind = homes.entry((pool.to_owned(), home.to_owned())).or_default();
+        for slot in slots {
+            let member = &members[*slot].member_guid;
+            if !behind.contains(member) {
+                behind.push(member.clone());
+            }
+        }
+    }
+}
+
+fn take_behind(pool: &str, home: &str) -> Vec<String> {
+    BEHIND
+        .lock()
+        .ok()
+        .and_then(|mut homes| homes.remove(&(pool.to_owned(), home.to_owned())))
+        .unwrap_or_default()
+}
+
+/// Members that kept the last try to open this home from working, because they
+/// stopped before the others. The one that stopped first comes first.
+pub(in super::super) fn left_behind(pool: &str, id: &str) -> Result<Vec<String>> {
+    Ok(home(pool, id).lock().map_err(unavailable)?.behind.clone())
+}
+
 pub(in super::super) fn activate(
     j: &Journal,
     pool: &str,
@@ -534,6 +585,7 @@ pub(in super::super) fn activate(
 ) -> Result<Option<bool>> {
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
+    s.behind.clear();
     if hold && s.set.is_none() {
         // The proof of the last clean stop stays unused until the disk is back.
         let result = assemble_parity_set_ex(pool, set, members, None, cached, false, true);
@@ -557,6 +609,7 @@ pub(in super::super) fn activate(
         }
     }
     let live = s.admitted.is_some();
+    take_behind(pool, &set.home_id);
     let result: Result<bool> = (|| {
         if s.in_use() {
             return s.healthy(pool, set).map(|()| false);
@@ -589,6 +642,13 @@ pub(in super::super) fn activate(
     if live && result.as_ref().is_err_and(pending) {
         return result.map(Some);
     }
+    let behind = take_behind(pool, &set.home_id);
+    let left_behind = result.is_err() && !live && !behind.is_empty();
+    if left_behind {
+        // The parity may not match what was saved last. Only a person can
+        // decide to go on with that.
+        s.intact = false;
+    }
     if let Err(e) = s.incident(j, pool, set) {
         if s.retry_withdrawal {
             return Err(e);
@@ -597,6 +657,12 @@ pub(in super::super) fn activate(
         // has no admission and its exports and mount are confirmed withdrawn.
         tracing::warn!(pool,home=%set.home_id,%e,"parity incident persistence pending");
         return Ok(None);
+    }
+    if left_behind {
+        // Only now that the incident is saved: a loss next to an intact parity
+        // would be gone on from without asking.
+        tracing::warn!(pool, home = %set.home_id, ?behind, "disks stopped before the others");
+        s.behind = behind;
     }
     if let Err(e) = result {
         tracing::warn!(pool,home=%set.home_id,%e,"parity activation withheld");
@@ -1208,21 +1274,7 @@ pub(in super::super) fn shutdown(mount: IntentMount, last: bool) -> Result<()> {
             s.excuse(&j, &pool, super::super::writers::cohort::failed_by_stop)?;
             continue;
         }
-        let settled = (|| {
-            super::super::readiness::withdraw_home(&pool, &set.fs_uuid)?;
-            // This writes the last data. The md headers have to be clean
-            // again before their counters say anything.
-            freeze_mount_readonly(&pool, &set)?;
-            super::super::ssd_tier::hold_write_back(&pool, &set.home_id, true)?;
-            if s.checking {
-                stop_check(&pool, &set)?;
-                s.count(&pool, &set)?;
-                s.checking = false;
-            }
-            events(&pool, &set)
-                .map(drop)
-                .or_else(|e| if pending(&e) { Err(e) } else { Ok(()) })
-        })();
+        let settled = s.settle_down(&pool, &set);
         drop(s);
         match settled {
             Err(e) if last => {
@@ -1246,6 +1298,39 @@ pub(in super::super) fn shutdown(mount: IntentMount, last: bool) -> Result<()> {
     // Nothing may open a closed home again before this process has ended.
     std::mem::forget(j);
     Ok(())
+}
+
+/// Whether this set is open with a proof, and no check of it is running.
+pub(in super::super) fn healthy_open(j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
+    let h = home(pool, &set.home_id);
+    let s = h.lock().map_err(unavailable)?;
+    Ok(!s.checking && !s.running && s.admitted(j, pool, set))
+}
+
+/// Close one healthy set the way a shutdown does, so that it can go on without
+/// a disk that stopped early.
+pub(in super::super) fn seal_healthy(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    let end = Instant::now() + PAUSE;
+    let settled = loop {
+        match s.settle_down(pool, set) {
+            Err(e) if pending(&e) && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            settled => break settled,
+        }
+    };
+    let failed = match settled {
+        Ok(()) => match s.close(j, pool, set) {
+            Ok(()) => return Ok(()),
+            Err(e) => s.incident(j, pool, set).err().unwrap_or(e),
+        },
+        // Nothing was closed yet, so saving goes on.
+        Err(e) => restore(pool, set).err().unwrap_or(e),
+    };
+    super::super::ssd_tier::hold_write_back(pool, &set.home_id, false)?;
+    Err(failed)
 }
 
 /// Enroll a newly added tier (or drop an evacuated tier) in the active parity session

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { distinctId, holdMessage, growFolder, parityOutlook, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
+import { distinctId, closedFolders, holdMessage, growFolder, parityOutlook, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
   disk: { id, byId: "/dev/disk/by-id/" + id, serial: "duplicate", sizeBytes: 2 ** 40, model: "Disk" },
@@ -311,7 +311,17 @@ test("Parity texts follow failed and refilled disks", () => {
   for (const [parity, inventory, text] of cases) assert.equal(parityOutlook(inventory, parity), text && "smart-outlook-" + text);
 });
 test("only folders that can save without a disk promise it", () => {
-  const i = { areas: [], fastMirrors: [{ fsUuid: "m" }], paritySets: [{ fs_uuid: "one", policy: { recipe: { p: 1 } } }, { fs_uuid: "two", policy: { recipe: { p: 2 } } }] };
+  const i = {
+    areas: [{ id: "plain", readable: true }],
+    fastMirrors: [{ fsUuid: "m", homeId: "m" }],
+    fastMirrorStatus: [{ fsUuid: "m", mounted: true }],
+    paritySets: [{ fs_uuid: "one", home_id: "1", policy: { recipe: { p: 1 } } }, { fs_uuid: "two", home_id: "2", policy: { recipe: { p: 2 } } }],
+    paritySetStatus: [{ homeId: "1", mounted: true }, { homeId: "2", mounted: true }],
+  };
   const says = (area) => holdMessage({ area, editingHold: "diskMissing" }, i, (key) => key).includes("or continue without it");
   assert.deepEqual(["m", "one", "two", "plain"].map(says), [false, true, false, true]);
+  // A closed folder always says why, whatever else is known.
+  i.paritySetStatus[0].mounted = false;
+  assert.equal(holdMessage({ area: "one", editingHold: null }, i, (key) => key), "smart-hold-closed");
+  assert.deepEqual(closedFolders({ recordState: "enrolled", inventory: { ...i, folders: [{ name: "a", area: "one" }, { name: "b", area: "two" }] } }), ["a"]);
 });

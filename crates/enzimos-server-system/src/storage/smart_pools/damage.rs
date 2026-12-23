@@ -132,10 +132,30 @@ pub(super) fn clear(j: &Journal, pool: &str, area: &str) -> Result<()> {
     if homes.remove(area).is_some() {
         j.replace(&reported_path(pool), &homes)?;
     }
+    let mut homes: BTreeSet<String> = saved(j, &unproven_path(pool))?;
+    if homes.remove(area) {
+        j.replace(&unproven_path(pool), &homes)?;
+    }
     let mut homes = cache_faults(j, pool)?;
     if homes.remove(area) {
         j.replace(&cache_faults_path(pool), &homes)?;
     }
+    Ok(())
+}
+
+fn unproven_path(pool: &str) -> String {
+    format!("pools/{pool}/unproven-homes")
+}
+
+/// A disk of this home may have missed writes that it never reported. Closes
+/// the home until everything in it was read.
+pub(super) fn report_unproven(j: &Journal, pool: &str, area: &str) -> Result<()> {
+    let mut homes: BTreeSet<String> = saved(j, &unproven_path(pool))?;
+    if homes.insert(area.to_owned()) {
+        j.replace(&unproven_path(pool), &homes)?;
+    }
+    report(j, pool, area)?;
+    writers::cohort::fence_home(pool, area);
     Ok(())
 }
 
@@ -222,7 +242,8 @@ pub(super) struct Home<'a> {
 }
 
 impl Home<'_> {
-    /// Files without checksums, if a write failed that no check has settled.
+    /// Files without checksums, if a write failed that no check has settled, or
+    /// may have.
     /// Their copies can differ, and reading them doesn't show it.
     fn unchecked(&self, j: &Journal, counts: &ErrorCounts) -> Result<Vec<String>> {
         let known = settled(j, self.pool)?.remove(self.area).unwrap_or_default();
@@ -230,7 +251,8 @@ impl Home<'_> {
             let old = known.get(devid).unwrap_or(&[0; 5]);
             (now[0], now[2]) != (old[0], old[2])
         });
-        if !failed {
+        let unproven: BTreeSet<String> = saved(j, &unproven_path(self.pool))?;
+        if !failed && !unproven.contains(self.area) {
             return Ok(vec![]);
         }
         super::parity::rebuild::unchecked_files(self.root, self.layout)

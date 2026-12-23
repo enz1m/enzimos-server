@@ -22,7 +22,9 @@ export type EditingHold =
 export const needsNewDisk = (i: Inventory | null | undefined, area: string) =>
   Boolean(i?.fastMirrors?.some((m) => m.fsUuid === area) || i?.paritySets?.some((p) => p.fs_uuid === area && p.policy?.recipe?.p === 2));
 export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: (key: string) => string): string | null => {
-  const copy = folderLayout(i, folder.area).readable ? [t("smart-hold-copy")] : [];
+  const readable = !i || folderLayout(i, folder.area).readable;
+  const copy = i && readable ? [t("smart-hold-copy")] : [];
+  if (!readable && folder.editingHold !== "unreadable" && folder.editingHold !== "moving") return t("smart-hold-closed");
   switch (folder.editingHold) {
     case "diskMissing":
       return [
@@ -182,6 +184,8 @@ type Inventory = {
   degradedHomes?: string[];
   /** Lost disks that folders still count on. */
   disksMissing?: string[];
+  /** Disks that stopped before the others, and the folders that still need them. */
+  disksBehind?: { disks: string[]; folders: string[]; cached: string[]; workloads: string[]; comparing?: string[]; comparedPercent?: number | null } | null;
   /** Folders that lose files if one more disk fails. */
   exposed?: string[];
   fastMirrors?: { fsUuid: string; homeId: string; ssdSide?: string[]; hddSide?: string[] }[];
@@ -266,6 +270,20 @@ export function olderFolder(inventory: Inventory | null | undefined, fm: FastMir
   };
 }
 
+/** Folders nobody can open now. While their files move, the page says so already. */
+export const closedFolders = (pool: Pool) =>
+  pool.recordState === "enrolled" && !pool.job && pool.inventory && !pool.inventory.deviceChange
+    ? pool.inventory.folders
+        .filter((f) => !f.retainedUntil && !folderLayout(pool.inventory, f.area).readable)
+        .map((f) => f.name)
+    : [];
+
+/** Every disk is connected, but some stopped before the others. */
+export const disksBehind = (pool: Pool) =>
+  pool.decision?.waiting?.for === "cutOff" &&
+  pool.decision.expected.some((m) => m.state === "returned") &&
+  !pool.decision.expected.some((m) => m.state === "missing");
+
 export function recoveryFolders(pool: Pool) {
   const decision = pool.decision;
   if (!decision || !same(decision.revision, pool.revision) || !Array.isArray(decision.folders)) return null;
@@ -282,6 +300,7 @@ export type Decision = {
   offlineReady: boolean;
   affected: string[] | null;
   poolName?: string | null;
+  waiting?: { for: string; folders?: string[] } | null;
   revision: Revision;
   review: null | { pool: string; kind: string; keep: string[]; confirm: string; requiresOffline: boolean };
 };

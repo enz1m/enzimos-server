@@ -33,7 +33,7 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
     if let Err(e) = super::disk_move::resume_all(mount) {
         tracing::warn!(%e, "interrupted disk changes deferred");
     }
-    let (due, unseen, stopped, reported, full, result) = {
+    let (due, unseen, stopped, reported, held, full, result) = {
         let mut s = Store::open(mount.clone())?;
         require(
             !super::writers::cohort::stopping(),
@@ -63,7 +63,13 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
                 stopped.unwrap_or(false)
             }
         });
-        (due, unseen, stopped, reported, full, result)
+        let mut held = s.enrolled_pools()?;
+        held.retain(|pool| {
+            super::absence::holds_disks(pool)
+                && !super::pool_busy(pool)
+                && ![&due, &reported, &stopped].iter().any(|p| p.contains(pool))
+        });
+        (due, unseen, stopped, reported, held, full, result)
     };
     if super::writers::cohort::stopping() {
         return result;
@@ -80,6 +86,18 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
             .spawn(move || {
                 if let Err(e) = check_interrupted(&mount, &pool, now) {
                     tracing::warn!(pool, %e, "parity check after a restart did not pass");
+                }
+            })
+            .map_err(invalid)?;
+    }
+    for pool in held {
+        let mount = mount.clone();
+        std::thread::Builder::new()
+            .name("pool-check".into())
+            .spawn(move || {
+                let done = leave_out_behind(&mount, &pool);
+                if let Some(e) = super::news(&pool, "behind", &done) {
+                    tracing::warn!(pool, %e, "a disk that stopped early stays in for now");
                 }
             })
             .map_err(invalid)?;
@@ -142,6 +160,8 @@ fn waits(pool: &str, layout: &Layout, set: &super::records::ParitySet) -> bool {
     set.state == ParitySetState::Ready
         && !layout.home_degraded(&set.fs_uuid)
         && super::parity::session::interrupted(pool, &set.home_id)
+        // Nothing can be checked until its disks agree again.
+        && super::parity::session::left_behind(pool, &set.home_id).is_ok_and(|b| b.is_empty())
 }
 
 /// Checks the parity sets that can't be saved to since the server stopped.
@@ -193,12 +213,13 @@ fn to_read(s: &Store, pool: &str, now: i64) -> Result<Vec<String>> {
         || s.pending_job(pool)?.is_some()
         || super::disk_move::open_job(s, pool)?.is_some()
         || super::parity::reshape::pending_job(&s.journal, pool)?.is_some()
-        || super::parity::rebuild::pending(&s.journal, pool)?.is_some()
     {
         return Ok(vec![]);
     }
     let layout = s.verified_layout(pool)?;
-    if s.cache_has_to_go(pool, &layout) {
+    if s.cache_has_to_go(pool, &layout)
+        || super::parity::rebuild::current(&s.journal, pool, &layout)?.is_some()
+    {
         return Ok(vec![]);
     }
     let mut closed = super::damage::file_system_errors(&s.journal, pool)?;
@@ -716,6 +737,15 @@ fn check_reads(
     drop(s);
     read_and_repair(mount, pool, &layout, area, by_owner)?;
     let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+    if s.verified_layout(pool)?.writer_epoch_for(area).is_none() {
+        // Nobody saved to it yet, so it is opened for writing at once.
+        super::damage::clear(&s.journal, pool, area)?;
+        super::absence::note_checked(pool, area);
+        if let Err(e) = unmount(&s, pool, area) {
+            tracing::warn!(pool, area, %e, "still in use after its check, opened for saving later");
+            return Ok(true);
+        }
+    }
     reopen_checked(&mut s, pool, area)?;
     Ok(true)
 }
@@ -752,6 +782,7 @@ fn check_mirror(
 
 fn reopen_checked(s: &mut Store, pool: &str, area: &str) -> Result<()> {
     super::damage::clear(&s.journal, pool, area)?;
+    super::absence::note_checked(pool, area);
     s.activate(pool, false)?;
     if s.verified_layout(pool)?.unverified_homes().contains(area) {
         s.verify_returned(pool, area)?;
@@ -845,6 +876,40 @@ fn check_fast_mirror(
 ) -> Result<()> {
     let journal = Journal::pin(mount.clone(), false)?;
     super::ssd_tier::check_fast_mirror(pool, mirror, layout, &journal)
+}
+
+/// A folder that needed a disk may do without it since its check has passed.
+fn leave_out_behind(mount: &IntentMount, pool: &str) -> Result<()> {
+    let _lease = super::acquire_pool_lease(pool, "smart-pool-activate")?;
+    let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+    if s.has_other_job(pool)? {
+        return Ok(());
+    }
+    let layout = s.verified_layout(pool)?;
+    for home in super::absence::to_seal(&s.journal, pool, &layout)? {
+        drop(s);
+        s = match close_shares(mount, pool, &home) {
+            Ok((s, _)) => s,
+            Err(e) => {
+                super::absence::seal_later(pool, &home);
+                return Err(e);
+            }
+        };
+    }
+    require(
+        !super::writers::cohort::stopping(),
+        "the server is stopping",
+    )?;
+    let layout = s.verified_layout(pool)?;
+    if !s.has_other_job(pool)? && super::absence::record_behind(&s.journal, pool, &layout)? {
+        // Samba finishes the writes it already accepted, and they need the
+        // store.
+        let lost = super::absence::incident(&s.journal, pool)?;
+        drop(s);
+        super::absence::isolate(&Journal::pin(mount.clone(), false)?, pool, &lost)?;
+        Store::open_wait(mount.clone(), STORE_WAIT)?.activate(pool, false)?;
+    }
+    Ok(())
 }
 
 /// Closes the shares of one parity set before its check. Samba finishes the

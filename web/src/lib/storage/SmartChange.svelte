@@ -546,7 +546,7 @@
       {#if reconnected && !keepsOnlyCopy(p)}
         <p>{t("smart-reconnected-hint")}</p>
       {:else if !reconnected}
-        <p>{t(d.review.requiresOffline ? "smart-left-out" : "smart-left-out-live")}</p>
+        {#if p && !keepsOnlyCopy(p) && d.waiting?.for !== "onlyCopy"}<p>{t(d.review.requiresOffline ? "smart-left-out" : "smart-left-out-live")}</p>{/if}
         {#if closedAfter.length}<p class="warning">{t("smart-stays-read-only", { folders: closedAfter.join(", ") })}</p>{/if}
       {/if}
       {#each (d.folders ?? []).filter((f) => f.olderCopy) as f (f.id)}

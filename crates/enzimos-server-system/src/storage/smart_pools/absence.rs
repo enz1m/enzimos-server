@@ -146,10 +146,418 @@ pub(super) fn record(j: &Journal, pool: &str, lost: &BTreeSet<String>) -> Result
         return Ok(());
     }
     members.extend(lost.iter().cloned());
+    all_compared().retain(|(p, _)| p != pool);
     j.replace(
         &format!("pools/{pool}/loss-epoch"),
         &(super::nonce()?, members),
     )
+}
+
+/// Mirrors that were read in full, with every bad block repaired from the other
+/// copy, since this process started and since a disk was last lost. Nothing
+/// else shows that their copies are the same: opening one for writing gives
+/// both the same commit, even if a disk missed saves before.
+static COMPARED: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
+
+fn all_compared() -> std::sync::MutexGuard<'static, BTreeSet<(String, String)>> {
+    COMPARED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn note_checked(pool: &str, area: &str) {
+    all_compared().insert((pool.to_owned(), area.to_owned()));
+}
+
+/// Disks that stopped before the others of a parity set, and the homes that
+/// keep them in the pool.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Held {
+    disks: BTreeSet<String>,
+    homes: BTreeSet<String>,
+}
+
+static HELD: Mutex<BTreeMap<String, Held>> = Mutex::new(BTreeMap::new());
+
+fn held(pool: &str) -> Held {
+    let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    held.get(pool).cloned().unwrap_or_default()
+}
+
+/// Whether a disk stays in only because other homes still need it.
+pub(super) fn holds_disks(pool: &str) -> bool {
+    !held(pool).disks.is_empty()
+}
+
+/// What was still held as `first` was put to the owner. Until the owner decides,
+/// the closed sets are not looked at again.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Next {
+    first: BTreeSet<String>,
+    disks: BTreeSet<String>,
+    homes: BTreeSet<String>,
+    closed: BTreeSet<String>,
+}
+
+fn next_path(pool: &str) -> String {
+    format!("pools/{pool}/next-to-leave")
+}
+
+/// The same for the page. Nothing if no disk has to stay in.
+pub(super) fn held_names(j: &Journal, pool: &str, layout: &Layout) -> Option<serde_json::Value> {
+    let mut held = held(pool);
+    let mut waiting = BTreeSet::new();
+    if held.disks.is_empty()
+        && let Ok(true) = j.exists(&next_path(pool))
+        && let Ok(next) = j.single::<Next>(&next_path(pool))
+        && incident(j, pool).is_ok_and(|out| !next.first.is_empty() && next.first.is_subset(&out))
+    {
+        held = Held {
+            disks: next.disks,
+            homes: next.homes,
+        };
+        waiting = next.closed;
+    }
+    let members = layout.members.iter();
+    let disks: Vec<_> = members
+        .filter(|m| held.disks.contains(&m.records_guid))
+        .map(|m| format!("{} ({})", m.disk.model.trim(), m.disk.serial))
+        .collect();
+    let folders = folder_names(layout, |area| held.homes.contains(area));
+    let cached = folder_names(layout, |area| {
+        held.homes.contains(area)
+            && layout
+                .caches(area)
+                .any(|c| c.cache_members.iter().any(|m| held.disks.contains(m)))
+    });
+    let workloads = folder_names(layout, |area| {
+        held.homes.contains(area) && hosts_workloads(pool, area)
+    });
+    let compares = |area: &str| {
+        let mut areas = layout.areas.iter();
+        held.homes.contains(area)
+            && areas.any(|a| a.fs_uuid == area && a.legs.len() > 1)
+            && super::damage::checks_itself(j, pool, layout, area).unwrap_or_default()
+    };
+    let comparing = folder_names(layout, compares);
+    let compared = layout.areas.iter().filter(|a| compares(&a.fs_uuid));
+    let percent = compared
+        .filter_map(|a| super::linux::scrub_percent(&activation::path(pool, &a.fs_uuid)))
+        .min();
+    let closed = folder_names(layout, |area| {
+        let mut sets = layout.parity_sets.iter().filter(|s| s.fs_uuid == area);
+        waiting.contains(area)
+            || sets.any(|s| {
+                parity::session::left_behind(pool, &s.home_id).is_ok_and(|b| !b.is_empty())
+            })
+    });
+    (!disks.is_empty()).then(|| {
+        serde_json::json!({"closed":closed,"disks":disks,"folders":folders,"cached":cached,"workloads":workloads,"comparing":comparing,"comparedPercent":percent})
+    })
+}
+
+/// What another home says about losing a disk that is connected.
+#[derive(PartialEq, Eq)]
+enum Without {
+    Fine,
+    /// Its parity is right and has to be sealed first.
+    Seal,
+    /// Its copies have to be read and compared first.
+    Compare,
+    Needed,
+}
+
+type Behind<'a> = BTreeMap<&'a str, BTreeSet<String>>;
+
+fn left_behind<'a>(pool: &str, layout: &'a Layout) -> Result<Behind<'a>> {
+    let mut behind = BTreeMap::new();
+    for set in &layout.parity_sets {
+        let members = parity::session::left_behind(pool, &set.home_id)?;
+        if !members.is_empty() {
+            behind.insert(set.fs_uuid.as_str(), members.into_iter().collect());
+        }
+    }
+    Ok(behind)
+}
+
+fn hosts_workloads(pool: &str, area: &str) -> bool {
+    writers::cohort::Cohort::lookup_home(pool, area).is_some_and(|c| c.hosts_workloads())
+}
+
+/// What every other home says about losing `members`, which are behind in
+/// `area`, besides those that are `out` already.
+fn ask<'a>(
+    j: &Journal,
+    pool: &str,
+    layout: &'a Layout,
+    behind: &Behind,
+    area: &str,
+    members: &BTreeSet<String>,
+    out: &BTreeSet<String>,
+) -> BTreeMap<&'a str, Without> {
+    let gone = out.union(members).cloned().collect();
+    let mut asked = BTreeMap::new();
+    for home in layout.homes() {
+        if home != area && layout.home_uses(home, |m| members.contains(m)) {
+            let verdict = without(j, pool, layout, behind, area, home, &gone);
+            let verdict = verdict.unwrap_or_else(|e| {
+                tracing::warn!(pool, home, %e, "not known whether a folder needs a disk");
+                Without::Needed
+            });
+            asked.insert(home, verdict);
+        }
+    }
+    asked
+}
+
+fn independent(asked: &BTreeMap<&str, Without>) -> bool {
+    let mut verdicts = asked.values();
+    verdicts.all(|v| matches!(v, Without::Fine | Without::Seal))
+}
+
+/// Whether the other homes can be read without all of these disks.
+fn spares(layout: &Layout, behind: &Behind, area: &str, gone: &BTreeSet<String>) -> bool {
+    layout.homes().filter(|home| *home != area).all(|home| {
+        let own = behind.get(home);
+        let away =
+            |m: &str| gone.contains(m) || layout.lost(m) || own.is_some_and(|b| b.contains(m));
+        layout.home_readable(home, away)
+    })
+}
+
+/// The disks behind in `area` that can leave now, with what the other homes
+/// say. Where another home can't do without all of them, they leave one after
+/// the other: the one that costs nothing, or else the one that stopped first.
+fn next_out<'a>(
+    j: &Journal,
+    pool: &str,
+    layout: &'a Layout,
+    behind: &Behind,
+    area: &str,
+    out: &BTreeSet<String>,
+) -> Result<(BTreeSet<String>, BTreeMap<&'a str, Without>)> {
+    let all = &behind[area];
+    let gone: BTreeSet<String> = out.union(all).cloned().collect();
+    if gone.len() > out.len() + 1 && !spares(layout, behind, area, &gone) {
+        let sets = layout.parity_sets.iter();
+        let mut kept = None;
+        for set in sets.filter(|s| s.fs_uuid == area) {
+            for disk in parity::session::left_behind(pool, &set.home_id)? {
+                let one = BTreeSet::from([disk]);
+                if one.is_subset(out) {
+                    continue;
+                }
+                let asked = ask(j, pool, layout, behind, area, &one, out);
+                if independent(&asked) {
+                    return Ok((one, asked));
+                }
+                if kept.is_none() && !asked.values().any(|v| *v == Without::Needed) {
+                    kept = Some((one, asked));
+                }
+            }
+        }
+        if let Some(kept) = kept {
+            return Ok(kept);
+        }
+    }
+    Ok((all.clone(), ask(j, pool, layout, behind, area, all, out)))
+}
+
+fn seal_key(pool: &str, home: &str) -> (String, String) {
+    (pool.to_owned(), format!("seal {home}"))
+}
+
+/// Its shares did not close, so people keep them for a while.
+pub(super) fn seal_later(pool: &str, home: &str) {
+    writers::settled(seal_key(pool, home), true);
+}
+
+/// The parity sets that `record_behind` would close now.
+pub(super) fn to_seal(j: &Journal, pool: &str, layout: &Layout) -> Result<Vec<String>> {
+    let behind = left_behind(pool, layout)?;
+    let out = incident(j, pool)?;
+    let mut homes = Vec::new();
+    for (area, members) in &behind {
+        if members.is_subset(&out) {
+            continue;
+        }
+        let (_, asked) = next_out(j, pool, layout, &behind, area, &out)?;
+        if !independent(&asked) {
+            continue;
+        }
+        let sets = layout.parity_sets.iter();
+        let sets: Vec<_> = sets
+            .filter(|s| asked.get(s.fs_uuid.as_str()) == Some(&Without::Seal))
+            .collect();
+        if sets
+            .iter()
+            .all(|s| writers::due(&seal_key(pool, &s.home_id)))
+        {
+            homes.extend(sets.iter().map(|s| s.home_id.clone()));
+        }
+    }
+    Ok(homes)
+}
+
+/// Remember members that stopped before the others of their set as missing, so
+/// that a person can go on without them. They stay in as long as any other home
+/// needs them. Returns whether the pool has to be opened again.
+pub(super) fn record_behind(j: &Journal, pool: &str, layout: &Layout) -> Result<bool> {
+    let behind = left_behind(pool, layout)?;
+    let mut out = incident(j, pool)?;
+    let mut waits = Held::default();
+    let mut closed = BTreeSet::new();
+    let mut again = false;
+    for (area, all) in &behind {
+        if all.is_subset(&out) {
+            continue;
+        }
+        let (members, asked) = next_out(j, pool, layout, &behind, area, &out)?;
+        let ready = independent(&asked);
+        if ready && seal(j, pool, layout, &asked, &mut again) {
+            record(j, pool, &members)?;
+            out.extend(members);
+            if !all.is_subset(&out) {
+                let needs = |home: &&str| {
+                    *home != *area && !layout.home_readable(home, |m| all.contains(m))
+                };
+                let homes = layout.homes().filter(needs);
+                waits.homes.extend(homes.map(str::to_owned));
+                waits.disks.extend(all.iter().cloned());
+                closed.insert((*area).to_owned());
+            }
+            again = true;
+            continue;
+        }
+        // While a folder needs the disk anyway, reading another one is no use.
+        let useful = !asked.values().any(|v| *v == Without::Needed);
+        for (home, verdict) in &asked {
+            if *verdict == Without::Compare && useful {
+                super::damage::report_unproven(j, pool, home)?;
+            }
+            if *verdict != Without::Fine && (ready || *verdict != Without::Seal) {
+                waits.homes.insert((*home).to_owned());
+            }
+        }
+        waits.disks.extend(all.iter().cloned());
+        closed.insert((*area).to_owned());
+    }
+    if again {
+        let next = Next {
+            disks: waits.disks.difference(&out).cloned().collect(),
+            homes: waits.homes.clone(),
+            closed,
+            first: out,
+        };
+        // Only the page reads it.
+        if let Err(e) = j.replace(&next_path(pool), &next) {
+            tracing::warn!(pool, %e, "the disks to replace next are not on record");
+        }
+    }
+    if waits != held(pool) {
+        tracing::warn!(pool, disks = ?waits.disks, homes = ?waits.homes, "other folders need these disks");
+    }
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    held.insert(pool.to_owned(), waits);
+    Ok(again)
+}
+
+/// Close the healthy parity sets for the loss, with the proof that they don't
+/// need the disk. Sets `closed` once one of them has to be opened again.
+fn seal(
+    j: &Journal,
+    pool: &str,
+    layout: &Layout,
+    asked: &BTreeMap<&str, Without>,
+    closed: &mut bool,
+) -> bool {
+    let sets = layout.parity_sets.iter();
+    let sets: Vec<_> = sets
+        .filter(|s| asked.get(s.fs_uuid.as_str()) == Some(&Without::Seal))
+        .map(|s| (seal_key(pool, &s.home_id), s))
+        .collect();
+    // Closing one while another has to wait would repeat forever.
+    if !sets.iter().all(|(key, _)| writers::due(key)) {
+        return false;
+    }
+    for (key, set) in sets {
+        let sealed = (|| {
+            let cohort = writers::cohort::Cohort::lookup_home(pool, &set.fs_uuid);
+            if let Some(c) = &cohort {
+                require(c.close_admission()?, "writer still executing")?;
+            }
+            parity::session::seal_healthy(j, pool, set)?;
+            *closed = true;
+            if let Some(c) = cohort {
+                c.forget();
+            }
+            release(pool, layout, &set.fs_uuid)
+        })();
+        writers::settled(key, sealed.is_err());
+        if let Err(e) = sealed {
+            tracing::warn!(pool, home = %set.home_id, %e, "parity set not closed for a lost disk");
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a home keeps all of its files, in their newest version, without the
+/// members that are `gone`. `area` is the set that found some of them behind.
+fn without(
+    j: &Journal,
+    pool: &str,
+    layout: &Layout,
+    behind: &Behind,
+    area: &str,
+    home: &str,
+    gone: &BTreeSet<String>,
+) -> Result<Without> {
+    // Closing it would stop them hard. Whoever runs them has to pause them.
+    if hosts_workloads(pool, home) {
+        return Ok(Without::Needed);
+    }
+    let own = behind.get(home);
+    let away = |m: &str| gone.contains(m) || layout.lost(m) || own.is_some_and(|b| b.contains(m));
+    let cached = layout
+        .caches(home)
+        .any(|c| c.cache_members.iter().any(|m| gone.contains(m)));
+    if cached || layout.local.damaged.contains(home) || !layout.home_readable(home, away) {
+        return Ok(Without::Needed);
+    }
+    if let Some(set) = layout.parity_sets.iter().find(|p| p.fs_uuid == home) {
+        return Ok(if own.is_some() || parity::session::goes_on(j, pool, set) {
+            Without::Fine
+        } else if parity::session::healthy_open(j, pool, set)? {
+            Without::Seal
+        } else {
+            Without::Needed
+        });
+    }
+    if let Some(fm) = layout.fast_mirrors.iter().find(|f| f.fs_uuid == home) {
+        let gone: BTreeSet<String> = gone.iter().cloned().collect();
+        let fine = super::ssd_tier::settled_without(pool, fm, &layout.members, &gone, j)?;
+        return Ok(if fine { Without::Fine } else { Without::Needed });
+    }
+    let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == home) else {
+        return Ok(Without::Needed);
+    };
+    let ahead = |g: &str| {
+        let mut sets = layout.parity_sets.iter().filter(|p| p.fs_uuid == area);
+        sets.any(|p| p.has_member(g)) && !behind.values().any(|b| b.contains(g))
+    };
+    if a.legs.iter().all(|leg| away(leg) || ahead(leg)) {
+        return Ok(Without::Fine);
+    }
+    let compared = all_compared().contains(&(pool.to_owned(), home.to_owned()));
+    // A disk that stays may have missed a save since then.
+    let sound = || {
+        let root = std::fs::File::open(activation::path(pool, home)).ok()?;
+        writers::recent::new_errors(&root).ok()
+    };
+    Ok(if compared && sound() == Some(false) {
+        Without::Fine
+    } else {
+        Without::Compare
+    })
 }
 
 /// Withdraw one home without waiting for the store. Its files stay readable
@@ -976,22 +1384,29 @@ impl Store {
         Ok(aside)
     }
 
-    /// Disks of the open loss that are back and stay in, although they could not
-    /// be taken back, with the folders that can't be read without them.
+    /// Attached disks of the open loss that stay in, with the folders that can't
+    /// be read without them. One that can't be read itself counts as well.
     pub(super) fn needed(&self, pool: &str) -> Result<BTreeMap<String, Vec<String>>> {
         let Some((_, layout)) = self.without_missing(pool)? else {
             return Ok(BTreeMap::new());
         };
         let aside = self.set_aside(pool)?;
-        let known = self.returned(pool)?;
+        let there: BTreeSet<&str> = layout
+            .members
+            .iter()
+            .filter(|m| attached(m))
+            .map(|m| m.records_guid.as_str())
+            .collect();
         let retired = |g: &str| layout.retired.iter().any(|r| r.records_guid == g);
         Ok(layout
             .local
             .missing
             .iter()
-            .filter(|g| !aside.contains(*g) && known.contains_key(*g))
+            .filter(|g| !aside.contains(*g) && there.contains(g.as_str()))
             .map(|g| {
-                let lost = |m: &str| m == g || aside.contains(m) || retired(m);
+                // Another disk that is set aside may hold a copy as well.
+                let lost =
+                    |m: &str| m == g || aside.contains(m) && !there.contains(m) || retired(m);
                 let on = |area: &str| {
                     layout.home_uses(area, |m| m == g) && !layout.home_readable(area, lost)
                 };

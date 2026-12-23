@@ -36,6 +36,9 @@ struct Home {
     accepted: bool,
     /// Which disk holds the slice is recorded in the pool. Only checks remain.
     committed: bool,
+    /// Members that are still connected but stopped too early to be used.
+    #[serde(default)]
+    outdated: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -97,6 +100,7 @@ pub(super) fn check_all(
             broken: false,
             accepted: false,
             committed: true,
+            outdated: 0,
         }),
         failed: None,
     }
@@ -316,6 +320,15 @@ fn missing(l: &Layout, members: &[ParityMember], except: &str) -> usize {
         .iter()
         .filter(|m| m.member_guid != except)
         .filter(|m| l.retired.iter().any(|d| d.records_guid == m.member_guid))
+        .count()
+}
+
+/// Members without a place in the running array.
+fn away(places: &BTreeMap<String, Option<usize>>, members: &[ParityMember], except: &str) -> usize {
+    members
+        .iter()
+        .filter(|m| m.member_guid != except)
+        .filter(|m| !matches!(places.get(&m.member_guid), Some(Some(_))))
         .count()
 }
 
@@ -553,6 +566,7 @@ impl Repair<'_> {
                     broken: false,
                     accepted: false,
                     committed: false,
+                    outdated: 0,
                 });
                 job.save(&s.journal, self.pool)?;
             }
@@ -573,6 +587,7 @@ impl Repair<'_> {
             session::fence(&s.journal, self.pool, &set)?;
             let set = if committed {
                 drop(s);
+                self.home(&mut job)?.outdated = self.outdated(&layout, &set)?;
                 set
             } else {
                 drop(s);
@@ -583,7 +598,11 @@ impl Repair<'_> {
             };
             // With another disk still missing there is nothing to check
             // against. The files stay read-only until it is replaced too.
-            if missing(&layout, &set.members, &job.source) == 0
+            if self.home(&mut job)?.outdated > 0 {
+                // The next activation compares the disks and asks to leave the
+                // outdated one out.
+                self.stop(&set)?;
+            } else if missing(&layout, &set.members, &job.source) == 0
                 && !self.verify(&mut job, &layout, &set)?
             {
                 return Ok(());
@@ -666,6 +685,7 @@ impl Repair<'_> {
             }
             guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None)?;
         }
+        let mut lost = 0;
         for tier in tiers(self.pool, set) {
             let Some(slot) = tier
                 .members
@@ -680,7 +700,22 @@ impl Repair<'_> {
             if reshape::sys(&tier.md, "array_state")?.starts_with("read") {
                 command("mdadm", &["--readwrite", &tier.md])?;
             }
-            if self.slot(set, &tier, &new)?.is_none() {
+            // md leaves out members that stopped before the others.
+            let places = self.places(set, &tier, Some(&new))?;
+            let away = away(&places, tier.members, &job.source);
+            if tier.index == 0 {
+                lost = away;
+                self.home(job)?.outdated =
+                    away.saturating_sub(missing(layout, tier.members, &job.source));
+                job.save(&self.journal, self.pool)?;
+            }
+            let place = places.get(&new.member_guid).copied();
+            // md would put the new disk in the first empty place.
+            let choose = away > 0 && !matches!(place, Some(Some(_)));
+            if choose {
+                std::fs::write(sysfs(&tier.md, "sync_action")?, "frozen").map_err(unavailable)?;
+            }
+            if place.is_none() {
                 // md may skip blocks of a device that carries an old header of
                 // the same array.
                 if !blank_header(&dev)? {
@@ -689,27 +724,67 @@ impl Repair<'_> {
                 super::super::failpoint("parity-rebuild-before-add")?;
                 command("mdadm", &["--manage", &tier.md, "--add", &dev])?;
             }
-            settle(&tier.md, missing(layout, tier.members, &job.source))?;
+            if choose {
+                let name = std::fs::canonicalize(&dev).map_err(unavailable)?;
+                let name = name.file_name().and_then(|n| n.to_str());
+                let name = name.ok_or_else(|| invalid("invalid md member"))?;
+                std::fs::write(
+                    sysfs(&tier.md, &format!("dev-{name}/slot"))?,
+                    slot.to_string(),
+                )
+                .map_err(unavailable)?;
+            }
+            if reshape::sys(&tier.md, "sync_action")? == "frozen" {
+                std::fs::write(sysfs(&tier.md, "sync_action")?, "idle").map_err(unavailable)?;
+            }
+            settle(&tier.md, away)?;
             require(
-                self.slot(set, &tier, &new)? == Some(Some(slot)),
+                self.places(set, &tier, Some(&new))?.get(&new.member_guid) == Some(&Some(slot)),
                 "the new disk is not in the expected place",
             )?;
         }
         if forced {
             // The check bits of a stripe that was being written can be stale.
             // The files were read and reviewed, so derive them again.
-            self.derive_parity(layout, set, &job.source)?;
+            self.derive_parity(set, lost)?;
         }
         Ok(true)
     }
 
-    fn derive_parity(&self, layout: &Layout, set: &ParitySet, source: &str) -> Result<()> {
+    fn derive_parity(&self, set: &ParitySet, lost: usize) -> Result<()> {
         for tier in tiers(self.pool, set).iter().filter(|t| t.kind.is_none()) {
             std::fs::write(sysfs(&tier.md, "sync_action")?, "repair").map_err(unavailable)?;
-            settle(&tier.md, missing(layout, tier.members, source))?;
+            settle(&tier.md, lost)?;
         }
         self.journal
             .replace(&forced_path(self.pool, &set.home_id), &false)
+    }
+
+    /// Members that dropped out after the new disk was in place.
+    fn outdated(&self, layout: &Layout, set: &ParitySet) -> Result<usize> {
+        let mut most = session::left_behind(self.pool, &set.home_id)?.len();
+        for tier in tiers(self.pool, set) {
+            if Path::new(&tier.md).try_exists().map_err(unavailable)? {
+                let away = away(&self.places(set, &tier, None)?, tier.members, "");
+                most = most.max(away.saturating_sub(missing(layout, tier.members, "")));
+            }
+        }
+        Ok(most)
+    }
+
+    fn stop(&self, set: &ParitySet) -> Result<()> {
+        let dir = mount_path(self.pool, &set.home_id);
+        guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None)?;
+        for tier in tiers(self.pool, set) {
+            if !Path::new(&tier.md).try_exists().map_err(unavailable)? {
+                continue;
+            }
+            let own = tier.members.iter();
+            let own = own
+                .map(|m| span::tier_dm_name(self.pool, &m.member_guid, &set.home_id, tier.index));
+            guard::verified_md_stop(&tier.md, Some(tier.uuid), &own.collect())?;
+        }
+        Ok(())
     }
 
     fn device(&self, set: &ParitySet, tier: u32, member: &str) -> String {
@@ -797,29 +872,36 @@ impl Repair<'_> {
         Ok(new)
     }
 
-    /// The place of a member in the running array: None when it is not part of
-    /// it, Some(None) while it is only waiting.
-    fn slot(
+    /// The places in the running array by member. Members that are not part of
+    /// it are left out, and one that is only waiting has no place.
+    fn places(
         &self,
         set: &ParitySet,
         tier: &Tier,
-        member: &ParityMember,
-    ) -> Result<Option<Option<usize>>> {
+        new: Option<&ParityMember>,
+    ) -> Result<BTreeMap<String, Option<usize>>> {
         let detail = command("mdadm", &["--detail", &tier.md])?;
-        let name = |guid: &str| span::tier_dm_name(self.pool, guid, &set.home_id, tier.index);
-        let allowed = tier
+        let names: BTreeMap<String, &str> = tier
             .members
             .iter()
-            .chain([member])
-            .map(|m| name(&m.member_guid))
+            .chain(new)
+            .map(|m| m.member_guid.as_str())
+            .map(|m| {
+                (
+                    span::tier_dm_name(self.pool, m, &set.home_id, tier.index),
+                    m,
+                )
+            })
             .collect();
+        let allowed = names.keys().cloned().collect();
         guard::validate_md_components(&tier.md, &detail, Some(tier.uuid), &allowed)?;
+        let mut places = BTreeMap::new();
         for (slot, dev) in guard::parse_md_detail_components(&detail)? {
-            if guard::resolve_md_component_dm_name(&dev)? == name(&member.member_guid) {
-                return Ok(Some(slot));
+            if let Some(m) = names.get(&guard::resolve_md_component_dm_name(&dev)?) {
+                places.insert((*m).to_owned(), slot);
             }
         }
-        Ok(None)
+        Ok(places)
     }
 
     fn open(
@@ -897,8 +979,11 @@ impl Repair<'_> {
             .and_then(|s| s.added.clone());
         if let Some(new) = &added {
             let dev = self.open(layout, set, tier.index, new)?;
+            // As a spare it has no place yet, and md would choose one.
             if !blank_header(&dev)?
-                && command("mdadm", &["--examine", &dev]).is_ok_and(|out| out.contains(tier.uuid))
+                && command("mdadm", &["--examine", &dev]).is_ok_and(|out| {
+                    out.contains(tier.uuid) && !out.contains("Device Role : spare")
+                })
             {
                 devices.push(dev);
             }
@@ -1082,7 +1167,7 @@ impl Repair<'_> {
         if wrong {
             // The files are what the owner saw. Derive the parity from them,
             // and prove it with another check.
-            self.derive_parity(layout, set, "")?;
+            self.derive_parity(set, 0)?;
             let proof = session::check(self.pool, set, None)?;
             require(
                 proof.mismatch_cnt == 0,
@@ -1356,6 +1441,7 @@ mod tests {
                 broken: false,
                 accepted: false,
                 committed: false,
+                outdated: 0,
             }),
             failed: None,
         };

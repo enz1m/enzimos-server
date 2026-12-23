@@ -858,6 +858,31 @@ pub(super) fn scrub_status(path: &str, readonly: bool) -> Result<String> {
     command("btrfs", &["scrub", "status", path])
 }
 
+/// How much of a running check is done.
+pub(super) fn scrub_percent(path: &str) -> Option<u8> {
+    percent_of(&command("btrfs", &["scrub", "status", path]).ok()?)
+}
+
+fn percent_of(status: &str) -> Option<u8> {
+    let mut lines = status.lines().filter_map(|line| line.split_once(':'));
+    lines.find(|(k, v)| k.trim() == "Status" && v.trim() == "running")?;
+    let (_, done) = lines.find(|(k, _)| k.trim() == "Bytes scrubbed")?;
+    let (_, percent) = done.trim().strip_suffix("%)")?.rsplit_once('(')?;
+    let percent = percent.parse::<f64>().ok()?;
+    (0.0..=100.0).contains(&percent).then_some(percent as u8)
+}
+
+#[test]
+fn only_a_running_check_has_a_percentage() {
+    let status = |s: &str| {
+        format!(
+            "UUID:             0\nScrub started:    now\nStatus:           {s}\nDuration:         0:01:00\nTotal to scrub:   4.00GiB\nRate:             34.13MiB/s\nBytes scrubbed:   1.82GiB  (45.61%)\nError summary:    no errors found\n"
+        )
+    };
+    assert_eq!(percent_of(&status("running")), Some(45));
+    assert_eq!(percent_of(&status("finished")), None);
+}
+
 pub(super) fn every_block_has_a_copy(status: &str) -> bool {
     let value = |key: &str| {
         status

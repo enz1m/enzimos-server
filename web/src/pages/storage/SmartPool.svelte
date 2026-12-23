@@ -37,6 +37,8 @@
     ensure,
     labels,
     nameOf,
+    closedFolders,
+    disksBehind,
     recoveryFolders,
     ready,
     diskNames,
@@ -108,6 +110,7 @@
   const folders = $derived(i?.folders.filter((f) => !f.retainedUntil) ?? []);
   const retained = $derived(i?.folders.filter((f) => f.retainedUntil) ?? []);
   const closed = $derived(folders.filter((f) => f.editingHold === "unreadable").map((f) => f.name));
+  const shut = $derived(closedFolders(pool));
   const held = $derived(folders.filter((f) => f.editingHold === "needsRepair").map((f) => f.name));
   const checked = $derived(folders.filter((f) => f.editingHold === "checking").map((f) => f.name));
   const givenUp = $derived(disksGivenUp(pool));
@@ -1133,6 +1136,22 @@
         <Button size="md" onclick={showFindings}>{t("smart-findings-show")}</Button>
       </div>
     {/if}
+    {#if shut.length}
+      <div class="callout danger">
+        <Icon name="triangle-alert" size={16} />
+        <div class="callout-body">
+          <strong>{t("smart-closed-title", { folders: shut.join(", ") })}</strong>
+          <span>{t("smart-closed-files")}</span>
+          {#if i?.disksBehind}
+            <span>{t("smart-closed-needed", { disks: i.disksBehind.disks.join(", "), folders: i.disksBehind.folders.join(", ") })}</span>
+            {#if i.disksBehind.comparing?.length}<span>{t("smart-closed-comparing", { folders: i.disksBehind.comparing.join(", ") })}</span>{/if}
+            {#if i.disksBehind.comparedPercent != null}<span>{t("smart-closed-compared", { percent: i.disksBehind.comparedPercent })}</span>{/if}
+            {#if i.disksBehind.cached.length}<span>{t("smart-closed-cache", { folders: i.disksBehind.cached.join(", ") })}</span>{/if}
+            {#if i.disksBehind.workloads.length}<span>{t("smart-closed-apps", { folders: i.disksBehind.workloads.join(", ") })}</span>{/if}
+          {:else if !blocked}<span>{t("smart-closed-check")}</span>{/if}
+        </div>
+      </div>
+    {/if}
     {#if i?.deviceChange && action !== "adjudicate"}
       {@const move = i.deviceChange}
       {@const folder = move.folder ?? t("smart-move-folder")}
@@ -1154,7 +1173,7 @@
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body" id={id + "-warning"}>
           <strong>
-            {#if action === "scrub"}{t("smart-partly-read-only")}.{:else if givenUp.length && !held.length && !closed.length}{t("smart-goes-on-title")}{:else if action === "changing" && checked.length}{t("smart-parity-checking")}{:else if partlyAffected(pool)}{t("smart-disk-missing-title")}{:else}{t("ui-smart-pool-changes-are-blocked-for")} {name}.{/if}
+            {#if action === "scrub"}{t("smart-partly-read-only")}.{:else if givenUp.length && !held.length && !closed.length}{t("smart-goes-on-title")}{:else if disksBehind(pool)}{t("smart-disk-behind-title")}{:else if action === "changing" && checked.length}{t("smart-parity-checking")}{:else if partlyAffected(pool)}{t("smart-disk-missing-title")}{:else}{t("ui-smart-pool-changes-are-blocked-for")} {name}.{/if}
           </strong>
           <span>
             {#if action === "adjudicate" && allMembersCurrent(pool) && !keepsOnlyCopy(pool)}
@@ -1165,8 +1184,8 @@
               {r.reason} {r.prerequisite}
             {/if}
           </span>
-          {#if pool.decision && !allMembersCurrent(pool)}<span class="banner-meta">{t("smart-newest-hidden")}</span>{/if}
-          {#if givenUp.length || (pool.decision && !keepsOnlyCopy(pool) && i?.disksMissing?.length)}<span class="banner-meta">{t("smart-missing-disks", { disks: (i?.disksMissing ?? []).join(", ") })}</span>{/if}
+          {#if pool.decision && !allMembersCurrent(pool) && !disksBehind(pool)}<span class="banner-meta">{t("smart-newest-hidden")}</span>{/if}
+          {#if givenUp.length || (pool.decision && !disksBehind(pool) && !keepsOnlyCopy(pool) && i?.disksMissing?.length)}<span class="banner-meta">{t("smart-missing-disks", { disks: (i?.disksMissing ?? []).join(", ") })}</span>{/if}
           {#if i?.deviceChange}<span class="banner-meta">{t("smart-move-waits", { folder: i.deviceChange.folder ?? t("smart-move-folder") })}</span>{/if}
           {#if i?.exposed?.length}<span class="banner-meta">{t("smart-exposed-folders", { folders: i.exposed.join(", ") })}</span>{/if}
           {#if held.length}<span class="banner-meta">{t("smart-held-folders", { folders: held.join(", ") })}</span>{/if}

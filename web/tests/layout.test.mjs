@@ -192,6 +192,7 @@ test("recovery banners lead with file access, include affected folders, and map 
       { homeId: "h1", state: "frozen", mounted: true, writable: false, nextAction: null, folders: ["archives"] },
       { homeId: "h2", state: "dirtyDegraded", mounted: false, writable: false, nextAction: null, folders: ["backups"] },
       { homeId: "h3", state: "ready", mounted: true, writable: false, unresolvedScrub: true, paused: "uncleanStop", nextAction: null },
+      { homeId: "h4", state: "ready", mounted: false, writable: false, unresolvedScrub: true, paused: "fault", nextAction: null },
     ],
   });
   assert.equal(banners.length, 4);

@@ -549,7 +549,7 @@ impl Operation {
                 require(
                     chosen.contains(&guid),
                     &format!(
-                        "A connected disk has the only copy of {}. It can't be left out.",
+                        "A connected disk has the only copy of {}. It can't be left out. Check its cable and power. If it is broken, disconnect it first and then continue without it. Those files are then lost.",
                         folders.join(", ")
                     ),
                 )?;
@@ -5828,6 +5828,11 @@ fn a_returned_disk_with_the_only_copy_is_never_offered_for_erasing() {
             .unwrap()
             .ends_with(warning)
     );
+    v["decision"]["expected"][0]["state"] = json!("current");
+    v["decision"]["expected"][1]["state"] = json!("conflict");
+    let g = guidance(&v);
+    assert_eq!(g["prerequisite"], warning);
+    assert!(g["effect"].as_str().unwrap().contains("disconnect it"));
 }
 
 struct Forecast {
@@ -6357,7 +6362,7 @@ fn inventory(
     let ledger = s.admission_ledger()?;
     let parity_closed = ledger.parity_quarantined_pools.get(id);
     Ok(
-        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"parityQuarantinedReason":parity_closed,"health":health,"opening":super::writers::opening(id, None),"exposed":exposed,"disksMissing":disks_missing,"sparesMissing":spares_missing,"degradedHomes":layout.homes().filter(|h| layout.home_degraded(h)).collect::<Vec<_>>(),"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"parityQuarantinedReason":parity_closed,"health":health,"opening":super::writers::opening(id, None),"exposed":exposed,"disksBehind":super::absence::held_names(&s.journal, id, layout),"disksMissing":disks_missing,"sparesMissing":spares_missing,"degradedHomes":layout.homes().filter(|h| layout.home_degraded(h)).collect::<Vec<_>>(),"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 
@@ -7106,6 +7111,46 @@ fn guidance(v: &Value) -> Value {
         })
         .collect::<Vec<_>>()
         .join(" ");
+    let behind: Vec<_> = decision["expected"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["state"] == "returned")
+        .map(named)
+        .collect();
+    let (one, them) = match behind.len() {
+        1 => ("its part of", "disk"),
+        _ => ("their parts of", "disks"),
+    };
+    let stopped_early = format!(
+        "{} stopped before the other disks, so {one} {waiting_folders} may be out of date.",
+        behind.join(", ")
+    );
+    let affected = decision["affected"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| !waiting["folders"].as_array().is_some_and(|w| w.contains(f)))
+        .filter_map(Value::as_str);
+    let (closing, complete): (Vec<_>, Vec<_>) = affected.partition(|name| {
+        let mut folders = decision["folders"].as_array().into_iter().flatten();
+        folders.any(|f| f["name"] == *name && f["layout"] == "fastMirror")
+    });
+    let mut leave_out = format!(
+        "Continue without the older {them}. After that you can erase and add back what was left out. Nothing is erased before that."
+    );
+    if !complete.is_empty() {
+        leave_out += &format!(
+            " These folders also lose their copy on the older {them}, but the other disks have all of their files: {}.",
+            complete.join(", ")
+        );
+    }
+    if !closing.is_empty() {
+        leave_out += &format!(
+            " These folders may stay closed until you open their other copy on this page: {}.",
+            closing.join(", ")
+        );
+    }
     let newest_missing = decision["verified"].as_array().is_some_and(Vec::is_empty)
         && decision["retired"]
             .as_array()
@@ -7131,12 +7176,25 @@ fn guidance(v: &Value) -> Value {
                 .into_iter()
                 .flatten()
                 .any(|m| m["state"] == "missing");
-            if !needed.is_empty() && others.iter().all(|m| m["state"] == "current") {
+            let current = |m: &&Value| m["state"] == "current";
+            if !needed.iter().all(current) {
+                (
+                    "A disk of this pool is connected, but the server can't read it properly.",
+                    keep.as_str(),
+                    "Check its cable and power. If the disk is broken, disconnect it first and then continue without it. The files that are only on it are then lost.",
+                )
+            } else if !needed.is_empty() && others.iter().all(current) {
+                let compared = needed.iter().any(|m| {
+                    let guid = m["expected"]["records_guid"].as_str().unwrap_or_default();
+                    !v["returned"][guid].is_null()
+                });
                 (
                     if back.clone().any(|why| why == "unreliable") {
                         "A disk of this pool keeps disconnecting."
-                    } else {
+                    } else if compared {
                         "A disk of this pool is back, but other folders may have newer files on the other disks."
+                    } else {
+                        "A disk of this pool is connected, but it couldn't be taken back yet."
                     },
                     keep.as_str(),
                     "If you continue, all connected disks stay in the pool. Nothing is erased.",
@@ -7152,6 +7210,12 @@ fn guidance(v: &Value) -> Value {
                     older.as_str(),
                     "Check its cable and power first. Once it is back, the newest files are used by themselves.",
                     "If you continue without it, you go on with the older files. Until then, nothing on the disks is changed.",
+                )
+            } else if waiting["for"] == "cutOff" && !away && !behind.is_empty() {
+                (
+                    stopped_early.as_str(),
+                    "The server stopped while files were being saved, so some files may be damaged. Your files are still on the other disks. Don't erase them.",
+                    leave_out.as_str(),
                 )
             } else if waiting["for"] == "cutOff" {
                 (
@@ -7366,6 +7430,18 @@ fn guidance(v: &Value) -> Value {
     let mut prerequisite = prerequisite.to_owned();
     if action == "adjudicate" && !prerequisite.contains(&keep) {
         prerequisite = format!("{prerequisite} {keep}");
+    }
+    let next = &v["inventory"]["disksBehind"];
+    if matches!(action, "adjudicate" | "add" | "replace") && next.is_object() {
+        let names = |key: &str| {
+            let all = next[key].as_array().into_iter().flatten();
+            all.filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
+        };
+        prerequisite += &format!(
+            " {} stopped early too and has to be replaced after that, so you need to do this twice. You can open {} again once the first disk is replaced, and save there once both are.",
+            names("disks"),
+            names("closed")
+        );
     }
     json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect})
 }
