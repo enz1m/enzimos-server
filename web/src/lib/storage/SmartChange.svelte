@@ -50,6 +50,7 @@
     enabled,
     refresh,
     remember,
+    forget,
     setup,
     openApps,
     openVms,
@@ -63,6 +64,7 @@
     enabled: boolean;
     refresh: (check: boolean) => Promise<boolean>;
     remember: (id: string, preset: SmartPreset | null) => void;
+    forget: (id: string) => void;
     setup: (name: string) => void;
     openApps?: () => void;
     openVms?: () => void;
@@ -474,6 +476,7 @@
       if (op.needsPassword) {
         await reply;
         if (refused instanceof ApiFailure && (refused.status === 403 || refused.status === 429)) {
+          forget(op.id);
           error = describe(refused);
           password = "";
           return;

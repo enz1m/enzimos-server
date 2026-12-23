@@ -1765,7 +1765,7 @@
 </Dialog>
 
 {#if draft}
-  <SmartChange {draft} {accounts} {stamp} disks={storage.disks} current={items.find((p) => p.pool === draft?.pool?.pool)} {enabled} {refresh} {remember} {setup} {openApps} {openVms} close={closeSmart} />
+  <SmartChange {draft} {accounts} {stamp} disks={storage.disks} current={items.find((p) => p.pool === draft?.pool?.pool)} {enabled} {refresh} {remember} {forget} {setup} {openApps} {openVms} close={closeSmart} />
 {/if}
 
 <ChangeDialog
