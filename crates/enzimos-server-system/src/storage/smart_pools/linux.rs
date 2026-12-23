@@ -29,6 +29,32 @@ pub(super) fn command(program: &str, args: &[&str]) -> Result<String> {
         }
     }
 }
+/// The name of a program that has something in these folders open. Samba and
+/// the server itself close their files when asked.
+pub(super) fn open_in(folders: &[String]) -> Option<String> {
+    let own = std::fs::read_link("/proc/self/exe").ok();
+    let inside = |link: std::path::PathBuf| {
+        std::fs::read_link(link).is_ok_and(|to| folders.iter().any(|f| to.starts_with(f)))
+    };
+    std::fs::read_dir("/proc")
+        .ok()?
+        .flatten()
+        .map(|p| p.path())
+        .find_map(|p| {
+            let exe = std::fs::read_link(p.join("exe")).ok()?;
+            // An updated program that still runs reads "smbd (deleted)".
+            let samba = exe.to_string_lossy();
+            let samba = samba.trim_end_matches(" (deleted)").ends_with("/smbd");
+            if Some(&exe) == own.as_ref() || samba {
+                return None;
+            }
+            let files = std::fs::read_dir(p.join("fd")).into_iter().flatten();
+            let open = ["cwd", "root"].iter().any(|l| inside(p.join(l)))
+                || files.flatten().any(|f| inside(f.path()));
+            let name = std::fs::read_to_string(p.join("comm")).unwrap_or_default();
+            open.then(|| name.trim().to_owned())
+        })
+}
 pub(super) fn lvm(program: &str, args: &[&str]) -> Result<String> {
     let mut scoped = vec!["--devicesfile", DEVICES];
     scoped.extend(args);
@@ -1258,5 +1284,22 @@ pub(super) mod fixture {
         let m3_lvs = super::expected_member_lvs(&layout, "m3");
         assert!(m3_lvs.contains(&super::super::parity::parity_lv_name("home01")));
         assert!(m3_lvs.contains(&super::super::parity::span::tier_lv_name("home01", 1)));
+    }
+
+    #[test]
+    fn a_program_inside_a_folder_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = vec![dir.path().to_str().unwrap().to_owned()];
+        assert_eq!(super::open_in(&folder), None);
+        let mut program = std::process::Command::new("sleep")
+            .arg("60")
+            .current_dir(&dir)
+            .spawn()
+            .unwrap();
+        let found = super::open_in(&folder);
+        program.kill().unwrap();
+        program.wait().unwrap();
+        assert_eq!(found.as_deref(), Some("sleep"));
+        assert_eq!(super::open_in(&folder), None);
     }
 }

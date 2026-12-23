@@ -862,6 +862,32 @@ pub(super) fn detach_folders(layout: &Layout) -> Result<()> {
     Ok(())
 }
 
+/// Refuse while a program has something of a home or folder open, before
+/// anything is closed. Without one, the whole pool counts.
+pub(super) fn require_closed(pool: &str, layout: &Layout, of: Option<&str>) -> Result<()> {
+    let is = |id: &str| of.is_none_or(|of| of == id);
+    let mut paths = Vec::new();
+    for area in layout.homes().filter(|a| is(a)) {
+        paths.push(super::writers::home_mount_path(pool, layout, area)?);
+    }
+    let folders = undeleted(layout).filter(|f| is(&f.area) || is(&f.id));
+    paths.extend(folders.map(|f| target(&layout.name, &f.name)));
+    let start = std::time::Instant::now();
+    while let Some(program) = super::linux::open_in(&paths) {
+        if start.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            continue;
+        }
+        return Err(crate::operation::Refusal(
+            "smart-folder-busy",
+            format!(
+                "The program \"{program}\" on this server still has files or folders open here. Nothing was changed. Close it, then try again."
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn detach_folder(layout: &Layout, f: &Folder) -> Result<()> {
     let path = target(&layout.name, &f.name);
     require(

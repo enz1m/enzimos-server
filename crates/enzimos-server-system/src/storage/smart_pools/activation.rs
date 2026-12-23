@@ -2601,7 +2601,8 @@ fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
     })?;
     let mut missing = super::absence::incident(j, pool);
     let known = missing.as_ref().is_ok_and(BTreeSet::is_empty);
-    if lost.is_empty() && (known || super::store::deleted(j, pool).unwrap_or(false)) {
+    // A pool being deleted loses its disks one by one while they are erased.
+    if lost.is_empty() && known || super::store::deleted(j, pool).unwrap_or(false) {
         return home_result;
     }
     super::pause("before-loss-record");

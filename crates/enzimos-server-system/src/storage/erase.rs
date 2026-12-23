@@ -1393,12 +1393,23 @@ pub(super) fn records_partition(
         .ok_or_else(|| unknown("missing kernel name".into()))?;
     let p1 = format!("/dev/disk/by-partuuid/{records_guid}");
     let p2 = format!("/dev/disk/by-partuuid/{data_guid}");
-    let file = std::fs::OpenOptions::new()
+    let mut options = std::fs::OpenOptions::new();
+    options
         .read(true)
         .write(writable)
-        .custom_flags(libc::O_CLOEXEC | libc::O_EXCL | libc::O_DIRECT)
-        .open(&p1)
-        .map_err(io(&p1))?;
+        .custom_flags(libc::O_CLOEXEC | libc::O_EXCL | libc::O_DIRECT);
+    // Another part of the server may be reading the records right now.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let file = loop {
+        match options.open(&p1) {
+            Err(e)
+                if e.raw_os_error() == Some(libc::EBUSY) && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            opened => break opened.map_err(io(&p1))?,
+        }
+    };
     let rdev = file.metadata().map_err(io(&p1))?.rdev();
     let first = verify_partition(&number_path(rdev)?, path, 1)?;
     let second = verify_partition(&p2, path, 2)?;

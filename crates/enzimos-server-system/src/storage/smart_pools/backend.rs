@@ -2091,6 +2091,7 @@ impl Operation {
         if super::activation::degraded(&layout) || !homes_idle(id, &layout) {
             return Ok(false);
         }
+        super::readiness::require_closed(id, &layout, None)?;
         super::readiness::stop_pool(id)?;
         for f in layout.folders.iter().filter(|f| f.retained_until.is_none()) {
             super::readiness::release_folder(&layout, f)?;
@@ -2146,6 +2147,7 @@ impl Operation {
                 "An off-site copy is saving the files in this folder. Nothing was changed. Try again when the copy has finished, or cancel it in Settings.".into(),
             ));
         }
+        super::readiness::require_closed(id, &layout, Some(folder))?;
         // Samba drains while its workers may still wait for Store.
         drop(s);
         drop(priority);
@@ -2884,6 +2886,7 @@ impl Operation {
                     !writers.iter().any(|c| c.hosts_workloads()),
                     WRITERS_ACTIVE_REFUSAL,
                 )?;
+                super::readiness::require_closed(id, &layout, None)?;
                 let mut closed = Vec::new();
                 for c in &writers {
                     if c.close_admission()? {
@@ -3935,6 +3938,7 @@ impl Operation {
                     super::ssd_tier::resolve_cache_origin(id, &home_id, &layout)?;
                 let mut base = base;
                 let mut layout = layout;
+                super::readiness::require_closed(id, &layout, Some(&origin_uuid))?;
                 if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &origin_uuid) {
                     require(
                         c.close_admission()?,
@@ -4151,6 +4155,7 @@ impl Operation {
                     super::ssd_tier::resolve_cache_origin(id, &home_id, &layout)?;
                 let mut base = base;
                 let mut layout = layout;
+                super::readiness::require_closed(id, &layout, Some(&origin_uuid))?;
                 if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &origin_uuid) {
                     require(
                         if let Some(turn) = priority.as_ref() {
@@ -5193,6 +5198,7 @@ impl Operation {
 
                 let mut base = base;
                 let mut layout = layout;
+                super::readiness::require_closed(id, &layout, Some(&ps.fs_uuid))?;
                 if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &ps.fs_uuid) {
                     require(
                         if let Some(turn) = priority.as_ref() {
