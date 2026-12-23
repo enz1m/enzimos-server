@@ -47,6 +47,8 @@ const answers: [RegExp, unknown][] = [
   [/\/api\/v1\/storage\/burn-ins$/, burnIns],
   [/\/api\/v1\/alerts\/settings$/, { summaryHour: 7 }],
   [/\/api\/v1\/keys$/, []],
+  [/\/api\/v1\/settings\/way-back$/, { enabled: true, onlyAdministrator: true }],
+  [/\/api\/v1\/auth\/oidc$/, { enabled: false, wayBack: screen !== "login-forgot-off" }],
   [/\/api\/v1\/settings\/oidc$/, {
     issuer: "https://id.example.com", origin: "https://tower.local", clientId: "tower", secret: "", scopes: "openid profile email",
     claim: "groups", adminValue: "server-admins", memberValue: "server-users", autoCreate: false, links: [{ subject: "00f26721", account: "anna" }],

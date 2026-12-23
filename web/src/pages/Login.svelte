@@ -29,11 +29,12 @@
   let repeated = $state("");
   // svelte-ignore state_referenced_locally
   let helping = $state(forgot);
+  let wayBack = $state(true);
   let error = $state(new URLSearchParams(location.search).get("sso") === "failed"
     ? "Single sign-on failed. Try again or use your local account." : "");
   let sso = $state(false);
   onMount(() => {
-    void api.signInOptions().then(v => sso = v.enabled).catch(() => {});
+    void api.signInOptions().then(v => { sso = v.enabled; wayBack = v.wayBack; }).catch(() => {});
   });
   let busy = $state(false);
   const isLocalConsole = typeof location !== "undefined" && (location.hostname === "127.0.0.1" || location.hostname === "localhost");
@@ -136,9 +137,9 @@
 <Dialog bind:open={helping} icon="key-round" title={t("login-forgot")}>
   <div class="ways">
     <div><Icon name="users" size={18} /><span><b>{t("login-forgot-ask")}</b><small>{t("login-forgot-ask-how")}</small></span></div>
-    <div><Icon name="monitor" size={18} /><span><b>{t("login-forgot-only")}</b><small>{t("login-forgot-only-how")}</small></span></div>
+    {#if wayBack}<div><Icon name="monitor" size={18} /><span><b>{t("login-forgot-only")}</b><small>{t("login-forgot-only-how")}</small></span></div>{/if}
   </div>
-  <p class="fine">{t("login-forgot-note")}</p>
+  {#if wayBack}<p class="fine">{t("login-forgot-note")}</p>{/if}
   {#snippet actions()}<Button variant="primary" onclick={() => (helping = false)}>{t("login-forgot-close")}</Button>{/snippet}
 </Dialog>
 

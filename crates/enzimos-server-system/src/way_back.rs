@@ -48,6 +48,8 @@ pub enum Reply {
         address: String,
     },
     Refused,
+    /// An administrator turned this off in the dashboard.
+    TurnedOff,
 }
 
 pub fn ask(request: &Request) -> io::Result<Reply> {

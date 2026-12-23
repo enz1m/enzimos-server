@@ -9,6 +9,7 @@
   import AccountAccess from "../lib/account/AccountAccess.svelte";
   import GroupDetails from "../lib/account/GroupDetails.svelte";
   import GroupMembers from "../lib/account/GroupMembers.svelte";
+  import TwoStepOff from "../lib/account/TwoStepOff.svelte";
   import OwnAccount from "../lib/account/OwnAccount.svelte";
   import {
     USER_NAME,
@@ -453,6 +454,7 @@
                   <Badge tone={selected.totpEnabled ? "success" : "neutral"}>
                     {selected.totpEnabled ? t("ui-users-on") : t("ui-smart-pool-off")}
                   </Badge>
+                  {#if selected.totpEnabled}<TwoStepOff name={selected.name} {onchanged} />{/if}
                 {/snippet}
               </Row>
               <SharePassword name={selected.name} has={selected.sharePassword} self={false} showEmptySubtitle={false} {onchanged} />

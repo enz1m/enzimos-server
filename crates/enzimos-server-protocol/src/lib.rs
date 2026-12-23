@@ -142,6 +142,32 @@ pub struct NewPasswordRequest {
 }
 
 api_type! {
+/// `GET /api/v1/settings/way-back`: whether the menu on the server's own
+/// screen may give an administrator a new password.
+pub struct WayBackSetting {
+    pub enabled: bool,
+    /// Nobody else could let this administrator in again.
+    pub only_administrator: bool,
+}
+}
+
+api_type! {
+/// `PUT /api/v1/settings/way-back`, with the administrator's own password.
+pub struct WayBackSwitch {
+    pub enabled: bool,
+    pub password: String,
+}
+}
+
+api_type! {
+/// `POST /api/v1/accounts/{name}/two-step-off`, with the administrator's own
+/// password.
+pub struct TwoStepOff {
+    pub password: String,
+}
+}
+
+api_type! {
 /// `POST /api/v1/auth/login/totp`: an authenticator code or a recovery code.
 pub struct TotpLoginRequest {
     pub pending_token: String,

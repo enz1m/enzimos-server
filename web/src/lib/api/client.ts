@@ -1,5 +1,6 @@
 import type { UpdateSchedule } from "./generated/UpdateSchedule";
 import type { UpdateStatus } from "./generated/UpdateStatus";
+import type { WayBackSetting } from "./generated/WayBackSetting";
 import type { NearbyServer } from "./generated/NearbyServer";
 import type { Peer } from "./generated/Peer";
 import type { PeerJoinStart } from "./generated/PeerJoinStart";
@@ -163,7 +164,11 @@ export const api = {
   revokeKey: (id: string) => request<void>("DELETE", "/keys/" + encodeURIComponent(id)),
   oidc: () => request<Provider | null>("GET", "/settings/oidc"),
   saveOidc: (config: Provider | null) => request<void>("PUT", "/settings/oidc", config),
-  signInOptions: () => request<{ enabled: boolean }>("GET", "/auth/oidc"),
+  signInOptions: () => request<{ enabled: boolean; wayBack: boolean }>("GET", "/auth/oidc"),
+  wayBack: () => request<WayBackSetting>("GET", "/settings/way-back"),
+  setWayBack: (enabled: boolean, password: string) => request<void>("PUT", "/settings/way-back", { enabled, password }),
+  turnOffTwoStep: (name: string, password: string) =>
+    request<void>("POST", `/accounts/${encodeURIComponent(name)}/two-step-off`, { password }),
   ssh: <T>(action: string, params: object = {}) => request<T>("POST", "/settings/ssh", { ...params, action }),
   sensors: () => request<Sensor[]>("GET", "/sensors"),
   appAccess: () => request<AppAccess>("GET", "/settings/app-access"),

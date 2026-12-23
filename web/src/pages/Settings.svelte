@@ -36,6 +36,7 @@
   import Power from "../lib/settings/Power.svelte";
   import Sensors from "../lib/settings/Sensors.svelte";
   import SshAccess from "../lib/settings/SshAccess.svelte";
+  import WayBack from "../lib/settings/WayBack.svelte";
   import UpsDialog from "../lib/settings/UpsDialog.svelte";
   import {
     SETTINGS_TABS,
@@ -1117,6 +1118,8 @@
             <SshAccess />
             <div class="spacer-sm"></div>
             <Certificate />
+            <div class="spacer-sm"></div>
+            <WayBack />
             <div class="spacer-sm"></div>
             <button
               type="button"

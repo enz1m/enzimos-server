@@ -373,11 +373,11 @@
   {:catch}
     <LoadError />
   {/await}
-{:else if screen === "login" || screen === "login-forgot" || screen === "login-new"}
+{:else if screen === "login" || screen.startsWith("login-forgot") || screen === "login-new"}
   {#await pages.login()}
     <p role="status">{t("loading")}</p>
   {:then { default: Login }}
-    <Login server="tower" onsignedin={() => {}} forgot={screen === "login-forgot"} choosingToken={screen === "login-new" ? "demo" : ""} />
+    <Login server="tower" onsignedin={() => {}} forgot={screen.startsWith("login-forgot")} choosingToken={screen === "login-new" ? "demo" : ""} />
   {:catch}
     <LoadError />
   {/await}

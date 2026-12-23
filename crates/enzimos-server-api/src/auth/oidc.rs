@@ -158,7 +158,8 @@ async fn available(
     headers: HeaderMap,
 ) -> Json<Value> {
     Json(
-        json!({"enabled":load(&state).await.is_ok_and(|r|r.is_some_and(|(c,_)|c.matches_host(&headers,&uri)))}),
+        json!({"enabled":load(&state).await.is_ok_and(|r|r.is_some_and(|(c,_)|c.matches_host(&headers,&uri))),
+            "wayBack":super::way_back::enabled(&state).await.unwrap_or(true)}),
     )
 }
 async fn read(State(state): State<AppState>, _: Admin) -> Result<Json<Value>> {

@@ -8,22 +8,30 @@ use std::path::Path;
 use std::time::Duration;
 
 use axum::Json;
-use axum::extract::State;
-use axum::http::{HeaderMap, header};
+use axum::extract::{Path as UrlPath, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use enzimos_server_protocol::{LoginResponse, NewPasswordRequest, NotificationLevel, Role};
+use enzimos_server_protocol::{
+    LoginResponse, NewPasswordRequest, NotificationLevel, Role, TwoStepOff, WayBackSetting,
+    WayBackSwitch,
+};
 use enzimos_server_system::way_back::{Administrator, LIMIT, Reply, Request, SECONDS, UNIT};
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
-use super::{Client, audit, end_sessions, format_session_client, password, sha256, start_session};
+use super::{
+    Client, LocalAdmin, audit, confirm_password, end_sessions, format_session_client, password,
+    sha256, start_session,
+};
 use crate::error::{Error, Result};
 use crate::store::{self, AccountRow};
 use crate::{AppState, random};
 
 /// Time to choose an own password after signing in with the one-time one.
 const CHOOSING_SECONDS: i64 = 15 * 60;
+/// Set while an administrator has turned this way back off.
+const OFF: &str = "way-back-off";
 /// No letters or digits that look alike. 32 of them, so that a random byte
 /// picks each one equally often.
 const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -85,11 +93,7 @@ pub(super) fn choose(state: &AppState, account: &AccountRow, two_step_off: bool)
 
 pub(super) fn expired() -> Error {
     let message = "start signing in again";
-    Error::new(
-        axum::http::StatusCode::UNAUTHORIZED,
-        "sign-in-expired",
-        message,
-    )
+    Error::new(StatusCode::UNAUTHORIZED, "sign-in-expired", message)
 }
 
 pub(super) async fn finish(
@@ -112,6 +116,10 @@ pub(super) async fn finish(
         .store
         .run(move |conn| {
             let tx = conn.transaction()?;
+            // Turned off since the one-time password was made.
+            if store::setting(&tx, OFF)?.is_some() {
+                return Ok(None);
+            }
             let Some(account) = store::account_by_id(&tx, open.account)?
                 .filter(|a| allowed(a) && sha256(a.password_hash.as_bytes()) == open.password)
             else {
@@ -153,6 +161,119 @@ pub(super) async fn finish(
     start_session(&state, account, label).await
 }
 
+/// Fails if this administrator was demoted or signed out while the password
+/// was being checked.
+fn still_admin(conn: &rusqlite::Connection, session: &[u8; 32], id: i64) -> Result<()> {
+    store::session(conn, session)?
+        .filter(|s| s.account.id == id && !s.federated && allowed(&s.account))
+        .map(drop)
+        .ok_or_else(Error::unauthorized)
+}
+
+/// Whether the server's own screen may make new passwords.
+pub(super) async fn enabled(state: &AppState) -> Result<bool> {
+    let off = state.store.run(|conn| store::setting(conn, OFF)).await?;
+    Ok(off.is_none())
+}
+
+pub(super) async fn read(
+    State(state): State<AppState>,
+    _: LocalAdmin,
+) -> Result<Json<WayBackSetting>> {
+    let administrators = state.store.run(|conn| store::admin_count(conn)).await?;
+    Ok(Json(WayBackSetting {
+        enabled: enabled(&state).await?,
+        only_administrator: administrators < 2,
+    }))
+}
+
+pub(super) async fn switch(
+    State(state): State<AppState>,
+    LocalAdmin(signed_in): LocalAdmin,
+    Client(client): Client,
+    Json(req): Json<WayBackSwitch>,
+) -> Result<StatusCode> {
+    confirm_password(&state, &signed_in, &client, req.password).await?;
+    let off = (!req.enabled).then_some("1");
+    let (session, id) = (signed_in.token_hash, signed_in.account.id);
+    let save = move |conn: &mut rusqlite::Connection| {
+        let tx = conn.transaction()?;
+        still_admin(&tx, &session, id)?;
+        store::set_setting(&tx, OFF, off)?;
+        Ok(tx.commit()?)
+    };
+    state.store.run(save).await?;
+    if !req.enabled {
+        end(&state);
+    }
+    let (action, title) = if req.enabled {
+        (
+            "way-back-turn-on",
+            "New passwords at the server's screen are on",
+        )
+    } else {
+        (
+            "way-back-turn-off",
+            "New passwords at the server's screen are off",
+        )
+    };
+    let name = signed_in.account.name;
+    audit(&state, Some(name.clone()), action, client, "ok").await;
+    tell(&state, title, format!("{name} changed this in Settings.")).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Turns off the two-step sign-in of somebody who lost the phone. Not one's
+/// own: that needs a code.
+pub(super) async fn two_step_off(
+    State(state): State<AppState>,
+    LocalAdmin(signed_in): LocalAdmin,
+    Client(client): Client,
+    UrlPath(name): UrlPath<String>,
+    Json(req): Json<TwoStepOff>,
+) -> Result<StatusCode> {
+    let own = signed_in.account.name.clone();
+    if name == own {
+        let message = "Turn off your own two-step sign-in in your account.";
+        return Err(Error::new(StatusCode::CONFLICT, "self", message));
+    }
+    confirm_password(&state, &signed_in, &client, req.password).await?;
+    let target = name.clone();
+    let (session, id) = (signed_in.token_hash, signed_in.account.id);
+    let ended = state
+        .store
+        .run(move |conn| {
+            let tx = conn.transaction()?;
+            still_admin(&tx, &session, id)?;
+            let Some(account) = store::account_by_name(&tx, &target)? else {
+                return Ok(None);
+            };
+            store::clear_totp(&tx, account.id)?;
+            // The lost phone may still be signed in.
+            let sessions = store::delete_other_sessions(&tx, account.id, &[0; 32])?;
+            tx.commit()?;
+            Ok(Some(sessions))
+        })
+        .await?;
+    let Some(sessions) = ended else {
+        let message = "no such account";
+        return Err(Error::new(StatusCode::NOT_FOUND, "not-found", message));
+    };
+    end_sessions(&state, &sessions).await;
+    let action = "account-two-factor-disable";
+    audit(&state, Some(own.clone()), action, client, "ok").await;
+    let body = format!("{own} turned it off for {name}, who now signs in with the password alone.");
+    tell(&state, "Two-step sign-in was turned off", body).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Ends an open one-time password and a sign-in halfway through with it.
+fn end(state: &AppState) {
+    let waiting = |_: &String, (.., way_back): &mut (_, _, _, _, bool)| !*way_back;
+    state.pending.lock().expect("pending lock").retain(waiting);
+    *state.way_back.lock().expect("way back lock") = None;
+}
+
 async fn tell(state: &AppState, title: &str, body: String) {
     let level = NotificationLevel::Warning;
     let sent = crate::dashboard::notify_about(state, "security", level, title.into(), body).await;
@@ -165,6 +286,9 @@ async fn tell(state: &AppState, title: &str, body: String) {
 }
 
 async fn answer(state: &AppState, request: Request) -> Result<Reply> {
+    if !enabled(state).await? {
+        return Ok(Reply::TurnedOff);
+    }
     let accounts = state.store.run(|conn| store::accounts(conn)).await?;
     let mut administrators = accounts.into_iter().filter(allowed);
     let (name, two_step_off) = match request {
@@ -183,9 +307,8 @@ async fn answer(state: &AppState, request: Request) -> Result<Reply> {
         return Ok(Reply::Refused);
     };
     let secret = random::bytes::<12>().map(|b| ALPHABET[usize::from(b) % ALPHABET.len()] as char);
-    // A sign-in halfway through with the one before ends too.
-    let waiting = |_: &String, (.., way_back): &mut (_, _, _, _, bool)| !*way_back;
-    state.pending.lock().expect("pending lock").retain(waiting);
+    // Only the newest one works.
+    end(state);
     let groups: Vec<String> = secret.chunks(4).map(|c| c.iter().collect()).collect();
     let secret = groups.join("-");
     *state.way_back.lock().expect("way back lock") = Some(WayBack {
@@ -271,6 +394,7 @@ pub fn listen(state: AppState, socket: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::SignedIn;
     use axum::body::{Body, to_bytes};
     use axum::http::Request as Http;
     use serde_json::{Value, json};
@@ -342,5 +466,44 @@ mod tests {
         );
         assert_eq!(sign_in(&state, old).await["code"], "wrong-credentials");
         assert_eq!(sign_in(&state, new).await["status"], "signedIn");
+    }
+
+    #[tokio::test]
+    async fn a_way_back_that_was_turned_off_makes_no_password() {
+        let (state, _) = AppState::for_tests(None);
+        let state = state.with_identity("tower", "tower.local", 443);
+        let password = "the old password";
+        let setup = json!({"setupToken": "test-setup-code", "name": "anna", "password": password});
+        post(&state, "/setup", setup).await;
+        let open = make(&state, false).await;
+        let account = state.store.run(|c| store::account_by_id(c, 1)).await;
+        let session =
+            |c: &mut rusqlite::Connection| store::insert_session(c, &[0; 32], 1, "", 0, "");
+        state.store.run(session).await.unwrap();
+        let admin = || {
+            LocalAdmin(SignedIn {
+                account: account.as_ref().unwrap().clone().unwrap(),
+                token_hash: [0; 32],
+                csrf_token: String::new(),
+                local: true,
+            })
+        };
+        let switch_to = |enabled, password: &str| {
+            let request = WayBackSwitch {
+                enabled,
+                password: password.into(),
+            };
+            switch(
+                State(state.clone()),
+                admin(),
+                Client("test".into()),
+                Json(request),
+            )
+        };
+        assert!(switch_to(false, "wrong").await.is_err());
+        switch_to(false, password).await.unwrap();
+        assert_eq!(sign_in(&state, &open).await["code"], "wrong-credentials");
+        let refused = answer(&state, Request::Administrators).await.unwrap();
+        assert!(matches!(refused, Reply::TurnedOff));
     }
 }

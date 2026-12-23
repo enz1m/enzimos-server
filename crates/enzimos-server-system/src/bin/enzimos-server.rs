@@ -63,8 +63,12 @@ fn new_password() -> io::Result<()> {
     let title = "\n  Give an administrator a new password\n";
     clear();
     println!("{title}");
-    let Ok(Reply::Administrators { list }) = ask(&Request::Administrators) else {
-        return wait_for_key("The server is not ready yet. Try again in a minute.");
+    let list = match ask(&Request::Administrators) {
+        Ok(Reply::Administrators { list }) => list,
+        Ok(Reply::TurnedOff) => {
+            return wait_for_key("An administrator turned this off in Settings, Security.");
+        }
+        _ => return wait_for_key("The server is not ready yet. Try again in a minute."),
     };
     if list.is_empty() {
         return wait_for_key("There is no administrator yet. Set the server up first.");
