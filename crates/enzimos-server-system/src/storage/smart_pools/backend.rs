@@ -4231,27 +4231,21 @@ impl Operation {
                             )?
                             .map(|ro| {
                                 ro || next.writer_epoch_for(&ps.fs_uuid).is_some()
-                                    || super::activation::degraded(&next)
+                                    || next.home_closed(&ps.fs_uuid)
                             })
                         } else {
                             None
                         }
                     } else {
-                        let area_unwritable = next
-                            .areas
-                            .iter()
-                            .find(|a| a.fs_uuid.replace('-', "") == home_id || a.fs_uuid == home_id)
-                            .map(|area| {
-                                super::activation::probe(id, &next, area)
-                                    .map(|v| !v.status.writable)
-                                    .unwrap_or(true)
-                            })
-                            .unwrap_or(true);
-                        Some(
-                            next.writers_active.is_some()
-                                || super::activation::degraded(&next)
-                                || area_unwritable,
-                        )
+                        let area = next.areas.iter().find(|a| {
+                            a.fs_uuid.replace('-', "") == home_id || a.fs_uuid == home_id
+                        });
+                        Some(area.is_none_or(|area| {
+                            next.writer_epoch_for(&area.fs_uuid).is_some()
+                                || next.home_closed(&area.fs_uuid)
+                                || super::activation::probe(id, &next, area)
+                                    .map_or(true, |v| !v.status.writable)
+                        }))
                     };
                 if let Some(bare_ro) = bare_mount_ro {
                     super::parity::session::mount_origin(

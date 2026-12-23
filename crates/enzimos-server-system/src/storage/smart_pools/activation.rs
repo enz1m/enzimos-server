@@ -1615,10 +1615,16 @@ impl Store {
             // M-C1b (Blockers #2, #3, #4, #5, #6): reconcile cache jobs & orphaned ledger charges
             // BEFORE ordinary Stage D cache assembly so interrupted attach/detach never strands a pool!
 
+            let unverified = |cur: &Layout, area: &str| {
+                let live = super::writers::cohort::Cohort::lookup_home(pool, area)
+                    .is_some_and(|c| c.admitting());
+                cur.writer_epoch_for(area).is_some() && !live
+            };
+
             // Single unified origin access/RO policy for ALL Stage D cache & detach-recovery mount paths:
             // - Parity origins MUST pass explicit admission, Ready/Frozen state, AND parity geometry verification
             //   (returns None -> leave home offline if admission or geometry failed!).
-            // - Single-leg areas carry the exact same RO rules as ordinary Stage A areas (rescue, writers_active,
+            // - Single-leg areas carry the exact same RO rules as ordinary Stage A areas (rescue, unverified writers,
             //   pool degradation, interrupted device change, and verified writability).
             let resolve_origin_mount_ro =
                 |this: &Self, home_id: &str, cur: &Layout| -> Option<bool> {
@@ -1632,7 +1638,12 @@ impl Store {
                         if this.check_parity_admitted(pool, home_id).is_err() {
                             return None;
                         }
-                        Some(rescue || cur.writers_active.is_some() || parity_ro)
+                        Some(
+                            rescue
+                                || unverified(cur, &ps.fs_uuid)
+                                || cur.home_closed(&ps.fs_uuid)
+                                || parity_ro,
+                        )
                     } else {
                         let area = cur.areas.iter().find(|a| {
                             a.fs_uuid.replace('-', "") == home_id || a.fs_uuid == home_id
@@ -1652,7 +1663,7 @@ impl Store {
                         };
                         Some(
                             rescue
-                                || cur.writers_active.is_some()
+                                || unverified(cur, &area.fs_uuid)
                                 || cur.home_closed(&area.fs_uuid)
                                 || open_move
                                     .as_ref()
