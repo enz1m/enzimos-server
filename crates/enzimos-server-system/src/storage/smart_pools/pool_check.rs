@@ -1192,6 +1192,11 @@ pub(super) fn check_parity_set(
             &frozen,
             &disks,
         )?;
+        drop(disks);
+        // The other folders stay open under the new revision.
+        if let Err(e) = st.advance_live(&cur_tip) {
+            tracing::warn!(pool = id, %e, "open folders not moved to the new revision");
+        }
         return Err(invalid(format!(
             "parity set damage detected ({reason}); set frozen read-only"
         )));

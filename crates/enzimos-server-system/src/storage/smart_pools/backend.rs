@@ -5316,6 +5316,10 @@ impl Operation {
                             &next,
                             &disks,
                         )?;
+                        drop(disks);
+                        if let Err(e) = st.advance_live(&maint_base) {
+                            tracing::warn!(pool = id, %e, "open folders not moved to the new revision");
+                        }
                         Ok(r.generation)
                     })
                 })();
