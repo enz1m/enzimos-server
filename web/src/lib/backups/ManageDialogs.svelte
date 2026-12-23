@@ -109,7 +109,7 @@
 
   const cloudHours = [
     { value: "off", label: "Manual only" },
-    ...Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: `${String(h).padStart(2, "0")}:00 UTC` })),
+    ...Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: `${String(h).padStart(2, "0")}:00` })),
   ];
 
   const cKeepNum = $derived(Number(String(cKeep).trim()));
@@ -226,7 +226,7 @@
   let appWeekly = $state("4");
   const appHours = Array.from({ length: 24 }, (_, h) => ({
     value: String(h),
-    label: `${String(h).padStart(2, "0")}:00 UTC`,
+    label: `${String(h).padStart(2, "0")}:00`,
   }));
   const allAppItems = $derived([
     ...new Set([...(appInventory?.items ?? []), ...Object.keys(appInventory?.settings.schedules ?? {})]),

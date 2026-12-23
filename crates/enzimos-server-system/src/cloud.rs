@@ -78,6 +78,7 @@ struct Request {
     plan: Plan,
     config: String,
     resume: bool,
+    manual: bool,
     account: String,
     uid: String,
     snapshot: String,
@@ -1210,11 +1211,12 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
     Ok(json!({"restored":root.join(rel)}))
 }
 
-// Group by logical sources, not restic paths. The encrypted settings
+// Backups started by hand have a group of their own, so that they never push
+// out a night. Group by logical sources, not restic paths. The encrypted settings
 // file lives in a different temporary directory on every run. Restrict
 // forget to this exact selection so older selections and untagged legacy
 // snapshots cannot lose their last recovery point.
-fn retention_tags(sources: &[String]) -> String {
+fn retention_tags(sources: &[String], manual: bool) -> String {
     use sha2::{Digest, Sha256};
     let mut ids: Vec<_> = sources.iter().collect();
     ids.sort_unstable();
@@ -1225,7 +1227,8 @@ fn retention_tags(sources: &[String]) -> String {
         hash.update(id.as_bytes());
     }
     format!(
-        "{TAG},sources-{}",
+        "{TAG},{}-{}",
+        if manual { "manual" } else { "sources" },
         data_encoding::HEXLOWER.encode(&hash.finalize())
     )
 }
@@ -1339,7 +1342,7 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], dir: &Path) -> Result<
             }
             // A run that missed something counts only among runs that saved
             // exactly the same, so it can't push out copies of the rest.
-            let tags = retention_tags(&saved);
+            let tags = retention_tags(&saved, r.manual);
             cmd.args([
                 "--json",
                 "backup",
@@ -1653,9 +1656,11 @@ mod tests {
     fn retention_is_scoped_to_the_selection_regardless_of_order() {
         let docs = String::from("share:Docs");
         let settings = String::from("config");
-        let both = retention_tags(&[docs.clone(), settings.clone()]);
-        assert_eq!(both, retention_tags(&[settings, docs.clone()]));
-        assert_ne!(both, retention_tags(&[docs]));
+        let both = retention_tags(&[docs.clone(), settings.clone()], false);
+        assert_eq!(both, retention_tags(&[settings, docs.clone()], false));
+        let one = std::slice::from_ref(&docs);
+        assert_ne!(both, retention_tags(one, false));
+        assert_ne!(retention_tags(one, true), retention_tags(one, false));
     }
 
     #[test]
@@ -1819,6 +1824,19 @@ mod tests {
         req.action = "backup".into();
         assert_eq!(run(&Job::default(), &req, &[]), Err(NOTHING));
         eprintln!("MISSING_SOURCE_OK");
+
+        // Backups started by hand never push out a night.
+        req.plan.sources = vec!["share:Docs".into()];
+        call("backup", &mut req).unwrap();
+        let nights = call("snapshots", &mut req).unwrap();
+        req.manual = true;
+        for _ in 0..2 {
+            call("backup", &mut req).unwrap();
+        }
+        let all = call("snapshots", &mut req).unwrap();
+        let count = nights.as_array().unwrap().len();
+        assert_eq!(all.as_array().unwrap().len(), count + 1);
+        assert!(all.as_array().unwrap().contains(&nights[0]));
     }
 
     #[test]

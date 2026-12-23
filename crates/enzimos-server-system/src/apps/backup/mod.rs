@@ -11,8 +11,10 @@ use crate::{
 };
 use data_encoding::HEXLOWER;
 use enzimos_server_protocol::PoolKind;
+use enzimos_server_vms::schedule::last_daily;
 pub use interrupted::settle_all;
 pub(crate) use interrupted::{refuse, settle, unsettled};
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +40,6 @@ fn reason(e: Refusal) -> String {
 pub static CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static ACTIVE: Mutex<Option<Arc<Job>>> = Mutex::new(None);
 static SETTINGS: Mutex<()> = Mutex::new(());
-const DAY: i64 = 86400;
 /// The folder on each pool that only administrators reach. Its name is
 /// reserved, so it can never be shared or given to an app.
 const PRIVATE: &str = "app-backups";
@@ -358,16 +359,26 @@ impl Target {
     }
 }
 
-// One newest recovery point per UTC day and Monday-based week. Manual
+// One newest recovery point per local day and Monday-based week. Manual
 // backups and other workloads are never candidates for scheduled cleanup.
-fn expired<'a>(points: &'a [Point], item: &str, policy: &Schedule) -> Vec<&'a str> {
+fn expired<'a>(
+    points: &'a [Point],
+    item: &str,
+    policy: &Schedule,
+    zone: &TimeZone,
+) -> Vec<&'a str> {
     let mut days = BTreeSet::new();
     let mut weeks = BTreeSet::new();
     let mut remove = vec![];
     for p in points.iter().filter(|p| p.item == item && p.scheduled) {
-        let day = p.at.div_euclid(DAY);
+        let Ok(at) = jiff::Timestamp::from_second(p.at) else {
+            continue;
+        };
+        let day = zone.to_datetime(at).date();
+        let week = day.iso_week_date();
         let daily = days.insert(day) && days.len() <= policy.daily as usize;
-        let weekly = weeks.insert((day + 3).div_euclid(7)) && weeks.len() <= policy.weekly as usize;
+        let weekly =
+            weeks.insert((week.year(), week.week())) && weeks.len() <= policy.weekly as usize;
         if !daily && !weekly {
             remove.push(p.id.as_str());
         }
@@ -463,7 +474,7 @@ fn verify_and_retain(
         if !points.iter().any(|p| p.id == job.id) {
             return Err("Backup was moved before verification".into());
         }
-        for id in expired(&points, &job.item, policy) {
+        for id in expired(&points, &job.item, policy, &crate::timezone::current()) {
             job.check()?;
             fs::remove_file(target.path(id)?)?;
         }
@@ -648,7 +659,7 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
                     || (s.daily == 0 && s.weekly == 0)
                     || !items(&apps)?.contains(&req.item)
                 {
-                    return Err("Choose an app, a valid UTC hour and retention".into());
+                    return Err("Choose an app, a valid hour and retention".into());
                 }
                 Target::open(&apps, &s.target, true)?;
             }
@@ -703,7 +714,7 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
 }
 
 pub fn tick(apps: &Apps, now: i64) {
-    start_due(apps, now, launch);
+    start_due(apps, now, &crate::timezone::current(), launch);
 }
 
 /// Starts the first due backup. One that cannot start is recorded as failed
@@ -711,6 +722,7 @@ pub fn tick(apps: &Apps, now: i64) {
 fn start_due(
     apps: &Apps,
     now: i64,
+    zone: &TimeZone,
     launch: impl Fn(Apps, Request, i64, Option<Schedule>) -> Result<Value>,
 ) {
     let running = || {
@@ -719,13 +731,14 @@ fn start_due(
     };
     let Ok(s) = settings(apps) else { return };
     for (item, p) in s.schedules {
-        let start = now.div_euclid(DAY) * DAY + i64::from(p.hour) * 3600;
-        if now >= start
-            && s.last
-                .get(&item)
-                .and_then(|v| v["scheduledAt"].as_i64())
-                .unwrap_or(0)
-                < start
+        let Some(start) = last_daily(p.hour.into(), now, zone) else {
+            continue;
+        };
+        if s.last
+            .get(&item)
+            .and_then(|v| v["scheduledAt"].as_i64())
+            .unwrap_or(0)
+            < start
         {
             if running() {
                 return;
@@ -759,6 +772,7 @@ fn start_due(
 #[cfg(test)]
 mod tests {
     use super::*;
+    const DAY: i64 = 86400;
     #[test]
     fn retention_is_per_workload_and_keeps_manual_and_weekly_points() {
         let mut points: Vec<_> = (0..=17)
@@ -788,7 +802,7 @@ mod tests {
             weekly: 3,
             hour: 3,
         };
-        let expired = expired(&points, "app:a", &policy);
+        let expired = expired(&points, "app:a", &policy, &TimeZone::UTC);
         let kept: Vec<_> = points
             .iter()
             .filter(|p| !expired.contains(&p.id.as_str()))
@@ -881,7 +895,7 @@ mod tests {
         })
         .unwrap();
         let started = Mutex::new(Vec::new());
-        start_due(&apps, DAY, |_, request, _, _| {
+        start_due(&apps, DAY, &TimeZone::UTC, |_, request, _, _| {
             started.lock().unwrap().push(request.item.clone());
             if request.item == "app:gone" {
                 return Err("App is no longer installed".into());

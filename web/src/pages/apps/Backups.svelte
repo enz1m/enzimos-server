@@ -64,7 +64,7 @@
   const items = $derived([...new Set([...(inventory?.items ?? []), ...Object.keys(inventory?.settings.schedules ?? {})])]);
   const configured = $derived(inventory?.settings.schedules[item]);
   const last = $derived(inventory?.settings.last[item]);
-  const hours = Array.from({length: 24}, (_, h) => ({ value: String(h), label: String(h).padStart(2, "0") + ":00 UTC" }));
+  const hours = Array.from({length: 24}, (_, h) => ({ value: String(h), label: String(h).padStart(2, "0") + ":00" }));
   let request = 0;
   let previousItem = "";
   $effect(() => {

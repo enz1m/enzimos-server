@@ -9,6 +9,7 @@ use crate::{
 };
 use axum::{Json, Router, extract::State, http::header, response::IntoResponse, routing::post};
 use enzimos_server_protocol::NotificationLevel;
+use enzimos_server_vms::schedule::next_daily;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -38,9 +39,9 @@ impl Policy {
         }
         Ok(())
     }
+    /// In the server's time zone.
     fn next(&self, now: i64) -> Option<i64> {
-        let at = now.div_euclid(86400) * 86400 + i64::from(self.hour?) * 3600;
-        Some(if at <= now { at + 86400 } else { at })
+        next_daily(self.hour?.into(), now, &jiff::tz::TimeZone::system())
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -74,6 +75,15 @@ struct Record {
     last: Option<i64>,
     due: Option<i64>,
     missed: bool,
+    /// When a scheduled backup last started, or the schedule was set.
+    #[serde(default)]
+    since: Option<i64>,
+    /// Somebody asked for a backup, and it waits for its turn.
+    #[serde(default)]
+    queued: bool,
+    /// The current backup was started by hand.
+    #[serde(default)]
+    manual: bool,
     #[serde(default)]
     cancelled: bool,
     #[serde(default)]
@@ -228,28 +238,31 @@ impl Record {
                 .ok_or_else(invalid),
         }
     }
-    /// Makes every destination with something to save due now. The scheduler
-    /// runs them one after another.
-    fn run_all(&mut self, now: i64) {
+    /// Queues every destination with something to save. The scheduler runs
+    /// them one after another.
+    fn run_all(&mut self) {
         let ready = |t: &Record| {
             let saves = |p: &Plan| !p.policy.sources.is_empty();
             t.plan.as_ref().is_some_and(saves) && !(t.busy() && t.job["action"] == "backup")
         };
-        // Waiting for its turn is no missed backup.
-        let queue = |t: &mut Record| (t.due, t.missed) = (Some(now), true);
+        let queue = |t: &mut Record| t.queued = true;
         if ready(self) {
             queue(self);
         }
         self.extra.iter_mut().filter(|t| ready(t)).for_each(queue);
     }
+    fn schedule(&mut self, policy: &Policy, now: i64) {
+        self.since = Some(now);
+        self.due = policy.next(now);
+        self.missed = false;
+    }
     fn set_policy(&mut self, policy: Policy, now: i64) -> Result<()> {
         policy.validate()?;
         let plan = self.plan.as_mut().ok_or_else(invalid)?;
-        if policy.hour != plan.policy.hour {
-            self.due = policy.next(now);
-            self.missed = false;
+        let old = std::mem::replace(&mut plan.policy, policy.clone());
+        if policy.hour != old.hour {
+            self.schedule(&policy, now);
         }
-        plan.policy = policy;
         Ok(())
     }
 }
@@ -358,6 +371,8 @@ impl Service {
             };
         let arg = |k: &str| args[k].as_str().unwrap_or_default();
         state.system.call(cloud_call(json!({"action":r.job["action"],"id":r.job["id"],"plan":plan,"config":config,"resume":args["resume"].as_bool().unwrap_or(false),
+            // Without a schedule there are no nights to protect.
+            "manual":r.manual && plan.policy.hour.is_some(),
             "folder":args["folder"].as_bool().unwrap_or(false),
             "uid":arg("uid"),"account":arg("account"),"snapshot":arg("snapshot"),"path":arg("path"),"destination":arg("destination"),"name":arg("name")}))).await
     }
@@ -396,6 +411,7 @@ impl Service {
             let t = root.target_mut(dest_id)?;
             if action == "backup" && args["resume"] != true {
                 t.started = Some(state.now());
+                t.manual = args["manual"] == true || matches!(trigger, Trigger::Manual);
             }
             t.cancelled = false;
             t.job = json!({"action":action,"id":crate::random::token(),"done":false,"phase":"starting"});
@@ -476,8 +492,7 @@ impl Service {
         let pending = t.pending.take();
         let success_notify = if job["error"].is_null() {
             if let Some(plan) = pending {
-                t.due = plan.policy.next(now);
-                t.missed = false;
+                t.schedule(&plan.policy, now);
                 t.plan = Some(plan);
                 t.last = None;
                 t.history.clear();
@@ -576,6 +591,10 @@ impl Service {
         for id in &ids {
             let missed_now = {
                 let t = r.target_mut(Some(id))?;
+                // Follows a changed time zone without losing a night.
+                if let (Some(plan), Some(since)) = (&t.plan, t.since) {
+                    t.due = plan.policy.next(since);
+                }
                 if t.due.is_some_and(|at| now >= at + 3600) && !t.missed {
                     t.missed = true;
                     Some((t.notice("missed"), t.name()))
@@ -639,22 +658,21 @@ impl Service {
             for id in &ids {
                 let due_now = {
                     let t = r.target_mut(Some(id))?;
-                    if t.due.is_some_and(|at| now >= at) {
-                        t.due = t.plan.as_ref().and_then(|p| p.policy.next(now));
-                        t.missed = false;
-                        Some(t.notice("missed"))
-                    } else {
-                        None
+                    let due = t.due.is_some_and(|at| now >= at);
+                    let queued = std::mem::take(&mut t.queued);
+                    if due && let Some(policy) = t.plan.as_ref().map(|p| p.policy.clone()) {
+                        t.schedule(&policy, now);
                     }
+                    (due || queued).then(|| (t.notice("missed"), !due))
                 };
-                if let Some(key) = due_now {
+                if let Some((key, manual)) = due_now {
                     crate::inbox::clear(state, key).await?;
                     self.begin_target(
                         state,
                         &mut r,
                         Some(id),
                         "backup",
-                        &Value::Null,
+                        &json!({"manual":manual}),
                         Trigger::Scheduler,
                     )
                     .await?;
@@ -813,7 +831,7 @@ async fn handle(
         return Ok(reply(view));
     }
     if action == "backup-all" {
-        r.run_all(state.now());
+        r.run_all();
         svc.save(&state.sealer, &r)?;
         drop(lock);
         svc.tick(&state).await?;

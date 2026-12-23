@@ -384,7 +384,7 @@
         <p>{t("ui-cloud-live-files-hint")}</p>
         <SourceList bind:selected {sources} {customApps} {unshared} failed={sourcesFailed} />
         <div class="grid">
-          <div>{t("ui-cloud-daily-utc")} · <Select label={t("ui-cloud-daily-utc")} bind:value={hour} options={[{label:t("ui-cloud-manual-only"),value:"off"},...Array.from({length:24},(_,i)=>({label:String(i).padStart(2,"0")+":00",value:String(i)}))]} /></div>
+          <div>{t("ui-cloud-daily")} · <Select label={t("ui-cloud-daily")} bind:value={hour} options={[{label:t("ui-cloud-manual-only"),value:"off"},...Array.from({length:24},(_,i)=>({label:String(i).padStart(2,"0")+":00",value:String(i)}))]} /></div>
           <TextField inputmode="numeric" label={t("ui-cloud-keep-snapshots")} bind:value={keep} />
           <TextField inputmode="numeric" label={t("ui-cloud-bandwidth-limit")} bind:value={limit} />
         </div>

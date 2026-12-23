@@ -2,31 +2,54 @@
 //! the order VMs start in with the server.
 
 use enzimos_server_protocol::{VmBackupFrequency, VmBackupSchedule, VmConfig};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ToSpan};
+
+/// When a daily job at `hour` runs on `date`. Each date has exactly one such
+/// moment: a skipped hour moves on, a repeated one counts the first time.
+fn slot(date: Date, hour: u32, tz: &TimeZone) -> Option<i64> {
+    let at = date.at(hour.min(23) as i8, 0, 0, 0);
+    Some(at.to_zoned(tz.clone()).ok()?.timestamp().as_second())
+}
+
+fn local_date(now: i64, tz: &TimeZone) -> Option<Date> {
+    Some(tz.to_datetime(Timestamp::from_second(now).ok()?).date())
+}
+
+/// The latest moment at or before `now` that a daily job runs.
+pub fn last_daily(hour: u32, now: i64, tz: &TimeZone) -> Option<i64> {
+    let today = local_date(now, tz)?;
+    let at = slot(today, hour, tz)?;
+    if at <= now {
+        return Some(at);
+    }
+    slot(today.yesterday().ok()?, hour, tz)
+}
+
+/// The first moment after `now` that a daily job runs.
+pub fn next_daily(hour: u32, now: i64, tz: &TimeZone) -> Option<i64> {
+    let today = local_date(now, tz)?;
+    let at = slot(today, hour, tz)?;
+    if at > now {
+        return Some(at);
+    }
+    slot(today.tomorrow().ok()?, hour, tz)
+}
 
 /// The latest scheduled moment at or before `now`.
 pub fn last_slot(schedule: &VmBackupSchedule, now: i64, tz: &TimeZone) -> Option<i64> {
-    let now = Timestamp::from_second(now).ok()?.to_zoned(tz.clone());
-    let mut slot = now
-        .date()
-        .at(schedule.hour.min(23) as i8, 0, 0, 0)
-        .to_zoned(tz.clone())
-        .ok()?;
-    if slot > now {
-        slot = slot.checked_sub(1.day()).ok()?;
+    let last = last_daily(schedule.hour, now, tz)?;
+    if schedule.frequency == VmBackupFrequency::Daily {
+        return Some(last);
     }
-    if schedule.frequency == VmBackupFrequency::Weekly {
-        // Monday is 0.
-        let want = schedule.weekday.min(6) as i8;
-        for _ in 0..7 {
-            if slot.weekday().to_monday_zero_offset() == want {
-                break;
-            }
-            slot = slot.checked_sub(1.day()).ok()?;
-        }
+    // Monday is 0.
+    let want = schedule.weekday.min(6) as i8;
+    let mut date = local_date(last, tz)?;
+    while date.weekday().to_monday_zero_offset() != want {
+        date = date.yesterday().ok()?;
     }
-    Some(slot.timestamp().as_second())
+    slot(date, schedule.hour, tz)
 }
 
 /// Whether a backup is due: the latest slot passed after the last backup
@@ -104,6 +127,30 @@ mod tests {
         // One missed slot is caught up quietly. Two are overdue.
         assert!(!overdue(&daily(3), at("2031-07-08T02:05:00Z"), now, &tz));
         assert!(overdue(&daily(3), at("2031-07-07T02:05:00Z"), now, &tz));
+    }
+
+    #[test]
+    fn every_night_runs_once_when_the_clocks_change() {
+        let tz = TimeZone::get("Europe/Berlin").unwrap();
+        // 02:00 does not exist on 30 March and comes twice on 26 October.
+        for (from, until, nights) in [
+            ("2031-03-28T12:00:00Z", "2031-04-01T12:00:00Z", 4),
+            ("2031-10-24T12:00:00Z", "2031-10-28T12:00:00Z", 4),
+        ] {
+            let (mut now, until) = (at(from), at(until));
+            let (mut last, mut next) = (now, next_daily(2, now, &tz).unwrap());
+            let (mut by_last, mut by_next) = (0, 0);
+            while now < until {
+                now += 900;
+                if last < last_daily(2, now, &tz).unwrap() {
+                    (last, by_last) = (now, by_last + 1);
+                }
+                if next <= now {
+                    (next, by_next) = (next_daily(2, now, &tz).unwrap(), by_next + 1);
+                }
+            }
+            assert_eq!((by_last, by_next), (nights, nights), "{from}");
+        }
     }
 
     #[test]
