@@ -209,7 +209,8 @@ fn parse_member_header(out: &str) -> Result<MemberExamine> {
         if let Some(v) = t.strip_prefix("Raid Level :") {
             level = Some(v.trim());
         } else if let Some(v) = t.strip_prefix("Feature Map :") {
-            plain = v.trim() == "0x0";
+            // 0x8 is set while a list of bad blocks is recorded.
+            plain = matches!(v.trim(), "0x0" | "0x8");
         } else if t.starts_with("Internal Bitmap :") {
             internal_bitmap = true;
         } else if let Some(v) = t.strip_prefix("Array UUID :") {
@@ -2973,6 +2974,7 @@ Consistency Policy : ppl
         let bare = header.replace("Consistency Policy : ppl", "Feature Map : 0x0");
         assert!(parse_member_examine(&bare).is_err());
         assert!(parse_member_header(&bare).is_ok_and(|m| m.dual && !m.protected));
+        assert!(parse_member_header(&bare.replace("0x0", "0x8")).is_ok());
         assert!(parse_member_header(&bare.replace("0x0", "0x4")).is_err());
         assert!(!parse_member_examine(&dual).unwrap().has_ppl);
         assert!(parse_member_examine(&dual.replace("raid6", "raid5")).is_err());

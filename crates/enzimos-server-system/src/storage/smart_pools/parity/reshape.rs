@@ -562,37 +562,165 @@ fn resize_fs(pool: &str, set: &ParitySet, size: &str) -> Result<()> {
     result.map(|_| ())
 }
 
+/// The disks with blocks on record that they failed to write. They may still
+/// return older data.
+fn with_bad_blocks(devices: &[String]) -> Result<Vec<&String>> {
+    let mut found = Vec::new();
+    for d in devices {
+        let header = command("mdadm", &["--examine", d])?;
+        match field(&header, "Feature Map")? {
+            "0x0" => (),
+            "0x8" => found.push(d),
+            _ => return Err(invalid("unexpected superblock features")),
+        }
+    }
+    Ok(found)
+}
+
+/// The chunks with blocks on record, as sectors of each member.
+fn bad_chunks(md: &str, chunk: u64) -> Result<BTreeSet<(u64, u64)>> {
+    let mut chunks = BTreeSet::new();
+    for slot in 0..sys(md, "raid_disks")?.parse::<u32>().map_err(invalid)? {
+        let start: u64 = sys(md, &format!("rd{slot}/offset"))?
+            .parse()
+            .map_err(invalid)?;
+        let listed = super::rebuild::sysfs(md, &format!("rd{slot}/bad_blocks"))?;
+        let listed = std::fs::read_to_string(listed).map_err(unavailable)?;
+        // A list that is too long for one page ends in the middle of a line.
+        for line in listed
+            .split_inclusive('\n')
+            .filter_map(|l| l.strip_suffix('\n'))
+        {
+            let (at, len) = line.split_once(' ').ok_or_else(|| invalid(line))?;
+            let at = at.parse::<u64>().map_err(invalid)?;
+            let len = len.trim().parse::<u64>().map_err(invalid)?;
+            let from = at.checked_sub(start).ok_or_else(|| invalid(line))?;
+            chunks.insert((from / chunk * chunk, (from + len).div_ceil(chunk) * chunk));
+        }
+    }
+    Ok(chunks)
+}
+
+/// Lets md compute the blocks on record from the other disks and write them
+/// again. A repair would also derive parity from files nobody has checked yet.
+fn rewrite_bad_blocks(md: &str, set: &ParitySet) -> Result<()> {
+    if sys(md, "array_state")?.starts_with("read") {
+        command("mdadm", &["--readwrite", md])?;
+    }
+    // md looks for more work for a moment after each range and is busy then.
+    let put = |key: &str, value: &str| {
+        let path = super::rebuild::sysfs(md, key)?;
+        let started = Instant::now();
+        loop {
+            match std::fs::write(&path, value) {
+                Err(_) if started.elapsed() < Duration::from_secs(10) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                done => return done.map_err(unavailable),
+            }
+        }
+    };
+    let mut before = BTreeSet::new();
+    loop {
+        // The kernel lists only as many blocks as fit into one page.
+        let chunks = bad_chunks(md, set.chunk_bytes / 512)?;
+        if chunks.is_empty() || chunks == before {
+            return Ok(());
+        }
+        for (from, to) in &chunks {
+            require(
+                !super::super::writers::cohort::stopping(),
+                "the server is stopping",
+            )?;
+            put("sync_max", "max")?;
+            put("sync_min", &from.to_string())?;
+            put("sync_max", &to.to_string())?;
+            put("sync_action", "check")?;
+            // md waits at the end of the range until it is told to stop, but
+            // it ends by itself at the end of the disks.
+            let started = Instant::now();
+            loop {
+                std::thread::sleep(Duration::from_millis(50));
+                let done = sys(md, "sync_completed")?;
+                let at = done.split('/').next().unwrap_or_default().trim();
+                if at.parse::<u64>().is_ok_and(|at| at >= *to) || sys(md, "sync_action")? == "idle"
+                {
+                    break;
+                }
+                require(
+                    started.elapsed() < SCRUB_STALL_TIMEOUT,
+                    "the damaged blocks could not be written again",
+                )?;
+            }
+            put("sync_action", "idle")?;
+        }
+        before = chunks;
+    }
+}
+
 /// Switches the write protection of an array on. `restart` stops it and starts
-/// it again, on request without the empty bad-block logs.
+/// it again, with an update of the headers.
 fn protect(
+    journal: &Journal,
+    pool: &str,
+    layout: &Layout,
     md: &str,
     set: &ParitySet,
     devices: &[String],
-    restart: &dyn Fn(bool) -> Result<()>,
+    restart: &dyn Fn(Option<&str>) -> Result<()>,
 ) -> Result<()> {
-    // New spares can reserve a bad-block log at sector 16, leaving no
-    // room for PPL. Require an empty feature map before clearing this reservation.
-    for d in devices {
-        let header = command("mdadm", &["--examine", d])?;
-        require(
-            field(&header, "Feature Map")? == "0x0",
-            "unexpected superblock features or active bad-block log prevent policy restoration",
-        )?;
+    // The bad-block logs can take the room that the protection needs.
+    let mut update = "--update=no-bbl";
+    if !with_bad_blocks(devices)?.is_empty() {
+        // md tries a block again only after a new start.
+        restart(None)?;
+        rewrite_bad_blocks(md, set)?;
+        restart(None)?;
+        let left = with_bad_blocks(devices)?;
+        if left.len() > if dual(set) { 2 } else { 1 } {
+            // Nothing can compute these blocks anymore. The check that follows
+            // names the files that may be damaged.
+            super::rebuild::note_forced(journal, pool, &set.home_id)?;
+            update = "--update=force-no-bbl";
+        } else if !left.is_empty() {
+            // Without the record, older data would replace what the other disks
+            // still know.
+            let names: Vec<_> = left
+                .iter()
+                .filter_map(|d| set.members.iter().find(|m| mapper(pool, set, m) == **d))
+                .filter_map(|p| {
+                    layout
+                        .members
+                        .iter()
+                        .find(|m| m.records_guid == p.member_guid)
+                })
+                .map(|m| format!("{} ({})", m.disk.model.trim(), m.disk.serial))
+                .collect();
+            return Err(invalid(format!(
+                "Some blocks can’t be stored anymore on {}. The other disks still have their contents. Shut the server down, take out what is named here and start again",
+                names.join(" and ")
+            )));
+        }
     }
-    restart(true)?;
+    restart(Some(update))?;
     if dual(set) {
         command("mdadm", &["--grow", md, "--bitmap=internal"])?;
     } else {
         command("mdadm", &["--grow", md, "--consistency-policy=ppl"])?;
     }
     // Reopen from disk to verify durable policy on all members.
-    restart(false)
+    restart(None)
 }
 
 /// A change that was given up leaves the array without its write protection,
 /// and every check would refuse it. The caller has made sure that no disk of
 /// the set is lost.
-pub(super) fn restore_protection(pool: &str, layout: &Layout, set: &ParitySet) -> Result<()> {
+pub(super) fn restore_protection(
+    journal: &Journal,
+    pool: &str,
+    layout: &Layout,
+    set: &ParitySet,
+) -> Result<()> {
     let md = md_device_path(pool, &set.home_id);
     let allowed = set
         .members
@@ -601,11 +729,9 @@ pub(super) fn restore_protection(pool: &str, layout: &Layout, set: &ParitySet) -
         .collect();
     let devices: Vec<_> = set.members.iter().map(|m| mapper(pool, set, m)).collect();
     let uuid = format!("--uuid={}", set.md_uuid);
-    let assemble = |remove_empty_bbl: bool| {
+    let assemble = |update: Option<&str>| {
         let mut args = vec!["--assemble", &md, &uuid];
-        if remove_empty_bbl {
-            args.push("--update=no-bbl");
-        }
+        args.extend(update);
         args.extend(devices.iter().map(String::as_str));
         command("mdadm", &args).map(drop)
     };
@@ -613,7 +739,7 @@ pub(super) fn restore_protection(pool: &str, layout: &Layout, set: &ParitySet) -
         for m in &set.members {
             open_member(pool, layout, set, m, false)?;
         }
-        assemble(false)?;
+        assemble(None)?;
     }
     if sys(&md, "consistency_policy")? != "resync" {
         return Ok(());
@@ -621,9 +747,9 @@ pub(super) fn restore_protection(pool: &str, layout: &Layout, set: &ParitySet) -
     wait(&md, 0)?;
     let dir = mount_path(pool, &set.home_id);
     guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), Some(&md))?;
-    protect(&md, set, &devices, &|remove_empty_bbl| {
+    protect(journal, pool, layout, &md, set, &devices, &|update| {
         guard::verified_md_stop(&md, Some(&set.md_uuid), &allowed)?;
-        assemble(remove_empty_bbl)
+        assemble(update)
     })
 }
 
@@ -653,7 +779,7 @@ impl Array<'_> {
         }
         Ok(None)
     }
-    fn assemble(&self, devices: &[String], remove_empty_bbl: bool) -> Result<()> {
+    fn assemble(&self, devices: &[String], update: Option<&str>) -> Result<()> {
         let uuid = format!("--uuid={}", self.target.md_uuid);
         let mut args = vec!["--assemble", &self.md, &uuid];
         if self.any_lost() {
@@ -665,8 +791,8 @@ impl Array<'_> {
                 args.push("--force");
             }
         }
-        if remove_empty_bbl {
-            args.push("--update=no-bbl");
+        if update.is_some() {
+            args.extend(update);
         } else if Path::new(&self.backup).try_exists().map_err(unavailable)? {
             args.extend(["--backup-file", &self.backup]);
         }
@@ -706,7 +832,12 @@ impl Array<'_> {
             set.members.len() - lost,
             lost == 0,
         )?;
-        check_sync(protection(set), |key| sys(&self.md, key), false)?;
+        let policy = sys(&self.md, "consistency_policy")?;
+        let expected = match policy.as_str() {
+            "resync" if lost > 0 => "resync",
+            _ => protection(set),
+        };
+        check_sync(expected, |key| sys(&self.md, key), false)?;
         if lost == 0 {
             events(self.pool, set)?;
         }
@@ -741,7 +872,7 @@ impl Array<'_> {
             devices.push(dev);
         }
         if !Path::new(&self.md).try_exists().map_err(unavailable)? {
-            self.assemble(&devices, false)?;
+            self.assemble(&devices, None)?;
         }
         self.detail()?;
         // The file system of a grown home needs all of its groups.
@@ -886,10 +1017,23 @@ impl Array<'_> {
                 .filter(|m| present(self.layout, m))
                 .map(|m| mapper(self.pool, &self.target, m))
                 .collect();
-            protect(md, &self.target, &devices, &|remove_empty_bbl| {
-                guard::verified_md_stop(md, Some(&before.md_uuid), &self.allowed)?;
-                self.assemble(&devices, remove_empty_bbl)
-            })?;
+            // While a disk is missing, a block on record must keep failing, or
+            // older data would stand in for the missing part. The files stay
+            // readable, and replacing the disk restores the protection.
+            if lost == 0 || with_bad_blocks(&devices)?.is_empty() {
+                protect(
+                    self.journal,
+                    self.pool,
+                    self.layout,
+                    md,
+                    &self.target,
+                    &devices,
+                    &|update| {
+                        guard::verified_md_stop(md, Some(&before.md_uuid), &self.allowed)?;
+                        self.assemble(&devices, update)
+                    },
+                )?;
+            }
         }
         wait(md, lost)?;
         self.complete()?;

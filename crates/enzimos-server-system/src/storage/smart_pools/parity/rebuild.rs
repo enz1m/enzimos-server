@@ -1024,7 +1024,7 @@ impl Repair<'_> {
     /// Saving resumes only after a full check of the rebuilt storage.
     fn verify(&self, job: &mut Job, layout: &Layout, set: &ParitySet) -> Result<bool> {
         self.home(job)?.committed = true;
-        reshape::restore_protection(self.pool, layout, set)?;
+        reshape::restore_protection(&self.journal, self.pool, layout, set)?;
         let mut generation = session::begin(&self.journal, self.pool, set)?;
         if let Err(e) = assemble_readonly(self.pool, set, &layout.members) {
             // Without the newest saves the files can at least be copied.
@@ -1244,7 +1244,7 @@ fn blank_header(dev: &str) -> Result<bool> {
     Ok(header.iter().all(|b| *b == 0))
 }
 
-fn sysfs(md: &str, key: &str) -> Result<std::path::PathBuf> {
+pub(super) fn sysfs(md: &str, key: &str) -> Result<std::path::PathBuf> {
     let real = std::fs::canonicalize(md).map_err(unavailable)?;
     let name = real
         .file_name()
