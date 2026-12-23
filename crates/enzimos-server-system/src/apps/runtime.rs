@@ -38,6 +38,7 @@ pub fn compose(id: &str, file: &Path, args: &[&str]) -> Result<String, Refusal> 
     {
         super::backup::refuse(state, &format!("app:{id}"))
             .map_err(|e| Refusal("app-storage", e))?;
+        super::resume::open_folders(state, id)?;
     }
     if matches!(args.first(), Some(&"up" | &"restart")) {
         let _ = std::fs::remove_file(file.with_file_name(STOPPED));

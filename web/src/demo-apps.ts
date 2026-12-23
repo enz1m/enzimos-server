@@ -47,6 +47,10 @@ export const apps: AppsOverview = {
     { id: "immich", name: "Immich", version: "3.4.2", status: "running", webUrl: "https://tower-immich.local", webPort: 2283, plainUrl: "http://tower.local:2283", dataset: "tank/app-immich", gpu: true, storage: [["photos", "photos"]], updateExpansions: [], manualMigrations: true, hasIcon: true },
     { id: "syncthing", name: "Syncthing", version: "2.2.0", status: "stopped", webUrl: "https://tower-syncthing.local", webPort: 8384, plainUrl: "http://tower.local:8384", dataset: "tank/app-syncthing", gpu: false, storage: [["sync", "documents"]], updateExpansions: [], manualMigrations: false, hasIcon: true },
   ],
+  smartFolders: [
+    { value: "smart:5b8f0c1d2e3a4b5c6d7e8f9012345678", name: "Family photos", pool: "home", person: "Anna" },
+    { value: "smart:0a1b2c3d4e5f60718293a4b5c6d7e8f9", name: "Films", pool: "home" },
+  ],
   plainWebPorts: true,
 };
 

@@ -628,7 +628,8 @@ pub fn withdraw(id: &str) -> Result<()> {
         let _lock = runtime()?;
         mark_closing(id)?;
         if !Path::new(&closing).try_exists().map_err(unavailable)? {
-            return Ok(());
+            drop(_lock);
+            return super::app_folders::withdraw(id);
         }
         let b = read(id)?;
         (
@@ -650,6 +651,7 @@ pub fn withdraw(id: &str) -> Result<()> {
     } else {
         reload()?;
     }
+    let apps = super::app_folders::withdraw(id);
     let mut confirmed = false;
     for _ in 0..50 {
         match command(
@@ -679,6 +681,7 @@ pub fn withdraw(id: &str) -> Result<()> {
         }
     }
     require(confirmed, "Samba withdrawal unconfirmed")?;
+    apps?;
     let _lock = runtime()?;
     if Path::new(&closing).try_exists().map_err(unavailable)? {
         require(
@@ -848,6 +851,10 @@ fn detach_folder(layout: &Layout, f: &Folder) -> Result<()> {
         !published(&f.id)? && super::linux::inactive(&f.id)?,
         "folder still active",
     )?;
+    require(
+        !super::app_folders::mounted(&f.id)?,
+        "an app still uses the folder",
+    )?;
     if mounted(&path, &f.area, f.subvolume_id)? {
         command("umount", &[&path])?;
         require(
@@ -901,7 +908,7 @@ pub fn stop(id: &str) -> Result<()> {
         let _lock = runtime()?;
         require(!tracked()?.contains(id), "share remains published")?;
     }
-    Ok(())
+    super::app_folders::withdraw(id)
 }
 
 fn mark_closing(id: &str) -> Result<()> {
@@ -1190,6 +1197,7 @@ impl Store {
         if users.is_empty() {
             return Ok(());
         }
+        super::app_folders::settle(&revision.pool, layout, f)?;
         if editors.is_empty() {
             super::audit::check_readers(&revision.pool, layout, f, &users)?;
         }
@@ -1356,6 +1364,57 @@ pub(super) fn published_shares(pool: &str) -> Result<Vec<Published>> {
         }
     }
     Ok(shares)
+}
+
+/// A published folder, as an app may use it.
+pub(super) struct Open {
+    pub(super) path: String,
+    pub(super) pool: String,
+    pub(super) pool_name: String,
+    pub(super) folder: Folder,
+    /// The names of those who may read it, and of those who may edit it.
+    pub(super) people: Vec<String>,
+    pub(super) editors: Vec<String>,
+}
+
+fn opened(b: Binding) -> Open {
+    Open {
+        path: target(&b.pool, &b.folder.name),
+        pool: b.pool_id,
+        pool_name: b.pool,
+        folder: b.folder,
+        people: b.users.into_values().collect(),
+        editors: b.editors,
+    }
+}
+
+/// The folder can't be withdrawn while `use_it` runs, nor can Samba ask for it.
+pub(super) fn while_open<T>(id: &str, use_it: impl FnOnce(Open) -> Result<T>) -> Result<T> {
+    let _lock = runtime()?;
+    require(active()?.contains(id), "folder not shared")?;
+    let b = read(id)?;
+    b.verify(id)?;
+    use_it(opened(b))
+}
+
+/// Without a look at the mount itself.
+pub(super) fn open_folder(id: &str) -> Result<Option<Open>> {
+    if !Path::new(ROOT).is_dir() {
+        return Ok(None);
+    }
+    let _lock = runtime()?;
+    if !active()?.contains(id) {
+        return Ok(None);
+    }
+    read(id).map(|b| Some(opened(b)))
+}
+
+pub(super) fn open_folders() -> Result<Vec<Open>> {
+    if !Path::new(ROOT).is_dir() {
+        return Ok(Vec::new());
+    }
+    let _lock = runtime()?;
+    active()?.iter().map(|id| read(id).map(opened)).collect()
 }
 
 pub(super) fn intact(id: &str) -> Result<bool> {

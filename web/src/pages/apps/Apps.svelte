@@ -245,7 +245,7 @@
         dataset: app.dataset,
         hasIcon: app.hasIcon,
         tone: statusTone[app.status as keyof typeof statusTone] ?? ("neutral" as const),
-        status: t(`apps-status-${app.status}`),
+        status: t(app.waiting ? "apps-waiting" : `apps-status-${app.status}`),
         update: Boolean(app.update),
         custom: undefined as CustomApp | undefined,
       })),
@@ -570,13 +570,25 @@
         value: s.name,
         label: s.readOnly ? t("apps-share-read-only", { name: s.name }) : s.name,
       }));
+    const folders = apps.smartFolders
+      .filter((f) => f.pool && (access === "ro" || f.person))
+      .map((f) => ({ value: f.value, label: `${f.name} · ${f.pool}` }));
     if (suggested && !storage.shares.some((s) => s.name.toLowerCase() === suggested.toLowerCase())) {
       return [
         { value: suggested, label: t("apps-create-share-option", { name: suggested }) },
         ...existing,
+        ...folders,
       ];
     }
-    return existing;
+    return [...existing, ...folders];
+  };
+  const folderOf = (choice: string) => apps.smartFolders.find((f) => f.value === choice);
+  /** What choosing this share or folder means for the files. */
+  const shareHint = (access: string, choice: string) => {
+    const person = access === "rw" && folderOf(choice)?.person;
+    return person
+      ? t("apps-folder-person", { person })
+      : t(access === "rw" ? "apps-share-rw" : "apps-share-ro");
   };
 
   const usedPorts = $derived(
@@ -598,7 +610,7 @@
     const toCreate = new Set<string>();
     const choices: Record<string, string> = {};
     for (const s of shareStorage) {
-      const match = suggestShareForStorage(s, storage.shares);
+      const match = suggestShareForStorage(s, storage.shares, apps.smartFolders);
       choices[s.key] = match.value;
       if (match.create) toCreate.add(match.create);
     }
@@ -629,7 +641,7 @@
     const existingNames = new Set(storage.shares.map((s) => s.name.toLowerCase()));
     const neededCreates = new Set<string>();
     for (const name of Object.values(shareChoice)) {
-      if (name && !existingNames.has(name.toLowerCase())) neededCreates.add(name);
+      if (name && !folderOf(name) && !existingNames.has(name.toLowerCase())) neededCreates.add(name);
     }
     for (const m of installValidation.config.extraMounts ?? []) {
       if (m.sourceKind === "share" && m.source && !existingNames.has(m.source.toLowerCase())) {
@@ -1204,7 +1216,7 @@
                 <div class="detail-title-row">
                   <h2>{selected.name}</h2>
                   <Badge tone={statusTone[selected.status as keyof typeof statusTone] ?? "neutral"}>
-                    {t(`apps-status-${selected.status}`)}
+                    {t(selected.waiting ? "apps-waiting" : `apps-status-${selected.status}`)}
                   </Badge>
                 </div>
                 <p class="meta">{[labelled(selected.version), displayDataset(selected.dataset)].filter(Boolean).join(" · ")}</p>
@@ -1220,7 +1232,9 @@
               {#if selected.status === "installing"}
                 <span class="meta" role="status">{t("apps-installing-hint")}</span>
               {:else}
-                {#if selected.status === "stopped"}
+                {#if selected.waiting}
+                  <Button icon="power" onclick={() => triggerControl("stop")}>{t("apps-stop")}</Button>
+                {:else if selected.status === "stopped"}
                   <Button icon="power" onclick={() => triggerControl("start")}>{t("apps-start")}</Button>
                 {:else}
                   <Button icon="refresh-cw" onclick={() => triggerControl("restart")}>{t("apps-restart")}</Button>
@@ -1232,6 +1246,10 @@
               {/if}
             </div>
           </header>
+
+          {#if selected.waiting}
+            <p class="hint-line" role="status">{t(`apps-waiting-${selected.waiting}`)}</p>
+          {/if}
 
           {#if selected.update}
             <div class="update-banner">
@@ -1298,7 +1316,7 @@
                   {#each selected.storage as [key, value] (key)}
                     <div class="kv-row">
                       <span class="kv-key">{key}</span>
-                      <span class="kv-val mono">{value}</span>
+                      <span class="kv-val mono">{folderOf(value)?.name ?? value}</span>
                     </div>
                   {/each}
                   <div class="kv-row">
@@ -1329,7 +1347,7 @@
                         label={s.label}
                         bind:value={configureShares[s.key]}
                         {options}
-                        hint={t(s.access === "rw" ? "apps-share-rw" : "apps-share-ro")}
+                        hint={shareHint(s.access, configureShares[s.key])}
                       />
                     {/each}
                     {#if configureDetails.permissions.gpu === "optional"}
@@ -1565,7 +1583,7 @@
       {#each shareStorage as s (s.key)}
         {@const options = sharesFor(s.access, s.suggestedShare)}
         {#if options.length}
-          <SelectField label={s.label} hint={t(s.access === "rw" ? "apps-share-rw" : "apps-share-ro")} bind:value={shareChoice[s.key]} {options} />
+          <SelectField label={s.label} hint={shareHint(s.access, shareChoice[s.key])} bind:value={shareChoice[s.key]} {options} />
         {:else}
           <p class="error">{t("apps-share-missing", { label: s.label })}</p>
         {/if}

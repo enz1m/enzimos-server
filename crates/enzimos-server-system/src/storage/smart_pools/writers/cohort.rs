@@ -425,6 +425,16 @@ impl Cohort {
             .as_mut()
             .map_or(Ok(()), |r| r.grant(&self.area))
     }
+    pub(in super::super) fn covers_apps(&self) -> bool {
+        self.recent()
+            .as_ref()
+            .is_some_and(|r| r.covers_apps(&self.area))
+    }
+    pub(in super::super) fn assessed_apps(&self) -> Result<()> {
+        self.recent()
+            .as_mut()
+            .map_or(Ok(()), |r| r.grant_apps(&self.area))
+    }
     /// Also tells whether every device was looked at again.
     fn check(&self, store: &Store) -> Result<(Box<Layout>, bool)> {
         let head = self.head()?;

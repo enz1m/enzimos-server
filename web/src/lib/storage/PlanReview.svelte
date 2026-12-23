@@ -31,7 +31,7 @@
   const missing = $derived(((plan.missing as { name: string }[] | undefined) ?? []).map((m) => m.name));
   const commands = $derived((plan.commands as string[][] | undefined) ?? []);
   const layout = $derived(typeof plan.layout === "string" && typeof plan.kind === "string" ? plan.layout : null);
-  type AppStorage = { key: string; label: string; kind: string; access: string; share?: string | null };
+  type AppStorage = { key: string; label: string; kind: string; access: string; share?: string | null; person?: string | null };
   const appStorage = $derived(Array.isArray(plan.storage) ? (plan.storage as AppStorage[]) : []);
   const images = $derived((plan.images as string[] | undefined) ?? []);
   const expansions = $derived((plan.expansions as AppExpansion[] | undefined) ?? []);
@@ -42,6 +42,9 @@
     const out = appStorage.map((s) =>
       s.kind === "share" ? t(`plan-app-share-${s.access}`, { label: s.label, share: s.share ?? "" }) : t("plan-app-data", { label: s.label, dataset: datasetName(String(plan.dataset ?? "")) }),
     );
+    for (const s of appStorage) {
+      if (s.person) out.push(t("plan-app-person", { share: s.share ?? "", person: s.person }));
+    }
     if (plan.gpu === true) out.push(t("permission-gpu-required"));
     if (lanPorts.length) out.push(t("permission-lan-ports", { ports: lanPorts.join(", ") }));
     if (capabilities.length) out.push(t("permission-capabilities", { capabilities: capabilities.join(", ") }));
@@ -60,7 +63,7 @@
   const point = $derived(plan.restorePoint as { createdAt: number; before?: Release } | undefined);
   const capabilities = $derived((plan.capabilities as string[] | undefined) ?? []);
   // An installed app's new settings.
-  type ShareChange = { label: string; from?: string | null; to?: string | null };
+  type ShareChange = { label: string; from?: string | null; to?: string | null; person?: string | null };
   const shareChanges = $derived(!isApp && Array.isArray(plan.storage) ? (plan.storage as ShareChange[]).filter((c) => "to" in c) : []);
   const gpu = $derived(plan.gpu && typeof plan.gpu === "object" ? (plan.gpu as { from: boolean; to: boolean }) : null);
   type Dependents = { replicas?: string[]; shares: string[]; apps: { id: string; name: string }[]; backups: string | null; datasets: string[]; snapshots: number };
@@ -86,6 +89,7 @@
     ...(coral && coral.from!==coral.to ? [t("apps-coral")+" · "+t(coral.to?"ops-on":"ops-off")] : []),
     ...(lan && lan.from!==lan.to ? [t("apps-macvlan-address")+" · "+(lan.from??"–")+" → "+(lan.to??"–")] : []),
     ...shareChanges.map((c) => t("plan-app-share-change", { label: c.label, from: c.from ?? "–", to: c.to ?? "–" })),
+    ...shareChanges.filter((c) => c.person).map((c) => t("plan-app-person", { share: c.to ?? "", person: c.person ?? "" })),
     ...(gpu && gpu.from !== gpu.to ? [t(gpu.to ? "plan-app-gpu-on" : "plan-app-gpu-off")] : []),
     ...configDiff.map((d) => `${diffLabel(d.field)}: ${shortDigest(d.from)} → ${shortDigest(d.to)}`),
   ]);

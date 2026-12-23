@@ -7,4 +7,4 @@ export type RunningApp = { id: string, name: string,
 /**
  * `running`, `starting`, `unhealthy` or `stopped`.
  */
-status: string, webUrl?: string, hasIcon: boolean, };
+status: string, webUrl?: string, waiting?: string, hasIcon: boolean, };

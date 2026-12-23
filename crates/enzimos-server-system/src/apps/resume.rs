@@ -1,26 +1,124 @@
 //! Docker treats a storage withdrawal as an explicit stop. Start the apps again
 //! once their storage is back, unless their owner stopped them.
-use super::{Apps, docker_storage, runtime};
+use super::{Apps, docker_storage, runtime, smart_folders};
 use crate::operation::Refusal;
-use crate::storage::{mounted_exactly, smart_pools::workloads};
+use crate::storage::{
+    mounted_exactly,
+    smart_pools::{app_folders, workloads},
+    state::StateFiles,
+};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
     sync::Mutex,
     time::{Duration, Instant},
 };
 
 /// Homes with apps that still have to start, the attempts made and the next one.
 static DUE: Mutex<BTreeMap<String, (u32, Instant)>> = Mutex::new(BTreeMap::new());
+/// The same for apps that lost a Smart Pool folder, with the reason they wait.
+static WAITING: Mutex<BTreeMap<String, Wait>> = Mutex::new(BTreeMap::new());
+
+struct Wait {
+    reason: Option<&'static str>,
+    tries: u32,
+    next: Instant,
+}
+
 const TRIES: u32 = 12;
 const LONGEST_WAIT: Duration = Duration::from_secs(120);
 
+/// Why a stopped app has not started again.
+pub(super) fn waiting(id: &str) -> Option<String> {
+    let waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+    waiting.get(id)?.reason.map(str::to_owned)
+}
+
+fn wait(id: &str, change: impl FnOnce(&mut Wait)) {
+    let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+    change(waiting.entry(id.to_owned()).or_insert_with(|| Wait {
+        reason: None,
+        tries: 0,
+        next: Instant::now(),
+    }));
+}
+
+/// Before the containers of an app start.
+pub(super) fn open_folders(state: &Path, id: &str) -> Result<(), Refusal> {
+    let apps = Apps {
+        state: state.to_owned(),
+        storage: StateFiles::system(),
+    };
+    let Some((installed, app)) = apps.read(id) else {
+        return Ok(());
+    };
+    let wants = smart_folders(&app, &installed);
+    app_folders::release(id, &wants)?;
+    app_folders::prepare(id, &wants)
+}
+
 impl Apps {
+    /// Start the apps whose Smart Pool folders are back, and stop those whose
+    /// folder has no room left, before people can't save there either.
+    fn resume_folders(&self, full: &BTreeSet<String>) -> Result<(), Refusal> {
+        let installed = self.installed();
+        app_folders::forget(&installed.iter().map(|(a, _)| a.id.as_str()).collect())?;
+        for (app, template) in &installed {
+            let id = app.id.as_str();
+            let wants = smart_folders(template, app);
+            if wants.is_empty() || self.stopped(id) {
+                app_folders::release(id, &[])?;
+                WAITING.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+                continue;
+            }
+            if full.contains(id) {
+                tracing::warn!(id, "app stopped, its folder is almost full");
+                app_folders::release(id, &[])?;
+            }
+            let held = app_folders::holds(id, &wants);
+            let now = Instant::now();
+            {
+                let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+                match waiting.get_mut(id) {
+                    None if held => continue,
+                    Some(w) if held && w.tries >= TRIES => continue,
+                    Some(w) if w.tries >= TRIES => w.tries = 0,
+                    Some(w) if w.next > now => continue,
+                    _ => {}
+                }
+            }
+            let closed = wants
+                .iter()
+                .find_map(|w| app_folders::check(&w.folder, w.edit).err());
+            if let Some(e) = closed {
+                wait(id, |w| {
+                    w.reason = Some(e.0);
+                    w.next = now + Duration::from_secs(5);
+                });
+            } else if self.start_checked(id) {
+                WAITING.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+            } else {
+                tracing::warn!(id, "app not started again");
+                let held = app_folders::holds(id, &wants);
+                wait(id, |w| {
+                    w.reason = None;
+                    w.next = now + (Duration::from_secs(5) * (1 << w.tries)).min(LONGEST_WAIT);
+                    // Its own storage may still be on the way.
+                    w.tries += u32::from(held || w.tries < 3);
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub fn resume_smart(&self) -> Result<(), Refusal> {
+        let full = app_folders::watch();
         workloads::readmit()?;
         // An operation or a backup may be working on the same containers.
         let Ok(_turn) = super::backup::CHANGE.try_lock() else {
             return Ok(());
         };
+        self.resume_folders(&full)?;
         let ready = workloads::admitted();
         let now = Instant::now();
         let homes = {

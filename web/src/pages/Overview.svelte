@@ -871,7 +871,7 @@
                 {#if app.status === "unhealthy"}
                   <Badge tone="error">{t("apps-status-unhealthy")}</Badge>
                 {:else if app.status === "stopped"}
-                  <Badge tone="neutral">{t("apps-status-stopped")}</Badge>
+                  <Badge tone="neutral">{t(app.waiting ? "apps-waiting" : "apps-status-stopped")}</Badge>
                 {:else if app.status === "starting"}
                   <Badge tone="neutral">{t("apps-status-starting")}</Badge>
                 {:else if u && (u.cpu > 0 || u.mem > 0)}

@@ -109,6 +109,7 @@ async fn running(
                 name: a.name,
                 status: a.status,
                 web_url: a.web_url,
+                waiting: a.waiting,
                 has_icon: a.has_icon,
             })
             .collect(),
@@ -446,6 +447,7 @@ mod tests {
             name: id.to_uppercase(),
             version: "1.0.0".into(),
             status: "running".into(),
+            waiting: None,
             web_url: None,
             web_port: None,
             plain_url: None,
@@ -508,6 +510,7 @@ mod tests {
                     false,
                 ),
             ],
+            smart_folders: vec![],
             plain_web_ports: false,
         };
         let planned = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));

@@ -313,7 +313,8 @@ pub fn sample_tier_events(pool: &str, home_id: &str, tier: &ParityTier) -> Resul
 }
 
 pub fn tier_events(pool: &str, home_id: &str, tier: &ParityTier) -> Result<Vec<u64>> {
-    super::settled_events(&tier_md_path(pool, home_id, tier.tier_index), || {
+    let home = super::mount_path(pool, home_id);
+    super::settled_events(&tier_md_path(pool, home_id, tier.tier_index), &home, || {
         sample_tier_events(pool, home_id, tier)
     })
 }

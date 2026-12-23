@@ -28,7 +28,7 @@ use enzimos_server_apps::{
     NetworkModeOverride, ResolvedMount, policy, render,
 };
 use enzimos_server_protocol::{
-    AppDetails, AppPermissions, AppStorage, AppUpdatePolicy, AppsOverview, CatalogueApp,
+    AppDetails, AppFolder, AppPermissions, AppStorage, AppUpdatePolicy, AppsOverview, CatalogueApp,
     InstalledApp, PoolKind,
 };
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,7 @@ use serde_json::{Value, json};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 use crate::query::Query;
+use crate::storage::smart_pools::app_folders;
 use crate::storage::state::StateFiles;
 use crate::storage::{POOL_ROOT, param_str, run, try_run};
 
@@ -201,6 +202,20 @@ impl Apps {
             }
         }
         Ok(())
+    }
+
+    /// The names of the apps that use one of these Smart Pool folders.
+    pub(crate) fn using_folders(&self, folders: &[&str]) -> Vec<String> {
+        self.installed()
+            .into_iter()
+            .filter(|(app, _)| {
+                app.shares
+                    .values()
+                    .filter_map(|c| app_folders::chosen(c))
+                    .any(|id| folders.contains(&id))
+            })
+            .map(|(app, _)| app.name)
+            .collect()
     }
 
     fn read(&self, id: &str) -> Option<(Installed, App)> {
@@ -968,7 +983,7 @@ impl Query for AppsQuery {
         } else {
             None
         };
-        let installed = installs
+        let installed: Vec<InstalledApp> = installs
             .into_iter()
             .map(|(installed, app)| {
                 let services: Vec<String> = app.services.keys().cloned().collect();
@@ -991,6 +1006,9 @@ impl Query for AppsQuery {
                     name: installed.name.clone(),
                     version: installed.version.clone(),
                     status: status_name.into(),
+                    waiting: (status_name == "stopped")
+                        .then(|| resume::waiting(&installed.id))
+                        .flatten(),
                     web_url: web_url(&app, installed.web_port),
                     web_port: installed.web_port,
                     plain_url: if apps.plain_web_ports() {
@@ -1059,6 +1077,7 @@ impl Query for AppsQuery {
                 })
                 .collect(),
             catalogue_problem: problem,
+            smart_folders: smart_choices(&installed),
             installed,
             plain_web_ports: self.0.plain_web_ports(),
         };
@@ -1342,6 +1361,13 @@ fn place(
                         format!("choose a share for {}", declared.label),
                     )
                 })?;
+                if let Some(folder) = app_folders::chosen(name) {
+                    let edit = declared.access == Access::Rw;
+                    app_folders::check(folder, edit)?;
+                    storage.insert(key.clone(), app_folders::path(&app.id, folder, edit));
+                    shares.insert(key.clone(), name.clone());
+                    continue;
+                }
                 let durable_share = durable.shares.iter().find(|s| &s.name == name);
                 let imported = runtime
                     .imports
@@ -1373,6 +1399,90 @@ fn place(
         data_path,
         dataset,
     })
+}
+
+/// The Smart Pool folders of an app and the user it opens them as.
+fn smart_folders(app: &App, installed: &Installed) -> Vec<app_folders::Want> {
+    let effective = installed
+        .advanced
+        .uid
+        .or_else(|| ids(APPS_USER, false))
+        .unwrap_or(0);
+    let mut wants: Vec<_> = installed
+        .shares
+        .iter()
+        .filter_map(|(key, choice)| {
+            let folder = app_folders::chosen(choice)?.to_owned();
+            let service = app
+                .services
+                .values()
+                .find(|s| s.mounts.iter().any(|m| m.storage == *key))?;
+            let told = service
+                .user
+                .iter()
+                .chain(service.environment.values())
+                .any(|v| v.contains("{{uid}}"));
+            Some(app_folders::Want {
+                folder,
+                edit: app.storage.get(key)?.access == Access::Rw,
+                uid: match app.id.as_str() {
+                    _ if told => effective,
+                    // The image works as its own web server user.
+                    "nextcloud" => 33,
+                    _ => 0,
+                },
+            })
+        })
+        .collect();
+    wants.dedup();
+    wants
+}
+
+/// What a review calls a share or folder.
+fn choice_name(choice: &str) -> String {
+    let Some(id) = app_folders::chosen(choice) else {
+        return choice.to_owned();
+    };
+    app_folders::choices()
+        .into_iter()
+        .find(|c| c.value == choice)
+        .map(|c| c.name)
+        .or_else(|| app_folders::last_name(id))
+        .unwrap_or_else(|| choice.to_owned())
+}
+
+/// Who will own what an app saves in a Smart Pool folder.
+fn person_for(access: Access, choice: Option<&String>) -> Option<String> {
+    app_folders::choices()
+        .into_iter()
+        .find(|c| access == Access::Rw && Some(&c.value) == choice)?
+        .person
+}
+
+/// The folders apps can be given, and those they have while they are closed.
+fn smart_choices(installed: &[InstalledApp]) -> Vec<AppFolder> {
+    let mut all: Vec<_> = app_folders::choices()
+        .into_iter()
+        .map(|c| AppFolder {
+            value: c.value,
+            name: c.name,
+            pool: Some(c.pool),
+            person: c.person,
+        })
+        .collect();
+    for (_, choice) in installed.iter().flat_map(|app| &app.storage) {
+        if let Some(name) = app_folders::chosen(choice).and_then(app_folders::last_name)
+            && !all.iter().any(|f| f.value == *choice)
+        {
+            all.push(AppFolder {
+                value: choice.clone(),
+                name,
+                pool: None,
+                person: None,
+            });
+        }
+    }
+    all
 }
 
 fn taken_ports(apps: &Apps, except: &str) -> Vec<u16> {
@@ -1551,7 +1661,8 @@ impl Provider for AppInstall {
                 "key": k, "label": s.label,
                 "kind": if s.kind == StorageKind::Share { "share" } else { "data" },
                 "access": if s.access == Access::Rw { "rw" } else { "ro" },
-                "share": placement.shares.get(k),
+                "share": placement.shares.get(k).map(|c| choice_name(c)),
+                "person": person_for(s.access, placement.shares.get(k)),
                 "hostPath": placement.storage.get(k),
             })).collect::<Vec<_>>(),
             "choices": choices,
@@ -1638,6 +1749,13 @@ fn create_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) -> Result<
     })
 }
 
+fn is_smart(installed: &Installed, key: &str) -> bool {
+    installed
+        .shares
+        .get(key)
+        .is_some_and(|choice| app_folders::chosen(choice).is_some())
+}
+
 /// Makes the folders the mounts need, owned by the apps account.
 fn prepare_folders(app: &App, installed: &Installed, uid: u32, gid: u32) -> Result<(), Refusal> {
     let mut folders = vec![installed.data_path.clone()];
@@ -1647,6 +1765,9 @@ fn prepare_folders(app: &App, installed: &Installed, uid: u32, gid: u32) -> Resu
                 continue;
             };
             let declared = &app.storage[&mount.storage];
+            if is_smart(installed, &mount.storage) {
+                continue;
+            }
             if declared.kind == StorageKind::Data {
                 folders.push(base.clone());
             }
@@ -1994,6 +2115,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         for (key, declared) in &app.storage {
             if declared.kind == StorageKind::Share
                 && declared.access == Access::Rw
+                && !is_smart(&installed, key)
                 && let Some(path) = installed.storage.get(key)
             {
                 let _ = prepare_shared_permissions(Path::new(path), gid);
@@ -2165,6 +2287,7 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
         for (key, declared) in &app.storage {
             if declared.kind == StorageKind::Share
                 && declared.access == Access::Rw
+                && !is_smart(&installed, key)
                 && let Some(path) = installed.storage.get(key)
             {
                 let _ = prepare_shared_permissions(Path::new(path), gid);
@@ -2730,7 +2853,9 @@ impl Provider for AppConfigure {
                 json!({
                     "key": key, "label": s.label,
                     "access": if s.access == Access::Rw { "rw" } else { "ro" },
-                    "from": installed.shares.get(key), "to": placement.shares.get(key),
+                    "from": installed.shares.get(key).map(|c| choice_name(c)),
+                    "to": placement.shares.get(key).map(|c| choice_name(c)),
+                    "person": person_for(s.access, placement.shares.get(key)),
                 })
             })
             .collect();

@@ -157,6 +157,11 @@ pub struct InstalledApp {
     pub version: String,
     /// `running`, `starting`, `unhealthy` or `stopped`.
     pub status: String,
+    /// Why it is stopped although nobody stopped it: `app-folder-closed`,
+    /// `app-folder-nobody` or `app-folder-full`. It starts again by itself.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
     /// Its HTTPS name, `https://SERVER-APP.local/…`.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -198,6 +203,25 @@ pub struct InstalledApp {
 }
 
 /// `GET /api/v1/apps`.
+/// A Smart Pool folder that can take the place of a share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct AppFolder {
+    /// What to send as the choice.
+    pub value: String,
+    pub name: String,
+    /// Absent while the folder is closed.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// Who will own the files an app saves there. Absent if nobody can edit
+    /// the folder, so that apps can only read it.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -209,6 +233,8 @@ pub struct AppsOverview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalogue_problem: Option<String>,
     pub installed: Vec<InstalledApp>,
+    #[serde(default)]
+    pub smart_folders: Vec<AppFolder>,
     /// Apps' web interfaces are also reachable over plain HTTP on their own
     /// ports from the home network.
     pub plain_web_ports: bool,
@@ -226,5 +252,8 @@ pub struct RunningApp {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_url: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
     pub has_icon: bool,
 }

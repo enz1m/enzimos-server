@@ -215,7 +215,7 @@ pub(crate) fn is_alias(name: &str) -> bool {
 /// drains only mounts with both the private Btrfs root and an exact alias.
 pub fn cleanup() -> Result<()> {
     let mounts = fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?;
-    let mut result = Ok(());
+    let mut result = super::app_folders::cleanup();
     for path in mounts.lines().filter_map(workload_mount) {
         if let Err(e) = withdraw(path, false) {
             result = Err(e)
@@ -385,6 +385,43 @@ fn validate(store: &Store, home: &Home, cohort: &Cohort) -> Result<()> {
         headroom(home, &layout, RESERVE, 0)? == writers::Capacity::Ready,
         "insufficient workload headroom",
     )
+}
+
+/// The same for a home whose folders apps change. Tells whether they may go on.
+pub(super) fn has_room(mount: super::IntentMount, pool: &str, area: &str) -> Result<bool> {
+    const RESERVE: writers::budget::Charge = writers::budget::Charge {
+        // More than one data chunk. A new one takes its whole size at once.
+        data: 2 << 30,
+        metadata: 64 << 20,
+        allocate: true,
+        deletes: false,
+    };
+    // Without writers the folder closes by itself.
+    let Some(cohort) = Cohort::lookup_home(pool, area) else {
+        return Ok(true);
+    };
+    if cohort.covers_apps() {
+        return Ok(true);
+    }
+    let mut store = Store::open_wait(mount, Duration::from_secs(3))?;
+    store.check_loss(pool)?;
+    let layout = cohort.validate(&store)?;
+    let assess = |charge, target| {
+        writers::budget::assess(pool, &layout, area, charge, target, &BTreeMap::new())
+    };
+    // Apps write without asking, so stay well ahead of them.
+    let target = 8 << 30;
+    if assess(writers::recent::Recent::ahead(RESERVE), target)? == writers::Capacity::Ready {
+        cohort.assessed_apps()?;
+        return Ok(true);
+    }
+    match assess(RESERVE, target)? {
+        writers::Capacity::Ready => Ok(true),
+        writers::Capacity::Full => Ok(false),
+        writers::Capacity::Grow(delta) => cohort
+            .extend(&mut store, &layout, delta, &BTreeMap::new())
+            .map(|_| true),
+    }
 }
 
 fn headroom(

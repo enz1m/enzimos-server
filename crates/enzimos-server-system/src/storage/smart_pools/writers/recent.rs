@@ -86,6 +86,8 @@ pub(in super::super) struct Recent {
     dev: u64,
     pub(super) known: Known,
     credit: Option<Free>,
+    /// The same for apps, which leave more room than people do.
+    app_credit: Option<Free>,
 }
 
 /// Accounts and exports matched against the system since the last full check.
@@ -151,6 +153,7 @@ impl Recent {
             dev,
             known: Known::default(),
             credit: None,
+            app_credit: None,
         })
     }
 
@@ -184,6 +187,25 @@ impl Recent {
     /// some of it since.
     pub(super) fn covers(&self, area: &str, charge: Charge) -> bool {
         self.credit
+            .as_ref()
+            .zip(free(&self.root, area).ok())
+            .is_some_and(|(then, now)| within(then, &now, charge))
+    }
+
+    pub(super) fn grant_apps(&mut self, area: &str) -> Result<()> {
+        self.app_credit = Some(free(&self.root, area)?);
+        Ok(())
+    }
+
+    /// Whether apps still keep the room found by the last `grant_apps`.
+    pub(super) fn covers_apps(&self, area: &str) -> bool {
+        let charge = Charge {
+            data: 0,
+            metadata: 0,
+            allocate: false,
+            deletes: false,
+        };
+        self.app_credit
             .as_ref()
             .zip(free(&self.root, area).ok())
             .is_some_and(|(then, now)| within(then, &now, charge))
@@ -226,6 +248,7 @@ pub(in super::super) fn fs_info(dir: &File) -> Result<FsInfo> {
     // is valid. The kernel writes only this exclusively borrowed argument of
     // the size encoded in the request, and the directory stays open.
     let mut info: FsInfo = unsafe { std::mem::zeroed() };
+    info.flags = linux_raw_sys::btrfs::BTRFS_FS_INFO_FLAG_GENERATION.into();
     let rc = unsafe {
         libc::ioctl(
             dir.as_raw_fd(),

@@ -600,11 +600,14 @@ type Plan = {
   layout: Inventory;
   transfer: { bound: number; target: string };
   replacement?: Replacement;
+  apps?: string[];
   principals?: Record<string, string>;
 };
 /** What giving a folder with files to other people changes. */
 export type Replacement = { files: number; deletedAccounts: number; gains: string[]; loses: string[] };
 export type Review = {
+  /** Apps that use an affected folder. */
+  apps?: string[];
   replacement?: Replacement;
   erase: { disk: Disk; contents?: Contents; spare: boolean }[];
   allocation: { disk: Disk; from: number; to: number; amount: number }[];
@@ -628,7 +631,7 @@ export function review(
   const plan = op.plan as unknown as Plan,
     q = req.params,
     kind = req.operation;
-  const result: Review = { erase: [], allocation: [], total: 0 };
+  const result: Review = { erase: [], allocation: [], total: 0, apps: plan.apps };
   const create = kind === "smart-pool-create",
     add = kind === "smart-pool-disk-add";
   const echo = create ? plan.request : plan.params;

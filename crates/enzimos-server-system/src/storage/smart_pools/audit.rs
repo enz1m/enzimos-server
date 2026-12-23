@@ -260,7 +260,7 @@ fn metadata_walk_skips_symlinks_and_visits_hard_links_once() {
 
 use super::invalid;
 use super::jobs::{Job, Observation, Step};
-fn share_uid(name: &str) -> Result<u32> {
+pub(super) fn share_uid(name: &str) -> Result<u32> {
     use crate::storage::shares;
     require(shares::valid_user(name), "invalid target account")?;
     let user = nix::unistd::User::from_name(name)
@@ -380,6 +380,7 @@ pub(super) fn initial_acl(
         super::linux::inactive(&folder.id)? && !super::readiness::published(&folder.id)?,
         "editor folder must be offline",
     )?;
+    super::app_folders::settle(pool, layout, folder)?;
     let dir = root_in_layout(pool, Some(layout), folder)?;
     require(
         dir.metadata().map_err(unavailable)?.uid() == 0,
@@ -589,6 +590,32 @@ pub(super) fn replace_people(
     fs::syncfs(&dir).map_err(unavailable)
 }
 
+/// Who the folder names, and whether they may edit.
+pub(super) fn roles(dir: &File) -> Result<BTreeMap<u32, bool>> {
+    Ok(named(&read_acl(dir, ACL_DEFAULT)?.unwrap_or_default()))
+}
+
+/// Apps choose modes and owners of their own. Gives a file back to the people
+/// of its folder, and tells whether that was needed.
+pub(super) fn mend(file: &File, roles: &BTreeMap<u32, bool>, person: u32) -> Result<bool> {
+    let m = file.metadata().map_err(unavailable)?;
+    let top = m.ino() == 256;
+    let owned = m.uid() == 0 || (!top && roles.get(&m.uid()) == Some(&true));
+    if owned && entry_matches(file, &m, roles).is_ok() {
+        return Ok(false);
+    }
+    if !owned {
+        let owner = if top { 0 } else { person };
+        fs::fchown(file, Some(fs::Uid::from_raw(owner)), None).map_err(unavailable)?;
+    }
+    let acl = managed_acl(roles, m.is_dir());
+    fs::fsetxattr(file, ACL_ACCESS, &acl, fs::XattrFlags::empty()).map_err(unavailable)?;
+    if m.is_dir() {
+        fs::fsetxattr(file, ACL_DEFAULT, &acl, fs::XattrFlags::empty()).map_err(unavailable)?;
+    }
+    Ok(true)
+}
+
 /// The refusal of a change that existing files don't allow.
 pub(super) const OTHER_PEOPLE: &str = "smart-folder-people";
 fn other_people() -> crate::operation::Refusal {
@@ -630,6 +657,7 @@ pub(super) fn check_people(
     users: &BTreeMap<String, String>,
     editors: Option<&BTreeSet<String>>,
 ) -> Result<()> {
+    super::app_folders::settle(pool, layout, folder)?;
     let Some(editors) = editors else {
         let ids = share_uids(users)?;
         let reading = Reading::begin(pool, layout, folder)?;

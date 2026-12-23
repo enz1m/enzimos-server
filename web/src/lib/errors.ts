@@ -53,6 +53,7 @@ export function describe(error: unknown): string {
   if (error instanceof ApiFailure) {
     if (error.code === "too-many-attempts") return t("error-too-many-attempts", { seconds: error.retryAfter ?? 1 });
     if (KNOWN.has(error.code)) return t(`error-${error.code}`);
+    if (error.code.startsWith("app-folder-")) return t(`apps-waiting-${error.code}`);
     // The root service explains its refusals in plain sentences.
     if (error.code !== "internal" && error.message && error.status >= 400 && error.status < 500) return error.message;
     return t("error-generic", { code: error.code });

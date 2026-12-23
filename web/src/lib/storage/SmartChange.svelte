@@ -909,6 +909,7 @@
         <p>{t("smart-people-closed")}</p>
         {#if f?.snapshots && previousVersions}<p>{t("smart-people-versions")}</p>{/if}
       {/if}
+      {#if summary.apps?.length && kind !== "snapshot"}<p>{t("smart-used-by-apps", { apps: summary.apps.join(", ") })}</p>{/if}
       {#if kind === "snapshot"}<p>This snapshot remains in the same pool. Keep an independent backup.</p>{/if}
       {#if kind === "delete"}<p>Sharing stops. Keep the folder in Recently deleted for seven days.</p>{/if}
       {#if kind === "restore" || kind === "retained"}<p>Restore separately without sharing or overwriting another folder.</p>{/if}

@@ -4,7 +4,7 @@ use super::super::{Result, invalid, require, unavailable};
 use linux_raw_sys::btrfs::{
     BTRFS_CHUNK_ITEM_KEY as CHUNK, BTRFS_CHUNK_TREE_OBJECTID as CHUNK_TREE,
     BTRFS_EXTENT_DATA_KEY as DATA, BTRFS_FIRST_CHUNK_TREE_OBJECTID as CHUNKS, btrfs_chunk as Chunk,
-    btrfs_file_extent_item as Extent, btrfs_ioctl_search_args as Args,
+    btrfs_file_extent_item as Extent, btrfs_inode_item as Item, btrfs_ioctl_search_args as Args,
     btrfs_ioctl_search_header as Header, btrfs_stripe as Stripe,
 };
 use std::fs::File;
@@ -47,6 +47,128 @@ fn search(file: &File, tree: u64, object: u64, kind: u32, start: u64) -> Result<
     }
     Ok(args)
 }
+
+/// Every file and folder of the subvolume whose inode was written since the
+/// transaction `since`. Unchanged parts of the tree are not read.
+#[allow(
+    unsafe_code,
+    reason = "Linux Btrfs tree search uses a fixed-size in/out buffer"
+)]
+pub(in super::super) fn changed(
+    dir: &File,
+    since: u64,
+    mut visit: impl FnMut(Inode) -> Result<()>,
+) -> Result<()> {
+    let mut object = 256u64;
+    loop {
+        // SAFETY: As in `search`: integers and a fixed char array, for which
+        // zero is valid, written only by this ioctl.
+        let mut args: Args = unsafe { std::mem::zeroed() };
+        args.key.min_objectid = object;
+        args.key.max_objectid = LAST;
+        args.key.min_type = INODE;
+        args.key.max_type = INODE;
+        args.key.max_offset = u64::MAX;
+        args.key.min_transid = since;
+        args.key.max_transid = u64::MAX;
+        args.key.nr_items = 128;
+        // SAFETY: The directory stays open and the kernel writes only this
+        // exclusively borrowed argument.
+        let rc = unsafe {
+            libc::ioctl(
+                dir.as_raw_fd(),
+                linux_raw_sys::ioctl::BTRFS_IOC_TREE_SEARCH as _,
+                &mut args,
+            )
+        };
+        if rc != 0 {
+            return Err(unavailable(std::io::Error::last_os_error()));
+        }
+        if args.key.nr_items == 0 {
+            return Ok(());
+        }
+        let page = args.buf.map(|c| c as u8);
+        let mut buf = &page[..];
+        for _ in 0..args.key.nr_items {
+            object = u64::from_ne_bytes(take(buf, offset_of!(Header, objectid))?);
+            let kind = u32::from_ne_bytes(take(buf, offset_of!(Header, type_))?);
+            let len = u32::from_ne_bytes(take(buf, offset_of!(Header, len))?) as usize;
+            let item = buf
+                .get(size_of::<Header>()..size_of::<Header>() + len)
+                .ok_or_else(|| invalid("truncated inode record"))?;
+            buf = &buf[size_of::<Header>() + len..];
+            if kind != INODE {
+                continue;
+            }
+            if u64::from_le_bytes(take(item, offset_of!(Item, transid))?) >= since {
+                visit(Inode {
+                    number: object,
+                    generation: u64::from_le_bytes(take(item, offset_of!(Item, generation))?),
+                    mode: u32::from_le_bytes(take(item, offset_of!(Item, mode))?),
+                })?;
+            }
+        }
+        if object >= LAST {
+            return Ok(());
+        }
+        object += 1;
+    }
+}
+
+pub(in super::super) struct Inode {
+    number: u64,
+    generation: u64,
+    mode: u32,
+}
+
+impl Inode {
+    /// Without a path, which could lead elsewhere by now. None if it is
+    /// neither a file nor a folder, or was deleted meanwhile.
+    #[allow(unsafe_code, reason = "Opening by handle takes a fixed-size argument")]
+    pub(in super::super) fn open(&self, dir: &File, subvolume: u64) -> Result<Option<File>> {
+        #[repr(C)]
+        struct Handle {
+            bytes: libc::c_uint,
+            kind: libc::c_int,
+            inode: [u8; 8],
+            subvolume: [u8; 8],
+            generation: [u8; 4],
+        }
+        if !matches!(self.mode & libc::S_IFMT, libc::S_IFREG | libc::S_IFDIR) {
+            return Ok(None);
+        }
+        let mut handle = Handle {
+            bytes: 20,
+            kind: 0x4d,
+            inode: self.number.to_ne_bytes(),
+            subvolume: subvolume.to_ne_bytes(),
+            // The kernel compares the lower half only.
+            generation: (self.generation as u32).to_ne_bytes(),
+        };
+        // SAFETY: The handle has the layout of `struct file_handle` with the 20
+        // bytes it announces, and both arguments outlive the call.
+        let fd = unsafe {
+            libc::open_by_handle_at(
+                dir.as_raw_fd(),
+                std::ptr::from_mut(&mut handle).cast(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            let e = std::io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(libc::ESTALE | libc::ENOENT) => Ok(None),
+                _ => Err(unavailable(e)),
+            };
+        }
+        // SAFETY: The call succeeded, so this is a new descriptor nobody else owns.
+        Ok(Some(unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) }))
+    }
+}
+
+const INODE: u32 = linux_raw_sys::btrfs::BTRFS_INODE_ITEM_KEY;
+/// `BTRFS_LAST_FREE_OBJECTID`.
+const LAST: u64 = 256u64.wrapping_neg();
 
 fn take<const N: usize>(data: &[u8], at: usize) -> Result<[u8; N]> {
     data.get(at..at + N)

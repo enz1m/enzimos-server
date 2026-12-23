@@ -1,3 +1,4 @@
+import type { AppFolder } from "../api/generated/AppFolder";
 import type { AppDetails } from "../api/generated/AppDetails";
 import type { AppStorage } from "../api/generated/AppStorage";
 import type { CatalogueApp } from "../api/generated/CatalogueApp";
@@ -241,18 +242,22 @@ export function advancedConfigToDraft(cfg?: Record<string, unknown> | null): Adv
 export function suggestShareForStorage(
   storage: AppStorage,
   shares: Share[],
+  smartFolders: AppFolder[] = [],
 ): { value: string; create?: string } {
+  const folders = smartFolders.filter((f) => f.pool && (storage.access === "ro" || f.person));
   const usable = shares.filter((s) => storage.access === "ro" || !s.readOnly);
   const role = (storage.suggestedShare ?? "").toLowerCase();
   const key = storage.key.toLowerCase();
   for (const candidate of [role, key].filter(Boolean)) {
     const exact = usable.find((s) => s.name.toLowerCase() === candidate);
     if (exact) return { value: exact.name };
+    const folder = folders.find((f) => f.name.toLowerCase() === candidate);
+    if (folder) return { value: folder.value };
   }
   if (role) {
     return { value: role, create: role };
   }
-  return { value: usable[0]?.name ?? "" };
+  return { value: usable[0]?.name ?? folders[0]?.value ?? "" };
 }
 
 export interface AdvancedValidation {

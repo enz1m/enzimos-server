@@ -470,6 +470,9 @@ impl Operation {
                 "another device change job is already in flight or needs recovery",
             )?;
         }
+        if matches!(self.kind, "smart-folder-delete" | "smart-pool-destroy") {
+            self.require_unused(&layout, params)?;
+        }
         if !owner {
             let degraded = super::activation::degraded(&layout);
             // A repair goes on beside homes that a lost disk has fenced.
@@ -1733,6 +1736,32 @@ impl Operation {
         Ok(plan)
     }
 
+    /// The apps that use the folder of a change, or any folder of the pool.
+    fn apps(&self, layout: &super::Layout, params: &Value) -> Vec<String> {
+        let folders: Vec<_> = layout
+            .folders
+            .iter()
+            .filter(|f| f.retained_until.is_none())
+            .map(|f| f.id.as_str())
+            .filter(|id| params["folder"].as_str().is_none_or(|one| one == *id))
+            .collect();
+        crate::apps::Apps::system(self.state.clone()).using_folders(&folders)
+    }
+
+    fn require_unused(&self, layout: &super::Layout, params: &Value) -> Result<()> {
+        let apps = self.apps(layout, params);
+        if apps.is_empty() {
+            return Ok(());
+        }
+        Err(crate::operation::Refusal(
+            "app-storage",
+            format!(
+                "Used by {}. Choose another folder in the app's settings or remove the app first.",
+                apps.join(", ")
+            ),
+        ))
+    }
+
     fn requested(s: &Store, pool: &str, layout: &super::Layout, params: &Value) -> Result<People> {
         let (folder, users) = super::readiness::validate(layout, params)?;
         let folder = layout
@@ -2076,6 +2105,7 @@ impl Operation {
             now.as_ref() == Some(&reviewed),
             "folder changed during withdrawal",
         )?;
+        self.require_unused(&layout, &plan["params"])?;
         super::pause("folder-delete-commit");
         s.record_folder(&base, &layout, self.kind, plan)?;
         super::pause("folder-delete-recorded");
@@ -2129,8 +2159,12 @@ impl Operation {
         let params = &plan["params"];
         let id = pool(params)?;
         let current = self.review(&s, params)?;
+        let mut reviewed = plan.clone();
+        if let Some(fields) = reviewed.as_object_mut() {
+            fields.remove("apps");
+        }
         require(
-            current == *plan
+            current == reviewed
                 || ((self.everyday() || self.moves_folder()) && same_folder(plan, &current)),
             "reviewed plan changed",
         )?;
@@ -6051,6 +6085,12 @@ impl Provider for Operation {
             && let Some(folder) = params["folder"].as_str()
         {
             super::readiness::await_files(folder, std::time::Duration::ZERO)?;
+        }
+        if let Ok(layout) = serde_json::from_value(plan["layout"].clone()) {
+            let apps = self.apps(&layout, params);
+            if !apps.is_empty() {
+                plan["apps"] = json!(apps);
+            }
         }
         Ok(plan)
     }

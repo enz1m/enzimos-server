@@ -1102,21 +1102,26 @@ fn sample_events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
 }
 
 fn events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
-    settled_events(&md_device_path(pool, &set.home_id), || {
+    let home = mount_path(pool, &set.home_id);
+    settled_events(&md_device_path(pool, &set.home_id), &home, || {
         sample_events(pool, set)
     })
 }
 
-fn settled_events(md: &str, sample: impl Fn() -> Result<Vec<u64>>) -> Result<Vec<u64>> {
+fn settled_events(md: &str, home: &str, sample: impl Fn() -> Result<Vec<u64>>) -> Result<Vec<u64>> {
     // The safe-mode delay spans ordinary writes. A pending sample cannot
     // authorize a turn, but carries no evidence of an incident either.
-    let start = Instant::now();
+    let mut start = Instant::now();
     let mut nudged = false;
+    let mut _still = None;
     loop {
         match sample() {
             Err(e) if pending(&e) && start.elapsed() < Duration::from_secs(3) => {
                 if !nudged && start.elapsed() > Duration::from_millis(500) {
                     nudged = true;
+                    // Unlike people's edits, those of an app never pause.
+                    _still = super::app_folders::hold(home);
+                    start = Instant::now();
                     if let Err(e) = expire_safe_mode(md) {
                         tracing::warn!(md, %e, "md could not be asked to settle");
                     }

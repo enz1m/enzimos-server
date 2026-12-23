@@ -4,6 +4,7 @@
 mod access;
 pub mod activation;
 mod adoption;
+pub mod app_folders;
 mod assembly;
 pub(super) mod audit;
 pub mod backend;

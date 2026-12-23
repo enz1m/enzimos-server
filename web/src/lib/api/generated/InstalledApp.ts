@@ -11,6 +11,11 @@ export type InstalledApp = { id: string, name: string, version: string,
  */
 status: string, 
 /**
+ * Why it is stopped although nobody stopped it: `app-folder-closed`,
+ * `app-folder-nobody` or `app-folder-full`. It starts again by itself.
+ */
+waiting?: string, 
+/**
  * Its HTTPS name, `https://SERVER-APP.local/…`.
  */
 webUrl?: string, 
