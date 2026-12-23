@@ -9,6 +9,7 @@ pub mod app_folders;
 mod assembly;
 pub(super) mod audit;
 pub mod backend;
+pub(crate) mod backup;
 mod cache_replace;
 mod compact;
 mod conversion;

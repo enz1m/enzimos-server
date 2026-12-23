@@ -38,6 +38,8 @@ const KEY: &str = "The storage server refused the access key or sign-in. Update 
 const HOST_KEY: &str = "The storage server's host key does not match the saved one. If you did not change the server, do not continue.";
 const UNREACHABLE: &str =
     "The storage server could not be reached. Check that it is online and the address is right.";
+const GAVE_WAY: &str =
+    "The backup stopped because a Smart Pool needed its disks. It starts again by itself.";
 const NO_SPACE: &str = "There is not enough free space for the backup.";
 const NOT_ALLOWED: &str =
     "The key or folder does not allow this. Check its permissions at the destination.";
@@ -120,6 +122,8 @@ struct Source {
     path: PathBuf,
     writable: bool,
     smart: Option<storage::smart_pools::Folder>,
+    /// The mount of a Smart folder that isn't shared.
+    home: Option<String>,
     /// An app's dataset, which is in use while it is copied.
     live: Option<(PoolKind, String)>,
     /// The array it is on.
@@ -219,6 +223,18 @@ fn inventory(apps: &Apps, vms: &Vms, req: &Request) -> Result<Vec<Source>> {
         Err(_) if backup => Vec::new(),
         smart => smart.map_err(|_| UNAVAILABLE)?,
     };
+    let shown = smart.iter().map(|(folder, _)| folder.id.clone()).collect();
+    match storage::smart_pools::backup::unshared(&shown) {
+        Ok(found) => sources.extend(found.into_iter().map(|u| Source {
+            id: format!("smart:{}", u.folder.id),
+            path: u.path.into(),
+            smart: Some(u.folder),
+            home: Some(u.home),
+            ..Source::default()
+        })),
+        // A backup names those that it missed.
+        Err(e) => tracing::error!(%e, "unshared Smart folders not listed"),
+    }
     for (folder, path) in smart {
         sources.push(Source {
             id: format!("smart:{}", folder.id),
@@ -277,6 +293,8 @@ struct Job {
     stopped: Mutex<Vec<String>>,
     /// Where the disks and pools of a local place are known.
     storage: std::sync::OnceLock<storage::state::StateFiles>,
+    /// Smart folders that are copied from where their pool has them mounted.
+    readings: Mutex<Vec<storage::smart_pools::backup::Reading>>,
     result: Mutex<Option<Result<Value>>>,
 }
 static ACTIVE: Mutex<Option<Arc<Job>>> = Mutex::new(None);
@@ -309,7 +327,7 @@ impl Job {
         let result = self.result.lock().unwrap();
         let mut status = json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),
             "bytesAdded":*self.added.lock().unwrap(),"repositoryBytes":*self.repository_bytes.lock().unwrap(),"phase":*self.phase.lock().unwrap(),"stopped":*self.stopped.lock().unwrap(),"done":result.is_some(),
-            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"away":matches!(&*result,Some(Err(NO_DISK|NO_POOL|UNREACHABLE|LOCKED))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
+            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"away":matches!(&*result,Some(Err(NO_DISK|NO_POOL|UNREACHABLE|LOCKED))),"gaveWay":matches!(&*result,Some(Err(GAVE_WAY))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
         if let Some(tok) = self.refreshed_token.lock().unwrap().as_ref() {
             status["refreshedToken"] = json!(tok);
         }
@@ -318,6 +336,14 @@ impl Job {
     fn check(&self) -> Result<()> {
         if self.cancel.load(Relaxed) {
             Err("Cancelled")
+        } else if self
+            .readings
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.going().is_err())
+        {
+            Err(GAVE_WAY)
         } else {
             Ok(())
         }
@@ -424,6 +450,7 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
             }
             run(&job, &req, &sources, &vms)
         })();
+        job.readings.lock().unwrap().clear();
         *job.result.lock().unwrap() = Some(result);
     });
     Ok(status)
@@ -985,7 +1012,7 @@ fn execute(
             if let Some(status) = child.try_wait().map_err(|_| FAILED)? {
                 break status;
             }
-            if (job.cancel.load(Relaxed) || start.elapsed().as_secs() > timeout)
+            if (job.check().is_err() || start.elapsed().as_secs() > timeout)
                 && let Some(pid) = Pid::from_raw(child.id() as i32)
             {
                 let elapsed = stop.get_or_insert_with(Instant::now).elapsed();
@@ -1610,6 +1637,11 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                     paths.push((id, CONFIG.into()));
                 } else {
                     let found = sources.iter().find(|s| s.id == *id);
+                    if let Some(home) = found.and_then(|s| s.home.as_ref())
+                        && let Ok(reading) = storage::smart_pools::backup::hold(home)
+                    {
+                        job.readings.lock().unwrap().push(reading);
+                    }
                     let Some((source, fd)) =
                         found.and_then(|s| Some((s, safe_fs::open_dir(&s.path).ok()?)))
                     else {
@@ -1726,6 +1758,8 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                 let found = sources.iter().find(|s| s.id == id).map(Source::label);
                 found.or_else(|| r.names.get(id).map(String::as_str))
             };
+            // The rest needs no disk of a pool.
+            job.readings.lock().unwrap().clear();
             saved.retain(|id| !missed.contains(&id));
             let mut result = json!({
                 "missed": missed,
@@ -1862,6 +1896,26 @@ mod tests {
         let mut cmd = Command::new("cat");
         cmd.arg(path).stdout(Stdio::piped()).process_group(0);
         cmd
+    }
+
+    #[test]
+    fn a_copy_stops_when_its_pool_needs_the_disks() {
+        use storage::smart_pools::backup::{Reading, hold};
+        let job = Job::default();
+        job.readings.lock().unwrap().push(hold("/proc").unwrap());
+        let mut cmd = Command::new("sleep");
+        cmd.arg("60").stdout(Stdio::piped()).process_group(0);
+        std::thread::scope(|s| {
+            let copy = s.spawn(|| {
+                let copied = execute(&job, cmd, "backup", None);
+                job.readings.lock().unwrap().clear();
+                copied
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!copy.is_finished());
+            Reading::end("/proc");
+            assert_eq!(copy.join().unwrap(), Err(GAVE_WAY));
+        });
     }
 
     #[test]

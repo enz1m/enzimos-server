@@ -227,6 +227,7 @@ impl Record {
             None if !missed.is_empty() => "partial",
             None => "success",
             Some("Cancelled") => "cancelled",
+            Some(_) if job["gaveWay"] == true => "cancelled",
             Some(_) => "failed",
         };
         let error = job["error"]
@@ -615,6 +616,11 @@ impl Service {
             missed = t.named(&job, "missed");
             let locked = t.named(&job, "locked");
             t.record_backup(&job, &missed, &locked, now);
+            // A pool needed its disks. That is no failure, and it starts again.
+            if job["gaveWay"] == true {
+                t.queued = true;
+                job["error"] = json!("Cancelled");
+            }
             if let Some(uncleaned) = job["data"]["uncleaned"].as_bool() {
                 t.uncleaned = uncleaned;
             }
@@ -1623,6 +1629,10 @@ mod tests {
         assert_eq!(index.status("share:Docs"), (true, Some(state.now())));
         assert_eq!(index.status("share:New"), (true, None));
         assert_eq!(index.status("vm:toy"), (false, None));
+        let gave_way = json!({"action":"backup","done":true,"error":"Waiting","gaveWay":true});
+        svc.finish(&state, &mut record, gave_way).await.unwrap();
+        assert!(record.queued);
+        assert_eq!(record.history[0]["result"], "cancelled");
         assert!(!record.view().to_string().contains(&record.key));
         let typed = record.key.to_lowercase().replace('-', " ");
         assert_eq!(written_key(&typed), Some(record.key.clone()));

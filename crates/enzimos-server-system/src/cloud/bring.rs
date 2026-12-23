@@ -20,12 +20,26 @@ const STARTED: &str = "trusted.enzimos.restoring";
 const NAMED: usize = 20;
 
 pub(super) fn describe(r: &Request, sources: &[Source]) -> Value {
+    let noted = storage::smart_pools::backup::notes();
+    let (pools, folders) = noted.unwrap_or_else(|e| {
+        tracing::error!(%e, "Smart Pools not described in the backup");
+        Default::default()
+    });
+    let sizes = sizes();
     let item = |id: &String| {
         let source = sources.iter().find(|s| s.id == *id);
         let name = source.map(Source::label);
         let name = name.or_else(|| r.names.get(id).map(String::as_str));
         let place = source.and_then(|s| s.path.strip_prefix(POOL_ROOT).ok());
-        json!({"id":id,"name":name,"path":source.map(|s| &s.path),"place":place})
+        let place = place.and_then(Path::to_str);
+        let mut item = json!({"id":id,"name":name,"path":source.map(|s| &s.path),"place":place,
+            "bytes":place.and_then(|place| sizes.get(place))});
+        if let Some(note) = id.strip_prefix("smart:").and_then(|id| folders.get(id)) {
+            let pool = pools.iter().find(|p| p.id == note.pool);
+            let place = pool.zip(name).map(|(p, name)| format!("{}/{name}", p.name));
+            (item["place"], item["smart"]) = (json!(place), json!(note));
+        }
+        item
     };
     let ids = r.plan.sources.iter().filter(|id| *id != "config");
     let server = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
@@ -33,7 +47,7 @@ pub(super) fn describe(r: &Request, sources: &[Source]) -> Value {
     // something else.
     let group = nix::unistd::Group::from_name(storage::shares::GROUP);
     let group = group.ok().flatten().map(|g| g.gid.as_raw());
-    json!({"server":server.trim(),"shareGroup":group,"items":ids.map(item).collect::<Vec<_>>()})
+    json!({"server":server.trim(),"shareGroup":group,"smartPools":pools,"items":ids.map(item).collect::<Vec<_>>()})
 }
 
 /// What a copy holds. What it has not whole comes from the last copy that has.
@@ -103,7 +117,7 @@ pub(super) fn contents(job: &Job, r: &Request, dir: &Path) -> Result<Value> {
     let settings = copies().find(|row| holds(row, "config"));
     let copy = |row: &Value| json!({"snapshot":row["id"],"time":row["time"]});
     let mut result = copy(newest);
-    for key in ["server", "shareGroup"] {
+    for key in ["server", "shareGroup", "smartPools"] {
         result[key] = all[key].clone();
     }
     result["settings"] = settings.map(copy).into();

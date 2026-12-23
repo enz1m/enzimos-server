@@ -164,7 +164,7 @@ fn meet_restored(state: &StateFiles, pool: &str, layout: &Layout) -> Result<()> 
     Ok(())
 }
 
-fn policies(state: &StateFiles, pool: &str) -> Result<BTreeMap<String, SnapshotPolicy>> {
+pub(super) fn policies(state: &StateFiles, pool: &str) -> Result<BTreeMap<String, SnapshotPolicy>> {
     let all = state.durable_checked().map_err(|e| unavailable(e.1))?;
     Ok(all
         .smart_snapshot_policies

@@ -223,7 +223,7 @@ pub fn cleanup() -> Result<()> {
     }
     result
 }
-fn alias(pool: &str, area: &str) -> String {
+pub(super) fn alias(pool: &str, area: &str) -> String {
     format!(
         "smart-{}",
         &records::digest(format!("{pool}/{area}").as_bytes())[..24]

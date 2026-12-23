@@ -37,19 +37,22 @@ fn files(layout: &Layout) -> Result<String> {
 }
 /// A look through a folder's files without Store, so that edits go on. It
 /// keeps the home's mount busy and gives way when that has to go.
-pub(super) struct Reading(Arc<(String, AtomicBool)>);
+pub(crate) struct Reading(Arc<(String, AtomicBool)>);
 
 static READING: Mutex<Vec<Arc<(String, AtomicBool)>>> = Mutex::new(Vec::new());
 
 impl Reading {
     pub(super) fn begin(pool: &str, layout: &Layout, folder: &super::Folder) -> Result<Self> {
-        let home = home_path(pool, Some(layout), folder);
+        Self::of(home_path(pool, Some(layout), folder))
+    }
+
+    pub(super) fn of(home: String) -> Result<Self> {
         let reading = Arc::new((home, AtomicBool::new(false)));
         READING.lock().map_err(unavailable)?.push(reading.clone());
         Ok(Self(reading))
     }
 
-    fn going(&self) -> Result<()> {
+    pub(crate) fn going(&self) -> Result<()> {
         require(
             !self.0.1.load(Relaxed) && !super::writers::cohort::stopping(),
             super::BUSY,
@@ -57,7 +60,7 @@ impl Reading {
     }
 
     /// The caller is about to unmount `path`.
-    pub(super) fn end(path: &str) {
+    pub(crate) fn end(path: &str) {
         let start = std::time::Instant::now();
         while start.elapsed() < std::time::Duration::from_secs(20) {
             let all = READING.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -172,7 +175,7 @@ pub(super) fn root_in_layout(
         .map_err(unavailable)?,
     ))
 }
-fn home_path(pool: &str, layout: Option<&Layout>, f: &super::Folder) -> String {
+pub(super) fn home_path(pool: &str, layout: Option<&Layout>, f: &super::Folder) -> String {
     if let Some(ps) = layout.and_then(|l| l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area)) {
         super::parity::mount_path(pool, &ps.home_id)
     } else if let Some(fm) =
