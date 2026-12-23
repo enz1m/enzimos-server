@@ -569,7 +569,7 @@ impl Repair<'_> {
                 s.withdraw_home(self.pool, &layout, &set.fs_uuid)?;
             }
             // The new part takes the place of the one on the lost disk.
-            reshape::reserve(&mut s, self.pool, &set, set.total_slice_count())?;
+            reshape::reserve(&mut s, self.pool, &set, set.total_slice_count(), true)?;
             session::fence(&s.journal, self.pool, &set)?;
             let set = if committed {
                 drop(s);
@@ -590,7 +590,7 @@ impl Repair<'_> {
             }
             let mut s = self.store()?;
             s.check_loss(self.pool)?;
-            reshape::reserve(&mut s, self.pool, &set, set.total_slice_count())?;
+            reshape::reserve(&mut s, self.pool, &set, set.total_slice_count(), true)?;
             job.home = None;
             job.save(&s.journal, self.pool)?;
         }

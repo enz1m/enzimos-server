@@ -1685,6 +1685,12 @@ pub fn assess_smart_pool_with_name(
                         ),
                     )
                 })
+            } else if let Some(reason) = inv["parityQuarantinedReason"].as_str() {
+                Some((
+                    NotificationLevel::Error,
+                    format!("Some folders of {name} are closed"),
+                    reason.to_owned(),
+                ))
             } else if inv["opening"] == true {
                 Some((
                     NotificationLevel::Warning,

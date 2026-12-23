@@ -756,15 +756,16 @@ export function buildRecoveryBanners(opts: {
   if (opts.parityQuarantinedReason) {
     banners.push({
       tone: "warning",
-      title: "Parity folders paused for safety",
-      body: "Parity folders on this pool are paused to protect your files. Other unaffected folders remain available.",
-      detail: opts.parityQuarantinedReason,
+      title: "Some folders are closed",
+      body: `${opts.parityQuarantinedReason} Folders without parity, a Fast mirror or an SSD cache stay available.`,
       actionLabel: "Check recovery",
       actionKind: "inspect",
     });
   }
   const t = opts.t;
-  for (const ps of opts.paritySets ?? []) {
+  // A check can't start while the folders are closed for this reason.
+  const sets = opts.parityQuarantinedReason ? [] : (opts.paritySets ?? []);
+  for (const ps of sets) {
     const folders = ps.folders ?? [];
     if (ps.state === "frozen") {
       banners.push({

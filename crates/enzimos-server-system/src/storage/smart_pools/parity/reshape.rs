@@ -1064,7 +1064,15 @@ impl Array<'_> {
     }
 }
 
-pub(super) fn reserve(s: &mut Store, pool: &str, set: &ParitySet, count: usize) -> Result<()> {
+/// `existing` is for a folder that must open again, also at the limit for new
+/// ones.
+pub(super) fn reserve(
+    s: &mut Store,
+    pool: &str,
+    set: &ParitySet,
+    count: usize,
+    existing: bool,
+) -> Result<()> {
     let key = format!("{pool}:{}:steady", set.home_id);
     let mut ledger = s.admission_ledger()?;
     let mut entry = ledger
@@ -1072,12 +1080,14 @@ pub(super) fn reserve(s: &mut Store, pool: &str, set: &ParitySet, count: usize) 
         .remove(&key)
         .ok_or_else(|| invalid("missing parity reservation"))?;
     entry.count = count;
+    ledger.existing = existing;
     let mut trial = ledger.clone();
     for (k, v) in super::super::ledger::reconcile_host_rescue_ledger()? {
         trial.mappings.entry(k).or_insert(v);
     }
     trial.admit_slices(key.clone(), entry.clone())?;
     ledger.admit_slices(key, entry)?;
+    ledger.existing = false;
     s.save_admission_ledger(&ledger)
 }
 
@@ -1258,7 +1268,8 @@ fn begin(s: &mut Store, pool: &str, layout: &Layout, job: &Job) -> Result<Work> 
     s.check_parity_admitted(pool, &before.home_id)?;
 
     let count = job.reservation(&before);
-    reserve(s, pool, &before, count)?;
+    let existing = replay || job.change != Change::Grow;
+    reserve(s, pool, &before, count, existing)?;
     job.save(&s.journal, pool)?;
     session::fence(&s.journal, pool, &layout.parity_sets[index])?;
     Ok(Work { index, committed })
@@ -1403,7 +1414,7 @@ fn commit(s: &mut Store, pool: &str, target: &ParitySet, job: &Job) -> Result<La
     } else {
         reclaim(pool, &next, job)?;
     }
-    reserve(s, pool, target, target.total_slice_count())?;
+    reserve(s, pool, target, target.total_slice_count(), true)?;
     Ok(next)
 }
 fn clear(s: &Store, pool: &str, set: &ParitySet) -> Result<()> {
@@ -1482,7 +1493,7 @@ fn rollback(mut s: Store, pool: &str, layout: &Layout, job: &Job) -> Result<()> 
             result => result?,
         }
     }
-    reserve(&mut s, pool, set, set.total_slice_count())?;
+    reserve(&mut s, pool, set, set.total_slice_count(), true)?;
     hand_over(&s, pool, layout, set, job)
 }
 

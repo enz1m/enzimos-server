@@ -491,14 +491,11 @@ pub fn preview(
         let cache_ram_with_margin = super::ledger::RAM_PER_ACTIVE_CACHE_PEAK_MIB
             .saturating_mul(115)
             .div_ceil(100);
-        let limit = super::ledger::host_ram_limit(host.active_caches_used.saturating_add(1));
-        if host.estimated_ram_mib.saturating_add(cache_ram_with_margin) > limit {
+        let needed = host.estimated_ram_mib.saturating_add(cache_ram_with_margin);
+        if needed > host.ram_budget_mib {
             refusals.push(PolicyRefusal {
                 code: "host-ram-budget-exceeded".into(),
-                message: format!(
-                    "Adding an SSD cache exceeds the {} MiB host storage memory budget (current {} MiB)",
-                    limit, host.estimated_ram_mib
-                ),
+                message: super::ledger::too_little_memory(needed, host.ram_budget_mib),
             });
         }
         warnings.push(

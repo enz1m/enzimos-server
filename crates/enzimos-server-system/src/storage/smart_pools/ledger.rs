@@ -2,7 +2,7 @@
 //!
 //! Tracks both dm-integrity parity slices (open, promised, initializing,
 //! replacement, and reserved recovery/overlay mappings) and dedicated per-folder
-//! btrfs homes against a 300 MiB base envelope plus bounded additional cache peaks (plan §19.3, B-07).
+//! btrfs homes against a share of the server's memory (plan §19.3, B-07).
 
 use super::{Result, Store, require};
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,10 @@ pub const RECOVERY_MAPPING_RESERVE: usize = 4;
 pub const MAX_DEDICATED_HOMES: usize = 16;
 
 /// Host-wide storage memory budget in MiB (plan §19.3, with 15% safety margin).
+/// New folders, caches and mirrors may take an eighth of the memory within
+/// these bounds.
 pub const HOST_RAM_BUDGET_MIB: u64 = 300;
+const MAX_HOST_RAM_BUDGET_MIB: u64 = 960;
 
 /// Measured per-mapping steady/peak RAM estimates from B-07 (MiB).
 pub const RAM_PER_8M_MAPPING_MIB: u64 = 13;
@@ -140,6 +143,9 @@ pub struct AdmissionLedger {
     /// unaccounted live mappings. Blocks new parity capacity spending while Safe stays up.
     #[serde(default)]
     pub accounting_incomplete: bool,
+    /// Set while folders that exist already are admitted.
+    #[serde(skip)]
+    pub(super) existing: bool,
 }
 
 /// Host-visible rescue ledger directory (shared across separate CLI rescue invocations, Blocker D).
@@ -446,38 +452,62 @@ fn default_active_caches_max() -> usize {
     super::policy::MAX_ACTIVE_CACHES_PER_HOST
 }
 
-// Keep the original non-cache ceiling. Only an additional active cache
-// earns its own transient peak plus margin, and the total extended budget
-// may never exceed one eighth of physical memory. Missing data adds nothing.
-fn cache_budget(count: usize, mem_mib: u64) -> u64 {
-    let extra = count
-        .min(super::policy::MAX_ACTIVE_CACHES_PER_HOST)
-        .saturating_sub(1) as u64;
-    let peaks = (extra * RAM_PER_ACTIVE_CACHE_PEAK_MIB * 115).div_ceil(100);
-    HOST_RAM_BUDGET_MIB + peaks.min((mem_mib / 8).saturating_sub(HOST_RAM_BUDGET_MIB))
+/// The limits for something new, and for what already exists: a quarter of the
+/// memory, so that disks moved to a smaller server still open.
+fn ram_limits(mem_mib: u64) -> (u64, u64) {
+    let new = (mem_mib / 8).clamp(HOST_RAM_BUDGET_MIB, MAX_HOST_RAM_BUDGET_MIB);
+    (new, new.max(mem_mib / 4))
 }
 
-pub(super) fn host_ram_limit(count: usize) -> u64 {
-    if count < 2 {
-        return HOST_RAM_BUDGET_MIB;
-    }
-    let total = std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|s| {
-            s.lines().find_map(|line| {
-                line.strip_prefix("MemTotal:")?
-                    .split_whitespace()
-                    .next()?
-                    .parse::<u64>()
-                    .ok()
-            })
-        })
-        .unwrap_or(0);
-    cache_budget(count, total / 1024)
+#[cfg(test)]
+thread_local!(static TEST_MEMORY_MIB: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+
+#[cfg(test)]
+fn host_memory_mib() -> u64 {
+    TEST_MEMORY_MIB.get()
 }
+
+#[cfg(not(test))]
+fn host_memory_mib() -> u64 {
+    let field = |line: &str| {
+        let kib = line.strip_prefix("MemTotal:")?.split_whitespace().next()?;
+        kib.parse::<u64>().ok()
+    };
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| s.lines().find_map(field))
+        .unwrap_or(0)
+        / 1024
+}
+
+pub(super) fn too_little_memory(needed: u64, limit: u64) -> String {
+    format!(
+        "This server has too little memory for this. Its storage would need {needed} MiB, and at most {limit} MiB can be used for it."
+    )
+}
+
+fn too_little_to_open(needed: u64, limit: u64) -> String {
+    // Servers report a little less memory than they are sold with.
+    let gib = (needed * 9).div_ceil(2 * 1024);
+    format!(
+        "This server has too little memory to open these folders. Its storage would need {needed} MiB, and at most {limit} MiB can be used for it. Your files are fine, and the folders need a server with at least {gib} GB of memory."
+    )
+}
+
 impl AdmissionLedger {
     fn ram_limit(&self) -> u64 {
-        host_ram_limit(self.cache_attachments.len())
+        let (new, existing) = ram_limits(host_memory_mib());
+        if self.existing { existing } else { new }
+    }
+
+    fn require_ram(&self, needed: u64) -> Result<()> {
+        let limit = self.ram_limit();
+        let text = if self.existing {
+            too_little_to_open
+        } else {
+            too_little_memory
+        };
+        require(needed <= limit, &text(needed, limit))
     }
 
     pub fn max_total_mappings(&self) -> usize {
@@ -705,11 +735,7 @@ impl AdmissionLedger {
             "This server can't run another SSD cache next to its other caches, Fast mirrors and Parity folders. Remove one of them first.",
         )?;
         let ram = trial.projected_ram_mib(0, charge.journal_mib, 0);
-        let limit = trial.ram_limit();
-        require(
-            ram <= limit,
-            "This server can't run another SSD cache next to its other caches, Fast mirrors and Parity folders. Remove one of them first.",
-        )?;
+        trial.require_ram(ram)?;
         self.cache_attachments.insert(key, charge);
         Ok(())
     }
@@ -748,11 +774,7 @@ impl AdmissionLedger {
             "This server can't run another Fast mirror next to its other Fast mirrors, SSD caches and Parity folders. Remove one of them first.",
         )?;
         let ram = trial.projected_ram_mib(0, charge.journal_mib, 0);
-        let limit = trial.ram_limit();
-        require(
-            ram <= limit,
-            "This server can't run another Fast mirror next to its other Fast mirrors, SSD caches and Parity folders. Remove one of them first.",
-        )?;
+        trial.require_ram(ram)?;
         *self = trial;
         Ok(())
     }
@@ -799,11 +821,13 @@ impl AdmissionLedger {
         let mut trial = self.clone();
         trial.mappings.insert(key.clone(), entry.clone());
         let ram = trial.projected_ram_mib(0, trial.default_journal_mib, 0);
-        let limit = trial.ram_limit();
-        require(
-            ram <= limit,
-            &format!("host storage memory budget exceeded ({ram} MiB projected > {limit} MiB cap)"),
-        )?;
+        // Files are rescued on a server at its limit, too.
+        if entry.role == MappingRole::TemporaryRecovery {
+            let (_, limit) = ram_limits(host_memory_mib());
+            require(ram <= limit, &too_little_memory(ram, limit))?;
+        } else {
+            trial.require_ram(ram)?;
+        }
         self.mappings.insert(key, entry);
         Ok(())
     }
@@ -824,11 +848,7 @@ impl AdmissionLedger {
             ),
         )?;
         let ram = self.projected_ram_mib(0, self.default_journal_mib, 1);
-        let limit = self.ram_limit();
-        require(
-            ram <= limit,
-            &format!("host storage memory budget exceeded ({ram} MiB projected > {limit} MiB cap)"),
-        )?;
+        self.require_ram(ram)?;
         self.dedicated_homes.insert(entry.home_id.clone(), entry);
         Ok(())
     }
@@ -1097,8 +1117,12 @@ impl AdmissionLedger {
         for (k, v) in live_rescue {
             combined.mappings.entry(k).or_insert(v);
         }
+        combined.existing = true;
         combined.admit_pool_layout(pool, decision_txid, generation, layout)?;
-        self.admit_pool_layout(pool, decision_txid, generation, layout)
+        self.existing = true;
+        let admitted = self.admit_pool_layout(pool, decision_txid, generation, layout);
+        self.existing = false;
+        admitted
     }
 
     pub fn admit_pool_layout_with_live_rescue(
@@ -1230,6 +1254,7 @@ impl Store {
         let prev_journal = prev.default_journal_mib;
         let mut ledger = AdmissionLedger {
             default_journal_mib: prev_journal,
+            existing: true,
             ..Default::default()
         };
         let mut quarantined_pools = BTreeMap::new();
@@ -1563,7 +1588,7 @@ impl Store {
                                 },
                             );
                             ledger = stage_a_trial;
-                            parity_quarantined_pools.insert(pool, e.to_string());
+                            parity_quarantined_pools.insert(pool, e.1);
                         }
                     }
                 }
@@ -1656,6 +1681,7 @@ impl Store {
         restore_non_session_temporary_obligations(&prev, &quarantined_pools, &mut ledger)?;
         ledger.quarantined_pools = quarantined_pools.clone();
         ledger.parity_quarantined_pools = parity_quarantined_pools.clone();
+        ledger.existing = false;
         self.save_admission_ledger(&ledger)?;
         Ok(LedgerReconstruction {
             ledger,
@@ -2128,11 +2154,11 @@ mod tests {
 
     #[test]
     fn cache_set_admission_is_host_wide_and_collision_safe() {
-        assert_eq!(cache_budget(1, 8192), 300);
-        assert_eq!(cache_budget(2, 8192), 438);
-        assert_eq!(cache_budget(2, 0), 300);
-        assert_eq!(cache_budget(4, 4096), 512);
-        assert_eq!(cache_budget(5, 8192), 714);
+        assert_eq!(ram_limits(0), (300, 300));
+        assert_eq!(ram_limits(1800), (300, 450));
+        assert_eq!(ram_limits(4096), (512, 1024));
+        assert_eq!(ram_limits(65536), (960, 16384));
+        TEST_MEMORY_MIB.set(8192);
         let mut ledger = AdmissionLedger {
             default_journal_mib: 8,
             ..Default::default()
