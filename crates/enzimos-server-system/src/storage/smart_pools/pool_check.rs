@@ -411,6 +411,20 @@ fn summary(problems: &BTreeMap<String, String>) -> Option<String> {
     }))
 }
 
+/// Keeps why an area can't be saved to for the page.
+pub(super) fn set_problem(
+    j: &Journal,
+    pool: &str,
+    layout: &Layout,
+    area: &str,
+    why: &str,
+) -> Result<()> {
+    let mut found = Findings::read(j, pool)?;
+    found.problems.remove(area);
+    note(&mut found.problems, layout, area, Err(invalid(why)));
+    found.save(j, pool)
+}
+
 /// Drops what an earlier check said about an area that has now passed one.
 pub(super) fn passed(j: &Journal, pool: &str, area: &str) -> Result<()> {
     let mut found = Findings::read(j, pool)?;
@@ -832,6 +846,30 @@ fn unmount(s: &Store, pool: &str, area: &str) -> Result<()> {
     super::guard::verified_unmount(&root, area)
 }
 
+/// Btrfs refuses to save to a disk that was read-only when it was mounted. So a
+/// home whose array was opened that way is mounted again before its check, still
+/// for reading only. The device of an SSD cache is never read-only.
+pub(super) fn remount_for_check(
+    s: &mut Store,
+    pool: &str,
+    layout: &Layout,
+    set: &super::records::ParitySet,
+) -> Result<()> {
+    if super::writers::home_has_attached_cache(layout, &set.fs_uuid)
+        || !super::parity::session::opened_readonly(pool, set)?
+    {
+        return Ok(());
+    }
+    unmount(s, pool, &set.fs_uuid)?;
+    super::parity::session::allow_writes(pool, set)?;
+    s.activate(pool, false)?;
+    let root = super::parity::mount_path(pool, &set.home_id);
+    require(
+        super::linux::mounted(&root, &set.fs_uuid, 5)?,
+        "this storage went offline as the check started. Check again",
+    )
+}
+
 /// Compares both sides of a mirror that is closed, and opens it for saving when
 /// they agree and everything can be read.
 fn check_mirror(
@@ -1047,7 +1085,9 @@ fn begin_in_use(mount: &IntentMount, id: &str, home_id: &str) -> Result<Option<B
         .find(|ps| ps.home_id == home_id)
         .ok_or_else(|| invalid("unknown parity set"))?;
     s.check_parity_admitted(id, home_id)?;
-    let ready = super::linux::mounted(&super::parity::mount_path(id, home_id), &set.fs_uuid, 5)?
+    // Damaged files are looked up while nobody saves.
+    let ready = !super::parity::rebuild::has_known_damage(&s.journal, id, set)?
+        && super::linux::mounted(&super::parity::mount_path(id, home_id), &set.fs_uuid, 5)?
         && super::parity::session::begin_in_use(&s.journal, id, set)?;
     Ok(ready.then_some(layout))
 }
@@ -1091,6 +1131,7 @@ pub(super) fn check_parity_set(
             require(c.close_admission()?, "parity writer still executing")?;
             c.retire(&mut s)?;
         }
+        remount_for_check(&mut s, id, &layout, &set)?;
         // Persist unresolved scrub marker BEFORE starting so any crash/interruption
         // retains the fence across restart until a verified clean scrub completes.
         // The Store lock ends here, before the long md check and btrfs scrub.
@@ -1155,8 +1196,24 @@ pub(super) fn check_parity_set(
         match super::parity::check_source(id, &set, cache)
             .and_then(|()| super::linux::scrub_status(&dir, true))
         {
-            Ok(status) if super::linux::clean_scrub(&status) => {}
-            Ok(_) => damage_reason = Some("parity set btrfs scrub found errors".into()),
+            Ok(status) if super::linux::clean_scrub(&status) => {
+                if let Err(e) = super::parity::rebuild::forget_damage(&journal, id, &set) {
+                    incomplete_reason = Some(e.to_string());
+                }
+            }
+            Ok(_) if generation.is_none() => {
+                super::parity::session::fence_for_check(&journal, id, &set)?;
+                return check_parity_set(mount, id, home_id, digest);
+            }
+            Ok(status) => {
+                match super::parity::rebuild::name_damage(&journal, id, &layout, &set, &status) {
+                    Ok(why) => damage_reason = why,
+                    Err(e) if super::writers::cohort::ended_by_stop() => {
+                        incomplete_reason = Some(e.to_string());
+                    }
+                    Err(e) => damage_reason = Some(e.1),
+                }
+            }
             // Only a scrub that reached its end can prove damage.
             Err(e) => incomplete_reason = Some(e.to_string()),
         }
@@ -1214,6 +1271,8 @@ pub(super) fn check_parity_set(
         if let Err(e) = st.advance_live(&cur_tip) {
             tracing::warn!(pool = id, %e, "open folders not moved to the new revision");
         }
+        drop(st);
+        set_problem(&journal, id, &layout, &set.fs_uuid, &reason)?;
         return Err(invalid(format!(
             "parity set damage detected ({reason}); set frozen read-only"
         )));

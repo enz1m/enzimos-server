@@ -276,6 +276,18 @@ pub(in super::super) fn settle(area: &str, counts: ErrorCounts) -> Result<()> {
     Ok(())
 }
 
+/// The filesystems of each pool with damaged files that the owner knows about.
+static EXPECTED: LazyLock<Mutex<HashMap<String, Vec<[u8; 16]>>>> = LazyLock::new(Default::default);
+
+/// Reading a file that is known to be damaged counts an error each time. In
+/// these filesystems of the pool such errors don't stop anyone from saving.
+pub(in super::super) fn expect<'a>(pool: &str, areas: impl Iterator<Item = &'a str>) -> Result<()> {
+    let ids = areas.map(journal::uuid_bytes).collect::<Result<_>>()?;
+    let mut all = EXPECTED.lock().map_err(unavailable)?;
+    all.insert(pool.to_owned(), ids);
+    Ok(())
+}
+
 /// The path of a device, or nothing when it was missing as the filesystem was
 /// mounted. One that fails later keeps its path.
 #[allow(
@@ -383,13 +395,30 @@ pub(in super::super) fn disks_of(root: &str) -> Result<u64> {
 pub(in super::super) fn new_errors(dir: &File) -> Result<bool> {
     let info = fs_info(dir)?;
     let counts = error_counts(dir, &info)?;
+    let expected = EXPECTED.lock().map_err(unavailable)?;
+    let expected = expected.values().flatten().any(|id| *id == info.fsid);
     let settled = SETTLED.lock().map_err(unavailable)?;
     let settled = settled.get(&info.fsid);
-    let without_reads = |n: &[u64; 5]| [n[0], n[2], n[3], n[4]];
     Ok(counts.iter().any(|(devid, n)| {
         let known = settled.and_then(|s| s.get(devid)).unwrap_or(&[0; 5]);
-        without_reads(known) != without_reads(n)
+        counted(known, expected) != counted(n, expected)
     }))
+}
+
+/// The errors that matter: failed writes and flushes, damaged blocks unless
+/// they are expected, and blocks of the wrong age.
+fn counted(n: &[u64; 5], damage_expected: bool) -> [u64; 4] {
+    [n[0], n[2], if damage_expected { 0 } else { n[3] }, n[4]]
+}
+
+#[test]
+fn known_damage_hides_no_other_error() {
+    let differs = |now, expected| counted(&[0; 5], expected) != counted(&now, expected);
+    assert!(!differs([0, 0, 0, 7, 0], true));
+    assert!(differs([0, 0, 0, 7, 0], false));
+    for other in [[1, 0, 0, 7, 0], [0, 0, 1, 7, 0], [0, 0, 0, 7, 1]] {
+        assert!(differs(other, true));
+    }
 }
 
 /// The mounted filesystem accepts writes and none of the devices it was mounted

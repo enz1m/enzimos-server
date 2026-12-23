@@ -861,6 +861,18 @@ pub(in super::super) fn allow_writes(pool: &str, set: &ParitySet) -> Result<()> 
     Ok(())
 }
 
+pub(in super::super) fn opened_readonly(pool: &str, set: &ParitySet) -> Result<bool> {
+    for md in span::all_tier_md_paths(pool, set) {
+        let open = std::path::Path::new(&md)
+            .try_exists()
+            .map_err(unavailable)?;
+        if open && reshape::sys(&md, "array_state")? == "readonly" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn stop_check(pool: &str, set: &ParitySet) -> Result<()> {
     for md in span::all_tier_md_paths(pool, set) {
         if reshape::sys(&md, "sync_action")? != "idle" {

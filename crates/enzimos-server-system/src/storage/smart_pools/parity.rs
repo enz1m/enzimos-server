@@ -1102,6 +1102,7 @@ fn verify_running_md_geometry(
     Ok(())
 }
 
+mod damaged;
 pub(super) mod rebuild;
 pub(super) mod reshape;
 pub(super) mod session;

@@ -339,7 +339,16 @@ export type Pool = {
   };
   /** Folders with files that the last check could not read. */
   damagedFolders?: string[];
-  findings?: { damaged: number; unchecked: number; unlisted: number; unsaved: boolean };
+  findings?: {
+    damaged: number;
+    unchecked: number;
+    unlisted: number;
+    unsaved: boolean;
+    /** The folder can be saved to next to its damaged files, but not during a check. */
+    savable?: boolean;
+    /** A check found damaged data that no file uses. */
+    unused?: boolean;
+  };
   recordState: string;
   /** Set while an encrypted pool is locked. */
   name?: string;

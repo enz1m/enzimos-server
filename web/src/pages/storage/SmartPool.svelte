@@ -297,8 +297,10 @@
     layoutSubmitting = true;
     poolNotice = "";
     try {
-      await runReviewedOp("smart-parity-set-scrub", { pool: pool.pool, homeId }, undefined, Infinity);
-      poolNotice = t("smart-parity-check-done");
+      const res = (await runReviewedOp("smart-parity-set-scrub", { pool: pool.pool, homeId }, undefined, Infinity)) as
+        | { scrubClean?: boolean }
+        | undefined;
+      poolNotice = t(res?.scrubClean === false ? "smart-parity-check-done-damaged" : "smart-parity-check-done");
     } catch (e) {
       poolNotice = e instanceof Error ? e.message : String(e);
     } finally {
@@ -1146,6 +1148,12 @@
         {/if}
       </div>
     {/if}
+    {#if pool.findings?.unused && !pool.findings.damaged && !pool.rebuild}
+      <div class="callout">
+        <Icon name="info" size={16} />
+        <div class="callout-body"><span>{t("smart-findings-unused")}</span></div>
+      </div>
+    {/if}
     {#if pool.findings && namedFiles}
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
@@ -1155,6 +1163,7 @@
             damaged: pool.findings.damaged + pool.findings.unlisted,
             unchecked: pool.findings.unchecked,
           })}</span>
+          {#if pool.findings.savable}<span>{t("smart-findings-savable")}</span>{/if}
           {#if pool.keepDisks}<span>{t("smart-keep-disks", { disks: pool.keepDisks.join(", ") })}</span>{/if}
         </div>
         <Button size="md" onclick={showFindings}>{t("smart-findings-show")}</Button>
@@ -1638,6 +1647,7 @@
 </Dialog>
 <Dialog bind:open={forgetOpen} title={t("smart-findings-forget-title")}>
   <p>{t("smart-findings-forget-body")}</p>
+  {#if forget === "forget-findings" && pool.findings?.savable}<p>{t("smart-findings-forget-savable")}</p>{/if}
   {#snippet actions()}
     <Button autofocus onclick={() => (forgetOpen = false)}>{t("cancel")}</Button>
     <Button

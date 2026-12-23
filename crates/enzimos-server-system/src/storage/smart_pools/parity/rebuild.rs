@@ -2,7 +2,7 @@
 //! are the only source: the new slice always starts empty and is added as a new
 //! member, so md can never trust old blocks on it.
 use super::super::journal::{IntentMount, Journal};
-use super::super::records::TierKind;
+use super::super::records::{Snapshot, TierKind};
 use super::super::writers::stripes::Stripes;
 use super::super::{Layout, RecordDisk, Store, guard, policy::DiskScope};
 use super::*;
@@ -130,9 +130,17 @@ pub(in super::super) struct Findings {
     /// The owner removed a list of damaged files. Those disks still count.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     removed: bool,
+    /// The file system in which a full check tied all damage to these files, or
+    /// to space that no file uses any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tied: Option<String>,
 }
 
 impl Findings {
+    /// The file system where reading these files explains damaged blocks.
+    fn explains(&self) -> Option<&str> {
+        self.tied.as_deref().filter(|_| !self.damaged.is_empty())
+    }
     /// Whether another disk may hold a good copy of one of these files.
     fn names_damage(&self) -> bool {
         self.removed || !self.damaged.is_empty() || self.unlisted > 0
@@ -165,6 +173,128 @@ fn all_findings(j: &Journal, pool: &str) -> Result<BTreeMap<String, Findings>> {
     }
 }
 
+fn save_findings(j: &Journal, pool: &str, all: &BTreeMap<String, Findings>) -> Result<()> {
+    j.replace(&findings_path(pool), all)?;
+    expect_damage(j, pool)
+}
+
+/// Tells the writers in which homes damaged blocks belong to files the owner
+/// knows about.
+pub(in super::super) fn expect_damage(j: &Journal, pool: &str) -> Result<()> {
+    let all = all_findings(j, pool)?;
+    super::super::writers::recent::expect(pool, all.values().filter_map(Findings::explains))
+}
+
+/// Whether a check of this set finds damage that is already accounted for. It
+/// counts errors, which would close the set if people saved meanwhile.
+pub(in super::super) fn has_known_damage(j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
+    let all = all_findings(j, pool)?;
+    Ok(all.get(&set.home_id).is_some_and(|f| f.tied.is_some()))
+}
+
+/// Whether the owner knows about damaged files in this set.
+pub(in super::super) fn has_named_damage(j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
+    let all = all_findings(j, pool)?;
+    Ok(all
+        .get(&set.home_id)
+        .is_some_and(|f| f.explains().is_some()))
+}
+
+/// Names the files that a check found damaged. Fails when the check could not
+/// finish, and returns why the damage can't be tied to files.
+pub(in super::super) fn name_damage(
+    j: &Journal,
+    pool: &str,
+    layout: &Layout,
+    set: &ParitySet,
+    scrub: &str,
+) -> Result<Option<String>> {
+    let dir = mount_path(pool, &set.home_id);
+    let bad = match damaged::find(&dir, scrub)? {
+        damaged::Damage::Files(files) => files,
+        damaged::Damage::Untied(why) => return Ok(Some(why)),
+    };
+    let mut found = Damage {
+        root: format!("{dir}/"),
+        layout,
+        read: false,
+        unchecked: false,
+        broken: false,
+        list: Findings::default(),
+        room: [MAX_LIST / 2; 2],
+        bad: Some(bad),
+        met: BTreeSet::new(),
+        striped: false,
+        wanted: 0,
+        blocks: BTreeSet::new(),
+    };
+    found.walk(Path::new(&dir), 0)?;
+    if !found.accounted() {
+        return Ok(Some("not all damaged files could be named".into()));
+    }
+    if found.list.damaged.is_empty() {
+        clear_damage(j, pool, set, Some(set.fs_uuid.clone()))?;
+        return Ok(None);
+    }
+    let mut all = all_findings(j, pool)?;
+    let known = all.entry(set.home_id.clone()).or_default();
+    known.damaged = found.list.damaged;
+    known.unlisted = found.list.unlisted;
+    known.tied = Some(set.fs_uuid.clone());
+    known.without.extend(gone(layout, set));
+    save_findings(j, pool, &all)?;
+    super::super::damage::settle_checksums(j, pool, &set.fs_uuid, &dir)?;
+    Ok(None)
+}
+
+/// A clean check has read every file that was damaged.
+pub(in super::super) fn forget_damage(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    let known = all_findings(j, pool)?;
+    let known = known.get(&set.home_id);
+    if known.is_none_or(|f| f.damaged.is_empty() && f.tied.is_none()) {
+        return Ok(());
+    }
+    clear_damage(j, pool, set, None)
+}
+
+/// No file is damaged any more. `unused` is set when damaged blocks are left
+/// that no file uses. The disks that may hold better copies stay known.
+fn clear_damage(j: &Journal, pool: &str, set: &ParitySet, unused: Option<String>) -> Result<()> {
+    let mut all = all_findings(j, pool)?;
+    let f = all.entry(set.home_id.clone()).or_default();
+    f.removed |= !f.damaged.is_empty() && !f.without.is_empty();
+    f.damaged.clear();
+    f.tied = unused;
+    if f.unchecked.is_empty() {
+        f.unlisted = 0;
+        if f.tied.is_none() && !f.removed && !f.unsaved {
+            all.remove(&set.home_id);
+        }
+    }
+    let dir = mount_path(pool, &set.home_id);
+    super::super::damage::settle_checksums(j, pool, &set.fs_uuid, &dir)?;
+    save_findings(j, pool, &all)
+}
+
+/// What the page says about the findings.
+pub(in super::super) fn page(j: &Journal, pool: &str) -> Result<Option<Value>> {
+    use super::super::writers::cohort::Cohort;
+    let all = all_findings(j, pool)?;
+    let open = |area: &str| Cohort::lookup_home(pool, area).is_some_and(|c| c.admitting());
+    let unused = all
+        .values()
+        .any(|f| f.damaged.is_empty() && f.tied.as_deref().is_some_and(open));
+    let Some(sum) = findings(j, pool)?.or_else(|| unused.then(Findings::default)) else {
+        return Ok(None);
+    };
+    let mut damaged = all.values().filter(|f| !f.damaged.is_empty()).peekable();
+    let mut value = sum.summary();
+    value["savable"] =
+        (damaged.peek().is_some() && damaged.all(|f| f.explains().is_some_and(open))).into();
+    value["unused"] = unused.into();
+    Ok(Some(value))
+}
+
 /// Everything repairs of this pool found, as one list.
 pub(in super::super) fn findings(j: &Journal, pool: &str) -> Result<Option<Findings>> {
     let all = all_findings(j, pool)?;
@@ -190,7 +320,7 @@ pub(in super::super) fn note_unsaved(
         return Ok(());
     }
     all.entry(home.to_owned()).or_default().unsaved = unsaved;
-    j.replace(&findings_path(pool), &all)
+    save_findings(j, pool, &all)
 }
 
 /// Whether the newest saves are missing in one of these areas.
@@ -242,6 +372,13 @@ fn gone(l: &Layout, set: &ParitySet) -> Vec<String> {
 
 pub(in super::super) fn forget_findings(j: &Journal, pool: &str) -> Result<()> {
     let mut all = all_findings(j, pool)?;
+    for (home, area) in all.iter().filter_map(|(h, f)| Some((h, f.explains()?))) {
+        // These files raised the counts. From here on every new error counts.
+        let dir = mount_path(pool, home);
+        if let Err(e) = super::super::damage::settle_checksums(j, pool, area, &dir) {
+            tracing::warn!(pool, home, %e, "errors of damaged files not settled");
+        }
+    }
     all.retain(|_, f| f.names_damage() && !f.without.is_empty());
     for f in all.values_mut() {
         *f = Findings {
@@ -250,7 +387,7 @@ pub(in super::super) fn forget_findings(j: &Journal, pool: &str) -> Result<()> {
             ..Findings::default()
         };
     }
-    j.replace(&findings_path(pool), &all)
+    save_findings(j, pool, &all)
 }
 
 pub(in super::super) fn pending(j: &Journal, pool: &str) -> Result<Option<Job>> {
@@ -740,7 +877,9 @@ impl Repair<'_> {
         }
         let forced = forced(&self.journal, self.pool, &set.home_id)?;
         if forced && !self.home(job)?.checked {
-            let (found, broken) = self.inspect(layout, set, true)?;
+            let (mut found, broken) = self.inspect(layout, set, true)?;
+            // Only the check at the end can tell with all disks.
+            found.tied = None;
             let home = self.home(job)?;
             home.checked = true;
             home.broken = broken;
@@ -1098,7 +1237,23 @@ impl Repair<'_> {
     fn inspect(&self, layout: &Layout, set: &ParitySet, forced: bool) -> Result<(Findings, bool)> {
         let dir = mount_path(self.pool, &set.home_id);
         let unsaved = self.mount(set, &dir)?;
-        let clean = scrub(&dir, true)?;
+        let status = super::super::linux::scrub_status(&dir, true)?;
+        let clean = readable(&status);
+        let bad = if clean {
+            None
+        } else {
+            match damaged::find(&dir, &status) {
+                Ok(damaged::Damage::Files(files)) => Some(files),
+                Ok(damaged::Damage::Untied(why)) => {
+                    tracing::warn!(pool = self.pool, why, "damage not tied to files");
+                    None
+                }
+                Err(e) => {
+                    tracing::warn!(pool = self.pool, %e, "damaged files looked for by reading only");
+                    None
+                }
+            }
+        };
         let mut found = Damage {
             root: format!("{dir}/"),
             layout,
@@ -1109,15 +1264,29 @@ impl Repair<'_> {
                 unsaved,
                 ..Default::default()
             },
-            room: MAX_LIST,
+            room: [MAX_LIST / 2; 2],
+            bad,
+            met: BTreeSet::new(),
             striped: false,
             wanted: 0,
             blocks: BTreeSet::new(),
         };
         if !clean || forced {
-            found.walk(Path::new(&dir))?;
+            found.walk(Path::new(&dir), 0)?;
         }
-        if !clean && found.list.damaged.is_empty() && found.list.unlisted == 0 {
+        if found.accounted() {
+            found.list.tied = Some(set.fs_uuid.clone());
+            // New damage can also have hit files that have no checksums.
+            let known = all_findings(&self.journal, self.pool)?
+                .get(&set.home_id)
+                .is_some_and(|f| f.tied.is_some() || !f.damaged.is_empty());
+            if found.list.damaged.is_empty() && known && !forced {
+                found.list = Findings {
+                    tied: found.list.tied,
+                    ..Default::default()
+                };
+            }
+        } else if !clean && found.list.damaged.is_empty() && found.list.unlisted == 0 {
             // Damage without a readable name: nothing the owner could restore.
             found.broken = true;
             found.list.damaged.push("storage records".into());
@@ -1230,7 +1399,7 @@ impl Repair<'_> {
         let known = all_findings(&self.journal, self.pool)?
             .remove(&set.home_id)
             .unwrap_or_default();
-        let unchecked = if wrong || !found.damaged.is_empty() {
+        let unchecked = if wrong || !found.damaged.is_empty() || !found.unchecked.is_empty() {
             found.unchecked.clone()
         } else {
             known.unchecked
@@ -1244,6 +1413,24 @@ impl Repair<'_> {
             self.keep_findings(job, layout, set, Findings { unchecked, ..found })?;
             job.save(&self.journal, self.pool)?;
             return Ok(false);
+        }
+        let dir = mount_path(self.pool, &set.home_id);
+        if found.damaged.is_empty() {
+            match found.tied {
+                Some(area) => clear_damage(&self.journal, self.pool, set, Some(area))?,
+                None => forget_damage(&self.journal, self.pool, set)?,
+            }
+        } else {
+            let tied = found.tied.is_some();
+            self.keep_findings(job, layout, set, Findings { unchecked, ..found })?;
+            if tied {
+                super::super::damage::settle_checksums(
+                    &self.journal,
+                    self.pool,
+                    &set.fs_uuid,
+                    &dir,
+                )?;
+            }
         }
         if wrong {
             // The files are what the owner saw. Derive the parity from them,
@@ -1262,7 +1449,7 @@ impl Repair<'_> {
             restore(self.pool, set)
         })?;
         // Rewrites single bad copies of records that have a second one.
-        scrub(&mount_path(self.pool, &set.home_id), false)?;
+        scrub(&dir, false)?;
         Ok(true)
     }
 
@@ -1281,15 +1468,17 @@ impl Repair<'_> {
             found.without.extend(before.without);
         }
         all.insert(set.home_id.clone(), found);
-        self.journal.replace(&findings_path(self.pool), &all)
+        save_findings(&self.journal, self.pool, &all)
     }
 }
 
 /// Reads everything, and returns whether every block has a good copy.
 fn scrub(dir: &str, readonly: bool) -> Result<bool> {
-    let text = super::super::linux::scrub_status(dir, readonly)?;
-    Ok(super::super::linux::clean_scrub(&text)
-        || super::super::linux::every_block_has_a_copy(&text))
+    Ok(readable(&super::super::linux::scrub_status(dir, readonly)?))
+}
+
+fn readable(status: &str) -> bool {
+    super::super::linux::clean_scrub(status) || super::super::linux::every_block_has_a_copy(status)
 }
 
 struct Damage<'a> {
@@ -1301,7 +1490,13 @@ struct Damage<'a> {
     unchecked: bool,
     broken: bool,
     list: Findings,
-    room: usize,
+    /// What is left for unchecked and for damaged names. Neither may crowd out
+    /// the other.
+    room: [usize; 2],
+    /// The files that own damaged blocks, if a check could tell, and those of
+    /// them that have a name.
+    bad: Option<BTreeSet<damaged::File>>,
+    met: BTreeSet<damaged::File>,
     /// Its files lie across several disks.
     striped: bool,
     /// How many damaged blocks to look for, and those that were found.
@@ -1311,29 +1506,43 @@ struct Damage<'a> {
 }
 
 impl Damage<'_> {
+    /// Whether every damaged block belongs to files on the list, or to none.
+    fn accounted(&self) -> bool {
+        !self.broken && self.bad.as_ref().is_some_and(|bad| *bad == self.met)
+    }
     fn add(&mut self, path: &Path, damaged: bool) {
         let path = path.to_string_lossy();
         let path = path.strip_prefix(&self.root).unwrap_or(&path);
         let (top, rest) = path.split_once('/').unwrap_or((path, ""));
-        let folder = self
-            .layout
-            .folders
-            .iter()
-            .find(|f| top == format!("f{}", f.id))
-            .map_or(top, |f| f.name.as_str());
+        let folder = self.layout.folders.iter().find_map(|f| {
+            if top == format!("f{}", f.id) {
+                return Some(f.name.clone());
+            }
+            let old = |s: &&Snapshot| top == format!(".history-{}", s.id);
+            let at = f.snapshots.iter().find(old)?.created;
+            let at = jiff::Timestamp::from_second(at).ok()?;
+            let at = at.to_zoned(jiff::tz::TimeZone::system());
+            Some(format!("{} ({})", f.name, at.strftime("%Y-%m-%d %H:%M")))
+        });
+        let folder = folder.as_deref().unwrap_or(top);
         let name = format!("{folder}/{rest}");
-        let Some(room) = self.room.checked_sub(name.len() + 3) else {
+        let room = &mut self.room[usize::from(damaged)];
+        let Some(left) = room.checked_sub(name.len() + 3) else {
             self.list.unlisted += 1;
             return;
         };
-        self.room = room;
+        *room = left;
         if damaged {
             self.list.damaged.push(name);
         } else {
             self.list.unchecked.push(name);
         }
     }
-    fn walk(&mut self, dir: &Path) -> Result<()> {
+    /// `subvolume` is the one that the parent folder is in.
+    fn walk(&mut self, dir: &Path, mut subvolume: u64) -> Result<()> {
+        if self.bad.is_some() && std::fs::metadata(dir).is_ok_and(|m| m.ino() == 256) {
+            subvolume = damaged::subvolume(dir)?;
+        }
         let Ok(entries) = std::fs::read_dir(dir) else {
             self.broken = true;
             self.add(dir, true);
@@ -1351,15 +1560,21 @@ impl Damage<'_> {
                     self.broken = true;
                     self.add(&path, true);
                 }
-                Ok(m) if m.is_dir() => self.walk(&path)?,
+                Ok(m) if m.is_dir() => self.walk(&path, subvolume)?,
                 Ok(m) if m.is_file() => {
+                    let file = (subvolume, m.ino());
+                    let known = self.bad.as_ref().is_some_and(|b| b.contains(&file));
+                    if known {
+                        self.met.insert(file);
+                    }
                     let left = self.wanted.saturating_sub(self.blocks.len() as u64);
-                    let bad = match self.read {
+                    let unread = match self.read && !known {
                         true => unreadable(&path, self.striped, left.max(1)),
                         false => vec![],
                     };
-                    if !bad.is_empty() {
-                        self.blocks.extend(bad.into_iter().map(|at| (m.ino(), at)));
+                    if known || !unread.is_empty() {
+                        self.blocks
+                            .extend(unread.into_iter().map(|at| (m.ino(), at)));
                         self.add(&path, true);
                     } else if self.unchecked && m.len() > 0 && !has_checksums(&path) {
                         self.add(&path, false);
@@ -1394,12 +1609,14 @@ pub(in super::super) fn unreadable_files(
         unchecked: false,
         broken: false,
         list: Findings::default(),
-        room: 1 << 16,
+        room: [1 << 16; 2],
+        bad: None,
+        met: BTreeSet::new(),
         striped: area.is_some_and(|a| a.preset == SmartPreset::Fast && a.legs.len() > 1),
         wanted: uncorrectable.div_ceil(copies.max(1) as u64),
         blocks: BTreeSet::new(),
     };
-    if damage.walk(Path::new(root)).is_err() {
+    if damage.walk(Path::new(root), 0).is_err() {
         return Default::default();
     }
     let mut names = damage.list.damaged;
@@ -1427,12 +1644,14 @@ pub(in super::super) fn unchecked_files(root: &str, layout: &Layout) -> Result<V
         unchecked: true,
         broken: false,
         list: Findings::default(),
-        room: 1 << 12,
+        room: [1 << 12; 2],
+        bad: None,
+        met: BTreeSet::new(),
         striped: false,
         wanted: 0,
         blocks: BTreeSet::new(),
     };
-    damage.walk(Path::new(root))?;
+    damage.walk(Path::new(root), 0)?;
     let list = damage.list;
     let mut names = list.unchecked;
     if list.unlisted > 0 {

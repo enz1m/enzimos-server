@@ -5029,8 +5029,13 @@ impl Operation {
                 drop(priority);
                 let mismatch_cnt =
                     super::pool_check::check_parity_set(&self.mount, id, home_id, &digest)?;
+                let journal = super::journal::Journal::pin(self.mount.clone(), false)?;
+                let damaged = match layout.parity_sets.iter().find(|p| p.home_id == home_id) {
+                    Some(set) => super::parity::rebuild::has_named_damage(&journal, id, set)?,
+                    None => false,
+                };
                 return Ok(
-                    json!({"pool": id, "homeId": home_id, "mismatchCnt": mismatch_cnt, "scrubClean": true}),
+                    json!({"pool": id, "homeId": home_id, "mismatchCnt": mismatch_cnt, "scrubClean": !damaged}),
                 );
             }
             "smart-pool-calibrate-disks" => {
@@ -5222,6 +5227,7 @@ impl Operation {
                     .cache_attachments
                     .iter()
                     .find(|ca| ca.home_id == home_id);
+                super::pool_check::remount_for_check(&mut s, id, &layout, &set)?;
                 let journal = super::journal::Journal::pin(self.mount.clone(), false)?;
                 let generation = super::parity::session::begin(&journal, id, &set)?;
                 let wait_dur = std::time::Duration::from_secs(20);
@@ -5277,27 +5283,26 @@ impl Operation {
                     }
                 }
                 if damage_reason.is_none() && incomplete_reason.is_none() {
-                    if let Err(e) = super::parity::check_source(id, &set, cache).and_then(|()| {
-                        super::linux::command("btrfs", &["scrub", "start", "-B", "-r", &dir])
-                            .map(|_| ())
-                    }) {
-                        damage_reason = Some(format!("btrfs scrub failed: {e}"));
-                    } else {
-                        match super::linux::command("btrfs", &["scrub", "status", &dir]) {
-                            Ok(status) => {
-                                if !super::linux::clean_scrub(&status) {
-                                    damage_reason =
-                                        Some("guided rebuild btrfs scrub found errors".into());
-                                }
-                            }
-                            Err(e) => {
-                                damage_reason = Some(format!("btrfs scrub status unreadable: {e}"));
+                    use super::parity::rebuild;
+                    match super::parity::check_source(id, &set, cache)
+                        .and_then(|()| super::linux::scrub_status(&dir, true))
+                    {
+                        Ok(status) if super::linux::clean_scrub(&status) => {
+                            if let Err(e) = rebuild::forget_damage(&journal, id, &set) {
+                                incomplete_reason = Some(e.to_string());
                             }
                         }
+                        Ok(status) => {
+                            damage_reason =
+                                rebuild::name_damage(&journal, id, &layout, &set, &status)
+                                    .unwrap_or_else(|e| Some(e.1));
+                        }
+                        Err(e) => damage_reason = Some(format!("btrfs scrub failed: {e}")),
                     }
                 }
                 if let Some(reason) = damage_reason {
                     super::parity::session::fence(&journal, id, &set)?;
+                    super::pool_check::set_problem(&journal, id, &layout, &set.fs_uuid, &reason)?;
                     return Err(invalid(format!(
                         "guided verification detected damage ({reason}); parity set remains frozen read-only"
                     )));
@@ -7806,8 +7811,8 @@ impl Query for Status {
                     value["damagedFolders"] = json!(super::pool_check::damaged_folders(
                         &s.journal, &id, &layout
                     )?);
-                    if let Some(found) = super::parity::rebuild::findings(&s.journal, &id)? {
-                        value["findings"] = found.summary();
+                    if let Some(found) = super::parity::rebuild::page(&s.journal, &id)? {
+                        value["findings"] = found;
                     }
                     let keep: Vec<_> =
                         super::parity::rebuild::worth_keeping(&s.journal, &id, &layout)?

@@ -241,7 +241,7 @@ pub(super) fn load(j: &Journal, pool: &str) -> Result<()> {
     for (area, counts) in settled(j, pool)? {
         settle(&area, counts)?;
     }
-    Ok(())
+    super::parity::rebuild::expect_damage(j, pool)
 }
 
 /// Accepts the errors counted so far, because everything was read correctly
@@ -256,6 +256,16 @@ pub(super) fn accept(j: &Journal, pool: &str, area: &str, counts: ErrorCounts) -
         j.replace(&format!("pools/{pool}/settled-errors"), &all)?;
     }
     settle(area, counts)
+}
+
+/// Accepts only the damaged blocks counted so far, because the files they belong
+/// to are known.
+pub(super) fn settle_checksums(j: &Journal, pool: &str, area: &str, root: &str) -> Result<()> {
+    let mut known = settled(j, pool)?.remove(area).unwrap_or_default();
+    for (devid, now) in errors_of(root)? {
+        known.entry(devid).or_default()[3] = now[3];
+    }
+    accept(j, pool, area, known)
 }
 
 /// Forgets the accepted errors after the disks were set back to zero.

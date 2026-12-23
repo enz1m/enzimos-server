@@ -463,12 +463,12 @@ fn ram_limits(mem_mib: u64) -> (u64, u64) {
 thread_local!(static TEST_MEMORY_MIB: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
 
 #[cfg(test)]
-fn host_memory_mib() -> u64 {
+pub(super) fn host_memory_mib() -> u64 {
     TEST_MEMORY_MIB.get()
 }
 
 #[cfg(not(test))]
-fn host_memory_mib() -> u64 {
+pub(super) fn host_memory_mib() -> u64 {
     let field = |line: &str| {
         let kib = line.strip_prefix("MemTotal:")?.split_whitespace().next()?;
         kib.parse::<u64>().ok()
