@@ -108,7 +108,9 @@ packaging/iso/sign boot STAGE_DIR SHIM_DIR SB_KEY SB_CERT
 packaging/iso/build assemble STAGE_DIR OUTPUT_DIR              # the UEFI-only ISO
 ```
 
-- `PACKAGE_DIR` holds the packages from `arch/build` and the ZFS packages
+- `PACKAGE_DIR` holds the packages from `arch/build`, `enzimos-sandboxes` and
+  `enzimos-firecracker` from
+  [their repository](https://github.com/enz1m/enzimos-sandboxes), and the ZFS packages
   built for the current `linux`. The repository step checks Arch's own
   signatures and refuses a ZFS module built for another kernel.
 - `sign repo` signs the ZFS kernel modules with the Secure Boot key (a kernel

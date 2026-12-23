@@ -11,7 +11,7 @@ set -euo pipefail
 
 # What the installer puts on the boot disk.
 target=(base linux linux-firmware intel-ucode amd-ucode mkinitcpio networkmanager firewalld
-        openssh smartmontools nvme-cli dosfstools btrfs-progs sudo enzimos-server enzimos-zfs enzimos-driver-zfs)
+        openssh smartmontools nvme-cli dosfstools btrfs-progs sudo enzimos-server enzimos-sandboxes enzimos-zfs enzimos-driver-zfs)
 
 stage_repo() {
     pacman -Syu --noconfirm --needed pacman-contrib >/dev/null
