@@ -250,9 +250,32 @@ impl Store {
             )?;
             pools.home_version(&base.pool, area)
         };
+        let kept = self.kept_epochs(&base.pool)?;
         let revision = self.open_writer_epoch(base, area)?;
+        let cohort = self.admit_writers(base, &revision, area, before);
+        // Nobody could save yet, so without a loss the home needs no check.
+        if cohort.is_err()
+            && revision == *base
+            && POOLS
+                .lock()
+                .is_ok_and(|pools| pools.unchanged_home(&base.pool, area, before))
+            && let Err(e) = self.restore_epochs(&base.pool, &kept)
+        {
+            tracing::warn!(pool = %base.pool, %area, %e, "failed opening not taken back");
+        }
+        cohort
+    }
+
+    fn admit_writers(
+        &self,
+        base: &Revision,
+        revision: &Revision,
+        area: &str,
+        before: (u64, u64),
+    ) -> Result<Arc<Cohort>> {
+        super::super::failpoint("admit-writers")?;
         let layout = self.verified_layout(&base.pool)?;
-        super::super::jobs::verify_layout(&revision, &layout)?;
+        super::super::jobs::verify_layout(revision, &layout)?;
         let epoch = layout
             .writer_epoch_for(area)
             .ok_or_else(|| invalid("missing writer epoch"))?
@@ -286,7 +309,7 @@ impl Store {
             )?;
             // Advance sibling cohorts' heads & live SMB bindings to the new pool revision before publishing this cohort.
             if pools.active.keys().any(|(p, _)| p == &base.pool) {
-                super::super::readiness::advance_writers(base, &revision, &layout)?;
+                super::super::readiness::advance_writers(base, revision, &layout)?;
             }
             for ((p, _), sibling) in &pools.active {
                 if p == &base.pool

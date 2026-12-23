@@ -582,21 +582,28 @@ impl Store {
         Ok(())
     }
 
+    fn kept_epochs(&self, pool: &str) -> Result<BTreeMap<String, String>> {
+        let path = opened_path(pool);
+        if !self.journal.exists(&path)? {
+            return Ok(BTreeMap::new());
+        }
+        self.journal.single(&path)
+    }
+
+    fn restore_epochs(&self, pool: &str, kept: &BTreeMap<String, String>) -> Result<()> {
+        self.journal.replace(&opened_path(pool), kept)
+    }
+
     pub(super) fn local(
         &self,
         pool: &str,
         missing: BTreeSet<String>,
     ) -> Result<super::records::Local> {
-        let path = opened_path(pool);
         Ok(super::records::Local {
             missing,
             damaged: super::damage::recorded(&self.journal, pool)?,
             outdated: BTreeSet::new(),
-            opened: if self.journal.exists(&path)? {
-                self.journal.single(&path)?
-            } else {
-                BTreeMap::new()
-            },
+            opened: self.kept_epochs(pool)?,
             verified: verified_epochs()?.clone(),
         })
     }

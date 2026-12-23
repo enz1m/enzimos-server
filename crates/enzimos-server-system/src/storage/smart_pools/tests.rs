@@ -124,6 +124,45 @@ fn a_disk_that_is_back_is_not_trusted_over_one_that_is_still_away() {
 }
 
 #[test]
+fn every_home_opened_while_a_disk_is_missing_keeps_its_own_epoch() {
+    let (dir, mut s, p, mut l, d, _) = setup();
+    let mut second = l.areas[0].clone();
+    second.fs_uuid = "20000000-0000-0000-0000-000000000002".into();
+    for (i, device) in second.devices.values_mut().enumerate() {
+        device.uuid = format!("40000000-0000-0000-0000-{i:012x}");
+    }
+    l.areas.push(second);
+    let base = create(&mut s, &p, &l, &d).unwrap();
+    let missing = BTreeSet::from(["a disk that no folder uses".to_owned()]);
+    let homes: Vec<_> = l.homes().map(str::to_owned).collect();
+    let mut epochs = vec![];
+    for home in &homes {
+        l.complete(s.local(&p, missing.clone()).unwrap());
+        let epoch = nonce().unwrap();
+        let head = s
+            .persist_epoch_update(&base, &l, |next| {
+                next.set_writer_home(home.clone(), epoch.clone())
+            })
+            .unwrap();
+        // The homes that are already open go on under the same revision.
+        readiness::advance_writers(&base, &head, &l).unwrap();
+        epochs.push(epoch);
+    }
+    // The next start finds both open, so it verifies them before anyone saves.
+    drop(s);
+    let s = Store::fixture(dir.path(), false).unwrap();
+    l.complete(s.local(&p, BTreeSet::new()).unwrap());
+    for (home, epoch) in homes.iter().zip(&epochs) {
+        assert_eq!(l.writer_epoch_for(home), Some(epoch.as_str()));
+    }
+    let other = Revision {
+        generation: base.generation + 1,
+        ..base.clone()
+    };
+    assert!(readiness::advance_writers(&base, &other, &l).is_err());
+}
+
+#[test]
 fn a_retired_disk_is_released_once_no_folder_uses_it() {
     let (_dir, _, _, mut layout, _, _) = setup();
     let gone = layout.members.pop().unwrap();

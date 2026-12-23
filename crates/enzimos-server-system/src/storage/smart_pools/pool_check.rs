@@ -1045,7 +1045,7 @@ pub(super) fn check_parity_set(
             cur_set == &set,
             "parity set definition changed during scrub; refusing rw return",
         )?;
-        st.check_loss(id)?;
+        st.check_home_loss(id, &cur_layout, &set.fs_uuid)?;
         super::parity::session::finish(&st.journal, id, &set, generation, cache, || {
             super::parity::restore(id, &set)?;
             Ok(())

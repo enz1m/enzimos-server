@@ -2196,6 +2196,10 @@ pub(super) fn refresh_history() {
 }
 
 pub(super) fn advance_writers(old: &Revision, new: &Revision, layout: &Layout) -> Result<()> {
+    // While a disk is missing, an epoch is kept without a new revision.
+    if old == new {
+        return Ok(());
+    }
     require(
         old.pool == new.pool && new.parent.as_ref() == Some(&old.digest),
         "unrelated writer heads",
