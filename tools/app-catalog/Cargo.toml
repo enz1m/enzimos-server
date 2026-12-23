@@ -16,15 +16,16 @@ async-trait = "0.1"
 aws-lc-rs = "1"
 base64 = "0.22"
 enzimos-server-apps.workspace = true
+enzimos-server-system.workspace = true
 jiff = "0.2"
+serde.workspace = true
 serde_json.workspace = true
+tempfile = "3"
 tokio.workspace = true
 tough = "=0.24.0"
 zeroize = "1"
 
 [dev-dependencies]
-enzimos-server-system.workspace = true
-tempfile = "3"
 url = "2"
 
 [lints]

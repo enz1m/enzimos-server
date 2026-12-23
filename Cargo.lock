@@ -704,6 +704,7 @@ dependencies = [
  "enzimos-server-apps",
  "enzimos-server-system",
  "jiff 0.2.46",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

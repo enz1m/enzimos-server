@@ -12,10 +12,14 @@
 //!   init --repository REPO --keys KEYS
 //!   publish --apps APPS_DIR --sequence N --repository REPO --keys KEYS [--days N] [--timestamp-days N]
 //!   renew-timestamp --repository REPO --keys KEYS [--days N]
+//!   expiry --repository REPO
+//!   verify --root FILE --metadata URL --targets URL --sequence N
 //!
 //! `build` writes the unsigned copy that is installed with the server.
 //! `renew-timestamp` needs only the timestamp key, so a daily job can keep a
-//! published catalogue fresh while the other keys stay offline.
+//! published catalogue fresh while the other keys stay offline. `expiry`
+//! fails once a signature needs attention. `verify` loads a published
+//! catalogue and all its files with the server's own client.
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -31,13 +35,22 @@ use enzimos_server_apps::catalogue::{
     self, CATALOGUE_TARGET, Catalogue, Entry, File, MAX_ICON_BYTES, MAX_SCREENSHOT_BYTES,
     MAX_SCREENSHOTS,
 };
+use enzimos_server_system::apps::catalogue::Client;
+use enzimos_server_system::settings;
 use tough::TargetName;
 use tough::editor::RepositoryEditor;
 use tough::editor::signed::SignedRole;
 use tough::key_source::KeySource;
-use tough::schema::{KeyHolder, RoleKeys, RoleType, Root, Signed, Timestamp};
+use tough::schema::{
+    KeyHolder, Role, RoleKeys, RoleType, Root, Signed, Snapshot, Targets, Timestamp,
+};
 use tough::sign::Sign;
 use zeroize::Zeroizing;
+
+const DAY: i64 = 86_400;
+/// Days a published timestamp and the other roles must have left.
+const MIN_TIMESTAMP_DAYS: i64 = 3;
+const MIN_ROLE_DAYS: i64 = 14;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Error>;
@@ -140,7 +153,7 @@ fn generate(path: &Path) -> Result<tough::schema::key::Key> {
 
 fn in_days(days: i64) -> Result<jiff::Timestamp> {
     let now = jiff::Timestamp::now().as_second();
-    Ok(jiff::Timestamp::from_second(now + days * 86_400)?)
+    Ok(jiff::Timestamp::from_second(now + days * DAY)?)
 }
 
 async fn init(repo: &Path, keys: &Path) -> Result<()> {
@@ -353,7 +366,7 @@ fn published_sequence(repo: &Path, root: &Signed<Root>) -> Result<u64> {
     let Ok(body) = std::fs::read(repo.join("metadata/targets.json")) else {
         return Ok(0);
     };
-    let old: Signed<tough::schema::Targets> = serde_json::from_slice(&body)?;
+    let old: Signed<Targets> = serde_json::from_slice(&body)?;
     root.signed.verify_role(&old)?;
     let target = old
         .signed
@@ -439,15 +452,13 @@ async fn publish(
             "sequence {sequence} must be higher than the published {previous}"
         ));
     }
-    // Targets and snapshot count publishes; the timestamp, which a daily job
-    // also renews, is numbered by time (see `timestamp_version`).
-    let version = match std::fs::read(repo.join("metadata/snapshot.json")) {
+    let old_version = match std::fs::read(repo.join("metadata/snapshot.json")) {
         Ok(body) => {
-            let old: Signed<tough::schema::Snapshot> = serde_json::from_slice(&body)?;
+            let old: Signed<Snapshot> = serde_json::from_slice(&body)?;
             root.signed.verify_role(&old)?;
-            old.signed.version.get() + 1
+            old.signed.version.get()
         }
-        Err(_) => 1,
+        Err(_) => 0,
     };
     let old_timestamp = match std::fs::read(repo.join("metadata/timestamp.json")) {
         Ok(body) => {
@@ -467,14 +478,14 @@ async fn publish(
         &catalogue::publish(sequence, built.apps)?,
     )
     .await?;
-    let version = NonZeroU64::new(version).ok_or("version")?;
+    let version = version_now(old_version)?;
     let expires = in_days(days)?;
     editor.targets_version(version)?;
     editor.targets_expires(expires)?;
     editor
         .snapshot_version(version)
         .snapshot_expires(expires)
-        .timestamp_version(timestamp_version(old_timestamp)?)
+        .timestamp_version(version_now(old_timestamp)?)
         .timestamp_expires(in_days(timestamp_days)?);
     let mut signing = Vec::new();
     for role in ["targets", "snapshot", "timestamp"] {
@@ -502,15 +513,17 @@ async fn publish(
     Ok(())
 }
 
-/// The next timestamp version: the minutes since 1970, or one more than
+/// The next version of a role: the seconds since 1970, or one more than
 /// `previous`. Publishing offline and renewing online both move forward,
-/// whichever copy of the repository they start from.
-fn timestamp_version(previous: u64) -> Result<NonZeroU64> {
-    let minutes = jiff::Timestamp::now().as_second().max(0) as u64 / 60;
-    Ok(NonZeroU64::new(minutes.max(previous + 1)).ok_or("timestamp version")?)
+/// whichever copy of the repository they start from, and what an interrupted
+/// publish left behind never has the name of a later one.
+fn version_now(previous: u64) -> Result<NonZeroU64> {
+    let seconds = jiff::Timestamp::now().as_second().max(0) as u64;
+    Ok(NonZeroU64::new(seconds.max(previous + 1)).ok_or("timestamp version")?)
 }
 
-/// Signs a new `timestamp.json` naming the same snapshot, valid for `days`.
+/// Signs a new `timestamp.json` naming the same snapshot, valid for `days`
+/// or as long as the snapshot is.
 async fn renew_timestamp(repo: &Path, keys: &Path, days: i64) -> Result<()> {
     if !(1..=7).contains(&days) {
         return fail("the timestamp lives 1 to 7 days");
@@ -521,15 +534,15 @@ async fn renew_timestamp(repo: &Path, keys: &Path, days: i64) -> Result<()> {
     let old: Signed<Timestamp> =
         serde_json::from_slice(&std::fs::read(repo.join("metadata/timestamp.json"))?)?;
     root.signed.verify_role(&old)?;
-    let snapshot: Signed<tough::schema::Snapshot> =
+    let snapshot: Signed<Snapshot> =
         serde_json::from_slice(&std::fs::read(repo.join("metadata/snapshot.json"))?)?;
     root.signed.verify_role(&snapshot)?;
-    let expires = in_days(days)?;
-    if snapshot.signed.expires < expires {
-        return fail("the snapshot expires before the new timestamp: publish the catalogue again");
+    if snapshot.signed.expires <= in_days(0)? {
+        return fail("the snapshot has expired: publish the catalogue again");
     }
+    let expires = in_days(days)?.min(snapshot.signed.expires);
     let mut timestamp = old.signed;
-    timestamp.version = timestamp_version(timestamp.version.get())?;
+    timestamp.version = version_now(timestamp.version.get())?;
     timestamp.expires = expires;
     let signed = SignedRole::new(
         timestamp,
@@ -545,6 +558,76 @@ async fn renew_timestamp(repo: &Path, keys: &Path, days: i64) -> Result<()> {
         signed.signed().signed.expires
     );
     Ok(())
+}
+
+/// Fails if a role in `metadata` isn't signed by its root or expires soon.
+fn expiry(metadata: &Path) -> Result<()> {
+    fn role<T: Role + serde::de::DeserializeOwned>(
+        root: &Signed<Root>,
+        metadata: &Path,
+        name: &str,
+        min_days: i64,
+    ) -> Result<()> {
+        let signed: Signed<T> =
+            serde_json::from_slice(&std::fs::read(metadata.join(format!("{name}.json")))?)?;
+        root.signed.verify_role(&signed)?;
+        let expires = signed.signed.expires();
+        println!("{name} expires {expires}");
+        if expires < in_days(min_days)? {
+            return fail(format!(
+                "{name} has less than {min_days} days left: {expires}"
+            ));
+        }
+        Ok(())
+    }
+    let root: Signed<Root> = serde_json::from_slice(&std::fs::read(metadata.join("root.json"))?)?;
+    role::<Root>(&root, metadata, "root", MIN_ROLE_DAYS)?;
+    role::<Targets>(&root, metadata, "targets", MIN_ROLE_DAYS)?;
+    role::<Snapshot>(&root, metadata, "snapshot", MIN_ROLE_DAYS)?;
+    role::<Timestamp>(&root, metadata, "timestamp", MIN_TIMESTAMP_DAYS)
+}
+
+/// Loads a published catalogue as a new server would, with every file.
+async fn verify(root: &Path, metadata: &str, targets: &str, sequence: u64) -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let client = Client::new(
+        state.path(),
+        settings::Apps {
+            source: settings::Source::Online,
+            local_dir: state.path().join("none").display().to_string(),
+            root: root.display().to_string(),
+            metadata_url: metadata.into(),
+            targets_url: targets.into(),
+            lab_http: !metadata.starts_with("https://"),
+        },
+    );
+    client.check().await.map_err(|e| e.1)?;
+    let held = client.held().map_err(|e| e.1)?;
+    if held.sequence != sequence {
+        return fail(format!(
+            "catalogue {} is published, not {sequence}",
+            held.sequence
+        ));
+    }
+    if !held.unavailable.is_empty() || !held.newer.is_empty() {
+        return fail(format!(
+            "unusable apps: {:?} {:?}",
+            held.unavailable, held.newer
+        ));
+    }
+    for app in &held.apps {
+        let named = |e: enzimos_server_system::operation::Refusal| format!("{}: {}", app.id, e.1);
+        client.app(app).await.map_err(named)?;
+        client.icon(app).await.map_err(named)?;
+        for index in 0..app.screenshots.len() {
+            client.screenshot(app, index).await.map_err(named)?;
+        }
+    }
+    println!(
+        "catalogue {sequence} with {} apps is published",
+        held.apps.len()
+    );
+    expiry(&state.path().join("catalogue/tuf"))
 }
 
 fn flag(args: &[String], name: &str) -> Option<String> {
@@ -583,7 +666,7 @@ async fn main() -> ExitCode {
             (Ok(apps), Ok(sequence), Ok(repo), Ok(keys)) => {
                 let days = flag(&args, "--days")
                     .and_then(|d| d.parse().ok())
-                    .unwrap_or(30);
+                    .unwrap_or(90);
                 let timestamp_days = flag(&args, "--timestamp-days")
                     .and_then(|d| d.parse().ok())
                     .unwrap_or(7);
@@ -595,13 +678,28 @@ async fn main() -> ExitCode {
             (Ok(repo), Ok(keys)) => {
                 let days = flag(&args, "--days")
                     .and_then(|d| d.parse().ok())
-                    .unwrap_or(2);
+                    .unwrap_or(7);
                 renew_timestamp(&repo, &keys, days).await
             }
             (Err(e), _) | (_, Err(e)) => fail(e),
         },
+        Some("expiry") => match path("--repository") {
+            Ok(repo) => expiry(&repo.join("metadata")),
+            Err(e) => fail(e),
+        },
+        Some("verify") => match (
+            path("--root"),
+            flag(&args, "--metadata"),
+            flag(&args, "--targets"),
+            sequence,
+        ) {
+            (Ok(root), Some(metadata), Some(targets), Ok(sequence)) => {
+                verify(&root, &metadata, &targets, sequence).await
+            }
+            _ => fail("verify needs --root, --metadata, --targets and --sequence"),
+        },
         _ => fail(
-            "usage: check APPS | build --apps A --sequence N --output DIR | init --repository R --keys K | publish --apps A --sequence N --repository R --keys K [--days N] [--timestamp-days N] | renew-timestamp --repository R --keys K [--days N]",
+            "usage: check APPS | build --apps A --sequence N --output DIR | init --repository R --keys K | publish --apps A --sequence N --repository R --keys K [--days N] [--timestamp-days N] | renew-timestamp --repository R --keys K [--days N] | expiry --repository R | verify --root FILE --metadata URL --targets URL --sequence N",
         ),
     };
     match result {
@@ -658,6 +756,9 @@ mod tests {
         };
         let published = version(&repo);
         renew_timestamp(&repo, &online, 2).await.unwrap();
+        assert!(expiry(&repo.join("metadata")).is_err(), "two days are left");
+        renew_timestamp(&repo, &online, 7).await.unwrap();
+        expiry(&repo.join("metadata")).unwrap();
         assert!(renew_timestamp(&repo, &online, 30).await.is_err());
         assert_eq!(
             std::fs::read(repo.join("metadata/snapshot.json")).unwrap(),
@@ -665,20 +766,17 @@ mod tests {
         );
         assert!(version(&repo) > published);
         let url = |p: &str| url::Url::from_directory_path(repo.join(p)).unwrap();
-        let loaded = tough::RepositoryLoader::new(
-            &std::fs::read(repo.join("metadata/root.json")).unwrap(),
-            url("metadata"),
-            url("targets"),
-        )
-        .load()
-        .await
-        .unwrap();
+        let root = repo.join("metadata/root.json");
+        let (metadata, targets) = (url("metadata"), url("targets"));
+        verify(&root, metadata.as_str(), targets.as_str(), 1)
+            .await
+            .unwrap();
+        let icon = File::of(b"<svg/>").sha256;
+        std::fs::remove_file(repo.join(format!("targets/{icon}.svg"))).unwrap();
         assert!(
-            loaded
-                .targets()
-                .signed
-                .targets
-                .contains_key(&TargetName::new(CATALOGUE_TARGET).unwrap())
+            verify(&root, metadata.as_str(), targets.as_str(), 1)
+                .await
+                .is_err()
         );
     }
 
@@ -705,9 +803,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_takes_only_newer_verified_catalogues() {
-        use enzimos_server_system::apps::catalogue::Client;
-        use enzimos_server_system::settings;
-
         let dir = tempfile::tempdir().unwrap();
         let path = |p: &str| dir.path().join(p);
         let url = |p: &str| {
