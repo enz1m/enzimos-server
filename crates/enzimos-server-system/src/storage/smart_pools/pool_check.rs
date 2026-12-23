@@ -121,6 +121,9 @@ fn interrupted(s: &Store, pool: &str) -> Result<bool> {
         return Ok(false);
     }
     let layout = s.verified_layout(pool)?;
+    if s.cache_has_to_go(pool, &layout) {
+        return Ok(false);
+    }
     // Until editing is restored the other folders would wait for this check too.
     if layout.has_active_writers() && super::writers::cohort::Cohort::lookup_all(pool).is_empty() {
         return Ok(false);
@@ -195,14 +198,21 @@ fn to_read(s: &Store, pool: &str, now: i64) -> Result<Vec<String>> {
         return Ok(vec![]);
     }
     let layout = s.verified_layout(pool)?;
-    let closed = super::damage::file_system_errors(&s.journal, pool)?;
+    if s.cache_has_to_go(pool, &layout) {
+        return Ok(vec![]);
+    }
+    let mut closed = super::damage::file_system_errors(&s.journal, pool)?;
+    for home in super::damage::cache_faults(&s.journal, pool)? {
+        closed.remove(&home);
+    }
     Ok(homes
         .into_iter()
         .filter(|(area, tried)| {
             now - tried >= RETRY
                 && !closed.contains(area)
                 && layout.homes().any(|home| home == area)
-                && !layout.home_uses(area, |m| layout.lost(m))
+                && !layout.home_stored_on(area, |m| layout.lost(m))
+                && !layout.home_uses(area, |m| layout.local.missing.contains(m))
         })
         .map(|(area, _)| area)
         .collect())
@@ -561,6 +571,7 @@ fn check_damaged(mount: &IntentMount, pool: &str, area: &str, by_owner: bool) ->
     let dev = {
         let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
         let layout = s.verified_layout(pool)?;
+        s.check_home_loss(pool, &layout, area)?;
         let root = super::writers::home_mount_path(pool, &layout, area)?;
         let args = ["-rn", "-o", "SOURCE", "--mountpoint", &root];
         let dev = command("findmnt", &args)?.trim().to_owned();
@@ -579,9 +590,17 @@ fn check_damaged(mount: &IntentMount, pool: &str, area: &str, by_owner: bool) ->
         check_mirror(mount, pool, &layout, mirror)?;
         return Ok(true);
     }
+    let set = layout.parity_sets.iter().find(|p| p.fs_uuid == area);
+    if let Err(e) = no_loss(&s, pool, &layout, area, &dev) {
+        s.activate(pool, false)?;
+        return Err(e);
+    }
+    if let Some(set) = set {
+        super::parity::session::allow_writes(pool, set)?;
+    }
     let counts = finish_saves(&mut s, pool, &layout, area, &dev)?;
     let mut read = false;
-    if let Some(set) = layout.parity_sets.iter().find(|p| p.fs_uuid == area) {
+    if let Some(set) = set {
         // The full check that follows keeps it read-only until it is done.
         super::damage::accept(&s.journal, pool, area, counts)?;
         super::parity::session::fence_for_check(&s.journal, pool, set)?;
@@ -596,6 +615,19 @@ fn check_damaged(mount: &IntentMount, pool: &str, area: &str, by_owner: bool) ->
     Ok(read)
 }
 
+/// An SSD or disk that comes back unchanged is used again as it is, so nothing
+/// may be written without it as long as the loss is undecided.
+fn no_loss(s: &Store, pool: &str, layout: &Layout, area: &str, dev: &str) -> Result<()> {
+    s.check_home_loss(pool, layout, area)?;
+    require(
+        !super::writers::home_has_attached_cache(layout, area)
+            || super::writers::home_expected_backing_devs(pool, layout, area)?
+                .iter()
+                .any(|expected| expected == dev),
+        "its SSD cache is missing",
+    )
+}
+
 /// Mounts a closed home once for writing. That finishes what was saved last,
 /// which a read-only mount can't.
 fn finish_saves(
@@ -606,6 +638,7 @@ fn finish_saves(
     dev: &str,
 ) -> Result<super::writers::recent::ErrorCounts> {
     use super::linux::command;
+    no_loss(s, pool, layout, area, dev)?;
     let root = super::writers::home_mount_path(pool, layout, area)?;
     let alone = layout
         .areas
@@ -640,6 +673,7 @@ fn check_reads(
 ) -> Result<bool> {
     let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
     let layout = s.verified_layout(pool)?;
+    s.check_home_loss(pool, &layout, area)?;
     let root = super::writers::home_mount_path(pool, &layout, area)?;
     if let Some(set) = layout.parity_sets.iter().find(|p| p.fs_uuid == area) {
         // The full check that follows keeps it read-only until it is done.
@@ -655,6 +689,14 @@ fn check_reads(
             area,
             super::writers::recent::errors_of(&root)?,
         )?;
+        let args = ["-rn", "-o", "SOURCE", "--mountpoint", &root];
+        let dev = super::linux::command("findmnt", &args)?.trim().to_owned();
+        if super::activation::unreplayed(std::slice::from_ref(&dev)) {
+            no_loss(&s, pool, &layout, area, &dev)?;
+            unmount(&s, pool, area)?;
+            super::parity::session::allow_writes(pool, set)?;
+            finish_saves(&mut s, pool, &layout, area, &dev)?;
+        }
         super::damage::clear(journal, pool, area)?;
         return Ok(false);
     }
@@ -776,7 +818,19 @@ fn note(problems: &mut BTreeMap<String, String>, layout: &Layout, area: &str, ch
     } else {
         names.join(", ")
     };
-    let problem = format!("{what}: {}", e.1);
+    // What a program printed helps nobody on the page.
+    let raw = match e.0 {
+        "smart-provider-failed" | "smart-mount-withdrawal-failed" => true,
+        "storage-state-unavailable" => !e.1.starts_with("not checked"),
+        _ => false,
+    };
+    let why = if raw {
+        tracing::warn!(area, %e, "check not finished");
+        "the check could not finish. Check again"
+    } else {
+        &e.1
+    };
+    let problem = format!("{what}: {why}");
     problems
         .entry(area.to_owned())
         .and_modify(|p| *p = format!("{p}; {problem}"))
@@ -1009,7 +1063,9 @@ pub(super) fn check_parity_set(
     let Some(generation) = generation else {
         // Nothing was closed. What the check didn't finish is no fault.
         return match incomplete_reason {
-            Some(reason) => Err(invalid(format!("parity set scrub incomplete ({reason})"))),
+            Some(reason) => Err(unavailable(format!(
+                "parity set scrub incomplete ({reason})"
+            ))),
             None => {
                 super::parity::session::require_in_use(&journal, id, &set).map(|()| mismatch_cnt)
             }
@@ -1018,7 +1074,7 @@ pub(super) fn check_parity_set(
     if let Some(reason) = incomplete_reason {
         // Retain unresolved scrub marker and withdraw writable mount.
         super::parity::session::fence(&journal, id, &set)?;
-        return Err(invalid(format!(
+        return Err(unavailable(format!(
             "parity set scrub incomplete ({reason}); writable mount withdrawn"
         )));
     }

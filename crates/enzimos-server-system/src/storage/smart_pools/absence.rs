@@ -284,7 +284,7 @@ impl Layout {
 
 /// Close a home completely, including what the kernel still holds of the lost
 /// disk, so that it can be opened again from the disks that are there.
-fn release(pool: &str, layout: &Layout, area: &str) -> Result<()> {
+pub(super) fn release(pool: &str, layout: &Layout, area: &str) -> Result<()> {
     readiness::stop_area_folders(pool, area)?;
     readiness::detach_area_folders(layout, area)?;
     let root = writers::home_mount_path(pool, layout, area)?;
@@ -603,9 +603,20 @@ impl Store {
         Ok(())
     }
 
+    /// Whether a failed cache is still in use. No check can pass on it.
+    pub(super) fn cache_has_to_go(&self, pool: &str, layout: &Layout) -> bool {
+        layout
+            .cache_attachments
+            .iter()
+            .any(|ca| super::ssd_tier::has_to_go(pool, ca, layout, &self.journal))
+    }
+
     /// Whether every home is open, those of a missing disk read-only as far as
     /// they can be.
     pub(super) fn all_served(&self, pool: &str, layout: &Layout) -> Result<bool> {
+        if self.cache_has_to_go(pool, layout) {
+            return Ok(false);
+        }
         for a in layout
             .areas
             .iter()
@@ -677,6 +688,8 @@ impl Store {
             .parity_sets
             .iter()
             .filter(|set| affected.contains(&set.fs_uuid.as_str()) && !checking(set))
+            // A lost cache takes nothing from the set itself.
+            .filter(|set| layout.home_stored_on(&set.fs_uuid, |m| lost.contains(m)))
             .filter(|set| !parity::session::goes_on(&self.journal, pool, set))
             .map(|set| set.fs_uuid.as_str())
             .collect();
@@ -691,7 +704,10 @@ impl Store {
             && self
                 .fast_mirror_replacement(pool)?
                 .is_none_or(|job| job.replacement_members.iter().any(|m| gone(m)))
-            && layout.local.damaged.is_empty()
+            && layout.local.damaged.iter().all(|home| {
+                layout.lost_only_copies(home, lost)
+                    && !layout.home_stored_on(home, |m| lost.contains(m))
+            })
             && affected.iter().all(|home| layout.home_readable(home, gone))
             && cut_off.is_empty()
             && !layout.parity_sets.iter().any(checking);
@@ -810,6 +826,9 @@ impl Store {
                 .loss_epoch(pool)?
                 .ok_or_else(|| unavailable("loss not recorded"))?;
             self.release_homes(pool, &lost)?;
+            for home in layout.homes().filter(|h| layout.lost_only_copies(h, &lost)) {
+                super::damage::blame_cache(&self.journal, pool, home)?;
+            }
             let digest = super::records::digest(&super::records::encode(&next)?);
             self.decide_without(pool, &base, &next, &digest, Some(&epoch))
         })();

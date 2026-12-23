@@ -4085,6 +4085,9 @@ impl Operation {
                 let unassembled = !Path::new(&origin_dev)
                     .try_exists()
                     .map_err(super::unavailable)?;
+                // The disks hold everything a write-through cache does, so one that
+                // no longer works is taken off without being started again.
+                let mut dropped = unassembled;
                 let drained = if unassembled {
                     // A write-through cache holds nothing the disks lack.
                     require(
@@ -4100,6 +4103,17 @@ impl Operation {
                         &layout,
                         &s.journal,
                     )
+                    .or_else(|e| {
+                        dropped = true;
+                        super::ssd_tier::take_off_failed(
+                            id,
+                            &ca,
+                            &origin_dev,
+                            &mount_dir,
+                            &s.journal,
+                            e,
+                        )
+                    })
                 };
                 if let Err(e) = drained {
                     let dm_name = super::ssd_tier::cache_dm_name(id, &home_id);
@@ -4134,7 +4148,7 @@ impl Operation {
                 } else {
                     let mut handoff_layout = layout.clone();
                     let mut updated_ca = ca.clone();
-                    updated_ca.ownership = if unassembled {
+                    updated_ca.ownership = if dropped {
                         super::ssd_tier::CacheOwnership::Bypassed {
                             attachment_generation: ca.attachment_generation,
                             origin_uuid: ca.origin_uuid.clone(),
@@ -6029,7 +6043,7 @@ fn inventory(
     for ca in &layout.cache_attachments {
         let mut sample = || {
             let (_, _, mnt) = super::ssd_tier::resolve_cache_origin(id, &ca.home_id, layout)?;
-            let status = super::ssd_tier::probe_cache_status(id, ca, &mnt, &layout.members);
+            let status = super::ssd_tier::probe_cache_status(id, ca, &mnt, layout);
             let healthy = !status.fenced && !status.degraded;
             cache_statuses.push(status);
             require(healthy, "cache health unavailable during inventory")
@@ -7565,7 +7579,7 @@ impl Query for Status {
                         // The repair is done and opens the other folders for writing again.
                         value["rebuild"] =
                             json!({"stage": "check", "changed": true, "unattended": true});
-                    } else if super::damage::waits_for_owner(&s.journal, &id)? {
+                    } else if super::damage::waits_for_owner(&s.journal, &id, &layout)? {
                         value["repair"] = json!({"action":"scrub"});
                     } else if super::activation::degraded(&layout) {
                         value["repair"] = repair_choice(&s, &self.1, &id, &layout)

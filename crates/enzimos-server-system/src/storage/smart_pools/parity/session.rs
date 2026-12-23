@@ -677,9 +677,10 @@ pub(in super::super) fn mount_origin<T>(
         if result.is_err() {
             s.incident(j, pool, set)?;
         }
-        return result.map_err(super::super::ssd_tier::withdrawal_error);
+        return result;
     }
-    validate(j, pool, set, mount).map_err(super::super::ssd_tier::withdrawal_error)
+    // A set that can't be closed is reported as such by its incident.
+    validate(j, pool, set, mount)
 }
 
 pub(in super::super) fn writable(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
@@ -758,6 +759,17 @@ pub(in super::super) fn require_in_use(j: &Journal, pool: &str, set: &ParitySet)
         s.admitted(j, pool, set),
         "saving stopped during the check because of a problem",
     )
+}
+
+/// After a start, a home that waits for a check is opened from an array that
+/// can't be written to. A check needs one that can.
+pub(in super::super) fn allow_writes(pool: &str, set: &ParitySet) -> Result<()> {
+    for md in span::all_tier_md_paths(pool, set) {
+        if reshape::sys(&md, "array_state")?.starts_with("read") {
+            command("mdadm", &["--readwrite", &md])?;
+        }
+    }
+    Ok(())
 }
 
 fn stop_check(pool: &str, set: &ParitySet) -> Result<()> {
@@ -909,7 +921,7 @@ pub(in super::super) fn check(
     let result = if in_use {
         Ok(())
     } else {
-        stop_leftover(pool, set)
+        allow_writes(pool, set).and_then(|()| stop_leftover(pool, set))
     }
     .and_then(|()| check_twice(pool, set, cache));
     if in_use {

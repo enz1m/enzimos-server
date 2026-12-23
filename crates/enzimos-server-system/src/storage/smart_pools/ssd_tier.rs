@@ -586,6 +586,21 @@ pub fn parse_dm_cache_status(line: &str) -> Result<DmCacheStatus> {
 }
 
 impl DmCacheStatus {
+    /// Whether the kernel stopped using a cache that only holds copies.
+    fn gave_up(&self, ca: &CacheAttachmentRecord) -> bool {
+        matches!(ca.ownership, CacheOwnership::Attached { .. })
+            && ca.exclusively_write_through()
+            && match self {
+                Self::Fail { .. } => true,
+                Self::Active {
+                    features,
+                    mode,
+                    needs_check,
+                    ..
+                } => features.iter().any(|f| f == "writethrough") && (mode != "rw" || *needs_check),
+            }
+    }
+
     /// Verify the status satisfies Step 3 of the 4-step CleanHandoff barrier:
     /// healthy `rw`, no `Fail`, no `needs_check`, `cleaner` policy active, `metadata2` +
     /// expected cache mode feature present, and `nr_dirty == 0`.
@@ -3297,7 +3312,7 @@ pub(super) fn validate_cache_for_smb(
     let dm_name = cache_dm_name(pool, &ca.home_id);
     let dm_path = format!("/dev/mapper/{dm_name}");
     verify_live_cache_table(pool, ca, origin_dev)?;
-    let st_out = super::linux::command("dmsetup", &["status", &dm_name])?;
+    let st_out = super::linux::command("dmsetup", &["status", "--noflush", &dm_name])?;
     let st = parse_dm_cache_status(&st_out)?;
     st.verify_active_mode(ca.mode)?;
     require(
@@ -4678,7 +4693,7 @@ fn verify_cache_md_members(expected_uuid: &str, int_maps: &[String]) -> Result<(
     Ok(())
 }
 
-/// Partition a Stage D cache backing device into `-meta` (16 MiB, zeroed ONLY on fresh create)
+/// Partition a Stage D cache backing device into `-meta` (16 MiB, zeroed only if nothing in it is needed)
 /// and `-data` linear dm-targets. Refuses to zero an existing metadata mapping.
 fn create_cache_linear_slices(
     pool: &str,
@@ -4988,7 +5003,7 @@ pub fn mount_cache_home(
     let dm_name = cache_dm_name(pool, &ca.home_id);
     let dm_path = format!("/dev/mapper/{dm_name}");
     verify_live_cache_table(pool, ca, origin_dev)?;
-    let status_out = super::linux::command("dmsetup", &["status", &dm_name])?;
+    let status_out = super::linux::command("dmsetup", &["status", "--noflush", &dm_name])?;
     let parsed = parse_dm_cache_status(&status_out)?;
     parsed.verify_active_mode(ca.mode)?;
     super::activation::mount_point(mount_dir)?;
@@ -4998,6 +5013,24 @@ pub fn mount_cache_home(
         &format!("mount verification failed: {mount_dir} is not backed by {dm_path}"),
     )?;
     Ok(())
+}
+
+/// The kernel says Error instead of a status when it can't read what the cache
+/// knows about its blocks.
+fn status_gave_up(status: &str, ca: &CacheAttachmentRecord) -> bool {
+    let fail = status.trim().strip_suffix(" cache Error");
+    let fail = fail.map(|range| format!("{range} cache Fail"));
+    parse_dm_cache_status(fail.as_deref().unwrap_or(status)).is_ok_and(|s| s.gave_up(ca))
+}
+
+/// Whether this home has to go on without its cache. Asked without a flush,
+/// which a failing SSD may never finish.
+pub(super) fn gave_up(pool: &str, ca: &CacheAttachmentRecord) -> bool {
+    let name = cache_dm_name(pool, &ca.home_id);
+    Path::new(&format!("/dev/mapper/{name}")).exists()
+        && !dm_target_is_suspended(&name).unwrap_or(true)
+        && super::linux::command("dmsetup", &["status", "--noflush", &name])
+            .is_ok_and(|status| status_gave_up(&status, ca))
 }
 
 /// Keep the cache from writing its saves to the disks, or let it go on. Once
@@ -5051,7 +5084,7 @@ pub fn stop_cache_kernel_stack_strict(pool: &str, home_id: &str) -> Result<()> {
         let p = format!("/dev/mapper/{name}");
         if Path::new(&p).try_exists().unwrap_or(false) {
             verify_dm_zero_holders(name)?;
-            super::linux::command("dmsetup", &["remove", name])?;
+            super::linux::command("dmsetup", &["remove", "--retry", name])?;
             require(
                 !Path::new(&p).try_exists().unwrap_or(false),
                 &format!("residual dm target {p} survived dmsetup remove"),
@@ -5226,6 +5259,12 @@ fn reconstruct_cache_offline(
         verify_live_cache_table(pool, ca, origin_dev)?;
         return Ok(present_lvs.len());
     }
+    // A write that failed can have left an older copy on the SSD, and nothing
+    // shows that any more. The disks hold everything, so it starts empty.
+    let empty = ca.exclusively_write_through();
+    if empty {
+        stop_cache_kernel_stack_strict(pool, &ca.home_id)?;
+    }
     let backing = if ca.cache_members.len() == 1 {
         present_lvs[0].2.clone()
     } else {
@@ -5267,7 +5306,7 @@ fn reconstruct_cache_offline(
         ca.meta_sectors,
         ca.data_offset_sectors,
         ca.data_sectors,
-        false,
+        empty,
     )?;
     let block_bytes = ca.block_size_sectors.saturating_mul(512);
     let table = build_dm_cache_table(
@@ -5614,6 +5653,21 @@ pub fn classify_mount_withdrawal(
     }
 }
 
+/// Closes the folders of the home mounted here, and those of the whole pool if
+/// it can't be told which home that is.
+fn close_folders_at(pool: &str, mount_dir: &str) {
+    let args = ["-rn", "-o", "UUID", "--mountpoint", mount_dir];
+    let closed = super::linux::command("findmnt", &args).and_then(|out| {
+        let area = out.lines().next().unwrap_or_default().trim();
+        require(super::records::guid(area), "unknown home")?;
+        super::readiness::withdraw_home(pool, area)
+    });
+    if let Err(e) = closed {
+        tracing::warn!(pool, mount_dir, %e, "closing every folder of the pool");
+        let _ = super::readiness::stop_pool(pool);
+    }
+}
+
 /// Withdraw an existing mount at `mount_dir` if present, proving absence via `/proc/self/mountinfo`.
 /// Fails closed with `MOUNT_WITHDRAWAL_FAILED:` if `/proc/self/mountinfo` is unreadable or `umount` fails.
 pub(super) fn withdraw_mount_if_present(pool: &str, mount_dir: &str) -> Result<()> {
@@ -5625,7 +5679,7 @@ pub(super) fn withdraw_mount_if_present(pool: &str, mount_dir: &str) -> Result<(
     if !mountpoint_present_in_mountinfo(&mi, mount_dir) {
         return Ok(());
     }
-    let _ = super::readiness::stop_pool(pool);
+    close_folders_at(pool, mount_dir);
     let umount_ok = super::linux::command("umount", &[mount_dir]).is_ok();
     let mi_after = std::fs::read_to_string("/proc/self/mountinfo").ok();
     match classify_mount_withdrawal(None, false, None, umount_ok, mi_after.as_deref(), mount_dir) {
@@ -5669,8 +5723,8 @@ fn enforce_mount_readonly_or_withdraw(pool: &str, mount_dir: &str) -> Result<()>
     {
         return Ok(());
     }
-    // Remount failed or probe did not confirm ro: stop pool writers & withdraw mount completely!
-    let _ = super::readiness::stop_pool(pool);
+    // Remount failed or probe did not confirm ro: stop its writers & withdraw mount completely!
+    close_folders_at(pool, mount_dir);
     let umount_ok = super::linux::command("umount", &[mount_dir]).is_ok();
     let mi_after = std::fs::read_to_string("/proc/self/mountinfo").ok();
     match classify_mount_withdrawal(
@@ -5706,7 +5760,11 @@ pub fn mount_bare_origin(
         return Ok(());
     }
     super::activation::mount_point(mount_dir)?;
-    mount_home(origin_dev, mount_dir, read_only)?;
+    if let Err(e) = mount_home(origin_dev, mount_dir, read_only) {
+        require(read_only, &e.1)?;
+        let opts = "ro,rescue=nologreplay,nodev,nosuid,noexec";
+        super::linux::command("mount", &["-t", "btrfs", "-o", opts, origin_dev, mount_dir])?;
+    }
     require(
         verify_mount_source(mount_dir, origin_dev)?,
         &format!("bare origin mount verification failed for {mount_dir}"),
@@ -5715,6 +5773,76 @@ pub fn mount_bare_origin(
         enforce_mount_readonly_or_withdraw(pool, mount_dir)?;
     }
     Ok(())
+}
+
+/// Takes a cache off that could not be emptied because it doesn't work any
+/// more. `why` is returned if it may hold saves that the disks lack.
+pub(super) fn take_off_failed(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    origin_dev: &str,
+    mount_dir: &str,
+    journal: &super::journal::Journal,
+    why: super::super::super::operation::Refusal,
+) -> Result<()> {
+    if !matches!(ca.ownership, CacheOwnership::Attached { .. }) || !ca.exclusively_write_through() {
+        return Err(why);
+    }
+    tracing::warn!(pool, home = %ca.home_id, %why, "SSD cache taken off without being emptied");
+    super::writers::cohort::fence_home(pool, &ca.origin_uuid);
+    withdraw_mount_if_present(pool, mount_dir)?;
+    stop_cache_kernel_stack_strict(pool, &ca.home_id)?;
+    verify_origin_healthy(origin_dev, ca.origin_sectors)?;
+    super::damage::blame_cache(journal, pool, &ca.origin_uuid)
+}
+
+/// Opens a home for reading while an SSD of its write-through cache is missing.
+pub(super) fn read_without_cache(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    origin_dev: &str,
+    mount_dir: &str,
+) -> Result<CacheAssembleOutcome> {
+    require(
+        ca.exclusively_write_through(),
+        "only the cache may hold the latest saves",
+    )?;
+    let dm_path = format!("/dev/mapper/{}", cache_dm_name(pool, &ca.home_id));
+    if verify_mount_source(mount_dir, &dm_path).unwrap_or(false) {
+        withdraw_mount_if_present(pool, mount_dir)?;
+    }
+    stop_cache_kernel_stack_strict(pool, &ca.home_id)?;
+    verify_origin_healthy(origin_dev, ca.origin_sectors)?;
+    if !verify_mount_source(mount_dir, origin_dev).unwrap_or(false) {
+        // An SSD that comes back has to find the disks unchanged.
+        super::activation::mount_point(mount_dir)?;
+        let opts = "ro,rescue=nologreplay,nodev,nosuid,noexec";
+        super::linux::command("mount", &["-t", "btrfs", "-o", opts, origin_dev, mount_dir])?;
+    }
+    enforce_mount_readonly_or_withdraw(pool, mount_dir)?;
+    Ok(CacheAssembleOutcome::RolledForwardOrigin)
+}
+
+/// Whether a home goes on without its cache: the kernel stopped using it, or
+/// saves through it failed, so that its copies may be older than the disks.
+/// Only a cache that never held anything but copies can be dropped like that.
+pub(super) fn has_to_go(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    layout: &super::Layout,
+    journal: &super::journal::Journal,
+) -> bool {
+    let live = Path::new("/dev/mapper")
+        .join(cache_dm_name(pool, &ca.home_id))
+        .exists();
+    live && matches!(ca.ownership, CacheOwnership::Attached { .. })
+        && ca.exclusively_write_through()
+        && (gave_up(pool, ca)
+            || super::damage::recorded(journal, pool).is_ok_and(|homes| {
+                homes
+                    .iter()
+                    .any(|h| layout.caches(h).any(|c| c.home_id == ca.home_id))
+            }))
 }
 
 /// Boot / restart assembly of a Stage D cached home following `reconcile_cache_on_boot`.
@@ -5741,8 +5869,33 @@ pub(super) fn assemble_cache_home(
             }
         }
     }
+    // Btrfs counts failed writes only as long as it is mounted.
+    if ca.exclusively_write_through()
+        && matches!(ca.ownership, CacheOwnership::Attached { .. })
+        && !verify_mount_source(mount_dir, &dm_path).unwrap_or(false)
+    {
+        stop_cache_kernel_stack_strict(pool, &ca.home_id)?;
+    }
     let live_target = Path::new(&dm_path).try_exists().unwrap_or(false);
-    match reconcile_cache_on_boot(ca, present_count, live_target, false) {
+    let mut action = reconcile_cache_on_boot(ca, present_count, live_target, false);
+    if action == CacheBootAction::ReconstructThroughCache {
+        let failed = if live_target {
+            has_to_go(pool, ca, layout, journal)
+        } else if ca.exclusively_write_through() {
+            reconstruct_cache_offline(pool, ca, origin_dev, layout, journal)
+                .inspect_err(
+                    |e| tracing::warn!(pool, home = %ca.home_id, %e, "SSD cache not usable"),
+                )
+                .is_err()
+                || has_to_go(pool, ca, layout, journal)
+        } else {
+            false
+        };
+        if failed {
+            action = CacheBootAction::EligibleForWriteThroughBypass;
+        }
+    }
+    match action {
         CacheBootAction::FenceAndPreserve { reason } => Err(unavailable(reason)),
         CacheBootAction::RollForwardOrigin { .. } => {
             stop_cache_after_handoff(pool, ca, origin_dev)?;
@@ -5751,13 +5904,13 @@ pub(super) fn assemble_cache_home(
         }
         CacheBootAction::EligibleForWriteThroughBypass => {
             if live_target {
+                super::writers::cohort::fence_home(pool, &ca.origin_uuid);
+                // Once it is unmounted, no save is on its way to the SSD.
                 if verify_mount_source(mount_dir, &dm_path).unwrap_or(false) {
-                    super::linux::command("umount", &[mount_dir])?;
+                    withdraw_mount_if_present(pool, mount_dir).map_err(|e| unavailable(e.1))?;
                 }
-                stop_cache_kernel_stack_strict(pool, &ca.home_id)?;
-            } else {
-                stop_cache_kernel_stack_strict(pool, &ca.home_id)?;
             }
+            stop_cache_kernel_stack_strict(pool, &ca.home_id)?;
             verify_origin_healthy(origin_dev, ca.origin_sectors)?;
             Ok(CacheAssembleOutcome::NeedsWriteThroughBypass)
         }
@@ -5769,7 +5922,7 @@ pub(super) fn assemble_cache_home(
                 && verify_mount_source(mount_dir, &dm_path).unwrap_or(false)
                 && verify_live_cache_table(pool, ca, origin_dev).is_ok()
             {
-                let st_out = super::linux::command("dmsetup", &["status", &dm_name])?;
+                let st_out = super::linux::command("dmsetup", &["status", "--noflush", &dm_name])?;
                 let st = parse_dm_cache_status(&st_out)?;
                 st.verify_active_mode(ca.mode)?;
                 // Finding 5 / Recheck 3: NEVER ignore a positive read_only decision when reusing an
@@ -5808,8 +5961,9 @@ pub fn probe_cache_status(
     pool: &str,
     ca: &CacheAttachmentRecord,
     mount_dir: &str,
-    members: &[super::Member],
+    layout: &super::Layout,
 ) -> CacheRuntimeStatus {
+    let members = &layout.members;
     let dm_name = cache_dm_name(pool, &ca.home_id);
     let dm_path = format!("/dev/mapper/{dm_name}");
     let live_target = Path::new(&dm_path).try_exists().unwrap_or(false);
@@ -5824,23 +5978,19 @@ pub fn probe_cache_status(
     let mounted_via_cache =
         live_target && verify_mount_source(mount_dir, &dm_path).unwrap_or(false);
     let lv_name = cache_lv_name(&ca.home_id);
-    let present = ca
-        .cache_members
-        .iter()
-        .filter(|g| {
-            members
-                .iter()
-                .find(|m| &m.records_guid == *g)
-                .is_some_and(|m| {
-                    Path::new(&format!("/dev/{}/{lv_name}", super::provision::vg(pool, m)))
-                        .try_exists()
-                        .unwrap_or(false)
-                })
-        })
-        .count();
+    let (present, gone): (Vec<&String>, Vec<&String>) = ca.cache_members.iter().partition(|g| {
+        members
+            .iter()
+            .find(|m| &m.records_guid == *g)
+            .is_some_and(|m| {
+                Path::new(&format!("/dev/{}/{lv_name}", super::provision::vg(pool, m)))
+                    .try_exists()
+                    .unwrap_or(false)
+            })
+    });
     // Fail CLOSED on probe/parse errors when a live target exists!
     let (nr_dirty, fail_mode) = if live_target {
-        match super::linux::command("dmsetup", &["status", &dm_name])
+        match super::linux::command("dmsetup", &["status", "--noflush", &dm_name])
             .and_then(|s| parse_dm_cache_status(&s))
         {
             Ok(DmCacheStatus::Active {
@@ -5865,7 +6015,7 @@ pub fn probe_cache_status(
         || fail_mode
         || illegal_bare_wb
         || (live_target && mounted_any && !mounted_via_cache);
-    let degraded = !bypassed && (present < ca.cache_members.len() || fail_mode);
+    let degraded = !bypassed && (!gone.is_empty() || fail_mode);
     let ownership = match &ca.ownership {
         CacheOwnership::Attached { .. } => "attached",
         CacheOwnership::Draining { .. } => "draining",
@@ -5873,19 +6023,34 @@ pub fn probe_cache_status(
         CacheOwnership::Bypassed { .. } => "bypassed",
     }
     .to_owned();
+    let blamed = if gone.is_empty() { &present } else { &gone };
+    let ssds = layout.disk_names(blamed.iter().map(|g| g.as_str()));
+    let folders = layout.folder_names(&ca.origin_uuid);
     let (warning, next_action) = if fenced {
         (
-            Some("SSD cache is fenced offline (missing cache SSDs or Fail mode); bare origin access is blocked to prevent data loss.".into()),
+            Some(if ca.exclusively_write_through() {
+                format!(
+                    "The SSD cache of {folders} doesn't work ({ssds}). All files are complete on the other disks, and the server opens it again without the SSD."
+                )
+            } else {
+                format!(
+                    "{folders} is closed, because its SSD cache doesn't work ({ssds}). The newest files may be only on the SSD. Connect it again, and don't erase it."
+                )
+            }),
             Some("fence-inspect".into()),
         )
     } else if bypassed {
         (
-            Some("Write-through SSD cache SSD is missing; folder is running directly on the origin disks. Detach or replace the cache.".into()),
+            Some(format!(
+                "The SSD cache of {folders} failed or is missing ({ssds}). The folder works without it, and its files are complete. Turn the cache off, or replace the SSD."
+            )),
             Some("detach-cache".into()),
         )
     } else if degraded {
         (
-            Some("Mirrored SSD cache is running degraded (1 of 2 SSDs present). Drain and detach or replace the missing cache SSD.".into()),
+            Some(format!(
+                "One of the two SSDs of the cache of {folders} is missing ({ssds}). Connect it again, replace it, or turn the cache off."
+            )),
             Some("drain-or-replace".into()),
         )
     } else {
@@ -6066,6 +6231,31 @@ mod tests {
             lv_tag: "ezca-00000000-000-g7".into(),
             cache_lv_uuids: std::collections::BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn only_a_failed_cache_that_never_held_saves_is_dropped() {
+        let attached = |mode| {
+            sample_record(
+                mode,
+                CacheOwnership::Attached {
+                    attachment_generation: 7,
+                    mode,
+                    exclusively_writethrough: mode == CacheMode::WriteThrough,
+                },
+            )
+        };
+        // The mode alone doesn't say what the cache held before.
+        let mut switched = attached(CacheMode::WriteBack);
+        switched.mode = CacheMode::WriteThrough;
+        for failed in ["0 524288 cache Fail", "0 524288 cache Error\n"] {
+            assert!(status_gave_up(failed, &attached(CacheMode::WriteThrough)));
+            assert!(!status_gave_up(failed, &attached(CacheMode::WriteBack)));
+            assert!(!status_gave_up(failed, &switched));
+        }
+        let healthy = "0 744960 cache 8 10/4096 512 38/667 5 13 0 0 0 0 0 3 metadata2 writethrough no_discard_passdown 2 migration_threshold 2048 smq 0 rw -";
+        assert!(parse_dm_cache_status(healthy).is_ok());
+        assert!(!status_gave_up(healthy, &attached(CacheMode::WriteThrough)));
     }
 
     #[test]

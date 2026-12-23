@@ -70,12 +70,48 @@ fn reported_path(pool: &str) -> String {
 }
 
 /// Whether the server checks this home by itself, so that nobody has to.
-pub(super) fn checks_itself(j: &Journal, pool: &str, area: &str) -> Result<bool> {
-    Ok(reported(j, pool)?.get(area) == Some(&0) && !file_system_errors(j, pool)?.contains(area))
+pub(super) fn checks_itself(j: &Journal, pool: &str, layout: &Layout, area: &str) -> Result<bool> {
+    Ok(reported(j, pool)?.get(area) == Some(&0)
+        && (!file_system_errors(j, pool)?.contains(area)
+            || by_cache(j, pool, layout)?.contains(area)))
 }
 
-pub(super) fn waits_for_owner(j: &Journal, pool: &str) -> Result<bool> {
-    Ok(!file_system_errors(j, pool)?.is_empty() || reported(j, pool)?.values().any(|t| *t > 0))
+/// Without one of its disks nobody but the owner can have it checked.
+fn by_cache(j: &Journal, pool: &str, layout: &Layout) -> Result<BTreeSet<String>> {
+    let mut homes = cache_faults(j, pool)?;
+    homes.retain(|home| !layout.home_stored_on(home, |m| layout.lost(m)));
+    Ok(homes)
+}
+
+pub(super) fn waits_for_owner(j: &Journal, pool: &str, layout: &Layout) -> Result<bool> {
+    let by_cache = by_cache(j, pool, layout)?;
+    Ok(!file_system_errors(j, pool)?.is_subset(&by_cache)
+        || reported(j, pool)?.values().any(|t| *t > 0))
+}
+
+fn cache_faults_path(pool: &str) -> String {
+    format!("pools/{pool}/cache-faults")
+}
+
+/// Homes that lost a cache which only held copies. Their file systems stopped
+/// because of it, not because of a disk that holds their files.
+pub(super) fn cache_faults(j: &Journal, pool: &str) -> Result<BTreeSet<String>> {
+    saved(j, &cache_faults_path(pool))
+}
+
+/// Has the server check a home by itself whose file system stopped because of
+/// its cache.
+pub(super) fn blame_cache(j: &Journal, pool: &str, area: &str) -> Result<()> {
+    if !file_system_errors(j, pool)?.contains(area) {
+        return Ok(());
+    }
+    let mut homes = cache_faults(j, pool)?;
+    if homes.insert(area.to_owned()) {
+        j.replace(&cache_faults_path(pool), &homes)?;
+    }
+    let mut homes = reported(j, pool)?;
+    homes.insert(area.to_owned(), 0);
+    j.replace(&reported_path(pool), &homes)
 }
 
 pub(super) fn tried(j: &Journal, pool: &str, area: &str, now: i64) -> Result<()> {
@@ -95,6 +131,10 @@ pub(super) fn clear(j: &Journal, pool: &str, area: &str) -> Result<()> {
     let mut homes = reported(j, pool)?;
     if homes.remove(area).is_some() {
         j.replace(&reported_path(pool), &homes)?;
+    }
+    let mut homes = cache_faults(j, pool)?;
+    if homes.remove(area) {
+        j.replace(&cache_faults_path(pool), &homes)?;
     }
     Ok(())
 }

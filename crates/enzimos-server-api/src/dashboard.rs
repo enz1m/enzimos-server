@@ -1661,10 +1661,15 @@ pub fn assess_smart_pool_with_name(
                     ),
                     _ => "Folders that use it are read-only. Reconnect the disk, or open Pools to continue without it.".to_owned(),
                 };
+                let held = if waiting["for"] == "pause" {
+                    String::new()
+                } else {
+                    sentence(" Can't be saved to until then", folders("diskMissing"))
+                };
                 Some((
                     NotificationLevel::Error,
                     format!("A disk of {name} is missing"),
-                    format!("{detail}{closed}{exposed}{next}"),
+                    format!("{detail}{closed}{exposed}{next}{}", held.trim_end()),
                 ))
             } else if !missing.is_empty() && health != "offline" && !parity_offline && !fm_offline {
                 let held = sentence("Read-only until then", folders("needsRepair"));
@@ -1761,12 +1766,13 @@ pub fn assess_smart_pool_with_name(
                     ),
                 ))
             } else if cache_bad {
+                let what: Vec<&str> = caches.filter_map(|c| c["warning"].as_str()).collect();
                 Some((
                     NotificationLevel::Error,
-                    format!("Smart pool {name} SSD cache needs attention"),
-                    format!(
-                        "The SSD cache on {name} is degraded, bypassed, or fenced. Open Pools to inspect or replace the cache drive."
-                    ),
+                    format!("An SSD cache of {name} needs attention"),
+                    format!("{} Open Pools for more.", what.join(" "))
+                        .trim_start()
+                        .to_owned(),
                 ))
             } else if let Some(problem) = pool["checkFindings"]["problem"].as_str() {
                 Some((

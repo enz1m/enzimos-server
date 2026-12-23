@@ -468,7 +468,7 @@ impl Layout {
                 .any(|c| c.cache_members.iter().any(|m| lost(m)))
     }
 
-    fn home_stored_on(&self, fs_uuid: &str, lost: impl Fn(&str) -> bool) -> bool {
+    pub(super) fn home_stored_on(&self, fs_uuid: &str, lost: impl Fn(&str) -> bool) -> bool {
         self.groups(fs_uuid)
             .iter()
             .any(|(members, _)| members.iter().any(|m| lost(m)))
@@ -513,8 +513,42 @@ impl Layout {
                 .iter()
                 .filter(|f| f.fs_uuid == fs_uuid)
                 .all(|f| !f.ssd_side.iter().any(|m| lost(m)) || !f.hdd_side.iter().any(|m| lost(m)))
-            && !self.caches(fs_uuid).any(|c| self.cache_lost(&c.home_id))
+            && !self
+                .caches(fs_uuid)
+                .any(|c| self.cache_lost(&c.home_id) && !c.exclusively_write_through())
             && !self.local.outdated.contains(fs_uuid)
+    }
+
+    /// The disks as the page shows them, those that left the pool included.
+    pub(super) fn disk_names<'a>(&self, members: impl Iterator<Item = &'a str>) -> String {
+        let names: Vec<String> = members
+            .filter_map(|g| {
+                let mut known = self.members.iter().chain(&self.retired);
+                known.find(|m| m.records_guid == g)
+            })
+            .map(|m| format!("{} ({})", m.disk.model, m.disk.serial))
+            .collect();
+        names.join(", ")
+    }
+
+    pub(super) fn folder_names(&self, fs_uuid: &str) -> String {
+        let folders = self.folders.iter();
+        let names: Vec<String> = folders
+            .filter(|f| f.area == fs_uuid && f.retained_until.is_none())
+            .map(|f| format!("“{}”", f.name))
+            .collect();
+        names.join(", ")
+    }
+
+    /// Whether a cache of this home that only held copies loses an SSD.
+    pub(super) fn lost_only_copies(&self, fs_uuid: &str, lost: &BTreeSet<String>) -> bool {
+        self.caches(fs_uuid).any(|c| {
+            matches!(
+                c.ownership,
+                super::ssd_tier::CacheOwnership::Attached { .. }
+            ) && c.exclusively_write_through()
+                && c.cache_members.iter().any(|m| lost.contains(m))
+        })
     }
 
     /// Whether saves that only the cache holds would be gone without these members.

@@ -283,6 +283,8 @@ pub(super) fn home_expected_backing_devs(
             ca.ownership,
             super::ssd_tier::CacheOwnership::Attached { .. }
         )
+        // Without its SSD it is only read, straight from the disks.
+        && !(layout.cache_lost(&ca.home_id) && ca.exclusively_write_through())
     {
         return Ok(vec![format!(
             "/dev/mapper/{}",
@@ -1255,7 +1257,7 @@ impl Store {
             return Some(EditingHold::Opening);
         }
         if layout.local.damaged.contains(&folder.area) {
-            let itself = super::damage::checks_itself(&self.journal, pool, &folder.area);
+            let itself = super::damage::checks_itself(&self.journal, pool, layout, &folder.area);
             return Some(if itself.unwrap_or(false) || super::pool_busy(pool) {
                 EditingHold::Checking
             } else {

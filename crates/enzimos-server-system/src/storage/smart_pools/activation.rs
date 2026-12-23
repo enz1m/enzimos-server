@@ -2104,7 +2104,12 @@ impl Store {
             let cache_ledger = self.admission_ledger().ok();
             let cache_list = active_layout.cache_attachments.clone();
             for ca in &cache_list {
-                if active_layout.cache_lost(&ca.home_id) {
+                let without = active_layout.cache_lost(&ca.home_id)
+                    && matches!(
+                        ca.ownership,
+                        super::ssd_tier::CacheOwnership::Attached { .. }
+                    );
+                if without && !ca.exclusively_write_through() {
                     // Its latest files may be on the cache alone.
                     tracing::warn!(pool, home = %ca.home_id, "home offline without its SSD cache");
                     continue;
@@ -2144,8 +2149,15 @@ impl Store {
                             pool,
                             &active_layout,
                             &ca.home_id,
-                            origin_ro,
+                            origin_ro || without,
                             || {
+                                if without {
+                                    // The disks hold everything. Nothing is
+                                    // written until the loss is settled.
+                                    return super::ssd_tier::read_without_cache(
+                                        pool, ca, origin_dev, mount_dir,
+                                    );
+                                }
                                 super::ssd_tier::assemble_cache_home(
                                     pool,
                                     ca,
@@ -2188,19 +2200,50 @@ impl Store {
                                 )
                                 .as_bytes(),
                             );
-                            match disks_res.and_then(|disks| {
-                                self.commit_layout(
-                                    pool,
-                                    active_tip.as_ref(),
-                                    enzimos_server_protocol::SmartOperation::SmartPoolGrow,
-                                    &bd,
-                                    &next,
-                                    &disks,
-                                )
-                            }) {
+                            for home in next
+                                .homes()
+                                .filter(|h| next.caches(h).any(|c| c.home_id == ca.home_id))
+                            {
+                                super::damage::blame_cache(&self.journal, pool, home)?;
+                            }
+                            match disks_res
+                                .and_then(|disks| {
+                                    self.commit_layout(
+                                        pool,
+                                        active_tip.as_ref(),
+                                        enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                                        &bd,
+                                        &next,
+                                        &disks,
+                                    )
+                                })
+                                .and_then(|decided| {
+                                    use super::writers::cohort::Cohort;
+                                    // Other homes stay open.
+                                    if let Some(before) = &active_tip
+                                        && !Cohort::lookup_all(pool).is_empty()
+                                    {
+                                        super::readiness::advance_writers(before, &decided, &next)?;
+                                        Cohort::advance_pool_heads(pool, &decided);
+                                    }
+                                    Ok(decided)
+                                }) {
                                 Ok(br) => {
                                     active_layout = next;
                                     active_tip = Some(br);
+                                    // The server checks it by itself, whatever
+                                    // failed on the cache before.
+                                    if let Some(set) = active_layout.parity_sets.iter().find(|p| {
+                                        origin_ro
+                                            && p.home_id == ca.home_id
+                                            && p.state == super::records::ParitySetState::Ready
+                                    }) {
+                                        super::parity::session::fence_for_check(
+                                            &self.journal,
+                                            pool,
+                                            set,
+                                        )?;
+                                    }
                                     if let Err(me) = super::parity::session::mount_origin(
                                         &self.journal,
                                         pool,
@@ -2225,7 +2268,7 @@ impl Store {
                                         tracing::warn!(
                                             pool,
                                             home = %ca.home_id,
-                                            "Stage D WriteThrough cache durably bypassed to bare origin (cache SSD missing)"
+                                            "write-through cache not used any more, the folder runs on its disks"
                                         );
                                     }
                                 }
@@ -2258,8 +2301,23 @@ impl Store {
                             );
                             return Err(e);
                         }
-                        if let Ok((_, _, ref mount_dir)) = resolved {
-                            super::ssd_tier::withdraw_mount_if_present(pool, mount_dir)?;
+                        if let Ok((origin_dev, area, mount_dir)) = &resolved
+                            && let Err(open) =
+                                super::ssd_tier::withdraw_mount_if_present(pool, mount_dir)
+                        {
+                            // Nobody can save there without its cache, so the
+                            // other homes need not wait for it.
+                            let works = super::ssd_tier::validate_cache_for_smb(
+                                pool, ca, origin_dev, mount_dir,
+                            );
+                            if works.is_ok()
+                                && !super::damage::file_system_errors(&self.journal, pool)?
+                                    .contains(area)
+                            {
+                                return Err(open);
+                            }
+                            super::writers::cohort::fence_home(pool, area);
+                            tracing::warn!(pool, home = %ca.home_id, %open, "still in use");
                         }
                         tracing::warn!(
                             pool,
@@ -2628,6 +2686,7 @@ pub fn watch(mount: super::IntentMount) -> Result<()> {
             tracing::warn!(%pool,%e,"loss isolation incomplete");
             result = Err(e);
         }
+        super::cache_ssd::watch(&j, &pool);
         changed |= super::absence::changed(&j, &pool)? || super::absence::pause_over(&pool);
     }
     if changed {
