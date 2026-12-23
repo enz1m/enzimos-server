@@ -199,6 +199,27 @@ macro_rules! api_value {
     };
 }
 
+api_type! {
+/// One pool at a glance for the dashboard's top bar, pushed as part of the
+/// `pools` event of `GET /api/v1/events`.
+pub struct PoolGlance {
+    pub name: String,
+    /// Whole percent used; absent when it is not known.
+    pub used_percent: Option<u8>,
+    pub state: PoolState,
+}
+}
+
+api_type! {
+#[derive(Copy)]
+pub enum PoolState {
+    Good,
+    Attention,
+    Problem,
+    Locked,
+}
+}
+
 api_value! {
 /// Live figures for the dashboard, pushed every few seconds as the `stats`
 /// event of `GET /api/v1/events`.

@@ -559,7 +559,7 @@
   @media (max-width: 520px) {
     .popover {
       position: fixed;
-      top: calc(var(--enz-toolbar-height) + 4px);
+      top: calc(var(--bar-height) + 4px);
       right: 12px;
       left: 12px;
       width: auto;

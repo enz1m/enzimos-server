@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    AppShell, Badge, Button, Dialog, IconButton, Meter, PageHeader, Question, Row, SearchField, Section, Segmented, Select, Sidebar,
+    AppShell, Badge, Button, Dialog, IconButton, Indicator, Meter, PageHeader, Question, Row, SearchField, Section, Segmented, Select, Sidebar,
     SplitView, Switch, TextField, Toasts, showToast, type SidebarGroup,
   } from "./lib/ui";
 
@@ -51,12 +51,13 @@
 </script>
 
 <AppShell flush={page === "pools"}>
-  {#snippet sidebar()}<Sidebar title="tower" {groups} bind:selected={page} />{/snippet}
-  {#snippet leading()}
-    <IconButton icon="chevron-left" label="Back" />
-    <IconButton icon="chevron-right" label="Forward" />
+  {#snippet sidebar()}<Sidebar {groups} bind:selected={page} />{/snippet}
+  {#snippet status()}
+    <Indicator icon="cpu" percent={7} label="Processor: 7% used" />
+    <Indicator icon="memory-stick" percent={93} tone="warning" label="Memory: 93% used" />
+    <Indicator icon="triangle-alert" percent={60} tone="error" label="tank: 60% used · Needs attention" />
+    <Indicator icon="lock" label="vault · Locked" />
   {/snippet}
-  {#snippet center()}<SearchField bind:value={search} placeholder="Find a setting…" />{/snippet}
   {#snippet trailing()}
     <IconButton icon="bell" label="Notifications" />
     <IconButton icon="settings" label="Settings" filled />
@@ -66,7 +67,8 @@
       {#snippet list()}
         <div class="pane">
           <h1>Pools</h1>
-          {#each pools as pool (pool.name)}
+          <SearchField bind:value={search} placeholder="Find a pool…" />
+          {#each pools.filter((p) => p.name.toLowerCase().includes(search.toLowerCase())) as pool (pool.name)}
             <Row icon="database" title={pool.name} subtitle={pool.detail} onclick={() => (picked = pool.name)} />
           {/each}
         </div>

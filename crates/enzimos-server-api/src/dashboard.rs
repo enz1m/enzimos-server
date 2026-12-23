@@ -10,8 +10,8 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use enzimos_server_protocol::{
-    Disk, DiskHealth, Notification, NotificationLevel, Pool, PoolCheck, StorageOverview,
-    SystemStats, VmBackupHealth,
+    Disk, DiskHealth, Notification, NotificationLevel, Pool, PoolCheck, PoolGlance, PoolState,
+    StorageOverview, SystemStats, VmBackupHealth,
 };
 
 use tokio_stream::Stream;
@@ -34,6 +34,8 @@ pub const STORAGE_REALERT_INTERVAL: i64 = 6 * 60 * 60;
 #[derive(Debug, Clone)]
 pub enum Update {
     Stats(SystemStats),
+    /// The pools at a glance changed.
+    Pools(Vec<PoolGlance>),
     Notification(Notification),
     /// A pairing is showing its code.
     Pairing(enzimos_server_protocol::PendingPairing),
@@ -112,6 +114,7 @@ async fn session_allows_events(
 fn format_event(update: Update, admin: bool, account: &str) -> Option<Event> {
     let event = match update {
         Update::Stats(stats) => Event::default().event("stats").json_data(stats),
+        Update::Pools(pools) if admin => Event::default().event("pools").json_data(pools),
         Update::Notification(n) if admin => Event::default().event("notification").json_data(n),
         Update::Pairing(p) if admin || p.account == account => {
             Event::default().event("pairing").json_data(p)
@@ -123,7 +126,7 @@ fn format_event(update: Update, admin: bool, account: &str) -> Option<Event> {
     event.ok()
 }
 
-/// `GET /api/v1/events`: stats for signed-in users, notifications for administrators, pairing codes for the account that is pairing and for
+/// `GET /api/v1/events`: stats for signed-in users, pools and notifications for administrators, pairing codes for the account that is pairing and for
 /// administrators; `devices` when the device list changes.
 async fn events(
     State(state): State<AppState>,
@@ -134,16 +137,22 @@ async fn events(
     let account = signed_in.account.name.clone();
     let token_hash = signed_in.token_hash;
     let cookie_session = !signed_in.csrf_token.is_empty();
-    let latest = state.latest_stats.lock().expect("stats lock").clone();
     let mut live = state.updates.subscribe();
+    let stats = state.latest_stats.lock().expect("stats lock").clone();
+    let pools = state.latest_pools.lock().expect("pools lock").clone();
+    let latest = stats
+        .map(Update::Stats)
+        .into_iter()
+        .chain([Update::Pools(pools)]);
     let (tx, rx) = tokio::sync::mpsc::channel(32);
 
     tokio::spawn(async move {
-        if let Some(stats) = latest
-            && let Some(event) = format_event(Update::Stats(stats), admin, &account)
-            && tx.send(Ok(event)).await.is_err()
-        {
-            return;
+        for update in latest {
+            if let Some(event) = format_event(update, admin, &account)
+                && tx.send(Ok(event)).await.is_err()
+            {
+                return;
+            }
         }
         let mut recheck = tokio::time::interval(EVENTS_RECHECK);
         recheck.tick().await;
@@ -511,6 +520,51 @@ fn pool_space_percent(used_bytes: u64, size_bytes: u64) -> u64 {
         0
     } else {
         ((u128::from(used_bytes) * 100) / u128::from(size_bytes)).min(100) as u64
+    }
+}
+
+fn glance_percent(used_bytes: u64, size_bytes: u64) -> Option<u8> {
+    (size_bytes > 0).then(|| pool_space_percent(used_bytes, size_bytes) as u8)
+}
+
+fn smart_glance(pool: &serde_json::Value, assessment: &SmartPoolAssessment) -> PoolGlance {
+    let bytes = |key: &str| pool["space"][key].as_u64().unwrap_or(0);
+    PoolGlance {
+        name: assessment.name.clone(),
+        used_percent: glance_percent(bytes("usedBytes"), bytes("sizeBytes")),
+        state: match &assessment.problem {
+            _ if pool["recordState"] == "locked" => PoolState::Locked,
+            Some((NotificationLevel::Error, ..)) => PoolState::Problem,
+            Some(_) => PoolState::Attention,
+            None => PoolState::Good,
+        },
+    }
+}
+
+fn classic_glance(pool: &Pool) -> PoolGlance {
+    let failed_check = |check: &PoolCheck| check.last_result.as_deref() == Some("failed");
+    PoolGlance {
+        name: pool.name.clone(),
+        used_percent: glance_percent(pool.used_bytes, pool.size_bytes),
+        state: if pool.locked == Some(true) {
+            PoolState::Locked
+        } else if pool.health != "online" || !pool.replaceable.is_empty() {
+            PoolState::Problem
+        } else if pool.checks.iter().any(failed_check) {
+            PoolState::Attention
+        } else {
+            PoolState::Good
+        },
+    }
+}
+
+/// Tells open dashboards about the pools, but only when something changed.
+fn publish_pools(state: &AppState, mut pools: Vec<PoolGlance>) {
+    pools.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut latest = state.latest_pools.lock().expect("pools lock");
+    if *latest != pools {
+        latest.clone_from(&pools);
+        let _ = state.updates.send(Update::Pools(pools));
     }
 }
 
@@ -1335,6 +1389,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
     }
     check_temperatures(state, &disks).await;
     let inventory = state.system.query("smart-pool-status").await.ok();
+    let mut glances = Vec::new();
     if let Some(pools) = inventory.as_ref().and_then(|v| v["pools"].as_array()) {
         for pool in pools {
             if pool["recordState"].as_str() == Some("destroyed") {
@@ -1373,6 +1428,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
             let Some(assessment) = assess_smart_pool_with_name(pool, known_name.as_deref()) else {
                 continue;
             };
+            glances.push(smart_glance(pool, &assessment));
             let health_key = format!("smart:{}", assessment.key);
             let rebuild_key = format!("rebuild:smart:{}", assessment.key);
             if assessment.name != assessment.key {
@@ -1435,6 +1491,13 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
     }
 
     let storage_overview = state.system.query("storage").await.ok();
+    if let Some(overview) = storage_overview
+        .as_ref()
+        .and_then(|v| serde_json::from_value::<StorageOverview>(v.clone()).ok())
+    {
+        glances.extend(overview.pools.iter().map(classic_glance));
+    }
+    publish_pools(state, glances);
     if let Some(pools) = storage_overview
         .as_ref()
         .and_then(|v| v["pools"].as_array())
@@ -1460,10 +1523,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
             check_pool_space(state, name, used, size, largest).await?;
         }
     }
-    if let Some(smart_pools) = inventory
-        .as_ref()
-        .and_then(|v| v["pools"].as_array())
-    {
+    if let Some(smart_pools) = inventory.as_ref().and_then(|v| v["pools"].as_array()) {
         for pool in smart_pools {
             let name = pool["inventory"]["name"]
                 .as_str()

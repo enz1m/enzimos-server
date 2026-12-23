@@ -10,7 +10,7 @@
   import { t } from "./lib/i18n";
   import NotificationBell from "./lib/notifications/NotificationBell.svelte";
   import { createDemoNotificationsClient } from "./demo-notifications";
-  import { AppShell, IconButton, Sidebar } from "./lib/ui";
+  import { AppShell, Sidebar } from "./lib/ui";
   import type { OverviewActivityItem } from "./pages/Overview.svelte";
   import type { HistoryRange, HistorySample } from "./lib/overview/telemetry";
   import Workspace from "./pages/Workspace.svelte";
@@ -40,6 +40,9 @@
   import PairingCode from "./lib/devices/PairingCode.svelte";
   import { demoSource } from "./demo-vms";
   import { makeBackupsDemo } from "./demo-backups";
+  import AccountMenu from "./lib/account/AccountMenu.svelte";
+  import StatusIndicators from "./lib/StatusIndicators.svelte";
+  import type { PoolGlance } from "./lib/api/generated/PoolGlance";
   import { useSource } from "./lib/vms/source";
 
   let { screen }: { screen: string } = $props();
@@ -54,6 +57,15 @@
     memoryAvailableBytes: 22_548_578_304,
     network: [{ name: "enp3s0", receiveBytesPerSecond: 41_200_000, transmitBytesPerSecond: 6_800_000 }],
   };
+  const poolGlances: PoolGlance[] = [
+    { name: "tank", usedPercent: 60, state: "good" },
+    { name: "fast", usedPercent: 34, state: "good" },
+    { name: "archive", usedPercent: 78, state: "good" },
+    { name: "vault", usedPercent: null, state: "locked" },
+    { name: "scratch", usedPercent: 12, state: "good" },
+  ];
+  // ?bar=trouble shows the top bar with a full memory and a missing disk.
+  const barTrouble = new URLSearchParams(location.search).get("bar") === "trouble";
   const networkHistory = [12, 18, 30, 41, 38, 22, 15, 9, 14, 26, 44, 41, 39, 36, 41, 33, 20, 12, 9, 7, 16, 28, 35, 40, 41].map((m) => m * 1_000_000);
   const cpuHistory = [5, 6, 4, 9, 12, 8, 7, 6, 18, 24, 15, 9, 7, 6, 5, 8, 11, 7, 6, 7, 5, 4, 6, 9, 7];
   const overviewDisks: Disk[] = [
@@ -379,7 +391,10 @@
 {:else}
   <AppShell route={page} flush={page === "shares" || (page === "users" && !member) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications"}>
     {#snippet sidebar()}
-      <Sidebar {preload} title="tower" groups={navigation(!member)} bind:selected={page} />
+      <Sidebar {preload} groups={navigation(!member)} bind:selected={page} />
+    {/snippet}
+    {#snippet status()}
+      <StatusIndicators stats={barTrouble ? { ...stats, cpuPercent: 38, memoryAvailableBytes: 2_405_181_685 } : stats} pools={member ? [] : barTrouble ? poolGlances.map((p) => (p.name === "tank" ? { ...p, state: "problem" } : p)) : poolGlances} onnavigate={(next) => { page = next; }} />
     {/snippet}
     {#snippet trailing()}
       <NotificationBell
@@ -389,8 +404,7 @@
         onchanged={() => notifRefresh++}
         onnavigate={(next) => { poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }}
       />
-      <span class="account">{member ? accounts[1].name : "anna"}</span>
-      <IconButton icon="log-out" label={t("sign-out")} />
+      <AccountMenu name={member ? accounts[1].name : "anna"} />
     {/snippet}
     {#if page === "files"}
       {#await pages.files()}
@@ -594,5 +608,4 @@
 {/if}
 
 <style>
-  .account { color: var(--enz-text-muted); padding-inline: var(--enz-space-3); }
 </style>

@@ -485,3 +485,56 @@ async fn forget_and_expect_reject_invalid_disk_ids() {
         assert_eq!(expect.status(), StatusCode::BAD_REQUEST, "expect {bad}");
     }
 }
+
+#[tokio::test]
+async fn pools_at_a_glance_are_sent_only_when_they_change() {
+    use enzimos_server_protocol::PoolState;
+    let storage = |used: u64, health: &str| {
+        let pool = |name: &str, health: &str, locked: bool, size: u64| {
+            json!({
+                "name": name, "kind": "zfs", "layout": "mirror", "health": health,
+                "sizeBytes": size, "usedBytes": used, "path": "", "disks": [], "datasets": [],
+                "replaceable": [], "checks": [], "locked": locked
+            })
+        };
+        json!({
+            "disks": [], "shares": [], "imports": [],
+            "pools": [pool("vault", "online", true, 0), pool("tank", health, false, 1000)]
+        })
+    };
+    let system = FixedSystem::default().with("disks", json!([]));
+    system.set("storage", storage(600, "online"));
+    let (state, _) = AppState::for_tests(None);
+    let state = state.with_system(system.clone() as Arc<_>);
+    let mut events = state.updates.subscribe();
+    let mut sent = || {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|update| match update {
+                Update::Pools(pools) => Some(pools),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    check_disks(&state).await.unwrap();
+    let first = sent().pop().unwrap();
+    let seen: Vec<_> = first
+        .iter()
+        .map(|p| (p.name.as_str(), p.used_percent, p.state))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("tank", Some(60), PoolState::Good),
+            ("vault", None, PoolState::Locked)
+        ]
+    );
+
+    system.set("storage", storage(601, "online"));
+    check_disks(&state).await.unwrap();
+    assert!(sent().is_empty());
+
+    system.set("storage", storage(601, "degraded"));
+    check_disks(&state).await.unwrap();
+    assert_eq!(sent()[0][0].state, PoolState::Problem);
+}

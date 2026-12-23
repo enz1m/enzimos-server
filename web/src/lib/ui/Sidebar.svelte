@@ -1,15 +1,14 @@
 <script lang="ts">
-  import Logo from "../brand/Logo.svelte";
+  import { t } from "../i18n";
   import Icon from "./Icon.svelte";
   import type { SidebarGroup } from "./types";
 
   let {
-    title,
     groups,
     preload,
     onselect,
     selected = $bindable(),
-  }: { title: string; groups: SidebarGroup[]; selected: string; preload?: (page: string) => void; onselect?: (page: string) => void } = $props();
+  }: { groups: SidebarGroup[]; selected: string; preload?: (page: string) => void; onselect?: (page: string) => void } = $props();
 
   $effect(() => {
     const next = groups.flatMap((group) => group.items).find((item) => item.id !== selected);
@@ -25,11 +24,7 @@
   });
 </script>
 
-<nav class="sidebar" aria-label={title}>
-  <div class="title">
-    <Logo variant="horizontal" height={28} />
-    <span class="server">{title}</span>
-  </div>
+<nav class="sidebar" aria-label={t("ops-nav")}>
   {#each groups as group, index (index)}
     {#if index > 0}<hr />{/if}
     {#if group.label}<div class="group">{group.label}</div>{/if}
@@ -65,8 +60,6 @@
     overflow-y: auto;
     scrollbar-width: thin;
   }
-  .title { display: flex; flex-direction: column; gap: var(--enz-space-4); padding: var(--enz-space-4) var(--enz-space-6) var(--enz-space-6); }
-  .server { color: var(--enz-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .group { padding: var(--enz-space-4) var(--enz-space-6) var(--enz-space-2); font-size: var(--enz-text-label); font-weight: var(--enz-weight-semibold); color: var(--enz-text-muted); }
   hr { width: calc(100% - 2 * var(--enz-space-6)); margin: var(--enz-space-4) auto; border: 0; border-top: var(--enz-stroke-hairline) solid var(--enz-border); }
   ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--enz-space-1); }

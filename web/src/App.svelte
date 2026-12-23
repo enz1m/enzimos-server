@@ -7,8 +7,11 @@
   import type { Session } from "./lib/api/generated/Session";
   import type { SystemStats } from "./lib/api/generated/SystemStats";
   import NotificationBell from "./lib/notifications/NotificationBell.svelte";
+  import AccountMenu from "./lib/account/AccountMenu.svelte";
+  import StatusIndicators from "./lib/StatusIndicators.svelte";
+  import type { PoolGlance } from "./lib/api/generated/PoolGlance";
   import { setLocale, t } from "./lib/i18n";
-  import { AppShell, AuthCard, Button, IconButton, Sidebar, Toasts, showToast, type SidebarGroup } from "./lib/ui";
+  import { AppShell, AuthCard, Button, Sidebar, Toasts, showToast, type SidebarGroup } from "./lib/ui";
   import Workspace from "./pages/Workspace.svelte";
   import { navigation } from "./lib/storage/navigation";
   import type { PendingPairing } from "./lib/api/generated/PendingPairing";
@@ -50,6 +53,7 @@
     }
   }
   let stats = $state<SystemStats | null>(null);
+  let poolGlances = $state.raw<PoolGlance[]>([]);
   let cpuHistory = $state<number[]>([]);
   let networkHistory = $state<number[]>([]);
   let notifRefresh = $state(0);
@@ -125,6 +129,7 @@
       void setLocale(s.locale);
     }
     view = { kind: "app" };
+    poolGlances = [];
     notifRefresh++;
     events?.close();
     events = new EventSource("/api/v1/events");
@@ -170,6 +175,7 @@
       const received = (stats?.network ?? []).reduce((sum, i) => sum + i.receiveBytesPerSecond, 0);
       networkHistory = [...networkHistory.slice(-59), received];
     });
+    events.addEventListener("pools", (e) => (poolGlances = JSON.parse((e as MessageEvent).data)));
     api.devices().then((d) => (pairings = d.pending)).catch(() => {});
     events.addEventListener("pairing", (e) => {
       const p: PendingPairing = JSON.parse((e as MessageEvent).data);
@@ -239,11 +245,11 @@
   <p class="center" role="status">{t("loading")}</p>
 {:else if view.kind === "app" && session}
   <AppShell route={page} flush={page === "shares" || (page === "users" && admin) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications"}>
-    {#snippet sidebar()}<Sidebar {preload} title={server || t("app-name")} {groups} selected={page} onselect={(id) => { if (id === "apps") appsReset += 1; go(id); }} />{/snippet}
+    {#snippet sidebar()}<Sidebar {preload} {groups} selected={page} onselect={(id) => { if (id === "apps") appsReset += 1; go(id); }} />{/snippet}
+    {#snippet status()}<StatusIndicators {stats} pools={poolGlances} onnavigate={go} />{/snippet}
     {#snippet trailing()}
       <NotificationBell onnavigate={go} refreshSignal={notifRefresh} onchanged={() => notifRefresh++} />
-      <span class="account">{session?.account.name}</span>
-      <IconButton icon="log-out" label={t("sign-out")} onclick={signOut} />
+      <AccountMenu name={session?.account.name ?? ""} onsignout={signOut} />
     {/snippet}
     {#if page === "not-found"}
       <section class="not-found">
@@ -346,7 +352,6 @@
 
 <style>
   .center { display: grid; place-items: center; min-height: 100vh; margin: 0; color: var(--enz-text-muted); }
-  .account { color: var(--enz-text-muted); padding-inline: var(--enz-space-3); }
   .not-found { max-width: 480px; margin: 48px auto; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
   .not-found h1 { margin: 0; font-size: var(--enz-text-title); }
   .not-found p { margin: 0; color: var(--enz-text-muted); }

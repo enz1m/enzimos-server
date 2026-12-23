@@ -163,6 +163,8 @@ pub struct AppState {
     pub updates: tokio::sync::broadcast::Sender<dashboard::Update>,
     /// The newest system figures, sent first to a new event stream.
     pub latest_stats: Arc<Mutex<Option<enzimos_server_protocol::SystemStats>>>,
+    /// Every pool at a glance, from the last storage check.
+    pub latest_pools: Arc<Mutex<Vec<enzimos_server_protocol::PoolGlance>>>,
 }
 
 impl AppState {
@@ -221,6 +223,7 @@ impl AppState {
             system: Arc::new(system::BusSystem::default()),
             updates: tokio::sync::broadcast::channel(64).0,
             latest_stats: Arc::default(),
+            latest_pools: Arc::default(),
         })
     }
 
@@ -259,6 +262,7 @@ impl AppState {
             system: Arc::new(system::FixedSystem::default()),
             updates: tokio::sync::broadcast::channel(64).0,
             latest_stats: Arc::default(),
+            latest_pools: Arc::default(),
         };
         (state, time)
     }

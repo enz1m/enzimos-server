@@ -1,11 +1,8 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
 
-  // A list column beside the details of its selection. Inside an AppShell the
-  // list runs to the top of the window and the toolbar floats over the details.
-  // Below 820 px one of the two shows at a time. Something that can appear above
-  // the view goes in an element with the class `above-split`, which puts the
-  // toolbar back in its own row.
+  // A list column beside the details of its selection. Below 820 px one of the
+  // two shows at a time.
   let {
     label,
     open,
@@ -54,14 +51,14 @@
     font-weight: var(--enz-weight-extrabold);
     letter-spacing: -0.02em;
   }
-  .details { display: grid; min-width: 0; min-height: 0; padding-top: var(--split-toolbar, 0px); }
+  .details { display: grid; min-width: 0; min-height: 0; }
   .details > :global(*) { min-width: 0; min-height: 0; }
 
   @media (max-width: 1080px) {
     .split-view { grid-template-columns: min(var(--list-width), 310px) minmax(0, 1fr); }
   }
   @media (max-width: 820px) {
-    .split-view { display: flex; flex-direction: column; border-top: var(--enz-stroke-hairline) solid var(--enz-border); }
+    .split-view { display: flex; flex-direction: column; }
     .switcher { display: block; flex: none; }
     aside, .details { flex: 1; }
     aside { border: 0; }

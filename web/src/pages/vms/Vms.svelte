@@ -169,7 +169,7 @@
   </div>
 {:else}
   <div class="workspace-wrap">
-    <div class="homes-bar above-split">
+    <div class="homes-bar">
       <WorkloadHomes onchange={(next) => { homes = next; refresh(); }} />
     </div>
     <SplitView label={t("vms-title")} open={mobileDetail} width="348px">
