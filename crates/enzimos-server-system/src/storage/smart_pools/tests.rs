@@ -970,8 +970,25 @@ fn adoption_advances_foreign_history_and_permanently_excludes_prior_grants() {
         panic!("adoption did not recover")
     };
     assert_eq!(revision.generation, base.generation + 1);
-    assert_eq!(revision.parent, Some(base.digest));
+    assert_eq!(revision.parent.as_ref(), Some(&base.digest));
     assert!(layout.folders[0].grants.is_empty());
+    // Damage that a check found before must not end the import halfway.
+    let adopting = format!("pools/{p}/adopting");
+    local.journal.replace(&adopting, &Some(&base)).unwrap();
+    let mut frozen = layout.clone();
+    frozen.parity_sets.push(records::ParitySet {
+        home_id: "home".into(),
+        md_uuid: "md".into(),
+        fs_uuid: "fs".into(),
+        data_offset_sectors: 4096,
+        chunk_bytes: parity::RAID5_CHUNK_BYTES,
+        member_bytes: 1 << 30,
+        state: records::ParitySetState::Frozen,
+        policy: policy::LayoutPolicy::from_template(policy::PresetTemplate::Safe),
+        members: vec![],
+        extra_tiers: vec![],
+    });
+    assert!(adoption::unfinished(&local, &p, &frozen).unwrap());
     assert!(!local.permits(&id, &grant, Some((&uid, "anna"))).unwrap());
     assert!(!matches!(old.assemble(&p, &d), Ok(Assembly::Ready { .. })));
     local

@@ -188,7 +188,7 @@ pub(super) fn unfinished(s: &Store, pool: &str, l: &Layout) -> Result<bool> {
     if h.destroyed
         || !h.settled()
         || s.pending_job(pool)?.is_some()
-        || activation::degraded(l)
+        || !l.local.missing.is_empty()
         || !h.tip().is_some_and(|r| {
             r.parent.as_ref() == Some(&origin.revision.digest)
                 && r.generation == origin.revision.generation + 1

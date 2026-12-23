@@ -7548,6 +7548,10 @@ impl Query for Status {
                                 value["returned"][&m.records_guid] = json!("locked");
                             }
                         }
+                    } else if super::adoption::unfinished(&s, &id, &layout)? {
+                        value["recordState"] = json!("adopting");
+                        value["provision"] =
+                            json!({"action":"finish-import","confirm":layout.name});
                     } else if let Some(job) =
                         super::parity::rebuild::current(&s.journal, &id, &layout)?
                     {
@@ -7562,10 +7566,6 @@ impl Query for Status {
                     } else if super::activation::degraded(&layout) {
                         value["repair"] = repair_choice(&s, &self.1, &id, &layout)
                             .unwrap_or_else(|_| json!({"action":"inspect"}));
-                    } else if super::adoption::unfinished(&s, &id, &layout)? {
-                        value["recordState"] = json!("adopting");
-                        value["provision"] =
-                            json!({"action":"finish-import","confirm":layout.name});
                     }
                     value["audit"] = json!(s.recent_scan(&id, &layout, crate::storage::now()));
                 }
