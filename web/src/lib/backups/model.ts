@@ -20,6 +20,8 @@ export type CloudSnapshot = {
   id: string;
   time: string;
   host: string;
+  /** What it is kept for, as that was not brought back. */
+  kept?: string[];
 };
 
 export type CloudEntry = {

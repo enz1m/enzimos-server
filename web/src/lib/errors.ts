@@ -38,6 +38,7 @@ const KNOWN = new Set([
   "exists",
   "pool-newer",
   "backup-newer",
+  "backups-changed",
 ]);
 
 /** Why the server refused a custom app or couldn't start it. */

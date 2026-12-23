@@ -82,6 +82,7 @@ export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fi
       id: `b2snap0${d}a9c4e1`,
       time: new Date(ts * 1000).toISOString(),
       host: "tower",
+      kept: d === 9 ? ["films", "old-laptop"] : [],
     });
     cloudHistory.push({
       startedAt: ts,

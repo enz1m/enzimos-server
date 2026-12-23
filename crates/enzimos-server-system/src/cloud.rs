@@ -118,6 +118,7 @@ struct Request {
     agreed: String,
     /// What wasn't finished, and the pool it was to go to.
     left: Vec<(String, String)>,
+    owed: Vec<everything::Owed>,
 }
 
 #[derive(Default)]
@@ -1862,7 +1863,20 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
             if changed {
                 return Ok(result);
             }
+            // A copy that is still needed says so before any is removed.
+            let held = |o: &everything::Owed| {
+                let whole = |s: &&Source| saved.contains(&s.id) && !partly.contains(&&s.id);
+                let mut saved = sources.iter().filter(whole);
+                saved.any(|s| bring::came_back(&s.path, &o.run, &o.item))
+            };
+            let owes = || everything::pin(job, p, dir, &r.owed, &held);
+            let settled = match r.owed.is_empty() {
+                true => Ok(Vec::new()),
+                false => past_locks(job, p, dir, owes),
+            };
+            result["settled"] = json!(settled.as_deref().unwrap_or_default());
             let clean = || -> Result<()> {
+                settled.as_ref().map_err(|e| *e)?;
                 let mut forget = repository(p, dir)?;
                 forget.args(["forget", "--host", &p.series]);
                 if !p.all {
@@ -1895,7 +1909,7 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
             return Ok(Value::Array(
                 rows.into_iter()
                     .rev()
-                    .map(|v| json!({"id":v["id"],"time":v["time"],"host":v["hostname"]}))
+                    .map(|v| json!({"id":v["id"],"time":v["time"],"host":v["hostname"],"kept":everything::kept_for(&v)}))
                     .collect(),
             ));
         }
@@ -2394,6 +2408,40 @@ mod tests {
         }
         let copies = call("snapshots", &mut req).unwrap();
         assert_eq!(copies.as_array().unwrap().len(), count + 1 + 2);
+
+        // A copy with something that wasn't brought back says so until it is.
+        let kept = |req: &mut Request| {
+            let copies = call("snapshots", req).unwrap();
+            let mut kept = copies.as_array().unwrap().iter();
+            kept.find(|c| c["kept"] == json!(["Photos, all"])).cloned()
+        };
+        let photos = sources[0].path.as_path();
+        for (copy, back, settled) in [
+            ("an ID from before other marks", false, true),
+            // Something new with that name.
+            ("", false, false),
+            ("", true, true),
+        ] {
+            if back {
+                let stage = bring::stage_name("run", "share:Photos");
+                bring::mark(photos, &json!({"stage":stage})).unwrap();
+            }
+            req.owed = vec![everything::Owed {
+                item: "share:Photos".into(),
+                name: "Photos, all".into(),
+                copy: copy.into(),
+                time: copies[1]["time"].clone(),
+                run: "run".into(),
+            }];
+            let done = call("backup", &mut req).unwrap();
+            assert_eq!(
+                done["settled"].as_array().unwrap().len(),
+                usize::from(settled)
+            );
+            assert_eq!(kept(&mut req).is_some(), !back);
+        }
+        req.owed.clear();
+        eprintln!("KEPT_NOT_BACK_OK");
 
         // A file that differs although nobody touched it means a bad backup.
         req.plan.sources.push("config".into());

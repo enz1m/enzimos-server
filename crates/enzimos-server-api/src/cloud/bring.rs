@@ -74,6 +74,17 @@ pub(super) struct Litter {
     at: i64,
 }
 
+/// Something that didn't come back, and the copy that has it. No copy is given
+/// once it is back.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Owed {
+    pub(super) item: String,
+    name: String,
+    copy: String,
+    time: Value,
+    run: String,
+}
+
 #[derive(Deserialize)]
 struct Wanted {
     id: String,
@@ -245,12 +256,36 @@ impl Record {
         let item = self.now_back.take();
         if let (Some(bring), Some(item)) = (&mut self.bring, item) {
             bring.finish(&item, job, now);
-            if bring.ended.is_some() {
-                self.litter.extend(bring.left());
+            let (ended, ending) = (bring.ended.is_some(), bring.ending);
+            if ended {
+                self.settle();
             }
-            if bring.ending {
+            if ending {
                 self.end_bring();
             }
+        }
+    }
+    /// Notes what to clean up, and which copies are still needed.
+    fn settle(&mut self) {
+        let Some(bring) = &self.bring else {
+            return;
+        };
+        self.litter.extend(bring.left());
+        for i in &bring.items {
+            self.owed.retain(|o| o.item != i.id);
+            let last = i.id.rsplit([':', '/']).next().unwrap_or_default();
+            let name = i.name.as_deref().unwrap_or(last).to_owned();
+            let copy = match i.state {
+                State::Back => String::new(),
+                _ => i.snapshot.clone(),
+            };
+            self.owed.push(Owed {
+                item: i.id.clone(),
+                name,
+                copy,
+                time: i.time.clone(),
+                run: bring.run.clone(),
+            });
         }
     }
     /// Ends the list. Returns whether a copy has to stop first.
@@ -261,7 +296,7 @@ impl Record {
             return Some(true);
         }
         if bring.running() {
-            self.litter.extend(bring.left());
+            self.settle();
         }
         self.bring = None;
         Some(false)
@@ -415,5 +450,7 @@ mod tests {
         record.brought(&json!({"error":"Cancelled"}), 20);
         assert!(record.bring.is_none());
         assert_eq!(record.litter.len(), 5);
+        // Copies with what isn't back are still needed.
+        assert_eq!(record.owed.iter().filter(|o| o.copy == "a").count(), 5);
     }
 }

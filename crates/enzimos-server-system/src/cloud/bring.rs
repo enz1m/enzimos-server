@@ -355,6 +355,15 @@ impl<'a> Place<'a> {
     }
 }
 
+/// Whether `run` brought `item` back as this folder.
+pub(super) fn came_back(folder: &Path, run: &str, item: &str) -> bool {
+    let stage = match item.starts_with("vm:") {
+        true => bring_vm::stage_name(run, item),
+        false => stage_name(run, item),
+    };
+    marked(folder, &stage).is_some()
+}
+
 pub(super) fn marked(folder: &Path, stage: &str) -> Option<Value> {
     let folder = safe_fs::open_dir(folder).ok()?;
     let mut buf = vec![0; 64 * 1024];

@@ -142,6 +142,9 @@ struct Record {
     /// Half-filled folders to remove.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     litter: Vec<bring::Litter>,
+    /// What the next backup says about copies that are still needed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    owed: Vec<bring::Owed>,
     /// Waits for its turn to be tried.
     #[serde(default)]
     trying: bool,
@@ -503,7 +506,7 @@ impl Service {
         let left = args["left"].as_array().cloned().unwrap_or_default();
         let again = r.tried.as_ref().and_then(|t| t["again"].as_array());
         let again = again.cloned().unwrap_or_default();
-        state.system.call(cloud_call(json!({"action":r.job["action"],"id":r.job["id"],"plan":plan,"known":r.names.keys().collect::<Vec<_>>(),"config":config,"again":again,
+        state.system.call(cloud_call(json!({"action":r.job["action"],"id":r.job["id"],"plan":plan,"known":r.names.keys().collect::<Vec<_>>(),"owed":r.owed,"config":config,"again":again,
             // Without a schedule there are no nights to protect.
             "manual":r.manual && plan.policy.hour.is_some(),
             "folder":args["folder"].as_bool().unwrap_or(false),
@@ -624,6 +627,10 @@ impl Service {
                 t.queued = true;
                 job["error"] = json!("Cancelled");
             }
+            let settled = job["data"]["settled"].as_array().into_iter().flatten();
+            for id in settled {
+                t.owed.retain(|o| *id != *o.item);
+            }
             if let Some(uncleaned) = job["data"]["uncleaned"].as_bool() {
                 t.uncleaned = uncleaned;
             }
@@ -634,6 +641,10 @@ impl Service {
         }
         if job["action"] == "contents" && job["error"].is_null() {
             t.listed = Some(job["data"]["items"].clone());
+        }
+        if job["action"] == "backup" {
+            // Its marks may have given the listed copy a new ID.
+            t.listed = None;
         }
         let is_part = job["action"] == "bring" || job["action"] == "bring-forget";
         if job["action"] == "bring" {
@@ -1264,7 +1275,12 @@ async fn handle(
             if t.bringing() {
                 return Err(invalid());
             }
-            let listed = t.listed.as_ref().ok_or_else(invalid)?;
+            let listed = t.listed.as_ref().ok_or_else(|| {
+                Error::bad_request(
+                    "backups-changed",
+                    "The backups changed. Open the list again.",
+                )
+            })?;
             t.bring = Some(bring::Bring::new(listed, &args["items"], now)?);
             t.listed = None;
             svc.save(&state.sealer, &r)?;

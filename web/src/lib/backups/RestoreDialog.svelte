@@ -257,6 +257,8 @@
   let otherSnapshots = $state<CloudSnapshot[]>([]);
   const snapshots = $derived(cloud === clouds[0] ? cloudSnapshots : otherSnapshots);
 
+  const keptFor = $derived(snapshots.find((s) => s.id === cloudSnapId)?.kept ?? []);
+
   /** Off-site calls all go to the chosen destination. */
   const cloudCall = (action: string, params: object = {}) =>
     api.cloudBackup<CloudStatus>(action, { ...params, destinationId: cloudFrom });
@@ -835,8 +837,9 @@
             bind:value={cloudSnapId}
             options={snapshots.map((s) => ({
               value: s.id,
-              label: `${new Date(s.time).toLocaleString(currentLocale(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })} · ${s.id.slice(0, 8)}`,
+              label: `${new Date(s.time).toLocaleString(currentLocale(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })} · ${s.kept?.length ? t("backups-copy-kept") : s.id.slice(0, 8)}`,
             }))}
+            hint={keptFor.length ? t("backups-copy-kept-help", { names: new Intl.ListFormat(currentLocale()).format(keptFor) }) : undefined}
           />
           <div class="picker-btn">
             <Button disabled={cloudLoading || busy} onclick={fetchCloudSnapshots}>{t("backups-restore-refresh")}</Button>

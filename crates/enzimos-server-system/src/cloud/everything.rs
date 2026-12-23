@@ -1,9 +1,14 @@
 //! A plan that saves everything, what is new included, except what somebody
 //! left out.
-use super::{ALL_TAG, Apps, Request, Source, TAG, own_folders, storage};
+use super::{
+    ALL_TAG, Apps, FAILED, Job, Plan, Request, Result, Source, TAG, execute, own_folders,
+    repository, storage,
+};
 use enzimos_server_protocol::PoolKind;
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
 
 /// How long copies are kept. Days without one don't count, and several on one
 /// day count once, so a backup started by hand never pushes out a night.
@@ -147,6 +152,94 @@ pub(super) fn tags(saved: &[String]) -> String {
     format!("{TAG},{ALL_TAG},{}", marks.join(","))
 }
 
+/// Starts the marks of what a copy is kept for, whatever its age.
+const KEPT: &str = "keep-";
+
+fn kept_mark(id: &str) -> String {
+    format!("{KEPT}{}-", data_encoding::HEXLOWER.encode(id.as_bytes()))
+}
+
+fn tags_of(copy: &Value) -> impl Iterator<Item = &str> {
+    let tags = copy["tags"].as_array().into_iter().flatten();
+    tags.filter_map(Value::as_str)
+}
+
+/// The names of what a copy is kept for.
+pub(super) fn kept_for(copy: &Value) -> Vec<String> {
+    let names = tags_of(copy).filter_map(|t| t.strip_prefix(KEPT)?.split_once('-'));
+    let name = |(_, name): (&str, &str)| data_encoding::HEXLOWER.decode(name.as_bytes()).ok();
+    let names = names.filter_map(name);
+    names.filter_map(|n| String::from_utf8(n).ok()).collect()
+}
+
+/// Something that `run` was to bring back, and the copy that has it. No copy
+/// is given once it is back.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct Owed {
+    pub(super) item: String,
+    pub(super) name: String,
+    pub(super) copy: String,
+    pub(super) time: Value,
+    pub(super) run: String,
+}
+
+/// Marks the copies that hold what didn't come back. The marks are in the
+/// backup, so that they count for every server. They go once a new copy holds
+/// what came back, never for something new with that name. Returns what is
+/// settled.
+pub(super) fn pin(
+    job: &Job,
+    p: &Plan,
+    dir: &Path,
+    owed: &[Owed],
+    held: &dyn Fn(&Owed) -> bool,
+) -> Result<Vec<String>> {
+    let list = || -> Result<Vec<Value>> {
+        let mut cmd = repository(p, dir)?;
+        cmd.args(["--json", "snapshots", "--tag", ALL_TAG]);
+        serde_json::from_slice(&execute(job, cmd, "thinning", None)?).map_err(|_| FAILED)
+    };
+    let settled = |o: &&Owed| !o.copy.is_empty() || held(o);
+    let owed: Vec<_> = owed.iter().filter(settled).collect();
+    // Every change of its marks gives a copy a new ID, but its time stays.
+    let holds = |copy: &Value, o: &Owed| copy["id"] == *o.copy || copy["time"] == o.time;
+    // The tags that a copy should have, if it has others.
+    let change = |copy: &Value| {
+        let mut tags: Vec<_> = tags_of(copy).map(str::to_owned).collect();
+        for o in &owed {
+            let mark = kept_mark(&o.item);
+            if o.copy.is_empty() {
+                tags.retain(|t| !t.starts_with(&mark));
+            } else if holds(copy, o) && !tags.iter().any(|t| t.starts_with(&mark)) {
+                tags.push(mark + &data_encoding::HEXLOWER.encode(o.name.as_bytes()));
+            }
+        }
+        (!tags_of(copy).eq(tags.iter().map(String::as_str))).then_some(tags)
+    };
+    let copies = list()?;
+    for o in owed.iter().filter(|o| !o.copy.is_empty()) {
+        if !copies.iter().any(|c| holds(c, o)) {
+            tracing::warn!(item = o.item, copy = o.copy, "the backup to keep is gone");
+        }
+    }
+    let mut changed = false;
+    for copy in &copies {
+        if let Some(tags) = change(copy) {
+            let mut cmd = repository(p, dir)?;
+            let id = copy["id"].as_str().ok_or(FAILED)?;
+            cmd.args(["tag", "--set", &tags.join(","), id]);
+            execute(job, cmd, "retention", None)?;
+            changed = true;
+        }
+    }
+    // restic also ends well when it couldn't change a copy.
+    if changed && list()?.iter().any(|c| change(c).is_some()) {
+        return Err(FAILED);
+    }
+    Ok(owed.into_iter().map(|o| o.item.clone()).collect())
+}
+
 /// The copies that can go, from what restic would remove: all but the last one
 /// of anything, which stays also when that is long gone from the server.
 pub(super) fn expendable(groups: &Value) -> Option<Vec<String>> {
@@ -163,9 +256,9 @@ pub(super) fn expendable(groups: &Value) -> Option<Vec<String>> {
         }
         all.sort_by_key(|s| std::cmp::Reverse(time(s)));
         for copy in all {
-            let marks = copy["tags"].as_array().into_iter().flatten();
             let mut last = false;
-            for mark in marks.filter_map(Value::as_str) {
+            for mark in tags_of(&copy) {
+                last |= mark.starts_with(KEPT);
                 if mark.starts_with("has-") {
                     last |= seen.insert((group["host"].to_string(), mark.to_owned()));
                 }
@@ -190,7 +283,13 @@ mod tests {
             let tags = tags(&held);
             json!({"id":id,"time":format!("2026-01-{day:02}T03:00:00+01:00"),"tags":tags.split(',').collect::<Vec<_>>()})
         };
+        // It didn't come back, and something new took its name.
+        let mut kept = copy("kept", 1, &["share:Docs"]);
+        let mark = kept_mark("share:Docs") + "446f6373";
+        kept["tags"].as_array_mut().unwrap().push(json!(mark));
+        assert_eq!(kept_for(&kept), ["Docs"]);
         let groups = json!([{"host":"server","keep":[copy("broken", 10, &[])],"remove":[
+            kept,
             copy("d", 9, &["config", "share:Docs"]),
             copy("a", 1, &["config", "vm:old"]),
             copy("c", 3, &["config", "share:Docs"]),
