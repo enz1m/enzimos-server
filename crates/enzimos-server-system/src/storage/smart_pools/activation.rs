@@ -114,6 +114,19 @@ pub(super) struct VerifiedArea {
 }
 
 impl VerifiedArea {
+    pub(super) fn require_complete(&self, a: &Area) -> Result<()> {
+        super::health::parse(&self.tree).map_err(|e| match e.0 {
+            "smart-record-invalid" => {
+                invalid(format!("the server misread the chunk list: {}", e.1))
+            }
+            _ => e,
+        })?;
+        require(
+            self.status.readable && self.devices.len() == a.legs.len(),
+            "unreadable area",
+        )
+    }
+
     // When LVM activates on a cold boot udev may not have registered
     // sibling devices yet. Pass only the verified live legs to btrfs.
     pub(super) fn mount(&self, options: &str, dir: &str) -> Result<()> {
@@ -1261,10 +1274,7 @@ impl Store {
                     "rescue requires an offline filesystem",
                 )?;
             }
-            require(
-                verified.status.readable && verified.devices.len() == a.legs.len(),
-                "unreadable area",
-            )?;
+            verified.require_complete(a)?;
             if !mounted(&dir, &a.fs_uuid, 5)? {
                 private_dir(&dir)?;
                 require(

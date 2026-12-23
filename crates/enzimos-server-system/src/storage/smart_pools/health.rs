@@ -1,6 +1,6 @@
 //! Evaluate every data, system and metadata chunk against the physical
 //! inventory. Unknown profiles and truncated output never imply health.
-use super::{Area, Result, invalid, require};
+use super::{Area, Result, invalid, require, unavailable};
 use enzimos_server_protocol::{Salvage, SmartArea, SmartPreset};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -97,11 +97,40 @@ pub(super) fn evacuation(a: &Area, source: &str, tree: &str) -> Result<()> {
 fn number(s: &str) -> Result<u64> {
     s.parse().map_err(invalid)
 }
+/// Leaves out the keys that only lead to other blocks. btrfs prints those as
+/// well once the tree has more than one block. It reports success even when it
+/// can't read a block, so every block must have been printed.
+fn items(tree: &str) -> Result<String> {
+    let mut printed = BTreeSet::new();
+    let mut linked = BTreeSet::new();
+    let mut out = String::new();
+    for line in tree.lines() {
+        if let Some((_, to)) = line.split_once(") block ") {
+            linked.insert(to.split_whitespace().next().unwrap_or_default());
+            continue;
+        }
+        if let ["node" | "leaf", at, "level" | "items", ..] =
+            line.split_whitespace().collect::<Vec<_>>()[..]
+        {
+            printed.insert(at);
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !linked.is_subset(&printed) || !out.contains("CHUNK_ITEM") {
+        return Err(unavailable(
+            "the chunk list could not be read from the disks",
+        ));
+    }
+    Ok(out)
+}
+
 pub(super) fn parse(tree: &str) -> Result<Vec<Chunk>> {
     let mut chunks = Vec::new();
     let mut logical = BTreeSet::new();
     let mut kinds = BTreeSet::new();
-    for block in tree.split("key (FIRST_CHUNK_TREE CHUNK_ITEM ").skip(1) {
+    let items = items(tree)?;
+    for block in items.split("key (FIRST_CHUNK_TREE CHUNK_ITEM ").skip(1) {
         let (key, body) = block
             .split_once(')')
             .ok_or_else(|| invalid("missing chunk key"))?;
@@ -172,7 +201,7 @@ pub(super) fn parse(tree: &str) -> Result<Vec<Chunk>> {
         });
     }
     require(
-        kinds.len() == 3 && tree.matches("CHUNK_ITEM").count() == chunks.len(),
+        kinds.len() == 3 && items.matches("CHUNK_ITEM").count() == chunks.len(),
         "incomplete chunk tree",
     )?;
     Ok(chunks)
@@ -440,6 +469,23 @@ mod tests {
             );
         }
         out
+    }
+    #[test]
+    fn a_chunk_tree_of_several_levels_is_read_completely() {
+        let many = tree("RAID1");
+        let (first, rest) = many.split_at(many[1..].find("key").unwrap() + 1);
+        let link = |to| format!("\tkey (FIRST_CHUNK_TREE CHUNK_ITEM 1048576) block {to} gen 9\n");
+        let whole = format!(
+            "node 1 level 2 items 2\n{}{}node 2 level 1 items 1\n{}leaf 4 items 1\n{first}node 3 level 1 items 1\n{}leaf 5 items 2\n{rest}",
+            link(2),
+            link(3),
+            link(4),
+            link(5),
+        );
+        assert_eq!(parse(&whole).unwrap().len(), 3);
+        for unread in [&whole.replace("leaf 5 items 2\n", ""), "btrfs-progs v7\n"] {
+            assert_eq!(parse(unread).err().unwrap().0, "storage-state-unavailable");
+        }
     }
     #[test]
     fn wide_safe_checks_two_data_copies_and_three_metadata_copies() {

@@ -1275,10 +1275,7 @@ impl Store {
 fn mount_unmoved(pool: &str, layout: &Layout, a: &Area) -> Result<SmartArea> {
     let dir = activation::path(pool, &a.fs_uuid);
     let mut v = activation::probe(pool, layout, a)?;
-    require(
-        v.status.readable && v.devices.len() == a.legs.len(),
-        "unreadable area",
-    )?;
+    v.require_complete(a)?;
     let missing = a
         .legs
         .iter()
