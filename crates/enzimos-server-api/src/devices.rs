@@ -691,23 +691,33 @@ pub(crate) fn build_share_protections(
                 arr.iter()
                     .find(|p| p["name"].as_str() == Some(pool_name_candidate))
             });
-            let (pool_name, pool_kind, level, layout, failures_tolerated, health, rebuild_progress, free_bytes, total_bytes, encrypted) =
-                if let Some(pool) = pool {
-                    derive_classic_pool(pool)
-                } else {
-                    (
-                        None,
-                        SharePoolKind::Import,
-                        ShareProtectionLevel::Unknown,
-                        ShareLayoutKind::Imported,
-                        0,
-                        ShareHealth::Healthy,
-                        None,
-                        None,
-                        None,
-                        false,
-                    )
-                };
+            let (
+                pool_name,
+                pool_kind,
+                level,
+                layout,
+                failures_tolerated,
+                health,
+                rebuild_progress,
+                free_bytes,
+                total_bytes,
+                encrypted,
+            ) = if let Some(pool) = pool {
+                derive_classic_pool(pool)
+            } else {
+                (
+                    None,
+                    SharePoolKind::Import,
+                    ShareProtectionLevel::Unknown,
+                    ShareLayoutKind::Imported,
+                    0,
+                    ShareHealth::Healthy,
+                    None,
+                    None,
+                    None,
+                    false,
+                )
+            };
             let supports_snaps = matches!(pool_kind, SharePoolKind::Zfs | SharePoolKind::Btrfs);
             let previous_versions =
                 supports_snaps && share["previousVersions"].as_bool().unwrap_or(true);
@@ -769,9 +779,9 @@ pub(crate) fn build_share_protections(
                     let has_access = folder["publication"]
                         .as_array()
                         .is_some_and(|users| users.iter().any(|u| u.as_str() == Some(account)))
-                        || folder["grants"]
-                            .as_array()
-                            .is_some_and(|grants| grants.iter().any(|g| g["nameAtGrant"] == account));
+                        || folder["grants"].as_array().is_some_and(|grants| {
+                            grants.iter().any(|g| g["nameAtGrant"] == account)
+                        });
                     if !has_access {
                         continue;
                     }
@@ -779,9 +789,9 @@ pub(crate) fn build_share_protections(
                     let (level, layout, failures_tolerated, health, rebuild_progress) =
                         derive_smart_folder(pool, inv, area_id);
                     let has_edit_grant = folder["grants"].as_array().is_some_and(|grants| {
-                        grants
-                            .iter()
-                            .any(|g| g["nameAtGrant"] == account && g["edit"].as_bool() == Some(true))
+                        grants.iter().any(|g| {
+                            g["nameAtGrant"] == account && g["edit"].as_bool() == Some(true)
+                        })
                     });
                     let hold = folder["editingHold"]
                         .as_str()
@@ -846,9 +856,9 @@ pub(crate) fn build_share_protections(
                         continue;
                     }
                     let has_edit_grant = folder["grants"].as_array().is_some_and(|grants| {
-                        grants
-                            .iter()
-                            .any(|g| g["nameAtGrant"] == account && g["edit"].as_bool() == Some(true))
+                        grants.iter().any(|g| {
+                            g["nameAtGrant"] == account && g["edit"].as_bool() == Some(true)
+                        })
                     });
                     let layout_tag = folder["layout"].as_str();
                     let preset = folder["preset"].as_str().unwrap_or_default();
@@ -873,10 +883,9 @@ pub(crate) fn build_share_protections(
                             ShareLayoutKind::SmartSuperSafe,
                             ShareProtectionLevel::SuperSafe,
                         ),
-                        (_, "safe") => (
-                            ShareLayoutKind::SmartSafe,
-                            ShareProtectionLevel::Protected,
-                        ),
+                        (_, "safe") => {
+                            (ShareLayoutKind::SmartSafe, ShareProtectionLevel::Protected)
+                        }
                         (_, "fast") if legs == 1 => (
                             ShareLayoutKind::SmartUnsafe,
                             ShareProtectionLevel::Unprotected,
@@ -1046,7 +1055,10 @@ fn derive_classic_pool(
         let low = a.to_ascii_lowercase();
         low.contains("resilver") || low.contains("rebuild") || low.contains("expand")
     });
-    let health_str = pool["health"].as_str().unwrap_or_default().to_ascii_lowercase();
+    let health_str = pool["health"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let health = if rebuilding {
         ShareHealth::Rebuilding
     } else if pool["locked"].as_bool() == Some(true)
@@ -1128,7 +1140,13 @@ fn derive_smart_folder(
         } else {
             ShareProtectionLevel::Protected
         };
-        return (level, ShareLayoutKind::SmartFastMirror, tol, health, progress);
+        return (
+            level,
+            ShareLayoutKind::SmartFastMirror,
+            tol,
+            health,
+            progress,
+        );
     }
     // 2. Distributed parity set (Safe / SuperSafe parity)
     if let Some(ps) = inv["paritySets"]
@@ -1186,8 +1204,12 @@ fn derive_smart_folder(
             ShareHealth::Rebuilding
         } else if ps_state != "ready"
             || member_missing
-            || status.and_then(|s| s["degraded"].as_bool()).unwrap_or(false)
-            || status.and_then(|s| s["unresolvedScrub"].as_bool()).unwrap_or(false)
+            || status
+                .and_then(|s| s["degraded"].as_bool())
+                .unwrap_or(false)
+            || status
+                .and_then(|s| s["unresolvedScrub"].as_bool())
+                .unwrap_or(false)
         {
             ShareHealth::Degraded
         } else {
@@ -1209,9 +1231,7 @@ fn derive_smart_folder(
         .and_then(|a| a["preset"].as_str())
         .or_else(|| binding.and_then(|b| b["preset"].as_str()))
         .unwrap_or_default();
-    let redundancy = area
-        .and_then(|a| a["redundancy"].as_u64())
-        .map(|r| r as u8);
+    let redundancy = area.and_then(|a| a["redundancy"].as_u64()).map(|r| r as u8);
     let (layout, level, default_tol) = match preset {
         "superSafe" => (
             ShareLayoutKind::SmartSuperSafe,
@@ -1240,8 +1260,10 @@ fn derive_smart_folder(
     let has_repair = pool["repair"].is_object();
     let health = if !readable || pool_health == "offline" {
         ShareHealth::Offline
-    } else if matches!(pool_health, "degraded" | "partlyLost" | "frozen" | "quarantined" | "needsDecision")
-        || has_repair
+    } else if matches!(
+        pool_health,
+        "degraded" | "partlyLost" | "frozen" | "quarantined" | "needsDecision"
+    ) || has_repair
     {
         ShareHealth::Degraded
     } else {
@@ -1716,12 +1738,10 @@ async fn device_events(
             };
             match update {
                 Ok(Update::DeviceRemoved(id)) if id == device => break,
-                Ok(Update::SessionEnded) => {
-                    match device_owner_role(&state, account_id).await {
-                        Some(role) => admin = role == Role::Admin,
-                        None => break,
-                    }
-                }
+                Ok(Update::SessionEnded) => match device_owner_role(&state, account_id).await {
+                    Some(role) => admin = role == Role::Admin,
+                    None => break,
+                },
                 Ok(update) => {
                     let event = match update {
                         Update::Notification(n) if admin && notifications => {

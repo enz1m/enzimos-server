@@ -483,7 +483,9 @@ mod tests {
 const INTERFACE_CACHE_TTL: Duration = Duration::from_secs(5);
 const INTERFACE_MISS_REFRESH: Duration = Duration::from_secs(1);
 
-fn collect_interface_ips(interfaces: impl IntoIterator<Item = (String, IpAddr)>) -> std::collections::HashSet<IpAddr> {
+fn collect_interface_ips(
+    interfaces: impl IntoIterator<Item = (String, IpAddr)>,
+) -> std::collections::HashSet<IpAddr> {
     interfaces
         .into_iter()
         .filter(|(name, ip)| !crate::tls::is_virtual_bridge(name) && !ip.is_unspecified())
@@ -496,7 +498,10 @@ fn current_interface_ips() -> std::collections::HashSet<IpAddr> {
         if_addrs::get_if_addrs()
             .unwrap_or_default()
             .into_iter()
-            .map(|i| { let ip = i.ip(); (i.name, ip) }),
+            .map(|i| {
+                let ip = i.ip();
+                (i.name, ip)
+            }),
     )
 }
 
@@ -511,8 +516,12 @@ pub(crate) fn is_local_interface_ip(host: &str) -> bool {
     let Some(ip) = parse_host_ip(host) else {
         return false;
     };
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<(std::time::Instant, std::collections::HashSet<IpAddr>)>> = std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(|| std::sync::Mutex::new((std::time::Instant::now(), current_interface_ips())));
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<(std::time::Instant, std::collections::HashSet<IpAddr>)>,
+    > = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        std::sync::Mutex::new((std::time::Instant::now(), current_interface_ips()))
+    });
     let mut guard = cache.lock().expect("interface ip cache lock");
     let age = guard.0.elapsed();
     if age < INTERFACE_CACHE_TTL && guard.1.contains(&ip) {
@@ -534,6 +543,9 @@ mod interface_allowlist_tests {
         assert!(is_local_interface_ip("127.0.0.1"));
         assert!(!is_local_interface_ip("203.0.113.99"));
         assert!(!is_local_interface_ip("evil.example.com"));
-        assert_eq!(parse_host_ip("[fd00::77]"), Some("fd00::77".parse().unwrap()));
+        assert_eq!(
+            parse_host_ip("[fd00::77]"),
+            Some("fd00::77".parse().unwrap())
+        );
     }
 }

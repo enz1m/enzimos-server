@@ -3265,7 +3265,7 @@ mod tests {
             || Ok(super::super::journal::Journal::fixture(&dir_path)),
             &fmjob_path,
             &mut job,
-            |phase| seen_phases.push(phase.clone()),
+            |phase| seen_phases.push(*phase),
             |j, on_job| {
                 // Concurrent pool mutation stays serialized by the pool lease.
                 assert!(

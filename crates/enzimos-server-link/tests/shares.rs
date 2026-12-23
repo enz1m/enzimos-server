@@ -74,7 +74,13 @@ async fn device_shares_enforces_auth_feature_and_per_user_isolation() {
     );
 
     // 2. Paired device WITHOUT the `files` feature gets HTTP 403.
-    let ai_only = pair_account(&server, "anna", "correct horse battery", &[DeviceFeature::Ai]).await;
+    let ai_only = pair_account(
+        &server,
+        "anna",
+        "correct horse battery",
+        &[DeviceFeature::Ai],
+    )
+    .await;
     let err = ai_only
         .client()
         .unwrap()
@@ -87,20 +93,29 @@ async fn device_shares_enforces_auth_feature_and_per_user_isolation() {
     );
 
     // 3. Per-user isolation: anna sees photos & media (never ben); ben sees media & ben (never photos).
-    let anna_dev =
-        pair_account(&server, "anna", "correct horse battery", &[DeviceFeature::Files]).await;
+    let anna_dev = pair_account(
+        &server,
+        "anna",
+        "correct horse battery",
+        &[DeviceFeature::Files],
+    )
+    .await;
     let anna_shares = anna_dev.shares().await.unwrap().expect("shares present");
     let anna_names: Vec<&str> = anna_shares.iter().map(|s| s.share.as_str()).collect();
     assert!(anna_names.contains(&"photos"), "{anna_names:?}");
     assert!(anna_names.contains(&"media"), "{anna_names:?}");
     assert!(!anna_names.contains(&"ben"), "{anna_names:?}");
 
-    let ben_dev =
-        pair_account(&server, "ben", "ben member password", &[DeviceFeature::Files]).await;
+    let ben_dev = pair_account(
+        &server,
+        "ben",
+        "ben member password",
+        &[DeviceFeature::Files],
+    )
+    .await;
     let ben_shares = ben_dev.shares().await.unwrap().expect("shares present");
     let ben_names: Vec<&str> = ben_shares.iter().map(|s| s.share.as_str()).collect();
     assert!(ben_names.contains(&"media"), "{ben_names:?}");
     assert!(ben_names.contains(&"ben"), "{ben_names:?}");
     assert!(!ben_names.contains(&"photos"), "{ben_names:?}");
 }
-

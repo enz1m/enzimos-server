@@ -2,8 +2,8 @@ use super::*;
 use crate::auth::lease::Lease;
 use axum::body::Bytes;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
 use std::io::{self, BufWriter, Read, Write};
+use std::sync::{Arc, Mutex};
 use tokio::sync::{Semaphore, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use zip::{ZipWriter, write::SimpleFileOptions};
@@ -355,7 +355,13 @@ impl SelectionTickets {
         Ok(spawn_sweeper)
     }
 
-    fn take(&mut self, now: i64, ticket: &str, token_hash: &[u8; 32], share: &str) -> Option<SelectionTicket> {
+    fn take(
+        &mut self,
+        now: i64,
+        ticket: &str,
+        token_hash: &[u8; 32],
+        share: &str,
+    ) -> Option<SelectionTicket> {
         self.prune(now);
         let matches = self
             .entries
@@ -485,7 +491,13 @@ pub(super) async fn selection(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         tickets.take(now, &at.ticket, &me.token_hash, &share)
     }
-    .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "selection-expired", "Selection download expired"))?;
+    .ok_or_else(|| {
+        Error::new(
+            StatusCode::NOT_FOUND,
+            "selection-expired",
+            "Selection download expired",
+        )
+    })?;
 
     let names = entry.unpack_names();
     let lease = Lease::new(&state, &me);
@@ -642,7 +654,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn selection_ticket_handles_thousand_long_non_ascii_names_and_enforces_single_use_session_and_permissions() {
+    async fn selection_ticket_handles_thousand_long_non_ascii_names_and_enforces_single_use_session_and_permissions()
+     {
         use axum::body::Body;
         use axum::http::{Request, StatusCode, header};
         use http_body_util::BodyExt;
@@ -695,9 +708,7 @@ mod tests {
 
         let long_names: Vec<String> = (0..1000)
             .map(|i| {
-                format!(
-                    "写真アルバム_東京旅行_思い出コレクション_高解像度アーカイブ_{i:04}.jpg"
-                )
+                format!("写真アルバム_東京旅行_思い出コレクション_高解像度アーカイブ_{i:04}.jpg")
             })
             .collect();
         let allow = Arc::new(AtomicBool::new(true));
@@ -726,10 +737,8 @@ mod tests {
             .next()
             .unwrap()
             .to_owned();
-        let body: Value = serde_json::from_slice(
-            &setup.into_body().collect().await.unwrap().to_bytes(),
-        )
-        .unwrap();
+        let body: Value =
+            serde_json::from_slice(&setup.into_body().collect().await.unwrap().to_bytes()).unwrap();
         let csrf1 = body["session"]["csrfToken"].as_str().unwrap().to_owned();
 
         let login2 = crate::router(state.clone())
@@ -766,10 +775,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(post.status(), StatusCode::OK);
-        let minted: Value = serde_json::from_slice(
-            &post.into_body().collect().await.unwrap().to_bytes(),
-        )
-        .unwrap();
+        let minted: Value =
+            serde_json::from_slice(&post.into_body().collect().await.unwrap().to_bytes()).unwrap();
         let ticket = minted["ticket"].as_str().unwrap().to_owned();
 
         // Another session cannot redeem the ticket (and does not burn it).
@@ -825,13 +832,12 @@ mod tests {
             )
             .await
             .unwrap();
-        let ticket2 = serde_json::from_slice::<Value>(
-            &post2.into_body().collect().await.unwrap().to_bytes(),
-        )
-        .unwrap()["ticket"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let ticket2 =
+            serde_json::from_slice::<Value>(&post2.into_body().collect().await.unwrap().to_bytes())
+                .unwrap()["ticket"]
+                .as_str()
+                .unwrap()
+                .to_owned();
         clock.fetch_add(SELECTION_TTL_SECS + 1, Ordering::SeqCst);
         let expired = crate::router(state.clone())
             .oneshot(
@@ -858,13 +864,12 @@ mod tests {
             )
             .await
             .unwrap();
-        let ticket3 = serde_json::from_slice::<Value>(
-            &post3.into_body().collect().await.unwrap().to_bytes(),
-        )
-        .unwrap()["ticket"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let ticket3 =
+            serde_json::from_slice::<Value>(&post3.into_body().collect().await.unwrap().to_bytes())
+                .unwrap()["ticket"]
+                .as_str()
+                .unwrap()
+                .to_owned();
         allow.store(false, Ordering::SeqCst);
         let denied = crate::router(state.clone())
             .oneshot(

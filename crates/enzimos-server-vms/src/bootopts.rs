@@ -297,9 +297,8 @@ pub fn sriov_udev_rules(configs: &[SriovVfConfig]) -> Option<String> {
     if active.is_empty() {
         return None;
     }
-    let mut out = String::from(
-        "# Written by enzimOS Server: SR-IOV virtual GPUs created at boot for VMs.\n",
-    );
+    let mut out =
+        String::from("# Written by enzimOS Server: SR-IOV virtual GPUs created at boot for VMs.\n");
     for c in active {
         let driver_comment = if valid_driver_name(&c.driver) {
             c.driver.as_str()

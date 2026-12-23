@@ -403,8 +403,8 @@ pub fn pci_devices(
             if host_use.is_none() && boot_vga {
                 host_use = Some("shows the server's own screen".into());
             }
-            let physfn = link_name(base.join("physfn"))
-                .filter(|a| crate::names::valid_pci_address(a));
+            let physfn =
+                link_name(base.join("physfn")).filter(|a| crate::names::valid_pci_address(a));
             PciDevice {
                 vendor: names.vendor(&vendor_id),
                 name: names.device(&vendor_id, &device_id),
@@ -434,7 +434,10 @@ pub fn attach_gpu_sharing(
     let mut vf_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for d in devices.iter() {
         if let Some(pf) = &d.physfn {
-            vf_map.entry(pf.clone()).or_default().push(d.address.clone());
+            vf_map
+                .entry(pf.clone())
+                .or_default()
+                .push(d.address.clone());
         }
     }
     for vfs in vf_map.values_mut() {

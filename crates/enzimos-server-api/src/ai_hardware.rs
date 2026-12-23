@@ -626,10 +626,18 @@ pub fn recommend_backend(
             multi_gpu_split: false,
             gpu_indices: vec![igpu.index],
             fits,
-            fit_status: if fits { "shared_memory" } else { "insufficient" }.to_owned(),
+            fit_status: if fits {
+                "shared_memory"
+            } else {
+                "insufficient"
+            }
+            .to_owned(),
             estimated_memory_mib: req,
             reason: if fits {
-                format!("Manual override: running on integrated {} with {label}.", igpu.name)
+                format!(
+                    "Manual override: running on integrated {} with {label}.",
+                    igpu.name
+                )
             } else {
                 format!(
                     "Manual override: model needs {}, exceeding the {} shared-memory budget on {}.",
@@ -960,13 +968,15 @@ pub fn probe_gguf(path: &Path) -> Result<GgufMeta, String> {
 
 fn read_u32(r: &mut impl Read) -> Result<u32, String> {
     let mut b = [0u8; 4];
-    r.read_exact(&mut b).map_err(|_| "unexpected EOF".to_owned())?;
+    r.read_exact(&mut b)
+        .map_err(|_| "unexpected EOF".to_owned())?;
     Ok(u32::from_le_bytes(b))
 }
 
 fn read_u64(r: &mut impl Read) -> Result<u64, String> {
     let mut b = [0u8; 8];
-    r.read_exact(&mut b).map_err(|_| "unexpected EOF".to_owned())?;
+    r.read_exact(&mut b)
+        .map_err(|_| "unexpected EOF".to_owned())?;
     Ok(u64::from_le_bytes(b))
 }
 
@@ -977,7 +987,8 @@ fn read_gguf_string(r: &mut impl Read, budget: &mut GgufBudget) -> Result<String
     }
     budget.take_bytes(len)?;
     let mut buf = vec![0u8; len as usize];
-    r.read_exact(&mut buf).map_err(|_| "unexpected EOF".to_owned())?;
+    r.read_exact(&mut buf)
+        .map_err(|_| "unexpected EOF".to_owned())?;
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
@@ -1006,8 +1017,8 @@ fn skip_gguf_value(
     match vtype {
         0 | 1 | 7 => skip_bytes(r, 1, budget),
         2 | 3 => skip_bytes(r, 2, budget),
-        4 | 5 | 6 => skip_bytes(r, 4, budget),
-        10 | 11 | 12 => skip_bytes(r, 8, budget),
+        4..=6 => skip_bytes(r, 4, budget),
+        10..=12 => skip_bytes(r, 8, budget),
         8 => {
             let len = read_u64(r)?;
             if len > (1 << 20) {

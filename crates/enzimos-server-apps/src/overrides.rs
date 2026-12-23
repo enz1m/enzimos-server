@@ -234,7 +234,11 @@ impl AdvancedConfig {
     /// operation history, and API responses never store or return secret values.
     pub fn redacted(&self) -> Self {
         let mut copy = self.clone();
-        copy.env = copy.env.keys().map(|k| (k.clone(), String::new())).collect();
+        copy.env = copy
+            .env
+            .keys()
+            .map(|k| (k.clone(), String::new()))
+            .collect();
         copy
     }
 }

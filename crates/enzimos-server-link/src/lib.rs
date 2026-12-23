@@ -105,12 +105,7 @@ impl Paired {
     /// Per-share protection and pool status metadata. Returns `Ok(None)` when
     /// talking to an older server that does not expose `/api/v1/device/shares`.
     pub async fn shares(&self) -> Result<Option<Vec<ShareProtection>>, Error> {
-        if !self
-            .info
-            .device
-            .features
-            .contains(&DeviceFeature::Files)
-        {
+        if !self.info.device.features.contains(&DeviceFeature::Files) {
             return Ok(Some(Vec::new()));
         }
         match self

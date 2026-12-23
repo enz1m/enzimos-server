@@ -276,8 +276,7 @@ impl Provider for WritersActiveAwareFolderOp {
         {
             return Err(enzimos_server_system::operation::Refusal(
                 "smart-record-invalid",
-                enzimos_server_system::storage::smart_pools::backend::WRITERS_ACTIVE_REFUSAL
-                    .into(),
+                enzimos_server_system::storage::smart_pools::backend::WRITERS_ACTIVE_REFUSAL.into(),
             ));
         }
         Ok(json!({ "params": params, "operation": "smart-folder-create" }))
@@ -368,7 +367,9 @@ async fn smart_folder_plan_and_perform_through_worker_refuses_writable_storage_w
     let failed = wait_for(&proxy, "22222222222222222222222222222222", "failed").await;
     assert_eq!(failed["error"], "smart-record-invalid");
     assert!(
-        failed.to_string().contains("App or VM storage is currently writable"),
+        failed
+            .to_string()
+            .contains("App or VM storage is currently writable"),
         "unexpected failed record: {failed}"
     );
 

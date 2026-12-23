@@ -620,7 +620,11 @@ pub fn check_rendered_with_overrides(
             let published = port["published"]
                 .as_str()
                 .and_then(|s| s.parse::<u16>().ok())
-                .or_else(|| port["published"].as_u64().and_then(|n| u16::try_from(n).ok()));
+                .or_else(|| {
+                    port["published"]
+                        .as_u64()
+                        .and_then(|n| u16::try_from(n).ok())
+                });
             let Some(p) = published else {
                 problems.push(format!("{name}: invalid published port {port}"));
                 continue;
@@ -1474,7 +1478,11 @@ mod tests {
         );
 
         // Disallowed host device and compose interpolation in /dev/dri/<rest> refused.
-        for dev in ["/dev/sda", "/dev/dri/$HOST_VAR", "/dev/dri/${VAR:-renderD128}"] {
+        for dev in [
+            "/dev/sda",
+            "/dev/dri/$HOST_VAR",
+            "/dev/dri/${VAR:-renderD128}",
+        ] {
             let bad = AdvancedConfig {
                 extra_devices: vec![dev.into()],
                 ..Default::default()
@@ -1584,10 +1592,24 @@ mod tests {
             }
         });
         let problems = check_rendered_with_overrides(&app, &compose, &allowed, &adv, None);
-        assert!(problems.iter().any(|p| p.contains("root user")), "{problems:?}");
-        assert!(problems.iter().any(|p| p.contains("volume /srv/pools/tank/movies/..")), "{problems:?}");
-        assert!(problems.iter().any(|p| p.contains("port 80")), "{problems:?}");
-        assert!(problems.iter().any(|p| p.contains("deploy")), "{problems:?}");
+        assert!(
+            problems.iter().any(|p| p.contains("root user")),
+            "{problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("volume /srv/pools/tank/movies/..")),
+            "{problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("port 80")),
+            "{problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("deploy")),
+            "{problems:?}"
+        );
 
         // Numeric zero forms ("00", "+0") and unescaped $ in rendered device are rejected.
         for root_spec in ["00:1000", "+0:1000", "1000:+0"] {
@@ -1607,7 +1629,8 @@ mod tests {
             extra_devices: vec!["/dev/dri/$HOST_VAR".into()],
             ..Default::default()
         };
-        let dev_problems = check_rendered_with_overrides(&app, &dev_compose, &allowed, &dev_adv, None);
+        let dev_problems =
+            check_rendered_with_overrides(&app, &dev_compose, &allowed, &dev_adv, None);
         assert!(
             dev_problems.iter().any(|p| p.contains("device")),
             "{dev_problems:?}"
@@ -1645,7 +1668,10 @@ mod tests {
         let env_d = diff.iter().find(|d| d.field == "env").expect("env diff");
         assert!(!env_d.from.contains("secret-1") && !env_d.to.contains("secret-2"));
         assert!(env_d.to.contains("API_KEY"));
-        let hc_d = diff.iter().find(|d| d.field == "healthcheck").expect("hc diff");
+        let hc_d = diff
+            .iter()
+            .find(|d| d.field == "healthcheck")
+            .expect("hc diff");
         assert!(hc_d.from.contains("interval=30s") && hc_d.to.contains("interval=15s"));
     }
 

@@ -292,9 +292,7 @@ pub fn detect_gpu_sharing(
     // 3. AMD SR-IOV (MxGPU): shown ONLY when the host driver exposes sriov_totalvfs > 0.
     if dev.vendor_id == "1002" && total_vfs > 0 {
         let note = if active_vfs > 0 {
-            format!(
-                "AMD MxGPU SR-IOV active: {active_vfs} of {total_vfs} virtual GPUs available."
-            )
+            format!("AMD MxGPU SR-IOV active: {active_vfs} of {total_vfs} virtual GPUs available.")
         } else {
             format!(
                 "AMD MxGPU SR-IOV detected (up to {total_vfs} virtual GPUs). Choose how many virtual GPUs to create."
@@ -373,8 +371,8 @@ pub fn host_graphics(root: &Path, pci_devices: &[PciDevice]) -> HostGraphics {
         let driver = link_name(node_sys.join("driver")).unwrap_or_default();
         let target_name = link_name(&node_sys).unwrap_or_default();
         let pci_address = crate::names::valid_pci_address(&target_name).then_some(target_name);
-        let hardware = pci_address.is_some()
-            && !matches!(driver.as_str(), "" | "vgem" | "vkms" | "simpledrm");
+        let hardware =
+            pci_address.is_some() && !matches!(driver.as_str(), "" | "vgem" | "vkms" | "simpledrm");
         let name = if let Some(addr) = &pci_address {
             pci_devices
                 .iter()
@@ -425,7 +423,10 @@ pub fn host_graphics(root: &Path, pci_devices: &[PciDevice]) -> HostGraphics {
     } else if !render_nodes.iter().any(|n| n.hardware) {
         Some("Only a software render node (vgem) was found, with no hardware GPU driver. 3D acceleration requires a physical GPU with a Linux DRM driver.".into())
     } else if !virgl_lib {
-        Some("A hardware GPU render node was found, but virglrenderer is not installed on the host.".into())
+        Some(
+            "A hardware GPU render node was found, but virglrenderer is not installed on the host."
+                .into(),
+        )
     } else {
         Some("No usable hardware render node for VirGL 3D acceleration was found.".into())
     };

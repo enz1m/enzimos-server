@@ -1087,7 +1087,9 @@ impl Store {
             && !super::pool_held(pool)
             && !super::access::Changing::active(pool)
             && !attempts().keys().any(|(p, _)| p == pool)
-            && self.verified_layout(pool).is_ok_and(|l| !activation::degraded(&l))
+            && self
+                .verified_layout(pool)
+                .is_ok_and(|l| !activation::degraded(&l))
     }
 
     /// Who may edit is recorded with each folder. Open the writers of every

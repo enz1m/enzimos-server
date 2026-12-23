@@ -5,8 +5,8 @@ mod runner;
 pub mod scripts;
 pub mod terminal;
 
-pub(crate) use grants::{ACCESS_OFF, WRONG_CODE};
 use authority::{DIR, Guard};
+pub(crate) use grants::{ACCESS_OFF, WRONG_CODE};
 use scripts::{Draft, Library, Mode};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -254,7 +254,10 @@ fn summarize_scheduled_failures(library: &Library, runs: &[runner::Run]) -> Valu
         let mut latest_id: Option<&str> = None;
         let mut latest_status: Option<&str> = None;
         let mut latest_started: i64 = 0;
-        for run in runs.iter().filter(|r| r.script == script.id && r.trigger == "cron") {
+        for run in runs
+            .iter()
+            .filter(|r| r.script == script.id && r.trigger == "cron")
+        {
             if run.status == "running" {
                 continue;
             }

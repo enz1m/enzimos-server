@@ -675,8 +675,16 @@ mod tests {
     #[test]
     fn a_refusal_shows_its_sentence_without_the_internal_code() {
         for (raw, code, text) in [
-            ("unchanged: nothing to change", "unchanged", "nothing to change"),
-            ("busy: a restore is running", "refused", "a restore is running"),
+            (
+                "unchanged: nothing to change",
+                "unchanged",
+                "nothing to change",
+            ),
+            (
+                "busy: a restore is running",
+                "refused",
+                "a restore is running",
+            ),
             ("Disk sdb: not ready", "refused", "Disk sdb: not ready"),
         ] {
             let error = refusal(raw);

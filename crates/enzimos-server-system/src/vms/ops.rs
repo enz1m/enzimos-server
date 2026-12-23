@@ -2502,7 +2502,7 @@ impl Provider for VmBootOptions {
             "acsOverride": params["acsOverride"],
             "iommu": params["iommu"],
             "sriovVfs": params.get("sriovVfs").cloned().unwrap_or_else(|| json!([])),
-            "gvtg": params.get("gvtg").cloned().unwrap_or_else(|| json!(false)),
+            "gvtg": params.get("gvtg").cloned().unwrap_or(json!(false)),
         }))
         .map_err(|e| Refusal("request-invalid", e.to_string()))?;
         if let Some(why) = super::bootctl::locked() {

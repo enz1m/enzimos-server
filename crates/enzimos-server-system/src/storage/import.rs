@@ -33,8 +33,10 @@ pub struct ScannedPool {
 }
 
 fn is_vdev_header(name: &str) -> bool {
-    matches!(name, "logs" | "cache" | "spares" | "special" | "dedup" | "NAME")
-        || name.starts_with("mirror-")
+    matches!(
+        name,
+        "logs" | "cache" | "spares" | "special" | "dedup" | "NAME"
+    ) || name.starts_with("mirror-")
         || name.starts_with("raidz")
         || name.starts_with("draid")
         || name.starts_with("replacing-")
@@ -88,7 +90,12 @@ pub fn parse_zpool_scan(output: &str) -> Vec<ScannedPool> {
             pool.status.push(' ');
             pool.status.push_str(trimmed);
         } else if in_config && !trimmed.is_empty() {
-            if trimmed.contains(':') && trimmed.split_whitespace().next().is_some_and(|w| w.ends_with(':')) {
+            if trimmed.contains(':')
+                && trimmed
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|w| w.ends_with(':'))
+            {
                 in_config = false;
                 continue;
             }

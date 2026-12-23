@@ -517,9 +517,7 @@ pub fn router(state: AppState) -> Router {
                 }
             }
         });
-        let files = ServeDir::new(&dir)
-            .precompressed_gzip()
-            .fallback(not_found);
+        let files = ServeDir::new(&dir).precompressed_gzip().fallback(not_found);
         let vary = SetResponseHeaderLayer::appending(
             header::VARY,
             HeaderValue::from_static("Accept-Encoding"),

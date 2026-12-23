@@ -411,7 +411,11 @@ async fn incomplete_pool_inventory_never_retires_missing_pool_disks() {
 
     let system = FixedSystem::default().with(
         "disks",
-        json!([disk("wwn-c1", "good", &[]), disk("wwn-c2", "good", &[]), disk("wwn-s1", "good", &[])]),
+        json!([
+            disk("wwn-c1", "good", &[]),
+            disk("wwn-c2", "good", &[]),
+            disk("wwn-s1", "good", &[])
+        ]),
     );
     system.set("storage", classic.clone());
     system.set("smart-pool-status", smart.clone());
@@ -425,18 +429,38 @@ async fn incomplete_pool_inventory_never_retires_missing_pool_disks() {
     // Disconnect one Smart pool disk and one Classic pool disk.
     system.set("disks", json!([disk("wwn-c1", "good", &[])]));
     check_disks(&state).await.unwrap();
-    let (_, active) = get(&state, "/api/v1/notifications?state=active", Some(&session.0)).await;
+    let (_, active) = get(
+        &state,
+        "/api/v1/notifications?state=active",
+        Some(&session.0),
+    )
+    .await;
     assert_eq!(
-        active["items"].as_array().unwrap().iter().filter(|i| i["active"] == true).count(),
+        active["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["active"] == true)
+            .count(),
         2
     );
 
     // Smart pool inventory becomes unavailable while Classic storage still succeeds.
     system.set("smart-pool-status", json!(null));
     check_disks(&state).await.unwrap();
-    let (_, active) = get(&state, "/api/v1/notifications?state=active", Some(&session.0)).await;
+    let (_, active) = get(
+        &state,
+        "/api/v1/notifications?state=active",
+        Some(&session.0),
+    )
+    .await;
     assert_eq!(
-        active["items"].as_array().unwrap().iter().filter(|i| i["active"] == true).count(),
+        active["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["active"] == true)
+            .count(),
         2,
         "missing smart pool inventory must not retire smart pool missing-disk alert"
     );
@@ -445,9 +469,19 @@ async fn incomplete_pool_inventory_never_retires_missing_pool_disks() {
     system.set("smart-pool-status", smart);
     system.set("storage", json!(null));
     check_disks(&state).await.unwrap();
-    let (_, active) = get(&state, "/api/v1/notifications?state=active", Some(&session.0)).await;
+    let (_, active) = get(
+        &state,
+        "/api/v1/notifications?state=active",
+        Some(&session.0),
+    )
+    .await;
     assert_eq!(
-        active["items"].as_array().unwrap().iter().filter(|i| i["active"] == true).count(),
+        active["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["active"] == true)
+            .count(),
         2,
         "missing classic storage inventory must not retire classic pool missing-disk alert"
     );

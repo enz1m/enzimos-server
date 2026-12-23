@@ -124,9 +124,9 @@ pub(super) fn fs_space(mounted: bool, path: &str) -> Option<(u64, u64)> {
         return None;
     }
     let stat = nix::sys::statvfs::statvfs(path).ok()?;
-    let unit = u64::from(stat.fragment_size());
-    let total = u64::from(stat.blocks()).checked_mul(unit)?;
-    let free = u64::from(stat.blocks_available()).checked_mul(unit)?;
+    let unit = stat.fragment_size();
+    let total = stat.blocks().checked_mul(unit)?;
+    let free = stat.blocks_available().checked_mul(unit)?;
     Some((total, free))
 }
 

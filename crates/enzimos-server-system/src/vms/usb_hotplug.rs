@@ -101,11 +101,7 @@ fn run_virsh_device(action: &str, vm: &str, bus: u32, device: u32) -> Result<(),
 }
 
 /// Live-attaches a plugged-in USB device to a running VM for this run only.
-pub fn attach_live(
-    vms: &Vms,
-    vm: &str,
-    matcher: &UsbMatcher,
-) -> Result<VmUsbAttachment, Refusal> {
+pub fn attach_live(vms: &Vms, vm: &str, matcher: &UsbMatcher) -> Result<VmUsbAttachment, Refusal> {
     if vms.state(vm) != VmState::Running {
         return Err(Refusal(
             "vm-not-running",
@@ -194,10 +190,7 @@ pub fn attach_live(
 pub fn detach_live(vms: &Vms, vm: &str, matcher: &UsbMatcher) -> Result<(), Refusal> {
     if vms.state(vm) != VmState::Running {
         vms.usb_sessions.on_vm_stop(vm);
-        return Err(Refusal(
-            "vm-not-running",
-            format!("{vm} is not running"),
-        ));
+        return Err(Refusal("vm-not-running", format!("{vm} is not running")));
     }
     let removed = {
         let mut s = vms.usb_sessions.state.lock().expect("usb session lock");
@@ -292,12 +285,7 @@ pub fn spawn_monitor(vms: Vms) {
                     continue;
                 }
                 let child = Command::new("udevadm")
-                    .args([
-                        "monitor",
-                        "--udev",
-                        "--subsystem-match=usb",
-                        "--property",
-                    ])
+                    .args(["monitor", "--udev", "--subsystem-match=usb", "--property"])
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
                     .spawn();

@@ -218,11 +218,9 @@ pub(crate) async fn migrate_condition(
             }
             let old_disp = format!("alert_dispatched:{old_key}");
             let new_disp = format!("alert_dispatched:{new_key}");
-            if let Some(old_d) = store::setting(&tx, &old_disp)?
-                .and_then(|s| s.parse::<i64>().ok())
+            if let Some(old_d) = store::setting(&tx, &old_disp)?.and_then(|s| s.parse::<i64>().ok())
             {
-                let new_d = store::setting(&tx, &new_disp)?
-                    .and_then(|s| s.parse::<i64>().ok());
+                let new_d = store::setting(&tx, &new_disp)?.and_then(|s| s.parse::<i64>().ok());
                 if new_d.is_none_or(|n| old_d > n) {
                     store::set_setting(&tx, &new_disp, Some(&old_d.to_string()))?;
                 }
@@ -498,4 +496,3 @@ async fn activity(
         .await
         .map(Json)
 }
-

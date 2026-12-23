@@ -1515,7 +1515,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
                         .filter_map(|d| {
                             let n = d["name"].as_str()?;
                             let u = d["usedBytes"].as_u64().unwrap_or(0);
-                            (u > 0).then(|| (u, n.split('/').last().unwrap_or(n)))
+                            (u > 0).then(|| (u, n.split('/').next_back().unwrap_or(n)))
                         })
                         .max_by_key(|(u, _)| *u)
                         .map(|(_, n)| n)

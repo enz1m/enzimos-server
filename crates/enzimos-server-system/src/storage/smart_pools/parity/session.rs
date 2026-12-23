@@ -903,8 +903,10 @@ mod tests {
     fn a_check_cut_off_by_a_stop_is_not_a_fault() {
         let (_dir, j, set) = fixture();
         for (by_stop, paused) in [(true, Pause::UncleanStop), (false, Pause::Fault)] {
-            let mut s = State::default();
-            s.set = Some(set.clone());
+            let mut s = State {
+                set: Some(set.clone()),
+                ..State::default()
+            };
             s.write(&j, "p", &set, true, true).unwrap();
             s.invalidate(&j, "p", &set).unwrap();
             let excused: fn(Instant) -> bool = if by_stop { |_| true } else { |_| false };

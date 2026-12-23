@@ -132,7 +132,6 @@ pub fn parse_udev_block(block: &str) -> Option<UdevUsbEvent> {
     }
     let vendor_id = props
         .get("ID_VENDOR_ID")
-        .or_else(|| props.get("PRODUCT").and_then(|_| None))
         .copied()
         .unwrap_or_default()
         .to_ascii_lowercase();
@@ -519,7 +518,7 @@ mod tests {
 
         // Plug back in on a different port & new devnum -> auto-reattaches!
         let dongle_back = dev("10c4", "ea60", "2-3", "ZIG123", 2, 11);
-        let actions = session.reconcile(&[dongle_back.clone()], &running);
+        let actions = session.reconcile(std::slice::from_ref(&dongle_back), &running);
         assert_eq!(
             actions,
             vec![UsbAction::Attach {
@@ -583,7 +582,7 @@ mod tests {
         assert!(!session.attachments_for("ha")[0].connected);
         // Replug on new bus/devnum -> reconcile emits Attach:
         let back = dev("10c4", "ea60", "1-6", "ZIG1", 1, 9);
-        let actions = session.reconcile(&[back.clone()], &running);
+        let actions = session.reconcile(std::slice::from_ref(&back), &running);
         assert_eq!(actions.len(), 1);
         // Simulate virsh attach-device failure:
         session.mark_attach_failed("ha", 1, 9);

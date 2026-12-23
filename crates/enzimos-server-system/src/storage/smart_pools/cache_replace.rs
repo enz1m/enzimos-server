@@ -53,9 +53,10 @@ pub(super) fn check_free(l: &Layout, origin: &str, guids: &BTreeSet<String>) -> 
         !l.areas
             .iter()
             .any(|a| a.fs_uuid == origin && a.legs.iter().any(|g| guids.contains(g)))
-            && !l.parity_sets.iter().any(|a| {
-                a.fs_uuid == origin && guids.iter().any(|g| a.has_member(g))
-            }),
+            && !l
+                .parity_sets
+                .iter()
+                .any(|a| a.fs_uuid == origin && guids.iter().any(|g| a.has_member(g))),
         "origin and cache must use separate disks",
     )?;
     require(

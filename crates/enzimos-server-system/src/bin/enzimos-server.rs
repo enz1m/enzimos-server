@@ -130,7 +130,6 @@ fn main() -> io::Result<()> {
     }
 }
 
-
 fn format_local_menu(enabled: bool, status: &str) -> String {
     if enabled {
         format!(
