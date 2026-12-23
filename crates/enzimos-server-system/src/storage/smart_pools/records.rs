@@ -34,7 +34,7 @@ pub(super) fn decode<T: DeserializeOwned + Serialize>(raw: &[u8]) -> Result<T> {
     strict().map_err(|e| if is_newer(raw) { newer() } else { e })
 }
 
-fn is_newer(raw: &[u8]) -> bool {
+pub(super) fn is_newer(raw: &[u8]) -> bool {
     use serde_json::Value;
     fn above(v: &Value) -> bool {
         match v {
@@ -340,6 +340,8 @@ pub(super) struct Local {
     pub(super) damaged: BTreeSet<String>,
     /// Homes whose newest files are on a missing member.
     pub(super) outdated: BTreeSet<String>,
+    /// Fast mirrors that a new side is being copied to.
+    pub(super) rebuilding: BTreeSet<String>,
     /// Epochs opened while a member was missing.
     pub(super) opened: BTreeMap<String, String>,
     /// Epochs whose disks this process has verified since they were left open.
@@ -395,8 +397,7 @@ impl Layout {
     pub(super) fn home_closed(&self, fs_uuid: &str) -> bool {
         self.home_held(fs_uuid)
             || !self.home_readable(fs_uuid, |member| self.lost(member))
-            || self.home_stored_on(fs_uuid, |member| self.lost(member))
-                && !self.saves_without_disk(fs_uuid)
+            || self.home_waits(fs_uuid)
             || self
                 .parity_sets
                 .iter()
@@ -414,14 +415,24 @@ impl Layout {
     }
 
     /// Whether a power cut while a disk is missing can't damage older files.
-    /// Double parity has no log for that, and a Fast mirror keeps no proof of
-    /// which side is newer.
+    /// Double parity has no log for that. A Fast mirror keeps no proof of which
+    /// side is newer, unless somebody chose to save on one.
     pub(super) fn saves_without_disk(&self, fs_uuid: &str) -> bool {
         self.areas.iter().any(|a| a.fs_uuid == fs_uuid)
             || self
                 .parity_sets
                 .iter()
                 .any(|p| p.fs_uuid == fs_uuid && !p.dual())
+            || self
+                .fast_mirrors
+                .iter()
+                .any(|f| f.fs_uuid == fs_uuid && self.saves_on_one_side(f))
+    }
+
+    /// A home that goes on without a lost disk, but only for reading.
+    pub(super) fn home_waits(&self, fs_uuid: &str) -> bool {
+        self.home_stored_on(fs_uuid, |member| self.lost(member))
+            && !self.saves_without_disk(fs_uuid)
     }
 
     /// Members of every redundancy group in this home, with the number of them
@@ -932,6 +943,7 @@ impl Layout {
                     && guid(&fm.fs_uuid)
                     && areas.insert(&fm.fs_uuid)
                     && fm.exported_sectors > 0
+                    && fm.saves_on.as_ref().is_none_or(|on| on.valid())
                     && !fm.ssd_side.is_empty()
                     && !fm.hdd_side.is_empty()
                     && fm.ssd_side.is_disjoint(&fm.hdd_side)

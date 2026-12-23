@@ -91,6 +91,7 @@ const RULES: &[(&str, Rule)] = &[
     ("smart-cache-replace", Never),
     ("smart-fast-discard", Never),
     ("smart-fast-mirror-folder-create", Never),
+    ("smart-fast-mirror-one-side", Never),
     ("smart-fast-mirror-replace", Never),
     ("smart-folder-accept-conversion", Never),
     ("smart-folder-create", Never),

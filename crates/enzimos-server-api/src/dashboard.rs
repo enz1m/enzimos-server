@@ -1639,7 +1639,22 @@ pub fn assess_smart_pool_with_name(
                 "Can't be opened until the disk is back",
                 folders("unreadable"),
             );
-            let exposed = sentence("Lost if another disk fails", list(&inv["exposed"]));
+            let mirror_folders = |yes: fn(&serde_json::Value) -> bool| -> String {
+                let ids: Vec<_> = (inv["fastMirrorStatus"].as_array().into_iter().flatten())
+                    .filter(|fm| yes(fm))
+                    .map(|fm| &fm["fsUuid"])
+                    .collect();
+                (inv["folders"].as_array().into_iter().flatten())
+                    .filter(|f| ids.contains(&&f["area"]))
+                    .filter_map(|f| f["name"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let exposed = sentence("Lost if another disk fails", list(&inv["exposed"]))
+                + &sentence(
+                    "Saved without a second copy",
+                    mirror_folders(|fm| fm["savesOn"].is_string()),
+                );
             if pool["decision"].is_object() {
                 let detail = format_missing_members(&pool["decision"]);
                 let waiting = &pool["decision"]["waiting"];
@@ -1737,6 +1752,16 @@ pub fn assess_smart_pool_with_name(
                     format!("Smart Pool {name} is degraded"),
                     format!(
                         "A disk in {name} is missing or needs replacement. Open Pools to replace it before another disk fails."
+                    ),
+                ))
+            } else if let names = mirror_folders(|fm| fm["unchecked"] == true)
+                && !names.is_empty()
+            {
+                Some((
+                    NotificationLevel::Warning,
+                    format!("Check smart pool {name}"),
+                    format!(
+                        "Files in {names} were saved without a second copy before the new disk came. Check the pool in Pools to be sure that both copies are the same."
                     ),
                 ))
             } else if let names = folders("checking")

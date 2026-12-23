@@ -16,7 +16,7 @@ const SLOT_BYTES: u64 = 16 << 20;
 const MAGIC: &[u8; 8] = b"ENZREC03";
 const CHECK: usize = BLOCK - 32;
 #[repr(align(4096))]
-struct Block([u8; BLOCK]);
+pub(super) struct Block([u8; BLOCK]);
 
 /// A hard disk needs about one rotation per direct transfer, whatever its
 /// size, so whole slots go in large pieces.
@@ -71,7 +71,7 @@ pub(super) enum Slot {
     Valid(Box<Header>),
 }
 
-fn read_block(file: &File, offset: u64) -> Result<Block> {
+pub(super) fn read_block(file: &File, offset: u64) -> Result<Block> {
     let mut b = Block([0; BLOCK]);
     file.read_exact_at(&mut b.0, offset).map_err(unavailable)?;
     Ok(b)
@@ -177,6 +177,15 @@ pub(super) fn claim(file: &File, index: usize) -> Result<Claim> {
         header: Box::new(header),
         layout,
     })
+}
+
+/// The pool can't record anything while one of its disks refuses writes. Asked
+/// before something is closed that only a new record would open again.
+pub(super) fn records_take_writes(layout: &Layout) -> Result<()> {
+    for m in &layout.members {
+        RecordDisk::open(m.clone())?.takes_writes()?;
+    }
+    Ok(())
 }
 
 /// A held, directly accessed records partition. Only locally selected
@@ -312,6 +321,17 @@ impl RecordDisk {
                 length: body.len() as u32,
             },
         )
+    }
+
+    /// Whether the disk still takes writes. Changes nothing: the end of the
+    /// second slot is written as it is.
+    fn takes_writes(&self) -> Result<()> {
+        let last = OFFSETS[1] + SLOT_BYTES - BLOCK as u64;
+        let block = self.read_block(last)?;
+        self.file
+            .write_all_at(&block.0, last)
+            .and_then(|()| self.file.sync_data())
+            .map_err(unavailable)
     }
 
     pub(super) fn sync(&self) -> Result<()> {

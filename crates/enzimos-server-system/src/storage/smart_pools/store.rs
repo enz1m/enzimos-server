@@ -762,6 +762,7 @@ impl Store {
                         false
                     }
                 });
+                self.with_new_mirror_side(pool, &mut body)?;
                 layout = Some(body);
             }
         }
@@ -1001,6 +1002,37 @@ impl Store {
         } else {
             Ok(None)
         }
+    }
+
+    /// The other side of a mirror can be lost before its new side, which has
+    /// all files, is recorded. Going on without that disk records it.
+    fn with_new_mirror_side(&self, pool: &str, survivors: &mut Layout) -> Result<()> {
+        let Some(job) = self.fast_mirror_replacement(pool)?.filter(|j| j.leads()) else {
+            return Ok(());
+        };
+        let here = |g: &String| survivors.members.iter().any(|m| m.records_guid == *g);
+        let other = if job.side == "ssd" { "hdd" } else { "ssd" };
+        let mirror = survivors.fast_mirrors.iter().position(|f| {
+            f.home_id == job.home_id
+                && job.replacement_members.iter().all(here)
+                && !f.side(other).iter().all(here)
+        });
+        if let Some(fm) = mirror.map(|i| &mut survivors.fast_mirrors[i]) {
+            *fm = job.with_new_side(fm);
+        }
+        Ok(())
+    }
+
+    /// Whether a new side of a Fast mirror gets its copy now. An open
+    /// replacement that doesn't move must not keep another disk out.
+    pub(super) fn fast_mirror_fills(&self, pool: &str) -> Result<bool> {
+        Ok(self.fast_mirror_replacement(pool)?.is_some_and(|job| {
+            job.decided
+                || job.leads()
+                || super::ssd_tier::new_side_whole(pool, &job)
+                || super::ssd_tier::fast_mirror_copies(pool, &job.home_id)
+                || super::ssd_tier::fast_mirror_rebuilt(pool, &job.home_id)
+        }))
     }
 
     /// Whether anything but the replacement of a Fast mirror side is open.

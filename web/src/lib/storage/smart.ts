@@ -154,6 +154,12 @@ export type FastMirrorStatus = {
   newerCopy?: { disks: Member[]; folders: string[]; certain: boolean; opened: number; copied?: string };
   /** Those disks are connected again. */
   newerConnected?: boolean;
+  /** The only side that takes saves, because somebody chose that. */
+  savesOn?: "ssd" | "hdd";
+  /** Rebuilt after such saves, and not checked since. */
+  unchecked?: boolean;
+  /** Disks of one side that are connected but take no more saves. */
+  refusing?: string[];
   warning?: string | null;
   nextAction?: string | null;
 };
@@ -190,7 +196,7 @@ type Inventory = {
   exposed?: string[];
   /** Those of them where a power cut while saving can also damage files. */
   unguardedSaves?: string[];
-  fastMirrors?: { fsUuid: string; homeId: string; ssdSide?: string[]; hddSide?: string[] }[];
+  fastMirrors?: { fsUuid: string; homeId: string; ssdSide?: string[]; hddSide?: string[]; exportedSectors?: number }[];
   writersActive?: boolean;
   paritySets?: ParitySetRecord[];
   activeExpandJob?: ActiveExpandJob | null;

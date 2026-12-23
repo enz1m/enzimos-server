@@ -53,7 +53,9 @@ pub(super) fn cut_over_fast_mirror(
             .cloned()
             .ok_or_else(|| invalid("FastMirror disappeared before cutover"))
     };
-    let area = find(&*s.verified_layout(id)?)?.fs_uuid;
+    let layout = s.verified_layout(id)?;
+    let area = find(&layout)?.fs_uuid;
+    super::media::records_take_writes(&layout)?;
     if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &area) {
         require(
             c.close_admission()?,
@@ -62,25 +64,31 @@ pub(super) fn cut_over_fast_mirror(
         super::readiness::stop_area_folders(id, &area)?;
         c.retire(s)?;
     }
+    // The new side stays the only one in use if the other one failed. Its
+    // files wait for a full check then.
+    let leads = job.leads();
+    if leads {
+        super::damage::report(&s.journal, id, &area)?;
+    }
     let (base, layout) = ready(s)?;
-    job.phase = ssd_tier::FastMirrorReplacePhase::ReadyToCommit;
-    job.base_txid = base.txid.clone();
-    job.base_generation = base.generation;
-    s.journal.replace(&path, &Some(&*job))?;
-    let authority = ssd_tier::verify_fast_mirror_cutover(id, &find(&layout)?, job, &s.journal)?;
-    if job.in_place {
-        job.decided = true;
+    let mut authority = None;
+    if leads {
+        ssd_tier::take_lead(id, &find(&layout)?, job, &s.journal)?;
+    } else {
+        job.phase = ssd_tier::FastMirrorReplacePhase::ReadyToCommit;
+        job.base_txid = base.txid.clone();
+        job.base_generation = base.generation;
         s.journal.replace(&path, &Some(&*job))?;
+        authority = ssd_tier::verify_fast_mirror_cutover(id, &find(&layout)?, job, &s.journal)?;
+        if job.in_place {
+            job.decided = true;
+            s.journal.replace(&path, &Some(&*job))?;
+        }
     }
     let mut next = layout.clone();
     if let Some(fm) = next.fast_mirrors.iter_mut().find(|f| f.home_id == home_id) {
-        let side = job.replacement_members.iter().cloned().collect();
-        if job.side == "ssd" {
-            fm.ssd_side = side;
-        } else {
-            fm.hdd_side = side;
-        }
-        fm.degraded_writer_epoch = false;
+        super::one_side::note_unchecked(&s.journal, id, fm)?;
+        *fm = job.with_new_side(fm);
     }
     let disks = next
         .members
@@ -100,6 +108,9 @@ pub(super) fn cut_over_fast_mirror(
         super::readiness::advance_writers(&base, &r, &next)?;
         super::writers::cohort::Cohort::advance_pool_heads(id, &r);
     }
+    if leads {
+        super::absence::release(id, &layout, &area)?;
+    }
     job.decided = true;
     // Test hook for a crash between the commit and the clean-up.
     super::failpoint("fast-mirror-replace-after-commit-before-auth-clear")?;
@@ -110,9 +121,13 @@ pub(super) fn cut_over_fast_mirror(
             &None::<FastMirrorAuthority>,
         )?;
     }
-    ssd_tier::clear_fast_mirror_authority_latch(id, &home_id);
+    if !leads {
+        ssd_tier::clear_fast_mirror_authority_latch(id, &home_id);
+    }
     s.journal.replace(&path, &None::<FastMirrorReplaceJob>)?;
-    follow_home(s, id, &next, &home_id)?;
+    if let Some(fm) = next.fast_mirrors.iter().find(|f| f.home_id == home_id) {
+        ssd_tier::follow_fast_mirror(id, fm, &s.journal, !leads)?;
+    }
     // Folders on other disks were kept read-only until now.
     drop(disks);
     if let Err(e) = s.after_repair(id) {
@@ -708,7 +723,9 @@ impl Operation {
                         .any(|f| layout.home_degraded(&f.fs_uuid));
                 if self.kind == "smart-pool-disk-add" && mirror {
                     require(
-                        !s.has_active_job(id)?,
+                        !super::pool_busy(id)
+                            && !s.has_other_job(id)?
+                            && !s.fast_mirror_fills(id)?,
                         "A Fast mirror is still being rebuilt. Add the disk when that is done.",
                     )?;
                 }
@@ -743,6 +760,7 @@ impl Operation {
                                 .is_some_and(|targets| targets.contains(&params["target"]))
                     }
                     "smart-fast-mirror-replace"
+                    | "smart-fast-mirror-one-side"
                     | "smart-cache-detach"
                     | "smart-cache-discard"
                     | "smart-parity-set-scrub"
@@ -1209,7 +1227,7 @@ impl Operation {
         } else if self.kind == "smart-fast-mirror-replace" {
             s.check_pool_admitted(id)?;
             require(
-                !super::pool_busy(id) && !s.has_active_job(id)?,
+                !super::pool_busy(id) && !s.has_other_job(id)? && !s.fast_mirror_fills(id)?,
                 "pool is busy with another operation; retry once idle",
             )?;
             let home_id = params["homeId"]
@@ -1258,7 +1276,20 @@ impl Operation {
                 )?;
             }
             super::ssd_tier::rebuilds_in_place(fm, side, &rep)?;
-            super::ssd_tier::verify_degraded_fast_mirror_for_replace(id, fm, side)?;
+            match s.fast_mirror_replacement(id)? {
+                // It is given up first, and md is asked after that.
+                Some(open) => require(
+                    open.home_id == home_id && open.side == side,
+                    "another side of a Fast mirror is being replaced",
+                )?,
+                None => super::ssd_tier::verify_degraded_fast_mirror_for_replace(id, fm, side)?,
+            }
+            if fm.saves_on.is_some() {
+                super::readiness::require_closed(id, &layout, Some(&fm.fs_uuid))?;
+            }
+        } else if self.kind == "smart-fast-mirror-one-side" {
+            s.check_pool_admitted(id)?;
+            super::one_side::review(s, id, &layout, fast_mirror(&layout, params)?, params)?;
         } else if self.kind == "smart-cache-replace" {
             s.check_pool_admitted(id)?;
             require(!s.has_active_job(id)?, "pool has pending maintenance")?;
@@ -2286,6 +2317,7 @@ impl Operation {
                 | "smart-cache-detach"
                 | "smart-cache-discard"
                 | "smart-fast-mirror-replace"
+                | "smart-fast-mirror-one-side"
                 | "smart-parity-set-scrub"
                 | "smart-pool-scrub"
                 | "smart-pool-destroy"
@@ -3779,6 +3811,46 @@ impl Operation {
                     decided: false,
                     in_place: super::ssd_tier::rebuilds_in_place(&fm, &side, &rep)?,
                 };
+                let stopped = s.fast_mirror_replacement(id)?;
+                if stopped.is_some() || super::ssd_tier::held_for_check(id, &fm, &layout) {
+                    let opened = super::absence::release(id, &layout, &fm.fs_uuid)
+                        .and_then(|()| match stopped {
+                            Some(mut old) => {
+                                require(
+                                    !super::ssd_tier::open_with_new_side(
+                                        id,
+                                        &fm,
+                                        &mut old,
+                                        &layout,
+                                        &s.journal,
+                                        base.generation,
+                                    )?,
+                                    "The disk that went in before already has all files. The pool goes on with it by itself.",
+                                )?;
+                                super::ssd_tier::give_up_replacement(
+                                    id,
+                                    &mut old,
+                                    &layout,
+                                    &mut |job| s.journal.replace(&fmrjob_path, &Some(job)),
+                                )?;
+                                s.journal.replace(
+                                    &fmrjob_path,
+                                    &None::<super::ssd_tier::FastMirrorReplaceJob>,
+                                )
+                            }
+                            None => Ok(()),
+                        })
+                        .and_then(|()| {
+                            let from = if side == "ssd" { "hdd" } else { "ssd" };
+                            super::ssd_tier::open_for_rebuild(id, &fm, from, &layout, &s.journal)
+                        });
+                    super::readiness::refresh_soon(&self.mount);
+                    if let Err(e) = opened {
+                        super::activation::resume_fast_mirrors_later();
+                        s.activate(id, false)?;
+                        return Err(e);
+                    }
+                }
                 s.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
                 pending_guard.arm(id);
                 drop(priority);
@@ -3809,9 +3881,7 @@ impl Operation {
                         )
                         .is_ok()
                     {
-                        let _ = s
-                            .journal
-                            .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>);
+                        let _ = s.end_fast_mirror_replacement(id, &fmrjob.home_id);
                     }
                     super::activation::resume_fast_mirrors_later();
                     pending_guard.refresh_with(&s);
@@ -3826,6 +3896,14 @@ impl Operation {
                     "replacementMembers": rep,
                     "generation": r.generation,
                 }));
+            }
+            "smart-fast-mirror-one-side" => {
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                let fm = fast_mirror(&layout, params)?;
+                let side = super::one_side::side_to_save_on(&layout, fm, params)?;
+                let done = s.set_one_side(id, &fm.home_id, side, &digest)?;
+                super::readiness::refresh_soon(&self.mount);
+                return Ok(json!({"pool":id,"homeId":fm.home_id,"generation":done.generation}));
             }
             "smart-cache-attach" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
@@ -6364,18 +6442,33 @@ fn inventory(
         })
         .collect::<Vec<_>>();
     s.snapshot_status(id, &mut folders);
+    let replacing = s.fast_mirror_replacement(id)?;
     // Inventory must never grant authority to a surviving side.
     let fm_statuses: Vec<super::ssd_tier::FastMirrorRuntimeStatus> = layout
         .fast_mirrors
         .iter()
         .map(|fm| {
+            let led = (replacing.as_ref())
+                .filter(|job| job.leads() && job.home_id == fm.home_id)
+                .map(|job| (job.with_new_side(fm), super::ssd_tier::other_side(&job.side)));
+            let fm = led.as_ref().map_or(fm, |(fm, _)| fm);
             let mut status = super::ssd_tier::probe_fast_mirror_status(id, fm, &layout.members);
+            let saves = super::writers::cohort::Cohort::lookup_home(id, &fm.fs_uuid)
+                .is_some_and(|c| c.admitting());
+            if let Some((_, old)) = &led
+                && status.mounted
+                && status.rebuild_in_place
+                && !saves
+            {
+                status.refusing = fm.side(old).iter().cloned().collect();
+            }
             status.newer_copy =
                 super::ssd_tier::newer_copy(id, &fm.home_id, &layout.members, &s.journal)
                     .unwrap_or_else(|e| {
                         tracing::warn!(pool = id, %e, "record of newer files unreadable");
                         None
                     });
+            status.unchecked = super::one_side::unchecked(&s.journal, id, fm).unwrap_or(true);
             status.newer_connected = status
                 .newer_copy
                 .as_ref()
@@ -8102,6 +8195,7 @@ pub fn register(
         "smart-parity-folder-create",
         "smart-fast-mirror-folder-create",
         "smart-fast-mirror-replace",
+        "smart-fast-mirror-one-side",
         "smart-cache-attach",
         "smart-cache-replace",
         "smart-cache-detach",

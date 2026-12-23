@@ -213,6 +213,7 @@ fn to_read(s: &Store, pool: &str, now: i64) -> Result<Vec<String>> {
         || s.pending_job(pool)?.is_some()
         || super::disk_move::open_job(s, pool)?.is_some()
         || super::parity::reshape::pending_job(&s.journal, pool)?.is_some()
+        || s.fast_mirror_replacement(pool)?.is_some()
     {
         return Ok(vec![]);
     }
@@ -232,8 +233,10 @@ fn to_read(s: &Store, pool: &str, now: i64) -> Result<Vec<String>> {
             now - tried >= RETRY
                 && !closed.contains(area)
                 && layout.homes().any(|home| home == area)
-                && !layout.home_stored_on(area, |m| layout.lost(m))
                 && !layout.home_uses(area, |m| layout.local.missing.contains(m))
+                // A Fast mirror can be read on the side that is left.
+                && (!layout.home_stored_on(area, |m| layout.lost(m))
+                    || layout.fast_mirrors.iter().any(|f| f.fs_uuid == *area))
         })
         .map(|(area, _)| area)
         .collect())
@@ -637,6 +640,19 @@ fn check_everything(
 fn check_damaged(mount: &IntentMount, pool: &str, area: &str, by_owner: bool) -> Result<bool> {
     use super::linux::command;
     let journal = Journal::pin(mount.clone(), false)?;
+    let mirror = {
+        let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+        let layout = s.verified_layout(pool)?;
+        let mut mirrors = layout.fast_mirrors.iter();
+        let mirror = mirrors.find(|f| f.fs_uuid == area).cloned();
+        require(
+            mirror.is_none()
+                || s.fast_mirror_replacement(pool)?.is_none()
+                    && !layout.home_uses(area, |m| layout.local.missing.contains(m)),
+            "not checked, one side of the Fast mirror is missing or being rebuilt",
+        )?;
+        mirror
+    };
     if !super::damage::file_system_errors(&journal, pool)?.contains(area) {
         return check_reads(mount, &journal, pool, area, by_owner);
     }
@@ -645,6 +661,13 @@ fn check_damaged(mount: &IntentMount, pool: &str, area: &str, by_owner: bool) ->
         let layout = s.verified_layout(pool)?;
         s.check_home_loss(pool, &layout, area)?;
         let root = super::writers::home_mount_path(pool, &layout, area)?;
+        if let Some(fm) = &mirror {
+            // After an error its devices can refuse to work until they are
+            // opened again, and that says nothing about the files.
+            unmount(&s, pool, area)?;
+            super::ssd_tier::unmount_fast_mirror(pool, fm)?;
+            super::ssd_tier::hold_fast_mirror(pool, fm, &layout.members, &s.journal)?;
+        }
         let args = ["-rn", "-o", "SOURCE", "--mountpoint", &root];
         let dev = command("findmnt", &args)?.trim().to_owned();
         unmount(&s, pool, area)?;
@@ -881,7 +904,13 @@ fn check_mirror(
     let area = mirror.fs_uuid.as_str();
     let root = super::ssd_tier::fast_mirror_mount_path(pool, &mirror.home_id);
     let both = super::damage::Check::begin(pool, area);
-    Store::open_wait(mount.clone(), STORE_WAIT)?.activate(pool, false)?;
+    {
+        let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+        // It can be open without its other side, or refuse all work after an
+        // error.
+        super::ssd_tier::unmount_fast_mirror(pool, mirror)?;
+        s.activate(pool, false)?;
+    }
     let counts = super::writers::recent::errors_of(&root)?;
     check_fast_mirror(mount, pool, layout, mirror)?;
     let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;

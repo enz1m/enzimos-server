@@ -1411,12 +1411,12 @@ impl Store {
             {
                 continue;
             }
-            if let Err(e) = super::ssd_tier::assemble_fast_mirror_home(
+            if let Err(e) = super::ssd_tier::open_fast_mirror(
                 pool,
                 fm,
+                layout,
                 &layout.members,
                 &self.journal,
-                None,
             ) {
                 tracing::warn!(pool, home = %fm.home_id, %e, "FastMirror stays offline");
             }

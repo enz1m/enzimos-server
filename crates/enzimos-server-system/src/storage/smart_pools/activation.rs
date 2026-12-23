@@ -1479,10 +1479,13 @@ impl Store {
             // so a crash between commit and cleanup never strands a healthy rebuilt mirror!
             let fmrjob_path = format!("pools/{pool}/fast-mirror-replace-job");
             if self.journal.exists(&fmrjob_path)?
-                && let Some(fmrjob) = self
+                && let Some(mut fmrjob) = self
                     .journal
                     .single::<Option<super::ssd_tier::FastMirrorReplaceJob>>(&fmrjob_path)?
                 && fmrjob.committed(&layout)
+                // While a disk is missing, the layout only shows what will be
+                // recorded without it.
+                && (!fmrjob.leads() || layout.local.missing.is_empty())
             {
                 let auth_path = super::ssd_tier::fast_mirror_authority_path(pool, &fmrjob.home_id);
                 tracing::info!(
@@ -1491,15 +1494,26 @@ impl Store {
                     side = %fmrjob.side,
                     "retiring authority & rolling forward committed FastMirrorReplaceJob before assembly"
                 );
-                self.journal
-                    .replace(&auth_path, &None::<super::ssd_tier::FastMirrorAuthority>)?;
-                super::ssd_tier::clear_fast_mirror_authority_latch(pool, &fmrjob.home_id);
+                if fmrjob.leads() {
+                    let mut mirrors = layout.fast_mirrors.iter();
+                    if let Some(fm) = mirrors.find(|f| f.home_id == fmrjob.home_id) {
+                        super::ssd_tier::take_lead(pool, fm, &mut fmrjob, &self.journal)?;
+                    }
+                } else {
+                    self.journal
+                        .replace(&auth_path, &None::<super::ssd_tier::FastMirrorAuthority>)?;
+                    super::ssd_tier::clear_fast_mirror_authority_latch(pool, &fmrjob.home_id);
+                }
                 self.journal
                     .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
             }
             // M-C1a: assemble committed FastMirror sets (healthy OR degraded) with strict P-12
             // authority & ledger-charge verification, then resume/clean any uncommitted replace job.
             let active_ledger = self.admission_ledger().ok();
+            let mut replacing = self.fast_mirror_replacement(pool)?;
+            let generation = (self.history(pool).ok())
+                .and_then(|h| h.tip().map(|t| t.generation))
+                .unwrap_or(0);
             for fm in &layout.fast_mirrors {
                 let fm_key = format!("{pool}:{}:fast-mirror", fm.home_id);
                 let charged = active_ledger
@@ -1513,6 +1527,23 @@ impl Store {
                     );
                     continue;
                 }
+                if let Some(job) = replacing.as_mut().filter(|j| j.home_id == fm.home_id) {
+                    match super::ssd_tier::open_with_new_side(
+                        pool,
+                        fm,
+                        job,
+                        &layout,
+                        &self.journal,
+                        generation,
+                    ) {
+                        Ok(false) => {}
+                        Ok(true) => continue,
+                        Err(e) => {
+                            tracing::warn!(pool, home = %fm.home_id, %e, "a Fast mirror with a new side stays closed");
+                            continue;
+                        }
+                    }
+                }
                 if layout.home_held(&fm.fs_uuid) && !super::damage::under_check(pool, &fm.fs_uuid) {
                     if let Err(e) =
                         super::ssd_tier::hold_fast_mirror(pool, fm, &present, &self.journal)
@@ -1521,13 +1552,8 @@ impl Store {
                     }
                     continue;
                 }
-                match super::ssd_tier::assemble_fast_mirror_home(
-                    pool,
-                    fm,
-                    &present,
-                    &self.journal,
-                    None,
-                ) {
+                match super::ssd_tier::open_fast_mirror(pool, fm, &layout, &present, &self.journal)
+                {
                     Ok(true) => {
                         tracing::warn!(
                             pool,
@@ -1569,13 +1595,12 @@ impl Store {
                     if let Some(fm) = layout
                         .fast_mirrors
                         .iter()
-                        .find(|f| f.home_id == fmrjob.home_id)
+                        .find(|f| f.home_id == fmrjob.home_id && !fmrjob.leads())
+                        && matches!(
+                            super::ssd_tier::rebuild_stuck(pool, fm, &fmrjob),
+                            None | Some(super::ssd_tier::Stuck::Closed)
+                        )
                     {
-                        let generation = self
-                            .history(pool)
-                            .ok()
-                            .and_then(|h| h.tip().map(|t| t.generation))
-                            .unwrap_or(0);
                         let joined = super::ssd_tier::join_fast_mirror_replacement(
                             pool,
                             fm,
@@ -1583,6 +1608,7 @@ impl Store {
                             &layout,
                             &self.journal,
                             generation,
+                            false,
                         );
                         tracing::info!(pool, home = %fm.home_id, side = %fmrjob.side, ?joined, "the rebuild of a Fast mirror goes on");
                     }
@@ -1597,10 +1623,7 @@ impl Store {
                     if super::ssd_tier::teardown_aborted_fast_mirror_replace(pool, &fmrjob, &layout)
                         .is_ok()
                     {
-                        self.journal.replace(
-                            &fmrjob_path,
-                            &None::<super::ssd_tier::FastMirrorReplaceJob>,
-                        )?;
+                        self.end_fast_mirror_replacement(pool, &fmrjob.home_id)?;
                     }
                 }
             }
@@ -2772,6 +2795,22 @@ fn resume_fast_mirror_replacements(mount: &super::IntentMount) -> bool {
     left
 }
 
+/// Copying again starts from the beginning, so a disk that keeps failing gets
+/// some rest in between.
+fn may_copy_anew(home_id: &str) -> bool {
+    use std::time::{Duration, Instant};
+    static LAST: std::sync::Mutex<BTreeMap<String, Instant>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let rested = last
+        .get(home_id)
+        .is_none_or(|at| at.elapsed() >= Duration::from_secs(300));
+    if rested {
+        last.insert(home_id.to_owned(), Instant::now());
+    }
+    rested
+}
+
 fn give_up_fast_mirror_replacement(
     s: &mut Store,
     pool: &str,
@@ -2783,8 +2822,7 @@ fn give_up_fast_mirror_replacement(
         s.journal.replace(&path, &Some(job))
     })?;
     tracing::warn!(pool, home = %job.home_id, side = %job.side, "the new side of a Fast mirror was lost before it was complete");
-    s.journal
-        .replace(&path, &None::<super::ssd_tier::FastMirrorReplaceJob>)
+    s.end_fast_mirror_replacement(pool, &job.home_id)
 }
 
 fn resume_fast_mirror_replacement(
@@ -2821,13 +2859,54 @@ fn resume_fast_mirror_replacement(
         && !ssd_tier::replacement_joined_to_parent_md(pool, &job)
     {
         ssd_tier::teardown_aborted_fast_mirror_replace(pool, &job, &layout)?;
-        s.journal.replace(&path, &None::<FastMirrorReplaceJob>)?;
+        s.end_fast_mirror_replacement(pool, &job.home_id)?;
         super::store::set_cached_pool_pending_job(pool, s.has_active_job(pool)?);
         return Ok(true);
     }
+    let digest = super::records::digest(
+        format!("resume-fm-replace:{pool}:{}:{}", job.home_id, job.side).as_bytes(),
+    );
+    if ssd_tier::new_side_leads(pool, &fm, &s.journal, true)?.is_some() {
+        // Without its other disk, the pool records this when it goes on.
+        if !layout.local.missing.is_empty() {
+            return Ok(false);
+        }
+        let mut job = s
+            .fast_mirror_replacement(pool)?
+            .ok_or_else(|| invalid("the replacement ended meanwhile"))?;
+        super::backend::cut_over_fast_mirror(&mut s, pool, &mut job, &digest)?;
+        super::readiness::refresh_soon(mount);
+        return Ok(true);
+    }
     let generation = s.history(pool)?.tip().map_or(0, |t| t.generation);
-    let joined =
-        ssd_tier::join_fast_mirror_replacement(pool, &fm, &job, &layout, &s.journal, generation)?;
+    let stuck = ssd_tier::rebuild_stuck(pool, &fm, &job);
+    if let Some(why) = stuck {
+        if why != ssd_tier::Stuck::Closed && !may_copy_anew(&fm.home_id) {
+            return Ok(false);
+        }
+        if why == ssd_tier::Stuck::Failed {
+            super::damage::report(&s.journal, pool, &fm.fs_uuid)?;
+        }
+        tracing::warn!(pool, home = %fm.home_id, "the rebuild of a Fast mirror starts again");
+        super::absence::release(pool, &layout, &fm.fs_uuid)?;
+        super::readiness::refresh_soon(mount);
+        if ssd_tier::open_with_new_side(pool, &fm, &mut job, &layout, &s.journal, generation)? {
+            return Ok(false);
+        }
+        if why != ssd_tier::Stuck::Closed {
+            let from = if job.side == "ssd" { "hdd" } else { "ssd" };
+            ssd_tier::open_for_rebuild(pool, &fm, from, &layout, &s.journal)?;
+        }
+    }
+    let joined = ssd_tier::join_fast_mirror_replacement(
+        pool,
+        &fm,
+        &job,
+        &layout,
+        &s.journal,
+        generation,
+        stuck.is_some(),
+    )?;
     if !joined {
         s.unlocked(|away| {
             ssd_tier::remake_replacement_side(pool, &fm, &mut job, &layout, &mut |job| {
@@ -2840,9 +2919,6 @@ fn resume_fast_mirror_replacement(
         return Ok(false);
     }
     ssd_tier::finish_fast_mirror_replace_rebuild(pool, &fm, &job)?;
-    let digest = super::records::digest(
-        format!("resume-fm-replace:{pool}:{}:{}", job.home_id, job.side).as_bytes(),
-    );
     super::backend::cut_over_fast_mirror(&mut s, pool, &mut job, &digest)?;
     tracing::info!(pool, home = %job.home_id, side = %job.side, "a Fast mirror was rebuilt");
     Ok(true)

@@ -595,6 +595,11 @@ impl Store {
             missing,
             damaged: super::damage::recorded(&self.journal, pool)?,
             outdated: BTreeSet::new(),
+            rebuilding: self
+                .fast_mirror_replacement(pool)?
+                .into_iter()
+                .map(|job| job.home_id)
+                .collect(),
             opened: self.kept_epochs(pool)?,
             verified: verified_epochs()?.clone(),
         })

@@ -80,6 +80,10 @@ fn may_erase_good_copies(plan: &serde_json::Value) -> bool {
     plan["reservation"]["mayHoldCopies"] == true
 }
 
+fn saves_on_one_side(plan: &serde_json::Value) -> bool {
+    plan["params"]["on"] != false
+}
+
 /// The operations the web UI may plan. What permanently deletes a pool, a
 /// disk's contents or a folder needs the password.
 pub const OPERATIONS: &[(&str, Confirm)] = &[
@@ -92,6 +96,7 @@ pub const OPERATIONS: &[(&str, Confirm)] = &[
     ("smart-parity-folder-create", Session),
     ("smart-fast-mirror-folder-create", Session),
     ("smart-fast-mirror-replace", Session),
+    ("smart-fast-mirror-one-side", PasswordIf(saves_on_one_side)),
     ("smart-cache-attach", Session),
     ("smart-cache-replace", Session),
     ("smart-cache-detach", Session),

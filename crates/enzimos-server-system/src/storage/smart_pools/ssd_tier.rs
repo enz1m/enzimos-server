@@ -412,6 +412,8 @@ pub struct FastMirrorRecord {
     pub fs_uuid: String,
     pub exported_sectors: u64,
     pub degraded_writer_epoch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saves_on: Option<super::one_side::OneSide>,
 }
 
 /// Parsed dm-cache `dmsetup status` line (strictly tokenized, Recheck2 §4c & Follow-up #2).
@@ -1511,6 +1513,7 @@ pub fn provision_fast_mirror_home(
             fs_uuid,
             exported_sectors: ssd_sectors,
             degraded_writer_epoch: false,
+            saves_on: None,
         },
         subvolume_id,
         subvolume_uuid,
@@ -1549,6 +1552,16 @@ pub struct FastMirrorRuntimeStatus {
     /// They are connected again.
     #[serde(default)]
     pub newer_connected: bool,
+    /// The only side that takes saves, because somebody chose that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saves_on: Option<String>,
+    /// Rebuilt after such saves, and both copies were not compared since.
+    #[serde(default)]
+    pub unchecked: bool,
+    /// The disks of the other side. They are connected but take no more
+    /// writes, so nothing can be saved until they are gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refusing: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1598,6 +1611,23 @@ pub struct MdExamineInfo {
     pub updated: String,
     /// This side is the target of a rebuild that did not finish.
     pub rebuilding: bool,
+}
+
+impl MdExamineInfo {
+    /// Only this side was in use when its superblock was written.
+    fn ran_alone(&self, side: &str) -> bool {
+        self.array_state == if side == "ssd" { "A." } else { ".A" }
+    }
+
+    /// Both sides were in use.
+    fn ran_together(&self) -> bool {
+        matches!(self.array_state.to_ascii_lowercase().as_str(), "aa" | "rr")
+    }
+
+    /// The side has everything that the mirror held when it was last written.
+    fn whole(&self) -> bool {
+        !self.rebuilding && self.device_role.starts_with("Active")
+    }
 }
 
 pub fn parse_md_examine(out: &str) -> Result<MdExamineInfo> {
@@ -1697,13 +1727,6 @@ pub fn evaluate_p12_authority(
 ) -> P12Verdict {
     let clean_state = |s: &str| s.to_ascii_lowercase().contains("clean");
     let active_state = |s: &str| s.to_ascii_lowercase().contains("active");
-    let full_active = |a: &str| {
-        let lower = a.to_ascii_lowercase();
-        lower == "aa" || lower == "rr"
-    };
-    let ran_alone = |info: &MdExamineInfo, side: &str| {
-        info.array_state == if side == "ssd" { "A." } else { ".A" }
-    };
     match (ssd, hdd) {
         (Some(s), Some(h)) => {
             if s.array_uuid != expected_md_uuid || h.array_uuid != expected_md_uuid {
@@ -1725,10 +1748,7 @@ pub fn evaluate_p12_authority(
             // between them leaves the counts one apart. Neither side ran alone
             // while both still list their partner. md accepts this gap and
             // copies what its bitmap marks.
-            if s.events.abs_diff(h.events) == 1
-                && full_active(&s.array_state)
-                && full_active(&h.array_state)
-            {
+            if s.events.abs_diff(h.events) == 1 && s.ran_together() && h.ran_together() {
                 return P12Verdict::HealthyMatch;
             }
             if s.events != h.events {
@@ -1740,7 +1760,7 @@ pub fn evaluate_p12_authority(
                 // md records a missing partner before it accepts a write
                 // without it. The newer side did, the older one never did, so
                 // only the newer one ran alone.
-                if ran_alone(newer, auth_side) && full_active(&older.array_state) {
+                if newer.ran_alone(auth_side) && older.ran_together() {
                     return P12Verdict::DegradedSingleSide {
                         side: auth_side.to_owned(),
                     };
@@ -1764,7 +1784,7 @@ pub fn evaluate_p12_authority(
                     ),
                 };
             }
-            if !full_active(&s.array_state) || !full_active(&h.array_state) {
+            if !s.ran_together() || !h.ran_together() {
                 return P12Verdict::Ambiguous {
                     reason: format!(
                         "FastMirror P-12 non-full array state (ssd='{}', hdd='{}'); keeping offline for adjudication",
@@ -1794,7 +1814,7 @@ pub fn evaluate_p12_authority(
                         ),
                     };
                 }
-            } else if !ran_alone(s, "ssd") || !seen_together {
+            } else if !s.ran_alone("ssd") || !seen_together {
                 return P12Verdict::Ambiguous {
                     reason: "the HDD side of the FastMirror is missing and may hold newer files"
                         .into(),
@@ -1822,7 +1842,7 @@ pub fn evaluate_p12_authority(
                         ),
                     };
                 }
-            } else if !ran_alone(h, "hdd") || !seen_together {
+            } else if !h.ran_alone("hdd") || !seen_together {
                 return P12Verdict::Ambiguous {
                     reason: "the SSD side of the FastMirror is missing and may hold newer files"
                         .into(),
@@ -2015,7 +2035,7 @@ pub fn verify_rebuilt_member(
     Ok(())
 }
 
-fn other_side(side: &str) -> &'static str {
+pub(super) fn other_side(side: &str) -> &'static str {
     if side == "ssd" { "hdd" } else { "ssd" }
 }
 
@@ -2207,7 +2227,7 @@ pub fn probe_fast_mirror_status(
         let rw_note = if mounted_rw {
             "Files remain readable and writable"
         } else {
-            "Files are currently read-only"
+            "Files are read-only until a new disk is in"
         };
         let what = if ssd_ok && hdd_ok {
             format!(
@@ -2241,6 +2261,9 @@ pub fn probe_fast_mirror_status(
         older_copy,
         newer_copy: None,
         newer_connected: false,
+        saves_on: fm.saves_on.as_ref().map(|on| on.side.clone()),
+        unchecked: false,
+        refusing: Vec::new(),
         missing_side,
         warning,
         next_action,
@@ -2260,6 +2283,9 @@ pub enum FastMirrorReplacePhase {
     /// Rebuild verified complete (`degraded == 0`, `sync_action == "idle"`, exact slot `in_sync`);
     /// ready to commit the updated layout.
     ReadyToCommit,
+    /// The new side is complete and the other one no longer takes writes. From
+    /// here on only the new side counts, whatever happens to the other one.
+    Leads,
 }
 
 /// Durable intent job persisted to `pools/{pool}/fast-mirror-replace-job` BEFORE allocating
@@ -2290,8 +2316,30 @@ pub struct FastMirrorReplaceJob {
 }
 
 impl FastMirrorReplaceJob {
+    /// The mirror as it is recorded once the new side is part of it.
+    pub(super) fn with_new_side(&self, fm: &FastMirrorRecord) -> FastMirrorRecord {
+        let mut fm = fm.clone();
+        let side = self.replacement_members.iter().cloned().collect();
+        if self.side == "ssd" {
+            fm.ssd_side = side;
+        } else {
+            fm.hdd_side = side;
+        }
+        fm.degraded_writer_epoch = false;
+        fm.saves_on = None;
+        fm
+    }
+
+    pub(super) fn leads(&self) -> bool {
+        self.phase == FastMirrorReplacePhase::Leads
+    }
+
     /// The rebuilt side is verified and recorded.
     pub fn committed(&self, layout: &super::Layout) -> bool {
+        if self.leads() {
+            let mut mirrors = layout.fast_mirrors.iter();
+            return mirrors.any(|f| f.home_id == self.home_id && *f == self.with_new_side(f));
+        }
         if self.in_place {
             return self.decided;
         }
@@ -2641,6 +2689,8 @@ pub(super) fn record_live_fast_mirror_authority(
     let Some(surv_idx) = detect_live_md_degraded_survivor(&md_path, &ssd_map, &hdd_map)? else {
         return Ok(None);
     };
+    let led = new_side_leads(pool, fm, journal, false)?;
+    let fm = led.as_ref().unwrap_or(fm);
     let (auth_side, auth_members, fenced_peer): (&str, Vec<String>, Vec<String>) = if surv_idx == 0
     {
         (
@@ -2677,6 +2727,204 @@ pub(super) fn record_live_fast_mirror_authority(
         journal,
     )?;
     Ok(Some(next_auth))
+}
+
+fn replacement_job(
+    pool: &str,
+    journal: &super::journal::Journal,
+) -> Result<Option<FastMirrorReplaceJob>> {
+    let path = format!("pools/{pool}/fast-mirror-replace-job");
+    if journal.exists(&path)? {
+        journal.single(&path)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Whether md has copied everything to the new side and still uses it.
+pub(super) fn new_side_whole(pool: &str, job: &FastMirrorReplaceJob) -> bool {
+    replacement_in_md(pool, job).is_some_and(|m| {
+        let is = |what: &str| m.state.split(',').any(|s| s.trim() == what);
+        matches!(m.slot.as_str(), "0" | "1") && is("in_sync") && !is("faulty")
+    })
+}
+
+/// The record of this mirror with its new side, once that side is complete and
+/// the other one fails. `ask` also reads from the other side, because md only
+/// learns of its failure with the next write.
+pub(super) fn new_side_leads(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    journal: &super::journal::Journal,
+    ask: bool,
+) -> Result<Option<FastMirrorRecord>> {
+    let Some(mut job) = replacement_job(pool, journal)?.filter(|j| j.home_id == fm.home_id) else {
+        return Ok(None);
+    };
+    if !job.leads() {
+        let alone = || {
+            super::telemetry::disks_missing(
+                super::telemetry::md_dir(&fast_mirror_md_path(pool, &fm.home_id)).as_deref(),
+            ) == Some(1)
+        };
+        if !new_side_whole(pool, &job)
+            || !alone() && !(ask && !side_answers(pool, &fm.home_id, other_side(&job.side)))
+        {
+            return Ok(None);
+        }
+        take_lead(pool, fm, &mut job, journal)?;
+    }
+    Ok(Some(job.with_new_side(fm)))
+}
+
+/// Records that the new side is the only one that counts. The job comes first:
+/// it says which disks the new side is on.
+pub(super) fn take_lead(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    job: &mut FastMirrorReplaceJob,
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    if !job.leads() {
+        tracing::warn!(pool, home = %fm.home_id, side = %job.side, "the other side of a Fast mirror failed, its new side has all files");
+        job.phase = FastMirrorReplacePhase::Leads;
+        journal.replace(
+            &format!("pools/{pool}/fast-mirror-replace-job"),
+            &Some(&*job),
+        )?;
+        super::failpoint("fast-mirror-new-side-before-authority")?;
+    }
+    let path = fast_mirror_authority_path(pool, &fm.home_id);
+    let existing: Option<FastMirrorAuthority> = if journal.exists(&path)? {
+        journal.single(&path)?
+    } else {
+        None
+    };
+    if existing.as_ref().is_some_and(|a| {
+        a.authoritative_side == job.side && a.authoritative_members == job.replacement_members
+    }) {
+        return Ok(());
+    }
+    let new = FastMirrorAuthority {
+        authoritative_side: job.side.clone(),
+        fenced_peer_members: fm.side(other_side(&job.side)).iter().cloned().collect(),
+        degraded_writer_epoch: existing
+            .as_ref()
+            .map_or(1, |a| a.degraded_writer_epoch.saturating_add(1)),
+        md_uuid: fm.md_uuid.clone(),
+        authoritative_members: job.replacement_members.clone(),
+    };
+    persist_fast_mirror_authority_durable(
+        pool,
+        &fm.home_id,
+        &path,
+        existing.as_ref(),
+        &new,
+        journal,
+    )
+}
+
+/// What the superblocks of a closed mirror say about its new side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NewSide {
+    /// Not everything is copied yet.
+    Partial,
+    /// It was complete and missed writes since.
+    Older,
+    /// Both sides are complete.
+    Equal,
+    /// It is complete and the other side missed writes since.
+    Newest,
+}
+
+/// Nothing may be copied to a complete side unless the other one is known to
+/// be newer.
+fn compare_new_side(
+    side: &str,
+    new: Option<&MdExamineInfo>,
+    old: Option<&MdExamineInfo>,
+) -> Result<NewSide> {
+    let Some(new) = new.filter(|new| new.whole()) else {
+        return Ok(NewSide::Partial);
+    };
+    let alone = new.ran_alone(side);
+    match old {
+        Some(old) if old.ran_alone(other_side(side)) && old.events > new.events => {
+            Ok(NewSide::Older)
+        }
+        Some(old) if alone && new.events > old.events => Ok(NewSide::Newest),
+        None if alone => Ok(NewSide::Newest),
+        Some(old)
+            if new.ran_together() && old.ran_together() && new.events.abs_diff(old.events) <= 1 =>
+        {
+            Ok(NewSide::Equal)
+        }
+        _ => Err(invalid(
+            "the new side of the Fast mirror is complete, but it can't be compared with the other one",
+        )),
+    }
+}
+
+/// Compares the sides of a closed mirror before one of them is opened alone,
+/// which would make that one look newer.
+fn judge_new_side(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    job: &FastMirrorReplaceJob,
+    members: &[super::Member],
+) -> Result<NewSide> {
+    if job.leads() {
+        return Ok(NewSide::Newest);
+    }
+    if job.phase == FastMirrorReplacePhase::Allocating {
+        return Ok(NewSide::Partial);
+    }
+    let mut opened = OpenedSides::default();
+    let mut read = |fm: &FastMirrorRecord, side: &str| {
+        let backing = side_backing(pool, fm, side, members)?;
+        let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
+        opened.0.push(name.clone());
+        examine_side_replayed(&backing, &name, &fm.md_uuid)
+            .inspect_err(|e| tracing::warn!(pool, home = %fm.home_id, side, %e, "Fast mirror side not readable"))
+            .ok()
+    };
+    let new = read(&job.with_new_side(fm), &job.side);
+    if !new.as_ref().is_some_and(MdExamineInfo::whole) {
+        return Ok(NewSide::Partial);
+    }
+    let old = read(fm, other_side(&job.side));
+    let found = compare_new_side(&job.side, new.as_ref(), old.as_ref());
+    tracing::info!(pool, home = %fm.home_id, side = %job.side, ?found, "compared the new side of a Fast mirror");
+    found
+}
+
+/// Opens a closed mirror whose new side is complete, with that side. `false`
+/// when it still has to be copied, or when the mirror is open already.
+pub(super) fn open_with_new_side(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    job: &mut FastMirrorReplaceJob,
+    layout: &super::Layout,
+    journal: &super::journal::Journal,
+    tip_generation: u64,
+) -> Result<bool> {
+    if job.committed(layout) || Path::new(&fast_mirror_md_path(pool, &fm.home_id)).exists() {
+        return Ok(false);
+    }
+    match judge_new_side(pool, fm, job, &layout.members)? {
+        NewSide::Partial | NewSide::Older => return Ok(false),
+        NewSide::Equal => {
+            join_fast_mirror_replacement(pool, fm, job, layout, journal, tip_generation, false)?;
+        }
+        NewSide::Newest => {
+            take_lead(pool, fm, job, journal)?;
+            // Its files wait for a full check, because the other side failed.
+            super::damage::report(journal, pool, &fm.fs_uuid)?;
+            let new = job.with_new_side(fm);
+            show_fast_mirror(pool, &new, &layout.members, journal, None)?;
+        }
+    }
+    Ok(true)
 }
 
 /// Mirrors in use, so that the disk watcher can follow them without opening
@@ -2743,7 +2991,7 @@ static PEEKED: std::sync::LazyLock<
 > = std::sync::LazyLock::new(Default::default);
 
 /// The side on record as the only one that was written since they parted.
-fn newest_side(
+pub(super) fn newest_side(
     pool: &str,
     fm: &FastMirrorRecord,
     journal: &super::journal::Journal,
@@ -3135,6 +3383,7 @@ pub(super) fn validate_fast_mirror_for_smb(
         let auth = record_live_fast_mirror_authority(pool, fm, journal)?.ok_or_else(|| {
             unavailable("FastMirror degraded/rebuilding without provable single in_sync survivor")
         })?;
+        agrees(fm, Some(&auth))?;
         let surv_int = if auth.authoritative_side == "ssd" {
             &ssd_int
         } else {
@@ -3191,8 +3440,81 @@ pub(super) fn verify_fast_mirror_cutover(
 ) -> Result<Option<FastMirrorAuthority>> {
     super::failpoint("fast-mirror-replace-before-cutover-verify")?;
     let found = verify_live_mirror(pool, fm, &job.side, journal)?;
-    super::linux::no_device_errors(&fast_mirror_mount_path(pool, &fm.home_id))?;
+    require(
+        side_answers(pool, &fm.home_id, other_side(&job.side)),
+        "the side that was copied can't be read any more",
+    )?;
+    // Both sides hold the same now. Only a check can settle errors, and it
+    // needs the new side on record.
+    let root = fast_mirror_mount_path(pool, &fm.home_id);
+    if super::damage::note_stopped(journal, pool, &root, &fm.fs_uuid)?
+        || super::linux::no_device_errors(&root).is_err()
+    {
+        super::damage::report(journal, pool, &fm.fs_uuid)?;
+    }
     Ok(found)
+}
+
+/// Whether the integrity layer of a side still reads. Once it failed to write
+/// its journal, it refuses everything until it is opened again.
+fn side_answers(pool: &str, home_id: &str, side: &str) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    let name = fast_mirror_integrity_name(pool, home_id, side);
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(format!("/dev/mapper/{name}"))
+        .is_ok_and(|f| super::media::read_block(&f, 0).is_ok())
+}
+
+/// Why the rebuild of a side doesn't go on by itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stuck {
+    /// The home was opened without any writes, so md refuses the new side.
+    ReadOnly,
+    /// An error of the side that is copied ended it.
+    Failed,
+    /// The home could not be opened.
+    Closed,
+}
+
+pub(super) fn rebuild_stuck(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    job: &FastMirrorReplaceJob,
+) -> Option<Stuck> {
+    // Nothing may be copied to a side that has everything.
+    if new_side_whole(pool, job) {
+        return None;
+    }
+    let Some(dir) = super::telemetry::md_dir(&fast_mirror_md_path(pool, &fm.home_id)) else {
+        return Some(Stuck::Closed);
+    };
+    let is = |what: &str, wanted: &str| {
+        std::fs::read_to_string(dir.join(what)).is_ok_and(|v| v.trim() == wanted)
+    };
+    if is("array_state", "readonly") {
+        return Some(Stuck::ReadOnly);
+    }
+    if !side_answers(pool, &fm.home_id, other_side(&job.side)) {
+        return Some(Stuck::Failed);
+    }
+    // A new side is idle for a moment before md starts to copy.
+    for _ in 0..12 {
+        let idle = is("sync_action", "idle") && !is("degraded", "0");
+        if !idle || !replacement_joined_to_parent_md(pool, job) {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Some(Stuck::Failed)
+}
+
+/// Whether md copies to the new side of this home now.
+pub(super) fn fast_mirror_copies(pool: &str, home_id: &str) -> bool {
+    super::telemetry::filling(
+        super::telemetry::md_dir(&fast_mirror_md_path(pool, home_id)).as_deref(),
+    )
 }
 
 fn verify_live_mirror(
@@ -3287,37 +3609,47 @@ fn verify_live_mirror(
     Ok(existing_auth)
 }
 
-/// Compares both sides of a healthy mirror and reads every file block. md
-/// alone would only read the SSD side. Earlier errors don't matter, because
-/// this read decides about them, but it must not find new ones.
+/// Compares both sides of a mirror and reads every file block. md alone would
+/// only read the SSD side. Earlier errors don't matter, because this read
+/// decides about them, but it must not find new ones. A home that goes on
+/// without one side has nothing to compare.
 pub(super) fn check_fast_mirror(
     pool: &str,
     fm: &FastMirrorRecord,
     layout: &super::Layout,
     journal: &super::journal::Journal,
 ) -> Result<()> {
+    const MISSING: &str = "not checked, one side of the Fast mirror is missing";
+    let alone = layout
+        .side_left(fm)
+        .filter(|_| !layout.home_uses(&fm.fs_uuid, |m| layout.local.missing.contains(m)));
     let healthy = || {
-        verify_live_mirror(pool, fm, "", journal)?.map_or(Ok(()), |_| {
-            Err(invalid(
-                "not checked, one side of the Fast mirror is missing",
-            ))
-        })
+        let Some(side) = alone else {
+            return verify_live_mirror(pool, fm, "", journal)?
+                .map_or(Ok(()), |_| Err(invalid(MISSING)));
+        };
+        let live = record_live_fast_mirror_authority(pool, fm, journal)?;
+        require(live.is_some_and(|a| a.authoritative_side == side), MISSING)?;
+        verify_dm_integrity_zero_mismatches(&fast_mirror_integrity_name(pool, &fm.home_id, side))
     };
     healthy()?;
-    let md = std::fs::canonicalize(fast_mirror_md_path(pool, &fm.home_id)).map_err(unavailable)?;
-    let kname = md
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| unavailable("invalid FastMirror md device"))?;
-    let proof = super::parity::observe_md_check(kname)?;
-    require(
-        proof.mismatch_cnt == 0,
-        &format!(
-            "the SSD and HDD copies differ in {} sectors",
-            proof.mismatch_cnt
-        ),
-    )?;
-    super::parity::verify_scrub_completion(&proof)?;
+    if alone.is_none() {
+        let md =
+            std::fs::canonicalize(fast_mirror_md_path(pool, &fm.home_id)).map_err(unavailable)?;
+        let kname = md
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| unavailable("invalid FastMirror md device"))?;
+        let proof = super::parity::observe_md_check(kname)?;
+        require(
+            proof.mismatch_cnt == 0,
+            &format!(
+                "the SSD and HDD copies differ in {} sectors",
+                proof.mismatch_cnt
+            ),
+        )?;
+        super::parity::verify_scrub_completion(&proof)?;
+    }
     let dir = fast_mirror_mount_path(pool, &fm.home_id);
     let before = super::writers::recent::errors_of(&dir)?;
     let status = super::linux::scrub_status(&dir, true)?;
@@ -3333,7 +3665,8 @@ pub(super) fn check_fast_mirror(
         super::writers::recent::errors_of(&dir)? == before,
         "a disk reported errors during the check",
     )?;
-    healthy()
+    healthy()?;
+    super::one_side::checked(journal, pool, fm)
 }
 
 pub(super) fn validate_cache_for_smb(
@@ -3445,14 +3778,61 @@ pub(super) fn hold_fast_mirror(
     present: &[super::Member],
     journal: &super::journal::Journal,
 ) -> Result<()> {
+    show_fast_mirror(pool, fm, present, journal, None)
+}
+
+/// Whether a home is read-only for more than its missing side, so that it has
+/// to be opened again before a new side can join.
+pub(super) fn held_for_check(pool: &str, fm: &FastMirrorRecord, layout: &super::Layout) -> bool {
+    layout.home_held(&fm.fs_uuid) && undecided(pool, &fm.home_id).is_none()
+}
+
+/// Opens a closed home on the side that is left, so that md accepts a new one.
+/// The files stay read-only. After an error md and the integrity layer refuse
+/// all work until they are opened anew.
+pub(super) fn open_for_rebuild(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    side: &str,
+    layout: &super::Layout,
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    require(
+        newest_side(pool, fm, journal)?.as_deref() == Some(side)
+            || layout.side_left(fm) == Some(side),
+        "it isn't known which side has the newest files. Check the pool first",
+    )?;
+    show_fast_mirror(pool, fm, &layout.members, journal, Some(side))?;
+    record_live_fast_mirror_authority(pool, fm, journal)?
+        .map(drop)
+        .ok_or_else(|| unavailable("the side that is left did not open"))
+}
+
+fn show_fast_mirror(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    present: &[super::Member],
+    journal: &super::journal::Journal,
+    rebuild_from: Option<&str>,
+) -> Result<()> {
     let dir = fast_mirror_mount_path(pool, &fm.home_id);
     if super::linux::mounted(&dir, &fm.fs_uuid, 5)? {
         return super::activation::protect(&dir, &fm.fs_uuid);
     }
+    if !fast_mirror_closed(pool, &fm.home_id) {
+        close_fast_mirror(pool, &fm.home_id)?;
+    }
     let newest = newest_side(pool, fm, journal)?;
+    let recorded = fm.saves_on.as_ref().map(|on| on.side.clone());
+    require(
+        newest.is_none() || recorded.is_none() || newest == recorded,
+        SIDES_DISAGREE,
+    )?;
+    let newest = newest.or(recorded);
     let (side, backing) = ["ssd", "hdd"]
         .into_iter()
         .filter(|side| newest.as_deref().is_none_or(|newest| newest == *side))
+        .filter(|side| rebuild_from.is_none_or(|from| from == *side))
         .find_map(|side| Some((side, side_backing(pool, fm, side, present)?)))
         .ok_or_else(|| invalid("the FastMirror side with the newest files is missing"))?;
     let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
@@ -3460,41 +3840,75 @@ pub(super) fn hold_fast_mirror(
     require(!info.rebuilding, "this side is only partly rebuilt")?;
     open_side(&backing, &name)?;
     let md = fast_mirror_md_path(pool, &fm.home_id);
-    let result = super::linux::command(
-        "mdadm",
-        &[
-            "--assemble",
-            "--run",
-            "--readonly",
-            &format!("--uuid={}", fm.md_uuid),
-            &md,
-            &format!("/dev/mapper/{name}"),
-        ],
-    )
-    .and_then(|_| {
-        super::activation::mount_point(&dir)?;
-        super::linux::command(
-            "mount",
-            &[
-                "-t",
-                "btrfs",
-                "-o",
-                "ro,rescue=nologreplay,nodev,nosuid,noexec",
-                &md,
-                &dir,
-            ],
-        )
-    })
-    .and_then(|_| {
-        require(
-            super::linux::mounted(&dir, &fm.fs_uuid, 5)? && super::activation::option(&dir, "ro")?,
-            "unexpected FastMirror mount",
-        )
-    });
+    let (uuid, map) = (
+        format!("--uuid={}", fm.md_uuid),
+        format!("/dev/mapper/{name}"),
+    );
+    let mut args = vec!["--assemble", "--run", &uuid, &md, &map];
+    if rebuild_from.is_none() {
+        args.insert(2, "--readonly");
+    }
+    let result = super::linux::command("mdadm", &args)
+        .and_then(|_| {
+            super::activation::mount_point(&dir)?;
+            super::linux::command(
+                "mount",
+                &[
+                    "-t",
+                    "btrfs",
+                    "-o",
+                    "ro,rescue=nologreplay,nodev,nosuid,noexec",
+                    &md,
+                    &dir,
+                ],
+            )
+        })
+        .and_then(|_| {
+            require(
+                super::linux::mounted(&dir, &fm.fs_uuid, 5)?
+                    && super::activation::option(&dir, "ro")?,
+                "unexpected FastMirror mount",
+            )
+        });
     if result.is_err() {
         unmount_fast_mirror(pool, fm)?;
     }
     result
+}
+
+const SIDES_DISAGREE: &str =
+    "this server and the disks of the Fast mirror name different sides as the newest";
+
+fn agrees(fm: &FastMirrorRecord, authority: Option<&FastMirrorAuthority>) -> Result<()> {
+    let ok = fm
+        .saves_on
+        .as_ref()
+        .zip(authority)
+        .is_none_or(|(on, a)| on.side == a.authoritative_side);
+    require(ok, SIDES_DISAGREE)
+}
+
+/// Opens a home as its layout allows. One that waits for a new disk stays
+/// read-only. Returns whether a side is missing.
+pub(super) fn open_fast_mirror(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    layout: &super::Layout,
+    present: &[super::Member],
+    journal: &super::journal::Journal,
+) -> Result<bool> {
+    let dir = fast_mirror_mount_path(pool, &fm.home_id);
+    let waits = layout.home_waits(&fm.fs_uuid);
+    if waits && super::linux::mounted(&dir, &fm.fs_uuid, 5)? {
+        super::activation::protect(&dir, &fm.fs_uuid)?;
+        record_live_fast_mirror_authority(pool, fm, journal)?;
+        return Ok(true);
+    }
+    let degraded = assemble_fast_mirror_home(pool, fm, present, journal, None)?;
+    if waits {
+        super::activation::protect(&dir, &fm.fs_uuid)?;
+    }
+    Ok(degraded)
 }
 
 /// Assemble and mount a committed Stage C FastMirror home during pool activation/boot.
@@ -3544,7 +3958,7 @@ fn assemble_sides(
             "unexpected FastMirror mount state",
         )?;
         require(
-            verify_live_mirror(pool, fm, "", journal)?.is_none(),
+            fm.saves_on.is_some() || verify_live_mirror(pool, fm, "", journal)?.is_none(),
             "FastMirror survivor requires recovery",
         )?;
         validate_fast_mirror_for_smb(pool, fm, journal)?;
@@ -3560,7 +3974,7 @@ fn assemble_sides(
             )?,
             "FastMirror remains offline",
         )?;
-        return Ok(false);
+        return Ok(fm.saves_on.is_some());
     }
     let ssd_backing = side_backing(pool, fm, "ssd", members);
     let hdd_backing = side_backing(pool, fm, "hdd", members);
@@ -3582,6 +3996,28 @@ fn assemble_sides(
     {
         journal.replace(&auth_path, &None::<FastMirrorAuthority>)?;
         authority = None;
+    }
+    agrees(fm, authority.as_ref())?;
+    // Another server may have made this choice. Its disks say which side is
+    // current, so this one never has to guess.
+    if let (Some(on), None) = (&fm.saves_on, &authority) {
+        let other = other_side(&on.side);
+        let known = FastMirrorAuthority {
+            authoritative_side: on.side.clone(),
+            fenced_peer_members: fm.side(other).iter().cloned().collect(),
+            degraded_writer_epoch: 1,
+            md_uuid: fm.md_uuid.clone(),
+            authoritative_members: fm.side(&on.side).iter().cloned().collect(),
+        };
+        persist_fast_mirror_authority_durable(
+            pool,
+            &fm.home_id,
+            &auth_path,
+            None,
+            &known,
+            journal,
+        )?;
+        authority = Some(known);
     }
 
     let ssd_int = fast_mirror_integrity_name(pool, &fm.home_id, "ssd");
@@ -3853,7 +4289,11 @@ pub fn wait_and_verify_fast_mirror_rebuild(
         job.side == "hdd",
     )?;
     let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
-    if super::linux::mounted(&mount_dir, &fm.fs_uuid, 5).unwrap_or(false) {
+    // A read-only home has nothing to write, and after an error btrfs refuses.
+    if super::linux::mounted(&mount_dir, &fm.fs_uuid, 5).unwrap_or(false)
+        && super::activation::option(&mount_dir, "rw")?
+        && !super::damage::stopped(&mount_dir)?
+    {
         super::linux::command("btrfs", &["filesystem", "sync", &mount_dir])?;
     }
     Ok(())
@@ -3894,6 +4334,7 @@ pub fn validate_replace_resume_authority(
 
 /// Joins the new side of an interrupted replacement to its mirror again, so
 /// that the rebuild goes on. `false` when that side is too small to join.
+/// `anew` copies everything again, as an error can have left gaps.
 pub(super) fn join_fast_mirror_replacement(
     pool: &str,
     fm: &FastMirrorRecord,
@@ -3901,6 +4342,7 @@ pub(super) fn join_fast_mirror_replacement(
     layout: &super::Layout,
     journal: &super::journal::Journal,
     tip_generation: u64,
+    anew: bool,
 ) -> Result<bool> {
     let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
     let authority: Option<FastMirrorAuthority> = if journal.exists(&auth_path)? {
@@ -3909,6 +4351,17 @@ pub(super) fn join_fast_mirror_replacement(
         None
     };
     let surv_side = validate_replace_resume_authority(job, authority.as_ref(), tip_generation)?;
+    let open = Path::new(&fast_mirror_md_path(pool, &fm.home_id)).exists();
+    let found = if open {
+        NewSide::Partial
+    } else {
+        judge_new_side(pool, fm, job, &layout.members)?
+    };
+    require(
+        found != NewSide::Newest,
+        "the new side of the Fast mirror has the newest files",
+    )?;
+    let anew = anew || found == NewSide::Older;
 
     let lv_name = fast_mirror_lv_name(&fm.home_id);
     // 1. Independently reconstruct & open the verified surviving side (never blocked by old fenced LV).
@@ -4019,19 +4472,22 @@ pub(super) fn join_fast_mirror_replacement(
     // 3. Assemble parent RAID1 with survivor + replacement (or degrade-assemble survivor & add replacement).
     let md_path = fast_mirror_md_path(pool, &fm.home_id);
     if !Path::new(&md_path).try_exists().unwrap_or(false) {
-        if super::linux::command(
-            "mdadm",
-            &[
-                "--assemble",
-                "--run",
-                &format!("--uuid={}", fm.md_uuid),
-                &md_path,
-                &surv_map,
-                &map,
-            ],
-        )
-        .is_err()
-        {
+        let both = || {
+            super::linux::command(
+                "mdadm",
+                &[
+                    "--assemble",
+                    "--run",
+                    &format!("--uuid={}", fm.md_uuid),
+                    &md_path,
+                    &surv_map,
+                    &map,
+                ],
+            )
+        };
+        if found == NewSide::Equal {
+            both()?;
+        } else if anew || both().is_err() {
             super::linux::command(
                 "mdadm",
                 &[
@@ -4042,6 +4498,7 @@ pub(super) fn join_fast_mirror_replacement(
                     &surv_map,
                 ],
             )?;
+            clear_partial_side(&map, &surv_map, &job.side, anew)?;
             let add_args = build_fast_mirror_replace_args(&md_path, &map, job.side == "hdd", true)?;
             let add_refs: Vec<&str> = add_args.iter().map(String::as_str).collect();
             super::linux::command("mdadm", &add_refs)?;
@@ -4061,37 +4518,47 @@ pub(super) fn join_fast_mirror_replacement(
             .to_owned();
         let md_members = read_md_members(md_kname)?;
         if !md_members.iter().any(|m| m.kname == target_dm_kname) {
+            clear_partial_side(&map, &surv_map, &job.side, anew)?;
             let add_args = build_fast_mirror_replace_args(&md_path, &map, job.side == "hdd", true)?;
             let add_refs: Vec<&str> = add_args.iter().map(String::as_str).collect();
             super::linux::command("mdadm", &add_refs)?;
         }
     }
     let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
-    // A held home stays read-only.
-    if !layout.home_held(&fm.fs_uuid)
-        && !super::linux::mounted_rw_timeout(
-            &mount_dir,
-            &fm.fs_uuid,
-            std::time::Duration::from_secs(2),
-        )
-        .unwrap_or(false)
-    {
-        if !super::linux::mounted(&mount_dir, &fm.fs_uuid, 5)? {
-            super::activation::mount_point(&mount_dir)?;
-        }
+    if !super::linux::mounted(&mount_dir, &fm.fs_uuid, 5)? {
+        let options = if layout.home_held(&fm.fs_uuid) {
+            "ro,rescue=nologreplay,nodev,nosuid,noexec"
+        } else {
+            "nodev,nosuid,noexec"
+        };
+        super::activation::mount_point(&mount_dir)?;
         super::linux::command(
             "mount",
-            &[
-                "-t",
-                "btrfs",
-                "-o",
-                "nodev,nosuid,noexec",
-                &md_path,
-                &mount_dir,
-            ],
+            &["-t", "btrfs", "-o", options, &md_path, &mount_dir],
         )?;
+        if layout.home_waits(&fm.fs_uuid) {
+            super::activation::protect(&mount_dir, &fm.fs_uuid)?;
+        }
     }
     Ok(true)
+}
+
+/// Prepares a new side to be copied by the mirror that runs without it. A side
+/// that is complete stays as it is, unless the running one is newer.
+fn clear_partial_side(map: &str, running: &str, side: &str, anew: bool) -> Result<()> {
+    let Ok(new) = examine_mapping(map) else {
+        return Ok(());
+    };
+    if new.whole() {
+        let found = compare_new_side(side, Some(&new), Some(&examine_mapping(running)?))?;
+        require(
+            found == NewSide::Older,
+            "the new side of the Fast mirror is complete",
+        )?;
+    } else if !anew {
+        return Ok(());
+    }
+    super::linux::command("mdadm", &["--zero-superblock", "--force", map]).map(drop)
 }
 
 /// Makes a side again that a server before the size check made too small, and
@@ -4116,7 +4583,8 @@ pub(super) fn remake_replacement_side(
 }
 
 /// Whether the new side of a replacement can't be finished: the pool goes on
-/// without one of its disks, or the mirror has given it up.
+/// without one of its disks, or the mirror has given it up. md also blames the
+/// new side when the one it copies from fails.
 pub(super) fn replacement_lost(
     pool: &str,
     job: &FastMirrorReplaceJob,
@@ -4126,7 +4594,8 @@ pub(super) fn replacement_lost(
     !job.committed(layout)
         && (job.replacement_members.iter().any(gone)
             || replacement_in_md(pool, job)
-                .is_some_and(|m| m.state.split(',').any(|s| s.trim() == "faulty")))
+                .is_some_and(|m| m.state.split(',').any(|s| s.trim() == "faulty"))
+                && side_answers(pool, &job.home_id, other_side(&job.side)))
 }
 
 /// Takes the new side out again, so that another disk can replace the lost
@@ -4137,6 +4606,10 @@ pub(super) fn give_up_replacement(
     layout: &super::Layout,
     save: &mut dyn FnMut(&FastMirrorReplaceJob) -> Result<()>,
 ) -> Result<()> {
+    require(
+        !new_side_whole(pool, job),
+        "the new side of the Fast mirror is complete",
+    )?;
     let map = format!(
         "/dev/mapper/{}",
         fast_mirror_integrity_name(pool, &job.home_id, &job.side)
@@ -6951,6 +7424,7 @@ mod tests {
             fs_uuid: "00000000-0000-0000-0000-000000000001".into(),
             exported_sectors: 1000,
             degraded_writer_epoch: false,
+            saves_on: None,
         };
         assert!(authority_superseded_by_layout(&auth, &replaced_fm));
         let unreplaced_fm = FastMirrorRecord {
@@ -7456,6 +7930,7 @@ mod tests {
             fs_uuid: "fs-1".into(),
             exported_sectors: 1000,
             degraded_writer_epoch: false,
+            saves_on: None,
         };
         let mirrors = std::slice::from_ref(&fm);
         let newest = |guid| {
@@ -7538,5 +8013,40 @@ mod tests {
             classify_fast_mirror_fs_probe(Some("ext4"), Some(valid_uuid), &lbl, Some(&lbl))
                 .is_err()
         );
+    }
+    #[test]
+    fn a_complete_new_side_is_only_copied_again_when_it_missed_writes() {
+        let side = |role: &str, array: &str, events, rebuilding| MdExamineInfo {
+            array_uuid: "md".into(),
+            events,
+            state: "clean".into(),
+            array_state: array.into(),
+            device_role: role.into(),
+            updated: String::new(),
+            rebuilding,
+        };
+        let new = |array: &str, events| side("Active device 0", array, events, false);
+        let old = |array: &str, events| side("Active device 1", array, events, false);
+        let found = |new: &MdExamineInfo, old: Option<&MdExamineInfo>| {
+            compare_new_side("ssd", Some(new), old).ok()
+        };
+        let partial = side("Active device 0", "AA", 9, true);
+        assert_eq!(found(&partial, Some(&old("AA", 9))), Some(NewSide::Partial));
+        let spare = side("spare", ".A", 9, false);
+        assert_eq!(found(&spare, Some(&old(".A", 9))), Some(NewSide::Partial));
+        for events in [8, 9] {
+            let old = old("AA", events);
+            assert_eq!(found(&new("AA", 9), Some(&old)), Some(NewSide::Equal));
+        }
+        let alone = new("A.", 12);
+        assert_eq!(found(&alone, Some(&old("AA", 9))), Some(NewSide::Newest));
+        assert_eq!(found(&alone, None), Some(NewSide::Newest));
+        assert_eq!(
+            found(&new("AA", 9), Some(&old(".A", 12))),
+            Some(NewSide::Older)
+        );
+        // Nothing says which one is newer, so neither may be touched.
+        assert_eq!(found(&new("AA", 9), None), None);
+        assert_eq!(found(&alone, Some(&old(".A", 12))), None);
     }
 }

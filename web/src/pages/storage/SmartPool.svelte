@@ -5,7 +5,7 @@
   import type { SmartArea } from "../../lib/api/generated/SmartArea";
   import type { StorageDisk } from "../../lib/api/generated/StorageDisk";
   import { describeOperationError } from "../../lib/errors";
-  import { Badge, Button, Dialog, Meter, Question, Row, Icon, Sparkline } from "../../lib/ui";
+  import { Badge, Button, Dialog, Meter, Question, Row, Icon, Sparkline, TextField } from "../../lib/ui";
   import { bytes } from "../../lib/format";
   import { dateLocale, t } from "../../lib/i18n";
   import SmartFolder from "./SmartFolder.svelte";
@@ -202,6 +202,7 @@
     params: Record<string, unknown>,
     onProgress?: (msg: string) => void,
     limit = 180_000,
+    password?: string,
   ): Promise<Record<string, unknown> | null> {
     const planned = await api.plan(operation, params);
     if (!planned?.id || !planned?.planSha256) {
@@ -212,7 +213,7 @@
     }
     const opId = planned.id;
     onProgress?.(t("ui-smart-pool-queued"));
-    let op = await api.submit(opId, planned.planSha256);
+    let op = await api.submit(opId, planned.planSha256, password);
     const deadline = Date.now() + limit;
     while (
       op &&
@@ -726,11 +727,11 @@
     }
   }
   type MirrorSide = "ssd" | "hdd";
-  type Mirror = { homeId: string; rebuildInPlace?: boolean };
+  type Mirror = { homeId: string; rebuildInPlace?: boolean; savesOn?: MirrorSide };
   let mirrorRebuild = $state<{ fm: Mirror; side: MirrorSide }>();
   let mirrorOpen = $state(false);
   function startMirrorRebuild(fm: Mirror, side: MirrorSide) {
-    if (!fm.rebuildInPlace) {
+    if (!fm.rebuildInPlace && !fm.savesOn) {
       void replaceFastMirrorSide(fm, side);
       return;
     }
@@ -761,6 +762,48 @@
     } catch (e) {
       poolNotice = e instanceof Error ? e.message : String(e);
     } finally {
+      layoutSubmitting = false;
+    }
+  }
+  /** What the texts about the only copy of a folder need to name. */
+  function onlyCopy(fm: FastMirrorStatus) {
+    const mirror = i?.fastMirrors?.find((m) => m.homeId === fm.homeId);
+    const guids = (fm.missingSide === "ssd" ? mirror?.hddSide : mirror?.ssdSide) ?? [];
+    return {
+      kind: guids.length > 1 ? "copy" : "disk",
+      folder: i?.folders.find((f) => f.area === fm.fsUuid)?.name ?? "",
+      disks: diskNames((i?.members ?? []).filter((m) => guids.includes(m.records_guid))),
+      hours: Math.max(1, Math.round(((mirror?.exportedSectors ?? 0) * 512) / 130e6 / 3600)),
+    };
+  }
+  let oneSide = $state<FastMirrorStatus>();
+  let oneSideOpen = $state(false);
+  let oneSideName = $state("");
+  let oneSidePassword = $state("");
+  let oneSideError = $state("");
+  function askOneSide(fm: FastMirrorStatus) {
+    oneSide = fm;
+    oneSideName = oneSidePassword = oneSideError = "";
+    oneSideOpen = true;
+  }
+  async function saveOnOneSide(fm: FastMirrorStatus, on: boolean) {
+    layoutSubmitting = true;
+    oneSideError = "";
+    try {
+      await runReviewedOp(
+        "smart-fast-mirror-one-side",
+        { pool: pool.pool, homeId: fm.homeId, on, ...(on && { confirm: oneSideName }) },
+        undefined,
+        undefined,
+        on ? oneSidePassword : undefined,
+      );
+      oneSideOpen = false;
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      if (on) oneSideError = error;
+      else poolNotice = error;
+    } finally {
+      oneSidePassword = "";
       layoutSubmitting = false;
     }
   }
@@ -1049,19 +1092,14 @@
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">
-          {#if fm.olderCopy}
-            <strong>{t(fm.olderCopy.certain ? "smart-older-title" : "smart-older-title-maybe", olderFolder(i, fm))}</strong>
-            <div>{t(fm.olderCopy.certain ? "smart-older-body" : "smart-older-body-maybe", olderFolder(i, fm))}</div>
-          {:else}
-            <strong>{t("ui-smart-pool-fast-mirror")} {fm.mounted ? "degraded" : "offline"} {t("ui-smart-pool-0-failures-tolerated")}</strong>
-          {/if}
-          {#if fm.warning && !fm.olderCopy}<span>{fm.warning}</span>{/if}
+          {@render mirrorText(fm)}
         </div>
-        {#if fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
+        {#if !fm.refusing?.length && fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
           {@const side = fm.missingSide}
           {#if blocked && mirrorWaits(pool)}
             <Button size="md" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>Add disk</Button>
           {/if}
+          {@render oneSideAction(fm)}
           <Button size="md" disabled={layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
             {t(fm.rebuildInPlace ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}
           </Button>
@@ -1076,6 +1114,16 @@
             </Button>
           {/each}
         {/if}
+      </div>
+    {/each}
+    {#each (i?.fastMirrorStatus ?? []).filter((fm) => fm.unchecked && !fm.degraded && !fm.rebuilding) as fm (fm.homeId)}
+      <div class="callout warning">
+        <Icon name="triangle-alert" size={16} />
+        <div class="callout-body">
+          <strong>{t("smart-unchecked-title", onlyCopy(fm))}</strong>
+          <div>{t("smart-unchecked-body")}</div>
+        </div>
+        <Button size="md" disabled={!enabled || !!reason("scrub")} onclick={() => begin("scrub")}>{t("smart-unchecked-check")}</Button>
       </div>
     {/each}
     {#each (i?.cacheStatus ?? []).filter((ca) => ca.degraded || ca.bypassed || ca.fenced) as ca (ca.homeId)}
@@ -1663,21 +1711,70 @@
   bind:open={mirrorOpen}
   title={t("smart-mirror-confirm", { side: (mirrorRebuild?.side ?? "").toUpperCase() })}
 >
-  <p>{t("smart-mirror-confirm-body", {
-    side: (mirrorRebuild?.side ?? "").toUpperCase(),
-    keep: mirrorRebuild?.side === "ssd" ? "HDD" : "SSD",
-  })}</p>
+  {#if mirrorRebuild?.fm.rebuildInPlace}
+    <p>{t("smart-mirror-confirm-body", {
+      side: (mirrorRebuild?.side ?? "").toUpperCase(),
+      keep: mirrorRebuild?.side === "ssd" ? "HDD" : "SSD",
+    })}</p>
+  {/if}
+  {#each i?.fastMirrorStatus?.filter((fm) => fm.savesOn && fm.homeId === mirrorRebuild?.fm.homeId) ?? [] as fm (fm.homeId)}
+    <p>{t("smart-one-rebuild-body", onlyCopy(fm))}</p>
+  {/each}
   {#snippet actions()}
     <Button autofocus onclick={() => (mirrorOpen = false)}>{t("cancel")}</Button>
     <Button
-      variant="destructive"
+      variant={mirrorRebuild?.fm.rebuildInPlace ? "destructive" : "primary"}
       onclick={() => {
         mirrorOpen = false;
         if (mirrorRebuild) void replaceFastMirrorSide(mirrorRebuild.fm, mirrorRebuild.side);
       }}
-    >{t("smart-mirror-confirm-action")}</Button>
+    >{t(mirrorRebuild?.fm.rebuildInPlace ? "smart-mirror-confirm-action" : "smart-mirror-rebuild")}</Button>
   {/snippet}
 </Dialog>
+{#snippet mirrorText(fm: FastMirrorStatus)}
+  {#if fm.olderCopy}
+    <strong>{t(fm.olderCopy.certain ? "smart-older-title" : "smart-older-title-maybe", olderFolder(i, fm))}</strong>
+    <div>{t(fm.olderCopy.certain ? "smart-older-body" : "smart-older-body-maybe", olderFolder(i, fm))}</div>
+  {:else if fm.refusing?.length}
+    {@const disks = diskNames((i?.members ?? []).filter((m) => fm.refusing?.includes(m.records_guid)))}
+    <strong>{t("smart-refuses-title", { folder: onlyCopy(fm).folder })}</strong>
+    <div>{t("smart-refuses-body", { disks })}</div>
+  {:else if fm.savesOn}
+    <strong>{t(`smart-one-${onlyCopy(fm).kind}-title`, onlyCopy(fm))}</strong>
+    <div>{t(`smart-one-${onlyCopy(fm).kind}-body`, onlyCopy(fm))}</div>
+  {:else}
+    <strong>{t("ui-smart-pool-fast-mirror")} {fm.mounted ? "degraded" : "offline"} {t("ui-smart-pool-0-failures-tolerated")}</strong>
+  {/if}
+  {#if fm.warning && !fm.olderCopy && !fm.savesOn && !fm.refusing?.length}<div>{fm.warning}</div>{/if}
+{/snippet}
+{#snippet oneSideAction(fm: FastMirrorStatus)}
+  {#if fm.savesOn}
+    <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => void saveOnOneSide(fm, false)}>{t("smart-one-stop")}</Button>
+  {:else if fm.mounted && !fm.olderCopy && !fm.newerCopy}
+    <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => askOneSide(fm)}>{t(`smart-one-${onlyCopy(fm).kind}`)}</Button>
+  {/if}
+{/snippet}
+{#if oneSide}
+  {@const fm = oneSide}
+  {@const copy = onlyCopy(fm)}
+  <Dialog bind:open={oneSideOpen} title={t(`smart-one-${copy.kind}-confirm`, copy)}>
+    <p>{t(`smart-one-${copy.kind}-confirm-body`, copy)}</p>
+    <p>{t("smart-one-confirm-rebuild", copy)}</p>
+    <p>{t("smart-one-confirm-older")}</p>
+    <div class="confirm-fields">
+      <TextField label={t("smart-one-type", { name: String(name) })} bind:value={oneSideName} autocomplete="off" />
+      <TextField label={t("server-password")} type="password" bind:value={oneSidePassword} autocomplete="current-password" error={oneSideError} />
+    </div>
+    {#snippet actions()}
+      <Button autofocus onclick={() => (oneSideOpen = false)}>{t("cancel")}</Button>
+      <Button
+        variant="destructive"
+        disabled={layoutSubmitting || oneSideName !== String(name) || !oneSidePassword}
+        onclick={() => void saveOnOneSide(fm, true)}
+      >{t(`smart-one-${copy.kind}`)}</Button>
+    {/snippet}
+  </Dialog>
+{/if}
 {#snippet returnedDisk(fm: FastMirrorStatus)}
   <strong>{t(fm.newerCopy?.certain ? "smart-newer-back" : "smart-newer-back-maybe", newerText(fm))}</strong>
   <div>{t(fm.newerCopy?.copied ? "smart-newer-copied" : "smart-newer-back-body", newerText(fm))}</div>
@@ -1813,16 +1910,11 @@
       <div class="warning">
         <Icon name="triangle-alert" size={18} />
         <div>
-          {#if fm.olderCopy}
-            <strong>{t(fm.olderCopy.certain ? "smart-older-title" : "smart-older-title-maybe", olderFolder(i, fm))}</strong>
-            <div>{t(fm.olderCopy.certain ? "smart-older-body" : "smart-older-body-maybe", olderFolder(i, fm))}</div>
-          {:else}
-            <strong>{t("ui-smart-pool-fast-mirror")} {fm.mounted ? "degraded" : "offline"} {t("ui-smart-pool-0-failures-tolerated")}</strong>
-          {/if}
-          {#if fm.warning && !fm.olderCopy}<div>{fm.warning}</div>{/if}
+          {@render mirrorText(fm)}
         </div>
-        {#if fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
+        {#if !fm.refusing?.length && fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
           {@const side = fm.missingSide}
+          {@render oneSideAction(fm)}
           <button class="recovery" disabled={layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
             {t(fm.rebuildInPlace ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}
           </button>
@@ -2409,6 +2501,7 @@
   }
   .intent-progress strong { display: block; }
   .stack, fieldset { display: flex; flex-direction: column; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+  .confirm-fields { display: flex; flex-direction: column; gap: var(--enz-space-6); }
   .stack p { margin: 0; color: var(--enz-text-muted); line-height: 1.55; }
   .stack .warning, .stack .notice { padding: 14px; margin: 4px 0; border-radius: 10px; background: var(--enz-warning-soft); color: var(--enz-text); line-height: 1.55; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .stack .warning.danger-banner { background: var(--enz-danger-soft); border-left: 3px solid var(--enz-danger); }

@@ -1108,13 +1108,17 @@ impl Store {
         let ready = !super::pool_busy(pool)
             && !super::pool_held(pool)
             && !self.has_other_job(pool)?
-            // One that lost its new disk can only be given up.
+            // One that lost its new disk can only be given up, unless that has
+            // the newest files.
             && self
                 .fast_mirror_replacement(pool)?
-                .is_none_or(|job| job.replacement_members.iter().any(|m| gone(m)))
+                .is_none_or(|job| job.leads() != job.replacement_members.iter().any(|m| gone(m)))
+            // A Fast mirror that waits for a check can still get a new disk.
             && layout.local.damaged.iter().all(|home| {
-                layout.lost_only_copies(home, lost)
-                    && !layout.home_stored_on(home, |m| lost.contains(m))
+                !affected.contains(&home.as_str())
+                    || layout.fast_mirrors.iter().any(|f| f.fs_uuid == *home)
+                    || layout.lost_only_copies(home, lost)
+                        && !layout.home_stored_on(home, |m| lost.contains(m))
             })
             && affected.iter().all(|home| layout.home_readable(home, gone))
             && cut_off.is_empty()
