@@ -1,0 +1,11 @@
+[Unit]
+Description=Folders of the agent programs, without starting files from them
+Documentation=https://github.com/enz1m/enzimos-server
+
+[Mount]
+# NoExecPaths= has no effect on a unit's state folder, but the folder inherits
+# this mount's options.
+What=/var/lib/enzimos-server-agents
+Where=/var/lib/enzimos-server-agents
+Type=none
+Options=bind,noexec,nosuid,nodev

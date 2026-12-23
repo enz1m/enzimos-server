@@ -528,6 +528,9 @@ async fn main() -> ExitCode {
             if let Err(e) = enzimos_server_system::ssh::reconcile() {
                 tracing::warn!("SSH unavailable: {e}");
             }
+            if let Err(e) = enzimos_server_system::rooms::reconcile() {
+                tracing::warn!("Agent programs unavailable: {e}");
+            }
         });
     }
     if let Some(watch) = smart_mount.clone() {

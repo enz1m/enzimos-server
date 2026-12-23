@@ -452,6 +452,21 @@ impl Service {
             .map_err(|e| Error::Refused(format!("request-invalid: {e}")))
     }
 
+    /// Which agent programs an administrator may use.
+    async fn agent_rooms(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        request: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        tokio::task::spawn_blocking(move || crate::rooms::request(&request))
+            .await
+            .map_err(|_| Error::Refused("internal: agent programs unavailable".into()))?
+            .map(|v| v.to_string())
+            .map_err(|e| Error::Refused(format!("request-invalid: {e}")))
+    }
+
     async fn mounts(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
@@ -990,6 +1005,11 @@ impl Service {
         tokio::task::spawn_blocking(move || crate::ssh::forget(&account))
             .await
             .map_err(|_| Error::Refused("internal: SSH unavailable".into()))?
+            .map_err(|e| Error::Refused(format!("request-invalid: {e}")))?;
+        let account = uid.clone();
+        tokio::task::spawn_blocking(move || crate::rooms::forget(&account))
+            .await
+            .map_err(|_| Error::Refused("internal: agent programs unavailable".into()))?
             .map_err(|e| Error::Refused(format!("request-invalid: {e}")))?;
         let Some(mount) = self.smart_mount.clone() else {
             return Ok(());

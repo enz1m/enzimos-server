@@ -13,9 +13,13 @@ const READ_ONLY: &[&str] = &[
     "/run/bridge",
     "/root",
     "/run/egress.sock",
+    // Empty: they would show serial numbers and the names of pools and volumes.
+    "/sys/devices",
+    "/sys/firmware",
+    "/sys/fs/btrfs",
     "/usr/lib",
 ];
-/// /sys shows what hardware there is, read-only. With `ProtectControlGroups=strict`
+/// What is left of /sys, read-only. With `ProtectControlGroups=strict`
 /// it doesn't show other services, and the rest here is for root only.
 const HARDWARE: &[&str] = &[
     "/sys",

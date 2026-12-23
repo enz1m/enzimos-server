@@ -1,0 +1,70 @@
+[Unit]
+CollectMode=inactive-or-failed
+
+[Service]
+User=enzimos-agent-%NUMBER%
+Group=enzimos-agent-%NUMBER%
+ExecStart=/usr/lib/enzimos-server/agent-start %PROGRAM% %NUMBER%
+StandardInput=socket
+StandardOutput=socket
+# Only the helper's own lines; it discards the program's, which can hold chat text.
+StandardError=journal
+UMask=0077
+KeyringMode=private
+
+RootDirectory=/run/enzimos-server-rooms/%ACCOUNT%/%PROGRAM%/root
+MountAPIVFS=no
+BindLogSockets=no
+BindReadOnlyPaths=/usr/lib /lib64 /etc/ssl /etc/ca-certificates
+BindReadOnlyPaths=/var/lib/enzimos-server-programs/%PROGRAM%:/program
+BindReadOnlyPaths=/run/enzimos-server-chat/%ACCOUNT%/bridge/%PROGRAM%:/run/bridge
+BindReadOnlyPaths=/run/enzimos-server-egress/%PROGRAM%.sock:/run/egress.sock
+StateDirectory=enzimos-server-agents/%ACCOUNT%/%PROGRAM%
+StateDirectoryMode=0700
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,noexec,mode=1777,size=256M
+TemporaryFileSystem=/var/tmp:rw,nosuid,nodev,noexec,mode=1777,size=256M
+TemporaryFileSystem=/dev/shm:rw,nosuid,nodev,noexec,mode=1777,size=64M
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+TemporaryFileSystem=/sys/devices:ro /sys/firmware:ro /sys/fs/btrfs:ro
+
+PrivatePIDs=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateUsers=yes
+PrivateIPC=yes
+
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=strict
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @debug
+SystemCallErrorNumber=EPERM
+
+MemoryMax=1G
+MemorySwapMax=0
+TasksMax=128
+CPUWeight=20
+LimitCORE=0
+LimitFSIZE=256M
+OOMScoreAdjust=500
+KillMode=control-group
+RuntimeMaxSec=1h
+TimeoutStopSec=5

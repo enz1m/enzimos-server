@@ -25,6 +25,7 @@ pub mod provider;
 pub mod query;
 pub mod recovery_key;
 pub mod replication;
+pub mod rooms;
 pub(crate) mod safe_fs;
 pub mod service;
 pub mod settings;

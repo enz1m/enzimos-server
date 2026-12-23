@@ -24,7 +24,7 @@ fn failed(e: impl std::fmt::Display) -> Refusal {
 
 fn remove(path: &Path) -> std::io::Result<()> {
     match path.symlink_metadata() {
-        Ok(m) if m.is_dir() => fs::remove_dir_all(path),
+        Ok(m) if m.is_dir() => crate::rooms::remove(path).map_err(std::io::Error::other),
         Ok(_) => fs::remove_file(path),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
@@ -102,6 +102,8 @@ fn prepare(root: &Path, smart: bool) -> Result<(), Refusal> {
         "etc/nut/nut.conf",
         "var/lib/samba/private/passdb.tdb",
         "var/lib/enzimos-server-ai",
+        "var/lib/enzimos-server-agents",
+        "var/lib/enzimos-server-programs",
         "etc/docker/daemon.json",
         "etc/systemd/system/multi-user.target.wants/docker.service",
         "etc/systemd/system/sockets.target.wants/docker.socket",
@@ -116,6 +118,7 @@ fn prepare(root: &Path, smart: bool) -> Result<(), Refusal> {
         let fields: Vec<_> = row.split(':').collect();
         if fields.len() == 7
             && (fields[4] == crate::storage::shares::COMMENT
+                || fields[4] == crate::rooms::COMMENT
                 || fields[4].starts_with("enzimos-ssh-"))
         {
             if fields[4].starts_with("enzimos-ssh-")
@@ -268,6 +271,8 @@ fn discard_retired_root() -> Result<(), Refusal> {
                 run("btrfs", &["subvolume", "delete", &path.to_string_lossy()])?;
             }
         }
+        // Agent programs can have made subvolumes too.
+        remove(&old.join("var/lib/enzimos-server-agents")).map_err(failed)?;
         delete_subvolume(&top, STAGE)?;
     }
     run("sync", &[])?;
