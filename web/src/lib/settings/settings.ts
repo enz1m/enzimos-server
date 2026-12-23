@@ -15,7 +15,7 @@ export const SETTINGS_TABS: readonly { id: SettingsTab; icon: string; labelKey: 
   { id: "backup", icon: "archive", labelKey: "settings-tab-backup" },
 ] as const;
 
-export type SearchDisclosure = "services" | "access" | "sensors" | "cloud";
+export type SearchDisclosure = "services" | "access" | "sensors";
 
 export interface SettingSearchEntry {
   id: string;
@@ -48,7 +48,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingSearchEntry[] = [
   { id: "smart-scrub", tab: "power", anchor: "setting-smart", titleKey: "disk-checks-title", keywords: ["smart", "scrub", "temperature", "hdd", "ssd", "self-test", "health", "check"] },
   { id: "sensors", tab: "power", anchor: "setting-smart", titleKey: "sensors-title", keywords: ["sensors", "fan", "temperature", "thermal", "hardware"], expand: "sensors" },
   { id: "config-backup", tab: "backup", anchor: "setting-backup", titleKey: "config-backup", keywords: ["backup", "restore", "export", "encrypted", "passphrase"] },
-  { id: "cloud-backup", tab: "backup", anchor: "setting-backup", titleKey: "settings-cloud-backup-disclosure", keywords: ["cloud", "s3", "backblaze", "b2", "rclone", "offsite"], expand: "cloud" },
+  { id: "cloud-backup", tab: "backup", anchor: "setting-backup", titleKey: "backups-title", keywords: ["cloud", "s3", "backblaze", "b2", "rclone", "offsite"] },
   { id: "logs-diagnostics", tab: "backup", anchor: "setting-backup", titleKey: "settings-logs", keywords: ["logs", "diagnostics", "journal", "support", "bundle", "debug"] },
   { id: "power-actions", tab: "power", anchor: "setting-power-actions", titleKey: "settings-power-actions", keywords: ["restart", "reboot", "shutdown", "power off"] },
   { id: "factory-reset", tab: "backup", anchor: "setting-factory-reset", titleKey: "settings-factory-reset", keywords: ["factory", "reset", "wipe", "erase", "defaults", "danger"], armReset: true },

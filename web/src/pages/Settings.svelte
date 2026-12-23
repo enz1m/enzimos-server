@@ -28,7 +28,6 @@
   import AutomationAccess from "../lib/settings/AutomationAccess.svelte";
   import BootSecurity from "../lib/settings/BootSecurity.svelte";
   import Certificate from "../lib/settings/Certificate.svelte";
-  import CloudBackup from "../lib/settings/CloudBackup.svelte";
   import ConfigBackup from "../lib/settings/ConfigBackup.svelte";
   import ContextRail from "../lib/settings/ContextRail.svelte";
   import DiskChecks from "../lib/settings/DiskChecks.svelte";
@@ -223,7 +222,6 @@
   let showServices = $state(false);
   let showAccessDetails = $state(false);
   let showSensors = $state(false);
-  let showCloudBackup = $state(false);
 
   // Backup & Reset state.
   let configBackupOpen = $state(false);
@@ -618,7 +616,6 @@
     if (expand === "services") showServices = true;
     else if (expand === "access") showAccessDetails = true;
     else if (expand === "sensors") showSensors = true;
-    else if (expand === "cloud") showCloudBackup = true;
     setTimeout(() => {
       document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "center" });
     }, 30);
@@ -1239,6 +1236,7 @@
                 bind:open={configBackupOpen}
                 ondownloaded={() => (lastConfigBackupAt = Math.floor(Date.now() / 1000))}
               />
+              {#if onnavigate}<Row icon="shield" title={t("backups-title")} subtitle={t("settings-backups-hint")} onclick={() => onnavigate("snapshots")} />{/if}
               <Row icon="scroll-text" title={t("settings-logs")} subtitle={t("settings-logs-hint")}>
                 {#snippet trailing()}
                   <Button onclick={showLogs}>{t("settings-logs-show")}</Button>
@@ -1246,22 +1244,6 @@
                 {/snippet}
               </Row>
             </Section>
-
-            <div class="spacer-sm"></div>
-            <button
-              type="button"
-              class="disclosure-btn"
-              aria-expanded={showCloudBackup}
-              onclick={() => (showCloudBackup = !showCloudBackup)}
-            >
-              <Icon name={showCloudBackup ? "chevron-down" : "chevron-right"} size={14} />
-              {t("settings-cloud-backup-disclosure")}
-            </button>
-            {#if showCloudBackup}
-              <div class="disclosure-body">
-                <CloudBackup />
-              </div>
-            {/if}
           </div>
 
 

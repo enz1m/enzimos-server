@@ -1,10 +1,10 @@
 import type { BackupsDemoData } from "./pages/Backups.svelte";
-import { dayKey, type CloudHistoryEntry } from "./lib/backups/model";
+import type { CloudHistoryEntry } from "./lib/backups/model";
 
 const DAY = 86400;
 
-/** Realistic home server backup fixture exercising multi-day history, sizes, and credential repair. */
-export function makeBackupsDemo(variant: "default" | "day" | "restore" | "fix" = "default"): BackupsDemoData {
+/** Realistic home server backup fixture with a USB disk that is fine or missing, or a storage service that refuses its key. */
+export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fix" = "ok"): BackupsDemoData {
   const today = new Date();
   today.setHours(10, 0, 0, 0);
   const nowSec = Math.floor(today.getTime() / 1000);
@@ -110,8 +110,19 @@ export function makeBackupsDemo(variant: "default" | "day" | "restore" | "fix" =
     });
   }
 
-  const yesterdayKey = dayKey((nowSec - DAY) * 1000);
-  const todayKey = dayKey(nowSec * 1000);
+  const away = variant === "bad";
+  const saved = Object.fromEntries(
+    ["config", "share:photos", "share:media", "folder:tank/old-laptop", "app:immich", "custom:recipes", "vm:windows-11"].map((id) => [id, dayOffset(away ? 5 : 0, 3, 12)]),
+  );
+  const disk = {
+    id: "default",
+    plan: { kind: "local", endpoint: "/srv/enzimos-mounts/WD Elements/server-backup", policy: { all: true, except: [], sources: [], keep: 14, limit: 0, hour: 3 } },
+    last: dayOffset(away ? 5 : 0, 3, 12),
+    due: dayOffset(-1, 3, 0),
+    repositoryBytes: 2_700_000_000_000,
+    history: [],
+    saved,
+  };
 
   return {
     nowSec,
@@ -121,6 +132,7 @@ export function makeBackupsDemo(variant: "default" | "day" | "restore" | "fix" =
     },
     smartFolders: [],
     appInventory: {
+      keySaved: true,
       customPools: {},
       items: apps.map((a) => a.item),
       targets: ["tank/app-backups"],
@@ -148,7 +160,8 @@ export function makeBackupsDemo(variant: "default" | "day" | "restore" | "fix" =
       nextcloud: "Nextcloud",
       "home-assistant": "Home Assistant",
     },
-    cloudStatus: {
+    cloudStatus: variant === "none" ? {} : variant === "fix" || variant === "restore" ? {
+      id: "default",
       plan: {
         kind: "s3",
         endpoint: "https://s3.us-west-004.backblazeb2.com/home-tower-vault",
@@ -173,7 +186,7 @@ export function makeBackupsDemo(variant: "default" | "day" | "restore" | "fix" =
         phase: "error",
         error: "Key expired (401): application key rejected by Backblaze B2",
       },
-    },
+    } : disk,
     cloudSnapshots,
     cloudSources: [
       { id: "share:photos", path: "/srv/pools/tank/photos", writable: true, bytes: 384_000_000_000 },
@@ -183,6 +196,7 @@ export function makeBackupsDemo(variant: "default" | "day" | "restore" | "fix" =
       { id: "custom:recipes", path: "/srv/pools/tank/apps/recipes", writable: true, name: "Recipes", bytes: 300_000_000 },
       { id: "vm:windows-11", path: "/srv/pools/tank/vms/windows-11", writable: false, bytes: 80_000_000_000 },
     ],
+    places: away ? [] : [{ path: "/srv/enzimos-mounts/WD Elements", name: "WD Elements", disk: true, total: 4_000_000_000_000, free: 1_300_000_000_000 }],
     replication: {
       jobs: [
         {
@@ -230,7 +244,6 @@ export function makeBackupsDemo(variant: "default" | "day" | "restore" | "fix" =
         state: "online",
       } as BackupsDemoData["peers"][number],
     ],
-    selectedDayKey: variant === "day" || variant === "restore" ? yesterdayKey : todayKey,
     openRestore:
       variant === "restore"
         ? {
@@ -239,7 +252,6 @@ export function makeBackupsDemo(variant: "default" | "day" | "restore" | "fix" =
             dayLabel: "Yesterday",
           }
         : null,
-    openFixExpanded: variant === "fix",
     demoLocalEntries: [
       { name: "Summer-Trip", kind: "folder", size: 0, modified: nowSec - 4 * DAY },
       { name: "Family-Videos", kind: "folder", size: 0, modified: nowSec - 12 * DAY },

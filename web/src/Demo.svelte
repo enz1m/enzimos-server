@@ -238,18 +238,10 @@
   };
   if (initial === "user-dialog" || initial === "users-many") page = "users";
   if (initial === "nfs-share" || initial === "tm-share" || initial === "shares-many") page = "shares";
-  if (initial === "backups" || initial === "backups-day" || initial === "backups-restore" || initial === "backups-fix") page = "snapshots";
+  if (initial === "backups" || initial === "backups-bad" || initial === "backups-none" || initial === "backups-restore" || initial === "backups-fix") page = "snapshots";
   const backupsDemo = $derived(
     page === "snapshots"
-      ? makeBackupsDemo(
-          initial === "backups-day"
-            ? "day"
-            : initial === "backups-restore"
-              ? "restore"
-              : initial === "backups-fix"
-                ? "fix"
-                : "default",
-        )
+      ? makeBackupsDemo(({ "backups-bad": "bad", "backups-none": "none", "backups-restore": "restore", "backups-fix": "fix" } as const)[initial] ?? "ok")
       : undefined,
   );
   const demoAccounts =

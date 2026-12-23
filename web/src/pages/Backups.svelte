@@ -1,44 +1,37 @@
 <script lang="ts">
   import LoadError from "../lib/LoadError.svelte";
-  import { onMount, untrack } from "svelte";
-  import { api, files, type FileEntry, type FileSnapshot, type SnapshotWithSize } from "../lib/api/client";
+  import { onMount } from "svelte";
+  import { api, files, iconUrl, type FileEntry, type FileSnapshot, type SnapshotWithSize } from "../lib/api/client";
   import type { Peer } from "../lib/api/generated/Peer";
   import type { StorageOverview } from "../lib/api/generated/StorageOverview";
+  import FixPlace from "../lib/backups/FixPlace.svelte";
   import type { ManageKind } from "../lib/backups/ManageDialogs.svelte";
   import {
     appDisplayName,
-    buildTimeline,
     cloudDestinations,
     cloudTitle,
-    computeHealth,
-    defaultSelectedDayKey,
-    describeCron,
-    formatShortTime,
-    formatDayLabel,
-    dayKey,
-    formatSnapshotScheduleSummary,
+    isReplicationJobFailing,
+    sharedAppBackups,
     snapshotFolders,
+    unsharedFolders,
     type AppBackupInventory,
     type AppBackupJob,
     type AppBackupPoint,
-    type CloudHealth,
     type CloudEntry,
     type CloudSnapshot,
     type CloudStatus,
-    type DayEntry,
-    sharedAppBackups,
     type DestinationKind,
     type ReplicationInventory,
     type SmartFolderSnapshots,
   } from "../lib/backups/model";
+  import { appTrouble, items, joining, places, snapshotState, verdict, type Item, type LocalPlace, type Place } from "../lib/backups/overview";
   import type { RestoreTarget } from "../lib/backups/RestoreDialog.svelte";
-  import Timeline from "../lib/backups/Timeline.svelte";
   import { describe } from "../lib/errors";
   import { bytes } from "../lib/format";
-  import { t } from "../lib/i18n";
+  import { currentLocale, t } from "../lib/i18n";
   import type { Source } from "../lib/settings/cloudRestore";
   import { status as parseSmartPools } from "../lib/storage/smart";
-  import { Badge, Button, Icon, TextField, showToast } from "../lib/ui";
+  import { Badge, Button, Icon, PageHeader, Row, Section, Switch, showToast } from "../lib/ui";
   import { pollVisible } from "../lib/poll";
 
   export type BackupsDemoData = {
@@ -51,11 +44,10 @@
     cloudStatus: CloudStatus;
     cloudSnapshots: CloudSnapshot[];
     cloudSources: Source[];
+    places: LocalPlace[];
     replication: ReplicationInventory;
     peers: Peer[];
-    selectedDayKey?: string;
     openRestore?: RestoreTarget | null;
-    openFixExpanded?: boolean;
     demoCloudEntries?: CloudEntry[];
     demoLocalEntries?: FileEntry[];
   };
@@ -67,6 +59,7 @@
     browse,
     demoData,
     onopenservers,
+    onopenstorage,
     onopenvms,
   }: {
     storage: StorageOverview;
@@ -75,6 +68,7 @@
     browse?: (share: string, snapshot: FileSnapshot) => void;
     demoData?: BackupsDemoData;
     onopenservers?: () => void;
+    onopenstorage?: (page: "disks" | "pools") => void;
     onopenvms?: () => void;
   } = $props();
 
@@ -92,20 +86,21 @@
   let cloudSnapshots = $state<CloudSnapshot[]>([]);
   let cloudSources = $state<Source[]>([]);
   let cloudSourcesFailed = $state(false);
+  let localPlaces = $state<LocalPlace[] | null>(null);
   let replication = $state<ReplicationInventory | null>(null);
   let peers = $state<Peer[]>([]);
   let loadErrors = $state<Partial<Record<DestinationKind, string>>>({});
 
   let loading = $state(true);
   let runningAll = $state(false);
-  let selectedDayKey = $state("");
 
   // Dialog states
   let restoreOpen = $state(false);
   let restoreTarget = $state<RestoreTarget | null>(null);
   let manageOpen = $state<ManageKind>(null);
   let manageApp = $state("");
-  let setupOpen = $state(false), setupLoaded = $state(false), setupOnline = $state(false);
+  let setupOpen = $state(false), setupLoaded = $state(false);
+  let whatOpen = $state(false), whatLoaded = $state(false);
   let cloudManaged = $state("");
   // Keep dialogs mounted after first use so native close and focus restoration run.
   let restoreLoaded = $state(false);
@@ -115,14 +110,6 @@
     if (manageOpen) manageLoaded = true;
     else manageApp = "";
   });
-
-  // Inline cloud credential fix state (uses update-credentials — no passwords needed!)
-  let fixDest = $state("");
-  let fixAccess = $state("");
-  let fixSecret = $state("");
-  let fixExpanded = $state(false);
-  let fixBusy = $state(false);
-  let fixError = $state("");
 
   const datasets = $derived(snapshotFolders(storage));
 
@@ -137,12 +124,11 @@
       cloudStatus = demoData.cloudStatus;
       cloudSnapshots = demoData.cloudSnapshots;
       cloudSources = demoData.cloudSources;
+      localPlaces = demoData.places;
       replication = demoData.replication;
       peers = demoData.peers;
       loadErrors = {};
       loading = false;
-      if (demoData.selectedDayKey) selectedDayKey = demoData.selectedDayKey;
-      if (demoData.openFixExpanded) openFix("default");
       if (demoData.openRestore) {
         restoreTarget = demoData.openRestore;
         restoreOpen = true;
@@ -251,6 +237,11 @@
           cloudSourcesFailed = true;
         }),
 
+      api
+        .cloudBackup<LocalPlace[]>("places")
+        .then((found) => (localPlaces = found))
+        .catch(() => (localPlaces = null)),
+
       // 4. Replication (includes outgoing jobs[].history[])
       api
         .replication<ReplicationInventory>({ action: "list" })
@@ -281,184 +272,122 @@
     if (demoData) return;
     return pollVisible(() => {
       const appBusy = appJob && !appJob.done;
-      if (cloudJob || appBusy) {
-        void loadAll();
-      }
+      if (all.some((p) => p.running) || appBusy) void loadAll();
     }, 3000);
   });
 
-  const modelInput = $derived({
-    nowSec,
-    days: 10,
-    storage,
-    datasetSnapshots,
-    smartFolders,
-    appInventory,
-    appPoints,
-    appNames,
-    cloudStatus,
-    cloudSnapshots,
-    cloudSources,
-    replication,
-    peers,
-    loadErrors,
-  });
-
-  const timeline = $derived(buildTimeline(modelInput));
-  const health = $derived(computeHealth(modelInput));
-
-  $effect(() => {
-    if (loading || !timeline.length) return;
-    const current = untrack(() => selectedDayKey);
-    if (!current || !timeline.some((d) => d.key === current)) {
-      selectedDayKey = defaultSelectedDayKey(timeline);
-    }
-  });
-
-  const selectedDay = $derived(timeline.find((d) => d.key === selectedDayKey) ?? timeline[timeline.length - 1]);
-  const dayFailures = $derived(selectedDay?.entries.filter((e) => e.status === "failed").length ?? 0);
-  const loadErrorList = $derived(Object.entries(loadErrors) as [DestinationKind, string][]);
-
-  // Helper summaries for right-rail cards
-  const SNAPSHOT_BADGE = {
-    off: ["neutral", "Off"],
-    partial: ["warning", "Partial"],
-    scheduled: ["neutral", "Scheduled"],
-    healthy: ["success", "Healthy"],
-    overdue: ["warning", "Overdue"],
-  } as const;
-  const snapshotBadge = $derived(
-    loadErrors.snapshots ? (["warning", "Unavailable"] as const) : SNAPSHOT_BADGE[health.snapshotCoverage.status],
+  const all = $derived(places(cloudStatus, localPlaces));
+  const list = $derived(items(all, cloudSources, nowSec).map((i) => (i.id.startsWith("pool:") ? { ...i, name: t("backups-all-on-pool", { name: i.name }) } : i)));
+  const main = $derived(verdict(all, list, nowSec));
+  // What a plan names but nobody can read now can still be left out.
+  const choices = $derived([
+    ...cloudSources,
+    ...list.filter((i) => i.id !== "config" && !i.id.startsWith("pool:") && !cloudSources.some((s) => s.id === i.id)).map((i) => ({ id: i.id, name: i.name, path: "", writable: false, bytes: null })),
+  ]);
+  /** The disk or pool that has to come back first. */
+  const away = $derived("place" in main && main.place?.gone ? main.place.local : null);
+  const running = $derived(all.find((p) => p.running) ?? null);
+  const first = $derived(!!running && !running.last);
+  const newest = $derived(Math.max(0, ...all.map((p) => p.last ?? 0)));
+  const next = $derived(Math.min(...all.flatMap((p) => p.dest.due ?? [])));
+  const groups = $derived(
+    (["folders", "apps", "vms", "server"] as const).map((id) => ({ id, items: list.filter((i) => i.group === id) })).filter((g) => g.items.length),
   );
-  const snapshotScheduleSummary = $derived.by(() => {
-    const base = formatSnapshotScheduleSummary(datasets, Boolean(loadErrors.snapshots));
-    if (loadErrors.snapshots) return base;
-    const { covered, total, status, lastManual } = health.snapshotCoverage;
-    if (status === "off") return lastManual ? `Last taken by hand: ${formatDayLabel(lastManual * 1000, dayKey(nowSec * 1000)).shortLabel}, ${formatShortTime(lastManual)}` : base;
-    const summary = covered < total ? `${covered} of ${total} folders scheduled` : base;
-    if (status === "overdue") return `${summary} · a scheduled snapshot is missing`;
-    return status === "scheduled" ? `No snapshots yet · ${summary}` : summary;
-  });
-  // Says nothing while a part of the answer is unknown.
-  const backupGap = $derived(
-    loading || loadErrorList.length || !health.snapshotCoverage.total
-      ? null
-      : !health.automatic
-        ? "automatic"
-        : !health.secondCopy
-          ? "copy"
-          : null,
-  );
-
+  const joins = $derived(all.length > 0 && all.every((p) => p.dest.plan!.policy.all));
+  const unshared = $derived(unsharedFolders(smartFolders.map((s) => s.folder)));
+  const versions = $derived(snapshotState(storage, datasetSnapshots, smartFolders, nowSec));
+  const apps = $derived(appTrouble(appInventory, appPoints, nowSec));
+  const failedCopies = $derived((replication?.jobs ?? []).filter(isReplicationJobFailing));
+  const loadErrorList = $derived(Object.values(loadErrors));
   const sharedBackups = $derived(sharedAppBackups(appInventory, appPoints));
   // Backups made before the destination changed stay where they are.
   const olderShared = $derived(
     [...new Set(appPoints.flatMap((p) => (p.target && appInventory?.shared?.[p.target] ? [p.target] : [])))]
       .filter((target) => !sharedBackups.some((b) => b.target === target)),
   );
-  const scheduledApps = $derived(Object.keys(appInventory?.settings.schedules ?? {}));
-  const appVaultBadge = $derived.by(() => {
-    if (loadErrors.apps) return ["warning", "Unavailable"] as const;
-    if (health.failedAppItems.length) return ["error", "Failed"] as const;
-    if (health.overdueAppItems.length) return ["warning", t("backups-overdue")] as const;
-    if (health.appsHasRun) return ["success", "Healthy"] as const;
-    return ["neutral", scheduledApps.length ? "Scheduled" : "Off"] as const;
-  });
-  const appVaultSummary = $derived.by(() => {
-    if (loadErrors.apps) return "Unavailable";
-    const nameList = (items: string[]) => items.map((i) => appDisplayName(i, appNames)).join(", ");
-    if (health.failedAppItems.length) return t("backups-apps-failed", { names: nameList(health.failedAppItems) });
-    if (health.overdueAppItems.length) return t("backups-apps-overdue", { names: nameList(health.overdueAppItems) });
-    if (!scheduledApps.length && !appPoints.length) return "Not scheduled";
-    if (health.newAppItems.length) {
-      const waiting = health.newAppItems;
-      const firstHour = appInventory?.settings.schedules[waiting[0]]?.hour;
-      const when = firstHour !== undefined ? `First backup at ${String(firstHour).padStart(2, "0")}:00` : "No backup yet";
-      return `${waiting.length === 1 ? appDisplayName(waiting[0], appNames) : `${waiting.length} apps`} · ${when}`;
-    }
-    const names = scheduledApps.slice(0, 3).map((i) => appDisplayName(i, appNames));
-    const suffix = scheduledApps.length > 3 ? ` +${scheduledApps.length - 3}` : "";
-    return names.length
-      ? names.join(", ") + suffix
-      : `No schedule · ${appPoints.length} ${appPoints.length === 1 ? "archive" : "archives"}`;
-  });
 
-  const peerName = (id: string) => peers.find((p) => p.id === id)?.name ?? "Linked server";
-  const replicationSummary = $derived.by(() => {
-    if (loadErrors.replication) return "Unavailable";
-    const jobs = replication?.jobs ?? [];
-    const targets = replication?.targets ?? [];
-    if (!jobs.length && !targets.length) return "No linked replicas";
-    const job = jobs[0];
-    if (job) {
-      const when = job.lastSuccess ? `Synced ${formatShortTime(job.lastSuccess)}` : describeCron(job.cron);
-      return `${when} · ${job.pinned} ${job.pinned === 1 ? "point" : "points"}`;
-    }
-    const t = targets[0];
-    return `${t.points.length} verified ${t.points.length === 1 ? "point" : "points"}`;
-  });
-
-  const replicationTitle = $derived.by(() => {
-    const job = replication?.jobs[0];
-    if (job) return `${peerName(job.peer)} (Replica)`;
-    const target = replication?.targets[0];
-    if (target) return `${peerName(target.peer)} (Incoming)`;
-    return "Server replication";
-  });
-
-  const destId = (dest: CloudStatus | null | undefined) => dest?.id ?? "default";
-  // The server runs one off-site job at a time.
-  const cloudJob = $derived(cloudDestinations(cloudStatus).find((d) => d.job && !d.job.done));
-  const managedCloud = $derived(cloudDestinations(cloudStatus).find((d) => destId(d) === cloudManaged) ?? cloudStatus);
+  const peerName = (id: string) => peers.find((p) => p.id === id)?.name ?? t("backups-linked");
+  const copyPeers = $derived([...new Set([...(replication?.jobs ?? []), ...(replication?.targets ?? [])].map((r) => peerName(r.peer)))]);
+  const managedCloud = $derived(cloudDestinations(cloudStatus).find((d) => (d.id ?? "default") === cloudManaged) ?? cloudStatus);
   const appRunning = $derived(!!appJob && !appJob.done);
 
-  // Actions
-  function openRestoreForDay(entry?: DayEntry) {
-    if (entry) {
-      restoreTarget = {
-        kind: entry.kind,
-        share: entry.share,
-        snapshotName: entry.snapshotName,
-        cloudDestination: entry.cloudDestination,
-        cloudSnapshotId: entry.cloudSnapshotId,
-        appPointId: entry.appPointId,
-        appTarget: entry.appTarget,
-        replicationTargetId: entry.replicationTargetId,
-        replicationPointId: entry.replicationPointId,
-        dayLabel: selectedDay?.label,
-      };
-    } else {
-      const firstRestorable = selectedDay?.entries.find((e) => e.restorable);
-      restoreTarget = {
-        kind: firstRestorable?.kind ?? "snapshots",
-        share: firstRestorable?.share,
-        snapshotName: firstRestorable?.snapshotName,
-        cloudDestination: firstRestorable?.cloudDestination,
-        cloudSnapshotId: firstRestorable?.cloudSnapshotId,
-        appPointId: firstRestorable?.appPointId,
-        appTarget: firstRestorable?.appTarget,
-        replicationTargetId: firstRestorable?.replicationTargetId,
-        replicationPointId: firstRestorable?.replicationPointId,
-        dayLabel: selectedDay?.label,
-      };
-    }
-    restoreOpen = true;
+  function title(dest: CloudStatus): string {
+    const local = all.find((p) => p.dest === dest)?.local;
+    if (dest.label || !local) return cloudTitle(dest);
+    return local.disk ? t("backup-setup-disk", { name: local.name }) : t("backups-place-pool", { name: local.name });
+  }
+  const placeIcon = (p: Place) => (p.local ? (p.local.disk ? "usb" : "database") : p.dest.plan?.kind === "sftp" ? "server" : "globe");
+  function placeText(p: Place): string {
+    if (p.running) return p.dest.job!.bytes ? (p.dest.job!.total ? t("backups-progress", { done: bytes(p.dest.job!.bytes), total: bytes(p.dest.job!.total) }) : bytes(p.dest.job!.bytes)) : t("backups-preparing");
+    if (p.gone) return p.last ? t("backups-gone-since", { day: day(p.last) }) : "";
+    if (p.error) return p.error;
+    const { policy } = p.dest.plan!;
+    const used = p.space ? t("backups-used", { used: bytes(p.space.total - p.space.free), total: bytes(p.space.total) }) : p.dest.repositoryBytes != null ? t("backups-holds", { size: bytes(p.dest.repositoryBytes) }) : "";
+    return [policy.all ? t("backups-kept-all") : t("backups-kept-last", { count: policy.keep }), used].filter(Boolean).join(" · ");
   }
 
-  function openSetup(online = false) {
-    setupOnline = online;
+  /** "last night", "tonight", "yesterday" or a date. */
+  function day(sec: number): string {
+    const at = new Date(sec * 1000);
+    const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const days = Math.round((midnight(at) - midnight(new Date(nowSec * 1000))) / 86_400_000);
+    const early = at.getHours() < 8;
+    if (days === 0) return t(!early ? "backups-day-today" : sec <= nowSec ? "backups-day-last-night" : "backups-day-tonight");
+    if (days === 1) return t(early ? "backups-day-tonight" : "backups-day-tomorrow");
+    if (days === -1) return t("backups-day-yesterday");
+    return at.toLocaleDateString(currentLocale(), { day: "numeric", month: "long" });
+  }
+  const when = (sec: number) => t("backups-day-at", { day: day(sec), time: new Date(sec * 1000).toLocaleTimeString(currentLocale(), { timeStyle: "short" }) });
+  const capital = (text: string) => text.charAt(0).toLocaleUpperCase(currentLocale()) + text.slice(1);
+
+  const gone = (p: Place) => t("backups-place-gone", { name: title(p.dest) });
+  const reason = (p: Place) => (p.gone ? t(p.local!.disk ? "backups-gone-disk" : "backups-gone-pool") : p.error);
+  const headline = $derived.by((): { tone: "ok" | "warn" | "bad" | "calm"; icon: string; title: string; text: string } => {
+    const bad = { tone: "bad", icon: "triangle-alert" } as const;
+    const last = newest ? t("backups-last", { when: when(newest) }) : "";
+    const due = Number.isFinite(next) ? t("backups-next", { when: when(next) }) : "";
+    if (first) return { tone: "calm", icon: "shield", title: t("backups-first-running"), text: t("backups-first-running-help") };
+    switch (main.kind) {
+      case "old":
+        return { ...bad, title: t("backups-old", { days: main.days }), text: main.place ? [main.place.gone ? t("backups-sentence", { text: gone(main.place) }) : "", reason(main.place)].filter(Boolean).join(" ") : t("backups-old-help") };
+      case "failed":
+        return { ...bad, title: main.place.gone ? gone(main.place) : t("backups-failed"), text: [last, reason(main.place)].filter(Boolean).join(" ") };
+      case "missed":
+        return { ...bad, title: t("backups-some-missed", { count: main.names.length }), text: main.names.map((n) => n || t("backup-setup-settings")).join(", ") };
+      case "waiting":
+        return { tone: "calm", icon: "shield", title: t(newest ? "backups-new-waiting" : "backups-first-waiting"), text: due };
+      case "same":
+        return { tone: "warn", icon: "triangle-alert", title: t("backups-same"), text: t("backups-same-help") };
+      case "manual":
+        return { tone: "warn", icon: "triangle-alert", title: t("backups-by-hand"), text: last };
+      case "ok":
+        return { tone: "ok", icon: "shield-check", title: t(main.all ? "backups-all-saved" : "backups-chosen-saved"), text: [last, due].filter(Boolean).join(" ") };
+    }
+  });
+
+  function openSetup() {
     setupLoaded = setupOpen = true;
   }
-
+  function openWhat() {
+    whatLoaded = whatOpen = true;
+  }
   function openManageCloud(dest: CloudStatus) {
-    cloudManaged = destId(dest);
+    cloudManaged = dest.id ?? "default";
     manageOpen = "cloud";
   }
 
-  function openFix(dest: string) {
-    if (fixDest !== dest) fixAccess = fixSecret = fixError = "";
-    fixDest = dest;
-    fixExpanded = true;
+  let switching = $state(false);
+  async function join(on: boolean) {
+    if (demoData) return;
+    switching = true;
+    try {
+      for (const { dest } of all) await api.cloudBackup("policy", { destinationId: dest.id, policy: joining(dest.plan!.policy, on, choices) });
+    } catch (e) {
+      showToast("error", describe(e));
+    } finally {
+      await loadAll();
+      switching = false;
+    }
   }
 
   async function waitForAppJobDone(id: string) {
@@ -473,7 +402,6 @@
 
   async function runAllNow() {
     if (runningAll || demoData) {
-      if (demoData) showToast("info", "Triggered backup check for configured destinations.");
       return;
     }
     runningAll = true;
@@ -486,16 +414,16 @@
           .cloudBackup<CloudStatus>("backup-all")
           .then((st) => {
             cloudStatus = st;
-            started.push(...clouds.map(cloudTitle));
+            started.push(...clouds.map(title));
           })
-          .catch(() => failed.push(...clouds.map(cloudTitle)));
+          .catch(() => failed.push(...clouds.map(title)));
       }
       for (const job of replication?.jobs ?? []) {
         if (job.enabled) {
           await api.replication({ action: "run", id: job.id, peer: job.peer }).then(() => started.push(peerName(job.peer))).catch(() => failed.push(peerName(job.peer)));
         }
       }
-      const appQueue = scheduledApps
+      const appQueue = apps.planned
         .map((item) => ({ item, target: appInventory?.settings.schedules[item]?.target ?? "" }))
         .filter((e) => e.target && appInventory?.items.includes(e.item));
       if (appQueue.length && !appRunning) {
@@ -511,494 +439,134 @@
         }
       }
       if (failed.length) {
-        showToast("error", "Could not confirm all backups", failed.join(", "));
+        showToast("error", t("backups-start-failed"), failed.join(", "));
       } else if (started.length) {
-        showToast("success", `Started: ${started.join(", ")}`);
-      } else {
-        showToast("info", "No scheduled backup jobs are ready to run.");
+        showToast("success", t("backups-start-done", { names: started.join(", ") }));
       }
       await loadAll();
     } finally {
       runningAll = false;
     }
   }
-
-  async function retryCloudNow(dest: CloudStatus) {
-    if (fixBusy || demoData) {
-      if (demoData) showToast("info", "Retrying cloud backup…");
-      return;
-    }
-    fixBusy = true;
-    fixDest = destId(dest);
-    fixError = "";
-    try {
-      await api.cloudBackup("backup", { destinationId: destId(dest) });
-      showToast("success", "Cloud backup retry started.");
-      await loadAll();
-    } catch (e) {
-      fixError = describe(e);
-    } finally {
-      fixBusy = false;
-    }
-  }
-
-  async function saveCloudKeyAndRetry(dest: CloudStatus) {
-    if (fixBusy) return;
-    const destinationId = destId(dest);
-    if (demoData) {
-      showToast("success", "Credentials verified. Starting cloud backup retry…");
-      fixAccess = "";
-      fixSecret = "";
-      return;
-    }
-    if (!fixAccess.trim() || !fixSecret.trim()) {
-      openFix(destinationId);
-      fixError =
-        dest.plan?.kind === "sftp"
-          ? "Enter both the SSH username and private key."
-          : "Enter both the Access key ID and Secret key.";
-      return;
-    }
-    fixBusy = true;
-    fixDest = destinationId;
-    fixError = "";
-    try {
-      let st = await api.cloudBackup<CloudStatus>("update-credentials", {
-        destinationId,
-        access: fixAccess.trim(),
-        secret: fixSecret,
-      });
-      while (st.job && !st.job.done) {
-        await new Promise((r) => setTimeout(r, 1000));
-        st = await api.cloudBackup<CloudStatus>("status", { destinationId });
-      }
-      if (st.job?.error) {
-        fixError = st.job.error;
-        return;
-      }
-      fixAccess = "";
-      fixSecret = "";
-      fixExpanded = false;
-      await api.cloudBackup("backup", { destinationId });
-      showToast("success", "Credentials updated. Retrying cloud backup…");
-      await loadAll();
-    } catch (e) {
-      fixError = describe(e);
-    } finally {
-      fixBusy = false;
-    }
-  }
-
-  function layerIcon(kind: DestinationKind): string {
-    switch (kind) {
-      case "snapshots":
-        return "database";
-      case "apps":
-        return "package";
-      case "replication":
-        return "server";
-      case "cloud":
-        return "archive";
-    }
-  }
 </script>
 
-{#snippet failedCloud(cloud: CloudHealth)}
-  {@const dest = cloud.dest}
-  <div class="dest-card failed-card" role="alert">
-    <div class="dest-top">
-      <span class="dest-badge-icon failed">
-        <Icon name="triangle-alert" size={18} />
+{#snippet thing(i: Item)}
+  <Row
+    title={i.group === "server" ? t("backups-server-settings") : i.name}
+    subtitle={[i.bytes === null ? "" : bytes(i.bytes), i.id.startsWith("folder:") ? t("backups-not-shared") : i.id.startsWith("custom:") ? t("backups-own-app") : i.partly ? t("backups-item-partly") : ""].filter(Boolean).join(" · ") || undefined}
+    icon={{ folders: "folder", apps: "box", vms: "monitor", server: "settings" }[i.group]}
+    leading={i.id.startsWith("app:") ? tile : undefined}
+  >
+    {#snippet trailing()}
+      <span class="state {i.state}">
+        {#if i.state === "ok"}<Icon name="circle-check" size={16} />{:else if i.state === "old"}<Icon name="clock" size={16} />{/if}
+        {i.state === "out" ? t("backups-item-out") : i.state === "missed" ? t("backups-item-missed") : i.at === null ? t("backups-item-waiting") : capital(day(i.at))}
       </span>
-      <div class="dest-meta">
-        <div class="dest-name">{cloudTitle(dest)}</div>
-        <div class="dest-sub mono">
-          {dest.plan?.endpoint}{dest.last ? ` · Last good backup ${formatShortTime(dest.last)}` : ""}{dest.repositoryBytes != null ? ` · ${bytes(dest.repositoryBytes)}` : ""}
-        </div>
-      </div>
-      <Badge tone="error">Failed</Badge>
-    </div>
-
-    <p class="fail-msg">
-      {#if cloud.authError}
-        Key expired or rejected. Update credentials below to resume encrypted off-site backups.
-      {:else}
-        {cloud.message}
-      {/if}
-    </p>
-
-    {#if cloud.authError || (fixExpanded && fixDest === destId(dest))}
-      {#if dest.plan?.kind === "sftp"}
-        <div class="fix-stack">
-          <TextField label="SSH username" bind:value={fixAccess} />
-          <label class="textarea-field">
-            <span>Dedicated private key</span>
-            <textarea rows="3" bind:value={fixSecret} spellcheck="false" autocomplete="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
-          </label>
-          <div class="fail-actions">
-            <Button variant="destructive" disabled={fixBusy || !fixAccess.trim() || !fixSecret.trim()} onclick={() => saveCloudKeyAndRetry(dest)}>
-              Save &amp; Retry
-            </Button>
-          </div>
-        </div>
-      {:else}
-        <div class="fix-stack">
-          <TextField label="Access key ID" placeholder="Key ID…" bind:value={fixAccess} />
-          <div class="inline-fix">
-            <TextField
-              label="New secret key"
-              type="password"
-              autocomplete="off"
-              placeholder="Paste new key…"
-              bind:value={fixSecret}
-            />
-            <Button
-              variant="destructive"
-              disabled={fixBusy || !fixSecret.trim()}
-              onclick={() => saveCloudKeyAndRetry(dest)}
-            >
-              Save &amp; Retry
-            </Button>
-          </div>
-        </div>
-      {/if}
-    {:else}
-      <div class="fail-actions">
-        <Button variant="destructive" disabled={fixBusy} onclick={() => retryCloudNow(dest)}>Retry backup</Button>
-        <Button onclick={() => openFix(destId(dest))}>Update key</Button>
-        <Button variant="ghost" onclick={() => openManageCloud(dest)}>Manage</Button>
-      </div>
-    {/if}
-
-    {#if fixError && fixDest === destId(dest)}<p class="fix-err">{fixError}</p>{/if}
-  </div>
+    {/snippet}
+  </Row>
+  {#snippet tile()}<img class="tile" src={iconUrl(i.id.slice(4))} alt="" />{/snippet}
 {/snippet}
 
-<div class="backups-page">
-  <!-- Header: calm hierarchy, no busy subtext -->
-  <header class="page-head">
-    <div class="title-group">
-      <h1>Backups &amp; Replication</h1>
-      {#if !loading && health.total > 0}
-        {#if health.issues > 0}
-          <Badge tone="warning">
-            {health.healthy > 0 ? `${health.healthy} healthy · ` : ""}{health.issues} {health.issues === 1 ? "issue" : "issues"}
-          </Badge>
-        {:else if backupGap === "copy"}
-          <Badge tone="neutral">No second copy</Badge>
-        {:else if health.healthy > 0}
-          <Badge tone="success">{health.healthy} healthy</Badge>
-        {:else if health.scheduled > 0}
-          <Badge tone="neutral">{health.scheduled} scheduled</Badge>
-        {/if}
-      {/if}
-    </div>
-    <div class="head-actions">
-      <Button icon="refresh-cw" disabled={runningAll || loading} onclick={runAllNow}>Run all now</Button>
-      <Button variant="primary" icon="plus" onclick={() => openSetup()}>
-        Add destination
-      </Button>
-    </div>
-  </header>
+<PageHeader title={t("backups-title")}>
+  {#snippet actions()}
+    {#if !loading && (all.length || appPoints.length || versions.often || smartFolders.length)}
+      <Button size="lg" icon="rotate-ccw" onclick={() => { restoreTarget = all.length ? { kind: "cloud" } : null; restoreOpen = true; }}>{t("backups-bring-back")}</Button>
+    {/if}
+    {#if all.some((p) => !p.gone)}<Button size="lg" disabled={runningAll || !!running} onclick={runAllNow}>{t("backups-now")}</Button>{/if}
+  {/snippet}
+</PageHeader>
 
-  {#if !loading && loadErrorList.length > 0}
-    <div class="warn-bar" role="alert">
-      <div class="job-info">
-        <Icon name="triangle-alert" size={16} />
-        <span>
-          Some backup history could not be loaded ({loadErrorList.map(([k]) => k).join(", ")}).
-        </span>
-      </div>
-      <Button onclick={() => { loading = true; void loadAll(); }}>Retry</Button>
-    </div>
-  {/if}
-
-  {#if backupGap}
-    <div class="warn-bar">
-      <div class="job-info">
-        <Icon name="triangle-alert" size={16} />
-        <span>
-          {#if backupGap === "copy"}
-            <strong>There is no second copy of your files.</strong>
-            Snapshots and app archives stay on this server's disks.
-          {:else}
-            <strong>No automatic backup is set up.</strong>
-            {#if health.snapshotCoverage.lastManual}
-              Snapshots taken by hand don't repeat and stay on the same disks.
-            {/if}
-          {/if}
-        </span>
-      </div>
-      {#if backupGap === "automatic" && datasets.length}
-        <Button onclick={() => (manageOpen = "snapshots")}>Set a schedule</Button>
-      {:else}
-        <Button onclick={() => openSetup()}>Add destination</Button>
-      {/if}
-    </div>
-  {/if}
-
-  {#if appInventory && !appInventory.keySaved && (scheduledApps.length || appPoints.length)}
-    <div class="warn-bar">
-      <div class="job-info">
-        <Icon name="triangle-alert" size={16} />
-        <span><strong>{t("app-key-missing")}</strong> {t("app-key-body")}</span>
-      </div>
-      <Button onclick={() => (manageOpen = "apps")}>{t("app-key-save")}</Button>
-    </div>
-  {/if}
-
-  {#if sharedBackups.length}
-    <div class="warn-bar">
-      <div class="job-info">
-        <Icon name="triangle-alert" size={16} />
-        <span>
-          <strong>{t("backups-shared-title", { folder: [...new Set(sharedBackups.map((b) => b.target))].join(", ") })}</strong>
-          {t("backups-shared-warning")}
-        </span>
-      </div>
-      <Button onclick={() => { manageApp = sharedBackups[0].item; manageOpen = "apps"; }}>{t("backups-shared-change")}</Button>
-    </div>
-  {/if}
-
-  {#if olderShared.length}
-    <p class="older-note">{t("backups-shared-older", { folder: olderShared.join(", ") })}</p>
-  {/if}
-
-  <!-- Concept 4 Recovery Timeline (desktop rail + thumb-friendly mobile strip) -->
-  <Timeline days={timeline} bind:selectedKey={selectedDayKey} />
-
-  <!-- Active background job progress -->
-  {#if cloudJob?.job}
-    <div class="job-bar" role="status">
-      <div class="job-info">
-        <Icon name="refresh-cw" size={16} />
-        <strong>{cloudTitle(cloudJob)}</strong>
-        <span>{cloudJob.job.phase || cloudJob.job.action}</span>
-        {#if cloudJob.job.bytes}
-          <span class="muted">
-            {bytes(cloudJob.job.bytes)}{cloudJob.job.total ? ` of ${bytes(cloudJob.job.total)}` : ""}
-          </span>
-        {/if}
-      </div>
-      <Button onclick={() => api.cloudBackup("cancel").then(loadAll)}>Cancel</Button>
-    </div>
-  {:else if appRunning && appJob}
-    <div class="job-bar" role="status">
-      <div class="job-info">
-        <Icon name="refresh-cw" size={16} />
-        <strong>{appDisplayName(appJob.item, appNames)}</strong>
-        <span>{appJob.phase} · {bytes(appJob.bytes)}</span>
-      </div>
-      <Button onclick={() => api.appBackup("cancel", { id: appJob?.id }).then(loadAll)}>Cancel</Button>
-    </div>
-  {/if}
-
-  <!-- Two-column workspace: Selected-day summary (left) + Destinations & failure fixes (right) -->
-  <div class="workspace-grid">
-    <!-- LEFT: Selected-day compact recovery summary -->
-    <section class="summary-card" aria-label="Selected day summary">
-      <div class="summary-head">
-        <div>
-          <div class="summary-kicker">
-            {#if selectedDay}
-              {selectedDay.isToday ? "Today" : selectedDay.label}
-            {:else}
-              Selected day
-            {/if}
-          </div>
-          <div class="summary-meta">
-            {#if selectedDay && selectedDay.entries.length}
-              {selectedDay.totalPoints} recovery {selectedDay.totalPoints === 1 ? "point" : "points"} saved{dayFailures
-                ? ` · ${t("backups-day-failed", { count: dayFailures })}`
-                : ""}
-            {:else}
-              {t("backups-no-recovery-points")}
-            {/if}
-          </div>
-        </div>
-        <Button
-          variant="primary"
-          icon="rotate-ccw"
-          disabled={loading}
-          onclick={() => openRestoreForDay()}
-        >
-          Restore…
-        </Button>
-      </div>
-
-      {#if loading}
-        <p class="empty-state">Loading backup history…</p>
-      {:else if !selectedDay || selectedDay.entries.length === 0}
-        <div class="empty-state">
-          <p>{t("backups-no-day-records")}</p>
-          {#if timeline.some((d) => d.totalPoints > 0)}
-            <Button
-              onclick={() => {
-                const latest = [...timeline].reverse().find((d) => d.totalPoints > 0);
-                if (latest) selectedDayKey = latest.key;
-              }}
-            >
-              Jump to latest backup
-            </Button>
-          {/if}
-        </div>
-      {:else}
-        <div class="day-list">
-          {#each selectedDay.entries as entry (entry.id)}
-            <div class="day-row" class:failed-row={entry.status === "failed"}>
-              <span class="layer-icon {entry.kind}" class:failed={entry.status === "failed"}>
-                <Icon name={entry.status === "failed" ? "triangle-alert" : layerIcon(entry.kind)} size={16} />
-              </span>
-              <div class="row-body">
-                <div class="row-top">
-                  <span class="row-title">{entry.missed ? t("backups-incomplete") : entry.title}</span>
-                  <span class="dest-tag {entry.kind}" class:failed={entry.status === "failed"}>
-                    {entry.destinationLabel}
-                  </span>
-                </div>
-                <div class="row-detail">{#if entry.missed}{t("backups-missed", { names: entry.missed.join(", ") })} · {/if}{entry.detail}</div>
-              </div>
-              <div class="row-trailing">
-                {#if entry.status === "failed" && entry.kind === "cloud" && !entry.restorable}
-                  <Button variant="destructive" onclick={() => openFix(entry.cloudDestination ?? destId(cloudStatus))}>Fix</Button>
-                {:else if entry.restorable}
-                  <Button onclick={() => openRestoreForDay(entry)}>Restore</Button>
-                {:else}
-                  <span class="time-stamp">{formatShortTime(entry.at)}</span>
-                {/if}
-              </div>
-            </div>
-          {/each}
-        </div>
-      {/if}
-    </section>
-
-    <!-- RIGHT: Destinations & prominent inline failure fixes -->
-    <aside class="destinations-rail" aria-label="Backup destinations">
-      <!-- Off-site destinations -->
-      {#each loadErrors.cloud ? [] : health.clouds as cloud (destId(cloud.dest))}
-        {#if cloud.failed}
-          {@render failedCloud(cloud)}
-        {:else}
-          {@const dest = cloud.dest}
-          <button type="button" class="dest-card clickable" onclick={() => openManageCloud(dest)}>
-            <div class="dest-top">
-              <span class="dest-badge-icon cloud"><Icon name="archive" size={18} /></span>
-              <div class="dest-meta">
-                <div class="dest-name">{cloudTitle(dest)}</div>
-                <div class="dest-sub">
-                  {#if cloud.missed.length}
-                    {t("backups-missed", { names: cloud.missed.join(", ") })}
-                  {:else}
-                    {dest.last ? `Last backup ${formatShortTime(dest.last)}` : "Connected · ready"}
-                    {dest.repositoryBytes != null ? ` · ${bytes(dest.repositoryBytes)}` : ""}
-                  {/if}
-                </div>
-              </div>
-              <Badge tone={cloud.missed.length ? "warning" : cloud.hasRun && cloud.automatic ? "success" : "neutral"}>
-                {cloud.missed.length ? t("backups-incomplete-badge") : !cloud.automatic ? "By hand" : cloud.hasRun ? "Healthy" : "Scheduled"}
-              </Badge>
-            </div>
-          </button>
-        {/if}
-      {:else}
-        <button type="button" class="dest-card clickable" onclick={() => openSetup()}>
-          <div class="dest-top">
-            <span class="dest-badge-icon cloud"><Icon name="archive" size={18} /></span>
-            <div class="dest-meta">
-              <div class="dest-name">Off-site backup</div>
-              <div class="dest-sub">{loadErrors.cloud ? "Unavailable" : "USB disk, pool, S3 or SFTP"}</div>
-            </div>
-            <Badge tone={loadErrors.cloud ? "warning" : "neutral"}>{loadErrors.cloud ? "Unavailable" : "Set up"}</Badge>
-          </div>
-        </button>
-      {/each}
-
-      <!-- Replication card -->
-      <button
-        type="button"
-        class="dest-card clickable"
-        class:failed-card={health.failedReplicationJobs.length > 0}
-        onclick={() => (manageOpen = "replication")}
-      >
-        <div class="dest-top">
-          <span class="dest-badge-icon replication" class:failed={health.failedReplicationJobs.length > 0}>
-            <Icon name="server" size={18} />
-          </span>
-          <div class="dest-meta">
-            <div class="dest-name">{replicationTitle}</div>
-            <div class="dest-sub">{replicationSummary}</div>
-          </div>
-          <Badge
-            tone={loadErrors.replication
-              ? "warning"
-              : health.failedReplicationJobs.length > 0
-                ? "error"
-                : health.replicationHasRun
-                  ? "success"
-                  : "neutral"}
-          >
-            {loadErrors.replication
-              ? "Unavailable"
-              : health.failedReplicationJobs.length > 0
-                ? "Failed"
-                : health.replicationHasRun
-                  ? "Healthy"
-                  : (replication?.jobs.length || replication?.targets.length)
-                    ? "Scheduled"
-                    : "Off"}
-          </Badge>
-        </div>
-      </button>
-
-      <!-- App Vault card -->
-      <button
-        type="button"
-        class="dest-card clickable"
-        class:failed-card={health.failedAppItems.length > 0}
-        onclick={() => (manageOpen = "apps")}
-      >
-        <div class="dest-top">
-          <span class="dest-badge-icon apps" class:failed={health.failedAppItems.length > 0}>
-            <Icon name="package" size={18} />
-          </span>
-          <div class="dest-meta">
-            <div class="dest-name">
-              App Vault{scheduledApps.length ? ` (${scheduledApps.length})` : ""}
-            </div>
-            <div class="dest-sub">{appVaultSummary}</div>
-          </div>
-          <Badge tone={appVaultBadge[0]}>{appVaultBadge[1]}</Badge>
-        </div>
-      </button>
-
-      <!-- Local Snapshots card -->
-      <button type="button" class="dest-card clickable" onclick={() => (manageOpen = "snapshots")}>
-        <div class="dest-top">
-          <span class="dest-badge-icon snapshots"><Icon name="database" size={18} /></span>
-          <div class="dest-meta">
-            <div class="dest-name">Local snapshots</div>
-            <div class="dest-sub">{snapshotScheduleSummary}</div>
-            <div class="dest-sub">Kept on the same disks</div>
-          </div>
-          <Badge tone={snapshotBadge[0]}>
-            {snapshotBadge[1]}
-          </Badge>
-        </div>
-      </button>
-
-      <!-- Compact Add Destination strip -->
-      <div class="add-strip">
-        <div class="add-title">Add destination</div>
-        <div class="add-chips">
-          <button type="button" class="chip" onclick={() => openSetup()}>{t("backups-kind-local")}</button>
-          <button type="button" class="chip" onclick={() => openSetup(true)}>{t("backup-setup-internet")}</button>
-          <button type="button" class="chip" onclick={() => (manageOpen = "replication")}>Second Server</button>
-        </div>
-      </div>
-    </aside>
+{#if loading}
+  <p role="status">{t("loading")}</p>
+{:else if loadErrors.cloud}
+  <div class="verdict bad" role="alert">
+    <span class="big"><Icon name="triangle-alert" size={26} /></span>
+    <div><h2>{t("backups-unreadable")}</h2><p>{loadErrors.cloud}</p></div>
+    <Button onclick={() => { loading = true; void loadAll(); }}>{t("backups-retry")}</Button>
   </div>
-</div>
+{:else if !all.length}
+  <div class="none">
+    <span class="big"><Icon name="shield" size={34} /></span>
+    <h2>{t("backups-none")}</h2>
+    <p>{t("backups-none-help")}</p>
+    <Button variant="primary" size="lg" onclick={openSetup}>{t("backups-set-up")}</Button>
+  </div>
+{:else}
+  <div class="verdict {headline.tone}" role="status">
+    <span class="big"><Icon name={headline.icon} size={26} /></span>
+    <div><h2>{headline.title}</h2>{#if headline.text}<p>{headline.text}</p>{/if}</div>
+    {#if away && onopenstorage}<Button onclick={() => onopenstorage(away.disk ? "disks" : "pools")}>{t(away.disk ? "backups-open-disks" : "overview-next-step-pool-action")}</Button>{/if}
+  </div>
+{/if}
+
+{#if !loadErrors.cloud && loadErrorList.length}
+  <p class="note" role="alert"><Icon name="triangle-alert" size={16} /><span>{t("backups-part-unreadable")} {loadErrorList.join(" ")}</span></p>
+{/if}
+{#if appInventory && !appInventory.keySaved && (apps.planned.length || appPoints.length)}
+  <p class="note"><Icon name="key-round" size={16} /><span><b>{t("app-key-missing")}</b> {t("app-key-body")}</span><Button onclick={() => (manageOpen = "apps")}>{t("app-key-save")}</Button></p>
+{/if}
+{#if sharedBackups.length}
+  <p class="note"><Icon name="triangle-alert" size={16} /><span><b>{t("backups-shared-title", { folder: [...new Set(sharedBackups.map((b) => b.target))].join(", ") })}</b> {t("backups-shared-warning")}</span><Button onclick={() => { manageApp = sharedBackups[0].item; manageOpen = "apps"; }}>{t("backups-shared-change")}</Button></p>
+{/if}
+{#if olderShared.length}<p class="fine">{t("backups-shared-older", { folder: olderShared.join(", ") })}</p>{/if}
+
+{#if !loading && (all.length || versions.state !== "none" || appInventory?.items.length)}
+  <Section title={t(all.length ? "backups-where" : "backups-on-these-disks")}>
+    {#each all as p (p.dest.id)}
+      <Row icon={placeIcon(p)} title={title(p.dest)} subtitle={placeText(p)} onclick={() => openManageCloud(p.dest)}>
+        {#snippet trailing()}
+          {#if p.running}<Badge tone="accent">{t("backups-badge-running")}</Badge>
+          {:else if p.gone}<Badge tone="error">{t("backups-badge-gone")}</Badge>
+          {:else if p.error}<Badge tone="error">{t("backups-badge-failed")}</Badge>
+          {:else}<Badge tone="success">{t("backups-badge-connected")}</Badge>{/if}
+        {/snippet}
+      </Row>
+      {#if p.authError && !p.running && !p.local}<FixPlace dest={p.dest} onfixed={() => void loadAll()} />{/if}
+    {/each}
+    {#if versions.state !== "none"}
+      <Row icon="history" title={t("backups-versions")} subtitle={[versions.often ? t(`backups-often-${versions.often}`) : "", t("backups-versions-help")].filter(Boolean).join(" ")} onclick={() => (manageOpen = "snapshots")}>
+        {#snippet trailing()}
+          <Badge tone={{ on: "success", off: "neutral", partial: "warning", overdue: "warning" }[versions.state as "on"] as "success"}>
+            {versions.state === "partial" ? t("backups-versions-partial", { covered: versions.covered, total: versions.total }) : versions.state === "overdue" ? t("backups-overdue") : t(versions.state === "on" ? "backups-on" : "backups-off")}
+          </Badge>
+        {/snippet}
+      </Row>
+    {/if}
+    {#if appInventory?.items.length || appPoints.length}
+      <Row icon="package" title={t("backups-app-copies")} subtitle={appRunning ? `${appDisplayName(appJob!.item, appNames)} · ${bytes(appJob!.bytes)}` : apps.failed.length ? t("backups-apps-failed", { names: apps.failed.map((i) => appDisplayName(i, appNames)).join(", ") }) : apps.overdue.length ? t("backups-apps-overdue", { names: apps.overdue.map((i) => appDisplayName(i, appNames)).join(", ") }) : t("backups-app-copies-help")} onclick={() => (manageOpen = "apps")}>
+        {#snippet trailing()}
+          <Badge tone={apps.failed.length ? "error" : apps.overdue.length ? "warning" : apps.planned.length ? "success" : "neutral"}>{apps.failed.length ? t("backups-badge-failed") : apps.overdue.length ? t("backups-overdue") : t(apps.planned.length ? "backups-on" : "backups-off")}</Badge>
+        {/snippet}
+      </Row>
+    {/if}
+    {#if copyPeers.length || peers.length}
+      <Row icon="server" title={copyPeers.length ? t("backups-copies", { name: copyPeers.join(", ") }) : t("backups-copies-none")} subtitle={failedCopies.length ? failedCopies[0].status : t("backups-copies-help")} onclick={() => (manageOpen = "replication")}>
+        {#snippet trailing()}
+          <Badge tone={failedCopies.length ? "error" : copyPeers.length ? "success" : "neutral"}>{failedCopies.length ? t("backups-badge-failed") : t(copyPeers.length ? "backups-on" : "backups-off")}</Badge>
+        {/snippet}
+      </Row>
+    {/if}
+    {#if all.length && all.length < 8}
+      <Row icon="plus" title={t(all.length === 1 ? "backups-add-second" : "backups-add-more")} subtitle={all.some((p) => !p.local) ? undefined : t("backups-add-help")} onclick={openSetup} />
+    {/if}
+  </Section>
+{/if}
+
+{#if all.length}
+  <Section title={t("backup-setup-what-title")}>
+    {#snippet actions()}<Button onclick={openWhat}>{t("backups-change")}</Button>{/snippet}
+    {#if cloudSourcesFailed}<p class="fine" role="alert">{t("ui-cloud-sources-failed")}</p>{/if}
+    {#each groups as g (g.id)}
+      <h3>{t(`backups-group-${g.id}`)}</h3>
+      {#each g.items as i (i.id)}{@render thing(i)}{/each}
+    {/each}
+    <div class="line"></div>
+    <Row icon="folder-plus" title={t("backups-join")} subtitle={joins ? undefined : t("backups-join-help")}>
+      {#snippet trailing()}<Switch size="row" label={t("backups-join")} disabled={switching || cloudSourcesFailed} bind:checked={() => joins, (on) => void join(on)} />{/snippet}
+    </Row>
+    {#if unshared.length}<p class="fine">{t("backups-folders-unshared", { names: unshared.join(", ") })}</p>{/if}
+  </Section>
+{/if}
 
 {#if restoreLoaded}
   {#await import("../lib/backups/RestoreDialog.svelte")}
@@ -1035,7 +603,6 @@
   {#await import("../lib/backups/SetupDialog.svelte") then { default: SetupDialog }}
     <SetupDialog
       bind:open={setupOpen}
-      internet={setupOnline}
       adding={!!cloudStatus?.plan}
       sources={cloudSources}
       failed={cloudSourcesFailed}
@@ -1044,6 +611,14 @@
         void loadAll();
       }}
     />
+  {:catch}
+    <LoadError />
+  {/await}
+{/if}
+
+{#if whatLoaded}
+  {#await import("../lib/backups/WhatDialog.svelte") then { default: WhatDialog }}
+    <WhatDialog bind:open={whatOpen} dests={all.map((p) => p.dest)} sources={choices} out={list.filter((i) => i.state === "out").map((i) => i.id)} failed={cloudSourcesFailed} onchanged={() => void loadAll()} />
   {:catch}
     <LoadError />
   {/await}
@@ -1082,466 +657,30 @@
   {/await}
 {/if}
 
+
 <style>
-  .older-note {
-    margin: 0;
-    color: var(--enz-text-muted);
-    font-size: var(--enz-text-footnote);
-  }
-
-  .backups-page {
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-    width: 100%;
-    max-width: 1120px;
-    min-width: 0;
-  }
-
-  .page-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-
-  .title-group {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-
-  .title-group h1 {
-    margin: 0;
-    font-size: var(--enz-text-title1);
-    font-weight: var(--enz-weight-extrabold);
-    letter-spacing: -0.02em;
-  }
-
-  .head-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .job-bar,
-  .warn-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 10px 14px;
-    border-radius: var(--enz-shape-card);
-    font-size: var(--enz-text-footnote);
-  }
-
-  .job-bar {
-    background: var(--enz-accent-soft);
-    border: 1px solid color-mix(in srgb, var(--enz-accent) 28%, transparent);
-  }
-
-  .warn-bar {
-    background: var(--enz-warning-soft);
-    border: 1px solid color-mix(in srgb, var(--enz-warning) 35%, transparent);
-    color: var(--enz-tone-warning-fg);
-  }
-
-  .job-info {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    color: inherit;
-  }
-
-  .warn-bar .job-info {
-    flex-wrap: nowrap;
-  }
-
-  .job-info .muted {
-    color: var(--enz-text-muted);
-  }
-
-  /* Two-column main workspace */
-  .workspace-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.95fr);
-    gap: 18px;
-    align-items: start;
-    min-width: 0;
-  }
-
-  .workspace-grid > * {
-    min-width: 0;
-  }
-
-  /* Left card: Selected-day recovery summary */
-  .summary-card {
-    background: var(--enz-surface);
-    border: 1px solid var(--enz-border);
-    border-radius: var(--enz-shape-card);
-    overflow: hidden;
-    min-width: 0;
-  }
-
-  .summary-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 14px 18px;
-    border-bottom: 1px solid var(--enz-border);
-  }
-
-  .summary-kicker {
-    font-size: var(--enz-text-title3);
-    font-weight: var(--enz-weight-bold);
-    color: var(--enz-text);
-  }
-
-  .summary-meta {
-    font-size: var(--enz-text-footnote);
-    color: var(--enz-text-muted);
-    margin-top: 2px;
-  }
-
-  .day-list {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .day-row {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 18px;
-    min-height: 58px;
-    border-bottom: 1px solid var(--enz-border);
-  }
-
-  .day-row:last-child {
-    border-bottom: 0;
-  }
-
-  .day-row.failed-row {
-    background: color-mix(in srgb, var(--enz-danger-soft) 55%, var(--enz-surface));
-  }
-
-  .layer-icon {
-    width: 34px;
-    height: 34px;
-    border-radius: var(--enz-radius-md);
-    display: grid;
-    place-items: center;
-    flex: none;
-  }
-  .layer-icon.snapshots {
-    background: var(--enz-accent-soft);
-    color: var(--enz-accent-ink-on-soft);
-  }
-  .layer-icon.apps {
-    background: color-mix(in srgb, #7c3aed 14%, transparent);
-    color: #7c3aed;
-  }
-  .layer-icon.replication {
-    background: color-mix(in srgb, #0f766e 14%, transparent);
-    color: #0f766e;
-  }
-  .layer-icon.cloud {
-    background: var(--enz-success-soft);
-    color: var(--enz-tone-success-fg);
-  }
-  .layer-icon.failed {
-    background: var(--enz-danger-soft);
-    color: var(--enz-tone-error-fg);
-  }
-
-  .row-body {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .row-top {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .row-title {
-    font-weight: var(--enz-weight-semibold);
-    color: var(--enz-text);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .dest-tag {
-    font-size: var(--enz-text-label);
-    font-weight: var(--enz-weight-semibold);
-    padding: 1px 7px;
-    border-radius: 9999px;
-    white-space: nowrap;
-  }
-  .dest-tag.snapshots { background: var(--enz-accent-soft); color: var(--enz-accent-ink-on-soft); }
-  .dest-tag.apps { background: color-mix(in srgb, #7c3aed 14%, transparent); color: #7c3aed; }
-  .dest-tag.replication { background: color-mix(in srgb, #0f766e 14%, transparent); color: #0f766e; }
-  .dest-tag.cloud { background: var(--enz-success-soft); color: var(--enz-tone-success-fg); }
-  .dest-tag.failed { background: var(--enz-danger-soft); color: var(--enz-tone-error-fg); }
-
-  .row-detail {
-    font-size: var(--enz-text-footnote);
-    color: var(--enz-text-muted);
-    margin-top: 2px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .row-trailing {
-    flex: none;
-  }
-
-  .time-stamp {
-    font-size: var(--enz-text-footnote);
-    color: var(--enz-text-muted);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .empty-state {
-    padding: 32px 18px;
-    text-align: center;
-    color: var(--enz-text-muted);
-    font-size: var(--enz-text-body);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 12px;
-  }
-
-  .empty-state p {
-    margin: 0;
-  }
-
-  /* Right rail: Destinations */
-  .destinations-rail {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .dest-card {
-    background: var(--enz-surface);
-    border: 1px solid var(--enz-border);
-    border-radius: var(--enz-shape-card);
-    padding: 13px 15px;
-    text-align: left;
-    font: inherit;
-    color: inherit;
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .dest-card.clickable {
-    cursor: pointer;
-    transition: background var(--enz-motion-fast) ease, border-color var(--enz-motion-fast) ease;
-  }
-
-  .dest-card.clickable:hover {
-    background: var(--enz-surface-elevated);
-    border-color: var(--enz-border-strong);
-  }
-
-  .dest-card.clickable:focus-visible {
-    outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring);
-    outline-offset: 1px;
-  }
-
-  .dest-card.failed-card {
-    border-color: color-mix(in srgb, var(--enz-danger) 55%, var(--enz-border));
-    background: color-mix(in srgb, var(--enz-danger-soft) 28%, var(--enz-surface));
-  }
-
-  .dest-top {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    min-width: 0;
-  }
-
-  .dest-badge-icon {
-    width: 36px;
-    height: 36px;
-    border-radius: var(--enz-radius-md);
-    display: grid;
-    place-items: center;
-    flex: none;
-  }
-  .dest-badge-icon.snapshots { background: var(--enz-accent); color: #ffffff; }
-  .dest-badge-icon.apps { background: #7c3aed; color: #ffffff; }
-  .dest-badge-icon.replication { background: #0f766e; color: #ffffff; }
-  .dest-badge-icon.cloud { background: var(--enz-success); color: #ffffff; }
-  .dest-badge-icon.failed { background: var(--enz-danger); color: #ffffff; }
-
-  .dest-meta {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .dest-name {
-    font-weight: var(--enz-weight-semibold);
-    color: var(--enz-text);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .dest-sub {
-    font-size: var(--enz-text-footnote);
-    color: var(--enz-text-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    margin-top: 1px;
-  }
-
-  .dest-sub.mono {
-    font-family: var(--enz-font-mono);
-    font-size: var(--enz-text-label);
-  }
-
-  .fail-msg {
-    margin: 0;
-    font-size: var(--enz-text-footnote);
-    color: var(--enz-text);
-    line-height: 1.45;
-  }
-
-  .fix-stack {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .inline-fix {
-    display: flex;
-    align-items: flex-end;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .inline-fix > :global(:first-child) {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .textarea-field {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: var(--enz-text-footnote);
-    font-weight: var(--enz-weight-medium);
-    color: var(--enz-text-muted);
-  }
-
-  .textarea-field textarea {
-    width: 100%;
-    padding: 8px 10px;
-    border: 1px solid var(--enz-field-border);
-    border-radius: var(--enz-shape-field);
-    background: var(--enz-field);
-    color: var(--enz-text);
-    font-family: var(--enz-font-mono);
-    font-size: var(--enz-text-footnote);
-    resize: vertical;
-  }
-
-  .fail-actions {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .fix-err {
-    margin: 0;
-    font-size: var(--enz-text-footnote);
-    color: var(--enz-tone-error-fg);
-  }
-
-  .add-strip {
-    border: 1px dashed var(--enz-border-strong);
-    border-radius: var(--enz-shape-card);
-    padding: 12px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .add-title {
-    font-size: var(--enz-text-footnote);
-    font-weight: var(--enz-weight-semibold);
-    color: var(--enz-text-muted);
-  }
-
-  .add-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .chip {
-    appearance: none;
-    border: 1px solid var(--enz-border);
-    background: var(--enz-surface);
-    color: var(--enz-text);
-    border-radius: var(--enz-shape-button);
-    padding: 5px 11px;
-    font: inherit;
-    font-size: var(--enz-text-footnote);
-    font-weight: var(--enz-weight-medium);
-    cursor: pointer;
-    transition: background var(--enz-motion-fast) ease, border-color var(--enz-motion-fast) ease;
-  }
-
-  .chip:hover {
-    background: var(--enz-button-hover-bg);
-    border-color: var(--enz-border-strong);
-  }
-
-  @media (max-width: 960px) {
-    .workspace-grid {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  }
-
-  @media (max-width: 720px) {
-    .page-head {
-      align-items: flex-start;
-    }
-
-    .summary-head {
-      padding: 12px 14px;
-    }
-
-    .day-row {
-      padding: 10px 14px;
-      gap: 10px;
-    }
-
-    .row-detail {
-      white-space: normal;
-      overflow-wrap: anywhere;
-    }
-
-    .inline-fix {
-      flex-direction: column;
-      align-items: stretch;
-    }
-  }
+  .verdict { display: flex; align-items: center; gap: 16px; padding: 18px 20px; border-radius: var(--enz-shape-card); background: var(--enz-surface); }
+  .verdict > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  h2 { margin: 0; font-size: var(--enz-text-title); font-weight: var(--enz-weight-semibold); }
+  .verdict p { margin: 3px 0 0; color: var(--enz-text-muted); }
+  .big { display: grid; flex: none; place-items: center; width: 52px; height: 52px; border-radius: 50%; background: var(--enz-accent-soft); color: var(--enz-accent-ink-on-soft); }
+  .ok .big { background: var(--enz-success-soft); color: var(--enz-tone-success-fg); }
+  .warn .big { background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
+  .bad .big { background: var(--enz-danger-soft); color: var(--enz-tone-error-fg); }
+  .none { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 64px 24px; border-radius: var(--enz-shape-card); background: var(--enz-surface); text-align: center; }
+  .none .big { width: 72px; height: 72px; }
+  .none h2 { margin-top: 6px; font-size: var(--enz-text-large-title); }
+  .none p { max-width: 42ch; margin: 0 0 8px; color: var(--enz-text-muted); }
+  .note { display: flex; align-items: center; gap: 12px; margin: 0; padding: 10px 14px; border-radius: var(--enz-shape-card); background: var(--enz-warning-soft); color: var(--enz-text); }
+  .note span { flex: 1; min-width: 0; }
+  .note > :global(.icon) { color: var(--enz-tone-warning-fg); }
+  .fine { margin: 0; padding: 6px 10px; font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+  h3 { margin: 0; padding: 14px 10px 4px; font-size: var(--enz-text-label); font-weight: var(--enz-weight-semibold); color: var(--enz-text-muted); }
+  h3:first-child { padding-top: 4px; }
+  .line { height: 1px; margin: 8px 10px; background: var(--enz-border); }
+  .tile { display: block; width: 24px; height: 24px; border-radius: 6px; }
+  .state { display: inline-flex; align-items: center; gap: 6px; color: var(--enz-text-muted); }
+  .ok > :global(.icon) { color: var(--enz-tone-success-fg); }
+  .state.missed { color: var(--enz-tone-error-fg); font-weight: var(--enz-weight-semibold); }
+  @media (max-width: 640px) { .verdict { align-items: flex-start; flex-wrap: wrap; } .note { flex-wrap: wrap; } }
 </style>
