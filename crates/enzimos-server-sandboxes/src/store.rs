@@ -202,8 +202,6 @@ pub struct Record {
     #[serde(flatten)]
     pub span: Span,
     pub created_at: u64,
-    /// Whether it was ever started.
-    pub started: bool,
     /// `None` while it runs, and until the clock can be trusted.
     pub stopped_at: Option<u64>,
     /// Its file can't be read, and this stands in for it.
@@ -250,6 +248,8 @@ fn private_folder(path: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().mode(0o700).create(path)
 }
 
+const LEAVING: &str = ".old-";
+
 /// The sandboxes in the folder of the settings.
 pub struct Store<'a>(pub &'a Settings);
 
@@ -275,15 +275,27 @@ impl Store<'_> {
         Ok(record)
     }
 
-    /// Whether there is a sandbox `id`, also with a damaged record.
+    /// Where one goes while its files are removed.
+    fn leaving(&self, id: &str) -> PathBuf {
+        self.0.folder.join(format!("{LEAVING}{id}"))
+    }
+
+    /// Whether files are left of a sandbox that was deleted.
+    pub fn is_leaving(&self, id: &str) -> bool {
+        valid_id(id) && self.leaving(id).exists()
+    }
+
+    /// Whether there is a sandbox `id`, also with a damaged record or partly
+    /// deleted.
     pub fn exists(&self, id: &str) -> bool {
-        valid_id(id) && self.folder(id).join("key").exists()
+        valid_id(id) && self.folder(id).join("key").exists() || self.is_leaving(id)
     }
 
     /// Stands in for a record that can't be read. It takes as much storage as
-    /// its disk may.
+    /// its disk may. One that is partly deleted is shown like this too.
     fn damaged(&self, id: &str) -> Record {
-        let disk = std::fs::metadata(self.folder(id).join("disk"));
+        let disk = std::fs::metadata(self.folder(id).join("disk"))
+            .or_else(|_| std::fs::metadata(self.leaving(id).join("disk")));
         Record {
             id: id.to_owned(),
             name: id.to_owned(),
@@ -299,7 +311,6 @@ impl Store<'_> {
                 keep_days: 0,
             },
             created_at: 0,
-            started: true,
             stopped_at: None,
             damaged: true,
         }
@@ -314,7 +325,8 @@ impl Store<'_> {
         let mut all = Vec::new();
         for entry in std::fs::read_dir(&self.0.folder)? {
             let name = entry?.file_name();
-            if let Some(id) = name.to_str().filter(|n| self.exists(n)) {
+            let id = name.to_str().map(|n| n.strip_prefix(LEAVING).unwrap_or(n));
+            if let Some(id) = id.filter(|id| self.exists(id)) {
                 all.push(self.read(id).unwrap_or_else(|_| self.damaged(id)));
             }
         }
@@ -437,7 +449,6 @@ impl Store<'_> {
             owner: wish.owner.clone(),
             span: wish.span,
             created_at: now(),
-            started: false,
             stopped_at: None,
             damaged: false,
         };
@@ -450,10 +461,12 @@ impl Store<'_> {
     ///
     /// # Errors
     ///
-    /// When files are left; no list shows them any more.
+    /// When files are left. It stays in the list, and can be deleted again.
     pub fn delete(&self, id: &str) -> Result<(), Refusal> {
-        let leaving = self.0.folder.join(format!(".old-{id}"));
-        std::fs::rename(self.folder(id), &leaving)?;
+        let leaving = self.leaving(id);
+        if !leaving.exists() {
+            std::fs::rename(self.folder(id), &leaving)?;
+        }
         std::fs::remove_dir_all(leaving)?;
         Ok(())
     }
@@ -469,7 +482,7 @@ impl Store<'_> {
             let name = entry.file_name();
             let id = name
                 .to_str()
-                .and_then(|n| n.strip_prefix(".new-").or(n.strip_prefix(".old-")));
+                .and_then(|n| n.strip_prefix(".new-").or(n.strip_prefix(LEAVING)));
             if id.is_some_and(valid_id) {
                 std::fs::remove_dir_all(entry.path())?;
             }
@@ -571,7 +584,10 @@ mod tests {
             all.into_iter().map(|r| (r.id, r.damaged)).collect()
         };
         let [bad, good] = [("bbbbbbbb".into(), true), ("aaaaaaaa".into(), false)];
-        assert_eq!(listed(), [bad, good.clone()]);
+        assert_eq!(listed(), [bad.clone(), good.clone()]);
+        // Some of its files couldn't be removed.
+        std::fs::rename(folder.join("bbbbbbbb"), folder.join(".old-bbbbbbbb")).unwrap();
+        assert_eq!(listed(), [bad.clone(), good.clone()]);
         store.delete("bbbbbbbb").unwrap();
         assert_eq!(listed(), [good]);
         std::fs::remove_dir_all(folder).unwrap();

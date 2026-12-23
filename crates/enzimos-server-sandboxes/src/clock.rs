@@ -1,10 +1,14 @@
 //! Whether the server's time can be trusted enough to delete something by it.
 
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
 
 /// Written once the clock was set from the internet after a start.
 const SYNCHRONISED: &str = "/run/systemd/timesync/synchronized";
+/// What was seen of the clock, for the next start of the service. Gone with
+/// the next start of the server, as it has to be.
+const SEEN: &str = "/run/enzimos-server-sandboxes-clock.json";
 /// A larger step than this is a correction of a clock that was wrong.
 const JUMP: Duration = Duration::from_secs(300);
 /// Without the internet, or after a jump, the clock must run this long.
@@ -14,6 +18,7 @@ const SETTLED: Duration = Duration::from_secs(24 * 3600);
 /// day.
 type Reading = (Duration, Duration);
 
+#[derive(Serialize, Deserialize)]
 pub struct Clock {
     last: Reading,
     steady_since: Duration,
@@ -30,7 +35,9 @@ pub struct Trust {
 
 impl Clock {
     pub fn start() -> Self {
-        Self::at(read())
+        let seen = std::fs::read(SEEN).ok();
+        let seen = seen.and_then(|s| serde_json::from_slice(&s).ok());
+        seen.unwrap_or_else(|| Self::at(read()))
     }
 
     fn at(first: Reading) -> Self {
@@ -42,7 +49,12 @@ impl Clock {
     }
 
     pub fn check(&mut self) -> Trust {
-        self.checked(read(), Path::new(SYNCHRONISED).exists())
+        let trust = self.checked(read(), Path::new(SYNCHRONISED).exists());
+        let seen = serde_json::to_vec(self).unwrap_or_default();
+        if let Err(e) = std::fs::write(SEEN, seen) {
+            tracing::warn!(%e, "cannot remember the clock");
+        }
+        trust
     }
 
     fn checked(&mut self, now: Reading, synchronised: bool) -> Trust {

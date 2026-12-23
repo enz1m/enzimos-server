@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::clock::{Clock, Trust};
+use crate::clock::Clock;
 use crate::command::{Refusal, run};
 use crate::firewall::{self, Firewall};
 use crate::forwarding::Forwarding;
@@ -30,8 +30,9 @@ const STOP_TIME: Duration = Duration::from_secs(10);
 const ADDRESS_AGE: Duration = Duration::from_secs(600);
 const ADDRESS_RETRY: Duration = Duration::from_secs(10);
 const DAY: u64 = 24 * 3600;
-/// One that was never started stays at least this long.
-const UNUSED_TIME: u64 = 3600;
+/// Each stays at least this long: it may have been stopped for want of room or
+/// memory, and not by the one who works in it.
+const LEAST_KEPT: u64 = 3600;
 /// How often the load of the sandboxes is measured.
 const LIFE_CHECK: Duration = Duration::from_secs(30);
 /// A sandbox can fill a disk within seconds.
@@ -333,10 +334,9 @@ impl Manager {
                 continue;
             }
             measured = Instant::now();
-            let trust = clock.check();
             if let Ok(settings) = &settings {
                 self.stop_due(settings);
-                if let Err(e) = self.delete_due(settings, &trust) {
+                if let Err(e) = self.delete_due(settings, &mut clock) {
                     tracing::warn!(%e, "cannot look for sandboxes whose days are over");
                 }
             }
@@ -399,14 +399,18 @@ impl Manager {
 
     /// Lets the days of stopped sandboxes count, and deletes those whose days
     /// are over.
-    fn delete_due(&self, settings: &Settings, trust: &Trust) -> Result<(), Refusal> {
+    fn delete_due(&self, settings: &Settings, clock: &mut Clock) -> Result<(), Refusal> {
         let store = Store(settings);
         let state = self.state();
+        // Only now, because the stops before can take long.
+        let trust = clock.check();
         for mut record in store.list()? {
-            if record.damaged || state.running.contains_key(&record.id) {
+            let mut done = Ok(());
+            if store.is_leaving(&record.id) {
+                done = store.delete(&record.id);
+            } else if record.damaged || state.running.contains_key(&record.id) {
                 continue;
             }
-            let mut done = Ok(());
             if record.stopped_at.is_none() && trust.note {
                 record.stopped_at = Some(now());
                 done = store.write(&record);
@@ -656,7 +660,6 @@ impl State {
             },
         );
         Store(settings).write(&Record {
-            started: true,
             stopped_at: None,
             ..record.clone()
         })?;
@@ -824,8 +827,7 @@ fn memory() -> Result<Memory, Refusal> {
 /// a person.
 fn deletion(record: &Record, stopped: u64) -> Option<u64> {
     let kept = DAY * u64::from(record.span.keep_days);
-    let least = if record.started { 0 } else { UNUSED_TIME };
-    (!record.damaged).then(|| stopped + kept.max(least))
+    (!record.damaged).then(|| stopped + kept.max(LEAST_KEPT))
 }
 
 /// Removes everything a service that ended has left running.
@@ -872,4 +874,23 @@ pub fn clean_up() -> Result<(), Refusal> {
     firewall::set_docker_rules(&[])?;
     Forwarding::system().set(FORWARDING_OWNER, &[])?;
     Firewall::default().remove()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_sandbox_stays_at_least_an_hour() {
+        let record = |days: u32| -> Record {
+            serde_json::from_value(serde_json::json!({
+                "id": "aaaaaaaa", "name": "a", "cpus": 1, "memoryMib": 512, "diskGib": 5,
+                "reach": "nothing", "image": "", "hostKey": "", "owner": null,
+                "idleMinutes": 30, "keepDays": days, "createdAt": 0, "stoppedAt": 0,
+            }))
+            .unwrap()
+        };
+        assert_eq!(deletion(&record(0), 100), Some(3700));
+        assert_eq!(deletion(&record(1), 100), Some(100 + DAY));
+    }
 }
