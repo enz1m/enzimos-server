@@ -147,17 +147,17 @@
   dialog::backdrop { background: var(--enz-overlay); }
   h2 { flex: none; margin: 0; padding: var(--enz-space-10) var(--enz-space-10) calc(var(--enz-space-4) - 2px); overflow-wrap: anywhere; font-size: var(--enz-text-title3); font-weight: var(--enz-weight-semibold); }
   /* A line shows at an edge with more content behind it: the local layers scroll
-     along and cover it at the very top and bottom. */
+     along and cover it at the very top and bottom, with room for the rounding of scaled screens. */
   .body {
     min-height: 0;
     padding: 4px var(--enz-space-10);
     overflow-y: auto;
     color: var(--enz-text-muted);
     background:
-      linear-gradient(var(--enz-surface-elevated), var(--enz-surface-elevated)) top / 100% 2px local,
-      linear-gradient(var(--enz-surface-elevated), var(--enz-surface-elevated)) bottom / 100% 2px local,
-      linear-gradient(var(--enz-border), var(--enz-border)) top / 100% 1px,
-      linear-gradient(var(--enz-border), var(--enz-border)) bottom / 100% 1px;
+      linear-gradient(var(--enz-surface-elevated), var(--enz-surface-elevated)) top / 100% 4px local,
+      linear-gradient(var(--enz-surface-elevated), var(--enz-surface-elevated)) bottom / 100% 4px local,
+      linear-gradient(var(--enz-border), var(--enz-border)) left 0 top 1px / 100% 1px,
+      linear-gradient(var(--enz-border), var(--enz-border)) left 0 bottom 1px / 100% 1px;
     background-repeat: no-repeat;
   }
   .body :global(:where(p:first-child)) { margin-top: 0; }
