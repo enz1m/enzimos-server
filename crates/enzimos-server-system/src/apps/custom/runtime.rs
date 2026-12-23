@@ -257,6 +257,26 @@ fn fingerprint(v: &Value) -> String {
     }
     digest(&(&v["Image"], &v["Config"], &host))
 }
+/// Whether a container was given exactly the reviewed capabilities.
+fn capabilities_match(added: &Value, root: bool) -> bool {
+    let expected: &[&str] = if root {
+        &custom::ROOT_CAPABILITIES
+    } else {
+        &[]
+    };
+    let added: Option<Vec<_>> = match added {
+        Value::Null => Some(vec![]),
+        Value::Array(list) => list.iter().map(Value::as_str).collect(),
+        _ => None,
+    };
+    added.is_some_and(|mut added| {
+        for name in &mut added {
+            *name = name.strip_prefix("CAP_").unwrap_or(name);
+        }
+        added.sort_unstable();
+        added == expected
+    })
+}
 fn check_container(r: &Record, key: &str, v: &Value) -> Result<()> {
     let service = &r.plan.stack.services[key];
     let cfg = &v["Config"];
@@ -285,7 +305,7 @@ fn check_container(r: &Record, key: &str, v: &Value) -> Result<()> {
         && (host["CapDrop"]
             .as_array()
             .is_none_or(|a| !a.iter().any(|v| v == "ALL"))
-            || host["CapAdd"].as_array().is_some_and(|a| !a.is_empty())
+            || !capabilities_match(&host["CapAdd"], r.plan.sets_owners(key))
             || host["SecurityOpt"].as_array().is_none_or(|a| {
                 !a.iter().any(|v| {
                     matches!(
@@ -508,6 +528,7 @@ fn create(r: &mut Record) -> Result<()> {
             paths: &plan.storage.paths,
             secrets: &r.secrets,
             network: plan.parent.as_ref().map(|p| p.name.as_str()),
+            root_capabilities: plan.root_capabilities,
         },
     )?;
     let temporary = tempfile::tempdir_in("/run").map_err(|_| "Private project unavailable")?;
@@ -752,6 +773,32 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
 }
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_reviewed_root_services_have_capabilities() {
+        let root = json!([
+            "CAP_SETUID",
+            "CAP_CHOWN",
+            "CAP_FOWNER",
+            "CAP_SETGID",
+            "CAP_DAC_OVERRIDE"
+        ]);
+        let more = json!([
+            "CHOWN",
+            "DAC_OVERRIDE",
+            "FOWNER",
+            "MKNOD",
+            "SETGID",
+            "SETUID"
+        ]);
+        assert!(capabilities_match(&root, true));
+        assert!(capabilities_match(&Value::Null, false));
+        assert!(!capabilities_match(&root, false));
+        assert!(!capabilities_match(&more, true));
+        assert!(!capabilities_match(&json!([]), true));
+    }
     #[test]
     fn docker_start_preserves_approval_but_resource_changes_do_not() {
         let mut v = serde_json::json!({"HostConfig":{"OomKillDisable":false,"Memory":134217728,"Dns":null}});

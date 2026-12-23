@@ -21,7 +21,11 @@ change the last argument to /www for a persistent document root.
 - Choose a btrfs or ZFS pool and set a data limit. Every service gets its
   own assigned user unless you explicitly request root. Map every image
   volume. A managed folder belongs to a single service. An image that
-  must start as root may fail.
+  must start as root may fail without that request.
+- A service that runs as root may also change owners and switch users in
+  its container (CHOWN, DAC_OVERRIDE, FOWNER, SETGID and SETUID). It can
+  change every file in its folders, whoever owns it. An app reviewed before
+  this was added gets it with its next review.
 - An app can write inside its own container. Its user owns the folders
   there. The image's files and the top folder still belong to root, so the
   app can replace a file but not edit it in place, and can't add a folder

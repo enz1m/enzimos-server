@@ -4,12 +4,16 @@ use crate::apps::{Apps, boundary};
 use crate::storage::{self, POOL_ROOT, state::StateFiles};
 use enzimos_server_apps::custom::{Kind, Stack};
 use enzimos_server_protocol::PoolKind;
+use nix::sys::stat::Mode;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+
+/// The users that the server gives to the services of custom apps.
+const APP_USERS: std::ops::Range<u32> = 700_000..800_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Storage {
@@ -266,6 +270,10 @@ pub(super) fn prepare_folders(
             if m.kind == Kind::Data {
                 let folder = crate::safe_fs::ensure_dirs(&root, Path::new(&m.source), 0o700)
                     .map_err(|_| "Cannot create app folder")?;
+                if plan.sets_owners(key) {
+                    leave_owners(&folder)?;
+                    continue;
+                }
                 // What a privileged service left can belong to anybody.
                 let sure = plan.kept.is_empty();
                 own_contents(&folder, uid, s.privileged, sure)?;
@@ -273,6 +281,19 @@ pub(super) fn prepare_folders(
                     .map_err(|_| "Cannot set app ownership")?;
             }
         }
+    }
+    Ok(())
+}
+
+/// A service that sets the owners itself keeps them. Only the mark that the
+/// folder belongs to one of the server's app users goes, so that everything
+/// changes owner when a service without this right gets the folder back.
+fn leave_owners(folder: &OwnedFd) -> Result<()> {
+    let owner = nix::sys::stat::fstat(folder)
+        .map_err(|_| "Folder unavailable")?
+        .st_uid;
+    if APP_USERS.contains(&owner) {
+        crate::safe_fs::own(folder, 0, 0, 0o700).map_err(|_| "Cannot set app ownership")?;
     }
     Ok(())
 }
@@ -339,6 +360,14 @@ fn check_data_identity(root: (u64, u64), folder: (u64, u64)) -> Result<()> {
     Ok(())
 }
 
+/// Opens an app's data and keeps every other user of the server out. A program
+/// that runs as root in its container can leave set-user-ID files there.
+pub(super) fn close(root: &Path) -> Result<(File, (u64, u64))> {
+    let opened = boundary::directory(root).map_err(|e| e.1)?;
+    nix::sys::stat::fchmod(&opened.0, Mode::S_IRWXU).map_err(|_| "Cannot close app data")?;
+    Ok(opened)
+}
+
 pub(super) fn verify(plan: &Plan, id: &str) -> Result<Vec<File>> {
     let (data, mut pins) = resolve(&plan.id, &plan.stack)?;
     if data != plan.storage
@@ -348,7 +377,7 @@ pub(super) fn verify(plan: &Plan, id: &str) -> Result<Vec<File>> {
         return Err(refusal::STORAGE_CHANGED.into());
     }
     let root_path = Path::new(&data.root);
-    let (root_file, root_id) = boundary::directory(root_path).map_err(|e| e.1)?;
+    let (root_file, root_id) = close(root_path)?;
     let mountinfo =
         std::fs::read_to_string("/proc/self/mountinfo").map_err(|_| "Mount table unavailable")?;
     check_no_nested_mounts(root_path, &data.dataset, &mountinfo)?;
@@ -363,7 +392,8 @@ pub(super) fn verify(plan: &Plan, id: &str) -> Result<Vec<File>> {
             if m.kind == Kind::Data {
                 let (folder, folder_id) = boundary::directory(Path::new(path)).map_err(|e| e.1)?;
                 check_data_identity(root_id, folder_id)?;
-                if folder.metadata().map_err(|_| "Folder unavailable")?.uid() != plan.users[key] {
+                let owner = folder.metadata().map_err(|_| "Folder unavailable")?.uid();
+                if owner != plan.users[key] && !plan.sets_owners(key) {
                     return Err("App data ownership changed".into());
                 }
                 pins.push(folder);
@@ -422,7 +452,7 @@ pub(super) fn allocate(db: &State, id: &str, stack: &Stack) -> Result<BTreeMap<S
         {
             *old
         } else {
-            (700000.max(db.high_uid.saturating_add(1))..800000)
+            (APP_USERS.start.max(db.high_uid.saturating_add(1))..APP_USERS.end)
                 .find(|u| {
                     !used.contains(u)
                         && matches!(
@@ -831,6 +861,7 @@ mod tests {
                 secret_versions: BTreeMap::new(),
                 confirmed_reuse: confirmed,
                 kept: String::new(),
+                root_capabilities: false,
             }
         };
 

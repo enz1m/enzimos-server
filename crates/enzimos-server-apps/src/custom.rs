@@ -373,6 +373,10 @@ pub(crate) fn dollar(value: &str) -> String {
     value.replace('$', "$$")
 }
 
+/// What a service that runs as root may do in its container beyond what every
+/// service may. Many images give their folders to a user of their own with it.
+pub const ROOT_CAPABILITIES: [&str; 5] = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"];
+
 /// Inputs to the renderer are derived by the supervisor from reviewed
 /// handles and immutable image metadata. No other Compose fields survive.
 pub struct Bound<'a> {
@@ -382,6 +386,8 @@ pub struct Bound<'a> {
     pub paths: &'a BTreeMap<String, Vec<String>>,
     pub secrets: &'a BTreeMap<String, BTreeMap<String, String>>,
     pub network: Option<&'a str>,
+    /// The review said what services that run as root may do.
+    pub root_capabilities: bool,
 }
 pub fn render(stack: &Stack, b: &Bound<'_>) -> Result<Value, String> {
     stack.validate()?;
@@ -432,6 +438,9 @@ pub fn render(stack: &Stack, b: &Bound<'_>) -> Result<Value, String> {
         } else {
             service["cap_drop"] = json!(["ALL"]);
             service["security_opt"] = json!(["no-new-privileges:true"]);
+            if s.root_user && b.root_capabilities {
+                service["cap_add"] = json!(ROOT_CAPABILITIES);
+            }
         }
         if let Some(entrypoint) = &s.entrypoint {
             service["entrypoint"] = json!(entrypoint.iter().map(|a| dollar(a)).collect::<Vec<_>>());
@@ -541,6 +550,7 @@ mod tests {
                 BTreeMap::from([("PASSWORD".into(), "${EXAMPLE}".into())]),
             )]),
             network: None,
+            root_capabilities: false,
         };
         let doc = render(&plan, &b).unwrap();
         let web = &doc["services"]["web"];

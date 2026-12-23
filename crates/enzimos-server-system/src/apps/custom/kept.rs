@@ -219,6 +219,8 @@ pub(super) fn snapshot(id: &str, mut kept: Kept) -> Result<(Kept, String)> {
         db.kept.insert(id.into(), kept.clone());
         db.save(&g)?;
     }
+    // The restore point keeps the folder's rights.
+    storage::close(Path::new(&kept.storage.root))?;
     storage::snapshot(&kept.pool, &kept.storage, &name)?;
     Ok((kept, name))
 }

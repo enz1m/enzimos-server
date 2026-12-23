@@ -65,6 +65,17 @@ struct Plan {
     /// empty: the digest of a plan is the app's revision.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     kept: String,
+    /// Services that run as root get `ROOT_CAPABILITIES`. Apps reviewed before
+    /// that was offered run without them until their next review.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    root_capabilities: bool,
+}
+impl Plan {
+    /// Whether this service may give its own data folders to other users.
+    fn sets_owners(&self, key: &str) -> bool {
+        let service = &self.stack.services[key];
+        self.root_capabilities && service.root_user && !service.privileged
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Retained {
@@ -337,6 +348,10 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
         s.check_folders(key, &image)?;
         images.insert(key.clone(), image);
     }
+    let root_capabilities = stack
+        .services
+        .values()
+        .any(|s| s.root_user && !s.privileged);
     let plan = Plan {
         policy: 1,
         id,
@@ -349,6 +364,7 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
         secret_versions,
         confirmed_reuse: reuses,
         kept,
+        root_capabilities,
     };
     let ticket = nonce()?;
     let result = json!({"ticket":ticket,"revision":digest(&plan),"plan":visible(&plan),"previous":old.map(|r|visible(&r.plan))});
