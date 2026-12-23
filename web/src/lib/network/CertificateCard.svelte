@@ -1,10 +1,9 @@
 <script lang="ts">
-  // Compact Certificate & DDNS card for the Network rail, with the full ACME
-  // & Dynamic DNS configuration dialog wired to /api/v1/settings/certificate.
+  // Compact certificate and dynamic DNS card for the Network rail.
   import { t } from "../i18n";
   import { api, type DashboardCertificate } from "../api/client";
-  import { describe } from "../errors";
-  import { Badge, Button, Dialog, Icon, Select, TextField } from "../ui";
+  import { Badge, Button, Icon } from "../ui";
+  import CertificateDialog from "./CertificateDialog.svelte";
   import { certStatusSummary } from "./network";
 
   let {
@@ -19,106 +18,16 @@
     onchanged?: () => void;
   } = $props();
 
-  let disable = $state(false);
-  let saving = $state(false);
-  let error = $state("");
-  let domain = $state("");
-  let email = $state("");
-  let method = $state("cloudflare");
-  let secret = $state("");
-  let nameserver = $state("");
-  let keyName = $state("");
-  let ddnsSecret = $state("");
-  let reuse = $state(false);
-  let wildcard = $state(false);
-  let ddns = $state(false);
-  let accepted = $state(false);
-
-  const methods = $derived([
-    { value: "cloudflare", label: "Cloudflare DNS" },
-    { value: "duckdns", label: "DuckDNS" },
-    { value: "porkbun", label: "Porkbun DNS" },
-    { value: "namecheap", label: "Namecheap DNS" },
-    { value: "rfc2136", label: t("ui-certificate-dynamic-dns-rfc-2136") },
-    ...(status?.http ? [{ value: "http", label: t("ui-certificate-http-on-port-80") }] : []),
-  ]);
-  const ready = $derived(
-    accepted &&
-      domain.trim() &&
-      email.trim() &&
-      (method === "http" || secret.trim()) &&
-      (method !== "rfc2136" || (nameserver.trim() && keyName.trim())) &&
-      ((method !== "porkbun" && method !== "namecheap") || keyName.trim()) &&
-      (method !== "namecheap" || !ddns || ddnsSecret.trim()),
-  );
+  let remove = $state(false);
   const summary = $derived(certStatusSummary(status));
 
-  let wasOpen = false;
-  let hydratedOnOpen = false;
-
-  function hydrate(remove: boolean) {
-    disable = remove;
-    domain = status?.domain ?? "";
-    method = methods.find((m) => m.value === status?.method)?.value ?? "cloudflare";
-    email = secret = nameserver = keyName = ddnsSecret = error = "";
-    reuse = !!status?.domain && method !== "http";
-    wildcard = !!status?.wildcard;
-    ddns = !!status?.ddns;
-    accepted = false;
-  }
-
+  // Opened from elsewhere on the page, it sets a certificate up.
   $effect(() => {
-    if (open && !wasOpen) {
-      if (!hydratedOnOpen) hydrate(false);
-      hydratedOnOpen = false;
-    } else if (!open && wasOpen) {
-      secret = "";
-      ddnsSecret = "";
-      disable = false;
-      domain = "";
-      error = "";
-      hydratedOnOpen = false;
-    }
-    wasOpen = open;
+    if (!open) remove = false;
   });
-
-  function openConfigure(remove: boolean) {
-    hydrate(remove);
-    hydratedOnOpen = true;
+  function configure(back: boolean) {
+    remove = back;
     open = true;
-  }
-
-  async function save() {
-    saving = true;
-    error = "";
-    try {
-      await saveCert(
-        disable
-          ? null
-          : reuse
-            ? { domain, method, wildcard, ddns }
-            : {
-                domain: domain.trim().toLowerCase(),
-                email: email.trim(),
-                method,
-                secret: method === "http" ? "" : secret.trim(),
-                nameserver: method === "rfc2136" ? nameserver.trim() : "",
-                keyName: method === "rfc2136" || method === "porkbun" || method === "namecheap" ? keyName.trim() : "",
-                ddnsSecret: method === "namecheap" && ddns ? ddnsSecret.trim() : "",
-                acceptTerms: accepted,
-                wildcard: method !== "http" && wildcard,
-                ddns: method !== "http" && ddns,
-              },
-      );
-      open = false;
-      onchanged?.();
-    } catch (e) {
-      error = describe(e);
-    } finally {
-      secret = "";
-      ddnsSecret = "";
-      saving = false;
-    }
   }
 </script>
 
@@ -133,125 +42,18 @@
     <div class="ddns-ip">External IP · <span class="mono">{status.dns.address}</span></div>
   {/if}
   <div class="card-actions">
-    <Button disabled={status?.busy} onclick={() => openConfigure(false)}>
+    <Button disabled={status?.busy} onclick={() => configure(false)}>
       {status?.domain ? t("ui-certificate-change") : t("ui-certificate-set-up")}
     </Button>
     {#if status?.domain}
-      <Button variant="ghost" disabled={status.busy} onclick={() => openConfigure(true)}>
+      <Button variant="ghost" disabled={status.busy} onclick={() => configure(true)}>
         {t("ui-certificate-use-private-ca")}
       </Button>
     {/if}
   </div>
 </section>
 
-<Dialog
-  bind:open
-  title={disable ? t("ui-certificate-use-the-private-ca") : t("ui-certificate-trusted-https")}
-  dismissible={!saving}
->
-  <div class="form">
-    {#if disable}
-      <p>{t("ui-certificate-stop-renewal-and-dynamic-dns-withdraw")}</p>
-    {:else}
-      <p>{t("ui-certificate-let-s-encrypt-publishes-the-domain")}</p>
-      {#if status?.domain && status.method !== "http"}
-        <label class="check">
-          <input
-            type="checkbox"
-            bind:checked={reuse}
-            onchange={() => {
-              domain = status?.domain ?? "";
-              method = status?.method ?? "cloudflare";
-              secret = "";
-            }}
-          />
-          <span>{t("ui-certificate-use-saved-dns-credentials-for")} {status.domain}</span>
-        </label>
-      {/if}
-      {#if !reuse}
-        <TextField label={t("ui-certificate-dashboard-domain")} placeholder={t("ui-certificate-home-example-com")} bind:value={domain} />
-        <TextField label={t("ui-certificate-account-email")} type="email" placeholder={t("ui-certificate-owner-example-com")} bind:value={email} />
-        <div class="method">
-          <span>{t("ui-certificate-verify-ownership")}</span>
-          <Select label={t("ui-certificate-verification-method")} options={methods} bind:value={method} onchange={() => (secret = "")} />
-        </div>
-        {#if method === "cloudflare"}
-          <TextField
-            label={t("ui-certificate-cloudflare-api-token")}
-            type="password"
-            autocomplete="new-password"
-            bind:value={secret}
-            hint={t("ui-certificate-allow-zone-read-and-dns-edit")}
-          />
-        {:else if method === "duckdns"}
-          <TextField
-            label={t("ui-certificate-duckdns-token")}
-            type="password"
-            autocomplete="new-password"
-            bind:value={secret}
-            hint={t("ui-certificate-duckdns-hint")}
-          />
-        {:else if method === "porkbun"}
-          <TextField label={t("ui-certificate-porkbun-api-key")} bind:value={keyName} />
-          <TextField
-            label={t("ui-certificate-porkbun-secret-key")}
-            type="password"
-            autocomplete="new-password"
-            bind:value={secret}
-            hint={t("ui-certificate-porkbun-hint")}
-          />
-        {:else if method === "namecheap"}
-          <TextField label={t("ui-certificate-namecheap-api-user")} bind:value={keyName} />
-          <TextField
-            label={t("ui-certificate-namecheap-api-key")}
-            type="password"
-            autocomplete="new-password"
-            bind:value={secret}
-            hint={t("ui-certificate-namecheap-hint")}
-          />
-          {#if ddns}
-            <TextField
-              label={t("ui-certificate-namecheap-ddns-password")}
-              type="password"
-              autocomplete="new-password"
-              bind:value={ddnsSecret}
-            />
-          {/if}
-        {:else if method === "rfc2136"}
-          <TextField label={t("ui-certificate-dns-update-server")} placeholder={t("ui-certificate-ns-example-com-53")} bind:value={nameserver} />
-          <TextField label={t("ui-certificate-tsig-key-name")} placeholder={t("ui-certificate-acme-example-com")} bind:value={keyName} />
-          <TextField
-            label={t("ui-certificate-tsig-secret")}
-            type="password"
-            autocomplete="new-password"
-            bind:value={secret}
-            hint={t("ui-certificate-allow-the-challenge-txt-record-and")}
-          />
-        {:else}
-          <p>{t("ui-certificate-public-dns-must-point-to-this")}</p>
-        {/if}
-      {/if}
-      {#if method !== "http"}
-        <label class="check"><input type="checkbox" bind:checked={wildcard} /> <span>{t("ui-certificate-include-a-wildcard-for-app-subdomains")}</span></label>
-        <label class="check"><input type="checkbox" bind:checked={ddns} /> <span>{t("ui-certificate-update-this-domain-s-ipv4-address")}</span></label>
-        {#if ddns}<p class="hint">{t("ui-certificate-checks-ipify-every-five-minutes-and")}</p>{/if}
-      {/if}
-      {#if !reuse}
-        <label class="check">
-          <input type="checkbox" bind:checked={accepted} />
-          <span>{t("ui-certificate-i-accept-the")} <a href="https://letsencrypt.org/repository/" target="_blank" rel="noreferrer">{t("ui-certificate-let-s-encrypt-subscriber-agreement")}</a>.</span>
-        </label>
-      {/if}
-    {/if}
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
-  </div>
-  {#snippet actions()}
-    <Button disabled={saving} onclick={() => (open = false)}>{t("ui-certificate-cancel")}</Button>
-    <Button variant={disable ? "destructive" : "primary"} disabled={saving || (!disable && !reuse && !ready)} onclick={save}>
-      {disable ? t("ui-certificate-use-private-ca") : reuse ? t("ui-certificate-save-dns-options") : t("ui-certificate-request-certificate")}
-    </Button>
-  {/snippet}
-</Dialog>
+<CertificateDialog bind:open {remove} {status} {saveCert} onsaved={onchanged} />
 
 <style>
   .rail-card {
@@ -299,29 +101,4 @@
     flex-wrap: wrap;
     margin-top: var(--enz-space-2);
   }
-  .form {
-    display: flex;
-    flex-direction: column;
-    gap: var(--enz-space-5);
-  }
-  .method {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--enz-space-4);
-    flex-wrap: wrap;
-  }
-  .check {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--enz-space-3);
-    font-size: var(--enz-text-body);
-    color: var(--enz-text);
-    cursor: pointer;
-  }
-  .check input { margin-top: 3px; }
-  p { color: var(--enz-text-muted); margin: 0; font-size: var(--enz-text-body); }
-  .hint { font-size: var(--enz-text-label); }
-  .error { color: var(--enz-error); }
-  a { color: inherit; }
 </style>

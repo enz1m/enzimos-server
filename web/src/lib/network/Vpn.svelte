@@ -197,6 +197,7 @@
 </div>
 
 <ChangeDialog
+  icon="shield"
   bind:open={settingsOpen}
   title={t("vpn-settings-title")}
   confirm={t("vpn-settings-save")}
@@ -228,15 +229,13 @@
   ondone={refresh}
 />
 
-<Dialog bind:open={addOpen} title={added ? t("vpn-added-title", { name: added.peer.name }) : t("vpn-add")} wide={!!added} dismissible={!added}>
+<Dialog bind:open={addOpen} icon="smartphone" title={added ? t("vpn-added-title", { name: added.peer.name }) : t("vpn-add").replace("…", "")} dismissible={!added}>
   {#if added}
     <div class="added">
       <div class="qr" aria-label={t("vpn-qr")}>{@html added.qrSvg}</div>
-      <div class="steps">
-        <p>{t("vpn-added-scan")}</p>
-        <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("vpn-added-once")}</span></p>
-        <Button icon="download" onclick={saveConfig}>{t("vpn-added-download")}</Button>
-      </div>
+      <p>{t("vpn-added-scan")}</p>
+      <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("vpn-added-once")}</span></p>
+      <Button icon="download" onclick={saveConfig}>{t("vpn-added-download")}</Button>
     </div>
   {:else}
     <form onsubmit={(e) => { e.preventDefault(); add(); }}>
@@ -323,20 +322,18 @@
     color: var(--enz-text-muted);
   }
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
-  .line span { display: flex; flex-direction: column; gap: var(--enz-space-1); }
+  .line span { text-align: start; display: flex; flex-direction: column; gap: var(--enz-space-1); }
   .line small, .hint { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); }
   form { display: flex; flex-direction: column; gap: var(--enz-space-5); }
-  .added { display: grid; grid-template-columns: 240px 1fr; gap: var(--enz-space-8); align-items: center; }
+  .added { display: flex; flex-direction: column; align-items: center; gap: var(--enz-space-5); }
   .qr { width: 240px; height: 240px; padding: 8px; box-sizing: border-box; border-radius: var(--enz-shape-row); overflow: hidden; background: #fff; }
   .qr :global(svg) { display: block; width: 100%; height: 100%; }
-  .steps { display: flex; flex-direction: column; align-items: flex-start; gap: var(--enz-space-4); }
-  .steps p { margin: 0; }
+  .added p { margin: 0; }
   .note { display: flex; gap: var(--enz-space-3); align-items: flex-start; color: var(--enz-text); }
   .note :global(.icon) { flex: none; margin-top: 2px; color: var(--enz-tone-warning-fg); }
   .error { margin: 0; color: var(--enz-error); }
   @media (max-width: 720px) {
     .vpn-row { padding: var(--enz-space-6) var(--enz-space-7); }
     .peers-panel { padding: var(--enz-space-5) var(--enz-space-7); }
-    .added { grid-template-columns: 1fr; }
   }
 </style>

@@ -180,6 +180,7 @@
     gap: var(--enz-space-5);
   }
   .embedded {
+    text-align: start;
     display: flex;
     flex-direction: column;
     gap: var(--enz-space-5);

@@ -42,7 +42,7 @@
   import TrafficCard from "../lib/network/TrafficCard.svelte";
   import Vpn from "../lib/network/Vpn.svelte";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
-  import { Badge, Button, Dialog, Icon, Row, Section, Select, SelectField, Switch, TextField, showToast } from "../lib/ui";
+  import { Badge, Button, Dialog, Icon, Row, Section, Segmented, SelectField, Switch, TextField, showToast } from "../lib/ui";
   import { pollVisible } from "../lib/poll";
 
   let {
@@ -373,27 +373,6 @@
     railApplyOpen = true;
   }
 
-  // Legacy/preview address modal (preserved for demo preview="address").
-  let addressOpen = $state(false);
-  let editing = $state<NetInterface | null>(null);
-  let ip = $state<IpForm>(fromProfile(null));
-  let mtu = $state("");
-  function editAddress(i: NetInterface) {
-    editing = i;
-    ip = fromProfile(i.profile, i.addresses);
-    mtu = i.mtu && i.mtu !== 1500 ? String(i.mtu) : "";
-    addressOpen = true;
-  }
-  const canMtu = $derived(editing?.kind === "ethernet" || editing?.kind === "bond");
-  function addressRequest() {
-    if (!editing) return null;
-    if (ip.v4 === "manual" && !ip.address.includes("/")) return null;
-    if (missingPrimaryGateway(editing, ip)) return null;
-    const params: Record<string, unknown> = { change: "address", interface: editing.name, ...toRequest(ip) };
-    if (canMtu) params.mtu = String(mtu ?? "").trim() ? Number(mtu) : 0;
-    return { operation: "network-change", params };
-  }
-
   // Bond creation.
   let bondOpen = $state(false);
   let bondMode = $state("active-backup");
@@ -636,11 +615,12 @@
     a.click();
     URL.revokeObjectURL(a.href);
   }
+  let addressShown = false;
   const port = location.port && location.port !== "443" ? `:${location.port}` : "";
 
   $effect(() => {
     if (!net) return;
-    if (preview === "address" && !addressOpen && !editing) editAddress(shown.find((i) => i.primary) ?? shown[0]);
+    if (preview === "address" && !mobileEditOpen && !addressShown) ((addressShown = true), (mobileEditOpen = true));
     if (preview === "bond" && !bondOpen && !bondMembers.length) startBond();
     if (preview === "share" && !shareOpen && !shareShown) ((shareShown = true), (shareOpen = true));
   });
@@ -1128,7 +1108,7 @@
 </div>
 
 <!-- Mobile Safe-Edit Sheet Dialog -->
-<Dialog bind:open={mobileEditOpen} title={`Edit IP & DNS · ${selectedNic || ""}`}>
+<Dialog bind:open={mobileEditOpen} icon="network" title={t("net-address-title", { name: selectedNic })}>
   <SafeEditCard
     interfaces={editables}
     bind:selected={selectedNic}
@@ -1143,6 +1123,7 @@
 
 <!-- Safe-edit rail immediate plan/review dialog -->
 <ChangeDialog
+  icon="network"
   bind:open={railApplyOpen}
   title={t("net-address-title", { name: selectedNic })}
   reviewTitle={t("net-review-title")}
@@ -1152,29 +1133,12 @@
   ondone={refresh}
 />
 
-<!-- Legacy address modal (kept for demo preview="address") -->
 <ChangeDialog
-  bind:open={addressOpen}
-  title={t("net-address-title", { name: editing?.name ?? "" })}
-  reviewTitle={t("net-review-title")}
-  confirm={t("net-apply")}
-  done={t("net-applied")}
-  request={addressRequest}
-  ondone={refresh}
->
-  {#snippet form()}
-    <IpFields bind:value={ip} live={editing} primary={Boolean(editing?.primary)} />
-    {#if canMtu}
-      <details class="advanced" open={!!mtu}>
-        <summary>{t("net-advanced")}</summary>
-        <TextField label={t("net-mtu")} type="number" bind:value={mtu} placeholder="1500" hint={t("net-mtu-hint")} />
-      </details>
-    {/if}
-    <p class="note">{t("net-revert-note")}</p>
-  {/snippet}
-</ChangeDialog>
-
-<ChangeDialog
+  icon="network"
+  facts={[
+    { label: t("net-bond-mode"), value: t(`net-bond-${bondMode === "802.3ad" ? "lacp" : bondMode}`) },
+    { label: t("net-bond-members"), value: bondMembers.join(", ") || "–" },
+  ]}
   bind:open={bondOpen}
   title={t("net-bond-title", { name: bondName })}
   reviewTitle={t("net-review-title")}
@@ -1187,18 +1151,15 @@
   ondone={refresh}
 >
   {#snippet form()}
-    <div class="line">
-      <span>{t("net-bond-mode")}</span>
-      <Select
-        label={t("net-bond-mode")}
-        bind:value={bondMode}
-        options={["active-backup", "802.3ad", "balance-alb"].map((m) => ({
-          value: m,
-          label: t(`net-bond-${m === "802.3ad" ? "lacp" : m}`),
-        }))}
-      />
-    </div>
-    <p class="hint">{t(`net-bond-${bondMode === "802.3ad" ? "lacp" : bondMode}-hint`)}</p>
+    <SelectField
+      label={t("net-bond-mode")}
+      hint={t(`net-bond-${bondMode === "802.3ad" ? "lacp" : bondMode}-hint`)}
+      bind:value={bondMode}
+      options={["active-backup", "802.3ad", "balance-alb"].map((m) => ({
+        value: m,
+        label: t(`net-bond-${m === "802.3ad" ? "lacp" : m}`),
+      }))}
+    />
     <fieldset>
       <legend>{t("net-bond-members")}</legend>
       {#each freeWired as i (i.name)}
@@ -1213,6 +1174,11 @@
 </ChangeDialog>
 
 <ChangeDialog
+  icon="network"
+  facts={[
+    { label: t("net-vlan-parent"), value: vlanParent || "–" },
+    { label: t("net-vlan-id"), value: String(vlanId ?? "").trim() || "–" },
+  ]}
   bind:open={vlanOpen}
   title={t("net-vlan-title")}
   reviewTitle={t("net-review-title")}
@@ -1227,10 +1193,7 @@
 >
   {#snippet form()}
     <div class="pair">
-      <div class="line">
-        <span>{t("net-vlan-parent")}</span>
-        <Select label={t("net-vlan-parent")} bind:value={vlanParent} options={vlanParents.map((i) => ({ value: i.name, label: i.name }))} />
-      </div>
+      <SelectField label={t("net-vlan-parent")} bind:value={vlanParent} options={vlanParents.map((i) => ({ value: i.name, label: i.name }))} />
       <TextField label={t("net-vlan-id")} type="number" bind:value={vlanId} placeholder="20" hint={t("net-vlan-id-hint")} />
     </div>
     <IpFields bind:value={vlanIp} />
@@ -1238,6 +1201,7 @@
 </ChangeDialog>
 
 <ChangeDialog
+  icon="network"
   bind:open={shareOpen}
   title={t("net-share-title-dialog")}
   reviewTitle={t("net-review-title")}
@@ -1258,6 +1222,7 @@
 </ChangeDialog>
 
 <ChangeDialog
+  icon="network"
   bind:open={removeOpen}
   title={removing?.name === "enzimos-lan" ? t("net-share-stop-title") : t("net-remove-title", { name: removing?.name ?? "" })}
   reviewTitle={t("net-review-title")}
@@ -1299,36 +1264,18 @@
         : t("ui-app-access-stop-this-node-and-remove-all")}
     </p>
     {#if tailscaleEnable}
-      <div class="field-block">
-        <span class="field-caption">Control server</span>
-        <div class="control-mode" role="radiogroup" aria-label="Control server">
-          <button
-            type="button"
-            role="radio"
-            aria-checked={controlMode === "default"}
-            class:active={controlMode === "default"}
-            onclick={() => (controlMode = "default")}
-          >
-            Tailscale
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={controlMode === "custom"}
-            class:active={controlMode === "custom"}
-            onclick={() => (controlMode = "custom")}
-          >
-            Headscale (custom)
-          </button>
-        </div>
-      </div>
+      <Segmented
+        label={t("net-control-server")}
+        bind:value={controlMode}
+        options={[{ value: "default", label: "Tailscale" }, { value: "custom", label: t("net-control-own") }]}
+      />
       {#if controlMode === "custom"}
         <TextField
-          label="Headscale control URL"
+          label={t("net-control-address")}
           placeholder="https://control.example.com:8443"
           bind:value={customControlUrl}
           autocomplete="off"
-          hint="HTTPS origin only (no path, query, or credentials)."
+          hint={t("net-control-hint")}
         />
       {/if}
     {/if}
@@ -1346,58 +1293,59 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={wifiOpen} title="Connect to Wi-Fi" dismissible={!hardwareBusy && !wifiScanning}>
+<Dialog bind:open={wifiOpen} icon="network" title={t("net-wifi-title")} dismissible={!hardwareBusy && !wifiScanning}>
   <form onsubmit={(e) => { e.preventDefault(); void connectWifi(); }}>
     {#if wifiAdapters.length > 1}
       <SelectField
-        label="Adapter"
+        label={t("settings-wifi-adapter")}
         bind:value={wifiDevice}
         options={wifiAdapters.map((a) => ({ value: a.device, label: a.device }))}
       />
     {/if}
     <div class="scan-row">
-      <span class="field-caption">Nearby networks</span>
+      <span class="field-caption">{t("net-wifi-nearby")}</span>
       <Button icon="refresh-cw" disabled={wifiScanning || hardwareBusy} onclick={scanWifi}>
-        {wifiScanning ? "Scanning…" : "Scan networks"}
+        {wifiScanning ? t("net-wifi-scanning") : t("net-wifi-scan")}
       </Button>
     </div>
     {#if wifiNetworks.length > 0}
-      <div class="wifi-list" role="listbox" aria-label="Nearby Wi-Fi networks">
+      <div class="wifi-list" role="group" aria-label={t("net-wifi-nearby")}>
         {#each wifiNetworks as netItem (netItem.ssid)}
           <button
             type="button"
             class="wifi-item"
             class:selected={wifiSsid === netItem.ssid}
+            aria-pressed={wifiSsid === netItem.ssid}
             onclick={() => (wifiSsid = netItem.ssid)}
           >
             <span class="wifi-ssid">
               <strong>{netItem.ssid}</strong>
-              {#if netItem.connected}<Badge tone="success">Connected</Badge>{/if}
+              {#if netItem.connected}<Badge tone="success">{t("net-wifi-connected")}</Badge>{/if}
             </span>
-            <span class="wifi-meta">{netItem.signal}% · {netItem.security || "Open"}</span>
+            <span class="wifi-meta">{netItem.signal}% · {netItem.security || t("net-wifi-open")}</span>
           </button>
         {/each}
       </div>
     {/if}
-    <TextField label="Network name (SSID)" bind:value={wifiSsid} autocomplete="off" />
-    <TextField label="Wi-Fi password" type="password" autocomplete="new-password" bind:value={wifiPassword} />
-    <p class="hint">Switching networks can disconnect the dashboard. Use a WPA personal network.</p>
+    <TextField label={t("settings-wifi-ssid")} bind:value={wifiSsid} autocomplete="off" />
+    <TextField label={t("settings-wifi-password")} type="password" autocomplete="new-password" bind:value={wifiPassword} />
+    <p class="hint">{t("net-wifi-note")}</p>
     {#if wifiError}<p class="error" role="alert">{wifiError}</p>{/if}
   </form>
   {#snippet actions()}
     <Button disabled={hardwareBusy || wifiScanning} onclick={() => (wifiOpen = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={hardwareBusy || !wifiSsid.trim() || wifiPassword.length < 8} onclick={connectWifi}>Connect</Button>
+    <Button variant="primary" disabled={hardwareBusy || !wifiSsid.trim() || wifiPassword.length < 8} onclick={connectWifi}>{t("settings-wifi-connect")}</Button>
   {/snippet}
 </Dialog>
 
 <Dialog bind:open={wolSendOpen} icon="power" title={t("net-wake-another-machine")} dismissible={!hardwareBusy}>
   <form onsubmit={(e) => { e.preventDefault(); void sendWolPacket(); }}>
-    <TextField label="MAC address" placeholder="00:11:22:33:44:55" bind:value={wolMac} autocomplete="off" />
+    <TextField label={t("net-mac")} placeholder="00:11:22:33:44:55" bind:value={wolMac} autocomplete="off" />
     {#if wolError}<p class="error" role="alert">{wolError}</p>{/if}
   </form>
   {#snippet actions()}
     <Button disabled={hardwareBusy} onclick={() => (wolSendOpen = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={hardwareBusy || !/^([\da-f]{2}:){5}[\da-f]{2}$/i.test(wolMac.trim())} onclick={sendWolPacket}>Send wake packet</Button>
+    <Button variant="primary" disabled={hardwareBusy || !/^([\da-f]{2}:){5}[\da-f]{2}$/i.test(wolMac.trim())} onclick={sendWolPacket}>{t("settings-wol-send-button")}</Button>
   {/snippet}
 </Dialog>
 
@@ -1811,36 +1759,10 @@
     flex-direction: column;
     gap: var(--enz-space-4);
   }
-  .field-block { gap: var(--enz-space-2); }
   .field-caption {
     font-size: var(--enz-text-label);
     font-weight: var(--enz-weight-medium);
     color: var(--enz-text-muted);
-  }
-  .control-mode {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    padding: 2px;
-    border-radius: var(--enz-shape-button-group);
-    background: var(--enz-surface-alt);
-    border: 1px solid var(--enz-border);
-  }
-  .control-mode button {
-    border: 0;
-    background: transparent;
-    color: var(--enz-text-muted);
-    font: inherit;
-    font-size: var(--enz-text-footnote);
-    font-weight: var(--enz-weight-medium);
-    height: 26px;
-    border-radius: var(--enz-shape-button);
-    cursor: pointer;
-  }
-  .control-mode button.active {
-    background: var(--enz-surface);
-    color: var(--enz-text);
-    font-weight: var(--enz-weight-semibold);
-    box-shadow: var(--enz-elevation-1);
   }
   .scan-row {
     display: flex;
@@ -1890,7 +1812,7 @@
   /* Dialog helpers */
   .mono { font-family: var(--enz-font-mono); font-size: var(--enz-text-monospace); }
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
-  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--enz-space-5); align-items: end; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--enz-space-5); align-items: start; }
   .hint, .note { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); }
   .dialog-copy { margin: 0; color: var(--enz-text-muted); }
   .error { margin: 0; color: var(--enz-error); }
@@ -1900,7 +1822,6 @@
   .check input { margin-top: 3px; }
   .member { display: flex; flex-direction: column; gap: var(--enz-space-1); }
   .line :global(.select) { flex: none; }
-  .advanced summary { cursor: pointer; color: var(--enz-text-muted); font-size: var(--enz-text-label); margin-bottom: var(--enz-space-4); }
   .muted { color: var(--enz-text-muted); font-size: var(--enz-text-label); }
   form, .renamed { display: flex; flex-direction: column; gap: var(--enz-space-5); }
   .renamed p { margin: 0; }
