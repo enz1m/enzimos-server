@@ -6908,6 +6908,11 @@ fn guidance(v: &Value) -> Value {
             "Keep both SSDs connected and unlock encrypted members.",
             "Verify the recorded cache and finish the replacement. The old disk remains in the pool.",
         ),
+        "adjudicate" if !absent.is_empty() => (
+            "A disk went missing during a disk change.",
+            reconnect.as_str(),
+            "If it can't come back, you can continue without it. The pool then leaves that disk out.",
+        ),
         "adjudicate" => (
             "Member identities need review.",
             "Take the pool offline and deactivate excluded disks.",
@@ -7189,7 +7194,7 @@ impl Query for Status {
                     if action == "adjudicate" {
                         value["decision"] = decision_inventory(&s, &id)?;
                     }
-                    if action == "inspect"
+                    if matches!(action, "inspect" | "adjudicate")
                         && !j.moving().is_empty()
                         && let Some(head) = &h.head
                     {
