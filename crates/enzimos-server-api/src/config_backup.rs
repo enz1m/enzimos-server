@@ -155,7 +155,7 @@ fn export_api(
         }));
     }
     let settings: Vec<Value> = conn
-        .prepare("SELECT key, value FROM settings WHERE key NOT LIKE 'locale:%' AND key NOT IN ('update-install-at', 'last-config-backup') ORDER BY key")?
+        .prepare("SELECT key, value FROM settings WHERE key NOT LIKE 'locale:%' AND key NOT IN ('update-install-at', 'last-config-backup', 'agents-enabled') ORDER BY key")?
         .query_map([], |r| {
             Ok(json!({ "key": r.get::<_, String>(0)?, "value": r.get::<_, String>(1)? }))
         })?
@@ -508,7 +508,7 @@ fn import_api(
     }
     for s in api["settings"].as_array().into_iter().flatten() {
         if let (Some(k), Some(v)) = (s["key"].as_str(), s["value"].as_str()) {
-            if k.starts_with("locale:") || matches!(k, "update-install-at" | "last-config-backup") {
+            if k.starts_with("locale:") || matches!(k, "update-install-at" | "last-config-backup" | "agents-enabled") {
                 continue;
             }
             tx.execute(

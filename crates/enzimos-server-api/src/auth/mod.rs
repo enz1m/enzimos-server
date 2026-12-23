@@ -242,6 +242,22 @@ impl FromRequestParts<AppState> for Admin {
     }
 }
 
+/// An administrator who signed in here with the server password: not through
+/// single sign-on and not with an API key.
+pub struct LocalAdmin(pub SignedIn);
+
+impl FromRequestParts<AppState> for LocalAdmin {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self> {
+        let Admin(signed_in) = Admin::from_request_parts(parts, state).await?;
+        if !signed_in.local {
+            return Err(Error::password_unavailable());
+        }
+        Ok(LocalAdmin(signed_in))
+    }
+}
+
 /// Refuses cross-site requests: a browser always sends `Sec-Fetch-Site`, and
 /// sends `Origin` on cross-origin and on non-GET requests. Non-browser clients
 /// that send neither are allowed; they cannot carry a victim's cookie.
@@ -763,8 +779,12 @@ async fn change_password(
     let deleted = state
         .store
         .run(move |conn| {
-            store::set_password(conn, id, &hash)?;
-            store::delete_other_sessions(conn, id, &keep)
+            let tx = conn.transaction()?;
+            store::set_password(&tx, id, &hash)?;
+            crate::agents::end_access(&tx, id)?;
+            let deleted = store::delete_other_sessions(&tx, id, &keep)?;
+            tx.commit()?;
+            Ok(deleted)
         })
         .await?;
     end_sessions(&state, &deleted).await;

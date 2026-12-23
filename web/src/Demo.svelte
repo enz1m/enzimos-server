@@ -16,6 +16,7 @@
   import Workspace from "./pages/Workspace.svelte";
   import { demoFiles } from "./demo-files";
   import { agents as demoAgents } from "./demo-alerts";
+  import { aiAgents as demoAiAgents } from "./demo-agents";
   import { screenshotUrl } from "./lib/api/client";
   import { navigation } from "./lib/storage/navigation";
   import PlanReview from "./lib/storage/PlanReview.svelte";
@@ -380,6 +381,14 @@
   {:catch}
     <LoadError />
   {/await}
+{:else if screen === "connect-agent"}
+  {#await pages["connect-agent"]()}
+    <p role="status">{t("loading")}</p>
+  {:then { default: ConnectAgent }}
+    <ConnectAgent server="tower" account="anna" query="" load={async () => ({ name: "Codex", decline: "", levels: demoAiAgents.levels, sandboxes: false })} />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else if screen === "code"}
   {#await pages.login()}
     <p role="status">{t("loading")}</p>
@@ -508,10 +517,14 @@
             cancelOnce: async () => {},
           }}
           notifications={{ load: async () => demoAgents, preview: initial === "settings-agent" }}
+          agentsSection={{
+            load: async () => ({ ...demoAiAgents, ...(initial === "settings-agents-off" || initial === "settings-agents-turn-on" ? { enabled: false } : {}) }),
+            preview: initial === "settings-agents-turn-on" ? "turn-on" : initial === "settings-agents-change" ? "change" : undefined,
+          }}
           powerSection={{ loadPower: async () => demoPower, preview: initial === "settings-ups", drives: initial === "settings-power" }}
           configBackup={{ preview: initial === "settings-backup" }}
           onnavigate={(next) => (page = next)}
-          initialTab={initial === "settings-reset" ? "backup" : initial === "settings-security" || initial === "settings-boot-off" ? "security" : initial === "settings-power" ? "power" : initial === "settings-alerts" || initial === "settings-add-agent" ? "alerts" : undefined}
+          initialTab={initial === "settings-reset" ? "backup" : initial === "settings-security" || initial === "settings-boot-off" ? "security" : initial === "settings-power" ? "power" : initial.startsWith("settings-agents") ? "agents" : initial === "settings-alerts" || initial === "settings-add-agent" ? "alerts" : undefined}
           initialSearch={initial === "settings-search" ? "reset" : ""}
           initialArmReset={initial === "settings-reset"}
           initialResetPreview={initial === "settings-reset" ? {

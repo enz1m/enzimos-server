@@ -565,11 +565,27 @@ export type Sensor = {
   level: "ok" | "warning" | "critical";
 };
 
+import type { AgentAllow } from "./generated/AgentAllow";
+import type { AgentAllowed } from "./generated/AgentAllowed";
+import type { AgentAsker } from "./generated/AgentAsker";
+import type { AgentChange } from "./generated/AgentChange";
+import type { AgentOverview } from "./generated/AgentOverview";
+import type { TlsInfo } from "./generated/TlsInfo";
 import type { AiBenchmarkRequest } from "./generated/AiBenchmarkRequest";
 import type { AiBenchmarkResult } from "./generated/AiBenchmarkResult";
 import type { AiLanKeyCreated } from "./generated/AiLanKeyCreated";
 import type { AiOverview } from "./generated/AiOverview";
 import type { AiSettingsUpdate } from "./generated/AiSettingsUpdate";
+
+export const agentsApi = {
+  overview: () => request<AgentOverview>("GET", "/agents"),
+  setEnabled: (enabled: boolean, password?: string) => request<void>("PUT", "/agents/enabled", { enabled, password }),
+  ask: (query: string) => request<AgentAsker>("POST", "/agents/ask", { query }),
+  connect: (body: AgentAllow) => request<AgentAllowed>("POST", "/agents/connect", body),
+  change: (id: string, body: AgentChange) => request<void>("PUT", `/agents/connections/${encodeURIComponent(id)}`, body),
+  certificate: () => request<TlsInfo>("GET", "/tls"),
+  disconnect: (id: string) => request<void>("DELETE", `/agents/connections/${encodeURIComponent(id)}`),
+};
 
 export const aiApi = {
   overview: () => request<AiOverview>("GET", "/ai/overview"),

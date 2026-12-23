@@ -1,6 +1,7 @@
 //! The enzimOS Server API: routes, the static web UI and their shared state.
 
 pub mod accounts;
+mod agents;
 pub mod ai;
 pub mod ai_hardware;
 pub mod alerts;
@@ -463,6 +464,7 @@ pub fn router(state: AppState) -> Router {
         .merge(dashboard::routes())
         .merge(storage::routes())
         .merge(accounts::routes())
+        .merge(agents::routes())
         .merge(automation::routes())
         .merge(settings::routes())
         .merge(cloud::routes())
@@ -488,7 +490,10 @@ pub fn router(state: AppState) -> Router {
         ));
     let ui_dir = state.ui_dir.clone();
     let proxy_state = state.clone();
-    let mut app = Router::new().nest(API_PREFIX, api).with_state(state);
+    let mut app = Router::new()
+        .nest(API_PREFIX, api)
+        .merge(agents::protocol_routes(&state))
+        .with_state(state);
     if let Some(dir) = ui_dir {
         // Real files are served directly; only page addresses fall back to the
         // app shell so missing API or asset paths return 404.

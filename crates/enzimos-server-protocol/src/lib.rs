@@ -324,6 +324,7 @@ pub struct Notification {
 }
 }
 
+mod agents;
 mod ai;
 mod alerts;
 mod apps;
@@ -333,6 +334,7 @@ mod peers;
 mod smart_pools;
 mod storage;
 mod updates;
+pub use agents::*;
 pub use ai::*;
 pub use alerts::*;
 mod vms;

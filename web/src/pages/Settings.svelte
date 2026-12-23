@@ -24,6 +24,7 @@
   import { binaryBytes, relativeTime } from "../lib/format";
   import { availableLocales, canonicalLocale, currentLocale, setLocale, t } from "../lib/i18n";
   import Access from "../lib/settings/Access.svelte";
+  import Agents from "../lib/settings/Agents.svelte";
   import AutomationAccess from "../lib/settings/AutomationAccess.svelte";
   import BootSecurity from "../lib/settings/BootSecurity.svelte";
   import Certificate from "../lib/settings/Certificate.svelte";
@@ -88,6 +89,7 @@
     notifications = {},
     diskChecks = {},
     powerSection = {},
+    agentsSection = {},
     configBackup = {},
     onnavigate,
     initialTab,
@@ -124,6 +126,7 @@
     notifications?: { load?: () => Promise<NotificationAgent[]>; preview?: boolean };
     diskChecks?: { load?: () => Promise<SmartSettings> };
     powerSection?: Record<string, unknown>;
+    agentsSection?: Record<string, unknown>;
     configBackup?: Record<string, unknown>;
     onnavigate?: (page: string) => void;
     initialTab?: SettingsTab;
@@ -1130,6 +1133,10 @@
                 <AutomationAccess />
               </div>
             {/if}
+          </div>
+        {:else if activeTab === "agents"}
+          <div id="setting-agents" class:highlight={highlightedAnchor === "setting-agents"}>
+            <Agents {...agentsSection} />
           </div>
         {:else if activeTab === "power"}
           <div id="setting-power" class:highlight={highlightedAnchor === "setting-power"}>

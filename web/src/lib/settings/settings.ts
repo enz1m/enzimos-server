@@ -4,12 +4,13 @@ import type { Pool } from "../api/generated/Pool";
 import type { UpdateStatus } from "../api/generated/UpdateStatus";
 import type { UpsOverview } from "../api/client";
 
-export type SettingsTab = "system" | "alerts" | "security" | "power" | "backup";
+export type SettingsTab = "system" | "alerts" | "security" | "agents" | "power" | "backup";
 
 export const SETTINGS_TABS: readonly { id: SettingsTab; icon: string; labelKey: string }[] = [
   { id: "system", icon: "download", labelKey: "settings-tab-system" },
   { id: "alerts", icon: "bell", labelKey: "settings-tab-alerts" },
   { id: "security", icon: "shield-check", labelKey: "settings-tab-security" },
+  { id: "agents", icon: "sparkles", labelKey: "settings-tab-agents" },
   { id: "power", icon: "zap", labelKey: "settings-tab-power" },
   { id: "backup", icon: "archive", labelKey: "settings-tab-backup" },
 ] as const;
@@ -27,7 +28,7 @@ export interface SettingSearchEntry {
 }
 
 /**
- * Index of every navigable setting across all five Settings tabs.
+ * Index of every navigable setting across all Settings tabs.
  * Used by instant search (`/`) to filter and jump straight to any setting.
  */
 export const SETTINGS_SEARCH_INDEX: readonly SettingSearchEntry[] = [
@@ -42,6 +43,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingSearchEntry[] = [
   { id: "ssh", tab: "security", anchor: "setting-access", titleKey: "settings-ssh-access", keywords: ["ssh", "keys", "terminal", "shell", "remote"] },
   { id: "certificate", tab: "security", anchor: "setting-access", titleKey: "settings-certificate", keywords: ["tls", "https", "ssl", "certificate", "acme", "domain"] },
   { id: "api-keys", tab: "security", anchor: "setting-access", titleKey: "settings-api-oidc", keywords: ["api", "token", "oidc", "sso", "oauth", "automation"], expand: "access" },
+  { id: "agents", tab: "agents", anchor: "setting-agents", titleKey: "agents-use", keywords: ["ai", "agent", "mcp", "codex", "claude", "assistant", "connect"] },
   { id: "power-policy", tab: "power", anchor: "setting-power", titleKey: "power-title", keywords: ["power", "button", "spin down", "spindown", "sleep", "idle", "disks", "governor", "cpu", "wol", "wake", "lan", "wifi"] },
   { id: "smart-scrub", tab: "power", anchor: "setting-smart", titleKey: "disk-checks-title", keywords: ["smart", "scrub", "temperature", "hdd", "ssd", "self-test", "health", "check"] },
   { id: "sensors", tab: "power", anchor: "setting-smart", titleKey: "sensors-title", keywords: ["sensors", "fan", "temperature", "thermal", "hardware"], expand: "sensors" },
@@ -58,6 +60,7 @@ export function parseSettingsTab(value: string | null | undefined): SettingsTab 
   if (clean === "system" || clean === "general" || clean === "updates") return "system";
   if (clean === "alerts" || clean === "notifications" || clean === "ups") return "alerts";
   if (clean === "security" || clean === "access" || clean === "tpm") return "security";
+  if (clean === "agents" || clean === "mcp") return "agents";
   if (clean === "power" || clean === "disks" || clean === "smart") return "power";
   if (clean === "backup" || clean === "maintenance" || clean === "reset") return "backup";
   return null;

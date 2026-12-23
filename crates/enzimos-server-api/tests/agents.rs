@@ -1,0 +1,374 @@
+//! AI agents: connecting one, what its tokens are worth and when they end.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Request, StatusCode, header};
+use data_encoding::BASE64URL_NOPAD;
+use enzimos_server_api::system::FixedSystem;
+use enzimos_server_api::{AppState, router};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tower::ServiceExt;
+
+const PASSWORD: &str = "correct horse battery";
+const HOST: &str = "https://localhost";
+const REDIRECT: &str = "http://127.0.0.1:43123/callback";
+const VERIFIER: &str = "0123456789012345678901234567890123456789abc";
+
+struct Reply {
+    status: StatusCode,
+    cookie: String,
+    body: Value,
+}
+
+async fn call(state: &AppState, from: &str, request: Request<Body>) -> Reply {
+    let mut request = request;
+    let from: SocketAddr = from.parse().unwrap();
+    request.extensions_mut().insert(ConnectInfo(from));
+    let response = router(state.clone()).oneshot(request).await.unwrap();
+    let cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .map(|c| c.to_str().unwrap().split(';').next().unwrap().to_owned());
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    Reply {
+        status,
+        cookie: cookie.unwrap_or_default(),
+        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    }
+}
+
+const NEAR: &str = "192.168.1.20:50000";
+
+struct Person {
+    cookie: String,
+    csrf: String,
+}
+
+async fn api(state: &AppState, who: &Person, method: &str, path: &str, body: Value) -> Reply {
+    let request = Request::builder()
+        .method(method)
+        .uri(format!("{HOST}/api/v1{path}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &who.cookie)
+        .header("x-csrf-token", &who.csrf);
+    call(
+        state,
+        NEAR,
+        request.body(Body::from(body.to_string())).unwrap(),
+    )
+    .await
+}
+
+async fn sign_in(state: &AppState, path: &str, body: Value) -> Person {
+    let nobody = Person {
+        cookie: String::new(),
+        csrf: String::new(),
+    };
+    let reply = api(state, &nobody, "POST", path, body).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    Person {
+        cookie: reply.cookie,
+        csrf: reply.body["session"]["csrfToken"].as_str().unwrap().into(),
+    }
+}
+
+async fn login(state: &AppState, name: &str, password: &str) -> Person {
+    sign_in(
+        state,
+        "/auth/login",
+        json!({"name": name, "password": password}),
+    )
+    .await
+}
+
+/// A server with agents on and its administrator anna.
+async fn server() -> (AppState, Arc<AtomicI64>, Person) {
+    let (state, clock) = AppState::for_tests(None);
+    let state = state.with_system(Arc::new(FixedSystem::default()));
+    let anna = sign_in(
+        &state,
+        "/setup",
+        json!({"setupToken": "test-setup-code", "name": "anna", "password": PASSWORD}),
+    )
+    .await;
+    let on = json!({"enabled": true, "password": PASSWORD});
+    let reply = api(&state, &anna, "PUT", "/agents/enabled", on).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+    (state, clock, anna)
+}
+
+async fn form(state: &AppState, path: &str, fields: &[(&str, &str)]) -> Reply {
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(fields)
+        .finish();
+    let request = Request::post(format!("{HOST}{path}"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    call(state, NEAR, request.body(Body::from(body)).unwrap()).await
+}
+
+async fn register(state: &AppState) -> String {
+    let request = Request::post(format!("{HOST}/oauth/register"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({"client_name": "Codex", "redirect_uris": ["http://127.0.0.1/callback"]})
+                .to_string(),
+        ))
+        .unwrap();
+    let reply = call(state, NEAR, request).await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+    reply.body["client_id"].as_str().unwrap().to_owned()
+}
+
+fn query(client: &str, redirect: &str) -> String {
+    let challenge = BASE64URL_NOPAD.encode(&Sha256::digest(VERIFIER));
+    url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs([
+            ("response_type", "code"),
+            ("client_id", client),
+            ("redirect_uri", redirect),
+            ("code_challenge", &challenge),
+            ("code_challenge_method", "S256"),
+            ("resource", "https://localhost/mcp"),
+            ("state", "abc"),
+        ])
+        .finish()
+}
+
+fn allow(client: &str, password: &str) -> Value {
+    json!({"query": query(client, REDIRECT), "access": {"level": "look", "sandboxes": false},
+           "days": 90, "password": password})
+}
+
+async fn code(state: &AppState, who: &Person, client: &str, password: &str) -> String {
+    let reply = api(
+        state,
+        who,
+        "POST",
+        "/agents/connect",
+        allow(client, password),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let url = url::Url::parse(reply.body["redirect"].as_str().unwrap()).unwrap();
+    assert!(url.as_str().starts_with(REDIRECT));
+    let (_, code) = url.query_pairs().find(|(k, _)| k == "code").unwrap();
+    code.into_owned()
+}
+
+async fn redeem(state: &AppState, client: &str, code: &str, verifier: &str) -> Reply {
+    let fields = [
+        ("grant_type", "authorization_code"),
+        ("client_id", client),
+        ("code", code),
+        ("redirect_uri", REDIRECT),
+        ("code_verifier", verifier),
+    ];
+    form(state, "/oauth/token", &fields).await
+}
+
+async fn renew(state: &AppState, client: &str, refresh: &str) -> Reply {
+    let fields = [
+        ("grant_type", "refresh_token"),
+        ("client_id", client),
+        ("refresh_token", refresh),
+    ];
+    form(state, "/oauth/token", &fields).await
+}
+
+fn text(reply: &Reply, field: &str) -> String {
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.body[field].as_str().unwrap().to_owned()
+}
+
+/// Connects an agent and returns its access and refresh tokens.
+async fn connect(state: &AppState, who: &Person, client: &str, password: &str) -> (String, String) {
+    let code = code(state, who, client, password).await;
+    let reply = redeem(state, client, &code, VERIFIER).await;
+    (text(&reply, "access_token"), text(&reply, "refresh_token"))
+}
+
+fn rpc(token: &str) -> axum::http::request::Builder {
+    Request::post(format!("{HOST}/mcp"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-11-25")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+}
+
+async fn ask(state: &AppState, token: &str, method: &str, params: Value) -> Reply {
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    let request = rpc(token).body(Body::from(body.to_string()));
+    call(state, NEAR, request.unwrap()).await
+}
+
+async fn works(state: &AppState, token: &str) -> bool {
+    ask(state, token, "tools/list", json!({})).await.status == StatusCode::OK
+}
+
+#[tokio::test]
+async fn an_agent_connects_only_with_the_password_and_its_own_code() {
+    let (state, clock, anna) = server().await;
+    let client = register(&state).await;
+
+    let reply = api(
+        &state,
+        &anna,
+        "POST",
+        "/agents/connect",
+        allow(&client, "wrong"),
+    )
+    .await;
+    assert_eq!(reply.body["code"], "wrong-password");
+    for elsewhere in ["https://evil.example/callback", "http://127.0.0.1/other"] {
+        let ask = json!({"query": query(&client, elsewhere)});
+        let reply = api(&state, &anna, "POST", "/agents/ask", ask).await;
+        assert_eq!(reply.body["code"], "agent-request-invalid", "{elsewhere}");
+    }
+
+    // Another program on the server's computer sent the browser here.
+    let other = query(&client, REDIRECT).replace("localhost%2Fmcp", "localhost%3A9999%2Fmcp");
+    let reply = api(
+        &state,
+        &anna,
+        "POST",
+        "/agents/ask",
+        json!({"query": other}),
+    )
+    .await;
+    assert_eq!(reply.body["code"], "agent-request-invalid");
+    let mut more = allow(&client, PASSWORD);
+    more["access"]["level"] = "manage".into();
+    let reply = api(&state, &anna, "POST", "/agents/connect", more).await;
+    assert_eq!(reply.body["code"], "request-invalid");
+
+    // Somebody else's verifier spends the code without a token.
+    let spent = code(&state, &anna, &client, PASSWORD).await;
+    let wrong = redeem(&state, &client, &spent, &VERIFIER.replace('0', "1")).await;
+    assert_eq!(wrong.body["error"], "invalid_grant");
+    let again = redeem(&state, &client, &spent, VERIFIER).await;
+    assert_eq!(again.body["error"], "invalid_grant");
+
+    let (token, _) = connect(&state, &anna, &client, PASSWORD).await;
+    let tools = ask(&state, &token, "tools/list", json!({})).await;
+    assert_eq!(tools.body["result"]["tools"][0]["name"], "server_status");
+    let status = ask(
+        &state,
+        &token,
+        "tools/call",
+        json!({"name": "server_status", "arguments": {}}),
+    )
+    .await;
+    assert!(
+        status.body["result"]["structuredContent"]["name"].is_string(),
+        "{}",
+        status.body
+    );
+    // The token is worth nothing for the dashboard, and the session nothing here.
+    let request = Request::get(format!("{HOST}/api/v1/session"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let reply = call(&state, NEAR, request.body(Body::empty()).unwrap()).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    let request = Request::post(format!("{HOST}/mcp")).header(header::COOKIE, &anna.cookie);
+    let reply = call(&state, NEAR, request.body(Body::empty()).unwrap()).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+
+    clock.fetch_add(601, Ordering::SeqCst);
+    assert!(!works(&state, &token).await);
+}
+
+#[tokio::test]
+async fn a_refresh_token_used_twice_ends_the_connection() {
+    let (state, _, anna) = server().await;
+    let client = register(&state).await;
+    let (_, first) = connect(&state, &anna, &client, PASSWORD).await;
+
+    // The reply was lost: asking again works and the lost pair is dead.
+    let lost = text(&renew(&state, &client, &first).await, "access_token");
+    let second = renew(&state, &client, &first).await;
+    assert!(!works(&state, &lost).await);
+    let token = text(&second, "access_token");
+    assert!(works(&state, &token).await);
+
+    let reply = renew(&state, &client, &first).await;
+    assert_eq!(reply.body["error"], "invalid_grant");
+    assert!(!works(&state, &token).await);
+    let reply = renew(&state, &client, &text(&second, "refresh_token")).await;
+    assert_eq!(reply.body["error"], "invalid_grant");
+}
+
+#[tokio::test]
+async fn lost_rights_end_agents_for_good() {
+    let (state, _, anna) = server().await;
+    let account = json!({"name": "ben", "password": PASSWORD, "role": "admin"});
+    let reply = api(&state, &anna, "POST", "/accounts", account).await;
+    assert!(reply.status.is_success(), "{}", reply.body);
+    let accounts = api(&state, &anna, "GET", "/accounts", Value::Null).await;
+    let uid = accounts
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "ben")
+        .unwrap()["uid128"]
+        .clone();
+    let ben = login(&state, "ben", PASSWORD).await;
+    let client = register(&state).await;
+    let (token, _) = connect(&state, &ben, &client, PASSWORD).await;
+    assert!(works(&state, &token).await);
+    for role in ["member", "admin"] {
+        let change = json!({"uid128": uid, "role": role});
+        let reply = api(&state, &anna, "POST", "/accounts/ben/role", change).await;
+        assert!(reply.status.is_success(), "{}", reply.body);
+    }
+    assert!(!works(&state, &token).await);
+
+    let (token, _) = connect(&state, &anna, &client, PASSWORD).await;
+    let change = json!({"currentPassword": PASSWORD, "newPassword": "another good password"});
+    let reply = api(&state, &anna, "POST", "/auth/password", change).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    assert!(!works(&state, &token).await);
+}
+
+#[tokio::test]
+async fn agents_reach_the_server_only_locally_and_while_the_switch_is_on() {
+    let (state, _, anna) = server().await;
+    let client = register(&state).await;
+    let (token, _) = connect(&state, &anna, &client, PASSWORD).await;
+    let send = |from: &'static str, extra: Option<(&'static str, &'static str)>| {
+        let (state, token) = (state.clone(), token.clone());
+        async move {
+            let mut request = rpc(&token);
+            if let Some((name, value)) = extra {
+                request = request.header(name, value);
+            }
+            let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+            let request = request.body(Body::from(body.to_string())).unwrap();
+            call(&state, from, request).await.status
+        }
+    };
+    assert_eq!(send(NEAR, None).await, StatusCode::OK);
+    assert_eq!(send("203.0.113.9:1", None).await, StatusCode::FORBIDDEN);
+    for header in [
+        ("x-forwarded-for", "192.168.1.9"),
+        ("origin", "https://localhost"),
+    ] {
+        assert_eq!(
+            send(NEAR, Some(header)).await,
+            StatusCode::FORBIDDEN,
+            "{header:?}"
+        );
+    }
+    let off = json!({"enabled": false});
+    api(&state, &anna, "PUT", "/agents/enabled", off).await;
+    assert_eq!(send(NEAR, None).await, StatusCode::NOT_FOUND);
+    let on = json!({"enabled": true, "password": PASSWORD});
+    api(&state, &anna, "PUT", "/agents/enabled", on).await;
+    assert_eq!(send(NEAR, None).await, StatusCode::UNAUTHORIZED);
+}

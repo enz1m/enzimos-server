@@ -1,7 +1,6 @@
 //! Planning and submitting changes for whoever asks. Every front end goes
 //! through here, so each change gets the same checks and the same record.
 
-use axum::http::StatusCode;
 use enzimos_server_protocol::{Operation, OperationRequest, OperationSubmit};
 use serde_json::{Value, json};
 
@@ -116,11 +115,7 @@ pub(crate) async fn submit(
 ) -> Result<Operation> {
     if status(state, id.clone()).await?.needs_password {
         if !caller.signed_in.local {
-            return Err(Error::new(
-                StatusCode::FORBIDDEN,
-                "password-unavailable",
-                "Only an administrator who signed in with a server password can do this.",
-            ));
+            return Err(Error::password_unavailable());
         }
         let password = req.password.unwrap_or_default();
         confirm_password(state, &caller.signed_in, &caller.client, password).await?;

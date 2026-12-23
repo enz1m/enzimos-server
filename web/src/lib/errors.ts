@@ -6,6 +6,8 @@ const KNOWN = new Set([
   "wrong-code",
   "wrong-password",
   "password-unavailable",
+  "agents-off",
+  "agent-request-invalid",
   "sign-in-expired",
   "password-too-short",
   "invalid-name",

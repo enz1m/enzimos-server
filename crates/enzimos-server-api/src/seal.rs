@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 
 use crate::error::{Error, Result};
@@ -40,22 +40,36 @@ impl Sealer {
     }
 
     pub fn seal(&self, plain: &[u8]) -> Vec<u8> {
+        self.seal_for("", plain)
+    }
+
+    pub fn open_sealed(&self, sealed: &[u8]) -> Option<Vec<u8>> {
+        self.open_for("", sealed)
+    }
+
+    /// Seals something that leaves the server and comes back. It opens only
+    /// for the same `purpose`.
+    pub fn seal_for(&self, purpose: &str, plain: &[u8]) -> Vec<u8> {
+        let aad = purpose.as_bytes();
         let nonce = random::bytes::<NONCE_BYTES>();
         let mut out = nonce.to_vec();
         out.extend(
             self.cipher
-                .encrypt(XNonce::from_slice(&nonce), plain)
+                .encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad })
                 .expect("XChaCha20-Poly1305 encryption cannot fail"),
         );
         out
     }
 
-    pub fn open_sealed(&self, sealed: &[u8]) -> Option<Vec<u8>> {
+    pub fn open_for(&self, purpose: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+        let aad = purpose.as_bytes();
         if sealed.len() < NONCE_BYTES {
             return None;
         }
-        let (nonce, body) = sealed.split_at(NONCE_BYTES);
-        self.cipher.decrypt(XNonce::from_slice(nonce), body).ok()
+        let (nonce, msg) = sealed.split_at(NONCE_BYTES);
+        self.cipher
+            .decrypt(XNonce::from_slice(nonce), Payload { msg, aad })
+            .ok()
     }
 }
 

@@ -36,6 +36,15 @@ impl Error {
         Self::new(StatusCode::FORBIDDEN, "forbidden", message)
     }
 
+    /// The change needs a password this sign-in doesn't have.
+    pub fn password_unavailable() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "password-unavailable",
+            "Only an administrator who signed in with a server password can do this.",
+        )
+    }
+
     pub fn too_many(retry_after: u64) -> Self {
         Self {
             retry_after: Some(retry_after.max(1)),

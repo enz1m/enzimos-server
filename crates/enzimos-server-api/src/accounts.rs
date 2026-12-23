@@ -424,6 +424,7 @@ async fn set_password(
                 return Ok(None);
             };
             store::set_password(&tx, row.id, &hash)?;
+            crate::agents::end_access(&tx, row.id)?;
             // Every session of that account ends.
             let deleted = store::delete_other_sessions(&tx, row.id, &[0; 32])?;
             if end_access {
@@ -643,6 +644,7 @@ async fn change_role(
             }
             if change.role == Role::Member {
                 // They would work again if the account were promoted later.
+                crate::agents::end_access(&tx, target.id)?;
                 tx.execute(
                     "DELETE FROM api_keys WHERE owner = ?1 AND scope = 'admin'",
                     [target.id],

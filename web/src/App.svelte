@@ -26,6 +26,8 @@
     typeof location === "undefined"
       ? { page: "overview", poolTab: "pools" }
       : parseLocation(location.pathname, location.hash);
+  // An agent sent the browser here to ask for access.
+  const connecting = location.pathname === "/connect-agent";
   let page = $state(initialRoute.page);
   let fileTarget = $state<{share:string;snapshot:import("./lib/api/client").FileSnapshot}>();
   // Untracked: reading the messages here would clear each one as it appears.
@@ -243,6 +245,14 @@
   </AuthCard>
 {:else if view.kind === "loading"}
   <p class="center" role="status">{t("loading")}</p>
+{:else if view.kind === "app" && session && connecting}
+  {#await pages["connect-agent"]()}
+    <p class="center" role="status">{t("loading")}</p>
+  {:then { default: ConnectAgent }}
+    <ConnectAgent {server} account={session.account.name} query={location.search} />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else if view.kind === "app" && session}
   <AppShell route={page} flush={page === "shares" || (page === "users" && admin) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications"}>
     {#snippet sidebar()}<Sidebar {preload} {groups} selected={page} onselect={(id) => { if (id === "apps") appsReset += 1; go(id); }} />{/snippet}

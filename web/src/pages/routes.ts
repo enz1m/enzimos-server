@@ -1,6 +1,7 @@
 export const pages = {
   setup: () => import("./Setup.svelte"),
   login: () => import("./Login.svelte"),
+  "connect-agent": () => import("./ConnectAgent.svelte"),
   overview: () => import("./Overview.svelte"),
   notifications: () => import("./Notifications.svelte"),
   devices: () => import("./Devices.svelte"),

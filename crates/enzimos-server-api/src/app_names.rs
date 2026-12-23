@@ -197,7 +197,7 @@ async fn announce(names: &AppNames, hosts: &HashMap<String, u16>) -> zbus::Resul
     Ok(())
 }
 
-fn authority(value: &axum::http::uri::Authority) -> Option<(String, u16)> {
+pub(crate) fn authority(value: &axum::http::uri::Authority) -> Option<(String, u16)> {
     let host = value.host();
     let suffix = value.as_str().strip_prefix(host)?;
     let port = if suffix.is_empty() {
