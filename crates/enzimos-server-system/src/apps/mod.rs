@@ -7,6 +7,7 @@
 //! every update; an update that does not come up healthy is rolled back,
 //! image and data together.
 
+pub(crate) mod back;
 pub mod backup;
 pub(crate) mod boundary;
 pub mod catalogue;
@@ -162,6 +163,10 @@ impl Apps {
 
     fn dir(&self, id: &str) -> PathBuf {
         self.state.join("installed").join(id)
+    }
+
+    pub(crate) fn known(&self, id: &str) -> bool {
+        self.dir(id).exists()
     }
 
     /// Tells one installation of an app from a later one with the same ID.
@@ -2202,9 +2207,19 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
     )
 }
 
-fn check_restored_overrides(app: &App, backed: &Installed) -> Result<(), Refusal> {
-    policy::check_advanced_config(app, &backed.effective_advanced(), &[], MAX_APP_MEMORY_MB, &[])
-        .map_err(|msg| Refusal("backup-invalid", msg))
+fn check_restored_overrides(
+    app: &App,
+    backed: &Installed,
+    vpn_apps: &[String],
+) -> Result<(), Refusal> {
+    policy::check_advanced_config(
+        app,
+        &backed.effective_advanced(),
+        &[],
+        MAX_APP_MEMORY_MB,
+        vpn_apps,
+    )
+    .map_err(|msg| Refusal("backup-invalid", msg))
 }
 
 /// Installs an app again from a settings backup: only the choices,
@@ -2249,7 +2264,7 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
     if !problems.is_empty() {
         return Err(Refusal("policy", problems.join("; ")));
     }
-    check_restored_overrides(&app, backed)?;
+    check_restored_overrides(&app, backed, &available_vpn_apps(apps))?;
     let placement = place(apps, &app, &backed.pool, &backed.shares, &[])?;
     if !crate::storage::mounted_exactly(&apps.storage, &placement.dataset, &placement.data_path) {
         return Err(Refusal(
@@ -3846,12 +3861,12 @@ mod tests {
             "gpu":false,"secrets":{},"envOverrides":{"DB_PASSWORD":"override"}
         }))
         .unwrap();
-        assert!(check_restored_overrides(&app, &backed).is_err());
+        assert!(check_restored_overrides(&app, &backed, &[]).is_err());
         backed.env_overrides.clear();
         backed.memory_mb = Some(65_537);
-        assert!(check_restored_overrides(&app, &backed).is_err());
+        assert!(check_restored_overrides(&app, &backed, &[]).is_err());
         backed.memory_mb = Some(65_536);
-        assert!(check_restored_overrides(&app, &backed).is_ok());
+        assert!(check_restored_overrides(&app, &backed, &[]).is_ok());
     }
 
     #[tokio::test]
@@ -4462,11 +4477,11 @@ mod tests {
         };
 
         // Root UID rejected on restore
-        assert!(check_restored_overrides(&radarr, &mk(AdvancedConfig { uid: Some(0), ..Default::default() })).is_err());
+        assert!(check_restored_overrides(&radarr, &mk(AdvancedConfig { uid: Some(0), ..Default::default() }), &[]).is_err());
         // SYS_ADMIN rejected on restore
-        assert!(check_restored_overrides(&radarr, &mk(AdvancedConfig { extra_capabilities: vec!["SYS_ADMIN".into()], ..Default::default() })).is_err());
+        assert!(check_restored_overrides(&radarr, &mk(AdvancedConfig { extra_capabilities: vec!["SYS_ADMIN".into()], ..Default::default() }), &[]).is_err());
         // Image swap rejected on restore
-        assert!(check_restored_overrides(&radarr, &mk(AdvancedConfig { image: Some("docker.io/library/alpine:3.20".into()), ..Default::default() })).is_err());
+        assert!(check_restored_overrides(&radarr, &mk(AdvancedConfig { image: Some("docker.io/library/alpine:3.20".into()), ..Default::default() }), &[]).is_err());
         // Compose interpolation subpath rejected on restore
         assert!(check_restored_overrides(&radarr, &mk(AdvancedConfig {
             extra_mounts: vec![ExtraMount {
@@ -4477,7 +4492,7 @@ mod tests {
                 read_only: true,
             }],
             ..Default::default()
-        })).is_err());
+        }), &[]).is_err());
     }
 
     #[test]

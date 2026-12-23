@@ -10,12 +10,19 @@ const NO_COPY: &str = "There is no backup of this server here yet.";
 const NO_LIST: &str = "The list of files in this backup is damaged. Choose an earlier night.";
 const NO_ROOM: &str = "There is not enough free space on this pool.";
 const NOT_MADE: &str = "The folder could not be made on this pool.";
+const NO_DEFINITION: &str = "This backup doesn't say how to set the app up. Its data is back.";
+const NO_APPS: &str = "Apps need a pool of another kind. Choose a ZFS or btrfs pool.";
+const NOT_SET_UP: &str = "The app couldn't be set up again. Its data is back.";
+const NOT_STARTED: &str =
+    "The app didn't start and was stopped. A snapshot keeps its data as it was saved.";
 /// Hidden everywhere until it is whole.
 const STAGE: &str = ".enzimos-restore-";
 /// On a folder that came back, so that one is never brought back twice.
 const MARK: &str = "trusted.enzimos.restored";
 /// On one that this server made for that and hasn't finished.
 const STARTED: &str = "trusted.enzimos.restoring";
+/// The snapshot of an app's data before the app is started on it.
+const UNTOUCHED: &str = "enzimos-as-it-came";
 /// Names of files that didn't come back which are passed on.
 const NAMED: usize = 20;
 
@@ -34,6 +41,10 @@ pub(super) fn describe(r: &Request, sources: &[Source]) -> Value {
         let place = place.and_then(Path::to_str);
         let mut item = json!({"id":id,"name":name,"path":source.map(|s| &s.path),"place":place,
             "bytes":place.and_then(|place| sizes.get(place))});
+        // How to set an app up again. This holds its secrets.
+        if let Some(definition) = source.and_then(|s| s.definition.as_ref()) {
+            item["definition"] = definition.clone();
+        }
         if let Some(note) = id.strip_prefix("smart:").and_then(|id| folders.get(id)) {
             let pool = pools.iter().find(|p| p.id == note.pool);
             let place = pool.zip(name).map(|(p, name)| format!("{}/{name}", p.name));
@@ -88,7 +99,7 @@ pub(super) fn contents(job: &Job, r: &Request, dir: &Path) -> Result<Value> {
     };
     // What isn't about the list itself is told as it is.
     let unreadable = |e| match e {
-        FAILED => still_there(job, &r.plan, dir, "browse"),
+        FAILED | NO_REPOSITORY => still_there(job, &r.plan, dir, "browse"),
         e => Err(e),
     };
     let all = match list(newest) {
@@ -112,6 +123,10 @@ pub(super) fn contents(job: &Job, r: &Request, dir: &Path) -> Result<Value> {
                 found["unreadable"] = json!(true);
             }
         }
+        let definition = found.as_object_mut().and_then(|i| i.remove("definition"));
+        if let Some((definition, app)) = definition.zip(App::of(id)) {
+            (found["uses"], found["agreed"]) = (json!(app.uses(&definition)), seal(&definition));
+        }
         items.push(found);
     }
     let settings = copies().find(|row| holds(row, "config"));
@@ -128,6 +143,29 @@ pub(super) fn contents(job: &Job, r: &Request, dir: &Path) -> Result<Value> {
         .map(|row| json!({"snapshot":row["id"],"time":row["time"],"host":row["hostname"]}))
         .collect();
     Ok(result)
+}
+
+/// What the page sends back once somebody has seen what an app may use.
+fn seal(definition: &Value) -> Value {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(definition.to_string());
+    json!(data_encoding::HEXLOWER.encode(&hash))
+}
+
+/// How to set an app up again, as a copy says it.
+fn definition(job: &Job, r: &Request, dir: &Path) -> Result<Value> {
+    let mut cmd = repository(&r.plan, dir)?;
+    cmd.args(["--no-lock", "dump", &r.snapshot, &format!("/{CONTENTS}")]);
+    let list: Value = match execute(job, cmd, "browse", None) {
+        Ok(list) => serde_json::from_slice(&list).unwrap_or_default(),
+        Err(FAILED | NO_REPOSITORY) => {
+            still_there(job, &r.plan, dir, "browse").map(|()| Value::Null)?
+        }
+        Err(e) => return Err(e),
+    };
+    let mut items = list["items"].as_array().into_iter().flatten();
+    let item = items.find(|i| i["id"] == *r.item);
+    Ok(item.map_or(Value::Null, |i| i["definition"].clone()))
 }
 
 fn stage_name(run: &str, id: &str) -> String {
@@ -237,11 +275,7 @@ impl<'a> Place<'a> {
                 ))
             }
             _ if !self.there() => Ok(()),
-            PoolKind::Btrfs => made(run(
-                "command-failed",
-                "btrfs",
-                &["subvolume", "delete", path],
-            )),
+            PoolKind::Btrfs => made(delete_subvolume(&self.path)),
             PoolKind::Array => std::fs::remove_dir_all(path).map_err(|_| NOT_MADE),
         }
     }
@@ -271,6 +305,50 @@ impl<'a> Place<'a> {
         tracing::error!(dataset = %self.dataset, "not made by this restore, so it stays");
         Ok(())
     }
+    /// The data as it came, for the time an app starts on it.
+    fn untouched(&self) -> (String, PathBuf) {
+        let name = self.dataset.rsplit('/').next().unwrap_or_default();
+        let folder = Path::new(POOL_ROOT).join(&self.pool.name);
+        (
+            format!("{}@{UNTOUCHED}", self.dataset),
+            folder.join(".snapshots").join(name).join(UNTOUCHED),
+        )
+    }
+    fn kept(&self) -> bool {
+        let (snapshot, path) = self.untouched();
+        match self.pool.kind {
+            PoolKind::Zfs => run("command-failed", "zfs", &["list", "-H", &snapshot]).is_ok(),
+            _ => path.is_dir(),
+        }
+    }
+    fn keep(&self) -> Result<()> {
+        let (snapshot, path) = self.untouched();
+        if self.pool.kind == PoolKind::Zfs {
+            return made(run("command-failed", "zfs", &["snapshot", &snapshot]));
+        }
+        std::fs::create_dir_all(path.parent().ok_or(NOT_MADE)?).map_err(|_| NOT_MADE)?;
+        copy_subvolume(&self.path, &path, true)
+    }
+    fn unkeep(&self) -> Result<()> {
+        let (snapshot, path) = self.untouched();
+        if self.pool.kind == PoolKind::Zfs {
+            return made(run("command-failed", "zfs", &["destroy", &snapshot]));
+        }
+        made(delete_subvolume(&path))?;
+        let _ = path.parent().map(std::fs::remove_dir);
+        Ok(())
+    }
+    /// Undoes what the app did with the data.
+    fn rewind(&self) -> Result<()> {
+        let (snapshot, path) = self.untouched();
+        if self.pool.kind == PoolKind::Zfs {
+            return made(run("command-failed", "zfs", &["rollback", "-r", &snapshot]));
+        }
+        if self.path.exists() {
+            made(delete_subvolume(&self.path))?;
+        }
+        copy_subvolume(&path, &self.path, false)
+    }
     /// What a finished job of this run left on it.
     fn mark(&self, stage: &str) -> Option<Value> {
         let folder = safe_fs::open_dir(&self.path).ok()?;
@@ -279,6 +357,19 @@ impl<'a> Place<'a> {
         let mark: Value = serde_json::from_slice(&buf[..len]).ok()?;
         (mark["stage"] == stage).then_some(mark)
     }
+}
+
+fn delete_subvolume(path: &Path) -> std::result::Result<String, crate::operation::Refusal> {
+    let path = path.to_string_lossy();
+    run("command-failed", "btrfs", &["subvolume", "delete", &path])
+}
+
+fn copy_subvolume(from: &Path, to: &Path, read_only: bool) -> Result<()> {
+    let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
+    let mut args = vec!["subvolume", "snapshot"];
+    args.extend(read_only.then_some("-r"));
+    args.extend([&*from, &*to]);
+    made(run("command-failed", "btrfs", &args))
 }
 
 fn pool(state: &storage::state::Durable, name: &str) -> Result<ManagedPool> {
@@ -293,12 +384,119 @@ fn pool(state: &storage::state::Durable, name: &str) -> Result<ManagedPool> {
     }
 }
 
-/// Brings one folder of a copy back as `destination`, which must be free.
+/// An app whose data is brought back, by the kind and name in its id.
+#[derive(Clone, Copy)]
+enum App<'a> {
+    Store(&'a str),
+    Own(&'a str),
+}
+
+impl<'a> App<'a> {
+    fn of(item: &'a str) -> Option<Self> {
+        match item.split_once(':')? {
+            ("app", id) => Some(Self::Store(id)),
+            ("custom", id) => Some(Self::Own(id)),
+            _ => None,
+        }
+    }
+    fn there(self, apps: &Apps) -> Result<bool> {
+        match self {
+            Self::Store(id) => Ok(apps.known(id)),
+            Self::Own(id) => crate::apps::custom::there(id).map_err(|_| UNAVAILABLE),
+        }
+    }
+    fn uses(self, saved: &Value) -> Vec<Value> {
+        match self {
+            Self::Store(_) => crate::apps::back::uses(saved),
+            Self::Own(_) => crate::apps::custom::uses(saved),
+        }
+    }
+    /// Starts it on its data, which goes back to how it came if that fails.
+    /// Returns whether somebody has to allow first what it may use.
+    fn set_up(
+        self,
+        job: &Job,
+        r: &Request,
+        apps: &Apps,
+        data: &Place,
+        saved: &Value,
+    ) -> Result<bool> {
+        let pool = &data.pool.name;
+        let agreed = seal(saved) == *r.agreed || self.uses(saved).is_empty();
+        match self {
+            Self::Own(id) => {
+                use crate::apps::custom::Back;
+                match crate::apps::custom::bring(id, pool, saved, agreed, || job.check()) {
+                    Ok(Back::Runs) => Ok(false),
+                    Ok(Back::Approve) => Ok(true),
+                    Ok(Back::Stopped) => Err(NOT_STARTED),
+                    Err(e) => {
+                        tracing::error!(%id, %e, "setting an app up again");
+                        job.check().and(Err(NOT_SET_UP))
+                    }
+                }
+            }
+            Self::Store(id) => {
+                if data.kept() {
+                    if crate::apps::back::goes_on(apps, id)? {
+                        data.unkeep()?;
+                        return Ok(false);
+                    }
+                    crate::apps::back::clear(apps, id);
+                    data.rewind()?;
+                } else if apps.known(id) {
+                    // Somebody set it up on this data meanwhile.
+                    return Ok(false);
+                } else if agreed {
+                    data.keep()?;
+                } else {
+                    return Ok(true);
+                }
+                let done = crate::apps::back::bring(apps, id, pool, saved);
+                if done.is_err() {
+                    data.rewind()?;
+                }
+                data.unkeep()?;
+                done.map(|()| false)
+            }
+        }
+    }
+}
+
+/// Gives an app's files to the accounts that apps have on this server.
+fn hand_over(folder: &Path, saved: &Value) -> Result<()> {
+    let path = folder.to_str().ok_or(NOT_MADE)?;
+    for ((then, now), sign) in crate::apps::back::owners(saved).into_iter().zip(["", ":"]) {
+        let (Some(then), Some(now)) = (then, now) else {
+            continue;
+        };
+        // Nothing that belonged to the server itself changes hands.
+        if then != u64::from(now) && (100..=60000).contains(&then) {
+            let from = format!("--from={sign}{then}");
+            let to = format!("{sign}{now}");
+            made(run(
+                "command-failed",
+                "chown",
+                &["-R", "-P", "-h", &from, "--", &to, path],
+            ))?;
+        }
+    }
+    Ok(())
+}
+
+/// Brings one folder of a copy back as `destination`, which must be free, and
+/// sets the app up that it belongs to.
 pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Value> {
     let (home, name) = r.destination.split_once('/').ok_or(INVALID)?;
+    let app = App::of(&r.item);
+    let named = match app {
+        Some(App::Store(id)) => storage::valid_name(id) && name == format!("app-{id}"),
+        Some(App::Own(id)) => own_id(id) && name == format!("app-{id}"),
+        None => !crate::apps::boundary::reserved(&r.destination),
+    };
     // All of this comes from the backup, which can hold anything.
-    if !storage::shares::valid_dataset(&r.destination)
-        || crate::apps::boundary::reserved(&r.destination)
+    if !named
+        || !storage::shares::valid_dataset(&r.destination)
         || names::is_reserved_dataset(&r.destination)
         || !directory(&r.path)
         || r.snapshot.len() != 64
@@ -310,7 +508,15 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
     let durable = state.workloads_checked().map_err(|_| NO_POOL)?;
     state.require_unlocked(home).map_err(|_| NO_POOL)?;
     let pool = pool(&durable, home)?;
+    if app.is_some() && pool.kind == PoolKind::Array {
+        return Err(NO_APPS);
+    }
     job.homes.lock().unwrap().push(home.into());
+    let apps = &Apps::system(state.clone());
+    let saved = match app {
+        Some(_) => definition(job, r, dir)?,
+        None => Value::Null,
+    };
     let hidden = stage_name(&r.run, &r.item);
     let (stage, target) = (Place::new(&pool, &hidden), Place::new(&pool, name));
     let mut result = match target.mark(&hidden) {
@@ -320,7 +526,8 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
                 .pools
                 .iter()
                 .any(|p| p.kind != PoolKind::Array && p.datasets.contains(&target.dataset));
-            if listed || std::fs::symlink_metadata(&target.path).is_ok() {
+            let taken = app.map_or(Ok(false), |app| app.there(apps))?;
+            if taken || listed || std::fs::symlink_metadata(&target.path).is_ok() {
                 return Err(EXISTS);
             }
             let new = stage.make()?;
@@ -335,6 +542,7 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
                     let _ = stage.remove();
                 }
             })?;
+            hand_over(&stage.path, &saved)?;
             done["stage"] = json!(hidden);
             let folder = safe_fs::open_dir(&stage.path).map_err(|_| NOT_MADE)?;
             let mark = done.to_string();
@@ -348,6 +556,10 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
             }
             drop(folder);
             job.check()?;
+            if app.is_some() && target.kept() {
+                // From an earlier app of this name.
+                target.unkeep()?;
+            }
             stage.rename(&target)?;
             done
         }
@@ -362,7 +574,19 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
     });
     listed.map_err(|_| NOT_MADE)?;
     result["dataset"] = json!(target.dataset);
+    if let Some(app) = app {
+        if saved.is_null() {
+            return Err(NO_DEFINITION);
+        }
+        *job.phase.lock().unwrap() = "app".into();
+        result["approve"] = json!(app.set_up(job, r, apps, &target, &saved)?);
+    }
     Ok(result)
+}
+
+/// Whether the server made this up as the name of an own app.
+fn own_id(id: &str) -> bool {
+    id.len() == 21 && id.starts_with('c') && id[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Removes what unfinished jobs of a run left behind, and tells what is gone.
@@ -493,6 +717,9 @@ pub(super) fn fill(job: &Job, r: &Request, dir: &Path, stage: &Path, new: bool) 
         cmd.args(["--no-lock", "--json", "restore", &r.snapshot])
             .args(["--exclude-xattr", "security.capability"])
             .args(["--exclude-xattr", "trusted.enzimos.*"])
+            // XFS lists each ACL a second time under these names, and restic
+            // would remove the ACL with the name it does not know.
+            .args(["--exclude-xattr", "trusted.SGI_ACL_*"])
             .args(["--include", &include, "--target"])
             .arg(&back)
             .stderr(File::create(&errors).map_err(|_| FAILED)?);

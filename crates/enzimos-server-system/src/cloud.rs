@@ -112,6 +112,8 @@ struct Request {
     /// One go at bringing everything back, and what is brought back now.
     run: String,
     item: String,
+    /// What an app may use, as somebody saw and allowed it.
+    agreed: String,
     /// What wasn't finished, and the pool it was to go to.
     left: Vec<(String, String)>,
 }
@@ -132,7 +134,7 @@ struct Source {
     stop: Option<Apps>,
     /// What an app is called.
     name: Option<String>,
-    /// What it takes to set up an own app again.
+    /// What it takes to set up an app again.
     definition: Option<Value>,
 }
 /// What can be read now. A backup saves the rest when some storage can't be
@@ -171,12 +173,14 @@ fn inventory(apps: &Apps, vms: &Vms, req: &Request) -> Result<Vec<Source>> {
     for (app, _) in apps.installed() {
         if storage::mounted_exactly_in(&pools.pools, &app.dataset, &app.data_path) {
             let kind = pools.pools.iter().find(|p| p.name == app.pool);
+            let definition = crate::apps::back::saved(&app);
             sources.push(Source {
                 id: format!("app:{}", app.id),
                 path: app.data_path.into(),
                 writable: true,
                 live: kind.map(|p| (p.kind, app.dataset)),
                 name: Some(app.name),
+                definition: Some(definition),
                 ..Source::default()
             });
         }
@@ -327,7 +331,7 @@ impl Job {
         let result = self.result.lock().unwrap();
         let mut status = json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),
             "bytesAdded":*self.added.lock().unwrap(),"repositoryBytes":*self.repository_bytes.lock().unwrap(),"phase":*self.phase.lock().unwrap(),"stopped":*self.stopped.lock().unwrap(),"done":result.is_some(),
-            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"away":matches!(&*result,Some(Err(NO_DISK|NO_POOL|UNREACHABLE|LOCKED))),"gaveWay":matches!(&*result,Some(Err(GAVE_WAY))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
+            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"away":matches!(&*result,Some(Err(NO_DISK|NO_POOL|UNREACHABLE|LOCKED|crate::apps::back::NO_DOCKER))),"gaveWay":matches!(&*result,Some(Err(GAVE_WAY))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
         if let Some(tok) = self.refreshed_token.lock().unwrap().as_ref() {
             status["refreshedToken"] = json!(tok);
         }
@@ -395,7 +399,10 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
     });
     let status = job.status();
     *active = Some(job.clone());
+    // The Store is asked through it.
+    let runtime = tokio::runtime::Handle::try_current().ok();
     std::thread::spawn(move || {
+        let _runtime = runtime.as_ref().map(tokio::runtime::Handle::enter);
         let result = (|| {
             let local = req.plan.kind == "local";
             let _held = if local {
@@ -1688,12 +1695,6 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                         }
                     } else {
                         paths.push((id, source.path.clone()));
-                    }
-                    if let Some(definition) = &source.definition {
-                        let file = format!("{}.json", id.replace(':', "-"));
-                        std::fs::write(dir.join(&file), definition.to_string())
-                            .map_err(|_| FAILED)?;
-                        paths.push((id, file.into()));
                     }
                     pinned.push((id, source, fd));
                 }

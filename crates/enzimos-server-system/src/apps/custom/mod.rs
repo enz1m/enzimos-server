@@ -1,5 +1,6 @@
 //! Separate from catalogue operations. Review tickets and root challenges
 //! live only in this process. Only installed revisions survive a restart.
+mod back;
 mod kept;
 mod lan;
 mod registry;
@@ -13,6 +14,7 @@ use crate::automation::{
 };
 use crate::operation::Refusal;
 use crate::storage::state::StateFiles;
+pub(crate) use back::{Back, bring, there, uses};
 use enzimos_server_apps::custom::{self, Image, Stack, digest};
 use runtime::engine;
 use serde::{Deserialize, Serialize};
@@ -156,7 +158,7 @@ struct Review {
     plan: Plan,
     secrets: Secrets,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     action: String,
@@ -245,10 +247,39 @@ fn check_ports(id: &str, stack: &Stack, db: &State) -> Result<()> {
 }
 fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
     let db = State::read()?;
+    let (plan, secrets) = propose(req, &db, None)?;
+    let old = db.apps.get(&plan.id);
+    let ticket = nonce()?;
+    let result = json!({"ticket":ticket,"revision":digest(&plan),"plan":visible(&plan),"previous":old.map(|r|visible(&r.plan))});
+    let mut pending = REVIEW.lock().map_err(|_| "Review unavailable")?;
+    pending.retain(|_, r| r.created.elapsed().as_secs() < 600 && r.session != session);
+    if pending.len() >= 32 {
+        return Err("Too many pending reviews".into());
+    }
+    pending.insert(
+        ticket,
+        Review {
+            plan,
+            secrets,
+            actor: actor.into(),
+            session: session.into(),
+            created: Instant::now(),
+        },
+    );
+    Ok(result)
+}
+
+/// What setting up or changing an app would do, checked against the server as
+/// it is now. An app from a backup prefers the images it ran with.
+fn propose(
+    req: Request,
+    db: &State,
+    images_then: Option<&BTreeMap<String, Image>>,
+) -> Result<(Plan, Secrets)> {
     let old = if req.id.is_empty() {
         None
     } else {
-        Some(checked_record(&db, &req)?)
+        Some(checked_record(db, &req)?)
     };
     let prior = if req.previous_definition {
         if req.stack.is_some() || !req.secrets.is_empty() {
@@ -277,7 +308,7 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
     if let Some(record) = old {
         compatible(&record.plan.stack, &stack)?;
     }
-    if stack.full() && !lock()?.state.enabled() {
+    if images_then.is_none() && stack.full() && !lock()?.state.enabled() {
         return Err(refusal::ACCESS_OFF.into());
     }
     if old.is_some() && !req.kept.is_empty() {
@@ -291,9 +322,9 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
     let kept = if req.kept.is_empty() {
         String::new()
     } else {
-        kept::offer(&db, &id, &stack)?.storage_id
+        kept::offer(db, &id, &stack)?.storage_id
     };
-    check_ports(&id, &stack, &db)?;
+    check_ports(&id, &stack, db)?;
     let (storage, _) = storage::resolve(&id, &stack)?;
     let old_mounts = old
         .map(|r| storage::owned_data_mounts(&r.plan.stack))
@@ -310,14 +341,14 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
     let parent = stack
         .lan
         .as_ref()
-        .map(|l| lan::resolve(l, &db, &id))
+        .map(|l| lan::resolve(l, db, &id))
         .transpose()?;
     if old.is_none()
         && let Some(lan) = &stack.lan
     {
         lan::probe(lan)?;
     }
-    let users = storage::allocate(&db, &id, &stack)?;
+    let users = storage::allocate(db, &id, &stack)?;
     let mut secrets = Secrets::new();
     let mut secret_versions = Secrets::new();
     let mut images = BTreeMap::new();
@@ -360,7 +391,11 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
                 .ok_or("Missing pinned image")?
                 .clone()
         } else {
-            registry::resolve(&s.image).map_err(|e| format!("{key}: {e}"))?
+            let then = images_then.and_then(|images| back::image(&s.image, images.get(key)?));
+            match then {
+                Some(image) => image,
+                None => registry::resolve(&s.image).map_err(|e| format!("{key}: {e}"))?,
+            }
         };
         s.check_folders(key, &image)?;
         images.insert(key.clone(), image);
@@ -383,24 +418,7 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
         kept,
         root_capabilities,
     };
-    let ticket = nonce()?;
-    let result = json!({"ticket":ticket,"revision":digest(&plan),"plan":visible(&plan),"previous":old.map(|r|visible(&r.plan))});
-    let mut pending = REVIEW.lock().map_err(|_| "Review unavailable")?;
-    pending.retain(|_, r| r.created.elapsed().as_secs() < 600 && r.session != session);
-    if pending.len() >= 32 {
-        return Err("Too many pending reviews".into());
-    }
-    pending.insert(
-        ticket,
-        Review {
-            plan,
-            secrets,
-            actor: actor.into(),
-            session: session.into(),
-            created: Instant::now(),
-        },
-    );
-    Ok(result)
+    Ok((plan, secrets))
 }
 fn validate(p: &Plan, db: &State) -> Result<Vec<std::fs::File>> {
     if p.policy != 1 || !custom::name(&p.id) {
@@ -497,7 +515,23 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
         .audit(actor, "custom-apply", &req.revision, "approved")
         .map_err(|_| "Cannot audit installation")?;
     drop(guard);
-    let id = review.plan.id.clone();
+    let id = put(&mut db, review.plan, review.secrets, kept, epoch, true)?;
+    drop(_work);
+    std::thread::spawn(supervise);
+    Ok(json!({"id":id}))
+}
+
+/// Puts a checked plan in place of what the app was before. With `desired` it
+/// starts next, otherwise it stays stopped until somebody approves it.
+fn put(
+    db: &mut State,
+    plan: Plan,
+    secrets: Secrets,
+    kept: Option<kept::Kept>,
+    epoch: String,
+    desired: bool,
+) -> Result<String> {
+    let id = plan.id.clone();
     let mut snapshot = None;
     if let Some(previous) = db.apps.get_mut(&id) {
         if !previous.storage_id.is_empty() {
@@ -527,22 +561,22 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
     let prior_mounts = old
         .map(|r| storage::owned_data_mounts(&r.plan.stack))
         .unwrap_or_default();
-    let record = Record {
+    let mut record = Record {
         prepared: false,
         cleanup_pending: false,
         prior_mounts,
         prior: old
-            .filter(|r| r.plan.stack.full() == review.plan.stack.full())
+            .filter(|r| r.plan.stack.full() == plan.stack.full())
             .map(|r| Retained {
                 plan: r.plan.clone(),
                 secrets: r.secrets.clone(),
             }),
-        plan: review.plan,
-        secrets: review.secrets,
-        revision: req.revision,
+        revision: digest(&plan),
+        plan,
+        secrets,
         epoch,
-        desired: true,
-        status: "preparing".into(),
+        desired,
+        status: if desired { "preparing" } else { "stopped" }.into(),
         storage_id,
         network_id: old.and_then(|r| r.network_id.clone()),
         containers: BTreeMap::new(),
@@ -555,9 +589,15 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
     };
     {
         let _network = network_guard().map_err(|e| e.1)?;
-        validate(&record.plan, &db)?;
+        validate(&record.plan, db)?;
+        if !desired {
+            storage::prepare(&record.plan, &record.storage_id, &record.prior_mounts)?;
+            record.prepared = true;
+        }
         let g = lock()?;
-        runtime::admit(&g, &record)?;
+        if desired {
+            runtime::admit(&g, &record)?;
+        }
         let mut db = State::read()?;
         db.high_uid = db.high_uid.max(
             record
@@ -572,9 +612,7 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
         db.apps.insert(id.clone(), record);
         db.save(&g)?;
     }
-    drop(_work);
-    std::thread::spawn(supervise);
-    Ok(json!({"id":id}))
+    Ok(id)
 }
 pub fn request(actor: &str, session: &str, raw: &str) -> Result<Value> {
     answer(actor, session, raw).map_err(refusal)

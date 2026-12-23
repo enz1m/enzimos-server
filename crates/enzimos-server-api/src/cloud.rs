@@ -133,6 +133,9 @@ struct Record {
     /// What is brought back from here to a server that lost it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bring: Option<bring::Bring>,
+    /// The list to choose from, which other jobs must not replace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    listed: Option<Value>,
     /// The part of it that is brought back now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     now_back: Option<String>,
@@ -504,7 +507,7 @@ impl Service {
             // Without a schedule there are no nights to protect.
             "manual":r.manual && plan.policy.hour.is_some(),
             "folder":args["folder"].as_bool().unwrap_or(false),
-            "uid":arg("uid"),"account":arg("account"),"snapshot":arg("snapshot"),"path":arg("path"),"destination":arg("destination"),"name":arg("name"),"run":arg("run"),"item":arg("item"),"left":left}))).await
+            "uid":arg("uid"),"account":arg("account"),"snapshot":arg("snapshot"),"path":arg("path"),"destination":arg("destination"),"name":arg("name"),"run":arg("run"),"item":arg("item"),"agreed":arg("agreed"),"left":left}))).await
     }
     #[cfg(test)]
     async fn begin(
@@ -628,6 +631,9 @@ impl Service {
                 t.partly = partly;
             }
             t.started = None;
+        }
+        if job["action"] == "contents" && job["error"].is_null() {
+            t.listed = Some(job["data"]["items"].clone());
         }
         let is_part = job["action"] == "bring" || job["action"] == "bring-forget";
         if job["action"] == "bring" {
@@ -1249,7 +1255,9 @@ async fn handle(
             if t.bringing() {
                 return Err(invalid());
             }
-            t.bring = Some(bring::Bring::new(&t.job, &args["items"], now)?);
+            let listed = t.listed.as_ref().ok_or_else(invalid)?;
+            t.bring = Some(bring::Bring::new(listed, &args["items"], now)?);
+            t.listed = None;
             svc.save(&state.sealer, &r)?;
             "cloud-restore"
         }

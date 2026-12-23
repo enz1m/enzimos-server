@@ -40,17 +40,19 @@ impl Kept {
             },
             data_gib: r.plan.stack.data_gib,
             snapshots: Held::of(r).own,
-            folders: r
-                .plan
-                .stack
-                .services
-                .values()
-                .flat_map(|s| &s.mounts)
-                .filter(|m| m.kind == custom::Kind::Data)
-                .map(|m| (m.source.clone(), m.target.clone()))
-                .collect(),
+            folders: folders(&r.plan.stack),
             users: r.plan.users.clone(),
         }
+    }
+    /// Data that came back from a backup, before its app is set up on it.
+    pub(super) fn returned(id: &str, stack: &Stack, users: BTreeMap<String, u32>) -> Result<Self> {
+        Ok(Self {
+            name: stack.name.clone(),
+            data_gib: stack.data_gib,
+            folders: folders(stack),
+            users,
+            ..Self::found(&stack.pool, id)?
+        })
     }
     fn held(&self) -> Held<'_> {
         Held {
@@ -97,6 +99,14 @@ impl Kept {
         names.sort();
         Ok(names)
     }
+}
+
+fn folders(stack: &Stack) -> BTreeMap<String, String> {
+    let mounts = stack.services.values().flat_map(|s| &s.mounts);
+    mounts
+        .filter(|m| m.kind == custom::Kind::Data)
+        .map(|m| (m.source.clone(), m.target.clone()))
+        .collect()
 }
 
 /// When something last changed in the folders, looking one level deep.
@@ -196,7 +206,7 @@ pub(super) fn offer(db: &State, id: &str, stack: &Stack) -> Result<Kept> {
         .into_values()
         .flatten()
         .collect();
-    if !there.iter().any(|name| wanted.contains(name)) {
+    if !(there.is_empty() && wanted.is_empty()) && !there.iter().any(|name| wanted.contains(name)) {
         return Err(format!("{}{}", refusal::KEPT_FOLDERS, there.join(", ")));
     }
     let gib = storage::size(&kept.pool, &kept.storage)?

@@ -30,6 +30,9 @@ struct Item {
     path: String,
     /// The folder it becomes, as `pool/name`.
     place: String,
+    /// What the app may use, as somebody saw and allowed it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    agreed: String,
     state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -71,6 +74,17 @@ struct Wanted {
     /// Put it beside what is there, with the date of the copy in its name.
     #[serde(default)]
     beside: bool,
+    #[serde(default)]
+    agreed: String,
+}
+
+/// Folders come first: apps use them.
+fn turn(id: &str) -> Option<u8> {
+    match id.split_once(':')?.0 {
+        "share" | "folder" => Some(0),
+        "app" | "custom" => Some(1),
+        _ => None,
+    }
 }
 
 /// `name-2026-01-31`, no longer than a folder's name may be.
@@ -93,21 +107,19 @@ fn litter_of(run: &str, item: &Item) -> Litter {
 
 impl Bring {
     /// Takes what is wanted from the list of a copy that was just read.
-    pub(super) fn new(job: &Value, wanted: &Value, now: i64) -> Result<Self> {
-        if job["action"] != "contents" || job["done"] != true || !job["error"].is_null() {
-            return Err(invalid());
-        }
+    pub(super) fn new(listed: &Value, wanted: &Value, now: i64) -> Result<Self> {
         let wanted: Vec<Wanted> = serde_json::from_value(wanted.clone()).map_err(|_| invalid())?;
-        let listed = job["data"]["items"].as_array().ok_or_else(invalid)?;
+        let listed = listed.as_array().ok_or_else(invalid)?;
         let take = |w: Wanted| {
             let found = listed.iter().find(|i| i["id"] == *w.id)?;
             let text = |key: &str| found[key].as_str().map(str::to_owned);
-            let kind = w.id.split(':').next()?;
+            let turn = turn(&w.id)?;
             let mut place = w.place.or_else(|| text("place"))?;
             if w.beside {
+                // An app can't be there twice.
+                (turn == 0).then_some(())?;
                 place = beside(&place, &found["time"])?;
             }
-            matches!(kind, "share" | "folder").then_some(())?;
             Some(Item {
                 name: text("name"),
                 snapshot: text("snapshot")?,
@@ -115,6 +127,7 @@ impl Bring {
                 path: text("path")?,
                 id: w.id,
                 place,
+                agreed: w.agreed,
                 state: State::Waits,
                 error: None,
                 result: None,
@@ -122,7 +135,12 @@ impl Bring {
             })
         };
         let items: Option<Vec<_>> = wanted.into_iter().map(take).collect();
-        let items = items.filter(|i| !i.is_empty()).ok_or_else(invalid)?;
+        let mut items = items.filter(|i| !i.is_empty()).ok_or_else(invalid)?;
+        // Others go through these.
+        let uses = listed.iter().filter_map(|i| i["uses"].as_array()).flatten();
+        let vpn = uses.filter(|u| u["kind"] == "vpn");
+        let vpn: Vec<_> = vpn.map(|u| u["name"].as_str()).collect();
+        items.sort_by_key(|i| (turn(&i.id), !vpn.contains(&i.id.strip_prefix("app:"))));
         Ok(Self {
             run: crate::random::token(),
             since: now,
@@ -139,7 +157,7 @@ impl Bring {
         let mut items = self.items.iter();
         let item = items.find(|i| i.state == State::Waits && i.again <= now)?;
         Some(
-            json!({"run":self.run,"item":item.id,"snapshot":item.snapshot,"path":item.path,"destination":item.place}),
+            json!({"run":self.run,"item":item.id,"snapshot":item.snapshot,"path":item.path,"destination":item.place,"agreed":item.agreed}),
         )
     }
     fn finish(&mut self, id: &str, job: &Value, now: i64) {
@@ -296,11 +314,18 @@ mod tests {
     #[test]
     fn the_list_goes_on_until_everything_is_settled() {
         let item = |id: &str, place: &str| json!({"id":id,"name":id,"path":format!("/srv/pools/{place}"),"place":place,"snapshot":"a","time":"2026-01-31T03:00:00Z"});
-        let list = json!({"action":"contents","done":true,"data":{"items":[
-            item("share:Docs", "tank/docs"), item("folder:tank/films", "tank/films"), item("folder:old/x", "old/x")]}});
-        let wanted = json!([{"id":"share:Docs"},{"id":"folder:tank/films","beside":true},{"id":"folder:old/x"}]);
+        let list = json!([
+            {"id":"app:web","place":"tank/app-web","path":"/a","snapshot":"a","uses":[{"kind":"vpn","name":"tunnel"}]}, item("app:tunnel", "tank/app-tunnel"), item("app:notes", "tank/app-notes"), item("share:Docs", "tank/docs"), item("folder:tank/films", "tank/films"), item("folder:old/x", "old/x")]);
+        let wanted = json!([{"id":"app:notes"},{"id":"share:Docs"},{"id":"folder:tank/films","beside":true},{"id":"folder:old/x"}]);
         let mut bring = Bring::new(&list, &wanted, 10).unwrap();
         assert!(Bring::new(&list, &json!([{"id":"share:Other"}]), 10).is_err());
+        let apps = Bring::new(
+            &list,
+            &json!([{"id":"app:web","agreed":"x"},{"id":"app:tunnel"}]),
+            10,
+        );
+        let apps = apps.unwrap().items;
+        assert_eq!((&*apps[0].id, &*apps[1].agreed), ("app:tunnel", "x"));
         let next = |bring: &Bring, now| {
             let next = bring.next(now)?;
             Some((
@@ -316,6 +341,9 @@ mod tests {
         assert_eq!(films.1, "tank/films-2026-01-31");
         bring.finish(&films.0, &json!({"error":"There","refused":true}), 10);
         bring.finish("folder:old/x", &json!({"error":"No room"}), 10);
+        // Folders come before the apps that use them.
+        assert_eq!(next(&bring, 10).unwrap().0, "app:notes");
+        bring.finish("app:notes", &json!({"data":{}}), 10);
         assert_eq!(next(&bring, 10), None);
         assert_eq!(next(&bring, 100), docs);
         bring.finish("share:Docs", &json!({"data":{"files":3}}), 100);

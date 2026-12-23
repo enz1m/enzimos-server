@@ -13,7 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 /// The users that the server gives to the services of custom apps.
-const APP_USERS: std::ops::Range<u32> = 700_000..800_000;
+pub(super) const APP_USERS: std::ops::Range<u32> = 700_000..800_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Storage {
@@ -507,10 +507,22 @@ pub(super) fn size(home: &str, data: &Storage) -> Result<(u64, u64)> {
         )?,
         _ => {
             let sub = command("btrfs", &["inspect-internal", "rootid", &data.root])?;
-            let rows = command("btrfs", &["qgroup", "show", "--raw", "-r", &data.root])?;
-            let all = rows
+            // Only a pool that has had an app counts already.
+            let rows = match command("btrfs", &["qgroup", "show", "--raw", "-r", &data.root]) {
+                Ok(rows) => rows
+                    .lines()
+                    .find_map(|l| l.trim().strip_prefix(&format!("0/{sub} ")))
+                    .map(str::to_owned),
+                Err(_) => command(
+                    "btrfs",
+                    &["filesystem", "du", "--summarize", "--raw", &data.root],
+                )?
                 .lines()
-                .find_map(|l| l.trim().strip_prefix(&format!("0/{sub} ")))
+                .last()
+                .map(str::to_owned),
+            };
+            let all = rows
+                .as_deref()
                 .and_then(|row| row.split_whitespace().next())
                 .ok_or("Data size unavailable")?;
             format!("{all} {all}")
