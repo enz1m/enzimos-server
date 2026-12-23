@@ -10,6 +10,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::{fd::AsFd, unix::net::UnixStream};
 use std::path::Path;
 use std::process::{Command, Stdio, exit};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
@@ -160,8 +161,17 @@ fn open_way_out() -> bool {
         return false;
     };
     thread::spawn(move || {
+        static OPEN: AtomicUsize = AtomicUsize::new(0);
         for near in listener.incoming().flatten() {
-            thread::spawn(|| pass_on(near));
+            // The forwarder is shared with other people's rooms.
+            if OPEN.fetch_add(1, Ordering::SeqCst) < 32 {
+                thread::spawn(|| {
+                    pass_on(near);
+                    OPEN.fetch_sub(1, Ordering::SeqCst);
+                });
+            } else {
+                OPEN.fetch_sub(1, Ordering::SeqCst);
+            }
         }
     });
     true

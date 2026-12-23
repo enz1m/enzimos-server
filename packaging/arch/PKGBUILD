@@ -77,6 +77,8 @@ package_enzimos-server-system() {
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/target/release/enzimos-server-system" "$pkgdir/usr/lib/enzimos-server/enzimos-server-system"
     install -Dm755 "$srcdir/target/release/enzimos-server-agent-start" "$pkgdir/usr/lib/enzimos-server/agent-start"
+    install -Dm755 "$srcdir/target/release/enzimos-server-agent-egress" "$pkgdir/usr/lib/enzimos-server/agent-egress"
+    install -Dm644 packaging/systemd/enzimos-server-agent-egress@{.socket,.service} -t "$pkgdir/usr/lib/systemd/system"
     install -Dm755 "$srcdir/target/release/enzimos-server" "$pkgdir/usr/bin/enzimos-server"
     install -Dm644 packaging/systemd/enzimos-server-full-access.service -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 packaging/systemd/enzimos-fullaccess.slice -t "$pkgdir/usr/lib/systemd/system"

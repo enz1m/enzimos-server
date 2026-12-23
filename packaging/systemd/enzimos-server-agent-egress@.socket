@@ -1,0 +1,9 @@
+[Unit]
+Description=Way out for %i to its vendor
+Documentation=https://github.com/enz1m/enzimos-server
+
+[Socket]
+# The folder keeps everyone out; only a program's room gets its socket bound in.
+ListenStream=/run/enzimos-server-egress/%i.sock
+DirectoryMode=0700
+SocketMode=0666
