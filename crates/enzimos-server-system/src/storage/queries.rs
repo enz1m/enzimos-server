@@ -48,14 +48,20 @@ impl Query for Storage {
             }
             // Not healthy before all of its data has a second copy again.
             let one_copy = durable.one_copy.contains(&pool.name);
-            if one_copy && pool.health == "online" {
+            let unproven = pool
+                .disks
+                .iter()
+                .any(|d| durable.unproven.get(d) == Some(&pool.name));
+            if (one_copy || unproven) && pool.health == "online" {
                 pool.health = "degraded".into();
             }
             if pool.kind == PoolKind::Btrfs
-                && (one_copy || durable.replacements.values().any(|r| r.pool == pool.name))
+                && (one_copy
+                    || unproven
+                    || durable.replacements.values().any(|r| r.pool == pool.name))
             {
                 pool.activity = super::replace::btrfs_progress(&pool.path).or_else(|| {
-                    super::health::pool_busy(&pool.name).then(|| "Rebuild in progress".to_owned())
+                    super::health::replacing(&pool.name).then(|| "Rebuild in progress".to_owned())
                 });
             }
         }

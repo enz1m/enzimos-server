@@ -370,6 +370,7 @@ pool-unlock-confirm = ロック解除
 pool-disk-missing-title = ディスクがありません · { $serial }
 pool-disk-missing = Missing: 接続されていない、または検出されていません。
 pool-disk-risk = { $name } には、置き換えられるまで 2 番目のコピーがありません。
+pool-disk-unproven = このディスクには { $name } のすべての正常なコピーがない可能性があります。エラーが発生したか、確認が中断されました。このディスクを交換し、もう一方はそのままにしてください。完了するまで両方を接続しておいてください。
 pool-disk-risk-array = { $name } のファイルは、置き換えられるまで使用できません。そのファイルはパリティから再構築されます。
 pool-size-locked = ロック解除後に表示されるサイズ
 pool-size-closed = Not available while the pool is closed

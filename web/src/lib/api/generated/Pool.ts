@@ -31,6 +31,12 @@ checks: Array<PoolCheck>,
  */
 replaceable: Array<string>, 
 /**
+ * The member that returned errors, or whose check was interrupted, and may
+ * lack a good copy of something. The others must stay until it is
+ * replaced or a full check finds nothing.
+ */
+unprovenDisk?: string, 
+/**
  * Whether a disk's replacement was started and never finished.
  */
 replaceInterrupted: boolean, 

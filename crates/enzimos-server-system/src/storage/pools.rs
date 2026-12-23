@@ -1090,6 +1090,7 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                 parity: pool.array.as_ref().map(super::array::parity_status),
                 checks: Vec::new(),
                 replaceable: Vec::new(),
+                unproven_disk: None,
                 replace_interrupted: false,
                 replaceable_min_bytes: None,
             }

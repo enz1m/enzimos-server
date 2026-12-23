@@ -48,6 +48,11 @@ pub fn pool_busy(pool: &str) -> bool {
         .any(|k| k.starts_with(&prefix))
 }
 
+/// Whether a disk of the pool is being replaced or its copies completed.
+pub fn replacing(pool: &str) -> bool {
+    running(&format!("{pool}/replace"))
+}
+
 /// Seconds between runs, or `None` when the check is off.
 pub fn interval(schedule: &str) -> Option<i64> {
     match schedule {
@@ -86,9 +91,10 @@ pub fn redundant(pool: &ManagedPool) -> bool {
     }
 }
 
-/// The member disks to offer for replacement: missing, or reporting SMART
-/// trouble. Only for pools that can rebuild them.
-pub fn replaceable(pool: &ManagedPool, disks: &[StorageDisk]) -> Vec<String> {
+/// The member disks to offer for replacement: missing, reporting SMART
+/// trouble, or not known to hold everything. Only for pools that can rebuild
+/// them.
+pub fn replaceable(pool: &ManagedPool, durable: &Durable, disks: &[StorageDisk]) -> Vec<String> {
     if !redundant(pool) {
         return Vec::new();
     }
@@ -96,7 +102,10 @@ pub fn replaceable(pool: &ManagedPool, disks: &[StorageDisk]) -> Vec<String> {
         .iter()
         .filter(|id| match disks.iter().find(|d| &d.disk.id == *id) {
             None => true,
-            Some(d) => matches!(d.disk.health, DiskHealth::Attention | DiskHealth::Failing),
+            Some(d) => {
+                matches!(d.disk.health, DiskHealth::Attention | DiskHealth::Failing)
+                    || durable.unproven_disk(pool) == Some(*id)
+            }
         })
         .cloned()
         .collect()
@@ -152,7 +161,8 @@ pub fn annotate(pools: &mut [Pool], durable: &Durable, disks: &[StorageDisk], no
                 }
             })
             .collect();
-        pool.replaceable = replaceable(managed, disks);
+        pool.replaceable = replaceable(managed, durable, disks);
+        pool.unproven_disk = durable.unproven_disk(managed).cloned();
         // One that was started can be finished, whatever the disk says now.
         for r in durable.replacements.values() {
             if r.pool == pool.name
@@ -265,6 +275,9 @@ pub fn start(state: &StateFiles, pool: &str, kind: &str) -> Result<(), Refusal> 
     let kind = kind.to_owned();
     std::thread::spawn(move || {
         let (result, detail) = run_check(&managed, &kind);
+        if managed.kind == PoolKind::Btrfs {
+            super::replace::checked(&state, &managed.name, result == "ok");
+        }
         let detail = name_disks(&managed, &detail);
         tracing::info!(pool = managed.name, kind, result, detail, "check finished");
         let _ = state.update_durable(|s| {
@@ -429,7 +442,10 @@ pub fn btrfs_result(output: &str) -> (&'static str, String) {
     };
     let uncorrectable = count("uncorrectable_errors");
     let corrected = count("corrected_errors");
-    if !output.contains("uncorrectable_errors") {
+    if !output.contains("uncorrectable_errors")
+        || output.contains("aborted")
+        || output.contains("interrupted")
+    {
         ("failed", last_lines(output, 3))
     } else if uncorrectable > 0 {
         (

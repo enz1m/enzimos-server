@@ -983,6 +983,7 @@ pub fn finish(
         s.replacements.remove(new);
         s.replaced_disks.remove(new);
         s.replaced_disks.insert(old.to_owned(), pool.name.clone());
+        s.unproven.remove(old);
         s.one_copy.insert(pool.name.clone());
         Ok(())
     })?;

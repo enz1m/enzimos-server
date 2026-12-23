@@ -159,7 +159,7 @@ impl Provider for DiskReplace {
                 return Err(super::erase::shared_identity(d));
             }
             leaf = Some(upgrade_leaf(pool, old.map_or("", |d| d.by_id.as_str()))?);
-        } else if !health::replaceable(pool, &inventory)
+        } else if !health::replaceable(pool, &durable, &inventory)
             .iter()
             .any(|d| d == old_id)
             && !durable
@@ -170,6 +170,21 @@ impl Provider for DiskReplace {
             return Err(Refusal(
                 "request-invalid",
                 format!("{old_id} is not a missing or failing disk of {pool_name}"),
+            ));
+        }
+        let connected = |id: &str| inventory.iter().find(|d| d.disk.id == id);
+        if let Some(bad) = durable.unproven_disk(pool).filter(|d| *d != old_id)
+            && connected(old_id).is_some()
+        {
+            let bad = connected(bad).map_or_else(
+                || id_needle(bad).to_owned(),
+                |d| format!("{} {}", d.disk.model, d.disk.serial),
+            );
+            return Err(Refusal(
+                "request-invalid",
+                format!(
+                    "{bad} may not hold a good copy of everything in {pool_name}. Replace that disk first and leave this one in"
+                ),
             ));
         }
         let new = inventory
@@ -623,6 +638,8 @@ fn replace_btrfs(
                 old: old_id.to_owned(),
             },
         );
+        // Until it has been checked, whatever interrupts that.
+        s.unproven.insert(new.id.clone(), pool.name.clone());
         Ok(())
     })?;
     let opened = !super::mounted_at(&format!("{POOL_ROOT}/{}", pool.name));
@@ -635,6 +652,24 @@ fn replace_btrfs(
         Ok(())
     }
     .and_then(|()| copy_btrfs(state, pool, old_id, old_by_id, new, reviewed, progress));
+    let name = format!("{} {}", new.model, new.serial);
+    let mut sound = true;
+    let copied = copied.and_then(|old_is_left| {
+        sound = make_sound(&new.by_id);
+        if sound || !old_is_left || !go_back(state, pool, old_id, old_by_id, &new.by_id)? {
+            return Ok(());
+        }
+        let mut message = format!(
+            "{name} returns errors, so {} uses the old disk again",
+            pool.name
+        );
+        if make_sound(old_by_id) {
+            proven(state, old_id)?;
+        } else {
+            message += ". The old disk returns errors too. Replace it with another disk soon, and leave it connected until then";
+        }
+        Err(Refusal("replace-failed", message))
+    });
     if let Err(e) = copied {
         if opened {
             super::mirror::close_after_rebuild(state, pool);
@@ -645,7 +680,102 @@ fn replace_btrfs(
     }
     super::mirror::finish(state, pool, old_id, &new.id, false)?;
     progress("balancing");
-    super::mirror::two_copies(state, &pool.name)
+    let doubled = super::mirror::two_copies(state, &pool.name);
+    if !sound || !make_sound(&new.by_id) {
+        let mut message = format!(
+            "{name} is part of {} now, but it returns errors. Replace it with another disk soon, and leave it connected until then",
+            pool.name
+        );
+        if let Err(e) = doubled {
+            message += &format!(" ({})", e.1);
+        }
+        return Err(Refusal("replace-failed", message));
+    }
+    proven(state, &new.id)?;
+    doubled
+}
+
+/// The disk holds a good copy of everything.
+fn proven(state: &StateFiles, disk: &str) -> Result<(), Refusal> {
+    state.update_durable(|s| {
+        s.unproven.remove(disk);
+        Ok(())
+    })
+}
+
+/// After a full check of a btrfs pool: one that found nothing proves its
+/// disk. Otherwise the error counts start again for the next check.
+pub fn checked(state: &StateFiles, pool: &str, clean: bool) {
+    let durable = state.durable();
+    let Some(disk) = durable
+        .pools
+        .iter()
+        .find(|p| p.name == pool)
+        .and_then(|p| durable.unproven_disk(p))
+    else {
+        return;
+    };
+    let Ok(device) = super::mirror::named(state, std::slice::from_ref(disk)) else {
+        return;
+    };
+    if clean && try_run("btrfs", &["device", "stats", "-c", &device[0]]).is_some() {
+        if let Err(e) = proven(state, disk) {
+            tracing::error!(pool, %e, "a checked disk");
+        }
+    } else {
+        let _ = try_run("btrfs", &["device", "stats", "-z", &device[0]]);
+    }
+}
+
+/// Repairs what a new disk of a mounted pool missed and reads all of it once
+/// more. Btrfs calls a copy done when one of two copies was written. `false`
+/// when the disk still has errors.
+fn make_sound(disk: &str) -> bool {
+    let sound = || try_run("btrfs", &["device", "stats", "-c", disk]).is_some();
+    let read = || try_run("btrfs", &["scrub", "start", "-B", disk]);
+    if sound() {
+        return true;
+    }
+    tracing::warn!(disk, "the new disk had errors, checking all of it");
+    let _ = read();
+    try_run("btrfs", &["device", "stats", "-z", disk]).is_some() && read().is_some() && sound()
+}
+
+/// Copies the pool back from a new disk with errors, reading the other disks,
+/// to the old one, which was still in use. `true` once btrfs uses the old
+/// one: its header alone doesn't say so, as btrfs may have failed to remove it
+/// after the first copy.
+fn go_back(
+    state: &StateFiles,
+    pool: &ManagedPool,
+    old_id: &str,
+    old_by_id: &str,
+    new_by_id: &str,
+) -> Result<bool, Refusal> {
+    let path = format!("{POOL_ROOT}/{}", pool.name);
+    let devid = |disk: &str| {
+        let show = try_run("btrfs", &["filesystem", "show", "--raw", &path])?;
+        btrfs_devid(&show, Some(disk))
+    };
+    let Some(id) = devid(new_by_id) else {
+        return Ok(false);
+    };
+    state.update_durable(|s| {
+        s.unproven.insert(old_id.to_owned(), pool.name.clone());
+        Ok(())
+    })?;
+    super::mirror::while_writable(pool, || {
+        try_run(
+            "btrfs",
+            &["replace", "start", "-B", "-f", "-r", &id, old_by_id, &path],
+        )
+    });
+    if devid(old_by_id) != Some(id) || devid(new_by_id).is_some() {
+        return Ok(false);
+    }
+    // The new disk isn't used again by itself, but can be erased.
+    super::mirror::end_attempts(state, pool, old_id, old_id)?;
+    Ok(true)
 }
 
 /// How far a mounted pool's replacement is, while it is copying.
@@ -655,6 +785,7 @@ pub fn btrfs_progress(path: &str) -> Option<String> {
     Some(format!("Rebuild in progress, {done}% done"))
 }
 
+/// `true` when the old disk was still in use until now.
 fn copy_btrfs(
     state: &StateFiles,
     pool: &ManagedPool,
@@ -663,7 +794,7 @@ fn copy_btrfs(
     new: &ImportDisk,
     reviewed: &Contents,
     progress: &ProgressFn,
-) -> Result<(), Refusal> {
+) -> Result<bool, Refusal> {
     let path = format!("{POOL_ROOT}/{}", pool.name);
     let show = run(
         "command-failed",
@@ -672,7 +803,11 @@ fn copy_btrfs(
     )?;
     let present = !old_by_id.is_empty() && Path::new(old_by_id).exists();
     // Btrfs may have let go of it in an earlier attempt.
-    let devid = btrfs_devid(&show, present.then_some(old_by_id))
+    let listed = present
+        .then(|| btrfs_devid(&show, Some(old_by_id)))
+        .flatten();
+    let old_is_left = listed.is_some();
+    let devid = listed
         .or_else(|| btrfs_devid(&show, None))
         .ok_or_else(|| Refusal("plan-stale", "btrfs does not list the old disk".into()))?;
     progress("replacing");
@@ -699,7 +834,7 @@ fn copy_btrfs(
             format!("the copy to {} {} was stopped", new.model, new.serial),
         )));
     }
-    Ok(())
+    Ok(old_is_left)
 }
 
 /// Mounts a mirror that misses a disk, only for the replacement, from

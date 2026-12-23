@@ -370,6 +370,7 @@ pool-unlock-confirm = 解锁
 pool-disk-missing-title = 缺少磁盘·{ $serial }
 pool-disk-missing = 缺失：未连接或未检测到。
 pool-disk-risk = { $name } 在被替换之前没有第二个副本。
+pool-disk-unproven = 此磁盘可能没有保存 { $name } 中所有内容的完好副本：它出现过错误，或者检查被中断。请更换此磁盘，并保留另一块磁盘。完成之前，请让两块磁盘都保持连接。
 pool-disk-risk-array = { $name } 的文件在被替换之前不可用；它的文件是根据奇偶校验重建的。
 pool-size-locked = 解锁后显示尺寸
 pool-size-closed = Not available while the pool is closed

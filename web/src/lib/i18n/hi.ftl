@@ -370,6 +370,7 @@ pool-unlock-confirm = अनलॉक करें
 pool-disk-missing-title = गुम डिस्क · { $serial }
 pool-disk-missing = गुम: कनेक्ट नहीं हुआ या पता नहीं चला।
 pool-disk-risk = { $name } की कोई दूसरी प्रति नहीं है जब तक कि इसे बदला न जाए।
+pool-disk-unproven = हो सकता है कि इस डिस्क में { $name } की हर चीज़ की सही प्रति न हो: इसमें त्रुटियाँ आईं या इसकी जाँच बीच में रुक गई। इस डिस्क को बदलें और दूसरी को लगा रहने दें। तब तक दोनों को कनेक्ट रखें।
 pool-disk-risk-array = { $name } की फ़ाइलें प्रतिस्थापित होने तक अनुपलब्ध हैं; इसकी फ़ाइलें समता से पुनर्निर्मित की जाती हैं।
 pool-size-locked = अनलॉक करने के बाद आकार दिखाया गया
 pool-size-closed = Not available while the pool is closed

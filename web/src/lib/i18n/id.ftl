@@ -370,6 +370,7 @@ pool-unlock-confirm = Buka Kunci
 pool-disk-missing-title = Disk hilang · { $serial }
 pool-disk-missing = Hilang: tidak terhubung atau tidak terdeteksi.
 pool-disk-risk = { $name } tidak memiliki salinan kedua sampai diganti.
+pool-disk-unproven = Disk ini mungkin tidak menyimpan salinan yang baik dari semua isi { $name }: terjadi galat, atau pemeriksaannya terputus. Ganti disk ini dan biarkan disk yang lain terpasang. Sampai selesai, biarkan keduanya terhubung.
 pool-disk-risk-array = File { $name } tidak tersedia sampai diganti; file-filenya dibangun kembali dari paritas.
 pool-size-locked = Ukuran ditampilkan setelah membuka kunci
 pool-size-closed = Not available while the pool is closed

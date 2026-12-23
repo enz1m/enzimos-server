@@ -155,6 +155,10 @@ pub struct Durable {
     /// Mirrors that were open with a disk missing: some data may have one
     /// copy.
     pub one_copy: BTreeSet<String>,
+    /// Members of btrfs mirrors that returned errors, or whose check after a
+    /// replacement was interrupted, by disk id, with the pool. One may lack a
+    /// good copy of something until a full check finds nothing.
+    pub unproven: BTreeMap<String, String>,
     /// What was stopped to close a pool, by pool.
     pub stopped: BTreeMap<String, super::mirror::Stopped>,
 }
@@ -164,6 +168,14 @@ impl Durable {
     pub fn disk_erased(&mut self, id: &str) {
         self.replaced_disks.remove(id);
         self.replacements.remove(id);
+        self.unproven.remove(id);
+    }
+
+    /// The disk of a pool that may lack a good copy of something.
+    pub fn unproven_disk<'a>(&self, pool: &'a ManagedPool) -> Option<&'a String> {
+        pool.disks
+            .iter()
+            .find(|d| self.unproven.get(*d) == Some(&pool.name))
     }
 }
 

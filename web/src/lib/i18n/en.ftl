@@ -417,6 +417,7 @@ pool-unlock-confirm = Unlock
 pool-disk-missing-title = Missing disk · { $serial }
 pool-disk-missing = Missing: not connected or not detected.
 pool-disk-risk = { $name } has no second copy until it's replaced.
+pool-disk-unproven = This disk may not hold a good copy of everything in { $name }: it returned errors, or checking it was interrupted. Replace this disk and leave the other one in. Until that's done, keep both connected.
 pool-disk-risk-array = { $name }'s files are unavailable until it's replaced; its files are rebuilt from parity.
 pool-size-locked = Size shown after unlocking
 pool-size-closed = Not available while the pool is closed

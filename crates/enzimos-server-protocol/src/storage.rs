@@ -161,6 +161,12 @@ pub struct Pool {
     /// Member disks that are missing or failed and can be replaced.
     #[serde(default)]
     pub replaceable: Vec<String>,
+    /// The member that returned errors, or whose check was interrupted, and may
+    /// lack a good copy of something. The others must stay until it is
+    /// replaced or a full check finds nothing.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unproven_disk: Option<String>,
     /// Whether a disk's replacement was started and never finished.
     #[serde(default)]
     pub replace_interrupted: bool,

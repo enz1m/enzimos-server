@@ -668,6 +668,7 @@
     const d = member(id);
     const risk = t(pool.kind === "array" ? "pool-disk-risk-array" : "pool-disk-risk", { name: pool.name });
     if (!d) return `${t("pool-disk-missing")} ${risk}`;
+    if (pool.unprovenDisk === id) return t("pool-disk-unproven", { name: pool.name });
     return `${[t(`health-${d.disk.health}`), ...d.disk.healthNotes].join(" · ")}. ${risk}`;
   }
 
@@ -1585,7 +1586,7 @@
         <div class="card">
           <div class="card-head-row">
             <h3>Member disks</h3>
-            {#if !locked && !closed && poolChanges.length}
+            {#if !locked && !closed && poolChanges.some((c) => c.mode !== "delete")}
               <Button variant="primary" size="md" icon="plus" onclick={() => startAddDisk(pool)}>Add disk</Button>
             {/if}
           </div>

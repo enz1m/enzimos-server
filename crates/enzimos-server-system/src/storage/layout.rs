@@ -1250,6 +1250,7 @@ fn destroy_claimed(
         s.replaced_disks.retain(|_, p| p != &name);
         s.replacements.retain(|_, r| r.pool != name);
         s.one_copy.remove(&name);
+        s.unproven.retain(|_, p| p != &name);
         s.stopped.remove(&name);
         Ok(())
     })?;
