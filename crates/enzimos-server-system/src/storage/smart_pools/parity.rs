@@ -1680,7 +1680,13 @@ pub(super) fn validate_parity_for_smb(
                     super::linux::mounted(&mount_dir, &ps.fs_uuid, 5)?,
                     "cached parity root unmounted",
                 )?;
-                super::ssd_tier::validate_cache_for_smb(pool, ca, &md_dev, &mount_dir)?;
+                super::ssd_tier::validate_cache_for_smb(
+                    pool,
+                    ca,
+                    &md_dev,
+                    &mount_dir,
+                    Some(&store.journal),
+                )?;
             }
             Some(ca)
                 if matches!(
@@ -2149,7 +2155,7 @@ pub(super) fn check_source(pool: &str, set: &ParitySet, cache: Option<&Cache>) -
         )?;
         match ca.ownership {
             super::ssd_tier::CacheOwnership::Attached { .. } => {
-                return super::ssd_tier::validate_cache_for_smb(pool, ca, &md, &dir);
+                return super::ssd_tier::validate_cache_for_smb(pool, ca, &md, &dir, None);
             }
             super::ssd_tier::CacheOwnership::Bypassed { .. } => (),
             _ => return Err(invalid("cache transition prevents verification")),

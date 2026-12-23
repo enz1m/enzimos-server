@@ -698,7 +698,9 @@ pub(super) fn release(pool: &str, layout: &Layout, area: &str) -> Result<()> {
     let root = writers::home_mount_path(pool, layout, area)?;
     activation::protect(&root, area)?;
     if let Some(set) = layout.parity_sets.iter().find(|p| p.fs_uuid == area) {
-        parity::withdraw_and_close_parity_set(pool, set)?;
+        parity::session::take_apart(pool, set, || {
+            parity::withdraw_and_close_parity_set(pool, set)
+        })?;
     } else if let Some(fm) = layout.fast_mirrors.iter().find(|f| f.fs_uuid == area) {
         super::ssd_tier::unmount_fast_mirror(pool, fm)?;
     } else if mounted(&root, area, 5)? {
@@ -962,8 +964,18 @@ impl Store {
         layout.retired.clone_from(&head.retired);
         let mirrors = &layout.fast_mirrors;
         let outdated = super::ssd_tier::outdated_without(pool, mirrors, &missing, &self.journal)?;
+        let caches = &layout.cache_attachments;
+        let cache_complete = caches
+            .iter()
+            .filter(|c| {
+                let members = &layout.members;
+                super::ssd_tier::complete_without(pool, c, members, &missing, &self.journal)
+            })
+            .map(|c| c.home_id.clone())
+            .collect();
         layout.complete(self.local(pool, missing)?);
         layout.local.outdated = outdated;
+        layout.local.cache_complete = cache_complete;
         Ok(Some((revision, Box::new(layout))))
     }
 

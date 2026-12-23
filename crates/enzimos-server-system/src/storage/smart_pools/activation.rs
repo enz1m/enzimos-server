@@ -2339,7 +2339,11 @@ impl Store {
                             // Nobody can save there without its cache, so the
                             // other homes need not wait for it.
                             let works = super::ssd_tier::validate_cache_for_smb(
-                                pool, ca, origin_dev, mount_dir,
+                                pool,
+                                ca,
+                                origin_dev,
+                                mount_dir,
+                                Some(&self.journal),
                             );
                             if works.is_ok()
                                 && !without

@@ -600,6 +600,7 @@ impl Store {
                 .into_iter()
                 .map(|job| job.home_id)
                 .collect(),
+            cache_complete: BTreeSet::new(),
             opened: self.kept_epochs(pool)?,
             verified: verified_epochs()?.clone(),
         })
@@ -652,7 +653,13 @@ impl Store {
                         .ok_or_else(|| invalid("missing cached area origin member"))?;
                     let origin_lv = activation::lv_path(&base.pool, m, area);
                     let root = activation::path(&base.pool, area);
-                    super::ssd_tier::validate_cache_for_smb(&base.pool, ca, &origin_lv, &root)?;
+                    super::ssd_tier::validate_cache_for_smb(
+                        &base.pool,
+                        ca,
+                        &origin_lv,
+                        &root,
+                        Some(&self.journal),
+                    )?;
                 } else {
                     let live = activation::probe(&base.pool, &layout, home)?;
                     require(
@@ -778,7 +785,13 @@ impl Store {
                     .ok_or_else(|| invalid("missing cached area origin member"))?;
                 let origin_lv = activation::lv_path(pool, m, fs_uuid);
                 self.no_errors_counted(pool, layout, fs_uuid, &root)?;
-                super::ssd_tier::validate_cache_for_smb(pool, ca, &origin_lv, &root)?;
+                super::ssd_tier::validate_cache_for_smb(
+                    pool,
+                    ca,
+                    &origin_lv,
+                    &root,
+                    Some(&self.journal),
+                )?;
                 self.check_home_loss(pool, layout, fs_uuid)
             }
             WriterHome::ParitySet { home_id, .. } => {

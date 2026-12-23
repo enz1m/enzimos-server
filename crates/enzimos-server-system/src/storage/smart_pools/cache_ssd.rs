@@ -111,15 +111,31 @@ fn only_caches<'a>(layout: &'a Layout, m: &Member) -> Vec<&'a ssd_tier::CacheAtt
 
 /// While one SSD of a write-back cache still answers, the newest files can be
 /// read from it.
-fn last_hope(all: &BTreeMap<String, Probe>, layout: &Layout, m: &Member) -> bool {
+fn last_hope(all: &BTreeMap<String, Probe>, pool: &str, layout: &Layout, m: &Member) -> bool {
     let caches = only_caches(layout, m);
     let mut others = caches
         .iter()
         .filter(|c| !c.exclusively_write_through())
-        .flat_map(|c| &c.cache_members)
+        .flat_map(|c| {
+            let out = left_out(pool, c);
+            c.cache_members
+                .iter()
+                .filter(move |id| out != Some(id.as_str()))
+        })
         .filter_map(|id| layout.members.iter().find(|m| m.records_guid == *id));
     others
         .any(|m| absence::attached(m) && all.get(&m.records_guid).is_none_or(|p| p.errors < ERRORS))
+}
+
+/// Which SSD the running mirror of a write-back cache already left out.
+fn left_out<'a>(pool: &str, c: &'a ssd_tier::CacheAttachmentRecord) -> Option<&'a str> {
+    ssd_tier::broken_cache_ssd(pool, c).filter(|_| !c.exclusively_write_through())
+}
+
+/// Whether every write-back cache of this SSD goes on without it.
+fn goes_on_without(pool: &str, caches: &[ssd_tier::CacheAttachmentRecord], id: &str) -> bool {
+    let mut written = caches.iter().filter(|c| !c.exclusively_write_through());
+    written.all(|c| left_out(pool, c) == Some(id))
 }
 
 /// Runs in the loss watcher, so nothing here may wait for a disk.
@@ -142,13 +158,26 @@ pub(super) fn watch(j: &Journal, pool: &str) {
             all.remove(id);
             continue;
         }
-        let last_hope = last_hope(&all, layout, m);
+        let written = caches.iter().any(|c| !c.exclusively_write_through());
+        let dropped = written && goes_on_without(pool, &caches, id);
+        // With one SSD left out, a mistake about the other costs files. Only
+        // errors count then.
+        let strict = caches.iter().any(|c| left_out(pool, c).is_some());
+        let last_hope = !dropped && last_hope(&all, pool, layout, m);
         let probe = all.entry(id.clone()).or_default();
-        if !last_hope && probe.dead(Instant::now()) {
+        let dead = if strict {
+            probe.errors >= ERRORS && !probe.given_up
+        } else {
+            probe.dead(Instant::now())
+        };
+        if !last_hope && dead {
             probe.given_up = true;
             tracing::error!(pool, member = %id, "cache SSD does not answer, disconnecting it");
             let (pool, id) = (pool.to_owned(), id.clone());
             std::thread::spawn(move || {
+                if dropped && !goes_on_without(&pool, &caches, &id) {
+                    return;
+                }
                 if let Err(e) = disconnect(&id) {
                     tracing::error!(pool, member = %id, %e, "cache SSD not disconnected");
                 }
@@ -162,9 +191,14 @@ pub(super) fn watch(j: &Journal, pool: &str) {
             let (pool, id) = (pool.to_owned(), id.clone());
             std::thread::spawn(move || {
                 // Reading can still work when writing doesn't.
-                let write = suspect || caches.iter().any(|c| ssd_tier::stopped_working(&pool, c));
+                let write = suspect
+                    || dropped
+                    || caches.iter().any(|c| ssd_tier::stopped_working(&pool, c));
                 let start = Instant::now();
-                let result = ask(&id, write);
+                let result = ask(&id, write).map_err(|e| match e.raw_os_error() {
+                    Some(libc::ETIMEDOUT) if written => std::io::Error::other(e),
+                    _ => e,
+                });
                 let took = start.elapsed();
                 let mut all = probes();
                 let Some(probe) = all.get_mut(&id) else {
@@ -182,9 +216,18 @@ pub(super) fn watch(j: &Journal, pool: &str) {
 
 /// Whether an SSD can be read now. A thread that hangs on it ends with it.
 pub(super) fn answers(m: &Member) -> bool {
+    reads_within(m, PATIENCE)
+}
+
+/// Anything unclear counts as no.
+pub(super) fn reads_now(m: &Member) -> bool {
+    reads_within(m, SLOW * 2)
+}
+
+fn reads_within(m: &Member, limit: Duration) -> bool {
     let (id, (done, answer)) = (m.records_guid.clone(), std::sync::mpsc::channel());
     std::thread::spawn(move || done.send(ask(&id, false).is_ok()));
-    answer.recv_timeout(PATIENCE).unwrap_or(false)
+    answer.recv_timeout(limit).unwrap_or(false)
 }
 
 /// Whether the last question to an SSD ended with an error.

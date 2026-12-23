@@ -588,12 +588,15 @@ impl Cohort {
             }
             let home = permits.inner().home.clone();
             let mut synced = home.is_none();
+            let mut calm = false;
             let result = home
                 .ok_or_else(|| invalid("writer home not verified"))
                 .and_then(|h| {
                     h.root.sync()?;
                     synced = true;
-                    self.calm(&h)
+                    self.calm(&h)?;
+                    calm = true;
+                    h.mirrors.unchanged()
                 });
             match result {
                 Ok(()) => {
@@ -611,7 +614,9 @@ impl Cohort {
                     // again to confirm these edits.
                     tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart edits not confirmed");
                     // A failed sync counts even while the home is being closed.
-                    if !(synced && permits.inner().withdrawn) {
+                    if calm {
+                        self.check_again();
+                    } else if !(synced && permits.inner().withdrawn) {
                         self.trouble();
                     }
                     group.iter().for_each(|p| p.answer(b'E'));
@@ -627,7 +632,6 @@ impl Cohort {
             super::recent::intact(&home.root.dir)? == home.dev,
             "writer home was mounted again",
         )?;
-        home.mirrors.unchanged()?;
         home.layout
             .parity_sets
             .iter()
@@ -637,13 +641,29 @@ impl Cohort {
 
     /// Stop every edit at once. The next owner of the home checks it fully.
     fn trouble(&self) {
+        self.stop(true);
+    }
+
+    /// The same for a mirror that lost or regained a side. The data is safe,
+    /// and it says nothing about the parity of the hard disks.
+    fn check_again(&self) {
+        if !self.permits.inner().withdrawn {
+            self.stop(false);
+        }
+    }
+
+    fn stop(&self, fault: bool) {
         super::cohort::fence_home(&self.revision.pool, &self.area);
         let pool = self.revision.pool.clone();
         let area = self.area.clone();
         let check = move || {
             let mount = super::cohort::mount()?;
             let journal = super::super::journal::Journal::pin(mount.clone(), false)?;
-            super::super::parity::session::fault_by_fs(&journal, &pool, &area)?;
+            if fault {
+                super::super::parity::session::fault_by_fs(&journal, &pool, &area)?;
+            } else {
+                super::super::readiness::refresh_soon(&mount);
+            }
             super::super::activation::watch(mount)
         };
         let started = std::thread::Builder::new()
@@ -780,6 +800,10 @@ impl Cohort {
             }
             tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart edits stopped");
             return self.trouble();
+        }
+        if let Err(e) = home.mirrors.unchanged() {
+            tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart edits stopped");
+            return self.check_again();
         }
         let mut inner = self.permits.inner();
         for p in &list {

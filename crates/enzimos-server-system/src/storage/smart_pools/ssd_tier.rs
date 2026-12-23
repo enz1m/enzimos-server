@@ -341,6 +341,9 @@ pub struct CacheRuntimeStatus {
     /// No SSD of a write-back cache works.
     #[serde(default)]
     pub failed: bool,
+    /// One SSD of a mirrored cache is broken, and the other one still works.
+    #[serde(default)]
+    pub one_left: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nr_dirty: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3239,6 +3242,144 @@ pub(super) fn open_older_copy(
     )
 }
 
+/// Which SSD a running cache mirror goes on with after it lost the other one.
+fn lone_cache_leg(pool: &str, ca: &CacheAttachmentRecord) -> Result<Option<usize>> {
+    let leg = |i| format!("/dev/mapper/{}", cache_integrity_name(pool, &ca.home_id, i));
+    detect_live_md_degraded_survivor(&cache_md_path(pool, &ca.home_id), &leg(0), &leg(1))
+}
+
+/// The SSD that a running cache mirror lost.
+pub(super) fn broken_cache_ssd<'a>(pool: &str, ca: &'a CacheAttachmentRecord) -> Option<&'a str> {
+    let works = lone_cache_leg(pool, ca).ok()??;
+    let mut members = ca.cache_members.iter();
+    (members.len() == 2).then(|| members.nth(1 - works).map(String::as_str))?
+}
+
+/// Whether the disk below a mapping was removed from the kernel. One that is
+/// connected again is a new device there, even if it is the same disk.
+fn lost_its_disk(map: &str) -> Result<bool> {
+    let mut maps = vec![vec![map.to_owned()]];
+    while let Some(map) = maps.pop() {
+        let mut args = vec!["deps", "-o", "devno"];
+        args.extend(map.iter().map(String::as_str));
+        let out = super::linux::command("dmsetup", &args)?;
+        for device in out.split('(').skip(1) {
+            let (major, minor) = device
+                .split_once(')')
+                .and_then(|(numbers, _)| numbers.split_once(", "))
+                .ok_or_else(|| invalid("unknown device below a mapping"))?;
+            let sys = format!("/sys/dev/block/{major}:{minor}");
+            if !Path::new(&sys).exists() {
+                return Ok(true);
+            }
+            if Path::new(&sys).join("dm").exists() {
+                maps.push(["-j", major, "-m", minor].map(str::to_owned).to_vec());
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether one SSD of a mirror was pulled out while both held the same, and
+/// the other one works.
+fn only_one_pulled(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    members: &[super::Member],
+    gone: usize,
+) -> Result<bool> {
+    let Ok(md) = std::fs::canonicalize(cache_md_path(pool, &ca.home_id)) else {
+        return Ok(false);
+    };
+    let sys = Path::new("/sys/block")
+        .join(md.file_name().unwrap_or_default())
+        .join("md");
+    let reads = |file: &str, wanted: &[&str]| {
+        std::fs::read_to_string(sys.join(file)).is_ok_and(|v| wanted.contains(&v.trim()))
+    };
+    let leg = |i| format!("/dev/mapper/{}", cache_integrity_name(pool, &ca.home_id, i));
+    let left = ca.cache_members.iter().nth(1 - gone);
+    let left = members.iter().find(|m| Some(&m.records_guid) == left);
+    Ok(reads("degraded", &["0"])
+        && reads("sync_action", &["idle"])
+        && reads("resync_start", &["none"])
+        && reads(
+            "array_state",
+            &["clean", "active", "active-idle", "write-pending"],
+        )
+        && lost_its_disk(&leg(gone))?
+        && !lost_its_disk(&leg(1 - gone))?
+        && left.is_some_and(|m| super::absence::attached(m) && super::cache_ssd::reads_now(m)))
+}
+
+/// While nothing is saved, a running mirror doesn't notice that an SSD was
+/// pulled out. The record comes first, so that no start can use the pulled SSD
+/// after the other one has gone on alone.
+fn leave_out_pulled(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    members: &[super::Member],
+    gone: &str,
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    let Some(gone) = ca.cache_members.iter().position(|m| m == gone) else {
+        return Ok(());
+    };
+    if !only_one_pulled(pool, ca, members, gone)? {
+        return Ok(());
+    }
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    if !only_one_pulled(pool, ca, members, gone)? {
+        return Ok(());
+    }
+    record_cache_survivor(pool, ca, 1 - gone, journal)?;
+    let leg = format!(
+        "/dev/mapper/{}",
+        cache_integrity_name(pool, &ca.home_id, gone)
+    );
+    tracing::warn!(pool, home = %ca.home_id, "cache SSD pulled out, its mirror goes on with the other one");
+    super::linux::command(
+        "mdadm",
+        &[
+            "--manage",
+            &cache_md_path(pool, &ca.home_id),
+            "--fail",
+            &leg,
+        ],
+    )
+    .map(drop)
+}
+
+/// Whether a write-back cache lost only the SSD that its mirror had already
+/// left out. The other one has everything then.
+pub(super) fn complete_without(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    members: &[super::Member],
+    missing: &BTreeSet<String>,
+    journal: &super::journal::Journal,
+) -> bool {
+    let gone: Vec<&String> = ca.cache_members.intersection(missing).collect();
+    if ca.cache_members.len() != 2 || gone.len() != 1 || ca.exclusively_write_through() {
+        return false;
+    }
+    // The running mirror knows it now, and nothing does once it is stopped.
+    if let Err(e) = leave_out_pulled(pool, ca, members, gone[0], journal)
+        .and_then(|()| record_live_cache_mirror_authority(pool, ca, journal))
+    {
+        tracing::warn!(pool, home = %ca.home_id, %e, "cache mirror not recorded");
+        return false;
+    }
+    journal
+        .single::<Option<CacheMirrorAuthority>>(&cache_authority_path(pool, &ca.home_id))
+        .ok()
+        .flatten()
+        .is_some_and(|auth| {
+            auth.attachment_generation == ca.attachment_generation
+                && auth.fenced_peer_member == *gone[0]
+        })
+}
+
 pub(super) fn record_live_cache_mirror_authority(
     pool: &str,
     ca: &CacheAttachmentRecord,
@@ -3247,13 +3388,18 @@ pub(super) fn record_live_cache_mirror_authority(
     if ca.cache_members.len() != 2 {
         return Ok(None);
     }
+    lone_cache_leg(pool, ca)?
+        .map(|survivor| record_cache_survivor(pool, ca, survivor, journal))
+        .transpose()
+}
+
+fn record_cache_survivor(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    surv_idx: usize,
+    journal: &super::journal::Journal,
+) -> Result<CacheMirrorAuthority> {
     let members_vec: Vec<&String> = ca.cache_members.iter().collect();
-    let md_path = cache_md_path(pool, &ca.home_id);
-    let leg0_map = format!("/dev/mapper/{}", cache_integrity_name(pool, &ca.home_id, 0));
-    let leg1_map = format!("/dev/mapper/{}", cache_integrity_name(pool, &ca.home_id, 1));
-    let Some(surv_idx) = detect_live_md_degraded_survivor(&md_path, &leg0_map, &leg1_map)? else {
-        return Ok(None);
-    };
     let (auth_guid, fenced_guid) = if surv_idx == 0 {
         (members_vec[0].clone(), members_vec[1].clone())
     } else {
@@ -3265,7 +3411,7 @@ pub(super) fn record_live_cache_mirror_authority(
     } else {
         None
     };
-    if let Some(ref ex) = existing
+    if let Some(ex) = existing
         && ex.attachment_generation == ca.attachment_generation
     {
         require(
@@ -3275,7 +3421,7 @@ pub(super) fn record_live_cache_mirror_authority(
                 ex.authoritative_member, auth_guid
             ),
         )?;
-        return Ok(existing);
+        return Ok(ex);
     }
     let new_auth = CacheMirrorAuthority {
         attachment_generation: ca.attachment_generation,
@@ -3284,7 +3430,7 @@ pub(super) fn record_live_cache_mirror_authority(
         degraded_writer_epoch: 1,
     };
     journal.replace(&auth_path, &Some(&new_auth))?;
-    Ok(Some(new_auth))
+    Ok(new_auth)
 }
 
 /// How many blocks failed their checksum since the mapping was opened.
@@ -3669,11 +3815,14 @@ pub(super) fn check_fast_mirror(
     super::one_side::checked(journal, pool, fm)
 }
 
+/// A mirrored cache can go on with one SSD. Before anything is saved on it
+/// alone, `journal` has to know which one that is.
 pub(super) fn validate_cache_for_smb(
     pool: &str,
     ca: &CacheAttachmentRecord,
     origin_dev: &str,
     mount_dir: &str,
+    journal: Option<&super::journal::Journal>,
 ) -> Result<()> {
     require(
         matches!(ca.ownership, CacheOwnership::Attached { .. }),
@@ -3706,11 +3855,24 @@ pub(super) fn validate_cache_for_smb(
             .trim()
             .to_owned();
         require(
-            degraded == 0 && sync_action == "idle",
-            "2-SSD cache mirror is degraded or rebuilding; SMB writes fenced",
+            degraded <= 1 && sync_action == "idle",
+            "2-SSD cache mirror is offline or rebuilding; SMB writes fenced",
         )?;
-        verify_dm_integrity_zero_mismatches(&cache_integrity_name(pool, &ca.home_id, 0))?;
-        verify_dm_integrity_zero_mismatches(&cache_integrity_name(pool, &ca.home_id, 1))?;
+        if degraded == 0 {
+            verify_dm_integrity_zero_mismatches(&cache_integrity_name(pool, &ca.home_id, 0))?;
+            verify_dm_integrity_zero_mismatches(&cache_integrity_name(pool, &ca.home_id, 1))?;
+        } else {
+            let survivor = lone_cache_leg(pool, ca)?
+                .ok_or_else(|| unavailable("no SSD of the cache mirror is in sync"))?;
+            verify_dm_integrity_zero_mismatches(&cache_integrity_name(
+                pool,
+                &ca.home_id,
+                survivor,
+            ))?;
+            if let Some(journal) = journal {
+                record_live_cache_mirror_authority(pool, ca, journal)?;
+            }
+        }
     }
     super::linux::no_device_errors(mount_dir)?;
     Ok(())
@@ -5697,8 +5859,24 @@ fn reconstruct_cache_offline(
         .iter()
         .map(|r| r.records_guid.clone())
         .collect();
+    let mut fenced = None;
+    if ca.cache_members.len() == 2 {
+        // Record live degradation immediately if the 2-SSD md array is already running degraded!
+        let _ = record_live_cache_mirror_authority(pool, ca, journal);
+        let auth_path = cache_authority_path(pool, &ca.home_id);
+        if journal.exists(&auth_path)? {
+            fenced = journal
+                .single::<Option<CacheMirrorAuthority>>(&auth_path)?
+                .filter(|auth| auth.attachment_generation == ca.attachment_generation)
+                .map(|auth| auth.fenced_peer_member);
+        }
+    }
     let mut present_lvs: Vec<(usize, String, String)> = Vec::new();
     for (idx, g) in ca.cache_members.iter().enumerate() {
+        // An SSD that stopped working is out of date, even if it answers again.
+        if fenced.as_ref() == Some(g) {
+            continue;
+        }
         if let Some(m) = layout.members.iter().find(|m| &m.records_guid == g) {
             let p = format!("/dev/{}/{lv_name}", super::provision::vg(pool, m));
             if Path::new(&p).try_exists().unwrap_or(false) {
@@ -5722,10 +5900,6 @@ fn reconstruct_cache_offline(
         !present_lvs.is_empty(),
         "no verified cache SSD LVs present for cache reconstruction",
     )?;
-    // Record live degradation immediately if the 2-SSD md array is already running degraded!
-    if ca.cache_members.len() == 2 {
-        let _ = record_live_cache_mirror_authority(pool, ca, journal);
-    }
     // P-12 authority gate for 2-SSD mirrored cache with 1 surviving leg:
     // ALWAYS enforced (even if a live target already exists!) using shared parse_md_examine +
     // validate_cache_mirror_survivor, and persisted BEFORE degraded mount!
@@ -6740,7 +6914,8 @@ pub(super) fn probe_cache_status(
         || has_to_go(pool, ca, layout, journal)
         || illegal_bare_wb
         || (live_target && mounted_any && !mounted_via_cache);
-    let degraded = !bypassed && (!gone.is_empty() || fail_mode);
+    let broken = broken_cache_ssd(pool, ca);
+    let degraded = !bypassed && (!gone.is_empty() || fail_mode || broken.is_some());
     let ownership = match &ca.ownership {
         CacheOwnership::Attached { .. } => "attached",
         CacheOwnership::Draining { .. } => "draining",
@@ -6818,6 +6993,30 @@ pub(super) fn probe_cache_status(
             }),
             Some("detach-cache".into()),
         )
+    } else if let Some(broken) = broken {
+        let ssd = layout.disk_names([broken].into_iter());
+        let open = super::writers::cohort::Cohort::lookup_home(pool, &ca.origin_uuid)
+            .is_some_and(|c| c.admitting());
+        let now = if open {
+            "The folder goes on with the other one, and its files are complete."
+        } else {
+            "The files are complete and can be opened, but nothing can be saved there for now."
+        };
+        let pulled = members.iter().chain(&layout.retired);
+        let why = if pulled
+            .filter(|m| m.records_guid == broken)
+            .any(super::absence::attached)
+        {
+            "failed or was disconnected, so it isn't used any more"
+        } else {
+            "was disconnected"
+        };
+        (
+            Some(format!(
+                "One of the two SSDs of the cache of {folders} {why} ({ssd}). {now} To use two SSDs again, turn the cache off and on again."
+            )),
+            Some("drain-or-replace".into()),
+        )
     } else if degraded {
         (
             Some(format!(
@@ -6838,6 +7037,7 @@ pub(super) fn probe_cache_status(
         bypassed,
         fenced,
         failed,
+        one_left: broken.is_some(),
         nr_dirty,
         warning,
         next_action,

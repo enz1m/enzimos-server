@@ -210,7 +210,7 @@ pub(super) fn review(pool: &str, l: &Layout, p: &Value) -> Result<Spec> {
     let name = tier::cache_lv_name(&old.home_id);
     let (origin, uuid, mount) = tier::resolve_cache_origin(pool, &old.home_id, l)?;
     require(uuid == old.origin_uuid, "cache origin changed")?;
-    tier::validate_cache_for_smb(pool, old, &origin, &mount)?;
+    tier::validate_cache_for_smb(pool, old, &origin, &mount, None)?;
     backing(pool, l, old)?;
     for g in &old.cache_members {
         let m = member(l, g)?;
@@ -330,7 +330,7 @@ pub(super) fn start(
             "replacement cache not healthy",
         )?;
         backing(&pool, &layout, next)?;
-        tier::validate_cache_for_smb(&pool, next, &origin, &mount)
+        tier::validate_cache_for_smb(&pool, next, &origin, &mount, None)
     })?;
     Ok(
         json!({"pool":pool,"homeId":ca.home_id,"cacheMembers":next.cache_members,"attachmentGeneration":next.attachment_generation}),
@@ -491,7 +491,7 @@ fn failed(mut s: Store, pool: &str, e: super::Refusal) -> Result<Value> {
         )?;
         let (origin, _, mount) = tier::resolve_cache_origin(pool, &old.home_id, &l)?;
         backing(pool, &l, &old)?;
-        tier::validate_cache_for_smb(pool, &old, &origin, &mount)
+        tier::validate_cache_for_smb(pool, &old, &origin, &mount, None)
     };
     let status = match restore() {
         Ok(()) => "Original cache restored.".to_string(),

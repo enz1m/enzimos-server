@@ -68,6 +68,8 @@ struct State {
     events: Vec<u64>,
     tier_events: BTreeMap<String, Vec<u64>>,
     monitoring: bool,
+    /// Since when it is taken apart on purpose, until it is opened again.
+    apart: Option<Instant>,
     retry_incident: bool,
     retry_withdrawal: bool,
     paused: Option<Pause>,
@@ -79,6 +81,9 @@ struct State {
 }
 
 type Homes = BTreeMap<(String, String), Arc<Mutex<State>>>;
+/// Time to open a set again after it was taken apart.
+const APART: Duration = Duration::from_secs(60);
+
 static HOMES: LazyLock<Mutex<Homes>> = LazyLock::new(Default::default);
 
 fn home(pool: &str, id: &str) -> Arc<Mutex<State>> {
@@ -128,6 +133,11 @@ impl State {
         self.admitted.as_ref().is_some_and(|s| {
             s.open && s.proves(set) && read(j, pool, &set.home_id).is_ok_and(|record| record == *s)
         })
+    }
+
+    /// Only for a while, so that a set that doesn't come back is a fault.
+    fn is_apart(&self) -> bool {
+        self.apart.is_some_and(|since| since.elapsed() < APART)
     }
 
     /// People save to the set while it is checked. md counts nothing during
@@ -237,6 +247,7 @@ impl State {
         }
         self.admitted = None;
         self.monitoring = false;
+        self.apart = None;
         let first = self.set.is_none();
         self.register(j, pool, set);
         self.generation = self
@@ -598,6 +609,24 @@ pub(in super::super) fn left_behind(pool: &str, id: &str) -> Result<Vec<String>>
     Ok(home(pool, id).lock().map_err(unavailable)?.behind.clone())
 }
 
+/// Takes a set apart that is opened again right after. Until then the missing
+/// devices of a healthy one are no fault.
+pub(in super::super) fn take_apart(
+    pool: &str,
+    set: &ParitySet,
+    close: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    s.apart = (s.admitted.is_some() && s.healthy(pool, set).is_ok()).then(Instant::now);
+    drop(s);
+    let closed = close();
+    if closed.is_err() {
+        h.lock().map_err(unavailable)?.apart = None;
+    }
+    closed
+}
+
 pub(in super::super) fn activate(
     j: &Journal,
     pool: &str,
@@ -609,6 +638,7 @@ pub(in super::super) fn activate(
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
     s.behind.clear();
+    s.apart = None;
     if hold && s.set.is_none() {
         // The proof of the last clean stop stays unused until the disk is back.
         let result = assemble_parity_set_ex(pool, set, members, None, cached, false, true);
@@ -708,6 +738,7 @@ pub(in super::super) fn inspect<T>(
     if let Err(e) = &result
         && s.monitoring
         && !s.running
+        && !s.is_apart()
     {
         tracing::warn!(pool, home = %set.home_id, %e, "parity saving stopped");
         s.incident(j, pool, set)?;
@@ -725,6 +756,9 @@ pub(in super::super) fn validate<T>(
     let mut s = h.lock().map_err(unavailable)?;
     // Asking for writes is no reason to give up a running check.
     require(!s.running, "parity home is being checked")?;
+    if s.is_apart() {
+        return Err(unavailable("parity set is being opened again"));
+    }
     let result = (|| {
         require(
             s.admitted(j, pool, set),
@@ -1239,6 +1273,9 @@ pub(in super::super) fn watch(j: Option<&Journal>) -> Result<()> {
         let pool = p.as_str();
         let mut s = h.lock().map_err(unavailable)?;
         let Some(set) = s.set.clone() else { continue };
+        if s.is_apart() {
+            continue;
+        }
         if !s.monitoring && !s.retry_incident {
             if s.retry_withdrawal {
                 result = s.withdraw(pool, &set, Ok(())).and(result);
@@ -1492,6 +1529,24 @@ mod tests {
         assert!(unchanged(&s, &j, "p", &set, generation).is_err());
         s.invalidate(&j, "p", &set).unwrap();
         assert!(unchanged(&s, &j, "p", &set, generation).is_err());
+    }
+
+    #[test]
+    fn a_set_taken_apart_on_purpose_is_not_a_fault() {
+        let (dir, j, set) = fixture();
+        let h = home("apart", &set.home_id);
+        std::fs::create_dir_all(dir.path().join("pools/apart")).unwrap();
+        let mut s = h.lock().unwrap();
+        s.set = Some(set.clone());
+        s.generation = 1;
+        s.write(&j, "apart", &set, true, true).unwrap();
+        s.apart = Instant::now().checked_sub(APART);
+        assert!(!s.is_apart());
+        s.apart = Some(Instant::now());
+        drop(s);
+        watch(Some(&j)).unwrap();
+        assert!(h.lock().unwrap().admitted(&j, "apart", &set));
+        retire("apart", &set.home_id);
     }
 
     #[test]

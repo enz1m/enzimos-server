@@ -6261,7 +6261,7 @@ fn inventory(
         let mut sample = || {
             let (_, _, mnt) = super::ssd_tier::resolve_cache_origin(id, &ca.home_id, layout)?;
             let status = super::ssd_tier::probe_cache_status(id, ca, &mnt, layout, &s.journal);
-            let healthy = !status.fenced && !status.degraded;
+            let healthy = !status.fenced && (!status.degraded || status.one_left);
             cache_statuses.push(status);
             require(healthy, "cache health unavailable during inventory")
         };

@@ -562,7 +562,13 @@ impl Cohort {
                 .find(|m| a.legs.contains(&m.records_guid))
                 .ok_or_else(|| invalid("missing cached area origin member"))?;
             let origin_lv = activation::lv_path(pool, m, &self.area);
-            super::super::ssd_tier::validate_cache_for_smb(pool, ca, &origin_lv, &root)?;
+            super::super::ssd_tier::validate_cache_for_smb(
+                pool,
+                ca,
+                &origin_lv,
+                &root,
+                Some(&store.journal),
+            )?;
             return Ok(l);
         }
         let v = activation::probe(pool, &l, a)?;

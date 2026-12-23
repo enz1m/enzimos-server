@@ -342,6 +342,8 @@ pub(super) struct Local {
     pub(super) outdated: BTreeSet<String>,
     /// Fast mirrors that a new side is being copied to.
     pub(super) rebuilding: BTreeSet<String>,
+    /// Homes whose write-back cache is complete on the SSD that is left.
+    pub(super) cache_complete: BTreeSet<String>,
     /// Epochs opened while a member was missing.
     pub(super) opened: BTreeMap<String, String>,
     /// Epochs whose disks this process has verified since they were left open.
@@ -512,7 +514,7 @@ impl Layout {
     pub(super) fn cache_lost(&self, home_id: &str) -> bool {
         self.cache_attachments
             .iter()
-            .filter(|c| c.home_id == home_id)
+            .filter(|c| c.home_id == home_id && !self.local.cache_complete.contains(home_id))
             .any(|c| {
                 c.cache_members
                     .iter()
