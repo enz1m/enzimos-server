@@ -368,6 +368,10 @@ export function defaultSources(sources: Source[], shares: { name: string; timeMa
   return ["config", ...sources.map((s) => s.id).filter((id) => !id.startsWith("app:") && !macs.has(id))];
 }
 
+/** Folders that a backup can't read, because nobody has access to them yet. */
+export const unsharedFolders = (folders: Folder[]): string[] =>
+  folders.filter((f) => !f.retainedUntil && f.publication?.length === 0).map((f) => f.name);
+
 /** What went wrong in the last job, if anything did. */
 function jobFailure({ job }: CloudStatus): string {
   return job?.done && !job.refused && job.error !== "Cancelled" ? (job.error ?? "") : "";

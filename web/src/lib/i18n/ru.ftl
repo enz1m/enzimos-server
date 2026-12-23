@@ -4433,6 +4433,7 @@ backups-place-folder-invalid = Enter a folder name, without a colon.
 backups-day-failed = { $count } failed
 backups-app-removed = Removed app
 backups-apps-left-out = Not in this backup: app data of { $names }
+backups-folders-unshared = Ещё нет общего доступа, поэтому не входят в эту копию: { $names }. Чтобы сохранить папку, сначала откройте к ней доступ.
 backups-off-site = Off-site
 backups-restore-from = Restore from
 backups-restore-point = Recovery point

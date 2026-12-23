@@ -4,11 +4,12 @@
   import { api } from "../api/client";
   import type { Share } from "../api/generated/Share";
   import SourceList from "../backups/SourceList.svelte";
-  import { defaultSources } from "../backups/model";
+  import { defaultSources, unsharedFolders } from "../backups/model";
   import { Button, Row, Section, Select, TextField } from "../ui";
 
   import { restoreChoices, type Source } from "./cloudRestore";
   import { pollVisible } from "../poll";
+  import { status as parseSmartPools } from "../storage/smart";
   type Policy = { sources: string[]; limit: number; keep: number; hour: number | null };
   type Snapshot = { id: string; time: string; host: string };
   type Entry = { path: string; type: "file" | "dir"; size: number };
@@ -36,7 +37,7 @@
   let destinations = $derived(status.destinations ?? []);
   let activeDest = $state("default");
   let adding = $state(false);
-  let sources = $state<Source[]>([]), sourcesFailed = $state(false), customApps = $state<string[]>([]);
+  let sources = $state<Source[]>([]), sourcesFailed = $state(false), customApps = $state<string[]>([]), unshared = $state<string[]>([]);
   let shares: Share[] = [];
   let open = $state(false), busy = $state(false), error = $state(""), notice = $state("");
   let kind = $state("s3"), endpoint = $state(""), region = $state(""), access = $state(""), destLabel = $state("");
@@ -191,6 +192,9 @@
       await send("status",{},true);
       const apps = await api.appBackup<{ customNames?: Record<string, string> }>("list").catch(() => null);
       customApps = Object.values(apps?.customNames ?? {});
+      unshared = await api.smartPools()
+        .then((raw) => unsharedFolders(parseSmartPools(raw).pools.flatMap((p) => p.inventory?.folders ?? [])))
+        .catch(() => []);
       try {
         [sources, { shares }] = await Promise.all([api.cloudBackup<Source[]>("sources"), api.storage()]);
         sourcesFailed = false;
@@ -324,7 +328,7 @@
           <TextField label={t("ui-cloud-repeat-password")} type="password" bind:value={confirmPassword} autocomplete="new-password" />
           <TextField label={t("ui-cloud-current-password")} type="password" bind:value={currentPassword} autocomplete="current-password" />
         </div>
-        <SourceList bind:selected {sources} {customApps} failed={sourcesFailed} />
+        <SourceList bind:selected {sources} {customApps} {unshared} failed={sourcesFailed} />
         <div class="actions">
           {#if adding}
             <Button disabled={busy} onclick={() => { adding = false; activeDest = status.id || "default"; }}>{t("ui-cloud-cancel")}</Button>
@@ -375,7 +379,7 @@
         {/if}
         <strong>{t("ui-cloud-plan-heading")}</strong>
         <p>{t("ui-cloud-live-files-hint")}</p>
-        <SourceList bind:selected {sources} {customApps} failed={sourcesFailed} />
+        <SourceList bind:selected {sources} {customApps} {unshared} failed={sourcesFailed} />
         <div class="grid">
           <div>{t("ui-cloud-daily-utc")} · <Select label={t("ui-cloud-daily-utc")} bind:value={hour} options={[{label:t("ui-cloud-manual-only"),value:"off"},...Array.from({length:24},(_,i)=>({label:String(i).padStart(2,"0")+":00",value:String(i)}))]} /></div>
           <TextField inputmode="numeric" label={t("ui-cloud-keep-snapshots")} bind:value={keep} />

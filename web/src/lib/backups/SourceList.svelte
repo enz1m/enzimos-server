@@ -6,8 +6,9 @@
     selected = $bindable(),
     sources,
     customApps = [],
+    unshared = [],
     failed = false,
-  }: { selected: string[]; sources: Source[]; customApps?: string[]; failed?: boolean } = $props();
+  }: { selected: string[]; sources: Source[]; customApps?: string[]; unshared?: string[]; failed?: boolean } = $props();
 
   const label = (source: Source) =>
     source.id.startsWith("smart:")
@@ -42,6 +43,7 @@
   {/if}
   {#if selected.some((id) => id.startsWith("app:"))}<p>{t("backups-apps-live")}</p>{/if}
   {#if leftOut.length}<p>{t("backups-apps-left-out", { names: leftOut.join(", ") })}</p>{/if}
+  {#if unshared.length}<p>{t("backups-folders-unshared", { names: unshared.join(", ") })}</p>{/if}
 </fieldset>
 
 <style>

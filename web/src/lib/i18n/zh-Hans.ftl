@@ -4404,6 +4404,7 @@ backups-place-folder-invalid = Enter a folder name, without a colon.
 backups-day-failed = { $count } failed
 backups-app-removed = Removed app
 backups-apps-left-out = Not in this backup: app data of { $names }
+backups-folders-unshared = 尚未共享，因此不在此备份中：{ $names }。要备份文件夹，请先共享它。
 backups-off-site = Off-site
 backups-restore-from = Restore from
 backups-restore-point = Recovery point

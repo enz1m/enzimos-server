@@ -4407,6 +4407,7 @@ backups-place-folder-invalid = Enter a folder name, without a colon.
 backups-day-failed = { $count } failed
 backups-app-removed = Removed app
 backups-apps-left-out = Not in this backup: app data of { $names }
+backups-folders-unshared = अभी साझा नहीं किए गए, इसलिए इस बैकअप में नहीं हैं: { $names }। बैकअप लेने के लिए पहले फ़ोल्डर साझा करें।
 backups-off-site = Off-site
 backups-restore-from = Restore from
 backups-restore-point = Recovery point

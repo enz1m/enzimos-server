@@ -4404,6 +4404,7 @@ backups-place-folder-invalid = Enter a folder name, without a colon.
 backups-day-failed = { $count } failed
 backups-app-removed = Removed app
 backups-apps-left-out = Not in this backup: app data of { $names }
+backups-folders-unshared = Belum dibagikan, jadi tidak ada di cadangan ini: { $names }. Bagikan folder dulu untuk mencadangkannya.
 backups-off-site = Off-site
 backups-restore-from = Restore from
 backups-restore-point = Recovery point
