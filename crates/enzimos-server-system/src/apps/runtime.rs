@@ -268,6 +268,16 @@ pub fn status(id: &str, file: &Path, services: &[String]) -> Status {
     }
 }
 
+/// When each container of an app was last started.
+fn started_at(id: &str) -> Option<String> {
+    let filter = format!("label=com.docker.compose.project={}", project(id));
+    let list = ["ps", "-aq", "--no-trunc", "--filter", &filter];
+    let ids = parse_object_ids(&try_run("docker", &list)?);
+    let mut args = vec!["inspect", "--format", "{{.Id}} {{.State.StartedAt}}"];
+    args.extend(ids.iter().map(String::as_str));
+    try_run("docker", &args)
+}
+
 /// Waits for every service to run and pass its health check, until the
 /// app's timeout.
 pub fn wait_healthy(
@@ -278,13 +288,21 @@ pub fn wait_healthy(
 ) -> Result<(), Refusal> {
     let start = Instant::now();
     let mut last = Status::Starting;
+    let mut before = None;
     while start.elapsed() < timeout {
         let out = compose(id, file, &["ps", "--all", "--format", "json"])?;
-        last = summarise(services, &parse_ps(&out));
+        let seen = parse_ps(&out);
+        last = summarise(services, &seen);
         // An app that is slow to start can be marked unhealthy by its image's
         // own check before it is ready; only the app's timeout decides.
         if last == Status::Running {
-            return Ok(());
+            // One that crashes at once also runs for a moment after each
+            // start, and Docker doesn't name its check yet.
+            let since = started_at(id);
+            if seen.iter().all(|c| c.health == "healthy") || since.is_some() && since == before {
+                return Ok(());
+            }
+            before = since;
         }
         std::thread::sleep(Duration::from_secs(3));
     }
