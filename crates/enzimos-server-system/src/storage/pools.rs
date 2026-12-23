@@ -166,6 +166,17 @@ pub fn capacity(kind: PoolKind, layout: PoolLayout, sizes: &[u64]) -> Result<u64
     }
 }
 
+/// The oldest set that has everything pools here use, RAIDZ expansion being
+/// the newest. Other systems can open the pool then, and more can be turned
+/// on later, but never off again.
+pub const ZFS_FEATURES: &str = "compatibility=openzfs-2.3-linux";
+/// Can't be added later while the pool is in use. Without simple quotas, which
+/// exclude the ordinary ones that apps have here.
+pub const BTRFS_FEATURES: &str = "block-group-tree";
+/// Left free at the end of each disk of a Btrfs mirror, so that a disk of the
+/// same size on paper can replace it.
+const BTRFS_GAP: u64 = 64 << 20;
+
 /// The commands a pool creation runs, shown in the plan and then executed.
 pub fn create_commands(
     kind: PoolKind,
@@ -187,6 +198,8 @@ pub fn create_commands(
                 "ashift=12",
                 "-o",
                 "autoexpand=on",
+                "-o",
+                ZFS_FEATURES,
                 "-O",
                 "compression=lz4",
                 "-O",
@@ -222,6 +235,8 @@ pub fn create_commands(
             let mut mkfs: Vec<String> = [
                 "mkfs.btrfs",
                 "-q",
+                "-O",
+                BTRFS_FEATURES,
                 "-L",
                 name,
                 "-d",
@@ -495,6 +510,9 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
             PoolKind::Array => {}
         }
     }
+    if kind == PoolKind::Btrfs && layout == PoolLayout::Mirror {
+        leave_gaps(&name);
+    }
     state.update_durable(|s| {
         s.pools.push(ManagedPool {
             name: name.clone(),
@@ -584,6 +602,60 @@ pub fn limit_waits(pool: &str, units: &[String]) -> Result<(), Refusal> {
                 "# Written by enzimOS Server for the pool {pool}.\n[Unit]\nJobRunningTimeoutSec=30\n"
             ),
         )?;
+    }
+    Ok(())
+}
+
+/// The ID, size and device of each disk in `btrfs filesystem show --raw`.
+/// A missing one has no device.
+pub fn btrfs_devices(show: &str) -> Vec<(&str, u64, &str)> {
+    show.lines()
+        .filter_map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words[..] {
+                ["devid", id, "size", size, "used", _, "path", ref path @ ..] => {
+                    let path = path.first().filter(|p| p.starts_with("/dev/"));
+                    let path = path.filter(|_| !line.contains("MISSING"));
+                    Some((id, size.parse().ok()?, path.copied().unwrap_or("")))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Leaves [`BTRFS_GAP`] free on every disk of the mounted mirror. A replaced
+/// disk keeps it, because Btrfs copies the size. The pool works without it.
+pub fn leave_gaps(name: &str) {
+    if let Err(e) = try_leave_gaps(name) {
+        tracing::warn!(%e, pool = name, "cannot leave room at the end of the disks");
+    }
+}
+
+fn try_leave_gaps(name: &str) -> Result<(), Refusal> {
+    let path = format!("{POOL_ROOT}/{name}");
+    let show = run(
+        "command-failed",
+        "btrfs",
+        &["filesystem", "show", "--raw", &path],
+    )?;
+    for (id, size, device) in btrfs_devices(&show) {
+        if device.is_empty() {
+            continue;
+        }
+        let whole: u64 = run("command-failed", "blockdev", &["--getsize64", device])?
+            .trim()
+            .parse()
+            .map_err(|_| Refusal("command-failed", format!("the size of {device}")))?;
+        let wanted = whole.saturating_sub(BTRFS_GAP) & !0xffff;
+        if size > wanted {
+            let resize = format!("{id}:{wanted}");
+            run(
+                "command-failed",
+                "btrfs",
+                &["filesystem", "resize", &resize, &path],
+            )?;
+        }
     }
     Ok(())
 }

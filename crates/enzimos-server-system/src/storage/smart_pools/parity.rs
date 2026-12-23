@@ -729,7 +729,19 @@ pub(super) fn create_parity_set_on_linux(
     }
     let parsed = parsed_first.ok_or_else(|| invalid("missing examined md member"))?;
 
-    command("mkfs.btrfs", &["-q", "-d", "single", "-m", "dup", &md_dev])?;
+    command(
+        "mkfs.btrfs",
+        &[
+            "-q",
+            "-O",
+            "block-group-tree,squota",
+            "-d",
+            "single",
+            "-m",
+            "dup",
+            &md_dev,
+        ],
+    )?;
     let fs_uuid = command("blkid", &["-s", "UUID", "-o", "value", &md_dev])?
         .trim()
         .to_owned();

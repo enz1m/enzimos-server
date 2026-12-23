@@ -322,6 +322,21 @@ fn zfs_needed(status: &str, sizes: &str, needles: &[&str], sector: u64) -> Optio
     Some(partition + (2048 + 16384 + 34) * sector)
 }
 
+/// What Btrfs uses of the disk to replace. Of a missing one it may not know
+/// that (it shows 0), and takes the least it uses of another.
+fn btrfs_needed(show: &str, old: Option<&str>) -> Option<u64> {
+    let mut devices = super::pools::btrfs_devices(show);
+    devices.retain(|(_, size, _)| *size > 0);
+    let old = match old {
+        Some(old) => devices
+            .iter()
+            .find(|(_, _, device)| !device.is_empty() && canonical(device) == canonical(old)),
+        None => devices.iter().find(|(_, _, device)| device.is_empty()),
+    };
+    old.or_else(|| devices.iter().min_by_key(|(_, size, _)| *size))
+        .map(|(_, size, _)| *size)
+}
+
 /// The smallest size a replacement with `sector`-byte sectors may have.
 pub(super) fn needed_size(
     pool: &ManagedPool,
@@ -346,6 +361,12 @@ pub(super) fn needed_size(
         if let Some(needed) = zfs_needed(&status, &sizes, &[link, id_needle(old_id)], sector) {
             return needed;
         }
+    }
+    if pool.kind == PoolKind::Btrfs
+        && let Some(show) = try_run("btrfs", &["filesystem", "show", "--raw", &pool.uuid])
+        && let Some(needed) = btrfs_needed(&show, old.map(|d| d.by_id.as_str()))
+    {
+        return needed;
     }
     if let Some(old) = old {
         return old.disk.size_bytes;

@@ -270,6 +270,10 @@ pub fn create_encrypted_zfs(
         "-f",
         "-o",
         "ashift=12",
+        "-o",
+        "autoexpand=on",
+        "-o",
+        super::pools::ZFS_FEATURES,
         "-O",
         "compression=lz4",
         "-O",
@@ -278,6 +282,8 @@ pub fn create_encrypted_zfs(
         "xattr=sa",
         "-O",
         "acltype=posixacl",
+        "-O",
+        "dnodesize=auto",
         "-O",
         "encryption=aes-256-gcm",
         "-O",
@@ -1354,6 +1360,12 @@ fn format_and_open_luks_member(
     let norm_rec = normalize_recovery_key(recovery_key)?;
     let formatted_rec = format_recovery_key(&norm_rec)?;
     let temp_key = generate_raw_key()?;
+    // Larger sectors are faster, but must fill the disk exactly.
+    let sector_size = if disk.size_bytes.is_multiple_of(4096) {
+        "4096"
+    } else {
+        "512"
+    };
 
     run_with_secret_bytes(
         "cryptsetup",
@@ -1361,6 +1373,8 @@ fn format_and_open_luks_member(
             "luksFormat",
             "--type",
             "luks2",
+            "--sector-size",
+            sector_size,
             "--cipher",
             "aes-xts-plain64",
             "--key-size",
@@ -1491,7 +1505,17 @@ pub fn create_encrypted_btrfs(
         .iter()
         .map(|m| format!("/dev/mapper/{}", m.mapper))
         .collect();
-    let mut mkfs: Vec<&str> = vec!["-q", "-L", name, "-d", profile[0], "-m", profile[1]];
+    let mut mkfs: Vec<&str> = vec![
+        "-q",
+        "-O",
+        super::pools::BTRFS_FEATURES,
+        "-L",
+        name,
+        "-d",
+        profile[0],
+        "-m",
+        profile[1],
+    ];
     mkfs.extend(mapper_paths.iter().map(String::as_str));
     run("command-failed", "mkfs.btrfs", &mkfs)?;
     let _ = try_run("udevadm", &["settle"]);

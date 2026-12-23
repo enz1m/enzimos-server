@@ -3976,6 +3976,9 @@ pub(super) fn replace_fast_mirror_side(
             "--level=0".into(),
             format!("--raid-devices={n_str}"),
             "--chunk=128".into(),
+            // As when the side was first made: with mdadm's own choice, the
+            // new side can be smaller than the old one, and is refused.
+            "--data-offset=4096K".into(),
         ];
         args.extend(new_lvs.iter().cloned());
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();

@@ -153,6 +153,13 @@ pub fn add_commands(
     };
     let refuse = |why: &str| Err(Refusal("request-invalid", why.into()));
     if pool.kind == PoolKind::Btrfs {
+        // The new disk would have to be encrypted too.
+        if pool.encrypted {
+            return Err(Refusal(
+                "pool-unsupported",
+                format!("adding a disk to the encrypted btrfs pool {name} is not supported yet"),
+            ));
+        }
         if role != "data" {
             return refuse("only ZFS pools take a cache or special disks");
         }
@@ -327,6 +334,9 @@ fn add_claimed(
         }
         Ok(())
     })?;
+    if pool.kind == PoolKind::Btrfs && pool.layout == PoolLayout::Mirror {
+        super::pools::leave_gaps(&pool.name);
+    }
     for command in rest {
         let args: Vec<&str> = command[1..].iter().map(String::as_str).collect();
         run("command-failed", &command[0], &args).map_err(|e| {
