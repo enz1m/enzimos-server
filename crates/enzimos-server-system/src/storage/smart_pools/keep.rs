@@ -381,6 +381,8 @@ pub fn require_room_to_move(path: &str) -> Result<()> {
     ))
 }
 
+pub(super) const TOO_FULL: &str = "smart-no-room-to-move";
+
 /// Refuses to add a second Parity tier to a file system without room for it.
 /// Its records then get a copy on each tier, so a whole chunk for them has to
 /// fit on the first one too. In a smaller piece Btrfs turns read-only halfway.
@@ -397,7 +399,7 @@ pub fn require_room_for_tier(path: &str) -> Result<()> {
         return Ok(());
     }
     Err(crate::operation::Refusal(
-        "smart-no-room-to-move",
+        TOO_FULL,
         format!(
             "This folder is too full to grow onto more disks. About {} MB more has to be free first. Nothing was changed. Delete files, then try again.",
             missing.div_ceil(1_000_000)

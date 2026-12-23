@@ -252,7 +252,8 @@ impl Service {
 }
 
 /// Runs queued operations one at a time, except for pool checks. Those hold
-/// their own claim on the pool.
+/// their own claim on the pool. So does growing a pool while its new room is
+/// prepared.
 pub struct Worker {
     service: Service,
     receiver: mpsc::UnboundedReceiver<String>,
@@ -275,13 +276,24 @@ impl Worker {
                 Err(_) => continue,
             };
             let beside = record.is_check();
+            let growing = record.clone();
             let _ = Service::changed(&emitter, &id, "running").await;
             let work = perform(self.service.clone(), emitter.to_owned(), record);
             if beside {
                 tokio::spawn(work);
             } else {
                 let _guard = crate::apps::backup::CHANGE.lock().await;
-                work.await;
+                let mut work = tokio::spawn(work);
+                loop {
+                    tokio::select! {
+                        _ = &mut work => break,
+                        () = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
+                            if growing.is_growing() {
+                                break;
+                            }
+                        }
+                    }
+                }
             }
         }
     }

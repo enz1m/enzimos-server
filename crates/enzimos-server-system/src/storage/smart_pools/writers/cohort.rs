@@ -95,12 +95,27 @@ pub(in super::super) fn check_no_blocking_intent_jobs(
     }
     let pejob_path = format!("pools/{pool}/parity-expand-job");
     if store.journal.exists(&pejob_path)? {
-        let pejob: Option<super::super::parity::ParityExpandJob> =
-            store.journal.single(&pejob_path)?;
-        require(
-            pejob.is_none(),
-            "cannot admit writers while a parity expand job is unsettled",
-        )?;
+        use super::super::parity::{ParityExpandJob, ParityExpandPhase};
+        // Until the new room is attached, no home has changed.
+        if let Some(job) = store
+            .journal
+            .single::<Option<ParityExpandJob>>(&pejob_path)?
+            .filter(|job| {
+                !matches!(
+                    job.phase,
+                    ParityExpandPhase::Provisioning | ParityExpandPhase::ArrayCreating
+                )
+            })
+        {
+            require(
+                store
+                    .verified_layout(pool)?
+                    .parity_sets
+                    .iter()
+                    .any(|p| p.home_id == job.home_id && p.fs_uuid != area),
+                "cannot admit writers while a parity expand job is unsettled",
+            )?;
+        }
     }
     let pevjob_path = format!("pools/{pool}/parity-evacuate-job");
     if store.journal.exists(&pevjob_path)? {

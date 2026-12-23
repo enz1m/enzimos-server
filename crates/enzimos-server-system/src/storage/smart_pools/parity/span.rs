@@ -18,6 +18,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::BufRead;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -642,6 +643,99 @@ pub fn assemble_expand_tier_existing(
     Ok((md_uuid, parsed.data_offset_sectors))
 }
 
+/// Erasing a large volume takes hours. `on_wipe` hears every second how many
+/// bytes are done and ends it with an error.
+fn format_tier_member(
+    lv_path: &str,
+    journal_bytes: u64,
+    mut on_wipe: impl FnMut(u64) -> Result<()>,
+) -> Result<()> {
+    let failed = |e: String| {
+        crate::operation::Refusal(
+            "smart-provider-failed",
+            format!("integritysetup format {lv_path}: {}", e.trim()),
+        )
+    };
+    let mut format = std::process::Command::new("integritysetup")
+        .args(["format", "--batch-mode", "--progress-json"])
+        .args(["--progress-frequency", "1", "--integrity", "crc32c"])
+        .args(["--sector-size", "4096", "--journal-size"])
+        .args([&journal_bytes.to_string(), lv_path])
+        .env("LC_ALL", "C")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| failed(e.to_string()))?;
+    let mut ended = Ok(());
+    for line in format
+        .stdout
+        .take()
+        .into_iter()
+        .flat_map(|out| std::io::BufReader::new(out).lines())
+    {
+        let line = line.unwrap_or_default();
+        let done = serde_json::from_str::<serde_json::Value>(&line)
+            .ok()
+            .and_then(|l| l["device_bytes"].as_str()?.parse().ok());
+        if ended.is_ok()
+            && let Some(done) = done
+        {
+            ended = on_wipe(done);
+            if ended.is_err() {
+                // It then removes its temporary mapping, and reports success.
+                let _ = rustix::process::kill_process(
+                    rustix::process::Pid::from_child(&format),
+                    rustix::process::Signal::INT,
+                );
+            }
+        }
+    }
+    let output = format
+        .wait_with_output()
+        .map_err(|e| failed(e.to_string()))?;
+    if ended.is_err() {
+        super::super::guard::close_unfinished_format(lv_path)?;
+        return ended;
+    }
+    if !output.status.success() {
+        return Err(failed(String::from_utf8_lossy(&output.stderr).into()));
+    }
+    Ok(())
+}
+
+/// Takes the space for a member of an extra tier.
+pub(in crate::storage::smart_pools) fn create_tier_volume(
+    pool: &str,
+    member: &Member,
+    home_id: &str,
+    tier_index: u32,
+    bytes: u64,
+) -> Result<()> {
+    let tag = tier_lv_tag(home_id, tier_index);
+    let name = tier_lv_name(home_id, tier_index);
+    let size = format!("{bytes}B");
+    super::super::linux::mutate_pv(
+        member,
+        "lvcreate",
+        &[
+            "-y",
+            "-W",
+            "y",
+            "-Z",
+            "y",
+            "--addtag",
+            "enz_lv",
+            "--addtag",
+            &tag,
+            "-n",
+            &name,
+            "-L",
+            &size,
+            &vg(pool, member),
+        ],
+    )
+}
+
 /// Provision (or resume) a single member LV + dm-integrity + resumable O_DIRECT zero-proof
 /// for an extra tier (`tier_index >= 1`).
 #[allow(clippy::too_many_arguments)]
@@ -653,6 +747,7 @@ pub fn provision_and_prove_tier_member(
     member_bytes: u64,
     journal_bytes: u64,
     existing_progress: Option<ZeroProofProgress>,
+    on_wipe: impl FnMut(u64) -> Result<()>,
     mut on_range: impl FnMut(&ZeroProofProgress) -> Result<()>,
 ) -> Result<ParityMember> {
     require(
@@ -663,8 +758,6 @@ pub fn provision_and_prove_tier_member(
         journal_bytes == DEFAULT_JOURNAL_BYTES || journal_bytes == COMPACT_JOURNAL_BYTES,
         "unsupported dm-integrity journal size",
     )?;
-    let vg_name = vg(pool, member);
-    let lv_name = tier_lv_name(home_id, tier_index);
     let lv_tag = tier_lv_tag(home_id, tier_index);
     let lv_path = tier_lv_path(pool, member, home_id, tier_index);
     let name = tier_dm_name(pool, &member.records_guid, home_id, tier_index);
@@ -684,6 +777,27 @@ pub fn provision_and_prove_tier_member(
             tag_matches || prog_matches,
             &format!("refusing to overwrite unexplained pre-existing tier LV '{lv_path}'"),
         )?;
+        let size = lvm_on(
+            member,
+            "lvs",
+            &[
+                "--noheadings",
+                "--units",
+                "b",
+                "--nosuffix",
+                "-o",
+                "lv_size",
+                &lv_path,
+            ],
+        )?;
+        let wanted = member_bytes.saturating_add(journal_bytes);
+        // LVM rounds up to whole extents.
+        require(
+            size.trim().parse().is_ok_and(|size: u64| {
+                (wanted..wanted + super::super::placement::EXTENT).contains(&size)
+            }),
+            &format!("the volume '{lv_path}' of an earlier attempt has another size"),
+        )?;
         let formatted = existing_progress
             .as_ref()
             .is_some_and(|p| p.lv_uuid == cur_uuid && p.size_bytes > 0);
@@ -696,16 +810,8 @@ pub fn provision_and_prove_tier_member(
             !Path::new(&mapper).try_exists().map_err(unavailable)?,
             &format!("refusing to close unexplained pre-existing tier mapper '{mapper}'"),
         )?;
-        let lv_bytes = member_bytes.saturating_add(journal_bytes);
-        let size_arg = format!("{lv_bytes}B");
-        super::super::linux::mutate_pv(
-            member,
-            "lvcreate",
-            &[
-                "-y", "-W", "y", "-Z", "y", "--addtag", "enz_lv", "--addtag", &lv_tag, "-n",
-                &lv_name, "-L", &size_arg, &vg_name,
-            ],
-        )?;
+        let bytes = member_bytes.saturating_add(journal_bytes);
+        create_tier_volume(pool, member, home_id, tier_index, bytes)?;
     }
 
     let lv_uuid = lvm_on(member, "lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
@@ -716,21 +822,7 @@ pub fn provision_and_prove_tier_member(
             command("integritysetup", &["close", &name])?;
         }
         super::super::guard::close_unfinished_format(&lv_path)?;
-        let j_str = journal_bytes.to_string();
-        command(
-            "integritysetup",
-            &[
-                "format",
-                "--batch-mode",
-                "--integrity",
-                "crc32c",
-                "--sector-size",
-                "4096",
-                "--journal-size",
-                &j_str,
-                &lv_path,
-            ],
-        )?;
+        format_tier_member(&lv_path, journal_bytes, on_wipe)?;
         std::fs::File::open(&lv_path)
             .and_then(|f| f.sync_all())
             .map_err(unavailable)?;
@@ -1131,6 +1223,7 @@ pub fn cleanup_extra_tier_devices(
         let _ = command("mdadm", &["--stop", &md_dev]);
     }
     let lv_name = tier_lv_name(home_id, tier_index);
+    let mut removed = Ok(());
     for g in member_guids {
         let dm = tier_dm_name(pool, g, home_id, tier_index);
         let mapper = format!("/dev/mapper/{dm}");
@@ -1140,15 +1233,16 @@ pub fn cleanup_extra_tier_devices(
         if let Some(m) = members.iter().find(|m| m.records_guid == *g) {
             let lv_path = tier_lv_path(pool, m, home_id, tier_index);
             if Path::new(&lv_path).try_exists().map_err(unavailable)? {
-                let _ = super::super::linux::mutate_pv(
-                    m,
-                    "lvremove",
-                    &["-y", "-f", &format!("{}/{lv_name}", vg(pool, m))],
-                );
+                let volume = format!("{}/{lv_name}", vg(pool, m));
+                // A format that was killed still holds it.
+                let gone = super::super::guard::close_unfinished_format(&lv_path).and_then(|()| {
+                    super::super::linux::mutate_pv(m, "lvremove", &["-y", "-f", &volume])
+                });
+                removed = removed.and(gone.map(drop));
             }
         }
     }
-    Ok(())
+    removed
 }
 
 /// Verify all extra-tier dm-integrity mappings of a ParitySet are closed (used by ledger quarantine).

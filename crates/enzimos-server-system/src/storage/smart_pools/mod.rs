@@ -17,6 +17,7 @@ mod crypto;
 mod damage;
 mod discard;
 mod disk_move;
+mod expand;
 mod folders;
 mod found;
 mod growth;
@@ -146,12 +147,18 @@ const CHECKS: [&str; 4] = [
     COPY,
 ];
 
-/// A check reads a pool for hours. Saving, access changes, new folders and
-/// snapshots go on beside it. Changes to disks and homes wait for its end.
+/// A check reads a pool for hours, and preparing new room takes as long.
+/// Saving, access changes, new folders and snapshots go on beside both.
+/// Changes to disks and homes wait for the end.
 pub(super) fn pool_checking(pool: &str) -> bool {
-    pool_owners()
-        .lock()
-        .is_ok_and(|map| matches!(map.get(pool), Some((owner, _)) if CHECKS.contains(&&**owner)))
+    expand::running(pool)
+        || pool_owners().lock().is_ok_and(
+            |map| matches!(map.get(pool), Some((owner, _)) if CHECKS.contains(&&**owner)),
+        )
+}
+
+pub(crate) fn growing(pool: &str) -> bool {
+    expand::running(pool)
 }
 
 pub(super) fn pool_repairing(pool: &str) -> bool {

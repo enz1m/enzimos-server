@@ -773,6 +773,7 @@ impl Repair<'_> {
                     bytes,
                     journal_bytes,
                     progress,
+                    |_| Ok(()),
                     |p| save(Some(p)),
                 )
             };

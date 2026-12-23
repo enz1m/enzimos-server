@@ -1166,13 +1166,13 @@ pub enum AutoGrowPlan {
     NoEligibleHome,
 }
 
-/// Pure, deterministic planner for automatic growth of `Auto`-scoped single-parity
-/// homes when a new disk is added to a Smart Pool.
+/// Pure, deterministic planner that gives unused space to a single-parity home.
+/// Only for somebody who asked for it: the first disks of a home stay as chosen.
 ///
 /// Safety rules:
 /// - Hard-blocked while ANY disk is degraded/missing/failing or a replace/recovery is pending.
 /// - Respects explicit `keep_as_spare`.
-/// - Skips `Exact`-scoped homes, RAID6 (`p >= 2`), non-Ready sets, and sets with an attached SSD cache.
+/// - Skips RAID6 (`p >= 2`), non-Ready sets, and sets with an attached SSD cache.
 /// - Deterministic priority when several homes could take the new disk: smallest total protected
 ///   capacity first, tie-broken by `home_id` ascending.
 pub fn plan_autogrow_for_new_disk(
@@ -1205,7 +1205,6 @@ pub fn plan_autogrow_for_new_disk(
         .filter(|ps| {
             ps.supports_spanning()
                 && ps.state == super::records::ParitySetState::Ready
-                && matches!(ps.policy.scope, DiskScope::Auto)
                 && !layout
                     .cache_attachments
                     .iter()
@@ -1777,7 +1776,7 @@ mod tests {
                 mk_ps("home_r6", 1u64 << 40, DiskScope::Auto, 2),
                 mk_ps(
                     "home_exact",
-                    1u64 << 40,
+                    2u64 << 40,
                     DiskScope::Exact {
                         members: BTreeSet::from([g(1), g(2), g(3), g(4)]),
                     },

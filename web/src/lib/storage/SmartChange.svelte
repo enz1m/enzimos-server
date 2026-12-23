@@ -83,7 +83,7 @@
   const alertId = $props.id();
   const reconnected = kind === "adjudicate" && p && allMembersCurrent(p);
   const closedAfter = (d?.folders ?? []).filter((x) => x.affected && !x.olderCopy && (x.layout === "fastMirror" || x.parityP === 2)).map((x) => x.name);
-  const title = (reconnected ? t("smart-reconnected-review") : labels[kind]) + (p ? " · " + (f?.name ?? nameOf(p)) : "");
+  const title = (reconnected ? t("smart-reconnected-review") : kind === "expand" ? t("smart-expand") : labels[kind]) + (p ? " · " + (f?.name ?? nameOf(p)) : "");
   const validName = /^[a-z][a-z0-9_-]{0,31}$/;
   let open = $state(true),
     error = $state(""),
@@ -113,19 +113,18 @@
         (p && p.recovery.action && p.recovery.action !== "none"),
     ),
   );
-  const hasAutoParity = $derived(
+  const hasParity = $derived(
     Boolean(
       (i?.paritySets ?? []).some(
         (ps) =>
           ps.state === "ready" &&
           (ps.policy?.recipe?.p ?? 1) === 1 &&
-          (ps.policy?.scope?.mode ?? "auto") === "auto" &&
           !(i?.cacheAttachments ?? []).some((c) => c.homeId === ps.home_id),
       ),
     ),
   );
   const attachableFolder = $derived.by(() => {
-    if (!i || hasAutoParity) return null;
+    if (!i) return null;
     for (const area of i.areas) {
       if (area.preset !== "safe" && area.preset !== "superSafe" && area.preset !== "fast") continue;
       if (i.cacheAttachments?.some((c) => c.homeId.replaceAll("-", "") === area.id.replaceAll("-", ""))) continue;
@@ -340,6 +339,8 @@
               keepAsSpare: poolDegradedOrRecovering || addChoice === "spare",
             })
           : undefined;
+      case "expand":
+        return make("parity-expand", { pool });
       case "grow":
         return area ? make("pool-grow", { pool, area, bytes: amount }) : undefined;
       case "replace":
@@ -418,7 +419,9 @@
       ? "Erase " + selected.length + " disks and create pool"
       : kind === "add"
         ? "Erase and add disk"
-        : actionLabel(kind, p),
+        : kind === "expand"
+          ? t("smart-expand")
+          : actionLabel(kind, p),
   );
   $effect(() => {
     if (!open && !busy) close();
@@ -450,8 +453,8 @@
       if (msg.includes("App or VM storage is currently writable")) {
         writersBlocked = true;
         error = t("smart-writers-active-error");
-      } else if (msg.includes("Add the disk as a spare now")) {
-        error = t("smart-add-while-editing");
+      } else if (e instanceof ApiFailure && e.code === "smart-expand-no-room") {
+        error = t("smart-expand-no-room");
       } else {
         error = msg;
       }
@@ -569,6 +572,7 @@
           bind:value={name}
           hint={t("name-hint")}
         />{/if}
+      {#if kind === "expand"}<p>{t("smart-expand-help")}</p>{/if}
       {#if kind === "create" || kind === "add"}
         <fieldset>
           <legend>{kind === "create" ? "Choose disks" : "Choose a new disk"}</legend>
@@ -625,15 +629,16 @@
             <p class="warning">
               This pool has a degraded or missing disk or pending recovery. Auto-growing folders is blocked — add this disk as a spare and use Replace instead.
             </p>
-          {:else if hasAutoParity || attachableFolder}
+          {:else if hasParity || attachableFolder}
             <fieldset>
               <legend>What should happen with this disk?</legend>
-              {#if hasAutoParity}
+              {#if hasParity}
                 <label class="choice">
                   <input type="radio" name="addChoice" value="autogrow" bind:group={addChoice} />
                   <span><strong>Grow Protected folders automatically</strong> · {t("smart-add-protected")}</span>
                 </label>
-              {:else if attachableFolder}
+              {/if}
+              {#if attachableFolder}
                 <label class="choice">
                   <input type="radio" name="addChoice" value="attach" bind:group={addChoice} />
                   <span><strong>Grow {attachableFolder.folder.name} onto the new disk</strong> · Enrolls the disk so you can extend {attachableFolder.folder.name} onto it.</span>
@@ -844,6 +849,11 @@
             {/if}+{a.amount / 2 ** 30} GiB
           </p>{/each}
         {#if kind === "grow"}<p class="warning">Growth cannot be undone. It leaves less room for other levels.</p>{/if}
+      {/if}
+      {#if summary.growth}
+        <p>{t("smart-expand-review", { folder: summary.growth.folders.join(", "), size: bytes(summary.growth.bytes) })}</p>
+        {#each summary.growth.disks as d}<p>{d.model} · {d.serial}</p>{/each}
+        <p>{t("smart-expand-help")}</p>
       {/if}
       {#if resumingErase}<p class="danger">
           The pool is already destroyed. Finish any outstanding erasures.

@@ -565,6 +565,9 @@ fn check_lvs(j: &Job, m: &Member) -> Result<()> {
                 && f[3] == m.vg_uuid,
             "unexpected logical volume",
         )?;
+        if super::expand::prepares(&j.pool, &m.records_guid, f[0]) {
+            continue;
+        }
         // An interrupted change can leave a volume behind. It goes with the pool.
         if j.operation == SmartOperation::SmartPoolDestroy && !expected.contains(f[0]) {
             require(

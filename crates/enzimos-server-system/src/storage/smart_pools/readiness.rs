@@ -528,12 +528,12 @@ fn open_files(
     Ok(people)
 }
 
-/// Gives people a moment to close their files, before anything is closed.
-pub(super) fn await_files(id: &str, patience: std::time::Duration) -> Result<()> {
+/// Everybody with files open in this folder over the network.
+fn people_with_files(id: &str) -> Result<BTreeSet<String>> {
     let (path, users) = {
         let _lock = runtime()?;
         if !active()?.contains(id) {
-            return Ok(());
+            return Ok(BTreeSet::new());
         }
         let b = read(id)?;
         b.validate(id)?;
@@ -546,12 +546,17 @@ pub(super) fn await_files(id: &str, patience: std::time::Duration) -> Result<()>
     .trim()
         != "active"
     {
-        return Ok(());
+        return Ok(BTreeSet::new());
     }
+    let report = command("smbstatus", &["--json"])?;
+    open_files(&report, &path, &users, |p| p.is_dir())
+}
+
+/// Gives people a moment to close their files, before anything is closed.
+pub(super) fn await_files(id: &str, patience: std::time::Duration) -> Result<()> {
     let start = std::time::Instant::now();
     loop {
-        let report = command("smbstatus", &["--json"])?;
-        let people = open_files(&report, &path, &users, |p| p.is_dir())?;
+        let people = people_with_files(id)?;
         if people.is_empty() {
             return Ok(());
         }
@@ -862,9 +867,24 @@ pub(super) fn detach_folders(layout: &Layout) -> Result<()> {
     Ok(())
 }
 
-/// Refuse while a program has something of a home or folder open, before
-/// anything is closed. Without one, the whole pool counts.
-pub(super) fn require_closed(pool: &str, layout: &Layout, of: Option<&str>) -> Result<()> {
+pub(super) fn any_shared(layout: &Layout, home: &str) -> Result<bool> {
+    let _lock = runtime()?;
+    let active = active()?;
+    Ok(undeleted(layout).any(|f| f.area == home && active.contains(&f.id)))
+}
+
+/// The people and programs with something open in this home.
+pub(super) fn users_of_home(pool: &str, layout: &Layout, home: &str) -> Result<BTreeSet<String>> {
+    let mut names: BTreeSet<_> = program_inside(pool, layout, Some(home))?
+        .into_iter()
+        .collect();
+    for f in undeleted(layout).filter(|f| f.area == home) {
+        names.extend(people_with_files(&f.id)?);
+    }
+    Ok(names)
+}
+
+fn program_inside(pool: &str, layout: &Layout, of: Option<&str>) -> Result<Option<String>> {
     let is = |id: &str| of.is_none_or(|of| of == id);
     let mut paths = Vec::new();
     for area in layout.homes().filter(|a| is(a)) {
@@ -872,8 +892,14 @@ pub(super) fn require_closed(pool: &str, layout: &Layout, of: Option<&str>) -> R
     }
     let folders = undeleted(layout).filter(|f| is(&f.area) || is(&f.id));
     paths.extend(folders.map(|f| target(&layout.name, &f.name)));
+    Ok(super::linux::open_in(&paths))
+}
+
+/// Refuse while a program has something of a home or folder open, before
+/// anything is closed. Without one, the whole pool counts.
+pub(super) fn require_closed(pool: &str, layout: &Layout, of: Option<&str>) -> Result<()> {
     let start = std::time::Instant::now();
-    while let Some(program) = super::linux::open_in(&paths) {
+    while let Some(program) = program_inside(pool, layout, of)? {
         if start.elapsed() < std::time::Duration::from_secs(2) {
             std::thread::sleep(std::time::Duration::from_millis(200));
             continue;

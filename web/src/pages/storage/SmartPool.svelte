@@ -5,7 +5,7 @@
   import type { SmartArea } from "../../lib/api/generated/SmartArea";
   import type { StorageDisk } from "../../lib/api/generated/StorageDisk";
   import { describeOperationError } from "../../lib/errors";
-  import { Badge, Button, Dialog, Meter, Row, Icon, Sparkline } from "../../lib/ui";
+  import { Badge, Button, Dialog, Meter, Question, Row, Icon, Sparkline } from "../../lib/ui";
   import { bytes } from "../../lib/format";
   import { dateLocale, t } from "../../lib/i18n";
   import SmartFolder from "./SmartFolder.svelte";
@@ -613,6 +613,7 @@
   let request = 0;
   const hints: Record<string, string> = {
     add: t("ui-smart-pool-enroll-a-spare-disk-without-increasing-usable"),
+    expand: t("smart-expand-hint"),
     grow: t("ui-smart-pool-increase-space-on-an-existing-protection-level"),
     replace: t("ui-smart-pool-move-data-from-a-member-to-an"),
   };
@@ -769,6 +770,7 @@
   }
   let olderMirror = $state<FastMirrorStatus>();
   let olderOpen = $state(false);
+  let stopGrowOpen = $state(false);
   async function openOlderCopy(fm: FastMirrorStatus) {
     if (!enabled || layoutSubmitting) return;
     layoutSubmitting = true;
@@ -815,7 +817,7 @@
       layoutSubmitting = false;
     }
   }
-  async function controlJob(action: "continue-repair" | "resume-reshape" | "cancel-reshape") {
+  async function controlJob(action: "continue-repair" | "resume-reshape" | "cancel-reshape" | "stop-growing") {
     if (!enabled || layoutSubmitting) return;
     layoutSubmitting = true;
     try {
@@ -979,12 +981,15 @@
         <Icon name="hard-drive" size={16} />
         <div class="callout-body">
           <strong>
-            Expanding Protected storage · Preparing Tier {i.activeExpandJob.tierIndex + 1} ({i.activeExpandJob.percent}%)
+            {t("smart-expanding", { percent: i.activeExpandJob.percent })}
           </strong>
           <span>
-            Your folders remain writable over SMB · Safe to reboot (progress resumes automatically).
+            {i.activeExpandJob.waitsFor ? t(i.activeExpandJob.foldersClosed ? "smart-expand-waits-closed" : "smart-expand-waits", { names: i.activeExpandJob.waitsFor }) : t("smart-expanding-help")}
           </span>
         </div>
+        {#if ["provisioning", "arrayCreating"].includes(i.activeExpandJob.phase)}
+          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => (stopGrowOpen = true)}>{t("smart-expand-stop")}</Button>
+        {/if}
       </div>
     {/if}
     {#each recoveryBanners as b}
@@ -1612,6 +1617,17 @@
     {/snippet}
   </Dialog>
 {/if}
+<Question
+  bind:open={stopGrowOpen}
+  icon="hard-drive"
+  title={t("smart-expand-stop-title")}
+  text={t("smart-expand-stop-text")}
+  confirm={t("smart-expand-stop")}
+  onconfirm={() => {
+    stopGrowOpen = false;
+    void controlJob("stop-growing");
+  }}
+/>
 {#if olderMirror}
   {@const mirror = olderMirror}
   <Dialog bind:open={olderOpen} title={t("smart-older-confirm", olderFolder(i, mirror))}>
@@ -1649,12 +1665,15 @@
         <Icon name="hard-drive" size={16} />
         <div class="callout-body">
           <strong>
-            Expanding Protected storage · Preparing Tier {i.activeExpandJob.tierIndex + 1} ({i.activeExpandJob.percent}%)
+            {t("smart-expanding", { percent: i.activeExpandJob.percent })}
           </strong>
           <span>
-            Your folders remain writable over SMB · Safe to reboot (progress resumes automatically).
+            {i.activeExpandJob.waitsFor ? t(i.activeExpandJob.foldersClosed ? "smart-expand-waits-closed" : "smart-expand-waits", { names: i.activeExpandJob.waitsFor }) : t("smart-expanding-help")}
           </span>
         </div>
+        {#if ["provisioning", "arrayCreating"].includes(i.activeExpandJob.phase)}
+          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => (stopGrowOpen = true)}>{t("smart-expand-stop")}</Button>
+        {/if}
       </div>
     {/if}
     {#each recoveryBanners as b}
@@ -1808,10 +1827,10 @@
       />
       {/key}
     {:else if panel === "change" && can}
-      {#each ["add", "area", "grow", "replace", "remove", "scrub", "schedule", "audit", "destroy"] as kind}
+      {#each ["add", ...(i?.paritySets?.some((s) => (s.policy?.recipe?.p ?? 1) === 1) ? ["expand"] : []), "area", "grow", "replace", "remove", "scrub", "schedule", "audit", "destroy"] as kind}
         {#if i}
           {@const why = reason(kind)}<Row
-            title={labels[kind]}
+            title={kind === "expand" ? t("smart-expand") : labels[kind]}
             subtitle={why || hints[kind]}
             icon={kind === "destroy" ? "trash-2" : "chevron-right"}
             onclick={why ? undefined : () => begin(kind)}

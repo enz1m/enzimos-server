@@ -846,40 +846,18 @@ impl Store {
                     super::parity::ParityExpandPhase::Provisioning
                         | super::parity::ParityExpandPhase::ArrayCreating
                 ) {
-                    // Crash before AddingDevice: Btrfs is untouched. If no zero-proof progress
-                    // was recorded, clean up job-tagged LVs & release ledger key; otherwise
-                    // preserve the resumable job (or resume if all member disks are present).
-                    let no_progress = ejob.proved_members.is_empty()
-                        && ejob.progress.values().all(|p| p.next_offset == 0);
-                    if no_progress {
+                    // Nobody goes on with it after an interruption, and
+                    // nothing was attached yet.
+                    if !super::pool_busy(pool) {
                         tracing::warn!(
                             pool,
                             home = %ejob.home_id,
                             tier = ejob.tier_index,
-                            "cleaning up aborted pre-proof ParityExpandJob"
+                            "removing the new space of an interrupted growth"
                         );
-                        let _ = super::parity::span::cleanup_extra_tier_devices(
-                            pool,
-                            &ejob.home_id,
-                            ejob.tier_index,
-                            &ejob.members,
-                            &layout.members,
-                        );
-                        let mut ledger = self.admission_ledger()?;
-                        let ekey = format!("{pool}:{}:expand-t{}", ejob.home_id, ejob.tier_index);
-                        if ledger.release_slices(&ekey) {
-                            let _ = self.save_admission_ledger(&ledger);
+                        if let Err(e) = super::expand::discard(self, pool, &layout, &ejob) {
+                            tracing::warn!(pool, %e, "tried again at the next start");
                         }
-                        self.journal
-                            .replace(&ejob_path, &None::<super::parity::ParityExpandJob>)?;
-                    } else {
-                        tracing::info!(
-                            pool,
-                            home = %ejob.home_id,
-                            tier = ejob.tier_index,
-                            phase = ?ejob.phase,
-                            "preserving resumable ParityExpandJob across reboot"
-                        );
                     }
                 } else if matches!(
                     ejob.phase,

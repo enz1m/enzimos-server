@@ -122,9 +122,10 @@ export type ActiveExpandJob = {
   kind: "raid5Ppl" | "raid1Mirror";
   phase: string;
   bytesProved: number;
+  waitsFor?: string | null;
+  foldersClosed?: boolean;
   totalBytes: number;
   percent: number;
-  resumable: boolean;
 };
 /** The only connected copy of a folder, when the missing one can be newer. */
 export type OlderCopy = { side: "ssd" | "hdd"; certain: boolean };
@@ -706,6 +707,7 @@ type Plan = {
   job: { pool: string; id: string; operation: string; plan_digest: string; layout: Inventory; steps: Step[] };
   layout: Inventory;
   transfer: { bound: number; target: string };
+  growth?: { homeId: string; members: string[]; usableGainBytes: number };
   replacement?: Replacement;
   apps?: string[];
   vms?: string[];
@@ -730,6 +732,8 @@ export type Review = {
   total: number;
   transfer?: number;
   toUid?: number;
+  /** Unused space that goes to these Protected folders. */
+  growth?: { folders: string[]; disks: Disk[]; bytes: number };
 };
 export function review(
   op: Operation,
@@ -873,6 +877,19 @@ export function review(
       );
     }
     result.erase = list.map((m) => ({ disk: m.disk, spare: false }));
+  }
+  if (kind === "smart-parity-expand") {
+    const i = p?.inventory,
+      growth = plan.growth,
+      home = i?.paritySets?.find((s) => s.home_id === growth?.homeId);
+    ensure(i && growth && home);
+    const disks = i.members.filter((m) => growth.members.includes(m.records_guid)).map((m) => m.disk);
+    ensure(disks.length >= 2 && disks.length === growth.members.length);
+    result.growth = {
+      folders: i.folders.filter((f) => f.area === home.fs_uuid && !f.retainedUntil).map((f) => f.name),
+      disks,
+      bytes: count(growth.usableGainBytes),
+    };
   }
   if (kind === "smart-folder-preset-set") {
     ensure(plan.transfer.target === q.target);

@@ -142,6 +142,17 @@ impl Record {
             "smart-pool-scrub" | "smart-parity-set-scrub"
         )
     }
+
+    /// New room is being prepared for this pool. That takes hours too and
+    /// changes nothing in use.
+    pub(crate) fn is_growing(&self) -> bool {
+        matches!(
+            self.operation.as_str(),
+            "smart-parity-expand" | "smart-pool-disk-add"
+        ) && self.plan["params"]["pool"]
+            .as_str()
+            .is_some_and(crate::storage::smart_pools::growing)
+    }
 }
 
 /// The record directory and the records in it.
@@ -213,6 +224,7 @@ impl Store {
     pub(crate) fn smart_activity(&self) -> Option<Value> {
         self.records.values().filter(|r| {
             !r.is_check()
+                && !r.is_growing()
                 && (r.operation.starts_with("smart-pool-")
                     || r.operation.starts_with("smart-folder-")
                     || r.operation.starts_with("smart-parity-")

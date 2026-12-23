@@ -266,6 +266,16 @@
             return true;
           }
           if (pending !== id || !op || op.id !== id) return false;
+          if (
+            op.state === "running" &&
+            ["smart-parity-expand", "smart-pool-disk-add"].includes(op.operation) &&
+            data.pools.some((p) => p.inventory?.activeExpandJob)
+          ) {
+            // Takes hours. The pool shows how far it is, and everything else can be used.
+            sessionStorage.removeItem(formKey);
+            forget(id);
+            return true;
+          }
           if (resolved(op, data)) {
             expired = op.error === "plan-expired";
             try {
@@ -374,6 +384,7 @@
     "smart-pool-disk-remove": "Removing disk…",
     "smart-pool-disk-rejoin": "Rejoining disk…",
     "smart-pool-grow": "Growing storage area…",
+    "smart-parity-expand": "Growing storage area…",
     "smart-pool-destroy": "Deleting Smart Pool…",
     "smart-pool-adjudicate": "Resuming pool access…",
     "smart-pool-import": "Importing Smart Pool…",

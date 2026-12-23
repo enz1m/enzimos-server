@@ -1,7 +1,6 @@
 //! Optional system-service providers. Configuration comes only from the
 //! service's argument vector. Pool requests cannot select an intent mount.
 pub const WRITERS_ACTIVE_REFUSAL: &str = "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.";
-const GROWS_WHILE_EDITING: &str = "Folders of this pool are open for editing. Add the disk as a spare now, or grow the folders when nobody is editing.";
 use super::{
     IntentMount, MemberState, RecordDisk, Result, Store, invalid, provision::Create, require,
 };
@@ -134,7 +133,7 @@ fn pool(params: &Value) -> Result<&str> {
 /// Declared before `Store` in `Operation::perform` so Rust's LIFO drop order guarantees
 /// any open `Store` lock is released before `Drop` reopens `Store` to reconcile
 /// `set_cached_pool_pending_job(pool, store.has_active_job(pool).unwrap_or(true))`.
-struct PendingJobCacheGuard {
+pub(super) struct PendingJobCacheGuard {
     pool: Option<String>,
     mount: IntentMount,
 }
@@ -147,12 +146,12 @@ impl PendingJobCacheGuard {
         }
     }
 
-    fn arm(&mut self, pool: &str) {
+    pub(super) fn arm(&mut self, pool: &str) {
         self.pool = Some(pool.to_owned());
         super::store::set_cached_pool_pending_job(pool, true);
     }
 
-    fn refresh_with(&mut self, store: &Store) {
+    pub(super) fn refresh_with(&mut self, store: &Store) {
         if let Some(pool) = self.pool.take() {
             let pending = store.has_active_job(&pool).unwrap_or(true);
             super::store::set_cached_pool_pending_job(&pool, pending);
@@ -170,6 +169,67 @@ impl Drop for PendingJobCacheGuard {
             .unwrap_or(true);
         super::store::set_cached_pool_pending_job(&pool, pending);
     }
+}
+
+/// What unused space on the disks of this pool can be added to its Protected folders.
+fn plan_growth(
+    s: &Store,
+    id: &str,
+    layout: &super::Layout,
+    keep_as_spare: bool,
+) -> Result<super::preview::AutoGrowPlan> {
+    let mut free = BTreeMap::new();
+    for m in &layout.members {
+        // Never silently skip unreadable/missing disks: treat any report failure as blocking!
+        let (_, extents) = super::provision::report(id, m).map_err(|_| {
+            invalid(
+                "A disk in this pool is unreadable or missing; use Replace instead of auto-growing folders",
+            )
+        })?;
+        let space = super::placement::Space {
+            free_extents: extents,
+            ..super::provision::blank_space(m)
+        };
+        free.insert(
+            m.records_guid.clone(),
+            (
+                detect_member_media(m),
+                super::placement::available(&space)?.saturating_mul(super::placement::EXTENT),
+            ),
+        );
+    }
+    let degraded = super::activation::degraded(layout)
+        || super::parity::reshape::pending_job(&s.journal, id)?.is_some();
+    Ok(super::preview::plan_autogrow_for_new_disk(
+        layout,
+        &free,
+        &s.host_budget()?,
+        degraded,
+        keep_as_spare,
+    ))
+}
+
+/// The disks and the size for growing when the person didn't choose any.
+fn automatic_growth(s: &Store, id: &str, layout: &super::Layout) -> Result<Value> {
+    let super::preview::AutoGrowPlan::ExpandParity {
+        home_id,
+        members,
+        member_bytes,
+        usable_gain_bytes,
+        ..
+    } = plan_growth(s, id, layout, false)?
+    else {
+        return Err(crate::operation::Refusal(
+            "smart-expand-no-room",
+            "This needs unused space on at least two disks. Add another disk first.".into(),
+        ));
+    };
+    Ok(json!({
+        "homeId": home_id,
+        "members": members,
+        "memberBytes": member_bytes,
+        "usableGainBytes": usable_gain_bytes,
+    }))
 }
 
 fn parse_journal_mib(params: &Value) -> Result<u32> {
@@ -297,6 +357,7 @@ impl Operation {
             "finish key rotation before changing this pool",
         )?;
         let mut automatic_member_bytes = None;
+        let mut chosen_growth = None;
         let h = s.history(id)?;
         let replacement = super::cache_replace::pending(s, id)?;
         if let Some(job) = &replacement
@@ -319,6 +380,13 @@ impl Operation {
                 )?;
             }
             return Ok(json!({"params":params,"revision":h.tip(),"cacheReplacement":job}));
+        }
+        if self.kind == "smart-pool-job-control" && params["action"] == "stop-growing" {
+            require(
+                super::expand::running(id),
+                "This can't be stopped any more. It has finished or is about to.",
+            )?;
+            return Ok(json!({"params":params}));
         }
         if self.kind == "smart-pool-job-control"
             && matches!(
@@ -549,6 +617,10 @@ impl Operation {
             )?;
         }
         require(
+            self.everyday() || !super::expand::running(id),
+            "The Protected folders of this pool are getting more space. Wait until that has finished, or choose Stop growing on the page of this pool first.",
+        )?;
+        require(
             self.everyday() || !super::pool_checking(id),
             "A check is running on this pool. Try again when it has finished.",
         )?;
@@ -600,12 +672,8 @@ impl Operation {
             // A repair goes on beside homes that a lost disk has fenced.
             let idle = !degraded && homes_idle(id, &layout);
             require(
-                layout.writers_active.is_none() || degraded || self.beside_writers(params) || idle,
-                if self.kind == "smart-pool-disk-add" {
-                    GROWS_WHILE_EDITING
-                } else {
-                    WRITERS_ACTIVE_REFUSAL
-                },
+                layout.writers_active.is_none() || degraded || self.beside_writers() || idle,
+                WRITERS_ACTIVE_REFUSAL,
             )?;
             if self.kind == "smart-pool-destroy" {
                 s.check_erasable(&revision, &layout)?;
@@ -673,7 +741,7 @@ impl Operation {
                     "pool not verified writable",
                 )?;
             }
-            if idle && !self.beside_writers(params) {
+            if idle && !self.beside_writers() {
                 // They are closed before the change starts.
                 layout.writers_active = None;
                 layout.active_writer_homes.clear();
@@ -1490,6 +1558,11 @@ impl Operation {
                 super::policy::check_record_budget(&projected, true)?;
             }
         } else if self.kind == "smart-parity-expand" {
+            let growth = params["members"]
+                .is_null()
+                .then(|| automatic_growth(s, id, &layout))
+                .transpose()?;
+            let params = growth.as_ref().unwrap_or(params);
             let home_id = params["homeId"]
                 .as_str()
                 .filter(|v| super::policy::valid_home_id(v))
@@ -1569,6 +1642,7 @@ impl Operation {
                 super::linux::mounted(&dir, &ps.fs_uuid, 5)?,
                 "parity set must be mounted before expanding",
             )?;
+            chosen_growth = growth;
         } else if self.kind == "smart-parity-evacuate" {
             let home_id = params["homeId"]
                 .as_str()
@@ -1870,6 +1944,9 @@ impl Operation {
             )?;
         }
         let mut plan = json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"interrupted":interrupted});
+        if let Some(growth) = chosen_growth {
+            plan["growth"] = growth;
+        }
         if let Some(bytes) = automatic_member_bytes {
             // Re-review before execution must produce exactly the same geometry.
             plan["automaticMemberBytes"] = json!(bytes);
@@ -2138,11 +2215,7 @@ impl Operation {
     }
 
     /// Changes that work while folders of the pool are open for editing.
-    fn beside_writers(&self, params: &Value) -> bool {
-        if self.kind == "smart-pool-disk-add" {
-            // Growing folders with the disk keeps Store until all of it is read.
-            return params["autoGrow"] != true || params["keepAsSpare"] == true;
-        }
+    fn beside_writers(&self) -> bool {
         matches!(
             self.kind,
             "smart-folder-share"
@@ -2155,6 +2228,8 @@ impl Operation {
                 | "smart-folder-purge-deleted"
                 | "smart-folder-accept-conversion"
                 | "smart-pool-area-create"
+                | "smart-pool-disk-add"
+                | "smart-parity-expand"
                 | "smart-parity-set-create"
                 | "smart-unsafe-folder-create"
                 | "smart-parity-folder-create"
@@ -2177,7 +2252,7 @@ impl Operation {
     /// before that, so that everything can go on as it was.
     fn close_homes(&self, s: &mut Store, id: &str, reviewed: &Value) -> Result<bool> {
         if reviewed["layout"].is_null()
-            || self.beside_writers(&reviewed["params"])
+            || self.beside_writers()
             || matches!(
                 self.kind,
                 "smart-pool-adjudicate" | "smart-pool-job-control"
@@ -2329,6 +2404,24 @@ impl Operation {
                 || ((self.everyday() || self.moves_folder()) && same_folder(plan, &current)),
             "reviewed plan changed",
         )?;
+        if self.kind == "smart-pool-job-control" && params["action"] == "stop-growing" {
+            // The growth needs the lock to put away what it prepared.
+            drop(s);
+            drop(priority);
+            require(
+                super::expand::stop(id),
+                "This can't be stopped any more. It is about to finish.",
+            )?;
+            let start = std::time::Instant::now();
+            while super::pool_busy(id) {
+                require(
+                    start.elapsed() < std::time::Duration::from_secs(300),
+                    "It is still stopping. Look again in a few minutes.",
+                )?;
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            return Ok(json!({"pool":id}));
+        }
         let current = if self.close_homes(&mut s, id, &current)? {
             let closed = self.review(&s, params)?;
             require(
@@ -2525,6 +2618,9 @@ impl Operation {
                 return Ok(json!(s.decide_without(id, &base, &layout, &digest, epoch)?));
             }
             "smart-pool-area-create" | "smart-pool-disk-add" => {
+                let _lease = (self.kind == "smart-pool-disk-add")
+                    .then(|| super::acquire_pool_lease(id, self.kind))
+                    .transpose()?;
                 let auto_grow = self.kind == "smart-pool-disk-add"
                     && params["autoGrow"].as_bool().unwrap_or(false);
                 let keep_as_spare = params["keepAsSpare"].as_bool().unwrap_or(false);
@@ -2605,37 +2701,7 @@ impl Operation {
                 if auto_grow && !keep_as_spare {
                     let post_layout = *s.verified_layout(id)?;
                     check_autogrow_safety(&s, &post_layout)?;
-                    let mut member_alloc = std::collections::BTreeMap::new();
-                    for m in &post_layout.members {
-                        // Never silently skip unreadable/missing disks: treat any report failure as blocking!
-                        let (_, free) = super::provision::report(id, m).map_err(|_| {
-                            invalid(
-                                "A disk in this pool is unreadable or missing; use Replace instead of auto-growing folders",
-                            )
-                        })?;
-                        let space = super::placement::Space {
-                            free_extents: free,
-                            ..super::provision::blank_space(m)
-                        };
-                        let avail_ext = super::placement::available(&space)?;
-                        member_alloc.insert(
-                            m.records_guid.clone(),
-                            (
-                                detect_member_media(m),
-                                avail_ext.saturating_mul(super::placement::EXTENT),
-                            ),
-                        );
-                    }
-                    let budget = s.host_budget()?;
-                    let degraded_now = super::activation::degraded(&post_layout)
-                        || super::parity::reshape::pending_job(&s.journal, id)?.is_some();
-                    let ag_plan = super::preview::plan_autogrow_for_new_disk(
-                        &post_layout,
-                        &member_alloc,
-                        &budget,
-                        degraded_now,
-                        keep_as_spare,
-                    );
+                    let ag_plan = plan_growth(&s, id, &post_layout, keep_as_spare)?;
                     if let super::preview::AutoGrowPlan::ExpandParity {
                         home_id,
                         tier_index,
@@ -2644,276 +2710,35 @@ impl Operation {
                         member_bytes,
                         usable_gain_bytes,
                     } = ag_plan
-                        && let Some(ps) = post_layout
-                            .parity_sets
-                            .iter()
-                            .find(|p| p.home_id == home_id)
-                            .cloned()
-                        && super::keep::require_room_for_tier(&super::parity::mount_path(
-                            id, &home_id,
-                        ))
-                        .inspect_err(
-                            |e| tracing::warn!(pool = id, %e, "folder not grown onto the new disk"),
-                        )
-                        .is_ok()
                     {
-                        let mut ledger = s.admission_ledger()?;
-                        let journal_mib = ps
-                            .members
-                            .first()
-                            .map(|m| (m.journal_size >> 20) as u32)
-                            .unwrap_or(ledger.default_journal_mib);
-                        let expand_key = format!("{id}:{home_id}:expand-t{tier_index}");
-                        ledger.admit_slices(
-                            expand_key.clone(),
-                            super::ledger::MappingEntry {
-                                pool: id.to_owned(),
-                                home_id: home_id.clone(),
-                                role: super::ledger::MappingRole::Initialising,
-                                journal_mib,
-                                count: selected.len(),
-                            },
-                        )?;
-                        s.save_admission_ledger(&ledger)?;
-
-                        let ejob_path = format!("pools/{id}/parity-expand-job");
-                        let mut ejob = super::parity::ParityExpandJob {
-                            pool: id.to_owned(),
-                            home_id: home_id.clone(),
-                            tier_index,
-                            kind,
-                            members: selected.clone(),
-                            member_bytes,
-                            journal_mib,
-                            phase: super::parity::ParityExpandPhase::Provisioning,
-                            progress: std::collections::BTreeMap::new(),
-                            proved_members: Vec::new(),
-                            md_uuid: None,
-                            data_offset_sectors: None,
-                            devid: None,
-                        };
-                        s.journal.replace(&ejob_path, &Some(&ejob))?;
-                        pending_guard.arm(id);
-
-                        let journal_bytes = u64::from(journal_mib) << 20;
-                        let prep_res: Result<(String, u64)> = (|| {
-                            for guid in &selected {
-                                let m = post_layout
-                                    .members
-                                    .iter()
-                                    .find(|m| &m.records_guid == guid)
-                                    .ok_or_else(|| {
-                                        invalid("missing pool member during auto-grow")
-                                    })?;
-                                let existing = ejob.progress.get(guid).cloned();
-                                let pm = super::parity::span::provision_and_prove_tier_member(
-                                    id,
-                                    m,
-                                    &home_id,
-                                    tier_index,
-                                    member_bytes,
-                                    journal_bytes,
-                                    existing,
-                                    |prog| {
-                                        ejob.progress.insert(guid.clone(), prog.clone());
-                                        s.journal.replace(&ejob_path, &Some(&ejob))
-                                    },
-                                )?;
-                                ejob.proved_members.push(pm);
-                                s.journal.replace(&ejob_path, &Some(&ejob))?;
-                            }
-                            ejob.phase = super::parity::ParityExpandPhase::ArrayCreating;
-                            s.journal.replace(&ejob_path, &Some(&ejob))?;
-                            super::parity::span::create_extra_tier_array(id, &ejob)
-                        })();
-                        let (md_uuid, data_offset_sectors) = match prep_res {
-                            Ok(v) => v,
-                            Err(e) => {
-                                // Guarded rollback of pre-AddingDevice failure: clean up LVs and release ledger reservation.
-                                let _ = super::parity::span::cleanup_extra_tier_devices(
-                                    id,
-                                    &home_id,
-                                    tier_index,
-                                    &selected,
-                                    &post_layout.members,
-                                );
-                                if let Ok(mut l) = s.admission_ledger() {
-                                    l.release_slices(&expand_key);
-                                    let _ = s.save_admission_ledger(&l);
-                                }
-                                let _ = s
-                                    .journal
-                                    .replace(&ejob_path, &None::<super::parity::ParityExpandJob>);
-                                pending_guard.refresh_with(&s);
-                                return Err(e);
-                            }
-                        };
-                        ejob.md_uuid = Some(md_uuid.clone());
-                        ejob.data_offset_sectors = Some(data_offset_sectors);
-
-                        // Validate record budget BEFORE mutating Btrfs via `btrfs device add`!
-                        let mut precheck_next = post_layout.clone();
-                        if let Some(target) = precheck_next
-                            .parity_sets
-                            .iter_mut()
-                            .find(|p| p.home_id == home_id)
-                        {
-                            target.extra_tiers.push(super::records::ParityTier {
-                                tier_index,
-                                kind,
-                                md_uuid: md_uuid.clone(),
-                                devid: u64::from(tier_index) + 1,
-                                data_offset_sectors,
-                                chunk_bytes: match kind {
-                                    super::records::TierKind::Raid5Ppl => {
-                                        super::parity::RAID5_CHUNK_BYTES
-                                    }
-                                    super::records::TierKind::Raid1Mirror => 0,
-                                },
-                                member_bytes,
-                                state: super::records::ParitySetState::Ready,
-                                members: ejob.proved_members.clone(),
-                            });
-                        }
-                        let rollback_autogrow =
-                            |s: &mut Store,
-                             pending_guard: &mut PendingJobCacheGuard,
-                             members: &[super::records::Member]| {
-                                let _ = super::parity::span::cleanup_extra_tier_devices(
-                                    id, &home_id, tier_index, &selected, members,
-                                );
-                                if let Ok(mut l) = s.admission_ledger() {
-                                    l.release_slices(&expand_key);
-                                    let _ = s.save_admission_ledger(&l);
-                                }
-                                let _ = s
-                                    .journal
-                                    .replace(&ejob_path, &None::<super::parity::ParityExpandJob>);
-                                pending_guard.refresh_with(s);
-                            };
-                        if let Err(e) = super::policy::check_record_budget(&precheck_next, true) {
-                            rollback_autogrow(&mut s, &mut pending_guard, &post_layout.members);
-                            return Err(e);
-                        }
-
-                        // Close SMB writer admission FIRST before persisting AddingDevice;
-                        // on any fencing failure, roll back provisioned tier + ledger key + expand job.
-                        let mut cur_base = s
-                            .history(id)?
-                            .tip()
-                            .cloned()
-                            .unwrap_or_else(|| base.clone());
-                        let mut cur_layout = post_layout;
-                        if let Some(c) =
-                            super::writers::cohort::Cohort::lookup_home(id, &ps.fs_uuid)
-                        {
-                            let closed = match if let Some(turn) = priority.as_ref() {
-                                c.close_for_maintenance(turn)
-                            } else {
-                                c.close_admission()
-                            } {
-                                Ok(true) => Ok(()),
-                                Ok(false) => Err(invalid(
-                                    "parity writer still executing before auto-grow cutover",
-                                )),
-                                Err(e) => Err(e),
-                            };
-                            if let Err(e) = closed {
-                                rollback_autogrow(&mut s, &mut pending_guard, &cur_layout.members);
-                                return Err(e);
-                            }
-                            if let Err(e) = super::readiness::stop_area_folders(id, &ps.fs_uuid)
-                                .and_then(|()| {
-                                    super::readiness::detach_area_folders(&cur_layout, &ps.fs_uuid)
-                                })
-                                .and_then(|()| c.retire(&mut s))
-                            {
-                                rollback_autogrow(&mut s, &mut pending_guard, &cur_layout.members);
-                                return Err(e);
-                            }
-                            if let Some(tip) = s.history(id)?.tip().cloned() {
-                                cur_base = tip;
-                            }
-                            cur_layout = *s.verified_layout(id)?;
-                        }
-
-                        // Files may have been saved since the first look.
-                        let mount_dir = super::parity::mount_path(id, &home_id);
-                        if let Err(e) = super::keep::require_room_for_tier(&mount_dir) {
-                            rollback_autogrow(&mut s, &mut pending_guard, &cur_layout.members);
-                            tracing::warn!(pool = id, %e, "folder not grown onto the new disk");
-                            return Ok(json!({"pool": id}));
-                        }
-
-                        // Only persist AddingDevice AFTER writers are fenced and retired.
-                        ejob.phase = super::parity::ParityExpandPhase::AddingDevice;
-                        s.journal.replace(&ejob_path, &Some(&ejob))?;
-                        let new_md = super::parity::span::tier_md_path(id, &home_id, tier_index);
-                        let devid = super::parity::span::attach_tier_to_btrfs(
-                            &mount_dir,
-                            &new_md,
-                            &mut ejob,
-                            |j| s.journal.replace(&ejob_path, &Some(j)),
-                        )?;
-                        let new_tier = super::records::ParityTier {
-                            tier_index,
-                            kind,
-                            md_uuid: md_uuid.clone(),
-                            devid,
-                            data_offset_sectors,
-                            chunk_bytes: match kind {
-                                super::records::TierKind::Raid5Ppl => {
-                                    super::parity::RAID5_CHUNK_BYTES
-                                }
-                                super::records::TierKind::Raid1Mirror => 0,
-                            },
-                            member_bytes,
-                            state: super::records::ParitySetState::Ready,
-                            members: ejob.proved_members.clone(),
-                        };
-                        let mut next = cur_layout.clone();
-                        if let Some(target) =
-                            next.parity_sets.iter_mut().find(|p| p.home_id == home_id)
-                        {
-                            target.extra_tiers.push(new_tier);
-                        }
-                        super::policy::check_record_budget(&next, true)?;
-                        let disks = next
-                            .members
-                            .iter()
-                            .cloned()
-                            .map(RecordDisk::open)
-                            .collect::<Result<Vec<_>>>()?;
                         let ag_digest = super::records::digest(
                             format!("autogrow:{id}:{home_id}:t{tier_index}:{digest}").as_bytes(),
                         );
-                        let r = s.commit(
+                        let grown = super::expand::run(
+                            &mut s,
                             id,
-                            Some(&cur_base),
-                            enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                            super::expand::Growth {
+                                home_id: home_id.clone(),
+                                tier_index,
+                                kind,
+                                members: selected.clone(),
+                                member_bytes,
+                            },
                             &ag_digest,
-                            &next,
-                            &disks,
-                        )?;
-                        if !super::writers::cohort::Cohort::lookup_all(id).is_empty() {
-                            super::readiness::advance_writers(&cur_base, &r, &next)?;
-                            super::writers::cohort::Cohort::advance_pool_heads(id, &r);
-                        }
-                        if let Some(updated) =
-                            next.parity_sets.iter().find(|p| p.home_id == home_id)
-                        {
-                            super::parity::session::sync_tiers(&s.journal, id, updated)?;
-                            let mut l = s.admission_ledger()?;
-                            l.release_slices(&expand_key);
-                            let steady_key = format!("{id}:{home_id}:steady");
-                            if let Some(entry) = l.mappings.get_mut(&steady_key) {
-                                entry.count = updated.total_slice_count();
+                            &mut pending_guard,
+                        );
+                        let r = match grown {
+                            Ok((_, r)) => r,
+                            // The new disk is in the pool all the same.
+                            Err(e)
+                                if [super::keep::TOO_FULL, super::expand::STOPPED]
+                                    .contains(&e.0) =>
+                            {
+                                tracing::warn!(pool = id, %e, "folder not grown onto the new disk");
+                                return Ok(json!({"pool": id}));
                             }
-                            s.save_admission_ledger(&l)?;
-                        }
-                        s.journal
-                            .replace(&ejob_path, &None::<super::parity::ParityExpandJob>)?;
-                        pending_guard.refresh_with(&s);
+                            Err(e) => return Err(e),
+                        };
                         return Ok(json!({
                             "pool": id,
                             "autoGrown": {
@@ -4860,6 +4685,7 @@ impl Operation {
             }
             "smart-parity-expand" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
+                let params = plan.get("growth").unwrap_or(params);
                 s.check_pool_admitted(id)?;
                 let home_id = params["homeId"]
                     .as_str()
@@ -4936,250 +4762,25 @@ impl Operation {
                 )?;
                 super::keep::require_room_for_tier(&super::parity::mount_path(id, &home_id))?;
                 let tier_index = ps.next_tier_index();
-                let mut ledger = s.admission_ledger()?;
-                let journal_mib = ps
-                    .members
-                    .first()
-                    .map(|m| (m.journal_size >> 20) as u32)
-                    .unwrap_or(ledger.default_journal_mib);
-                let expand_key = format!("{id}:{home_id}:expand-t{tier_index}");
-                ledger.admit_slices(
-                    expand_key.clone(),
-                    super::ledger::MappingEntry {
-                        pool: id.to_owned(),
+                let (tier, r) = super::expand::run(
+                    &mut s,
+                    id,
+                    super::expand::Growth {
                         home_id: home_id.clone(),
-                        role: super::ledger::MappingRole::Initialising,
-                        journal_mib,
-                        count: selected.len(),
-                    },
-                )?;
-                s.save_admission_ledger(&ledger)?;
-
-                let ejob_path = format!("pools/{id}/parity-expand-job");
-                let mut ejob = super::parity::ParityExpandJob {
-                    pool: id.to_owned(),
-                    home_id: home_id.clone(),
-                    tier_index,
-                    kind,
-                    members: selected.clone(),
-                    member_bytes,
-                    journal_mib,
-                    phase: super::parity::ParityExpandPhase::Provisioning,
-                    progress: std::collections::BTreeMap::new(),
-                    proved_members: Vec::new(),
-                    md_uuid: None,
-                    data_offset_sectors: None,
-                    devid: None,
-                };
-                s.journal.replace(&ejob_path, &Some(&ejob))?;
-                pending_guard.arm(id);
-
-                // Phase 1 & 2: Provision, zero-prove, and create md array with guarded rollback on failure.
-                let journal_bytes = u64::from(journal_mib) << 20;
-                let prep_res: Result<(String, u64)> = (|| {
-                    for guid in &selected {
-                        let m = layout
-                            .members
-                            .iter()
-                            .find(|m| &m.records_guid == guid)
-                            .ok_or_else(|| {
-                                invalid("missing pool member during tier provisioning")
-                            })?;
-                        let existing = ejob.progress.get(guid).cloned();
-                        let pm = super::parity::span::provision_and_prove_tier_member(
-                            id,
-                            m,
-                            &home_id,
-                            tier_index,
-                            member_bytes,
-                            journal_bytes,
-                            existing,
-                            |prog| {
-                                ejob.progress.insert(guid.clone(), prog.clone());
-                                s.journal.replace(&ejob_path, &Some(&ejob))
-                            },
-                        )?;
-                        ejob.proved_members.push(pm);
-                        s.journal.replace(&ejob_path, &Some(&ejob))?;
-                    }
-                    ejob.phase = super::parity::ParityExpandPhase::ArrayCreating;
-                    s.journal.replace(&ejob_path, &Some(&ejob))?;
-                    super::parity::span::create_extra_tier_array(id, &ejob)
-                })();
-                let (md_uuid, data_offset_sectors) = match prep_res {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let _ = super::parity::span::cleanup_extra_tier_devices(
-                            id,
-                            &home_id,
-                            tier_index,
-                            &selected,
-                            &layout.members,
-                        );
-                        if let Ok(mut l) = s.admission_ledger() {
-                            l.release_slices(&expand_key);
-                            let _ = s.save_admission_ledger(&l);
-                        }
-                        let _ = s
-                            .journal
-                            .replace(&ejob_path, &None::<super::parity::ParityExpandJob>);
-                        pending_guard.refresh_with(&s);
-                        return Err(e);
-                    }
-                };
-                ejob.md_uuid = Some(md_uuid.clone());
-                ejob.data_offset_sectors = Some(data_offset_sectors);
-
-                // Validate record budget BEFORE mutating Btrfs via `btrfs device add`!
-                let mut precheck_next = layout.clone();
-                if let Some(target) = precheck_next
-                    .parity_sets
-                    .iter_mut()
-                    .find(|p| p.home_id == home_id)
-                {
-                    target.extra_tiers.push(super::records::ParityTier {
                         tier_index,
                         kind,
-                        md_uuid: md_uuid.clone(),
-                        devid: u64::from(tier_index) + 1,
-                        data_offset_sectors,
-                        chunk_bytes: match kind {
-                            super::records::TierKind::Raid5Ppl => super::parity::RAID5_CHUNK_BYTES,
-                            super::records::TierKind::Raid1Mirror => 0,
-                        },
+                        members: selected.clone(),
                         member_bytes,
-                        state: super::records::ParitySetState::Ready,
-                        members: ejob.proved_members.clone(),
-                    });
-                }
-                let rollback_expand =
-                    |s: &mut Store,
-                     pending_guard: &mut PendingJobCacheGuard,
-                     members: &[super::records::Member]| {
-                        let _ = super::parity::span::cleanup_extra_tier_devices(
-                            id, &home_id, tier_index, &selected, members,
-                        );
-                        if let Ok(mut l) = s.admission_ledger() {
-                            l.release_slices(&expand_key);
-                            let _ = s.save_admission_ledger(&l);
-                        }
-                        let _ = s
-                            .journal
-                            .replace(&ejob_path, &None::<super::parity::ParityExpandJob>);
-                        pending_guard.refresh_with(s);
-                    };
-                if let Err(e) = super::policy::check_record_budget(&precheck_next, true) {
-                    rollback_expand(&mut s, &mut pending_guard, &layout.members);
-                    return Err(e);
-                }
-
-                // Phase 3: Close SMB writer admission FIRST before persisting AddingDevice;
-                // on any fencing failure, roll back provisioned tier + ledger key + expand job.
-                let mut base = base;
-                let mut layout = layout;
-                if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &ps.fs_uuid) {
-                    let closed = match if let Some(turn) = priority.as_ref() {
-                        c.close_for_maintenance(turn)
-                    } else {
-                        c.close_admission()
-                    } {
-                        Ok(true) => Ok(()),
-                        Ok(false) => {
-                            Err(invalid("parity writer still executing before tier cutover"))
-                        }
-                        Err(e) => Err(e),
-                    };
-                    if let Err(e) = closed {
-                        rollback_expand(&mut s, &mut pending_guard, &layout.members);
-                        return Err(e);
-                    }
-                    if let Err(e) = super::readiness::stop_area_folders(id, &ps.fs_uuid)
-                        .and_then(|()| super::readiness::detach_area_folders(&layout, &ps.fs_uuid))
-                        .and_then(|()| c.retire(&mut s))
-                    {
-                        rollback_expand(&mut s, &mut pending_guard, &layout.members);
-                        return Err(e);
-                    }
-                    if let Some(tip) = s.history(id)?.tip().cloned() {
-                        base = tip;
-                    }
-                    layout = *s.verified_layout(id)?;
-                }
-
-                // Files may have been saved since the first look.
-                let mount_dir = super::parity::mount_path(id, &home_id);
-                if let Err(e) = super::keep::require_room_for_tier(&mount_dir) {
-                    rollback_expand(&mut s, &mut pending_guard, &layout.members);
-                    return Err(e);
-                }
-
-                // Only persist AddingDevice AFTER writers are fenced and retired.
-                ejob.phase = super::parity::ParityExpandPhase::AddingDevice;
-                s.journal.replace(&ejob_path, &Some(&ejob))?;
-
-                let new_md = super::parity::span::tier_md_path(id, &home_id, tier_index);
-                let devid = super::parity::span::attach_tier_to_btrfs(
-                    &mount_dir,
-                    &new_md,
-                    &mut ejob,
-                    |j| s.journal.replace(&ejob_path, &Some(j)),
-                )?;
-                let new_tier = super::records::ParityTier {
-                    tier_index,
-                    kind,
-                    md_uuid: md_uuid.clone(),
-                    devid,
-                    data_offset_sectors,
-                    chunk_bytes: match kind {
-                        super::records::TierKind::Raid5Ppl => super::parity::RAID5_CHUNK_BYTES,
-                        super::records::TierKind::Raid1Mirror => 0,
                     },
-                    member_bytes,
-                    state: super::records::ParitySetState::Ready,
-                    members: ejob.proved_members.clone(),
-                };
-                let mut next = layout.clone();
-                if let Some(target) = next.parity_sets.iter_mut().find(|p| p.home_id == home_id) {
-                    target.extra_tiers.push(new_tier);
-                }
-                super::policy::check_record_budget(&next, true)?;
-                let disks = next
-                    .members
-                    .iter()
-                    .cloned()
-                    .map(RecordDisk::open)
-                    .collect::<Result<Vec<_>>>()?;
-                let r = s.commit(
-                    id,
-                    Some(&base),
-                    enzimos_server_protocol::SmartOperation::SmartPoolGrow,
                     &digest,
-                    &next,
-                    &disks,
+                    &mut pending_guard,
                 )?;
-                if !super::writers::cohort::Cohort::lookup_all(id).is_empty() {
-                    super::readiness::advance_writers(&base, &r, &next)?;
-                    super::writers::cohort::Cohort::advance_pool_heads(id, &r);
-                }
-                if let Some(updated) = next.parity_sets.iter().find(|p| p.home_id == home_id) {
-                    super::parity::session::sync_tiers(&s.journal, id, updated)?;
-                    let mut l = s.admission_ledger()?;
-                    l.release_slices(&expand_key);
-                    let steady_key = format!("{id}:{home_id}:steady");
-                    if let Some(entry) = l.mappings.get_mut(&steady_key) {
-                        entry.count = updated.total_slice_count();
-                    }
-                    s.save_admission_ledger(&l)?;
-                }
-                s.journal
-                    .replace(&ejob_path, &None::<super::parity::ParityExpandJob>)?;
-                pending_guard.refresh_with(&s);
                 return Ok(json!({
                     "pool": id,
                     "homeId": home_id,
                     "tierIndex": tier_index,
-                    "mdUuid": md_uuid,
-                    "devid": devid,
+                    "mdUuid": tier.md_uuid,
+                    "devid": tier.devid,
                     "members": selected,
                     "generation": r.generation,
                 }));
@@ -6645,10 +6246,18 @@ fn inventory(
                 .single::<Option<super::parity::ParityExpandJob>>(&ejob_path)
                 .ok()
                 .flatten()
+                // What an interrupted growth has left waits for its removal.
+                .filter(|j| {
+                    super::pool_busy(id)
+                        || !matches!(
+                            j.phase,
+                            super::parity::ParityExpandPhase::Provisioning
+                                | super::parity::ParityExpandPhase::ArrayCreating
+                        )
+                })
                 .map(|j| {
                     let bytes_proved: u64 = j.progress.values().map(|p| p.next_offset).sum();
                     let total_bytes = j.member_bytes.saturating_mul(j.members.len() as u64).max(1);
-                    let percent = ((bytes_proved.saturating_mul(100)) / total_bytes).min(100);
                     json!({
                         "homeId": j.home_id,
                         "tierIndex": j.tier_index,
@@ -6656,8 +6265,9 @@ fn inventory(
                         "phase": j.phase,
                         "bytesProved": bytes_proved,
                         "totalBytes": total_bytes,
-                        "percent": percent,
-                        "resumable": true,
+                        "percent": super::expand::percent(&j),
+                        "waitsFor": super::expand::waits_for(id),
+                        "foldersClosed": super::expand::folders_closed(id),
                     })
                 })
         } else {
