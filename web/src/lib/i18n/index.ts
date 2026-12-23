@@ -31,33 +31,21 @@ function parse(tag: string, source: string): FluentBundle {
 // never prevent login. Fetch only the requested translations, in parallel.
 const sourceBundle = parse("en", english);
 async function resolveChain(preferred: readonly string[]): Promise<{ chain: FluentBundle[]; primary: string }> {
-  const candidates = localeChain(preferred);
-  let primary = "en";
-  let picked = false;
-  const chain = await Promise.all(
-    candidates.map(async (tag) => {
-      if (tag === "en") {
-        if (!picked) {
-          primary = "en";
-          picked = true;
-        }
-        return sourceBundle;
-      }
+  const loaded = await Promise.all(
+    localeChain(preferred).map(async (tag) => {
+      if (tag === "en") return { tag, bundle: sourceBundle };
       const load = loaders.get(tag);
       if (!load) return;
       try {
-        const bundle = parse(tag, await load());
-        if (!picked) {
-          primary = canonicalTags.get(tag) ?? tag;
-          picked = true;
-        }
-        return bundle;
+        return { tag: canonicalTags.get(tag) ?? tag, bundle: parse(tag, await load()) };
       } catch (error) {
         console.warn("Unavailable translation", tag, error);
       }
     }),
   );
-  return { chain: chain.filter((bundle): bundle is FluentBundle => !!bundle), primary };
+  const found = loaded.filter((l) => !!l);
+  // English is there at once, but only counts when nothing before it loads.
+  return { chain: found.map((l) => l.bundle), primary: found[0]?.tag ?? "en" };
 }
 
 function readStoredLocale(): string | null {
