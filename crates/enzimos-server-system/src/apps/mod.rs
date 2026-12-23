@@ -2276,6 +2276,9 @@ impl Provider for AppUpdate {
             "dataset": installed.dataset,
             "stepIds": ["app-snapshot", "app-pull", "app-start", "app-health", "app-rollback-on-failure"],
         });
+        if let Some(image) = installed.effective_advanced().image {
+            plan["ownImage"] = json!(image.split('@').next());
+        }
         if carries_way_in(id, &apps.installed()) {
             plan["wayIn"] = json!(true);
         }

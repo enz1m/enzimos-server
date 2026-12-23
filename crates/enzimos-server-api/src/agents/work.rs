@@ -52,6 +52,8 @@ pub(super) struct Change {
     detail: String,
     page: Option<String>,
     undo: Option<String>,
+    /// What to know once it is done.
+    note: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -192,6 +194,7 @@ pub(super) async fn control_app(state: &AppState, app: &str, action: &str) -> Re
             "stop" => Some("control_app with start".into()),
             _ => None,
         },
+        note: None,
     })
 }
 
@@ -214,6 +217,7 @@ pub(super) async fn control_vm(state: &AppState, vm: &str, action: &str) -> Resu
             "resume" => Some("control_vm with pause".into()),
             _ => None,
         },
+        note: None,
     })
 }
 
@@ -270,11 +274,16 @@ pub(super) async fn change_app(
         detail: format!("change {}", look::plain(&now.name)),
         page: page(now),
         undo: Some(format!("change_app with {}", undo.join(" and "))),
+        note: None,
     })
 }
 
 pub(super) async fn update_app(state: &AppState, app: &str) -> Result<Change> {
     let now = look::app(state, app).await?;
+    let own_image = now
+        .advanced
+        .as_ref()
+        .is_some_and(|settings| settings["image"].is_string());
     Ok(Change {
         // New permissions stay for a person to accept.
         params: json!({"id": app}),
@@ -282,6 +291,9 @@ pub(super) async fn update_app(state: &AppState, app: &str) -> Result<Change> {
         detail: format!("update {}", look::plain(&now.name)),
         page: page(now),
         undo: None,
+        note: own_image.then_some(
+            "A person chose this app's image, and it keeps that one. Only the rest was updated.",
+        ),
     })
 }
 
@@ -298,6 +310,7 @@ pub(super) async fn set_app_updates(state: &AppState, app: &str, updates: &str) 
         detail: format!("change {}", look::plain(&now.name)),
         page: None,
         undo: Some(undo.into()),
+        note: None,
     })
 }
 
@@ -353,6 +366,7 @@ pub(super) async fn change_vm(
         detail: format!("change {vm}"),
         page: Some(look::console(state, vm)),
         undo: Some(format!("change_vm with {}", undo.join(" and "))),
+        note: None,
     })
 }
 
@@ -392,6 +406,7 @@ pub(super) async fn snapshot_folder(state: &AppState, folder: &str) -> Result<Ch
         detail: format!("snapshot {}", look::plain(folder)),
         page: None,
         undo: Some(SNAPSHOT_UNDO.into()),
+        note: None,
     })
 }
 
@@ -417,6 +432,7 @@ pub(super) async fn snapshot_vm(state: &AppState, asker: &Asker, vm: &str) -> Re
         detail: format!("snapshot {vm}"),
         page: Some(look::console(state, vm)),
         undo: Some(SNAPSHOT_UNDO.into()),
+        note: None,
     })
 }
 
@@ -473,6 +489,10 @@ pub(super) async fn start(
                     follow(&state, &asker, &job, id).await
                 }
                 Err(e) => (Step::Refused, Some(told(e))),
+            };
+            let note = match step {
+                Step::Done => change.note.map(str::to_owned),
+                _ => note,
             };
             if step != Step::Done {
                 record(&state, entry(step.name())).await;

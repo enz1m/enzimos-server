@@ -346,6 +346,9 @@
       <div><span>{t("plan-app-expansions")}</span><ul>{#each expansions as x, i (i)}<li>{describeExpansion(x)}</li>{/each}</ul></div>
     </div>
   {/if}
+  {#if typeof plan.ownImage === "string"}
+    <p class="note"><Icon name="info" size={16} /><span>{t("plan-app-own-image", { image: plan.ownImage })}</span></p>
+  {/if}
   {#if plan.manualMigrations === true && typeof plan.to === "string"}
     <p class="note warning"><Icon name="info" size={16} /><span>{t("plan-app-migrations")}</span></p>
   {/if}

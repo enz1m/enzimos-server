@@ -39,9 +39,12 @@ const RULES: &[(&str, Rule)] = &[
             ask_for_way_in(plan, |plan| app_update(params, plan))
         }),
     ),
-    ("app-update-policy", Checked(Everyday, |params, plan| {
+    (
+        "app-update-policy",
+        Checked(Everyday, |params, plan| {
             ask_for_way_in(plan, |plan| app_update_policy(params, plan))
-        })),
+        }),
+    ),
     ("vm-update", Checked(Everyday, vm_update)),
     ("snapshot-create", Checked(Everyday, snapshot_create)),
     ("vm-snapshot", Checked(Everyday, vm_snapshot)),
@@ -235,10 +238,15 @@ fn app_configure(params: &Value, plan: &Value) -> Decision {
 }
 
 fn app_update(params: &Value, plan: &Value) -> Decision {
+    let mut plan = plan.clone();
+    // An image a person chose stays, so there is nothing to decide about it.
+    if plan["ownImage"].is_string() {
+        plan.as_object_mut().map(|plan| plan.remove("ownImage"));
+    }
     let known = ["name", "from", "to", "sha256", "dataset"]
         .iter()
         .all(|field| plan[*field].is_string())
-        && *plan
+        && plan
             == json!({
                 "id": params["id"],
                 "name": plan["name"],

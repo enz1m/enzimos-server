@@ -1669,7 +1669,7 @@
   title={t("apps-update-title", { name: selected?.name ?? "" })}
   confirm={t("apps-update")}
   confirmFor={(op) => ((op.plan.expansions as unknown[] | undefined)?.length ? t("apps-update-allow") : undefined)}
-  done={t("apps-updated", { name: selected?.name ?? "" })}
+  done={t(selected?.advanced?.image ? "apps-updated-own-image" : "apps-updated", { name: selected?.name ?? "" })}
   request={() =>
     selected
       ? { operation: "app-update", params: { id: selected.id, acceptPermissions: selected.updateExpansions.length > 0 } }
