@@ -428,6 +428,76 @@ impl Store {
     }
 }
 
+/// The store while its lock is given up for long work on disks.
+pub(super) struct Away<'a>(&'a mut Store);
+
+impl Away<'_> {
+    /// Edits go on during this, so only for records that no edit depends on.
+    pub(super) fn record<T: serde::Serialize>(&mut self, path: &str, value: &T) -> Result<()> {
+        self.back(false)?;
+        let done = self.0.journal.replace(path, value);
+        self.0.journal.leave()?;
+        done
+    }
+
+    /// Others may hold the lock for longer than one wait, and giving up would
+    /// throw away hours of work.
+    fn back(&mut self, quiet: bool) -> Result<()> {
+        let start = std::time::Instant::now();
+        loop {
+            match self
+                .0
+                .journal
+                .enter(std::time::Duration::from_secs(20), quiet)
+            {
+                Ok(()) => return Ok(()),
+                Err(e)
+                    if start.elapsed() > std::time::Duration::from_secs(600)
+                        || super::writers::cohort::stopping() =>
+                {
+                    return Err(e);
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
+            }
+        }
+    }
+}
+
+impl Store {
+    /// Runs long work on disks without the lock, so all other storage stays
+    /// usable. The caller holds the pool's lease, has recorded the job, and
+    /// afterwards reads the layout again: other changes may have been made.
+    pub(super) fn unlocked<T>(&mut self, work: impl FnOnce(&mut Away) -> Result<T>) -> Result<T> {
+        self.journal.leave()?;
+        let mut away = Away(self);
+        let done = work(&mut away);
+        let back = away.back(true);
+        let done = done?;
+        back?;
+        Ok(done)
+    }
+}
+
+#[test]
+fn long_work_leaves_the_records_to_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::fixture(dir.path(), true).unwrap();
+    let other = std::fs::File::open(dir.path()).unwrap();
+    store
+        .unlocked(|away| {
+            other.try_lock().unwrap();
+            assert!(away.0.journal.pools().is_err());
+            other.unlock().unwrap();
+            away.record("progress", &1u32)?;
+            other.try_lock().unwrap();
+            other.unlock().unwrap();
+            Ok(())
+        })
+        .unwrap();
+    assert!(other.try_lock().is_err());
+    assert_eq!(store.journal.single::<u32>("progress").unwrap(), 1);
+}
+
 impl Store {
     #[track_caller]
     pub fn initialize(mount: IntentMount) -> Result<Self> {

@@ -103,6 +103,7 @@ pub(super) struct Journal {
     mount: Option<IntentMount>,
     pub(super) review: bool,
     pub(super) rescue: bool,
+    away: bool,
     // Released after the lock on `root`.
     turn: Option<super::writers::priority::Turn<'static>>,
     quiet: Option<super::writers::permits::Quiet>,
@@ -231,6 +232,7 @@ impl Journal {
             mount: Some(mount),
             review: rescue,
             rescue,
+            away: false,
             turn: None,
             quiet: None,
         };
@@ -248,12 +250,44 @@ impl Journal {
             mount: None,
             review: false,
             rescue: false,
+            away: false,
             turn: None,
             quiet: None,
         }
     }
 
+    /// Gives up the lock. Nothing can be read or written until `enter`.
+    pub(super) fn leave(&mut self) -> Result<()> {
+        self.quiet = None;
+        self.away = true;
+        self.root.unlock().map_err(unavailable)?;
+        self.turn = None;
+        Ok(())
+    }
+
+    /// Takes the lock back. With `quiet`, edits wait as they do for `open`.
+    #[track_caller]
+    pub(super) fn enter(&mut self, budget: std::time::Duration, quiet: bool) -> Result<()> {
+        let start = std::time::Instant::now();
+        self.turn = Some(super::writers::priority::turn(budget, false)?);
+        let entered =
+            lock_journal(&self.root, budget.saturating_sub(start.elapsed())).and_then(|()| {
+                self.away = false;
+                self.check()?;
+                if quiet {
+                    self.hush(std::time::Duration::from_secs(10))
+                } else {
+                    Ok(())
+                }
+            });
+        if entered.is_err() {
+            self.leave()?;
+        }
+        entered
+    }
+
     fn check(&self) -> Result<()> {
+        require(!self.away, "the storage lock is not held")?;
         let Some(m) = &self.mount else {
             #[cfg(test)]
             return Ok(());
@@ -332,6 +366,7 @@ impl Journal {
             staging: Some(dir),
             review: false,
             rescue: false,
+            away: false,
             turn: None,
             quiet: None,
         };
