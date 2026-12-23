@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use super::look::{self, plain};
 use super::oauth::Origin;
-use super::{access_from, in_good_standing, sha256};
+use super::{DAY, access_from, in_good_standing, sha256};
 use crate::auth::Client;
 use crate::error::Result;
 use crate::system::Call;
@@ -160,19 +160,24 @@ async fn find(
                             r.get::<_, bool>("used")?,
                             r.get::<_, Option<i64>>("last_used")?,
                             r.get::<_, Option<String>>("last_address")?,
+                            r.get::<_, String>("name")?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((agent, owner, password, number, used, last_used, last_address)) = found
+            let Some((agent, owner, password, number, used, last_used, last_address, name)) = found
             else {
                 return Ok(None);
             };
-            if !store::account_by_id(conn, owner)?
-                .is_some_and(|account| in_good_standing(&account, &password))
-            {
+            let account = store::account_by_id(conn, owner)?
+                .filter(|account| in_good_standing(account, &password));
+            let Some(account) = account else {
                 conn.execute("DELETE FROM agent_connections WHERE id = ?1", [&agent.id])?;
                 return Ok(None);
+            };
+            // Once a day, or looking would bury everything else in the list.
+            if last_used.is_none_or(|at| at / DAY != now / DAY) {
+                store::audit_agent(conn, now, &account.name, &name, "agent-use", &client)?;
             }
             if !used {
                 conn.execute(

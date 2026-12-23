@@ -7,7 +7,7 @@ use enzimos_server_protocol::{
 use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
-use crate::{AppState, apps, store};
+use crate::{AppState, apps};
 
 /// Small models lose the thread in longer answers.
 const LIMIT: usize = 3000;
@@ -327,10 +327,9 @@ pub(super) async fn activity(state: &AppState) -> Result<Value> {
     let answer = state
         .store
         .run(|conn| {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT at, {}, action, outcome FROM audit ORDER BY id DESC LIMIT 30",
-                store::ACTOR
-            ))?;
+            let mut stmt = conn.prepare(
+                "SELECT at, actor, action, outcome, agent FROM audit ORDER BY id DESC LIMIT 30",
+            )?;
             let changes = stmt
                 .query_map([], |r| {
                     Ok(json!({
@@ -338,6 +337,7 @@ pub(super) async fn activity(state: &AppState) -> Result<Value> {
                         "account": r.get::<_, Option<String>>(1)?.as_deref().map(plain),
                         "action": r.get::<_, String>(2)?,
                         "outcome": r.get::<_, String>(3)?,
+                        "agent": r.get::<_, Option<String>>(4)?.as_deref().map(plain),
                     }))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

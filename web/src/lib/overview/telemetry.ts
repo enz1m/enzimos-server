@@ -343,6 +343,14 @@ const ACTIVITY: [RegExp, string][] = [
   [/^(pool|disks|encryption|tpm)-/, "storage"],
   [/^(backup|replication)-/, "backup"],
   [/^api-key/, "api-key"],
+  [/^agents-turn-on$/, "agents-on"],
+  [/^agents-turn-off$/, "agents-off"],
+  [/^agent-allow$/, "agent-allow"],
+  [/^agent-connect$/, "agent-connect"],
+  [/^agent-change$/, "agent-change"],
+  [/^agent-disconnect$/, "agent-disconnect"],
+  [/^agent-use$/, "agent-use"],
+  [/^agent-token-reused$/, "agent-stopped"],
 ];
 
 /** What an entry of the activity log says: the i18n key of its action, and whether it went well. */

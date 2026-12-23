@@ -42,6 +42,8 @@
     actor: string | null;
     action: string;
     outcome: string;
+    /** The AI agent it was done by or is about. */
+    agent?: string | null;
   };
 
   export type OverviewActivityItem = {
@@ -406,7 +408,7 @@
           icon: ok ? "history" : "triangle-alert",
           tone: ok ? "info" : "warning",
           title,
-          detail: [entry.actor, fmtRelative(entry.at)].filter(Boolean).join(" · "),
+          detail: [entry.actor, entry.agent, fmtRelative(entry.at)].filter(Boolean).join(" · "),
           route: "notifications",
         });
       }

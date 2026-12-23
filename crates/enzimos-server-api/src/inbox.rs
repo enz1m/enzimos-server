@@ -481,16 +481,16 @@ async fn activity(
     state
         .store
         .run(move |db| {
-            let mut stmt = db.prepare(&format!(
-                "SELECT at,{},action,outcome FROM audit ORDER BY id DESC LIMIT ?",
-                store::ACTOR
-            ))?;
+            let mut stmt = db.prepare(
+                "SELECT at,actor,action,outcome,agent FROM audit ORDER BY id DESC LIMIT ?",
+            )?;
             let rows = stmt.query_map([q.limit.unwrap_or(10).min(100)], |r| {
                 Ok(json!({
                     "at":r.get::<_,i64>(0)?,
                     "actor":r.get::<_,Option<String>>(1)?,
                     "action":r.get::<_,String>(2)?,
-                    "outcome":r.get::<_,String>(3)?
+                    "outcome":r.get::<_,String>(3)?,
+                    "agent":r.get::<_,Option<String>>(4)?
                 }))
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

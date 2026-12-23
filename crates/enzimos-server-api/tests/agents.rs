@@ -270,6 +270,17 @@ async fn an_agent_connects_only_with_the_password_and_its_own_code() {
         "{}",
         status.body
     );
+    let shown = api(&state, &anna, "GET", "/activity", Value::Null).await;
+    let agents: Vec<_> = shown
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["agent"] == "Codex" && entry["actor"] == "anna")
+        .map(|entry| entry["action"].as_str().unwrap())
+        .collect();
+    // Both calls of today count once.
+    assert_eq!(agents[..3], ["agent-use", "agent-connect", "agent-allow"]);
     // The token is worth nothing for the dashboard, and the session nothing here.
     let request = Request::get(format!("{HOST}/api/v1/session"))
         .header(header::AUTHORIZATION, format!("Bearer {token}"));
@@ -422,27 +433,23 @@ async fn looking_shows_no_secrets_or_serials_and_helps_with_wrong_names() {
     let disks = &disks["result"]["structuredContent"];
     assert_eq!(disks["disks"][0]["disk"], "sda");
     assert!(disks["pools"].is_null());
-    // A password typed into the name field, now and in an older entry.
+    // A password typed into the name field.
     let typed = json!({"name": "hidden-value", "password": "x"});
     let nobody = Person {
         cookie: String::new(),
         csrf: String::new(),
     };
     api(&state, &nobody, "POST", "/auth/login", typed).await;
-    let old = |conn: &mut rusqlite::Connection| {
-        conn.execute(
-            "UPDATE audit SET actor = 'hidden-value' WHERE action = 'sign-in' AND actor IS NULL",
-            [],
-        )?;
-        Ok(())
-    };
-    state.store.run(old).await.unwrap();
     let shown = api(&state, &anna, "GET", "/activity", Value::Null).await;
     assert!(!shown.body.to_string().contains("hidden-value"));
     let activity = use_tool("get_activity", json!({})).await;
     let newest = &activity["result"]["structuredContent"]["changes"][0];
     assert_eq!(newest["outcome"], "wrong-password");
     assert!(newest["account"].is_null());
+    assert_eq!(
+        activity["result"]["structuredContent"]["changes"][1]["agent"],
+        "Codex"
+    );
     for wrong in [
         json!({"only": "files"}),
         json!({"disk": "sda"}),

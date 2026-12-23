@@ -253,19 +253,26 @@ async fn change(
     let now = state.now();
     let ends = req.days.map(check_days).transpose()?.map(|d| now + d);
     let (lookup, owner) = (id.clone(), signed_in.account.id);
-    let (had, ended) = state
+    let (had, ended, name) = state
         .store
         .run(move |conn| {
             conn.query_row(
-                "SELECT level, sandboxes, expires FROM agent_connections
+                "SELECT level, sandboxes, expires, name FROM agent_connections
                  WHERE id = ?1 AND owner = ?2 AND expires > ?3",
                 params![lookup, owner, now],
-                |r| Ok((access_from(r)?, r.get::<_, i64>("expires")?)),
+                |r| {
+                    Ok((
+                        access_from(r)?,
+                        r.get::<_, i64>("expires")?,
+                        r.get::<_, String>("name")?,
+                    ))
+                },
             )
             .optional()?
             .ok_or_else(not_connected)
         })
         .await?;
+    let actor = signed_in.account.name.clone();
     let wider = req.access.level > had.level
         || (req.access.sandboxes && !had.sandboxes)
         || ends.is_some_and(|at| at > ended);
@@ -295,17 +302,9 @@ async fn change(
             if changed == 0 {
                 return Err(not_connected());
             }
-            Ok(())
+            store::audit_agent(conn, now, &actor, &name, "agent-change", &client)
         })
         .await?;
-    audit(
-        &state,
-        Some(signed_in.account.name),
-        "agent-change",
-        client,
-        "ok",
-    )
-    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -316,20 +315,20 @@ async fn disconnect(
     Client(client): Client,
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
-    let removed = state
+    let (now, actor) = (state.now(), signed_in.account.name);
+    state
         .store
-        .run(move |conn| Ok(conn.execute("DELETE FROM agent_connections WHERE id = ?1", [id])?))
+        .run(move |conn| {
+            let name: String = conn
+                .query_row(
+                    "DELETE FROM agent_connections WHERE id = ?1 RETURNING name",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or_else(not_connected)?;
+            store::audit_agent(conn, now, &actor, &name, "agent-disconnect", &client)
+        })
         .await?;
-    if removed == 0 {
-        return Err(not_connected());
-    }
-    audit(
-        &state,
-        Some(signed_in.account.name),
-        "agent-disconnect",
-        client,
-        "ok",
-    )
-    .await;
     Ok(StatusCode::NO_CONTENT)
 }

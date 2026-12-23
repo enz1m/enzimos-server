@@ -25,7 +25,7 @@ use super::{
     CONNECTIONS_PER_ACCOUNT, DAY, OFFERED, SANDBOXES, access_from, check_access, check_days,
     enabled, in_good_standing, level_name, sha256,
 };
-use crate::auth::{Client, LocalAdmin, audit, confirm_password};
+use crate::auth::{Client, LocalAdmin, confirm_password};
 use crate::error::{Error, Result};
 use crate::{AppState, random, store};
 
@@ -448,7 +448,8 @@ pub(super) async fn connect(
     let code = random::token();
     let digest = sha256(code.as_bytes());
     let redirect = asking.answer("code", &code);
-    let expires = state.now() + CODE_SECONDS;
+    let now = state.now();
+    let expires = now + CODE_SECONDS;
     let account = signed_in.account;
     let actor = account.name.clone();
     state
@@ -463,7 +464,7 @@ pub(super) async fn connect(
                     &signed_in.token_hash[..],
                     account.id,
                     &asking.client[..],
-                    asking.name,
+                    &asking.name,
                     asking.redirect_text,
                     asking.challenge,
                     asking.resource,
@@ -474,10 +475,9 @@ pub(super) async fn connect(
                     expires
                 ],
             )?;
-            Ok(())
+            store::audit_agent(conn, now, &actor, &asking.name, "agent-allow", &client)
         })
         .await?;
-    audit(&state, Some(actor), "agent-allow", client, "ok").await;
     Ok(Json(AgentAllowed { redirect }))
 }
 
@@ -505,8 +505,8 @@ enum Grant {
         access: AgentAccess,
         token: String,
         refresh: String,
-        /// The account, when this is a new connection.
-        connected: Option<String>,
+        /// The account and the agent's name, when this is a new connection.
+        connected: Option<(String, String)>,
     },
 }
 
@@ -555,7 +555,14 @@ async fn token(
     match grant {
         Grant::Refused => Err(INVALID_GRANT),
         Grant::Stolen { name, owner } => {
-            audit(&state, Some(owner), "agent-token-reused", client, "ended").await;
+            let agent = name.clone();
+            // The person hears about it even when the entry can't be written.
+            let _ = state
+                .store
+                .run(move |conn| {
+                    store::audit_agent(conn, now, &owner, &agent, "agent-token-reused", &client)
+                })
+                .await;
             let _ = crate::dashboard::notify_about(
                 &state,
                 "security",
@@ -572,8 +579,13 @@ async fn token(
             refresh,
             connected,
         } => {
-            if let Some(owner) = connected {
-                audit(&state, Some(owner), "agent-connect", client, "ok").await;
+            if let Some((owner, agent)) = connected {
+                state
+                    .store
+                    .run(move |conn| {
+                        store::audit_agent(conn, now, &owner, &agent, "agent-connect", &client)
+                    })
+                    .await?;
             }
             Ok(Json(json!({
                 "access_token": token,
@@ -694,7 +706,7 @@ fn redeem(
         access,
         token,
         refresh,
-        connected: Some(account.name),
+        connected: Some((account.name, name)),
     })
 }
 

@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 const SCHEMA: &str = "
 CREATE TABLE accounts (
@@ -224,7 +224,7 @@ impl Store {
         let upgrade_3 = format!(
             "{SCHEMA_3} INSERT INTO settings (key, value) VALUES ('{CLEAR_SHARE_LOGINS}', '1');"
         );
-        let steps: [(i64, &str); 12] = [
+        let steps: [(i64, &str); 13] = [
             (1, SCHEMA),
             (2, SCHEMA_2),
             (3, &upgrade_3),
@@ -246,6 +246,14 @@ impl Store {
                 "ALTER TABLE devices ADD COLUMN ai_blocked INTEGER NOT NULL DEFAULT 0;",
             ),
             (12, crate::agents::SCHEMA),
+            // Failed sign-ins held whatever was typed as the name, which can be
+            // a password.
+            (
+                13,
+                "ALTER TABLE audit ADD COLUMN agent TEXT;
+                 UPDATE audit SET actor = NULL WHERE outcome = 'wrong-password'
+                 AND NOT EXISTS (SELECT 1 FROM accounts WHERE name = actor);",
+            ),
         ];
         for (to, sql) in steps {
             if version < to {
@@ -890,11 +898,6 @@ pub fn expire_sessions(
     Ok(deleted)
 }
 
-/// Who an audit entry shows. Older failed sign-ins and pairings hold whatever was typed as
-/// the name, which can be a password.
-pub(crate) const ACTOR: &str = "CASE WHEN outcome = 'wrong-password'
- AND NOT EXISTS (SELECT 1 FROM accounts WHERE name = actor) THEN NULL ELSE actor END";
-
 pub fn audit(
     conn: &Connection,
     now: i64,
@@ -906,6 +909,22 @@ pub fn audit(
     conn.execute(
         "INSERT INTO audit (at, actor, action, client, outcome) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![now, actor, action, client, outcome],
+    )?;
+    Ok(())
+}
+
+/// What an agent did, or a person did about it, with the agent's name.
+pub fn audit_agent(
+    conn: &Connection,
+    now: i64,
+    actor: &str,
+    agent: &str,
+    action: &str,
+    client: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO audit (at, actor, agent, action, client, outcome) VALUES (?1, ?2, ?3, ?4, ?5, 'ok')",
+        params![now, actor, agent, action, client],
     )?;
     Ok(())
 }
