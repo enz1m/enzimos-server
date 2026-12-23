@@ -9,6 +9,7 @@ const NEEDS_NEWER: &str = "This app needs a newer enzimOS Server. The app's data
 const STORE_BEHIND: &str = "The Store's list on this server is older than the backup. The app's data is back. Connect the server to the internet, then try again.";
 const NO_FOLDER: &str = "A shared folder this app uses isn't there. The app's data is back. Bring the folder back first.";
 const NOT_STARTED: &str = "The app didn't start with its earlier data, so it was removed. The data stays as it was saved.";
+const NOT_AGAIN: &str = "The app didn't start. It is still there, with everything it saved. To start over with its data from the backup, remove the app but keep its data, then try again.";
 const NO_VPN: &str = "The VPN app it goes through isn't there. The app's data is back. Bring the VPN app back first.";
 pub(crate) const NO_DOCKER: &str =
     "Apps can't start right now. The app's data is back, and this is tried again.";
@@ -91,9 +92,9 @@ pub(crate) fn uses(saved: &Value) -> Vec<Value> {
     uses
 }
 
-/// Whether an app that an interrupted `bring` set up can stay with the data it
-/// has now. It may have run for a long time since, so it is started first,
-/// unless its owner stopped it.
+/// Starts an app that an interrupted `bring` set up, unless its owner stopped
+/// it. It may have run for a long time since, so it keeps the data it has now
+/// even if it doesn't start. Returns false if it was never set up.
 pub(crate) fn goes_on(apps: &Apps, id: &str) -> std::result::Result<bool, &'static str> {
     let Some((installed, app)) = apps.read(id) else {
         return Ok(false);
@@ -108,9 +109,10 @@ pub(crate) fn goes_on(apps: &Apps, id: &str) -> std::result::Result<bool, &'stat
     let services: Vec<String> = app.services.keys().cloned().collect();
     let patience = Duration::from_secs(app.health.timeout_seconds.into());
     let file = apps.compose_file(id);
-    Ok(backup::settle(apps, &format!("app:{id}")).is_ok()
+    let runs = backup::settle(apps, &format!("app:{id}")).is_ok()
         && apps.start(id)
-        && runtime::wait_healthy(id, &file, &services, patience).is_ok())
+        && runtime::wait_healthy(id, &file, &services, patience).is_ok();
+    runs.then_some(true).ok_or(NOT_AGAIN)
 }
 
 /// Removes what an interrupted `bring` started, so that the data can go back
