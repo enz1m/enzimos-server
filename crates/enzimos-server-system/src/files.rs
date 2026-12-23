@@ -298,7 +298,12 @@ fn place(state: &StateFiles, account: &str, params: &Value, write: bool) -> Resu
     let share = visible(state, account, params)
         .into_iter()
         .find(|s| s.name == name)
-        .ok_or_else(|| refuse("not-found", format!("no share {name} you can open")))?;
+        .ok_or_else(|| {
+            refuse(
+                "not-found",
+                "This folder can't be opened right now. It may be paused, or your access has changed. Try again later.",
+            )
+        })?;
     let snapshot = params["snapshot"].as_str().filter(|s| !s.is_empty());
     if write && (share.level != ShareLevel::Write || snapshot.is_some()) {
         return Err(refuse(
