@@ -157,3 +157,23 @@ test("each off-site destination has its own state, and settings alone are no sec
   assert.deepEqual(today.entries.map((e) => [e.cloudDestination, e.status]), [["dest-1", "failed"], ["default", "ok"]]);
   assert.equal(today.totalPoints, 1);
 });
+
+test("the disk of a VM is listed under the VM's name", () => {
+  const nowSec = 1_800_000_000;
+  const snap = [{ name: "auto", createdAt: nowSec, automatic: true }];
+  const days = buildTimeline({
+    nowSec,
+    storage: { pools: [] },
+    datasetSnapshots: { "tank/vms/win11/disk0": snap, "tank/photos/2024": snap },
+    smartFolders: [],
+    appInventory: null,
+    appPoints: [],
+    appNames: {},
+    cloudStatus: null,
+    cloudSnapshots: [],
+    cloudSources: [],
+    replication: null,
+    peers: [],
+  });
+  assert.deepEqual(days.at(-1).entries.map((e) => e.title), ["win11 · disk0", "2024"]);
+});

@@ -573,6 +573,12 @@ export function computeHealth(input: BackupsInput): HealthSummary {
   };
 }
 
+/** The last part of a dataset's name. The disks of all VMs are named alike, so theirs start with the VM. */
+function datasetTitle(dataset: string): string {
+  const [, area, vm, disk] = dataset.split("/");
+  return area === "vms" && disk ? `${vm} · ${disk}` : (dataset.split("/").pop() ?? dataset);
+}
+
 /**
  * Builds the chronological recovery timeline across the last `days` days (oldest → newest).
  */
@@ -623,7 +629,7 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
       perDay.set(k, list);
     }
     const shareName = shareByDataset.get(dataset);
-    const displayName = shareName ?? dataset.split("/").pop() ?? dataset;
+    const displayName = shareName ?? datasetTitle(dataset);
     for (const [k, list] of perDay) {
       list.sort((a, b) => b.createdAt - a.createdAt);
       const latest = list[0];
@@ -797,7 +803,7 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
         list.sort((a, b) => b.at - a.at);
         const latest = list[0];
         const day = dayMap.get(k)!;
-        const dsTitle = job.source.dataset.split("/").pop() ?? job.source.dataset;
+        const dsTitle = datasetTitle(job.source.dataset);
         if (latest.result === "failed") {
           day.layers.replication = "failed";
           day.hasFailure = true;
@@ -840,7 +846,7 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
             id: `repl-job:${job.id}:${k}`,
             kind: "replication",
             destinationLabel: `${peerName(job.peer)} (Replica)`,
-            title: job.source.dataset.split("/").pop() ?? job.source.dataset,
+            title: datasetTitle(job.source.dataset),
             detail: `Synced to ${peerName(job.peer)} · ${formatShortTime(job.lastSuccess)}`,
             at: job.lastSuccess,
             status: "ok",
@@ -860,7 +866,7 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
             id: `repl-fail:${job.id}:${day.key}`,
             kind: "replication",
             destinationLabel: `${peerName(job.peer)} (Replica)`,
-            title: job.source.dataset.split("/").pop() ?? job.source.dataset,
+            title: datasetTitle(job.source.dataset),
             detail: job.status,
             at: failAt,
             status: "failed",
@@ -890,7 +896,7 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
         id: `repl-target:${target.id}:${k}`,
         kind: "replication",
         destinationLabel: `${peerName(target.peer)} (Incoming)`,
-        title: target.dataset.split("/").pop() ?? target.dataset,
+        title: datasetTitle(target.dataset),
         detail: `${list.length} verified ${list.length === 1 ? "point" : "points"} · ${formatShortTime(latest.created)}`,
         at: latest.created,
         status: "ok",
