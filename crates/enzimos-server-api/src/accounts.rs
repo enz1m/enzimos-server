@@ -309,19 +309,22 @@ async fn create(
     check_new_name(&req.name)?;
     password::check_new(&req.password)?;
     let hash = state.hasher.hash(req.password).await?;
-    let (task, name, role) = (state.clone(), req.name.clone(), req.role);
-    let row = tokio::spawn(async move { insert(&task, name, role, hash).await })
-        .await
-        .map_err(Error::internal)??;
-    audit(
-        &state,
-        Some(signed_in.account.name),
-        "account-create",
-        client,
-        "ok",
-    )
-    .await;
-    ensure_share_login(&state, &req.name).await;
+    // All of it is done even when the caller leaves in the meantime.
+    let row = tokio::spawn(async move {
+        let row = insert(&state, req.name.clone(), req.role, hash).await?;
+        audit(
+            &state,
+            Some(signed_in.account.name),
+            "account-create",
+            client,
+            "ok",
+        )
+        .await;
+        ensure_share_login(&state, &req.name).await;
+        Ok::<_, Error>(row)
+    })
+    .await
+    .map_err(Error::internal)??;
     Ok((StatusCode::CREATED, Json(account_view(&row))))
 }
 
