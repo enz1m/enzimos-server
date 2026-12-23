@@ -524,7 +524,13 @@ fn redact_line(line: &str) -> String {
             while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
                 i += 1;
             }
-            // A quoted value ends at its closing quote, spaces and all.
+            // A quoted value ends at its closing quote, spaces and all. It can
+            // be in a list, or be bytes as Python writes them.
+            let quoted = |rest: &str| rest.trim_start_matches('\\').starts_with(['"', '\'']);
+            let list = lower[i..].starts_with('[') && quoted(&lower[i + 1..]);
+            if list || lower[i..].starts_with('b') && quoted(&lower[i + 1..]) {
+                i += 1;
+            }
             let escapes = bytes[i..].iter().take_while(|b| **b == b'\\').count();
             let quote = bytes
                 .get(i + escapes)
@@ -534,9 +540,21 @@ fn redact_line(line: &str) -> String {
                 i += escapes + 1;
             }
             let end = match quote {
-                Some(q) => i + closing_quote(&s[i..], q as char, escapes),
-                // The kind of sign-in stands before the secret.
-                None if *key == "authorization" => s.trim_end().len().max(i),
+                Some(q) => {
+                    let mut end = i + closing_quote(&s[i..], q as char, escapes);
+                    while list
+                        && let Some(rest) = s.get(end + escapes + 1..)
+                        && let Some(next) = rest.trim_start().strip_prefix(',')
+                        && quoted(next.trim_start())
+                    {
+                        let value = &next.trim_start().trim_start_matches('\\')[1..];
+                        end = s.len() - value.len() + closing_quote(value, q as char, escapes);
+                    }
+                    end
+                }
+                // The kind of sign-in stands before the secret, and a cookie
+                // can be one of several.
+                None if matches!(*key, "authorization" | "cookie") => s.trim_end().len().max(i),
                 None => s[i..]
                     .find(|c: char| {
                         c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '&' | ';' | '}' | ')')
@@ -772,6 +790,8 @@ Dec 18 10:00 x[3]: webhook https://hooks.example/services/T0/B0/wh00k5 answered 
 Dec 18 10:00 x[3]: {\"msg\":\"{\\\"password\\\":\\\"n3sted1 \\\\\\\"n3sted2\\\"}\",\"next\":\"stays\"}
 Dec 18 10:00 x[3]: {\"password\":\"ab\\\"r3st\"} passphrase:\tphr4se
 Dec 18 10:00 x[3]: Authorization: ApiKey sch3me
+Dec 18 10:00 x[3]: Set-Cookie: theme=dark; sid=c00kie
+Dec 18 10:00 x[3]: {\"X-Api-Key\":[\"l1st1\", \"l1st2\"],\"next\":\"stays\"} {'password': b'byt3s'}
 Dec 18 10:00 x[3]: Unexpected token \"aéééé\"
 Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0
 ";
@@ -794,6 +814,9 @@ Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b
             "r3st",
             "phr4se",
             "sch3me",
+            "c00kie",
+            "l1st",
+            "byt3s",
         ] {
             assert!(!clean.contains(secret), "{secret} survived:\n{clean}");
         }
@@ -801,7 +824,7 @@ Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b
             clean.contains("[PRIVATE KEY]")
                 && clean.contains("https://[CREDENTIALS]@mirror.example")
         );
-        assert!(clean.contains("\"next\":\"stays\""), "{clean}");
+        assert_eq!(clean.matches("\"next\":\"stays\"").count(), 2, "{clean}");
         // The host of a URL stays, to tell which service it was.
         assert!(clean.contains("https://hooks.example/[PATH]"), "{clean}");
         // What helps stays: pool state, numeric GUIDs, image digests.
