@@ -7,6 +7,7 @@
 pub mod command;
 pub mod firewall;
 pub mod forwarding;
+pub mod image;
 pub mod link;
 pub mod machine;
 pub mod manager;

@@ -3,7 +3,7 @@
 //! The rules come before a sandbox's interface and stay until the last one
 //! is gone. When they can't be kept, every sandbox ends at once.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -13,6 +13,7 @@ use serde::Serialize;
 use crate::command::{Refusal, run};
 use crate::firewall::{self, Firewall};
 use crate::forwarding::Forwarding;
+use crate::image::{self, Images};
 use crate::network::{
     INTERFACE_PREFIX, Interface, Link, Policy, PublicAddress, Range, Reach, Sandbox,
 };
@@ -26,6 +27,8 @@ const STOP_TIME: Duration = Duration::from_secs(10);
 /// How often the public address is looked up while a sandbox runs.
 const ADDRESS_AGE: Duration = Duration::from_secs(600);
 const ADDRESS_RETRY: Duration = Duration::from_secs(10);
+const IMAGE_CHECK: Duration = Duration::from_secs(3600);
+const IMAGE_RETRY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,14 +75,17 @@ struct State {
 
 pub struct Manager {
     settings: PathBuf,
+    images: Images,
     state: Mutex<State>,
     lookup_due: Condvar,
+    images_due: Condvar,
 }
 
 impl Manager {
-    pub fn new(settings: PathBuf) -> Self {
+    pub fn new(settings: PathBuf, pinned_image: PathBuf) -> Self {
         Self {
             settings,
+            images: Images::new(pinned_image),
             state: Mutex::new(State {
                 firewall: Firewall::default(),
                 range: None,
@@ -89,6 +95,7 @@ impl Manager {
                 running: BTreeMap::new(),
             }),
             lookup_due: Condvar::new(),
+            images_due: Condvar::new(),
         }
     }
 
@@ -134,6 +141,7 @@ impl Manager {
     pub fn create(&self, wish: &Wish) -> Result<Record, Refusal> {
         let settings = self.settings()?;
         wish.check(&settings)?;
+        let image = self.images.current()?;
         let store = Store(&settings);
         // Held, so that two at once can't both take the last place.
         let _state = self.state();
@@ -147,7 +155,7 @@ impl Manager {
             let left = settings.max_storage_gib.saturating_sub(used);
             return Err(Refusal("storage-limit", format!("{left} GB are left")));
         }
-        store.create(wish)
+        store.create(wish, image)
     }
 
     /// Starts a sandbox and returns when its SSH service answers.
@@ -159,6 +167,7 @@ impl Manager {
         let settings = self.settings()?;
         let record = Store(&settings).read(id)?;
         check_reach(record.reach, &settings)?;
+        self.images.check(&settings, &record.image)?;
         {
             let mut state = self.state();
             state.admit(&settings, &record)?;
@@ -244,7 +253,62 @@ impl Manager {
         if state.running.contains_key(id) {
             return Err(Refusal("busy", "it was started again".into()));
         }
+        self.images_due.notify_all();
         store.delete(id)
+    }
+
+    /// The state of the image new sandboxes start from.
+    ///
+    /// # Errors
+    ///
+    /// When sandboxes are off.
+    pub fn image(&self) -> Result<image::Shown, Refusal> {
+        self.settings().map(|_| self.images.shown())
+    }
+
+    /// Downloads the image now, if it isn't there.
+    ///
+    /// # Errors
+    ///
+    /// When sandboxes are off.
+    pub fn fetch_image(&self) -> Result<(), Refusal> {
+        self.settings()?;
+        // Held, so that the call can't come just before the waiting begins.
+        let _state = self.state();
+        self.images_due.notify_all();
+        Ok(())
+    }
+
+    /// Keeps the pinned image there while sandboxes are on, and deletes the
+    /// ones nobody needs any more. Never returns.
+    pub fn follow_images(&self) -> ! {
+        let mut failures = 0;
+        loop {
+            let settings = self.settings();
+            let done = settings.and_then(|settings| {
+                self.images.fetch(&settings)?;
+                let _state = self.state();
+                let records = Store(&settings).list()?;
+                if records.iter().any(|r| r.damaged) {
+                    return Ok(());
+                }
+                let used: BTreeSet<String> = records.into_iter().map(|r| r.image).collect();
+                self.images.tidy(&settings, &used)
+            });
+            failures = match &done {
+                Err(e) if e.0 != "sandboxes-off" => {
+                    tracing::warn!(%e, "the image for sandboxes isn't ready");
+                    failures + 1
+                }
+                _ => 0,
+            };
+            let pause = if failures == 0 {
+                IMAGE_CHECK
+            } else {
+                IMAGE_CHECK.min(IMAGE_RETRY * failures)
+            };
+            let _ = self.images_due.wait_timeout(self.state(), pause);
+        }
     }
 
     /// Changes what a sandbox may reach, at once when it runs.

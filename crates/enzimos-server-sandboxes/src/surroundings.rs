@@ -4,7 +4,7 @@ use std::net::Ipv4Addr;
 
 use serde_json::Value;
 
-use crate::command::{Refusal, run};
+use crate::command::{Refusal, as_nobody, run};
 use crate::network::{INTERFACE_PREFIX, Interface, Network};
 
 /// Where the server's own way to the internet begins.
@@ -109,11 +109,7 @@ pub fn public_address(uplink: &Uplink) -> Option<Ipv4Addr> {
     ["https://api.ipify.org", "https://checkip.amazonaws.com"]
         .iter()
         .find_map(|url| {
-            let args = [
-                "--reuid=65534",
-                "--regid=65534",
-                "--clear-groups",
-                "curl",
+            let args = as_nobody(&[
                 "-q",
                 "-4sf",
                 "--noproxy",
@@ -127,7 +123,7 @@ pub fn public_address(uplink: &Uplink) -> Option<Ipv4Addr> {
                 "--interface",
                 uplink.interface.as_str(),
                 url,
-            ];
+            ]);
             let address: Ipv4Addr = run("setpriv", &args).ok()?.trim().parse().ok()?;
             let usable =
                 !(address.is_private() || address.is_loopback() || address.is_unspecified());

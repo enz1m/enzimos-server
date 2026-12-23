@@ -14,4 +14,16 @@ container=$(docker create --env-file "$source_dir/packaging/sandbox/versions" \
 docker start -a "$container"
 docker export "$container" | docker run --rm -i --env-file "$source_dir/packaging/sandbox/versions" \
     -v "$source_dir/packaging/sandbox:/sandbox:ro" -v "$output:/out" "$UBUNTU" bash /sandbox/pack "$(id -u):$(id -g)"
-(cd "$output" && sha256sum image.squashfs vmlinux | tee SHA256SUMS)
+cd "$output"
+part() { printf '{ "bytes": %s, "sha256": "%s" }' "$(stat -c %s "$1")" "$(sha256sum "$1" | cut -d' ' -f1)"; }
+digest=$(sha256sum image.squashfs)
+version=${UBUNTU_SNAPSHOT%T*}-${digest:0:8}
+cat >image.json <<JSON
+{
+  "version": "$version",
+  "url": "https://packages.enzim.dev/server/sandbox/$version",
+  "image": $(part image.squashfs),
+  "kernel": $(part vmlinux)
+}
+JSON
+cat image.json

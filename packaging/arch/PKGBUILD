@@ -80,6 +80,7 @@ package_enzimos-server-system() {
     install -Dm644 packaging/systemd/enzimos-server-sandboxes.service packaging/systemd/enzimos_sandboxes.slice -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 packaging/dbus/dev.enzim.ServerSandboxes1.conf -t "$pkgdir/usr/share/dbus-1/system.d"
     install -Dm644 packaging/dbus/dev.enzim.ServerSandboxes1.service -t "$pkgdir/usr/share/dbus-1/system-services"
+    install -Dm644 packaging/sandbox/image.json "$pkgdir/usr/share/enzimos-server/sandbox-image.json"
     install -Dm644 packaging/networkmanager/enzimos-server-sandboxes.conf -t "$pkgdir/usr/lib/NetworkManager/conf.d"
     install -Dm755 "$srcdir/target/release/enzimos-server-agent-start" "$pkgdir/usr/lib/enzimos-server/agent-start"
     install -Dm755 "$srcdir/target/release/enzimos-server-agent-egress" "$pkgdir/usr/lib/enzimos-server/agent-egress"

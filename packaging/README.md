@@ -57,7 +57,13 @@ packaging/sandbox/build . sandbox-out/
 
 `sandbox/versions` pins everything that goes in: the base image by digest,
 Ubuntu's packages to one moment of its snapshot archive, Node.js and rustup by
-checksum. To update the image, change that file and build again. The image
+checksum. To update the image, change that file, build again and copy the new
+`image.json` over `sandbox/image.json`. It goes into the server package and
+names the version, its size and the digests, so publish `image.squashfs` and
+`vmlinux` at its `url` before that package. Servers download them when
+sandboxes are on and refuse anything that differs. Never change a published
+version, and keep old ones as long as servers may still have the package that
+names them. The image
 holds no keys and no machine ID; each sandbox gets its own on its disk, which
 `sandbox/init` lays over the image.
 

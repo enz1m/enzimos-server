@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::Duration;
 
 use enzimos_server_sandboxes::command::Refusal;
+use enzimos_server_sandboxes::image::PINNED;
 use enzimos_server_sandboxes::manager::{Manager, clean_up};
 use enzimos_server_sandboxes::network::Reach;
 use enzimos_server_sandboxes::store::{Settings, Store, Wish};
@@ -81,6 +82,16 @@ impl Sandboxes {
         self.work(move |m| m.delete(&id)).await
     }
 
+    /// Whether the image is there, as JSON.
+    async fn image(&self) -> Result<String, Error> {
+        self.work(Manager::image).await.map(|shown| write(&shown))
+    }
+
+    /// Returns at once; [`Self::image`] tells how far it is.
+    async fn fetch_image(&self) -> Result<(), Error> {
+        self.work(Manager::fetch_image).await
+    }
+
     /// `"nothing"`, `"internet"` or `"internetAndHome"`.
     async fn set_reach(&self, id: String, reach: String) -> Result<(), Error> {
         let reach: Reach = read(&write(&reach))?;
@@ -130,13 +141,15 @@ fn watch(manager: &Arc<Manager>) {
             }
         });
     }
+    let kept = manager.clone();
+    std::thread::spawn(move || kept.follow_images());
     let looked_up = manager.clone();
     std::thread::spawn(move || looked_up.follow_public_address());
 }
 
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let mut asked_to_end = signal(SignalKind::terminate())?;
-    let manager = Arc::new(Manager::new(SETTINGS.into()));
+    let manager = Arc::new(Manager::new(SETTINGS.into(), PINNED.into()));
     watch(&manager);
     let _connection = zbus::connection::Builder::system()
         .serve_at(OBJECT_PATH, Sandboxes(manager.clone()))

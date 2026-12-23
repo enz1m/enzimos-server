@@ -1,0 +1,6 @@
+{
+  "version": "20261222-6e636e5b",
+  "url": "https://packages.enzim.dev/server/sandbox/20261222-6e636e5b",
+  "image": { "bytes": 753274880, "sha256": "6e636e5b0679f935e1dc464b9b83cc2e6aee56f668624160a23d016da8ccf93f" },
+  "kernel": { "bytes": 71011336, "sha256": "2fd9f20995bc9c73481955fe76dbf3bc9d9b04c829a9c43893426307b265bd88" }
+}

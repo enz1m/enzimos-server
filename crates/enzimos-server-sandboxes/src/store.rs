@@ -19,8 +19,6 @@ pub const GIB: u64 = 1 << 30;
 pub struct Settings {
     /// Where sandboxes and images are.
     pub folder: PathBuf,
-    /// The image new sandboxes start from.
-    pub image: String,
     pub max_running: usize,
     pub max_existing: usize,
     /// For all running sandboxes together.
@@ -46,20 +44,10 @@ impl Settings {
         };
         let settings: Self = serde_json::from_slice(&bytes)
             .map_err(|e| Refusal("settings-unreadable", e.to_string()))?;
-        // The path becomes part of a list that `:` and spaces separate.
-        let plain = |s: &str| {
-            s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
-        };
         let folder = &settings.folder;
-        let valid = folder.is_absolute()
-            && folder.to_str().is_some_and(plain)
-            && !settings.image.is_empty()
-            && !settings.image.starts_with('.')
-            && !settings.image.contains('/')
-            && plain(&settings.image);
-        if !valid {
-            return Err(Refusal("settings-unreadable", "folder or image".into()));
+        let names = folder.strip_prefix("/").ok().and_then(Path::to_str);
+        if !names.is_some_and(|names| names.split('/').all(plain)) {
+            return Err(Refusal("settings-unreadable", "folder".into()));
         }
         let meta = std::fs::symlink_metadata(folder)
             .map_err(|e| Refusal("storage-missing", format!("{}: {e}", folder.display())))?;
@@ -75,6 +63,16 @@ impl Settings {
     pub fn image(&self, version: &str) -> PathBuf {
         self.folder.join("images").join(version)
     }
+}
+
+/// Whether `name` can be part of a path in a list that `:` and spaces
+/// separate, and stays where it is put.
+pub(crate) fn plain(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 /// What a new sandbox should be like.
@@ -280,12 +278,12 @@ impl Store<'_> {
     /// # Errors
     ///
     /// When it can't be made; nothing is left then.
-    pub fn create(&self, wish: &Wish) -> Result<Record, Refusal> {
+    pub fn create(&self, wish: &Wish, image: String) -> Result<Record, Refusal> {
         let id = new_id()?;
         let folder = self.folder(&id);
         let unfinished = self.0.folder.join(format!(".new-{id}"));
         private_folder(&unfinished)?;
-        let made = self.fill(&unfinished, id, wish).and_then(|record| {
+        let made = self.fill(&unfinished, id, wish, image).and_then(|record| {
             std::fs::rename(&unfinished, &folder)?;
             Ok(record)
         });
@@ -295,7 +293,13 @@ impl Store<'_> {
         made
     }
 
-    fn fill(&self, folder: &Path, id: String, wish: &Wish) -> Result<Record, Refusal> {
+    fn fill(
+        &self,
+        folder: &Path,
+        id: String,
+        wish: &Wish,
+        image: String,
+    ) -> Result<Record, Refusal> {
         // Copies of every changed block are a waste for something throwaway.
         // Only btrfs knows the attribute.
         let _ = run("chattr", &["+C", path(folder)]);
@@ -371,7 +375,7 @@ impl Store<'_> {
             memory_mib: wish.memory_mib,
             disk_gib: wish.disk_gib,
             reach: wish.reach,
-            image: self.0.image.clone(),
+            image,
             host_key: host_key.trim().to_owned(),
             created_at: now(),
             stopped_at: None,
@@ -444,7 +448,6 @@ mod tests {
     fn settings(folder: &Path) -> Settings {
         Settings {
             folder: folder.into(),
-            image: "1".into(),
             max_running: 4,
             max_existing: 12,
             max_memory_mib: 6144,

@@ -19,6 +19,12 @@ impl From<std::io::Error> for Refusal {
     }
 }
 
+/// The arguments of `setpriv` that run curl as an account without rights.
+pub fn as_nobody<'a>(curl: &[&'a str]) -> Vec<&'a str> {
+    let account = ["--reuid=65534", "--regid=65534", "--clear-groups", "curl"];
+    [&account, curl].concat()
+}
+
 /// The standard output of a program that succeeded.
 ///
 /// # Errors
