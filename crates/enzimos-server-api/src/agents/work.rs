@@ -27,6 +27,13 @@ const KEPT: i64 = 60 * 60;
 /// Questions in a row the server may leave unanswered, one a second.
 const SILENCE: u32 = 300;
 
+/// Snapshots by agents that a folder or virtual machine may have. Agents
+/// can't delete any.
+const SNAPSHOTS: usize = 10;
+/// How such snapshots are named: of folders and of virtual machines.
+const SNAPSHOT_NAME: &str = "agent-";
+const SNAPSHOT_LABEL: &str = "Made by ";
+
 const MIB: u64 = 1024 * 1024;
 
 /// The connection a change is for.
@@ -346,6 +353,70 @@ pub(super) async fn change_vm(
         detail: format!("change {vm}"),
         page: Some(look::console(state, vm)),
         undo: Some(format!("change_vm with {}", undo.join(" and "))),
+    })
+}
+
+async fn room_for_snapshot(state: &AppState, pool: &str, by_agents: usize) -> Result<()> {
+    if by_agents >= SNAPSHOTS {
+        return Err(refused(format!(
+            "It has {by_agents} snapshots made by AI agents, and more aren't allowed. Ask the person to delete old ones in the dashboard."
+        )));
+    }
+    if !look::has_room(state, pool).await? {
+        return Err(refused(
+            "Its pool is almost full, and a snapshot would keep deleted files in it. Ask the person to make room.",
+        ));
+    }
+    Ok(())
+}
+
+const SNAPSHOT_UNDO: &str = "Only a person can delete it, in the dashboard.";
+
+pub(super) async fn snapshot_folder(state: &AppState, folder: &str) -> Result<Change> {
+    let by_agents = look::snapshots(state, folder)
+        .await?
+        .iter()
+        .filter(|found| {
+            found.snapshot.dataset == folder && found.snapshot.name.starts_with(SNAPSHOT_NAME)
+        })
+        .count();
+    let pool = folder.split('/').next().unwrap_or_default();
+    room_for_snapshot(state, pool, by_agents).await?;
+    let at = jiff::Timestamp::from_second(state.now()).map_err(Error::internal)?;
+    Ok(Change {
+        params: json!({
+            "dataset": folder,
+            "name": format!("{SNAPSHOT_NAME}{}", at.strftime("%Y%m%d-%H%M%S")),
+        }),
+        asked: json!({"folder": folder}),
+        detail: format!("snapshot {}", look::plain(folder)),
+        page: None,
+        undo: Some(SNAPSHOT_UNDO.into()),
+    })
+}
+
+pub(super) async fn snapshot_vm(state: &AppState, asker: &Asker, vm: &str) -> Result<Change> {
+    let now = look::vm(state, vm).await?;
+    let by_agents = now
+        .snapshots
+        .iter()
+        .filter(|snapshot| snapshot.label.starts_with(SNAPSHOT_LABEL))
+        .count();
+    room_for_snapshot(state, &now.config.pool, by_agents).await?;
+    // Never words of the agent's choice: another one could take them for facts.
+    let agent: String = holder(state, &asker.connection)
+        .await?
+        .agent
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(50)
+        .collect();
+    Ok(Change {
+        params: json!({"name": vm, "label": format!("{SNAPSHOT_LABEL}{agent}")}),
+        asked: json!({"vm": vm}),
+        detail: format!("snapshot {vm}"),
+        page: Some(look::console(state, vm)),
+        undo: Some(SNAPSHOT_UNDO.into()),
     })
 }
 

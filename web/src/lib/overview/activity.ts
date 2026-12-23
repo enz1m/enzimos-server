@@ -18,7 +18,7 @@ export const loadActivity = (limit: number) => request<ActivityEntry[]>("GET", `
 
 export function activityTitle(entry: ActivityEntry): string {
   const { key, ok } = activityLabel(entry);
-  const [, did, name] = entry.detail?.match(/^(start|stop|restart|shutdown|pause|resume|change|update) (.+)$/) ?? [];
+  const [, did, name] = entry.detail?.match(/^(start|stop|restart|shutdown|pause|resume|change|update|snapshot) (.+)$/) ?? [];
   const action = did ? t(`overview-activity-did-${did}`, { name }) : t(key);
   if (ok || key.endsWith("sign-in-failed")) return action;
   const outcome = entry.agent && ["refused", "cancelled", "unknown"].includes(entry.outcome) ? entry.outcome : "failed";

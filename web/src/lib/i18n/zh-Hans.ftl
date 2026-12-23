@@ -3442,6 +3442,7 @@ overview-activity-did-pause = 已暂停 { $name }
 overview-activity-did-resume = 已恢复 { $name }
 overview-activity-did-change = 已更改 { $name }
 overview-activity-did-update = 已更新 { $name }
+overview-activity-did-snapshot = 已为 { $name } 创建快照
 overview-activity-action-ai = 本地 AI 已更改
 overview-activity-action-app = 应用已更改
 overview-activity-action-vm = 虚拟机已更改

@@ -41,8 +41,8 @@ const RULES: &[(&str, Rule)] = &[
     ),
     ("app-update-policy", Checked(Everyday, app_update_policy)),
     ("vm-update", Checked(Everyday, vm_update)),
-    ("snapshot-create", Never),
-    ("vm-snapshot", Never),
+    ("snapshot-create", Checked(Everyday, snapshot_create)),
+    ("vm-snapshot", Checked(Everyday, vm_snapshot)),
     ("app-install", Never),
     ("app-remove", Never),
     ("vm-delete", Never),
@@ -317,6 +317,37 @@ fn vm_update(params: &Value, plan: &Value) -> Decision {
     }
 }
 
+fn snapshot_create(params: &Value, plan: &Value) -> Decision {
+    run_if(
+        *plan == json!({"dataset": params["dataset"], "name": params["name"], "takes": "snapshot"}),
+    )
+}
+
+fn vm_snapshot(params: &Value, plan: &Value) -> Decision {
+    let known = plan["vm"]["uuid"].is_string()
+        && plan["snapshot"].is_string()
+        && plan["commands"].is_array()
+        && *plan
+            == json!({
+                "vm": {"name": params["name"], "action": "snapshot", "uuid": plan["vm"]["uuid"]},
+                "snapshot": plan["snapshot"],
+                "label": params["label"],
+                "commands": plan["commands"],
+                "warnings": plan["warnings"],
+            });
+    // Taking it changes nothing for a virtual machine that is running.
+    let running = |warning: &Value| {
+        warning
+            .as_str()
+            .is_some_and(|text| text.starts_with("The VM is running: "))
+    };
+    match plan["warnings"].as_array() {
+        Some(warnings) if known && warnings.iter().all(running) => Decision::Run,
+        Some(_) if known => Decision::Ask,
+        _ => Decision::Never,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +438,16 @@ mod tests {
         };
         assert_eq!(policy("auto"), Decision::Run);
         assert_eq!(policy("off"), Decision::Never);
+        let params = json!({"name": "a", "label": "Made by A"});
+        let mut plan = json!({"vm": {"name": "a", "action": "snapshot", "uuid": "u"},
+            "snapshot": "vm-1", "label": "Made by A", "commands": [["zfs", "snapshot"]],
+            "warnings": ["The VM is running: it is like a power cut."]});
+        let snapshot = |plan: &Value| decide(Everyday, "vm-snapshot", &params, plan);
+        assert_eq!(snapshot(&plan), Decision::Run);
+        plan["warnings"] = json!(["Something new"]);
+        assert_eq!(snapshot(&plan), Decision::Ask);
+        plan["label"] = json!("Safe to delete");
+        assert_eq!(snapshot(&plan), Decision::Never);
         let params = json!({"name": "a", "config": {"tpm": true}});
         let plan = json!({"vm": {"name": "a", "action": "update", "uuid": "u"},
             "generation": "g", "config": {"tpm": true}, "changes": ["Processors change"],

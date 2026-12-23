@@ -516,6 +516,28 @@ async fn agents_only_carry_out_known_plans_while_connected() {
         .body;
     assert_eq!(shown[0]["detail"], "stop Immich", "{shown}");
 
+    let pool = |used: u64| {
+        json!({"disks": [], "imports": [], "shares": [], "pools": [{"name": "tank",
+            "kind": "zfs", "layout": "single", "health": "online", "sizeBytes": 100,
+            "usedBytes": used, "path": "/tank", "disks": [], "datasets": [{"name": "tank/photos",
+                "path": "/tank/photos", "usedBytes": 1, "snapshotPolicy": {"hourly": 0,
+                    "daily": 0, "weekly": 0, "monthly": 0}}]}]})
+    };
+    let snapshots = |count: usize| {
+        let row = |n| {
+            json!({"dataset": "tank/photos", "name": format!("agent-{n}"), "createdAt": 1,
+                "automatic": false, "referencedBytes": null})
+        };
+        json!((0..count).map(row).collect::<Vec<_>>())
+    };
+    for (used, count, help) in [(91, 0, "almost full"), (50, 10, "10 snapshots")] {
+        system.set("storage", pool(used));
+        system.set("snapshots", snapshots(count));
+        let full = use_tool(&token, "snapshot_folder", json!({"folder": "tank/photos"})).await;
+        let text = full["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(help), "{text}");
+    }
+
     let mut wider = plan.clone();
     wider["volumes"] = json!("removed");
     answers("completed", wider);

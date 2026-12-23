@@ -2,7 +2,8 @@
 //! new field elsewhere, such as a serial number or a secret, stays here.
 
 use enzimos_server_protocol::{
-    AccessLevel, AppsOverview, InstalledApp, StorageOverview, VmDetails, VmDiskSource, VmsOverview,
+    AccessLevel, AppsOverview, InstalledApp, SnapshotSize, StorageOverview, VmDetails,
+    VmDiskSource, VmsOverview,
 };
 use serde_json::{Value, json};
 
@@ -345,6 +346,27 @@ pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Valu
         answer["smartPools"] = "The server gave no answer about Smart Pools.".into();
     }
     Ok(fit(answer))
+}
+
+/// The snapshots of a folder that can have some.
+pub(super) async fn snapshots(state: &AppState, folder: &str) -> Result<Vec<SnapshotSize>> {
+    let storage: StorageOverview = query(state, "storage", json!({})).await?;
+    let mut folders = storage.pools.into_iter().flat_map(|pool| pool.datasets);
+    if !folders.clone().any(|dataset| dataset.name == folder) {
+        let names = folders.by_ref().map(|dataset| dataset.name);
+        return Err(unknown("folder that can have snapshots", folder, names));
+    }
+    query(state, "snapshots", json!({"dataset": folder})).await
+}
+
+/// Whether the pool has a tenth of its space left. Snapshots keep data that
+/// was deleted, so many of them can fill it up.
+pub(super) async fn has_room(state: &AppState, pool: &str) -> Result<bool> {
+    let storage: StorageOverview = query(state, "storage", json!({})).await?;
+    Ok(storage.pools.iter().any(|found| {
+        found.name == pool
+            && found.size_bytes.saturating_sub(found.used_bytes) >= found.size_bytes / 10
+    }))
 }
 
 pub(super) async fn activity(state: &AppState) -> Result<Value> {

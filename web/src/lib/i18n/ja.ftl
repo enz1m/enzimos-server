@@ -3442,6 +3442,7 @@ overview-activity-did-pause = { $name }を一時停止
 overview-activity-did-resume = { $name }を再開
 overview-activity-did-change = { $name }を変更
 overview-activity-did-update = { $name }を更新
+overview-activity-did-snapshot = { $name }のスナップショットを作成
 overview-activity-action-ai = ローカル AI を変更
 overview-activity-action-app = アプリを変更
 overview-activity-action-vm = 仮想マシンを変更

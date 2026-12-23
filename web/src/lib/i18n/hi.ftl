@@ -3445,6 +3445,7 @@ overview-activity-did-pause = { $name } को विराम दिया ग�
 overview-activity-did-resume = { $name } को जारी रखा गया
 overview-activity-did-change = { $name } बदला गया
 overview-activity-did-update = { $name } अपडेट किया गया
+overview-activity-did-snapshot = { $name } का स्नैपशॉट लिया गया
 overview-activity-action-ai = लोकल AI बदला गया
 overview-activity-action-app = ऐप बदला गया
 overview-activity-action-vm = वर्चुअल मशीन बदली गई

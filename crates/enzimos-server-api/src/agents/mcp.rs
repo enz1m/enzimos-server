@@ -436,6 +436,34 @@ const TOOLS: &[Entry] = &[
         ],
     },
     Entry {
+        name: "snapshot_folder",
+        title: "Take a snapshot of a folder",
+        description: "Keeps how a folder is now, so that a person can get files back later. For before a risky change; it isn't a backup. Only a person can delete it. Returns a job.",
+        needs: server(AgentLevel::Everyday),
+        looks: false,
+        plans: Some("snapshot-create"),
+        asks: &[Asks {
+            name: "folder",
+            description: "The exact `folder` value from get_storage",
+            kind: Kind::Text,
+            required: true,
+        }],
+    },
+    Entry {
+        name: "snapshot_vm",
+        title: "Take a snapshot of a virtual machine",
+        description: "Keeps how a virtual machine's disks are now, so that a person can go back to it later. For before a risky change; it isn't a backup. While it runs, the snapshot is like after a power cut, so shut it down first if that matters. Only a person can delete it. Returns a job.",
+        needs: server(AgentLevel::Everyday),
+        looks: false,
+        plans: Some("vm-snapshot"),
+        asks: &[Asks {
+            name: "vm",
+            description: "The exact `vm` value from get_vms",
+            kind: Kind::Text,
+            required: true,
+        }],
+    },
+    Entry {
         name: "change_vm",
         title: "Change a virtual machine",
         description: "Changes a virtual machine's memory and processors, which needs it shut down first, or whether it starts with the server. Everything left out stays as it is. A virtual machine can carry the network, for example as the router: if it might, ask the person first. Returns a job.",
@@ -676,6 +704,14 @@ impl ServerHandler for Tools {
             "set_app_updates" => {
                 let change =
                     work::set_app_updates(&self.state, given("app"), given("updates")).await;
+                self.carry_out(entry, &asker, change).await
+            }
+            "snapshot_folder" => {
+                let change = work::snapshot_folder(&self.state, given("folder")).await;
+                self.carry_out(entry, &asker, change).await
+            }
+            "snapshot_vm" => {
+                let change = work::snapshot_vm(&self.state, &asker, given("vm")).await;
                 self.carry_out(entry, &asker, change).await
             }
             "change_vm" => {
