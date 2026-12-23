@@ -110,6 +110,7 @@ async fn operations_are_for_administrators_and_carry_the_actor() {
     let (state, system) = fixture();
     let anna = admin(&state).await;
     system.set("plan", record("planned"));
+    system.set("status", record("planned"));
     system.set("submit", record("queued"));
 
     let request = json!({"operation": "pool-create", "params": {"kind": "zfs", "name": "tank"}});
@@ -290,6 +291,33 @@ async fn operations_are_for_administrators_and_carry_the_actor() {
     }
     let (status, _) = send(&state, "GET", "/storage", None, &ben).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn deleting_a_pool_needs_the_password() {
+    let (state, system) = fixture();
+    let anna = admin(&state).await;
+    let mut planned = record("planned");
+    planned["operation"] = "pool-destroy".into();
+    system.set("status", planned.clone());
+    planned["state"] = "queued".into();
+    system.set("submit", planned);
+    let path = "/operations/0123456789abcdef0123456789abcdef/submit";
+    let submitted = || {
+        let calls = system.calls();
+        calls.iter().any(|c| matches!(c, Call::Submit { .. }))
+    };
+    for password in [json!(null), json!("not the password")] {
+        let body = json!({"planSha256": "ab", "password": password});
+        let (status, reply) = send(&state, "POST", path, Some(body), &anna).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(reply["code"], "wrong-password");
+        assert!(!submitted());
+    }
+    let body = json!({"planSha256": "ab", "password": PASSWORD});
+    let (status, reply) = send(&state, "POST", path, Some(body), &anna).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert!(submitted());
 }
 
 #[tokio::test]

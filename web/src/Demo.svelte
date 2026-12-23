@@ -19,7 +19,7 @@
   import { screenshotUrl } from "./lib/api/client";
   import { navigation } from "./lib/storage/navigation";
   import PlanReview from "./lib/storage/PlanReview.svelte";
-  import { Button, Dialog } from "./lib/ui";
+  import { Button, Dialog, TextField } from "./lib/ui";
   import { withAccess, storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, lockedEncrypted, rebuilding, replacePlan, arrayReplacePlan, realImports, cachePlan, destroyPlan, erasePlan } from "./demo-storage";
   import { apps as demoApps, immichDetails, installPlan } from "./demo-apps";
   import { devices as demoDevices, linkPairing as demoLinkPairing, pairing as demoPairing } from "./demo-devices";
@@ -182,7 +182,7 @@
   if (initial === "devices-setup") page = "devices";
   if (initial.startsWith("network")) page = "network";
   if (initial === "servers-link" || initial === "servers-none") page = "servers";
-  const reviews: Record<string, { plan: Record<string, unknown>; page: string; title: string; confirm: string; destructive?: boolean }> = {
+  const reviews: Record<string, { plan: Record<string, unknown>; page: string; title: string; confirm: string; destructive?: boolean; password?: boolean }> = {
     "pool-review": { plan: poolPlan, page: "pools", title: t("pool-review-title", { count: 2, name: "fast" }), confirm: t("pool-create-confirm", { count: 2 }), destructive: true },
     "import-review": { plan: importPlan, page: "import", title: t("import-show-title", { name: "tower" }), confirm: t("import-show") },
     "adopt-review": { plan: adoptPlan, page: "import", title: t("import-adopt-review", { name: "tower" }), confirm: t("import-adopt-confirm") },
@@ -190,8 +190,8 @@
     "replace-review": { plan: replacePlan, page: "pools", title: t("pool-replace-review", { name: "tank" }), confirm: t("pool-replace-confirm"), destructive: true },
     "array-replace-review": { plan: arrayReplacePlan, page: "pools", title: t("pool-replace-review", { name: "tower" }), confirm: t("pool-replace-confirm"), destructive: true },
     "cache-review": { plan: cachePlan, page: "pools", title: t("pool-change-cache-title", { name: "tank" }), confirm: t("pool-change-cache-confirm"), destructive: true },
-    "erase-review": { plan: erasePlan, page: "pools", title: t("disk-erase-title", { disk: "ST4000VN008" }), confirm: t("disk-erase-confirm"), destructive: true },
-    "delete-review": { plan: destroyPlan, page: "pools", title: t("pool-change-delete-title", { name: "tank" }), confirm: t("pool-change-delete-confirm"), destructive: true },
+    "erase-review": { plan: erasePlan, page: "pools", title: t("disk-erase-title", { disk: "ST4000VN008" }), confirm: t("disk-erase-confirm"), destructive: true, password: true },
+    "delete-review": { plan: destroyPlan, page: "pools", title: t("pool-change-delete-title", { name: "tank" }), confirm: t("pool-change-delete-confirm"), destructive: true, password: true },
     "app-review": { plan: installPlan, page: "apps", title: t("apps-install-review", { name: "Immich" }), confirm: t("apps-install") },
   };
   const review = reviews[initial] ?? null;
@@ -598,7 +598,10 @@
   {/if}
   {#if review}
     <Dialog open wide title={review.title}>
-      <PlanReview plan={review.plan} />
+      <div class="review">
+        <PlanReview plan={review.plan} />
+        {#if review.password}<TextField label={t("server-password")} type="password" autocomplete="current-password" />{/if}
+      </div>
       {#snippet actions()}
         <Button autofocus>{t("change-back")}</Button>
         <Button variant={review.destructive ? "destructive" : "primary"}>{review.confirm}</Button>
@@ -608,4 +611,5 @@
 {/if}
 
 <style>
+  .review { display: flex; flex-direction: column; gap: var(--enz-space-6); }
 </style>

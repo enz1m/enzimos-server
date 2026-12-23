@@ -34,6 +34,9 @@ sign-out = サインアウト
 
 error-wrong-credentials = 名前またはパスワードが間違っています。
 error-wrong-code = コードが間違っています。
+error-wrong-password = パスワードが間違っています。
+error-password-unavailable = この操作は、サーバーのパスワードでサインインした管理者だけができます。
+server-password = サーバーのパスワード
 error-too-many-attempts = 試行回数が多すぎます。 { $seconds } 秒後にもう一度お試しください。
 error-sign-in-expired = 時間がかかりすぎました。再度サインインします。
 error-password-too-short = 少なくとも 12 文字を使用してください。
@@ -1287,7 +1290,6 @@ pool-change-delete-why = プールとその共有を削除し、そのディス�
 pool-change-delete-title = { $name } を削除しますか?
 pool-change-delete-hint = レビューには、{ $name } に依存するものがリストされています。その共有とそれを使用するアプリが最初に削除されます。
 pool-change-delete-warning = { $name } 内のすべてのファイル、スナップショット、バックアップは完全に削除されます。まず必要なものをコピーします。
-pool-change-delete-type = { $name } と入力して確認します
 pool-change-delete-confirm = プールの削除
 pool-change-delete-done = { $name } が削除されました。ディスクには、消去するまで読み取り可能なデータが保持されている可能性があります
 step-pool-add = ディスクを追加しています…

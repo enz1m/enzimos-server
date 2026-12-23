@@ -563,11 +563,15 @@ pub struct OperationRequest {
 }
 
 /// `POST /api/v1/operations/{id}/submit`: run the reviewed plan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub struct OperationSubmit {
     pub plan_sha256: String,
+    /// The administrator's password, when the operation needs it.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
 }
 
 /// A planned or running change, as the root service records it.
@@ -582,6 +586,10 @@ pub struct Operation {
     #[ts(type = "Record<string, unknown>")]
     pub plan: serde_json::Value,
     pub plan_sha256: String,
+    /// Submitting it needs the administrator's password.
+    #[ts(optional, as = "Option<bool>")]
+    #[serde(default)]
+    pub needs_password: bool,
     /// The last progress step while it runs.
     pub progress: String,
     /// What it did, once completed.

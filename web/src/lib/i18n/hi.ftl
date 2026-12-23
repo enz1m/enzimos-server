@@ -34,6 +34,9 @@ sign-out = साइन आउट करें
 
 error-wrong-credentials = ग़लत नाम या पासवर्ड.
 error-wrong-code = ग़लत कोड.
+error-wrong-password = ग़लत पासवर्ड.
+error-password-unavailable = केवल सर्वर पासवर्ड से साइन इन किया हुआ व्यवस्थापक ही यह कर सकता है.
+server-password = आपका सर्वर पासवर्ड
 error-too-many-attempts = बहुत अधिक प्रयास. { $seconds } सेकंड में पुनः प्रयास करें।
 error-sign-in-expired = इसमें बहुत अधिक समय लगा। पुनः साइन इन करें.
 error-password-too-short = कम से कम 12 अक्षरों का प्रयोग करें.
@@ -1290,7 +1293,6 @@ pool-change-delete-why = पूल और उसके शेयरों को
 pool-change-delete-title = { $name } हटाएं?
 pool-change-delete-hint = समीक्षा सूचीबद्ध करती है कि { $name } पर क्या निर्भर करता है। सबसे पहले इसके शेयर्स और इसे इस्तेमाल करने वाले ऐप्स को हटा दिया जाता है।
 pool-change-delete-warning = { $name } में प्रत्येक फ़ाइल, स्नैपशॉट और बैकअप हमेशा के लिए हटा दिया जाता है। आपको जो कुछ भी चाहिए उसे पहले कॉपी करें।
-pool-change-delete-type = पुष्टि करने के लिए { $name } टाइप करें
 pool-change-delete-confirm = पूल हटाएँ
 pool-change-delete-done = { $name } हटा दिया गया; जब तक आप उन्हें मिटा नहीं देते तब तक इसकी डिस्क में पढ़ने योग्य डेटा बना रह सकता है
 step-pool-add = डिस्क जोड़ रहा है...

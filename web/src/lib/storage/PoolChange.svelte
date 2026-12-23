@@ -7,7 +7,7 @@
   import type { StorageOverview } from "../api/generated/StorageOverview";
   import { bytes } from "../format";
   import { t } from "../i18n";
-  import { Icon, TextField } from "../ui";
+  import { Icon } from "../ui";
   import ChangeDialog from "./ChangeDialog.svelte";
   import { transportName } from "./roles";
 
@@ -36,12 +36,10 @@
   const dataVdevs = $derived(pool.vdevs.filter((v) => v.role === "data"));
   let chosen = $state<string[]>([]);
   let old = $state("");
-  let confirmName = $state("");
   $effect(() => {
     if (open) {
       chosen = [];
       old = "";
-      confirmName = "";
     }
   });
   const pick = (id: string) => (chosen = chosen.includes(id) ? chosen.filter((c) => c !== id) : [...chosen, id]);
@@ -73,7 +71,7 @@
       case "remove-cache":
         return { operation: "pool-remove-device", params: { pool: pool.name, disk: target } };
       case "delete":
-        return confirmName === pool.name ? { operation: "pool-destroy", params: { name: pool.name, confirm: confirmName } } : null;
+        return { operation: "pool-destroy", params: { name: pool.name, confirm: pool.name } };
     }
   }
   const title = $derived(t(`pool-change-${mode}-title`, { name: pool.name }));
@@ -100,7 +98,6 @@
         <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t("pool-change-space-single-warning")}</span></p>
       {:else if mode === "delete"}
         <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t("pool-change-delete-warning", { name: pool.name })}</span></p>
-        <TextField label={t("pool-change-delete-type", { name: pool.name })} bind:value={confirmName} autocomplete="off" />
       {/if}
       {#if mode === "upgrade"}
         <fieldset>

@@ -6,7 +6,7 @@
   import type { Operation } from "../api/generated/Operation";
   import { describe, describeOperationError } from "../errors";
   import { t } from "../i18n";
-  import { Button, Dialog, showToast } from "../ui";
+  import { Button, Dialog, showToast, TextField } from "../ui";
   import PlanReview from "./PlanReview.svelte";
 
   type Request = { operation: string; params: Record<string, unknown> };
@@ -68,6 +68,11 @@
   let stage = $state<Stage>({ kind: "form" });
   let error = $state("");
   let nothing = $state(false);
+  let password = $state("");
+  let passwordError = $state("");
+  $effect(() => {
+    if (!open || stage.kind === "form") password = passwordError = "";
+  });
   // After a failed run: what it left behind, and the button reviews again
   // instead of resubmitting a finished operation.
   let outcome = $state<"" | "unchanged" | "partial" | "unknown">("");
@@ -135,7 +140,7 @@
     let submit = true;
     for (;;) {
       try {
-        const current = submit ? await api.submit(op.id, op.planSha256) : await api.operation(op.id);
+        const current = submit ? await api.submit(op.id, op.planSha256, password || undefined) : await api.operation(op.id);
         reconnecting = "";
         if (current.state === "planned") return current;
         if (backgroundOnSteps?.length) {
@@ -165,6 +170,7 @@
     if(invalidated||recorded!==guard)return;
     const doneMessage = done;
     reconnecting = "";
+    error = passwordError = "";
     stage = { kind: "running", step: "" };
     try {
       const result = await submitAndFollow(op);
@@ -185,8 +191,11 @@
       judge(result.error);
       stage = { kind: "review", op };
     } catch (e) {
-      error = describe(e);
+      if (e instanceof ApiFailure && e.code === "wrong-password") passwordError = describe(e);
+      else error = describe(e);
       stage = { kind: "review", op };
+    } finally {
+      password = "";
     }
   }
 </script>
@@ -210,6 +219,7 @@
           <p class="error" role="alert">{describe(err)}</p>
         {/snippet}
       </svelte:boundary>
+      {#if stage.op.needsPassword && !outcome}<TextField label={t("server-password")} type="password" autocomplete="current-password" bind:value={password} error={passwordError} />{/if}
       {#if invalidated}<p role="alert">Disk ownership changed. Go back and review the disks again.</p>{/if}
     {:else if stage.kind === "running"}
       <p class="status" role="status" aria-live="polite">{reconnecting || stepText(stage.step)}</p>
@@ -231,7 +241,7 @@
       {#if outcome}
         <Button variant="primary" onclick={plan}>{t("change-review-again")}</Button>
       {:else}
-        <Button variant={destructive ? "destructive" : "primary"} disabled={invalidated||recorded!==guard} onclick={() => run(op)}>{confirmFor?.(op) ?? confirm}</Button>
+        <Button variant={destructive ? "destructive" : "primary"} disabled={invalidated||recorded!==guard||(op.needsPassword&&!password)} onclick={() => run(op)}>{confirmFor?.(op) ?? confirm}</Button>
       {/if}
     {:else if busy}
       <Button disabled>{t("cancel")}</Button>

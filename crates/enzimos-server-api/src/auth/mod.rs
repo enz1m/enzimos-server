@@ -155,6 +155,9 @@ pub struct SignedIn {
     pub account: AccountRow,
     pub token_hash: [u8; 32],
     pub csrf_token: String,
+    /// Signed in here with the server password, not with an API key or
+    /// through single sign-on.
+    pub local: bool,
 }
 
 impl FromRequestParts<AppState> for SignedIn {
@@ -219,6 +222,7 @@ impl FromRequestParts<AppState> for SignedIn {
             account: row.account,
             token_hash,
             csrf_token: row.csrf_token,
+            local: !row.federated,
         })
     }
 }
@@ -729,6 +733,14 @@ pub(crate) async fn confirm_password(
         .await?
     {
         state.limiter.fail(&keys, now);
+        audit(
+            state,
+            Some(signed_in.account.name.clone()),
+            "password-check",
+            client.to_owned(),
+            "wrong",
+        )
+        .await;
         return Err(Error::new(
             StatusCode::FORBIDDEN,
             "wrong-password",

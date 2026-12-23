@@ -180,6 +180,7 @@ pub(super) async fn authenticate(parts: &mut Parts, state: &AppState) -> Result<
                 account,
                 token_hash: hash,
                 csrf_token: String::new(),
+                local: false,
             })
         })
         .await

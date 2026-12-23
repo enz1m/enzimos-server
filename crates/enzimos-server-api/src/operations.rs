@@ -1,31 +1,21 @@
 //! Planning and submitting changes for whoever asks. Every front end goes
 //! through here, so each change gets the same checks and the same record.
 
+use axum::http::StatusCode;
 use enzimos_server_protocol::{Operation, OperationRequest, OperationSubmit};
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::auth::{SignedIn, audit};
+use crate::auth::{SignedIn, audit, confirm_password};
 use crate::error::{Error, Result};
 use crate::random;
-use crate::storage::OPERATIONS;
+use crate::storage::{Confirm, OPERATIONS};
 use crate::system::Call;
 
 /// Who asks for a change, and from where.
 pub(crate) struct Caller {
-    pub account: String,
-    pub session: [u8; 32],
+    pub signed_in: SignedIn,
     pub client: String,
-}
-
-impl Caller {
-    pub fn new(signed_in: SignedIn, client: String) -> Self {
-        Self {
-            account: signed_in.account.name,
-            session: signed_in.token_hash,
-            client,
-        }
-    }
 }
 
 fn new_id() -> String {
@@ -45,7 +35,16 @@ fn valid_id(id: &str) -> Result<()> {
 }
 
 pub(crate) fn operation(record: Value) -> Result<Operation> {
-    serde_json::from_value(record).map_err(Error::internal)
+    let mut operation: Operation = serde_json::from_value(record).map_err(Error::internal)?;
+    operation.needs_password = OPERATIONS
+        .iter()
+        .find(|(name, _)| *name == operation.operation)
+        .is_some_and(|(_, confirm)| match confirm {
+            Confirm::Session => false,
+            Confirm::Password => true,
+            Confirm::PasswordIf(needed) => needed(&operation.plan),
+        });
+    Ok(operation)
 }
 
 /// Plans a change for review.
@@ -54,17 +53,18 @@ pub(crate) async fn plan(
     caller: Caller,
     mut req: OperationRequest,
 ) -> Result<Operation> {
-    let Some(name) = OPERATIONS.iter().find(|o| **o == req.operation) else {
+    let Some((name, _)) = OPERATIONS.iter().find(|(name, _)| *name == req.operation) else {
         return Err(Error::bad_request("unknown-operation", "no such operation"));
     };
+    let account = caller.signed_in.account.name.clone();
     if !req.params.is_object() {
         return Err(Error::bad_request("request-invalid", "params is an object"));
     }
     if matches!(req.operation.as_str(), "smart-pool-create" | "pool-create")
         && req.params["encrypted"].as_bool() == Some(true)
     {
-        let session_id = data_encoding::HEXLOWER.encode(&caller.session);
-        req.params["prepActor"] = json!(caller.account);
+        let session_id = data_encoding::HEXLOWER.encode(&caller.signed_in.token_hash);
+        req.params["prepActor"] = json!(account);
         req.params["prepSession"] = json!(session_id);
     }
     if matches!(
@@ -99,11 +99,11 @@ pub(crate) async fn plan(
             id: new_id(),
             operation: req.operation,
             params: req.params,
-            actor: caller.account.clone(),
+            actor: account.clone(),
         })
         .await;
     let outcome = if record.is_ok() { "planned" } else { "refused" };
-    audit(state, Some(caller.account), name, caller.client, outcome).await;
+    audit(state, Some(account), name, caller.client, outcome).await;
     operation(record?)
 }
 
@@ -114,7 +114,17 @@ pub(crate) async fn submit(
     id: String,
     req: OperationSubmit,
 ) -> Result<Operation> {
-    valid_id(&id)?;
+    if status(state, id.clone()).await?.needs_password {
+        if !caller.signed_in.local {
+            return Err(Error::new(
+                StatusCode::FORBIDDEN,
+                "password-unavailable",
+                "Only an administrator who signed in with a server password can do this.",
+            ));
+        }
+        let password = req.password.unwrap_or_default();
+        confirm_password(state, &caller.signed_in, &caller.client, password).await?;
+    }
     let record = state
         .system
         .call(Call::Submit {
@@ -135,7 +145,7 @@ pub(crate) async fn submit(
     };
     audit(
         state,
-        Some(caller.account),
+        Some(caller.signed_in.account.name),
         "operation-submit",
         caller.client,
         outcome,

@@ -22,13 +22,15 @@
   let recordsize = $state("");
   const object = $derived(snapshot ? dataset + "@" + snapshot : dataset);
   const destructive = $derived(["delete", "snapshot-delete", "rollback"].includes(action));
+  // Deleting the folder asks for the password instead.
+  const typesName = $derived(destructive && action !== "delete");
   function start(next: string) {
     action = next;
     typed = quota = compression = recordsize = "";
     open = true;
   }
   function request() {
-    if (destructive && typed !== object) return null;
+    if (typesName && typed !== object) return null;
     if (action === "clone" && !/^[a-z][a-z0-9_-]{0,31}$/.test(typed)) return null;
     if (action === "properties" && ((!quota && !compression && !recordsize) || (quota && !/^\d+$/.test(quota))))
       return null;
@@ -39,7 +41,7 @@
         snapshot,
         action,
         ...(destructive
-          ? { confirm: typed }
+          ? { confirm: object }
           : action === "clone"
             ? { name: typed }
             : {
@@ -75,7 +77,7 @@
     {#snippet form()}
       {#if destructive}
         <p>{t("ops-warn-" + action)}</p>
-        <TextField label={t("ops-type", { name: object })} bind:value={typed} />
+        {#if typesName}<TextField label={t("ops-type", { name: object })} bind:value={typed} />{/if}
       {:else if action === "clone"}
         <TextField label={t("dataset-name")} bind:value={typed} />
       {:else}

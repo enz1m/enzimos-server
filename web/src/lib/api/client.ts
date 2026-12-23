@@ -288,7 +288,8 @@ export const api = {
   snapshots: (dataset: string) => request<SnapshotWithSize[]>("GET", `/storage/snapshots?dataset=${encodeURIComponent(dataset)}`),
   allSnapshots: () => request<SnapshotWithSize[]>("GET", "/storage/snapshots"),
   plan: (operation: string, params: Record<string, unknown>) => request<Operation>("POST", "/operations", { operation, params }),
-  submit: (id: string, planSha256: string) => request<Operation>("POST", `/operations/${id}/submit`, { planSha256 }),
+  submit: (id: string, planSha256: string, password?: string) =>
+    request<Operation>("POST", `/operations/${id}/submit`, { planSha256, password }),
   operation: (id: string) => request<Operation>("GET", `/operations/${id}`),
   accounts: () => request<Account[]>("GET", "/accounts"),
   createAccount: (name: string, password: string, role: Role) => request<Account>("POST", "/accounts", { name, password, role }),

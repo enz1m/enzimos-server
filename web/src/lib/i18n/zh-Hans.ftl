@@ -34,6 +34,9 @@ sign-out = 退出登录
 
 error-wrong-credentials = 名称或密码错误。
 error-wrong-code = 代码错误。
+error-wrong-password = 密码错误。
+error-password-unavailable = 只有使用服务器密码登录的管理员才能执行此操作。
+server-password = 您的服务器密码
 error-too-many-attempts = 尝试次数太多。请在 { $seconds } 秒后重试。
 error-sign-in-expired = 那花了太长时间。再次登录。
 error-password-too-short = 至少使用 12 个字符。
@@ -1287,7 +1290,6 @@ pool-change-delete-why = 删除池及其共享并释放其磁盘。磁盘可能�
 pool-change-delete-title = 删除{ $name }？
 pool-change-delete-hint = 该评论列出了取决于 { $name } 的内容。首先删除其共享和使用它的应用程序。
 pool-change-delete-warning = { $name } 中的每个文件、快照和备份都将被永久删除。首先复制您需要的任何内容。
-pool-change-delete-type = 输入 { $name } 进行确认
 pool-change-delete-confirm = 删除池
 pool-change-delete-done = { $name } 已删除；它的磁盘可能仍然保存可读数据，直到您删除它们
 step-pool-add = 添加磁盘…

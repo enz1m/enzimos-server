@@ -4,6 +4,8 @@ import { t } from "./i18n";
 const KNOWN = new Set([
   "wrong-credentials",
   "wrong-code",
+  "wrong-password",
+  "password-unavailable",
   "sign-in-expired",
   "password-too-short",
   "invalid-name",

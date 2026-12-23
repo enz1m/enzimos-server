@@ -34,6 +34,9 @@ sign-out = Выйти
 
 error-wrong-credentials = Неверное имя или пароль.
 error-wrong-code = Неправильный код.
+error-wrong-password = Неверный пароль.
+error-password-unavailable = Это может сделать только администратор, вошедший с паролем сервера.
+server-password = Ваш пароль сервера
 error-too-many-attempts = Слишком много попыток. Повторите попытку через { $seconds } секунд.
 error-sign-in-expired = Это заняло слишком много времени. Войдите снова.
 error-password-too-short = Пароль слишком короткий
@@ -1296,7 +1299,6 @@ pool-change-delete-why = Удаляет пул и его общие ресурс
 pool-change-delete-title = Удалить { $name }?
 pool-change-delete-hint = В обзоре указано, что зависит от { $name }. Его общие ресурсы и приложения, которые его используют, сначала удаляются.
 pool-change-delete-warning = Каждый файл, снимок и резервная копия в { $name } удаляются навсегда. Сначала скопируйте все, что вам нужно.
-pool-change-delete-type = Введите { $name } для подтверждения.
 pool-change-delete-confirm = Удалить пул
 pool-change-delete-done = { $name } удален; на его дисках могут храниться читаемые данные, пока вы их не удалите.
 step-pool-add = Добавляем диски…

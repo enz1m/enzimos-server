@@ -34,6 +34,9 @@ sign-out = সাইন আউট করুন
 
 error-wrong-credentials = ভুল নাম বা পাসওয়ার্ড।
 error-wrong-code = ভুল কোড।
+error-wrong-password = ভুল পাসওয়ার্ড।
+error-password-unavailable = শুধু সার্ভারের পাসওয়ার্ড দিয়ে সাইন ইন করা প্রশাসক এটি করতে পারেন।
+server-password = আপনার সার্ভারের পাসওয়ার্ড
 error-too-many-attempts = অনেক প্রচেষ্টা. { $seconds } সেকেন্ডের মধ্যে আবার চেষ্টা করুন।
 error-sign-in-expired = যে খুব বেশী সময় নিয়েছে. আবার সাইন ইন করুন.
 error-password-too-short = কমপক্ষে 12টি অক্ষর ব্যবহার করুন।
@@ -1290,7 +1293,6 @@ pool-change-delete-why = পুল এবং এর শেয়ারগুল�
 pool-change-delete-title = { $name } মুছবেন?
 pool-change-delete-hint = পর্যালোচনা { $name } এর উপর নির্ভর করে তা তালিকাভুক্ত করে। এটির শেয়ার এবং এটি ব্যবহার করা অ্যাপগুলি প্রথমে সরানো হয়।
 pool-change-delete-warning = { $name }-এ প্রতিটি ফাইল, স্ন্যাপশট এবং ব্যাকআপ ভালোর জন্য মুছে ফেলা হয়৷ আপনার যা প্রয়োজন তা প্রথমে কপি করুন।
-pool-change-delete-type = নিশ্চিত করতে { $name } টাইপ করুন
 pool-change-delete-confirm = পুল মুছুন
 pool-change-delete-done = { $name } মুছে ফেলা হয়েছে; আপনি সেগুলি মুছে না দেওয়া পর্যন্ত এর ডিস্কগুলি এখনও পঠনযোগ্য ডেটা ধরে রাখতে পারে
 step-pool-add = ডিস্ক যোগ করা হচ্ছে...

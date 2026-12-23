@@ -34,6 +34,9 @@ sign-out = Sign out
 
 error-wrong-credentials = Wrong name or password.
 error-wrong-code = Wrong code.
+error-wrong-password = Wrong password.
+error-password-unavailable = Only an administrator who signed in with a server password can do this.
+server-password = Your server password
 error-too-many-attempts = Too many attempts. Try again in { $seconds } seconds.
 error-sign-in-expired = That took too long. Sign in again.
 error-password-too-short = Use at least 12 characters.
@@ -1347,7 +1350,6 @@ pool-change-delete-why = Removes the pool and its shares and frees its disks. Th
 pool-change-delete-title = Delete { $name }?
 pool-change-delete-hint = The review lists what depends on { $name }. Its shares and the apps that use it are removed first.
 pool-change-delete-warning = Every file, snapshot and backup in { $name } is deleted for good. Copy anything you need first.
-pool-change-delete-type = Type { $name } to confirm
 pool-change-delete-confirm = Delete pool
 pool-change-delete-done = { $name } deleted; its disks may still hold readable data until you erase them
 step-pool-add = Adding the disks…

@@ -3,4 +3,8 @@
 /**
  * `POST /api/v1/operations/{id}/submit`: run the reviewed plan.
  */
-export type OperationSubmit = { planSha256: string, };
+export type OperationSubmit = { planSha256: string, 
+/**
+ * The administrator's password, when the operation needs it.
+ */
+password?: string, };

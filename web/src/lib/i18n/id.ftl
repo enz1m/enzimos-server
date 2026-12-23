@@ -34,6 +34,9 @@ sign-out = Keluar
 
 error-wrong-credentials = Nama atau kata sandi salah.
 error-wrong-code = Kode salah.
+error-wrong-password = Kata sandi salah.
+error-password-unavailable = Hanya administrator yang masuk dengan kata sandi server yang dapat melakukan ini.
+server-password = Kata sandi server Anda
 error-too-many-attempts = Terlalu banyak upaya. Coba lagi dalam { $seconds } detik.
 error-sign-in-expired = Itu memakan waktu terlalu lama. Masuk lagi.
 error-password-too-short = Gunakan setidaknya 12 karakter.
@@ -1287,7 +1290,6 @@ pool-change-delete-why = Menghapus kumpulan dan bagiannya serta membebaskan disk
 pool-change-delete-title = Hapus { $name }?
 pool-change-delete-hint = Tinjauan mencantumkan apa yang bergantung pada { $name }. Bagiannya dan aplikasi yang menggunakannya dihapus terlebih dahulu.
 pool-change-delete-warning = Setiap file, snapshot, dan cadangan di { $name } dihapus selamanya. Salin apa pun yang Anda perlukan terlebih dahulu.
-pool-change-delete-type = Ketik { $name } untuk mengonfirmasi
 pool-change-delete-confirm = Hapus kumpulan
 pool-change-delete-done = { $name } dihapus; disknya mungkin masih menyimpan data yang dapat dibaca sampai Anda menghapusnya
 step-pool-add = Menambahkan disk…

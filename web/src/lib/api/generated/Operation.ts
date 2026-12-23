@@ -10,6 +10,10 @@ export type Operation = { id: string, operation: string, state: OperationState,
  */
 plan: Record<string, unknown>, planSha256: string, 
 /**
+ * Submitting it needs the administrator's password.
+ */
+needsPassword?: boolean, 
+/**
  * The last progress step while it runs.
  */
 progress: string, 

@@ -202,28 +202,31 @@
         (!repair || repair.targets?.includes(m.records_guid)),
     ) ?? [],
   );
+  // These ask for the password instead of the name.
+  const asksPassword = kind === "destroy" || kind === "purge" || kind === "discard-fast";
+  let password = $state("");
   const required = $derived(
-    resumingErase
-      ? p!.job!.name
-      : kind === "add"
-        ? disk?.disk.serial
-        : sourceMember
-          ? sourceMember.disk.serial
-          : kind === "share" || kind === "snapshot"
-            ? undefined
-            : f
-              ? f.name
-              : [
-                    "destroy",
-                    "adjudicate",
-                    "discard-fast",
-                    "finish-provision",
-                    "discard-provision",
-                    "abandon-provision",
-                    "finish-import",
-                  ].includes(kind) && p
-                ? nameOf(p)
-                : undefined,
+    asksPassword
+      ? undefined
+      : resumingErase
+        ? p!.job!.name
+        : kind === "add"
+          ? disk?.disk.serial
+          : sourceMember
+            ? sourceMember.disk.serial
+            : kind === "share" || kind === "snapshot"
+              ? undefined
+              : f
+                ? f.name
+                : [
+                      "adjudicate",
+                      "finish-provision",
+                      "discard-provision",
+                      "abandon-provision",
+                      "finish-import",
+                    ].includes(kind) && p
+                  ? nameOf(p)
+                  : undefined,
   );
   const discard = kind === "discard-fast" ? "Discard Fast data" : kind === "discard-provision" ? "Erase incomplete pool" : "";
   const single = ["replace", "rejoin"].includes(kind) && repair?.single;
@@ -295,14 +298,14 @@
       !available ||
       invalid ||
       (required !== undefined && (!required || required !== typed)) ||
-      discard !== phrase ||
+      (!asksPassword && discard !== phrase) ||
       ((fast || single || damaged) && !risk) ||
       (needsName && !validName.test(name))
     )
       return;
     const pool = p?.pool,
       folder = f?.id,
-      confirm = typed;
+      confirm = asksPassword ? (f?.name ?? nameOf(p!)) : typed;
     const amount = Number(size) * 2 ** 30;
     if (capacity && (!/^[1-9]\d*$/.test(size) || !Number.isSafeInteger(amount))) return;
     const make = (key: string, params: Record<string, unknown>) => ({ operation: "smart-" + key, params });
@@ -449,8 +452,9 @@
       changeFiles?.scrollIntoView({ block: "nearest" });
     }
   }
+  const agreed = $derived(planned?.op.needsPassword ? !!password : agree);
   async function run() {
-    if (!planned || !agree || busy || invalid || submitted || !available) return;
+    if (!planned || !agreed || busy || invalid || submitted || !available) return;
     busy = true;
     error = "";
     const { op, req } = planned;
@@ -464,13 +468,20 @@
       ensure(available && !invalid && request && same(req, request));
       review(op, req, p, disks, accounts);
       remember(op.id, preset);
+      let refused: unknown;
+      const reply = api.submit(op.id, op.planSha256, password || undefined).catch((e) => (refused = e));
+      if (op.needsPassword) {
+        await reply;
+        if (refused instanceof ApiFailure && (refused.status === 403 || refused.status === 429)) {
+          error = describe(refused);
+          password = "";
+          return;
+        }
+      }
       submitted = true;
       close();
-      try {
-        await api.submit(op.id, op.planSha256);
-      } catch {
-        /* Only the original operation can resolve an interrupted reply. */
-      }
+      // Only the original operation can resolve an interrupted reply.
+      await reply;
       await refresh(true);
       if (
         kind === "add" &&
@@ -824,7 +835,7 @@
           bind:value={typed}
           autocomplete="off"
         />{/if}
-      {#if discard}<TextField label={"Type “" + discard + "”"} bind:value={phrase} autocomplete="off" />{/if}
+      {#if discard && !asksPassword}<TextField label={"Type “" + discard + "”"} bind:value={phrase} autocomplete="off" />{/if}
     {:else}
       {@const summary = planned.summary}
       {@const q = planned.req.params}
@@ -955,7 +966,9 @@
       {/if}
     {/if}
   </div>
-  {#if planned}
+  {#if planned?.op.needsPassword}
+    <TextField label={t("server-password")} type="password" autocomplete="current-password" bind:value={password} />
+  {:else if planned}
     <label class="choice approval">
       <input type="checkbox" bind:checked={agree} disabled={invalid || busy} />I reviewed the identities and effects of this change.
     </label>
@@ -971,6 +984,7 @@
           if (planned && !invalid) {
             planned = undefined;
             agree = false;
+            password = "";
             void tick().then(resetFocus);
           } else open = false;
         }}
@@ -980,7 +994,7 @@
     </span>
     {#if planned}<Button
         variant={dangerous ? "destructive" : "primary"}
-        disabled={!agree || invalid || busy || !available}
+        disabled={!agreed || invalid || busy || !available}
         onclick={run}
       >
         {button}
