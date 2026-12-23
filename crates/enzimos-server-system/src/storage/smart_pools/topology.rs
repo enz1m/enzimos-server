@@ -922,8 +922,10 @@ impl Store {
         let mut next = j.layout.clone();
         let h = self.history(&j.pool)?;
         if h.tip() == j.base.as_ref() {
+            // Errors of a disk don't hold it back: a new disk is the way out, and
+            // everything is read before this change ends.
             for id in j.moving() {
-                super::damage::refuse(&self.journal, &j.pool, &area_path(j, &id)?, &id)
+                super::damage::refuse_stopped(&self.journal, &j.pool, &area_path(j, &id)?, &id)
                     .map_err(|_| refused())?;
             }
             mount_maps(j, false)?;

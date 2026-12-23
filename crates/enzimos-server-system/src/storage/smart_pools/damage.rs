@@ -243,15 +243,8 @@ pub(super) fn accept_new(
 }
 
 /// Reads all of a home and repairs what has a good copy. Passes when it then
-/// reads everything without an error. Only the owner can accept that a write
-/// failed next to files without checksums.
-pub(super) fn read_clean(
-    j: &Journal,
-    home: &Home,
-    paths: &[String],
-    by_owner: bool,
-    member: impl Fn(u64) -> Option<String>,
-) -> Result<()> {
+/// reads everything without an error, and returns the errors counted so far.
+fn read_all(home: &Home, paths: &[String]) -> Result<ErrorCounts> {
     use super::linux::{clean_scrub, every_block_has_a_copy, scrub_status};
     let &Home {
         pool,
@@ -283,14 +276,45 @@ pub(super) fn read_clean(
             errors_of(root)? == before,
             "a disk reported errors during the check",
         )?;
-        if !by_owner && let Some(names) = listed(home.unchecked(j, &before)?) {
-            return Err(invalid(format!(
-                "a disk missed a write, and these files have no checksums, so the check can't tell whether both copies are the same: {names}. Look at them, then start a check to save here again"
-            )));
-        }
-        return accept_new(j, home, before, member);
+        return Ok(before);
     }
     Err(invalid("a disk keeps returning damaged data"))
+}
+
+/// Only the owner can accept that a write failed next to files without
+/// checksums.
+pub(super) fn read_clean(
+    j: &Journal,
+    home: &Home,
+    paths: &[String],
+    by_owner: bool,
+    member: impl Fn(u64) -> Option<String>,
+) -> Result<()> {
+    let counts = read_all(home, paths)?;
+    if !by_owner && let Some(names) = listed(home.unchecked(j, &counts)?) {
+        return Err(invalid(format!(
+            "a disk missed a write, and these files have no checksums, so the check can't tell whether both copies are the same: {names}. Look at them, then start a check to save here again"
+        )));
+    }
+    accept_new(j, home, counts, member)
+}
+
+/// Reads all of a home after a disk change, which also ends a check that still
+/// waits. If a disk that stays may have missed a write, reading can't tell
+/// about files without checksums. Their check goes on waiting and names them.
+pub(super) fn read_after_change(
+    j: &Journal,
+    home: &Home,
+    paths: &[String],
+    member: impl Fn(u64) -> Option<String>,
+) -> Result<()> {
+    let counts = read_all(home, paths)?;
+    if !home.unchecked(j, &counts)?.is_empty() {
+        return Ok(());
+    }
+    accept_new(j, home, counts, member)?;
+    clear(j, home.pool, home.area)?;
+    super::pool_check::passed(j, home.pool, home.area)
 }
 
 fn listed(mut names: Vec<String>) -> Option<String> {
@@ -373,12 +397,17 @@ pub(super) fn note_stopped(j: &Journal, pool: &str, root: &str, area: &str) -> R
     Ok(stopped)
 }
 
+/// Fails after a file system error that no check has settled.
+pub(super) fn refuse_stopped(j: &Journal, pool: &str, root: &str, area: &str) -> Result<()> {
+    require(
+        !note_stopped(j, pool, root, area)? && !file_system_errors(j, pool)?.contains(area),
+        "file system error while saving",
+    )
+}
+
 /// Fails if this home may not be closed as clean.
 pub(super) fn refuse(j: &Journal, pool: &str, root: &str, area: &str) -> Result<()> {
-    require(
-        !note_stopped(j, pool, root, area)?,
-        "file system error while saving",
-    )?;
+    refuse_stopped(j, pool, root, area)?;
     require(
         !recorded(j, pool)?.contains(area),
         "file system not checked yet",
@@ -394,4 +423,15 @@ fn only_a_file_system_error_counts_as_stopped() {
     assert!(!stopped_in(&line("rw", "ro"), "/pool/b"));
     assert!(!stopped_in(&line("ro", "ro"), "/pool/a"));
     assert!(!stopped_in(&line("rw", "rw"), "/pool/a"));
+}
+
+#[test]
+fn only_a_file_system_error_holds_back_a_new_disk() {
+    let (_dir, s, pool, l, _d, _f) = super::tests::setup();
+    let (j, area) = (&s.journal, l.areas[0].fs_uuid.as_str());
+    report(j, &pool, area).unwrap();
+    assert!(refuse(j, &pool, "/none", area).is_err());
+    refuse_stopped(j, &pool, "/none", area).unwrap();
+    add(j, &pool, BTreeSet::from([area.to_owned()])).unwrap();
+    assert!(refuse_stopped(j, &pool, "/none", area).is_err());
 }

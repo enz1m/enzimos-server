@@ -756,10 +756,13 @@ impl Provider for Linux {
                     layout: &j.layout,
                     root: &area_path(j, area)?,
                 };
-                // The owner started this change, and is told what it accepts.
-                super::damage::read_clean(&store.journal, &home, &paths, true, |devid| {
-                    super::topology::member_with(j, area, devid)
-                })?;
+                let member = |devid| super::topology::member_with(j, area, devid);
+                if j.moving().contains(area) {
+                    super::damage::read_after_change(&store.journal, &home, &paths, member)?;
+                } else {
+                    // The owner is told what this check accepts.
+                    super::damage::read_clean(&store.journal, &home, &paths, true, member)?;
+                }
                 self.scrubbed.insert(area.clone());
             }
             Step::Fence { folder } => {
