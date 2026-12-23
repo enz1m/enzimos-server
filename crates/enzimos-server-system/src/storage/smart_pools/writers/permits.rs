@@ -587,10 +587,12 @@ impl Cohort {
                 continue;
             }
             let home = permits.inner().home.clone();
+            let mut synced = home.is_none();
             let result = home
                 .ok_or_else(|| invalid("writer home not verified"))
                 .and_then(|h| {
                     h.root.sync()?;
+                    synced = true;
                     self.calm(&h)
                 });
             match result {
@@ -608,7 +610,10 @@ impl Cohort {
                     // The kernel can report an error only once. Never sync
                     // again to confirm these edits.
                     tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart edits not confirmed");
-                    self.trouble();
+                    // A failed sync counts even while the home is being closed.
+                    if !(synced && permits.inner().withdrawn) {
+                        self.trouble();
+                    }
                     group.iter().for_each(|p| p.answer(b'E'));
                 }
             }
@@ -770,6 +775,9 @@ impl Cohort {
             return;
         };
         if let Err(e) = self.calm(&home) {
+            if self.permits.inner().withdrawn {
+                return;
+            }
             tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart edits stopped");
             return self.trouble();
         }
@@ -932,7 +940,9 @@ impl Cohort {
             if check {
                 self.verified(&store, super::super::journal::changes())
                     .inspect_err(|e| {
-                        if !super::super::parity::pending(e) {
+                        // Whoever closed the home during the check looks at
+                        // the disks again.
+                        if !super::super::parity::pending(e) && !permits.inner().withdrawn {
                             self.trouble();
                         }
                     })?;
