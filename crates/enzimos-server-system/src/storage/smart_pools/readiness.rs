@@ -1049,17 +1049,13 @@ impl Store {
     ) -> Result<()> {
         self.check_loss(&revision.pool)?;
         let f = live(layout, id)?;
-        if let Some(job) = super::disk_move::open_job(self, &revision.pool)? {
+        super::disk_move::others_writable(self, &revision.pool, layout)?;
+        if let Some(job) = super::disk_move::open_job(self, &revision.pool)?
+            && f.area == job.area_uuid
+        {
             // Its files can be on the old and the new disks.
-            let mut others = layout.clone();
-            others.areas.retain(|a| a.fs_uuid != job.area_uuid);
-            super::activation::writable(&revision.pool, &others)?;
-            if f.area == job.area_uuid {
-                let devices = super::disk_move::devices(&revision.pool, layout, &job)?;
-                areas.insert(job.area_uuid, devices);
-            }
-        } else {
-            super::activation::writable(&revision.pool, layout)?;
+            let devices = super::disk_move::devices(&revision.pool, layout, &job)?;
+            areas.insert(job.area_uuid, devices);
         }
         self.publish_folder(revision, layout, f, enabled, areas)
     }

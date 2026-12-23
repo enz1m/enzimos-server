@@ -389,6 +389,7 @@ pub(super) fn checked_assess(
     preferred: u64,
     held: &BTreeMap<String, u64>,
 ) -> Result<Capacity> {
+    let layout = &*super::super::disk_move::others(store, pool, layout)?;
     let probe = || assess(pool, layout, area, charge, preferred, held);
     if let Some(ps) = layout.parity_sets.iter().find(|p| p.fs_uuid == area) {
         super::super::parity::session::validate(&store.journal, pool, ps, probe)

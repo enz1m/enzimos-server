@@ -936,7 +936,7 @@ impl Store {
         require(
             job.operation == SmartOperation::SmartPoolGrow
                 && (!job.layout.active_writer_home_ids().is_empty()
-                    || super::pool_checking(&job.pool))
+                    || super::pool_shared(&job.pool))
                 && !super::activation::degraded(&job.layout)
                 && self.pending_job(&job.pool)?.as_ref() == Some(&job),
             "not a live writer growth job",

@@ -878,6 +878,8 @@
           </span>
           <Icon name="chevron-right" size={12} />
         </button>
+      {:else if i?.deviceChange}
+        <Badge tone="warning">{t("health-attention")}</Badge>
       {:else if blocked}
         <Badge tone="warning">{i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>
       {:else if smartNeedsAttention(pool)}

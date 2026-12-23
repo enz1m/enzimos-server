@@ -131,9 +131,14 @@ pub(super) fn pool_repairing(pool: &str) -> bool {
         .is_ok_and(|map| map.get(pool).is_some_and(|(owner, _)| owner == REPAIR))
 }
 
+/// Owned by an operation that lets people go on saving in other folders.
+pub(super) fn pool_shared(pool: &str) -> bool {
+    pool_checking(pool) || disk_move::running(pool)
+}
+
 /// Owned by an operation that nothing else may run beside.
 pub(super) fn pool_held(pool: &str) -> bool {
-    pool_busy(pool) && !pool_checking(pool)
+    pool_busy(pool) && !pool_shared(pool)
 }
 
 /// This home is read-only until its check has finished.

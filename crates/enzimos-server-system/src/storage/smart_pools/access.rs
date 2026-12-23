@@ -219,7 +219,7 @@ impl Store {
     /// share. Closing the last open home closes every share of the pool. A
     /// home left open does no harm.
     pub(super) fn close_idle(&mut self, pool: &str, home: &Arc<Cohort>) -> Result<()> {
-        if !home.idle() || super::pool_checking(pool) {
+        if !home.idle() || super::pool_shared(pool) {
             return Ok(());
         }
         let last = Cohort::lookup_all(pool).len() == 1;

@@ -5635,16 +5635,24 @@ impl Operation {
                 // Major #8: explicitly fence/retire active writer cohort
                 // BEFORE charging a new dedicated-home slot (so a busy refusal never leaks a slot!).
                 if dev_plan.invalidate_writer_epoch {
-                    let retiring = super::writers::cohort::Cohort::lookup_all(id);
-                    if !retiring.is_empty() {
-                        for c in &retiring {
-                            require(c.close_admission()?, "writer still executing")?;
-                        }
+                    let open = super::writers::cohort::Cohort::lookup_all(id);
+                    if let Some(c) = open.iter().find(|c| c.area == area_id) {
+                        require(c.close_admission()?, "writer still executing")?;
+                    }
+                    if let Some(c) = open.iter().find(|c| c.area == area_id) {
+                        // Samba drains while its workers may still wait for Store.
                         drop(s);
                         drop(priority);
-                        super::readiness::stop_pool(id)?;
-                        s = Store::for_dispatch(self.mount.clone())?;
-                        super::writers::cohort::Cohort::retire_all(id, &mut s)?;
+                        if open.len() > 1 {
+                            // People go on saving in the other folders.
+                            super::readiness::stop_area_folders(id, &area_id)?;
+                            s = Store::for_dispatch(self.mount.clone())?;
+                            c.retire(&mut s)?;
+                        } else {
+                            super::readiness::stop_pool(id)?;
+                            s = Store::for_dispatch(self.mount.clone())?;
+                            super::writers::cohort::Cohort::retire_all(id, &mut s)?;
+                        }
                         priority = None;
                     }
                 }
@@ -6345,7 +6353,10 @@ fn inventory(
         SmartHealth::PartlyLost
     } else if area_missing {
         SmartHealth::Degraded
-    } else if areas.iter().any(|a| !a.writable) {
+    } else if areas
+        .iter()
+        .any(|a| !a.writable && moving.as_ref().is_none_or(|job| job.area_uuid != a.id))
+    {
         SmartHealth::Frozen
     } else {
         SmartHealth::Ok
@@ -7070,8 +7081,7 @@ fn guidance(v: &Value) -> Value {
         return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect});
     }
     if v["inventory"]["deviceChange"].is_object() {
-        let (reason, prerequisite) =
-            super::disk_move::guidance(&v["inventory"]["deviceChange"]);
+        let (reason, prerequisite) = super::disk_move::guidance(&v["inventory"]["deviceChange"]);
         return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":"changing","reason":reason,"prerequisite":prerequisite,"effect":"The server goes on by itself."});
     }
     let explicit = v["nextAction"]

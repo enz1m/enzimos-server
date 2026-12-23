@@ -327,7 +327,7 @@ impl Store {
         l: &Layout,
     ) -> Result<Revision> {
         let pool = &base.pool;
-        activation::writable(pool, l)?;
+        super::disk_move::others_writable(self, pool, l)?;
         let a = l
             .areas
             .iter()
@@ -358,7 +358,7 @@ impl Store {
             let job = self.begin_job(base, l, SmartOperation::SmartPoolGrow, &digest, steps)?;
             (job, delta)
         };
-        if l.writers_active.is_some() || super::pool_checking(pool) {
+        if l.writers_active.is_some() || super::pool_shared(pool) {
             self.drive_writer_growth(job)?;
         } else {
             self.resume_linux(pool)?;
@@ -538,7 +538,7 @@ impl Store {
                 super::ssd_tier::validate_fast_mirror_for_smb(&base.pool, fm, &self.journal)?;
             }
             Some(WriterHome::Area { .. }) => {
-                activation::writable(&base.pool, &layout)?;
+                super::disk_move::others_writable(self, &base.pool, &layout)?;
                 let home = layout
                     .areas
                     .iter()
@@ -1073,7 +1073,7 @@ impl Store {
         if !matches!(self.loss_epoch(pool), Ok(None)) || activation::degraded(layout) {
             return Some(EditingHold::DiskMissing);
         }
-        if !matches!(super::disk_move::open_job(self, pool), Ok(None)) {
+        if super::disk_move::moves(self, pool, &folder.area) {
             return Some(EditingHold::Moving);
         }
         let failed = attempts().iter().any(|((p, area), a)| {
@@ -1106,7 +1106,7 @@ impl Store {
         enabled: &BTreeMap<String, String>,
     ) -> Result<(Revision, Box<Layout>)> {
         if cohort::Cohort::lookup_all(pool).is_empty()
-            && !super::pool_busy(pool)
+            && (!super::pool_busy(pool) || super::disk_move::running(pool))
             && let super::Assembly::Ready { layout, .. } = self.reconcile(pool)?
             && !activation::degraded(&layout)
             && (layout.has_active_writers() || self.ready(pool).is_err())
@@ -1121,7 +1121,6 @@ impl Store {
         let (revision, layout) = self.ready(pool)?;
         if !super::readiness::editing_available()
             || super::pool_held(pool)
-            || super::disk_move::open_job(self, pool)?.is_some()
             || activation::degraded(&layout)
             || (layout.has_active_writers() && cohort::Cohort::lookup_all(pool).is_empty())
         {
@@ -1135,7 +1134,10 @@ impl Store {
         };
         for (area, folders) in wanted {
             let key = (pool.to_owned(), area.clone());
-            if super::home_checking(pool, &layout, &area) || !due(&key) {
+            if super::home_checking(pool, &layout, &area)
+                || super::disk_move::moves(self, pool, &area)
+                || !due(&key)
+            {
                 continue;
             }
             let opened = self.reopen_home(pool, &area, &folders);

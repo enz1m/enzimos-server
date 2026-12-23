@@ -8,10 +8,11 @@ use super::live_change::{DeviceChangeJob, DeviceChangePhase, parse_chunk_tree_de
 use super::pool_check::STORE_WAIT;
 use super::records::Device;
 use super::store::IntentMount;
-use super::writers::cohort::stopping;
+use super::writers::cohort::{Cohort, stopping};
 use super::{Area, Layout, Member, Result, Store, invalid, provision, require, unavailable};
 use enzimos_server_protocol::{Salvage, SmartArea};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
@@ -55,11 +56,35 @@ impl Problem {
     }
 }
 
-/// Whether files of this pool move at the moment.
+/// Pools whose files move at the moment.
+static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+struct Running<'a>(&'a str);
+
+impl<'a> Running<'a> {
+    fn new(pool: &'a str) -> Result<Self> {
+        RUNNING.lock().map_err(unavailable)?.insert(pool.into());
+        Ok(Self(pool))
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut pools) = RUNNING.lock() {
+            pools.remove(self.0);
+        }
+    }
+}
+
+/// Whether files of this pool move at the moment. The job on record keeps the
+/// folder closed for editing, and the others stay open.
 pub(super) fn running(pool: &str) -> bool {
-    super::pool_owners()
-        .lock()
-        .is_ok_and(|map| map.get(pool).is_some_and(|(owner, _)| owner == OWNER))
+    RUNNING.lock().is_ok_and(|pools| pools.contains(pool))
+}
+
+/// Whether files of this area still have to move. An unreadable record counts.
+pub(super) fn moves(s: &Store, pool: &str, area: &str) -> bool {
+    !matches!(open_job(s, pool), Ok(job) if job.as_ref().is_none_or(|j| j.area_uuid != area))
 }
 
 fn path(pool: &str) -> String {
@@ -76,6 +101,20 @@ pub(super) fn open_job(s: &Store, pool: &str) -> Result<Option<DeviceChangeJob>>
 
 pub(super) fn record(s: &Store, job: &DeviceChangeJob) -> Result<()> {
     s.journal.replace(&path(&job.pool), &Some(job))
+}
+
+/// The pool without the area whose files move. Nothing else waits for that one.
+pub(super) fn others<'a>(s: &Store, pool: &str, layout: &'a Layout) -> Result<Cow<'a, Layout>> {
+    let mut layout = Cow::Borrowed(layout);
+    if let Some(job) = open_job(s, pool)? {
+        let areas = &mut layout.to_mut().areas;
+        areas.retain(|a| a.fs_uuid != job.area_uuid);
+    }
+    Ok(layout)
+}
+
+pub(super) fn others_writable(s: &Store, pool: &str, layout: &Layout) -> Result<()> {
+    activation::writable(pool, &*others(s, pool, layout)?)
 }
 
 fn area_of<'a>(layout: &'a Layout, job: &DeviceChangeJob) -> Result<&'a Area> {
@@ -549,7 +588,7 @@ pub(super) fn status(pool: &str, layout: &Layout, job: &DeviceChangeJob) -> serd
 /// What the pool says about a move, and what to do.
 pub(super) fn guidance(change: &serde_json::Value) -> (String, &'static str) {
     let folder = change["folder"].as_str().unwrap_or("A folder");
-    let opens = "You can open its files. Editing in this pool comes back when it's done.";
+    let opens = "You can open its files. Editing in it comes back when it's done. You can go on editing in the other folders.";
     match change["problem"].as_str() {
         Some("disk") => (
             format!("One of the disks of {folder} can't be read."),
@@ -571,7 +610,7 @@ pub(super) fn guidance(change: &serde_json::Value) -> (String, &'static str) {
         ),
         None if change["open"] == false => (
             format!("{folder} is closed until its disks are checked."),
-            "Editing in this pool comes back when that is done.",
+            "Editing in it comes back when that is done.",
         ),
         None => (format!("{folder} is moving to other disks."), opens),
     }
@@ -730,6 +769,7 @@ fn make_sound(dir: &str) -> Result<()> {
 
 /// Brings an open move to its end. The caller holds the pool.
 pub(super) fn finish(mount: &IntentMount, pool: &str) -> Result<()> {
+    let _running = Running::new(pool)?;
     loop {
         let (layout, mut job) = {
             let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
@@ -740,9 +780,19 @@ pub(super) fn finish(mount: &IntentMount, pool: &str) -> Result<()> {
             let dir = activation::path(pool, &job.area_uuid);
             if job.phase == DeviceChangePhase::Prepared || !ready(&job)? {
                 // Settles what a cut left half done.
-                let opened = s.activate(pool, false);
+                let opened = if Cohort::lookup_all(pool).is_empty() {
+                    s.activate(pool, false).map(drop)
+                } else {
+                    // Other folders are open for editing.
+                    s.verified_layout(pool).and_then(|mut layout| {
+                        if job.phase == DeviceChangePhase::Prepared {
+                            return s.settle_device_change(pool, &mut layout).map(drop);
+                        }
+                        self::open(pool, &layout, &job, false, false)
+                    })
+                };
                 let Some(still) = open_job(&s, pool)? else {
-                    return opened.map(drop);
+                    return opened;
                 };
                 job = still;
                 if job.phase == DeviceChangePhase::Prepared || !ready(&job)? {
@@ -822,7 +872,10 @@ pub(super) fn resume_all(mount: &IntentMount) -> Result<()> {
                 .as_ref()
                 .is_some_and(|p| p.rests(now) && !back(p));
             let tried = TRIED.lock().map_err(unavailable)?.contains(&pool);
+            // Editing in the other folders comes back first.
+            let layout = s.verified_layout(&pool)?;
             Ok(!super::pool_busy(&pool)
+                && (!layout.has_active_writers() || !Cohort::lookup_all(&pool).is_empty())
                 && !(tried && rests)
                 && !h.destroyed
                 && h.settled()

@@ -111,15 +111,10 @@ pub(in super::super) fn check_no_blocking_intent_jobs(
             "cannot admit writers while a parity evacuate job is unsettled",
         )?;
     }
-    let djob_path = format!("pools/{pool}/device-change-job");
-    if store.journal.exists(&djob_path)? {
-        let djob: Option<super::super::live_change::DeviceChangeJob> =
-            store.journal.single(&djob_path)?;
-        require(
-            djob.is_none(),
-            "cannot admit writers while a device change job is unsettled",
-        )?;
-    }
+    require(
+        super::super::disk_move::open_job(store, pool)?.is_none_or(|job| job.area_uuid != area),
+        "the files of this folder are moving to other disks",
+    )?;
     require(
         super::super::cache_replace::pending(store, pool)?.is_none(),
         "cache replacement pending",
@@ -485,7 +480,7 @@ impl Cohort {
             Some(super::WriterHome::Area { .. }) => {}
             None => return Err(invalid("writer home offline")),
         }
-        activation::writable(pool, &l)?;
+        super::super::disk_move::others_writable(store, pool, &l)?;
         let a = l
             .areas
             .iter()
