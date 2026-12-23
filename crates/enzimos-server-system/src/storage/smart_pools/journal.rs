@@ -184,9 +184,21 @@ impl Journal {
     /// with transient 409 conflicts.
     #[track_caller]
     pub(super) fn open_wait(mount: IntentMount, budget: std::time::Duration) -> Result<Self> {
-        let mut journal = Self::take(mount, false, budget)?;
-        journal.hush(std::time::Duration::from_secs(10))?;
-        Ok(journal)
+        let end = std::time::Instant::now() + budget;
+        loop {
+            let rest = end.saturating_duration_since(std::time::Instant::now());
+            let mut journal = Self::take(mount.clone(), false, rest)?;
+            match journal.hush(std::time::Duration::from_secs(10)) {
+                // A save that takes long, as on a failing disk, must not end
+                // work that has the time to wait for it.
+                Err(e) if e.1 == super::BUSY && std::time::Instant::now() < end => {
+                    drop(journal);
+                    // The saves in the other folders go on meanwhile.
+                    std::thread::sleep(std::time::Duration::from_secs(10));
+                }
+                hushed => return hushed.map(|()| journal),
+            }
+        }
     }
 
     /// Changes nothing, so edits go on.
