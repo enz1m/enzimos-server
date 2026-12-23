@@ -734,7 +734,12 @@ impl Operation {
                     | "smart-cache-detach"
                     | "smart-parity-set-scrub"
                     | "smart-parity-set-maintenance" => true,
-                    "smart-pool-scrub" => !layout.local.damaged.is_empty(),
+                    "smart-pool-scrub" => {
+                        !layout.local.damaged.is_empty()
+                            || layout.homes().any(|area| {
+                                !layout.home_degraded(area) && awaits_check(s, id, &layout, area)
+                            })
+                    }
                     _ => false,
                 };
                 require(
