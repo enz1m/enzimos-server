@@ -2497,6 +2497,13 @@ impl Operation {
                             .iter()
                             .find(|p| p.home_id == home_id)
                             .cloned()
+                        && super::keep::require_room_for_tier(&super::parity::mount_path(
+                            id, &home_id,
+                        ))
+                        .inspect_err(
+                            |e| tracing::warn!(pool = id, %e, "folder not grown onto the new disk"),
+                        )
+                        .is_ok()
                     {
                         let mut ledger = s.admission_ledger()?;
                         let journal_mib = ps
@@ -2678,10 +2685,17 @@ impl Operation {
                             cur_layout = *s.verified_layout(id)?;
                         }
 
+                        // Files may have been saved since the first look.
+                        let mount_dir = super::parity::mount_path(id, &home_id);
+                        if let Err(e) = super::keep::require_room_for_tier(&mount_dir) {
+                            rollback_autogrow(&mut s, &mut pending_guard, &cur_layout.members);
+                            tracing::warn!(pool = id, %e, "folder not grown onto the new disk");
+                            return Ok(json!({"pool": id}));
+                        }
+
                         // Only persist AddingDevice AFTER writers are fenced and retired.
                         ejob.phase = super::parity::ParityExpandPhase::AddingDevice;
                         s.journal.replace(&ejob_path, &Some(&ejob))?;
-                        let mount_dir = super::parity::mount_path(id, &home_id);
                         let new_md = super::parity::span::tier_md_path(id, &home_id, tier_index);
                         let devid = super::parity::span::attach_tier_to_btrfs(
                             &mount_dir,
@@ -4836,6 +4850,7 @@ impl Operation {
                     available.iter().all(|&a| a >= member_bytes),
                     "not enough free space on one of the selected disks (after recovery reserve)",
                 )?;
+                super::keep::require_room_for_tier(&super::parity::mount_path(id, &home_id))?;
                 let tier_index = ps.next_tier_index();
                 let mut ledger = s.admission_ledger()?;
                 let journal_mib = ps
@@ -5007,11 +5022,17 @@ impl Operation {
                     layout = *s.verified_layout(id)?;
                 }
 
+                // Files may have been saved since the first look.
+                let mount_dir = super::parity::mount_path(id, &home_id);
+                if let Err(e) = super::keep::require_room_for_tier(&mount_dir) {
+                    rollback_expand(&mut s, &mut pending_guard, &layout.members);
+                    return Err(e);
+                }
+
                 // Only persist AddingDevice AFTER writers are fenced and retired.
                 ejob.phase = super::parity::ParityExpandPhase::AddingDevice;
                 s.journal.replace(&ejob_path, &Some(&ejob))?;
 
-                let mount_dir = super::parity::mount_path(id, &home_id);
                 let new_md = super::parity::span::tier_md_path(id, &home_id, tier_index);
                 let devid = super::parity::span::attach_tier_to_btrfs(
                     &mount_dir,

@@ -642,6 +642,11 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
             if !folders().any(|f| policies.contains_key(&f.id)) {
                 continue;
             }
+            // More snapshots would take more of the room for records.
+            let root = super::snapshots::home_root(pool, &layout, area)?;
+            if super::keep::crowded(&root).unwrap_or(false) {
+                full.insert(area.to_owned());
+            }
             // A home that can't tell must not collect more snapshots.
             let (room, free) = match has_room(pool, &layout, area) {
                 Ok(found) => found,

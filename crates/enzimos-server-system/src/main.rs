@@ -48,6 +48,7 @@ async fn main() -> ExitCode {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--stop-smart-workloads" => {
+                enzimos_server_system::storage::smart_pools::keep::leave_safe();
                 return match enzimos_server_system::storage::smart_pools::workloads::cleanup() {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(e) => {
@@ -234,6 +235,10 @@ async fn main() -> ExitCode {
     if let Some(mount) = smart_mount.clone() {
         use enzimos_server_system::storage::smart_pools;
         enzimos_server_system::storage::inventory::protect_smart(mount.clone());
+        // Before the first folder is there, so that no program writes to one
+        // with an old limit for long.
+        let watched = mount.clone();
+        std::thread::spawn(move || smart_pools::keep::watch(&watched));
         if smart_pools::readiness::writer_build()
             && let Err(e) = smart_pools::writers::cohort::start(mount.clone())
         {
@@ -512,6 +517,7 @@ async fn main() -> ExitCode {
         }
     };
     tracing::info!("serving {BUS_NAME}");
+    enzimos_server_system::storage::smart_pools::keep::start_clearing();
     if let Some(mount) = smart_mount.clone() {
         tokio::spawn(async move {
             loop {

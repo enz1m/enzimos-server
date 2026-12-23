@@ -156,7 +156,7 @@ pub(super) fn fs_space(mounted: bool, path: &str) -> Option<(u64, u64)> {
     let unit = stat.fragment_size();
     let total = stat.blocks().checked_mul(unit)?;
     let free = stat.blocks_available().checked_mul(unit)?;
-    Some((total, free))
+    Some((total, super::keep::usable(path, free)))
 }
 
 pub(super) fn add_usage(total: Option<u64>, mounted: bool, path: &str) -> Option<u64> {

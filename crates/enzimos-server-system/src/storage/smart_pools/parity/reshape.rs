@@ -305,6 +305,10 @@ pub(in super::super) fn plan(
         !Path::new(&backup).try_exists().map_err(unavailable)?,
         "unresolved md reshape backup already exists",
     )?;
+    let dir = mount_path(pool, &set.home_id);
+    if job.change == Change::Shrink && super::super::linux::mounted(&dir, &set.fs_uuid, 5)? {
+        super::super::keep::require_room_to_move(&dir)?;
+    }
     if let Some(guid) = &job.incoming {
         let m = layout
             .members
@@ -549,6 +553,10 @@ fn resize_fs(pool: &str, set: &ParitySet, size: &str) -> Result<()> {
     )?;
     mount_root(&md, &dir, "rw")?;
     let result = check_source(pool, set, None)
+        .and_then(|()| match size {
+            "max" => Ok(()),
+            _ => super::super::keep::require_room_to_move(&dir),
+        })
         .and_then(|()| command("btrfs", &["filesystem", "resize", size, &dir]));
     guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), Some(&md))?;
     result.map(|_| ())

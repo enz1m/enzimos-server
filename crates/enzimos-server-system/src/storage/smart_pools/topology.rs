@@ -242,6 +242,7 @@ pub(super) fn capacity(pool: &str, l: &Layout, p: &Value, steps: &[Step]) -> Res
             } else {
                 require(v.status.writable, "cannot evacuate degraded area")?;
                 health::evacuation(a, source, &v.tree)?;
+                super::keep::require_room_to_move(&dir)?;
             }
         }
     }

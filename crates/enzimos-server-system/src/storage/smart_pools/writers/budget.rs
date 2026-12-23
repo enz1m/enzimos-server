@@ -1,7 +1,7 @@
 //! Per-leg CoW reservation and growth decision at an exclusive dispatch
 //! boundary. The filesystem baseline must be renewed after every operation.
 use super::super::{
-    Layout, Result, activation, growth, health, invalid, placement, provision, require,
+    Layout, Result, activation, growth, health, invalid, keep, placement, provision, require,
 };
 use super::{Capacity, eligible, request::Request};
 #[cfg(test)]
@@ -288,7 +288,8 @@ pub fn assess_spanned_home(
         .parse::<u64>()
         .map_err(invalid)?
         .checked_mul(size.parse().map_err(invalid)?)
-        .ok_or_else(|| invalid("statfs overflow"))?;
+        .ok_or_else(|| invalid("statfs overflow"))?
+        .min(keep::left(fs_uuid));
     let fs_usage =
         super::super::linux::command("btrfs", &["filesystem", "usage", "-b", mount_dir])?;
     let (_agg_unalloc, _meta_dup, data_dup_factor) = parse_fixed_usage(&fs_usage)?;
@@ -349,7 +350,8 @@ pub fn assess_fixed_home(
         .parse::<u64>()
         .map_err(invalid)?
         .checked_mul(size.parse().map_err(invalid)?)
-        .ok_or_else(|| invalid("statfs overflow"))?;
+        .ok_or_else(|| invalid("statfs overflow"))?
+        .min(keep::left(fs_uuid));
     let usage = super::super::linux::command("btrfs", &["filesystem", "usage", "-b", mount_dir])?;
     let (unallocated_bytes, meta_dup_factor, data_dup_factor) = parse_fixed_usage(&usage)?;
     let telemetry = FixedSpaceTelemetry {
@@ -459,7 +461,7 @@ pub fn assess(
             charge,
         );
     }
-    let (space, live) = growth::measure(pool, layout, home)?;
+    let (mut space, live) = growth::measure(pool, layout, home)?;
     require(live.bindings == home.devices, "changed writer devices")?;
     let mut extendable = Vec::with_capacity(home.legs.len());
     // A new size has to be recorded on every disk of the pool.
@@ -482,8 +484,11 @@ pub fn assess(
             })? * placement::EXTENT,
         );
     }
+    let left = keep::left(area);
+    space.statfs_available = space.statfs_available.min(left);
     let (available, floor) = health::data_and_metadata(home.preset, &live.tree, &space)
         .ok_or_else(|| invalid("unverified writer space"))?;
+    let available = available.min(left);
     // A data LV extension does not itself allocate Btrfs metadata.
     // Back the larger of the geometry floor and the per-operation charge
     // (plus protected slack), in addition to the global reserve.

@@ -9,6 +9,8 @@
 #include "lib/util/tevent_unix.h"
 #include <sys/un.h>
 #include <sys/mman.h>
+#include <sys/ioctl.h>
+#include <linux/btrfs.h>
 #include <dirent.h>
 #include <poll.h>
 #include <stdatomic.h>
@@ -813,6 +815,46 @@ static ssize_t read_recv(struct tevent_req *req, struct vfs_aio_state *aio)
     return count;
 }
 
+/* A counter of the quota that keeps the last disk space free of files. */
+static bool quota_value(const uint8_t *u, const char *key, uint64_t *value)
+{
+    char path[128], text[32] = {0};
+    ssize_t n;
+    int fd;
+    snprintf(path, sizeof(path), "/sys/fs/btrfs/%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-"
+             "%02x%02x%02x%02x%02x%02x/qgroups/1_1/%s", u[0], u[1], u[2], u[3], u[4], u[5], u[6],
+             u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15], key);
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    n = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    return n > 0 && sscanf(text, "%" SCNu64, value) == 1;
+}
+static uint64_t smart_disk_free(vfs_handle_struct *h, files_struct *f, uint64_t *bsize,
+                                uint64_t *dfree, uint64_t *dsize)
+{
+    uint64_t result = SMB_VFS_NEXT_DISK_FREE(h, f, bsize, dfree, dsize);
+    uint64_t limit, used, reserved, left, flags;
+    struct btrfs_ioctl_fs_info_args info = {0};
+    char path[64];
+    int fd, rc;
+    if (result == (uint64_t)-1 || *bsize == 0) return result;
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fsp_get_pathref_fd(f));
+    fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return result;
+    rc = ioctl(fd, BTRFS_IOC_FS_INFO, &info);
+    close(fd);
+    if (rc != 0 || !quota_value(info.fsid, "limit_flags", &flags) ||
+        !(flags & BTRFS_QGROUP_LIMIT_MAX_RFER) ||
+        !quota_value(info.fsid, "max_referenced", &limit) ||
+        !quota_value(info.fsid, "referenced", &used) ||
+        !quota_value(info.fsid, "rsv_data", &reserved)) return result;
+    used += reserved;
+    left = limit > used ? limit - used : 0;
+    *dfree = MIN(*dfree, left / *bsize);
+    return MIN(result, left / 1024);
+}
+
 /* Grant changes belong exclusively to the service. Refuse alternate
  * names, ACL updates and extended attributes on the SMB edit path. */
 #define UNSUPPORTED(name, ...) static int name(__VA_ARGS__) { errno = EOPNOTSUPP; return -1; }
@@ -847,6 +889,7 @@ static struct vfs_fn_pointers smart = {
     .openat_fn = smart_openat, .close_fn = smart_close, .pwrite_fn = smart_pwrite, .pread_fn = smart_pread,
     .mkdirat_fn = smart_mkdir, .renameat_fn = smart_rename, .unlinkat_fn = smart_unlink,
     .ftruncate_fn = smart_truncate, .fntimes_fn = smart_times, .fchmod_fn = smart_chmod,
+    .disk_free_fn = smart_disk_free,
     .fallocate_fn = no_allocate, .recvfile_fn = no_recvfile,
     .offload_write_send_fn = no_copy, .offload_write_recv_fn = no_copy_recv,
 };

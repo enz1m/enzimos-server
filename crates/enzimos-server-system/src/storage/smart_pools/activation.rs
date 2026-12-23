@@ -49,6 +49,10 @@ pub(super) fn check_inventory(members: &[Member]) -> Result<()> {
 pub fn path(pool: &str, area: &str) -> String {
     format!("/run/enzimos-server/pools/{pool}/a{area}")
 }
+/// The area whose root is mounted here. Parity folders have other names.
+pub(super) fn area_at(path: &str) -> Option<&str> {
+    path.rsplit('/').next()?.strip_prefix('a')
+}
 pub(super) fn private_dir(name: &str) -> Result<()> {
     let root = crate::safe_fs::open_dir(Path::new("/run")).map_err(unavailable)?;
     let relative = Path::new(name).strip_prefix("/run").map_err(invalid)?;

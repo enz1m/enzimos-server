@@ -317,6 +317,9 @@ pub(super) fn run(j: &Job, step: &Step, apply: bool) -> Result<Observation> {
             )?;
             super::failpoint("resize")?;
             command("btrfs", &["filesystem", "sync", &path])?;
+            if let Err(e) = super::keep::renew(&path) {
+                tracing::warn!(area, %e, "limit for files not raised yet");
+            }
         } else {
             super::provision::report(&j.pool, m)?;
             super::linux::mutate_pv(

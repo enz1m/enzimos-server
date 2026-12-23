@@ -1053,7 +1053,8 @@ pub fn check_evacuate_preflight(
     }
     let target_allocated =
         target_alloc.ok_or_else(|| unavailable("target tier device not present in btrfs"))?;
-    preflight_evacuate_space(target_allocated, &remaining_unalloc)
+    preflight_evacuate_space(target_allocated, &remaining_unalloc)?;
+    super::super::keep::require_room_to_move(mount_dir)
 }
 
 /// Evacuate an extra tier (`tier_index >= 1`) from a mounted spanned parity filesystem.

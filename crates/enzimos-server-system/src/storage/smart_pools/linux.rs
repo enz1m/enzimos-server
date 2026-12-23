@@ -5,6 +5,7 @@ use super::{Member, RecordDisk, Result, Store, invalid, require, unavailable};
 use crate::storage::{erase, run};
 use enzimos_server_protocol::SmartOperation;
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 pub(super) const DEVICES: &str = "enzimos-pools.devices";
 pub(super) fn command(program: &str, args: &[&str]) -> Result<String> {
@@ -15,7 +16,18 @@ pub(super) fn command(program: &str, args: &[&str]) -> Result<String> {
     if let ("umount", Some(path)) = (program, args.last()) {
         super::audit::Reading::end(path);
     }
-    run("smart-provider-failed", program, args)
+    // The free space is looked at every second, which keeps a folder open for
+    // a moment.
+    let leaves = program == "umount" || program == "mount" && args.contains(&"remount,ro");
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        match run("smart-provider-failed", program, args) {
+            Err(e) if leaves && e.1.contains("busy") && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            done => return done,
+        }
+    }
 }
 pub(super) fn lvm(program: &str, args: &[&str]) -> Result<String> {
     let mut scoped = vec!["--devicesfile", DEVICES];

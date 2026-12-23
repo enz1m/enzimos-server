@@ -23,6 +23,7 @@ pub mod guard;
 pub mod health;
 pub mod jobs;
 mod journal;
+pub mod keep;
 pub mod ledger;
 mod linux;
 pub mod live_change;

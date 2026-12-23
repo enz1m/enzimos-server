@@ -3,14 +3,18 @@
 use super::linux::command;
 use super::store::IntentMount;
 use super::writers::{Capacity, budget};
-use super::{Layout, Result, Store, activation, growth, pool_check::STORE_WAIT, require};
-use std::collections::BTreeMap;
+use super::{Layout, Result, Store, activation, growth, keep, pool_check::STORE_WAIT, require};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// Editing waits on every pool while a chunk is cleared, and Samba gives up
 /// after 15 seconds. One pause clears at most one chunk of one area.
 const PAUSE: Duration = Duration::from_secs(5);
+/// Nobody can save to a folder that is stopped, so there it may take longer.
+const STOPPED_PAUSE: Duration = Duration::from_secs(12);
+/// After so many chunks took too long, a stopped folder rests as well.
+const TRIES: u32 = 3;
 const ROUNDS: usize = 4;
 /// Lets the edits that waited go first.
 const BETWEEN: Duration = Duration::from_secs(2);
@@ -34,6 +38,16 @@ const ROOM: budget::Charge = budget::Charge {
 /// the disks, so an unchanged area is left alone and its disks can sleep.
 static SEEN: Mutex<BTreeMap<String, (u64, u64)>> = Mutex::new(BTreeMap::new());
 static RESTING: Mutex<BTreeMap<String, Rest>> = Mutex::new(BTreeMap::new());
+
+/// Chunks that took too long. Until the next rest is over, the others get
+/// their turn first.
+static SLOW: Mutex<BTreeMap<String, Slow>> = Mutex::new(BTreeMap::new());
+
+#[derive(Clone, Default)]
+struct Slow {
+    chunks: BTreeSet<u64>,
+    tries: u32,
+}
 
 struct Rest {
     until: Instant,
@@ -64,20 +78,34 @@ fn wanting<'a>(pool: &str, layout: &'a Layout) -> Vec<&'a str> {
         let mut caches = layout.cache_attachments.iter();
         caches.any(|c| c.home_id == home || c.home_id == area)
     };
-    let wants = |area: &str| -> Result<bool> {
-        let free = free(area)?;
-        let rested = RESTING
-            .lock()
-            .is_ok_and(|r| r.get(area).is_none_or(|r| r.over(free.0)));
-        let news = SEEN.lock().is_ok_and(|seen| seen.get(area) != Some(&free));
-        Ok(rested
-            && (interrupted(area)? || news && low(area, free)?)
-            && activation::option(&activation::path(pool, area), "rw")?)
-    };
     let areas = layout.areas.iter().map(|a| a.fs_uuid.as_str());
     areas
-        .filter(|a| !cached(a) && wants(a).unwrap_or(false))
+        .filter(|a| !cached(a) && wants(&activation::path(pool, a), a).unwrap_or(false))
         .collect()
+}
+
+fn slow(area: &str) -> Slow {
+    let slow = SLOW.lock().unwrap_or_else(|e| e.into_inner());
+    slow.get(area).cloned().unwrap_or_default()
+}
+
+fn rested(area: &str, data: u64) -> bool {
+    let resting = RESTING.lock();
+    resting.is_ok_and(|r| r.get(area).is_none_or(|r| r.over(data)))
+}
+
+fn wants(path: &str, area: &str) -> Result<bool> {
+    let free = free(area)?;
+    let news = SEEN.lock().is_ok_and(|seen| seen.get(area) != Some(&free));
+    let eager = || slow(area).tries < TRIES && keep::stopped(area);
+    Ok((rested(area, free.0) || eager())
+        && (interrupted(area)? || news && low(path, area, free)?)
+        && activation::option(path, "rw")?)
+}
+
+/// Whether a mounted area could give space back now. This reads no disk.
+pub(super) fn worth_it(path: &str) -> bool {
+    activation::area_at(path).is_some_and(|area| wants(path, area).unwrap_or(false))
 }
 
 /// Remembers how it went, so that the next look knows when it is worth it.
@@ -161,12 +189,26 @@ pub(super) fn maintain(mount: &IntentMount, pool: &str) -> Result<()> {
 fn clear_area(pool: &str, layout: &Layout, area: &str, until: Instant) -> Result<Outcome> {
     let dir = activation::path(pool, area);
     forget_interrupted(&dir, area)?;
-    if !low(area, free(area)?)?
-        || budget::assess(pool, layout, area, ROOM, 0, &BTreeMap::new())? != Capacity::Full
+    let free = free(area)?;
+    let more = budget::Charge {
+        data: free.0.saturating_add(2 << 30),
+        ..ROOM
+    };
+    // While the disks have space, the area grows instead.
+    if !low(&dir, area, free)?
+        || matches!(
+            budget::assess(pool, layout, area, more, 0, &BTreeMap::new())?,
+            Capacity::Grow(_)
+        )
     {
         return Ok(Outcome::Nothing);
     }
-    clear_one(&dir, until)
+    let until = if keep::stopped(area) {
+        until + (STOPPED_PAUSE - PAUSE)
+    } else {
+        until
+    };
+    clear_one(&dir, area, until)
 }
 
 /// The room in the chunks for files and in those for Btrfs's own data.
@@ -177,44 +219,66 @@ fn free(area: &str) -> Result<(u64, u64)> {
     ))
 }
 
-fn low(area: &str, (data, metadata): (u64, u64)) -> Result<bool> {
-    let reserve = growth::allocation(area, "global_rsv_size")?;
-    Ok(data >= FREE_DATA && metadata < reserve.saturating_add(1 << 30))
+fn low(path: &str, area: &str, (data, _): (u64, u64)) -> Result<bool> {
+    let enough = if keep::stopped(area) {
+        1 << 30
+    } else {
+        FREE_DATA
+    };
+    Ok(data >= enough && keep::short(path)?)
 }
 
 /// The files of a cleared chunk move into the room of the others.
-/// btrfs takes the first chunk that matches, so ask for the emptiest first.
-fn clear_one(dir: &str, until: Instant) -> Result<Outcome> {
-    for usage in [1, 10, 25, 50] {
-        if Instant::now() >= until {
-            return Ok(Outcome::Late);
+fn clear_one(dir: &str, area: &str, until: Instant) -> Result<Outcome> {
+    let mut slow = if rested(area, free(area)?.0) {
+        Slow::default()
+    } else {
+        slow(area)
+    };
+    let next = keep::clearable(dir, &slow.chunks)?;
+    let outcome = match next {
+        None if slow.chunks.is_empty() => return Ok(Outcome::Nothing),
+        None => {
+            slow.tries = TRIES;
+            Ok(Outcome::Late)
         }
-        let filter = format!("-dusage={usage},limit=1");
-        let (done, finished) = mpsc::channel::<()>();
-        let moved = std::thread::scope(|scope| {
-            scope.spawn(move || {
-                let mut late = false;
-                while let Err(mpsc::RecvTimeoutError::Timeout) =
-                    finished.recv_timeout(Duration::from_millis(200))
-                {
-                    if !late && (Instant::now() >= until || super::writers::cohort::stopping()) {
-                        // Fails until the balance has started, or once it ended.
-                        late = command("btrfs", &["balance", "cancel", dir]).is_ok();
-                    }
+        Some(_) if Instant::now() >= until => return Ok(Outcome::Late),
+        Some(start) => move_chunk(dir, start, until).inspect_err(|_| {
+            slow.chunks.insert(start);
+            slow.tries += 1;
+        }),
+    };
+    let mut all = SLOW.lock().map_err(super::unavailable)?;
+    all.insert(area.into(), slow);
+    outcome
+}
+
+fn move_chunk(dir: &str, start: u64, until: Instant) -> Result<Outcome> {
+    let filter = format!("-dvrange={start}..{},limit=1", start + 1);
+    let (done, finished) = mpsc::channel::<()>();
+    let moved = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let mut late = false;
+            while let Err(mpsc::RecvTimeoutError::Timeout) =
+                finished.recv_timeout(Duration::from_millis(200))
+            {
+                if !late && (Instant::now() >= until || super::writers::cohort::stopping()) {
+                    // Fails until the balance has started, or once it ended.
+                    late = command("btrfs", &["balance", "cancel", dir]).is_ok();
                 }
-            });
-            let moved = command("btrfs", &["balance", "start", &filter, dir]);
-            drop(done);
-            moved
-        })?;
-        // A cancelled balance succeeds without telling a number.
-        require(moved.contains("had to relocate"), "clearing took too long")?;
-        if !moved.contains("relocate 0 out of") {
-            tracing::info!(%dir, "cleared a chunk of deleted files");
-            return Ok(Outcome::Cleared);
-        }
+            }
+        });
+        let moved = command("btrfs", &["balance", "start", &filter, dir]);
+        drop(done);
+        moved
+    })?;
+    // A cancelled balance succeeds without telling a number.
+    require(moved.contains("had to relocate"), "clearing took too long")?;
+    if moved.contains("relocate 0 out of") {
+        return Ok(Outcome::Nothing);
     }
-    Ok(Outcome::Nothing)
+    tracing::info!(%dir, "cleared a chunk of deleted files");
+    Ok(Outcome::Cleared)
 }
 
 /// Stops a clearing that a power cut interrupted. Until then the kernel lets

@@ -170,7 +170,7 @@ const INODE: u32 = linux_raw_sys::btrfs::BTRFS_INODE_ITEM_KEY;
 /// `BTRFS_LAST_FREE_OBJECTID`.
 const LAST: u64 = 256u64.wrapping_neg();
 
-fn take<const N: usize>(data: &[u8], at: usize) -> Result<[u8; N]> {
+pub(in super::super) fn take<const N: usize>(data: &[u8], at: usize) -> Result<[u8; N]> {
     data.get(at..at + N)
         .and_then(|v| v.try_into().ok())
         .ok_or_else(|| invalid("truncated extent record"))

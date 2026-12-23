@@ -363,9 +363,12 @@ pub(super) fn check(
     }
     // A copy needs room on two disks, and only one of them is new.
     let dir = activation::path(pool, &area.fs_uuid);
+    if !mounted(&dir, &area.fs_uuid, 5)? {
+        return Ok(());
+    }
+    super::keep::require_room_to_move(&dir)?;
     if copies
         && !add.is_empty()
-        && mounted(&dir, &area.fs_uuid, 5)?
         && let Some((_, free)) = super::telemetry::fs_space(true, &dir)
     {
         require(
