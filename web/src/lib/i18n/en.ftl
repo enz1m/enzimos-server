@@ -1278,6 +1278,7 @@ pool-change-disks = { $count ->
    *[other] Choose { $count } disks or more
 }
 pool-change-no-disks = No empty disks. Add a disk to the server, or erase one with old data under Disks.
+pool-change-disks-too-small = Every empty disk is too small. Add one with at least { $size }.
 pool-change-cache = Add an SSD read cache
 pool-change-cache-why = Keeps copies of often-read files on a fast disk. Safe: if the disk fails, nothing is lost, so one disk is enough.
 pool-change-cache-title = Add a read cache to { $name }

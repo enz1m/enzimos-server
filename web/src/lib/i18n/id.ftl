@@ -1218,6 +1218,7 @@ pool-change-disks = { $count ->
    *[other]Pilih disk { $count } atau lebih
 }
 pool-change-no-disks = Tidak ada disk kosong. Tambahkan disk ke server, atau hapus disk dengan data lama di bawah Disk.
+pool-change-disks-too-small = Semua disk kosong terlalu kecil. Tambahkan disk berukuran minimal { $size }.
 pool-change-cache = Tambahkan cache baca SSD
 pool-change-cache-why = Menyimpan salinan file yang sering dibaca pada disk cepat. Aman: jika disk gagal, tidak ada yang hilang, jadi satu disk saja sudah cukup.
 pool-change-cache-title = Tambahkan cache baca ke { $name }

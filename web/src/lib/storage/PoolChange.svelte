@@ -31,7 +31,6 @@
 
   // A cache and a special vdev only help on SSDs.
   const fastOnly = $derived(mode === "cache" || mode === "special");
-  const empty = $derived(storage.disks.filter((d) => eligible(d) && (!fastOnly || !d.disk.rotational)));
   const members = $derived(storage.disks.filter((d) => pool.disks.includes(d.disk.id)));
   const dataVdevs = $derived(pool.vdevs.filter((v) => v.role === "data"));
   let chosen = $state<string[]>([]);
@@ -55,8 +54,20 @@
     return { min: 1, max: 12 };
   });
   const enough = $derived(chosen.every(id=>empty.some(d=>d.disk.id===id)) && chosen.length >= need.min && chosen.length <= need.max);
+  const usable = $derived(storage.disks.filter((d) => eligible(d) && (!fastOnly || !d.disk.rotational)));
   const raidz = $derived(dataVdevs.find((v) => v.kind.startsWith("raidz")));
   const attachTo = $derived(target || (raidz ? raidz.name : (dataVdevs[0]?.name ?? "")));
+
+  // A new disk must be at least as large as the one it replaces or joins.
+  const needed = $derived.by(() => {
+    const joined = pool.vdevs.find((v) => v.name === attachTo)?.disks ?? [];
+    const beside =
+      mode === "upgrade" ? members.filter((d) => !old || d.disk.id === old)
+      : mode === "attach" ? storage.disks.filter((d) => d.byId && joined.includes(d.byId))
+      : [];
+    return beside.length ? Math.min(...beside.map((d) => d.disk.sizeBytes)) : 0;
+  });
+  const empty = $derived(usable.filter((d) => d.disk.sizeBytes >= needed));
 
   function request() {
     switch (mode) {
@@ -115,7 +126,7 @@
         <fieldset>
           <legend>{mode === "upgrade" ? t("pool-change-upgrade-new") : mode === "special" ? t("pool-change-special-disks") : mode === "cache" ? t("pool-change-cache-disks") : t("pool-change-disks", { count: need.min })}</legend>
           {#if empty.length === 0}
-            <p class="hint">{fastOnly ? t("pool-change-no-ssds") : t("pool-change-no-disks")}</p>
+            <p class="hint">{usable.length ? t("pool-change-disks-too-small", { size: bytes(needed) }) : fastOnly ? t("pool-change-no-ssds") : t("pool-change-no-disks")}</p>
           {/if}
           {#each empty as d (d.disk.id)}
             <label class="disk">

@@ -1218,6 +1218,7 @@ pool-change-disks = { $count ->
    *[other]{ $count } 個以上のディスクを選択してください
 }
 pool-change-no-disks = 空のディスクはありません。サーバーにディスクを追加するか、「ディスク」の下にある古いデータを含むディスクを消去します。
+pool-change-disks-too-small = 空のディスクはどれも小さすぎます。{ $size } 以上のディスクを追加してください。
 pool-change-cache = SSD 読み取りキャッシュを追加する
 pool-change-cache-why = よく読まれるファイルのコピーを高速ディスクに保存します。安全: ディスクに障害が発生しても何も失われないため、1 つのディスクで十分です。
 pool-change-cache-title = 読み取りキャッシュを { $name } に追加します

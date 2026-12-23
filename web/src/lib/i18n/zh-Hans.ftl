@@ -1218,6 +1218,7 @@ pool-change-disks = { $count ->
    *[other]选择 { $count } 磁盘或更多
 }
 pool-change-no-disks = 没有空磁盘。将磁盘添加到服务器，或在“磁盘”下删除包含旧数据的磁盘。
+pool-change-disks-too-small = 所有空磁盘都太小。请添加一块至少 { $size } 的磁盘。
 pool-change-cache = 添加 SSD 读缓存
 pool-change-cache-why = 将经常读取的文件的副本保留在快速磁盘上。安全：如果磁盘出现故障，不会丢失任何内容，因此一张磁盘就足够了。
 pool-change-cache-title = 将读缓存添加到 { $name }
