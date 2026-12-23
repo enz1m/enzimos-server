@@ -4967,6 +4967,45 @@ pub fn mount_cache_home(
     Ok(())
 }
 
+/// Keep the cache from writing its saves to the disks, or let it go on. Once
+/// this returns, nothing is on its way to the disks any more.
+pub(super) fn hold_write_back(pool: &str, home_id: &str, hold: bool) -> Result<()> {
+    let name = cache_dm_name(pool, home_id);
+    if !Path::new(&format!("/dev/mapper/{name}"))
+        .try_exists()
+        .map_err(unavailable)?
+    {
+        return Ok(());
+    }
+    let status = super::linux::command("dmsetup", &["status", &name])?;
+    if status.contains(" migration_threshold 0 ") != hold {
+        let sectors = if hold { "0" } else { "2048" };
+        super::linux::command(
+            "dmsetup",
+            &["message", &name, "0", "migration_threshold", sectors],
+        )?;
+    }
+    if hold {
+        // Suspending waits for the blocks that are being moved.
+        super::linux::command("dmsetup", &["suspend", &name])?;
+        super::linux::command("dmsetup", &["resume", &name])?;
+    }
+    Ok(())
+}
+
+/// Resume a suspended cache whose hold was cut off. Nothing else suspends a
+/// cache that may not write to the disks.
+pub(super) fn resume_held(pool: &str, ca: &CacheAttachmentRecord) -> Result<()> {
+    let name = cache_dm_name(pool, &ca.home_id);
+    if matches!(ca.ownership, CacheOwnership::Attached { .. })
+        && dm_target_is_suspended(&name)?
+        && super::linux::command("dmsetup", &["status", &name])?.contains(" migration_threshold 0 ")
+    {
+        super::linux::command("dmsetup", &["resume", &name])?;
+    }
+    Ok(())
+}
+
 /// Fail-closed removal of Stage D cache kernel stack (dm-cache, linear slices, md RAID1, dm-integrity).
 /// Propagates any error when an existing target refuses to stop/close and verifies zero residuals.
 pub fn stop_cache_kernel_stack_strict(pool: &str, home_id: &str) -> Result<()> {
@@ -5085,7 +5124,7 @@ fn reconstruct_cache_offline(
             if Path::new(&p).try_exists().unwrap_or(false) {
                 if let Some(want_uuid) = ca.cache_lv_uuids.get(g) {
                     let got_uuid =
-                        super::linux::command("lvs", &["--noheadings", "-o", "lv_uuid", &p])?
+                        super::linux::lvm_on(m, "lvs", &["--noheadings", "-o", "lv_uuid", &p])?
                             .trim()
                             .to_owned();
                     require(
@@ -5409,7 +5448,8 @@ pub fn reclaim_cache_lvs_guarded(
             continue;
         }
         let vg_name = super::provision::vg(pool, m);
-        let out = match super::linux::command(
+        let out = match super::linux::lvm_on(
+            m,
             "lvs",
             &[
                 "--noheadings",
@@ -5726,6 +5766,7 @@ pub(super) fn assemble_cache_home(
                         "cached home not opened for writing",
                     )?;
                 }
+                hold_write_back(pool, &ca.home_id, false)?;
                 return Ok(CacheAssembleOutcome::Attached {
                     degraded: verified_present < ca.cache_members.len(),
                 });
@@ -5735,6 +5776,7 @@ pub(super) fn assemble_cache_home(
                 super::linux::command("umount", &[mount_dir])?;
             }
             mount_cache_home(pool, ca, origin_dev, mount_dir, read_only)?;
+            hold_write_back(pool, &ca.home_id, false)?;
             Ok(CacheAssembleOutcome::Attached {
                 degraded: verified_present < ca.cache_members.len(),
             })

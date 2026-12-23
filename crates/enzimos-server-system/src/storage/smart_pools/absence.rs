@@ -51,6 +51,8 @@ struct Loss {
     told: bool,
     /// Lost disks that are attached again.
     back: BTreeSet<String>,
+    /// This process has compared a disk that came back.
+    compared: bool,
 }
 
 impl Loss {
@@ -236,6 +238,16 @@ fn volumes(pool: &str, layout: &Layout, m: &Member, area: &str) -> Vec<String> {
             super::ssd_tier::fast_mirror_lv_name(&fm.home_id)
         ));
     }
+    let on_member = |c: &&super::ssd_tier::CacheAttachmentRecord| {
+        c.cache_members.iter().any(|g| *g == m.records_guid)
+    };
+    for c in layout.caches(area).filter(on_member) {
+        devs.push(format!(
+            "/dev/{}/{}",
+            provision::vg(pool, m),
+            super::ssd_tier::cache_lv_name(&c.home_id)
+        ));
+    }
     devs
 }
 
@@ -281,6 +293,9 @@ fn release(pool: &str, layout: &Layout, area: &str) -> Result<()> {
     } else if mounted(&root, area, 5)? {
         super::guard::verified_unmount(&root, area)?;
     }
+    for c in layout.caches(area) {
+        super::ssd_tier::stop_cache_kernel_stack_strict(pool, &c.home_id)?;
+    }
     for dev in layout.stale_volumes(pool, area) {
         if let Some(name) = mapping(&dev)? {
             command("dmsetup", &["remove", &name])?;
@@ -315,6 +330,10 @@ fn unchanged(
     absent: &BTreeSet<String>,
 ) -> Result<()> {
     if let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == area) {
+        // The disks of a cache are compared whenever it is assembled.
+        if !a.legs.iter().any(|leg| leg == guid) {
+            return Ok(());
+        }
         let mut stayed = BTreeSet::new();
         let mut newest = 0;
         let mut own = None;
@@ -324,6 +343,9 @@ fn unchanged(
             .filter(|m| a.legs.contains(&m.records_guid) && !absent.contains(&m.records_guid))
         {
             let dev = activation::lv_path(pool, m, area);
+            if !Path::new(&dev).try_exists().map_err(unavailable)? {
+                return Err(unavailable("a disk of the folder is not open"));
+            }
             let sb = command("btrfs", &["inspect-internal", "dump-super", &dev])?;
             let (devid, uuid) = activation::super_identity(&sb, area)?;
             require(
@@ -353,9 +375,19 @@ fn unchanged(
         return require(stayed.len() == 1 && own[3] == 0, "copies of different age");
     }
     if let Some(set) = layout.parity_sets.iter().find(|p| p.fs_uuid == area) {
-        // One that is older must not speak against another that is current.
         let whole = set;
         let mut set = whole.clone();
+        // The same goes for the disks of its cache.
+        let tiers = set.extra_tiers.iter().flat_map(|t| &t.members);
+        if !set
+            .members
+            .iter()
+            .chain(tiers)
+            .any(|m| m.member_guid == guid)
+        {
+            return Ok(());
+        }
+        // One that is older must not speak against another that is current.
         let stayed = set
             .members
             .iter()
@@ -903,6 +935,10 @@ impl Store {
         {
             let mut losses = losses();
             let loss = losses.entry(pool.to_owned()).or_default();
+            // Something else may have been in the way before the last start.
+            if !back.is_empty() && !std::mem::replace(&mut loss.compared, true) {
+                verdicts.retain(|_, why| *why != Returned::Different);
+            }
             if loss.back != back {
                 loss.back.clone_from(&back);
                 writers::settled(key.clone(), false);
@@ -973,7 +1009,7 @@ impl Store {
         for m in layout
             .members
             .iter()
-            .filter(|m| back.contains(&m.records_guid))
+            .filter(|m| !absent.contains(&m.records_guid))
         {
             open_volumes(&self.journal, pool, m)?;
         }

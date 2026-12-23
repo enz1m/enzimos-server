@@ -2488,8 +2488,9 @@ impl Operation {
             return Ok(json!({"pool":id}));
         }
         let base = serde_json::from_value(plan["revision"].clone()).map_err(invalid)?;
-        let layout: super::Layout =
+        let mut layout: super::Layout =
             serde_json::from_value(plan["layout"].clone()).map_err(invalid)?;
+        layout.complete(s.local(id, Default::default())?);
         let digest = plan_digest(plan);
         progress(self.kind);
         match self.kind {

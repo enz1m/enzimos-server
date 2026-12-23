@@ -1186,6 +1186,7 @@ pub(in super::super) fn shutdown(mount: IntentMount, last: bool) -> Result<()> {
             // This writes the last data. The md headers have to be clean
             // again before their counters say anything.
             freeze_mount_readonly(&pool, &set)?;
+            super::super::ssd_tier::hold_write_back(&pool, &set.home_id, true)?;
             if s.checking {
                 stop_check(&pool, &set)?;
                 s.count(&pool, &set)?;

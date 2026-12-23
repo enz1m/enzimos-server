@@ -599,6 +599,9 @@ impl Store {
             }
         };
         if !rescue {
+            for ca in &layout.cache_attachments {
+                super::ssd_tier::resume_held(pool, ca)?;
+            }
             self.release_lost(pool, &layout)?;
         }
         let present: Vec<Member> = layout

@@ -2325,6 +2325,9 @@ pub fn withdraw_and_close_parity_set(pool: &str, set: &ParitySet) -> Result<()> 
     // Always attempt RO freeze first so even if unmount is busy, writes are withdrawn.
     let _ = freeze_mount_readonly(pool, set);
     super::guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None)?;
+    // A cache holds on to the set. Saves that are only on it stay there, and
+    // it knows them again when it is next put on this set.
+    super::ssd_tier::stop_cache_kernel_stack_strict(pool, &set.home_id)?;
     let uuids =
         std::iter::once(&set.md_uuid).chain(set.extra_tiers.iter().map(|tier| &tier.md_uuid));
     for ((tier, members), uuid) in set.groups().zip(uuids) {

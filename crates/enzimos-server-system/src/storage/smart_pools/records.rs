@@ -479,7 +479,7 @@ impl Layout {
                 .any(|f| f.ssd_side.iter().chain(&f.hdd_side).any(|m| lost(m)))
     }
 
-    fn caches(
+    pub(super) fn caches(
         &self,
         fs_uuid: &str,
     ) -> impl Iterator<Item = &super::ssd_tier::CacheAttachmentRecord> {
