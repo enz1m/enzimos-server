@@ -19,7 +19,9 @@ stage_repo() {
     mkdir -p "$work/db" "$work/cache" "$work/input"
     for f in /pkgs/*.pkg.tar.zst; do
         case $(basename "$f") in
-            enzimos-server-link-*) continue ;;
+            enzimos-server-link-*)
+                echo "$(basename "$f") is for desktops and must not be in the server image. Remove it from the package directory." >&2
+                exit 1 ;;
             samba-[0-9]*|smbclient-[0-9]*) cp "$f" "$f.sig" "$repo/"; continue ;;
         esac
         cp "$f" "$repo/"

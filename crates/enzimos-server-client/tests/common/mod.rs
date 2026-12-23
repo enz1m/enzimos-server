@@ -1,4 +1,4 @@
-//! A real HTTPS server for the client's and Server Link's tests, with an administrator signed in.
+//! A real HTTPS server for the client's tests, with an administrator signed in.
 #![allow(dead_code)]
 
 use std::net::SocketAddr;

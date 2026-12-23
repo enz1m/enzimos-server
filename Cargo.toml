@@ -9,7 +9,6 @@ members = [
     "crates/enzimos-server-apps",
     "crates/enzimos-pairing",
     "crates/enzimos-server-client",
-    "crates/enzimos-server-link",
     "crates/enzimos-server-agents",
     "crates/enzimos-server-installer",
     "crates/enzimos-server-vms",

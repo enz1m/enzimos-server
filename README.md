@@ -61,8 +61,7 @@ download page or the installer shows. See
 | `crates/enzimos-server-console` | The text console: address, QR code, setup code and certificate fingerprint |
 | `crates/enzimos-server-installer` | The installer on the installer image |
 | `crates/enzimos-pairing` | The pairing handshake, by a six-digit code |
-| `crates/enzimos-server-client` | Pairing with a server and HTTPS pinned to it, for desktops and linked servers |
-| `crates/enzimos-server-link` | The desktop side: discovery, notifications and server features |
+| `crates/enzimos-server-client` | Pairing with a server and HTTPS pinned to it, for linked servers and for desktops, whose side is [enzimos-server-link](https://github.com/enz1m/enzimos-server-link) |
 | `crates/enzimos-server-cli` | Command-line administration |
 | `catalogue/` | The installed app catalogue: templates, logos and screenshots |
 | `tools/app-catalog` | Checks and publishes the signed online app catalogue |

@@ -6,7 +6,7 @@
 # Each release has its own repository directory, so a channel file always
 # names exactly the packages it was made with.
 # usage: make-channel OUT PACKAGE_DIR CHANNEL SEQUENCE RELEASED ARCH_SNAPSHOT BASE_URL [EXPIRES_DAYS] [SUMMARY]
-#   PACKAGE_DIR   the server and ZFS packages (Server Link is for desktops)
+#   PACKAGE_DIR   the server and ZFS packages
 #   RELEASED      YYYY-MM-DD
 #   ARCH_SNAPSHOT https://archive.archlinux.org/repos/YYYY/MM/DD
 #   BASE_URL      where OUT/server is served, such as https://packages.enzim.dev/server
@@ -22,7 +22,9 @@ mkdir -p "$repo" "$out/server/channel"
 [[ -z $(ls -A "$repo") ]] || { echo "$repo is not empty" >&2; exit 1; }
 for f in "$packages"/*.pkg.tar.zst; do
     case $(basename "$f") in
-        enzimos-server-link-*) continue ;;
+        enzimos-server-link-*)
+            echo "$(basename "$f") is for desktops and must not be in the server channel. Remove it from $packages." >&2
+            exit 1 ;;
         samba-[0-9]*|smbclient-[0-9]*) cp "$f" "$f.sig" "$repo/"; continue ;;
     esac
     cp "$f" "$repo/"

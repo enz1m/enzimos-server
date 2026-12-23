@@ -30,6 +30,36 @@ jobs:
           cargo run --locked -q -p enzimos-server-theme-export
           git diff --exit-code -- web/src/lib/theme/tokens.css web/src/lib/icons/generated.ts web/src/lib/api/generated
 
+  # Desktops update separately: the current and the last released
+  # enzimos-server-link must work with this server.
+  link:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: server
+      - uses: actions/checkout@v4
+        with:
+          repository: enz1m/enzimos-server-link
+          token: ${{ secrets.LINK_READ_TOKEN }}
+          path: link
+          fetch-depth: 0
+      - name: Read access to the server repository
+        run: git config --global url."https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/enz1m/enzimos-server".insteadOf https://github.com/enz1m/enzimos-server
+      - name: Install the D-Bus daemon for tests
+        run: sudo apt-get install -y --no-install-recommends dbus-daemon
+      - name: Pair the current and the last released desktop
+        working-directory: link
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        run: |
+          tools/test-pairing --server ../server
+          released=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          [ -n "$released" ] || exit 0
+          git worktree add ../released "$released"
+          cargo build --locked --manifest-path ../released/Cargo.toml --target-dir ../released/target
+          tools/test-pairing --server ../server ../released/target/debug/enzimos-server-link
+
   web:
     runs-on: ubuntu-latest
     defaults:
