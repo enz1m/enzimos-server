@@ -538,10 +538,11 @@ pub fn tick(mount: &IntentMount, state: &StateFiles, now: i64) -> Result<()> {
         if super::writers::cohort::stopping() {
             break;
         }
-        if let Err(e) = tick_pool(mount, state, &pool, now) {
+        let done = tick_pool(mount, state, &pool, now);
+        if let Some(e) = super::news(&pool, "snapshots", &done) {
             tracing::warn!(%pool, %e, "snapshot schedule deferred");
-            result = Err(e);
         }
+        result = done.and(result);
     }
     result
 }

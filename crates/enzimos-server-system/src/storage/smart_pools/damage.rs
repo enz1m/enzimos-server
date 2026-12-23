@@ -218,9 +218,10 @@ pub(super) fn accept_new(
             .unwrap_or_default();
         let new = |i: usize| now[i] - old[i];
         let (damaged, failed) = (new(3) + new(4), new(0) + new(1) + new(2));
-        if damaged + failed > 0
-            && let Some(member) = member(*devid)
-        {
+        if damaged + failed == 0 {
+            continue;
+        }
+        if let Some(member) = member(*devid) {
             tracing::warn!(
                 pool,
                 area,
@@ -230,6 +231,10 @@ pub(super) fn accept_new(
                 "disk errors settled by a clean check"
             );
             seen.insert(member, (damaged, failed));
+        } else {
+            // Btrfs sees all disks of the home as one, so none can be named.
+            let (_, all) = seen.entry(area.to_owned()).or_default();
+            *all += damaged + failed;
         }
     }
     // The owner has to hear of it before the errors stop counting.

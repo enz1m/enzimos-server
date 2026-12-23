@@ -98,6 +98,9 @@ const RETURNS_PER_HOUR: usize = 2;
 fn returned_path(pool: &str) -> String {
     format!("pools/{pool}/returned-disks")
 }
+fn unreliable_path(pool: &str) -> String {
+    format!("pools/{pool}/unreliable-disks")
+}
 fn name_path(pool: &str) -> String {
     format!("pools/{pool}/name")
 }
@@ -448,6 +451,16 @@ impl Store {
             && parity::reshape::pending_job(&self.journal, pool)?.is_none())
     }
 
+    /// Whether the pool opens only once a person does something: no disk is
+    /// attached, or its key is needed.
+    pub(super) fn waits_for_owner(&self, pool: &str) -> Result<bool> {
+        let head: Option<super::store::Decision> =
+            self.journal.single(&super::store::head(pool))?;
+        let Some(head) = head else { return Ok(false) };
+        Ok(!head.required.iter().any(attached)
+            || crypto::status(&self.journal, pool, &head.required)?["locked"] == true)
+    }
+
     pub(super) fn member_gone(&self, pool: &str) -> Result<bool> {
         Ok(!self.members_gone(pool)?.is_empty())
     }
@@ -778,6 +791,7 @@ impl Store {
         if !writers::due(&key) {
             return Ok(());
         }
+        self.note_unreliable(pool, &lost)?;
         let decided = (|| {
             let disks = stay
                 .iter()
@@ -797,6 +811,33 @@ impl Store {
         tracing::warn!(pool, ?lost, "disks missing, saving goes on without them");
         self.note_spares(pool, &layout, &lost)?;
         Ok(())
+    }
+
+    /// The owner should hear why the pool goes on without a disk that is there.
+    fn note_unreliable(&self, pool: &str, lost: &BTreeSet<String>) -> Result<()> {
+        let mut all = self.unreliable(pool)?;
+        let known = self.returned(pool)?;
+        let before = all.len();
+        all.extend(
+            known
+                .into_iter()
+                .filter(|(id, why)| *why == Returned::Unreliable && lost.contains(id))
+                .map(|(id, _)| id),
+        );
+        if all.len() == before {
+            return Ok(());
+        }
+        self.journal.replace(&unreliable_path(pool), &all)
+    }
+
+    /// Disks this pool has given up because they kept disconnecting.
+    pub(super) fn unreliable(&self, pool: &str) -> Result<BTreeSet<String>> {
+        let path = unreliable_path(pool);
+        if self.journal.exists(&path)? {
+            self.journal.single(&path)
+        } else {
+            Ok(BTreeSet::new())
+        }
     }
 
     /// The pool forgets a disk that held nothing, but its owner should hear of it.
@@ -934,7 +975,10 @@ impl Store {
         returns.retain(|(_, at)| (now - HOUR..=now).contains(at));
         for guid in &back {
             if returns.iter().filter(|(g, _)| g == guid).count() >= RETURNS_PER_HOUR {
-                verdicts.insert(guid.clone(), Returned::Unreliable);
+                if verdicts.insert(guid.clone(), Returned::Unreliable) != Some(Returned::Unreliable)
+                {
+                    tracing::warn!(pool, member = %guid, "a disk keeps disconnecting");
+                }
             } else if verdicts.get(guid) == Some(&Returned::Unreliable) {
                 verdicts.remove(guid);
             }

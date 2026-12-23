@@ -1337,6 +1337,12 @@ fn disk_errors(
     let worn = disks("repaired", &again);
     let repaired = disks("repaired", &|_| true);
     let failed = disks("failed", &|_| true);
+    let folders: Vec<_> = found["folders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.as_str())
+        .collect();
     let (title, body) = if let Some(files) = unchecked_files(found) {
         (
             format!("A disk in Smart pool {pool} missed a write"),
@@ -1367,6 +1373,14 @@ fn disk_errors(
             format!(
                 "All files are complete. Check the cable of {}, then start a check. If the errors come back, replace the disk.",
                 failed.join(", ")
+            ),
+        )
+    } else if !folders.is_empty() {
+        (
+            format!("Disk errors in Smart pool {pool}"),
+            format!(
+                "{} had errors on one of its disks. The check found nothing wrong. If this happens again, check the cables of the disks.",
+                folders.join(", ")
             ),
         )
     } else {
@@ -1625,11 +1639,23 @@ pub fn assess_smart_pool_with_name(
                 ))
             } else if !missing.is_empty() && health != "offline" && !parity_offline && !fm_offline {
                 let held = sentence("Read-only until then", folders("needsRepair"));
-                Some((
-                    NotificationLevel::Error,
-                    format!("A disk of {name} is missing"),
-                    format!("Missing: {missing}. {exposed}Replace the disk in Pools soon. {held}"),
-                ))
+                Some(if pool["repair"]["unreliable"] == true {
+                    (
+                        NotificationLevel::Error,
+                        format!("A disk of {name} keeps disconnecting"),
+                        format!(
+                            "{missing} disconnected three times within an hour, so {name} goes on without it. {exposed}Check its cable and power, or replace it in Pools. {held}"
+                        ),
+                    )
+                } else {
+                    (
+                        NotificationLevel::Error,
+                        format!("A disk of {name} is missing"),
+                        format!(
+                            "Missing: {missing}. {exposed}Replace the disk in Pools soon. {held}"
+                        ),
+                    )
+                })
             } else if matches!(
                 health,
                 "offline" | "partlyLost" | "quarantined" | "needsDecision"
@@ -1657,15 +1683,15 @@ pub fn assess_smart_pool_with_name(
                         "A disk in {name} is missing or needs replacement. Open Pools to replace it before another disk fails."
                     ),
                 ))
-            } else if health.eq_ignore_ascii_case("frozen")
-                || inv["frozen"] == true
-                || parity_frozen
+            } else if let names = folders("checking")
+                && !names.is_empty()
+                && folders("checkFailed").is_empty()
             {
                 Some((
-                    NotificationLevel::Error,
-                    format!("Smart pool {name} is frozen"),
+                    NotificationLevel::Warning,
+                    format!("Smart pool {name} is being checked"),
                     format!(
-                        "Writes to {name} are paused until its parity or scrub issue is resolved. Open Pools to review."
+                        "The server is checking the disks of {names}. You don't need to do anything. Saving works again once the check finds nothing wrong."
                     ),
                 ))
             } else if let Some(folder) = inv["folders"]
@@ -1679,7 +1705,18 @@ pub fn assess_smart_pool_with_name(
                     NotificationLevel::Error,
                     format!("{folder} on {name} is read-only"),
                     format!(
-                        "A check of the disks in {name} found a problem, so nobody can change files there for now. Files can still be opened. Go to Pools to see what the check found."
+                        "The disks of {folder} had a problem, so nobody can change files there for now. Some files may not open until the disks are checked. Go to Pools to check them."
+                    ),
+                ))
+            } else if health.eq_ignore_ascii_case("frozen")
+                || inv["frozen"] == true
+                || parity_frozen
+            {
+                Some((
+                    NotificationLevel::Error,
+                    format!("Smart pool {name} is frozen"),
+                    format!(
+                        "Writes to {name} are paused until its parity or scrub issue is resolved. Open Pools to review."
                     ),
                 ))
             } else if cache_bad {
@@ -2447,6 +2484,7 @@ pub fn spawn_background(state: AppState) {
                         .collect())
                 })
                 .await;
+            let begun = tokio::time::Instant::now();
             let mut done = false;
             if let Ok(accounts) = accounts {
                 let call = crate::system::Call::RefreshSmartShares { accounts };
@@ -2460,7 +2498,8 @@ pub fn spawn_background(state: AppState) {
             if done && started.elapsed() > Duration::from_secs(300) {
                 next = tokio::time::Instant::now() + Duration::from_secs(60);
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            // Leaves the pools free for the page as long as this took.
+            tokio::time::sleep(begun.elapsed().max(Duration::from_secs(5))).await;
         }
     });
     tokio::spawn(async move {

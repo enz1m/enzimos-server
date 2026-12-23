@@ -6715,10 +6715,11 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         BTreeSet::new()
     };
     // Before the disks are held open below.
-    let waiting = s.waiting(id).unwrap_or_else(|e| {
+    let waiting = s.waiting(id);
+    if let Some(e) = super::news(id, "review", &waiting) {
         tracing::warn!(pool = id, %e, "missing disk not reviewed");
-        None
-    });
+    }
+    let waiting = waiting.unwrap_or_default();
     let mut older = BTreeMap::new();
     if let Some((_, layout)) = s.without_missing(id)? {
         for area in layout.homes() {
@@ -7104,6 +7105,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         "targets": targets,
         "single": single,
         "mayBeDamaged": may_be_damaged,
+        "unreliable": s.unreliable(pool)?.contains(&m.records_guid),
         "offline": l
             .folders
             .iter()
@@ -7335,8 +7337,10 @@ fn guidance(v: &Value) -> Value {
         let (action, reason, prerequisite, effect) = rebuild_guidance(&v["rebuild"]);
         return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect});
     }
-    if v["inventory"]["deviceChange"].is_object() {
-        let (reason, prerequisite) = super::disk_move::guidance(&v["inventory"]["deviceChange"]);
+    let change = &v["inventory"]["deviceChange"];
+    // Only the owner can give up a disk that the change waits for.
+    if change.is_object() && !(change["problem"] == "disk" && v["decision"]["review"].is_object()) {
+        let (reason, prerequisite) = super::disk_move::guidance(change);
         return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":"changing","reason":reason,"prerequisite":prerequisite,"effect":"The server goes on by itself."});
     }
     let explicit = v["nextAction"]
@@ -7359,6 +7363,25 @@ fn guidance(v: &Value) -> Value {
     } else {
         action
     };
+    let checking = v["inventory"]["folders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["editingHold"] == "checking")
+        .filter_map(|f| f["name"].as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if action == "inspect"
+        && state == "enrolled"
+        && !checking.is_empty()
+        && v["job"].is_null()
+        && v["repair"].is_null()
+    {
+        return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":"changing",
+            "reason":format!("The server is checking the disks of {checking}."),
+            "prerequisite":"You don't need to do anything. Saving works again once the check finds nothing wrong.",
+            "effect":"The server goes on by itself."});
+    }
     let absent = v["job"]["absent"]
         .as_array()
         .into_iter()
@@ -7545,6 +7568,11 @@ fn guidance(v: &Value) -> Value {
             "Check read-only rescue before discarding.",
             "Remove the lost Fast folders permanently.",
         ),
+        "add" | "replace" if v["repair"]["unreliable"] == true => (
+            "A disk of this pool disconnected three times within an hour, so the pool goes on without it.",
+            "Check its cable and power, or use another disk.",
+            "Everything on the disk you choose is erased. Its files are then rebuilt from the other disks.",
+        ),
         "add" if v["repair"]["returned"].is_string() => (
             "The old disk of this pool is connected again. Its files no longer match, so it is not used.",
             "Erase it and add it back, or choose another empty disk.",
@@ -7561,7 +7589,7 @@ fn guidance(v: &Value) -> Value {
             "Prepare a spare without growing a level.",
         ),
         "scrub" => (
-            "Saving to a folder failed, so nobody can change files there for now.",
+            "Saving to a folder failed, so nobody can change files there for now. Some files may not open until the check.",
             "Check the files. If everything is fine, the folder can be edited again.",
             "The folder can't be opened at the start of the check. Nothing is erased.",
         ),

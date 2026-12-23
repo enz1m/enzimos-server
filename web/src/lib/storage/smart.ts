@@ -37,7 +37,7 @@ export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: 
     case "needsRepair":
       return [t("smart-hold-repair"), ...copy].join(" ");
     case "checkFailed":
-      return "Read-only because a check of the disks found a problem. Check the disks in Pools.";
+      return "Read-only because of a problem with its disks. Check the disks in Pools.";
     case "checking":
       return "Read-only while the disks are checked. Editing returns by itself.";
     case "moving":
@@ -294,6 +294,8 @@ export type Pool = {
     repaired: DiskErrors[];
     /** Disks with failed reads or writes, although all files are complete. */
     failed: DiskErrors[];
+    /** Folders with errors on a disk that can't be named, although all files are complete. */
+    folders: string[];
     /** Files without checksums, whose copies may differ after a failed write. */
     unchecked: string[];
   };

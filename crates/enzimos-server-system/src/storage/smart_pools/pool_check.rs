@@ -55,13 +55,13 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
         let mut full = stopped.clone();
         full.retain(|pool| !due.contains(pool) && super::compact::due(&s, pool).unwrap_or(false));
         stopped.retain(|pool| {
-            !due.contains(pool)
-                && !reported.contains(pool)
-                && !super::pool_busy(pool)
-                && interrupted(&s, pool).unwrap_or_else(|e| {
+            !due.contains(pool) && !reported.contains(pool) && !super::pool_busy(pool) && {
+                let stopped = interrupted(&s, pool);
+                if let Some(e) = super::news(pool, "interrupted", &stopped) {
                     tracing::warn!(pool, %e, "interrupted parity check deferred");
-                    false
-                })
+                }
+                stopped.unwrap_or(false)
+            }
         });
         (due, unseen, stopped, reported, full, result)
     };
@@ -252,7 +252,8 @@ pub(super) struct Findings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Settled {
-    /// Failed reads and writes of each member.
+    /// Failed reads and writes of each member, and all errors of each home
+    /// where no member can be named.
     failed: BTreeMap<String, u64>,
     /// The latest errors of each member, oldest first.
     history: BTreeMap<String, Vec<Errors>>,
@@ -409,12 +410,18 @@ pub(super) fn findings(j: &Journal, pool: &str, layout: &Layout) -> Result<Optio
             })
             .collect()
     };
+    let folders = layout
+        .folders
+        .iter()
+        .filter(|f| f.retained_until.is_none() && settled.failed.contains_key(&f.area));
+    let folders: Vec<&String> = folders.map(|f| &f.name).collect();
     let areas: Vec<&String> = found.problems.keys().filter(|a| !a.is_empty()).collect();
     Ok(Some(json!({
         "problem": summary(&found.problems),
         "areas": areas,
         "repaired": disks(&found.repaired),
         "failed": disks(&settled.failed),
+        "folders": folders,
         "unchecked": settled.unchecked,
     })))
 }
@@ -637,6 +644,11 @@ fn check_reads(
     if let Some(set) = layout.parity_sets.iter().find(|p| p.fs_uuid == area) {
         // The full check that follows keeps it read-only until it is done.
         super::parity::session::fence_for_check(journal, pool, set)?;
+        // It can come up until here, and needs the check of the file system.
+        require(
+            !super::damage::file_system_errors(journal, pool)?.contains(area),
+            "a file system error came up as the check started. Check again",
+        )?;
         super::damage::accept(
             journal,
             pool,

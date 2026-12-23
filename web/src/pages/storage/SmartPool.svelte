@@ -102,6 +102,7 @@
   const retained = $derived(i?.folders.filter((f) => f.retainedUntil) ?? []);
   const closed = $derived(folders.filter((f) => f.editingHold === "unreadable").map((f) => f.name));
   const held = $derived(folders.filter((f) => f.editingHold === "needsRepair").map((f) => f.name));
+  const checked = $derived(folders.filter((f) => f.editingHold === "checking").map((f) => f.name));
   const givenUp = $derived(disksGivenUp(pool));
   const live = $derived(pool.decision?.review?.requiresOffline === false);
   const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable || i?.fastMirrorStatus?.some(m => m.fsUuid === f.area && m.mounted) || i?.paritySetStatus?.some((s) => s.mounted && s.folders?.includes(f.name))).map((f) => f.name));
@@ -1071,6 +1072,15 @@
         </div>
       </div>
     {/if}
+    {#if pool.checkFindings?.folders?.length}
+      <div class="callout warning">
+        <Icon name="triangle-alert" size={16} />
+        <div class="callout-body">
+          <strong>{t("smart-check-folders")}</strong>
+          <span>{t("smart-check-folders-body", { folders: pool.checkFindings.folders.join(", ") })}</span>
+        </div>
+      </div>
+    {/if}
     {#if pool.findings?.unsaved && !pool.rebuild}
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
@@ -1096,7 +1106,7 @@
         <Button size="md" onclick={showFindings}>{t("smart-findings-show")}</Button>
       </div>
     {/if}
-    {#if i?.deviceChange}
+    {#if i?.deviceChange && action !== "adjudicate"}
       {@const move = i.deviceChange}
       {@const folder = move.folder ?? t("smart-move-folder")}
       <div class="callout" class:warning={move.problem} class:info={!move.problem} role="status">
@@ -1117,7 +1127,7 @@
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body" id={id + "-warning"}>
           <strong>
-            {#if action === "scrub"}{t("smart-partly-read-only")}.{:else if givenUp.length && !held.length && !closed.length}{t("smart-goes-on-title")}{:else if partlyAffected(pool)}{t("smart-disk-missing-title")}{:else}{t("ui-smart-pool-changes-are-blocked-for")} {name}.{/if}
+            {#if action === "scrub"}{t("smart-partly-read-only")}.{:else if givenUp.length && !held.length && !closed.length}{t("smart-goes-on-title")}{:else if action === "changing" && checked.length}{t("smart-parity-checking")}{:else if partlyAffected(pool)}{t("smart-disk-missing-title")}{:else}{t("ui-smart-pool-changes-are-blocked-for")} {name}.{/if}
           </strong>
           <span>
             {#if action === "adjudicate" && allMembersCurrent(pool)}
@@ -1129,7 +1139,8 @@
             {/if}
           </span>
           {#if pool.decision && !allMembersCurrent(pool)}<span class="banner-meta">{t("smart-newest-hidden")}</span>{/if}
-          {#if givenUp.length}<span class="banner-meta">{t("smart-missing-disks", { disks: givenUp.join(", ") })}</span>{/if}
+          {#if givenUp.length || (pool.decision && i?.disksMissing?.length)}<span class="banner-meta">{t("smart-missing-disks", { disks: (i?.disksMissing ?? []).join(", ") })}</span>{/if}
+          {#if i?.deviceChange}<span class="banner-meta">{t("smart-move-waits", { folder: i.deviceChange.folder ?? t("smart-move-folder") })}</span>{/if}
           {#if i?.exposed?.length}<span class="banner-meta">{t("smart-exposed-folders", { folders: i.exposed.join(", ") })}</span>{/if}
           {#if held.length}<span class="banner-meta">{t("smart-held-folders", { folders: held.join(", ") })}</span>{/if}
           {#if partlyAffected(pool) && (pool.decision || held.length)}<span class="banner-meta">{t("smart-other-folders-work")}</span>{/if}

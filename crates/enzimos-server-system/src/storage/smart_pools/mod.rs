@@ -64,6 +64,21 @@ use std::sync::{Mutex, OnceLock};
 
 type Result<T> = std::result::Result<T, Refusal>;
 
+/// The failure of a task that is tried again and again, unless it failed with
+/// the same words last time.
+pub fn news<T>(pool: &str, task: &'static str, result: &Result<T>) -> Option<Refusal> {
+    static LAST: Mutex<BTreeMap<(String, &str), Refusal>> = Mutex::new(BTreeMap::new());
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (pool.to_owned(), task);
+    match result {
+        Ok(_) => {
+            last.remove(&key);
+            None
+        }
+        Err(e) => (last.insert(key, e.clone()).as_ref() != Some(e)).then(|| e.clone()),
+    }
+}
+
 static POOL_OWNERS: OnceLock<Mutex<BTreeMap<String, (String, std::thread::ThreadId)>>> =
     OnceLock::new();
 

@@ -1041,14 +1041,6 @@ fn live<'a>(layout: &'a Layout, id: &str) -> Result<&'a Folder> {
         .ok_or_else(|| invalid("folder not live"))
 }
 
-/// False if this pool failed with the same words last time.
-fn news(pool: &str, e: &crate::operation::Refusal) -> bool {
-    static LAST: std::sync::Mutex<BTreeMap<(String, &str), String>> =
-        std::sync::Mutex::new(BTreeMap::new());
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    last.insert((pool.to_owned(), e.0), e.1.clone()) != Some(e.1.clone())
-}
-
 impl Store {
     pub fn publish(
         &mut self,
@@ -1824,6 +1816,13 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
         let mut last = REFRESHED.lock().map_err(unavailable)?;
         last.remove(pool);
         match refreshed {
+            // Trying again at once can't open the pool, it only keeps the others
+            // busy.
+            Err(e) if store.waits_for_owner(pool).unwrap_or(false) => {
+                if let Some(e) = super::news(pool, "shares", &Err::<(), _>(e)) {
+                    tracing::warn!(%pool, %e, "folders not opened until its disks or its key are back");
+                }
+            }
             Err(e) => failure = Some(e),
             Ok(()) if store.settled_shares(pool) && !store.member_gone(pool)? => {
                 last.insert(
@@ -1903,13 +1902,12 @@ impl Store {
         live: &mut Option<BTreeSet<String>>,
     ) -> Result<()> {
         if !super::pool_busy(pool)
-            && let Err(e) = self.take_back(pool)
-            && news(pool, &e)
+            && let Some(e) = super::news(pool, "return", &self.take_back(pool))
         {
             tracing::warn!(%pool, %e, "returned disk not checked");
         }
         if !super::pool_busy(pool)
-            && let Err(e) = self.go_on(pool)
+            && let Some(e) = super::news(pool, "loss", &self.go_on(pool))
         {
             tracing::warn!(%pool, %e, "saving can't go on without the missing disk");
         }
@@ -1949,9 +1947,7 @@ impl Store {
         let (revision, layout) = if let Some(revision) = unmoved {
             (revision, layout)
         } else {
-            if let Err(e) = self.resume_access_change(pool)
-                && news(pool, &e)
-            {
+            if let Some(e) = super::news(pool, "access", &self.resume_access_change(pool)) {
                 tracing::warn!(%pool, %e, "interrupted access change not settled");
             }
             self.reopen_writers(pool, enabled)?

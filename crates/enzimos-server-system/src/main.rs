@@ -599,7 +599,10 @@ async fn main() -> ExitCode {
                     smart_pools::schedule::tick(&mount, &state, now()).and(kept)
                 })
                 .await;
-                if !matches!(result, Ok(Ok(()))) {
+                let told = result.as_ref().is_ok_and(|result| {
+                    enzimos_server_system::storage::smart_pools::news("", "all", result).is_none()
+                });
+                if !told {
                     tracing::warn!(?result, "Smart maintenance deferred");
                 }
             }

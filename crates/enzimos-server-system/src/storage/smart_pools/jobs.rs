@@ -1048,13 +1048,14 @@ impl Store {
             if super::pool_busy(&id) {
                 continue;
             }
-            match self.tick(&id, now, &mut unseen) {
+            let done = self.tick(&id, now, &mut unseen);
+            if let Some(e) = super::news(&id, "maintenance", &done) {
+                tracing::warn!(%id,%e,"pool maintenance deferred");
+            }
+            match done {
                 Ok(true) => due.push(id),
                 Ok(false) => {}
-                Err(e) => {
-                    tracing::warn!(%id,%e,"pool maintenance deferred");
-                    result = Err(e);
-                }
+                Err(e) => result = Err(e),
             }
         }
         Ok((due, unseen, result))

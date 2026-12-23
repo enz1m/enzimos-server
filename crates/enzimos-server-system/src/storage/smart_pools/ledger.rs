@@ -702,13 +702,13 @@ impl AdmissionLedger {
             trial.steady_mappings() <= sellable
                 && trial.steady_mappings() + trial.temporary_mappings()
                     <= trial.max_total_mappings(),
-            "SSD cache integrity mappings exceed host mapping ceiling after recovery reserve",
+            "This server can't run another SSD cache next to its other caches, Fast mirrors and Parity folders. Remove one of them first.",
         )?;
         let ram = trial.projected_ram_mib(0, charge.journal_mib, 0);
         let limit = trial.ram_limit();
         require(
             ram <= limit,
-            &format!("SSD cache projected peak RAM ({ram} MiB) exceeds host budget ({limit} MiB)"),
+            "This server can't run another SSD cache next to its other caches, Fast mirrors and Parity folders. Remove one of them first.",
         )?;
         self.cache_attachments.insert(key, charge);
         Ok(())
@@ -745,15 +745,13 @@ impl AdmissionLedger {
             trial.steady_mappings() <= sellable
                 && trial.steady_mappings() + trial.temporary_mappings()
                     <= trial.max_total_mappings(),
-            "Fast mirror integrity mappings exceed host mapping ceiling after recovery reserve",
+            "This server can't run another Fast mirror next to its other Fast mirrors, SSD caches and Parity folders. Remove one of them first.",
         )?;
         let ram = trial.projected_ram_mib(0, charge.journal_mib, 0);
         let limit = trial.ram_limit();
         require(
             ram <= limit,
-            &format!(
-                "Fast mirror projected peak RAM ({ram} MiB) exceeds host budget ({limit} MiB)"
-            ),
+            "This server can't run another Fast mirror next to its other Fast mirrors, SSD caches and Parity folders. Remove one of them first.",
         )?;
         *self = trial;
         Ok(())
