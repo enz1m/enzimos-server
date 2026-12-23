@@ -24,6 +24,7 @@ export const pages = {
 const KNOWN_PAGES = new Set([
   "overview",
   "notifications",
+  "activity",
   "apps",
   "app-store",
   "local-ai",
@@ -77,6 +78,7 @@ export function preload(page: string) {
   const key = page.startsWith("vm:") ? "vms"
     : page === "app-store" ? "apps"
     : page === "backups" ? "snapshots"
+    : page === "activity" ? "notifications"
     : page;
   if (Object.hasOwn(pages, key)) {
     // A speculative failure must not interrupt the current page.

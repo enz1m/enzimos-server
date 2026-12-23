@@ -16,7 +16,7 @@
   import Workspace from "./pages/Workspace.svelte";
   import { demoFiles } from "./demo-files";
   import { agents as demoAgents } from "./demo-alerts";
-  import { aiAgents as demoAiAgents } from "./demo-agents";
+  import { activityLog as demoActivityLog, aiAgents as demoAiAgents } from "./demo-agents";
   import { screenshotUrl } from "./lib/api/client";
   import { navigation } from "./lib/storage/navigation";
   import PlanReview from "./lib/storage/PlanReview.svelte";
@@ -163,7 +163,7 @@
   const bootOff: BootSecurity = { ...bootOn, secureBoot: false, lockdown: "none" };
   // The screen is chosen once, from the address.
   const initial = untrack(() => screen);
-  let page = $state(["pools", "shares", "import", "snapshots", "users", "settings", "apps", "app-store", "devices", "servers", "vms", "files", "notifications"].includes(initial) ? initial : "overview");
+  let page = $state(["pools", "shares", "import", "snapshots", "users", "settings", "apps", "app-store", "devices", "servers", "vms", "files", "notifications", "activity"].includes(initial) ? initial : "overview");
   // "account" and "share-…" show a member's view of their own account; "disks" the pools page's disks.
   const member = initial === "account" || initial.startsWith("share-");
   const diskScreens = ["disks", "disk-details", "disk-burn-in", "disk-erase", "erase-review"];
@@ -398,7 +398,7 @@
     <LoadError />
   {/await}
 {:else}
-  <AppShell route={page} flush={page === "shares" || (page === "users" && !member) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications"}>
+  <AppShell route={page} flush={page === "shares" || (page === "users" && !member) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications" || page === "activity"}>
     {#snippet sidebar()}
       <Sidebar {preload} groups={navigation(!member)} bind:selected={page} />
     {/snippet}
@@ -586,11 +586,14 @@
       {:catch}
         <LoadError />
       {/await}
-    {:else if page === "notifications"}
+    {:else if page === "notifications" || page === "activity"}
       {#await pages.notifications()}
         <p role="status">{t("loading")}</p>
       {:then { default: Notifications }}
         <Notifications
+          admin={!member}
+          activity={page === "activity"}
+          loadActivity={async () => demoActivityLog}
           refreshSignal={notifRefresh}
           client={demoNotificationsClient}
           onchanged={() => notifRefresh++}

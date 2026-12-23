@@ -1,6 +1,7 @@
 <script lang="ts">
   import { displayedPoolHealth, smartNeedsAttention } from "../lib/storage/pools";
   import { nameOf, status, type Pool as SmartPool } from "../lib/storage/smart";
+  import { activityTitle, loadActivity as fetchActivity, type ActivityEntry } from "../lib/overview/activity";
   import { activityLabel, smartUsage, watchSmartPools } from "../lib/overview/telemetry";
   import { onMount } from "svelte";
   import { api, request, type AppSample, type Sensor, type UpsStatus } from "../lib/api/client";
@@ -37,15 +38,6 @@
   import { source as vmSource } from "../lib/vms/source";
   import { pollVisible } from "../lib/poll";
 
-  export type ActivityEntry = {
-    at: number;
-    actor: string | null;
-    action: string;
-    outcome: string;
-    /** The AI agent it was done by or is about. */
-    agent?: string | null;
-  };
-
   export type OverviewActivityItem = {
     id: string;
     icon: string;
@@ -70,7 +62,7 @@
     loadVms = () => vmSource.overview(),
     loadUpdates = api.updates,
     loadCloudStatus = () => api.cloudBackup<CloudStatus>("status"),
-    loadActivity = () => request<ActivityEntry[]>("GET", "/activity?limit=5"),
+    loadActivity = () => fetchActivity(5),
     appUpdates,
     activityOverride,
     onnavigate,
@@ -401,15 +393,14 @@
     }
     if (list.length < 3 && recentActivity.length > 0) {
       for (const [index, entry] of recentActivity.slice(0, 3 - list.length).entries()) {
-        const { key, ok } = activityLabel(entry);
-        const title = ok || key.endsWith("sign-in-failed") ? t(key) : t("overview-activity-action-failed", { action: t(key) });
+        const { ok } = activityLabel(entry);
         list.push({
           id: `audit-${entry.at}-${entry.action}-${index}`,
           icon: ok ? "history" : "triangle-alert",
           tone: ok ? "info" : "warning",
-          title,
+          title: activityTitle(entry),
           detail: [entry.actor, entry.agent, fmtRelative(entry.at)].filter(Boolean).join(" · "),
-          route: "notifications",
+          route: "activity",
         });
       }
     }
@@ -810,9 +801,14 @@
         <section class="card activity-card">
           <div class="card-head">
             <h2>{t("overview-backups-activity")}</h2>
-            <button type="button" class="link-btn" onclick={() => onnavigate?.("snapshots")}>
-              {t("nav-snapshots")} ›
-            </button>
+            <span class="links">
+              <button type="button" class="link-btn" onclick={() => onnavigate?.("snapshots")}>
+                {t("nav-snapshots")} ›
+              </button>
+              <button type="button" class="link-btn" onclick={() => onnavigate?.("activity")}>
+                {t("overview-activity-all")} ›
+              </button>
+            </span>
           </div>
 
           {#if activityItems.length === 0}
@@ -1022,6 +1018,7 @@
     font-size: var(--enz-text-footnote);
     color: var(--enz-text-muted);
   }
+  .links { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 var(--enz-space-4); }
   .link-btn {
     border: 0;
     background: transparent;

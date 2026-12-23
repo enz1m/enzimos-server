@@ -3,6 +3,8 @@
   import { describe } from "../lib/errors";
   import { relativeTime } from "../lib/format";
   import { t } from "../lib/i18n";
+  import ActivityList from "../lib/notifications/ActivityList.svelte";
+  import type { ActivityEntry } from "../lib/overview/activity";
   import { notificationActions } from "../lib/notifications/actions.svelte";
   import { notificationsApi } from "../lib/notifications/client";
   import {
@@ -18,17 +20,26 @@
   import { Badge, Button, Icon, Question, Segmented } from "../lib/ui";
 
   let {
+    admin = false,
+    activity = false,
+    loadActivity,
     refreshSignal = 0,
     client = notificationsApi,
     onnavigate,
     onchanged,
   }: {
+    /** Only administrators see the activity. */
+    admin?: boolean;
+    /** Shows the activity instead of the notifications. */
+    activity?: boolean;
+    loadActivity?: () => Promise<ActivityEntry[]>;
     refreshSignal?: number;
     client?: NotificationsClient;
     onnavigate?: (page: string) => void;
     onchanged?: () => void;
   } = $props();
 
+  const log = $derived(activity && admin);
   let stateFilter = $state<NotificationStateFilter>("active");
   let severityFilter = $state<"all" | NotificationSeverity>("all");
   let items = $state<InboxNotification[]>([]);
@@ -132,10 +143,10 @@
           <Badge tone="accent">{t("notifications-unread-badge", { count: unread })}</Badge>
         {/if}
       </div>
-      <p class="subtitle">{t("notifications-page-subtitle")}</p>
+      <p class="subtitle">{t(log ? "notifications-activity-subtitle" : "notifications-page-subtitle")}</p>
     </div>
 
-    <div class="head-controls">
+    {#if !log}<div class="head-controls">
       <Segmented
         label={t("notifications-filter-state")}
         options={stateOptions}
@@ -144,9 +155,23 @@
       {#if unread > 0}
         <Button icon="check-check" onclick={() => actions.readAll()}>{t("notifications-mark-read")}</Button>
       {/if}
-    </div>
+    </div>{/if}
   </header>
 
+  {#if admin}
+    <Segmented
+      label={t("notifications-title")}
+      options={[
+        { value: "notifications", label: t("notifications-title"), icon: "bell" },
+        { value: "activity", label: t("notifications-activity"), icon: "history" },
+      ]}
+      bind:value={() => (log ? "activity" : "notifications"), (page) => onnavigate?.(page)}
+    />
+  {/if}
+
+  {#if log}
+    <ActivityList load={loadActivity} />
+  {:else}
   <div class="filter-bar" role="toolbar" aria-label={t("notifications-filter-severity")}>
     <div class="sev-pills">
       {#each severityOptions as opt (opt.value)}
@@ -270,6 +295,7 @@
         </section>
       {/each}
     </div>
+  {/if}
   {/if}
 </div>
 

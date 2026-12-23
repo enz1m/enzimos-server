@@ -3,8 +3,8 @@ import { t } from "../i18n";
 
 /** What an agent may use, in words. */
 export function allowed(access: AgentAccess): string[] {
-  const parts = [];
-  if (access.sandboxes) parts.push(t("agents-sandboxes"));
-  if (access.level !== "none") parts.push(t(`agents-level-${access.level}`));
-  return parts;
+  const level = access.level === "none" ? "" : t(`agents-level-${access.level}`);
+  if (!access.sandboxes) return level ? [level] : [];
+  // Beside sandboxes, the level says what it is about.
+  return [t("agents-sandboxes"), ...(level ? [t("agents-server-level", { level })] : [])];
 }

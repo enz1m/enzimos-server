@@ -254,7 +254,7 @@
     <LoadError />
   {/await}
 {:else if view.kind === "app" && session}
-  <AppShell route={page} flush={page === "shares" || (page === "users" && admin) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications"}>
+  <AppShell route={page} flush={page === "shares" || (page === "users" && admin) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications" || page === "activity"}>
     {#snippet sidebar()}<Sidebar {preload} {groups} selected={page} onselect={(id) => { if (id === "apps") appsReset += 1; go(id); }} />{/snippet}
     {#snippet status()}<StatusIndicators {stats} pools={poolGlances} onnavigate={go} />{/snippet}
     {#snippet trailing()}
@@ -275,11 +275,11 @@
       {:catch}
         <LoadError />
       {/await}
-    {:else if page === "notifications"}
+    {:else if page === "notifications" || page === "activity"}
       {#await pages.notifications()}
         <p role="status">{t("loading")}</p>
       {:then { default: Notifications }}
-        <Notifications refreshSignal={notifRefresh} onnavigate={go} onchanged={() => notifRefresh++} />
+        <Notifications {admin} activity={page === "activity"} refreshSignal={notifRefresh} onnavigate={go} onchanged={() => notifRefresh++} />
       {:catch}
         <LoadError />
       {/await}
