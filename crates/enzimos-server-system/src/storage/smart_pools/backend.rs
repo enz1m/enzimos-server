@@ -6694,7 +6694,7 @@ fn inventory(
         .collect();
     let spares_missing = super::absence::spares_gone(&s.journal, id)?;
     Ok(
-        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"exposed":exposed,"disksMissing":disks_missing,"sparesMissing":spares_missing,"degradedHomes":layout.homes().filter(|h| layout.home_degraded(h)).collect::<Vec<_>>(),"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"opening":super::writers::opening(id, None),"exposed":exposed,"disksMissing":disks_missing,"sparesMissing":spares_missing,"degradedHomes":layout.homes().filter(|h| layout.home_degraded(h)).collect::<Vec<_>>(),"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 
@@ -7380,6 +7380,12 @@ fn guidance(v: &Value) -> Value {
         return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":"changing",
             "reason":format!("The server is checking the disks of {checking}."),
             "prerequisite":"You don't need to do anything. Saving works again once the check finds nothing wrong.",
+            "effect":"The server goes on by itself."});
+    }
+    if action == "inspect" && state == "enrolled" && v["inventory"]["opening"] == true {
+        return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":"changing",
+            "reason":"The pool is being opened. A program on this server still uses its files.",
+            "prerequisite":"The server tries again by itself.",
             "effect":"The server goes on by itself."});
     }
     let absent = v["job"]["absent"]

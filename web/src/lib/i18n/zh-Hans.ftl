@@ -3460,6 +3460,7 @@ smart-move-stopped-disk = 此文件夹的一个磁盘无法读取。请检查所
 smart-move-stopped-space = 可用空间不足，无法继续。文件仍可打开。请将重要文件复制到其他位置。服务器每隔几小时会重试一次。
 smart-move-stopped-failed = 文件无法继续移动。请将重要文件复制到其他位置，然后检查磁盘是否有错误。服务器每隔几小时会重试一次。
 smart-move-hold = 文件移到其他磁盘期间为只读。编辑功能会自动恢复。
+smart-opening-hold = Closed until the pool is open. The server tries again by itself.
 smart-hold-new-disk = 在缺失的磁盘恢复连接，或新磁盘重新存有其文件之前，仅可读取。
 smart-hold-old-disk = 仅可读取，因为一个磁盘重新连接后，其中的文件可能较旧。请在“存储池”中选择不使用它继续，然后将其擦除并重新添加，或添加新磁盘。
 smart-hold-repair = 在“存储池”中更换缺失的磁盘之前，仅可读取，以免断电损坏文件。

@@ -3460,6 +3460,7 @@ smart-move-stopped-disk = このフォルダーのディスクの 1 台を読み
 smart-move-stopped-space = 空き容量が足りないため続行できません。ファイルは開けます。大切なファイルを別の場所にコピーしてください。サーバーは数時間ごとに再試行します。
 smart-move-stopped-failed = これ以上ファイルを移動できません。大切なファイルを別の場所にコピーしてから、ディスクのエラーを確認してください。サーバーは数時間ごとに再試行します。
 smart-move-hold = ファイルを別のディスクに移動している間は読み取り専用です。編集は自動的に再開されます。
+smart-opening-hold = Closed until the pool is open. The server tries again by itself.
 smart-hold-new-disk = 見つからないディスクが戻るか、新しいディスクにファイルが再び保存されるまで読み取り専用です。
 smart-hold-old-disk = 戻ってきたディスクのファイルが古い可能性があるため、読み取り専用です。「プール」でこのディスクなしで続行してから、消去して追加し直すか、新しいディスクを追加してください。
 smart-hold-repair = 停電でファイルが壊れないように、「プール」で見つからないディスクを交換するまで読み取り専用です。

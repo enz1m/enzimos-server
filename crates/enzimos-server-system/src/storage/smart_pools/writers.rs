@@ -35,6 +35,8 @@ pub enum EditingHold {
     Checking,
     /// A folder's files move to other disks.
     Moving,
+    /// A program still used the files when the pool was to be opened.
+    Opening,
 }
 
 struct Attempt {
@@ -70,6 +72,33 @@ pub(super) fn settled(key: (String, String), failed: bool) {
             failures,
         },
     );
+}
+
+/// Homes that did not open because a program still used their files, by pool.
+/// Without a home, the whole pool.
+static IN_THE_WAY: std::sync::Mutex<BTreeSet<(String, String)>> =
+    std::sync::Mutex::new(BTreeSet::new());
+
+fn in_the_way() -> std::sync::MutexGuard<'static, BTreeSet<(String, String)>> {
+    IN_THE_WAY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn opening(pool: &str, area: Option<&str>) -> bool {
+    in_the_way()
+        .iter()
+        .any(|(p, a)| p == pool && (a.is_empty() || area.is_none_or(|area| a == area)))
+}
+
+fn note_opened(key: &(String, String), opened: &Result<()>) {
+    let mut waiting = in_the_way();
+    if matches!(opened, Err(e) if e.1.contains("target is busy")) {
+        // The program can end at any time, so the wait stays short.
+        settled(key.clone(), false);
+        waiting.insert(key.clone());
+    } else {
+        let all = key.1.is_empty();
+        waiting.retain(|k| k != key && !(all && k.0 == key.0));
+    }
 }
 
 fn opened_path(pool: &str) -> String {
@@ -1078,6 +1107,7 @@ impl Store {
             "pool is owned by an active storage operation",
         )?;
         let result = self.recover_writers(pool);
+        note_opened(&(pool.to_owned(), String::new()), &result);
         if result.is_err() {
             activation::isolate_pool(pool)?;
         }
@@ -1214,6 +1244,9 @@ impl Store {
         {
             return None;
         }
+        if opening(pool, Some(&folder.area)) {
+            return Some(EditingHold::Opening);
+        }
         if layout.local.damaged.contains(&folder.area) {
             let itself = super::damage::checks_itself(&self.journal, pool, &folder.area);
             return Some(if itself.unwrap_or(false) || super::pool_busy(pool) {
@@ -1293,7 +1326,9 @@ impl Store {
         if cohort::Cohort::lookup_all(pool).is_empty()
             && (!super::pool_busy(pool) || super::disk_move::running(pool))
             && let super::Assembly::Ready { layout, .. } = self.reconcile(pool)?
-            && (!layout.unverified_homes().is_empty() || self.ready(pool).is_err())
+            && (opening(pool, Some(""))
+                || !layout.unverified_homes().is_empty()
+                || self.ready(pool).is_err())
         {
             let key = (pool.to_owned(), String::new());
             if due(&key) {
@@ -1324,6 +1359,38 @@ impl Store {
                 settled(key, verified.is_err());
             }
         }
+        for a in &layout.areas {
+            let area = &a.fs_uuid;
+            let key = (pool.to_owned(), area.clone());
+            let dir = activation::path(pool, area);
+            if layout.home_closed(area)
+                || layout.unverified_homes().contains(area)
+                || super::disk_move::moves(self, pool, area)
+                || !super::linux::mounted(&dir, area, 5)?
+                || !activation::option(&dir, "ro")?
+            {
+                note_opened(&key, &Ok(()));
+                continue;
+            }
+            if cohort::Cohort::lookup_home(pool, area).is_some()
+                || super::pool_busy(pool)
+                || !due(&key)
+            {
+                continue;
+            }
+            let opened = self.open_left(pool, &layout, area);
+            note_opened(&key, &opened);
+            if let Err(e) = &opened {
+                tracing::warn!(pool, %area, %e, "storage stays read-only");
+            }
+            settled(key, opened.is_err());
+        }
+        if layout.unverified_homes().is_empty() {
+            let mut waiting = in_the_way();
+            if !waiting.iter().any(|(p, a)| p == pool && !a.is_empty()) {
+                waiting.remove(&(pool.to_owned(), String::new()));
+            }
+        }
         let wanted = {
             let issued = self.issued_filter()?;
             editable_homes(&layout, |folder, g| {
@@ -1351,6 +1418,17 @@ impl Store {
             settled(key, opened.is_err());
         }
         self.ready(pool)
+    }
+
+    /// Mount a home again that a failed start left read-only.
+    fn open_left(&mut self, pool: &str, layout: &Layout, area: &str) -> Result<()> {
+        let dir = activation::path(pool, area);
+        super::damage::refuse(&self.journal, pool, &dir, area)?;
+        super::readiness::stop_area_folders(pool, area)?;
+        super::readiness::detach_area_folders(layout, area)?;
+        super::linux::command("umount", &[&dir])?;
+        self.activate(pool, false)?;
+        require(activation::option(&dir, "rw")?, "still read-only")
     }
 
     /// Verify one home that nobody has written to since its epoch was left open,

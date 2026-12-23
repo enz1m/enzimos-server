@@ -15,7 +15,8 @@ export type EditingHold =
   | "needsRepair"
   | "checkFailed"
   | "checking"
-  | "moving";
+  | "moving"
+  | "opening";
 /** A Fast mirror or double parity stays read-only until a new disk is in, even
  * once the pool goes on without the missing one. */
 export const needsNewDisk = (i: Inventory | null | undefined, area: string) =>
@@ -42,6 +43,8 @@ export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: 
       return "Read-only while the disks are checked. Editing returns by itself.";
     case "moving":
       return t("smart-move-hold");
+    case "opening":
+      return t("smart-opening-hold");
     default:
       return null;
   }
