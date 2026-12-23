@@ -11,6 +11,7 @@ pub struct Request {
     pub uid: u32,
     pub sid: String,
     data_write: bool,
+    deletes: bool,
     /// The connection stays open for many edits and reads.
     pub(super) standing: bool,
     pub commands: u32,
@@ -75,11 +76,12 @@ impl Request {
             return Err(invalid("invalid Smart fields"));
         };
         require(
-            matches!(*kind, "SP1" | "SPW" | "SPL"),
+            matches!(*kind, "SP1" | "SPW" | "SPD" | "SPL"),
             "invalid Smart opcode",
         )?;
         let request = Self {
             data_write: *kind == "SPW",
+            deletes: *kind == "SPD",
             standing: *kind == "SPL",
             folder: folder.to_string(),
             session: session.parse().map_err(invalid)?,
@@ -96,7 +98,9 @@ impl Request {
                 && (20000..=29999).contains(&request.uid)
                 && (1..=16).contains(&request.commands)
                 && request.edits <= request.commands
-                && (!request.data_write || (request.commands == 1 && request.edits == 1))
+                && (!(request.data_write || request.deletes)
+                    || (request.commands == 1 && request.edits == 1))
+                && (!request.deletes || request.bytes == 0)
                 && request.bytes <= super::admission::MAX_PAYLOAD
                 && (request.edits != 0 || request.bytes == 0),
             "invalid Smart identity or request size",
@@ -128,6 +132,11 @@ impl Request {
         self.data_write || self.commands > 1
     }
 
+    /// One file or empty folder goes away and nothing is written.
+    pub(super) fn deletes(&self) -> bool {
+        self.deletes
+    }
+
     /// The caller independently checks the installation, grant epoch,
     /// enabled account UUID and current readiness binding under Store.
     pub fn matches_account(&self, name: &str) -> Result<bool> {
@@ -154,6 +163,7 @@ impl Request {
             sid,
             session: u64::MAX,
             data_write: true,
+            deletes: false,
             standing: false,
             commands: 32,
             edits: 32,

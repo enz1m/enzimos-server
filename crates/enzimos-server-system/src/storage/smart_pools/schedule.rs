@@ -303,6 +303,7 @@ fn has_room(pool: &str, layout: &Layout, area: &str) -> Result<(bool, u64)> {
         data: reserve,
         metadata: 0,
         allocate: true,
+        deletes: false,
     };
     let room = super::writers::budget::assess(pool, layout, area, charge, 0, &BTreeMap::new())?;
     Ok((room != super::writers::Capacity::Full, free))

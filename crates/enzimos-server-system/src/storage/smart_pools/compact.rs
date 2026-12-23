@@ -1,0 +1,233 @@
+//! Deleted files leave room inside chunks that only hold files. When Btrfs has
+//! no disk space left for its own data, a few of the emptiest are cleared.
+use super::linux::command;
+use super::store::IntentMount;
+use super::writers::{Capacity, budget};
+use super::{Layout, Result, Store, activation, growth, pool_check::STORE_WAIT, require};
+use std::collections::BTreeMap;
+use std::sync::{Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+/// Editing waits on every pool while a chunk is cleared, and Samba gives up
+/// after 15 seconds. One pause clears at most one chunk of one area.
+const PAUSE: Duration = Duration::from_secs(5);
+const ROUNDS: usize = 4;
+/// Lets the edits that waited go first.
+const BETWEEN: Duration = Duration::from_secs(2);
+/// After a chunk took too long. The wait doubles each time, and ends early
+/// once this much more was deleted.
+const REST: Duration = Duration::from_secs(10 * 60);
+const LONGEST_REST: Duration = Duration::from_secs(60 * 60);
+const DELETED: u64 = 256 << 20;
+/// Saves that were already admitted still fit beside the chunk being cleared.
+const FREE_DATA: u64 = 3 << 30;
+/// What a save asks for so that the next ones need no full check. With less
+/// they still work, but slowly.
+const ROOM: budget::Charge = budget::Charge {
+    data: 1 << 30,
+    metadata: 576 << 20,
+    allocate: true,
+    deletes: false,
+};
+
+/// The free space of each area for which there was nothing to do. Looking reads
+/// the disks, so an unchanged area is left alone and its disks can sleep.
+static SEEN: Mutex<BTreeMap<String, (u64, u64)>> = Mutex::new(BTreeMap::new());
+static RESTING: Mutex<BTreeMap<String, Rest>> = Mutex::new(BTreeMap::new());
+
+struct Rest {
+    until: Instant,
+    wait: Duration,
+    /// The room for files at that time.
+    data: u64,
+}
+
+impl Rest {
+    fn over(&self, data: u64) -> bool {
+        self.until <= Instant::now() || data >= self.data.saturating_add(DELETED)
+    }
+}
+
+enum Outcome {
+    Cleared,
+    Nothing,
+    /// Looking alone took all the time there is.
+    Late,
+}
+
+/// The areas to look at. This reads no disk. A home behind an SSD cache is
+/// mounted elsewhere, so a power cut there would leave the clearing to the
+/// kernel.
+fn wanting<'a>(pool: &str, layout: &'a Layout) -> Vec<&'a str> {
+    let cached = |area: &str| {
+        let home = area.replace('-', "");
+        let mut caches = layout.cache_attachments.iter();
+        caches.any(|c| c.home_id == home || c.home_id == area)
+    };
+    let wants = |area: &str| -> Result<bool> {
+        let free = free(area)?;
+        let rested = RESTING
+            .lock()
+            .is_ok_and(|r| r.get(area).is_none_or(|r| r.over(free.0)));
+        let news = SEEN.lock().is_ok_and(|seen| seen.get(area) != Some(&free));
+        Ok(rested
+            && (interrupted(area)? || news && low(area, free)?)
+            && activation::option(&activation::path(pool, area), "rw")?)
+    };
+    let areas = layout.areas.iter().map(|a| a.fs_uuid.as_str());
+    areas
+        .filter(|a| !cached(a) && wants(a).unwrap_or(false))
+        .collect()
+}
+
+/// Remembers how it went, so that the next look knows when it is worth it.
+fn note(area: &str, outcome: &Result<Outcome>) {
+    let (Ok(free), Ok(mut seen), Ok(mut resting)) = (free(area), SEEN.lock(), RESTING.lock())
+    else {
+        return;
+    };
+    let last = resting
+        .remove(area)
+        .filter(|r| free.0 < r.data.saturating_add(DELETED));
+    let wait = match outcome {
+        Ok(Outcome::Cleared) => return,
+        Ok(Outcome::Nothing) => {
+            seen.insert(area.into(), free);
+            return;
+        }
+        Ok(Outcome::Late) => last.map_or(REST, |r| r.wait),
+        Err(_) => last.map_or(REST, |r| (r.wait * 2).min(LONGEST_REST)),
+    };
+    let rest = Rest {
+        until: Instant::now() + wait,
+        wait,
+        data: free.0,
+    };
+    resting.insert(area.into(), rest);
+}
+
+/// Whether a pool needs a closer look. This reads no disk.
+pub(super) fn due(s: &Store, pool: &str) -> Result<bool> {
+    let h = s.history(pool)?;
+    if super::pool_busy(pool) || h.destroyed || !h.settled() || h.tip().is_none() {
+        return Ok(false);
+    }
+    let layout = s.verified_layout(pool)?;
+    Ok(!wanting(pool, &layout).is_empty())
+}
+
+pub(super) fn maintain(mount: &IntentMount, pool: &str) -> Result<()> {
+    for round in 0..ROUNDS {
+        if round > 0 {
+            std::thread::sleep(BETWEEN);
+        }
+        if super::writers::cohort::stopping() || super::pool_busy(pool) {
+            return Ok(());
+        }
+        let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+        let until = Instant::now() + PAUSE;
+        // A disk change or a check must not start in the middle of this.
+        let Ok(_lease) = super::acquire_pool_lease(pool, "smart-pool-compact") else {
+            return Ok(());
+        };
+        let h = s.history(pool)?;
+        if h.destroyed || !h.settled() || h.tip().is_none() || s.has_active_job(pool)? {
+            return Ok(());
+        }
+        let layout = s.verified_layout(pool)?;
+        if activation::degraded(&layout) {
+            return Ok(());
+        }
+        for area in wanting(pool, &layout) {
+            let outcome = clear_area(pool, &layout, area, until);
+            note(area, &outcome);
+            match outcome {
+                Ok(Outcome::Nothing) if Instant::now() < until => continue,
+                Err(e) => {
+                    tracing::warn!(pool, area, %e, "deleted files still take up room");
+                }
+                Ok(_) => {}
+            }
+            // The others get their own pause.
+            break;
+        }
+        if wanting(pool, &layout).is_empty() {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+fn clear_area(pool: &str, layout: &Layout, area: &str, until: Instant) -> Result<Outcome> {
+    let dir = activation::path(pool, area);
+    forget_interrupted(&dir, area)?;
+    if !low(area, free(area)?)?
+        || budget::assess(pool, layout, area, ROOM, 0, &BTreeMap::new())? != Capacity::Full
+    {
+        return Ok(Outcome::Nothing);
+    }
+    clear_one(&dir, until)
+}
+
+/// The room in the chunks for files and in those for Btrfs's own data.
+fn free(area: &str) -> Result<(u64, u64)> {
+    Ok((
+        growth::chunk_headroom(area, "data")?,
+        growth::chunk_headroom(area, "metadata")?,
+    ))
+}
+
+fn low(area: &str, (data, metadata): (u64, u64)) -> Result<bool> {
+    let reserve = growth::allocation(area, "global_rsv_size")?;
+    Ok(data >= FREE_DATA && metadata < reserve.saturating_add(1 << 30))
+}
+
+/// The files of a cleared chunk move into the room of the others.
+/// btrfs takes the first chunk that matches, so ask for the emptiest first.
+fn clear_one(dir: &str, until: Instant) -> Result<Outcome> {
+    for usage in [1, 10, 25, 50] {
+        if Instant::now() >= until {
+            return Ok(Outcome::Late);
+        }
+        let filter = format!("-dusage={usage},limit=1");
+        let (done, finished) = mpsc::channel::<()>();
+        let moved = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut late = false;
+                while let Err(mpsc::RecvTimeoutError::Timeout) =
+                    finished.recv_timeout(Duration::from_millis(200))
+                {
+                    if !late && (Instant::now() >= until || super::writers::cohort::stopping()) {
+                        // Fails until the balance has started, or once it ended.
+                        late = command("btrfs", &["balance", "cancel", dir]).is_ok();
+                    }
+                }
+            });
+            let moved = command("btrfs", &["balance", "start", &filter, dir]);
+            drop(done);
+            moved
+        })?;
+        // A cancelled balance succeeds without telling a number.
+        require(moved.contains("had to relocate"), "clearing took too long")?;
+        if !moved.contains("relocate 0 out of") {
+            tracing::info!(%dir, "cleared a chunk of deleted files");
+            return Ok(Outcome::Cleared);
+        }
+    }
+    Ok(Outcome::Nothing)
+}
+
+/// Stops a clearing that a power cut interrupted. Until then the kernel lets
+/// no home grow and no disk change start.
+pub(super) fn forget_interrupted(dir: &str, area: &str) -> Result<()> {
+    if interrupted(area)? {
+        command("btrfs", &["balance", "cancel", dir])?;
+    }
+    Ok(())
+}
+
+pub(super) fn interrupted(area: &str) -> Result<bool> {
+    let running = std::fs::read_to_string(format!("/sys/fs/btrfs/{area}/exclusive_operation"))
+        .map_err(super::unavailable)?;
+    Ok(running.trim() == "balance paused")
+}

@@ -349,6 +349,8 @@ impl Store {
             });
             (job, delta.ok_or_else(|| invalid("missing growth target"))?)
         } else {
+            // The disks can't grow before this is gone.
+            super::compact::forget_interrupted(&activation::path(pool, area), area)?;
             let steps = growth::exact_steps(pool, l, a, delta, held_extents)?;
             let digest = super::records::digest(&super::records::encode(&(base, &steps))?);
             let job = self.begin_job(base, l, SmartOperation::SmartPoolGrow, &digest, steps)?;
@@ -1164,6 +1166,8 @@ impl Store {
                         data: 0,
                         metadata: 4 << 20,
                         allocate: false,
+                        // Files in a full home can only be deleted once it is open.
+                        deletes: true,
                     },
                     budget::Load::default().target()?,
                     &Default::default(),

@@ -664,7 +664,7 @@ async fn check_pool_space(
             .map(|f| format!(" Largest folder: {f}."))
             .unwrap_or_default();
         let body = format!(
-            "Pool {name} is {pct}% full.{folder_hint} Delete unused files or add space to avoid failed writes."
+            "Pool {name} is {pct}% full.{folder_hint} Delete unused files and old snapshots, or add space, to avoid failed writes."
         );
         condition(state, "pools", &cond_key, notif_level, title, body).await?;
     } else if next == 0 && prev > 0 {

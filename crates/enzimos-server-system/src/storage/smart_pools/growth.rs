@@ -211,6 +211,10 @@ pub(super) fn exact_steps(
         "invalid growth quantum",
     )?;
     online(pool, a)?;
+    require(
+        !super::compact::interrupted(&a.fs_uuid)?,
+        "The pool is still finishing an earlier change. Try again in a minute.",
+    )?;
     let v = activation::probe(pool, l, a)?;
     require(v.status.writable, "area frozen")?;
     let mut steps = Vec::new();
@@ -306,6 +310,7 @@ pub(super) fn run(j: &Job, step: &Step, apply: bool) -> Result<Observation> {
     if apply {
         require(state == Observation::Before, "growth state changed")?;
         if resize {
+            super::compact::forget_interrupted(&path, area)?;
             command(
                 "btrfs",
                 &["filesystem", "resize", &format!("{devid}:{to}"), &path],

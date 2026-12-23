@@ -8,6 +8,7 @@ mod assembly;
 pub(super) mod audit;
 pub mod backend;
 mod cache_replace;
+mod compact;
 mod conversion;
 mod crypto;
 mod discard;

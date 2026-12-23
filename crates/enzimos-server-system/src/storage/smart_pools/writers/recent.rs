@@ -171,6 +171,7 @@ impl Recent {
             data: charge.data.saturating_add(DATA),
             metadata: charge.metadata.saturating_add(METADATA),
             allocate: true,
+            deletes: false,
         }
     }
 
@@ -287,6 +288,7 @@ fn assessed_space_is_not_spent_twice() {
         data: 1 << 20,
         metadata: 1 << 20,
         allocate: true,
+        deletes: false,
     };
     let then = at(10 << 30, 1 << 30);
     assert!(within(&then, &at(10 << 30, 1 << 30), write));

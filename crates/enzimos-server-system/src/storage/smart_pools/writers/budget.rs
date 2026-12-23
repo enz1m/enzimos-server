@@ -4,6 +4,8 @@ use super::super::{
     Layout, Result, activation, growth, health, invalid, placement, provision, require,
 };
 use super::{Capacity, eligible, request::Request};
+#[cfg(test)]
+use enzimos_server_protocol::SmartPreset;
 use std::collections::BTreeMap;
 
 const MIB: u64 = 1 << 20;
@@ -14,6 +16,9 @@ pub struct Charge {
     pub data: u64,
     pub metadata: u64,
     pub(in super::super) allocate: bool,
+    /// Only removes files. This may use the metadata that everything else
+    /// leaves alone, because a full pool has no other way to get room back.
+    pub(in super::super) deletes: bool,
 }
 
 /// Count displaced extents under the same fence as dispatch. None means
@@ -25,18 +30,20 @@ pub fn reserve(req: &Request, displaced: Option<u64>) -> Result<Charge> {
     let overflow = || invalid("unbounded metadata work");
     // Reserve both partial compression clusters per command. A prior
     // allocation or a shared extent does not discount any subsequent write.
-    let data = bytes.div_ceil(CLUSTER) * CLUSTER + 2 * CLUSTER * commands;
+    let written = bytes.div_ceil(CLUSTER) * CLUSTER + 2 * CLUSTER * commands;
     // Include checksum, inode, directory and backref paths in addition to
     // the displaced extent paths. These bounds require kernel qualification.
     let metadata = touched
-        .checked_add(data.div_ceil(4096))
+        .checked_add(written.div_ceil(4096))
         .and_then(|n| n.checked_mul(64 << 10))
         .and_then(|n| n.checked_add(4 * MIB * commands))
         .ok_or_else(overflow)?;
+    let allocate = req.can_allocate_data();
     Ok(Charge {
-        data,
+        data: if allocate { written } else { 0 },
         metadata,
-        allocate: req.can_allocate_data(),
+        allocate,
+        deletes: req.deletes(),
     })
 }
 
@@ -84,12 +91,8 @@ pub fn assess_fixed_space(t: FixedSpaceTelemetry, charge: Charge) -> Result<Capa
     )?;
     // Metadata safety floor: global_reserve + max(8 MiB floor, charge.metadata + 8 MiB slack).
     let meta_floor = 8 * MIB;
-    let (_free_meta_usable, meta_deficit) = metadata_budget(
-        t.free_metadata,
-        t.global_reserve,
-        meta_floor,
-        charge.metadata,
-    )?;
+    let (_free_meta_usable, meta_deficit) =
+        metadata_budget(t.free_metadata, t.global_reserve, meta_floor, charge)?;
     let meta_unalloc_needed = if meta_deficit == 0 {
         0
     } else {
@@ -195,12 +198,8 @@ pub fn assess_spanned_space(t: SpannedSpaceTelemetry, charge: Charge) -> Result<
         )?;
     }
     let meta_floor = 8 * MIB;
-    let (_free_meta_usable, meta_deficit) = metadata_budget(
-        t.free_metadata,
-        t.global_reserve,
-        meta_floor,
-        charge.metadata,
-    )?;
+    let (_free_meta_usable, meta_deficit) =
+        metadata_budget(t.free_metadata, t.global_reserve, meta_floor, charge)?;
     let mut rem = t.tier_unallocated;
     if meta_deficit > 0 {
         let chunks = backing(meta_deficit, t.meta_chunk_size)? / t.meta_chunk_size;
@@ -479,25 +478,15 @@ pub fn assess(
     // A data LV extension does not itself allocate Btrfs metadata.
     // Back the larger of the geometry floor and the per-operation charge
     // (plus protected slack), in addition to the global reserve.
-    let (metadata, deficit) = metadata_budget(
-        space.free_metadata,
-        space.global_reserve,
-        floor,
-        charge.metadata,
-    )?;
+    let (metadata, deficit) =
+        metadata_budget(space.free_metadata, space.global_reserve, floor, charge)?;
     let tail = health::common_tail(home.preset, &live.tree, &space.device_bytes)?
         .saturating_sub(space.uncommitted);
+    let metadata_chunk = growth::allocation(area, "metadata/chunk_size")?;
     let reserve = if deficit == 0 {
         0
     } else {
-        let chunk = std::fs::read_to_string(format!(
-            "/sys/fs/btrfs/{area}/allocation/metadata/chunk_size"
-        ))
-        .map_err(super::super::unavailable)?
-        .trim()
-        .parse::<u64>()
-        .map_err(invalid)?;
-        backing(deficit, chunk)?
+        backing(deficit, metadata_chunk)?
     };
     let allocated_metadata = metadata;
     let data_cap = if charge.allocate {
@@ -545,10 +534,60 @@ pub fn assess(
         } else {
             preferred_result
         };
+    let gaps = health::gaps(home.preset, &live.tree, &space);
+    let fits = |data| {
+        fits_between(
+            gaps.as_ref(),
+            space.free_data,
+            space.statfs_available,
+            deficit,
+            metadata_chunk,
+            Charge { data, ..charge },
+        )
+    };
+    // Storage that was emptied is used again before the home grows.
+    let result = match result {
+        Capacity::Ready => Capacity::Ready,
+        _ if fits(target) => Capacity::Ready,
+        Capacity::Full if fits(charge.data) => Capacity::Ready,
+        other => other,
+    };
     if super::super::readiness::qualification_guest() {
         tracing::info!(%pool,available,metadata,allocated_metadata,deficit,tail,reserve,data_slack,data_charge=charge.data,metadata_charge=charge.metadata,preferred,?result,"Smart admission sample");
     }
     Ok(result)
+}
+
+/// Whether the charge fits into the chunks there are and into new ones in the
+/// gaps, together with the metadata chunks that are missing.
+fn fits_between(
+    gaps: Option<&health::Gaps>,
+    free_data: u64,
+    statfs_available: u64,
+    deficit: u64,
+    metadata_chunk: u64,
+    charge: Charge,
+) -> bool {
+    let Some(gaps) = gaps else {
+        return false;
+    };
+    let metadata_chunks = deficit.div_ceil(metadata_chunk.clamp(1, gaps.chunk));
+    if !charge.allocate {
+        return charge.data == 0 && gaps.data_chunks(metadata_chunks).is_some();
+    }
+    let data = charge.data.saturating_add(8 * MIB);
+    if data > statfs_available {
+        return false;
+    }
+    let short = data.saturating_sub(free_data);
+    if short == 0 && metadata_chunks == 0 {
+        return true;
+    }
+    // The kernel may start another data chunk even if this one has room left.
+    // One more piece stays free for the metadata of what comes later.
+    let data_chunks = short.div_ceil(gaps.chunk) + 1;
+    gaps.data_chunks(metadata_chunks.saturating_add(1))
+        .is_some_and(|room| room >= data_chunks)
 }
 
 // A small write can make Btrfs allocate a whole new data block group.
@@ -580,8 +619,13 @@ fn with_chunk_slack(
     Err(invalid("unstable writer reservation"))
 }
 
-fn metadata_budget(free: u64, global: u64, floor: u64, charge: u64) -> Result<(u64, u64)> {
+fn metadata_budget(free: u64, global: u64, floor: u64, charge: Charge) -> Result<(u64, u64)> {
+    if charge.deletes {
+        // The kernel's own reserve is already missing from `free`.
+        return Ok((free, charge.metadata.saturating_sub(free)));
+    }
     let target = charge
+        .metadata
         .checked_add(8 * MIB)
         .and_then(|n| global.checked_add(n.max(floor)))
         .ok_or_else(|| invalid("writer metadata overflow"))?;
@@ -696,16 +740,22 @@ mod tests {
     use super::*;
     #[test]
     fn production_floor_and_global_reserve_are_fully_backed() {
+        let other = |metadata| Charge {
+            data: 0,
+            metadata,
+            allocate: false,
+            deletes: false,
+        };
         let floor = 328 * MIB;
         assert_eq!(
-            metadata_budget(256 * MIB, 16 * MIB, floor, MIB).unwrap(),
+            metadata_budget(256 * MIB, 16 * MIB, floor, other(MIB)).unwrap(),
             (232 * MIB, 88 * MIB)
         );
         assert_eq!(
-            metadata_budget(2 * MIB, 4 * MIB, 0, MIB).unwrap(),
+            metadata_budget(2 * MIB, 4 * MIB, 0, other(MIB)).unwrap(),
             (0, 11 * MIB)
         );
-        assert!(metadata_budget(1, u64::MAX, floor, 0).is_err());
+        assert!(metadata_budget(1, u64::MAX, floor, other(0)).is_err());
     }
     #[test]
     fn overwrites_and_namespace_changes_are_charged_independently() {
@@ -883,6 +933,7 @@ fn three_leg_supersafe_uses_limiting_third_leg() {
         data: 4 * MIB,
         metadata: 2 * MIB,
         allocate: true,
+        deletes: false,
     };
     // Third leg is 0 -> cannot grow even though legs 0 & 1 have ample room!
     assert_eq!(
@@ -918,6 +969,7 @@ fn fixed_home_budget_accounts_for_dup_without_double_counting_and_fails_closed()
         data: 36 * MIB,
         metadata: 2 * MIB,
         allocate: true,
+        deletes: false,
     };
     assert_eq!(assess_fixed_space(base, c_fit).unwrap(), Capacity::Ready);
 
@@ -926,6 +978,7 @@ fn fixed_home_budget_accounts_for_dup_without_double_counting_and_fails_closed()
         data: 37 * MIB,
         metadata: 2 * MIB,
         allocate: true,
+        deletes: false,
     };
     assert_eq!(
         assess_fixed_space(base, c_over_data).unwrap(),
@@ -979,6 +1032,7 @@ pub(super) fn deletion(entries: usize, displaced: u64) -> Result<Charge> {
         data: 0,
         metadata,
         allocate: false,
+        deletes: true,
     })
 }
 
@@ -1005,6 +1059,7 @@ fn cleanup_needs_metadata_but_no_free_data_chunk() {
             Charge {
                 data: 8 * MIB,
                 allocate: true,
+                deletes: false,
                 ..charge
             }
         )
@@ -1033,6 +1088,7 @@ fn spanned_home_requires_raid1_metadata_across_two_distinct_tiers() {
         data: 64 * MIB,
         metadata: 64 * MIB,
         allocate: true,
+        deletes: false,
     };
     // Multi-tier home without RAID1 metadata MUST fail closed.
     let non_raid1 = SpannedSpaceTelemetry {
@@ -1079,4 +1135,61 @@ fn spanned_home_requires_raid1_metadata_across_two_distinct_tiers() {
         assess_spanned_space(balanced, charge).unwrap(),
         Capacity::Ready
     ));
+}
+
+#[test]
+fn room_between_chunks_is_used_and_a_full_home_can_still_delete() {
+    const G: u64 = 1 << 30;
+    let chunk = |at: u64, bytes: u64, kind: &str| {
+        format!(
+            "key (FIRST_CHUNK_TREE CHUNK_ITEM {at})\nlength {bytes} owner 2 stripe_len 65536 type {kind}|RAID1\nnum_stripes 2 sub_stripes 1\nstripe 0 devid 1 offset {at}\nstripe 1 devid 2 offset {at}\n"
+        )
+    };
+    // Chunks from end to end, then two in the middle and a small one go away.
+    let full: Vec<_> = (1..60).map(|n| (n * G, G)).collect();
+    let map = |freed: &[u64]| {
+        let left = full.iter().filter(|(at, _)| !freed.contains(&(at / G)));
+        let data = left.map(|&(at, bytes)| chunk(at, bytes, "DATA"));
+        chunk(MIB, 8 * MIB, "SYSTEM")
+            + &chunk(9 * MIB, 1014 * MIB, "METADATA")
+            + &data.collect::<String>()
+    };
+    let space = health::LiveSpace {
+        device_bytes: BTreeMap::from([(1, 60 * G), (2, 60 * G)]),
+        uncommitted: 0,
+        free_data: 0,
+        free_metadata: 900 * MIB,
+        global_reserve: 5 * MIB,
+        statfs_available: 60 * G,
+    };
+    let save = |data| Charge {
+        data,
+        metadata: 20 * MIB,
+        allocate: true,
+        deletes: false,
+    };
+    let fits = |freed: &[u64], deficit, charge| {
+        let gaps = health::gaps(SmartPreset::Safe, &map(freed), &space);
+        fits_between(gaps.as_ref(), 0, 60 * G, deficit, G, charge)
+    };
+    assert!(!fits(&[], 0, save(MIB)));
+    assert!(!fits(&[20, 40], 0, save(MIB)), "keeps one for metadata");
+    assert!(fits(&[20, 30, 40], 0, save(MIB)));
+    assert!(!fits(&[20, 30, 40], 1, save(MIB)));
+    assert!(!fits(&[20, 30, 40], 0, save(G)));
+    assert!(fits(&[20, 30, 40, 50], 0, save(G)));
+    let wrong = map(&[20, 30, 40]).replacen("DATA|RAID1", "DATA|RAID0", 1);
+    assert!(health::gaps(SmartPreset::Safe, &wrong, &space).is_none());
+
+    let wire =
+        |op| format!("{op} 0123456789abcdef0123456789abcdef 11 20000 S-1-5-21-3-4-5-6 1 1 0\n");
+    let charge = |op| reserve(&Request::parse(&wire(op)).unwrap(), Some(64)).unwrap();
+    for op in ["SPD", "SP1"] {
+        assert_eq!(charge(op).data, 0);
+        let short = metadata_budget(16 * MIB, 5 * MIB, 8 * MIB, charge(op))
+            .unwrap()
+            .1;
+        assert_eq!(short == 0, op == "SPD");
+        assert_eq!(fits(&[], short, charge(op)), op == "SPD");
+    }
 }

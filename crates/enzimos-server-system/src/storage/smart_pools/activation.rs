@@ -134,7 +134,9 @@ impl VerifiedArea {
             self.status.readable && !self.paths.is_empty(),
             "unreadable area",
         )?;
-        let mut opts = options.to_owned();
+        // A clearing or a change of layout that a power cut interrupted must not
+        // go on by itself.
+        let mut opts = format!("{options},skip_balance");
         for path in &self.paths {
             require(!path.contains(','), "invalid leg path")?;
             opts.push_str(",device=");
@@ -1325,6 +1327,12 @@ impl Store {
                     }
                     if !replay || !replayed {
                         verified.mount(opts, &dir)?;
+                    }
+                    // Maintenance tries again. The files are fine either way.
+                    if !readonly
+                        && let Err(e) = super::compact::forget_interrupted(&dir, &a.fs_uuid)
+                    {
+                        tracing::warn!(pool, area = %a.fs_uuid, %e, "interrupted clearing not stopped yet");
                     }
                     // A log only goes away once a mount has replayed it.
                     if !rescue && (replay || replayed || !logged) {

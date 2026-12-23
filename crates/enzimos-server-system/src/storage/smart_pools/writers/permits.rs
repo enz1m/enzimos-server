@@ -972,6 +972,7 @@ impl Cohort {
             data: MIB,
             metadata: 16 * MIB,
             allocate: true,
+            deletes: false,
         };
         let small =
             budget::checked_assess(store, pool, &layout, &self.area, smallest, preferred, &none)?;
@@ -986,6 +987,7 @@ impl Cohort {
                 data: steps * (128 << 10) + spare.0,
                 metadata: steps * 4 * MIB + spare.1,
                 allocate: true,
+                deletes: false,
             };
             if budget::checked_assess(store, pool, &layout, &self.area, charge, 0, &none)?
                 == Capacity::Ready

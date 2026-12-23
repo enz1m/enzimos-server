@@ -103,10 +103,10 @@ static int refused(char response)
 
 /* One edit that the service lets through alone, for when the pool is too
  * full to let anyone write ahead. */
-static int admit(vfs_handle_struct *h, size_t bytes)
+static int admit(vfs_handle_struct *h, const char *kind, size_t bytes)
 {
     char response = 0;
-    int fd = ask(h, bytes ? "SPW" : "SP1", true, bytes);
+    int fd = ask(h, kind, true, bytes);
     if (fd < 0) return -1;
     if (recv(fd, &response, 1, 0) == 1 && response == 'A') return fd;
     close(fd);
@@ -397,7 +397,7 @@ struct edit {
     int turn;
 };
 
-static bool begin(vfs_handle_struct *h, struct edit *e, size_t bytes)
+static bool begin_as(vfs_handle_struct *h, struct edit *e, const char *kind, size_t bytes)
 {
     uint64_t need = steps(bytes), limit = monotonic() + PAUSE;
     bool asked = false;
@@ -428,12 +428,17 @@ static bool begin(vfs_handle_struct *h, struct edit *e, size_t bytes)
             confirm(p);
             await(p, 1000);
         } else if (asked || question(p) == 'T') {
-            e->turn = admit(h, bytes);
+            e->turn = admit(h, kind, bytes);
             return e->turn >= 0;
         } else {
             asked = true;
         }
     }
+}
+
+static bool begin(vfs_handle_struct *h, struct edit *e, size_t bytes)
+{
+    return begin_as(h, e, bytes ? "SPW" : "SP1", bytes);
 }
 
 static bool saved(struct permit *p, uint64_t group)
@@ -620,7 +625,10 @@ static int smart_rename(vfs_handle_struct *h, files_struct *src, const struct sm
 }
 static int smart_unlink(vfs_handle_struct *h, files_struct *dir, const struct smb_filename *name, int flags)
 {
-    GUARDED(0, SMB_VFS_NEXT_UNLINKAT(h, dir, name, flags));
+    struct edit e;
+    if (!begin_as(h, &e, "SPD", 0)) return -1;
+    int result = SMB_VFS_NEXT_UNLINKAT(h, dir, name, flags);
+    return finish(&e) ? result : -1;
 }
 static int smart_truncate(vfs_handle_struct *h, files_struct *f, off_t size)
 {

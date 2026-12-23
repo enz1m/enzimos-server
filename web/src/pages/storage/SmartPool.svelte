@@ -90,6 +90,7 @@
   const needsRestart = $derived(r.action === "adjudicate" && pool.decision?.review && !pool.decision.offlineReady);
   const action = $derived(r.action === "adjudicate" && !ready(pool) ? "inspect" : r.action);
   const folders = $derived(i?.folders.filter((f) => !f.retainedUntil) ?? []);
+  const retained = $derived(i?.folders.filter((f) => f.retainedUntil) ?? []);
   const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable || i?.fastMirrorStatus?.some(m => m.fsUuid === f.area && m.mounted) || i?.paritySetStatus?.some((s) => s.mounted && s.folders?.includes(f.name))).map((f) => f.name));
   const missing = $derived(i?.retired.filter((m) => holdsFiles(i, m.records_guid)) ?? []);
   let panel = $state(""),
@@ -103,6 +104,7 @@
   >([]);
   let heading = $state<HTMLElement>();
   let region = $state<HTMLElement>();
+  let retainedHeading = $state<HTMLElement>();
   const folder = $derived(i?.folders.find((f) => f.id === selected));
   const newer = $derived(folder && i?.fastMirrorStatus?.find((fm) => fm.fsUuid === folder.area)?.newerCopy);
   const level = $derived(i?.areas.find((a) => a.id === selected));
@@ -637,6 +639,11 @@
     await tick();
     change(draft);
   }
+  async function showFolders(deleted = false) {
+    activeTab = "folders";
+    await tick();
+    if (deleted) retainedHeading?.focus();
+  }
   async function inspect(kind: "space" | "failure-preview" | "recovery-kit") {
     const seq = ++request,
       selection = [...lost],
@@ -1076,6 +1083,15 @@
             <span>used of {bytes(totalRawBytes)} raw ({i.members.length} {i.members.length === 1 ? "disk" : "disks"})</span>
           </div>
           <Meter label={name} value={i.usedBytes} max={Math.max(totalRawBytes, 1)} />
+          {#if totalRawBytes > 0 && i.usedBytes >= totalRawBytes * 0.85}
+            <p class="muted">{t("smart-space-held")}</p>
+            <div class="held-actions">
+              <Button size="md" onclick={() => showFolders()}>{t("smart-space-snapshots")}</Button>
+              {#if retained.length}
+                <Button size="md" onclick={() => showFolders(true)}>{t("smart-space-deleted")}</Button>
+              {/if}
+            </div>
+          {/if}
         {:else}
           <div class="cap-headline">
             <strong>{bytes(totalRawBytes)}</strong>
@@ -1312,10 +1328,10 @@
           {#each folders as f (f.id)}<SmartFolder {pool} folder={f} select={() => show("folder", f.id)} />{/each}
         </div>
       {/if}
-      {#if i.folders.some((f) => f.retainedUntil)}
-        <h4 class="sub-head">{t("ui-smart-pool-recently-deleted-and-old-copies")}</h4>
+      {#if retained.length}
+        <h4 class="sub-head" tabindex="-1" bind:this={retainedHeading}>{t("ui-smart-pool-recently-deleted-and-old-copies")}</h4>
         <div class="rows-flush">
-          {#each i.folders.filter((f) => f.retainedUntil) as f (f.id)}<SmartFolder {pool} folder={f} select={() => show("folder", f.id)} />{/each}
+          {#each retained as f (f.id)}<SmartFolder {pool} folder={f} select={() => show("folder", f.id)} />{/each}
         </div>
       {/if}
     </div>
@@ -2071,6 +2087,7 @@
   .callout.warning { background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
   .callout.danger { background: var(--enz-danger-soft); color: var(--enz-tone-error-fg); }
   .callout-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .held-actions { display: flex; gap: var(--enz-space-3); flex-wrap: wrap; }
   .callout-actions { display: flex; gap: var(--enz-space-3); flex-wrap: wrap; align-self: center; }
 
   .cache-item { display: flex; flex-direction: column; gap: var(--enz-space-3); padding-top: var(--enz-space-4); border-top: 1px solid var(--enz-border); }

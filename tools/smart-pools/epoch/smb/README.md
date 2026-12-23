@@ -134,7 +134,7 @@ qualify removal of power from volatile drive caches.
 ### Review fault cases
 
 Use the guarded M0 runner with the debug guest service and the separately
-packaged 4.25.3-5 filter. All injected markers live inside the disposable
+packaged 4.25.3-6 filter. All injected markers live inside the disposable
 guest. Keep the host guard snapshots and the per-attempt service log.
 
 - M1-M3Review advances only the guest clock by two days to make a one-day

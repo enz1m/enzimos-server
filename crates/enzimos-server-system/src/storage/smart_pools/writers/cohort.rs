@@ -849,7 +849,9 @@ impl Cohort {
             let mut charge = budget::reserve(&request, Some(request.displacement()))?;
             let (metadata, data) = self.permits.outstanding();
             charge.metadata = charge.metadata.saturating_add(metadata);
-            charge.data = charge.data.saturating_add(data);
+            if charge.allocate {
+                charge.data = charge.data.saturating_add(data);
+            }
             let pool = &self.revision.pool;
             let held = BTreeMap::new();
             let mut preferred = self

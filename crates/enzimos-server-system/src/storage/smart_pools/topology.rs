@@ -611,6 +611,7 @@ pub(super) fn observe(j: &Job, step: &Step) -> Result<Observation> {
     }
 }
 fn convert(dir: &str, a: &Area) -> Result<()> {
+    super::compact::forget_interrupted(dir, &a.fs_uuid)?;
     let (data, meta) = health::profiles(a.preset, a.legs.len())?;
     command(
         "btrfs",
@@ -747,10 +748,12 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
                 super::pause("repair");
             }
             super::pause("before-replace");
+            super::compact::forget_interrupted(&root, id)?;
             let replace = super::failpoint("repair")
                 .and_then(|_| command("btrfs", &["replace", "start", "-B", &devid, &lv, &root]));
             replace?;
         } else {
+            super::compact::forget_interrupted(&root, id)?;
             command(
                 "btrfs",
                 &["balance", "start", "-dusage=0", "-musage=0", &root],
@@ -1132,6 +1135,7 @@ fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bo
                 tracing::warn!(pool = %j.pool, area = id, %e, "area not reopened");
                 refused()
             })?;
+            super::compact::forget_interrupted(&root, id)?;
         }
         return Ok(());
     }
@@ -1162,9 +1166,14 @@ fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bo
         // already gave it the old device's ID before the switch was committed.
         // Every leg was verified above, so nothing else can be absent.
         forget_replace(&v, &root)?;
-        return v.mount(opts, &root);
+        v.mount(opts, &root)?;
+    } else {
+        result?;
     }
-    result
+    if readonly {
+        return Ok(());
+    }
+    super::compact::forget_interrupted(&root, id)
 }
 
 impl Store {

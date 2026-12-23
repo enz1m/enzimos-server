@@ -5622,6 +5622,9 @@ impl Operation {
                     .ok_or_else(|| invalid("missing head"))?;
                 let layout = *s.verified_layout(id)?;
 
+                let root = super::activation::path(id, &area_id);
+                super::compact::forget_interrupted(&root, &area_id)?;
+
                 // R3: persist durable DeviceChangeJob (Prepared) BEFORE calling lvcreate!
                 let djob_path = format!("pools/{id}/device-change-job");
                 let mut remove_lvs = Vec::new();
@@ -5731,7 +5734,6 @@ impl Operation {
                 drop(s);
                 drop(priority);
 
-                let root = super::activation::path(id, &area_id);
                 super::live_change::execute_native_device_change(
                     &root,
                     &dev_plan,
@@ -5912,6 +5914,7 @@ fn open_home(
         data: 0,
         metadata: 4 << 20,
         allocate: false,
+        deletes: true,
     };
     let Preparation::Ready(head) =
         s.prepare_writers(revision, area, charge, target, &Default::default())?

@@ -357,6 +357,99 @@ pub(super) fn safe_tail(tree: &str, sizes: &BTreeMap<u64, u64>) -> Result<u64> {
     common_tail(SmartPreset::Safe, tree, sizes)
 }
 
+/// The room for new chunks between and behind the allocated ones, in pieces of
+/// the size the kernel gives a chunk on each disk. What is smaller isn't
+/// counted, and neither is the start of a disk, which the kernel leaves out.
+pub(super) struct Gaps {
+    /// Whole pieces on each disk, fewest first.
+    pieces: Vec<u64>,
+    /// How many disks one data chunk and one metadata chunk use.
+    data: usize,
+    metadata: usize,
+    /// The least that one new chunk holds.
+    pub(super) chunk: u64,
+}
+
+impl Gaps {
+    /// How many data chunks fit for certain beside `metadata` chunks, whichever
+    /// disks the kernel picks. New chunks stop fitting once too few disks have
+    /// a piece left, so only those with the fewest count.
+    pub(super) fn data_chunks(&self, metadata: u64) -> Option<u64> {
+        [self.data, self.metadata]
+            .into_iter()
+            .map(|copies| {
+                let scarce = self.pieces.len() + 1 - copies;
+                let left: u64 = self.pieces[..scarce].iter().sum();
+                let taken = metadata.checked_mul(self.metadata.min(scarce) as u64)?;
+                Some(left.checked_sub(taken)? / self.data.min(scarce) as u64)
+            })
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .min()
+    }
+}
+
+/// None if the chunks aren't all of the current layout, or overlap.
+pub(super) fn gaps(p: SmartPreset, tree: &str, space: &LiveSpace) -> Option<Gaps> {
+    const M: u64 = 1 << 20;
+    let n = space.device_bytes.len();
+    let (data, meta) = profiles(p, n).ok()?;
+    if n < 2 {
+        return None;
+    }
+    let total = space
+        .device_bytes
+        .values()
+        .try_fold(0u64, |sum, size| sum.checked_add(*size))?;
+    // The kernel keeps a chunk below a tenth of all disks, and its part on one
+    // disk below 1 GiB.
+    let chunk = (total / 10).min(1 << 30);
+    let piece = chunk.checked_next_multiple_of(16 * M)?;
+    if chunk < 16 * M {
+        return None;
+    }
+    let mut used: BTreeMap<_, _> = space
+        .device_bytes
+        .iter()
+        .map(|(&id, &size)| (id, vec![(0, M), (size, size)]))
+        .collect();
+    for c in parse(tree).ok()? {
+        if c.profile != if c.kind == "DATA" { data } else { meta } {
+            return None;
+        }
+        let size = c.physical_length();
+        for (id, start) in c.stripes {
+            used.get_mut(&id)?.push((start, start.checked_add(size)?));
+        }
+    }
+    let striped = data == "raid0";
+    // Each chunk the tree doesn't list yet can break one more piece than it
+    // fills, and a striped one can be as small as a piece split over all disks.
+    let parts = if striped { n.max(2) } else { 2 } as u64;
+    let unlisted = space.uncommitted.checked_mul(parts)?.div_ceil(piece);
+    let mut pieces = Vec::new();
+    for runs in used.values_mut() {
+        runs.sort_unstable();
+        let mut whole = 0;
+        for pair in runs.windows(2) {
+            whole += pair[1].0.checked_sub(pair[0].1)? / piece;
+        }
+        pieces.push(whole.saturating_sub(unlisted));
+    }
+    pieces.sort_unstable();
+    let copies = |profile| match profile {
+        "raid1c3" => 3,
+        "raid1" => 2,
+        _ => n,
+    };
+    Some(Gaps {
+        pieces,
+        data: copies(data),
+        metadata: copies(meta),
+        chunk,
+    })
+}
+
 /// Estimate only the geometries qualified by the fill tests. Physical gaps
 /// never span an allocated range, even if aggregate space is ample.
 pub fn estimate(p: SmartPreset, tree: &str, space: &LiveSpace) -> Option<u64> {
@@ -413,7 +506,10 @@ pub(super) fn data_and_metadata(
         let tail = common_tail(p, tree, &space.device_bytes)
             .ok()?
             .saturating_sub(space.uncommitted);
-        let logical = space.free_data.checked_add(tail)?;
+        let between = gaps(p, tree, space)
+            .and_then(|g| g.data_chunks(0)?.checked_mul(g.chunk))
+            .unwrap_or(0);
+        let logical = space.free_data.checked_add(tail.max(between))?;
         return Some((
             logical.saturating_sub(8 * M).min(space.statfs_available),
             logical / 100 + 8 * M,

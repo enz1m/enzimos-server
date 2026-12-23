@@ -375,6 +375,7 @@ const RESERVE: writers::budget::Charge = writers::budget::Charge {
     data: 64 << 20,
     metadata: 16 << 20,
     allocate: true,
+    deletes: false,
 };
 
 fn validate(store: &Store, home: &Home, cohort: &Cohort) -> Result<()> {

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 /// Giving up on a busy store wastes hours of checking and leaves parity
 /// storage read-only, so outlast long changes to other pools.
-const STORE_WAIT: Duration = Duration::from_secs(15 * 60);
+pub(super) const STORE_WAIT: Duration = Duration::from_secs(15 * 60);
 
 /// Runs what is due on every pool. Checks take hours and get their own
 /// threads, so other pools stay maintained.
@@ -27,7 +27,7 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
     if let Err(e) = super::parity::reshape::resume_all(mount) {
         tracing::warn!(%e, "parity changes deferred");
     }
-    let (due, stopped, result) = {
+    let (due, stopped, full, result) = {
         let mut s = Store::open(mount.clone())?;
         require(
             !super::writers::cohort::stopping(),
@@ -35,6 +35,8 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
         )?;
         let (due, result) = s.maintenance(now)?;
         let mut stopped = s.enrolled_pools()?;
+        let mut full = stopped.clone();
+        full.retain(|pool| !due.contains(pool) && super::compact::due(&s, pool).unwrap_or(false));
         stopped.retain(|pool| {
             !due.contains(pool)
                 && !super::pool_busy(pool)
@@ -43,10 +45,15 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
                     false
                 })
         });
-        (due, stopped, result)
+        (due, stopped, full, result)
     };
     if super::writers::cohort::stopping() {
         return result;
+    }
+    for pool in &full {
+        if let Err(e) = super::compact::maintain(mount, pool) {
+            tracing::warn!(pool, %e, "deleted files still take up room");
+        }
     }
     for pool in stopped {
         let mount = mount.clone();
