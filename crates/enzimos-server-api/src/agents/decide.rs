@@ -39,7 +39,9 @@ const RULES: &[(&str, Rule)] = &[
             ask_for_way_in(plan, |plan| app_update(params, plan))
         }),
     ),
-    ("app-update-policy", Checked(Everyday, app_update_policy)),
+    ("app-update-policy", Checked(Everyday, |params, plan| {
+            ask_for_way_in(plan, |plan| app_update_policy(params, plan))
+        })),
     ("vm-update", Checked(Everyday, vm_update)),
     ("snapshot-create", Checked(Everyday, snapshot_create)),
     ("vm-snapshot", Checked(Everyday, vm_snapshot)),

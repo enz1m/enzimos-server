@@ -2913,13 +2913,17 @@ impl Provider for AppUpdatePolicySet {
             .ok_or_else(|| Refusal("not-found", format!("{id} is not installed")))?;
         let policy: AppUpdatePolicy = serde_json::from_value(params["policy"].clone())
             .map_err(|_| Refusal("request-invalid", "Choose off, notify or auto".into()))?;
-        Ok(json!({
+        let mut plan = json!({
             "id": id,
             "name": installed.name,
             "from": installed.update_policy,
             "to": policy,
             "stepIds": ["app-update-policy"],
-        }))
+        });
+        if policy == AppUpdatePolicy::Auto && carries_way_in(id, &self.0.installed()) {
+            plan["wayIn"] = json!(true);
+        }
+        Ok(plan)
     }
 
     fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
