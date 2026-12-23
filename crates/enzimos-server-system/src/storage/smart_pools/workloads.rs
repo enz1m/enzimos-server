@@ -115,7 +115,7 @@ pub(crate) fn waiting() -> Result<Vec<String>> {
     let Some(mount) = inventory::SMART.get() else {
         return Ok(Vec::new());
     };
-    let store = Store::open_wait(mount.clone(), Duration::from_secs(3))?;
+    let store = Store::review_within(mount.clone(), Duration::from_secs(3))?;
     let ready = admitted();
     let mut names = wanted(&store.journal)?;
     names.retain(|n| !ready.contains_key(n));
@@ -129,7 +129,7 @@ pub(crate) fn kept() -> Result<(BTreeMap<String, String>, Vec<String>)> {
     let Some(mount) = inventory::SMART.get() else {
         return Ok((folders, away));
     };
-    let store = Store::open_wait(mount.clone(), Duration::from_secs(20))?;
+    let store = Store::review(mount.clone())?;
     let ready = admitted();
     let wanted = wanted(&store.journal)?;
     for pool in store.enrolled_pools()? {

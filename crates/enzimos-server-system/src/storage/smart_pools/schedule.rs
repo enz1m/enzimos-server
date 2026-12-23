@@ -532,7 +532,7 @@ fn leaving(f: &Folder, s: &Snapshot) -> Leaving {
 
 /// Runs the schedules of every pool.
 pub fn tick(mount: &IntentMount, state: &StateFiles, now: i64) -> Result<()> {
-    let pools = Store::open(mount.clone())?.enrolled_pools()?;
+    let pools = Store::review(mount.clone())?.enrolled_pools()?;
     let mut result = Ok(());
     for pool in pools {
         if super::writers::cohort::stopping() {

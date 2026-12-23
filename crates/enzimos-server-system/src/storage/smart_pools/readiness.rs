@@ -1703,7 +1703,7 @@ pub fn refresh_shares(mount: super::IntentMount, enabled: &BTreeMap<String, Stri
             .all(|(uid, name)| valid_id(uid) && valid_name(name)),
         "invalid enabled account",
     )?;
-    let pools = Store::open(mount.clone())?.enrolled_pools()?;
+    let pools = Store::review(mount.clone())?.enrolled_pools()?;
     let mut failure = None;
     for pool in &pools {
         if Refreshed::current(pool, enabled)? {

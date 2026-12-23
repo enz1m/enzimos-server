@@ -723,13 +723,10 @@ pub(in super::super) fn watch(j: Option<&Journal>) -> Result<()> {
         let observed = healthy(pool, &set, false, s.checking).and_then(|()| {
             if s.admitted.is_some() {
                 require(s.admitted(j, pool, &set), "parity proof unavailable")?;
-                match sample_events(pool, &set) {
+                // The next round looks again when a disk answers too slowly.
+                match undisturbed(pool, &set, &s.events, &s.tier_events) {
                     Err(e) if pending(&e) => (),
-                    sample => require(sample? == s.events, "parity events changed")?,
-                }
-                match span::sample_all_extra_tier_events(pool, &set) {
-                    Err(e) if pending(&e) => (),
-                    sample => require(sample? == s.tier_events, "spanned tier events changed")?,
+                    same => require(same?, "parity events changed")?,
                 }
                 let dir = mount_path(pool, &set.home_id);
                 if mounted(&dir, &set.fs_uuid, 5)? {

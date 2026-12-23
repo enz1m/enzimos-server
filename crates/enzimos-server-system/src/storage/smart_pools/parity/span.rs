@@ -332,20 +332,6 @@ pub fn all_extra_tier_events(pool: &str, set: &ParitySet) -> Result<BTreeMap<Str
     Ok(out)
 }
 
-pub fn sample_all_extra_tier_events(
-    pool: &str,
-    set: &ParitySet,
-) -> Result<BTreeMap<String, Vec<u64>>> {
-    let mut out = BTreeMap::new();
-    for tier in &set.extra_tiers {
-        out.insert(
-            tier.md_uuid.clone(),
-            sample_tier_events(pool, &set.home_id, tier)?,
-        );
-    }
-    Ok(out)
-}
-
 /// The running array is this tier's own, built from its recorded mappings.
 pub fn verify_tier_identity(pool: &str, home_id: &str, tier: &ParityTier) -> Result<()> {
     let dev = tier_md_path(pool, home_id, tier.tier_index);

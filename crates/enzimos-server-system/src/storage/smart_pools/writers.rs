@@ -13,6 +13,7 @@ use super::{Area, Folder, Layout, Result, Revision, Store, activation, growth, i
 use enzimos_server_protocol::{SmartGrant, SmartOperation};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 /// Why a folder with editors is read-only at the moment.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -26,7 +27,7 @@ pub enum EditingHold {
 }
 
 struct Attempt {
-    next: std::time::Instant,
+    next: Instant,
     failures: u32,
 }
 
@@ -42,7 +43,7 @@ fn attempts() -> std::sync::MutexGuard<'static, BTreeMap<(String, String), Attem
 fn due(key: &(String, String)) -> bool {
     attempts()
         .get(key)
-        .is_none_or(|a| a.next <= std::time::Instant::now())
+        .is_none_or(|a| a.next <= Instant::now())
 }
 
 fn settled(key: (String, String), failed: bool) {
@@ -52,11 +53,11 @@ fn settled(key: (String, String), failed: bool) {
         return;
     }
     let failures = map.get(&key).map_or(0, |a| a.failures) + 1;
-    let wait = std::time::Duration::from_secs((15u64 << failures.min(6)).min(600));
+    let wait = Duration::from_secs((15u64 << failures.min(6)).min(600));
     map.insert(
         key,
         Attempt {
-            next: std::time::Instant::now() + wait,
+            next: Instant::now() + wait,
             failures,
         },
     );
@@ -696,15 +697,27 @@ impl Store {
                 if activation::parity_unresolved_scrub(&self.journal, pool, &home_id) {
                     return super::parity::session::fence(&self.journal, pool, ps);
                 }
-                super::parity::validate_parity_for_smb(self, pool, layout, ps)?;
-                super::parity::session::validate(&self.journal, pool, ps, || {
-                    require(
-                        mounted(&root, fs_uuid, 5)? && activation::option(&root, "ro")?,
-                        "parity offline verification requires read-only mount",
-                    )?;
-                    command("btrfs", &["device", "stats", "-c", &root])?;
-                    self.check_loss(pool)
-                })
+                let verify = || {
+                    super::parity::validate_parity_for_smb(self, pool, layout, ps)?;
+                    super::parity::session::validate(&self.journal, pool, ps, || {
+                        require(
+                            mounted(&root, fs_uuid, 5)? && activation::option(&root, "ro")?,
+                            "parity offline verification requires read-only mount",
+                        )?;
+                        command("btrfs", &["device", "stats", "-c", &root])?;
+                        self.check_loss(pool)
+                    })
+                };
+                // Nobody saves here yet, so a slow disk gets more time.
+                let until = Instant::now() + Duration::from_secs(30);
+                loop {
+                    match verify() {
+                        Err(e) if super::parity::pending(&e) && Instant::now() < until => {
+                            std::thread::sleep(Duration::from_secs(1));
+                        }
+                        done => return done,
+                    }
+                }
             }
             WriterHome::FastMirror { home_id, .. } => {
                 let fm = layout
@@ -1230,7 +1243,7 @@ pub(crate) fn cleanup_restore(
     let mount = super::super::inventory::SMART
         .get()
         .ok_or_else(|| invalid("Smart storage unavailable"))?;
-    let store = Store::open_wait(mount.clone(), std::time::Duration::from_secs(3))?;
+    let store = Store::open_wait(mount.clone(), Duration::from_secs(3))?;
     for pool in store.enrolled_pools()? {
         let Ok(layout) = store.verified_layout(&pool) else {
             continue;
