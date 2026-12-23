@@ -317,6 +317,7 @@
   const appRunning = $derived(!!appJob && !appJob.done);
 
   const placeIcon = (p: Place) => (p.local ? (p.local.disk ? "usb" : "database") : p.dest.plan?.kind === "sftp" ? "server" : "globe");
+  const waits = (p: Place) => p.running && p.dest.job!.phase === "locked";
   function placeText(p: Place): string {
     if (p.running && p.dest.job!.action === "try") return t("backups-tried-now");
     if (p.running) return p.dest.job!.bytes ? (p.dest.job!.total ? t("backups-progress", { done: bytes(p.dest.job!.bytes), total: bytes(p.dest.job!.total) }) : bytes(p.dest.job!.bytes)) : t("backups-preparing");
@@ -382,6 +383,12 @@
     triedPlace = id;
     triedOpen = true;
   }
+  async function stopWaiting() {
+    if (demoData) return;
+    await api.cloudBackup("cancel").catch((e) => showToast("error", describe(e)));
+    await loadAll();
+  }
+
   async function tryNow(dest: CloudStatus) {
     if (demoData) return openTried(dest.id);
     trying = dest.id ?? "default";
@@ -555,6 +562,10 @@
           {:else}<Badge tone="success">{t("backups-badge-connected")}</Badge>{/if}
         {/snippet}
       </Row>
+      {#if waits(p)}
+        {#snippet stop()}<Button onclick={stopWaiting}>{t("cancel")}</Button>{/snippet}
+        <Row icon="clock" title={t("backups-place-busy")} subtitle={t("backups-place-busy-help")} trailing={stop} />
+      {/if}
       {#if p.authError && !p.running && !p.local}<FixPlace dest={p.dest} onfixed={() => void loadAll()} />{/if}
     {/each}
     {#if versions.state !== "none"}

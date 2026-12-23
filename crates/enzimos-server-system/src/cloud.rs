@@ -46,6 +46,7 @@ const NOT_ALLOWED: &str =
     "The key or folder does not allow this. Check its permissions at the destination.";
 const NO_REPOSITORY: &str = "There is no backup repository at this address.";
 const LOCKED: &str = "Another backup is using this repository. Try again later.";
+const IN_USE: &str = "Another computer is using this backup place. Try again later.";
 const UNREADABLE: &str = "Some files could not be read, so the backup is not complete.";
 const UNAVAILABLE: &str = "A selected location is unavailable or no longer mounted.";
 const NO_DISK: &str = "The backup disk is not connected, or it is shared or read-only. Connect it under Disks. Nothing was saved.";
@@ -101,7 +102,6 @@ struct Request {
     config: String,
     /// Files that came back bad from the last try.
     again: Vec<String>,
-    resume: bool,
     manual: bool,
     account: String,
     uid: String,
@@ -295,6 +295,8 @@ struct Job {
     repository_bytes: Mutex<Option<u64>>,
     phase: Mutex<String>,
     homes: Mutex<Vec<String>>,
+    /// Keeps a local place mounted.
+    held: Mutex<Option<File>>,
     refreshed_token: Mutex<Option<String>>,
     /// Apps that didn't start again after their snapshot.
     stopped: Mutex<Vec<String>>,
@@ -334,7 +336,7 @@ impl Job {
         let result = self.result.lock().unwrap();
         let mut status = json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),"missing":self.missing.load(Relaxed),
             "bytesAdded":*self.added.lock().unwrap(),"repositoryBytes":*self.repository_bytes.lock().unwrap(),"phase":*self.phase.lock().unwrap(),"stopped":*self.stopped.lock().unwrap(),"done":result.is_some(),
-            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"away":matches!(&*result,Some(Err(NO_DISK|NO_POOL|UNREACHABLE|LOCKED|crate::apps::back::NO_DOCKER))),"gaveWay":matches!(&*result,Some(Err(GAVE_WAY))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
+            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"away":matches!(&*result,Some(Err(NO_DISK|NO_POOL|UNREACHABLE|LOCKED|IN_USE|crate::apps::back::NO_DOCKER))),"gaveWay":matches!(&*result,Some(Err(GAVE_WAY))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
         if let Some(tok) = self.refreshed_token.lock().unwrap().as_ref() {
             status["refreshedToken"] = json!(tok);
         }
@@ -408,59 +410,63 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
         let _runtime = runtime.as_ref().map(tokio::runtime::Handle::enter);
         let result = (|| {
             let local = req.plan.kind == "local";
-            let _held = if local {
+            if local {
                 let (folder, pool) = hold_destination(&apps.storage, &req.plan.endpoint)?;
                 let _ = job.storage.set(apps.storage.clone());
                 job.homes.lock().unwrap().extend(pool);
-                Some(folder)
-            } else {
-                None
-            };
-            let mut sources = if matches!(req.action.as_str(), "backup" | "restore" | "try")
-                || local && matches!(req.action.as_str(), "init" | "connect")
-            {
-                inventory(&apps, &vms, &req)?
-            } else {
-                vec![]
-            };
-            if req.plan.all {
-                (req.plan.sources, req.names) = everything::sources(&apps, &req, &sources);
+                *job.held.lock().unwrap() = Some(folder);
             }
-            if req.action == "backup" {
-                req.resting = everything::resting(&apps, &req, &sources);
-            }
-            for s in &mut sources {
-                if req.plan.all && s.live.is_some() {
-                    s.stop = Some(apps.clone());
-                }
-                if ["app:", "custom:", "vm:"]
-                    .iter()
-                    .any(|k| s.id.starts_with(k))
-                    && (req.plan.sources.contains(&s.id) && req.action == "backup"
-                        || req.action == "restore"
-                            && req.destination == "original"
-                            && Path::new(&req.path).starts_with(&s.path))
-                    && let Ok(rel) = s.path.strip_prefix(storage::POOL_ROOT)
-                    && let Some(home) = rel.iter().next().and_then(|v| v.to_str())
+            let (action, plan) = (req.action.clone(), req.plan.clone());
+            // What is here is listed after the wait for the place, as it can
+            // change meanwhile.
+            run(&job, &action, &plan, |dir| {
+                let mut sources = if matches!(req.action.as_str(), "backup" | "restore" | "try")
+                    || local && matches!(req.action.as_str(), "init" | "connect")
                 {
-                    job.homes.lock().unwrap().push(home.into());
+                    inventory(&apps, &vms, &req)?
+                } else {
+                    vec![]
+                };
+                if req.plan.all {
+                    (req.plan.sources, req.names) = everything::sources(&apps, &req, &sources);
                 }
-            }
-            if matches!(req.action.as_str(), "init" | "connect" | "backup")
-                && local
-                && sources.iter().any(|s| {
-                    req.plan.sources.contains(&s.id)
-                        && Path::new(&req.plan.endpoint).starts_with(&s.path)
-                })
-            {
-                return Err(INSIDE);
-            }
-            if req.action == "bring-forget" {
-                return bring::forget(&req, &vms);
-            }
-            run(&job, &req, &sources, &vms)
+                if req.action == "backup" {
+                    req.resting = everything::resting(&apps, &req, &sources);
+                }
+                for s in &mut sources {
+                    if req.plan.all && s.live.is_some() {
+                        s.stop = Some(apps.clone());
+                    }
+                    if ["app:", "custom:", "vm:"]
+                        .iter()
+                        .any(|k| s.id.starts_with(k))
+                        && (req.plan.sources.contains(&s.id) && req.action == "backup"
+                            || req.action == "restore"
+                                && req.destination == "original"
+                                && Path::new(&req.path).starts_with(&s.path))
+                        && let Ok(rel) = s.path.strip_prefix(storage::POOL_ROOT)
+                        && let Some(home) = rel.iter().next().and_then(|v| v.to_str())
+                    {
+                        job.homes.lock().unwrap().push(home.into());
+                    }
+                }
+                if matches!(req.action.as_str(), "init" | "connect" | "backup")
+                    && local
+                    && sources.iter().any(|s| {
+                        req.plan.sources.contains(&s.id)
+                            && Path::new(&req.plan.endpoint).starts_with(&s.path)
+                    })
+                {
+                    return Err(INSIDE);
+                }
+                if req.action == "bring-forget" {
+                    return bring::forget(&req, &vms);
+                }
+                run_in_dir(&job, &req, &sources, &vms, dir)
+            })
         })();
         job.readings.lock().unwrap().clear();
+        *job.held.lock().unwrap() = None;
         *job.result.lock().unwrap() = Some(result);
     });
     Ok(status)
@@ -1533,16 +1539,80 @@ pub fn clean_up_snapshots(apps: &Apps, vms: &Vms) {
     }
 }
 
-fn run(job: &Job, r: &Request, sources: &[Source], vms: &Vms) -> Result<Value> {
+/// How long locks must stay the same to count as left over. Restic replaces
+/// its own every five minutes while it works.
+const LOCK_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 11 * 60 });
+
+/// Work that was cut off when its place went away leaves a lock there, which
+/// would keep out everything that follows. Restic tells them apart by clock and
+/// by the name of the computer, and two can have the same.
+fn past_locks<T>(job: &Job, p: &Plan, dir: &Path, work: impl Fn() -> Result<T>) -> Result<T> {
+    match work() {
+        Err(LOCKED) => {}
+        done => return done,
+    }
+    let locks = || -> Result<Vec<String>> {
+        let mut list = repository(p, dir)?;
+        list.args(["list", "locks", "--no-lock"]);
+        let found = execute(job, list, "browse", None)?;
+        let found = String::from_utf8_lossy(&found);
+        Ok(found.lines().map(str::to_owned).collect())
+    };
+    let before = locks()?;
+    *job.phase.lock().unwrap() = "locked".into();
+    // Nothing else waits meanwhile: pools can go and disks can sleep.
+    let homes = std::mem::take(&mut *job.homes.lock().unwrap());
+    *job.held.lock().unwrap() = None;
+    let end = Instant::now() + LOCK_PATIENCE;
+    while Instant::now() < end {
+        job.check()?;
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    *job.homes.lock().unwrap() = homes;
+    if let Some(state) = job.storage.get() {
+        let (folder, _) = hold_destination(state, &p.endpoint)?;
+        *job.held.lock().unwrap() = Some(folder);
+    }
+    if locks()?.iter().any(|lock| !before.contains(lock)) {
+        return Err(IN_USE);
+    }
+    let mut unlock = repository(p, dir)?;
+    unlock.arg("unlock");
+    execute(job, unlock, "reconnecting", None)?;
+    work()
+}
+
+fn mount_root(folder: &impl std::os::fd::AsFd) -> bool {
+    use rustix::fs::{AtFlags, StatxAttributes, StatxFlags, statx};
+    statx(folder, c"", AtFlags::EMPTY_PATH, StatxFlags::BASIC_STATS)
+        .is_ok_and(|s| s.stx_attributes.contains(StatxAttributes::MOUNT_ROOT))
+}
+
+fn run(
+    job: &Job,
+    action: &str,
+    p: &Plan,
+    work: impl FnOnce(&Path) -> Result<Value>,
+) -> Result<Value> {
     let tmp = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .prefix(TEMPORARY)
         .tempdir_in("/run")
         .map_err(|_| FAILED)?;
     let dir = tmp.path();
-    let res = run_in_dir(job, r, sources, vms, dir);
-    if matches!(r.plan.kind.as_str(), "gdrive" | "onedrive" | "dropbox")
-        && let Some(updated) = read_refreshed_rclone_token(dir, &r.plan.secret)
+    let res = match action {
+        // Before anything is prepared or stopped for it. The rest answers at
+        // once, as somebody looks at it.
+        "backup" | "check" | "contents" | "bring" | "try" => past_locks(job, p, dir, || {
+            let mut ask = repository(p, dir)?;
+            ask.args(["cat", "config"]);
+            execute(job, ask, "starting", None)
+        }),
+        _ => Ok(Vec::new()),
+    };
+    let res = res.and_then(|_| work(dir));
+    if matches!(p.kind.as_str(), "gdrive" | "onedrive" | "dropbox")
+        && let Some(updated) = read_refreshed_rclone_token(dir, &p.secret)
     {
         *job.refreshed_token.lock().unwrap() = Some(updated);
     }
@@ -1604,16 +1674,17 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
         "init" | "connect" | "check" | "update-credentials" => {
             match r.action.as_str() {
                 "connect" | "update-credentials" => cmd.args(["cat", "config"]),
-                "check" => cmd.args(["check", "--read-data"]),
+                "check" => &mut cmd,
                 _ => cmd.arg("init"),
             };
-            if r.action == "check" {
-                // A place that doesn't answer says nothing about the backup.
-                let mut ask = repository(p, dir)?;
-                ask.args(["cat", "config"]);
-                execute(job, ask, "check", None)?;
-            }
-            let done = execute(job, cmd, &r.action, None);
+            let done = match r.action.as_str() {
+                "check" => past_locks(job, p, dir, || {
+                    let mut check = repository(p, dir)?;
+                    check.args(["check", "--read-data"]);
+                    execute(job, check, "check", None)
+                }),
+                _ => execute(job, cmd, &r.action, None),
+            };
             if done == Err(DAMAGED) {
                 still_there(job, p, dir, "check")?;
             }
@@ -1622,18 +1693,6 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
         "backup" => {
             if p.sources.is_empty() {
                 return Err(INVALID);
-            }
-            if r.resume {
-                // Remove only locks restic identifies as stale after a crash.
-                let mut unlock = repository(p, dir)?;
-                unlock.arg("unlock");
-                execute(job, unlock, "reconnecting", None)?;
-            }
-            if sources.iter().any(|s| s.stop.is_some()) {
-                // No app stops for a place that doesn't answer.
-                let mut ask = repository(p, dir)?;
-                ask.args(["cat", "config"]);
-                execute(job, ask, "starting", None)?;
             }
             crate::vms::jobs::remove_snapshots(vms, names::OFFSITE_SNAPSHOT);
             // Pin selected roots while restic walks them. A disappeared
@@ -1660,9 +1719,13 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                     {
                         job.readings.lock().unwrap().push(reading);
                     }
-                    let Some((source, fd)) =
-                        found.and_then(|s| Some((s, safe_fs::open_dir(&s.path).ok()?)))
-                    else {
+                    let open = |s: &Source| {
+                        let fd = safe_fs::open_dir(&s.path).ok()?;
+                        // One that is closed leaves an empty folder there.
+                        let shared = s.smart.is_some() && s.home.is_none();
+                        (!shared || mount_root(&fd)).then_some(fd)
+                    };
+                    let Some((source, fd)) = found.and_then(|s| Some((s, open(s)?))) else {
                         match r.resting.contains(id) {
                             true => locked.push(id),
                             false => missed.push(id),
@@ -1785,13 +1848,15 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                 // Something that went away while it was copied is still in here,
                 // but it must not count as saved.
                 let id = job.snapshot.lock().unwrap().clone().ok_or(FAILED)?;
-                let mut tag = repository(p, dir)?;
                 let tags = match p.all {
                     true => everything::tags(&saved),
                     false => TAG.into(),
                 };
-                tag.args(["tag", "--set", &tags, &id]);
-                execute(job, tag, "retention", None)?;
+                past_locks(job, p, dir, || {
+                    let mut tag = repository(p, dir)?;
+                    tag.args(["tag", "--set", &tags, &id]);
+                    execute(job, tag, "retention", None)
+                })?;
             }
             if changed {
                 return Ok(result);
@@ -1816,7 +1881,7 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                 Ok(())
             };
             // The new copy is whole already. Damage in old ones stops this too.
-            let cleaned = clean();
+            let cleaned = past_locks(job, p, dir, clean);
             job.check()?;
             result["uncleaned"] = json!(cleaned.is_err());
             probe_size(job, p, dir);
@@ -1890,6 +1955,11 @@ mod tests {
     }
 
     use super::*;
+
+    fn go(job: &Job, r: &Request, sources: &[Source], vms: &Vms) -> Result<Value> {
+        let work = |dir: &Path| run_in_dir(job, r, sources, vms, dir);
+        run(job, &r.action, &r.plan, work)
+    }
 
     fn example() -> Plan {
         Plan {
@@ -2146,7 +2216,7 @@ mod tests {
         };
         let call = |action: &str, r: &mut Request| {
             r.action = action.into();
-            run(&Job::default(), r, &sources, &vms)
+            go(&Job::default(), r, &sources, &vms)
         };
         req.plan.sources.push("share:Photos".into());
         call("init", &mut req).unwrap();
@@ -2165,7 +2235,7 @@ mod tests {
         req.action = "backup".into();
         let job = Job::default();
         std::thread::scope(|s| {
-            let worker = s.spawn(|| run(&job, &req, &sources, &vms));
+            let worker = s.spawn(|| go(&job, &req, &sources, &vms));
             std::thread::sleep(Duration::from_secs(4));
             assert_eq!(*job.phase.lock().unwrap(), "backup");
             job.cancel.store(true, Relaxed);
@@ -2179,14 +2249,42 @@ mod tests {
         assert!(child.try_wait().unwrap().is_none());
         child.kill().unwrap();
         child.wait().unwrap();
-        req.resume = true;
         req.plan.limit = 0;
         assert_eq!(before, call("snapshots", &mut req).unwrap());
         call("backup", &mut req).unwrap();
-        let after = call("snapshots", &mut req).unwrap();
+        let mut after = call("snapshots", &mut req).unwrap();
         assert_eq!(after.as_array().unwrap().len(), 1);
         assert_ne!(before, after);
         eprintln!("RETRY_AND_RETENTION_OK");
+        let locks = Path::new(&req.plan.endpoint).join("locks");
+        if locks.is_dir() {
+            // So does a check, and that one keeps out everything else. A lock that
+            // changes meanwhile belongs to somebody who is at work.
+            let left = || std::fs::read_dir(&locks).unwrap().count();
+            req.plan.limit = 128;
+            let mut cmd = repository(&req.plan, temp.path()).unwrap();
+            let mut child = cmd.args(["check", "--read-data"]).spawn().unwrap();
+            std::thread::sleep(Duration::from_secs(4));
+            assert!(child.try_wait().unwrap().is_none());
+            child.kill().unwrap();
+            child.wait().unwrap();
+            req.plan.limit = 0;
+            assert_eq!(call("snapshots", &mut req), Err(LOCKED));
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(LOCK_PATIENCE / 2);
+                    std::fs::write(locks.join("0".repeat(64)), b"").unwrap();
+                });
+                assert_eq!(call("backup", &mut req), Err(IN_USE));
+            });
+            std::fs::remove_file(locks.join("0".repeat(64))).unwrap();
+            assert_eq!(left(), 1);
+            call("backup", &mut req).unwrap();
+            assert_eq!(left(), 0);
+            after = call("snapshots", &mut req).unwrap();
+            assert_eq!(after.as_array().unwrap().len(), 1);
+            eprintln!("LEFT_LOCK_OK");
+        }
         call("check", &mut req).unwrap();
         req.snapshot = after[0]["id"].as_str().unwrap().into();
         req.path = "/".into();
@@ -2222,7 +2320,6 @@ mod tests {
 
         // With keep-last one, replacing Docs must not retire Photos.
         req.plan.sources.retain(|id| id != "share:Photos");
-        req.resume = false;
         std::fs::remove_file(&image).unwrap();
         call("backup", &mut req).unwrap();
         let retained = call("snapshots", &mut req).unwrap();
@@ -2255,7 +2352,7 @@ mod tests {
         req.plan.sources.push("share:Photos".into());
         req.action = "backup".into();
         for _ in 0..2 {
-            let result = run(&Job::default(), &req, &sources[1..], &vms).unwrap();
+            let result = go(&Job::default(), &req, &sources[1..], &vms).unwrap();
             assert_eq!(result["missed"], json!(["share:Photos"]));
         }
         let kept = call("snapshots", &mut req).unwrap();
@@ -2268,7 +2365,7 @@ mod tests {
         );
         req.plan.sources = vec!["share:Photos".into()];
         req.action = "backup".into();
-        assert_eq!(run(&Job::default(), &req, &[], &vms), Err(NOTHING));
+        assert_eq!(go(&Job::default(), &req, &[], &vms), Err(NOTHING));
         eprintln!("MISSING_SOURCE_OK");
 
         // Backups started by hand never push out a night.
@@ -2292,7 +2389,7 @@ mod tests {
         req.plan.sources = vec!["share:Docs".into(), "share:Photos".into()];
         for have in [&sources[..], &sources[1..], &sources[1..]] {
             req.action = "backup".into();
-            run(&Job::default(), &req, have, &vms).unwrap();
+            go(&Job::default(), &req, have, &vms).unwrap();
         }
         let copies = call("snapshots", &mut req).unwrap();
         assert_eq!(copies.as_array().unwrap().len(), count + 1 + 2);
@@ -2325,7 +2422,7 @@ mod tests {
         std::os::unix::fs::symlink("/etc", path.join("out")).unwrap();
         call("backup", &mut req).unwrap();
         req.action = "backup".into();
-        run(&Job::default(), &req, &sources[..1], &vms).unwrap();
+        go(&Job::default(), &req, &sources[..1], &vms).unwrap();
         req.snapshot.clear();
         let held = call("contents", &mut req).unwrap();
         let mut items = held["items"].as_array().unwrap().iter();

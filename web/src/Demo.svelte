@@ -240,10 +240,10 @@
   };
   if (initial === "user-dialog" || initial === "users-many") page = "users";
   if (initial === "nfs-share" || initial === "tm-share" || initial === "shares-many") page = "shares";
-  if (initial === "backups" || initial === "backups-bad" || initial === "backups-none" || initial === "backups-restore" || initial === "backups-fix") page = "snapshots";
+  if (initial === "backups" || initial === "backups-bad" || initial === "backups-none" || initial === "backups-restore" || initial === "backups-fix" || initial === "backups-busy") page = "snapshots";
   const backupsDemo = $derived(
     page === "snapshots"
-      ? makeBackupsDemo(({ "backups-bad": "bad", "backups-none": "none", "backups-restore": "restore", "backups-fix": "fix" } as const)[initial] ?? "ok")
+      ? makeBackupsDemo(({ "backups-bad": "bad", "backups-none": "none", "backups-restore": "restore", "backups-fix": "fix", "backups-busy": "busy" } as const)[initial] ?? "ok")
       : undefined,
   );
   const demoAccounts =

@@ -503,7 +503,7 @@ impl Service {
         let left = args["left"].as_array().cloned().unwrap_or_default();
         let again = r.tried.as_ref().and_then(|t| t["again"].as_array());
         let again = again.cloned().unwrap_or_default();
-        state.system.call(cloud_call(json!({"action":r.job["action"],"id":r.job["id"],"plan":plan,"known":r.names.keys().collect::<Vec<_>>(),"config":config,"again":again,"resume":args["resume"].as_bool().unwrap_or(false),
+        state.system.call(cloud_call(json!({"action":r.job["action"],"id":r.job["id"],"plan":plan,"known":r.names.keys().collect::<Vec<_>>(),"config":config,"again":again,
             // Without a schedule there are no nights to protect.
             "manual":r.manual && plan.policy.hour.is_some(),
             "folder":args["folder"].as_bool().unwrap_or(false),

@@ -4,7 +4,7 @@ import type { CloudHistoryEntry } from "./lib/backups/model";
 const DAY = 86400;
 
 /** Realistic home server backup fixture with a USB disk that is fine or missing, or a storage service that refuses its key. */
-export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fix" = "ok"): BackupsDemoData {
+export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fix" | "busy" = "ok"): BackupsDemoData {
   const today = new Date();
   today.setHours(10, 0, 0, 0);
   const nowSec = Math.floor(today.getTime() / 1000);
@@ -187,7 +187,7 @@ export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fi
         phase: "error",
         error: "Key expired (401): application key rejected by Backblaze B2",
       },
-    } : disk,
+    } : variant === "busy" ? { ...disk, job: { id: "cloud-job-busy", action: "backup", done: false, bytes: 0, total: 0, phase: "locked" } } : disk,
     cloudSnapshots,
     cloudSources: [
       { id: "share:photos", path: "/srv/pools/tank/photos", writable: true, bytes: 384_000_000_000 },

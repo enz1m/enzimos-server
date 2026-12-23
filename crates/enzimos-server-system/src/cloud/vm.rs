@@ -175,6 +175,10 @@ impl Drop for Disks {
 impl Drop for Frozen {
     fn drop(&mut self) {
         self.shown.clear();
+        // On other pools the stage is the snapshot itself.
+        if self.paths.kind == PoolKind::Zfs {
+            let _ = std::fs::remove_dir_all(&self.stage);
+        }
         forget(&self.paths, &self.snapshot);
     }
 }

@@ -35,7 +35,10 @@ fn run_all(commands: &[Vec<String>]) -> Result<()> {
 
 /// Whether trying again soon can go on with what is there already.
 fn passes(e: &str) -> bool {
-    matches!(e, NO_DISK | NO_POOL | UNREACHABLE | LOCKED | "Cancelled")
+    matches!(
+        e,
+        NO_DISK | NO_POOL | UNREACHABLE | LOCKED | IN_USE | "Cancelled"
+    )
 }
 
 /// Writes one file of the copy into `out`, leaving out what is only zeros.
