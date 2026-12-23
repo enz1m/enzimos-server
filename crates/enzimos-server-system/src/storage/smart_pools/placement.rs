@@ -95,7 +95,9 @@ pub fn place(p: SmartPreset, disks: &[Space], bytes: u64) -> Result<Vec<Leg>> {
             break;
         }
     }
-    let (count, needed) = chosen.ok_or_else(|| invalid("insufficient independent extents"))?;
+    let (count, needed) = chosen.ok_or_else(|| {
+        invalid("Not enough free space on separate disks for this size. Choose a smaller size, or more or larger disks.")
+    })?;
     legs.truncate(count);
     for l in &mut legs {
         l.extents = needed;
