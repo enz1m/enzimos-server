@@ -1,6 +1,7 @@
 //! Optional system-service providers. Configuration comes only from the
 //! service's argument vector. Pool requests cannot select an intent mount.
 pub const WRITERS_ACTIVE_REFUSAL: &str = "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.";
+const GROWS_WHILE_EDITING: &str = "Folders of this pool are open for editing. Add the disk as a spare now, or grow the folders when nobody is editing.";
 use super::{
     IntentMount, MemberState, RecordDisk, Result, Store, invalid, provision::Create, require,
 };
@@ -476,8 +477,12 @@ impl Operation {
             // A repair goes on beside homes that a lost disk has fenced.
             let idle = !degraded && homes_idle(id, &layout);
             require(
-                layout.writers_active.is_none() || degraded || self.beside_writers() || idle,
-                "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.",
+                layout.writers_active.is_none() || degraded || self.beside_writers(params) || idle,
+                if self.kind == "smart-pool-disk-add" {
+                    GROWS_WHILE_EDITING
+                } else {
+                    WRITERS_ACTIVE_REFUSAL
+                },
             )?;
             if self.kind == "smart-pool-destroy" {
                 s.check_erasable(&revision, &layout)?;
@@ -521,7 +526,7 @@ impl Operation {
                     "pool not verified writable",
                 )?;
             }
-            if idle && !self.beside_writers() {
+            if idle && !self.beside_writers(params) {
                 // They are closed before the change starts.
                 layout.writers_active = None;
                 layout.active_writer_homes.clear();
@@ -1980,7 +1985,11 @@ impl Operation {
     }
 
     /// Changes that work while folders of the pool are open for editing.
-    fn beside_writers(&self) -> bool {
+    fn beside_writers(&self, params: &Value) -> bool {
+        if self.kind == "smart-pool-disk-add" {
+            // Growing folders with the disk keeps Store until all of it is read.
+            return params["autoGrow"] != true || params["keepAsSpare"] == true;
+        }
         matches!(
             self.kind,
             "smart-folder-share"
@@ -2015,7 +2024,7 @@ impl Operation {
     /// before that, so that everything can go on as it was.
     fn close_homes(&self, s: &mut Store, id: &str, reviewed: &Value) -> Result<bool> {
         if reviewed["layout"].is_null()
-            || self.beside_writers()
+            || self.beside_writers(&reviewed["params"])
             || matches!(
                 self.kind,
                 "smart-pool-adjudicate" | "smart-pool-job-control"

@@ -96,7 +96,7 @@
     preset = $state<SmartPreset | null>(null),
     risk = $state(false),
     agree = $state(false);
-  let addChoice = $state<"autogrow" | "spare" | "attach">("autogrow");
+  let addChoice = $state<"autogrow" | "spare" | "attach">("spare");
   const poolDegradedOrRecovering = $derived(
     Boolean(
       (i && i.health !== "ok") ||
@@ -138,8 +138,6 @@
     if (kind === "add") {
       if (poolDegradedOrRecovering) {
         addChoice = "spare";
-      } else if (hasAutoParity) {
-        addChoice = "autogrow";
       } else if (attachableFolder) {
         addChoice = "attach";
       } else {
@@ -446,6 +444,8 @@
       if (msg.includes("App or VM storage is currently writable")) {
         writersBlocked = true;
         error = t("smart-writers-active-error");
+      } else if (msg.includes("Add the disk as a spare now")) {
+        error = t("smart-add-while-editing");
       } else {
         error = msg;
       }
@@ -631,7 +631,7 @@
               {#if hasAutoParity}
                 <label class="choice">
                   <input type="radio" name="addChoice" value="autogrow" bind:group={addChoice} />
-                  <span><strong>Grow Protected folders automatically</strong> · Builds a new protected group in the background while folders stay writable.</span>
+                  <span><strong>Grow Protected folders automatically</strong> · {t("smart-add-protected")}</span>
                 </label>
               {:else if attachableFolder}
                 <label class="choice">
