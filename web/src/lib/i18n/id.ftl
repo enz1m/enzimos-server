@@ -1392,6 +1392,7 @@ plan-special-risk = Kehilangan vdev khusus ini akan kehilangan seluruh kumpulan.
 plan-no-redundancy = Kumpulan tidak menyimpan salinan: kehilangan salah satu disknya berarti kehilangan segalanya.
 plan-expands = File yang ditulis sebelum perluasan mempertahankan tata letak paritas lama hingga ditulis ulang.
 plan-destroys = Segala sesuatu di kumpulan itu dihapus.
+plan-unreadable = Pool tidak terbuka, jadi folder dan snapshot-nya tidak bisa ditampilkan di sini.
 plan-removes-shares = Folder bersama yang dihapus: { $shares }
 plan-removes-apps = Aplikasi dihapus (datanya di kumpulan ini dihapus): { $apps }
 plan-removes-backups = Cadangan perangkat yang disimpan di sini dihapus: { $dataset }

@@ -1392,6 +1392,7 @@ plan-special-risk = 失去这个特殊的 vdev 就会失去整个池。它是一
 plan-no-redundancy = 该池不保留任何副本：丢失任何磁盘都会丢失所有内容。
 plan-expands = 扩展之前写入的文件将保留其旧的奇偶校验布局，直到被重写。
 plan-destroys = 池中的所有内容都将被删除。
+plan-unreadable = 此池未打开，因此无法在这里列出其文件夹和快照。
 plan-removes-shares = 已删除的共享：{ $shares }
 plan-removes-apps = 已删除的应用程序（此池中的数据已删除）：{ $apps }
 plan-removes-backups = 此处保存的设备备份将被删除：{ $dataset }

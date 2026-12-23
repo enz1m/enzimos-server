@@ -784,14 +784,27 @@ pub fn member_devices(pool: &ManagedPool) -> Vec<String> {
         .collect()
 }
 
-/// The whole disk a member path is on, as a kernel name (`sdb`).
+/// The whole disk a member path is on, as a kernel name (`sdb`), also for an
+/// unlocked encrypted member (`/dev/mapper/…`).
 pub fn kernel_disk(path: &str) -> Option<String> {
     let real = std::fs::canonicalize(path).ok()?;
-    let name = real.file_name()?.to_string_lossy().into_owned();
-    let parent = try_run("lsblk", &["-ndo", "PKNAME", real.to_str()?])
+    let mut name = real.file_name()?.to_string_lossy().into_owned();
+    while let Some(below) = only_entry(&format!("/sys/class/block/{name}/slaves")) {
+        name = below;
+    }
+    let parent = try_run("lsblk", &["-ndo", "PKNAME", &format!("/dev/{name}")])
         .map(|p| p.trim().to_owned())
         .filter(|p| !p.is_empty());
     Some(parent.unwrap_or(name))
+}
+
+fn only_entry(dir: &str) -> Option<String> {
+    let mut entries = std::fs::read_dir(dir).ok()?.flatten();
+    let only = entries.next()?;
+    entries
+        .next()
+        .is_none()
+        .then(|| only.file_name().to_string_lossy().into_owned())
 }
 
 /// A pool's identity (ZFS GUID, btrfs UUID) and the disks it is on now,
@@ -809,11 +822,20 @@ pub fn live_pool(
             let (vdevs, _) = vdevs(&pool.name);
             (guid, vdevs.into_iter().flat_map(|v| v.disks).collect())
         }
+        // Locked, as with a missing disk, its file system can't be found.
+        PoolKind::Btrfs if pool.encrypted => {
+            let own = pool.luks_members.iter().filter(|m| {
+                try_run("cryptsetup", &["luksUUID", &m.by_id])
+                    .is_some_and(|uuid| uuid.trim() == m.luks_uuid)
+            });
+            (pool.uuid.clone(), own.map(|m| m.by_id.clone()).collect())
+        }
         PoolKind::Btrfs => {
             let shown = try_run("btrfs", &["filesystem", "show", &pool.uuid])
                 .ok_or_else(|| gone("not found"))?;
             let paths = shown
                 .lines()
+                .filter(|l| !l.contains("MISSING"))
                 .filter_map(|l| l.split(" path ").nth(1))
                 .map(|p| p.trim().to_owned())
                 .collect();
@@ -1039,6 +1061,7 @@ impl Provider for PoolDestroy {
                 ),
             ));
         }
+        super::mirror::check_no_vms(&pool)?;
         let (identity, disks) = live_pool(&self.state, &pool)?;
         let replicas = if pool.kind == PoolKind::Zfs {
             crate::replication::deletion_review(name)?
@@ -1051,6 +1074,8 @@ impl Provider for PoolDestroy {
             "identity": identity,
             "kind": pool.kind,
             "destroys": true,
+            "unreadable": pool.kind == PoolKind::Btrfs
+                && !super::mounted_at(&format!("{POOL_ROOT}/{name}")),
             "dependents": {
                 "replicas":replicas,
                 "shares": deps.shares,
@@ -1154,6 +1179,7 @@ fn destroy_claimed(
         &identity,
         &live,
     )?;
+    super::mirror::check_no_vms(&pool)?;
     // Stop first and keep everything recorded: if the pool can't be
     // destroyed, the shares and apps come back as they were.
     progress("pool-stop-apps");
@@ -1174,6 +1200,10 @@ fn destroy_claimed(
             Ok(())
         });
         let _ = super::shares::apply(state);
+        // Without the pool's files apps would start empty.
+        if pool.kind == PoolKind::Btrfs && !super::mounted_at(&format!("{POOL_ROOT}/{name}")) {
+            return why;
+        }
         if deps.docker {
             let _ = try_run("systemctl", &["start", "docker.service"]);
         }
@@ -1186,33 +1216,13 @@ fn destroy_claimed(
     if deps.docker {
         let _ = try_run("systemctl", &["stop", "docker.service", "docker.socket"]);
     }
-    if deps.backups.is_some() {
-        // The device backups' bind mount (btrfs) goes before the pool.
-        let _ = try_run("systemctl", &["disable", "--now", "srv-backups.mount"]);
-        let _ = std::fs::remove_file("/etc/systemd/system/srv-backups.mount");
-        let _ = try_run("systemctl", &["daemon-reload"]);
-    }
     progress("pool-destroy");
     let path = format!("{POOL_ROOT}/{name}");
     match pool.kind {
         PoolKind::Zfs => {
             run("destroy-failed", "zpool", &["destroy", "-f", &name]).map_err(undo)?;
         }
-        PoolKind::Btrfs => {
-            let unit = run(
-                "command-failed",
-                "systemd-escape",
-                &["--path", "--suffix=mount", &path],
-            )?
-            .trim()
-            .to_owned();
-            let _ = try_run("systemctl", &["disable", "--now", &unit]);
-            let _ = std::fs::remove_file(format!("/etc/systemd/system/{unit}"));
-            let _ = try_run("systemctl", &["daemon-reload"]);
-            if try_run("findmnt", &["-n", &path]).is_some() {
-                run("destroy-failed", "umount", &[&path]).map_err(undo)?;
-            }
-        }
+        PoolKind::Btrfs => super::mirror::close_to_delete(&pool).map_err(undo)?,
         PoolKind::Array => {}
     }
     // The pool is gone: its apps, backups setting and Docker's storage go
@@ -1243,6 +1253,10 @@ fn destroy_claimed(
         s.stopped.remove(&name);
         Ok(())
     })?;
+    let _ = state.update_runtime(|r| {
+        r.locked_pools.remove(&name);
+        Ok(())
+    });
     super::pools::limit_waits(&name, &[])?;
     // The disks keep their old data until the owner erases them.
     Ok(json!({ "destroyed": name, "disks": disks.len() }))

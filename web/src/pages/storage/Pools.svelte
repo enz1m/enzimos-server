@@ -713,15 +713,16 @@
 
   function changes(pool: Pool): { mode: ChangeMode; icon: string; advanced?: boolean }[] {
     if (pool.kind === "array") return [];
-    if (pool.lockReason && !isPoolClosed(pool)) return [];
-    if (isPoolClosed(pool)) return [{ mode: "delete", icon: "trash-2", advanced: true }];
+    const locked = isLocked(pool) && pool.kind === "btrfs";
+    if (pool.lockReason && !isPoolClosed(pool) && !locked) return [];
+    if (isPoolClosed(pool) || locked) return [{ mode: "delete", icon: "trash-2", advanced: true }];
     const zfs = pool.kind === "zfs";
     const data = pool.vdevs.filter((v) => v.role === "data");
     const oneVdev = data.length === 1;
     const attachable = zfs && oneVdev && (data[0].kind.startsWith("raidz") || data[0].kind === "disk" || data[0].kind === "mirror");
     return [
       ...(zfs ? [{ mode: "cache" as const, icon: "zap" }] : []),
-      { mode: "space" as const, icon: "plus" },
+      ...(zfs || !pool.encrypted ? [{ mode: "space" as const, icon: "plus" }] : []),
       ...(attachable ? [{ mode: "attach" as const, icon: "hard-drive-upload" }] : []),
       ...(zfs && pool.layout !== "single" ? [{ mode: "upgrade" as const, icon: "arrow-right-left" }] : []),
       ...(zfs ? [{ mode: "special" as const, icon: "layers", advanced: true }] : []),
@@ -1299,6 +1300,9 @@
               <Button variant="ghost" size="md" onclick={() => { resealPool = pool; resealOpen = true; }}>{t("pool-reseal-tpm")}</Button>
             {/if}
             <Button variant="primary" size="md" icon="lock-open" onclick={() => { unlockPool = pool; unlockOpen = true; }}>{t("pool-unlock")}</Button>
+            {#if poolChanges.length}
+              <Button variant="ghost" size="md" icon="sliders-horizontal" onclick={() => choose(pool)}>Manage</Button>
+            {/if}
           {:else}
             {#if classicScrubCheck && pool.health === "online"}
               <Button
@@ -1311,7 +1315,7 @@
               </Button>
             {/if}
             {#if poolChanges.length}
-              {#if !closed}
+              {#if poolChanges.some((c) => c.mode !== "delete")}
                 <Button variant="primary" size="md" icon="plus" onclick={() => startAddDisk(pool)}>Add disk</Button>
               {/if}
               <Button variant="ghost" size="md" icon="sliders-horizontal" onclick={() => choose(pool)}>Manage</Button>

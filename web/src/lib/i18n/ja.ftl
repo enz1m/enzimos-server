@@ -1392,6 +1392,7 @@ plan-special-risk = この特別な vdev を失うと、プール全体が失わ
 plan-no-redundancy = プールにはコピーが保持されません。ディスクのいずれかを失うと、すべてが失われます。
 plan-expands = 拡張前に書き込まれたファイルは、再書き込みされるまで古いパリティ レイアウトを保持します。
 plan-destroys = プール内のすべてが削除されます。
+plan-unreadable = プールが開いていないため、フォルダとスナップショットをここに表示できません。
 plan-removes-shares = 削除された共有: { $shares }
 plan-removes-apps = 削除されたアプリ (このプール内のデータは削除されます): { $apps }
 plan-removes-backups = ここに保存されているデバイスのバックアップは削除されます: { $dataset }

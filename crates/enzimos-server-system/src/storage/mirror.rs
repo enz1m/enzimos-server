@@ -1164,11 +1164,16 @@ fn close(state: &StateFiles, pool: &ManagedPool, reason: &str, boot: bool) -> Re
 }
 
 fn unmount(place: &str) {
-    if let Some(unit) = try_run("systemd-escape", &["--path", "--suffix=mount", place])
-        && let Err(e) = run("command-failed", "systemctl", &["stop", unit.trim()])
-    {
+    if let Err(e) = mount_unit("stop", place) {
         tracing::warn!(%e, "unmounting");
     }
+}
+
+/// Also stops what was mounted without a unit file.
+fn mount_unit(action: &str, place: &str) -> Result<(), Refusal> {
+    let args = ["--path", "--suffix=mount", place];
+    let unit = run("command-failed", "systemd-escape", &args)?;
+    run("command-failed", "systemctl", &[action, unit.trim()]).map(drop)
 }
 
 /// Where a file system is mounted, for the whole system.
@@ -1249,20 +1254,7 @@ fn stop_users(state: &StateFiles, pool: &str, places: &[String]) -> Result<(), R
     } else {
         containers(places)
     };
-    let vms: Vec<String> = crate::vms::virsh("internal", &["list", "--name"])
-        .unwrap_or_default()
-        .lines()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .filter(|name| {
-            crate::vms::virsh("internal", &["dumpxml", name]).is_ok_and(|xml| {
-                places
-                    .iter()
-                    .any(|p| xml.contains(&format!("'{p}/")) || xml.contains(&format!("'{p}'")))
-            })
-        })
-        .map(str::to_owned)
-        .collect();
+    let vms = running_vms(places);
     if !docker && containers.is_empty() && vms.is_empty() {
         return Ok(());
     }
@@ -1333,22 +1325,124 @@ fn holders(uuid: &str, places: &[String]) -> Vec<String> {
     names.into_iter().take(5).collect()
 }
 
-/// Starts the mounts that show a folder of this pool somewhere else.
-fn start_binds(pool: &str) {
+/// Running VMs that use one of these places.
+fn running_vms(places: &[String]) -> Vec<String> {
+    crate::vms::virsh("internal", &["list", "--name"])
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .filter(|name| {
+            crate::vms::virsh("internal", &["dumpxml", name]).is_ok_and(|xml| {
+                places
+                    .iter()
+                    .any(|p| xml.contains(&format!("'{p}/")) || xml.contains(&format!("'{p}'")))
+            })
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The units that show a folder of this pool somewhere else.
+fn binds(pool: &str) -> Vec<String> {
     let needs = format!("RequiresMountsFor={POOL_ROOT}/{pool}/");
-    for entry in std::fs::read_dir("/etc/systemd/system")
+    std::fs::read_dir("/etc/systemd/system")
         .into_iter()
         .flatten()
         .flatten()
-    {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".mount")
-            && std::fs::read_to_string(entry.path()).is_ok_and(|unit| unit.contains(&needs))
-            && let Err(e) = run("command-failed", "systemctl", &["start", &name])
-        {
+        .filter(|entry| {
+            entry.file_name().to_string_lossy().ends_with(".mount")
+                && std::fs::read_to_string(entry.path()).is_ok_and(|unit| unit.contains(&needs))
+        })
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+fn start_binds(pool: &str) {
+    for name in binds(pool) {
+        if let Err(e) = run("command-failed", "systemctl", &["start", &name]) {
             tracing::warn!(%e, "a folder of the pool");
         }
     }
+}
+
+/// Refuses while a running VM uses the pool: deleting doesn't stop VMs.
+pub fn check_no_vms(pool: &ManagedPool) -> Result<(), Refusal> {
+    let mut places = mount_points(&pool.uuid);
+    places.push(format!("{POOL_ROOT}/{}", pool.name));
+    let vms = running_vms(&places);
+    if vms.is_empty() {
+        return Ok(());
+    }
+    Err(Refusal(
+        "pool-in-use",
+        format!(
+            "{} is used by the VM {}. Shut it down first",
+            pool.name,
+            vms.join(", ")
+        ),
+    ))
+}
+
+/// Unmounts a pool everywhere and locks it, to delete it. When something
+/// still uses it, it is open again afterwards.
+pub fn close_to_delete(pool: &ManagedPool) -> Result<(), Refusal> {
+    let path = format!("{POOL_ROOT}/{}", pool.name);
+    let closed = unmount_all(pool, &path).and_then(|()| {
+        pool.luks_members
+            .iter()
+            .filter(|m| Path::new(&format!("/dev/mapper/{}", m.mapper)).exists())
+            .try_for_each(|m| run("destroy-failed", "cryptsetup", &["close", &m.mapper]).map(drop))
+    });
+    if let Err(e) = closed {
+        if !super::mounted_at(&path) {
+            let unlocked: Vec<String> = pool
+                .luks_members
+                .iter()
+                .map(|m| format!("/dev/mapper/{}", m.mapper))
+                .filter(|p| Path::new(p).exists())
+                .collect();
+            let opened = if pool.encrypted {
+                mount_directly(pool, OPTIONS, &unlocked)
+            } else {
+                mount_unit("start", &path)
+            };
+            if let Err(e) = opened {
+                tracing::error!(pool = pool.name, %e, "not deleted, and not open any more");
+            }
+        }
+        start_binds(&pool.name);
+        return Err(e);
+    }
+    for unit in binds(&pool.name) {
+        let _ = try_run("systemctl", &["disable", &unit]);
+        let _ = std::fs::remove_file(format!("/etc/systemd/system/{unit}"));
+    }
+    super::pools::remove_unit(&pool.name)
+}
+
+fn unmount_all(pool: &ManagedPool, path: &str) -> Result<(), Refusal> {
+    let (mut own, elsewhere): (Vec<_>, Vec<_>) = mount_points(&pool.uuid)
+        .into_iter()
+        .partition(|p| below(p, path));
+    elsewhere.iter().for_each(|p| unmount(p));
+    // The pool itself stays mounted while another place is busy.
+    if !mount_points(&pool.uuid).iter().any(|p| !below(p, path)) {
+        // The longest first: mounts below others go before them.
+        own.sort_by_key(|p| std::cmp::Reverse(p.len()));
+        own.iter().for_each(|p| unmount(p));
+    }
+    for _ in 0..20 {
+        if mounted_devices(&pool.uuid).is_empty() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let users = holders(&pool.uuid, &mount_points(&pool.uuid));
+    Err(Refusal(
+        "pool-in-use",
+        format!("{} is still in use by {}", pool.name, users.join(", ")),
+    ))
 }
 
 #[cfg(test)]

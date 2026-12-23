@@ -226,6 +226,7 @@
   {/if}
   {#if plan.destroys === true}
     <p class="note danger"><Icon name="triangle-alert" size={16} /><span>{t("plan-destroys")}</span></p>
+    {#if plan.unreadable === true}<p class="hint">{t("plan-unreadable")}</p>{/if}
     {#if dependents}
       <ul class="allowed">
         {#if dependents.shares.length}<li>{t("plan-removes-shares", { shares: dependents.shares.join(", ") })}</li>{/if}

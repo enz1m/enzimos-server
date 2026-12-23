@@ -1475,6 +1475,7 @@ plan-special-risk = Losing this special vdev loses the whole pool. It is a mirro
 plan-no-redundancy = The pool keeps no copies: losing any of its disks loses everything.
 plan-expands = Files written before the expansion keep their old parity layout until they are rewritten.
 plan-destroys = Everything in the pool is deleted.
+plan-unreadable = The pool isn't open, so its folders and snapshots can't be listed here.
 plan-removes-shares = Shares removed: { $shares }
 plan-removes-apps = Apps removed (their data in this pool is deleted): { $apps }
 plan-removes-backups = Device backups kept here are deleted: { $dataset }
