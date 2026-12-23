@@ -3720,10 +3720,13 @@ impl Operation {
                     layout = *next_l;
                 }
                 let journal_mib = s.admission_ledger()?.default_journal_mib;
-                let min_side_bytes = fm
-                    .exported_sectors
-                    .saturating_mul(512)
-                    .saturating_add((u64::from(journal_mib) << 20).saturating_add(32 << 20));
+                let min_side_bytes = super::ssd_tier::replacement_side_bytes(
+                    id,
+                    &fm,
+                    &side,
+                    journal_mib,
+                    &layout.members,
+                )?;
                 let side_bytes = params["sideBytes"]
                     .as_u64()
                     .unwrap_or(min_side_bytes)
@@ -3853,6 +3856,11 @@ impl Operation {
                 s.journal
                     .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
                 follow_home(&s, id, &next, &home_id)?;
+                // Folders on other disks were kept read-only until now.
+                drop(disks);
+                if let Err(e) = s.after_repair(id) {
+                    tracing::warn!(pool = id, %e, "the folders of a repaired pool");
+                }
                 super::store::set_cached_pool_pending_job(
                     id,
                     s.has_active_job(id).unwrap_or(false),

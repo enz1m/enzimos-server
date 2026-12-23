@@ -1489,18 +1489,18 @@ impl Store {
                         .cloned()
                     {
                         let tip = self.history(pool).ok().and_then(|h| h.tip().cloned());
-                        let (tip_txid, tip_gen) = tip
+                        let head = tip
                             .as_ref()
                             .map(|t| (t.txid.as_str(), t.generation))
                             .unwrap_or(("", 0));
                         match super::ssd_tier::resume_fast_mirror_replace_job(
                             pool,
                             &fm,
-                            &fmrjob,
-                            &layout.members,
+                            &mut fmrjob,
+                            &layout,
                             &self.journal,
-                            tip_txid,
-                            tip_gen,
+                            &fmrjob_path,
+                            head,
                         ) {
                             Ok(()) => {
                                 let base_ok = tip.as_ref().is_some_and(|t| {
@@ -1593,6 +1593,10 @@ impl Store {
                                                 side = %fmrjob.side,
                                                 "resumed FastMirrorReplaceJob verified and committed"
                                             );
+                                            // Folders on other disks were kept read-only until now.
+                                            drop(disks);
+                                            self.unmount_readonly(pool)?;
+                                            return self.activate(pool, rescue);
                                         }
                                     }
                                 }
@@ -1604,6 +1608,18 @@ impl Store {
                                     %e,
                                     "resumed FastMirrorReplaceJob did not complete yet; keeping job active"
                                 );
+                                if fmrjob.phase
+                                    == super::ssd_tier::FastMirrorReplacePhase::Allocating
+                                    && super::ssd_tier::teardown_aborted_fast_mirror_replace(
+                                        pool, &fmrjob, &layout,
+                                    )
+                                    .is_ok()
+                                {
+                                    self.journal.replace(
+                                        &fmrjob_path,
+                                        &None::<super::ssd_tier::FastMirrorReplaceJob>,
+                                    )?;
+                                }
                             }
                         }
                     }

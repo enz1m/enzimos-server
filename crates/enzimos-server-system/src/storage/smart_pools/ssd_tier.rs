@@ -3825,12 +3825,13 @@ pub fn validate_replace_resume_authority(
 pub(super) fn resume_fast_mirror_replace_job(
     pool: &str,
     fm: &FastMirrorRecord,
-    job: &FastMirrorReplaceJob,
-    members: &[super::Member],
+    job: &mut FastMirrorReplaceJob,
+    layout: &super::Layout,
     journal: &super::journal::Journal,
-    tip_txid: &str,
-    tip_generation: u64,
+    job_path: &str,
+    (tip_txid, tip_generation): (&str, u64),
 ) -> Result<()> {
+    let members = &layout.members;
     let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
     let authority: Option<FastMirrorAuthority> = if journal.exists(&auth_path)? {
         journal.single(&auth_path)?
@@ -3940,6 +3941,19 @@ pub(super) fn resume_fast_mirror_replace_job(
         )?;
     }
 
+    // A server before this check could make the side too small, and md then
+    // refused it each time. It holds nothing yet, so it is made again.
+    if !job.in_place && !job.decided && mapping_sectors(&map)? < fm.exported_sectors {
+        tracing::warn!(pool, home = %fm.home_id, "making a Fast mirror side again that is too small");
+        job.phase = FastMirrorReplacePhase::Allocating;
+        job.side_bytes = replacement_side_bytes(pool, fm, &job.side, job.journal_mib, members)?;
+        journal.replace(job_path, &Some(&*job))?;
+        teardown_aborted_fast_mirror_replace(pool, job, layout)?;
+        make_replacement_side(pool, fm, job, members)?;
+        job.phase = FastMirrorReplacePhase::Rebuilding;
+        journal.replace(job_path, &Some(&*job))?;
+    }
+
     // 3. Assemble parent RAID1 with survivor + replacement (or degrade-assemble survivor & add replacement).
     let md_path = fast_mirror_md_path(pool, &fm.home_id);
     if !Path::new(&md_path).try_exists().unwrap_or(false) {
@@ -4010,47 +4024,50 @@ pub(super) fn resume_fast_mirror_replace_job(
     wait_and_verify_fast_mirror_rebuild(pool, fm, job)
 }
 
-/// Replace a missing/failed SSD or HDD side of a degraded FastMirror home:
-/// 1. Verify the parent md array is genuinely degraded with the opposite side active/in-sync.
-/// 2. Allocate `enz_lv` + job-tagged LV(s) on `replacement_members` via `mutate_pv`.
-/// 3. Optional `md` RAID0 if multi-disk; `integritysetup format` + flush + `open` + O_DIRECT zero-proof.
-/// 4. Persist `phase = Rebuilding` BEFORE `mdadm --add` (NEVER `--assume-clean`,
-///    with `--write-mostly` when replacing the HDD side).
-/// 5. Wait for full `md` rebuild and verify exact member slot, `in_sync`, `write_mostly`,
-///    `degraded == 0`, `sync_action == "idle"`, and `write_behind == 0`.
-pub(super) fn replace_fast_mirror_side(
+/// What the side to make has to take of its disks: at least as much as the one
+/// that is left, and the checksums, 4 bytes for each 4096, and the journal.
+pub(super) fn replacement_side_bytes(
     pool: &str,
     fm: &FastMirrorRecord,
-    job: &mut FastMirrorReplaceJob,
+    side: &str,
+    journal_mib: u32,
     members: &[super::Member],
-    journal: &super::journal::Journal,
-    job_path: &str,
-) -> Result<()> {
-    require(
-        job.side == "ssd" || job.side == "hdd",
-        "FastMirror replacement side must be 'ssd' or 'hdd'",
-    )?;
-    require(
-        !job.replacement_members.is_empty(),
-        "FastMirror replacement requires at least 1 replacement disk",
-    )?;
-    verify_degraded_fast_mirror_for_replace(pool, fm, &job.side)?;
-    if undecided(pool, &fm.home_id).is_some() {
-        assemble_fast_mirror_home(pool, fm, members, journal, Some(other_side(&job.side)))?;
-        verify_degraded_fast_mirror_for_replace(pool, fm, &job.side)?;
-    }
-    if job.in_place {
-        return rebuild_side_in_place(pool, fm, job, members, journal, job_path);
-    }
+) -> Result<u64> {
+    let data = fm.exported_sectors.saturating_mul(512);
+    let needed = data
+        .saturating_add(data / 1024)
+        .saturating_add((u64::from(journal_mib) << 20) + (32 << 20));
+    let left = side_backing(pool, fm, other_side(side), members)
+        .ok_or_else(|| invalid("the side that is left is not connected"))?;
+    let left: u64 = super::linux::command("blockdev", &["--getsize64", &left])?
+        .trim()
+        .parse()
+        .map_err(|_| invalid(format!("unreadable size of {left}")))?;
+    Ok(needed.max(left))
+}
 
-    let md_path = fast_mirror_md_path(pool, &fm.home_id);
+fn mapping_sectors(map: &str) -> Result<u64> {
+    super::linux::command("blockdev", &["--getsz", map])?
+        .trim()
+        .parse()
+        .map_err(|_| invalid(format!("unreadable size of {map}")))
+}
+
+/// Makes the new side on its disks and returns its integrity mapping, which
+/// isn't part of the mirror yet.
+fn make_replacement_side(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    job: &FastMirrorReplaceJob,
+    members: &[super::Member],
+) -> Result<String> {
     let lv_name = fast_mirror_lv_name(&fm.home_id);
     let align = super::placement::EXTENT;
-    let leg_bytes = job
-        .side_bytes
-        .div_ceil(job.replacement_members.len() as u64)
-        .div_ceil(align)
-        * align;
+    let disks = job.replacement_members.len() as u64;
+    let mut leg_bytes = job.side_bytes.div_ceil(disks).div_ceil(align) * align;
+    if disks > 1 {
+        leg_bytes += super::preview::FAST_MIRROR_RAID0_DATA_OFFSET_BYTES;
+    }
     let mut new_lvs = Vec::with_capacity(job.replacement_members.len());
     for g in &job.replacement_members {
         let m = members
@@ -4130,7 +4147,50 @@ pub(super) fn replace_fast_mirror_side(
         &["open", "--buffer-sectors", "128", &backing, &int_name],
     )?;
     let map = format!("/dev/mapper/{int_name}");
-    let _sectors = verify_zero_readback_o_direct(&map)?;
+    verify_zero_readback_o_direct(&map)?;
+    // md refuses a smaller one, and by then the job can't be given up any more.
+    require(
+        mapping_sectors(&map)? >= fm.exported_sectors,
+        "the new Fast mirror side is smaller than the one that is left",
+    )?;
+    Ok(map)
+}
+
+/// Replace a missing/failed SSD or HDD side of a degraded FastMirror home:
+/// 1. Verify the parent md array is genuinely degraded with the opposite side active/in-sync.
+/// 2. Allocate `enz_lv` + job-tagged LV(s) on `replacement_members` via `mutate_pv`.
+/// 3. Optional `md` RAID0 if multi-disk; `integritysetup format` + flush + `open` + O_DIRECT zero-proof.
+/// 4. Persist `phase = Rebuilding` BEFORE `mdadm --add` (NEVER `--assume-clean`,
+///    with `--write-mostly` when replacing the HDD side).
+/// 5. Wait for full `md` rebuild and verify exact member slot, `in_sync`, `write_mostly`,
+///    `degraded == 0`, `sync_action == "idle"`, and `write_behind == 0`.
+pub(super) fn replace_fast_mirror_side(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    job: &mut FastMirrorReplaceJob,
+    members: &[super::Member],
+    journal: &super::journal::Journal,
+    job_path: &str,
+) -> Result<()> {
+    require(
+        job.side == "ssd" || job.side == "hdd",
+        "FastMirror replacement side must be 'ssd' or 'hdd'",
+    )?;
+    require(
+        !job.replacement_members.is_empty(),
+        "FastMirror replacement requires at least 1 replacement disk",
+    )?;
+    verify_degraded_fast_mirror_for_replace(pool, fm, &job.side)?;
+    if undecided(pool, &fm.home_id).is_some() {
+        assemble_fast_mirror_home(pool, fm, members, journal, Some(other_side(&job.side)))?;
+        verify_degraded_fast_mirror_for_replace(pool, fm, &job.side)?;
+    }
+    if job.in_place {
+        return rebuild_side_in_place(pool, fm, job, members, journal, job_path);
+    }
+
+    let md_path = fast_mirror_md_path(pool, &fm.home_id);
+    let map = make_replacement_side(pool, fm, job, members)?;
 
     // Persist `Rebuilding` phase BEFORE joining the parent md array so a crash mid-rebuild
     // resumes instead of tearing down a live md member (Blocker #3).
