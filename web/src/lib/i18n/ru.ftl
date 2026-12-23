@@ -245,13 +245,7 @@ plan-commands = Команды
 
 disks-page-title = Диски
 disks-page-description = Каждый диск на сервере и что на нем находится. Диск со старыми данными записывается только тогда, когда вы его стираете.
-disks-unused-title = Готов к добавлению в пул
-disks-unused-description = Пустые диски, готовые к новому пулу.
-disks-in-use-title = В использовании
-disks-foreign-title = Не используется, со старыми данными
-disks-foreign-description = Импортируйте пул или диск, чтобы открыть его файлы только для чтения, или сотрите диск, чтобы использовать его в пуле. Здесь ничего не написано, если вы не сотрите это.
 disk-identity-shared = Его идентификатор не уникален (второе пространство имен или путь), поэтому его нельзя удалить или использовать в пуле.
-disk-line = { $device } · { $size } · { $transport }
 disk-unnamed = Безымянный диск
 disk-erase = Очистить диск…
 disk-fact-disk = Диск
@@ -530,25 +524,11 @@ share-nfs-mount = На компьютере Linux смонтируйте его 
 ## Snapshots
 
 snapshots-title = Снимки
-snapshots-description = В моментальных снимках сохраняются более ранние версии папки, поэтому удаленные или измененные файлы можно вернуть обратно.
 snapshots-dataset = Папка
 snapshots-no-datasets = Создайте папку, чтобы сделать её снимки.
 snapshots-schedule = Расписание
-snapshots-schedule-hint = Принимается автоматически в местные часы и дни сервера; самые старые удаляются, если их больше, чем вы сохраняете.
-snapshots-schedule-for = Снимки { $dataset }
-snapshots-change = Изменять
 snapshots-off = Нет автоматических снимков
-snapshots-keep-hint = Сколько каждого держать. 0 отключает этот тип и удаляет автоматические снимки.
 snapshots-suggested = У этой папки ещё нет расписания. Эти числа — рекомендация; сохраните, чтобы включить его.
-snapshots-save = Сохранить
-snapshots-saved = Расписание сохранено.
-snapshots-list = { $count ->
-    [one]1 снимок
-   *[other]{ $count } снимки
-}
-snapshots-none = Снимков пока нет
-snapshots-latest = Показаны последние { $count }
-snapshots-unavailable = Снимки недоступны
 keep-hourly = { $count } ежечасно
 keep-daily = { $count } ежедневно
 keep-weekly = { $count } еженедельно
@@ -557,12 +537,7 @@ kind-label-hourly = Ежечасно
 kind-label-daily = Ежедневно
 kind-label-weekly = Еженедельно
 kind-label-monthly = Ежемесячно
-snapshot-manual = Руководство
-snapshot-take = Сделать снимок
-snapshot-take-confirm = Сделать снимок
 snapshot-name = Имя
-snapshot-name-hint = Например, перед очисткой. Созданные вручную снимки никогда не удаляются автоматически.
-snapshot-taken = Снимок { $name } сделан
 
 ## Import
 
@@ -1109,26 +1084,19 @@ boot-enable-reboot = Подтвердите, затем выберите «Пе�
 ## System updates
 updates-title = Обновления
 updates-unavailable = Обновления недоступны
-updates-description = Какой выпуск работает на этом сервере и когда он обновляется.
 updates-release = Выпуск { $sequence } · { $released }
-updates-release-unknown = Релиз неизвестен
-updates-checking = Проверка обновлений…
 updates-never-checked = Еще не проверено.
 updates-check-error = Последняя проверка не удалась: { $error }
-updates-available = Выпуск { $sequence } доступен.
 updates-up-to-date = До настоящего времени. Проверил { $when }.
 updates-check = Проверьте сейчас
 updates-checking-short = Проверка…
 updates-check-failed = Не удалось проверить наличие обновлений
-updates-install = Обновлять…
 updates-install-title = Установить выпуск { $sequence }
 updates-install-confirm = Обновить и перезапустить
 updates-installed = Обновление установлено. Сервер перезапускается.
 updates-restore-point = Точка восстановления
 updates-restore-point-hint = Система, как и в версии { $sequence }, сохранила { $when }. Ваши данные не являются его частью.
 updates-restore-point-hint-unknown = Система, какая была до последнего обновления, сохранила { $when }. Ваши данные не являются его частью.
-updates-no-restore-point = Точки восстановления пока нет
-updates-no-restore-point-hint = Каждое обновление сохраняет систему в том виде, в котором она была, поэтому вы можете вернуться назад. Сохраняется только последний.
 updates-roll-back = Откатиться назад…
 updates-roll-back-title = Вернуться к точке восстановления
 updates-roll-back-confirm = Откатиться и перезапустить
@@ -2092,7 +2060,6 @@ vm-name-hint = Строчные буквы, цифры и тире, начина
 vm-name-invalid = Используйте строчные буквы, цифры и тире, начиная с буквы.
 vm-name-taken = Виртуальная машина с таким именем существует.
 vm-pool = Пул
-vm-pool-hint = Здесь хранятся диски виртуальной машины, настройки прошивки и TPM, поэтому они включаются в снимки и резервные копии.
 vm-deleted = { $name } был удален
 
 ## Power
@@ -2212,10 +2179,6 @@ vm-cpu-total = { $count ->
     [one]1 виртуальный CPU
    *[other]{ $count } виртуальных процессоров
 }
-vm-cpu-total-host = { $count ->
-    [one]1 виртуальный CPU
-   *[other]{ $count } виртуальных процессоров
-}{ $host } этого сервера
 vm-cpu-invalid = Введите целые числа не менее 1.
 vm-cpu-pinning = Прикрепить к процессорам хоста
 vm-cpu-pinning-hint = Необязательно: выберите процессоры хоста { $count }, по одному на каждый виртуальный CPU (выбран { $chosen }). Без закрепления сервер планирует их свободно.
@@ -2233,7 +2196,6 @@ vm-disk-kind = Добрый
 vm-disk-kind-volume = Новый виртуальный диск в пуле
 vm-disk-kind-physical = Целый физический диск
 vm-disk-size = Размер (GiB)
-vm-disk-size-hint = Пространство на { $pool } используется только для записи виртуальной машины.
 vm-disk-grow-hint = Диски могут только расти. После этого увеличьте раздел внутри виртуальной машины.
 vm-disk-format = Формат изображения
 vm-disk-format-hint = Используется в пулах btrfs. Пулы ZFS всегда используют том.
@@ -2420,27 +2382,16 @@ vm-logs-refresh = Обновить
 ## New VM
 
 vm-create-title = Новая виртуальная машина
-vm-create-step = Шаг { $step } из { $count }: { $name }
-vm-create-steps = Шаги
 vm-create-step-os = Система
-vm-create-step-basics = Название и установщик
-vm-create-step-cpu = Процессор и память
 vm-create-step-storage = Диск
-vm-create-step-network = Сеть
-vm-create-no-pool = Сначала создайте пул: виртуальные машины живут в пуле.
 vm-create-no-library = Сначала добавьте образы установщика в библиотеку ISO или создайте виртуальную машину с пустым диском.
-vm-library-open = Откройте библиотеку ISO.
 vm-create-iso = Образ установщика
 vm-create-no-iso = Нет (пустой диск)
-vm-create-iso-hint = Из библиотеки ISO.
 vm-iso-downloading-name = { $name } (загрузка)
 vm-create-drivers-offer = Windows нужны драйверы VirtIO для быстрых дисков и сети.
 vm-create-drivers-download = Загрузите их
 vm-create-drivers-downloading = Загрузка драйверов VirtIO в библиотеку. Они подключены как второй диск.
 vm-create-drivers-ready = Драйвера VirtIO подключаются как второй диск.
-vm-create-more-later = Закрепление, огромные страницы, сквозные и общие папки находятся на вкладке «Оборудование» виртуальной машины, как только она существует.
-vm-create-virtio-windows = Windows Программа установки видит диск VirtIO только после загрузки драйвера с диска VirtIO («Загрузить драйвер»).
-vm-create-drives = Дисководы CD/DVD: { $isos }
 vm-create-review = Создать { $name }?
 vm-create-confirm = Создать виртуальную машину
 vm-created = { $name } был создан
@@ -2527,10 +2478,6 @@ devices-sys-acs-warning = Разделяет группы IOMMU, которые 
 devices-sys-acs-hint = Используйте только тогда, когда устройство, через которое вы хотите пройти, находится в группе с чем-то, что нужно серверу.
 devices-sys-acs-unsupported = Недоступно: ядро ​​сервера не включает патч переопределения ACS.
 
-workloads-title = Приложения и виртуальные машины
-workloads-summary = { $apps } из { $appsTotal } приложений и { $vms } из { $vmsTotal } запущенных виртуальных машин
-overview-vms = Виртуальные машины
-overview-vms-summary = { $vms } из { $vmsTotal } работает
 weekday-0 = Понедельник
 weekday-1 = Вторник
 weekday-2 = Среда
@@ -2560,7 +2507,6 @@ step-signing = Пересборка и подписание образа ядр�
 vm-confirm-shutdown = Выключить { $name }?
 vm-confirm-reboot = Перезапустить { $name }?
 vm-confirm-pause = Приостановить { $name }?
-vm-confirm-body = Гостевой системе предлагается сделать это самой, как если бы у нее была нажата кнопка питания.
 vms-machines-heading = Машины
 vms-library-line = { $count ->
     [one]1 образ установщика
@@ -2569,9 +2515,7 @@ vms-library-line = { $count ->
 vm-os-on-pool = { $os } в пуле { $pool }
 vm-logs-title = Бревно
 vm-logs-hint = Технический журнал службы виртуализации, самый новый последний.
-vm-create-choose = Выберите один, чтобы продолжить.
 vm-cpu-count = Виртуальные процессоры
-vm-cpu-topology = Сокеты, ядра и потоки
 vm-settings-stop-first = Сначала выключите виртуальную машину.
 vm-settings-delete-type = Введите { $name } для подтверждения.
 vm-snap-stop-to-roll-back = Завершите работу виртуальной машины, чтобы вернуться к моментальному снимку.
@@ -2776,12 +2720,7 @@ workload-use = Включение рабочих нагрузок
 smart-history-title = Умные снимки папок
 smart-history-help = Чтобы просмотреть их файлы, войдите в систему с доступом к общей папке.
 smart-history-open = Просмотр файлов
-smart-history-confirm = Введите имя папки для создания снимка
-smart-history-back = Вернуться к снимкам
-smart-history-versions = Windows Предыдущие версии включены
-smart-history-no-versions = Windows Предыдущие версии отключены
 smart-history-private = Чтобы просматривать ее снимки, предоставьте эту папку своему пользователю.
-smart-history-created = Создан моментальный снимок папки
 workload-unavailable = Проверьте работоспособность пула или добавьте дом FastMirror или кэшированный SSD-дом в Пулы.
 workload-replication = Для смарт-пулов используйте Приложения → Резервные копии с удаленным подключением с возможностью записи или создайте резервную копию на ZFS-набор данных и реплицируйте этот набор данных.
 workload-stop = Приостановить
@@ -2810,7 +2749,6 @@ ops-quota-help = Оставьте пустым, чтобы сохранить т
 ops-recordsize = Размер записи
 ops-compression = Сжатие
 ops-no-disks = Недоступных неиспользуемых дисков нет. Подключите пустой диск или просмотрите вкладку Диски.
-ops-browse = Просмотреть файлы
 ops-nav = Навигация
 bar-status = Состояние системы
 bar-cpu = Процессор: занято { $percent }%

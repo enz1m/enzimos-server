@@ -245,13 +245,7 @@ plan-commands = Perintah
 
 disks-page-title = Disk
 disks-page-description = Setiap disk di server dan apa yang ada di dalamnya. Disk dengan data lama hanya ditulis ketika Anda menghapusnya.
-disks-unused-title = Siap untuk pool
-disks-unused-description = Disk kosong, siap untuk kumpulan baru.
-disks-in-use-title = Sedang digunakan
-disks-foreign-title = Tidak digunakan, dengan data lama
-disks-foreign-description = Impor kumpulan atau disk untuk membuka filenya hanya-baca, atau hapus disk untuk menggunakannya dalam kumpulan. Tidak ada apa pun di sini yang tertulis kecuali Anda menghapusnya.
 disk-identity-shared = Identitasnya tidak unik (namespace atau jalur kedua), sehingga tidak dapat dihapus atau digunakan dalam kumpulan
-disk-line = { $device } · { $size } · { $transport }
 disk-unnamed = Disk tanpa nama
 disk-erase = Hapus diska…
 disk-fact-disk = Disk
@@ -521,25 +515,11 @@ share-nfs-mount = Di komputer Linux, pasang dengan:
 ## Snapshots
 
 snapshots-title = Snapshot
-snapshots-description = Snapshot menyimpan versi folder sebelumnya, sehingga file yang dihapus atau diubah dapat dikembalikan.
 snapshots-dataset = Folder
 snapshots-no-datasets = Buat folder untuk mengambil cuplikannya.
 snapshots-schedule = Jadwal
-snapshots-schedule-hint = Diambil secara otomatis pada jam dan hari lokal server; yang tertua akan dihapus jika jumlahnya lebih dari yang Anda simpan.
-snapshots-schedule-for = Cuplikan { $dataset }
-snapshots-change = Mengubah
 snapshots-off = Tidak ada snapshot otomatis
-snapshots-keep-hint = Berapa banyak masing-masing yang harus disimpan. 0 mematikan jenis itu dan menghapus snapshot otomatisnya.
 snapshots-suggested = Folder ini belum punya jadwal. Angka-angka ini hanya saran; simpan untuk mengaktifkannya.
-snapshots-save = Simpan
-snapshots-saved = Jadwal disimpan
-snapshots-list = { $count ->
-    [one]1 cuplikan
-   *[other]{ $count } cuplikan
-}
-snapshots-none = Belum ada cuplikan
-snapshots-latest = Menampilkan { $count } terbaru
-snapshots-unavailable = Snapshot tidak tersedia
 keep-hourly = { $count } setiap jam
 keep-daily = { $count } setiap hari
 keep-weekly = { $count } setiap minggu
@@ -548,12 +528,7 @@ kind-label-hourly = Per jam
 kind-label-daily = Sehari-hari
 kind-label-weekly = Mingguan
 kind-label-monthly = Bulanan
-snapshot-manual = petunjuk
-snapshot-take = Ambil cuplikan
-snapshot-take-confirm = Ambil cuplikan
 snapshot-name = Nama
-snapshot-name-hint = Seperti sebelum pembersihan. Snapshot manual tidak pernah dihapus secara otomatis.
-snapshot-taken = Cuplikan { $name } diambil
 
 ## Import
 
@@ -1100,26 +1075,19 @@ boot-enable-reboot = Konfirmasikan, lalu pilih Reboot.
 ## System updates
 updates-title = Pembaruan
 updates-unavailable = Pembaruan tidak tersedia
-updates-description = Rilis mana yang dijalankan server ini, dan kapan diperbarui.
 updates-release = Lepaskan { $sequence } · { $released }
-updates-release-unknown = Rilis tidak diketahui
-updates-checking = Memeriksa pembaruan…
 updates-never-checked = Belum diperiksa.
 updates-check-error = Pemeriksaan terakhir gagal: { $error }
-updates-available = Rilis { $sequence } tersedia.
 updates-up-to-date = Terkini. Diperiksa { $when }.
 updates-check = Periksa sekarang
 updates-checking-short = Memeriksa…
 updates-check-failed = Tidak dapat memeriksa pembaruan
-updates-install = Memperbarui…
 updates-install-title = Instal rilis { $sequence }
 updates-install-confirm = Perbarui dan mulai ulang
 updates-installed = Pembaruan telah diinstal. Server dimulai ulang.
 updates-restore-point = Titik Pemulihan
 updates-restore-point-hint = Sistem seperti rilis { $sequence }, menyimpan { $when }. Data Anda bukan bagian darinya.
 updates-restore-point-hint-unknown = Sistem seperti sebelum pembaruan terakhir, menyimpan { $when }. Data Anda bukan bagian darinya.
-updates-no-restore-point = Belum ada titik pemulihan
-updates-no-restore-point-hint = Setiap pembaruan akan menyimpan sistem seperti semula, sehingga Anda dapat kembali lagi. Hanya yang terakhir yang disimpan.
 updates-roll-back = Putar kembali…
 updates-roll-back-title = Kembali ke titik pemulihan
 updates-roll-back-confirm = Putar kembali dan mulai ulang
@@ -2083,7 +2051,6 @@ vm-name-hint = Huruf kecil, angka, dan tanda hubung, dimulai dengan huruf.
 vm-name-invalid = Gunakan huruf kecil, angka, dan tanda hubung, dimulai dengan huruf.
 vm-name-taken = Ada VM dengan nama ini.
 vm-pool = Pool
-vm-pool-hint = Disk VM, pengaturan firmware, dan TPM disimpan di sini, sehingga snapshot dan cadangan menyertakannya.
 vm-deleted = { $name } telah dihapus
 
 ## Power
@@ -2203,10 +2170,6 @@ vm-cpu-total = { $count ->
     [one]1 CPU maya
    *[other]{ $count } CPU virtual
 }
-vm-cpu-total-host = { $count ->
-    [one]1 CPU maya
-   *[other]{ $count } CPU virtual
-}dari { $host } server ini
 vm-cpu-invalid = Masukkan bilangan bulat minimal 1.
 vm-cpu-pinning = Sematkan ke host CPU
 vm-cpu-pinning-hint = Opsional: pilih CPU host { $count }, satu per CPU virtual ({ $chosen } dipilih). Tanpa menyematkan, server menjadwalkannya dengan bebas.
@@ -2224,7 +2187,6 @@ vm-disk-kind = Baik
 vm-disk-kind-volume = Disk virtual baru di kumpulan
 vm-disk-kind-physical = Seluruh disk fisik
 vm-disk-size = Ukuran (GiB)
-vm-disk-size-hint = Spasi di { $pool } hanya digunakan saat VM menulis.
 vm-disk-grow-hint = Disk hanya bisa tumbuh. Kembangkan partisi di dalam VM setelahnya.
 vm-disk-format = Format gambar
 vm-disk-format-hint = Digunakan pada kumpulan btrfs. Kumpulan ZFS selalu menggunakan volume.
@@ -2411,27 +2373,16 @@ vm-logs-refresh = Segarkan
 ## New VM
 
 vm-create-title = Mesin virtual baru
-vm-create-step = Langkah { $step } dari { $count }: { $name }
-vm-create-steps = Tangga
 vm-create-step-os = Sistem
-vm-create-step-basics = Nama dan pemasang
-vm-create-step-cpu = Prosesor dan memori
 vm-create-step-storage = Disk
-vm-create-step-network = Jaringan
-vm-create-no-pool = Buat kumpulan terlebih dahulu: mesin virtual hidup di kumpulan.
 vm-create-no-library = Tambahkan gambar penginstal ke perpustakaan ISO terlebih dahulu, atau buat VM dengan drive kosong.
-vm-library-open = Buka perpustakaan ISO
 vm-create-iso = Citra pemasang
 vm-create-no-iso = Tidak ada (drive kosong)
-vm-create-iso-hint = Dari perpustakaan ISO.
 vm-iso-downloading-name = { $name } (mengunduh)
 vm-create-drivers-offer = Windows memerlukan driver VirtIO untuk disk dan jaringan cepat.
 vm-create-drivers-download = Unduh itu
 vm-create-drivers-downloading = Mengunduh driver VirtIO ke perpustakaan. Mereka terpasang sebagai drive kedua.
 vm-create-drivers-ready = Driver VirtIO dilampirkan sebagai drive kedua.
-vm-create-more-later = Penyematan, halaman besar, passthrough, dan folder bersama ada di tab Perangkat Keras VM setelah ada.
-vm-create-virtio-windows = Windows Setup melihat disk VirtIO hanya setelah Anda memuat driver dari drive VirtIO (“Muat driver”).
-vm-create-drives = Drive CD/DVD: { $isos }
 vm-create-review = Buat { $name }?
 vm-create-confirm = Buat komputer virtual
 vm-created = { $name } telah dibuat
@@ -2518,10 +2469,6 @@ devices-sys-acs-warning = Membagi kelompok IOMMU yang dibentuk oleh dewan. Hal i
 devices-sys-acs-hint = Gunakan hanya ketika perangkat yang ingin Anda lewati berbagi grup dengan sesuatu yang dibutuhkan server.
 devices-sys-acs-unsupported = Tidak tersedia: kernel server tidak menyertakan patch override ACS.
 
-workloads-title = Aplikasi dan mesin virtual
-workloads-summary = { $apps } dari { $appsTotal } aplikasi dan { $vms } dari { $vmsTotal } VM berjalan
-overview-vms = Mesin virtual
-overview-vms-summary = { $vms } dari { $vmsTotal } berjalan
 weekday-0 = Senin
 weekday-1 = Selasa
 weekday-2 = Rabu
@@ -2551,7 +2498,6 @@ step-signing = Membangun kembali dan menandatangani image kernel…
 vm-confirm-shutdown = Matikan { $name }?
 vm-confirm-reboot = Mulai ulang { $name }?
 vm-confirm-pause = Jeda { $name }?
-vm-confirm-body = Sistem tamu diminta untuk melakukan ini sendiri, seolah-olah tombol dayanya ditekan.
 vms-machines-heading = Mesin
 vms-library-line = { $count ->
     [one]1 gambar penginstal
@@ -2560,9 +2506,7 @@ vms-library-line = { $count ->
 vm-os-on-pool = { $os } di pool { $pool }
 vm-logs-title = Catatan
 vm-logs-hint = Log teknis dari layanan virtualisasi, terbaru terakhir.
-vm-create-choose = Pilih salah satu untuk melanjutkan.
 vm-cpu-count = CPU virtual
-vm-cpu-topology = Soket, inti dan benang
 vm-settings-stop-first = Matikan VM terlebih dahulu.
 vm-settings-delete-type = Ketik { $name } untuk mengonfirmasi
 vm-snap-stop-to-roll-back = Matikan VM untuk memutar kembali ke snapshot.
@@ -2767,12 +2711,7 @@ workload-use = Aktifkan beban kerja
 smart-history-title = Cetak snapshot folder pintar
 smart-history-help = Tinjau snapshot di sini. Untuk menjelajahi berkasnya, masuk dengan akses ke folder yang dibagikan.
 smart-history-open = Berkas
-smart-history-confirm = Masukkan nama folder untuk mengambil snapshot
-smart-history-back = Kembali ke snapshot
-smart-history-versions = Windows Versi Sebelumnya diaktifkan
-smart-history-no-versions = Windows Versi Sebelumnya dimatikan
 smart-history-private = Bagikan folder ini dengan akun Anda untuk menjelajahi snapshot-nya.
-smart-history-created = Folder snapshot diciptakan
 workload-unavailable = Tidak ada rumah yang layak. Periksa kesehatan pool atau tambahkan rumah FastMirror atau SSD-cached di bawah Pool.
 workload-replication = Replikasi snapshot asli memerlukan ZFS di kedua ujungnya. Untuk pool pintar, gunakan Aplikasi → Backup dengan mount remote yang dapat ditulis, atau backup ke set data ZFS dan replikasikan set data itu.
 workload-stop = Jeda
@@ -2801,7 +2740,6 @@ ops-quota-help = Tinggalkan kosong untuk mempertahankan batas saat ini. Masukkan
 ops-recordsize = Ukuran rekaman
 ops-compression = Kompres
 ops-no-disks = Tidak ada disk yang tidak digunakan. Sambungkan disk kosong atau periksa tab Diska.
-ops-browse = Jelajahi berkas
 ops-nav = Navigasi
 bar-status = Status sistem
 bar-cpu = Prosesor: { $percent }% terpakai

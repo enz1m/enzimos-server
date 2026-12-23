@@ -245,13 +245,7 @@ plan-commands = Commands
 
 disks-page-title = Disks
 disks-page-description = Every disk in the server and what is on it. A disk with old data is only written when you erase it.
-disks-unused-title = Ready for a pool
-disks-unused-description = Empty disks, ready for a new pool.
-disks-in-use-title = In use
-disks-foreign-title = Unused, with old data
-disks-foreign-description = Use Add mount for a supported disk, or import old storage read-only. Writing requires explicit permission.
 disk-identity-shared = Its identity isn't unique (a second namespace or path), so it can't be erased or used in a pool
-disk-line = { $device } · { $size } · { $transport }
 disk-unnamed = Unnamed disk
 disk-erase = Erase disk…
 disk-fact-disk = Disk
@@ -557,25 +551,11 @@ share-nfs-mount = On a Linux computer, mount it with:
 ## Snapshots
 
 snapshots-title = Snapshots
-snapshots-description = Snapshots keep earlier versions of a folder, so deleted or changed files can be brought back.
 snapshots-dataset = Folder
 snapshots-no-datasets = Create a folder to take snapshots of it.
 snapshots-schedule = Schedule
-snapshots-schedule-hint = Taken automatically on the server’s local hours and days; the oldest are removed when there are more than you keep.
-snapshots-schedule-for = Snapshots of { $dataset }
-snapshots-change = Change
 snapshots-off = No automatic snapshots
-snapshots-keep-hint = How many of each to keep. 0 turns that kind off and removes its automatic snapshots.
 snapshots-suggested = This folder has no schedule yet. These numbers are a suggestion; save to turn it on.
-snapshots-save = Save
-snapshots-saved = Schedule saved
-snapshots-list = { $count ->
-    [one] 1 snapshot
-   *[other] { $count } snapshots
-}
-snapshots-none = No snapshots yet
-snapshots-latest = Showing the latest { $count }
-snapshots-unavailable = Snapshots are unavailable
 keep-hourly = { $count } hourly
 keep-daily = { $count } daily
 keep-weekly = { $count } weekly
@@ -584,12 +564,7 @@ kind-label-hourly = Hourly
 kind-label-daily = Daily
 kind-label-weekly = Weekly
 kind-label-monthly = Monthly
-snapshot-manual = Manual
-snapshot-take = Take snapshot
-snapshot-take-confirm = Take snapshot
 snapshot-name = Name
-snapshot-name-hint = Such as before-cleanup. Manual snapshots are never removed automatically.
-snapshot-taken = Snapshot { $name } taken
 
 ## Import
 
@@ -1160,26 +1135,19 @@ boot-enable-reboot = Confirm, then choose Reboot.
 ## System updates
 updates-title = Updates
 updates-unavailable = Updates are unavailable
-updates-description = Which release this server runs, and when it updates.
 updates-release = Release { $sequence } · { $released }
-updates-release-unknown = Release not known
-updates-checking = Checking for updates…
 updates-never-checked = Not checked yet.
 updates-check-error = The last check failed: { $error }
-updates-available = Release { $sequence } is available.
 updates-up-to-date = Up to date. Checked { $when }.
 updates-check = Check now
 updates-checking-short = Checking…
 updates-check-failed = Could not check for updates
-updates-install = Update…
 updates-install-title = Install release { $sequence }
 updates-install-confirm = Update and restart
 updates-installed = The update is installed. The server restarts.
 updates-restore-point = Restore point
 updates-restore-point-hint = The system as it was with release { $sequence }, saved { $when }. Your data isn't part of it.
 updates-restore-point-hint-unknown = The system as it was before the last update, saved { $when }. Your data isn't part of it.
-updates-no-restore-point = No restore point yet
-updates-no-restore-point-hint = Each update saves the system as it was, so you can go back. Only the last one is kept.
 updates-roll-back = Roll back…
 updates-roll-back-title = Return to the restore point
 updates-roll-back-confirm = Roll back and restart
@@ -2143,7 +2111,6 @@ vm-name-hint = Lowercase letters, digits and dashes, starting with a letter.
 vm-name-invalid = Use lowercase letters, digits and dashes, starting with a letter.
 vm-name-taken = A VM with this name exists.
 vm-pool = Pool
-vm-pool-hint = The VM’s disks, firmware settings and TPM are kept here, so snapshots and backups include them.
 vm-deleted = { $name } was deleted
 
 ## Power
@@ -2263,10 +2230,6 @@ vm-cpu-total = { $count ->
     [one] 1 virtual CPU
    *[other] { $count } virtual CPUs
 }
-vm-cpu-total-host = { $count ->
-    [one] 1 virtual CPU
-   *[other] { $count } virtual CPUs
-} of this server’s { $host }
 vm-cpu-invalid = Enter whole numbers of at least 1.
 vm-cpu-pinning = Pin to host CPUs
 vm-cpu-pinning-hint = Optional: choose { $count } host CPUs, one per virtual CPU ({ $chosen } chosen). Without pinning, the server schedules them freely.
@@ -2284,7 +2247,6 @@ vm-disk-kind = Kind
 vm-disk-kind-volume = New virtual disk on the pool
 vm-disk-kind-physical = A whole physical disk
 vm-disk-size = Size (GiB)
-vm-disk-size-hint = Space on { $pool } is used only as the VM writes.
 vm-disk-grow-hint = Disks can only grow. Grow the partition inside the VM afterwards.
 vm-disk-format = Image format
 vm-disk-format-hint = Used on btrfs pools. ZFS pools always use a volume.
@@ -2471,27 +2433,16 @@ vm-logs-refresh = Refresh
 ## New VM
 
 vm-create-title = New virtual machine
-vm-create-step = Step { $step } of { $count }: { $name }
-vm-create-steps = Steps
 vm-create-step-os = System
-vm-create-step-basics = Name and installer
-vm-create-step-cpu = Processor and memory
 vm-create-step-storage = Disk
-vm-create-step-network = Network
-vm-create-no-pool = Create a pool first: virtual machines live on a pool.
 vm-create-no-library = Add an installer or disk image to the library first, or create the VM with an empty drive.
-vm-library-open = Open the image library
 vm-create-iso = Installer image
 vm-create-no-iso = None (empty drive)
-vm-create-iso-hint = From the image library.
 vm-iso-downloading-name = { $name } (downloading)
 vm-create-drivers-offer = Windows needs the VirtIO drivers for fast disks and networking.
 vm-create-drivers-download = Download them
 vm-create-drivers-downloading = Downloading the VirtIO drivers into the library. They’re attached as a second drive.
 vm-create-drivers-ready = The VirtIO drivers are attached as a second drive.
-vm-create-more-later = Pinning, huge pages, passthrough and shared folders are in the VM’s Hardware tab once it exists.
-vm-create-virtio-windows = Windows Setup sees a VirtIO disk only after you load the driver from the VirtIO drive (“Load driver”).
-vm-create-drives = CD/DVD drives: { $isos }
 vm-create-review = Create { $name }?
 vm-create-confirm = Create VM
 vm-created = { $name } was created
@@ -2578,10 +2529,6 @@ devices-sys-acs-warning = Splits IOMMU groups that the board puts together. It w
 devices-sys-acs-hint = Use only when a device you want to pass through shares a group with something the server needs.
 devices-sys-acs-unsupported = Not available: the server’s kernel doesn’t include the ACS override patch.
 
-workloads-title = Apps and virtual machines
-workloads-summary = { $apps } of { $appsTotal } apps and { $vms } of { $vmsTotal } VMs running
-overview-vms = Virtual machines
-overview-vms-summary = { $vms } of { $vmsTotal } running
 weekday-0 = Monday
 weekday-1 = Tuesday
 weekday-2 = Wednesday
@@ -2611,7 +2558,6 @@ step-signing = Rebuilding and signing the kernel image…
 vm-confirm-shutdown = Shut down { $name }?
 vm-confirm-reboot = Restart { $name }?
 vm-confirm-pause = Pause { $name }?
-vm-confirm-body = The guest system is asked to do this itself, as if its power button were pressed.
 vms-machines-heading = Machines
 vms-library-line = { $count ->
     [one] 1 installer image
@@ -2620,9 +2566,7 @@ vms-library-line = { $count ->
 vm-os-on-pool = { $os } on pool { $pool }
 vm-logs-title = Log
 vm-logs-hint = Technical log from the virtualization service, newest last.
-vm-create-choose = Choose one to continue.
 vm-cpu-count = Virtual CPUs
-vm-cpu-topology = Sockets, cores and threads
 vm-settings-stop-first = Shut the VM down first.
 vm-settings-delete-type = Type { $name } to confirm
 vm-snap-stop-to-roll-back = Shut the VM down to roll back to a snapshot.
@@ -2805,12 +2749,7 @@ workload-use = Enable workloads
 smart-history-title = Smart folder snapshots
 smart-history-help = Review snapshots here. To browse their files, sign in with access to the shared folder.
 smart-history-open = Browse files
-smart-history-confirm = Type the folder name to take a snapshot
-smart-history-back = Back to snapshots
-smart-history-versions = Windows Previous Versions enabled
-smart-history-no-versions = Windows Previous Versions disabled
 smart-history-private = Share this folder with your account to browse its snapshots.
-smart-history-created = Folder snapshot created
 workload-unavailable = No eligible home. Check pool health or add a FastMirror or SSD-cached home under Pools.
 workload-replication = Native snapshot replication requires ZFS at both ends. For Smart pools, use Storage → Backups with a writable remote mount, or back up to a ZFS dataset and replicate that dataset.
 workload-stop = Pause
@@ -2843,7 +2782,6 @@ ops-quota-help = Leave blank to keep the current limit. Enter 0 to remove it.
 ops-recordsize = Record size
 ops-compression = Compression
 ops-no-disks = No unused disks are available. Connect an empty disk or review the Disks tab.
-ops-browse = Browse files
 ops-nav = Navigation
 bar-status = System status
 bar-cpu = Processor: { $percent }% used

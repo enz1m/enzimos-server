@@ -245,13 +245,7 @@ plan-commands = आदेश
 
 disks-page-title = डिस्क
 disks-page-description = सर्वर में प्रत्येक डिस्क और उस पर क्या है। पुराने डेटा वाली डिस्क केवल तभी लिखी जाती है जब आप उसे मिटाते हैं।
-disks-unused-title = पूल के लिए तैयार
-disks-unused-description = खाली डिस्क, एक नए पूल के लिए तैयार।
-disks-in-use-title = उपयोग में
-disks-foreign-title = अप्रयुक्त, पुराने डेटा के साथ
-disks-foreign-description = किसी पूल या डिस्क को उसकी फ़ाइलों को केवल-पढ़ने के लिए खोलने के लिए आयात करें, या पूल में उपयोग करने के लिए किसी डिस्क को मिटा दें। यहाँ कुछ भी तब तक नहीं लिखा जाता जब तक आप उसे मिटा न दें।
 disk-identity-shared = इसकी पहचान अद्वितीय नहीं है (दूसरा नामस्थान या पथ), इसलिए इसे मिटाया नहीं जा सकता या पूल में उपयोग नहीं किया जा सकता
-disk-line = { $device } · { $size } · { $transport }
 disk-unnamed = अनाम डिस्क
 disk-erase = डिस्क मिटाएँ…
 disk-fact-disk = डिस्क
@@ -524,25 +518,11 @@ share-nfs-mount = Linux कंप्यूटर पर, इसे इसके 
 ## Snapshots
 
 snapshots-title = स्नैपशॉट्स
-snapshots-description = स्नैपशॉट फ़ोल्डर के पुराने संस्करणों को रखते हैं, इसलिए हटाई गई या बदली गई फ़ाइलों को वापस लाया जा सकता है।
 snapshots-dataset = फ़ोल्डर
 snapshots-no-datasets = इसका स्नैपशॉट लेने के लिए एक फ़ोल्डर बनाएं।
 snapshots-schedule = अनुसूची
-snapshots-schedule-hint = सर्वर के स्थानीय घंटों और दिनों पर स्वचालित रूप से लिया गया; सबसे पुराने हटा दिए जाते हैं जब आपकी क्षमता से अधिक हो जाते हैं।
-snapshots-schedule-for = { $dataset } के स्नैपशॉट
-snapshots-change = परिवर्तन
 snapshots-off = कोई स्वचालित स्नैपशॉट नहीं
-snapshots-keep-hint = प्रत्येक को कितने रखने हैं. 0 उस प्रकार को बंद कर देता है और उसके स्वचालित स्नैपशॉट को हटा देता है।
 snapshots-suggested = इस फ़ोल्डर की अभी कोई समय-सारणी नहीं है। ये संख्याएँ एक सुझाव हैं; चालू करने के लिए सहेजें।
-snapshots-save = सहेजें
-snapshots-saved = शेड्यूल सहेजा गया
-snapshots-list = { $count ->
-    [one]1 स्नैपशॉट
-   *[other]{ $count } स्नैपशॉट
-}
-snapshots-none = अभी तक कोई स्नैपशॉट नहीं
-snapshots-latest = नवीनतम { $count } दिखाया जा रहा है
-snapshots-unavailable = स्नैपशॉट उपलब्ध नहीं हैं
 keep-hourly = { $count } प्रति घंटा
 keep-daily = { $count } प्रतिदिन
 keep-weekly = { $count } साप्ताहिक
@@ -551,12 +531,7 @@ kind-label-hourly = प्रति घंटा
 kind-label-daily = दैनिक
 kind-label-weekly = साप्ताहिक
 kind-label-monthly = महीने के
-snapshot-manual = नियमावली
-snapshot-take = आशुचित्र लें
-snapshot-take-confirm = आशुचित्र लें
 snapshot-name = नाम
-snapshot-name-hint = जैसे कि पहले-सफाई. मैन्युअल स्नैपशॉट कभी भी स्वचालित रूप से नहीं निकाले जाते।
-snapshot-taken = स्नैपशॉट { $name } लिया गया
 
 ## Import
 
@@ -1103,26 +1078,19 @@ boot-enable-reboot = पुष्टि करें, फिर रीबूट 
 ## System updates
 updates-title = अपडेट
 updates-unavailable = अपडेट उपलब्ध नहीं हैं
-updates-description = यह सर्वर कौन सी रिलीज़ चलाता है, और कब अपडेट होता है।
 updates-release = रिलीज़ { $sequence } · { $released }
-updates-release-unknown = रिलीज़ ज्ञात नहीं है
-updates-checking = अपडेट के लिए जांच कर रहा है…
 updates-never-checked = अभी तक जाँच नहीं हुई.
 updates-check-error = अंतिम जाँच विफल: { $error }
-updates-available = रिलीज { $sequence } उपलब्ध है।
 updates-up-to-date = अप टू डेट। { $when } की जाँच की गई।
 updates-check = अब जांचें
 updates-checking-short = जाँच हो रही है...
 updates-check-failed = अद्यतनों की जाँच नहीं की जा सकी
-updates-install = अद्यतन…
 updates-install-title = रिलीज स्थापित करें { $sequence }
 updates-install-confirm = अद्यतन और पुनः आरंभ करें
 updates-installed = अद्यतन स्थापित है. सर्वर पुनरारंभ होता है.
 updates-restore-point = पुनर्स्थापना बिंदु
 updates-restore-point-hint = सिस्टम जैसा कि रिलीज़ { $sequence } के साथ था, { $when } को सहेजा गया। आपका डेटा इसका हिस्सा नहीं है.
 updates-restore-point-hint-unknown = सिस्टम जैसा कि अंतिम अद्यतन से पहले था, { $when } सहेजा गया। आपका डेटा इसका हिस्सा नहीं है.
-updates-no-restore-point = अभी तक कोई पुनर्स्थापना बिंदु नहीं है
-updates-no-restore-point-hint = प्रत्येक अद्यतन सिस्टम को वैसे ही सहेजता है जैसे वह था, ताकि आप वापस जा सकें। केवल आखिरी वाला ही रखा गया है.
 updates-roll-back = वापस रोल करें...
 updates-roll-back-title = पुनर्स्थापना बिंदु पर लौटें
 updates-roll-back-confirm = वापस रोल करें और पुनरारंभ करें
@@ -2086,7 +2054,6 @@ vm-name-hint = एक अक्षर से शुरू होने वाल
 vm-name-invalid = एक अक्षर से शुरू करते हुए छोटे अक्षरों, अंकों और डैश का उपयोग करें।
 vm-name-taken = इस नाम का एक VM मौजूद है.
 vm-pool = पूल
-vm-pool-hint = VM की डिस्क, फ़र्मवेयर सेटिंग्स और TPM यहां रखी गई हैं, इसलिए स्नैपशॉट और बैकअप में वे शामिल हैं।
 vm-deleted = { $name } हटा दिया गया
 
 ## Power
@@ -2206,10 +2173,6 @@ vm-cpu-total = { $count ->
     [one]1 आभासी CPU
    *[other]{ $count } वर्चुअल सीपीयू
 }
-vm-cpu-total-host = { $count ->
-    [one]1 आभासी CPU
-   *[other]{ $count } वर्चुअल सीपीयू
-}इस सर्वर का { $host }
 vm-cpu-invalid = कम से कम 1 की पूर्ण संख्याएँ दर्ज करें।
 vm-cpu-pinning = सीपीयू होस्ट करने के लिए पिन करें
 vm-cpu-pinning-hint = वैकल्पिक: { $count } होस्ट सीपीयू चुनें, प्रति वर्चुअल CPU ({ $chosen } चुना गया) में से एक। पिन किए बिना, सर्वर उन्हें स्वतंत्र रूप से शेड्यूल करता है।
@@ -2227,7 +2190,6 @@ vm-disk-kind = दयालु
 vm-disk-kind-volume = पूल पर नई वर्चुअल डिस्क
 vm-disk-kind-physical = एक संपूर्ण भौतिक डिस्क
 vm-disk-size = आकार (GiB)
-vm-disk-size-hint = { $pool } पर स्पेस का उपयोग केवल वीएम लिखते समय किया जाता है।
 vm-disk-grow-hint = डिस्क केवल बढ़ सकती हैं. बाद में VM के अंदर विभाजन को बढ़ाएँ।
 vm-disk-format = छवि प्रारूप
 vm-disk-format-hint = btrfs पूल पर उपयोग किया जाता है। ZFS पूल हमेशा वॉल्यूम का उपयोग करते हैं।
@@ -2414,27 +2376,16 @@ vm-logs-refresh = रीफ़्रेश करें
 ## New VM
 
 vm-create-title = नई वर्चुअल मशीन
-vm-create-step = { $count } का चरण { $step }: { $name }
-vm-create-steps = कदम
 vm-create-step-os = सिस्टम
-vm-create-step-basics = नाम और इंस्टॉलर
-vm-create-step-cpu = प्रोसेसर और मेमोरी
 vm-create-step-storage = डिस्क
-vm-create-step-network = नेटवर्क
-vm-create-no-pool = पहले एक पूल बनाएं: वर्चुअल मशीनें एक पूल पर रहती हैं।
 vm-create-no-library = पहले ISO लाइब्रेरी में इंस्टॉलर छवियां जोड़ें, या एक खाली ड्राइव के साथ VM बनाएं।
-vm-library-open = ISO लाइब्रेरी खोलें
 vm-create-iso = इंस्टॉलर इमेज
 vm-create-no-iso = कोई नहीं (खाली ड्राइव)
-vm-create-iso-hint = ISO लाइब्रेरी से.
 vm-iso-downloading-name = { $name } (डाउनलोड हो रहा है)
 vm-create-drivers-offer = Windows को तेज़ डिस्क और नेटवर्किंग के लिए VirtIO ड्राइवरों की आवश्यकता है।
 vm-create-drivers-download = उन्हें डाउनलोड करें
 vm-create-drivers-downloading = VirtIO ड्राइवरों को लाइब्रेरी में डाउनलोड करना। वे दूसरी ड्राइव के रूप में जुड़े हुए हैं।
 vm-create-drivers-ready = VirtIO ड्राइवर दूसरी ड्राइव के रूप में जुड़े हुए हैं।
-vm-create-more-later = पिनिंग, विशाल पेज, पासथ्रू और साझा किए गए फ़ोल्डर वीएम के हार्डवेयर टैब में मौजूद होते हैं।
-vm-create-virtio-windows = Windows सेटअप आपके द्वारा VirtIO ड्राइव ("लोड ड्राइवर") से ड्राइवर लोड करने के बाद ही VirtIO डिस्क देखता है।
-vm-create-drives = सीडी/DVD ड्राइव: { $isos }
 vm-create-review = { $name } बनाएं?
 vm-create-confirm = वीएम बनाएं
 vm-created = { $name } बनाया गया
@@ -2521,10 +2472,6 @@ devices-sys-acs-warning = IOMMU समूहों को विभाजित 
 devices-sys-acs-hint = केवल तभी उपयोग करें जब आप जिस डिवाइस से गुजरना चाहते हैं वह सर्वर के लिए आवश्यक किसी चीज़ के साथ एक समूह साझा करता है।
 devices-sys-acs-unsupported = उपलब्ध नहीं: सर्वर के कर्नेल में ACS ओवरराइड पैच शामिल नहीं है।
 
-workloads-title = ऐप्स और वर्चुअल मशीनें
-workloads-summary = { $appsTotal } ऐप्स में से { $apps } और { $vmsTotal } VM में से { $vms } चल रहे हैं
-overview-vms = वर्चुअल मशीन
-overview-vms-summary = { $vmsTotal } का { $vms } चल रहा है
 weekday-0 = सोमवार
 weekday-1 = मंगलवार
 weekday-2 = बुधवार
@@ -2554,7 +2501,6 @@ step-signing = कर्नेल छवि का पुनर्निर्�
 vm-confirm-shutdown = { $name } बंद करें?
 vm-confirm-reboot = { $name } को पुनः प्रारंभ करें?
 vm-confirm-pause = { $name } रोकें?
-vm-confirm-body = अतिथि प्रणाली को स्वयं ऐसा करने के लिए कहा जाता है, जैसे कि उसका पावर बटन दबाया गया हो।
 vms-machines-heading = मशीनों
 vms-library-line = { $count ->
     [one]1 इंस्टॉलर छवि
@@ -2563,9 +2509,7 @@ vms-library-line = { $count ->
 vm-os-on-pool = पूल पर { $os }{ $pool }
 vm-logs-title = लकड़ी का लट्ठा
 vm-logs-hint = वर्चुअलाइजेशन सेवा से तकनीकी लॉग, नवीनतम अंतिम।
-vm-create-choose = जारी रखने के लिए एक चुनें.
 vm-cpu-count = वर्चुअल सीपीयू
-vm-cpu-topology = सॉकेट, कोर और धागे
 vm-settings-stop-first = सबसे पहले VM को बंद करें।
 vm-settings-delete-type = पुष्टि करने के लिए { $name } टाइप करें
 vm-snap-stop-to-roll-back = स्नैपशॉट पर वापस रोल करने के लिए VM को बंद करें।
@@ -2770,12 +2714,7 @@ workload-use = वर्कलोड्स सक्षम करें
 smart-history-title = स्मार्ट फ़ोल्डर स्नैपशॉट
 smart-history-help = स्नैपशॉट की समीक्षा यहाँ करें. उनकी फ़ाइलों को ब्राउज़ करने के लिए, साझा फ़ोल्डर पर पहुँच के साथ लॉगइन करें.
 smart-history-open = फ़ाइलें ब्राउज़ करें
-smart-history-confirm = स्नैपशॉट लेने के लिए फ़ोल्डर नाम टाइप करें
-smart-history-back = स्नैपशॉट में वापस जाएँ
-smart-history-versions = विंडोज़ पिछला संस्करण सक्षम करें
-smart-history-no-versions = विंडोज़ के पिछले संस्करण अक्षम
 smart-history-private = इस फ़ोल्डर को अपने खाता के साथ साझा करें ताकि इसके स्नैपशॉट को ब्राउज़ किया जा सके.
-smart-history-created = फ़ोल्डर स्नैपशॉट बनाया गया
 workload-unavailable = कोई योग्य घर नहीं. पूल स्वास्थ्य जाँचें या पूल के तहत FastMirror या SSD-कैश्ड घर जोड़ें.
 workload-replication = स्वदेशी स्नैपशॉट प्रतिकृति को दोनों अंत में ZFS की आवश्यकता होती है. स्मार्ट पूल के लिए, उपयोग करें अनुप्रयोग → बैकअप एक लिखने योग्य दूरस्थ माउंट के साथ, या ZFS डाटासेट को बैकअप करें और उस डाटासेट्स को प्रतिकृति करें.
 workload-stop = रोकें
@@ -2804,7 +2743,6 @@ ops-quota-help = मौज़ूदा सीमा बनाए रखने �
 ops-recordsize = रिकॉर्ड का आकार
 ops-compression = संपीड़न
 ops-no-disks = कोई उपयोग में न आने वाली डिस्क उपलब्ध नहीं है. खाली डिस्क जोड़ें या डिस्क टैब को देखें.
-ops-browse = फ़ाइलें देखें
 ops-nav = नेविगेशन
 bar-status = सिस्टम की स्थिति
 bar-cpu = प्रोसेसर: { $percent }% उपयोग में

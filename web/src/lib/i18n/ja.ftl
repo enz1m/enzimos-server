@@ -245,13 +245,7 @@ plan-commands = コマンド
 
 disks-page-title = ディスク
 disks-page-description = サーバー内のすべてのディスクとその上にあるもの。古いデータが含まれるディスクは、消去した場合にのみ書き込まれます。
-disks-unused-title = プールの準備完了
-disks-unused-description = ディスクが空になり、新しいプールの準備が整いました。
-disks-in-use-title = 使用中
-disks-foreign-title = 未使用、古いデータあり
-disks-foreign-description = プールまたはディスクをインポートしてファイルを読み取り専用で開くか、ディスクを消去してプールで使用します。ここには消去しない限り何も書き込まれません。
 disk-identity-shared = その ID は一意ではない (2 番目の名前空間またはパス) ため、消去したりプール内で使用したりすることはできません
-disk-line = { $device } · { $size } · { $transport }
 disk-unnamed = 名前のないディスク
 disk-erase = ディスクを消去…
 disk-fact-disk = ディスク
@@ -521,25 +515,11 @@ share-nfs-mount = Linux コンピューターでは、次のようにマウン�
 ## Snapshots
 
 snapshots-title = スナップショット
-snapshots-description = スナップショットにはフォルダーの以前のバージョンが保持されるため、削除または変更されたファイルを戻すことができます。
 snapshots-dataset = フォルダー
 snapshots-no-datasets = フォルダーを作成してスナップショットを取得します。
 snapshots-schedule = スケジュール
-snapshots-schedule-hint = サーバーの現地の時間と曜日に自動的に取得されます。保持する数を超えた場合は、最も古いものが削除されます。
-snapshots-schedule-for = { $dataset } のスナップショット
-snapshots-change = 変化
 snapshots-off = 自動スナップショットはありません
-snapshots-keep-hint = それぞれ何個保持するか。 0 はその種類をオフにし、自動スナップショットを削除します。
 snapshots-suggested = このフォルダにはまだスケジュールがありません。これらの数は提案です。保存すると有効になります。
-snapshots-save = 保存
-snapshots-saved = スケジュールを保存しました
-snapshots-list = { $count ->
-    [one]1 スナップショット
-   *[other]{ $count } スナップショット
-}
-snapshots-none = まだスナップショットはありません
-snapshots-latest = 最新の{ $count }を表示しています
-snapshots-unavailable = スナップショットは使用できません
 keep-hourly = { $count } 時間ごと
 keep-daily = 毎日{ $count }
 keep-weekly = { $count } 毎週
@@ -548,12 +528,7 @@ kind-label-hourly = 毎時
 kind-label-daily = 毎日
 kind-label-weekly = 毎週
 kind-label-monthly = 毎月
-snapshot-manual = マニュアル
-snapshot-take = スナップショットを撮る
-snapshot-take-confirm = スナップショットを撮る
 snapshot-name = 名前
-snapshot-name-hint = 掃除前の様子など。手動スナップショットが自動的に削除されることはありません。
-snapshot-taken = スナップショット { $name } が撮影されました
 
 ## Import
 
@@ -1100,26 +1075,19 @@ boot-enable-reboot = 確認して、[再起動]を選択します。
 ## System updates
 updates-title = アップデート
 updates-unavailable = アップデートは利用できません
-updates-description = このサーバーが実行するリリースと更新時期。
 updates-release = { $sequence } · { $released } をリリース
-updates-release-unknown = 発売は不明
-updates-checking = アップデートをチェック中…
 updates-never-checked = まだチェックされていません。
 updates-check-error = 最後のチェックが失敗しました: { $error }
-updates-available = リリース { $sequence } が利用可能です。
 updates-up-to-date = 最新の。 { $when }を確認しました。
 updates-check = 今すぐチェック
 updates-checking-short = チェック中…
 updates-check-failed = アップデートを確認できませんでした
-updates-install = アップデート…
 updates-install-title = リリース { $sequence } をインストールする
 updates-install-confirm = アップデートして再起動する
 updates-installed = アップデートがインストールされます。サーバーが再起動します。
 updates-restore-point = 復元ポイント
 updates-restore-point-hint = システムはリリース { $sequence } と同様に、{ $when } を保存しました。あなたのデータはその一部ではありません。
 updates-restore-point-hint-unknown = 前回の更新前のシステムでは、{ $when } が保存されました。あなたのデータはその一部ではありません。
-updates-no-restore-point = 復元ポイントはまだありません
-updates-no-restore-point-hint = 更新するたびにシステムが元の状態で保存されるため、元に戻すことができます。最後の 1 つだけが保持されます。
 updates-roll-back = ロールバック…
 updates-roll-back-title = 復元ポイントに戻る
 updates-roll-back-confirm = ロールバックして再起動する
@@ -2083,7 +2051,6 @@ vm-name-hint = 文字で始まる小文字、数字、ダッシュ。
 vm-name-invalid = 文字で始まる小文字、数字、ダッシュを使用してください。
 vm-name-taken = この名前の VM が存在します。
 vm-pool = プール
-vm-pool-hint = VM のディスク、ファームウェア設定、TPM がここに保存されるため、スナップショットとバックアップにはそれらが含まれます。
 vm-deleted = { $name } が削除されました
 
 ## Power
@@ -2203,10 +2170,6 @@ vm-cpu-total = { $count ->
     [one]1 仮想 CPU
    *[other]{ $count } 仮想 CPU
 }
-vm-cpu-total-host = { $count ->
-    [one]1 仮想 CPU
-   *[other]{ $count } 仮想 CPU
-}このサーバーの{ $host }
 vm-cpu-invalid = 少なくとも 1 の整数を入力してください。
 vm-cpu-pinning = ホスト CPU にピン留めする
 vm-cpu-pinning-hint = オプション: { $count } ホスト CPU を仮想 CPU ごとに 1 つ選択します ({ $chosen } を選択)。固定しない場合、サーバーはそれらを自由にスケジュールします。
@@ -2224,7 +2187,6 @@ vm-disk-kind = 親切
 vm-disk-kind-volume = プール上の新しい仮想ディスク
 vm-disk-kind-physical = 物理ディスク全体
 vm-disk-size = サイズ (GiB)
-vm-disk-size-hint = { $pool } 上のスペースは、VM の書き込みとしてのみ使用されます。
 vm-disk-grow-hint = ディスクは成長することしかできません。その後、VM 内のパーティションを拡張します。
 vm-disk-format = 画像フォーマット
 vm-disk-format-hint = btrfs プールで使用されます。 ZFS プールは常にボリュームを使用します。
@@ -2411,27 +2373,16 @@ vm-logs-refresh = 更新
 ## New VM
 
 vm-create-title = 新しい仮想マシン
-vm-create-step = ステップ { $step }/{ $count }: { $name }
-vm-create-steps = ステップ
 vm-create-step-os = システム
-vm-create-step-basics = 名前とインストーラ
-vm-create-step-cpu = プロセッサとメモリ
 vm-create-step-storage = ディスク
-vm-create-step-network = ネットワーク
-vm-create-no-pool = まずプールを作成します。仮想マシンはプール上に存在します。
 vm-create-no-library = 最初にインストーラー イメージを ISO ライブラリに追加するか、空のドライブで VM を作成します。
-vm-library-open = ISO ライブラリを開く
 vm-create-iso = インストーラーイメージ
 vm-create-no-iso = なし (空のドライブ)
-vm-create-iso-hint = ISO ライブラリから。
 vm-iso-downloading-name = { $name } (ダウンロード中)
 vm-create-drivers-offer = Windows には、高速ディスクとネットワーク用の VirtIO ドライバーが必要です。
 vm-create-drivers-download = ダウンロードしてください
 vm-create-drivers-downloading = VirtIO ドライバーをライブラリにダウンロードします。これらは 2 番目のドライブとして接続されています。
 vm-create-drivers-ready = VirtIO ドライバーは 2 番目のドライブとして接続されます。
-vm-create-more-later = 固定、ヒュージ ページ、パススルー、共有フォルダーは、存在すると VM の [ハードウェア] タブに表示されます。
-vm-create-virtio-windows = Windows セットアップは、VirtIO ドライブからドライバーをロードした後でのみ VirtIO ディスクを認識します (「ドライバーのロード」)。
-vm-create-drives = CD/DVD ドライブ: { $isos }
 vm-create-review = { $name } を作成しますか?
 vm-create-confirm = VMの作成
 vm-created = { $name } が作成されました
@@ -2518,10 +2469,6 @@ devices-sys-acs-warning = ボードがまとめた IOMMU グループを分割�
 devices-sys-acs-hint = パススルーしたいデバイスが、サーバーが必要とするものとグループを共有している場合にのみ使用します。
 devices-sys-acs-unsupported = 利用できません: サーバーのカーネルには ACS オーバーライド パッチが含まれていません。
 
-workloads-title = アプリと仮想マシン
-workloads-summary = { $apps } 個の { $appsTotal } アプリと { $vms } 個の { $vmsTotal } VM が実行中
-overview-vms = 仮想マシン
-overview-vms-summary = { $vms }/{ $vmsTotal } が実行中
 weekday-0 = 月曜日
 weekday-1 = 火曜日
 weekday-2 = 水曜日
@@ -2551,7 +2498,6 @@ step-signing = カーネルイメージを再構築して署名しています�
 vm-confirm-shutdown = { $name } をシャットダウンしますか?
 vm-confirm-reboot = { $name } を再起動しますか?
 vm-confirm-pause = { $name } を一時停止しますか?
-vm-confirm-body = ゲスト システムは、電源ボタンが押されたかのように、これを自ら実行するように求められます。
 vms-machines-heading = 機械
 vms-library-line = { $count ->
     [one]1 インストーラーイメージ
@@ -2560,9 +2506,7 @@ vms-library-line = { $count ->
 vm-os-on-pool = { $os }、プール { $pool }
 vm-logs-title = ログ
 vm-logs-hint = 仮想化サービスからの技術ログ (最新のものから順)。
-vm-create-choose = 続行するには 1 つを選択してください。
 vm-cpu-count = 仮想CPU
-vm-cpu-topology = ソケット、コア、スレッド
 vm-settings-stop-first = まず VM をシャットダウンします。
 vm-settings-delete-type = { $name } と入力して確認します
 vm-snap-stop-to-roll-back = VM をシャットダウンしてスナップショットにロールバックします。
@@ -2767,12 +2711,7 @@ workload-use = ワークロードを有効にする
 smart-history-title = スマートフォルダのスナップショット
 smart-history-help = スナップショットを見るには、共有フォルダにアクセスしてログインしてください。
 smart-history-open = ファイルをブラウズ
-smart-history-confirm = スナップショットを撮るフォルダ名を入力
-smart-history-back = スナップショットに戻る
-smart-history-versions = Windows 以前のバージョンを有効に
-smart-history-no-versions = Windows 以前のバージョンを無効に
 smart-history-private = スナップショットをブラウズするには、このフォルダを自分のアカウントと共有します。
-smart-history-created = フォルダのスナップショットを作成しました
 workload-unavailable = 適切なホームがありません。プールの健康状態を確認し、プールの下に FastMirror または SSD キャッシュされたホームを追加してください。
 workload-replication = ネイティブスナップショットの複製には両端で ZFS が必要です。スマートプールの場合、書き込み可能なリモートマウントを持つ Storage → Backups を使用するか、ZFS データセットにバックアップしてそのデータセットを複製します。
 workload-stop = 一時停止
@@ -2801,7 +2740,6 @@ ops-quota-help = 現在の制限を維持するには空白にしておきます
 ops-recordsize = レコードサイズ
 ops-compression = 圧縮
 ops-no-disks = 使用していないディスクがありません。空のディスクを接続するか、ディスクタブを確認してください。
-ops-browse = ファイルを閲覧
 ops-nav = ナビゲーション
 bar-status = システムの状態
 bar-cpu = プロセッサー: { $percent }% 使用中

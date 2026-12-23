@@ -245,13 +245,7 @@ plan-commands = 命令
 
 disks-page-title = 磁盘
 disks-page-description = 服务器中的每个磁盘及其上的内容。仅当您擦除包含旧数据的磁盘时，才会对其进行写入。
-disks-unused-title = 可用于存储池
-disks-unused-description = 清空磁盘，准备好创建新池。
-disks-in-use-title = 使用中
-disks-foreign-title = 未使用，旧数据
-disks-foreign-description = 导入池或磁盘以只读方式打开其文件，或擦除磁盘以在池中使用它。除非您将其删除，否则此处不会写入任何内容。
 disk-identity-shared = 它的标识不是唯一的（第二个命名空间或路径），因此它不能被删除或在池中使用
-disk-line = { $device } · { $size } · { $transport }
 disk-unnamed = 未命名磁盘
 disk-erase = 擦除磁盘…
 disk-fact-disk = 磁盘
@@ -521,25 +515,11 @@ share-nfs-mount = 在 Linux 电脑上，使用以下命令安装它：
 ## Snapshots
 
 snapshots-title = 快照
-snapshots-description = 快照保留文件夹的早期版本，因此可以恢复已删除或更改的文件。
 snapshots-dataset = 文件夹
 snapshots-no-datasets = 创建一个文件夹来拍摄它的快照。
 snapshots-schedule = 日程
-snapshots-schedule-hint = 根据服务器本地时间和日期自动获取；当数量多于您保留的数量时，最旧的将被删除。
-snapshots-schedule-for = { $dataset } 的快照
-snapshots-change = 改变
 snapshots-off = 没有自动快照
-snapshots-keep-hint = 各保留多少个。 0 关闭该类型并删除其自动快照。
 snapshots-suggested = 此文件夹还没有计划。这些数字仅为建议；保存后即可启用。
-snapshots-save = 保存
-snapshots-saved = 日程已保存
-snapshots-list = { $count ->
-    [one]1 快照
-   *[other]{ $count } 快照
-}
-snapshots-none = 还没有快照
-snapshots-latest = 显示最新的 { $count }
-snapshots-unavailable = 快照不可用
 keep-hourly = { $count } 每小时
 keep-daily = { $count } 每天
 keep-weekly = { $count } 每周
@@ -548,12 +528,7 @@ kind-label-hourly = 每小时
 kind-label-daily = 日常的
 kind-label-weekly = 每周
 kind-label-monthly = 每月
-snapshot-manual = 手动的
-snapshot-take = 拍摄快照
-snapshot-take-confirm = 拍摄快照
 snapshot-name = 名称
-snapshot-name-hint = 例如清理前。手动快照永远不会自动删除。
-snapshot-taken = 拍摄的快照 { $name }
 
 ## Import
 
@@ -1100,26 +1075,19 @@ boot-enable-reboot = 确认，然后选择重新启动。
 ## System updates
 updates-title = 更新
 updates-unavailable = 更新不可用
-updates-description = 该服务器运行哪个版本以及何时更新。
 updates-release = 发布 { $sequence } · { $released }
-updates-release-unknown = 发布未知
-updates-checking = 正在检查更新…
 updates-never-checked = 尚未检查。
 updates-check-error = 上次检查失败：{ $error }
-updates-available = 版本 { $sequence } 可用。
 updates-up-to-date = 最新。检查{ $when }。
 updates-check = 立即查看
 updates-checking-short = 检查…
 updates-check-failed = 无法检查更新
-updates-install = 更新…
 updates-install-title = 安装版本 { $sequence }
 updates-install-confirm = 更新并重启
 updates-installed = 更新已安装。服务器重新启动。
 updates-restore-point = 恢复点
 updates-restore-point-hint = 系统与版本 { $sequence } 一样，保存了 { $when }。您的数据不属于其中。
 updates-restore-point-hint-unknown = 系统与上次更新之前一样，保存为 { $when }。您的数据不属于其中。
-updates-no-restore-point = 还没有恢复点
-updates-no-restore-point-hint = 每次更新都会按原样保存系统，因此您可以返回。只保留最后一个。
 updates-roll-back = 回滚…
 updates-roll-back-title = 返回恢复点
 updates-roll-back-confirm = 回滚并重新启动
@@ -2083,7 +2051,6 @@ vm-name-hint = 小写字母、数字和破折号，以字母开头。
 vm-name-invalid = 使用小写字母、数字和短划线，以字母开头。
 vm-name-taken = 存在具有此名称的虚拟机。
 vm-pool = 存储池
-vm-pool-hint = VM 的磁盘、固件设置和 TPM 保存在此处，因此快照和备份包含它们。
 vm-deleted = { $name } 已删除
 
 ## Power
@@ -2203,10 +2170,6 @@ vm-cpu-total = { $count ->
     [one]1 个虚拟 CPU
    *[other]{ $count } 虚拟 CPU
 }
-vm-cpu-total-host = { $count ->
-    [one]1 个虚拟 CPU
-   *[other]{ $count } 虚拟 CPU
-}该服务器的 { $host }
 vm-cpu-invalid = 输入至少 1 的整数。
 vm-cpu-pinning = 固定到主机 CPU
 vm-cpu-pinning-hint = 可选：选择 { $count } 主机 CPU，每个虚拟 CPU 一个（选择 { $chosen }）。无需固定，服务器即可自由调度它们。
@@ -2224,7 +2187,6 @@ vm-disk-kind = 种类
 vm-disk-kind-volume = 池中的新虚拟磁盘
 vm-disk-kind-physical = 整个物理磁盘
 vm-disk-size = 尺寸 (GiB)
-vm-disk-size-hint = { $pool } 上的空间仅在 VM 写入时使用。
 vm-disk-grow-hint = 磁盘只能增长。之后在虚拟机内增加分区。
 vm-disk-format = 图片格式
 vm-disk-format-hint = 用于 btrfs 池。 ZFS 池始终使用卷。
@@ -2411,27 +2373,16 @@ vm-logs-refresh = 刷新
 ## New VM
 
 vm-create-title = 新虚拟机
-vm-create-step = { $count } 的步骤 { $step }：{ $name }
-vm-create-steps = 步骤
 vm-create-step-os = 系统
-vm-create-step-basics = 名称和安装者
-vm-create-step-cpu = 处理器和内存
 vm-create-step-storage = 磁盘
-vm-create-step-network = 网络
-vm-create-no-pool = 首先创建一个池：虚拟机位于池中。
 vm-create-no-library = 首先将安装程序映像添加到 ISO 库，或使用空驱动器创建 VM。
-vm-library-open = 打开 ISO 库
 vm-create-iso = 安装镜像
 vm-create-no-iso = 无（空驱动器）
-vm-create-iso-hint = 来自 ISO 库。
 vm-iso-downloading-name = { $name }（下载中）
 vm-create-drivers-offer = Windows 需要 VirtIO 驱动程序来实现快速磁盘和网络。
 vm-create-drivers-download = 下载它们
 vm-create-drivers-downloading = 将 VirtIO 驱动程序下载到库中。它们作为第二个驱动器连接。
 vm-create-drivers-ready = VirtIO 驱动程序作为第二个驱动器连接。
-vm-create-more-later = 一旦虚拟机存在，固定、大页面、直通和共享文件夹就会出现在虚拟机的“硬件”选项卡中。
-vm-create-virtio-windows = 仅当您从 VirtIO 驱动器加载驱动程序（“加载驱动程序”）后，Windows 安装程序才会看到 VirtIO 磁盘。
-vm-create-drives = CD/DVD 驱动器：{ $isos }
 vm-create-review = 创建{ $name }？
 vm-create-confirm = 创建虚拟机
 vm-created = { $name } 已创建
@@ -2518,10 +2469,6 @@ devices-sys-acs-warning = 拆分板组合在一起的 IOMMU 组。它削弱了�
 devices-sys-acs-hint = 仅当您要通过的设备与服务器所需的设备共享一个组时才使用。
 devices-sys-acs-unsupported = 不可用：服务器的内核不包含 ACS 覆盖补丁。
 
-workloads-title = 应用程序和虚拟机
-workloads-summary = 正在运行的 { $appsTotal } 个应用程序的 { $apps } 和 { $vmsTotal } 虚拟机的 { $vms }
-overview-vms = 虚拟机
-overview-vms-summary = { $vmsTotal } 的 { $vms } 正在运行
 weekday-0 = 周一
 weekday-1 = 周二
 weekday-2 = 周三
@@ -2551,7 +2498,6 @@ step-signing = 重建并签署内核映像…
 vm-confirm-shutdown = 关闭{ $name }？
 vm-confirm-reboot = 重新启动{ $name }？
 vm-confirm-pause = 暂停{ $name }？
-vm-confirm-body = 客户系统被要求自行执行此操作，就像按下其电源按钮一样。
 vms-machines-heading = 机器
 vms-library-line = { $count ->
     [one]1 个安装程序映像
@@ -2560,9 +2506,7 @@ vms-library-line = { $count ->
 vm-os-on-pool = 位于存储池 { $pool } 上的 { $os }
 vm-logs-title = 日志
 vm-logs-hint = 来自虚拟化服务的技术日志，最新的最后。
-vm-create-choose = 选择一项继续。
 vm-cpu-count = 虚拟CPU
-vm-cpu-topology = 套接字、核心和线程
 vm-settings-stop-first = 首先关闭虚拟机。
 vm-settings-delete-type = 输入 { $name } 进行确认
 vm-snap-stop-to-roll-back = 关闭虚拟机以回滚到快照。
@@ -2767,12 +2711,7 @@ workload-use = 启用工作负载
 smart-history-title = 智能文件夹快照
 smart-history-help = 要浏览他们的文件,请使用共享文件夹的访问权限登录。
 smart-history-open = 浏览文件
-smart-history-confirm = 键入要拍摄快照的文件夹名称
-smart-history-back = 返回到快照
-smart-history-versions = Windows 以前版本已启用
-smart-history-no-versions = Windows 以前版本已禁用
 smart-history-private = 与您的帐户共享此文件夹以浏览其快照。
-smart-history-created = 文件夹快照创建
 workload-unavailable = 检查池的运行状况,或在池 下添加 FastMirror 或 SSD 缓存的家庭。
 workload-replication = 对于智能池,请使用 Storage → Backups 并使用可写远程挂载,或者备份到 ZFS 数据集并复制该数据集。
 workload-stop = 暂停
@@ -2801,7 +2740,6 @@ ops-quota-help = 留空以保留当前限制,输入 0 将其删除。
 ops-recordsize = 记录大小
 ops-compression = 压缩
 ops-no-disks = 没有可用的未使用磁盘。 连接空磁盘或查看磁盘 选项卡。
-ops-browse = 浏览文件
 ops-nav = 导航
 bar-status = 系统状态
 bar-cpu = 处理器：已使用 { $percent }%
