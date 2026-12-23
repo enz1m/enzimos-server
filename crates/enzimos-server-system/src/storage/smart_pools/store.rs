@@ -222,6 +222,16 @@ impl History {
     }
 }
 
+/// Whether the pool was deleted. The loss watcher asks without the lock.
+pub(super) fn deleted(j: &Journal, pool: &str) -> Result<bool> {
+    let mut deleted = false;
+    j.read_frames(&log(pool), |e| {
+        deleted |= matches!(e, Event::Destroy { .. });
+        Ok(())
+    })?;
+    Ok(deleted)
+}
+
 /// A session holds the cross-process lock. Drop it before invoking consumers.
 /// There is no open-or-create fallback on a missing or damaged installation.
 pub struct Store {

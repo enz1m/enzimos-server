@@ -2524,7 +2524,8 @@ fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
         Ok(head.map(|h| h.required).unwrap_or_default())
     })?;
     let mut missing = super::absence::incident(j, pool);
-    if lost.is_empty() && missing.as_ref().is_ok_and(BTreeSet::is_empty) {
+    let known = missing.as_ref().is_ok_and(BTreeSet::is_empty);
+    if lost.is_empty() && (known || super::store::deleted(j, pool).unwrap_or(false)) {
         return home_result;
     }
     super::pause("before-loss-record");

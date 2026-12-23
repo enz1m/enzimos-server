@@ -584,8 +584,14 @@ struct Linux {
 }
 
 impl Provider for Linux {
-    fn forget(&mut self, pool: &str) {
-        super::jobs::remove_empty_folders(crate::storage::POOL_ROOT, pool);
+    fn forget(&mut self, job: &Job) {
+        super::jobs::remove_empty_folders(crate::storage::POOL_ROOT, &job.layout.name);
+        // Where its storage areas were mounted. Anything in use stays.
+        let dir = format!("/run/enzimos-server/pools/{}", job.pool);
+        for area in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let _ = std::fs::remove_dir(area.path());
+        }
+        let _ = std::fs::remove_dir(dir);
     }
     fn persist(&mut self, j: &Job, step: &Step) -> Result<()> {
         let sync = |area: &str| -> Result<()> {

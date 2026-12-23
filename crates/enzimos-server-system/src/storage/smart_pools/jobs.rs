@@ -131,8 +131,8 @@ pub trait Provider {
     fn persist(&mut self, _: &Job, _: &Step) -> Result<()> {
         Ok(())
     }
-    /// The pool with this name is deleted.
-    fn forget(&mut self, _: &str) {}
+    /// The pool of this job is deleted.
+    fn forget(&mut self, _: &Job) {}
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -927,7 +927,7 @@ impl Store {
             self.tombstone_for_job(base, &job.plan_digest)?;
         }
         self.execute(job, provider)?;
-        provider.forget(&job.layout.name);
+        provider.forget(job);
         let mut ledger = self.admission_ledger()?;
         ledger.release_pool(&job.pool);
         self.save_admission_ledger(&ledger)?;

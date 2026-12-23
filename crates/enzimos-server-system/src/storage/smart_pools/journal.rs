@@ -676,7 +676,8 @@ impl Journal {
         Ok(())
     }
 
-    fn read_frames<T: Serialize + DeserializeOwned>(
+    /// Reads without completing an interrupted append, so it needs no lock.
+    pub(super) fn read_frames<T: Serialize + DeserializeOwned>(
         &self,
         name: &str,
         mut accept: impl FnMut(T) -> Result<()>,
