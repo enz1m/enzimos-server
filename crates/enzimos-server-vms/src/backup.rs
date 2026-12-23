@@ -246,6 +246,7 @@ pub fn restore_config(
         }
     }
     c.pci.clear();
+    c.mdev.clear();
     // A USB selector matches any device with the same ids; whatever is
     // plugged in now is chosen again, also for the same VM.
     c.usb.clear();

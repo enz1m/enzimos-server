@@ -36,6 +36,9 @@ struct Item {
     state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    /// Bytes that the pool needs more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    missing: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     result: Option<Value>,
     #[serde(default)]
@@ -78,11 +81,12 @@ struct Wanted {
     agreed: String,
 }
 
-/// Folders come first: apps use them.
+/// Folders come first: apps and VMs use them.
 fn turn(id: &str) -> Option<u8> {
     match id.split_once(':')?.0 {
         "share" | "folder" => Some(0),
         "app" | "custom" => Some(1),
+        "vm" => Some(2),
         _ => None,
     }
 }
@@ -90,9 +94,9 @@ fn turn(id: &str) -> Option<u8> {
 /// `name-2026-01-31`, no longer than a folder's name may be.
 fn beside(place: &str, time: &Value) -> Option<String> {
     let day = time.as_str()?.get(..10)?;
-    let (pool, name) = place.split_once('/')?;
+    let (pool, name) = place.rsplit_once('/')?;
     let short: String = name.chars().take(32 - 1 - day.len()).collect();
-    Some(format!("{pool}/{short}-{day}"))
+    Some(format!("{pool}/{}-{day}", short.trim_end_matches('-')))
 }
 
 fn litter_of(run: &str, item: &Item) -> Litter {
@@ -117,7 +121,7 @@ impl Bring {
             let mut place = w.place.or_else(|| text("place"))?;
             if w.beside {
                 // An app can't be there twice.
-                (turn == 0).then_some(())?;
+                (turn != 1).then_some(())?;
                 place = beside(&place, &found["time"])?;
             }
             Some(Item {
@@ -130,6 +134,7 @@ impl Bring {
                 agreed: w.agreed,
                 state: State::Waits,
                 error: None,
+                missing: None,
                 result: None,
                 again: 0,
             })
@@ -165,6 +170,8 @@ impl Bring {
             return;
         };
         item.error = job["error"].as_str().map(str::to_owned);
+        let missing = job["missing"].as_u64().filter(|n| *n > 0);
+        item.missing = item.error.as_ref().and(missing);
         item.state = match &item.error {
             None => {
                 item.result = Some(job["data"].clone());
@@ -202,6 +209,7 @@ impl Bring {
                     }
                 }
                 (item.state, item.error, item.again) = (State::Waits, None, 0);
+                item.missing = None;
                 found = true;
             }
         }
@@ -315,8 +323,8 @@ mod tests {
     fn the_list_goes_on_until_everything_is_settled() {
         let item = |id: &str, place: &str| json!({"id":id,"name":id,"path":format!("/srv/pools/{place}"),"place":place,"snapshot":"a","time":"2026-01-31T03:00:00Z"});
         let list = json!([
-            {"id":"app:web","place":"tank/app-web","path":"/a","snapshot":"a","uses":[{"kind":"vpn","name":"tunnel"}]}, item("app:tunnel", "tank/app-tunnel"), item("app:notes", "tank/app-notes"), item("share:Docs", "tank/docs"), item("folder:tank/films", "tank/films"), item("folder:old/x", "old/x")]);
-        let wanted = json!([{"id":"app:notes"},{"id":"share:Docs"},{"id":"folder:tank/films","beside":true},{"id":"folder:old/x"}]);
+            item("vm:web", "tank/vms/web"), {"id":"app:web","place":"tank/app-web","path":"/a","snapshot":"a","uses":[{"kind":"vpn","name":"tunnel"}]}, item("app:tunnel", "tank/app-tunnel"), item("app:notes", "tank/app-notes"), item("share:Docs", "tank/docs"), item("folder:tank/films", "tank/films"), item("folder:old/x", "old/x")]);
+        let wanted = json!([{"id":"vm:web","beside":true},{"id":"app:notes"},{"id":"share:Docs"},{"id":"folder:tank/films","beside":true},{"id":"folder:old/x"}]);
         let mut bring = Bring::new(&list, &wanted, 10).unwrap();
         assert!(Bring::new(&list, &json!([{"id":"share:Other"}]), 10).is_err());
         let apps = Bring::new(
@@ -340,10 +348,16 @@ mod tests {
         let films = next(&bring, 10).unwrap();
         assert_eq!(films.1, "tank/films-2026-01-31");
         bring.finish(&films.0, &json!({"error":"There","refused":true}), 10);
-        bring.finish("folder:old/x", &json!({"error":"No room"}), 10);
-        // Folders come before the apps that use them.
-        assert_eq!(next(&bring, 10).unwrap().0, "app:notes");
-        bring.finish("app:notes", &json!({"data":{}}), 10);
+        bring.finish("folder:old/x", &json!({"error":"No room","missing":5}), 10);
+        assert_eq!(bring.view()["items"][2]["missing"], 5);
+        // Folders come before the apps and VMs that use them.
+        for (id, place) in [
+            ("app:notes", "tank/app-notes"),
+            ("vm:web", "tank/vms/web-2026-01-31"),
+        ] {
+            assert_eq!(next(&bring, 10), Some((id.to_owned(), json!(place))));
+            bring.finish(id, &json!({"data":{}}), 10);
+        }
         assert_eq!(next(&bring, 10), None);
         assert_eq!(next(&bring, 100), docs);
         bring.finish("share:Docs", &json!({"data":{"files":3}}), 100);

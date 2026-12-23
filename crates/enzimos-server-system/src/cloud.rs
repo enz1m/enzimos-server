@@ -26,6 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod bring;
+mod bring_vm;
 mod everything;
 mod tryout;
 mod vm;
@@ -287,6 +288,8 @@ struct Job {
     cancel: Arc<AtomicBool>,
     bytes: AtomicU64,
     total: AtomicU64,
+    /// Bytes that a pool needs more to bring something back.
+    missing: AtomicU64,
     added: Mutex<Option<u64>>,
     snapshot: Mutex<Option<String>>,
     repository_bytes: Mutex<Option<u64>>,
@@ -329,7 +332,7 @@ pub(crate) fn copying(source: &str) -> bool {
 impl Job {
     fn status(&self) -> Value {
         let result = self.result.lock().unwrap();
-        let mut status = json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),
+        let mut status = json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),"missing":self.missing.load(Relaxed),
             "bytesAdded":*self.added.lock().unwrap(),"repositoryBytes":*self.repository_bytes.lock().unwrap(),"phase":*self.phase.lock().unwrap(),"stopped":*self.stopped.lock().unwrap(),"done":result.is_some(),
             "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"away":matches!(&*result,Some(Err(NO_DISK|NO_POOL|UNREACHABLE|LOCKED|crate::apps::back::NO_DOCKER))),"gaveWay":matches!(&*result,Some(Err(GAVE_WAY))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
         if let Some(tok) = self.refreshed_token.lock().unwrap().as_ref() {
@@ -829,6 +832,8 @@ enum Output<'a> {
     Folder(&'a OwnedFd, u32, u32, Inventory),
     /// Hands over every entry of a listing.
     Nodes(&'a mut (dyn FnMut(&Value) + Send)),
+    /// Hands over all that is read.
+    Pipe(&'a mut (dyn FnMut(&[u8]) -> Result<()> + Send)),
     /// Reads so many bytes at most, and counts them.
     Head(u64, &'a mut u64),
 }
@@ -945,6 +950,15 @@ fn execute(
                     job.check()?;
                     let line = line.map_err(|_| FAILED)?;
                     visit(&serde_json::from_str(&line).map_err(|_| FAILED)?);
+                }
+            } else if let Some(Output::Pipe(write)) = output {
+                let mut buf = vec![0; 128 * 1024];
+                loop {
+                    let n = input.read(&mut buf).map_err(|_| FAILED)?;
+                    if n == 0 {
+                        break;
+                    }
+                    write(&buf[..n])?;
                 }
             } else if let Some(Output::Head(limit, count)) = output {
                 *count = std::io::copy(&mut input.take(limit), &mut std::io::sink())
@@ -1823,6 +1837,7 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
         "restore" => return restore(job, r, dir, sources),
         "try" => return tryout::run(job, r, dir, sources),
         "contents" => return bring::contents(job, r, dir),
+        "bring" if r.item.starts_with("vm:") => return bring_vm::bring(job, r, dir, vms),
         "bring" => return bring::bring(job, r, dir, vms),
         _ => return Err(INVALID),
     }

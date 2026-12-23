@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 pub(super) const CONTENTS: &str = "contents.json";
 const NO_COPY: &str = "There is no backup of this server here yet.";
 const NO_LIST: &str = "The list of files in this backup is damaged. Choose an earlier night.";
-const NO_ROOM: &str = "There is not enough free space on this pool.";
+pub(super) const NO_ROOM: &str = "There is not enough free space on this pool.";
 const NOT_MADE: &str = "The folder could not be made on this pool.";
 const NO_DEFINITION: &str = "This backup doesn't say how to set the app up. Its data is back.";
 const NO_APPS: &str = "Apps need a pool of another kind. Choose a ZFS or btrfs pool.";
@@ -16,7 +16,7 @@ const NOT_SET_UP: &str = "The app couldn't be set up again. Its data is back.";
 const NOT_STARTED: &str =
     "The app didn't start and was stopped. A snapshot keeps its data as it was saved.";
 /// Hidden everywhere until it is whole.
-const STAGE: &str = ".enzimos-restore-";
+pub(super) const STAGE: &str = ".enzimos-restore-";
 /// On a folder that came back, so that one is never brought back twice.
 const MARK: &str = "trusted.enzimos.restored";
 /// On one that this server made for that and hasn't finished.
@@ -168,7 +168,7 @@ fn definition(job: &Job, r: &Request, dir: &Path) -> Result<Value> {
     Ok(item.map_or(Value::Null, |i| i["definition"].clone()))
 }
 
-fn stage_name(run: &str, id: &str) -> String {
+pub(super) fn stage_name(run: &str, id: &str) -> String {
     use sha2::{Digest, Sha256};
     let hash = Sha256::digest(format!("{run}\n{id}"));
     format!("{STAGE}{}", data_encoding::HEXLOWER.encode(&hash[..12]))
@@ -351,12 +351,29 @@ impl<'a> Place<'a> {
     }
     /// What a finished job of this run left on it.
     fn mark(&self, stage: &str) -> Option<Value> {
-        let folder = safe_fs::open_dir(&self.path).ok()?;
-        let mut buf = vec![0; 64 * 1024];
-        let len = fs::fgetxattr(&folder, MARK, &mut buf[..]).ok()?;
-        let mark: Value = serde_json::from_slice(&buf[..len]).ok()?;
-        (mark["stage"] == stage).then_some(mark)
+        marked(&self.path, stage)
     }
+}
+
+pub(super) fn marked(folder: &Path, stage: &str) -> Option<Value> {
+    let folder = safe_fs::open_dir(folder).ok()?;
+    let mut buf = vec![0; 64 * 1024];
+    let len = fs::fgetxattr(&folder, MARK, &mut buf[..]).ok()?;
+    let mark: Value = serde_json::from_slice(&buf[..len]).ok()?;
+    (mark["stage"] == stage).then_some(mark)
+}
+
+/// Says on the finished folder what it is, before it gets its name.
+pub(super) fn mark(folder: &Path, done: &Value) -> Result<()> {
+    let folder = safe_fs::open_dir(folder).map_err(|_| NOT_MADE)?;
+    let done = done.to_string();
+    fs::fsetxattr(&folder, MARK, done.as_bytes(), fs::XattrFlags::empty()).map_err(|_| NOT_MADE)?;
+    let _ = fs::fremovexattr(&folder, STARTED);
+    fs::syncfs(&folder).map_err(|_| NOT_MADE)
+}
+
+pub(super) fn snapshot_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn delete_subvolume(path: &Path) -> std::result::Result<String, crate::operation::Refusal> {
@@ -499,8 +516,7 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
         || !storage::shares::valid_dataset(&r.destination)
         || names::is_reserved_dataset(&r.destination)
         || !directory(&r.path)
-        || r.snapshot.len() != 64
-        || !r.snapshot.bytes().all(|b| b.is_ascii_hexdigit())
+        || !snapshot_id(&r.snapshot)
     {
         return Err(INVALID);
     }
@@ -544,17 +560,11 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
             })?;
             hand_over(&stage.path, &saved)?;
             done["stage"] = json!(hidden);
-            let folder = safe_fs::open_dir(&stage.path).map_err(|_| NOT_MADE)?;
-            let mark = done.to_string();
-            fs::fsetxattr(&folder, MARK, mark.as_bytes(), fs::XattrFlags::empty())
-                .map_err(|_| NOT_MADE)?;
-            let _ = fs::fremovexattr(&folder, STARTED);
-            fs::syncfs(&folder).map_err(|_| NOT_MADE)?;
+            mark(&stage.path, &done)?;
             if pool.kind == PoolKind::Array {
                 // Its merged view doesn't pass that on to the disks.
                 fs::sync();
             }
-            drop(folder);
             job.check()?;
             if app.is_some() && target.kept() {
                 // From an earlier app of this name.
@@ -597,6 +607,7 @@ pub(super) fn forget(r: &Request, vms: &Vms) -> Result<Value> {
         .left
         .iter()
         .filter(|(id, home)| match pool(&durable, home) {
+            Ok(pool) if id.starts_with("vm:") => bring_vm::forget(pool.kind, home, &r.run, id),
             Ok(pool) => Place::new(&pool, &stage(id)).discard(&stage(id)).is_ok(),
             // A pool that is gone took it along, one that is away still has it.
             Err(_) => !durable.pools.iter().any(|p| p.name == *home),
@@ -657,6 +668,14 @@ fn confine(dir: &Path, stage: &Path, at: &Path) -> Result<()> {
         .map_err(|_| FAILED)
 }
 
+/// Refuses what doesn't fit, and says how much is missing.
+pub(super) fn room(job: &Job, space: &fs::StatVfs, need: u64) -> Result<()> {
+    let free = space.f_bavail.saturating_mul(space.f_frsize);
+    let missing = need.saturating_sub(free);
+    job.missing.store(missing, Relaxed);
+    if missing == 0 { Ok(()) } else { Err(NO_ROOM) }
+}
+
 /// Restores into `stage`, skipping what is there already, and looks whether
 /// every file arrived. Those that are damaged are left out and named.
 pub(super) fn fill(job: &Job, r: &Request, dir: &Path, stage: &Path, new: bool) -> Result<Value> {
@@ -694,8 +713,8 @@ pub(super) fn fill(job: &Job, r: &Request, dir: &Path, stage: &Path, new: bool) 
     job.total.store(total, Relaxed);
     let folder = safe_fs::open_dir(stage).map_err(|_| NOT_MADE)?;
     let space = fs::fstatvfs(&folder).map_err(|_| NOT_MADE)?;
-    if new && total > space.f_bavail.saturating_mul(space.f_frsize) {
-        return Err(NO_ROOM);
+    if new {
+        room(job, &space, total)?;
     }
 
     let back = dir.join("back");

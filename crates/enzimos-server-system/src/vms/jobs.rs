@@ -681,20 +681,24 @@ fn restore_job(
                     &format!("{dir}/{}", backup::TPM),
                 ],
             )?;
-            run(
-                "vm-restore-failed",
-                "chown",
-                &["-R", "-h", "tss:tss", "--", &stage.tpm()],
-            )?;
-            run(
-                "vm-restore-failed",
-                "chmod",
-                &["-R", "go-rwx", "--", &stage.tpm()],
-            )?;
+            own_tpm(stage)?;
         }
         Ok(())
     })?;
     Ok(name.to_owned())
+}
+
+/// Gives a restored TPM to the account that runs it.
+pub(crate) fn own_tpm(paths: &VmPaths) -> Result<(), Refusal> {
+    let tpm = paths.tpm();
+    for (tool, how) in [
+        ("chown", ["-R", "-h", "tss:tss"].as_slice()),
+        ("chmod", &["-R", "go-rwx"]),
+    ] {
+        let args: Vec<_> = how.iter().copied().chain(["--", &tpm]).collect();
+        run("vm-restore-failed", tool, &args)?;
+    }
+    Ok(())
 }
 
 fn run_all_cmds(commands: &[Vec<String>]) -> Result<(), Refusal> {
