@@ -88,9 +88,10 @@ addresses, a QR code, the setup code and the CA fingerprint. The kiosk shows
 only the local origin and accepts only certificates the server's CA issued.
 Nothing it stores survives a restart.
 
-The root-owned tty2 menu is separate. Use Alt+F2 at the server keyboard
-to enroll, rotate or disable the server authenticator. On the graphical
-console use Ctrl+Alt+F2. Alt+F1 returns to the dashboard. Anyone with
+The root-owned tty2 menu is separate. Use Ctrl+Alt+F2 at the server keyboard
+to enroll, rotate or disable the server authenticator. Ctrl+Alt+F1 returns
+to the dashboard. Without Ctrl, the graphical console keeps the keys to
+itself. Anyone with
 physical console access can change this setting. The menu runs without
 the API and never sends its QR code to the console exchange directory.
 

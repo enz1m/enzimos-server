@@ -149,7 +149,7 @@ pub fn render(screen: &Screen) -> String {
         &screen.hostname
     };
     let _ = writeln!(out, "\n  enzimOS Server · {name}\n");
-    let _ = writeln!(out, "  Full access: press Alt+F2 on this server\n");
+    let _ = writeln!(out, "  Full access: press Ctrl+Alt+F2 on this server\n");
     match screen.primary_url() {
         Some(_) => {
             let _ = writeln!(

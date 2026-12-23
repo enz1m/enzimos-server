@@ -72,7 +72,7 @@
       {#if isLocalConsole}
         <div class="kiosk-hint">
           {#if lanUrl}<p>{t("login-kiosk-lan-hint", { url: lanUrl })}</p>{/if}
-          <p>{t("login-kiosk-alt-f2-hint")}</p>
+          <p>{t("login-kiosk-keys-hint")}</p>
         </div>
       {/if}
     </form>

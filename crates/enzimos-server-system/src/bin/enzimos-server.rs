@@ -133,11 +133,11 @@ fn main() -> io::Result<()> {
 fn format_local_menu(enabled: bool, status: &str) -> String {
     if enabled {
         format!(
-            "enzimOS Server · Full access · {status}\n\n1  Enable and enroll full access\n2  Rotate authenticator\n3  Disable full access\n\nAlt+F1 returns to the dashboard."
+            "enzimOS Server · Full access · {status}\n\n1  Enable and enroll full access\n2  Rotate authenticator\n3  Disable full access\n\nCtrl+Alt+F1 returns to the dashboard."
         )
     } else {
         format!(
-            "enzimOS Server · Full access · {status}\n\n1  Enable and enroll full access\n\nAlt+F1 returns to the dashboard."
+            "enzimOS Server · Full access · {status}\n\n1  Enable and enroll full access\n\nCtrl+Alt+F1 returns to the dashboard."
         )
     }
 }
