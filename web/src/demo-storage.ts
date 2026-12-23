@@ -543,6 +543,9 @@ export const destroyPlan = {
   dependents: {
     shares: ["media", "photos"],
     apps: [{ id: "jellyfin", name: "Jellyfin" }, { id: "immich", name: "Immich" }, { id: "vaultwarden", name: "Vaultwarden" }],
+    vms: ["desktop"],
+    libraryVms: ["router"],
+    libraryUnknown: false,
     backups: "tank/backups",
     datasets: ["tank/media", "tank/photos", "tank/backups"],
     snapshots: 142,

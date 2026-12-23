@@ -11,6 +11,7 @@ use crate::storage::{
     POOL_ROOT, inventory,
     state::{ManagedPool, StateFiles},
 };
+use crate::vms::on_pool;
 use enzimos_server_protocol::{PoolKind, PoolLayout, SmartPreset};
 use serde::Serialize;
 use std::{
@@ -21,6 +22,9 @@ use std::{
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
+
+/// What apps and VMs keep in a home.
+const WORKLOADS: &str = ".server-workloads";
 
 #[derive(Clone, Serialize)]
 struct Home {
@@ -115,7 +119,21 @@ pub(crate) fn waiting() -> Result<Vec<String>> {
     let Some(mount) = inventory::SMART.get() else {
         return Ok(Vec::new());
     };
-    let store = Store::review_within(mount.clone(), Duration::from_secs(3))?;
+    waiting_in(&Store::review_within(
+        mount.clone(),
+        Duration::from_secs(3),
+    )?)
+}
+
+/// The same, waiting as long for others as every review does.
+pub(crate) fn waiting_for_review() -> Result<Vec<String>> {
+    match inventory::SMART.get() {
+        Some(mount) => waiting_in(&Store::review(mount.clone())?),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn waiting_in(store: &Store) -> Result<Vec<String>> {
     let ready = admitted();
     let mut names = wanted(&store.journal)?;
     names.retain(|n| !ready.contains_key(n));
@@ -276,6 +294,37 @@ fn homes(store: &Store, pool: &str, l: &Layout) -> Vec<Home> {
     }
     result
 }
+/// The VMs that deleting the pool takes with it, for its review.
+pub(super) fn review_vms(
+    store: &Store,
+    state: &StateFiles,
+    pool: &str,
+    l: &Layout,
+    plan: &mut serde_json::Value,
+) -> Result<()> {
+    let (mut vms, mut library, mut gone) = (BTreeSet::new(), false, Vec::new());
+    for area in
+        (l.fast_mirrors.iter().map(|m| &m.fs_uuid)).chain(l.areas.iter().map(|a| &a.fs_uuid))
+    {
+        gone.push(alias(pool, area));
+        let root = writers::home_mount_path(pool, l, area)?;
+        if !mounted(&root, area, 5)? {
+            // A pool that can't be opened can still be deleted.
+            plan["vmsUnreadable"] = true.into();
+            continue;
+        }
+        let found = on_pool::in_folder(&Path::new(&root).join(WORKLOADS))?;
+        vms.extend(found.vms);
+        library |= found.library;
+    }
+    plan["vms"] = serde_json::json!(vms);
+    if library {
+        let (users, unknown) = on_pool::library_users(state, &gone, &waiting_in(store)?)?;
+        plan["libraryVms"] = serde_json::json!(users);
+        plan["libraryUnknown"] = unknown.into();
+    }
+    Ok(())
+}
 fn directory(path: &str) -> Result<()> {
     if !Path::new(path).try_exists().map_err(unavailable)? {
         fs::create_dir(path).map_err(unavailable)?;
@@ -291,7 +340,7 @@ impl Home {
         format!("{POOL_ROOT}/{}", self.name)
     }
     fn source(&self) -> String {
-        format!("{}/.server-workloads", self.root)
+        format!("{}/{WORKLOADS}", self.root)
     }
     fn verified(&self) -> bool {
         let d = self.dest();

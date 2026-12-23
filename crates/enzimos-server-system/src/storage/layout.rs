@@ -969,6 +969,12 @@ pub fn check_review(
 struct Dependents {
     shares: Vec<String>,
     apps: Vec<(String, String)>,
+    /// VMs stored on the pool.
+    vms: Vec<String>,
+    /// VMs elsewhere that use images from the library on the pool.
+    library_vms: Vec<String>,
+    /// Pools that aren't open can hold more of those.
+    library_unknown: bool,
     backups: Option<String>,
     datasets: Vec<String>,
     snapshots: usize,
@@ -978,7 +984,7 @@ struct Dependents {
     docker_users: Vec<String>,
 }
 
-fn dependents(state: &StateFiles, apps: &Apps, pool: &ManagedPool) -> Dependents {
+fn dependents(state: &StateFiles, apps: &Apps, pool: &ManagedPool) -> Result<Dependents, Refusal> {
     let durable = state.durable();
     let prefix = format!("{}/", pool.name);
     let path = format!("{POOL_ROOT}/{}", pool.name);
@@ -1003,7 +1009,14 @@ fn dependents(state: &StateFiles, apps: &Apps, pool: &ManagedPool) -> Dependents
         .map_or(0, |o| o.lines().count()),
         _ => std::fs::read_dir(format!("{path}/.snapshots")).map_or(0, |d| d.flatten().count()),
     };
-    Dependents {
+    let stored = crate::vms::on_pool::on(pool)?;
+    let (library_vms, library_unknown) = if stored.library {
+        let closed = super::smart_pools::workloads::waiting_for_review()?;
+        crate::vms::on_pool::library_users(state, std::slice::from_ref(&pool.name), &closed)?
+    } else {
+        Default::default()
+    };
+    Ok(Dependents {
         shares: durable
             .shares
             .iter()
@@ -1016,6 +1029,9 @@ fn dependents(state: &StateFiles, apps: &Apps, pool: &ManagedPool) -> Dependents
             .filter(|(i, _)| i.pool == pool.name || i.storage.values().any(|p| inside(p)))
             .map(|(i, _)| (i.id, i.name))
             .collect(),
+        vms: stored.vms.into_iter().collect(),
+        library_vms,
+        library_unknown,
         backups: durable.backups.clone().filter(|b| b.starts_with(&prefix)),
         datasets: super::pools::list(&durable)
             .into_iter()
@@ -1025,7 +1041,7 @@ fn dependents(state: &StateFiles, apps: &Apps, pool: &ManagedPool) -> Dependents
         snapshots,
         docker: docker_here,
         docker_users,
-    }
+    })
 }
 
 /// `pool-destroy`: `{name, confirm}`. `confirm` must repeat the name. Stops
@@ -1057,7 +1073,7 @@ impl Provider for PoolDestroy {
             ));
         }
         crate::apps::custom::check_storage(Some(name), None)?;
-        let deps = dependents(&self.state, &self.apps, &pool);
+        let deps = dependents(&self.state, &self.apps, &pool)?;
         if !deps.docker_users.is_empty() {
             return Err(Refusal(
                 "pool-in-use",
@@ -1086,6 +1102,9 @@ impl Provider for PoolDestroy {
                 "replicas":replicas,
                 "shares": deps.shares,
                 "apps": deps.apps.iter().map(|(id, n)| json!({ "id": id, "name": n })).collect::<Vec<_>>(),
+                "vms": deps.vms,
+                "libraryVms": deps.library_vms,
+                "libraryUnknown": deps.library_unknown,
                 "backups": deps.backups,
                 "datasets": deps.datasets,
                 "snapshots": deps.snapshots,
@@ -1142,7 +1161,7 @@ fn destroy_claimed(
     }
     let _guard = crate::apps::custom::storage_guard()?;
     crate::apps::custom::check_storage(Some(&name), None)?;
-    let deps = dependents(state, apps, &pool);
+    let deps = dependents(state, apps, &pool)?;
     let planned = &plan["dependents"];
     let list = |key: &str| {
         let mut v = serde_json::from_value::<Vec<String>>(planned[key].clone()).unwrap_or_default();
@@ -1167,6 +1186,8 @@ fn destroy_claimed(
         && planned["replicas"] != json!(crate::replication::deletion_review(&name)?))
         || list("shares") != sorted(deps.shares.clone())
         || planned_apps != sorted(app_ids.clone())
+        || list("vms") != deps.vms
+        || list("libraryVms") != deps.library_vms
         || list("datasets") != sorted(deps.datasets.clone())
         || planned["backups"].as_str() != deps.backups.as_deref()
         || !deps.docker_users.is_empty()

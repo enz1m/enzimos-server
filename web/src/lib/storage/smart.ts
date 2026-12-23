@@ -693,6 +693,10 @@ type Plan = {
   transfer: { bound: number; target: string };
   replacement?: Replacement;
   apps?: string[];
+  vms?: string[];
+  libraryVms?: string[];
+  libraryUnknown?: boolean;
+  vmsUnreadable?: boolean;
   principals?: Record<string, string>;
 };
 /** What giving a folder with files to other people changes. */
@@ -700,6 +704,11 @@ export type Replacement = { files: number; deletedAccounts: number; gains: strin
 export type Review = {
   /** Apps that use an affected folder. */
   apps?: string[];
+  /** VMs deleted with the pool, and those elsewhere that lose their images. */
+  vms?: string[];
+  libraryVms?: string[];
+  libraryUnknown?: boolean;
+  vmsUnreadable?: boolean;
   replacement?: Replacement;
   erase: { disk: Disk; contents?: Contents; spare: boolean }[];
   allocation: { disk: Disk; from: number; to: number; amount: number }[];
@@ -723,7 +732,7 @@ export function review(
   const plan = op.plan as unknown as Plan,
     q = req.params,
     kind = req.operation;
-  const result: Review = { erase: [], allocation: [], total: 0, apps: plan.apps };
+  const result: Review = { erase: [], allocation: [], total: 0, apps: plan.apps, vms: plan.vms, libraryVms: plan.libraryVms, libraryUnknown: plan.libraryUnknown, vmsUnreadable: plan.vmsUnreadable };
   const create = kind === "smart-pool-create",
     add = kind === "smart-pool-disk-add";
   const echo = create ? plan.request : plan.params;

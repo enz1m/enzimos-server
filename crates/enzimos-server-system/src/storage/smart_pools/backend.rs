@@ -1874,6 +1874,9 @@ impl Operation {
             // Re-review before execution must produce exactly the same geometry.
             plan["automaticMemberBytes"] = json!(bytes);
         }
+        if self.kind == "smart-pool-destroy" {
+            super::workloads::review_vms(s, &self.state, id, &layout, &mut plan)?;
+        }
         if owner {
             if let Some(job) = replacement {
                 job.review_loss(&revision, &layout)?;

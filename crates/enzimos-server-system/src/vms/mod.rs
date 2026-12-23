@@ -10,6 +10,7 @@ pub mod guard;
 mod import;
 pub mod jobs;
 pub mod media;
+pub mod on_pool;
 pub mod ops;
 pub mod queries;
 pub mod trust;
