@@ -617,7 +617,7 @@ impl Store {
             "candidate already enrolled",
         )?;
         let mut log = self.job_log(pool)?;
-        super::crypto::close(member)?;
+        super::crypto::close_cancelled(member)?;
         self.record_job(pool, &mut log, Change::CancelAdd(job.id))
     }
 

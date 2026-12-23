@@ -112,13 +112,21 @@ pub(super) fn discard_stale(m: &Member) -> Result<()> {
     Ok(())
 }
 pub(super) fn close(m: &Member) -> Result<()> {
+    close_mapper(m, true)
+}
+/// For a disk that was never joined. It may have been pulled and plugged in
+/// again, and the mapper then still belongs to the device that is gone.
+pub(super) fn close_cancelled(m: &Member) -> Result<()> {
+    close_mapper(m, false)
+}
+fn close_mapper(m: &Member, same_disk: bool) -> Result<()> {
     if let Some(c) = &m.luks
         && Path::new(&c.path()).try_exists().map_err(unavailable)?
     {
-        if Path::new(&m.disk.by_id).try_exists().map_err(unavailable)? {
+        if same_disk && Path::new(&m.disk.by_id).try_exists().map_err(unavailable)? {
             verify_mapper(m)?;
         } else {
-            // The disk was pulled, so nothing can be read from it any more.
+            // Nothing can be read from a disk that was pulled.
             verify_name(c)?;
         }
         command("cryptsetup", &["close", &c.name()])?;

@@ -1317,6 +1317,9 @@ pub(super) fn resume_all(mount: &IntentMount) -> Result<()> {
                 return Ok(false);
             }
             let h = s.history(&pool)?;
+            if h.destroyed {
+                return Ok(false);
+            }
             // A folder that opened again has its disk back.
             let back = |p: &Problem| p.kind == Trouble::Disk && ready(&job).unwrap_or(false);
             let rests = job
@@ -1329,7 +1332,6 @@ pub(super) fn resume_all(mount: &IntentMount) -> Result<()> {
             Ok(!super::pool_busy(&pool)
                 && (layout.unverified_homes().is_empty() || !Cohort::lookup_all(&pool).is_empty())
                 && !(tried && rests)
-                && !h.destroyed
                 && h.settled()
                 && s.pending_job(&pool)?.is_none())
         };
