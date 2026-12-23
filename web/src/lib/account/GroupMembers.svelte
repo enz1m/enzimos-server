@@ -27,7 +27,7 @@
 
 <style>
   .members { display: flex; flex-direction: column; gap: var(--enz-space-4); }
-  .member { display: flex; align-items: center; gap: var(--enz-space-5); color: var(--enz-text); }
+  .member { display: flex; text-align: start; align-items: center; gap: var(--enz-space-5); color: var(--enz-text); }
   .member > div { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   small { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
 </style>

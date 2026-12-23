@@ -110,6 +110,7 @@
 </div>
 
 <ChangeDialog
+  icon="users"
   bind:open={saveOpen}
   title={t("groups-edit", { name: group.name })}
   confirm={t("groups-save")}
@@ -131,6 +132,7 @@
   }}
 />
 <ChangeDialog
+  icon="share-2"
   bind:open={shareOpen}
   title={t("share-edit", { name: pending?.share.name ?? "" })}
   confirm={t("share-save")}

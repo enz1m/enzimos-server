@@ -521,7 +521,12 @@
   </SplitView>
 {/if}
 
-<Dialog bind:open title={dialogTitle}>
+{#snippet person(size: number)}
+  {@const known = mode.kind === "add" ? undefined : ordered.find((a) => a.name === (mode as { name: string }).name)}
+  {#if known}<span class="person"><UserAvatar name={known.name} src={accountAvatarUrl(known)} {size} /></span>{/if}
+{/snippet}
+
+<Dialog bind:open icon="user" mark={mode.kind === "add" ? undefined : person} title={dialogTitle}>
   <div class="form">
     {#if mode.kind === "remove"}
       <p>{t("user-remove-body")}</p>
@@ -575,7 +580,7 @@
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>
   {#snippet actions()}
-    <Button autofocus onclick={() => (open = false)}>{t("cancel")}</Button>
+    <Button onclick={() => (open = false)}>{t("cancel")}</Button>
     <Button variant={mode.kind === "remove" ? "destructive" : "primary"} disabled={!valid || busy} onclick={confirm}>
       {mode.kind === "add" ? t("users-add") : mode.kind === "password" ? t("user-password-save") : t("user-remove")}
     </Button>
@@ -583,6 +588,7 @@
 </Dialog>
 
 <ChangeDialog
+  icon="users"
   bind:open={groupOpen}
   title={t("groups-new")}
   confirm={t("groups-save")}
@@ -608,6 +614,7 @@
 </ChangeDialog>
 
 <ChangeDialog
+  icon="users"
   bind:open={membershipOpen}
   title={t("groups-edit", { name: membership?.group.name ?? "" })}
   confirm={t("groups-save")}
@@ -617,6 +624,7 @@
 />
 
 <ChangeDialog
+  icon="share-2"
   bind:open={shareSaveOpen}
   title={pendingShare ? t("share-edit", { name: pendingShare.share.name }) : t("shares-title")}
   confirm={t("share-save")}

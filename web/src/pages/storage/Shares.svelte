@@ -530,6 +530,7 @@
 
 <!-- Inline inspector save confirmation (plan -> review -> run) -->
 <ChangeDialog
+  icon="share-2"
   bind:open={saveOpen}
   title={selected ? t("share-edit", { name: selected.name }) : t("shares-title")}
   confirm={t("share-save")}
@@ -538,8 +539,14 @@
   ondone={onchanged}
 />
 
-<!-- Create new share dialog (2-column layout) -->
 <ChangeDialog
+  icon="share-2"
+  facts={unshared.length
+    ? [
+        { label: t("share-dataset"), value: createDraft.dataset },
+        { label: t("share-type"), value: t(`share-${createDraft.visibility}`) },
+      ]
+    : []}
   bind:open={createOpen}
   title={t("shares-new")}
   confirm={t("share-save")}
@@ -554,9 +561,7 @@
     {#if unshared.length === 0}
       <div class="create-form">
         <p class="muted">
-          {datasets.length > 0
-            ? "Every folder on this server is already shared. Create a new folder in Pools first, then share it here."
-            : "No folders exist yet. Create a folder in Pools first, then share it here."}
+          {t(datasets.length > 0 ? "shares-all-shared" : "shares-no-folders")}
         </p>
         {#if openPools}
           <div>
@@ -593,25 +598,30 @@
           <span>{t("share-previous-versions")}</span>
           <Switch label={t("share-previous-versions")} bind:checked={createDraft.previousVersions} />
         </div>
-        <TextField label={t("ops-recycle")} bind:value={createDraft.recycleDays} hint={t("ops-recycle-help")} />
-        <div class="line">
-          <span>{t("share-nfs")}</span>
-          <Switch label={t("share-nfs")} bind:checked={createDraft.nfsOn} />
-        </div>
-        {#if createDraft.nfsOn}
-          {#if nfsConflict(createDraft)}<p class="error-text" role="alert">{t("share-nfs-conflict")}</p>{/if}
-          <TextField
-            label={t("share-nfs-clients")}
-            bind:value={createDraft.nfsClients}
-            hint={t("share-nfs-clients-hint")}
-            error={createDraft.nfsClients && !createClientsOk ? t("share-nfs-clients-invalid") : undefined}
-          />
-          <div class="line">
-            <span>{t("share-nfs-read-only")}</span>
-            <Switch label={t("share-nfs-read-only")} bind:checked={createDraft.nfsReadOnly} />
-          </div>
-        {/if}
       </div>
+      <details>
+        <summary>{t("net-advanced")}</summary>
+        <div class="create-section">
+          <TextField label={t("ops-recycle")} bind:value={createDraft.recycleDays} hint={t("ops-recycle-help")} />
+          <div class="line">
+            <span>{t("share-nfs")}</span>
+            <Switch label={t("share-nfs")} bind:checked={createDraft.nfsOn} />
+          </div>
+          {#if createDraft.nfsOn}
+            {#if nfsConflict(createDraft)}<p class="error-text" role="alert">{t("share-nfs-conflict")}</p>{/if}
+            <TextField
+              label={t("share-nfs-clients")}
+              bind:value={createDraft.nfsClients}
+              hint={t("share-nfs-clients-hint")}
+              error={createDraft.nfsClients && !createClientsOk ? t("share-nfs-clients-invalid") : undefined}
+            />
+            <div class="line">
+              <span>{t("share-nfs-read-only")}</span>
+              <Switch label={t("share-nfs-read-only")} bind:checked={createDraft.nfsReadOnly} />
+            </div>
+          {/if}
+        </div>
+      </details>
     </div>
     {/if}
   {/snippet}
@@ -1066,6 +1076,8 @@
 
   /* ── Create Share Dialog Form ──────────────────────────────────────── */
   .create-form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
+  .create-form summary { cursor: pointer; color: var(--enz-text-muted); }
+  .create-form details .create-section { margin-top: var(--enz-space-5); gap: var(--enz-space-6); }
   .create-section { display: flex; flex-direction: column; gap: var(--enz-space-3); }
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
   .legend { font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); }
