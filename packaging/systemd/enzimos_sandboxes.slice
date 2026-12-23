@@ -1,0 +1,7 @@
+[Unit]
+Description=Sandboxes for coding agents
+
+[Slice]
+CPUWeight=20
+IOWeight=20
+MemorySwapMax=0

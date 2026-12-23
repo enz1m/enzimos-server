@@ -501,7 +501,7 @@ pub fn sync_forwarding(f: &Forwarding) {
     let Some(listing) = try_run("iptables", &["-w", "-S", "DOCKER-USER"]) else {
         return;
     };
-    for spec in netpolicy::tagged_rules(&listing) {
+    for spec in netpolicy::tagged_rules(&listing, netpolicy::RULE_TAG) {
         let mut args: Vec<&str> = vec!["-w", "-D", "DOCKER-USER"];
         args.extend(spec.iter().map(String::as_str));
         let _ = try_run("iptables", &args);

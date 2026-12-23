@@ -1,0 +1,22 @@
+# Maintainer: enzim <hello@enzim.dev>
+# The programs sandboxes run in, as Firecracker's project released them. A
+# build against glibc, like Arch's, has no filter for system calls: the
+# project has one only for its own static build. Built by packaging/firecracker/build.
+pkgname=enzimos-firecracker
+pkgver=1.19.0
+pkgrel=1
+pkgdesc='Small virtual machines for the sandboxes of enzimOS Server'
+arch=(x86_64)
+url='https://github.com/firecracker-microvm/firecracker'
+license=(Apache-2.0)
+options=(!strip !debug)
+_release=release-v$pkgver-x86_64
+source=("$url/releases/download/v$pkgver/firecracker-v$pkgver-x86_64.tgz")
+sha256sums=('400ed33374acad0ab938d0462bfcc4b86a972ea0ae36c8caaab2cf9dc9df5d4a')
+
+package() {
+    cd "$_release"
+    install -Dm755 "firecracker-v$pkgver-x86_64" "$pkgdir/usr/lib/enzimos-firecracker/firecracker"
+    install -Dm755 "jailer-v$pkgver-x86_64" "$pkgdir/usr/lib/enzimos-firecracker/jailer"
+    install -Dm644 LICENSE NOTICE THIRD-PARTY -t "$pkgdir/usr/share/licenses/$pkgname"
+}

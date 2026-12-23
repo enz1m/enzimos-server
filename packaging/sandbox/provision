@@ -47,6 +47,10 @@ systemctl disable docker.service containerd.service
 systemctl mask systemd-networkd-wait-online.service systemd-timesyncd.service apt-daily.timer apt-daily-upgrade.timer \
     man-db.timer motd-news.timer e2scrub_all.timer e2scrub_reap.service fstrim.timer getty@tty1.service serial-getty@ttyS0.service \
     systemd-binfmt.service
+# The VMM ends only when the machine restarts; one that is switched off would stay forever.
+for target in poweroff halt; do
+    ln -s /usr/lib/systemd/system/reboot.target "/etc/systemd/system/$target.target"
+done
 # Loading it takes part of every start, and there is no Wi-Fi.
 echo 'install cfg80211 /bin/false' >/etc/modprobe.d/sandbox.conf
 

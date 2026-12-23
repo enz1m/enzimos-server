@@ -73,12 +73,13 @@ pub fn docker_user_rules(f: &Forwarding) -> Vec<Vec<String>> {
     out
 }
 
-/// The rules of ours in `iptables -S DOCKER-USER` output, as specs.
-pub fn tagged_rules(listing: &str) -> Vec<Vec<String>> {
+/// The rules with the comment `tag` in `iptables -S DOCKER-USER` output, as
+/// specs.
+pub fn tagged_rules(listing: &str, tag: &str) -> Vec<Vec<String>> {
     listing
         .lines()
         .filter_map(|l| l.strip_prefix("-A DOCKER-USER "))
-        .filter(|l| l.contains(RULE_TAG))
+        .filter(|l| l.contains(tag))
         .map(|l| {
             l.split_whitespace()
                 .map(|w| w.trim_matches('"').to_owned())
@@ -217,7 +218,7 @@ mod tests {
         let ours = format!(
             "-N DOCKER-USER\n-A DOCKER-USER -i br0 -o br0 -m physdev --physdev-is-bridged -m comment --comment \"{RULE_TAG}\" -j ACCEPT\n-A DOCKER-USER -j DROP\n"
         );
-        let tagged = tagged_rules(&ours);
+        let tagged = tagged_rules(&ours, RULE_TAG);
         assert_eq!(tagged.len(), 1);
         assert_eq!(
             tagged[0],

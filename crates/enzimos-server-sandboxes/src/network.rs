@@ -57,6 +57,10 @@ impl Network {
         })
     }
 
+    pub fn is_everything(self) -> bool {
+        self.prefix == 0
+    }
+
     fn overlaps(self, other: Self) -> bool {
         let prefix = self.prefix.min(other.prefix);
         Self::new(self.address, prefix) == Self::new(other.address, prefix)
@@ -66,6 +70,17 @@ impl Network {
 impl std::fmt::Display for Network {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/{}", self.address, self.prefix)
+    }
+}
+
+impl std::str::FromStr for Network {
+    type Err = ();
+
+    /// `10.0.0.0/24`, or an address alone for a network of one.
+    fn from_str(s: &str) -> Result<Self, ()> {
+        let (address, prefix) = s.split_once('/').unwrap_or((s, "32"));
+        let address = address.parse().map_err(drop)?;
+        Self::new(address, prefix.parse().map_err(drop)?).ok_or(())
     }
 }
 
@@ -94,8 +109,13 @@ impl Range {
         ten.chain(others)
             .map(Ipv4Addr::from)
             .filter_map(|a| Network::new(a, 22))
-            .find(|n| !used.iter().any(|u| u.overlaps(*n)))
             .map(Self)
+            .find(|r| !r.overlaps(used))
+    }
+
+    /// Whether the server is in one of these addresses, or has a route to one.
+    pub fn overlaps(self, used: &[Network]) -> bool {
+        used.iter().any(|u| u.overlaps(self.0))
     }
 
     /// The addresses of the sandbox in `slot`.
@@ -108,8 +128,11 @@ impl Range {
     }
 }
 
-/// What a sandbox may connect to. Never the server itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a sandbox may connect to, from least to most. Never the server itself.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
 pub enum Reach {
     Nothing,
     Internet,
@@ -137,6 +160,10 @@ impl Interface {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
         valid.then(|| Self(format!("{INTERFACE_PREFIX}{id}")))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -292,31 +319,31 @@ impl Policy {
         );
         out
     }
+}
 
-    /// Rules for Docker's `DOCKER-USER` chain, without chain and position.
-    /// Docker drops all other forwarded packets.
-    pub fn docker_user_rules(&self) -> Vec<Vec<String>> {
-        let sandboxes = format!("{INTERFACE_PREFIX}+");
-        let rule = |parts: &[&str]| {
-            parts
-                .iter()
-                .chain(&["-m", "comment", "--comment", RULE_TAG, "-j", "ACCEPT"])
-                .map(|p| (*p).to_owned())
-                .collect()
-        };
-        self.uplinks
+/// Rules for Docker's `DOCKER-USER` chain, without chain and position.
+/// Docker drops all other forwarded packets.
+pub fn docker_user_rules(uplink: Option<&Interface>) -> Vec<Vec<String>> {
+    let sandboxes = format!("{INTERFACE_PREFIX}+");
+    let rule = |parts: &[&str]| {
+        parts
             .iter()
-            .map(|u| rule(&["-i", &sandboxes, "-o", &u.0]))
-            .chain([rule(&[
-                "-o",
-                &sandboxes,
-                "-m",
-                "conntrack",
-                "--ctstate",
-                "RELATED,ESTABLISHED",
-            ])])
+            .chain(&["-m", "comment", "--comment", RULE_TAG, "-j", "ACCEPT"])
+            .map(|p| (*p).to_owned())
             .collect()
-    }
+    };
+    uplink
+        .iter()
+        .map(|u| rule(&["-i", &sandboxes, "-o", &u.0]))
+        .chain([rule(&[
+            "-o",
+            &sandboxes,
+            "-m",
+            "conntrack",
+            "--ctstate",
+            "RELATED,ESTABLISHED",
+        ])])
+        .collect()
 }
 
 #[cfg(test)]

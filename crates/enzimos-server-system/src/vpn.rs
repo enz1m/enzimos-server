@@ -20,6 +20,8 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use enzimos_server_sandboxes::forwarding::Forwarding;
+
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 use crate::query::Query;
@@ -362,15 +364,7 @@ pub(crate) fn nft(script: &str) -> Result<(), Refusal> {
     }
 }
 
-const FORWARDING: &str = "/run/enzimos-server-system/vpn-forwarding";
-fn forwarding_file(dev: &str) -> Result<PathBuf, Refusal> {
-    if dev.is_empty() || matches!(dev, "." | ".." | "all" | "default") || dev.contains('/') {
-        return Err(bad("Invalid forwarding interface"));
-    }
-    Ok(Path::new("/proc/sys/net/ipv4/conf")
-        .join(dev)
-        .join("forwarding"))
-}
+const FORWARDING_OWNER: &str = "vpn";
 // A Docker restart runs the same reconciliation from ExecStartPost.
 // Serialize that process with every replacement of the nftables policy.
 fn policy_lock() -> Result<std::fs::File, Refusal> {
@@ -465,38 +459,14 @@ fn protect(s: &Settings) -> Result<(), Refusal> {
     // connected routes. Open only after the final confirmed read-back.
     nft(&rules(s, &links))?;
     docker_rules(s.enabled)?;
-    let failed = |e: std::io::Error| bad(e.to_string());
-    let old = match std::fs::read_to_string(FORWARDING) {
-        Ok(name) => Some(name),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(failed(e)),
-    };
-    let lan = links.first().map(|(dev, _)| dev);
-    let mut owned = false;
-    if let Some(dev) = old {
-        if lan == Some(&dev) {
-            owned = true
-        } else {
-            let path = forwarding_file(&dev)?;
-            if path.exists()
-                && std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward")
-                    .map_err(failed)?
-                    .trim()
-                    == "0"
-            {
-                std::fs::write(path, "0").map_err(failed)?;
-            }
-            std::fs::remove_file(FORWARDING).map_err(failed)?;
-        }
-    }
-    if let Some(dev) = lan {
-        let path = forwarding_file(dev)?;
-        if owned || std::fs::read_to_string(&path).map_err(failed)?.trim() == "0" {
-            write_private(Path::new(FORWARDING), dev.as_bytes())?;
-            std::fs::write(path, "1").map_err(failed)?;
-        }
-    }
-    Ok(())
+    let lan: Vec<&str> = links
+        .first()
+        .map(|(dev, _)| dev.as_str())
+        .into_iter()
+        .collect();
+    Forwarding::system()
+        .set(FORWARDING_OWNER, &lan)
+        .map_err(|e| bad(e.to_string()))
 }
 fn stop() -> Result<(), Refusal> {
     run("vpn-failed", "systemctl", &["stop", UNIT])?;
@@ -538,7 +508,7 @@ pub fn refresh() -> Result<(), Refusal> {
     let s = Store::system().read().inspect_err(|_| {
         let _ = stop();
     })?;
-    if s.enabled || Path::new(CONFIG).exists() || Path::new(FORWARDING).exists() {
+    if s.enabled || Path::new(CONFIG).exists() || Forwarding::system().holds(FORWARDING_OWNER) {
         reconcile(&s)?;
     }
     Ok(())
@@ -577,7 +547,11 @@ pub fn apply(s: &Settings) -> Result<(), Refusal> {
         run("vpn-failed", "systemctl", &["start", UNIT])?;
     }
     if s.lan_access {
-        std::fs::write(forwarding_file(INTERFACE)?, "1").map_err(|e| bad(e.to_string()))?;
+        std::fs::write(
+            format!("/proc/sys/net/ipv4/conf/{INTERFACE}/forwarding"),
+            "1",
+        )
+        .map_err(|e| bad(e.to_string()))?;
     }
     verify(s)
 }

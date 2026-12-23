@@ -1,0 +1,23 @@
+[Unit]
+Description=enzimOS Server sandboxes for coding agents
+Documentation=https://github.com/enz1m/enzimos-server
+After=network.target
+
+[Service]
+Type=dbus
+BusName=dev.enzim.ServerSandboxes1
+ExecStart=/usr/lib/enzimos-server/enzimos-server-sandboxes
+# Also after a crash: a sandbox never outlives the service that watches its rules.
+ExecStopPost=/usr/lib/enzimos-server/enzimos-server-sandboxes --clean-up
+StateDirectory=enzimos-server-sandboxes
+StateDirectoryMode=0700
+KillMode=mixed
+TimeoutStopSec=30
+LimitCORE=0
+# The network namespaces it makes must be visible to the machines' units, so it
+# can't have a mount namespace of its own (PrivateTmp=, Protect*=).
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native

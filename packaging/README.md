@@ -3,8 +3,8 @@
 | Path | Installed as |
 | --- | --- |
 | `arch/PKGBUILD` | Split packages `enzimos-server` (meta), `enzimos-server-api`, `enzimos-server-system`, `enzimos-server-console`, `enzimos-server-policy` |
-| `systemd/` | `enzimos-server-api.service` (unprivileged, hardened), `enzimos-server-system.service` (root, D-Bus activated), `enzimos-server-console.service` (tty1, the display manager) |
-| `dbus/` | Bus policy and activation for `dev.enzim.ServerSystem1`: only root and `enzimos-server` may call it |
+| `systemd/` | `enzimos-server-api.service` (unprivileged, hardened), `enzimos-server-system.service` (root, D-Bus activated), `enzimos-server-sandboxes.service` (root, D-Bus activated, starts nothing by itself), `enzimos-server-console.service` (tty1, the display manager) |
+| `dbus/` | Bus policy and activation for `dev.enzim.ServerSystem1`: only root and `enzimos-server` may call it. `dev.enzim.ServerSandboxes1` takes calls only from root |
 | `sysusers/`, `tmpfiles/` | The `enzimos-server` account, the `enzimos-console` group and `/run/enzimos-server-console` |
 | `firewalld/` | The `enzimos-server` zone (dashboard, mDNS, DHCPv6) and the `enzimos-server-web` service (TCP 443 and 80), for an administrator who turns firewalld on: it is off by default, and features keep themselves off the network where they must |
 | `update/` | The archive key as pacman and update-channel keyring; `make-channel` lays out a release for `iso/sign channel` |
@@ -12,6 +12,8 @@
 | `etc/server.toml` | `/etc/enzimos-server/server.toml`, the administrator's settings (all commented defaults) |
 | `zfs/PKGBUILD` | `enzimos-zfs` (OpenZFS userland, `provides=zfs-utils`) and `enzimos-driver-zfs` (the module for one exact Arch `linux` release) |
 | `storage-tools/` | `enzimos-mergerfs` and `enzimos-snapraid`, for adopted Unraid arrays |
+| `firecracker/` | `enzimos-firecracker`, the programs sandboxes run in |
+| `networkmanager/` | Keeps NetworkManager away from the sandboxes' interfaces |
 | `sandbox/` | The Ubuntu image sandboxes start from. Not part of a package: a server downloads it when sandboxes are turned on |
 
 ## mergerfs and SnapRAID
@@ -23,6 +25,26 @@ ship either, so the server builds both from their upstream releases:
 ```sh
 packaging/storage-tools/build . storage-tools-out/
 ```
+
+## Firecracker
+
+Sandboxes run in Firecracker, repackaged from the project's own release:
+
+```sh
+packaging/firecracker/build . firecracker-out/
+```
+
+Arch's package isn't used. It is built against glibc, and Firecracker's build
+then puts in a system-call filter that allows everything; only the project's
+static build has the real one. `arch/test-install` checks that the programs
+are static.
+
+`firecracker/PKGBUILD` pins the version and the checksum of the release.
+Arch's updates don't cover it, so whoever releases the server follows
+[Firecracker's releases](https://github.com/firecracker-microvm/firecracker/releases)
+and [security advisories](https://github.com/firecracker-microvm/firecracker/security/advisories):
+for a new version, change `pkgver` and `sha256sums`, build and publish the
+package.
 
 ## Sandbox image
 

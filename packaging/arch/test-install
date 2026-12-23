@@ -45,8 +45,11 @@ check "account has no login shell" bash -c "getent passwd enzimos-server | grep 
 check "console share is 2750 enzimos-server:enzimos-console" bash -c "[ \"\$(stat -c %a:%U:%G /run/enzimos-server-console)\" = 2750:enzimos-server:enzimos-console ]"
 check "mdmonitor sends events to the server" bash -c "grep -Fx \"PROGRAM /usr/lib/enzimos-server/md-event\" /etc/mdadm.conf.d/enzimos-server-md.conf && test -x /usr/lib/enzimos-server/md-event"
 check "Wait for any connected interface" grep -Fx "ExecStart=/usr/bin/nm-online -q" /usr/lib/systemd/system/NetworkManager-wait-online.service.d/10-enzimos-online.conf
-check "only root and the API reach the menu's socket" bash -c "[ \"\$(stat -c %a:%U:%G /run/enzimos-server-local)\" = 2750:enzimos-server:root ]"
+check "only root and the API reach the socket of the menu" bash -c "[ \"\$(stat -c %a:%U:%G /run/enzimos-server-local)\" = 2750:enzimos-server:root ]"
 check "units verify" systemd-analyze verify /usr/lib/systemd/system/enzimos-server-api.service /usr/lib/systemd/system/enzimos-server-system.service /usr/lib/systemd/system/enzimos-server-console.service /usr/lib/systemd/system/enzimos-server-full-access.service /usr/lib/systemd/system/enzimos-fullaccess.slice
+check "sandbox units verify" systemd-analyze verify /usr/lib/systemd/system/enzimos-server-sandboxes.service /usr/lib/systemd/system/enzimos_sandboxes.slice
+check "Firecracker is the static build with a system-call filter" bash -c "for p in firecracker jailer; do ldd /usr/lib/enzimos-firecracker/\$p 2>&1 | grep -Eq \"not a dynamic executable|statically linked\" || exit 1; done; /usr/lib/enzimos-firecracker/firecracker --version"
+check "NetworkManager leaves sandbox interfaces alone" bash -c "NetworkManager --print-config | grep -F interface-name:sbx-"
 check "tty2 reserved for local enrollment" test "$(systemctl is-enabled getty@tty2.service)" = masked -a -x /usr/bin/enzimos-server
 check "console account exists with a runtime home" bash -c "getent passwd enzimos-console | grep -q /run/enzimos-console"
 check "console session and kiosk are installed" test -x /usr/lib/enzimos-server/enzimos-server-kiosk -a -x /usr/lib/enzimos-server/enzimos-server-tty -a -x /usr/lib/enzimos-server/enzimos-server-console-session
@@ -75,6 +78,7 @@ check "enzimos-server may call ServerSystem1" setpriv --reuid=enzimos-server --r
 check "nobody is refused by the bus policy" bash -c "setpriv --reuid=nobody --regid=nobody --clear-groups busctl --system call dev.enzim.ServerSystem1 /dev/enzim/ServerSystem1 dev.enzim.ServerSystem1 GetCapabilities 2>&1 | grep -qi denied"
 check "enzimos-server may ask for a VM console" bash -c "setpriv --reuid=enzimos-server --regid=enzimos-server --init-groups busctl --system call dev.enzim.ServerSystem1 /dev/enzim/ServerSystem1 dev.enzim.ServerSystem1.Vms OpenConsole s nope 2>&1 | grep -q vm-not-found"
 check "nobody cannot ask for a VM console" bash -c "setpriv --reuid=nobody --regid=nobody --clear-groups busctl --system call dev.enzim.ServerSystem1 /dev/enzim/ServerSystem1 dev.enzim.ServerSystem1.Vms OpenConsole s nope 2>&1 | grep -qi denied"
+check "enzimos-server may not call ServerSandboxes1" bash -c "setpriv --reuid=enzimos-server --regid=enzimos-server --init-groups busctl --system call dev.enzim.ServerSandboxes1 /dev/enzim/ServerSandboxes1 dev.enzim.ServerSandboxes1 List 2>&1 | grep -qi denied"
 check "state directory is root-only" bash -c "[ \"\$(stat -c %a /var/lib/enzimos-server-system/operations)\" = 700 ]"
 
 # The installed API as its own account.

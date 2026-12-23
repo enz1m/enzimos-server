@@ -20,6 +20,7 @@ roxmltree = "0.21"
 tar = { version = "0.4", default-features = false }
 enzimos-server-protocol.workspace = true
 enzimos-server-apps.workspace = true
+enzimos-server-sandboxes.workspace = true
 enzimos-server-vms.workspace = true
 jiff = "0.2"
 data-encoding = "2"

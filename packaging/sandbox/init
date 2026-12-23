@@ -11,6 +11,25 @@ cd /mnt/root
 mkdir -p var/lib/docker var/lib/containerd
 mount --bind /mnt/docker var/lib/docker
 mount --bind /mnt/containerd var/lib/containerd
+# The address belongs to this start, not to the disk.
+for word in $(cat /proc/cmdline); do
+    case $word in
+    sandbox.address=*) address=${word#*=} ;;
+    sandbox.gateway=*) gateway=${word#*=} ;;
+    esac
+done
+mkdir -p etc/systemd/network
+cat >etc/systemd/network/10-sandbox.network <<N
+[Match]
+Name=eth0
+[Network]
+Address=$address
+Gateway=$gateway
+DNS=1.1.1.1
+DNS=9.9.9.9
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+N
 mount --move /proc proc
 mount --move /dev dev
 mount --move . /
