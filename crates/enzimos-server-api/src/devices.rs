@@ -152,6 +152,18 @@ fn supported(headers: &HeaderMap) -> Result<()> {
     Ok(())
 }
 
+/// A client this server works with. In a handler it comes before the body,
+/// which an unsupported client may send in another form.
+pub struct SupportedClient;
+
+impl<S: Sync> FromRequestParts<S> for SupportedClient {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self> {
+        supported(&parts.headers).map(|()| SupportedClient)
+    }
+}
+
 fn pending_view(id: &str, p: &Pairing) -> PendingPairing {
     PendingPairing {
         id: id.to_owned(),
@@ -215,10 +227,9 @@ fn clean_device_name(name: &str) -> Result<String> {
 async fn start(
     State(state): State<AppState>,
     Client(client): Client,
-    headers: HeaderMap,
+    _: SupportedClient,
     Json(req): Json<PairingStart>,
 ) -> Result<(StatusCode, Json<PairingStarted>)> {
-    supported(&headers)?;
     let name = req.name.trim().to_ascii_lowercase();
     let device_name = clean_device_name(&req.device_name)?;
     let keys = vec![format!("account:{name}"), format!("client:{client}")];
@@ -1391,9 +1402,8 @@ pub async fn device_info(state: &AppState, row: &DeviceRow) -> Result<DeviceInfo
 async fn info(
     State(state): State<AppState>,
     auth: DeviceAuth,
-    headers: HeaderMap,
+    _: SupportedClient,
 ) -> Result<Json<DeviceInfo>> {
-    supported(&headers)?;
     Ok(Json(device_info(&state, &auth.device).await?))
 }
 

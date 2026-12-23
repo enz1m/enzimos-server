@@ -55,13 +55,16 @@ impl std::error::Error for Error {}
 /// The code a server refuses a client with whose link version is too old.
 pub const CLIENT_TOO_OLD: &str = "client-too-old";
 /// The oldest link version of a server this program works with.
-const OLDEST_SERVER: u32 = 1;
+const OLDEST_SERVER: u64 = 1;
 
-fn supported(server: u32) -> Result<(), Error> {
-    if server < OLDEST_SERVER {
+/// Reads an answer that states the server's link version. The version comes
+/// first: an unsupported server's answer may not be readable otherwise.
+fn versioned<T: serde::de::DeserializeOwned>(answer: serde_json::Value) -> Result<T, Error> {
+    // A server from before versions has the first one.
+    if answer["linkVersion"].as_u64().unwrap_or(1) < OLDEST_SERVER {
         return Err(Error::ServerTooOld);
     }
-    Ok(())
+    serde_json::from_value(answer).map_err(|e| Error::Protocol(e.to_string()))
 }
 
 /// Everything a paired server needs, kept by the desktop. The key and the
@@ -102,15 +105,21 @@ impl Paired {
 
     /// The device's current information and credentials.
     pub async fn refresh(&mut self) -> Result<(), Error> {
-        let info: serde_json::Value = self
+        let info = self
             .client()?
             .json("GET", "/api/v1/device", None::<&()>)
             .await?;
-        // Before the rest, which another version may have changed.
-        let version = info["linkVersion"].as_u64().unwrap_or(1);
-        supported(version.try_into().unwrap_or(u32::MAX))?;
-        self.info = serde_json::from_value(info).map_err(|e| Error::Protocol(e.to_string()))?;
+        self.info = versioned(info)?;
         Ok(())
+    }
+
+    /// Fails with [`Error::ServerTooOld`] when the server needs an update.
+    pub async fn check_version(&self) -> Result<(), Error> {
+        let tls = self
+            .client()?
+            .json("GET", "/api/v1/tls", None::<&()>)
+            .await?;
+        versioned::<serde_json::Value>(tls).map(|_| ())
     }
 
     /// Per-share protection and pool status metadata. Returns `Ok(None)` when
@@ -221,10 +230,10 @@ pub async fn start_with(
     device_name: &str,
     server_pin: Option<&str>,
 ) -> Result<Pairing, Error> {
-    let tls: TlsInfo = Client::discovery(host, port)
+    let tls = Client::discovery(host, port)
         .json("GET", "/api/v1/tls", None::<&()>)
         .await?;
-    supported(tls.link_version)?;
+    let tls: TlsInfo = versioned(tls)?;
     let ca_fingerprint = client::fingerprint(&tls.ca_pem)?;
     if let Some(expected) = server_pin {
         let compact = normalize_fingerprint(expected);
@@ -270,10 +279,10 @@ pub async fn finish_started(
     code: &str,
     features: &[DeviceFeature],
 ) -> Result<Paired, Error> {
-    let tls: TlsInfo = Client::unverified(host, port)
+    let tls = Client::unverified(host, port)
         .json("GET", "/api/v1/tls", None::<&()>)
         .await?;
-    supported(tls.link_version)?;
+    let tls: TlsInfo = versioned(tls)?;
     let ca_fingerprint = client::fingerprint(&tls.ca_pem)?;
     if !expected_pin.eq_ignore_ascii_case(&ca_fingerprint) {
         return Err(Error::Tls("Reverse server identity changed".into()));
@@ -367,4 +376,18 @@ fn normalize_fingerprint(input: &str) -> String {
         .chars()
         .filter(|c| !c.is_ascii_whitespace() && *c != ':')
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_too_old_server_is_named_even_when_its_answer_is_not_understood() {
+        let old = versioned::<TlsInfo>(json!({"linkVersion": OLDEST_SERVER - 1, "ca": 1}));
+        assert_eq!(old, Err(Error::ServerTooOld));
+        let unversioned = versioned::<TlsInfo>(json!({"ca": 1}));
+        assert!(matches!(unversioned, Err(Error::Protocol(_))));
+    }
 }

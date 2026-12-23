@@ -31,7 +31,7 @@ use serde_json::json;
 
 use crate::auth::{Admin, Client, audit};
 use crate::dashboard::Update;
-use crate::devices::{self, DeviceAuth};
+use crate::devices::{self, DeviceAuth, SupportedClient};
 use crate::error::{Error, Result};
 use crate::store::{self, PeerRow};
 use crate::{AppState, random};
@@ -630,7 +630,11 @@ pub async fn this_summary(state: &AppState) -> PeerSummary {
 }
 
 /// `GET /api/v1/peer/summary`, for linked servers.
-async fn summary(State(state): State<AppState>, auth: DeviceAuth) -> Result<Json<PeerSummary>> {
+async fn summary(
+    State(state): State<AppState>,
+    auth: DeviceAuth,
+    _: SupportedClient,
+) -> Result<Json<PeerSummary>> {
     auth.require_linked_server()?;
     Ok(Json(this_summary(&state).await))
 }
@@ -640,6 +644,7 @@ async fn peer_view(state: &AppState, row: &PeerRow) -> Peer {
     let answer = match &paired {
         Some(paired) => {
             let fetch = async {
+                paired.check_version().await?;
                 paired
                     .client()?
                     .json::<PeerSummary>("GET", "/api/v1/peer/summary", None::<&()>)
@@ -665,6 +670,10 @@ async fn peer_view(state: &AppState, row: &PeerRow) -> Peer {
         Err(link::Error::Refused {
             status: 401 | 403, ..
         }) => (PeerState::Unlinked, None),
+        Err(link::Error::Refused { code, .. }) if code == link::CLIENT_TOO_OLD => {
+            (PeerState::UpdateThis, None)
+        }
+        Err(link::Error::ServerTooOld) => (PeerState::UpdateOther, None),
         Err(_) => (PeerState::Unreachable, None),
     };
     Peer {

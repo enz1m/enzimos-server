@@ -3,4 +3,4 @@
 /**
  * Whether a linked server answered.
  */
-export type PeerState = "online" | "unreachable" | "unlinked";
+export type PeerState = "online" | "unreachable" | "unlinked" | "updateThis" | "updateOther";

@@ -131,6 +131,10 @@ pub enum PeerState {
     Unreachable,
     /// It no longer accepts this server: it was unlinked there.
     Unlinked,
+    /// This server needs an update before the two work together again.
+    UpdateThis,
+    /// The other server needs an update first.
+    UpdateOther,
 }
 
 api_type! {

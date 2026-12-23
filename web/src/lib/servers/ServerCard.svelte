@@ -27,12 +27,14 @@
   } = $props();
 
   const memoryUsed = $derived(summary ? summary.memoryTotalBytes - summary.memoryAvailableBytes : 0);
-  const tone = $derived(state === "unreachable" ? "neutral" : state === "unlinked" || summary?.condition === "attention" ? "warning" : "success");
+  const tone = $derived(state === "unreachable" ? "neutral" : state !== "online" || summary?.condition === "attention" ? "warning" : "success");
   const status = $derived(
     state === "unreachable"
       ? t("servers-state-unreachable")
       : state === "unlinked"
         ? t("servers-state-unlinked")
+        : state === "updateThis" || state === "updateOther"
+          ? t("servers-state-update")
         : summary?.condition === "attention"
           ? t("servers-state-attention")
           : t("servers-state-good"),
@@ -53,6 +55,8 @@
     <p class="note">{lastSeen ? t("servers-unreachable-since", { when: relativeTime(lastSeen) }) : t("servers-unreachable-hint")}</p>
   {:else if state === "unlinked"}
     <p class="note">{t("servers-unlinked-hint")}</p>
+  {:else if state === "updateThis" || state === "updateOther"}
+    <p class="note">{t(state === "updateThis" ? "servers-update-this-hint" : "servers-update-other-hint")}</p>
   {:else if summary}
     {#if summary.attention.length}
       <ul class="attention">
