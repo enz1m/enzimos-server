@@ -2265,7 +2265,7 @@ impl Provider for AppUpdate {
                 .collect();
             return Err(Refusal("permissions-expanded", what.join(", ")));
         }
-        Ok(json!({
+        let mut plan = json!({
             "id": id,
             "name": new.name,
             "from": installed.version,
@@ -2275,7 +2275,11 @@ impl Provider for AppUpdate {
             "manualMigrations": new.manual_migrations,
             "dataset": installed.dataset,
             "stepIds": ["app-snapshot", "app-pull", "app-start", "app-health", "app-rollback-on-failure"],
-        }))
+        });
+        if carries_way_in(id, &apps.installed()) {
+            plan["wayIn"] = json!(true);
+        }
+        Ok(plan)
     }
 
     fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
@@ -2646,7 +2650,7 @@ impl Provider for AppConfigure {
                 })
             })
             .collect();
-        Ok(json!({
+        let mut plan = json!({
             "id": id,
             "name": installed.name,
             "storage": changes,
@@ -2661,7 +2665,12 @@ impl Provider for AppConfigure {
             "diff": diff,
             "dataset": installed.dataset,
             "stepIds": ["app-configure", "app-start", "app-health"],
-        }))
+        });
+        // Too little memory can stop it long after the start was checked.
+        if is_way_in(&app) || carries_way_in(id, &self.0.installed()) {
+            plan["wayIn"] = json!(true);
+        }
+        Ok(plan)
     }
 
     fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
@@ -3357,8 +3366,8 @@ impl Apps {
 
 pub struct AppControl(pub Apps);
 
-/// Whether people may reach the server from outside through this app. Told by
-/// its images, so that apps people added themselves count too.
+/// Whether people may reach the server from outside, or the home look up
+/// names, through this app. Told by its images.
 fn is_way_in(app: &App) -> bool {
     const PROGRAMS: &[&str] = &[
         "tailscale",
@@ -3381,10 +3390,23 @@ fn is_way_in(app: &App) -> bool {
         "nginx-proxy-manager",
         "swag",
         "haproxy",
+        "pihole",
+        "adguardhome",
     ];
     app.services.values().any(|service| {
         let image = service.image.split('@').next().unwrap_or_default();
         PROGRAMS.iter().any(|program| image.contains(program))
+    })
+}
+
+/// Whether an app of this kind goes out through this app's network, which even
+/// a restart cuts off.
+fn carries_way_in(id: &str, apps: &[(Installed, App)]) -> bool {
+    apps.iter().any(|(installed, app)| {
+        let advanced = installed.effective_advanced();
+        advanced.network_mode == Some(NetworkModeOverride::VpnContainer)
+            && advanced.vpn_app.as_deref() == Some(id)
+            && is_way_in(app)
     })
 }
 
@@ -3407,7 +3429,9 @@ impl Provider for AppControl {
             .read(id)
             .ok_or_else(|| Refusal("not-found", format!("{id} is not installed")))?;
         let mut plan = json!({ "id": id, "name": installed.name, "action": action });
-        if action == "stop" && is_way_in(&app) {
+        if action == "stop" && is_way_in(&app)
+            || action != "start" && carries_way_in(id, &self.0.installed())
+        {
             plan["wayIn"] = json!(true);
         }
         Ok(plan)
@@ -3472,7 +3496,18 @@ mod tests {
             toml::from_str::<App>(&text).unwrap()
         };
         assert!(is_way_in(&app("tailscale")) && is_way_in(&app("cloudflared")));
-        assert!(!is_way_in(&app("immich")));
+        assert!(is_way_in(&app("pihole")) && is_way_in(&app("adguard-home")));
+        assert!(!is_way_in(&app("immich")) && !is_way_in(&app("gluetun")));
+        let through = |id: &str, vpn: &str| {
+            let installed = json!({"id": id, "name": id, "version": "1", "sha256": "",
+                "pool": "", "dataset": "", "dataPath": "", "storage": {}, "shares": {},
+                "gpu": false, "webPort": null, "secrets": {},
+                "advanced": {"networkMode": "vpn-container", "vpnApp": vpn}});
+            [(serde_json::from_value(installed).unwrap(), app(id))]
+        };
+        assert!(carries_way_in("gluetun", &through("cloudflared", "gluetun")));
+        assert!(!carries_way_in("other", &through("cloudflared", "gluetun")));
+        assert!(!carries_way_in("gluetun", &through("immich", "gluetun")));
     }
 
     #[test]

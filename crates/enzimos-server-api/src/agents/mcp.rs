@@ -438,7 +438,7 @@ const TOOLS: &[Entry] = &[
     Entry {
         name: "change_vm",
         title: "Change a virtual machine",
-        description: "Changes a virtual machine's memory and processors, which needs it shut down first, or whether it starts with the server. Everything left out stays as it is. Returns a job.",
+        description: "Changes a virtual machine's memory and processors, which needs it shut down first, or whether it starts with the server. Everything left out stays as it is. A virtual machine can carry the network, for example as the router: if it might, ask the person first. Returns a job.",
         needs: server(AgentLevel::Everyday),
         looks: false,
         plans: Some("vm-update"),

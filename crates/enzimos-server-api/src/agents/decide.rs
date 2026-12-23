@@ -27,8 +27,18 @@ use Rule::{Checked, Never};
 const RULES: &[(&str, Rule)] = &[
     ("app-control", Checked(Everyday, app_control)),
     ("vm-power", Checked(Everyday, vm_power)),
-    ("app-configure", Checked(Everyday, app_configure)),
-    ("app-update", Checked(Everyday, app_update)),
+    (
+        "app-configure",
+        Checked(Everyday, |params, plan| {
+            ask_for_way_in(plan, |plan| app_configure(params, plan))
+        }),
+    ),
+    (
+        "app-update",
+        Checked(Everyday, |params, plan| {
+            ask_for_way_in(plan, |plan| app_update(params, plan))
+        }),
+    ),
     ("app-update-policy", Checked(Everyday, app_update_policy)),
     ("vm-update", Checked(Everyday, vm_update)),
     ("snapshot-create", Never),
@@ -143,19 +153,29 @@ fn run_if(known: bool) -> Decision {
     }
 }
 
+/// Without some apps, neither the person nor the agent may reach the server,
+/// or the home has no name lookup. The plan of a change that can cause this
+/// says so, and then a person has to agree.
+fn ask_for_way_in(plan: &Value, check: impl Fn(&Value) -> Decision) -> Decision {
+    let mut rest = plan.clone();
+    if rest["wayIn"] != true {
+        return check(plan);
+    }
+    rest.as_object_mut().map(|rest| rest.remove("wayIn"));
+    match check(&rest) {
+        Decision::Run => Decision::Ask,
+        other => other,
+    }
+}
+
 fn app_control(params: &Value, plan: &Value) -> Decision {
     let action = params["action"].as_str();
-    let known = json!({"id": params["id"], "name": plan["name"], "action": action});
-    let mut way_in = known.clone();
-    way_in["wayIn"] = json!(true);
-    if !plan["name"].is_string() || !matches!(action, Some("start" | "stop" | "restart")) {
-        Decision::Never
-    } else if action == Some("stop") && *plan == way_in {
-        // Without it, neither the person nor the agent may reach the server.
-        Decision::Ask
-    } else {
-        run_if(*plan == known)
-    }
+    let known = matches!(action, Some("start" | "stop" | "restart")) && plan["name"].is_string();
+    ask_for_way_in(plan, |plan| {
+        run_if(
+            known && *plan == json!({"id": params["id"], "name": plan["name"], "action": action}),
+        )
+    })
 }
 
 fn vm_power(params: &Value, plan: &Value) -> Decision {
@@ -351,6 +371,9 @@ mod tests {
             "dataset": "tank/a", "stepIds": ["app-configure", "app-start", "app-health"]});
         let limits = |plan: &Value| decide(Everyday, "app-configure", &params, plan);
         assert_eq!(limits(&plan), Decision::Run);
+        let mut way_in = plan.clone();
+        way_in["wayIn"] = json!(true);
+        assert_eq!(limits(&way_in), Decision::Ask);
         for (place, value) in [
             ("/gpu/from", json!(false)),
             ("/diff/0/field", json!("ports")),
