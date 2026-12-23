@@ -1541,11 +1541,18 @@ impl Store {
                 }
             }
             if self.journal.exists(&fmrjob_path)?
-                && let Some(fmrjob) = self
+                && let Some(mut fmrjob) = self
                     .journal
                     .single::<Option<super::ssd_tier::FastMirrorReplaceJob>>(&fmrjob_path)?
             {
-                if fmrjob.phase != super::ssd_tier::FastMirrorReplacePhase::Allocating
+                if super::ssd_tier::replacement_lost(pool, &fmrjob, &layout) {
+                    if let Err(e) =
+                        give_up_fast_mirror_replacement(self, pool, &mut fmrjob, &layout)
+                    {
+                        tracing::warn!(pool, home = %fmrjob.home_id, %e, "a Fast mirror keeps a lost new side");
+                        RESUME_FAST_MIRRORS.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                } else if fmrjob.phase != super::ssd_tier::FastMirrorReplacePhase::Allocating
                     || super::ssd_tier::replacement_joined_to_parent_md(pool, &fmrjob)
                 {
                     // `resume_fast_mirrors` does the rest: the
@@ -1564,7 +1571,7 @@ impl Store {
                             pool,
                             fm,
                             &fmrjob,
-                            &layout.members,
+                            &layout,
                             &self.journal,
                             generation,
                         );
@@ -2685,6 +2692,21 @@ fn resume_fast_mirror_replacements(mount: &super::IntentMount) -> bool {
     left
 }
 
+fn give_up_fast_mirror_replacement(
+    s: &mut Store,
+    pool: &str,
+    job: &mut super::ssd_tier::FastMirrorReplaceJob,
+    layout: &Layout,
+) -> Result<()> {
+    let path = format!("pools/{pool}/fast-mirror-replace-job");
+    super::ssd_tier::give_up_replacement(pool, job, layout, &mut |job| {
+        s.journal.replace(&path, &Some(job))
+    })?;
+    tracing::warn!(pool, home = %job.home_id, side = %job.side, "the new side of a Fast mirror was lost before it was complete");
+    s.journal
+        .replace(&path, &None::<super::ssd_tier::FastMirrorReplaceJob>)
+}
+
 fn resume_fast_mirror_replacement(
     mount: &super::IntentMount,
     pool: &str,
@@ -2692,7 +2714,9 @@ fn resume_fast_mirror_replacement(
 ) -> Result<bool> {
     use super::ssd_tier::{self, FastMirrorReplaceJob};
     let path = format!("pools/{pool}/fast-mirror-replace-job");
-    let mut s = Store::open_wait(mount.clone(), wait)?;
+    let Ok(mut s) = Store::open_wait(mount.clone(), wait) else {
+        return Ok(false);
+    };
     if !s.journal.exists(&path)? {
         return Ok(true);
     }
@@ -2702,25 +2726,28 @@ fn resume_fast_mirror_replacement(
     let _lease = super::acquire_pool_lease(pool, "smart-fast-mirror-replace")?;
     s.check_pool_admitted(pool)?;
     let layout = *s.verified_layout(pool)?;
+    if ssd_tier::replacement_lost(pool, &job, &layout) {
+        give_up_fast_mirror_replacement(&mut s, pool, &mut job, &layout)?;
+        super::store::set_cached_pool_pending_job(pool, s.has_active_job(pool)?);
+        return Ok(true);
+    }
     let fm = layout
         .fast_mirrors
         .iter()
         .find(|f| f.home_id == job.home_id)
         .cloned()
         .ok_or_else(|| invalid("unknown FastMirror home"))?;
-    require(
-        job.phase != ssd_tier::FastMirrorReplacePhase::Allocating,
-        "a new Fast mirror side isn't removed yet",
-    )?;
+    if job.phase == ssd_tier::FastMirrorReplacePhase::Allocating
+        && !ssd_tier::replacement_joined_to_parent_md(pool, &job)
+    {
+        ssd_tier::teardown_aborted_fast_mirror_replace(pool, &job, &layout)?;
+        s.journal.replace(&path, &None::<FastMirrorReplaceJob>)?;
+        super::store::set_cached_pool_pending_job(pool, s.has_active_job(pool)?);
+        return Ok(true);
+    }
     let generation = s.history(pool)?.tip().map_or(0, |t| t.generation);
-    let joined = ssd_tier::join_fast_mirror_replacement(
-        pool,
-        &fm,
-        &job,
-        &layout.members,
-        &s.journal,
-        generation,
-    )?;
+    let joined =
+        ssd_tier::join_fast_mirror_replacement(pool, &fm, &job, &layout, &s.journal, generation)?;
     if !joined {
         s.unlocked(|away| {
             ssd_tier::remake_replacement_side(pool, &fm, &mut job, &layout, &mut |job| {

@@ -3828,7 +3828,7 @@ pub(super) fn join_fast_mirror_replacement(
     pool: &str,
     fm: &FastMirrorRecord,
     job: &FastMirrorReplaceJob,
-    members: &[super::Member],
+    layout: &super::Layout,
     journal: &super::journal::Journal,
     tip_generation: u64,
 ) -> Result<bool> {
@@ -3849,7 +3849,8 @@ pub(super) fn join_fast_mirror_replacement(
     };
     let mut surv_lvs = Vec::with_capacity(surv_guids.len());
     for g in surv_guids {
-        let m = members
+        let m = layout
+            .members
             .iter()
             .find(|m| &m.records_guid == g)
             .ok_or_else(|| {
@@ -3896,7 +3897,8 @@ pub(super) fn join_fast_mirror_replacement(
     // 2. Open the replacement side dm-integrity mapping.
     let mut rep_lvs = Vec::with_capacity(job.replacement_members.len());
     for g in &job.replacement_members {
-        let m = members
+        let m = layout
+            .members
             .iter()
             .find(|m| &m.records_guid == g)
             .ok_or_else(|| {
@@ -3995,7 +3997,13 @@ pub(super) fn join_fast_mirror_replacement(
         }
     }
     let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
-    if !super::linux::mounted_rw_timeout(&mount_dir, &fm.fs_uuid, std::time::Duration::from_secs(2))
+    // A held home stays read-only.
+    if !layout.home_held(&fm.fs_uuid)
+        && !super::linux::mounted_rw_timeout(
+            &mount_dir,
+            &fm.fs_uuid,
+            std::time::Duration::from_secs(2),
+        )
         .unwrap_or(false)
     {
         if !super::linux::mounted(&mount_dir, &fm.fs_uuid, 5)? {
@@ -4035,6 +4043,53 @@ pub(super) fn remake_replacement_side(
     save(job)?;
     teardown_aborted_fast_mirror_replace(pool, job, layout)?;
     rebuild_fast_mirror_side(pool, fm, job, &layout.members, save)
+}
+
+/// Whether the new side of a replacement can't be finished: the pool goes on
+/// without one of its disks, or the mirror has given it up.
+pub(super) fn replacement_lost(
+    pool: &str,
+    job: &FastMirrorReplaceJob,
+    layout: &super::Layout,
+) -> bool {
+    let gone = |g: &String| !layout.members.iter().any(|m| &m.records_guid == g);
+    !job.committed(layout)
+        && (job.replacement_members.iter().any(gone)
+            || replacement_in_md(pool, job)
+                .is_some_and(|m| m.state.split(',').any(|s| s.trim() == "faulty")))
+}
+
+/// Takes the new side out again, so that another disk can replace the lost
+/// one. The side that is left has all files.
+pub(super) fn give_up_replacement(
+    pool: &str,
+    job: &mut FastMirrorReplaceJob,
+    layout: &super::Layout,
+    save: &mut dyn FnMut(&FastMirrorReplaceJob) -> Result<()>,
+) -> Result<()> {
+    let map = format!(
+        "/dev/mapper/{}",
+        fast_mirror_integrity_name(pool, &job.home_id, &job.side)
+    );
+    if replacement_in_md(pool, job).is_some() {
+        let md = fast_mirror_md_path(pool, &job.home_id);
+        let _ = super::linux::command("mdadm", &[&md, "--fail", &map]);
+        super::linux::command("mdadm", &[&md, "--remove", &map])?;
+    }
+    job.phase = FastMirrorReplacePhase::Allocating;
+    save(job)?;
+    teardown_aborted_fast_mirror_replace(pool, job, layout)?;
+    // What the kernel still holds of a disk that is gone.
+    for g in &job.replacement_members {
+        if !layout.members.iter().any(|m| &m.records_guid == g) {
+            let lv = fast_mirror_lv_name(&job.home_id);
+            let dev = format!("/dev/ez{pool}d{}/{lv}", g.replace('-', ""));
+            if let Some(name) = super::absence::mapping(&dev)? {
+                super::linux::command("dmsetup", &["remove", &name])?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether md has copied everything to the new side.
@@ -4262,24 +4317,21 @@ pub(super) fn finish_fast_mirror_replace_rebuild(
 
 /// Returns true if the replacement dm-integrity mapping is currently joined to the parent RAID1.
 pub fn replacement_joined_to_parent_md(pool: &str, job: &FastMirrorReplaceJob) -> bool {
+    replacement_in_md(pool, job).is_some()
+}
+
+fn replacement_in_md(pool: &str, job: &FastMirrorReplaceJob) -> Option<MdMemberSysfs> {
     let md_path = fast_mirror_md_path(pool, &job.home_id);
     let int_name = fast_mirror_integrity_name(pool, &job.home_id, &job.side);
     let map = format!("/dev/mapper/{int_name}");
-    let Ok(real_md) = std::fs::canonicalize(&md_path) else {
-        return false;
-    };
-    let Some(md_kname) = real_md.file_name().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    let Ok(real_map) = std::fs::canonicalize(&map) else {
-        return false;
-    };
-    let Some(dm_kname) = real_map.file_name().and_then(|s| s.to_str()) else {
-        return false;
-    };
+    let real_md = std::fs::canonicalize(&md_path).ok()?;
+    let md_kname = real_md.file_name()?.to_str()?;
+    let real_map = std::fs::canonicalize(&map).ok()?;
+    let dm_kname = real_map.file_name()?.to_str()?;
     read_md_members(md_kname)
-        .map(|ms| ms.iter().any(|m| m.kname == dm_kname))
-        .unwrap_or(false)
+        .ok()?
+        .into_iter()
+        .find(|m| m.kname == dm_kname)
 }
 
 /// Guard-backed teardown of an aborted (pre-join, `Allocating` phase) FastMirrorReplaceJob.

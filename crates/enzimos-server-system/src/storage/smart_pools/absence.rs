@@ -201,7 +201,7 @@ pub(super) fn isolate(j: &Journal, pool: &str, lost: &BTreeSet<String>) -> Resul
     result
 }
 
-fn mapping(dev: &str) -> Result<Option<String>> {
+pub(super) fn mapping(dev: &str) -> Result<Option<String>> {
     if !Path::new(dev).try_exists().map_err(unavailable)? {
         return Ok(None);
     }
@@ -634,7 +634,11 @@ impl Store {
         }
         let ready = !super::pool_busy(pool)
             && !super::pool_held(pool)
-            && !self.has_active_job(pool)?
+            && !self.has_other_job(pool)?
+            // One that lost its new disk can only be given up.
+            && self
+                .fast_mirror_replacement(pool)?
+                .is_none_or(|job| job.replacement_members.iter().any(|m| gone(m)))
             && layout.local.damaged.is_empty()
             && affected.iter().all(|home| layout.home_readable(home, gone))
             && cut_off.is_empty()

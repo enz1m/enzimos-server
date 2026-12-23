@@ -977,6 +977,23 @@ impl Store {
     /// Decode optional intent-journal jobs (parity-create-job, device-change-job, pending_job).
     /// Fails closed (`Ok(true)`) on unreadable/corrupt job files; `None` (`null`) settles to `false` (M-B2 Blocker 2).
     pub(super) fn has_active_job(&self, pool: &str) -> Result<bool> {
+        Ok(self.fast_mirror_replacement(pool)?.is_some() || self.has_other_job(pool)?)
+    }
+
+    pub(super) fn fast_mirror_replacement(
+        &self,
+        pool: &str,
+    ) -> Result<Option<super::ssd_tier::FastMirrorReplaceJob>> {
+        let path = format!("pools/{pool}/fast-mirror-replace-job");
+        if self.journal.exists(&path)? {
+            self.journal.single(&path)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Whether anything but the replacement of a Fast mirror side is open.
+    pub(super) fn has_other_job(&self, pool: &str) -> Result<bool> {
         if self.pending_job(pool)?.is_some() {
             return Ok(true);
         }
@@ -1044,17 +1061,6 @@ impl Store {
             match self
                 .journal
                 .single::<Option<super::ssd_tier::FastMirrorCreateJob>>(&fm_path)
-            {
-                Ok(Some(_)) => return Ok(true),
-                Ok(None) => {}
-                Err(_) => return Ok(true),
-            }
-        }
-        let fmr_path = format!("pools/{pool}/fast-mirror-replace-job");
-        if self.journal.exists(&fmr_path)? {
-            match self
-                .journal
-                .single::<Option<super::ssd_tier::FastMirrorReplaceJob>>(&fmr_path)
             {
                 Ok(Some(_)) => return Ok(true),
                 Ok(None) => {}
