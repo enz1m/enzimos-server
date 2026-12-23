@@ -47,11 +47,9 @@ impl Query for Storage {
                 pool.health = "degraded".into();
             }
             if let Some(managed) = durable.pools.iter().find(|p| p.name == pool.name)
-                && managed
-                    .disks
-                    .iter()
-                    .any(|id| !disks.iter().any(|d| d.disk.id == *id))
-                && super::mirror::may_be_older(&durable, managed)
+                && super::mirror::may_be_older(&durable, managed, |id| {
+                    disks.iter().any(|d| d.disk.id == *id)
+                })
             {
                 let read_only = pool.lock_reason.as_deref() == Some(super::mirror::READ_ONLY);
                 pool.older = Some(OlderState {
@@ -62,7 +60,16 @@ impl Query for Storage {
                         .filter(|_| read_only),
                 });
             }
-            // Not healthy before all of its data has a second copy again.
+            pool.second_copy = super::mirror::second_copy(
+                &durable,
+                &pool.name,
+                pool.lock_reason.is_none()
+                    && pool
+                        .disks
+                        .iter()
+                        .all(|id| disks.iter().any(|d| d.disk.id == *id)),
+            );
+            // Not healthy before all of its data has a good second copy again.
             let one_copy = durable.one_copy.contains(&pool.name);
             let unproven = pool
                 .disks
@@ -76,9 +83,12 @@ impl Query for Storage {
                     || unproven
                     || durable.replacements.values().any(|r| r.pool == pool.name))
             {
-                pool.activity = super::replace::btrfs_progress(&pool.path).or_else(|| {
-                    super::health::replacing(&pool.name).then(|| "Rebuild in progress".to_owned())
-                });
+                pool.activity = super::mirror::reading(&pool.name)
+                    .or_else(|| super::replace::btrfs_progress(&pool.path))
+                    .or_else(|| {
+                        super::health::replacing(&pool.name)
+                            .then(|| "Rebuild in progress".to_owned())
+                    });
             }
         }
         super::health::annotate(&mut listed, &durable, &disks, super::now());

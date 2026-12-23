@@ -2323,8 +2323,9 @@ impl Provider for VmLibrarySetup {
             if vms.pool_kind(&pool)? == PoolKind::Btrfs {
                 let source = format!("{}/{dataset}", layout::POOL_ROOT);
                 run("command-failed", "btrfs", &["subvolume", "create", &source])?;
+                let only_when_open = crate::storage::mirror::only_when_open(&source);
                 let unit = format!(
-                    "# Written by enzimOS Server.\n[Unit]\nDescription=enzimOS Server ISO library\nRequiresMountsFor={source}\n\n[Mount]\nWhat={source}\nWhere={LIBRARY_PATH}\nType=none\nOptions=bind\n\n[Install]\nWantedBy=local-fs.target\n"
+                    "# Written by enzimOS Server.\n[Unit]\nDescription=enzimOS Server ISO library\nRequiresMountsFor={source}\n{only_when_open}\n[Mount]\nWhat={source}\nWhere={LIBRARY_PATH}\nType=none\nOptions=bind\n\n[Install]\nWantedBy=local-fs.target\n"
                 );
                 std::fs::write("/etc/systemd/system/srv-vm\\x2dlibrary.mount", unit)
                     .map_err(|e| Refusal("command-failed", e.to_string()))?;

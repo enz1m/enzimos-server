@@ -1285,7 +1285,7 @@ fn destroy_claimed(
         r.locked_pools.remove(&name);
         Ok(())
     });
-    super::pools::limit_waits(&name, &[])?;
+    super::pools::forget_waits(&name);
     // The disks keep their old data until the owner erases them.
     Ok(json!({ "destroyed": name, "disks": disks.len() }))
 }

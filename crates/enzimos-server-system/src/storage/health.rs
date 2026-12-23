@@ -11,7 +11,9 @@ use std::collections::BTreeSet;
 use std::process::Command;
 use std::sync::Mutex;
 
-use enzimos_server_protocol::{DiskHealth, Pool, PoolCheck, PoolKind, PoolLayout, StorageDisk};
+use enzimos_server_protocol::{
+    DiskHealth, Pool, PoolCheck, PoolKind, PoolLayout, SecondCopy, StorageDisk,
+};
 use serde_json::{Value, json};
 
 use super::state::{CheckRecord, Durable, ManagedPool, StateFiles};
@@ -161,8 +163,20 @@ pub fn annotate(pools: &mut [Pool], durable: &Durable, disks: &[StorageDisk], no
                 }
             })
             .collect();
+        // A disk that is being repaired needs nobody to replace it.
+        let repairing = matches!(
+            pool.second_copy,
+            Some(SecondCopy::Checking | SecondCopy::Updating)
+        );
         pool.replaceable = replaceable(managed, durable, disks);
-        pool.unproven_disk = durable.unproven_disk(managed).cloned();
+        pool.unproven_disk = durable
+            .unproven_disk(managed)
+            .filter(|_| !repairing)
+            .cloned();
+        if repairing {
+            pool.replaceable
+                .retain(|id| replaceable(managed, &Durable::default(), disks).contains(id));
+        }
         // One that was started can be finished, whatever the disk says now.
         for r in durable.replacements.values() {
             if r.pool == pool.name
@@ -206,6 +220,9 @@ pub fn tick(state: &StateFiles, now: i64) {
     let mut due = Vec::new();
     let mut unseen = Vec::new();
     for pool in &durable.pools {
+        // Checked as part of the repair.
+        let repairing =
+            durable.one_copy.contains(&pool.name) && !super::mirror::unrepaired(&pool.name);
         for (kind, default) in checks_for(pool) {
             let key = format!("{}/{kind}", pool.name);
             let record = durable.checks.get(&key).cloned().unwrap_or_default();
@@ -215,6 +232,7 @@ pub fn tick(state: &StateFiles, now: i64) {
             }
             let schedule = effective_schedule(&record, default);
             if next_due(&record, schedule, now).is_some_and(|d| d <= now)
+                && !repairing
                 && !pool_busy(&pool.name)
                 && state.require_unlocked(&pool.name).is_ok()
                 && ready(pool)
@@ -240,6 +258,26 @@ pub fn tick(state: &StateFiles, now: i64) {
 
 /// Starts a check on its own thread.
 pub fn start(state: &StateFiles, pool: &str, kind: &str) -> Result<(), Refusal> {
+    let (managed, key) = begin(state, pool, kind)?;
+    let state = state.clone();
+    let kind = kind.to_owned();
+    std::thread::spawn(move || {
+        let (result, detail) = run_check(&managed, &kind);
+        ended(&state, &managed, &key, result, &detail);
+    });
+    Ok(())
+}
+
+/// Scrubs a btrfs mirror, waits for it, and returns its result.
+pub fn scrub(state: &StateFiles, pool: &str) -> Result<&'static str, Refusal> {
+    let (managed, key) = begin(state, pool, "scrub")?;
+    let (result, detail) = run_check(&managed, "scrub");
+    ended(state, &managed, &key, result, &detail);
+    Ok(result)
+}
+
+/// Claims the pool for a check and saves that it started.
+fn begin(state: &StateFiles, pool: &str, kind: &str) -> Result<(ManagedPool, String), Refusal> {
     let durable = state.durable();
     let managed = durable
         .pools
@@ -272,25 +310,23 @@ pub fn start(state: &StateFiles, pool: &str, kind: &str) -> Result<(), Refusal> 
         release(&key);
         return Err(e);
     }
-    let state = state.clone();
-    let kind = kind.to_owned();
-    std::thread::spawn(move || {
-        let (result, detail) = run_check(&managed, &kind);
-        if managed.kind == PoolKind::Btrfs {
-            super::replace::checked(&state, &managed.name, result == "ok");
-        }
-        let detail = name_disks(&managed, &detail);
-        tracing::info!(pool = managed.name, kind, result, detail, "check finished");
-        let _ = state.update_durable(|s| {
-            let record = s.checks.entry(key.clone()).or_default();
-            record.last_finished = Some(super::now());
-            record.last_result = Some(result.to_owned());
-            record.detail = detail.clone();
-            Ok(())
-        });
-        release(&key);
+    Ok((managed, key))
+}
+
+fn ended(state: &StateFiles, pool: &ManagedPool, key: &str, result: &str, detail: &str) {
+    if pool.kind == PoolKind::Btrfs {
+        super::replace::checked(state, &pool.name, result == "ok");
+    }
+    let detail = name_disks(pool, detail);
+    tracing::info!(check = key, result, detail, "check finished");
+    let _ = state.update_durable(|s| {
+        let record = s.checks.entry(key.to_owned()).or_default();
+        record.last_finished = Some(super::now());
+        record.last_result = Some(result.to_owned());
+        record.detail = detail.clone();
+        Ok(())
     });
-    Ok(())
+    release(key);
 }
 
 /// SnapRAID names an array's disks `d1`, `d2`…; the dashboard names them by
@@ -308,7 +344,7 @@ pub fn name_disks(pool: &ManagedPool, text: &str) -> String {
 }
 
 /// Runs a command, returning whether it succeeded and its output.
-fn capture(program: &str, args: &[&str]) -> (bool, String) {
+pub(super) fn capture(program: &str, args: &[&str]) -> (bool, String) {
     match Command::new(program).args(args).env("LC_ALL", "C").output() {
         Ok(o) => (
             o.status.success(),

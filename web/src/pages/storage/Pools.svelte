@@ -1442,7 +1442,7 @@
           </div>
         {/if}
 
-        {#each pool.lockReason === "rebuilding" || hasOtherDisks(pool) || (pool.kind === "btrfs" && classicRebuild?.kind === "rebuild") ? [] : [...new Set(pool.replaceable)] as id, i (`${id}-${i}`)}
+        {#each pool.lockReason === "rebuilding" || hasOtherDisks(pool) || (pool.kind === "btrfs" && classicRebuild?.kind === "rebuild") ? [] : [...new Set(pool.replaceable)].filter((id) => pool.secondCopy !== "damaged" || id !== pool.unprovenDisk) as id, i (`${id}-${i}`)}
           <div class="callout danger">
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
@@ -1452,6 +1452,20 @@
             <Button variant="primary" size="md" icon="arrow-right-left" onclick={() => startReplace(pool, id)}>{t("pool-replace")}</Button>
           </div>
         {/each}
+
+        {#if pool.secondCopy}
+          <div class="callout {pool.secondCopy === "updating" || pool.secondCopy === "checking" ? "warning" : "danger"}">
+            <Icon name="triangle-alert" size={16} />
+            <div class="callout-body">
+              <strong>{t(`pool-second-copy-${pool.secondCopy}`)}</strong>
+              <span>{t(`pool-second-copy-${pool.secondCopy}-hint`)}</span>
+            </div>
+            {#if pool.secondCopy === "damaged" && pool.unprovenDisk && pool.replaceable.includes(pool.unprovenDisk)}
+              {@const away = pool.unprovenDisk}
+              <Button size="md" icon="arrow-right-left" onclick={() => startReplace(pool, away)}>{t("pool-replace")}</Button>
+            {/if}
+          </div>
+        {/if}
 
         {#if pool.replaceInterrupted && pool.lockReason !== "rebuilding" && classicRebuild?.kind !== "rebuild"}
           <div class="callout danger">
@@ -1481,7 +1495,7 @@
           </div>
         {/if}
 
-        {#if pool.health === "degraded" && pool.replaceable.length === 0 && !pool.lockReason && !classicRebuild}
+        {#if pool.health === "degraded" && pool.replaceable.length === 0 && !pool.lockReason && !pool.secondCopy && !classicRebuild}
           <div class="callout danger">
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
@@ -2116,6 +2130,12 @@
   {#snippet form()}
     <div class="form">
       <p class="intro">{t(replacePool?.kind === "array" ? "pool-replace-intro-array" : "pool-replace-intro", { old: memberTitle(replaceOld) })}</p>
+      {#if replacePool?.secondCopy === "damaged" && replaceOld === replacePool.unprovenDisk}
+        <div class="callout danger">
+          <Icon name="triangle-alert" size={16} />
+          <div class="callout-body"><span>{t("pool-replace-older-copies")}</span></div>
+        </div>
+      {/if}
       <fieldset>
         <legend>{t("pool-replace-with")}</legend>
         {#if !replaceCandidates.length}<p>{t("ops-no-disks")}</p>{/if}

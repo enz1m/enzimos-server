@@ -180,7 +180,9 @@ impl Provider for DiskReplace {
             ));
         }
         let connected = |id: &str| inventory.iter().find(|d| d.disk.id == id);
-        if let Some(bad) = durable.unproven_disk(pool).filter(|d| *d != old_id)
+        // When none is known to be good, any of them can go.
+        if !durable.unproven_disks(pool).any(|d| d == old_id)
+            && let Some(bad) = durable.unproven_disk(pool)
             && connected(old_id).is_some()
         {
             let bad = connected(bad).map_or_else(
@@ -669,7 +671,7 @@ fn replace_btrfs(
     super::mirror::close_read_only(state, pool)?;
     let sound = copied_before(state, pool, r)? || copy_and_check(state, pool, r, progress)?;
     progress("balancing");
-    let doubled = super::mirror::two_copies(state, &pool.name);
+    let doubled = super::mirror::two_copies(&pool.name);
     if !sound || !make_sound(&device(pool, &r.new.id, &r.new.by_id)) {
         let mut message = format!(
             "{} {} is part of {} now, but it returns errors. Replace it with another disk soon, and leave it connected until then",
@@ -681,7 +683,8 @@ fn replace_btrfs(
         return Err(Refusal("replace-failed", message));
     }
     proven(state, &r.new.id)?;
-    doubled
+    doubled?;
+    super::mirror::copies_are_good(state, &pool.name)
 }
 
 /// Copies the pool to the new disk and saves the new list. `false` when the
@@ -770,7 +773,10 @@ pub fn checked(state: &StateFiles, pool: &str, clean: bool) {
     let Some(pool) = durable.pools.iter().find(|p| p.name == pool) else {
         return;
     };
-    let Some(disk) = durable.unproven_disk(pool) else {
+    let mut unproven = durable.unproven_disks(pool);
+    // With two, a clean check can't tell which one files without checksums
+    // are read from.
+    let (Some(disk), None) = (unproven.next(), unproven.next()) else {
         return;
     };
     let device = if pool.encrypted {
@@ -783,6 +789,10 @@ pub fn checked(state: &StateFiles, pool: &str, clean: bool) {
     let Some(device) = device else {
         return;
     };
+    if !super::mirror::is_whole(pool) {
+        // One dropped out meanwhile, so nothing is proven.
+        return;
+    }
     if clean && try_run("btrfs", &["device", "stats", "-c", &device]).is_some() {
         if let Err(e) = proven(state, disk) {
             tracing::error!(pool = pool.name, %e, "a checked disk");

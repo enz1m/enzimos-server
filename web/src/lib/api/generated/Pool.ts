@@ -6,6 +6,7 @@ import type { PoolCheck } from "./PoolCheck";
 import type { PoolKind } from "./PoolKind";
 import type { PoolLayout } from "./PoolLayout";
 import type { PoolVdev } from "./PoolVdev";
+import type { SecondCopy } from "./SecondCopy";
 
 /**
  * A pool this server manages.
@@ -45,7 +46,7 @@ older?: OlderState,
 /**
  * Whether a disk's replacement was started and never finished.
  */
-replaceInterrupted: boolean, 
+replaceInterrupted: boolean, secondCopy?: SecondCopy, 
 /**
  * Minimum replacement size in bytes for each replaceable member, keyed by disk id.
  */

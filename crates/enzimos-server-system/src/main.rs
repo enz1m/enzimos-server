@@ -100,6 +100,16 @@ async fn main() -> ExitCode {
                 enzimos_server_system::apps::runtime::clean_after_crash();
                 return ExitCode::SUCCESS;
             }
+            // From pacman, after an update: mirrors had mount units before.
+            "--remove-mirror-units" => {
+                return match enzimos_server_system::storage::mirror::remove_units() {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             // Required by boot-complete.target: the system counts as started
             // once the dashboard answers.
             "--update-boot-check" => {

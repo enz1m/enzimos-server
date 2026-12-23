@@ -235,8 +235,9 @@ fn unbind() {
 /// Mounts a btrfs subvolume at the backups path now and at every boot.
 fn bind_mount(source: &str) -> Result<(), Refusal> {
     let unit = "srv-backups.mount";
+    let only_when_open = super::mirror::only_when_open(source);
     let contents = format!(
-        "# Written by enzimOS Server.\n[Unit]\nDescription=enzimOS Server device backups\nRequiresMountsFor={source}\n\n[Mount]\nWhat={source}\nWhere={BACKUPS_PATH}\nType=none\nOptions=bind\n\n[Install]\nWantedBy=local-fs.target\n"
+        "# Written by enzimOS Server.\n[Unit]\nDescription=enzimOS Server device backups\nRequiresMountsFor={source}\n{only_when_open}\n[Mount]\nWhat={source}\nWhere={BACKUPS_PATH}\nType=none\nOptions=bind\n\n[Install]\nWantedBy=local-fs.target\n"
     );
     std::fs::write(format!("/etc/systemd/system/{unit}"), contents)
         .map_err(|e| Refusal("command-failed", e.to_string()))?;

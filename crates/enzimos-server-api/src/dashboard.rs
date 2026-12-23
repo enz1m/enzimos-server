@@ -13,7 +13,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use enzimos_server_protocol::{
     Disk, DiskHealth, Notification, NotificationLevel, Pool, PoolCheck, PoolGlance, PoolState,
-    StorageOverview, SystemStats, VmBackupHealth,
+    SecondCopy, StorageOverview, SystemStats, VmBackupHealth,
 };
 
 use tokio_stream::Stream;
@@ -2256,6 +2256,7 @@ pub fn pool_health_message(
             format!("Pool {name} is locked"),
             "Its disks are encrypted. Unlock it on the Pools page with the passphrase.".into(),
         )),
+        "degraded" if pool.second_copy.is_some() => pool.second_copy.map(second_copy_message(name)),
         "degraded" if pool.replaceable.is_empty() => Some((
             NotificationLevel::Error,
             format!("Pool {name} is degraded"),
@@ -2282,6 +2283,33 @@ pub fn pool_health_message(
             "Its files cannot be reached right now. Check the disk connections and open Pools to inspect or repair it."
                 .into(),
         )),
+    }
+}
+
+fn second_copy_message(
+    name: &str,
+) -> impl FnOnce(SecondCopy) -> (NotificationLevel, String, String) {
+    move |state| match state {
+        SecondCopy::Checking => (
+            NotificationLevel::Warning,
+            format!("Pool {name} is being repaired"),
+            "One disk was away or the power failed. The newer disk is being read completely before the other one is brought up to date. Your files stay available. Keep all disks connected.".into(),
+        ),
+        SecondCopy::Damaged => (
+            NotificationLevel::Error,
+            format!("Pool {name} has damaged files"),
+            "The disk that stayed connected has errors. The disk that was away was not changed and may still hold good copies. Open Pools to see what to do.".into(),
+        ),
+        SecondCopy::Updating => (
+            NotificationLevel::Warning,
+            format!("Pool {name} is being repaired"),
+            "A disk is being brought up to date. Until that is done, there is only one good copy of some files. Keep all disks connected.".into(),
+        ),
+        SecondCopy::Failed => (
+            NotificationLevel::Error,
+            format!("Pool {name} could not be repaired"),
+            "The check found errors it could not correct, or could not finish, so some files may have only one good copy. Open Pools to see what to do.".into(),
+        ),
     }
 }
 
@@ -2357,7 +2385,16 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
             .run(move |conn| store::disk_health(conn, &lookup))
             .await?;
         let previous_health = previous.as_ref().map(|(h, _)| h.as_str());
-        if pool.health == "online" {
+        // ZFS calls a pool online while a disk is still being brought up to
+        // date.
+        let resilvering = pool.health == "online"
+            && pool
+                .activity
+                .as_ref()
+                .is_some_and(|a| a.starts_with("resilver"));
+        if resilvering {
+            // Said once it is over.
+        } else if pool.health == "online" {
             let resolved = resolve_condition(
                 state,
                 "pools",
@@ -2375,7 +2412,7 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
         } else if let Some((level, title, body)) = pool_health_message(previous_health, pool) {
             reconcile_condition(state, "pools", &key, level, title, body).await?;
         }
-        if previous_health != Some(pool.health.as_str()) {
+        if !resilvering && previous_health != Some(pool.health.as_str()) {
             let health = pool.health.clone();
             let k = key.clone();
             state
@@ -2384,7 +2421,7 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
                 .await?;
         }
         let rebuild_key = format!("rebuild:{}", pool.name);
-        if pool.activity.is_some() {
+        if pool.activity.is_some() && pool.second_copy.is_none() {
             reconcile_condition(
                 state,
                 "pools",
@@ -2711,6 +2748,7 @@ mod tests {
             unproven_disk: None,
             older: None,
             replace_interrupted: false,
+            second_copy: None,
             replaceable_min_bytes: None,
             vdevs: vec![],
             activity: None,

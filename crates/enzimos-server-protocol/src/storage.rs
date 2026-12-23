@@ -121,6 +121,21 @@ pub enum PoolLayout {
     Snapraid,
 }
 
+/// Why a mirror whose disks are all connected isn't healthy yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum SecondCopy {
+    /// The disks that stayed are read before one that was away is changed.
+    Checking,
+    /// A disk that is new or was away is being brought up to date.
+    Updating,
+    /// The check found something it couldn't correct, or didn't finish.
+    Failed,
+    /// A disk that stayed has errors, so the one that was away wasn't changed.
+    Damaged,
+}
+
 /// A file system or subvolume inside a pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
@@ -185,6 +200,9 @@ pub struct Pool {
     /// Whether a disk's replacement was started and never finished.
     #[serde(default)]
     pub replace_interrupted: bool,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_copy: Option<SecondCopy>,
     /// Minimum replacement size in bytes for each replaceable member, keyed by disk id.
     #[ts(optional, type = "Record<string, number>")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
