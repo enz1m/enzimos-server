@@ -356,6 +356,20 @@ impl StateFiles {
         }
     }
 
+    /// Refuses the pool of `dataset` unless it is unlocked and mounted. Asked
+    /// before anything is written to a pool.
+    pub(crate) fn require_open(&self, dataset: &str) -> Result<(), Refusal> {
+        self.require_unlocked(dataset)?;
+        let pool = dataset.split('/').next().unwrap_or_default();
+        if super::pool_mounted(pool) {
+            return Ok(());
+        }
+        Err(Refusal(
+            "pool-not-mounted",
+            format!("{pool} is closed; Pools says why"),
+        ))
+    }
+
     pub fn runtime(&self) -> Runtime {
         read(&self.runtime)
     }

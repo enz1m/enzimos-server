@@ -425,11 +425,24 @@ fn invalid_smart_include_is_omitted() {
     assert!(!smart_include(link.to_str().unwrap()));
 }
 
-/// Filters durable shares to those whose backing pool is unlocked and (for
-/// encrypted pools) whose exact dataset/subvolume is mounted.
+/// Whether `path` is the folder a closed pool leaves on the system disk, by the
+/// kernel's table of mounts.
+fn left_behind(mounts: &str, path: &str) -> bool {
+    let pools = format!("{POOL_ROOT}/");
+    path.starts_with(&pools)
+        && !mounts
+            .lines()
+            .filter_map(|line| line.split_whitespace().nth(4))
+            .any(|point| point.starts_with(&pools) && Path::new(path).starts_with(point))
+}
+
+/// Filters durable shares to those whose backing pool is unlocked and mounted,
+/// for encrypted pools with that exact dataset/subvolume.
 pub fn eligible_shares(state: &StateFiles) -> Result<Vec<ShareConfig>, Refusal> {
     let durable = state.durable_checked()?;
     let runtime = state.runtime();
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo")
+        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
     let mut out = Vec::new();
     for share in durable.shares {
         let pool_name = share.source.split('/').next().unwrap_or("");
@@ -437,8 +450,9 @@ pub fn eligible_shares(state: &StateFiles) -> Result<Vec<ShareConfig>, Refusal> 
             continue;
         }
         if let Some(pool) = durable.pools.iter().find(|p| p.name == pool_name)
-            && pool.encrypted
-            && !super::mounted_exactly_in(&durable.pools, &share.source, &share.path)
+            && (left_behind(&mounts, &share.path)
+                || pool.encrypted
+                    && !super::mounted_exactly_in(&durable.pools, &share.source, &share.path))
         {
             continue;
         }
@@ -542,11 +556,19 @@ fn configure_or_stop(state: &StateFiles) -> Result<Applied, Refusal> {
     })
 }
 
-/// Tries again when a share's folder is back or SMB had to be stopped.
+/// Tries again when a share's folder or pool is back or SMB had to be stopped.
 pub fn retry(state: &StateFiles) {
     let (left_out, stopped) = pending().clone();
     let back = |path: &PathBuf| crate::apps::boundary::check_share(state, path).is_ok();
-    if (stopped || left_out.iter().any(back))
+    let served = std::fs::read_to_string(RUNTIME_SHARES_CONF).unwrap_or_default();
+    let opened = || {
+        eligible_shares(state).unwrap_or_default().iter().any(|s| {
+            smb_enabled(s)
+                && !left_out.iter().any(|p| p == Path::new(&s.path))
+                && !served.lines().any(|line| line == format!("[{}]", s.name))
+        })
+    };
+    if (stopped || left_out.iter().any(back) || opened())
         && let Err(e) = apply(state)
     {
         tracing::warn!(%e, "shares not applied again");
@@ -1215,7 +1237,7 @@ impl Provider for ShareSet {
         let (pool, _) = dataset
             .split_once('/')
             .ok_or_else(|| Refusal("request-invalid", "dataset is pool/name".into()))?;
-        self.state.require_unlocked(dataset)?;
+        self.state.require_open(dataset)?;
         crate::apps::Apps::system(self.state.clone())
             .check_bindings(Some((name, Some(&format!("{POOL_ROOT}/{dataset}")))), None)?;
         let managed = durable
@@ -1318,7 +1340,7 @@ impl Provider for ShareSet {
                     })?
                 } else {
                     let source = share.source.clone();
-                    state.require_unlocked(&source)?;
+                    state.require_open(&source)?;
                     let path = format!("{POOL_ROOT}/{source}");
                     if !valid_dataset(&source) || share.path != path {
                         return Err(Refusal("plan-invalid", source));
@@ -1506,6 +1528,15 @@ pub fn list(state: &StateFiles) -> Vec<Share> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_pools_folder_on_the_system_disk_is_not_shared() {
+        let root = "22 1 0:20 /@ / rw - btrfs /dev/sda2 rw\n";
+        let open = format!("{root}40 22 0:44 / /srv/pools/tank rw - btrfs /dev/sdb rw\n");
+        assert!(left_behind(root, "/srv/pools/tank/films"));
+        assert!(!left_behind(&open, "/srv/pools/tank/films"));
+        assert!(left_behind(&open, "/srv/pools/tank2/films"));
+    }
 
     #[test]
     fn external_mounts_never_force_root_or_enable_smb_without_a_login() {

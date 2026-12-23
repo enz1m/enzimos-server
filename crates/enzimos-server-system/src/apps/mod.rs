@@ -678,7 +678,7 @@ fn validate_create_shares(apps: &Apps, pool: &str, names: &[String]) -> Result<(
                 format!("dataset '{dataset}' is reserved and cannot be used as a share"),
             ));
         }
-        apps.storage.require_unlocked(&dataset)?;
+        apps.storage.require_open(&dataset)?;
         if durable.shares.iter().any(|s| s.name == *name) {
             continue;
         }
@@ -902,7 +902,7 @@ fn ensure_media_share(apps: &Apps, pool: &str, name: &str) -> Result<String, Ref
             format!("dataset '{dataset}' is reserved"),
         ));
     }
-    apps.storage.require_unlocked(&dataset)?;
+    apps.storage.require_open(&dataset)?;
     let durable = apps.storage.workloads();
     if let Some(existing) = durable.shares.iter().find(|s| s.name == name) {
         return Ok(existing.path.clone());
@@ -1795,6 +1795,7 @@ fn create_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) -> Result<
     if Path::new(path).exists() {
         return Err(Refusal("name-taken", format!("{dataset} exists")));
     }
+    apps.storage.require_open(pool)?;
     match kind {
         PoolKind::Zfs => run("command-failed", "zfs", &["create", dataset])?,
         PoolKind::Btrfs => run("command-failed", "btrfs", &["subvolume", "create", path])?,
@@ -3655,7 +3656,7 @@ impl Apps {
     /// Starts an installed app again.
     pub fn start(&self, id: &str) -> bool {
         self.read(id)
-            .is_some_and(|(app, _)| self.storage.require_unlocked(&app.dataset).is_ok())
+            .is_some_and(|(app, _)| self.storage.require_open(&app.dataset).is_ok())
             && runtime::compose(id, &self.compose_file(id), &["up", "--detach"]).is_ok()
     }
 }
@@ -3743,7 +3744,7 @@ impl Provider for AppControl {
                     let (installed, _) = apps
                         .read(&id)
                         .ok_or_else(|| Refusal("not-found", id.clone()))?;
-                    apps.storage.require_unlocked(&installed.dataset)?;
+                    apps.storage.require_open(&installed.dataset)?;
                     if !crate::storage::mounted_exactly(
                         &apps.storage,
                         &installed.dataset,

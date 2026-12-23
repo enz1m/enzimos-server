@@ -99,6 +99,18 @@ pub fn mounted_at(path: &str) -> bool {
     try_run("findmnt", &["-n", "--mountpoint", path]).is_some_and(|out| !out.trim().is_empty())
 }
 
+/// Whether a pool is mounted at its folder. While it isn't, that folder is on
+/// the system disk.
+pub fn pool_mounted(pool: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let device = |path: &std::path::Path| std::fs::metadata(path).map(|m| m.dev());
+    let root = std::path::Path::new(POOL_ROOT);
+    match (device(&root.join(pool)), device(root)) {
+        (Ok(pool), Ok(root)) => pool != root,
+        _ => false,
+    }
+}
+
 /// [`mounted_exactly`] against a list of pools.
 pub fn mounted_exactly_in(pools: &[state::ManagedPool], dataset: &str, path: &str) -> bool {
     let Some(pool) = pools

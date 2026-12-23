@@ -239,7 +239,7 @@ impl Provider for PoolAdd {
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let pool = find_pool(&self.state, param_str(params, "pool")?)?;
         let role = param_str(params, "role")?;
-        self.state.require_unlocked(&pool.name)?;
+        self.state.require_open(&pool.name)?;
         if super::health::pool_busy(&pool.name) {
             return Err(busy_pool(&pool.name));
         }
@@ -298,7 +298,7 @@ fn add(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value,
     {
         return Err(Refusal("operation-running", busy));
     }
-    state.require_unlocked(&pool.name)?;
+    state.require_open(&pool.name)?;
     // Until all disks are recorded, the pool has some that aren't on its list.
     let key = format!("{}/add", pool.name);
     if super::health::pool_busy(&pool.name) || !super::health::claim(&key) {

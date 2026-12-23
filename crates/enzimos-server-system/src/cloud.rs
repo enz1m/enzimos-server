@@ -559,10 +559,7 @@ fn hold_destination(
     } else {
         let pools = state.workloads_checked().map_err(|_| NO_POOL)?.pools;
         let pool = pools.iter().find(|p| p.name == name).ok_or(NO_POOL)?;
-        state.require_unlocked(name).map_err(|_| NO_POOL)?;
-        if !storage::mounted_at(&format!("{}/{name}", storage::POOL_ROOT)) {
-            return Err(NO_POOL);
-        }
+        state.require_open(name).map_err(|_| NO_POOL)?;
         let dataset = pool
             .datasets
             .iter()

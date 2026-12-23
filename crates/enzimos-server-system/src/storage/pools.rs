@@ -786,7 +786,7 @@ impl Provider for DatasetCreate {
         }
         let durable = self.state.durable_checked()?;
         let pool = find_pool(&durable, pool_name)?;
-        self.state.require_unlocked(pool_name)?;
+        self.state.require_open(pool_name)?;
         let full = format!("{pool_name}/{name}");
         if enzimos_server_vms::names::is_reserved_dataset(&full) {
             return Err(Refusal(
@@ -816,6 +816,7 @@ impl Provider for DatasetCreate {
                 let durable = state.durable_checked()?;
                 let pool = find_pool(&durable, &pool_name)?;
                 let quota = dataset_quota(&plan, &pool.kind)?;
+                state.require_open(&pool_name)?;
                 progress("creating");
                 let path = format!("{POOL_ROOT}/{full}");
                 match pool.kind {

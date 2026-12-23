@@ -85,6 +85,7 @@ impl Provider for BackupsSetup {
                     .find(|p| p.name == pool_name)
                     .map(|p| p.kind)
                     .ok_or_else(|| Refusal("pool-not-found", pool_name.clone()))?;
+                state.require_open(&pool_name)?;
                 progress("creating");
                 std::fs::create_dir_all(BACKUPS_PATH)
                     .map_err(|e| Refusal("command-failed", e.to_string()))?;

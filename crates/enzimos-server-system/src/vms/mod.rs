@@ -17,7 +17,7 @@ pub mod usb_hotplug;
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -26,7 +26,7 @@ use enzimos_server_protocol::{
     UsbDevice, VmConfig, VmDiskSource, VmHost, VmNetworkMode, VmState, VmUsb,
 };
 use enzimos_server_vms::host::{self, HostUses, PciNames};
-use enzimos_server_vms::layout::{self, LIBRARY_PATH, VmPaths};
+use enzimos_server_vms::layout::{LIBRARY_PATH, VmPaths};
 use enzimos_server_vms::validate::HostView;
 use enzimos_server_vms::{Problem, bootopts, domain};
 
@@ -174,14 +174,7 @@ impl Vms {
     /// A pool's directory is mounted (it is on another device than its
     /// parent).
     pub fn pool_mounted(&self, pool: &str) -> bool {
-        let dir = Path::new(layout::POOL_ROOT).join(pool);
-        match (
-            std::fs::metadata(&dir),
-            std::fs::metadata(layout::POOL_ROOT),
-        ) {
-            (Ok(d), Ok(p)) => d.dev() != p.dev(),
-            _ => false,
-        }
+        crate::storage::pool_mounted(pool)
     }
 
     /// The pools a VM needs: its own and those of its shared folders.
@@ -252,6 +245,7 @@ impl Vms {
     /// Makes the pool's VM root trusted, creating it when missing.
     pub fn ensure_root(&self, pool: &str) -> Result<(), Refusal> {
         let kind = self.pool_kind(pool)?;
+        self.storage.require_open(pool)?;
         let paths = VmPaths::new(kind, pool, "x");
         trust::ensure_root(pool, || match kind {
             PoolKind::Zfs => run(

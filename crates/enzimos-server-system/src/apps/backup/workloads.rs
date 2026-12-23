@@ -88,7 +88,7 @@ fn unpack(path: &Path, reader: archive::Reader<File>, job: &Job) -> Result<()> {
 fn mounted(apps: &Apps, pool: &str, id: &str) -> Result<String> {
     let dataset = format!("{pool}/app-{id}");
     let path = format!("{}/{dataset}", storage::POOL_ROOT);
-    apps.storage.require_unlocked(&dataset).map_err(reason)?;
+    apps.storage.require_open(&dataset).map_err(reason)?;
     if !storage::mounted_exactly(&apps.storage, &dataset, &path) {
         return Err("App data is not mounted".into());
     }

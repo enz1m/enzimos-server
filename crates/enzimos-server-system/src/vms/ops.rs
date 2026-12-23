@@ -332,12 +332,7 @@ impl Provider for VmCreate {
             .map_err(|e| Refusal("request-invalid", format!("config: {e}")))?;
         vms.require_kvm()?;
         let kind = vms.pool_kind(&config.pool)?;
-        if !vms.pool_mounted(&config.pool) {
-            return Err(Refusal(
-                "pool-not-mounted",
-                format!("{} is not mounted", config.pool),
-            ));
-        }
+        vms.storage.require_open(&config.pool)?;
         name_free(vms, &config.name, &config.pool, false)?;
         if config.uuid.is_empty() {
             config.uuid = new_uuid();
@@ -849,13 +844,7 @@ pub fn start_checks(vms: &Vms, config: &VmConfig, paths: &VmPaths) -> Result<(),
             ),
         ));
     }
-    vms.storage.require_unlocked(&config.pool)?;
-    if !vms.pool_mounted(&config.pool) {
-        return Err(Refusal(
-            "pool-not-mounted",
-            format!("{} is not mounted", config.pool),
-        ));
-    }
+    vms.storage.require_open(&config.pool)?;
     if Path::new(&guard::rollback_journal(paths)).exists() {
         return Err(Refusal(
             "rollback-interrupted",
@@ -2073,12 +2062,7 @@ impl Provider for VmClone {
 /// Makes a pool's `vm-backups` root trusted, creating it when missing.
 pub fn ensure_backups_root(vms: &Vms, pool: &str) -> Result<(), Refusal> {
     let kind = vms.pool_kind(pool)?;
-    if !vms.pool_mounted(pool) {
-        return Err(Refusal(
-            "pool-not-mounted",
-            format!("{pool} is not mounted"),
-        ));
-    }
+    vms.storage.require_open(pool)?;
     trust::ensure_named(pool, trust::BACKUPS, || match kind {
         PoolKind::Zfs => run(
             "vm-backup-failed",
@@ -2106,12 +2090,7 @@ pub fn resolve_backup(vms: &Vms, id: &str) -> Result<(String, String, String, St
     let (pool, vm, stamp) = layout::parse_backup_id(id)
         .ok_or_else(|| Refusal("request-invalid", "not a backup id".into()))?;
     vms.pool_kind(pool)?;
-    if !vms.pool_mounted(pool) {
-        return Err(Refusal(
-            "pool-not-mounted",
-            format!("{pool} is not mounted"),
-        ));
-    }
+    vms.storage.require_open(pool)?;
     if let trust::Root::Foreign(why) = trust::named_state(pool, trust::BACKUPS) {
         return Err(Refusal(
             "backup-damaged",
@@ -2139,12 +2118,7 @@ impl Provider for VmBackupNow {
         let pool = param_str(params, "pool")?;
         let (config, paths) = vms.find(name)?;
         vms.pool_kind(pool)?;
-        if !vms.pool_mounted(pool) {
-            return Err(Refusal(
-                "pool-not-mounted",
-                format!("{pool} is not mounted"),
-            ));
-        }
+        vms.storage.require_open(pool)?;
         if let trust::Root::Foreign(why) = trust::named_state(pool, trust::BACKUPS) {
             return Err(Refusal(
                 "vm-root-untrusted",
@@ -2212,12 +2186,7 @@ impl Provider for VmBackupRestore {
         let manifest = super::jobs::checked_manifest(&dir, &vm)?;
         name_free(vms, name, pool, false)?;
         vms.pool_kind(pool)?;
-        if !vms.pool_mounted(pool) {
-            return Err(Refusal(
-                "pool-not-mounted",
-                format!("{pool} is not mounted"),
-            ));
-        }
+        vms.storage.require_open(pool)?;
         let size: u64 = manifest
             .config
             .disks
@@ -2304,6 +2273,7 @@ impl Provider for VmLibrarySetup {
             return Err(Refusal("already-set-up", "the ISO library exists".into()));
         }
         let kind = vms.pool_kind(pool)?;
+        vms.storage.require_open(pool)?;
         let dataset = format!("{pool}/vm-library");
         let commands: Commands = match kind {
             PoolKind::Zfs => vec![vec![
@@ -2346,6 +2316,7 @@ impl Provider for VmLibrarySetup {
             if Path::new(LIBRARY_PATH).join(LIBRARY_MARKER).exists() {
                 return Err(Refusal("plan-stale", "the ISO library exists now".into()));
             }
+            vms.storage.require_open(&pool)?;
             progress("creating");
             std::fs::create_dir_all(LIBRARY_PATH)
                 .map_err(|e| Refusal("command-failed", e.to_string()))?;
@@ -2932,6 +2903,7 @@ struct ImportSurvey {
 
 fn import_survey(vms: &Vms, pool: &str) -> Result<ImportSurvey, Refusal> {
     let kind = vms.pool_kind(pool)?;
+    vms.storage.require_open(pool)?;
     let root = trust::root_dir(pool);
     trust::plain_dir(&root).map_err(|e| Refusal("vm-import-failed", e))?;
     let mut entries = Vec::new();

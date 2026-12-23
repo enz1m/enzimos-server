@@ -290,11 +290,8 @@ fn shares_of(shares: &[ShareConfig], target: &str) -> Vec<String> {
 fn open_private(apps: &Apps, pool: &str, create: bool) -> Result<File> {
     let dataset = format!("{pool}/{PRIVATE}");
     let path = format!("{POOL_ROOT}/{dataset}");
-    apps.storage.require_unlocked(&dataset).map_err(reason)?;
+    apps.storage.require_open(&dataset).map_err(reason)?;
     if create && !Path::new(&path).try_exists()? {
-        if !storage::mounted_at(&format!("{POOL_ROOT}/{pool}")) {
-            return Err("Unlock and mount the destination first".into());
-        }
         let state = apps.storage.workloads_checked().map_err(reason)?;
         let kind = state.pools.iter().find(|p| p.name == pool).map(|p| p.kind);
         match kind {
