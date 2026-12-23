@@ -230,7 +230,7 @@ pub fn classify_tier_examine(
         return ExamineDecision::AmbiguousOffline;
     }
     let mut roles = BTreeSet::new();
-    let mut event_count: Option<u64> = None;
+    let mut headers = Vec::new();
     let mut any_dirty = false;
     let mut any_degraded = member_outputs.len() < expected_width as usize;
 
@@ -246,13 +246,15 @@ pub fn classify_tier_examine(
         {
             return ExamineDecision::AmbiguousOffline;
         }
-        match event_count {
-            None => event_count = Some(m.events),
-            Some(ev) if ev != m.events => return ExamineDecision::AmbiguousOffline,
-            _ => {}
-        }
         any_dirty |= m.state_dirty;
         any_degraded |= m.array_degraded;
+        headers.push(m);
+    }
+    if headers.iter().any(|m| m.events != headers[0].events) {
+        if !super::torn(&headers) {
+            return ExamineDecision::AmbiguousOffline;
+        }
+        any_dirty = true;
     }
 
     let missing = (expected_width as usize).saturating_sub(roles.len());
@@ -1347,7 +1349,7 @@ mod tests {
             ExamineDecision::CleanDegraded
         );
         // Divergent events -> AmbiguousOffline
-        let stale = make(1, 41, "clean", "AA");
+        let stale = make(1, 40, "clean", "AA");
         assert_eq!(
             classify_tier_examine(
                 TierKind::Raid1Mirror,

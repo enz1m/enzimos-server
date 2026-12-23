@@ -287,9 +287,33 @@ fn parse_member_header(out: &str) -> Result<MemberExamine> {
     })
 }
 
+/// The slots that are up to date. md writes its header to one disk after another
+/// and holds back every save until all of them have it, so a cut in between
+/// leaves some one step behind. The newest header knows who was in use then.
+/// None if the newest ones contradict each other.
+fn current<'a>(headers: impl Iterator<Item = &'a MemberExamine> + Clone) -> Option<BTreeSet<u32>> {
+    let newest = headers.clone().map(|m| m.events).max()?;
+    let mut top = headers.clone().filter(|m| m.events == newest);
+    let used = |m: &&MemberExamine| m.active.iter().filter(|a| **a).count();
+    // A disk that dropped out can stop at the count that records its loss.
+    let kept = &top.clone().min_by_key(used)?.active;
+    let covers = |m: &MemberExamine| kept.iter().zip(&m.active).all(|(k, a)| *a || !k);
+    let known = |m: &&MemberExamine| {
+        m.events + 1 >= newest && covers(m) && kept.get(m.device_role as usize) == Some(&true)
+    };
+    top.all(covers)
+        .then(|| headers.filter(known).map(|m| m.device_role).collect())
+}
+
+/// Whether a cut while md wrote its headers is all that sets them apart.
+fn torn(headers: &[MemberExamine]) -> bool {
+    headers.windows(2).any(|w| w[0].events != w[1].events)
+        && current(headers.iter()).is_some_and(|slots| slots.len() == headers.len())
+}
+
 /// Strict per-slot examine classification against recorded ParitySet identity.
-/// Rejects duplicate roles, divergent event counts (stale members), wrong UUID,
-/// wrong data offset, wrong width, or unfamiliar states as AmbiguousOffline.
+/// Rejects duplicate roles, stale members, wrong UUID, wrong data offset, wrong
+/// width, or unfamiliar states as AmbiguousOffline.
 pub fn classify_per_member_examine(
     expected_md_uuid: &str,
     expected_offset: u64,
@@ -300,7 +324,7 @@ pub fn classify_per_member_examine(
         return ExamineDecision::AmbiguousOffline;
     }
     let mut roles = BTreeSet::new();
-    let mut event_count: Option<u64> = None;
+    let mut headers = Vec::new();
     let mut any_dirty = false;
     let mut protected = None;
     let mut any_degraded = member_outputs.len() < expected_width as usize;
@@ -318,16 +342,16 @@ pub fn classify_per_member_examine(
         {
             return ExamineDecision::AmbiguousOffline;
         }
-        if let Some(ev) = event_count {
-            if ev != m.events {
-                // Divergent event counts mean a stale member — never auto-assemble.
-                return ExamineDecision::AmbiguousOffline;
-            }
-        } else {
-            event_count = Some(m.events);
-        }
         any_dirty |= m.state_dirty;
         any_degraded |= m.array_degraded;
+        headers.push(m);
+    }
+    if headers.iter().any(|m| m.events != headers[0].events) {
+        if !torn(&headers) {
+            // A stale member: never assemble it.
+            return ExamineDecision::AmbiguousOffline;
+        }
+        any_dirty = true;
     }
 
     match (any_dirty, any_degraded) {
@@ -338,8 +362,8 @@ pub fn classify_per_member_examine(
     }
 }
 
-/// Slots that dropped out before the rest of the array stopped. Everyone else
-/// agrees and recorded them as gone, so nothing newer can be on them. Any other
+/// Slots that dropped out before the rest of the array stopped. The newest
+/// headers recorded them as gone, so nothing newer can be on them. Any other
 /// difference is not explained by that. The one that stopped first comes first.
 pub(super) fn left_behind(
     members: &[ParityMember],
@@ -356,20 +380,21 @@ pub(super) fn left_behind(
                 && m.device_role as usize == *slot
                 && !members[*slot].absent.0
         });
-    let newest = headers.iter().map(|(_, m)| m.events).max()?;
-    let (ahead, behind): (Vec<_>, Vec<_>) = headers.iter().partition(|(_, m)| m.events == newest);
+    let current = current(headers.iter().map(|(_, m)| m))?;
+    let (ahead, mut behind): (Vec<_>, Vec<_>) = headers
+        .iter()
+        .partition(|(_, m)| current.contains(&m.device_role));
     let kept: Vec<bool> = (0..members.len())
         .map(|slot| ahead.iter().any(|(s, _)| *s == slot))
         .collect();
     let gone = members.len() - ahead.len();
-    let explained = ahead.iter().all(|(_, m)| m.active == kept)
+    let explained = ahead.iter().any(|(_, m)| m.active == kept)
         // One that went on by itself would have given up the others. It never
         // saw a disk that took a lost one's place later.
         && behind.iter().all(|(_, m)| {
             let unseen = ahead.iter().filter(|(slot, _)| m.active.get(*slot) != Some(&true));
             unseen.count() <= spare.saturating_sub(gone)
         });
-    let mut behind = behind;
     behind.sort_by_key(|(_, m)| m.events);
     (known && explained && !behind.is_empty() && gone <= spare)
         .then(|| behind.iter().map(|(slot, _)| *slot).collect())
@@ -2501,6 +2526,7 @@ pub(super) fn reunite(
             require(present(group) == group.len(), "a member was given up")?;
             let mut counts = Vec::new();
             let mut roles = BTreeSet::new();
+            let mut headers = Vec::new();
             for pm in group {
                 let name = open_closed(pool, set, members, extra, pm)?;
                 opened.push(name.clone());
@@ -2526,6 +2552,10 @@ pub(super) fn reunite(
                     "a different parity member came back",
                 )?;
                 counts.push((back.contains(&pm.member_guid), found.events));
+                headers.push(found);
+            }
+            if torn(&headers) {
+                return Ok(());
             }
             let spare = match extra.map(|t| t.kind) {
                 Some(super::records::TierKind::Raid1Mirror) => group.len() - 1,
@@ -3069,8 +3099,11 @@ Consistency Policy : ppl
             )
         };
         assert_eq!(behind(&[(9, "AA."), (9, "AA."), (7, "AAA")]), Some(vec![2]));
+        // A cut while md recorded the loss.
+        assert_eq!(behind(&[(9, "AA."), (8, "AAA"), (8, "AAA")]), Some(vec![2]));
+        assert_eq!(behind(&[(9, "AA."), (9, "AA."), (9, "AAA")]), Some(vec![2]));
         // The others differ, or did not record it as gone.
-        assert_eq!(behind(&[(9, "AA."), (8, "AA."), (7, "AAA")]), None);
+        assert_eq!(behind(&[(9, "AA."), (8, "A.A"), (7, "AAA")]), None);
         assert_eq!(behind(&[(9, "AAA"), (9, "AAA"), (7, "AAA")]), None);
         // It went on alone, or more are behind than the parity can replace.
         assert_eq!(behind(&[(9, "AA."), (9, "AA."), (7, "..A")]), None);
@@ -3133,6 +3166,20 @@ Consistency Policy : ppl
         let m2_stale = hdr(u, 2, 40, "active", "AAA");
         assert_eq!(
             classify_per_member_examine(u, 4096, 3, &[&m0, &m1, &m2_stale]),
+            ExamineDecision::AmbiguousOffline
+        );
+
+        // A cut while md wrote its headers.
+        let (m0_next, m2_next) = (
+            hdr(u, 0, 43, "active", "AAA"),
+            hdr(u, 2, 43, "active", "AA."),
+        );
+        assert_eq!(
+            classify_per_member_examine(u, 4096, 3, &[&m0_next, &m1, &m2]),
+            ExamineDecision::DirtyFullWidth
+        );
+        assert_eq!(
+            classify_per_member_examine(u, 4096, 3, &[&m0, &m1, &m2_next]),
             ExamineDecision::AmbiguousOffline
         );
 
