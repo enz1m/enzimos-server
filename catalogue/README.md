@@ -1,8 +1,8 @@
 # The installed app catalogue
 
 The apps the dashboard's store offers, installed with the server at
-`/usr/share/enzimos-server/apps/`. System updates bring new apps and
-versions. Each folder is one app:
+`/usr/share/enzimos-server-apps/`. System updates bring new apps and
+versions. Raise `sequence` with every change. Each folder is one app:
 
 | File | |
 | --- | --- |
@@ -11,8 +11,12 @@ versions. Each folder is one app:
 | `screenshots/NN.webp` | Up to six screenshots, each at most 1 MiB, shown in order. |
 
 The root service checks every template against the app policy when it reads
-the catalogue and leaves out any that fail. `cargo test -p
-enzimos-server-system` checks this folder the same way.
+the catalogue. One it can't use is listed as needing a newer server.
+`cargo test -p enzimos-server-app-catalog` checks this folder the same way.
+
+A template that uses a key, value, permission, capability or limit that
+older servers don't know states a higher `format`, and `FORMAT` in
+`crates/enzimos-server-apps/src/catalogue.rs` rises with it.
 
 ## Logos and screenshots
 

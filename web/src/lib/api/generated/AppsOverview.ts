@@ -2,13 +2,18 @@
 import type { AppFolder } from "./AppFolder";
 import type { CatalogueApp } from "./CatalogueApp";
 import type { InstalledApp } from "./InstalledApp";
+import type { NewerApp } from "./NewerApp";
 
 export type AppsOverview = { catalogue: Array<CatalogueApp>, 
 /**
  * Why the catalogue could not be fetched, if it could not; the last
  * verified one is shown meanwhile.
  */
-catalogueProblem?: string, installed: Array<InstalledApp>, smartFolders: Array<AppFolder>, 
+catalogueProblem?: string, 
+/**
+ * Apps in the catalogue that need a newer server.
+ */
+newerApps: Array<NewerApp>, installed: Array<InstalledApp>, smartFolders: Array<AppFolder>, 
 /**
  * Apps' web interfaces are also reachable over plain HTTP on their own
  * ports from the home network.

@@ -522,6 +522,9 @@
     ),
   );
   const shown = $derived(filterCatalogue(apps.catalogue, query, category, categoryLabel));
+  const newerApps = $derived(
+    category === "all" ? apps.newerApps.filter((a) => a.name.toLowerCase().includes(query.trim().toLowerCase())) : [],
+  );
   const spotlight = $derived(
     !query.trim() && category === "all" ? featuredApp(apps.catalogue, installedIds) : null,
   );
@@ -988,7 +991,14 @@
         </button>
       {/each}
     </div>
-    {#if shown.length === 0 && apps.catalogue.length > 0}
+    {#if newerApps.length}
+      <Section>
+        {#each newerApps as app (app.id)}
+          <Row icon="package" title={app.name} subtitle={t("apps-needs-newer-server")} />
+        {/each}
+      </Section>
+    {/if}
+    {#if shown.length === 0 && newerApps.length === 0 && apps.catalogue.length > 0}
       <Section><Row icon="search" title={t("apps-no-match")} /></Section>
     {/if}
   {/key}
@@ -1249,6 +1259,12 @@
 
           {#if selected.waiting}
             <p class="hint-line" role="status">{t(`apps-waiting-${selected.waiting}`)}</p>
+          {/if}
+
+          {#if selected.withdrawn}
+            <p class="hint-line" role="status">{t("apps-withdrawn")}</p>
+          {:else if selected.needsNewerServer}
+            <p class="hint-line" role="status">{t("apps-update-needs-newer-server")}</p>
           {/if}
 
           {#if selected.update}

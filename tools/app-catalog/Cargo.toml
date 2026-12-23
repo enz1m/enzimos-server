@@ -23,6 +23,7 @@ tough = "=0.24.0"
 zeroize = "1"
 
 [dev-dependencies]
+enzimos-server-system.workspace = true
 tempfile = "3"
 url = "2"
 

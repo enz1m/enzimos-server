@@ -40,6 +40,7 @@ export const apps: AppsOverview = {
     { id: "linkding", name: "Linkding", version: "1.39", summary: "Minimal, fast self-hosted bookmark manager", categories: ["productivity"], license: "MIT", hasIcon: true, manualMigrations: false, permissions: p({ storage: [data("Bookmarks database")] }) },
     { id: "homepage", name: "Homepage", version: "1.0", summary: "Fast, customisable start page for your home server", categories: ["home", "monitoring"], license: "GPL-3.0-only", hasIcon: true, manualMigrations: false, permissions: p({ storage: [data("Dashboard YAML configuration")] }) },
   ],
+  newerApps: [],
   installed: [
     { id: "jellyfin", name: "Jellyfin", version: "12.3", status: "running", webUrl: "https://tower-jellyfin.local", webPort: 8096, plainUrl: "http://tower.local:8096", dataset: "tank/app-jellyfin", gpu: true, storage: [["media", "media"], ["data", "/srv/pools/tank/app-jellyfin/data"]], update: "12.4", updateExpansions: [{ kind: "port", value: "1900/udp" }, { kind: "capability", value: "NET_BIND_SERVICE" }], manualMigrations: false, hasIcon: true },
     { id: "vaultwarden", name: "Vaultwarden", version: "1.37.5", status: "running", webUrl: "https://tower-vaultwarden.local", webPort: 8080, plainUrl: "http://tower.local:8080", dataset: "tank/app-vaultwarden", gpu: false, storage: [], updateExpansions: [], manualMigrations: false, hasIcon: true },

@@ -29,7 +29,7 @@ use enzimos_server_apps::{
 };
 use enzimos_server_protocol::{
     AppDetails, AppFolder, AppPermissions, AppStorage, AppUpdatePolicy, AppsOverview, CatalogueApp,
-    InstalledApp, PoolKind,
+    InstalledApp, NewerApp, PoolKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -59,6 +59,9 @@ pub struct Installed {
     pub version: String,
     /// The digest of the installed `app.toml`.
     pub sha256: String,
+    /// The sequence of the catalogue it came from; 0 if that isn't known.
+    #[serde(default)]
+    pub catalogue: u64,
     pub pool: String,
     pub dataset: String,
     pub data_path: String,
@@ -85,7 +88,45 @@ pub struct Installed {
     pub advanced: AdvancedConfig,
 }
 
+/// Whether version `a` is higher than `b`, by their leading numbers only.
+fn higher_version(a: &str, b: &str) -> bool {
+    let numbers = |version: &str| -> Vec<u64> {
+        version
+            .trim_start_matches('v')
+            .split(|c: char| !c.is_ascii_digit() && c != '.')
+            .next()
+            .unwrap_or_default()
+            .split('.')
+            .map_while(|n| n.parse().ok())
+            .collect()
+    };
+    let (a, b) = (numbers(a), numbers(b));
+    !b.is_empty() && a > b
+}
+
 impl Installed {
+    /// Whether `entry` updates this app. Its catalogue must be a later one:
+    /// the held catalogue can also go back, for example to the installed copy.
+    fn updated_by(&self, entry: &Entry) -> bool {
+        entry.template.sha256 != self.sha256
+            && if self.catalogue > 0 {
+                entry.sequence > self.catalogue
+            } else {
+                higher_version(&entry.version, &self.version)
+            }
+    }
+
+    /// Whether `entry` is an older version than this app last ran.
+    fn ahead_of(&self, entry: &Entry) -> bool {
+        if self.version == entry.version {
+            false
+        } else if self.catalogue > 0 {
+            self.catalogue > entry.sequence
+        } else {
+            higher_version(&self.version, &entry.version)
+        }
+    }
+
     /// Returns the effective [`AdvancedConfig`], merging legacy top-level
     /// `env_overrides` and `memory_mb` fields when present.
     pub fn effective_advanced(&self) -> AdvancedConfig {
@@ -242,33 +283,18 @@ impl Apps {
         )
     }
 
-    /// The catalogue: freshly fetched when `refresh` or when none is held.
-    fn catalogue(
-        &self,
-        refresh: bool,
-    ) -> (
-        Option<enzimos_server_apps::catalogue::Catalogue>,
-        Option<String>,
-    ) {
-        let client = self.client();
-        let saved = client.saved();
-        if !refresh && saved.is_some() {
-            return (saved, None);
-        }
-        match block(client.refresh()) {
-            Ok(fresh) => (Some(fresh), None),
-            Err(e) => (saved, Some(e.1)),
-        }
-    }
-
     pub(crate) fn entry(&self, id: &str) -> Result<Entry, Refusal> {
-        let (catalogue, problem) = self.catalogue(false);
-        catalogue.and_then(|c| c.get(id).cloned()).ok_or_else(|| {
-            Refusal(
-                "not-found",
-                problem.unwrap_or_else(|| format!("{id} is not in the catalogue")),
-            )
-        })
+        let catalogue = self.client().held()?;
+        if catalogue.newer.iter().any(|a| a.id == id) {
+            return Err(Refusal(
+                "app-needs-newer-server",
+                format!("{id} needs a newer enzimOS Server"),
+            ));
+        }
+        catalogue
+            .get(id)
+            .cloned()
+            .ok_or_else(|| Refusal("not-found", format!("{id} is not in the catalogue")))
     }
 }
 
@@ -975,8 +1001,10 @@ impl Query for AppsQuery {
             }).collect();
             return Ok(json!({"installed": routes}));
         }
-        let (catalogue, problem) = apps.catalogue(params["refresh"] == true);
-        let entries: Vec<Entry> = catalogue.map(|c| c.apps).unwrap_or_default();
+        let catalogue = apps.client().held();
+        let problem = catalogue.as_ref().err().map(|e| e.1.clone());
+        let catalogue = catalogue.unwrap_or_default();
+        let entries = &catalogue.apps;
         let installs = apps.installed();
         let inventory = if params["dashboard"] == true && installs.len() > 1 {
             runtime::Inventory::load()
@@ -1000,7 +1028,7 @@ impl Query for AppsQuery {
                 };
                 let newer = entries
                     .iter()
-                    .find(|e| e.id == installed.id && e.sha256 != installed.sha256);
+                    .find(|e| e.id == installed.id && installed.updated_by(e));
                 InstalledApp {
                     id: installed.id.clone(),
                     name: installed.name.clone(),
@@ -1035,6 +1063,13 @@ impl Query for AppsQuery {
                         })
                         .collect(),
                     update: newer.map(|e| e.version.clone()),
+                    needs_newer_server: catalogue
+                        .newer
+                        .iter()
+                        .any(|a| a.id == installed.id)
+                        .then_some(true),
+                    withdrawn: (problem.is_none() && !catalogue.lists(&installed.id))
+                        .then_some(true),
                     update_expansions: newer
                         .map(|e| app.permissions().expansions(&e.permissions))
                         .unwrap_or_default()
@@ -1045,6 +1080,7 @@ impl Query for AppsQuery {
                         })
                         .collect(),
                     manual_migrations: newer.is_some_and(|e| e.manual_migrations),
+                    update_by_hand: (newer.is_some() && installed.catalogue == 0).then_some(true),
                     update_policy: Some(installed.update_policy),
                     has_icon: entries
                         .iter()
@@ -1071,12 +1107,20 @@ impl Query for AppsQuery {
                     categories: e.categories.clone(),
                     license: e.license.clone(),
                     has_icon: e.icon.is_some(),
-                    screenshots: Some(self.0.client().screenshots(e).len() as u32),
+                    screenshots: Some(e.screenshots.len() as u32),
                     manual_migrations: e.manual_migrations,
                     permissions: permissions_view(&e.permissions, None),
                 })
                 .collect(),
             catalogue_problem: problem,
+            newer_apps: catalogue
+                .newer
+                .iter()
+                .map(|a| NewerApp {
+                    id: a.id.clone(),
+                    name: a.name.clone(),
+                })
+                .collect(),
             smart_folders: smart_choices(&installed),
             installed,
             plain_web_ports: self.0.plain_web_ports(),
@@ -1094,9 +1138,14 @@ impl Query for DetailsQuery {
     }
 
     fn run(&self, params: &Value) -> Result<Value, Refusal> {
-        let entry = self.0.entry(param_str(params, "id")?)?;
-        let client = self.0.client();
-        let (app, _) = block(client.app(&entry))?;
+        let id = param_str(params, "id")?;
+        let entry = self.0.entry(id);
+        // An installed app's settings are those of its own template, whatever
+        // the catalogue says now.
+        let app = match self.0.read(id) {
+            Some((_, app)) => app,
+            None => block(self.0.client().app(entry.as_ref().map_err(Clone::clone)?))?.0,
+        };
         let primary_image = app
             .web
             .as_ref()
@@ -1104,7 +1153,7 @@ impl Query for DetailsQuery {
             .or_else(|| app.services.values().next())
             .map(|s| s.image.clone());
         let details = AppDetails {
-            screenshots: client.screenshots(&entry).len() as u32,
+            screenshots: entry.map_or(0, |e| e.screenshots.len() as u32),
             id: app.id.clone(),
             name: app.name.clone(),
             version: app.version.clone(),
@@ -1176,7 +1225,7 @@ impl Query for ScreenshotQuery {
         let index = params["index"]
             .as_u64()
             .ok_or_else(|| Refusal("request-invalid", "index".into()))?;
-        let image = self.0.client().screenshot(&entry, index as usize)?;
+        let image = block(self.0.client().screenshot(&entry, index as usize))?;
         Ok(json!({ "webp": data_encoding::BASE64.encode(&image) }))
     }
 }
@@ -1653,7 +1702,7 @@ impl Provider for AppInstall {
             "id": app.id,
             "name": app.name,
             "version": app.version,
-            "sha256": entry.sha256,
+            "sha256": entry.template.sha256,
             "pool": pool,
             "dataset": placement.dataset,
             "path": placement.data_path,
@@ -2002,7 +2051,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
     }
     progress("checking");
     let entry = apps.entry(&id)?;
-    if Some(entry.sha256.as_str()) != plan["sha256"].as_str() {
+    if Some(entry.template.sha256.as_str()) != plan["sha256"].as_str() {
         discard_staged_env(apps, plan);
         return Err(Refusal(
             "plan-stale",
@@ -2054,7 +2103,8 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         id: id.clone(),
         name: app.name.clone(),
         version: app.version.clone(),
-        sha256: entry.sha256.clone(),
+        sha256: entry.template.sha256.clone(),
+        catalogue: entry.sequence,
         pool: pool.to_owned(),
         dataset: placement.dataset.clone(),
         data_path: placement.data_path.clone(),
@@ -2179,7 +2229,21 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
             return Ok(json!({ "installed": id, "already": true }));
         }
     }
-    let entry = apps.entry(&id)?;
+    let mut entry = apps.entry(&id);
+    if !entry.as_ref().is_ok_and(|e| !backed.ahead_of(e)) {
+        // The app's data may be newer than the catalogue at hand.
+        if let Err(e) = block(apps.client().check()) {
+            tracing::warn!(error = %e.1, "the online app catalogue was not updated");
+        }
+        entry = apps.entry(&id);
+    }
+    let entry = entry?;
+    if backed.ahead_of(&entry) {
+        return Err(Refusal(
+            "app-catalogue-older",
+            format!("{} {} is newer than {}", backed.name, backed.version, entry.version),
+        ));
+    }
     let (app, template) = block(apps.client().app(&entry))?;
     let problems = policy::check(&app);
     if !problems.is_empty() {
@@ -2259,7 +2323,8 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
         id: id.clone(),
         name: app.name.clone(),
         version: app.version.clone(),
-        sha256: entry.sha256.clone(),
+        sha256: entry.template.sha256.clone(),
+        catalogue: entry.sequence,
         pool: backed.pool.clone(),
         dataset: placement.dataset.clone(),
         data_path: placement.data_path.clone(),
@@ -2438,14 +2503,8 @@ impl Provider for AppUpdate {
         let (installed, old) = apps
             .read(id)
             .ok_or_else(|| Refusal("not-found", format!("{id} is not installed")))?;
-        let (catalogue, problem) = apps.catalogue(true);
-        let entry = catalogue.and_then(|c| c.get(id).cloned()).ok_or_else(|| {
-            Refusal(
-                "not-found",
-                problem.unwrap_or_else(|| format!("{id} left the catalogue")),
-            )
-        })?;
-        if entry.sha256 == installed.sha256 {
+        let entry = apps.entry(id)?;
+        if !installed.updated_by(&entry) {
             return Err(Refusal(
                 "up-to-date",
                 format!("{} {} is the newest", installed.name, installed.version),
@@ -2474,7 +2533,7 @@ impl Provider for AppUpdate {
             "name": new.name,
             "from": installed.version,
             "to": new.version,
-            "sha256": entry.sha256,
+            "sha256": entry.template.sha256,
             "expansions": expansions,
             "manualMigrations": new.manual_migrations,
             "dataset": installed.dataset,
@@ -2544,7 +2603,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
         .ok_or_else(|| Refusal("not-found", id.clone()))?;
     progress("checking");
     let entry = apps.entry(&id)?;
-    if Some(entry.sha256.as_str()) != plan["sha256"].as_str() {
+    if Some(entry.template.sha256.as_str()) != plan["sha256"].as_str() {
         discard_staged_env(apps, plan);
         return Err(Refusal(
             "plan-stale",
@@ -2614,7 +2673,8 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
     }
     let mut next = installed.clone();
     next.version = new.version.clone();
-    next.sha256 = entry.sha256.clone();
+    next.sha256 = entry.template.sha256.clone();
+    next.catalogue = entry.sequence;
     next.name = new.name.clone();
     for name in render::secret_names(&new) {
         if let std::collections::btree_map::Entry::Vacant(slot) = next.secrets.entry(name) {
@@ -4175,6 +4235,7 @@ mod tests {
             name: app.name.clone(),
             version: app.version.clone(),
             sha256: "abc".into(),
+            catalogue: 1,
             pool: "tank".into(),
             dataset: "tank/app-uptime-kuma".into(),
             data_path: format!("{POOL_ROOT}/tank/app-uptime-kuma"),
@@ -4340,6 +4401,39 @@ mod tests {
     }
 
     #[test]
+    fn only_a_later_catalogue_or_a_higher_version_is_an_update() {
+        let (app, entry) = enzimos_server_apps::catalogue::entry(
+            include_bytes!("../../../../catalogue/uptime-kuma/app.toml"),
+            None,
+            vec![],
+        )
+        .unwrap();
+        let entry = |sequence, version: &str| Entry {
+            sequence,
+            version: version.into(),
+            ..entry.clone()
+        };
+        let installed = |catalogue| {
+            serde_json::from_value::<Installed>(json!({
+                "id": app.id, "name": app.name, "version": "3.10.0", "sha256": "abc",
+                "catalogue": catalogue, "pool": "tank", "dataset": "", "dataPath": "",
+                "storage": {}, "shares": {}, "gpu": false, "webPort": null, "secrets": {},
+            }))
+            .unwrap()
+        };
+        let known = installed(6);
+        assert!(known.updated_by(&entry(7, "3.9")));
+        assert!(!known.updated_by(&entry(5, "4.0")));
+        assert!(known.ahead_of(&entry(5, "3.9")));
+        assert!(!known.ahead_of(&entry(5, "3.10.0")));
+        let unknown = installed(0);
+        assert!(unknown.updated_by(&entry(7, "v3.11")));
+        assert!(!unknown.updated_by(&entry(7, "3.9")));
+        assert!(!unknown.updated_by(&entry(7, "latest")));
+        assert!(unknown.ahead_of(&entry(7, "3.9")));
+    }
+
+    #[test]
     fn malicious_backup_restore_advanced_overrides_are_rejected() {
         let radarr =
             enzimos_server_apps::parse(include_str!("../../../../catalogue/radarr/app.toml"))
@@ -4349,6 +4443,7 @@ mod tests {
             name: "Radarr".into(),
             version: "1".into(),
             sha256: "abc".into(),
+            catalogue: 1,
             pool: "tank".into(),
             dataset: "tank/app-radarr".into(),
             data_path: "/srv/pools/tank/app-radarr".into(),

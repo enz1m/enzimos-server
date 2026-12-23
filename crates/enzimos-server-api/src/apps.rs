@@ -289,7 +289,10 @@ pub(crate) async fn run_scheduled_updates(state: &AppState) {
                 .await;
             }
             AppUpdatePolicy::Auto => {
-                if !app.update_expansions.is_empty() || app.manual_migrations {
+                if !app.update_expansions.is_empty()
+                    || app.manual_migrations
+                    || app.update_by_hand == Some(true)
+                {
                     let _ = crate::dashboard::condition(
                         state,
                         "updates",
@@ -297,7 +300,7 @@ pub(crate) async fn run_scheduled_updates(state: &AppState) {
                         NotificationLevel::Warning,
                         format!("{} update needs review", app.name),
                         format!(
-                            "{} {next} requires manual review (new permissions or migration) and was not applied automatically.",
+                            "{} {next} needs your review and was not applied automatically. Open Apps to update.",
                             app.name
                         ),
                     )
@@ -457,8 +460,11 @@ mod tests {
             lan_address: None,
             storage: vec![],
             update: update.map(str::to_owned),
+            needs_newer_server: None,
+            withdrawn: None,
             update_expansions: expansions,
             manual_migrations,
+            update_by_hand: None,
             update_policy: Some(policy),
             has_icon: true,
             advanced: None,
@@ -470,6 +476,7 @@ mod tests {
         let overview = AppsOverview {
             catalogue: vec![],
             catalogue_problem: None,
+            newer_apps: vec![],
             installed: vec![
                 sample_app(
                     "off-app",

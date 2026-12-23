@@ -408,7 +408,7 @@ pub(super) fn restore(
     }
     installed.pool = pool.into();
     let entry = apps.entry(id).map_err(reason)?;
-    if reader.point.config["installed"]["sha256"] != entry.sha256 {
+    if reader.point.config["installed"]["sha256"] != entry.template.sha256 {
         return Err(
             "The catalogue version changed. Review the matching template before restoring".into(),
         );

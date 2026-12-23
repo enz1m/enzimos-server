@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct App {
+    /// The template format this app needs, at most
+    /// [`FORMAT`](crate::catalogue::FORMAT) here.
+    #[serde(default = "first_format")]
+    pub format: u32,
     /// Lowercase letters, digits and `-`.
     pub id: String,
     pub name: String,
@@ -38,6 +42,10 @@ pub struct App {
     #[serde(default)]
     pub health: Health,
     pub services: BTreeMap<String, Service>,
+}
+
+fn first_format() -> u32 {
+    1
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,8 +262,11 @@ pub struct Service {
 }
 
 /// What an app may use, for review and for spotting expansion on update.
+/// Unknown keys are errors: a server must not hide a permission it doesn't
+/// know. A new permission is written only for apps that use it, so the others
+/// stay readable on older servers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Permissions {
     /// `key: kind access` per storage.
     pub storage: BTreeMap<String, (StorageKind, Access)>,

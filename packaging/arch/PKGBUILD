@@ -18,7 +18,7 @@ build() {
     cd "enzimos-server-$pkgver"
     export CARGO_TARGET_DIR="$srcdir/target"
     cargo build --release --locked -p enzimos-server-api -p enzimos-server-system -p enzimos-server-sandboxes -p enzimos-server-agents -p enzimos-server-cli \
-        -p enzimos-server-console -p enzimos-server-link -p enzimos-server-installer
+        -p enzimos-server-console -p enzimos-server-link -p enzimos-server-installer -p enzimos-server-app-catalog
     # shellcheck disable=SC2046
     ${CC:-cc} $CFLAGS -Wall -Wextra -Werror -std=gnu11 -o "$srcdir/enzimos-server-kiosk" console/kiosk.c \
         $(pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-2.0) $LDFLAGS
@@ -107,15 +107,8 @@ package_enzimos-server-system() {
     install -Dm644 packaging/dbus/dev.enzim.ServerSystem1.conf -t "$pkgdir/usr/share/dbus-1/system.d"
     install -Dm644 packaging/dbus/dev.enzim.ServerSystem1.service -t "$pkgdir/usr/share/dbus-1/system-services"
     install -Dm644 packaging/apps/app-catalogue-root.json -t "$pkgdir/usr/share/enzimos-server"
-    # The installed app catalogue: templates, logos and screenshots.
-    local app
-    for app in catalogue/*/; do
-        app=$(basename "$app")
-        install -Dm644 "catalogue/$app/app.toml" "catalogue/$app/icon.svg" -t "$pkgdir/usr/share/enzimos-server/apps/$app"
-        if [ -d "catalogue/$app/screenshots" ]; then
-            install -Dm644 "catalogue/$app"/screenshots/*.webp -t "$pkgdir/usr/share/enzimos-server/apps/$app/screenshots"
-        fi
-    done
+    "$srcdir/target/release/enzimos-server-app-catalog" build --apps catalogue \
+        --sequence "$(<catalogue/sequence)" --output "$pkgdir/usr/share/enzimos-server-apps"
     _licenses "$pkgname"
 }
 

@@ -67,6 +67,15 @@ pub struct CatalogueApp {
     pub permissions: AppPermissions,
 }
 
+/// An app that this server is too old for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct NewerApp {
+    pub id: String,
+    pub name: String,
+}
+
 /// The parts of an app's template the install form needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
@@ -189,9 +198,22 @@ pub struct InstalledApp {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<String>,
+    /// Its next version needs a newer server.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_newer_server: Option<bool>,
+    /// It left the catalogue and gets no more updates.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn: Option<bool>,
     /// What the update would newly allow, which needs consent.
     pub update_expansions: Vec<AppExpansion>,
     pub manual_migrations: bool,
+    /// Not known to follow the installed version, so never applied
+    /// automatically.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_by_hand: Option<bool>,
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_policy: Option<AppUpdatePolicy>,
@@ -232,6 +254,9 @@ pub struct AppsOverview {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalogue_problem: Option<String>,
+    /// Apps in the catalogue that need a newer server.
+    #[serde(default)]
+    pub newer_apps: Vec<NewerApp>,
     pub installed: Vec<InstalledApp>,
     #[serde(default)]
     pub smart_folders: Vec<AppFolder>,

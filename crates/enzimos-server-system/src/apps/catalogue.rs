@@ -1,26 +1,30 @@
-//! The app catalogue. By default it is the one installed with the server
-//! (a package file, so system updates bring new apps and versions). The
-//! signed online catalogue is the other source: TUF (through `tough`, as for
-//! system updates) checks signatures, expiry and rollback of the metadata;
-//! the catalogue's own sequence must not go back either. Either way every
-//! `app.toml` must match its catalogue entry and pass the policy.
+//! The app catalogue. One copy is installed with the server; another is
+//! fetched from the signed online catalogue. The one with the higher sequence
+//! is shown. TUF (through `tough`, as for system updates) checks the
+//! signatures, expiry and rollback of `catalogue.json`, whose digests then
+//! cover every template and picture, wherever they come from.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use enzimos_server_apps::App;
 use enzimos_server_apps::catalogue::{
-    self, CATALOGUE_TARGET, Catalogue, Entry, MAX_APP_BYTES, MAX_CATALOGUE_BYTES, MAX_ICON_BYTES,
+    self, CATALOGUE_TARGET, Catalogue, Entry, File, MAX_APP_BYTES, MAX_CATALOGUE_BYTES,
+    MAX_ICON_BYTES, MAX_SCREENSHOT_BYTES,
 };
 use futures_util::StreamExt;
-use tough::{Repository, RepositoryLoader, TargetName};
+use tough::{DefaultTransport, RepositoryLoader, TargetName, Transport, TransportErrorKind};
 use url::Url;
 
 use crate::operation::Refusal;
 use crate::settings::{self, Source};
 
-/// At most this many screenshots per app, each at most this large.
-pub const MAX_SCREENSHOTS: usize = 6;
-pub const MAX_SCREENSHOT_BYTES: u64 = 1024 * 1024;
+const CHECK_TIMEOUT: Duration = Duration::from_secs(600);
+const FILE_TIMEOUT: Duration = Duration::from_secs(60);
+const DOWNLOADS: usize = 6;
+/// Apps still offered in an earlier version, with its catalogue's sequence.
+const KEPT: &str = "kept.json";
 
 fn refuse(e: impl std::fmt::Display) -> Refusal {
     Refusal("catalogue-unavailable", e.to_string())
@@ -29,18 +33,15 @@ fn refuse(e: impl std::fmt::Display) -> Refusal {
 /// The catalogue client's files.
 #[derive(Debug, Clone)]
 pub struct Client {
-    /// Verified TUF metadata, kept for expiry and rollback checks.
-    pub datastore: PathBuf,
-    /// The last verified catalogue.
-    pub saved: PathBuf,
-    pub settings: settings::Apps,
+    /// TUF metadata, the last verified online catalogue and its files.
+    cache: PathBuf,
+    settings: settings::Apps,
 }
 
 impl Client {
     pub fn new(state: &Path, settings: settings::Apps) -> Self {
         Self {
-            datastore: state.join("tuf"),
-            saved: state.join("catalogue.json"),
+            cache: state.join("catalogue"),
             settings,
         }
     }
@@ -60,197 +61,324 @@ impl Client {
         Ok(url)
     }
 
-    async fn load(&self) -> Result<Repository, Refusal> {
+    fn saved(&self) -> Option<Vec<u8>> {
+        std::fs::read(self.cache.join(CATALOGUE_TARGET)).ok()
+    }
+
+    /// The newer of the installed and the last verified online catalogue,
+    /// without network access.
+    ///
+    /// # Errors
+    ///
+    /// Neither can be read.
+    pub fn held(&self) -> Result<Catalogue, Refusal> {
+        let installed = std::fs::read(Path::new(&self.settings.local_dir).join(CATALOGUE_TARGET))
+            .map_err(refuse)
+            .and_then(|body| Catalogue::read(&body).map_err(refuse));
+        let online = (self.settings.source == Source::Online)
+            .then(|| Catalogue::read(&self.saved()?).ok())
+            .flatten();
+        let mut held = match (installed, online) {
+            (Ok(installed), Some(online)) if installed.sequence > online.sequence => installed,
+            (_, Some(online)) => online,
+            (installed, None) => installed?,
+        };
+        let kept = self.kept();
+        for entry in &mut held.apps {
+            if self.local(&entry.template, "toml").is_none()
+                && let Some(earlier) = kept.iter().find(|k| k.id == entry.id)
+            {
+                *entry = earlier.clone();
+            }
+        }
+        held.check_templates(|file| self.local(file, "toml"));
+        if !held.unavailable.is_empty() {
+            tracing::warn!(apps = ?held.unavailable, "apps without a usable template are hidden");
+        }
+        Ok(held)
+    }
+
+    fn kept(&self) -> Vec<Entry> {
+        let read = || -> Option<Vec<(u64, Entry)>> {
+            serde_json::from_slice(&std::fs::read(self.cache.join(KEPT)).ok()?).ok()
+        };
+        read()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(sequence, entry)| Entry { sequence, ..entry })
+            .collect()
+    }
+
+    fn cached(&self, name: &str) -> PathBuf {
+        self.cache.join("targets").join(name)
+    }
+
+    fn local(&self, file: &File, extension: &str) -> Option<Vec<u8>> {
+        let name = format!("{}.{extension}", file.sha256);
+        [
+            Path::new(&self.settings.local_dir)
+                .join("targets")
+                .join(&name),
+            self.cached(&name),
+        ]
+        .iter()
+        .filter(|path| std::fs::metadata(path).is_ok_and(|m| m.len() == file.bytes))
+        .filter_map(|path| std::fs::read(path).ok())
+        .find(|body| file.matches(body))
+    }
+
+    /// Downloads and keeps a file. `None` if the catalogue's server doesn't
+    /// have it or has something else under its name.
+    async fn download(&self, file: &File, extension: &str) -> Result<Option<Vec<u8>>, Refusal> {
+        let name = format!("{}.{extension}", file.sha256);
+        let url = self
+            .url(&self.settings.targets_url)?
+            .join(&name)
+            .map_err(refuse)?;
+        let read = async {
+            let mut stream = DefaultTransport::default().fetch(url).await?;
+            let mut body = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                body.extend_from_slice(&chunk?);
+                if body.len() as u64 > file.bytes {
+                    break;
+                }
+            }
+            Ok::<_, tough::TransportError>(body)
+        };
+        let body = match tokio::time::timeout(FILE_TIMEOUT, read)
+            .await
+            .map_err(refuse)?
+        {
+            Ok(body) if file.matches(&body) => body,
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == TransportErrorKind::FileNotFound => return Ok(None),
+            Err(e) => return Err(refuse(e)),
+        };
+        self.keep(file, extension, &body)?;
+        Ok(Some(body))
+    }
+
+    fn keep(&self, file: &File, extension: &str, body: &[u8]) -> Result<(), Refusal> {
+        let path = self.cached(&format!("{}.{extension}", file.sha256));
+        if std::fs::read(&path).is_ok_and(|kept| file.matches(&kept)) {
+            return Ok(());
+        }
+        std::fs::create_dir_all(self.cache.join("targets")).map_err(refuse)?;
+        write(&path, body)
+    }
+
+    async fn file(&self, file: &File, extension: &str, max: u64) -> Result<Vec<u8>, Refusal> {
+        if file.bytes > max {
+            return Err(refuse("the file is too large"));
+        }
+        if let Some(body) = self.local(file, extension) {
+            return Ok(body);
+        }
+        if self.settings.source == Source::Local {
+            return Err(refuse("the installed catalogue is incomplete"));
+        }
+        self.download(file, extension)
+            .await?
+            .ok_or_else(|| refuse("the catalogue's file is missing or damaged"))
+    }
+
+    /// Fetches the online catalogue, verifies it and keeps it with its
+    /// templates and logos. On an error the held one stays, except that an
+    /// app whose new template is missing or damaged stays at the version held
+    /// so far while the others move on.
+    pub async fn check(&self) -> Result<(), Refusal> {
+        if self.settings.source == Source::Local {
+            return Ok(());
+        }
+        tokio::time::timeout(CHECK_TIMEOUT, self.fetch())
+            .await
+            .map_err(|_| refuse("the catalogue took too long"))?
+    }
+
+    async fn fetch(&self) -> Result<(), Refusal> {
+        let body = self.signed_catalogue().await?;
+        let mut fresh = Catalogue::read(&body).map_err(refuse)?;
+        if let Some(saved) = self.saved()
+            && let Ok(previous) = Catalogue::read(&saved)
+            && (fresh.sequence < previous.sequence
+                || (fresh.sequence == previous.sequence && body != saved))
+        {
+            return Err(refuse(format!(
+                "catalogue {} after {} is a rollback",
+                fresh.sequence, previous.sequence
+            )));
+        }
+        let mut templates = futures_util::stream::iter(fresh.apps.clone())
+            .map(|app| async move {
+                let body = match self.local(&app.template, "toml") {
+                    Some(body) => Some(body),
+                    None => self.download(&app.template, "toml").await?,
+                };
+                Ok::<_, Refusal>((app, body))
+            })
+            .buffer_unordered(DOWNLOADS);
+        let mut missing = Vec::new();
+        while let Some(result) = templates.next().await {
+            match result? {
+                // The installed copy can go with a system update.
+                (app, Some(body)) => self.keep(&app.template, "toml", &body)?,
+                (app, None) => missing.push(app.id),
+            }
+        }
+        drop(templates);
+        let held = self.held().unwrap_or_default();
+        let mut kept = Vec::new();
+        for id in &missing {
+            let earlier = held
+                .get(id)
+                .and_then(|entry| Some((entry, self.local(&entry.template, "toml")?)));
+            let Some((entry, body)) = earlier else {
+                return Err(refuse(format!("the template of {id} is missing or damaged")));
+            };
+            self.keep(&entry.template, "toml", &body)?;
+            kept.push(entry.clone());
+        }
+        for entry in &mut fresh.apps {
+            if let Some(earlier) = kept.iter().find(|k| k.id == entry.id) {
+                *entry = earlier.clone();
+            }
+        }
+        let mut usable = fresh.clone();
+        usable.check_templates(|file| self.local(file, "toml"));
+        if usable.apps.is_empty() {
+            return Err(refuse("the catalogue has no app this server can use"));
+        }
+        let icons: Vec<File> = fresh
+            .apps
+            .iter()
+            .filter_map(|app| app.icon.clone())
+            .filter(|icon| self.local(icon, "svg").is_none())
+            .collect();
+        let mut icons = futures_util::stream::iter(icons)
+            .map(|icon| async move { self.download(&icon, "svg").await })
+            .buffer_unordered(DOWNLOADS);
+        while icons.next().await.is_some() {}
+        drop(icons);
+        let kept: Vec<_> = kept.iter().map(|entry| (entry.sequence, entry)).collect();
+        write(
+            &self.cache.join(KEPT),
+            &serde_json::to_vec(&kept).map_err(refuse)?,
+        )?;
+        write(&self.cache.join(CATALOGUE_TARGET), &body)?;
+        self.forget_unlisted(&fresh);
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(refuse(format!(
+                "missing or damaged templates, earlier versions stay: {}",
+                missing.join(", ")
+            )))
+        }
+    }
+
+    async fn signed_catalogue(&self) -> Result<Vec<u8>, Refusal> {
         let root = std::fs::read(&self.settings.root)
             .map_err(|e| refuse(format!("{}: {e}", self.settings.root)))?;
-        std::fs::create_dir_all(&self.datastore).map_err(refuse)?;
-        RepositoryLoader::new(
+        let datastore = self.cache.join("tuf");
+        std::fs::create_dir_all(&datastore).map_err(refuse)?;
+        // A clock that once ran ahead would otherwise block every later check.
+        let _ = std::fs::remove_file(datastore.join("latest_known_time.json"));
+        let repo = RepositoryLoader::new(
             &root,
             self.url(&self.settings.metadata_url)?,
             self.url(&self.settings.targets_url)?,
         )
-        .datastore(&self.datastore)
+        .datastore(&datastore)
         .limits(tough::Limits {
             max_root_updates: 32,
             max_root_size: 1024 * 1024,
-            max_targets_size: 4 * 1024 * 1024,
+            max_targets_size: 1024 * 1024,
             max_timestamp_size: 64 * 1024,
             max_snapshot_size: 1024 * 1024,
         })
         .load()
         .await
-        .map_err(refuse)
-    }
-
-    fn local(&self) -> Option<&Path> {
-        (self.settings.source == Source::Local).then(|| Path::new(&self.settings.local_dir))
-    }
-
-    /// The last verified catalogue, without network access.
-    pub fn saved(&self) -> Option<Catalogue> {
-        if let Some(dir) = self.local() {
-            return local_catalogue(dir).ok();
+        .map_err(refuse)?;
+        let name = TargetName::new(CATALOGUE_TARGET).map_err(refuse)?;
+        let length = repo
+            .targets()
+            .signed
+            .targets
+            .get(&name)
+            .map(|t| t.length)
+            .ok_or_else(|| refuse("catalogue.json is not signed"))?;
+        if length == 0 || length > MAX_CATALOGUE_BYTES {
+            return Err(refuse("catalogue.json is empty or too large"));
         }
-        let body = std::fs::read(&self.saved).ok()?;
-        serde_json::from_slice(&body).ok()
+        let mut stream = repo
+            .read_target(&name)
+            .await
+            .map_err(refuse)?
+            .ok_or_else(|| refuse("catalogue.json is not signed"))?;
+        let mut body = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            body.extend_from_slice(&chunk.map_err(refuse)?);
+        }
+        Ok(body)
     }
 
-    /// Fetches and verifies the current catalogue, and keeps it.
-    pub async fn refresh(&self) -> Result<Catalogue, Refusal> {
-        if let Some(dir) = self.local() {
-            return local_catalogue(dir);
+    fn forget_unlisted(&self, catalogue: &Catalogue) {
+        let listed: HashSet<&str> = catalogue
+            .apps
+            .iter()
+            .flat_map(|a| {
+                std::iter::once(&a.template)
+                    .chain(&a.icon)
+                    .chain(&a.screenshots)
+            })
+            .map(|f| f.sha256.as_str())
+            .collect();
+        for file in std::fs::read_dir(self.cache.join("targets"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = file.file_name();
+            let digest = name.to_str().and_then(|n| n.split('.').next());
+            if !digest.is_some_and(|d| listed.contains(d)) {
+                let _ = std::fs::remove_file(file.path());
+            }
         }
-        let repo = self.load().await?;
-        let body = target(&repo, CATALOGUE_TARGET, MAX_CATALOGUE_BYTES).await?;
-        let fresh: Catalogue = serde_json::from_slice(&body).map_err(refuse)?;
-        fresh.validate().map_err(refuse)?;
-        if let Some(previous) = self.saved() {
-            fresh.follows(&previous).map_err(refuse)?;
-        }
-        write(&self.saved, &body)?;
-        Ok(fresh)
     }
 
-    /// Fetches one app's template and checks it against its entry.
+    /// An app's template, checked against its entry and the policy.
     pub async fn app(&self, entry: &Entry) -> Result<(App, Vec<u8>), Refusal> {
-        if let Some(dir) = self.local() {
-            let body = read_bounded(&dir.join(&entry.id).join("app.toml"), MAX_APP_BYTES)?;
-            let app = catalogue::verify(entry, &body).map_err(refuse)?;
-            return Ok((app, body));
-        }
-        let repo = self.load().await?;
-        let body = target(&repo, &entry.target, MAX_APP_BYTES).await?;
+        let body = self.file(&entry.template, "toml", MAX_APP_BYTES).await?;
         let app = catalogue::verify(entry, &body).map_err(refuse)?;
         Ok((app, body))
     }
 
     pub async fn icon(&self, entry: &Entry) -> Result<Vec<u8>, Refusal> {
-        let name = entry
+        let icon = entry
             .icon
             .as_ref()
             .ok_or_else(|| Refusal("not-found", "no icon".into()))?;
-        if let Some(dir) = self.local() {
-            return read_bounded(&dir.join(&entry.id).join("icon.svg"), MAX_ICON_BYTES);
-        }
-        let repo = self.load().await?;
-        target(&repo, name, MAX_ICON_BYTES).await
+        self.file(icon, "svg", MAX_ICON_BYTES).await
     }
 
-    /// The app's screenshots, in order. Only the installed catalogue has them.
-    pub fn screenshots(&self, entry: &Entry) -> Vec<PathBuf> {
-        let Some(dir) = self.local() else {
-            return Vec::new();
-        };
-        let mut found: Vec<PathBuf> = std::fs::read_dir(dir.join(&entry.id).join("screenshots"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == "webp"))
-            .collect();
-        found.sort();
-        found.truncate(MAX_SCREENSHOTS);
-        found
-    }
-
-    pub fn screenshot(&self, entry: &Entry, index: usize) -> Result<Vec<u8>, Refusal> {
-        let path = self
-            .screenshots(entry)
-            .into_iter()
-            .nth(index)
+    pub async fn screenshot(&self, entry: &Entry, index: usize) -> Result<Vec<u8>, Refusal> {
+        let shot = entry
+            .screenshots
+            .get(index)
             .ok_or_else(|| Refusal("not-found", "no such screenshot".into()))?;
-        read_bounded(&path, MAX_SCREENSHOT_BYTES)
+        self.file(shot, "webp", MAX_SCREENSHOT_BYTES).await
     }
-}
-
-/// The installed catalogue: every folder whose `app.toml` names the same id
-/// and passes the policy. A broken app is left out (and logged) rather than
-/// hiding the others.
-pub fn local_catalogue(dir: &Path) -> Result<Catalogue, Refusal> {
-    let mut folders: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map_err(|e| refuse(format!("{}: {e}", dir.display())))?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    folders.sort();
-    let mut apps = Vec::new();
-    for folder in folders {
-        let id = folder
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let icon = folder
-            .join("icon.svg")
-            .is_file()
-            .then(|| catalogue::icon_target(&id));
-        let built = read_bounded(&folder.join("app.toml"), MAX_APP_BYTES)
-            .map_err(|e| e.1)
-            .and_then(|body| catalogue::entry(&body, icon));
-        match built {
-            Ok((_, entry)) if entry.id == id => apps.push(entry),
-            Ok((_, entry)) => {
-                tracing::error!(folder = %id, app = %entry.id, "catalogue folder and app id differ")
-            }
-            Err(e) => tracing::error!(app = %id, %e, "catalogue app left out"),
-        }
-    }
-    apps.truncate(catalogue::MAX_APPS);
-    let catalogue = Catalogue {
-        schema: 1,
-        sequence: 0,
-        apps,
-    };
-    catalogue.validate().map_err(refuse)?;
-    Ok(catalogue)
-}
-
-fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, Refusal> {
-    let size = std::fs::metadata(path)
-        .map_err(|e| Refusal("not-found", format!("{}: {e}", path.display())))?
-        .len();
-    if size == 0 || size > max {
-        return Err(refuse(format!("{} is empty or too large", path.display())));
-    }
-    std::fs::read(path).map_err(refuse)
 }
 
 fn write(path: &Path, body: &[u8]) -> Result<(), Refusal> {
-    let temporary = path.with_extension("tmp");
-    std::fs::write(&temporary, body)
-        .and_then(|()| std::fs::rename(&temporary, path))
-        .map_err(refuse)
-}
-
-/// A signed target's bytes, bounded by `max` and by its signed length.
-async fn target(repo: &Repository, name: &str, max: u64) -> Result<Vec<u8>, Refusal> {
-    let name = TargetName::new(name).map_err(refuse)?;
-    let length = repo
-        .targets()
-        .signed
-        .targets
-        .get(&name)
-        .map(|t| t.length)
-        .ok_or_else(|| refuse(format!("{} is not signed", name.raw())))?;
-    if length == 0 || length > max {
-        return Err(refuse(format!("{} is too large", name.raw())));
-    }
-    let stream = repo
-        .read_target(&name)
-        .await
-        .map_err(refuse)?
-        .ok_or_else(|| refuse("unsigned target"))?;
-    futures_util::pin_mut!(stream);
-    let mut body = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(refuse)?;
-        if (body.len() + chunk.len()) as u64 > length {
-            return Err(refuse("target longer than signed"));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    if body.len() as u64 != length {
-        return Err(refuse("target shorter than signed"));
-    }
-    Ok(body)
+    let folder = path.parent().ok_or_else(|| refuse("no folder"))?;
+    let write = || {
+        let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
+        std::io::Write::write_all(&mut temporary, body)?;
+        temporary.as_file().sync_all()?;
+        temporary.persist(path)?;
+        Ok::<_, std::io::Error>(())
+    };
+    write().map_err(refuse)
 }

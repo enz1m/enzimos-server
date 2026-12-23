@@ -11,8 +11,7 @@ pub struct Apps {
     /// `local`: the catalogue installed with the server, updated with it.
     /// `online`: the signed catalogue at `metadata_url` and `targets_url`.
     pub source: Source,
-    /// The installed catalogue: one folder per app with its `app.toml`, an
-    /// optional `icon.svg` and optional `screenshots/*.webp`.
+    /// The installed catalogue, as `enzimos-server-app-catalog build` writes it.
     pub local_dir: String,
     /// The catalogue's TUF root, trusted on first use and rotated through TUF.
     pub root: String,
@@ -26,7 +25,7 @@ impl Default for Apps {
     fn default() -> Self {
         Self {
             source: Source::Local,
-            local_dir: "/usr/share/enzimos-server/apps".into(),
+            local_dir: "/usr/share/enzimos-server-apps".into(),
             root: "/usr/share/enzimos-server/app-catalogue-root.json".into(),
             metadata_url: "https://apps.enzim.dev/server/metadata/".into(),
             targets_url: "https://apps.enzim.dev/server/targets/".into(),

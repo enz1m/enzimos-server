@@ -4,13 +4,16 @@
 //! The repository and key layout are those of `enzimos-updates init`
 //! (TUF; ed25519 keys as PKCS#8 PEM in `KEYS/<role>/*.pem`; two signatures
 //! on root and targets), so that tool's `rotate-root` and `serve` work on a
-//! catalogue repository too.
+//! catalogue repository too. `catalogue.json` is the only TUF target; it
+//! names the other files in `targets/` by digest.
 //!
 //!   check APPS_DIR
+//!   build --apps APPS_DIR --sequence N --output DIR
 //!   init --repository REPO --keys KEYS
-//!   publish --apps APPS_DIR --repository REPO --keys KEYS [--days N] [--timestamp-days N]
+//!   publish --apps APPS_DIR --sequence N --repository REPO --keys KEYS [--days N] [--timestamp-days N]
 //!   renew-timestamp --repository REPO --keys KEYS [--days N]
 //!
+//! `build` writes the unsigned copy that is installed with the server.
 //! `renew-timestamp` needs only the timestamp key, so a daily job can keep a
 //! published catalogue fresh while the other keys stay offline.
 
@@ -24,7 +27,10 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::Ed25519KeyPair;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use enzimos_server_apps::catalogue::{self, CATALOGUE_TARGET, Catalogue, MAX_ICON_BYTES};
+use enzimos_server_apps::catalogue::{
+    self, CATALOGUE_TARGET, Catalogue, Entry, File, MAX_ICON_BYTES, MAX_SCREENSHOT_BYTES,
+    MAX_SCREENSHOTS,
+};
 use tough::TargetName;
 use tough::editor::RepositoryEditor;
 use tough::editor::signed::SignedRole;
@@ -195,10 +201,10 @@ async fn init(repo: &Path, keys: &Path) -> Result<()> {
     Ok(())
 }
 
-/// An app directory: `app.toml` and an optional `icon.svg`.
-struct Source {
-    toml: Vec<u8>,
-    icon: Option<Vec<u8>>,
+/// The checked apps, and every file they name with its extension.
+struct Built {
+    apps: Vec<Entry>,
+    files: Vec<(File, &'static str, Vec<u8>)>,
 }
 
 fn icon_problems(svg: &[u8]) -> Vec<String> {
@@ -207,7 +213,7 @@ fn icon_problems(svg: &[u8]) -> Vec<String> {
     if svg.len() as u64 > MAX_ICON_BYTES {
         problems.push("icon.svg is larger than 64 KiB".into());
     }
-    if !text.trim_start().starts_with("<svg") && !text.trim_start().starts_with("<?xml") {
+    if !text.trim_start().starts_with('<') || !text.contains("<svg") {
         problems.push("icon.svg is not an SVG document".into());
     }
     for bad in [
@@ -230,15 +236,44 @@ fn icon_problems(svg: &[u8]) -> Vec<String> {
     problems
 }
 
-/// Reads and checks every app; returns the sources or every problem found.
-fn sources(apps: &Path) -> Result<Vec<(String, Source)>> {
+fn screenshots(app: &Path, problems: &mut Vec<String>) -> Result<Vec<Vec<u8>>> {
+    let dir = app.join("screenshots");
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<_>>()?;
+    paths.sort();
+    if paths.len() > MAX_SCREENSHOTS {
+        problems.push(format!("more than {MAX_SCREENSHOTS} screenshots"));
+    }
+    let mut out = Vec::new();
+    for path in paths {
+        let body = std::fs::read(&path)?;
+        if body.get(..4) != Some(b"RIFF") || body.get(8..12) != Some(b"WEBP") {
+            problems.push(format!("{} is not a WebP image", path.display()));
+        }
+        if body.len() as u64 > MAX_SCREENSHOT_BYTES {
+            problems.push(format!("{} is larger than 1 MiB", path.display()));
+        }
+        out.push(body);
+    }
+    Ok(out)
+}
+
+/// Reads and checks every app folder, or fails with every problem found.
+fn build(apps: &Path) -> Result<Built> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(apps)?
         .map(|e| e.map(|e| e.path()))
         .collect::<std::io::Result<_>>()?;
     dirs.retain(|d| d.is_dir());
     dirs.sort();
-    let mut out = Vec::new();
-    let mut problems = Vec::new();
+    let mut built = Built {
+        apps: Vec::new(),
+        files: Vec::new(),
+    };
+    let mut all_problems = Vec::new();
     for dir in dirs {
         let name = dir
             .file_name()
@@ -248,32 +283,95 @@ fn sources(apps: &Path) -> Result<Vec<(String, Source)>> {
         let toml = match std::fs::read(dir.join("app.toml")) {
             Ok(t) => t,
             Err(e) => {
-                problems.push(format!("{name}: app.toml: {e}"));
+                all_problems.push(format!("{name}: app.toml: {e}"));
                 continue;
             }
         };
+        let mut problems = Vec::new();
         let icon = std::fs::read(dir.join("icon.svg")).ok();
-        match catalogue::entry(&toml, None) {
-            Ok((app, _)) if app.id != name => problems.push(format!(
-                "{name}: the directory must be named after the id {}",
-                app.id
+        match &icon {
+            Some(svg) => problems.extend(icon_problems(svg)),
+            None => problems.push("icon.svg is missing".into()),
+        }
+        let shots = screenshots(&dir, &mut problems)?;
+        match catalogue::entry(
+            &toml,
+            icon.as_deref().map(File::of),
+            shots.iter().map(|s| File::of(s)).collect(),
+        ) {
+            Ok((_, entry)) if entry.id != name => problems.push(format!(
+                "the directory must be named after the id {}",
+                entry.id
             )),
-            Ok(_) => {}
-            Err(e) => problems.push(format!("{name}: {e}")),
+            Ok((_, entry)) => {
+                built.files.push((entry.template.clone(), "toml", toml));
+                built.apps.push(entry);
+            }
+            Err(e) => problems.push(e),
         }
-        if let Some(svg) = &icon {
-            problems.extend(
-                icon_problems(svg)
-                    .into_iter()
-                    .map(|p| format!("{name}: {p}")),
-            );
-        }
-        out.push((name, Source { toml, icon }));
+        built
+            .files
+            .extend(icon.map(|body| (File::of(&body), "svg", body)));
+        built.files.extend(
+            shots
+                .into_iter()
+                .map(|body| (File::of(&body), "webp", body)),
+        );
+        all_problems.extend(problems.into_iter().map(|p| format!("{name}: {p}")));
     }
-    if !problems.is_empty() {
-        return fail(problems.join("\n"));
+    if !all_problems.is_empty() {
+        return fail(all_problems.join("\n"));
     }
-    Ok(out)
+    if built.apps.is_empty() {
+        return fail(format!("no apps in {}", apps.display()));
+    }
+    Ok(built)
+}
+
+fn write_files(built: &Built, targets: &Path) -> Result<()> {
+    std::fs::create_dir_all(targets)?;
+    for (file, extension, body) in &built.files {
+        write_public(&targets.join(format!("{}.{extension}", file.sha256)), body)?;
+    }
+    Ok(())
+}
+
+fn build_copy(apps: &Path, sequence: u64, output: &Path) -> Result<()> {
+    let built = build(apps)?;
+    write_files(&built, &output.join("targets"))?;
+    let count = built.apps.len();
+    write_public(
+        &output.join(CATALOGUE_TARGET),
+        &catalogue::publish(sequence, built.apps)?,
+    )?;
+    println!("catalogue {sequence} with {count} apps");
+    Ok(())
+}
+
+/// The sequence of the catalogue the repository published last.
+fn published_sequence(repo: &Path, root: &Signed<Root>) -> Result<u64> {
+    let Ok(body) = std::fs::read(repo.join("metadata/targets.json")) else {
+        return Ok(0);
+    };
+    let old: Signed<tough::schema::Targets> = serde_json::from_slice(&body)?;
+    root.signed.verify_role(&old)?;
+    let target = old
+        .signed
+        .targets
+        .get(&TargetName::new(CATALOGUE_TARGET)?)
+        .ok_or("the published targets name no catalogue")?;
+    let sha256: String = target
+        .hashes
+        .sha256
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let body = std::fs::read(repo.join(format!("targets/{sha256}.{CATALOGUE_TARGET}")))?;
+    if catalogue::sha256_hex(&body) != sha256 {
+        return fail("the published catalogue.json is damaged");
+    }
+    Ok(Catalogue::read(&body)?.sequence)
 }
 
 /// Copies a target into the repository under its consistent-snapshot name
@@ -322,6 +420,7 @@ async fn add_target(
 
 async fn publish(
     apps: &Path,
+    sequence: u64,
     repo: &Path,
     keys: &Path,
     days: i64,
@@ -330,10 +429,16 @@ async fn publish(
     if !(1..=90).contains(&days) || !(1..=days).contains(&timestamp_days) {
         return fail("lifetimes: 1 to 90 days, the timestamp no longer than the rest");
     }
-    let sources = sources(apps)?;
+    let built = build(apps)?;
     let root: Signed<Root> =
         serde_json::from_slice(&std::fs::read(repo.join("metadata/root.json"))?)?;
     root.signed.verify_role(&root)?;
+    let previous = published_sequence(repo, &root)?;
+    if sequence <= previous {
+        return fail(format!(
+            "sequence {sequence} must be higher than the published {previous}"
+        ));
+    }
     // Targets and snapshot count publishes; the timestamp, which a daily job
     // also renews, is numbered by time (see `timestamp_version`).
     let version = match std::fs::read(repo.join("metadata/snapshot.json")) {
@@ -353,32 +458,13 @@ async fn publish(
         Err(_) => 0,
     };
     let mut editor = RepositoryEditor::new(repo.join("metadata/root.json")).await?;
-    let mut entries = Vec::new();
-    for (name, source) in &sources {
-        let icon_target = match &source.icon {
-            Some(svg) => {
-                let target = catalogue::icon_target(name);
-                add_target(repo, &mut editor, &target, svg).await?;
-                Some(target)
-            }
-            None => None,
-        };
-        let (_, entry) =
-            catalogue::entry(&source.toml, icon_target).map_err(|e| format!("{name}: {e}"))?;
-        add_target(repo, &mut editor, &entry.target, &source.toml).await?;
-        entries.push(entry);
-    }
-    let catalogue = Catalogue {
-        schema: 1,
-        sequence: version,
-        apps: entries,
-    };
-    catalogue.validate()?;
+    write_files(&built, &repo.join("targets"))?;
+    let count = built.apps.len();
     add_target(
         repo,
         &mut editor,
         CATALOGUE_TARGET,
-        &serde_json::to_vec(&catalogue)?,
+        &catalogue::publish(sequence, built.apps)?,
     )
     .await?;
     let version = NonZeroU64::new(version).ok_or("version")?;
@@ -412,10 +498,7 @@ async fn publish(
         &std::fs::read(staging.join("timestamp.json"))?,
     )?;
     std::fs::remove_dir_all(repo.join(".staging"))?;
-    println!(
-        "published catalogue {version} with {} apps",
-        catalogue.apps.len()
-    );
+    println!("signed catalogue {sequence} with {count} apps");
     Ok(())
 }
 
@@ -476,25 +559,37 @@ async fn main() -> ExitCode {
             .map(PathBuf::from)
             .ok_or_else(|| format!("{name} is required"))
     };
+    let sequence = flag(&args, "--sequence")
+        .and_then(|n| n.parse::<u64>().ok())
+        .ok_or_else(|| "--sequence N is required".to_owned());
     let result: Result<()> = match args.first().map(String::as_str) {
         Some("check") if args.len() == 2 => {
-            sources(Path::new(&args[1])).map(|apps| println!("{} apps pass", apps.len()))
+            build(Path::new(&args[1])).map(|built| println!("{} apps pass", built.apps.len()))
         }
+        Some("build") => match (path("--apps"), sequence, path("--output")) {
+            (Ok(apps), Ok(sequence), Ok(output)) => build_copy(&apps, sequence, &output),
+            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => fail(e),
+        },
         Some("init") => match (path("--repository"), path("--keys")) {
             (Ok(repo), Ok(keys)) => init(&repo, &keys).await,
             (Err(e), _) | (_, Err(e)) => fail(e),
         },
-        Some("publish") => match (path("--apps"), path("--repository"), path("--keys")) {
-            (Ok(apps), Ok(repo), Ok(keys)) => {
+        Some("publish") => match (
+            path("--apps"),
+            sequence,
+            path("--repository"),
+            path("--keys"),
+        ) {
+            (Ok(apps), Ok(sequence), Ok(repo), Ok(keys)) => {
                 let days = flag(&args, "--days")
                     .and_then(|d| d.parse().ok())
                     .unwrap_or(30);
                 let timestamp_days = flag(&args, "--timestamp-days")
                     .and_then(|d| d.parse().ok())
                     .unwrap_or(7);
-                publish(&apps, &repo, &keys, days, timestamp_days).await
+                publish(&apps, sequence, &repo, &keys, days, timestamp_days).await
             }
-            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => fail(e),
+            (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => fail(e),
         },
         Some("renew-timestamp") => match (path("--repository"), path("--keys")) {
             (Ok(repo), Ok(keys)) => {
@@ -506,7 +601,7 @@ async fn main() -> ExitCode {
             (Err(e), _) | (_, Err(e)) => fail(e),
         },
         _ => fail(
-            "usage: check APPS | init --repository R --keys K | publish --apps A --repository R --keys K [--days N] [--timestamp-days N] | renew-timestamp --repository R --keys K [--days N]",
+            "usage: check APPS | build --apps A --sequence N --output DIR | init --repository R --keys K | publish --apps A --sequence N --repository R --keys K [--days N] [--timestamp-days N] | renew-timestamp --repository R --keys K [--days N]",
         ),
     };
     match result {
@@ -521,6 +616,12 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shipped_catalogue_passes() {
+        let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalogue");
+        assert!(!build(&apps).unwrap().apps.is_empty());
+    }
 
     /// A daily renewal with only the timestamp key keeps the catalogue
     /// loadable by the server's client, with the same targets.
@@ -537,7 +638,9 @@ mod tests {
             apps.join("gallery/app.toml"),
         )
         .unwrap();
-        publish(&apps, &repo, &keys, 30, 1).await.unwrap();
+        std::fs::write(apps.join("gallery/icon.svg"), "<svg/>").unwrap();
+        publish(&apps, 1, &repo, &keys, 30, 1).await.unwrap();
+        assert!(publish(&apps, 1, &repo, &keys, 30, 1).await.is_err());
         let before = std::fs::read(repo.join("metadata/snapshot.json")).unwrap();
         // Only the timestamp key is at hand.
         let online = dir.path().join("online");
@@ -577,5 +680,140 @@ mod tests {
                 .targets
                 .contains_key(&TargetName::new(CATALOGUE_TARGET).unwrap())
         );
+    }
+
+    fn app(apps: &Path, id: &str, version: &str) {
+        let template = include_str!("../../../crates/enzimos-server-apps/tests/apps/gallery.toml")
+            .replace("id = \"gallery\"", &format!("id = \"{id}\""))
+            .replace("version = \"2.4.1\"", &format!("version = \"{version}\""));
+        std::fs::create_dir_all(apps.join(id)).unwrap();
+        std::fs::write(apps.join(id).join("app.toml"), template).unwrap();
+        std::fs::write(apps.join(id).join("icon.svg"), "<svg/>").unwrap();
+    }
+
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().flatten() {
+            let to = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &to);
+            } else {
+                std::fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_takes_only_newer_verified_catalogues() {
+        use enzimos_server_system::apps::catalogue::Client;
+        use enzimos_server_system::settings;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = |p: &str| dir.path().join(p);
+        let url = |p: &str| {
+            url::Url::from_directory_path(dir.path().join(p))
+                .unwrap()
+                .to_string()
+        };
+        let (apps, repo, keys) = (path("apps"), path("repo"), path("keys"));
+        app(&apps, "gallery", "1.0");
+        build_copy(&apps, 1, &path("installed")).unwrap();
+        init(&repo, &keys).await.unwrap();
+        let client = Client::new(
+            &path("state"),
+            settings::Apps {
+                source: settings::Source::Online,
+                local_dir: path("installed").display().to_string(),
+                root: repo.join("metadata/root.json").display().to_string(),
+                metadata_url: url("repo/metadata"),
+                targets_url: url("repo/targets"),
+                lab_http: true,
+            },
+        );
+        let shown = || {
+            let held = client.held().unwrap();
+            let apps: Vec<_> = held
+                .apps
+                .iter()
+                .map(|a| format!("{} {}", a.id, a.version))
+                .collect();
+            (held.sequence, apps.join(", "))
+        };
+        assert!(client.check().await.is_err(), "nothing is published yet");
+        assert_eq!(shown(), (1, "gallery 1.0".into()));
+
+        app(&apps, "gallery", "2.0");
+        app(&apps, "notes", "1.0");
+        publish(&apps, 2, &repo, &keys, 30, 7).await.unwrap();
+        client.check().await.unwrap();
+        let second = (2, "gallery 2.0, notes 1.0".to_owned());
+        assert_eq!(shown(), second);
+        copy(&repo, &path("old"));
+
+        app(&apps, "gallery", "3.0");
+        publish(&apps, 3, &repo, &keys, 30, 7).await.unwrap();
+        copy(&repo, &path("good"));
+        let catalogue = |repo: &Path| {
+            std::fs::read_dir(repo.join("targets"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.to_string_lossy().ends_with(CATALOGUE_TARGET))
+                .collect::<Vec<_>>()
+        };
+        for file in catalogue(&repo) {
+            let body = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, body.replace("3.0", "3.1")).unwrap();
+        }
+        assert!(client.check().await.is_err(), "tampered");
+        assert_eq!(shown(), second);
+
+        let timestamp = repo.join("metadata/timestamp.json");
+        let text = std::fs::read_to_string(&timestamp).unwrap();
+        let old: Signed<Timestamp> = serde_json::from_str(&text).unwrap();
+        let root: Signed<Root> =
+            serde_json::from_slice(&std::fs::read(repo.join("metadata/root.json")).unwrap())
+                .unwrap();
+        copy(&path("good"), &repo);
+        let mut expired = old.signed;
+        expired.expires = in_days(-1).unwrap();
+        let signed = SignedRole::new(
+            expired,
+            &KeyHolder::Root(root.signed),
+            &role_keys(&keys, "timestamp").unwrap(),
+            &SystemRandom::new(),
+        )
+        .await
+        .unwrap();
+        std::fs::write(&timestamp, signed.buffer()).unwrap();
+        assert!(client.check().await.is_err(), "expired");
+        assert_eq!(shown(), second);
+
+        copy(&path("good"), &repo);
+        let gallery = build(&apps).unwrap().apps[0].template.sha256.clone();
+        std::fs::write(repo.join(format!("targets/{gallery}.toml")), "damaged").unwrap();
+        assert!(client.check().await.is_err(), "incomplete");
+        assert_eq!(
+            shown(),
+            (3, "gallery 2.0, notes 1.0".into()),
+            "only the damaged app stays behind"
+        );
+        let held = client.held().unwrap();
+        assert_eq!(held.get("gallery").unwrap().sequence, 2);
+        copy(&path("good"), &repo);
+        client.check().await.unwrap();
+        assert_eq!(shown(), (3, "gallery 3.0, notes 1.0".into()));
+
+        copy(&path("old"), &repo);
+        assert!(client.check().await.is_err(), "older");
+        assert_eq!(shown().0, 3);
+
+        copy(&path("good"), &repo);
+        app(&apps, "wiki", "1.0");
+        publish(&apps, 4, &repo, &keys, 30, 7).await.unwrap();
+        let wiki = build(&apps).unwrap().apps[2].template.sha256.clone();
+        std::fs::remove_file(repo.join(format!("targets/{wiki}.toml"))).unwrap();
+        assert!(client.check().await.is_err(), "a new app without template");
+        assert_eq!(shown(), (3, "gallery 3.0, notes 1.0".into()));
     }
 }

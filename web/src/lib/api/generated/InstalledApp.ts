@@ -40,9 +40,22 @@ storage: Array<[string, string]>,
  */
 update?: string, 
 /**
+ * Its next version needs a newer server.
+ */
+needsNewerServer?: boolean, 
+/**
+ * It left the catalogue and gets no more updates.
+ */
+withdrawn?: boolean, 
+/**
  * What the update would newly allow, which needs consent.
  */
-updateExpansions: Array<AppExpansion>, manualMigrations: boolean, updatePolicy?: AppUpdatePolicy, hasIcon: boolean, 
+updateExpansions: Array<AppExpansion>, manualMigrations: boolean, 
+/**
+ * Not known to follow the installed version, so never applied
+ * automatically.
+ */
+updateByHand?: boolean, updatePolicy?: AppUpdatePolicy, hasIcon: boolean, 
 /**
  * Current advanced Docker container overrides, if any.
  */

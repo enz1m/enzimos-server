@@ -42,7 +42,7 @@ pub const CATEGORIES: &[&str] = &[
 /// Placeholders a template may use in environment values.
 const PLACEHOLDERS: &[&str] = &["time_zone", "web_url", "uid", "gid", "ai_url", "ai_token"];
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     let mut bytes = id.bytes();
     matches!(bytes.next(), Some(b'a'..=b'z'))
         && id.len() <= 32
@@ -120,6 +120,9 @@ fn placeholders(value: &str) -> Result<Vec<String>, String> {
 pub fn check(app: &App) -> Vec<String> {
     let mut problems = Vec::new();
     let mut fail = |p: String| problems.push(p);
+    if !(1..=crate::catalogue::FORMAT).contains(&app.format) {
+        fail(format!("format {} needs a newer server", app.format));
+    }
     if !valid_id(&app.id) {
         fail(format!("id {:?}: lowercase letters, digits and -", app.id));
     }
