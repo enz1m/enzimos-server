@@ -304,15 +304,14 @@ fn settle_app(apps: &Apps, id: &str, mark: &mut Mark) -> Result<bool> {
     Ok(true)
 }
 
-/// Ends every interrupted restore whose app data is there again.
+/// Ends every interrupted restore whose app data is there again, and starts the
+/// apps that stood still for a backup.
 pub fn settle_all(apps: &Apps) {
-    let Ok(entries) = fs::read_dir(apps.state.join("restores")) else {
-        return;
-    };
     let Ok(_change) = super::CHANGE.try_lock() else {
         return;
     };
-    for entry in entries.flatten() {
+    let entries = fs::read_dir(apps.state.join("restores"));
+    for entry in entries.into_iter().flatten().flatten() {
         let item = fs::read(entry.path())
             .ok()
             .and_then(|raw| serde_json::from_slice::<Mark>(&raw).ok())
@@ -325,4 +324,5 @@ pub fn settle_all(apps: &Apps) {
             tracing::warn!(item, %e, "an interrupted restore is not settled yet");
         }
     }
+    super::workloads::resume_paused(apps);
 }

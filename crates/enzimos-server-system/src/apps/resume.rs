@@ -80,7 +80,7 @@ impl Apps {
         names
     }
 
-    fn stopped(&self, id: &str) -> bool {
+    pub(super) fn stopped(&self, id: &str) -> bool {
         self.compose_file(id)
             .with_file_name(runtime::STOPPED)
             .exists()

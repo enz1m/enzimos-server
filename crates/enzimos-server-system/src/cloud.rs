@@ -111,6 +111,8 @@ struct Source {
     live: Option<(PoolKind, String)>,
     /// The array it is on.
     array: Option<storage::state::ManagedPool>,
+    /// Stops the app for the moment its snapshot takes.
+    stop: Option<Apps>,
     /// What an app is called.
     name: Option<String>,
     /// What it takes to set up an own app again.
@@ -258,6 +260,8 @@ struct Job {
     phase: Mutex<String>,
     homes: Mutex<Vec<String>>,
     refreshed_token: Mutex<Option<String>>,
+    /// Apps that didn't start again after their snapshot.
+    stopped: Mutex<Vec<String>>,
     result: Mutex<Option<Result<Value>>>,
 }
 static ACTIVE: Mutex<Option<Arc<Job>>> = Mutex::new(None);
@@ -289,7 +293,7 @@ impl Job {
     fn status(&self) -> Value {
         let result = self.result.lock().unwrap();
         let mut status = json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),
-            "bytesAdded":*self.added.lock().unwrap(),"repositoryBytes":*self.repository_bytes.lock().unwrap(),"phase":*self.phase.lock().unwrap(),"done":result.is_some(),
+            "bytesAdded":*self.added.lock().unwrap(),"repositoryBytes":*self.repository_bytes.lock().unwrap(),"phase":*self.phase.lock().unwrap(),"stopped":*self.stopped.lock().unwrap(),"done":result.is_some(),
             "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
         if let Some(tok) = self.refreshed_token.lock().unwrap().as_ref() {
             status["refreshedToken"] = json!(tok);
@@ -352,7 +356,7 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
             } else {
                 None
             };
-            let sources = if matches!(req.action.as_str(), "backup" | "restore")
+            let mut sources = if matches!(req.action.as_str(), "backup" | "restore")
                 || local && matches!(req.action.as_str(), "init" | "connect")
             {
                 inventory(&apps, &vms, &req)?
@@ -362,7 +366,10 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
             if req.plan.all {
                 (req.plan.sources, req.names) = everything::sources(&apps, &req, &sources);
             }
-            for s in &sources {
+            for s in &mut sources {
+                if req.plan.all && s.live.is_some() {
+                    s.stop = Some(apps.clone());
+                }
                 if ["app:", "custom:", "vm:"]
                     .iter()
                     .any(|k| s.id.starts_with(k))
@@ -1445,6 +1452,12 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                 unlock.arg("unlock");
                 execute(job, unlock, "reconnecting", None)?;
             }
+            if sources.iter().any(|s| s.stop.is_some()) {
+                // No app stops for a place that doesn't answer.
+                let mut ask = repository(p, dir)?;
+                ask.args(["cat", "config"]);
+                execute(job, ask, "starting", None)?;
+            }
             crate::vms::jobs::remove_snapshots(vms, names::OFFSITE_SNAPSHOT);
             // Pin selected roots while restic walks them. A disappeared
             // mount must not turn an empty directory into the last backup.
@@ -1471,7 +1484,16 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                         continue;
                     };
                     if let Some((kind, dataset)) = &source.live {
-                        match storage::snapshots::Frozen::take(*kind, dataset) {
+                        let take = || storage::snapshots::Frozen::take(*kind, dataset);
+                        let pool = dataset.split('/').next().unwrap_or_default();
+                        let (snapshot, runs) = match &source.stop {
+                            Some(apps) => crate::apps::backup::hold_still(apps, id, pool, take),
+                            None => (take(), true),
+                        };
+                        if !runs {
+                            job.stopped.lock().unwrap().push(source.label().into());
+                        }
+                        match snapshot {
                             Ok(snapshot) => frozen.push((id, snapshot)),
                             Err(e) => {
                                 tracing::error!(%e, "off-site backup");

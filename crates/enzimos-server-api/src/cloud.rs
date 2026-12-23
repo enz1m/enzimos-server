@@ -568,6 +568,18 @@ impl Service {
             }
             t.started = None;
         }
+        let stopped: Vec<_> = job["stopped"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let ran: Vec<_> = (job["data"]["names"].as_object().into_iter().flatten())
+            .filter(|(id, _)| id.starts_with("app:") || id.starts_with("custom:"))
+            .filter_map(|(_, name)| name.as_str().map(str::to_owned))
+            .filter(|name| !stopped.contains(name))
+            .collect();
         let key = t.notice(job["action"].as_str().ok_or_else(invalid)?);
         let name = t.name();
         let pending = t.pending.take();
@@ -622,6 +634,20 @@ impl Service {
         self.save(&state.sealer, root)?;
         if is_rotation {
             *self.rotation.lock().unwrap() = None;
+        }
+        for app in ran {
+            crate::inbox::clear(state, format!("cloud:stopped:{app}")).await?;
+        }
+        for app in stopped {
+            crate::dashboard::condition(
+                state,
+                "apps",
+                &format!("cloud:stopped:{app}"),
+                NotificationLevel::Error,
+                format!("{app} didn’t start again"),
+                "It was stopped for a few seconds for the backup. Start it under Apps.".into(),
+            )
+            .await?;
         }
         match success_notify {
             Some(true) if !missed.is_empty() => {

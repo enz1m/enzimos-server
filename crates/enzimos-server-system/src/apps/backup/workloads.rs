@@ -1,9 +1,12 @@
 use super::interrupted::{Mark, STAGE, earlier_definition};
-use super::{Apps, File, Job, Result, Value, archive, custom, fs, json, reason, storage};
+use super::{
+    Apps, File, Job, Relaxed, Result, Value, archive, custom, fs, json, private_dir, reason,
+    storage, write_private,
+};
 use crate::apps::{self, Installed, runtime};
 use std::cell::Cell;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn check_entries(root: &Path, path: &Path, job: &Job) -> Result<()> {
@@ -92,25 +95,98 @@ fn mounted(apps: &Apps, pool: &str, id: &str) -> Result<String> {
     Ok(path)
 }
 
-fn pause(apps: &Apps, id: &str, job: &Job) -> Result<Vec<String>> {
+/// A note of what ran before an app was stopped. It outlives only a crash or a
+/// power cut: Docker takes the stop as wanted, so nothing else would start the
+/// app again.
+struct Paused(PathBuf);
+
+impl Paused {
+    fn dir(apps: &Apps) -> PathBuf {
+        apps.state.join("paused")
+    }
+
+    fn note(apps: &Apps, id: &str, running: &[String]) -> Result<Self> {
+        let dir = Self::dir(apps);
+        private_dir(&dir).map_err(reason)?;
+        let file = dir.join(format!("{id}.json"));
+        write_private(&file, &serde_json::to_vec(running)?).map_err(reason)?;
+        File::open(&dir)?.sync_all()?;
+        File::open(&apps.state)?.sync_all()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for Paused {
+    fn drop(&mut self) {
+        if let Err(e) = fs::remove_file(&self.0) {
+            tracing::warn!(%e, "the note of a stopped app is left over");
+        }
+    }
+}
+
+/// Starts the apps that a crash or a power cut left stopped. For a caller that
+/// holds [`super::CHANGE`], so none of them is stopped for a backup right now.
+pub(super) fn resume_paused(apps: &Apps) {
+    let notes = fs::read_dir(Paused::dir(apps)).into_iter().flatten();
+    for path in notes.flatten().map(|e| e.path()) {
+        let Some(id) = path
+            .file_name()
+            .and_then(|n| n.to_str()?.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let note = Paused(path.clone());
+        let Some((app, _)) = apps.read(id).filter(|_| !apps.stopped(id)) else {
+            continue;
+        };
+        let result = (|| {
+            super::settle(apps, &format!("app:{id}"))?;
+            mounted(apps, &app.pool, id)?;
+            runtime::ensure_docker().map_err(reason)?;
+            start(
+                apps,
+                id,
+                &serde_json::from_slice::<Vec<String>>(&fs::read(&path)?)?,
+            )
+        })();
+        if let Err(e) = result {
+            tracing::warn!(id, %e, "an app is not started again yet");
+            // For the next time.
+            std::mem::forget(note);
+        }
+    }
+}
+
+fn start(apps: &Apps, id: &str, services: &[String]) -> Result<()> {
+    let mut args = vec!["start"];
+    args.extend(services.iter().map(String::as_str));
+    runtime::compose(id, &apps.compose_file(id), &args)
+        .map_err(|_| "Could not restart app. Check Apps")?;
+    Ok(())
+}
+
+fn pause(apps: &Apps, id: &str, job: &Job) -> Result<(Vec<String>, Option<Paused>)> {
     let file = apps.compose_file(id);
     let list = runtime::compose(id, &file, &["ps", "--services", "--status", "running"])
         .map_err(|_| "Cannot check app state")?;
     let running: Vec<String> = list.lines().map(String::from).collect();
-    if !running.is_empty() && runtime::compose(id, &file, &["stop"]).is_err() {
+    if running.is_empty() {
+        return Ok((running, None));
+    }
+    let note = Paused::note(apps, id, &running)?;
+    job.halted.store(true, Relaxed);
+    if runtime::compose(id, &file, &["stop"]).is_err() {
         restart(apps, id, job, &running)?;
         return Err("Cannot stop all app services".into());
     }
-    Ok(running)
+    Ok((running, Some(note)))
 }
 fn restart(apps: &Apps, id: &str, job: &Job, running: &[String]) -> Result<()> {
     if !running.is_empty() {
         job.restart_allowed()?;
         mounted(apps, &job.workload_pool, id)?;
-        let mut args = vec!["start"];
-        args.extend(running.iter().map(String::as_str));
-        runtime::compose(id, &apps.compose_file(id), &args)
-            .map_err(|_| "Could not restart app. Check Apps")?;
+        start(apps, id, running)?;
+        job.halted.store(false, Relaxed);
     }
     Ok(())
 }
@@ -141,7 +217,7 @@ pub(super) fn capture(
             if path != installed.data_path || installed.pool != job.workload_pool {
                 return Err("App data location changed".into());
             }
-            let running = pause(apps, id, job)?;
+            let (running, _note) = pause(apps, id, job)?;
             let result = write(
                 json!({"installed":installed,
                     "uid":apps::ids(apps::APPS_USER,false),"gid":apps::ids(apps::SHARE_GROUP,true)
@@ -368,7 +444,10 @@ pub(super) fn restore(
             .map_err(reason)?;
     }
     let path = mounted(apps, pool, id)?;
-    let running = if fresh { vec![] } else { pause(apps, id, job)? };
+    let (running, _note) = match fresh {
+        true => (vec![], None),
+        false => pause(apps, id, job)?,
+    };
     let previous = apps.state.join(format!("prior-{}", job.id));
     let mut mark = Mark::new(&apps.state, &job.item, job);
     mark.pool = pool.into();

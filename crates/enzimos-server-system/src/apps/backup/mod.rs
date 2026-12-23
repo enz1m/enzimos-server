@@ -63,6 +63,8 @@ struct Job {
     workload_pool: String,
     archive_pool: String,
     fenced: AtomicBool,
+    /// The app was stopped and has not started again.
+    halted: AtomicBool,
     bytes: AtomicU64,
     phase: Mutex<String>,
     done: AtomicBool,
@@ -75,6 +77,37 @@ pub(crate) fn cancel_home(name: &str) -> bool {
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .is_some_and(|j| j.cancel_home(name))
+}
+
+/// Runs `take` while an app stands still, for as short as that takes, and says
+/// whether the app runs again afterwards. Something else that has the app now
+/// comes first: `take` then sees it running.
+pub(crate) fn hold_still<T>(
+    apps: &Apps,
+    item: &str,
+    pool: &str,
+    take: impl Fn() -> std::result::Result<T, crate::operation::Refusal>,
+) -> (std::result::Result<T, crate::operation::Refusal>, bool) {
+    let Ok(_guard) = CHANGE.try_lock() else {
+        return (take(), true);
+    };
+    let job = Job {
+        item: item.into(),
+        workload_pool: pool.into(),
+        ..Job::default()
+    };
+    let mut taken = None;
+    let held = workloads::capture(apps, &job, |_, _| {
+        taken = Some(take());
+        Ok(())
+    });
+    if let Err(e) = &held {
+        tracing::error!(item, %e, "holding an app for its backup");
+    }
+    match taken {
+        Some(taken) => (taken, held.is_ok()),
+        None => (take(), !job.halted.load(Relaxed)),
+    }
 }
 
 /// Whether a backup or restore of `item` runs now.
