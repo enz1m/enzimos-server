@@ -1142,6 +1142,23 @@ fn unpublished_stage_and_quarantined_enrollment_never_reserve_names() {
 }
 
 #[test]
+fn a_pool_that_could_not_be_created_frees_its_name() {
+    let (_dir, s, _, _, _, _) = setup();
+    let plan = serde_json::json!({"request":{"name":"new"},"members":[]});
+    let made = s.enroll(nonce().unwrap(), &plan, None).unwrap();
+    s.check_new_name("new").unwrap_err();
+    s.undo_provision(&made).unwrap();
+    s.check_new_name("new").unwrap();
+    // Once it is complete, only its owner may erase it.
+    let made = s.enroll(nonce().unwrap(), &plan, None).unwrap();
+    s.journal
+        .replace(&format!("pools/{made}/formatted"), &"area")
+        .unwrap();
+    s.undo_provision(&made).unwrap();
+    s.check_new_name("new").unwrap_err();
+}
+
+#[test]
 fn purge_interruption_does_not_lock_out_owner_after_loss() {
     for cut in ["prepare", "decide", "finish"] {
         let (dir, mut s, p, mut l, d, _) = setup();

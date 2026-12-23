@@ -290,6 +290,49 @@ fn init_member(
 
 impl Store {
     pub fn provision(&mut self, state: &StateFiles, plan: &Value) -> Result<Revision> {
+        let mut enrolled = None;
+        self.prepare(state, plan, &mut enrolled).inspect_err(|_| {
+            if let Some(pool) = &enrolled
+                && let Err(e) = self.undo_provision(pool)
+            {
+                tracing::warn!(pool, %e, "unfinished pool not cleaned up");
+            }
+        })
+    }
+
+    /// Frees the name and the disks of a pool that could not be created. Disks
+    /// are only erased once their partitions, volume group and records are found
+    /// to be the ones made for this pool. Everything else stays for the owner.
+    pub(super) fn undo_provision(&self, pool: &str) -> Result<()> {
+        let there = |name: &str| self.journal.exists(&format!("pools/{pool}/{name}"));
+        if there("formatted")? {
+            return Ok(());
+        }
+        let plan: Value = self.journal.single(&format!("pools/{pool}/provision"))?;
+        if !there("geometry")? {
+            let members: Vec<Member> =
+                serde_json::from_value(plan["members"].clone()).map_err(invalid)?;
+            for m in &members {
+                super::absence::close_volumes(pool, m)?;
+            }
+            return self.journal.quarantine(pool);
+        }
+        if !there("formatting")? {
+            let (layout, _) = self.initial_geometry(pool)?;
+            self.journal.replace(
+                &format!("pools/{pool}/formatting"),
+                &layout.areas[0].fs_uuid,
+            )?;
+        }
+        self.discard_initial(pool)
+    }
+
+    fn prepare(
+        &mut self,
+        state: &StateFiles,
+        plan: &Value,
+        enrolled: &mut Option<String>,
+    ) -> Result<Revision> {
         let req: Create = serde_json::from_value(plan["request"].clone()).map_err(invalid)?;
         req.check_encryption()?;
         let mut members: Vec<Member> =
@@ -363,6 +406,7 @@ impl Store {
             .then(|| super::crypto::Enrollment::create(&pool, &plan["request"]))
             .transpose()?;
         let pool = self.enroll(pool, plan, None)?;
+        *enrolled = Some(pool.clone());
         if let Some(keys) = &enrollment {
             keys.persist(&self.journal, &pool)?;
         }
@@ -488,11 +532,7 @@ impl Store {
             )?;
             let expected = format!("a{}|enz_lv|linear", a.fs_uuid);
             require(
-                if a.legs.contains(&m.records_guid) {
-                    lvs.trim() == expected
-                } else {
-                    lvs.trim().is_empty()
-                },
+                lvs.trim().is_empty() || a.legs.contains(&m.records_guid) && lvs.trim() == expected,
                 "unexpected initial volumes",
             )?;
         }
@@ -722,6 +762,15 @@ fn ensure_area(
     let v = super::activation::probe(pool, layout, area)?;
     require(v.status.writable, "unexpected new filesystem profiles")?;
     if let Some(s) = initial {
+        // A pool that can't be opened must not be recorded.
+        let dir = super::activation::path(pool, &area.fs_uuid);
+        super::activation::mount_point(&dir)?;
+        let opened = v
+            .mount("ro,nodev,nosuid,noexec,subvolid=5", &dir)
+            .and_then(|()| super::guard::verified_unmount(&dir, &area.fs_uuid))
+            .and_then(|()| super::failpoint("first-mount"));
+        super::activation::remove_mount_point(std::path::Path::new(&dir));
+        opened?;
         for m in &layout.members {
             super::linux::open_pv(m)?
                 .sync_all()
