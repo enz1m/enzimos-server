@@ -1014,6 +1014,8 @@
                 </Badge>
               {:else if isBlocked}
                 <Badge tone="warning">Attention</Badge>
+              {:else if smartNeedsAttention(item)}
+                <Badge tone="warning">{t("health-attention")}</Badge>
               {:else}
                 <Badge tone="success">Healthy</Badge>
               {/if}

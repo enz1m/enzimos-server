@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  smartNeedsAttention,
   displayedPoolHealth,
   diskReadings,
   diskTemperature,
@@ -75,4 +76,15 @@ test("eligibleReplacementDisks filters by server-supplied minimum size across ar
     eligibleReplacementDisks({}, "unknown-member", empty).map((d) => d.disk.id),
     empty.map((d) => d.disk.id),
   );
+});
+
+test("a Smart Pool with damage a check could not repair is not healthy", () => {
+  const pool = {
+    recordState: "enrolled",
+    recovery: { action: "none" },
+    inventory: { health: "ok", areas: [{ readable: true, writable: true }] },
+  };
+  assert.equal(smartNeedsAttention(pool), false);
+  assert.equal(smartNeedsAttention({ ...pool, checkFindings: { problem: "photos: damaged", areas: ["a"], repaired: [] } }), true);
+  assert.equal(smartNeedsAttention({ ...pool, findings: { damaged: 1, unchecked: 0, unlisted: 0, unsaved: false } }), true);
 });

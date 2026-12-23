@@ -10,7 +10,7 @@
   import SmartFolder from "./SmartFolder.svelte";
   import LayoutBuilder from "../../lib/storage/LayoutBuilder.svelte";
   import ParityMaintenanceDialog from "../../lib/storage/ParityMaintenanceDialog.svelte";
-  import { formatDiskSlot, formatPowerOnHours, smartRebuildInfo } from "../../lib/storage/pools";
+  import { formatDiskSlot, formatPowerOnHours, smartNeedsAttention, smartRebuildInfo } from "../../lib/storage/pools";
   import { transportName } from "../../lib/storage/roles";
   import {
     buildRecoveryBanners,
@@ -867,6 +867,8 @@
         </button>
       {:else if blocked}
         <Badge tone="warning">{i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>
+      {:else if smartNeedsAttention(pool)}
+        <Badge tone="warning">{t("health-attention")}</Badge>
       {:else}
         <Badge tone="success">Healthy</Badge>
       {/if}

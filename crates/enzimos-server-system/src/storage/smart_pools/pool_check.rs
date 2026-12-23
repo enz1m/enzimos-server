@@ -195,9 +195,12 @@ pub(super) fn findings(j: &Journal, pool: &str, layout: &Layout) -> Result<Optio
             Some(json!({"model": m.disk.model, "serial": m.disk.serial, "blocks": blocks}))
         })
         .collect();
-    Ok(Some(
-        json!({"problem": summary(&found.problems), "repaired": disks}),
-    ))
+    let areas: Vec<&String> = found.problems.keys().filter(|a| !a.is_empty()).collect();
+    Ok(Some(json!({
+        "problem": summary(&found.problems),
+        "areas": areas,
+        "repaired": disks,
+    })))
 }
 
 /// Returns the names of the folders it checked. Fails when anything was

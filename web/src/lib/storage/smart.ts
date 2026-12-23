@@ -182,7 +182,12 @@ export type Pool = {
   pool: string;
   rebuild?: unknown;
   /** Files that a repair found damaged, or could not check. */
-  checkFindings?: { problem: string | null; repaired: { model: string; serial: string; blocks: number }[] };
+  checkFindings?: {
+    problem: string | null;
+    /** The storage that did not pass the last check. */
+    areas: string[];
+    repaired: { model: string; serial: string; blocks: number }[];
+  };
   findings?: { damaged: number; unchecked: number; unlisted: number; unsaved: boolean };
   recordState: string;
   canAbortCacheReplacement?: boolean;
