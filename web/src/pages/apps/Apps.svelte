@@ -875,7 +875,7 @@
       {homes}
       {part}
       onreview={(change) => startTask({ kind: "review", app, ...change })}
-      onreplace={() => startTask({ kind: "replace", app })}
+      onreplace={(root) => startTask({ kind: "replace", app, root })}
       onlogs={() => (activeTab = "logs")}
     />
   {/if}

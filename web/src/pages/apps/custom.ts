@@ -16,7 +16,7 @@ export type Kept = { id: string; name: string; removed: number | null; changed: 
 /** Adding an app, giving one a new definition, or reviewing a saved one. */
 export type Task =
   | { kind: "add"; recovered?: { stack: Stack; secrets: Record<string, Record<string, string>> } }
-  | { kind: "replace"; app: CustomApp }
+  | { kind: "replace"; app: CustomApp; /** Shows this part's "Run as the root user" first. */ root?: string }
   | { kind: "review"; app: CustomApp; prior?: boolean; writable?: string[] };
 
 export const send = <T,>(action: string, body = {}) => api.automation<T>({ action: "custom-" + action, ...body });
@@ -67,6 +67,15 @@ export function mainImage({ plan }: CustomApp) {
 export function publisher(image: Image) {
   const [owner, ...rest] = image.repository.split("/");
   return rest.length && owner !== "library" ? t("custom-app-publisher", { name: owner, registry: image.registry }) : image.registry;
+}
+
+/** The part that stopped because it couldn't change the owner of its folder, which only root can do. */
+export function blockedOwner({ log, state, plan }: CustomApp) {
+  if (state.code !== "exited" || !log || !/\bch(own|grp)\b.*operation not permitted/i.test(log)) return;
+  const service = state.service && plan.stack.services[state.service];
+  // On a share or a server folder this can fail for root as well.
+  const own = service && !service.rootUser && service.mounts.some((m) => m.kind === "data");
+  return own ? state.service : undefined;
 }
 
 /** Parts that stopped on a write to a read-only place while their system files are kept read-only. */

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { t } from "../../lib/i18n";
   import { customReason, customReasonText, describe } from "../../lib/errors";
   import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
@@ -96,7 +96,26 @@
     draft.name = saved?.name ?? "";
     draft.pool = saved?.pool ?? inventory.pools[0] ?? "";
     draft.dataGib = saved?.dataGib ?? 10;
+    // The server doesn't tell the values of settings, so an app with some needs its text again.
+    if (task.kind === "replace" && task.root && saved && !Object.values(saved.services).some((s) => Object.keys(s.environment).length)) {
+      const copy: Stack = JSON.parse(JSON.stringify(saved, (_, value) => value ?? undefined));
+      for (const s of Object.values(copy.services)) s.environment = {};
+      draft = copy;
+      how = "hand";
+      void showRoot();
+    }
   });
+
+  /** Brings the setting into view that the app's page pointed to. It stays off until it is switched on here. */
+  async function showRoot() {
+    if (task.kind !== "replace" || !task.root) return;
+    const at = services.findIndex(([key]) => key === (task as { root?: string }).root);
+    more[services[Math.max(at, 0)][0]] = true;
+    await tick();
+    const setting = document.querySelectorAll<HTMLElement>("[data-root] button")[Math.max(at, 0)];
+    setting?.scrollIntoView({ block: "center" });
+    setting?.focus();
+  }
 
   async function run(work: () => Promise<void>) {
     if (busy) return;
@@ -165,6 +184,7 @@
       error = "";
       converted = true;
       useKept(keptId);
+      void showRoot();
     } catch (e) {
       if (!(e instanceof ImportError)) throw e;
       unread = e.remarks.map(remark);
@@ -206,9 +226,11 @@
 
   async function inspect(confirm_reuse: string[] = []) {
     const base = existing ? { id: existing.id, revision: existing.revision } : {};
+    // An empty field keeps the saved password.
+    const entered = Object.fromEntries(Object.entries(secrets).map(([key, values]) => [key, Object.fromEntries(Object.entries(values).filter(([, value]) => value))]));
     const body = task.kind === "review"
       ? { ...base, previous_definition: !!task.prior, confirm_reuse, ...(task.writable ? { read_only_system: Object.fromEntries(task.writable.map((key) => [key, false])) } : {}) }
-      : { ...base, previous_definition: false, stack: { ...draft, registries: askRegistry ? registries : [] }, secrets, confirm_reuse, ...(kept ? { kept: kept.id } : {}) };
+      : { ...base, previous_definition: false, stack: { ...draft, registries: askRegistry ? registries : [] }, secrets: entered, confirm_reuse, ...(kept ? { kept: kept.id } : {}) };
     review = await send<Review>("review", body);
     request = body;
     retained = [];
@@ -275,7 +297,7 @@
 {#snippet folder(key: string, s: Service, m: Mount, i: number)}
   <div class="line folder">
     <SelectField label={t("ui-custom-apps-access")} bind:value={() => m.kind, (kind) => { m.kind = kind as Mount["kind"]; m.source = ""; m.readOnly = kind !== "data"; }}
-      options={[{ value: "data", label: t("ui-custom-apps-app-data") }, { value: "share", label: t("ui-custom-apps-share") }, { value: "host", label: t("ui-custom-apps-host-root") }]} />
+      options={[{ value: "data", label: t("ui-custom-apps-app-data") }, { value: "share", label: t("ui-custom-apps-share") }, { value: "host", label: t("custom-app-server-folder") }]} hint={m.kind === "host" ? t("custom-app-full") : undefined} />
     {#if m.kind === "share"}
       <SelectField label={t("ui-custom-apps-share")} bind:value={m.source} hint={problems[`source:${key}:${i}`]} options={[{ value: "", label: t("ui-custom-apps-select") }, ...inventory.shares.map((share) => ({ value: share, label: share }))]} />
     {:else}
@@ -377,7 +399,7 @@
         {/if}
         <strong class="group">{t("custom-app-full")}</strong>
         <p class="hint">{t("custom-form-full-hint")}</p>
-        {@render option(t("custom-form-root"), t("custom-form-root-hint"), () => s.rootUser, (on) => (s.rootUser = on))}
+        <div data-root>{@render option(t("custom-form-root"), t("custom-form-root-hint"), () => s.rootUser, (on) => (s.rootUser = on))}</div>
         {@render option(t("custom-form-host-network"), t("custom-form-host-network-hint"), () => s.hostNetwork, (on) => (s.hostNetwork = on))}
         {@render option(t("custom-form-host-programs"), "--pid host", () => s.hostPid, (on) => (s.hostPid = on))}
         {@render option(t("custom-form-host-memory"), "--ipc host", () => s.hostIpc, (on) => (s.hostIpc = on))}
@@ -391,7 +413,7 @@
 <header>
   <div>
     <h2>{existing ? existing.plan.stack.name : t("ui-custom-apps-custom-container")}</h2>
-    <p class="hint">{t(task.kind === "add" ? "ui-custom-apps-install-an-image-or-bring-a" : task.kind === "replace" ? "custom-app-change-hint" : "custom-app-review-first")}</p>
+    {#if !(task.kind === "replace" && how === "hand")}<p class="hint">{t(task.kind === "add" ? "ui-custom-apps-install-an-image-or-bring-a" : task.kind === "replace" ? "custom-app-change-hint" : "custom-app-review-first")}</p>{/if}
   </div>
   <Button disabled={busy && task.kind !== "review"} onclick={() => onclose()}>{t("ui-certificate-cancel")}</Button>
 </header>
@@ -406,6 +428,9 @@
     <Segmented label={t("custom-form-how")} bind:value={how} options={[{ value: "paste", label: t("ui-custom-apps-paste-from-readme") }, { value: "hand", label: t("custom-app-by-hand") }]} />
   {/if}
   {#if !showForm}
+    {#if task.kind === "replace" && task.root}
+      <div class="note"><Icon name="info" size={16} /><div><span>{t("custom-form-root-paste")}</span></div></div>
+    {/if}
     <TextArea label={t("custom-form-text")} rows={12} placeholder={EXAMPLE} bind:value={raw} invalid={unread.length > 0} hint={t("custom-form-text-hint")} />
     {#if unread.length}
       <div class="note error" role="alert"><Icon name="triangle-alert" size={16} /><div><strong>{t("custom-form-unread")}</strong><ul>{#each unread as line}<li>{line}</li>{/each}</ul></div></div>

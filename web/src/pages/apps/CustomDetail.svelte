@@ -3,7 +3,7 @@
   import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import { shownVersion } from "../../lib/apps/apps";
   import { Badge, Button, Icon } from "../../lib/ui";
-  import { blockedWrites, mainImage, pages, publisher, stateText, stateTone, type CustomApp } from "./custom";
+  import { blockedOwner, blockedWrites, mainImage, pages, publisher, stateText, stateTone, type CustomApp } from "./custom";
 
   let { app, homes, part, onreview, onreplace, onlogs }: {
     app: CustomApp;
@@ -11,13 +11,15 @@
     part: "problem" | "facts" | "settings";
     /** Reviews the saved app again: as it is, as it was before, or with writable system files. */
     onreview: (change?: { prior?: boolean; writable?: string[] }) => void;
-    onreplace: () => void;
+    /** `root` is the part whose "Run as the root user" to show. */
+    onreplace: (root?: string) => void;
     onlogs: () => void;
   } = $props();
 
   const stack = $derived(app.plan.stack);
   const shares = $derived(Object.values(stack.services).flatMap((s) => s.mounts.filter((m) => m.kind !== "data")));
   const blocked = $derived(blockedWrites(app));
+  const owner = $derived(blocked.length ? undefined : blockedOwner(app));
   const failed = $derived(stateTone(app.state) === "error");
 </script>
 
@@ -28,7 +30,7 @@
         <Icon name="triangle-alert" size={18} />
         <div>
           <strong>{t(app.state.code === "exited" ? "custom-app-exited" : "custom-app-problem", { name: stack.name })}</strong>
-          <span>{blocked.length ? t("custom-app-blocked-writes") : app.state.code === "too-large" ? t("custom-app-too-large") : stateText(app)}</span>
+          <span>{blocked.length ? t("custom-app-blocked-writes") : owner ? t("custom-app-blocked-owner") : app.state.code === "too-large" ? t("custom-app-too-large") : stateText(app)}</span>
         </div>
       </div>
       {#if app.log}
@@ -38,6 +40,7 @@
         {#if blocked.length}
           <Button variant="primary" onclick={() => onreview({ writable: blocked })}>{t("custom-app-allow-writes")}</Button>
         {/if}
+        {#if owner}<Button variant="primary" onclick={() => onreplace(owner)}>{t("custom-app-show-setting")}</Button>{/if}
         <Button onclick={onlogs}>{t("custom-app-all-logs")}</Button>
         {#if blocked.length}<span>{t("custom-app-review-first")}</span>{/if}
       </div>
@@ -91,7 +94,7 @@
     <div class="kv-card">
       <div class="action-row">
         <span><strong>{t("custom-app-change")}</strong><span class="hint">{t("custom-app-change-hint")}</span></span>
-        <Button onclick={onreplace}>{t("ui-custom-apps-replace-definition")}</Button>
+        <Button onclick={() => onreplace()}>{t("ui-custom-apps-replace-definition")}</Button>
       </div>
     </div>
   </div>
