@@ -1097,10 +1097,15 @@ impl Store {
             if self.history(&id)?.destroyed {
                 continue;
             }
-            let plan: serde_json::Value = self.journal.single(&format!("pools/{id}/provision"))?;
-            names.push(plan["request"]["name"].as_str().unwrap_or(&id).to_owned());
+            names.push(self.pool_name(&id)?);
         }
         Ok(names)
+    }
+
+    /// The name a pool was made with, which needs none of its disks.
+    pub(super) fn pool_name(&self, id: &str) -> Result<String> {
+        let plan: serde_json::Value = self.journal.single(&format!("pools/{id}/provision"))?;
+        Ok(plan["request"]["name"].as_str().unwrap_or(id).to_owned())
     }
 
     // The intent ledger survives a root exchange. Replaying a partial pass

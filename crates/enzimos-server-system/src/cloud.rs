@@ -25,6 +25,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+mod everything;
 mod vm;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Check the repository, credentials and backup options.";
@@ -49,7 +50,11 @@ const PLACE: &str = "Choose a folder on a pool or on a disk connected under Disk
 const INSIDE: &str = "The backup folder is inside a folder it would save. Choose another place.";
 const DEST: &str = "Choose a writable location and a new name. Existing files are never replaced.";
 const EXISTS: &str = "There is already something with this name. Nothing was replaced. Choose another name or place.";
+const OCCUPIED: &str =
+    "There is already a backup at this place. Open it with its key, or choose another folder.";
 const TAG: &str = "enzimos-cloud";
+/// On every copy of a plan that saves everything.
+const ALL_TAG: &str = "everything";
 const CONFIG: &str = "settings.enzimos-backup";
 
 #[derive(Clone, Default, Deserialize)]
@@ -65,6 +70,9 @@ struct Plan {
     drive_id: String,
     drive_type: String,
     sources: Vec<String>,
+    /// Everything but `except`, in place of `sources`.
+    all: bool,
+    except: Vec<String>,
     keep: u16,
     limit: u32,
     series: String,
@@ -76,6 +84,11 @@ struct Request {
     action: String,
     id: String,
     plan: Plan,
+    /// What earlier backups held.
+    known: Vec<String>,
+    /// What things are called that can't be read now.
+    #[serde(skip)]
+    names: HashMap<String, String>,
     config: String,
     resume: bool,
     manual: bool,
@@ -233,6 +246,8 @@ impl Source {
 struct Job {
     id: String,
     action: String,
+    all: bool,
+    /// With `all`, what is left out.
     sources: Vec<String>,
     cancel: Arc<AtomicBool>,
     bytes: AtomicU64,
@@ -265,7 +280,7 @@ pub(crate) fn copying(source: &str) -> bool {
     let active = ACTIVE.lock().unwrap();
     active.as_ref().is_some_and(|job| {
         job.action == "backup"
-            && job.sources.iter().any(|s| s == source)
+            && job.all != job.sources.iter().any(|s| s == source)
             && job.result.lock().unwrap().is_none()
     })
 }
@@ -275,7 +290,7 @@ impl Job {
         let result = self.result.lock().unwrap();
         let mut status = json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),
             "bytesAdded":*self.added.lock().unwrap(),"repositoryBytes":*self.repository_bytes.lock().unwrap(),"phase":*self.phase.lock().unwrap(),"done":result.is_some(),
-            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS)))});
+            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
         if let Some(tok) = self.refreshed_token.lock().unwrap().as_ref() {
             status["refreshedToken"] = json!(tok);
         }
@@ -290,7 +305,7 @@ impl Job {
     }
 }
 pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
-    let req: Request = serde_json::from_str(raw).map_err(|_| INVALID)?;
+    let mut req: Request = serde_json::from_str(raw).map_err(|_| INVALID)?;
     if req.action == "sources" {
         return Ok(Value::Array(
             inventory(&apps, &vms, &req)?
@@ -318,7 +333,11 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
     let job = Arc::new(Job {
         id: req.id.clone(),
         action: req.action.clone(),
-        sources: req.plan.sources.clone(),
+        all: req.plan.all,
+        sources: match req.plan.all {
+            true => req.plan.except.clone(),
+            false => req.plan.sources.clone(),
+        },
         ..Job::default()
     });
     let status = job.status();
@@ -340,6 +359,9 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
             } else {
                 vec![]
             };
+            if req.plan.all {
+                (req.plan.sources, req.names) = everything::sources(&apps, &req, &sources);
+            }
             for s in &sources {
                 if ["app:", "custom:", "vm:"]
                     .iter()
@@ -695,7 +717,9 @@ fn reason(code: Option<i32>, output: &str) -> &'static str {
     let output = output.to_lowercase();
     let known = |text: &str| {
         let any = |parts: &[&str]| parts.iter().any(|p| text.contains(p));
-        if any(&["host key verification failed", "host key mismatch"]) {
+        if any(&["config file already exists", "already initialized"]) {
+            Some(OCCUPIED)
+        } else if any(&["host key verification failed", "host key mismatch"]) {
             Some(HOST_KEY)
         } else if any(&[
             "permission denied (",
@@ -820,7 +844,7 @@ fn execute(
                         }
                     }
                 }
-            } else if matches!(phase, "snapshots" | "browse" | "stats") {
+            } else if matches!(phase, "snapshots" | "thinning" | "browse" | "stats") {
                 input
                     .take(16 * 1024 * 1024 + 1)
                     .read_to_end(&mut data)
@@ -835,7 +859,13 @@ fn execute(
         });
         let timeout = if matches!(
             phase,
-            "init" | "connect" | "browse" | "snapshots" | "stats" | "update-credentials"
+            "init"
+                | "connect"
+                | "browse"
+                | "snapshots"
+                | "thinning"
+                | "stats"
+                | "update-credentials"
         ) {
             300
         } else {
@@ -1490,6 +1520,11 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                 if saved.is_empty() {
                     return Err(NOTHING);
                 }
+                // Marks of what is in it come once it is known to be whole.
+                let tags = match p.all {
+                    true => everything::tags(&[]),
+                    false => retention_tags(&saved, r.manual),
+                };
                 cmd.args([
                     "--json",
                     "backup",
@@ -1497,9 +1532,9 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                     // The settings file is somewhere else every time. Going by
                     // paths would find no earlier copy and read everything again.
                     "--group-by",
-                    "host,tags",
+                    if p.all { "host" } else { "host,tags" },
                     "--tag",
-                    &retention_tags(&saved, r.manual),
+                    &tags,
                     "--host",
                     &p.series,
                     "--",
@@ -1524,35 +1559,57 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                     missed.push(id);
                 }
             }
-            let name = |id: &str| Some(sources.iter().find(|s| s.id == id)?.label());
+            let name = |id: &str| {
+                let found = sources.iter().find(|s| s.id == id).map(Source::label);
+                found.or_else(|| r.names.get(id).map(String::as_str))
+            };
+            saved.retain(|id| !missed.contains(&id));
             let result = json!({
                 "missed": missed,
                 "partly": partly.iter().filter(|id| !missed.contains(id)).collect::<Vec<_>>(),
+                "saved": saved,
                 "names": p.sources.iter().filter_map(|id| Some((id.as_str(), name(id)?))).collect::<HashMap<_, _>>(),
             });
-            if missed.len() > before {
-                // Something went away while it was copied. This copy stays
-                // for what it holds, but must not count as a full one.
+            let changed = missed.len() > before;
+            if p.all || changed {
+                // Something that went away while it was copied is still in here,
+                // but it must not count as saved.
                 let id = job.snapshot.lock().unwrap().clone().ok_or(FAILED)?;
                 let mut tag = repository(p, dir)?;
-                tag.args(["tag", "--set", TAG, &id]);
+                let tags = match p.all {
+                    true => everything::tags(&saved),
+                    false => TAG.into(),
+                };
+                tag.args(["tag", "--set", &tags, &id]);
                 execute(job, tag, "retention", None)?;
+            }
+            if changed {
                 return Ok(result);
             }
             let mut forget = repository(p, dir)?;
-            forget.args([
-                "forget",
-                "--host",
-                &p.series,
-                "--tag",
-                &tags,
-                "--group-by",
-                "host",
-                "--keep-last",
-                &p.keep.to_string(),
-                "--prune",
-            ]);
-            execute(job, forget, "retention", None)?;
+            forget.args(["forget", "--host", &p.series]);
+            if p.all {
+                forget.args(["--tag", ALL_TAG]).args(everything::KEEP);
+                let groups = serde_json::from_slice(&execute(job, forget, "thinning", None)?);
+                let gone = groups.ok().and_then(|g| everything::expendable(&g));
+                let gone = gone.ok_or(FAILED)?;
+                if !gone.is_empty() {
+                    let mut forget = repository(p, dir)?;
+                    forget.args(["forget", "--prune", "--"]).args(gone);
+                    execute(job, forget, "retention", None)?;
+                }
+            } else {
+                forget.args([
+                    "--tag",
+                    &tags,
+                    "--group-by",
+                    "host",
+                    "--keep-last",
+                    &p.keep.to_string(),
+                    "--prune",
+                ]);
+                execute(job, forget, "retention", None)?;
+            }
             probe_size(job, p, dir);
             return Ok(result);
         }
@@ -1992,6 +2049,19 @@ mod tests {
         let count = nights.as_array().unwrap().len();
         assert_eq!(all.as_array().unwrap().len(), count + 1);
         assert!(all.as_array().unwrap().contains(&nights[0]));
+
+        // Everything: one copy a day is enough, but the only one of a share
+        // that is out of reach stays.
+        assert_eq!(call("init", &mut req), Err(OCCUPIED));
+        std::fs::write(sources[0].path.join("image"), b"back").unwrap();
+        req.plan.all = true;
+        req.plan.sources = vec!["share:Docs".into(), "share:Photos".into()];
+        for have in [&sources[..], &sources[1..], &sources[1..]] {
+            req.action = "backup".into();
+            run(&Job::default(), &req, have, &vms).unwrap();
+        }
+        let copies = call("snapshots", &mut req).unwrap();
+        assert_eq!(copies.as_array().unwrap().len(), count + 1 + 2);
     }
 
     #[test]

@@ -122,6 +122,43 @@ pub(crate) fn waiting() -> Result<Vec<String>> {
     Ok(names.into_iter().collect())
 }
 
+/// The folders on Smart Pools, as ID and name, and the names of the pools that
+/// hold something that can't be read now.
+pub(crate) fn kept() -> Result<(BTreeMap<String, String>, Vec<String>)> {
+    let (mut folders, mut away) = (BTreeMap::new(), Vec::new());
+    let Some(mount) = inventory::SMART.get() else {
+        return Ok((folders, away));
+    };
+    let store = Store::open_wait(mount.clone(), Duration::from_secs(20))?;
+    let ready = admitted();
+    let wanted = wanted(&store.journal)?;
+    for pool in store.enrolled_pools()? {
+        let history = store.history(&pool)?;
+        if history.destroyed || history.head.is_none() {
+            continue;
+        }
+        let last = || Some(super::store::get_cached_layout_snapshot(&pool)?.layout);
+        let layout = store.verified_layout(&pool).ok().map(|l| *l).or_else(last);
+        let Some(layout) = layout else {
+            away.push(store.pool_name(&pool)?);
+            continue;
+        };
+        let mut areas = (layout.fast_mirrors.iter().map(|m| &m.fs_uuid))
+            .chain(layout.areas.iter().map(|a| &a.fs_uuid))
+            .map(|area| alias(&pool, area));
+        if areas.any(|home| wanted.contains(&home) && !ready.contains_key(&home)) {
+            away.push(layout.name.clone());
+        }
+        let shown = layout.folders.into_iter();
+        folders.extend(
+            shown
+                .filter(|f| f.retained_until.is_none())
+                .map(|f| (f.id, f.name)),
+        );
+    }
+    Ok((folders, away))
+}
+
 /// Give waiting homes back to their apps and VMs. A home that keeps failing is
 /// tried less often.
 pub(crate) fn readmit() -> Result<()> {

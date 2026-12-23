@@ -20,18 +20,37 @@ use tokio::sync::Mutex;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct Policy {
+    /// Save everything but `except`, what is new included. The system service
+    /// then finds the sources and decides how long copies stay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    all: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    except: Vec<String>,
+    #[serde(default)]
     sources: Vec<String>,
+    #[serde(default = "keep")]
     keep: u16,
     limit: u32,
     hour: Option<u8>,
 }
+fn keep() -> u16 {
+    14
+}
 impl Policy {
+    fn saves(&self) -> bool {
+        self.all || !self.sources.is_empty()
+    }
+    fn covers(&self, id: &str) -> bool {
+        match self.all {
+            true => !self.except.iter().any(|e| e == id),
+            false => self.sources.iter().any(|s| s == id),
+        }
+    }
     fn validate(&self) -> Result<()> {
-        if self.sources.len() > 256
-            || self.sources.iter().any(|id| id.len() > 256)
-            || self
-                .hour
-                .is_some_and(|h| h >= 24 || self.sources.is_empty())
+        let ids = self.sources.iter().chain(&self.except);
+        if ids.clone().count() > 1024
+            || ids.clone().any(|id| id.len() > 256)
+            || self.hour.is_some_and(|h| h >= 24 || !self.saves())
             || !(1..=3650).contains(&self.keep)
             || self.limit > 1_000_000
         {
@@ -98,6 +117,13 @@ struct Record {
     /// What the last backup saved without all of its disks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     partly: Vec<String>,
+    /// When each source was last saved.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    saved: BTreeMap<String, i64>,
+    /// Opens the backups at every place that was set up with it. Made here, and
+    /// kept on the first record only.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    key: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     extra: Vec<Record>,
 }
@@ -179,6 +205,11 @@ impl Record {
             "missed":missed.iter().map(|(id, name)| json!({"id":id,"name":name})).collect::<Vec<_>>()}),
         );
         self.history.truncate(500);
+        for id in job["data"]["saved"].as_array().into_iter().flatten() {
+            if let Some(id) = id.as_str() {
+                self.saved.insert(id.into(), now);
+            }
+        }
     }
     fn busy(&self) -> bool {
         self.job["done"] == false
@@ -245,7 +276,7 @@ impl Record {
     /// them one after another.
     fn run_all(&mut self) {
         let ready = |t: &Record| {
-            let saves = |p: &Plan| !p.policy.sources.is_empty();
+            let saves = |p: &Plan| p.policy.saves();
             t.plan.as_ref().is_some_and(saves) && !(t.busy() && t.job["action"] == "backup")
         };
         let queue = |t: &mut Record| t.queued = true;
@@ -281,6 +312,26 @@ fn cloud_call(body: Value) -> Call {
 fn invalid() -> Error {
     Error::bad_request("request-invalid", "Check the cloud backup options.")
 }
+/// 160 random bits in letters and digits that can't be mistaken on paper.
+fn new_key() -> String {
+    let key = data_encoding::BASE32_NOPAD.encode(&crate::random::bytes::<20>());
+    in_groups(&key)
+}
+fn in_groups(key: &str) -> String {
+    let groups: Vec<_> = key
+        .as_bytes()
+        .chunks(8)
+        .map(String::from_utf8_lossy)
+        .collect();
+    groups.join("-")
+}
+/// One of these keys as somebody typed it: small letters, other gaps.
+fn written_key(typed: &str) -> Option<String> {
+    let mut key = typed.replace(['-', ' '], "");
+    key.make_ascii_uppercase();
+    let bytes = data_encoding::BASE32_NOPAD.decode(key.as_bytes()).ok()?;
+    (bytes.len() == 20).then(|| in_groups(&key))
+}
 enum Trigger {
     Manual,
     Scheduler,
@@ -291,13 +342,14 @@ enum Trigger {
 #[derive(Default)]
 pub(crate) struct BackupIndex {
     sources: std::collections::HashMap<String, Option<i64>>,
+    everything: Vec<Policy>,
 }
 
 impl BackupIndex {
     pub(crate) fn status(&self, source_id: &str) -> (bool, Option<i64>) {
         match self.sources.get(source_id) {
             Some(last) => (true, *last),
-            None => (false, None),
+            None => (self.everything.iter().any(|p| p.covers(source_id)), None),
         }
     }
 }
@@ -322,6 +374,14 @@ impl Service {
                     .is_some_and(|missed| missed.iter().all(|m| m["id"] != src)),
                 _ => false,
             };
+            if plan.policy.all {
+                for (src, at) in dest.saved.iter().filter(|(id, _)| plan.policy.covers(id)) {
+                    let entry = index.sources.entry(src.clone()).or_insert(None);
+                    *entry = (*entry).max(Some(*at));
+                }
+                index.everything.push(plan.policy.clone());
+                continue;
+            }
             for src in &plan.policy.sources {
                 let runs = dest.history.iter().filter(|h| saved(h, src));
                 let last_ok = runs
@@ -381,15 +441,14 @@ impl Service {
     }
     async fn dispatch(&self, state: &AppState, r: &Record, args: &Value) -> Result<Value> {
         let plan = r.pending.as_ref().or(r.plan.as_ref()).ok_or_else(invalid)?;
-        let config =
-            if r.job["action"] == "backup" && plan.policy.sources.iter().any(|id| id == "config") {
-                data_encoding::BASE64
-                    .encode(&crate::config_backup::export_file(state, plan.password.clone()).await?)
-            } else {
-                String::new()
-            };
+        let config = if r.job["action"] == "backup" && plan.policy.covers("config") {
+            data_encoding::BASE64
+                .encode(&crate::config_backup::export_file(state, plan.password.clone()).await?)
+        } else {
+            String::new()
+        };
         let arg = |k: &str| args[k].as_str().unwrap_or_default();
-        state.system.call(cloud_call(json!({"action":r.job["action"],"id":r.job["id"],"plan":plan,"config":config,"resume":args["resume"].as_bool().unwrap_or(false),
+        state.system.call(cloud_call(json!({"action":r.job["action"],"id":r.job["id"],"plan":plan,"known":r.names.keys().collect::<Vec<_>>(),"config":config,"resume":args["resume"].as_bool().unwrap_or(false),
             // Without a schedule there are no nights to protect.
             "manual":r.manual && plan.policy.hour.is_some(),
             "folder":args["folder"].as_bool().unwrap_or(false),
@@ -515,9 +574,12 @@ impl Service {
         let success_notify = if job["error"].is_null() {
             if let Some(plan) = pending {
                 t.schedule(&plan.policy, now);
+                // The first backup of everything doesn't wait for the night.
+                t.queued = plan.policy.all && job["action"] == "init";
                 t.plan = Some(plan);
                 t.last = None;
                 t.history.clear();
+                t.saved.clear();
                 t.repository_bytes = None;
             }
             if let Some(bytes) = job["repositoryBytes"].as_u64() {
@@ -563,7 +625,13 @@ impl Service {
         }
         match success_notify {
             Some(true) if !missed.is_empty() => {
-                let names: Vec<_> = missed.into_iter().map(|(_, name)| name).collect();
+                let names = missed.into_iter().map(|(id, name)| match id.as_str() {
+                    id if id.starts_with("pool:") => {
+                        format!("everything on {name}, which can’t be read now")
+                    }
+                    _ => name,
+                });
+                let names: Vec<_> = names.collect();
                 crate::dashboard::condition(
                     state,
                     "backups",
@@ -766,7 +834,7 @@ async fn handle(
     }
     let args: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
     let action = args["action"].as_str().ok_or_else(invalid)?;
-    if matches!(action, "init" | "connect" | "disconnect") {
+    if matches!(action, "init" | "connect" | "disconnect" | "key") {
         crate::auth::confirm_password(
             &state,
             &admin,
@@ -867,6 +935,15 @@ async fn handle(
         .await;
         return Ok(reply(svc.load(&state.sealer)?.view_for(None)));
     }
+    if action == "key" {
+        if r.key.is_empty() {
+            r.key = new_key();
+            svc.save(&state.sealer, &r)?;
+        }
+        let name = Some(admin.account.name);
+        audit(&state, name, "cloud-key", client, "ok").await;
+        return Ok(reply(json!({"key":r.key})));
+    }
     if r.any_busy() && action != "cancel" {
         return Err(Error::bad_request("busy", "A cloud job is running."));
     }
@@ -895,6 +972,14 @@ async fn handle(
                 }
             }
             plan.policy.validate()?;
+            if args["ownKey"] == true {
+                plan.password = r.key.clone();
+            } else if let Some(key) = written_key(&plan.password) {
+                plan.password = key;
+            }
+            if plan.password.is_empty() {
+                return Err(invalid());
+            }
             plan.series = format!(
                 "server-{}",
                 data_encoding::HEXLOWER.encode(&crate::random::bytes::<12>())
@@ -962,6 +1047,8 @@ async fn handle(
                     active_dest = None;
                 }
                 _ => {
+                    // The backups at the place that goes still need the key.
+                    let key = std::mem::take(&mut r.key);
                     if r.extra.is_empty() {
                         r = Record::default();
                     } else {
@@ -969,6 +1056,7 @@ async fn handle(
                         promoted.extra = std::mem::take(&mut r.extra);
                         r = promoted;
                     }
+                    r.key = key;
                     active_dest = None;
                 }
             }
@@ -1278,6 +1366,34 @@ mod tests {
         assert_eq!(loaded.plan.as_ref().unwrap().drive_type, "personal");
         assert!(loaded.job.get("refreshedToken").is_none());
         assert!(!loaded.view().to_string().contains("new-ref"));
+    }
+
+    #[tokio::test]
+    async fn a_plan_for_everything_covers_what_is_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir);
+        let state = AppState::for_tests(None).0;
+        let mut plan = example();
+        plan.policy =
+            serde_json::from_value(json!({"all":true,"except":["vm:toy"],"limit":0,"hour":3}))
+                .unwrap();
+        let mut record = Record {
+            key: new_key(),
+            pending: Some(plan),
+            ..Default::default()
+        };
+        let made = json!({"action":"init","done":true});
+        svc.finish(&state, &mut record, made).await.unwrap();
+        assert!(record.queued);
+        let job = json!({"action":"backup","done":true,"data":{"saved":["share:Docs"],"missed":[],"names":{}}});
+        svc.finish(&state, &mut record, job).await.unwrap();
+        let index = svc.backup_index(&state.sealer).await;
+        assert_eq!(index.status("share:Docs"), (true, Some(state.now())));
+        assert_eq!(index.status("share:New"), (true, None));
+        assert_eq!(index.status("vm:toy"), (false, None));
+        assert!(!record.view().to_string().contains(&record.key));
+        let typed = record.key.to_lowercase().replace('-', " ");
+        assert_eq!(written_key(&typed), Some(record.key));
     }
 
     #[tokio::test]
