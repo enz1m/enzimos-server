@@ -1298,6 +1298,24 @@ impl Store {
         self.journal.replace(&path, &gone)
     }
 
+    /// What a parity folder computes for a disk is only known to be right after
+    /// a check found nothing wrong. Without that, its repair names every file
+    /// that has no checksum.
+    pub(super) fn note_unproven(&self, pool: &str, next: &Layout) -> Result<()> {
+        let h = self.history(pool)?;
+        let head = h.head.ok_or_else(|| super::invalid("missing head"))?;
+        for set in &next.parity_sets {
+            let loses = head
+                .required
+                .iter()
+                .any(|m| !next.members.contains(m) && set.has_member(&m.records_guid));
+            if loses && !parity::session::goes_on(&self.journal, pool, set) {
+                parity::rebuild::note_forced(&self.journal, pool, &set.home_id)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Record on every disk that stays, then in this server's own log, that the
     /// others are gone for good. Only then are their homes opened again.
     pub(super) fn decide_without(
@@ -1318,6 +1336,7 @@ impl Store {
         }
         // The disks that know the name can all be missing later.
         self.journal.replace(&name_path(pool), &layout.name)?;
+        self.note_unproven(pool, layout)?;
         let disks = layout
             .members
             .iter()

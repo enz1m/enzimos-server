@@ -124,6 +124,35 @@ pub(super) fn tried(j: &Journal, pool: &str, area: &str, now: i64) -> Result<()>
 }
 
 pub(super) fn clear(j: &Journal, pool: &str, area: &str) -> Result<()> {
+    clear_reports(j, pool, area)?;
+    let mut homes: BTreeSet<String> = saved(j, &unproven_path(pool))?;
+    if homes.remove(area) {
+        j.replace(&unproven_path(pool), &homes)?;
+    }
+    Ok(())
+}
+
+fn unproven(j: &Journal, pool: &str, area: &str) -> Result<bool> {
+    Ok(saved::<BTreeSet<String>>(j, &unproven_path(pool))?.contains(area))
+}
+
+/// Keeps the files of an unproven home for the owner that its full check,
+/// which just passed, can't tell anything about.
+pub(super) fn keep_unchecked(
+    j: &Journal,
+    pool: &str,
+    area: &str,
+    names: Option<Vec<String>>,
+) -> Result<()> {
+    if unproven(j, pool, area)? {
+        let names = names.ok_or_else(|| unavailable("a disk change came up. Check again"))?;
+        super::pool_check::keep_errors(j, pool, BTreeMap::new(), &names)?;
+        clear(j, pool, area)?;
+    }
+    Ok(())
+}
+
+pub(super) fn clear_reports(j: &Journal, pool: &str, area: &str) -> Result<()> {
     let mut homes = file_system_errors(j, pool)?;
     if homes.remove(area) {
         j.replace(&path(pool), &homes)?;
@@ -131,10 +160,6 @@ pub(super) fn clear(j: &Journal, pool: &str, area: &str) -> Result<()> {
     let mut homes = reported(j, pool)?;
     if homes.remove(area).is_some() {
         j.replace(&reported_path(pool), &homes)?;
-    }
-    let mut homes: BTreeSet<String> = saved(j, &unproven_path(pool))?;
-    if homes.remove(area) {
-        j.replace(&unproven_path(pool), &homes)?;
     }
     let mut homes = cache_faults(j, pool)?;
     if homes.remove(area) {
@@ -251,11 +276,26 @@ impl Home<'_> {
             let old = known.get(devid).unwrap_or(&[0; 5]);
             (now[0], now[2]) != (old[0], old[2])
         });
-        let unproven: BTreeSet<String> = saved(j, &unproven_path(self.pool))?;
-        if !failed && !unproven.contains(self.area) {
+        if !failed && !unproven(j, self.pool, self.area)? {
             return Ok(vec![]);
         }
         super::parity::rebuild::unchecked_files(self.root, self.layout)
+    }
+
+    /// The same for a parity home before its check. Linux forgets which writes
+    /// failed when it stops the file system, so all of them are named then.
+    pub(super) fn before_check(&self, j: &Journal, counts: &ErrorCounts) -> Result<Vec<String>> {
+        if file_system_errors(j, self.pool)?.contains(self.area) {
+            return super::parity::rebuild::unchecked_files(self.root, self.layout);
+        }
+        self.unchecked(j, counts)
+    }
+
+    /// The files of an unproven home without checksums.
+    pub(super) fn if_unproven(&self, j: &Journal) -> Result<Option<Vec<String>>> {
+        unproven(j, self.pool, self.area)?
+            .then(|| super::parity::rebuild::unchecked_files(self.root, self.layout))
+            .transpose()
     }
 }
 

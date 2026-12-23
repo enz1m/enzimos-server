@@ -1743,3 +1743,46 @@ fn smart_folders_refuse_groups() {
     let error = readiness::validate(&layout, &params).unwrap_err();
     assert!(error.to_string().contains("groups can't be used"));
 }
+
+#[test]
+fn a_parity_folder_counts_as_proven_without_a_disk_only_after_its_check() {
+    let (_dir, mut s, p, l, d, _) = setup();
+    create(&mut s, &p, &l, &d).unwrap();
+    let mut next = l.clone();
+    next.retired.push(next.members.remove(1));
+    let set = |home: &str| records::ParitySet {
+        home_id: home.into(),
+        md_uuid: "md".into(),
+        fs_uuid: "fs".into(),
+        data_offset_sectors: 4096,
+        chunk_bytes: parity::RAID5_CHUNK_BYTES,
+        member_bytes: 1 << 30,
+        state: records::ParitySetState::Ready,
+        policy: policy::LayoutPolicy::from_template(policy::PresetTemplate::Safe),
+        members: l
+            .members
+            .iter()
+            .map(|m| records::ParityMember {
+                member_guid: m.records_guid.clone(),
+                lv_uuid: String::new(),
+                dm_uuid: String::new(),
+                provided_data_sectors: 0,
+                sector_size: 4096,
+                tag_size: 4,
+                journal_size: 0,
+                verified: true,
+                absent: Default::default(),
+            })
+            .collect(),
+        extra_tiers: vec![],
+    };
+    next.parity_sets = vec![set("checked"), set("cutoff")];
+    for (set, intact) in next.parity_sets.iter().zip([true, false]) {
+        parity::session::record_loss(&s.journal, &p, set, intact).unwrap();
+    }
+    s.note_unproven(&p, &next).unwrap();
+    let doubtful = |set| parity::rebuild::may_be_damaged(&s.journal, &p, set).unwrap();
+    assert!(!doubtful(&next.parity_sets[0]) && doubtful(&next.parity_sets[1]));
+    let keep = parity::rebuild::worth_keeping(&s.journal, &p, &next).unwrap();
+    assert_eq!(keep, [&next.retired[0]]);
+}

@@ -44,6 +44,7 @@
     diskNames,
     holdMessage,
     mirrorWaits,
+    newestWaiting,
     parityOutlook,
     folderWritable,
     partlyAffected,
@@ -147,9 +148,11 @@
   let maintOpen = $state(false);
   let maintSet = $state<ParitySetStatus | null>(null);
   const repairFirst = $derived(["add", "replace", "rejoin", "repairing", "continue-repair", "changing", "resume-reshape"].includes(r?.action ?? ""));
+  const firstOf = (names: string[]) => names.slice(0, 5).join(", ") + (names.length > 5 ? ` (+${names.length - 5})` : "");
   const diskErrors = $derived.by(() => {
     const { repaired = [], failed = [], unchecked = [] } = pool.checkFindings ?? {};
     const worn = repaired.filter((d) => (d.history ?? []).filter((e) => e.damaged > 0).length > 1);
+    if (unchecked.length && !failed.length) return { key: "smart-check-unproven", disks: [] };
     if (unchecked.length) return { key: "smart-check-unchecked", disks: failed };
     if (worn.length) return { key: "smart-check-worn", disks: worn };
     if (repaired.length) return { key: "smart-check-repaired", disks: repaired };
@@ -762,6 +765,7 @@
   let spares = $state<Record<string, string>>({});
   let findings = $state<{ damaged: string[]; unchecked: string[]; unlisted: number }>();
   let findingsOpen = $state(false);
+  const namedFiles = $derived(pool.findings ? pool.findings.damaged + pool.findings.unchecked + pool.findings.unlisted : 0);
   async function showFindings() {
     try {
       findings = (await api.smartForecast("repair-findings", { pool: pool.pool })) as typeof findings;
@@ -770,10 +774,10 @@
       poolNotice = e instanceof Error ? e.message : String(e);
     }
   }
-  async function forgetFindings() {
+  async function forgetFindings(action: "forget-findings" | "forget-unchecked" = "forget-findings") {
     findingsOpen = false;
     try {
-      await runReviewedOp("smart-pool-job-control", { pool: pool.pool, action: "forget-findings" });
+      await runReviewedOp("smart-pool-job-control", { pool: pool.pool, action });
     } catch (e) {
       poolNotice = e instanceof Error ? e.message : String(e);
     }
@@ -1084,12 +1088,13 @@
         {/if}
       </div>
     {/each}
-    {#if pool.checkFindings?.problem}
+    {#if pool.checkFindings?.problem || pool.checkFindings?.mayBeDamaged}
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">
           <strong>{t("smart-check-problem")}</strong>
-          <span>{pool.checkFindings.problem}</span>
+          {#if pool.checkFindings.problem}<span>{pool.checkFindings.problem}</span>{/if}
+          {#if pool.checkFindings.mayBeDamaged}<span>{t("smart-may-be-damaged")}</span>{/if}
         </div>
       </div>
     {/if}
@@ -1098,8 +1103,11 @@
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">
           <strong>{t(diskErrors.key)}</strong>
-          <span>{t(`${diskErrors.key}-body`, { disks: diskErrors.disks.map((d) => `${d.model} (${d.serial})`).join(", "), files: (pool.checkFindings?.unchecked ?? []).slice(0, 5).join(", ") })}</span>
+          <span>{t(`${diskErrors.key}-body`, { disks: diskErrors.disks.map((d) => `${d.model} (${d.serial})`).join(", "), files: firstOf(pool.checkFindings?.unchecked ?? []) })}</span>
         </div>
+        {#if pool.checkFindings?.unchecked.length}
+          <Button size="md" disabled={!enabled} onclick={() => forgetFindings("forget-unchecked")}>{t("smart-findings-forget")}</Button>
+        {/if}
       </div>
     {/if}
     {#if pool.checkFindings?.folders?.length}
@@ -1119,11 +1127,11 @@
           <span>{t("smart-unsaved-body")}</span>
         </div>
         {#if !(pool.findings.damaged + pool.findings.unchecked + pool.findings.unlisted)}
-          <Button size="md" disabled={!enabled} onclick={forgetFindings}>{t("notifications-dismiss-short")}</Button>
+          <Button size="md" disabled={!enabled} onclick={() => forgetFindings()}>{t("notifications-dismiss-short")}</Button>
         {/if}
       </div>
     {/if}
-    {#if pool.findings && pool.findings.damaged + pool.findings.unchecked + pool.findings.unlisted}
+    {#if pool.findings && namedFiles}
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">
@@ -1132,6 +1140,7 @@
             damaged: pool.findings.damaged + pool.findings.unlisted,
             unchecked: pool.findings.unchecked,
           })}</span>
+          {#if pool.keepDisks}<span>{t("smart-keep-disks", { disks: pool.keepDisks.join(", ") })}</span>{/if}
         </div>
         <Button size="md" onclick={showFindings}>{t("smart-findings-show")}</Button>
       </div>
@@ -1184,10 +1193,13 @@
               {r.reason} {r.prerequisite}
             {/if}
           </span>
-          {#if pool.decision && !allMembersCurrent(pool) && !disksBehind(pool)}<span class="banner-meta">{t("smart-newest-hidden")}</span>{/if}
+          {#if pool.repair?.mayBeDamaged && !pool.checkFindings?.mayBeDamaged}<span class="banner-meta">{t("smart-may-be-damaged")}</span>{/if}
+          {#if newestWaiting(pool)}{#if readable.length}<span class="banner-meta">{t("smart-newest-waiting")}</span>{/if}{:else if pool.decision && !allMembersCurrent(pool) && !disksBehind(pool)}<span class="banner-meta">{t("smart-newest-hidden")}</span>{/if}
           {#if givenUp.length || (pool.decision && !disksBehind(pool) && !keepsOnlyCopy(pool) && i?.disksMissing?.length)}<span class="banner-meta">{t("smart-missing-disks", { disks: (i?.disksMissing ?? []).join(", ") })}</span>{/if}
           {#if i?.deviceChange}<span class="banner-meta">{t("smart-move-waits", { folder: i.deviceChange.folder ?? t("smart-move-folder") })}</span>{/if}
           {#if i?.exposed?.length}<span class="banner-meta">{t("smart-exposed-folders", { folders: i.exposed.join(", ") })}</span>{/if}
+          {#if i?.unguardedSaves?.length}<span class="banner-meta">{t("smart-unguarded-saves", { folders: i.unguardedSaves.join(", ") })}</span>{/if}
+          {#if pool.keepDisks && !namedFiles}<span class="banner-meta">{t("smart-keep-disks", { disks: pool.keepDisks.join(", ") })}</span>{/if}
           {#if held.length}<span class="banner-meta">{t("smart-held-folders", { folders: held.join(", ") })}</span>{/if}
           {#if partlyAffected(pool) && (pool.decision || held.length)}<span class="banner-meta">{t("smart-other-folders-work")}</span>{/if}
           {#if closed.length}<span class="banner-meta">{t("smart-folders-closed", { folders: closed.join(", ") })}</span>{/if}
@@ -1605,7 +1617,7 @@
   {/if}
   {#if findings?.unlisted}<p>{t("smart-findings-more", { count: findings.unlisted })}</p>{/if}
   {#snippet actions()}
-    {#if !pool.rebuild}<Button onclick={forgetFindings}>{t("smart-findings-forget")}</Button>{/if}
+    {#if !pool.rebuild}<Button onclick={() => forgetFindings()}>{t("smart-findings-forget")}</Button>{/if}
     <Button autofocus onclick={() => (findingsOpen = false)}>{t("close")}</Button>
   {/snippet}
 </Dialog>

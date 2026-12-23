@@ -188,6 +188,8 @@ type Inventory = {
   disksBehind?: { disks: string[]; folders: string[]; cached: string[]; workloads: string[]; comparing?: string[]; comparedPercent?: number | null } | null;
   /** Folders that lose files if one more disk fails. */
   exposed?: string[];
+  /** Those of them where a power cut while saving can also damage files. */
+  unguardedSaves?: string[];
   fastMirrors?: { fsUuid: string; homeId: string; ssdSide?: string[]; hddSide?: string[] }[];
   writersActive?: boolean;
   paritySets?: ParitySetRecord[];
@@ -284,6 +286,13 @@ export const disksBehind = (pool: Pool) =>
   pool.decision.expected.some((m) => m.state === "returned") &&
   !pool.decision.expected.some((m) => m.state === "missing");
 
+/** The open folders leave out their newest files until the owner decides about a disk that is back. */
+export const newestWaiting = (pool: Pool) =>
+  Boolean(pool.decision?.expected.some((m) => m.state === "returned")) &&
+  !pool.decision!.expected.some((m) => m.state === "missing") &&
+  pool.decision!.waiting?.for !== "older" &&
+  !keepsOnlyCopy(pool);
+
 export function recoveryFolders(pool: Pool) {
   const decision = pool.decision;
   if (!decision || !same(decision.revision, pool.revision) || !Array.isArray(decision.folders)) return null;
@@ -316,6 +325,8 @@ export type Pool = {
   /** Files that a repair found damaged, or could not check. */
   checkFindings?: {
     problem: string | null;
+    /** The check of a folder has to wait until its lost disk is replaced. */
+    mayBeDamaged?: boolean;
     /** The storage that did not pass the last check. */
     areas: string[];
     repaired: DiskErrors[];
@@ -338,6 +349,8 @@ export type Pool = {
   space?: { sizeBytes: number | null; usedBytes: number | null };
   inventory?: Inventory;
   decision?: Decision;
+  /** Old disks that may hold good copies of damaged files. */
+  keepDisks?: string[];
   /** Why each disk that came back isn't used yet, by its record identity. */
   returned?: Record<string, string>;
   planSha256?: string;
@@ -728,7 +741,7 @@ type Plan = {
   members: Member[];
   legs: Leg[];
   contents: Record<string, Contents>;
-  reservation: { erases: boolean; preset: SmartPreset; disk: Disk; contents: Record<string, Contents>; legs: Leg[] };
+  reservation: { erases: boolean; mayHoldCopies?: boolean; preset: SmartPreset; disk: Disk; contents: Record<string, Contents>; legs: Leg[] };
   eraseOnly: Member[];
   steps: Step[];
   job: { pool: string; id: string; operation: string; plan_digest: string; layout: Inventory; steps: Step[] };
@@ -754,6 +767,8 @@ export type Review = {
   libraryUnknown?: boolean;
   vmsUnreadable?: boolean;
   replacement?: Replacement;
+  /** An old disk of the pool that may hold good copies of damaged files. */
+  mayHoldCopies?: boolean;
   erase: { disk: Disk; contents?: Contents; spare: boolean }[];
   allocation: { disk: Disk; from: number; to: number; amount: number }[];
   total: number;
@@ -806,7 +821,10 @@ export function review(
     for (const { expected: m } of p.decision!.expected)
       ensure([...plan.layout.members, ...plan.layout.retired].some((d) => same(d, m)));
   }
-  if (add) ensure(plan.reservation.erases === true);
+  if (add) {
+    ensure(plan.reservation.erases === true);
+    result.mayHoldCopies = plan.reservation.mayHoldCopies;
+  }
   if (kind === "smart-pool-area-create") ensure(plan.reservation.preset === q.preset);
   if (create)
     ensure(

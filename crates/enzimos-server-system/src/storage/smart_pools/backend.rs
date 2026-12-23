@@ -408,6 +408,9 @@ impl Operation {
             require(!super::pool_busy(id), "disk repair still running")?;
             return Ok(json!({"params":params,"revision":h.tip(),"rebuild":job}));
         }
+        if self.kind == "smart-pool-job-control" && params["action"] == "forget-unchecked" {
+            return Ok(json!({"params":params,"revision":h.tip()}));
+        }
         if self.kind == "smart-pool-job-control" && params["action"] == "forget-findings" {
             require(
                 super::parity::rebuild::pending(&s.journal, id)?.is_none(),
@@ -2515,6 +2518,10 @@ impl Operation {
             }
             if params["action"] == "forget-findings" {
                 super::parity::rebuild::forget_findings(&s.journal, id)?;
+                return Ok(json!({"pool":id}));
+            }
+            if params["action"] == "forget-unchecked" {
+                super::pool_check::forget_unchecked(&s.journal, id)?;
                 return Ok(json!({"pool":id}));
             }
             if params["action"] == "continue-repair" {
@@ -6340,6 +6347,20 @@ fn inventory(
         })
         .map(|f| &f.name)
         .collect();
+    // These keep no log of the writes that a power cut stops half-way, so
+    // without a disk to spare it can damage files.
+    let unguarded: Vec<_> = layout
+        .folders
+        .iter()
+        .filter(|f| {
+            exposed.contains(&&f.name)
+                && layout
+                    .parity_sets
+                    .iter()
+                    .any(|p| p.fs_uuid == f.area && p.dual())
+        })
+        .map(|f| &f.name)
+        .collect();
     let disks_missing: Vec<_> = layout
         .members
         .iter()
@@ -6362,7 +6383,7 @@ fn inventory(
     let ledger = s.admission_ledger()?;
     let parity_closed = ledger.parity_quarantined_pools.get(id);
     Ok(
-        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"parityQuarantinedReason":parity_closed,"health":health,"opening":super::writers::opening(id, None),"exposed":exposed,"disksBehind":super::absence::held_names(&s.journal, id, layout),"disksMissing":disks_missing,"sparesMissing":spares_missing,"degradedHomes":layout.homes().filter(|h| layout.home_degraded(h)).collect::<Vec<_>>(),"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"parityQuarantinedReason":parity_closed,"health":health,"opening":super::writers::opening(id, None),"exposed":exposed,"unguardedSaves":unguarded,"disksBehind":super::absence::held_names(&s.journal, id, layout),"disksMissing":disks_missing,"sparesMissing":spares_missing,"degradedHomes":layout.homes().filter(|h| layout.home_degraded(h)).collect::<Vec<_>>(),"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 
@@ -6826,15 +6847,14 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
         }
         if unchecked > 0 {
             text += &match unchecked {
-                1 => "One file has no checksums, for example a VM disk, so this server can't tell whether it is damaged. ".into(),
-                n => format!(
-                    "{n} files, for example VM disks, have no checksums, so this server can't tell whether they are damaged. "
-                ),
+                1 => "One file couldn't be checked, because it has no checksums. ".into(),
+                n => format!("{n} files couldn't be checked, because they have no checksums. "),
             };
+            text += "Apps and VM disks among them may be damaged. Compare them with a backup if you have one. ";
         }
         text += &match (unlisted, unchecked) {
             (0, 0) => "All other files are fine and can be opened. ".into(),
-            (0, _) => "All other files are fine. ".into(),
+            (0, _) => String::new(),
             (n, _) => format!("{n} more files are affected and don't fit on the list. "),
         };
         let changed = r["changed"] == true;
@@ -7149,9 +7169,15 @@ fn guidance(v: &Value) -> Value {
         let mut folders = decision["folders"].as_array().into_iter().flatten();
         folders.any(|f| f["name"] == *name && f["layout"] == "fastMirror")
     });
-    let mut leave_out = format!(
-        "Continue without the older {them}. After that you can erase and add back what was left out. Nothing is erased before that."
-    );
+    let mut leave_out = if waiting["for"] == "cutOff" {
+        format!(
+            "If you continue without the older {them}, files that were being saved when the server stopped may be damaged. The repair then names them. Keep the older {them} until those files are restored, because it may hold good copies."
+        )
+    } else {
+        format!(
+            "Continue without the older {them}. After that you can erase and add back what was left out. Nothing is erased before that."
+        )
+    };
     if !complete.is_empty() {
         leave_out += &format!(
             " These folders also lose their copy on the older {them}, but the other disks have all of their files: {}.",
@@ -7234,7 +7260,7 @@ fn guidance(v: &Value) -> Value {
                 (
                     cut_off.as_str(),
                     "The server stopped while files were being saved. Reconnect the disk, so that all files can be checked.",
-                    "Continue without it only if the disk is broken. Some files may then be damaged.",
+                    "Continue without it only if the disk is broken. Files that were being saved when the server stopped may then be damaged. Keep the disk, because it may hold good copies of them.",
                 )
             } else if back.clone().any(|why| why == "unreliable") {
                 (
@@ -7380,7 +7406,7 @@ fn guidance(v: &Value) -> Value {
         ),
         "add" | "replace" if v["repair"]["mayBeDamaged"] == true => (
             "A disk is missing, and power was lost while files were being saved.",
-            "The parity folders stay offline because these files may be damaged. Replace the disk to repair the folders.",
+            "Nothing can be saved to the parity folders for now. Replace the disk to repair them.",
             "You will see which files are damaged before the new disk is filled.",
         ),
         "add" => (
@@ -7670,6 +7696,14 @@ impl Query for Status {
                     }
                     if let Some(found) = super::parity::rebuild::findings(&s.journal, &id)? {
                         value["findings"] = found.summary();
+                    }
+                    let keep: Vec<_> =
+                        super::parity::rebuild::worth_keeping(&s.journal, &id, &layout)?
+                            .into_iter()
+                            .map(|m| format!("{} ({})", m.disk.model.trim(), m.disk.serial))
+                            .collect();
+                    if !keep.is_empty() {
+                        value["keepDisks"] = json!(keep);
                     }
                     if layout.areas.is_empty() && layout.folders.is_empty() {
                         value["nextAction"] = json!("destroy");

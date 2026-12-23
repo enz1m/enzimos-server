@@ -841,6 +841,9 @@ pub(super) fn reserve(
                 d.role = enzimos_server_protocol::DiskRole::Empty;
             }
         }
+        let may_hold_copies = super::parity::rebuild::worth_keeping(&store.journal, pool, l)?
+            .iter()
+            .any(|m| m.disk.id == id);
         let disks = pools::select_empty(&[id.to_owned()], &inventory)?;
         require(
             p["confirm"] == disks[0].serial
@@ -849,7 +852,7 @@ pub(super) fn reserve(
             "confirm the new disk serial",
         )?;
         return Ok(
-            json!({"encrypted":l.members[0].luks.is_some(),"disk":disks[0],"contents":erase::review(&disks)?,"erases":true}),
+            json!({"encrypted":l.members[0].luks.is_some(),"disk":disks[0],"contents":erase::review(&disks)?,"erases":true,"mayHoldCopies":may_hold_copies}),
         );
     }
     let preset: SmartPreset = serde_json::from_value(p["preset"].clone()).map_err(invalid)?;

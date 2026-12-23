@@ -57,8 +57,10 @@ fn path(pool: &str) -> String {
     format!("pools/{pool}/parity-rebuild-job")
 }
 
-/// Set while md trusts stripes that were being written. Assembly clears the
-/// array's own mark, and a repair can start over with another disk.
+/// Set while files may have come out wrong: md trusts stripes that were being
+/// written, or the pool went on without a disk before the check that proves the
+/// parity. Assembly clears the array's own mark, and a repair can start over
+/// with another disk.
 fn forced_path(pool: &str, home: &str) -> String {
     format!("pools/{pool}/parity-forced-{home}")
 }
@@ -68,8 +70,8 @@ fn forced(j: &Journal, pool: &str, home: &str) -> Result<bool> {
     Ok(j.exists(&key)? && j.single(&key)?)
 }
 
-/// Remembers that md was started although its last writes may be incomplete.
-pub(super) fn note_forced(j: &Journal, pool: &str, home: &str) -> Result<()> {
+/// Remembers that contents computed for a missing disk can be wrong.
+pub(in super::super) fn note_forced(j: &Journal, pool: &str, home: &str) -> Result<()> {
     j.replace(&forced_path(pool, home), &true)
 }
 
@@ -120,6 +122,9 @@ pub(in super::super) struct Findings {
     unlisted: u64,
     /// The newest saves could not be replayed.
     unsaved: bool,
+    /// The disks this storage went on without. They may hold good copies.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    without: BTreeSet<String>,
 }
 
 impl Findings {
@@ -187,6 +192,43 @@ pub(in super::super) fn unsaved_in(
 ) -> Result<bool> {
     let all = all_findings(j, pool)?;
     Ok(areas.iter().any(|a| all.get(a).is_some_and(|f| f.unsaved)))
+}
+
+/// Old disks of the pool that may hold good copies of files that are damaged,
+/// or that may turn out to be.
+pub(in super::super) fn worth_keeping<'a>(
+    j: &Journal,
+    pool: &str,
+    l: &'a Layout,
+) -> Result<Vec<&'a Member>> {
+    let mut ids = BTreeSet::new();
+    for found in all_findings(j, pool)?.into_values() {
+        if !found.damaged.is_empty() || found.unlisted > 0 {
+            ids.extend(found.without);
+        }
+    }
+    for set in &l.parity_sets {
+        if may_be_damaged(j, pool, set)? {
+            ids.extend(gone(l, set));
+        }
+    }
+    let old = l.retired.iter().filter(|m| ids.contains(&m.records_guid));
+    Ok(old
+        .filter(|old| {
+            !l.members
+                .iter()
+                .any(|m| m.disk.id == old.disk.id && m.disk.serial == old.disk.serial)
+        })
+        .collect())
+}
+
+/// The disks of this set that the pool goes on without.
+fn gone(l: &Layout, set: &ParitySet) -> Vec<String> {
+    l.retired
+        .iter()
+        .map(|m| m.records_guid.clone())
+        .filter(|id| !slices(set, id).is_empty())
+        .collect()
 }
 
 pub(in super::super) fn forget_findings(j: &Journal, pool: &str) -> Result<()> {
@@ -410,12 +452,12 @@ pub(in super::super) fn start(
 /// Runs the repair to its end, or to the point where the owner has to decide.
 /// The caller holds the pool's lease but not the store.
 pub(super) fn run(mount: &IntentMount, pool: &str) -> Result<()> {
-    let result = Repair {
+    let repair = Repair {
         journal: Journal::pin(mount.clone(), false)?,
         mount,
         pool,
-    }
-    .run();
+    };
+    let result = repair.run();
     if let Err(e) = &result {
         if super::super::writers::cohort::ended_by_stop() {
             // The next start goes on by itself.
@@ -423,6 +465,11 @@ pub(super) fn run(mount: &IntentMount, pool: &str) -> Result<()> {
         }
         let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
         if let Some(mut job) = pending(&s.journal, pool)? {
+            // No record names the new member yet, so nothing else could close
+            // the array for a disk that is gone.
+            if let Err(e) = repair.close(&s, &job) {
+                tracing::warn!(pool, %e, "array of a stopped repair not closed");
+            }
             job.failed = Some(e.1.clone());
             job.save(&s.journal, pool)?;
         }
@@ -587,7 +634,9 @@ impl Repair<'_> {
             session::fence(&s.journal, self.pool, &set)?;
             let set = if committed {
                 drop(s);
-                self.home(&mut job)?.outdated = self.outdated(&layout, &set)?;
+                let away = self.outdated(&layout, &set)?;
+                let home = self.home(&mut job)?;
+                home.outdated = home.outdated.max(away);
                 set
             } else {
                 drop(s);
@@ -601,7 +650,7 @@ impl Repair<'_> {
             if self.home(&mut job)?.outdated > 0 {
                 // The next activation compares the disks and asks to leave the
                 // outdated one out.
-                self.stop(&set)?;
+                self.stop(&set, &job.target)?;
             } else if missing(&layout, &set.members, &job.source) == 0
                 && !self.verify(&mut job, &layout, &set)?
             {
@@ -678,7 +727,7 @@ impl Repair<'_> {
             home.checked = true;
             home.broken = broken;
             home.found = broken || found.worth_a_look();
-            self.keep_findings(set, found)?;
+            self.keep_findings(job, layout, set, found)?;
             job.save(&self.journal, self.pool)?;
             if job.needs_review() {
                 return Ok(false);
@@ -772,16 +821,29 @@ impl Repair<'_> {
         Ok(most)
     }
 
-    fn stop(&self, set: &ParitySet) -> Result<()> {
+    /// Stops what the repair runs before its commit. Until the new disk has a
+    /// slice, the folder can still be open.
+    fn close(&self, s: &Store, job: &Job) -> Result<()> {
+        let begun = |h: &&Home| job.holds(&h.id) && h.slices.values().any(|s| s.added.is_some());
+        let Some(home) = job.home.as_ref().filter(begun) else {
+            return Ok(());
+        };
+        let layout = s.verified_layout(self.pool)?;
+        let set = layout.parity_sets.iter().find(|p| p.home_id == home.id);
+        set.map_or(Ok(()), |set| self.stop(set, &job.target))
+    }
+
+    fn stop(&self, set: &ParitySet, target: &str) -> Result<()> {
         let dir = mount_path(self.pool, &set.home_id);
         guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None)?;
         for tier in tiers(self.pool, set) {
             if !Path::new(&tier.md).try_exists().map_err(unavailable)? {
                 continue;
             }
-            let own = tier.members.iter();
+            let own = tier.members.iter().map(|m| m.member_guid.as_str());
             let own = own
-                .map(|m| span::tier_dm_name(self.pool, &m.member_guid, &set.home_id, tier.index));
+                .chain([target])
+                .map(|m| span::tier_dm_name(self.pool, m, &set.home_id, tier.index));
             guard::verified_md_stop(&tier.md, Some(tier.uuid), &own.collect())?;
         }
         Ok(())
@@ -1012,8 +1074,9 @@ impl Repair<'_> {
     }
 
     /// Reads everything through the file system checksums. Returns what the
-    /// owner should know, and whether folders can't be read either. After a
-    /// forced start it also names the files that have no checksums.
+    /// owner should know, and whether folders can't be read either. Next to
+    /// damage, or after a forced start, it also names the files that have no
+    /// checksums.
     fn inspect(&self, layout: &Layout, set: &ParitySet, forced: bool) -> Result<(Findings, bool)> {
         let dir = mount_path(self.pool, &set.home_id);
         let unsaved = self.mount(set, &dir)?;
@@ -1022,7 +1085,7 @@ impl Repair<'_> {
             root: format!("{dir}/"),
             layout,
             read: !clean,
-            unchecked: forced,
+            unchecked: true,
             broken: unsaved,
             list: Findings {
                 unsaved,
@@ -1123,6 +1186,8 @@ impl Repair<'_> {
             let home = self.home(job)?;
             (home.found, home.broken) = (true, true);
             self.keep_findings(
+                job,
+                layout,
                 set,
                 Findings {
                     unsaved: true,
@@ -1144,23 +1209,18 @@ impl Repair<'_> {
         let known = all_findings(&self.journal, self.pool)?
             .remove(&set.home_id)
             .unwrap_or_default();
+        let unchecked = if wrong || !found.damaged.is_empty() {
+            found.unchecked.clone()
+        } else {
+            known.unchecked
+        };
         let home = self.home(job)?;
         let news = found.damaged.iter().any(|f| !known.damaged.contains(f));
         if broken || found.worth_a_look() && (news || !home.accepted) {
             home.accepted = false;
             home.broken = broken;
             home.found = true;
-            self.keep_findings(
-                set,
-                Findings {
-                    unchecked: if wrong {
-                        found.unchecked
-                    } else {
-                        known.unchecked
-                    },
-                    ..found
-                },
-            )?;
+            self.keep_findings(job, layout, set, Findings { unchecked, ..found })?;
             job.save(&self.journal, self.pool)?;
             return Ok(false);
         }
@@ -1185,8 +1245,19 @@ impl Repair<'_> {
         Ok(true)
     }
 
-    fn keep_findings(&self, set: &ParitySet, found: Findings) -> Result<()> {
+    fn keep_findings(
+        &self,
+        job: &Job,
+        layout: &Layout,
+        set: &ParitySet,
+        mut found: Findings,
+    ) -> Result<()> {
         let mut all = all_findings(&self.journal, self.pool)?;
+        found.without = gone(layout, set).into_iter().collect();
+        found.without.insert(job.source.clone());
+        if let Some(before) = all.remove(&set.home_id) {
+            found.without.extend(before.without);
+        }
         all.insert(set.home_id.clone(), found);
         self.journal.replace(&findings_path(self.pool), &all)
     }

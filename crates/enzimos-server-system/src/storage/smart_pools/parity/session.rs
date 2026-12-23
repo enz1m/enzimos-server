@@ -405,6 +405,29 @@ pub(in super::super) fn goes_on(j: &Journal, pool: &str, set: &ParitySet) -> boo
     read(j, pool, &set.home_id).is_ok_and(|record| record.goes_on(j, pool, set))
 }
 
+#[cfg(test)]
+pub(in super::super) fn record_loss(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+    intact: bool,
+) -> Result<()> {
+    let record = Session {
+        fs_uuid: set.fs_uuid.clone(),
+        md_uuid: set.md_uuid.clone(),
+        generation: 2,
+        verified: None,
+        open: true,
+        events: vec![],
+        tier_events: BTreeMap::new(),
+        clean: false,
+        paused: None,
+        without: BTreeSet::new(),
+        intact,
+    };
+    j.replace(&path(pool, &set.home_id), &record)
+}
+
 impl State {
     /// Carry the proof of this set over the loss of a member.
     fn go_on(

@@ -264,8 +264,8 @@ export function smartNeedsAttention(pool: SmartPool): boolean {
   const inv = pool.inventory;
   return (
     !isSmartWritable(pool) ||
-    Boolean(pool.checkFindings?.problem) ||
-    Boolean(pool.findings && (pool.findings.unsaved || pool.findings.damaged + pool.findings.unlisted)) ||
+    Boolean(pool.checkFindings?.problem || pool.checkFindings?.mayBeDamaged || pool.checkFindings?.unchecked?.length) ||
+    Boolean(pool.findings && (pool.findings.unsaved || pool.findings.damaged + pool.findings.unchecked + pool.findings.unlisted)) ||
     Boolean(inv?.quarantinedReason) ||
     Boolean(inv?.parityQuarantinedReason) ||
     Boolean(inv?.fastMirrorStatus?.some((fm) => fm.degraded || !fm.mounted || fm.rebuilding)) ||

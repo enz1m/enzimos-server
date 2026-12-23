@@ -76,6 +76,10 @@ fn deletes_the_folder(plan: &serde_json::Value) -> bool {
     plan["action"] == "delete"
 }
 
+fn may_erase_good_copies(plan: &serde_json::Value) -> bool {
+    plan["reservation"]["mayHoldCopies"] == true
+}
+
 /// The operations the web UI may plan. What permanently deletes a pool, a
 /// disk's contents or a folder needs the password.
 pub const OPERATIONS: &[(&str, Confirm)] = &[
@@ -107,7 +111,7 @@ pub const OPERATIONS: &[(&str, Confirm)] = &[
     ("smart-parity-set-maintenance", Session),
     ("smart-pool-calibrate-disks", Session),
     ("smart-folder-device-change", Session),
-    ("smart-pool-disk-add", Session),
+    ("smart-pool-disk-add", PasswordIf(may_erase_good_copies)),
     ("smart-fast-discard", Password),
     ("smart-pool-audit", Session),
     ("smart-pool-reassign-owners", Session),

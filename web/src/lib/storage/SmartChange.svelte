@@ -940,6 +940,7 @@
       {#if kind === "discard-fast"}<p class="danger">
           All Fast folders and snapshots listed below will be permanently lost. This cannot be undone.
         </p>{/if}
+      {#if summary.mayHoldCopies}<p class="danger">{t("smart-keep-disk-erase")}</p>{/if}
       {#if kind === "add"}<p>
           {addChoice === "attach" && attachableFolder
             ? t("smart-add-grow", { folder: attachableFolder.folder.name })

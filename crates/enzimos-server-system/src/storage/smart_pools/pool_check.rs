@@ -288,7 +288,8 @@ struct Settled {
     failed: BTreeMap<String, u64>,
     /// The latest errors of each member, oldest first.
     history: BTreeMap<String, Vec<Errors>>,
-    /// Files without checksums that were there when a write failed.
+    /// Files without checksums that were there when a write failed, or when
+    /// their home was not proven.
     unchecked: Vec<String>,
 }
 
@@ -309,7 +310,7 @@ pub(super) fn keep_errors(
     seen: BTreeMap<String, (u64, u64)>,
     unchecked: &[String],
 ) -> Result<()> {
-    if seen.is_empty() {
+    if seen.is_empty() && unchecked.is_empty() {
         return Ok(());
     }
     let mut found = Findings::read(j, pool)?;
@@ -340,6 +341,16 @@ pub(super) fn keep_errors(
     }
     settled.save(j, pool)?;
     found.save(j, pool)
+}
+
+/// Called when the owner has looked at the files that no check can judge.
+pub(super) fn forget_unchecked(j: &Journal, pool: &str) -> Result<()> {
+    let mut settled = Settled::read(j, pool)?;
+    if settled.unchecked.is_empty() {
+        return Ok(());
+    }
+    settled.unchecked.clear();
+    settled.save(j, pool)
 }
 
 impl Settled {
@@ -396,10 +407,7 @@ fn summary(problems: &BTreeMap<String, String>) -> Option<String> {
     }
     Some(problems.get("").cloned().unwrap_or_else(|| {
         let all: Vec<&str> = problems.values().map(String::as_str).collect();
-        format!(
-            "The check did not pass for all files. {}. Everything else was checked and is fine",
-            all.join("; ")
-        )
+        format!("The check did not pass for all files. {}", all.join("; "))
     }))
 }
 
@@ -423,7 +431,7 @@ pub(super) fn findings(j: &Journal, pool: &str, layout: &Layout) -> Result<Optio
         .problems
         .retain(|area, _| area.is_empty() || known.contains(area));
     let settled = Settled::read(j, pool)?;
-    if found == Findings::default() && settled.failed.is_empty() {
+    if found == Findings::default() && settled.failed.is_empty() && settled.unchecked.is_empty() {
         return Ok(None);
     }
     let disks = |of: &BTreeMap<String, u64>| -> Vec<Value> {
@@ -441,14 +449,26 @@ pub(super) fn findings(j: &Journal, pool: &str, layout: &Layout) -> Result<Optio
             })
             .collect()
     };
-    let folders = layout
-        .folders
-        .iter()
-        .filter(|f| f.retained_until.is_none() && settled.failed.contains_key(&f.area));
+    let folders = layout.folders.iter().filter(|f| {
+        f.retained_until.is_none()
+            && settled.failed.contains_key(&f.area)
+            && !found.problems.contains_key(&f.area)
+    });
     let folders: Vec<&String> = folders.map(|f| &f.name).collect();
-    let areas: Vec<&String> = found.problems.keys().filter(|a| !a.is_empty()).collect();
+    let areas = found.problems.keys().filter(|a| !a.is_empty());
+    let areas: Vec<String> = areas.cloned().collect();
+    // The check can't pass before the lost disk is replaced.
+    let mut may_be_damaged = false;
+    for set in &layout.parity_sets {
+        if layout.home_stored_on(&set.fs_uuid, |m| layout.lost(m))
+            && super::parity::rebuild::may_be_damaged(j, pool, set)?
+        {
+            may_be_damaged |= found.problems.remove(&set.fs_uuid).is_some();
+        }
+    }
     Ok(Some(json!({
         "problem": summary(&found.problems),
+        "mayBeDamaged": may_be_damaged,
         "areas": areas,
         "repaired": disks(&found.repaired),
         "failed": disks(&settled.failed),
@@ -488,8 +508,8 @@ pub(super) fn check_pool(
     found.save(&journal, pool)?;
     let mut now = Settled::read(&journal, pool)?;
     if result.is_ok() && by_owner && now == settled {
+        // Reading says nothing about the files without checksums.
         now.failed.clear();
-        now.unchecked.clear();
         now.save(&journal, pool)?;
     }
     if result.is_err() {
@@ -623,8 +643,8 @@ fn check_damaged(mount: &IntentMount, pool: &str, area: &str, by_owner: bool) ->
     let mut read = false;
     if let Some(set) = set {
         // The full check that follows keeps it read-only until it is done.
-        super::damage::accept(&s.journal, pool, area, counts)?;
         super::parity::session::fence_for_check(&s.journal, pool, set)?;
+        s = accept_parity(mount, s, pool, &layout, set, counts)?;
     } else {
         drop(s);
         read_and_repair(mount, pool, &layout, area, by_owner)?;
@@ -634,6 +654,46 @@ fn check_damaged(mount: &IntentMount, pool: &str, area: &str, by_owner: bool) ->
     unmount(&s, pool, area)?;
     reopen_checked(&mut s, pool, area)?;
     Ok(read)
+}
+
+/// Accepts the errors of a parity home before its check. That check makes the
+/// parity fit what is on the disks, so it can't tell whether a file without
+/// checksums is right. Those are kept for the owner. Listing them can take
+/// long, so other pool work goes on meanwhile.
+fn accept_parity(
+    mount: &IntentMount,
+    s: Store,
+    pool: &str,
+    layout: &Layout,
+    set: &super::records::ParitySet,
+    counts: super::writers::recent::ErrorCounts,
+) -> Result<Store> {
+    drop(s);
+    let area = set.fs_uuid.as_str();
+    let root = super::writers::home_mount_path(pool, layout, area)?;
+    let home = super::damage::Home {
+        pool,
+        area,
+        layout,
+        root: &root,
+    };
+    let journal = Journal::pin(mount.clone(), false)?;
+    let stopped = || super::damage::file_system_errors(&journal, pool).map(|e| e.contains(area));
+    let before = stopped()?;
+    let names = home.before_check(&journal, &counts)?;
+    let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+    let now = s.verified_layout(pool)?;
+    s.check_home_loss(pool, &now, area)?;
+    require(
+        now.parity_sets.contains(set)
+            && stopped()? == before
+            && super::linux::mounted(&root, area, 5)?
+            && super::writers::recent::errors_of(&root)? == counts,
+        "this storage changed as the check started. Check again",
+    )?;
+    keep_errors(&s.journal, pool, BTreeMap::new(), &names)?;
+    super::damage::accept(&s.journal, pool, area, counts)?;
+    Ok(s)
 }
 
 /// An SSD or disk that comes back unchanged is used again as it is, so nothing
@@ -704,12 +764,8 @@ fn check_reads(
             !super::damage::file_system_errors(journal, pool)?.contains(area),
             "a file system error came up as the check started. Check again",
         )?;
-        super::damage::accept(
-            journal,
-            pool,
-            area,
-            super::writers::recent::errors_of(&root)?,
-        )?;
+        let counts = super::writers::recent::errors_of(&root)?;
+        s = accept_parity(mount, s, pool, &layout, set, counts)?;
         let args = ["-rn", "-o", "SOURCE", "--mountpoint", &root];
         let dev = super::linux::command("findmnt", &args)?.trim().to_owned();
         if super::activation::unreplayed(std::slice::from_ref(&dev)) {
@@ -718,7 +774,7 @@ fn check_reads(
             super::parity::session::allow_writes(pool, set)?;
             finish_saves(&mut s, pool, &layout, area, &dev)?;
         }
-        super::damage::clear(journal, pool, area)?;
+        super::damage::clear_reports(&s.journal, pool, area)?;
         return Ok(false);
     }
     if let Some(mirror) = layout.fast_mirrors.iter().find(|m| m.fs_uuid == area) {
@@ -851,6 +907,7 @@ fn note(problems: &mut BTreeMap<String, String>, layout: &Layout, area: &str, ch
     };
     // What a program printed helps nobody on the page.
     let raw = match e.0 {
+        _ if e.1.starts_with("running md array") => true,
         "smart-provider-failed" | "smart-mount-withdrawal-failed" => true,
         "storage-state-unavailable" => !e.1.starts_with("not checked"),
         _ => false,
@@ -1158,6 +1215,13 @@ pub(super) fn check_parity_set(
         )));
     }
     let finalize_res: Result<()> = (|| {
+        let home = super::damage::Home {
+            pool: id,
+            area: &set.fs_uuid,
+            layout: &layout,
+            root: &super::parity::mount_path(id, home_id),
+        };
+        let unchecked = home.if_unproven(&journal)?;
         let st = Store::open_wait(mount.clone(), STORE_WAIT)?;
         // Re-check parity admission under Store BEFORE remounting rw!
         st.check_parity_admitted(id, home_id)?;
@@ -1181,6 +1245,11 @@ pub(super) fn check_parity_set(
             "parity set definition changed during scrub; refusing rw return",
         )?;
         st.check_home_loss(id, &cur_layout, &set.fs_uuid)?;
+        require(
+            super::linux::mounted(home.root, home.area, 5)?,
+            "this storage went offline during the check",
+        )?;
+        super::damage::keep_unchecked(&st.journal, id, home.area, unchecked)?;
         super::parity::session::finish(&st.journal, id, &set, generation, cache, || {
             super::parity::restore(id, &set)?;
             Ok(())
