@@ -55,6 +55,7 @@
     bind:open
     title={t("ops-shell") + " · " + (selected?.service ?? "")}
     wide
+    icon={terminal || error ? undefined : "monitor"}
     dismissible={!busy}
   >
     {#if error}<p role="alert">{error}</p>
@@ -65,7 +66,7 @@
     {:else if busy}<p>{t("loading")}</p>{/if}
     {#snippet actions()}
       <Button disabled={busy} onclick={() => (open = false)}>{t("close")}</Button>
-      {#if challenge}<Button disabled={busy || !code} onclick={() => selected && show(selected)}>{t("ops-shell")}</Button>{/if}
+      {#if challenge}<Button variant="primary" disabled={busy || !code} onclick={() => selected && show(selected)}>{t("ops-shell")}</Button>{/if}
     {/snippet}
   </Dialog>
 {/if}

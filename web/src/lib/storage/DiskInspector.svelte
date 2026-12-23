@@ -4,8 +4,8 @@
   import { describe, describeOperationError } from "../errors";
   import { bytes, relativeTime } from "../format";
   import { t } from "../i18n";
-  import { Badge, Button, Icon, Meter, Row, Select, showToast } from "../ui";
-  import ChangeDialog from "./ChangeDialog.svelte";
+  import { Badge, Button, Icon, Meter, Row, showToast } from "../ui";
+  import DiskChanges from "./DiskChanges.svelte";
   import { diskTemperature, formatDiskSlot, formatPowerOnHours } from "./pools";
   import { roleLabel, roleNote, transportName } from "./roles";
 
@@ -67,9 +67,7 @@
   let eraseOpen = $state(false);
   let burnOpen = $state(false);
   let stopOpen = $state(false);
-  let mode = $state("write");
 
-  const hours = (seconds: number) => Math.max(1, Math.round(seconds / 3600));
   const counters = ["reallocated", "pending", "uncorrectable", "crcErrors", "mediaErrors"] as const;
   const testName = (kind: string) => (/short/i.test(kind) ? t("disk-test-quick") : /extended|long/i.test(kind) ? t("disk-test-full") : kind);
   const temperature = $derived(diskTemperature(disk.disk, smart?.temperature));
@@ -246,44 +244,7 @@
   </div>
 </div>
 
-<ChangeDialog
-  bind:open={burnOpen}
-  title={t("burn-in-title", { model: disk.disk.model || disk.disk.name })}
-  confirm={mode === "write" ? t("burn-in-confirm-write") : t("burn-in-confirm-read")}
-  destructive={mode === "write"}
-  done={t("burn-in-started-toast")}
-  request={() => ({ operation: "disk-burn-in", params: { disk: disk.disk.id, mode } })}
-  ondone={onchanged}
->
-  {#snippet form()}
-    <div class="form">
-      <p class="muted">{t("burn-in-explain")}</p>
-      <div class="line"><span>{t("burn-in-mode")}</span><Select label={t("burn-in-mode")} bind:value={mode} options={[{ value: "write", label: t("burn-in-mode-write") }, { value: "read", label: t("burn-in-mode-read") }]} /></div>
-      <p class="muted">{t(`burn-in-mode-${mode}-hint`, { hours: hours(Number(disk.disk.sizeBytes) / (150 * 1024 * 1024) * (mode === "write" ? 8 : 1)) })}</p>
-    </div>
-  {/snippet}
-</ChangeDialog>
-
-<ChangeDialog
-  bind:open={eraseOpen}
-  title={t("disk-erase-title", { disk: disk.disk.model || disk.disk.name })}
-  confirm={t("disk-erase-confirm")}
-  destructive
-  done={t("disk-erase-done", { disk: disk.disk.model || disk.disk.name })}
-  request={() => ({ operation: "disk-erase", params: { disk: disk.disk.id } })}
-  ondone={onchanged}
-/>
-
-<ChangeDialog
-  icon="hard-drive"
-  bind:open={stopOpen}
-  title={t("burn-in-stop-title")}
-  confirm={t("burn-in-stop")}
-  destructive
-  done={t("burn-in-stopped-toast")}
-  request={() => ({ operation: "disk-burn-in-stop", params: { disk: disk.disk.id } })}
-  ondone={onchanged}
-/>
+<DiskChanges {disk} bind:burnOpen bind:stopOpen bind:eraseOpen {onchanged} />
 
 <style>
   .disk-inspector { display: flex; flex-direction: column; gap: var(--enz-space-7); min-width: 0; }
@@ -342,8 +303,6 @@
   .num { text-align: end; font-variant-numeric: tabular-nums; }
   tr.bad td { color: var(--enz-tone-error-fg); font-weight: var(--enz-weight-semibold); }
   .attr-details summary { cursor: pointer; color: var(--enz-text-muted); font-size: var(--enz-text-label); font-weight: var(--enz-weight-medium); margin-bottom: var(--enz-space-3); }
-  .form { display: flex; flex-direction: column; gap: var(--enz-space-5); color: var(--enz-text); }
-  .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
 
   @media (max-width: 640px) {
     .facts-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

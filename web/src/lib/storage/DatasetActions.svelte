@@ -24,6 +24,7 @@
   const destructive = $derived(["delete", "snapshot-delete", "rollback"].includes(action));
   // Deleting the folder asks for the password instead.
   const typesName = $derived(destructive && action !== "delete");
+  const icons: Record<string, string> = { clone: "copy", rollback: "rotate-ccw", properties: "sliders-horizontal", delete: "trash-2", "snapshot-delete": "trash-2" };
   function start(next: string) {
     action = next;
     typed = quota = compression = recordsize = "";
@@ -67,6 +68,7 @@
   <ChangeDialog
     bind:open
     guard={object}
+    icon={icons[action]}
     title={t("ops-" + action) + " · " + object}
     confirm={t("ops-" + action)}
     done={t("ops-done")}

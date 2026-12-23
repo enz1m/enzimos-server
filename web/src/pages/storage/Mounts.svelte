@@ -101,7 +101,10 @@
   {#if !opened && error}<p role="alert">{error}</p>{/if}
 </Section>
 
-<Dialog bind:open={opened} title={t("mount-add")} dismissible={!busy} wide>
+<Dialog bind:open={opened} title={t("mount-add")} dismissible={!busy} icon={kind === "local" ? "hard-drive" : "network"} facts={[
+  { label: t("mount-kind"), value: sources.find((s) => s.value === kind)?.label ?? "" },
+  { label: t("ops-access"), value: t(write ? "mount-write" : "share-read-only") },
+]}>
   <div class="fields">
     <SelectField label={t("mount-kind")} bind:value={kind} options={sources} />
     <TextField label={t("mount-name")} bind:value={name} />

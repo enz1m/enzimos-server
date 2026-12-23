@@ -36,6 +36,7 @@
     importName = candidate.importName;
     importOpen = true;
   }
+  const importFacts = $derived(chosen ? [{ label: t("pool-name"), value: chosen.name }, { label: t("disks-title"), value: String(chosen.disks.length) }] : []);
   const disk = (id: string) => storage.disks.find((d) => d.disk.id === id);
 
   // Encrypted Unraid disks are unlocked first: read-only for an import,
@@ -201,6 +202,8 @@
 
 <ChangeDialog
   bind:open={importOpen}
+  icon="eye"
+  facts={[...importFacts, { label: t("ops-access"), value: t("import-read-only") }]}
   title={t("import-show-title", { name: chosen?.name ?? "" })}
   reviewTitle={t("import-show-title", { name: chosen?.name ?? "" })}
   confirm={t("import-show")}
@@ -232,6 +235,8 @@
 
 <ChangeDialog
   bind:open={adoptOpen}
+  icon="hard-drive"
+  facts={[...importFacts, { label: t("ops-access"), value: t("access-write") }]}
   title={t("import-adopt-title", { name: chosen?.name ?? "" })}
   reviewTitle={t("import-adopt-review", { name: adoptName })}
   confirm={t("import-adopt-confirm")}
