@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { t } from "../lib/i18n";
+  import { dateLocale, t } from "../lib/i18n";
   import {onMount} from "svelte";
   import {api} from "../lib/api/client";
   import type {Peer} from "../lib/api/generated/Peer";
@@ -39,7 +39,7 @@
   let message=$state("");
   let agreed=$state(false);
   const title=(key:string)=>peers.find(p=>p.id===key)?.name??t("ui-replication-unlinked-server");
-  const date=(n:number)=>new Date(n*1000).toLocaleString();
+  const date=(n:number)=>new Date(n*1000).toLocaleString(dateLocale());
   async function refresh(){data=await send<Inventory>({action:"list"});}
   onMount(()=>{
     void refresh().catch(()=>error=t("ui-replication-replication-status-is-unavailable"));

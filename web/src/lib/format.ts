@@ -1,4 +1,4 @@
-import { t } from "./i18n";
+import { dateLocale, t } from "./i18n";
 
 const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
 const BINARY_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
@@ -39,7 +39,7 @@ export function duration(seconds: number): string {
 
 export function relativeTime(unixSeconds: number, now = Date.now() / 1000): string {
   const age = Math.max(0, now - unixSeconds);
-  const format = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+  const format = new Intl.RelativeTimeFormat(dateLocale(), { numeric: "auto" });
   if (age < 60) return format.format(0, "minute");
   if (age < 3600) return format.format(-Math.floor(age / 60), "minute");
   if (age < 86400) return format.format(-Math.floor(age / 3600), "hour");
@@ -49,7 +49,7 @@ export function relativeTime(unixSeconds: number, now = Date.now() / 1000): stri
 /** A `YYYY-MM-DD` date as the reader writes dates: 16 Dec 2026. */
 export function day(iso: string): string {
   const date = new Date(`${iso}T12:00:00Z`);
-  return Number.isNaN(date.getTime()) ? iso : new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(date);
+  return Number.isNaN(date.getTime()) ? iso : new Intl.DateTimeFormat(dateLocale(), { dateStyle: "medium" }).format(date);
 }
 
 /** How long a server has been running: 4 days, 7 hours. */

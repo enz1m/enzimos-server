@@ -2,7 +2,7 @@
   // What people and agents did here lately, by day and newest first.
   import { onMount } from "svelte";
   import { describe } from "../errors";
-  import { t } from "../i18n";
+  import { dateLocale, t } from "../i18n";
   import { activityIcon, activityTitle, loadActivity, type ActivityEntry } from "../overview/activity";
   import { Button, Row, Section } from "../ui";
 
@@ -21,11 +21,11 @@
   onMount(refresh);
 
   const format = (options: Intl.DateTimeFormatOptions) => {
-    const shape = new Intl.DateTimeFormat(undefined, options);
+    const shape = new Intl.DateTimeFormat(dateLocale(), options);
     return (at: number) => shape.format(at * 1000);
   };
-  const day = format({ dateStyle: "full" });
-  const time = format({ timeStyle: "short" });
+  const day = $derived(format({ dateStyle: "full" }));
+  const time = $derived(format({ timeStyle: "short" }));
   const days = $derived.by(() => {
     const groups = new Map<string, ActivityEntry[]>();
     for (const entry of entries ?? []) {

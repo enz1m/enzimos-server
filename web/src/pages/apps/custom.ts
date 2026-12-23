@@ -1,7 +1,7 @@
 import { api } from "../../lib/api/client";
 import { customReasonText, type CustomReason } from "../../lib/errors";
 import { bytes } from "../../lib/format";
-import { t } from "../../lib/i18n";
+import { dateLocale, t } from "../../lib/i18n";
 import { readOnlySystem, type Stack } from "./import";
 
 export type Image = { registry: string; repository: string; reference: string; config: string; manifest: string; index: string; entrypoint: string[]; command: string[]; health: boolean };
@@ -24,8 +24,8 @@ export const send = <T,>(action: string, body = {}) => api.automation<T>({ actio
 export const keptName = (kept: Kept) => kept.name || t("custom-kept-unknown");
 export const keptDetails = (kept: Kept) =>
   [
-    kept.removed && t("custom-kept-removed", { date: new Date(kept.removed * 1000).toLocaleDateString(undefined, { dateStyle: "medium" }) }),
-    !kept.removed && kept.changed && t("custom-kept-changed", { date: new Date(kept.changed * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) }),
+    kept.removed && t("custom-kept-removed", { date: new Date(kept.removed * 1000).toLocaleDateString(dateLocale(), { dateStyle: "medium" }) }),
+    !kept.removed && kept.changed && t("custom-kept-changed", { date: new Date(kept.changed * 1000).toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short" }) }),
     kept.bytes && bytes(kept.bytes),
   ].filter(Boolean).join(" · ");
 

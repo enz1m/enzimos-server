@@ -1,7 +1,7 @@
 <script lang="ts">
   // Start with the server, description, template and removal.
   import type { VmDetails } from "../api/generated/VmDetails";
-  import { t } from "../i18n";
+  import { dateLocale, t } from "../i18n";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
   import { Button, Row, Section, Switch, TextField } from "../ui";
   import "./vms.css";
@@ -43,7 +43,7 @@
 </Section>
 
 <Section title={t("vm-settings-about")}>
-  <Row icon="info" title={config.description || t("vm-settings-no-description")} subtitle={t("vm-settings-created", { when: new Date(config.createdAt * 1000).toLocaleDateString(undefined, { dateStyle: "medium" }) })} detail={`UUID ${config.uuid}`}>
+  <Row icon="info" title={config.description || t("vm-settings-no-description")} subtitle={t("vm-settings-created", { when: new Date(config.createdAt * 1000).toLocaleDateString(dateLocale(), { dateStyle: "medium" }) })} detail={`UUID ${config.uuid}`}>
     {#snippet trailing()}<Button onclick={() => { description = config.description; describeOpen = true; }}>{t("vm-change")}</Button>{/snippet}
   </Row>
   <Row icon="layers" title={config.template ? t("vm-settings-is-template") : t("vm-settings-make-template")} subtitle={stopped ? t(config.template ? "vm-settings-is-template-hint" : "vm-settings-make-template-hint") : t("vm-settings-stop-first")}>

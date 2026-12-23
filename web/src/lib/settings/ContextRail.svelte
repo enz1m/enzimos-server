@@ -7,7 +7,7 @@
   import type { VmHost } from "../api/generated/VmHost";
   import { describeOperationError } from "../errors";
   import { binaryBytes, bytes, relativeTime } from "../format";
-  import { t } from "../i18n";
+  import { dateLocale, t } from "../i18n";
   import { Badge, Button, Icon, TextField } from "../ui";
   import {
     canConfirmFactoryReset,
@@ -113,7 +113,7 @@
   const scheduledInstallLabel = $derived.by(() => {
     const at = updates?.installAt;
     if (!at) return "";
-    return new Date(at * 1000).toLocaleString(undefined, {
+    return new Date(at * 1000).toLocaleString(dateLocale(), {
       weekday: "short",
       hour: "2-digit",
       minute: "2-digit",

@@ -6,7 +6,7 @@
   import type { AgentOverview } from "../api/generated/AgentOverview";
   import { describe } from "../errors";
   import { relativeTime } from "../format";
-  import { t } from "../i18n";
+  import { dateLocale, t } from "../i18n";
   import { Button, Dialog, IconButton, Question, Row, Section, Switch, TextField, showToast } from "../ui";
   import AgentAccessFields from "./AgentAccessFields.svelte";
   import { allowed } from "./agents";
@@ -24,7 +24,7 @@
   let days = $state("");
   let removing = $state(false);
 
-  const date = (seconds: number) => new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(seconds * 1000);
+  const date = (seconds: number) => new Intl.DateTimeFormat(dateLocale(), { dateStyle: "medium" }).format(seconds * 1000);
   const ORDER = ["none", "look", "everyday", "manage"];
   const wider = $derived(
     !!shown &&

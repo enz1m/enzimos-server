@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { t } from "../lib/i18n";
+  import { dateLocale, t } from "../lib/i18n";
   import { onMount } from "svelte";
   import { api } from "../lib/api/client";
   import { validateCron } from "../lib/automation/cron";
@@ -238,7 +238,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
     <div class="stack">
       {#each runs as run}
         <details open={run === runs[0]}>
-          <summary>{new Date(run.started*1000).toLocaleString()} · {run.mode === "root" ? t("ui-automation-full-access-root") : t("ui-automation-sandbox")} · {run.dry_run ? t("ui-automation-preview-only-no-files-copied")+" " : ""}{run.actor} · {triggerLabel(run.trigger)} · {statusLabel(run.status)}</summary>
+          <summary>{new Date(run.started*1000).toLocaleString(dateLocale())} · {run.mode === "root" ? t("ui-automation-full-access-root") : t("ui-automation-sandbox")} · {run.dry_run ? t("ui-automation-preview-only-no-files-copied")+" " : ""}{run.actor} · {triggerLabel(run.trigger)} · {statusLabel(run.status)}</summary>
           {#if run.mode === "sandbox"}<small>{t("ui-automation-report-age-at-refresh")} {Math.max(0, Math.floor(Date.now()/1000)-run.started)} s</small>{/if}
           {#if run.status === "running"}<Button onclick={() => act("stop",run.id)}>{t("ui-automation-stop")}</Button>{/if}
           <pre>{run.output}{run.truncated ? "\nOutput truncated." : ""}</pre>

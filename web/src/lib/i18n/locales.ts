@@ -8,3 +8,16 @@ export function localeChain(preferred: readonly string[]): string[] {
   }
   return [...tags.add("en-us").add("en")];
 }
+
+/** How to write dates in the chosen language: as the reader's browser does when it speaks that language too. */
+export function formattingLocale(chosen: string, browser: readonly string[]): string {
+  const spoken = (tag: string) => {
+    try {
+      const { language, script } = new Intl.Locale(tag).maximize();
+      return `${language}-${script}`;
+    } catch {
+      return ""; // Some browsers list tags such as `en-US@posix`.
+    }
+  };
+  return browser.find((tag) => spoken(tag) === spoken(chosen)) ?? chosen;
+}

@@ -6,7 +6,7 @@
   import type { StorageDisk } from "../../lib/api/generated/StorageDisk";
   import { Badge, Button, Dialog, Meter, Row, Icon, Sparkline } from "../../lib/ui";
   import { bytes } from "../../lib/format";
-  import { t } from "../../lib/i18n";
+  import { dateLocale, t } from "../../lib/i18n";
   import SmartFolder from "./SmartFolder.svelte";
   import LayoutBuilder from "../../lib/storage/LayoutBuilder.svelte";
   import ParityMaintenanceDialog from "../../lib/storage/ParityMaintenanceDialog.svelte";
@@ -1363,8 +1363,8 @@
       </div>
       <p class="muted">
         {t("ui-smart-pool-checks")} {pool.schedule?.days ? `${t("ui-smart-pool-every")} ${pool.schedule.days} ${t("ui-smart-pool-days")}` : t("ui-smart-pool-off")}
-        {#if pool.schedule?.lastCompleted} · {t("ui-smart-pool-last-completed")} {new Date(pool.schedule.lastCompleted * 1000).toLocaleString()}{/if}
-        {#if pool.schedule?.next} · {t("ui-smart-pool-next-due")} {new Date(pool.schedule.next * 1000).toLocaleString()}{/if}
+        {#if pool.schedule?.lastCompleted} · {t("ui-smart-pool-last-completed")} {new Date(pool.schedule.lastCompleted * 1000).toLocaleString(dateLocale())}{/if}
+        {#if pool.schedule?.next} · {t("ui-smart-pool-next-due")} {new Date(pool.schedule.next * 1000).toLocaleString(dateLocale())}{/if}
       </p>
       <div class="rows-flush">
         {#if action !== "inspect"}
@@ -1658,11 +1658,11 @@
       {/each}
       <p>
         {t("ui-smart-pool-checks")} {pool.schedule?.days ? t("ui-smart-pool-every")+" " + pool.schedule.days + " "+t("ui-smart-pool-days") : t("ui-smart-pool-off")}
-        {#if pool.schedule?.lastCompleted}· {t("ui-smart-pool-last-completed")} {new Date(pool.schedule.lastCompleted * 1000).toLocaleString()}{/if}
+        {#if pool.schedule?.lastCompleted}· {t("ui-smart-pool-last-completed")} {new Date(pool.schedule.lastCompleted * 1000).toLocaleString(dateLocale())}{/if}
         {#if pool.schedule?.failedAt}
-          {t("ui-smart-pool-failed")} {new Date(pool.schedule.failedAt * 1000).toLocaleString()}{/if}
+          {t("ui-smart-pool-failed")} {new Date(pool.schedule.failedAt * 1000).toLocaleString(dateLocale())}{/if}
         {#if pool.schedule?.next}
-          {t("ui-smart-pool-next-due")} {new Date(pool.schedule.next * 1000).toLocaleString()}{/if}
+          {t("ui-smart-pool-next-due")} {new Date(pool.schedule.next * 1000).toLocaleString(dateLocale())}{/if}
       </p>
     {:else if panel === "space" && level}
       <strong>{t("smart-" + level.preset)}</strong>
@@ -1705,7 +1705,7 @@
         <p>{holdMessage(folder.editingHold)}</p>
       {/if}
       {#if newer}
-        <p>{t(newer.certain ? "smart-newer-kept" : "smart-newer-kept-maybe", { date: new Date(newer.opened * 1000).toLocaleDateString(), disks: diskNames(newer.disks) })}</p>
+        <p>{t(newer.certain ? "smart-newer-kept" : "smart-newer-kept-maybe", { date: new Date(newer.opened * 1000).toLocaleDateString(dateLocale()), disks: diskNames(newer.disks) })}</p>
       {/if}
       {#if can}
         {#if !folder.retainedUntil}

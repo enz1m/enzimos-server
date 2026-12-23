@@ -9,7 +9,7 @@
   import { dropped, picked, transfer } from "../lib/files/transfers";
   import { describe } from "../lib/errors";
   import { bytes, relativeTime } from "../lib/format";
-  import { t } from "../lib/i18n";
+  import { dateLocale, t } from "../lib/i18n";
   import { Button, Dialog, Icon, PageHeader, Row, Section, SearchField, Select, TextField, showToast } from "../lib/ui";
 
   type FilesApi = typeof liveFiles;
@@ -296,7 +296,7 @@
     load();
   }
   let timeZone = $state("");
-  const when = (at: number) => new Date(at * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short", ...(timeZone ? { timeZone } : {}) });
+  const when = (at: number) => new Date(at * 1000).toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short", ...(timeZone ? { timeZone } : {}) });
 
   function comparison(entry: FileEntry) {
     const live = entry.current;

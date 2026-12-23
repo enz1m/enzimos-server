@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Row, Badge } from "../../lib/ui";
-  import { t } from "../../lib/i18n";
+  import { dateLocale, t } from "../../lib/i18n";
   import { folderLayout, holdMessage, parityOutlook, type Pool, type Folder } from "../../lib/storage/smart";
   let { pool, folder, select }: { pool: Pool; folder: Folder; select: () => void } = $props();
   const layout = $derived(folderLayout(pool.inventory, folder.area));
@@ -29,7 +29,7 @@
   subtitle={folder.retainedUntil
     ? (folder.retainedFrom ? t("ui-smart-folder-old-copy") : t("ui-smart-folder-deleted")) +
       " "+t("ui-smart-folder-kept-until")+" " +
-      new Date(folder.retainedUntil * 1000).toLocaleDateString()
+      new Date(folder.retainedUntil * 1000).toLocaleDateString(dateLocale())
     : [t(layout.label), ...(folder.share && folder.share !== folder.name ? [t("smart-share-as", { name: folder.share })] : []), sharing, folder.snapshots + " " + t(folder.snapshots === 1 ? "ui-smart-folder-snapshot-one" : "ui-smart-folder-snapshots")].join(" · ")}
   detail={failureSummary ?? (checked == null ? t("ui-smart-pool-file-coverage-not-checked") : checked + " "+t("ui-smart-pool-files-outside-protection-checks"))}
 >

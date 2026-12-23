@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { t } from "../i18n";
+  import { dateLocale, t } from "../i18n";
   import { onMount } from "svelte";
   import { api, type DashboardCertificate } from "../api/client";
   import CertificateDialog, { certificateMethods } from "../network/CertificateDialog.svelte";
@@ -32,7 +32,7 @@
 {#if status}
   <Section title={t("ui-certificate-dashboard-certificate")} description={t("ui-certificate-use-a-domain-you-own-for")}>
     <Row icon="shield" title={status.active ?? t("ui-certificate-private-certificate")}
-      subtitle={status.active && status.expires ? t("ui-certificate-let-s-encrypt-renews-automatically-expires")+" " + new Date(status.expires * 1000).toLocaleDateString() : t("ui-certificate-trust-the-server-s-private-ca")}>
+      subtitle={status.active && status.expires ? t("ui-certificate-let-s-encrypt-renews-automatically-expires")+" " + new Date(status.expires * 1000).toLocaleDateString(dateLocale()) : t("ui-certificate-trust-the-server-s-private-ca")}>
       {#snippet trailing()}
         {#if status!.active}<Badge tone="success">{t("ui-certificate-trusted")}</Badge>{/if}
         <Button disabled={status!.busy} onclick={() => configure(false)}>{status!.domain ? t("ui-certificate-change") : t("ui-certificate-set-up")}</Button>
@@ -40,7 +40,7 @@
     </Row>
     {#if status.domain}
       <Row icon="globe" title={pending ? t("ui-certificate-verifying")+" " + status.domain : status.failed ? t("ui-certificate-could-not-verify")+" " + status.domain : t("ui-certificate-domain-verification")}
-        subtitle={status.failed ? t("ui-certificate-check-dns-or-port-80-next")+" " + new Date(status.nextRetry * 1000).toLocaleString() : certificateMethods(status.http).find(m => m.value === status?.method)?.label}>
+        subtitle={status.failed ? t("ui-certificate-check-dns-or-port-80-next")+" " + new Date(status.nextRetry * 1000).toLocaleString(dateLocale()) : certificateMethods(status.http).find(m => m.value === status?.method)?.label}>
         {#snippet trailing()}<Button disabled={status!.busy} onclick={() => configure(true)}>{t("ui-certificate-use-private-ca")}</Button>{/snippet}
       </Row>
       {#if status.wildcard}
@@ -48,7 +48,7 @@
       {/if}
       {#if status.ddns}
         <Row icon="network" title={t("ui-certificate-dynamic-dns")} subtitle={status.dns.failed ? t("ui-certificate-update-failed-retrying-automatically") : status.dns.address ?? t("ui-certificate-checking-external-ipv4-address")}
-          detail={status.dns.checked ? t("ui-certificate-last-checked")+" " + new Date(status.dns.checked * 1000).toLocaleString() : undefined} />
+          detail={status.dns.checked ? t("ui-certificate-last-checked")+" " + new Date(status.dns.checked * 1000).toLocaleString(dateLocale()) : undefined} />
       {/if}
     {/if}
   </Section>

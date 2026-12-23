@@ -15,7 +15,7 @@
   import AppTile from "../lib/apps/AppTile.svelte";
   import { diskReadings } from "../lib/storage/pools";
   import { binaryBytes, bytes, duration, relativeTime } from "../lib/format";
-  import { t } from "../lib/i18n";
+  import { dateLocale, t } from "../lib/i18n";
   import { isUpdateAvailable } from "../lib/settings/settings";
   import {
     backupResult,
@@ -664,7 +664,7 @@
           <div class="thermal-row">
             <span class="thermal-label">{t("overview-thermal-fan")}</span>
             <strong class="thermal-val">
-              {fanSensor ? `${Math.round(fanSensor.value).toLocaleString()} ${fanSensor.unit}` : "–"}
+              {fanSensor ? `${Math.round(fanSensor.value).toLocaleString(dateLocale())} ${fanSensor.unit}` : "–"}
             </strong>
             {@render sensorWarning(fanSensor)}
           </div>

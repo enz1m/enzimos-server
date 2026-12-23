@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { api, type ApiKey, type Provider } from "../api/client";
   import { describe } from "../errors";
-  import { t } from "../i18n";
+  import { dateLocale, t } from "../i18n";
   import { Badge, Button, Dialog, Row, Section, Select, TextField } from "../ui";
 
   let { admin }: { admin: boolean } = $props();
@@ -25,7 +25,7 @@
   });
   let form = $state<Provider>(empty());
   let linked = $state("");
-  const date = (seconds: number) => new Date(seconds * 1000).toLocaleDateString();
+  const date = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(dateLocale());
   const valid = $derived(form.issuer && form.origin && form.clientId && form.secret && form.claim &&
     (form.memberValue || form.adminValue) && (linked.trim() || form.autoCreate));
 

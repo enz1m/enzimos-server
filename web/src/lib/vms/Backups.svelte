@@ -6,7 +6,7 @@
   import type { VmHost } from "../api/generated/VmHost";
   import type { VmJobSummary } from "../api/generated/VmJobSummary";
   import { binaryBytes, relativeTime } from "../format";
-  import { t } from "../i18n";
+  import { dateLocale, t } from "../i18n";
   import { vmFacts } from "./labels";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
   import { Badge, Button, Meter, Row, Section, SelectField, Switch, TextField } from "../ui";
@@ -55,7 +55,7 @@
       ? t("vm-backup-schedule-weekly", { day: t(`weekday-${schedule.weekday}`), hour, pool: schedule.pool, keep: schedule.keep })
       : t("vm-backup-schedule-daily", { hour, pool: schedule.pool, keep: schedule.keep });
   }
-  const when = (b: VmBackup) => new Date(b.createdAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const when = (b: VmBackup) => new Date(b.createdAt * 1000).toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short" });
   const sorted = $derived([...details.backups].sort((a, b) => b.createdAt - a.createdAt));
 </script>
 

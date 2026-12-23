@@ -7,7 +7,7 @@
   import type { VmDetails } from "../api/generated/VmDetails";
   import type { VmSnapshot } from "../api/generated/VmSnapshot";
   import { binaryBytes, relativeTime } from "../format";
-  import { t } from "../i18n";
+  import { dateLocale, t } from "../i18n";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
   import { Badge, Button, Row, Section, Switch, TextField } from "../ui";
   import "./vms.css";
@@ -38,7 +38,7 @@
     api.settings().then((cfg) => { if (cfg?.timeZone) timeZone = cfg.timeZone; }).catch(() => {});
   });
   const when = (s: VmSnapshot) =>
-    new Date(s.createdAt * 1000).toLocaleString(undefined, {
+    new Date(s.createdAt * 1000).toLocaleString(dateLocale(), {
       dateStyle: "medium",
       timeStyle: "short",
       ...(timeZone ? { timeZone } : {}),

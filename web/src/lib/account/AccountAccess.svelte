@@ -3,7 +3,7 @@
   import { api, type AccountSession } from "../api/client";
   import type { Account } from "../api/generated/Account";
   import { describe } from "../errors";
-  import { t } from "../i18n";
+  import { dateLocale, t } from "../i18n";
   import { Button, Question, Row } from "../ui";
 
   let { user, self, onchanged }: { user: Account; self: boolean; onchanged: () => void } = $props();
@@ -49,7 +49,7 @@
       busy = false;
     }
   }
-  const time = (stamp: number) => new Date(stamp * 1000).toLocaleString();
+  const time = (stamp: number) => new Date(stamp * 1000).toLocaleString(dateLocale());
 </script>
 
 {#if !self}

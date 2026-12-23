@@ -9,7 +9,7 @@
   import type { StorageOverview } from "../lib/api/generated/StorageOverview";
   import { describe } from "../lib/errors";
   import { bytes, relativeTime } from "../lib/format";
-  import { t } from "../lib/i18n";
+  import { dateLocale, t } from "../lib/i18n";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import { status as parseSmartPools, type Pool as SmartPool } from "../lib/storage/smart";
   import { Button, Dialog, Menu, PageHeader, Question, Row, Section, Select, TextField, showToast } from "../lib/ui";
@@ -142,7 +142,7 @@
     if (d.features.includes("ai")) parts.push(t("device-ai-today", { count: d.aiRequestsToday }));
     return parts.join(" · ");
   }
-  const clock = (unix: number) => new Date(unix * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const clock = (unix: number) => new Date(unix * 1000).toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" });
 </script>
 
 <PageHeader title={t("devices-title")} description={t("devices-description", { server })} />

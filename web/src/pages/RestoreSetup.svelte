@@ -4,7 +4,7 @@
   // read the file, show what it holds, then restore.
   import { ApiFailure, api, type RestoreReport, type RestoreSummary } from "../lib/api/client";
   import { describe } from "../lib/errors";
-  import { t } from "../lib/i18n";
+  import { dateLocale, t } from "../lib/i18n";
   import { AuthCard, Button, TextField } from "../lib/ui";
 
   let {
@@ -92,7 +92,7 @@
     }
   }
 
-  const when = (s: number) => new Date(s * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const when = (s: number) => new Date(s * 1000).toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short" });
   const list = (items: string[]) => (items.length ? items.join(", ") : t("restore-none"));
   const missingNow = $derived(summary ? summary.pools.filter((p) => summary!.poolStates?.[p] === "missing") : []);
   const otherSystem = $derived(summary ? summary.pools.filter((p) => summary!.poolStates?.[p] === "other-system") : []);

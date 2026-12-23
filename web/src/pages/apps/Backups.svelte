@@ -4,7 +4,7 @@
   import { api } from "../../lib/api/client";
   import { describe } from "../../lib/errors";
   import { bytes } from "../../lib/format";
-  import { t } from "../../lib/i18n";
+  import { dateLocale, t } from "../../lib/i18n";
   import { Badge, Button, Dialog, Row, Section, SelectField, TextField } from "../../lib/ui";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import AppKey from "../../lib/backups/AppKey.svelte";
@@ -59,7 +59,7 @@
   }
   const sources = (values: string[]) => values.map(value => ({ value, label: label(value) }));
   const names = (values: string[]) => values.map(value => ({ value, label: homeLabel(homes,value) }));
-  const time = (at: number) => new Date(at * 1000).toLocaleString();
+  const time = (at: number) => new Date(at * 1000).toLocaleString(dateLocale());
   const phase = (value: string) => ["waiting", "copying", "stopping", "restoring", "activating", "restarting", "complete"].includes(value) ? t("app-backup-" + value) : value;
   const items = $derived([...new Set([...(inventory?.items ?? []), ...Object.keys(inventory?.settings.schedules ?? {})])]);
   const configured = $derived(inventory?.settings.schedules[item]);

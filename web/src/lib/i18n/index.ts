@@ -4,7 +4,7 @@
 import { FluentBundle, FluentResource, type FluentVariable } from "@fluent/bundle";
 
 import english from "./en.ftl?raw";
-import { localeChain } from "./locales";
+import { formattingLocale, localeChain } from "./locales";
 import { activeLocale, bumpLocale, localeRevision } from "./state.svelte";
 
 const loaders = new Map<string, () => Promise<string>>();
@@ -84,6 +84,11 @@ export function canonicalLocale(tag: string): string {
 /** Returns the currently active canonical locale tag. */
 export function currentLocale(): string {
   return activeLocale();
+}
+
+/** The locale for dates, times and numbers. */
+export function dateLocale(): string {
+  return formattingLocale(activeLocale(), typeof navigator === "undefined" ? [] : navigator.languages);
 }
 
 /** Switches the active locale preference chain, always falling back to English. */
