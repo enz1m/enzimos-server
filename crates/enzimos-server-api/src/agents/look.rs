@@ -86,11 +86,8 @@ fn find<'a>(overview: &'a AppsOverview, id: &str) -> Result<&'a InstalledApp> {
         .ok_or_else(|| unknown("installed app", id, apps.by_ref().map(|app| app.id.clone())))
 }
 
-/// The page of an installed app, if it has one.
-pub(super) async fn app_page(state: &AppState, id: &str) -> Result<Option<String>> {
-    let overview = installed(state).await?;
-    let app = find(&overview, id)?;
-    Ok(app.web_url.clone().or_else(|| app.plain_url.clone()))
+pub(super) async fn app(state: &AppState, id: &str) -> Result<InstalledApp> {
+    find(&installed(state).await?, id).cloned()
 }
 
 pub(super) async fn apps(state: &AppState, one: Option<&str>) -> Result<Value> {
@@ -156,6 +153,11 @@ fn known_vm(overview: VmsOverview, name: &str) -> Result<()> {
 
 pub(super) async fn vm_exists(state: &AppState, name: &str) -> Result<()> {
     known_vm(query(state, "vms", json!({"watch": true})).await?, name)
+}
+
+pub(super) async fn vm(state: &AppState, name: &str) -> Result<VmDetails> {
+    vm_exists(state, name).await?;
+    query(state, "vm", json!({"name": name})).await
 }
 
 /// The page with a virtual machine's screen. It opens only for someone signed

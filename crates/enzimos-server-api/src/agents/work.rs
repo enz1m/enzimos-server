@@ -1,11 +1,12 @@
 //! Changes agents make. Each becomes a job that goes on when the agent stops
 //! listening, and that only its own connection can look up.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use enzimos_server_protocol::{AgentLevel, OperationState};
+use enzimos_server_protocol::{AgentLevel, InstalledApp, OperationState};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
@@ -25,6 +26,8 @@ const KEPT: i64 = 60 * 60;
 /// Questions in a row the server may leave unanswered, one a second.
 const SILENCE: u32 = 300;
 
+const MIB: u64 = 1024 * 1024;
+
 /// The connection a change is for.
 #[derive(Clone)]
 pub(super) struct Asker {
@@ -38,7 +41,7 @@ pub(super) struct Change {
     /// What was asked for, in the words of the tool.
     asked: Value,
     page: Option<String>,
-    undo: Option<&'static str>,
+    undo: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -75,7 +78,7 @@ struct Job {
     connection: String,
     asked: Value,
     page: Option<String>,
-    undo: Option<&'static str>,
+    undo: Option<String>,
     step: Step,
     note: Option<String>,
     at: i64,
@@ -110,7 +113,7 @@ impl Jobs {
             connection: connection.into(),
             asked: change.asked.clone(),
             page: change.page.clone(),
-            undo: change.undo,
+            undo: change.undo.clone(),
             step: Step::Waiting,
             note: None,
             at: now,
@@ -163,15 +166,19 @@ fn refused(text: impl Into<String>) -> Error {
     Error::new(StatusCode::CONFLICT, "agent-refused", text)
 }
 
+fn page(app: InstalledApp) -> Option<String> {
+    app.web_url.or(app.plain_url)
+}
+
 pub(super) async fn control_app(state: &AppState, app: &str, action: &str) -> Result<Change> {
-    let page = look::app_page(state, app).await?;
+    let page = page(look::app(state, app).await?);
     Ok(Change {
         params: json!({"id": app, "action": action}),
         asked: json!({"app": app, "action": action}),
         page: page.filter(|_| action != "stop"),
         undo: match action {
-            "start" => Some("control_app with stop"),
-            "stop" => Some("control_app with start"),
+            "start" => Some("control_app with stop".into()),
+            "stop" => Some("control_app with start".into()),
             _ => None,
         },
     })
@@ -187,14 +194,123 @@ pub(super) async fn control_vm(state: &AppState, vm: &str, action: &str) -> Resu
         asked: json!({"vm": vm, "action": action}),
         page: Some(look::console(state, vm)),
         undo: match action {
-            "start" => Some("control_vm with shutdown"),
+            "start" => Some("control_vm with shutdown".into()),
             "shutdown" => Some(
-                "control_vm with start, once get_vms says that it stopped: its system takes a moment and can ignore the request",
+                "control_vm with start, once get_vms says that it stopped: its system takes a moment and can ignore the request".into(),
             ),
-            "pause" => Some("control_vm with resume"),
-            "resume" => Some("control_vm with pause"),
+            "pause" => Some("control_vm with resume".into()),
+            "resume" => Some("control_vm with pause".into()),
             _ => None,
         },
+    })
+}
+
+fn nothing() -> Error {
+    Error::bad_request("request-invalid", "Say what to change.")
+}
+
+/// Everything the app has now, with only its limits changed: leaving out a
+/// setting would take it away.
+pub(super) async fn change_app(
+    state: &AppState,
+    app: &str,
+    said: &HashMap<&'static str, Value>,
+) -> Result<Change> {
+    let now = look::app(state, app).await?;
+    let mut advanced = now.advanced.clone().unwrap_or_else(|| json!({}));
+    let (mut asked, mut undo) = (json!({"app": app}), Vec::new());
+    let settings = advanced
+        .as_object_mut()
+        .ok_or_else(|| Error::internal("an app's settings are not an object"))?;
+    for (name, setting) in [
+        ("memoryLimitMb", "memoryMb"),
+        ("processorLimitThousandths", "cpuMillicores"),
+    ] {
+        let Some(value) = said.get(name) else {
+            continue;
+        };
+        let before = if *value == 0 {
+            settings.remove(setting)
+        } else {
+            settings.insert(setting.into(), value.clone())
+        };
+        undo.push(format!("{name} {}", before.unwrap_or(json!(0))));
+        asked[name] = value.clone();
+    }
+    if undo.is_empty() {
+        return Err(nothing());
+    }
+    let storage: serde_json::Map<_, _> = now
+        .storage
+        .iter()
+        .map(|(key, place)| (key.clone(), json!(place)))
+        .collect();
+    Ok(Change {
+        params: json!({
+            "id": app,
+            "storage": storage,
+            "gpu": now.gpu,
+            "coral": now.coral.unwrap_or(false),
+            "lanAddress": now.lan_address.clone().unwrap_or_default(),
+            "advanced": advanced,
+        }),
+        asked,
+        page: page(now),
+        undo: Some(format!("change_app with {}", undo.join(" and "))),
+    })
+}
+
+pub(super) async fn change_vm(
+    state: &AppState,
+    vm: &str,
+    said: &HashMap<&'static str, Value>,
+) -> Result<Change> {
+    let mut config = look::vm(state, vm).await?.config;
+    let (mut asked, mut undo) = (json!({"vm": vm}), Vec::new());
+    if let Some(mb) = said.get("memoryMb").and_then(Value::as_u64) {
+        let memory = &mut config.memory;
+        undo.push(format!("memoryMb {}", memory.max_bytes / MIB));
+        // With a balloon it can start with less than it may use.
+        memory.current_bytes = if memory.current_bytes == memory.max_bytes {
+            mb * MIB
+        } else {
+            memory.current_bytes.min(mb * MIB)
+        };
+        memory.max_bytes = mb * MIB;
+        asked["memoryMb"] = json!(mb);
+    }
+    if let Some(count) = said.get("processors").and_then(Value::as_u64) {
+        let (cpu, count) = (&mut config.cpu, count as u32);
+        if !cpu.pinning.is_empty() {
+            return Err(refused(
+                "Its processors are tied to processors of the server. Ask the person to change them in the dashboard.",
+            ));
+        }
+        undo.push(format!(
+            "processors {}",
+            cpu.sockets * cpu.cores * cpu.threads
+        ));
+        let each = (cpu.sockets * cpu.threads).max(1);
+        if count.is_multiple_of(each) {
+            cpu.cores = count / each;
+        } else {
+            (cpu.sockets, cpu.cores, cpu.threads) = (1, count, 1);
+        }
+        asked["processors"] = json!(count);
+    }
+    if let Some(starts) = said.get("startsWithServer").and_then(Value::as_bool) {
+        undo.push(format!("startsWithServer {}", config.autostart.enabled));
+        config.autostart.enabled = starts;
+        asked["startsWithServer"] = json!(starts);
+    }
+    if undo.is_empty() {
+        return Err(nothing());
+    }
+    Ok(Change {
+        params: json!({"name": vm, "config": config}),
+        asked,
+        page: Some(look::console(state, vm)),
+        undo: Some(format!("change_vm with {}", undo.join(" and "))),
     })
 }
 
@@ -413,7 +529,8 @@ async fn follow(state: &AppState, asker: &Asker, job: &str, id: String) -> (Step
 /// others can name disks by their serial number.
 fn told(e: Error) -> String {
     match e.code {
-        "agent-refused" | "vm-state" | "not-found" | "vm-not-found" => look::plain(&e.message),
+        "agent-refused" | "vm-state" | "vm-running" | "unchanged" | "no-change" | "not-found"
+        | "vm-not-found" => look::plain(&e.message),
         _ => "The server refused this. The dashboard says why.".into(),
     }
 }

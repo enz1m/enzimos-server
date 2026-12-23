@@ -26,10 +26,10 @@ use Rule::{Asks, Never, RunsIf};
 const RULES: &[(&str, Rule)] = &[
     ("app-control", RunsIf(Everyday, app_control)),
     ("vm-power", RunsIf(Everyday, vm_power)),
-    ("app-configure", Asks(Everyday)),
+    ("app-configure", RunsIf(Everyday, app_configure)),
     ("app-update", Asks(Everyday)),
     ("app-update-policy", Asks(Everyday)),
-    ("vm-update", Asks(Everyday)),
+    ("vm-update", RunsIf(Everyday, vm_update)),
     ("snapshot-create", Asks(Everyday)),
     ("vm-snapshot", Asks(Everyday)),
     ("app-install", Asks(Manage)),
@@ -166,6 +166,73 @@ fn vm_power(params: &Value, plan: &Value) -> bool {
             })
 }
 
+/// Only the memory and processor limits differ from what the app has now.
+fn app_configure(params: &Value, plan: &Value) -> bool {
+    let lan = &params["lanAddress"];
+    let lan = if *lan == "" { &Value::Null } else { lan };
+    let limits = |change: &Value| matches!(change["field"].as_str(), Some("memoryMb" | "cpus"));
+    plan["name"].is_string()
+        && plan["dataset"].is_string()
+        && plan["choices"].is_object()
+        && plan["previousAdvancedHash"].is_string()
+        && plan["diff"]
+            .as_array()
+            .is_some_and(|diff| !diff.is_empty() && diff.iter().all(limits))
+        && *plan
+            == json!({
+                "id": params["id"],
+                "name": plan["name"],
+                "storage": [],
+                "choices": plan["choices"],
+                "gpu": {"from": params["gpu"], "to": params["gpu"]},
+                "coral": {"from": params["coral"], "to": params["coral"]},
+                "lanAddress": {"from": lan, "to": lan},
+                "lanNetwork": plan["lanNetwork"],
+                "advanced": params["advanced"],
+                "envToken": plan["envToken"],
+                "previousAdvancedHash": plan["previousAdvancedHash"],
+                "diff": plan["diff"],
+                "dataset": plan["dataset"],
+                "stepIds": ["app-configure", "app-start", "app-health"],
+            })
+}
+
+/// Only memory, processors and starting with the server differ from what the
+/// virtual machine has now; `generation` ties the plan to that.
+fn vm_update(params: &Value, plan: &Value) -> bool {
+    let all = |list: &Value, known: fn(&str) -> bool| {
+        list.as_array()
+            .is_some_and(|list| list.iter().all(|text| text.as_str().is_some_and(known)))
+    };
+    plan["vm"]["uuid"].is_string()
+        && plan["generation"].is_string()
+        && plan["hardware"].is_boolean()
+        && all(&plan["changes"], |change| {
+            change.starts_with("Memory: ")
+                || change == "Processors change"
+                || change.starts_with("Start with the server ")
+                || change == "Do not start with the server"
+        })
+        // About how it was set up, which this doesn't change.
+        && all(&plan["warnings"], |warning| {
+            warning == "Secure Boot starts only systems signed with Microsoft's keys."
+                || warning == "Windows 11 Setup refuses to install without a TPM and Secure Boot."
+                || warning == "Most GPUs need UEFI to work when passed through."
+                || warning.ends_with("Add the virtio-win ISO to the library.")
+        })
+        && *plan
+            == json!({
+                "vm": {"name": params["name"], "action": "update", "uuid": plan["vm"]["uuid"]},
+                "generation": plan["generation"],
+                "config": params["config"],
+                "changes": plan["changes"],
+                "commands": [],
+                "live": [],
+                "hardware": plan["hardware"],
+                "warnings": plan["warnings"],
+            })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +272,44 @@ mod tests {
         assert_eq!(power("start", json!([])), Decision::Run);
         assert_eq!(power("start", json!(["Something new"])), Decision::Ask);
         assert_eq!(power("force-off", json!([])), Decision::Ask);
+        let params = json!({"id": "a", "storage": {"photos": "Photos"}, "gpu": true,
+            "coral": false, "lanAddress": "", "advanced": {"memoryMb": 512}});
+        let plan = json!({"id": "a", "name": "A", "storage": [], "choices": {},
+            "gpu": {"from": true, "to": true}, "coral": {"from": false, "to": false},
+            "lanAddress": {"from": null, "to": null}, "lanNetwork": null,
+            "advanced": {"memoryMb": 512}, "envToken": null, "previousAdvancedHash": "h",
+            "diff": [{"field": "memoryMb", "from": "default", "to": "512 MiB"}],
+            "dataset": "tank/a", "stepIds": ["app-configure", "app-start", "app-health"]});
+        let limits = |plan: &Value| decide(Everyday, "app-configure", &params, plan);
+        assert_eq!(limits(&plan), Decision::Run);
+        for (place, value) in [
+            ("/gpu/from", json!(false)),
+            ("/diff/0/field", json!("ports")),
+            ("/advanced/memoryMb", json!(1024)),
+            ("/lanAddress/from", json!("192.168.1.9")),
+            ("/storage", json!([{"key": "photos"}])),
+        ] {
+            let mut changed = plan.clone();
+            *changed.pointer_mut(place).unwrap() = value;
+            assert_eq!(limits(&changed), Decision::Ask, "{place}");
+        }
+        let params = json!({"name": "a", "config": {"tpm": true}});
+        let plan = json!({"vm": {"name": "a", "action": "update", "uuid": "u"},
+            "generation": "g", "config": {"tpm": true}, "changes": ["Processors change"],
+            "commands": [], "live": [], "hardware": true, "warnings": []});
+        let update = |plan: &Value| decide(Everyday, "vm-update", &params, plan);
+        assert_eq!(update(&plan), Decision::Run);
+        for (field, value) in [
+            ("changes", json!(["Processors change", "TPM change"])),
+            ("config", json!({"tpm": false})),
+            ("commands", json!([["zfs"]])),
+            ("warnings", json!(["Something new"])),
+            ("erases", json!("disk0")),
+        ] {
+            let mut changed = plan.clone();
+            changed[field] = value;
+            assert_eq!(update(&changed), Decision::Ask, "{field}");
+        }
         assert_eq!(
             decide(Manage, "no-such-change", &json!({}), &json!({})),
             Decision::Never

@@ -223,9 +223,40 @@ struct Entry {
 struct Asks {
     name: &'static str,
     description: &'static str,
-    /// Empty when any text may be sent.
-    choices: &'static [&'static str],
+    kind: Kind,
     required: bool,
+}
+
+enum Kind {
+    Text,
+    OneOf(&'static [&'static str]),
+    /// From, to; 0 takes the limit away where that is allowed.
+    Number(u64, u64, bool),
+    YesNo,
+}
+
+impl Kind {
+    fn schema(&self) -> Value {
+        match self {
+            Kind::Text => json!({"type": "string"}),
+            Kind::OneOf(choices) => json!({"type": "string", "enum": choices}),
+            Kind::Number(from, to, none) => {
+                json!({"type": "integer", "minimum": if *none { 0 } else { *from }, "maximum": to})
+            }
+            Kind::YesNo => json!({"type": "boolean"}),
+        }
+    }
+
+    fn takes(&self, value: &Value) -> bool {
+        match self {
+            Kind::Text => value.is_string(),
+            Kind::OneOf(choices) => value.as_str().is_some_and(|v| choices.contains(&v)),
+            Kind::Number(from, to, none) => value
+                .as_u64()
+                .is_some_and(|v| (*from..=*to).contains(&v) || (*none && v == 0)),
+            Kind::YesNo => value.is_boolean(),
+        }
+    }
 }
 
 const fn server(level: AgentLevel) -> AgentAccess {
@@ -255,7 +286,7 @@ const TOOLS: &[Entry] = &[
         asks: &[Asks {
             name: "app",
             description: "The exact `app` value from the list",
-            choices: &[],
+            kind: Kind::Text,
             required: false,
         }],
     },
@@ -269,7 +300,7 @@ const TOOLS: &[Entry] = &[
         asks: &[Asks {
             name: "vm",
             description: "The exact `vm` value from the list",
-            choices: &[],
+            kind: Kind::Text,
             required: false,
         }],
     },
@@ -283,7 +314,7 @@ const TOOLS: &[Entry] = &[
         asks: &[Asks {
             name: "only",
             description: "Show only this list",
-            choices: &["pools", "disks", "folders", "shares"],
+            kind: Kind::OneOf(&["pools", "disks", "folders", "shares"]),
             required: false,
         }],
     },
@@ -307,13 +338,13 @@ const TOOLS: &[Entry] = &[
             Asks {
                 name: "app",
                 description: "The exact `app` value from get_apps",
-                choices: &[],
+                kind: Kind::Text,
                 required: true,
             },
             Asks {
                 name: "action",
                 description: "What to do",
-                choices: &["start", "stop", "restart"],
+                kind: Kind::OneOf(&["start", "stop", "restart"]),
                 required: true,
             },
         ],
@@ -329,14 +360,76 @@ const TOOLS: &[Entry] = &[
             Asks {
                 name: "vm",
                 description: "The exact `vm` value from get_vms",
-                choices: &[],
+                kind: Kind::Text,
                 required: true,
             },
             Asks {
                 name: "action",
                 description: "What to do",
-                choices: &["start", "shutdown", "restart", "pause", "resume"],
+                kind: Kind::OneOf(&["start", "shutdown", "restart", "pause", "resume"]),
                 required: true,
+            },
+        ],
+    },
+    Entry {
+        name: "change_app",
+        title: "Change an app's limits",
+        description: "Changes how much memory and processor an installed app may use. A running app restarts for it. Everything left out stays as it is. Returns a job.",
+        needs: server(AgentLevel::Everyday),
+        looks: false,
+        plans: Some("app-configure"),
+        asks: &[
+            Asks {
+                name: "app",
+                description: "The exact `app` value from get_apps",
+                kind: Kind::Text,
+                required: true,
+            },
+            Asks {
+                name: "memoryLimitMb",
+                description: "From 64. 0 for the app's own limit",
+                kind: Kind::Number(64, 65_536, true),
+                required: false,
+            },
+            Asks {
+                name: "processorLimitThousandths",
+                description: "1000 is one processor core. From 100. 0 for no limit",
+                kind: Kind::Number(100, 64_000, true),
+                required: false,
+            },
+        ],
+    },
+    Entry {
+        name: "change_vm",
+        title: "Change a virtual machine",
+        description: "Changes a virtual machine's memory and processors, which needs it shut down first, or whether it starts with the server. Everything left out stays as it is. Returns a job.",
+        needs: server(AgentLevel::Everyday),
+        looks: false,
+        plans: Some("vm-update"),
+        asks: &[
+            Asks {
+                name: "vm",
+                description: "The exact `vm` value from get_vms",
+                kind: Kind::Text,
+                required: true,
+            },
+            Asks {
+                name: "memoryMb",
+                description: "The most it may use",
+                kind: Kind::Number(128, 1 << 24, false),
+                required: false,
+            },
+            Asks {
+                name: "processors",
+                description: "How many it sees",
+                kind: Kind::Number(1, 1024, false),
+                required: false,
+            },
+            Asks {
+                name: "startsWithServer",
+                description: "Whether it starts when the server starts",
+                kind: Kind::YesNo,
+                required: false,
             },
         ],
     },
@@ -350,7 +443,7 @@ const TOOLS: &[Entry] = &[
         asks: &[Asks {
             name: "job",
             description: "The `job` value from the change's answer",
-            choices: &[],
+            kind: Kind::Text,
             required: true,
         }],
     },
@@ -368,10 +461,8 @@ fn tool(entry: &Entry) -> Tool {
     let mut properties = serde_json::Map::new();
     let mut required = Vec::new();
     for asks in entry.asks {
-        let mut property = json!({"type": "string", "description": asks.description});
-        if !asks.choices.is_empty() {
-            property["enum"] = json!(asks.choices);
-        }
+        let mut property = asks.kind.schema();
+        property["description"] = asks.description.into();
         properties.insert(asks.name.into(), property);
         if asks.required {
             required.push(asks.name);
@@ -398,19 +489,15 @@ fn tool(entry: &Entry) -> Tool {
 fn said(
     entry: &Entry,
     arguments: Option<serde_json::Map<String, Value>>,
-) -> Result<HashMap<&'static str, String>, ErrorData> {
+) -> Result<HashMap<&'static str, Value>, ErrorData> {
     let wrong = || ErrorData::invalid_params("The arguments don't match this tool's schema", None);
     let mut said = HashMap::new();
     for (name, value) in arguments.unwrap_or_default() {
         let asks = entry.asks.iter().find(|asks| asks.name == name);
-        match (asks, value) {
-            (Some(asks), Value::String(value))
-                if asks.choices.is_empty() || asks.choices.contains(&value.as_str()) =>
-            {
-                said.insert(asks.name, value);
-            }
+        match asks {
+            Some(asks) if asks.kind.takes(&value) => said.insert(asks.name, value),
             _ => return Err(wrong()),
-        }
+        };
     }
     let missing = |asks: &Asks| asks.required && !said.contains_key(asks.name);
     if entry.asks.iter().any(missing) {
@@ -526,7 +613,7 @@ impl ServerHandler for Tools {
             .find(|entry| entry.name == request.name && allows(access, entry.needs))
             .ok_or_else(|| ErrorData::invalid_params("Unknown tool", None))?;
         let said = said(entry, request.arguments)?;
-        let maybe = |name| said.get(name).map(String::as_str);
+        let maybe = |name| said.get(name).and_then(Value::as_str);
         let given = |name| maybe(name).unwrap_or_default();
         let result = match entry.name {
             "server_status" => status(&self.state).await,
@@ -540,6 +627,14 @@ impl ServerHandler for Tools {
             }
             "control_vm" => {
                 let change = work::control_vm(&self.state, given("vm"), given("action")).await;
+                self.carry_out(entry, &asker, change).await
+            }
+            "change_app" => {
+                let change = work::change_app(&self.state, given("app"), &said).await;
+                self.carry_out(entry, &asker, change).await
+            }
+            "change_vm" => {
+                let change = work::change_vm(&self.state, given("vm"), &said).await;
                 self.carry_out(entry, &asker, change).await
             }
             "get_job" => work::job(&self.state, &asker, given("job")),
