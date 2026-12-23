@@ -623,8 +623,13 @@ fn hashed_asset(path: &str) -> bool {
 
 /// This machine's host name.
 pub fn hostname() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
+    // ProtectHostname= gives this service a UTS namespace of its own, where the
+    // kernel's name stays the one at service start; a rename changes the file.
+    ["/etc/hostname", "/proc/sys/kernel/hostname"]
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
         .map(|name| name.trim().to_owned())
+        .find(|name| !name.is_empty())
         .unwrap_or_default()
 }
 

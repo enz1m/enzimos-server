@@ -116,9 +116,7 @@ pub fn decrypt(passphrase: &str, data: &[u8]) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn hostname() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .map(|h| h.trim().to_owned())
-        .ok()
+    Some(crate::hostname())
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| "server".into())
 }

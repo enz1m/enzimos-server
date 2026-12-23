@@ -114,9 +114,7 @@ pub(crate) fn leaf_names(
 impl Identity {
     /// This machine's hostname and its private, non-link-local addresses.
     pub fn current() -> Self {
-        let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .map(|h| h.trim().to_ascii_lowercase())
-            .ok()
+        let hostname = Some(crate::hostname().to_ascii_lowercase())
             .filter(|h| !h.is_empty())
             .unwrap_or_else(|| "enzimos-server".into());
         let mut addresses: Vec<IpAddr> = if_addrs::get_if_addrs()

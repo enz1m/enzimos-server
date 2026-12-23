@@ -104,7 +104,7 @@ impl Reading {
     pub fn read() -> Self {
         let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
         Self {
-            hostname: read("/proc/sys/kernel/hostname").trim().to_owned(),
+            hostname: crate::hostname(),
             stat: read("/proc/stat"),
             meminfo: read("/proc/meminfo"),
             net_dev: read("/proc/net/dev"),

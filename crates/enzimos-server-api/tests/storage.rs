@@ -632,12 +632,12 @@ async fn reset_requires_both_confirmations_and_defaults_to_preview() {
     let (state, system) = fixture();
     let anna = admin(&state).await;
     system.set("factory-reset", json!({"applied":false}));
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    let host = enzimos_server_api::hostname();
     let path = "/settings/factory-reset";
     for (name, password, status) in [
         ("wrong.invalid", PASSWORD, StatusCode::BAD_REQUEST),
-        (host.trim(), "wrong", StatusCode::FORBIDDEN),
-        (host.trim(), PASSWORD, StatusCode::OK),
+        (host.as_str(), "wrong", StatusCode::FORBIDDEN),
+        (host.as_str(), PASSWORD, StatusCode::OK),
     ] {
         let (code, _) = send(
             &state,
