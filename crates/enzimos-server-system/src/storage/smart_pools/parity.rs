@@ -334,6 +334,17 @@ pub fn classify_per_member_examine(
     }
 }
 
+/// Whether a disk is missing and a write without a journal was cut off. The
+/// headers can disagree when the power failed while md wrote them.
+fn rebuild_may_damage(width: usize, headers: &[&str]) -> bool {
+    let headers: Vec<_> = headers
+        .iter()
+        .filter_map(|out| parse_member_header(out).ok())
+        .collect();
+    (headers.len() < width || headers.iter().any(|m| m.array_degraded))
+        && headers.iter().any(|m| m.state_dirty && !m.has_ppl)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScrubProof {
     pub started_after_observer: bool,
@@ -1691,8 +1702,7 @@ fn assemble_parity_set_ex(
             rebuild::note_dirty(
                 pool,
                 &set.home_id,
-                decision == ExamineDecision::DirtyDegradedOffline
-                    && (dual(set) || refs.iter().any(|out| parse_member_examine(out).is_err())),
+                rebuild_may_damage(set.members.len(), &refs),
             );
             // Tier-independent salvage: if Tier 0 lost >= 2 disks (e.g. both small disks dead),
             // assemble surviving extra tiers and mount ro,degraded,rescue=nologreplay.
@@ -2632,6 +2642,17 @@ Consistency Policy : ppl
             classify_per_member_examine(u, 4096, 3, &[&m0, &m1, &m2_stale]),
             ExamineDecision::AmbiguousOffline
         );
+
+        // Without a journal and a disk, a rebuild from headers that disagree
+        // can return wrong contents.
+        let bare = |out: &str| out.replace("Consistency Policy : ppl", "Feature Map : 0x0");
+        let (cut, old) = (
+            hdr(u, 1, 43, "active", "AA."),
+            hdr(u, 0, 42, "clean", "AAA"),
+        );
+        assert!(rebuild_may_damage(3, &[&bare(&old), &bare(&cut)]));
+        assert!(!rebuild_may_damage(3, &[&old, &cut]));
+        assert!(!rebuild_may_damage(3, &[&bare(&m0), &bare(&m1)]));
 
         // Duplicate Device Role (two role 0) -> AmbiguousOffline
         assert_eq!(
