@@ -7,9 +7,7 @@
   import FixPlace from "../lib/backups/FixPlace.svelte";
   import type { ManageKind } from "../lib/backups/ManageDialogs.svelte";
   import {
-    appDisplayName,
     cloudDestinations,
-    cloudTitle,
     isReplicationJobFailing,
     sharedAppBackups,
     snapshotFolders,
@@ -24,6 +22,7 @@
     type ReplicationInventory,
     type SmartFolderSnapshots,
   } from "../lib/backups/model";
+  import { appDisplayName, cloudTitle } from "../lib/backups/names";
   import { appTrouble, items, joining, places, snapshotState, verdict, type Item, type LocalPlace, type Place } from "../lib/backups/overview";
   import TriedDialog from "../lib/backups/TriedDialog.svelte";
   import type { RestoreTarget } from "../lib/backups/RestoreDialog.svelte";
@@ -316,11 +315,6 @@
   const managedCloud = $derived(cloudDestinations(cloudStatus).find((d) => (d.id ?? "default") === cloudManaged) ?? cloudStatus);
   const appRunning = $derived(!!appJob && !appJob.done);
 
-  function title(dest: CloudStatus): string {
-    const local = all.find((p) => p.dest === dest)?.local;
-    if (dest.label || !local) return cloudTitle(dest);
-    return local.disk ? t("backup-setup-disk", { name: local.name }) : t("backups-place-pool", { name: local.name });
-  }
   const placeIcon = (p: Place) => (p.local ? (p.local.disk ? "usb" : "database") : p.dest.plan?.kind === "sftp" ? "server" : "globe");
   function placeText(p: Place): string {
     if (p.running && p.dest.job!.action === "try") return t("backups-tried-now");
@@ -346,7 +340,7 @@
   const when = (sec: number) => t("backups-day-at", { day: day(sec), time: new Date(sec * 1000).toLocaleTimeString(currentLocale(), { timeStyle: "short" }) });
   const capital = (text: string) => text.charAt(0).toLocaleUpperCase(currentLocale()) + text.slice(1);
 
-  const gone = (p: Place) => t("backups-place-gone", { name: title(p.dest) });
+  const gone = (p: Place) => t("backups-place-gone", { name: cloudTitle(p.dest) });
   const reason = (p: Place) => (p.gone ? t(p.local!.disk ? "backups-gone-disk" : "backups-gone-pool") : p.error);
   const headline = $derived.by((): { tone: "ok" | "warn" | "bad" | "calm"; icon: string; title: string; text: string } => {
     const bad = { tone: "bad", icon: "triangle-alert" } as const;
@@ -359,7 +353,7 @@
       case "failed":
         return { ...bad, title: main.place.gone ? gone(main.place) : t("backups-failed"), text: [last, reason(main.place)].filter(Boolean).join(" ") };
       case "damaged":
-        return { ...bad, title: t("backups-tried-damaged"), text: title(main.place.dest) };
+        return { ...bad, title: t("backups-tried-damaged"), text: cloudTitle(main.place.dest) };
       case "untried":
         return { ...bad, title: t("backups-untried"), text: main.place.dest.tried!.error! };
       case "missed":
@@ -451,9 +445,9 @@
           .cloudBackup<CloudStatus>("backup-all")
           .then((st) => {
             cloudStatus = st;
-            started.push(...clouds.map(title));
+            started.push(...clouds.map(cloudTitle));
           })
-          .catch(() => failed.push(...clouds.map(title)));
+          .catch(() => failed.push(...clouds.map(cloudTitle)));
       }
       for (const job of replication?.jobs ?? []) {
         if (job.enabled) {
@@ -550,7 +544,7 @@
 {#if !loading && (all.length || versions.state !== "none" || appInventory?.items.length)}
   <Section title={t(all.length ? "backups-where" : "backups-on-these-disks")}>
     {#each all as p (p.dest.id)}
-      <Row icon={placeIcon(p)} title={title(p.dest)} subtitle={placeText(p)} onclick={() => openManageCloud(p.dest)}>
+      <Row icon={placeIcon(p)} title={cloudTitle(p.dest)} subtitle={placeText(p)} onclick={() => openManageCloud(p.dest)}>
         {#snippet trailing()}
           {#if p.running}<Badge tone="accent">{t("backups-badge-running")}</Badge>
           {:else if p.gone}<Badge tone="error">{t("backups-badge-gone")}</Badge>
@@ -597,7 +591,7 @@
       {#snippet button()}<Button disabled={!!running || p.trying || p.gone || !p.last} onclick={() => tryNow(p.dest)}>{t("backups-try")}</Button>{/snippet}
       <Row
         icon="check-check"
-        title={all.length > 1 ? title(p.dest) : triedText(p)}
+        title={all.length > 1 ? cloudTitle(p.dest) : triedText(p)}
         subtitle={all.length > 1 ? triedText(p) : t("backups-tried-help")}
         detail={(!p.trying && tried?.error) || undefined}
         onclick={opens ? () => openTried(p.dest.id) : undefined}

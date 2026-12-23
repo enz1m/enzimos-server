@@ -7,7 +7,8 @@
     sources,
     unshared = [],
     failed = false,
-  }: { selected: string[]; sources: Source[]; unshared?: string[]; failed?: boolean } = $props();
+    stops = false,
+  }: { selected: string[]; sources: Source[]; unshared?: string[]; failed?: boolean; /** Apps stop while they are saved. */ stops?: boolean } = $props();
 
   const label = (source: Source) =>
     source.id.startsWith("smart:")
@@ -41,7 +42,7 @@
   {:else if !selected.some((id) => id !== "config")}
     <p role="status">{t("backups-only-settings")}</p>
   {/if}
-  {#if selected.some(isApp)}<p>{t("backups-apps-live")}</p>{/if}
+  {#if !stops && selected.some(isApp)}<p>{t("backups-apps-live")}</p>{/if}
   {#if selected.some(isVm)}<p>{t("backups-vms-live")}</p>{/if}
   {#if leftOut.length}<p>{t("backups-apps-left-out", { names: leftOut.join(", ") })}</p>{/if}
   {#if unshared.length}<p>{t("backups-folders-unshared", { names: unshared.join(", ") })}</p>{/if}

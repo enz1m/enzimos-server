@@ -5,16 +5,14 @@
   import type { StorageOverview } from "../api/generated/StorageOverview";
   import { describe } from "../errors";
   import { bytes } from "../format";
-  import { t } from "../i18n";
+  import { currentLocale, t } from "../i18n";
   import { targetOptions } from "./targets";
   import { restoreChoices, type Source } from "../settings/cloudRestore";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
   import { Badge, Button, Dialog, Icon, Question, Segmented, SelectField, TextField, showToast } from "../ui";
   import {
-    appDisplayName,
     smartHistory,
     cloudDestinations,
-    cloudTitle,
     type AppBackupInventory,
     type AppBackupPoint,
     type CloudEntry,
@@ -24,6 +22,7 @@
     type ReplicationInventory,
     type SmartFolderSnapshots,
   } from "./model";
+  import { appDisplayName, cloudTitle } from "./names";
 
   export type RestoreTarget = {
     kind?: DestinationKind;
@@ -123,7 +122,7 @@
   const localSnapOptions = $derived(
     (currentShareOption?.snapshots ?? []).map((s) => ({
       value: s.name,
-      label: new Date(s.createdAt * 1000).toLocaleString(undefined, {
+      label: new Date(s.createdAt * 1000).toLocaleString(currentLocale(), {
         month: "short",
         day: "numeric",
         hour: "2-digit",
@@ -235,7 +234,7 @@
     try {
       await files.cancelRestore(current.share, current.id);
       localRestoreJob = null;
-      notice = "Restore cancelled.";
+      notice = t("backups-restore-cancelled");
     } catch (e) {
       error = describe(e);
     }
@@ -385,12 +384,12 @@
         }),
       );
       if (!completed) {
-        notice = "Cloud restore is still running in the background.";
+        notice = t("backups-restore-still");
       } else if (st.job?.error) {
         error = st.job.error;
       } else {
         const restored = (st.job?.data as { restored?: string } | undefined)?.restored ?? cloudName;
-        notice = `Recovered to ${restored}`;
+        notice = t("backups-restore-done", { path: String(restored) });
         showToast("success", notice);
         cloudChosenPath = "";
         onchanged?.();
@@ -536,7 +535,7 @@
     return rows;
   });
 
-  const peerName = (id: string) => peers.find((p) => p.id === id)?.name ?? "Linked server";
+  const peerName = (id: string) => peers.find((p) => p.id === id)?.name ?? t("backups-linked");
 
   async function cloneReplicaPoint(targetId: string, peer: string, pointId: string, guid: string) {
     busy = true;
@@ -551,7 +550,7 @@
         guid,
         confirmed: false,
       });
-      notice = out?.clone ? `Created isolated clone ${out.clone}.` : "Created isolated clone.";
+      notice = t("backups-restore-cloned", { name: out?.clone ?? "" });
       showToast("success", notice);
       onchanged?.();
     } catch (e) {
@@ -564,10 +563,10 @@
   // Build available tabs (App Vault shown whenever targets exist so foreign keys work)
   const tabs = $derived.by(() => {
     const items: { value: DestinationKind; label: string }[] = [];
-    items.push({ value: "snapshots", label: "Snapshots" });
+    items.push({ value: "snapshots", label: t("snapshots-title") });
     if (cloud) items.push({ value: "cloud", label: clouds.length > 1 ? t("backups-off-site") : cloudTitle(cloud) });
     if (appPoints.length || appInventory?.targets.length) items.push({ value: "apps", label: "App Vault" });
-    if (sortedReplicaPoints.length) items.push({ value: "replication", label: "Replica" });
+    if (sortedReplicaPoints.length) items.push({ value: "replication", label: t("backups-restore-tab-copies") });
     return items;
   });
 
@@ -674,7 +673,7 @@
   });
 
   const when = (seconds: number) =>
-    new Date(seconds * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+    new Date(seconds * 1000).toLocaleString(currentLocale(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
   const restoreFacts = $derived.by(() => {
     const facts = [{ label: t("backups-restore-from"), value: tabs.find((s) => s.value === tab)?.label ?? "–" }];
     if (tab === "snapshots") {
@@ -697,11 +696,11 @@
   }
 </script>
 
-<Dialog bind:open title={initial?.dayLabel ? `Restore from ${initial.dayLabel}` : "Restore files or apps"} icon="history" facts={restoreFacts}>
+<Dialog bind:open title={initial?.dayLabel ? t("backups-restore-title-day", { day: initial.dayLabel }) : t("backups-restore-title")} icon="history" facts={restoreFacts}>
   <div class="restore-body">
     {#if tabs.length > 1}
       <div class="tab-scroll">
-        <Segmented label="Restore source" bind:value={tab} options={tabs} />
+        <Segmented label={t("backups-restore-source")} bind:value={tab} options={tabs} />
       </div>
     {/if}
 
@@ -713,22 +712,22 @@
       {#if localRestoreJob}
         <div class="job-progress" role="status">
           <span>
-            Restoring… {localRestoreJob.files ? `${localRestoreJob.files} ${localRestoreJob.files === 1 ? "file" : "files"} · ` : ""}{localRestoreJob.bytes ? bytes(localRestoreJob.bytes) : ""}
+            {t("backups-restoring")} {localRestoreJob.files ? `${t("backups-tried-files", { count: localRestoreJob.files })} · ` : ""}{localRestoreJob.bytes ? bytes(localRestoreJob.bytes) : ""}
           </span>
-          <Button onclick={cancelLocalRestore}>Cancel</Button>
+          <Button onclick={cancelLocalRestore}>{t("cancel")}</Button>
         </div>
       {/if}
       {#if !shareOptions.length}
-        <p class="empty">No local share snapshots are available yet.</p>
+        <p class="empty">{t("backups-restore-no-snaps")}</p>
       {:else}
         <div class="picker-row">
           <SelectField
-            label="Share"
+            label={t("ui-cloud-share-prefix")}
             bind:value={localShare}
             options={shareOptions.map((s) => ({ value: s.value, label: s.label }))}
           />
           <SelectField
-            label="Recovery point"
+            label={t("backups-restore-point")}
             bind:value={localSnap}
             options={localSnapOptions}
           />
@@ -748,7 +747,7 @@
                     void loadLocalDir(localShare, localSnap, up);
                   }}
                 >
-                  <Icon name="chevron-left" size={14} /> Up
+                  <Icon name="chevron-left" size={14} /> {t("backups-restore-up")}
                 </button>
               {/if}
               <span>/{localShare}{localPath ? "/" + localPath : ""}</span>
@@ -761,16 +760,16 @@
                   onclick={() => {
                     open = false;
                     browseInFiles?.(localShare, found);
-                  }}>Open in Files</Button
+                  }}>{t("backups-restore-in-files")}</Button
                 >
               {/if}
             {/if}
           </div>
 
           {#if localLoading}
-            <p class="browser-empty">Loading folder…</p>
+            <p class="browser-empty">{t("loading")}</p>
           {:else if !localEntries.length}
-            <p class="browser-empty">This folder is empty.</p>
+            <p class="browser-empty">{t("files-empty")}</p>
           {:else}
             <div class="entry-list">
               {#each localEntries as entry (entry.name)}
@@ -782,7 +781,7 @@
                     <span class="entry-name">{entry.name}</span>
                   </label>
                   <span class="entry-meta">
-                    {entry.kind === "folder" ? "Folder" : bytes(entry.size)}
+                    {entry.kind === "folder" ? t("snapshots-dataset") : bytes(entry.size)}
                   </span>
                   {#if entry.kind === "folder"}
                     <Button
@@ -791,7 +790,7 @@
                       onclick={() => {
                         localPath = localPath ? `${localPath}/${entry.name}` : entry.name;
                         void loadLocalDir(localShare, localSnap, localPath);
-                      }}>Open</Button
+                      }}>{t("apps-open")}</Button
                     >
                   {/if}
                 </div>
@@ -802,7 +801,7 @@
                     disabled={localLoadingMore}
                     onclick={() => loadLocalDir(localShare, localSnap, localPath, localNextCursor ?? undefined)}
                   >
-                    {localLoadingMore ? "Loading…" : "Load more items"}
+                    {t(localLoadingMore ? "loading" : "files-load-more")}
                   </Button>
                 </div>
               {/if}
@@ -814,7 +813,7 @@
     <!-- TAB 2: CLOUD BACKUP (FILE + FOLDER RESTORE) -->
     {:else if tab === "cloud"}
       {#if !cloud}
-        <p class="empty">No off-site cloud backup is connected.</p>
+        <p class="empty">{t("backups-restore-no-place")}</p>
       {:else}
         {#if clouds.length > 1}
           <SelectField
@@ -830,11 +829,11 @@
             bind:value={cloudSnapId}
             options={snapshots.map((s) => ({
               value: s.id,
-              label: `${new Date(s.time).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })} · ${s.id.slice(0, 8)}`,
+              label: `${new Date(s.time).toLocaleString(currentLocale(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })} · ${s.id.slice(0, 8)}`,
             }))}
           />
           <div class="picker-btn">
-            <Button disabled={cloudLoading || busy} onclick={fetchCloudSnapshots}>Refresh points</Button>
+            <Button disabled={cloudLoading || busy} onclick={fetchCloudSnapshots}>{t("backups-restore-refresh")}</Button>
           </div>
         </div>
 
@@ -852,22 +851,22 @@
                       void browseCloud(cloudSnapId, up);
                     }}
                   >
-                    <Icon name="chevron-left" size={14} /> Up
+                    <Icon name="chevron-left" size={14} /> {t("backups-restore-up")}
                   </button>
                 {/if}
                 <span>{cloudFolder}</span>
               </span>
               {#if cloudFolder !== "/"}
                 <Button disabled={cloudLoading || busy} onclick={() => chooseCloudItem(cloudFolder)}>
-                  Restore this folder
+                  {t("backups-restore-this-folder")}
                 </Button>
               {/if}
             </div>
 
             {#if cloudLoading}
-              <p class="browser-empty">Loading cloud snapshot…</p>
+              <p class="browser-empty">{t("loading")}</p>
             {:else if !cloudEntries.length}
-              <p class="browser-empty">No entries in this folder.</p>
+              <p class="browser-empty">{t("files-empty")}</p>
             {:else}
               <div class="entry-list">
                 {#each cloudEntries as entry (entry.path)}
@@ -877,14 +876,14 @@
                       <Icon name={entry.type === "dir" ? "folder" : "file"} size={16} />
                       <span class="entry-name">{leaf(entry.path)}</span>
                     </div>
-                    <span class="entry-meta">{entry.type === "dir" ? "Folder" : bytes(entry.size || 0)}</span>
+                    <span class="entry-meta">{entry.type === "dir" ? t("snapshots-dataset") : bytes(entry.size || 0)}</span>
                     {#if entry.type === "dir"}
                       <Button variant="ghost" disabled={cloudLoading} onclick={() => browseCloud(cloudSnapId, entry.path)}>
-                        Open
+                        {t("apps-open")}
                       </Button>
                     {:else}
                       <Button variant={picked ? "primary" : "default"} disabled={busy} onclick={() => chooseCloudItem(entry.path)}>
-                        {picked ? "Selected" : "Select"}
+                        {t(picked ? "backups-restore-picked" : "ui-custom-apps-select")}
                       </Button>
                     {/if}
                   </div>
@@ -896,7 +895,7 @@
           {#if cloudChosenPath}
             <div class="dest-box">
               <div class="dest-title">
-                Restore {cloudRestoringFolder ? "folder" : "file"} <code>{leaf(cloudChosenPath)}</code>
+                {t(cloudRestoringFolder ? "backups-restore-folder-named" : "backups-restore-file-named", { name: leaf(cloudChosenPath) })}
               </div>
               {#if cloudChoices.options.length}
                 <div class="picker-row">
@@ -908,10 +907,10 @@
                   />
                   {#if cloudDest && cloudDest !== "original"}
                     <TextField
-                      label={cloudRestoringFolder ? "New folder name" : "Recovered file path"}
+                      label={t(cloudRestoringFolder ? "backups-restore-new-folder" : "backups-restore-new-path")}
                       bind:value={cloudName}
                       error={cloudInvalidFolder
-                        ? "Enter a folder name without slashes."
+                        ? t("backups-restore-bad-folder")
                         : cloudSamePath
                           ? t("ui-cloud-same-path")
                           : undefined}
@@ -919,33 +918,31 @@
                   {/if}
                 </div>
               {:else}
-                <p class="empty">Mount a writable share to recover this {cloudRestoringFolder ? "folder" : "file"}.</p>
+                <p class="empty">{t("backups-restore-no-share")}</p>
               {/if}
             </div>
           {/if}
         {:else if !cloudLoading}
-          <p class="empty">Click “Refresh points” to load snapshots from {cloudTitle(cloud)}.</p>
+          <p class="empty">{t("backups-restore-press-refresh", { name: cloudTitle(cloud) })}</p>
         {/if}
       {/if}
 
     <!-- TAB 3: APP VAULT -->
     {:else if tab === "apps"}
       {#if foreignLoading}
-        <p class="empty">Loading encrypted archives…</p>
+        <p class="empty">{t("loading")}</p>
       {:else if !visibleAppPoints.length}
         <p class="empty">
-          {foreignKey.trim()
-            ? "No readable archives matched that recovery key."
-            : "No local-key app archives found. Enter a recovery key below to open archives from another server."}
+          {t(foreignKey.trim() ? "backups-restore-wrong-key" : "backups-restore-no-apps")}
         </p>
       {:else}
         <div class="picker-row">
           <SelectField
-            label="Archive"
+            label={t("backups-restore-archive")}
             bind:value={appPointId}
             options={visibleAppPoints.map((p) => {
               const size = p.bytes !== null && p.bytes !== undefined ? ` · ${bytes(p.bytes)}` : "";
-              const when = new Date(p.at * 1000).toLocaleString(undefined, {
+              const when = new Date(p.at * 1000).toLocaleString(currentLocale(), {
                 month: "short",
                 day: "numeric",
                 hour: "2-digit",
@@ -956,7 +953,7 @@
             })}
           />
           <SelectField
-            label="Target pool"
+            label={t("backups-restore-pool")}
             bind:value={appTargetPool}
             options={(appInventory?.pools ?? []).map((p) => ({ value: p, label: p }))}
           />
@@ -964,21 +961,21 @@
       {/if}
 
       <details class="advanced" bind:open={showForeignKey}>
-        <summary>Restore from another server’s recovery key</summary>
+        <summary>{t("backups-restore-foreign")}</summary>
         <div class="advanced-body">
           {#if (appInventory?.targets.length ?? 0) > 1}
             <SelectField
-              label="Archive dataset"
+              label={t("backups-vault-target")}
               bind:value={foreignTarget}
               options={targetOptions(appInventory)}
             />
           {/if}
           <TextField
-            label="64-character recovery key"
+            label={t("backups-restore-foreign-key")}
             type="password"
             autocomplete="off"
             bind:value={foreignKey}
-            hint={foreignUnreadable ? `${foreignUnreadable} archives could not be opened with this key.` : undefined}
+            hint={foreignUnreadable ? t("app-backup-unreadable", { count: foreignUnreadable }) : undefined}
           />
         </div>
       </details>
@@ -986,7 +983,7 @@
     <!-- TAB 4: INCOMING REPLICA -->
     {:else if tab === "replication"}
       {#if !sortedReplicaPoints.length}
-        <p class="empty">No incoming replicated recovery points on this server.</p>
+        <p class="empty">{t("backups-restore-no-copies")}</p>
       {:else}
         <div class="entry-list boxed">
           {#each sortedReplicaPoints as row (row.targetId + ":" + row.pointId)}
@@ -996,15 +993,15 @@
                 <div>
                   <div class="entry-name">
                     {peerName(row.peer)} · {row.dataset}
-                    {#if row.highlighted}<Badge tone="accent">Selected day</Badge>{/if}
+                    {#if row.highlighted}<Badge tone="accent">{t("backups-restore-day")}</Badge>{/if}
                   </div>
                   <div class="entry-sub">
-                    {new Date(row.created * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}
+                    {new Date(row.created * 1000).toLocaleString(currentLocale(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}
                   </div>
                 </div>
               </div>
               <Button disabled={busy} onclick={() => cloneReplicaPoint(row.targetId, row.peer, row.pointId, row.guid)}>
-                Create isolated clone
+                {t("backups-restore-clone")}
               </Button>
             </div>
           {/each}
@@ -1014,14 +1011,14 @@
   </div>
 
   {#snippet actions()}
-    <Button onclick={() => (open = false)}>Close</Button>
+    <Button onclick={() => (open = false)}>{t("close")}</Button>
     {#if tab === "snapshots"}
       <Button
         variant="primary"
         disabled={busy || localLoading || !localSelected.length}
         onclick={restoreLocalSelected}
       >
-        Restore selected{localSelected.length ? ` (${localSelected.length})` : ""}
+        {t("backups-restore-selected", { count: localSelected.length })}
       </Button>
     {:else if tab === "cloud" && cloudChosenPath}
       <Button
@@ -1029,7 +1026,7 @@
         disabled={busy || !cloudDest || cloudInvalidFolder || cloudSamePath || (cloudDest !== "original" && !cloudName)}
         onclick={runCloudRestore}
       >
-        {cloudRestoringFolder ? "Restore folder" : "Restore file"}
+        {t(cloudRestoringFolder ? "backups-restore-folder" : "backups-restore-file")}
       </Button>
     {:else if tab === "apps" && selectedAppPoint}
       <Button
@@ -1037,7 +1034,7 @@
         disabled={busy || !appTargetPool}
         onclick={() => (selectedAppPoint.item.startsWith("vm:") ? restoreAppPoint() : (appReviewOpen = true))}
       >
-        {selectedAppPoint.item.startsWith("vm:") ? "Restore VM settings" : "Restore app"}
+        {t(selectedAppPoint.item.startsWith("vm:") ? "backups-restore-vm-settings" : "backups-restore-app")}
       </Button>
     {/if}
   {/snippet}
@@ -1058,10 +1055,10 @@
 
 <ChangeDialog
   bind:open={vmReviewOpen}
-  title="Review VM restore"
+  title={t("backups-restore-vm-settings")}
   icon="monitor"
-  confirm="Restore VM"
-  done="VM restored."
+  confirm={t("backups-restore-vm")}
+  done={t("backups-restore-vm-done")}
   request={() => vmPlan}
   ondone={() => onchanged?.()}
 />
@@ -1228,11 +1225,6 @@
   .dest-title {
     font-size: var(--enz-text-body);
     font-weight: var(--enz-weight-semibold);
-  }
-
-  .dest-title code {
-    font-family: var(--enz-font-mono);
-    font-size: var(--enz-text-footnote);
   }
 
   .advanced {

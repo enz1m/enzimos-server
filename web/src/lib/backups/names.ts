@@ -1,0 +1,31 @@
+// What backup places and apps are called on screen.
+import { t } from "../i18n";
+import type { CloudStatus } from "./model";
+
+export function cloudTitle(dest: CloudStatus): string {
+  return dest.label || cloudProviderLabel(dest.plan);
+}
+
+/** Extracts a short provider label from a cloud endpoint URL. */
+export function cloudProviderLabel(plan?: { kind: string; endpoint: string }): string {
+  if (!plan) return "";
+  const [, area, disk] = plan.endpoint.match(/^\/srv\/(enzimos-mounts|pools)\/([^/]+)/) ?? [];
+  if (plan.kind === "local") return t(area === "pools" ? "backups-place-pool" : "backup-setup-disk", { name: disk ?? "" });
+  if (plan.kind === "sftp") return t("backups-over", { name: "SFTP" });
+  const name = { gdrive: "Google Drive", onedrive: "OneDrive", dropbox: "Dropbox" }[plan.kind];
+  if (name) return name;
+  const ep = plan.endpoint.toLowerCase();
+  if (ep.includes("backblazeb2") || ep.startsWith("b2:") || ep.includes("b2.")) return "Backblaze B2";
+  if (ep.includes("r2.cloudflarestorage")) return "Cloudflare R2";
+  if (ep.includes("amazonaws.com") || ep.startsWith("s3:")) return "Amazon S3";
+  if (ep.includes("wasabisys")) return "Wasabi";
+  return t("backups-over", { name: "S3" });
+}
+
+/** `appNames[""]` is what an app without a known name is called. */
+export function appDisplayName(item: string, appNames: Record<string, string>): string {
+  const [kind, id] = item.split(":");
+  if (kind === "app" || kind === "custom") return appNames[id] ?? appNames[""] ?? id;
+  if (kind === "vm") return t("app-backup-vm-settings", { id });
+  return id || item;
+}

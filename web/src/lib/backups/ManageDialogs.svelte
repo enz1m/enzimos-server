@@ -4,7 +4,7 @@
   import type { Peer } from "../api/generated/Peer";
   import type { StorageOverview } from "../api/generated/StorageOverview";
   import { describe } from "../errors";
-  import { t } from "../i18n";
+  import { currentLocale, t } from "../i18n";
   import { bytes } from "../format";
   import type { Source } from "../settings/cloudRestore";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
@@ -15,12 +15,10 @@
   import Replication from "../../pages/Replication.svelte";
   import { Button, Dialog, SelectField, TextField, showToast } from "../ui";
   import {
-    appDisplayName,
     smartHistory,
     hasSchedule,
     snapshotFolders,
     snapshotKeep,
-    cloudTitle,
     pickedSources,
     withPicked,
     type AppBackupInventory,
@@ -29,6 +27,7 @@
     type SmartFolderSnapshots,
     unsharedFolders,
   } from "./model";
+  import { appDisplayName, cloudTitle } from "./names";
 
   export type ManageKind = null | "cloud" | "snapshots" | "apps" | "replication";
 
@@ -80,10 +79,10 @@
   let cHour = $state("3");
   let cDisconnecting = $state(false);
 
-  const cloudHours = [
-    { value: "off", label: "Manual only" },
+  const cloudHours = $derived([
+    { value: "off", label: t("backups-only-by-hand") },
     ...Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: `${String(h).padStart(2, "0")}:00` })),
-  ];
+  ]);
 
   const cKeepNum = $derived(Number(String(cKeep).trim()));
   const cKeepValid = $derived(
@@ -111,12 +110,12 @@
     notice = "";
     try {
       await api.cloudBackup<CloudStatus>(action, params);
-      if (action === "policy") notice = "Backup plan saved.";
-      else if (action === "backup") notice = "Cloud backup started.";
-      else if (action === "check") notice = "Verification started.";
+      if (action === "policy") notice = t("backups-plan-saved");
+      else if (action === "backup") notice = t("backups-started");
+      else if (action === "check") notice = t("backups-check-started");
       else if (action === "disconnect") {
         cDisconnecting = false;
-        notice = "Repository disconnected.";
+        notice = t("backups-disconnected");
       }
       if (notice) showToast("success", notice);
       onchanged();
@@ -206,7 +205,7 @@
         item: appItem,
         schedule: enable ? { target: appTarget, daily: Number(appDaily), weekly: Number(appWeekly), hour: Number(appHour) } : null,
       });
-      showToast("success", enable ? "App backup schedule saved." : "App backup schedule disabled.");
+      showToast("success", t(enable ? "backups-vault-saved" : "backups-vault-off"));
       onchanged();
     } catch (e) {
       error = describe(e);
@@ -221,7 +220,7 @@
     error = "";
     try {
       await api.appBackup("backup", { item: appItem, target: appTarget });
-      showToast("success", `Started backup for ${appDisplayName(appItem, appNames)}.`);
+      showToast("success", t("backups-vault-started", { name: appDisplayName(appItem, appNames) }));
       onchanged();
     } catch (e) {
       error = describe(e);
@@ -293,7 +292,7 @@
     }
   });
 
-  const cloudDialogTitle = $derived(cloudStatus?.plan ? `Manage ${cloudTitle(cloudStatus)}` : "");
+  const cloudDialogTitle = $derived(cloudStatus?.plan ? t("backups-manage-title", { name: cloudTitle(cloudStatus) }) : "");
 </script>
 
 <!-- 1. CLOUD BACKUP DIALOG -->
@@ -307,35 +306,35 @@
 
     {#if cloudStatus?.plan}
       <div class="endpoint-pill">{cloudStatus.plan.endpoint}</div>
-      <SourceList bind:selected={() => cSelected, (ids) => (cPicked = ids)} sources={cloudSources} unshared={unsharedFolders(smartFolders.map((sf) => sf.folder))} failed={cloudSourcesFailed} />
+      <SourceList bind:selected={() => cSelected, (ids) => (cPicked = ids)} sources={cloudSources} unshared={unsharedFolders(smartFolders.map((sf) => sf.folder))} failed={cloudSourcesFailed} stops={cloudStatus.plan.policy.all} />
 
       <div class="grid three">
-        <SelectField label="Daily schedule" bind:value={cHour} options={cloudHours} />
-        {#if !cloudStatus.plan.policy.all}<TextField label="Keep snapshots" inputmode="numeric" error={cKeepError} bind:value={cKeep} />{/if}
-        <TextField label="Bandwidth cap (KiB/s, 0 = none)" inputmode="numeric" error={cLimitError} bind:value={cLimit} />
+        <SelectField label={t("backups-daily-time")} bind:value={cHour} options={cloudHours} />
+        {#if !cloudStatus.plan.policy.all}<TextField label={t("backups-keep-count")} inputmode="numeric" error={cKeepError} bind:value={cKeep} />{/if}
+        <TextField label={t("backups-limit")} inputmode="numeric" error={cLimitError} bind:value={cLimit} />
       </div>
       {#if cloudStatus.plan.policy.all}<p class="muted">{t("backup-setup-kept")}</p>{/if}
 
       <div class="row-actions">
         <Button disabled={busy || !cSelected.length} onclick={() => cloudSend("backup")}>{t("ui-cloud-backup-now")}</Button>
-        <Button disabled={busy} onclick={() => cloudSend("check")}>Verify repository</Button>
+        <Button disabled={busy} onclick={() => cloudSend("check")}>{t("backups-verify")}</Button>
         <Button variant="ghost" disabled={busy} onclick={() => { cDisconnecting = !cDisconnecting; cCurrentPassword = ""; }}>
-          {cDisconnecting ? "Cancel disconnect" : "Disconnect…"}
+          {t(cDisconnecting ? "cancel" : "mount-disconnect")}
         </Button>
       </div>
 
       {#if cDisconnecting}
         <div class="danger-box">
           <TextField
-            label="Dashboard password to disconnect"
+            label={t("backups-disconnect-password")}
             type="password"
             autocomplete="current-password"
             bind:value={cCurrentPassword}
-            hint="Removes local credentials only. Remote snapshots remain intact."
+            hint={t("backups-disconnect-help")}
           />
           <div>
             <Button variant="destructive" disabled={busy || !cCurrentPassword} onclick={() => cloudSend("disconnect", { currentPassword: cCurrentPassword })}>
-              Disconnect repository
+              {t("mount-disconnect")}
             </Button>
           </div>
         </div>
@@ -344,15 +343,15 @@
   </div>
 
   {#snippet actions()}
-    <Button onclick={() => (active = null)}>Close</Button>
+    <Button onclick={() => (active = null)}>{t("close")}</Button>
       <Button variant="primary" disabled={busy || !cSelected.length || !cKeepValid || !cLimitValid} onclick={() => cloudSend("policy", { policy: buildCloudPolicy() })}>
-        Save plan
+        {t("ui-cloud-save-plan")}
       </Button>
   {/snippet}
 </Dialog>
 
 <!-- 2. LOCAL SNAPSHOTS DIALOG -->
-<Dialog bind:open={snapshotsOpen} title="Local snapshots & schedules" icon="camera" facts={datasets.length ? snapshotFacts : []}>
+<Dialog bind:open={snapshotsOpen} title={t("backups-snap-title")} icon="camera" facts={datasets.length ? snapshotFacts : []}>
   <div class="dlg-body">
     {#if datasets.length || smartFolders.length}
       <SelectField
@@ -367,7 +366,7 @@
         {#each KINDS as kind (kind)}
           <TextField
             type="number"
-            label={`Keep ${kind}`}
+            label={t(`backups-keep-${kind}`)}
             bind:value={keep[kind]}
           />
         {/each}
@@ -376,39 +375,39 @@
       {#if !snapTotalOk}<p class="muted">{t("snapshots-smart-most")}</p>{/if}
       <div class="row-actions">
         <Button variant="primary" disabled={!snapCountsOk} onclick={() => (policyReviewOpen = true)}>
-          Save schedule
+          {t("app-backup-save")}
         </Button>
         {#if datasets.length > 1 && !snapSmart}
           <Button disabled={!snapCountsOk || KINDS.every((k) => !snapCounts[k])} onclick={() => (policyAllOpen = true)}>
-            Use for all folders…
+            {t("backups-use-for-all")}
           </Button>
         {/if}
       </div>
 
       {#if !snapSmart}
         <div class="divider"></div>
-        <div class="section-label">Take manual snapshot</div>
+        <div class="section-label">{t("backups-snap-now")}</div>
         <div class="inline-field">
-          <TextField label="Snapshot name" placeholder="before-upgrade" bind:value={takeSnapName} />
+          <TextField label={t("backups-snap-name")} placeholder="before-upgrade" bind:value={takeSnapName} />
           <Button
             disabled={!SNAP_NAME.test(takeSnapName) || takeSnapName.startsWith("auto-")}
             onclick={() => (takeReviewOpen = true)}
           >
-            Take snapshot
+            {t("vm-snap-take")}
           </Button>
         </div>
       {/if}
 
       {#if (datasetSnapshots[snapDataset] ?? []).length}
         <div class="divider"></div>
-        <div class="section-label">Snapshots ({(datasetSnapshots[snapDataset] ?? []).length})</div>
+        <div class="section-label">{t("backups-snap-list", { count: datasetSnapshots[snapDataset].length })}</div>
         <div class="snap-list">
           {#each (datasetSnapshots[snapDataset] ?? []).slice(0, 30) as snap (snap.name)}
             <div class="snap-row">
               <div class="snap-info">
                 <span class="snap-name">{snap.name}</span>
                 <span class="snap-sub">
-                  {new Date(snap.createdAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+                  {new Date(snap.createdAt * 1000).toLocaleString(currentLocale(), { dateStyle: "medium", timeStyle: "short" })}
                   {#if snap.referencedBytes !== null && snap.referencedBytes !== undefined}
                     · {bytes(snap.referencedBytes)}
                   {/if}
@@ -423,10 +422,10 @@
 
     {#if smartFolders.length}
       <div class="divider"></div>
-      <div class="section-label">Smart pool folders</div>
+      <div class="section-label">{t("backups-smart-folders")}</div>
       {#each smartFolders as sf (sf.folder.id)}
         <div class="smart-row">
-          <span>{sf.label} ({sf.folder.snapshots} snapshots)</span>
+          <span>{t("backups-smart-count", { name: sf.label, count: sf.folder.snapshots })}</span>
           <Button
             disabled={sf.folder.snapshots >= 256}
             onclick={() => {
@@ -435,12 +434,12 @@
               smartReviewOpen = true;
             }}
           >
-            Take snapshot
+            {t("vm-snap-take")}
           </Button>
         </div>
         {#if sf.folder.snapshotWaiting}<p class="muted">{t(`snapshots-waiting-${sf.folder.snapshotWaiting}`)}</p>{/if}
         {#if sf.folder.snapshotsTrimmedAt}
-          <p class="muted">{t("snapshots-trimmed", { date: new Date(sf.folder.snapshotsTrimmedAt * 1000).toLocaleDateString(undefined, { dateStyle: "medium" }) })}</p>
+          <p class="muted">{t("snapshots-trimmed", { date: new Date(sf.folder.snapshotsTrimmedAt * 1000).toLocaleDateString(currentLocale(), { dateStyle: "medium" }) })}</p>
         {/if}
         {#if sf.folder.snapshotsClearing}
           <p class="muted">{t("snapshots-clearing")}</p>
@@ -464,7 +463,7 @@
               <div class="snap-row">
                 <div class="snap-info">
                   <span class="snap-name">{t(snap.automatic?.length ? "snapshot-automatic" : "snapshot-by-hand")}</span>
-                  <span class="snap-sub">{new Date(snap.createdAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</span>
+                  <span class="snap-sub">{new Date(snap.createdAt * 1000).toLocaleString(currentLocale(), { dateStyle: "medium", timeStyle: "short" })}</span>
                 </div>
                 {#if sf.accessible}
                   <Button onclick={() => onbrowse(sf.share, snap.name)}>{t("smart-history-open")}</Button>
@@ -481,16 +480,16 @@
     {/if}
   </div>
   {#snippet actions()}
-    <Button onclick={() => (active = null)}>Close</Button>
+    <Button onclick={() => (active = null)}>{t("close")}</Button>
   {/snippet}
 </Dialog>
 
 <ChangeDialog
   bind:open={policyReviewOpen}
-  title={`Update snapshot schedule for ${snapSmart?.folder.name ?? snapDataset}`}
-  confirm="Save schedule"
+  title={t("backups-snap-plan-title", { name: snapSmart?.folder.name ?? snapDataset })}
+  confirm={t("app-backup-save")}
   icon="calendar-clock"
-  done="Snapshot schedule saved."
+  done={t("backups-snap-plan-saved")}
   request={() =>
     !snapCountsOk || !snapDataset
       ? null
@@ -518,20 +517,20 @@
 
 <ChangeDialog
   bind:open={policyAllOpen}
-  title={`Use this schedule for all ${datasets.length} folders?`}
-  confirm="Use for all folders"
+  title={t("backups-snap-plan-all", { count: datasets.length })}
+  confirm={t("backups-use-for-all")}
   icon="calendar-clock"
-  done={`Snapshot schedule saved for ${datasets.length} folders.`}
+  done={t("backups-snap-plan-saved")}
   request={() => (snapCountsOk ? { operation: "snapshot-policy-set", params: { datasets: datasets.map((d) => d.name), policy: snapCounts } } : null)}
   ondone={onchanged}
 />
 
 <ChangeDialog
   bind:open={takeReviewOpen}
-  title="Take snapshot"
+  title={t("vm-snap-take")}
   icon="camera"
-  confirm="Create snapshot"
-  done={`Snapshot ${takeSnapName} created.`}
+  confirm={t("backups-snap-create")}
+  done={t("backups-snap-created", { name: takeSnapName })}
   request={() =>
     SNAP_NAME.test(takeSnapName) && !takeSnapName.startsWith("auto-") && snapDataset
       ? { operation: "snapshot-create", params: { dataset: snapDataset, name: takeSnapName } }
@@ -544,10 +543,10 @@
 
 <ChangeDialog
   bind:open={smartReviewOpen}
-  title="Take Smart folder snapshot"
+  title={t("backups-smart-snap-title")}
   icon="camera"
-  confirm="Create snapshot"
-  done="Smart folder snapshot created."
+  confirm={t("backups-snap-create")}
+  done={t("backups-smart-snap-done")}
   request={() =>
     smartSnapTarget && smartSnapConfirm === smartSnapTarget.folder.name
       ? { operation: "smart-folder-snapshot", params: { pool: smartSnapTarget.pool, folder: smartSnapTarget.folder.id, confirm: smartSnapConfirm } }
@@ -555,23 +554,23 @@
   ondone={onchanged}
 >
   {#snippet form()}
-    <TextField label="Type folder name to confirm" hint={smartSnapTarget?.folder.name} bind:value={smartSnapConfirm} />
+    <TextField label={t("backups-confirm-folder")} hint={smartSnapTarget?.folder.name} bind:value={smartSnapConfirm} />
   {/snippet}
 </ChangeDialog>
 
 <!-- 3. APP VAULT DIALOG -->
-<Dialog bind:open={appsOpen} title="App Vault schedules" icon="archive" facts={allAppItems.length ? appFacts : []}>
+<Dialog bind:open={appsOpen} title={t("backups-vault-title")} icon="archive" facts={allAppItems.length ? appFacts : []}>
   <div class="dlg-body">
     {#if error}<p class="alert" role="alert">{error}</p>{/if}
     {#if allAppItems.length}
       <div class="grid">
         <SelectField
-          label="App"
+          label={t("ui-cloud-app-prefix")}
           bind:value={appItem}
           options={allAppItems.map((i) => ({ value: i, label: appDisplayName(i, appNames) }))}
         />
         <SelectField
-          label="Backup target"
+          label={t("backups-vault-target")}
           bind:value={appTarget}
           options={targetOptions(appInventory)}
           hint={appInventory?.shared?.[appTarget] ? t("backups-shared-warning") : ""}
@@ -579,14 +578,14 @@
       </div>
       {#if appInventory && !appInventory.keySaved}{@render appKey(false)}{/if}
       <div class="grid short">
-        <SelectField label="Daily time" bind:value={appHour} options={appHours} />
-        <TextField label="Keep daily" type="number" bind:value={appDaily} />
-        <TextField label="Keep weekly" type="number" bind:value={appWeekly} />
+        <SelectField label={t("backups-daily-time")} bind:value={appHour} options={appHours} />
+        <TextField label={t("backups-keep-daily")} type="number" bind:value={appDaily} />
+        <TextField label={t("backups-keep-weekly")} type="number" bind:value={appWeekly} />
       </div>
       <div class="row-actions">
-        <Button disabled={busy || !appTarget || !appInventory?.keySaved} onclick={runAppBackupNow}>Back up now</Button>
+        <Button disabled={busy || !appTarget || !appInventory?.keySaved} onclick={runAppBackupNow}>{t("backups-now")}</Button>
         {#if appInventory?.settings.schedules[appItem]}
-          <Button variant="ghost" disabled={busy} onclick={() => saveAppSchedule(false)}>Disable</Button>
+          <Button variant="ghost" disabled={busy} onclick={() => saveAppSchedule(false)}>{t("ops-off")}</Button>
         {/if}
       </div>
       {#if appInventory?.keySaved}
@@ -594,7 +593,7 @@
         {@render appKey(true)}
       {/if}
     {:else}
-      <p class="muted">No apps are available for backup yet.</p>
+      <p class="muted">{t("backups-vault-none")}</p>
     {/if}
     <div class="row-actions">
       <p class="muted">{t("backups-vms-own")}</p>
@@ -602,9 +601,9 @@
     </div>
   </div>
   {#snippet actions()}
-    <Button onclick={() => (active = null)}>Close</Button>
+    <Button onclick={() => (active = null)}>{t("close")}</Button>
     {#if allAppItems.length}
-      <Button variant="primary" disabled={busy || !appTarget || !appInventory?.keySaved} onclick={() => saveAppSchedule(true)}>Save schedule</Button>
+      <Button variant="primary" disabled={busy || !appTarget || !appInventory?.keySaved} onclick={() => saveAppSchedule(true)}>{t("app-backup-save")}</Button>
     {/if}
   {/snippet}
 </Dialog>
@@ -614,12 +613,12 @@
 {/snippet}
 
 <!-- 4. REPLICATION DIALOG -->
-<Dialog bind:open={replOpen} title="Server replication" wide>
+<Dialog bind:open={replOpen} title={t("backups-servers-title")} wide>
   <div class="dlg-body">
     <Replication {peers} onopenservers={onopenservers ? () => { active = null; onopenservers(); } : undefined} />
   </div>
   {#snippet actions()}
-    <Button onclick={() => { active = null; onchanged(); }}>Close</Button>
+    <Button onclick={() => { active = null; onchanged(); }}>{t("close")}</Button>
   {/snippet}
 </Dialog>
 

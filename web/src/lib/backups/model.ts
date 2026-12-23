@@ -221,10 +221,6 @@ export function cloudDestinations(status: CloudStatus | null): CloudStatus[] {
   return (status?.destinations?.length ? status.destinations : status ? [status] : []).filter((d) => d.plan);
 }
 
-export function cloudTitle(dest: CloudStatus): string {
-  return dest.label || cloudProviderLabel(dest.plan);
-}
-
 /** What somebody calls a source. */
 export function sourceName(source: Source): string {
   return source.name ?? (source.id.startsWith("smart:") ? source.path : source.id).split(/[:/]/).pop()!;
@@ -255,27 +251,6 @@ export const unsharedFolders = (folders: Folder[]): string[] =>
 
 export function missedNames(run?: CloudHistoryEntry): string[] {
   return run?.result === "partial" ? (run.missed ?? []).map((m) => m.name) : [];
-}
-
-/** Extracts a short provider label from a cloud endpoint URL. */
-export function cloudProviderLabel(plan?: { kind: string; endpoint: string }): string {
-  if (!plan) return "Cloud backup";
-  const name = { sftp: "SFTP backup", local: "Local disk backup", gdrive: "Google Drive", onedrive: "OneDrive", dropbox: "Dropbox" }[plan.kind];
-  if (name) return name;
-  const ep = plan.endpoint.toLowerCase();
-  if (ep.includes("backblazeb2") || ep.startsWith("b2:") || ep.includes("b2.")) return "Backblaze B2";
-  if (ep.includes("r2.cloudflarestorage")) return "Cloudflare R2";
-  if (ep.includes("amazonaws.com") || ep.startsWith("s3:")) return "Amazon S3";
-  if (ep.includes("wasabisys")) return "Wasabi";
-  return "S3 backup";
-}
-
-/** `appNames[""]` is what an app without a known name is called. */
-export function appDisplayName(item: string, appNames: Record<string, string>): string {
-  const [kind, id] = item.split(":");
-  if (kind === "app" || kind === "custom") return appNames[id] ?? appNames[""] ?? id;
-  if (kind === "vm") return `${id} (VM settings only, no disks)`;
-  return id || item;
 }
 
 /** Detects failed or interrupted replication jobs from structured history or status text. */
