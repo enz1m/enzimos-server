@@ -128,13 +128,16 @@ pub struct Shown {
     pub bytes: u64,
     /// The code of why the last try failed.
     pub problem: Option<&'static str>,
+    /// Where all this is about.
+    #[serde(skip)]
+    folder: PathBuf,
 }
 
 pub struct Images {
     pinned: PathBuf,
     shown: Mutex<Shown>,
-    /// Versions whose files were checked since the service started.
-    checked: Mutex<BTreeSet<String>>,
+    /// Folders whose files were checked since the service started.
+    checked: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl Images {
@@ -150,12 +153,16 @@ impl Images {
         self.shown.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn checked(&self) -> MutexGuard<'_, BTreeSet<String>> {
+    fn checked(&self) -> MutexGuard<'_, BTreeSet<PathBuf>> {
         self.checked.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn shown(&self) -> Shown {
-        self.shown_mut().clone()
+    pub fn shown(&self, settings: &Settings) -> Shown {
+        let shown = self.shown_mut().clone();
+        if shown.folder == settings.folder {
+            return shown;
+        }
+        Shown::default()
     }
 
     /// The version new sandboxes start from.
@@ -163,9 +170,9 @@ impl Images {
     /// # Errors
     ///
     /// `image-missing` until it is downloaded.
-    pub fn current(&self) -> Result<String, Refusal> {
+    pub fn current(&self, settings: &Settings) -> Result<String, Refusal> {
         let version = Image::read(&self.pinned)?.version;
-        if self.checked().contains(&version) {
+        if self.checked().contains(&settings.image(&version)) {
             return Ok(version);
         }
         Err(Refusal(
@@ -182,10 +189,10 @@ impl Images {
     /// `image-damaged` when they aren't.
     pub fn check(&self, settings: &Settings, version: &str) -> Result<(), Refusal> {
         let mut checked = self.checked();
-        if checked.contains(version) {
+        let folder = settings.image(version);
+        if checked.contains(&folder) {
             return Ok(());
         }
-        let folder = settings.image(version);
         let image = Image::read(&self.pinned)
             .ok()
             .filter(|image| image.version == version)
@@ -196,7 +203,7 @@ impl Images {
                 format!("version {version} differs from what was published"),
             ));
         }
-        checked.insert(version.to_owned());
+        checked.insert(folder);
         Ok(())
     }
 
@@ -211,12 +218,13 @@ impl Images {
                 let mut shown = self.shown_mut();
                 shown.bytes = image.bytes();
                 shown.problem = None;
+                shown.folder.clone_from(&settings.folder);
             }
             let there = settings.image(&image.version);
             if self.check(settings, &image.version).is_err() {
                 self.shown_mut().phase = Phase::Fetching;
                 self.download(settings, &image, &there)?;
-                self.checked().insert(image.version);
+                self.checked().insert(there);
             }
             Ok(())
         });
@@ -278,7 +286,7 @@ impl Images {
             let name = name.to_string_lossy();
             let version = name.strip_prefix(UNFINISHED).unwrap_or(&name);
             if version != pinned && !used.contains(&*name) {
-                self.checked().remove(version);
+                self.checked().remove(&settings.image(version));
                 remove(&entry.path())?;
             }
         }

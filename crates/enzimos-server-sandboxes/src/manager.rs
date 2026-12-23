@@ -167,7 +167,7 @@ impl Manager {
     pub fn create(&self, wish: &Wish) -> Result<Record, Refusal> {
         let settings = self.settings()?;
         wish.check(&settings)?;
-        let image = self.images.current()?;
+        let image = self.images.current(&settings)?;
         let store = Store(&settings);
         // Held, so that two at once can't both take the last place.
         let _state = self.state();
@@ -430,7 +430,7 @@ impl Manager {
     ///
     /// When sandboxes are off.
     pub fn image(&self) -> Result<image::Shown, Refusal> {
-        self.settings().map(|_| self.images.shown())
+        self.settings().map(|s| self.images.shown(&s))
     }
 
     /// Downloads the image now, if it isn't there.
