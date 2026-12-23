@@ -1,14 +1,14 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import { api, ApiFailure } from "../api/client";
+  import { api, ApiFailure, finished } from "../api/client";
   import type { Account } from "../api/generated/Account";
   import type { SmartPreset } from "../api/generated/SmartPreset";
   import type { StorageDisk } from "../api/generated/StorageDisk";
   import type { Operation } from "../api/generated/Operation";
-  import { Button, Dialog, TextField } from "../ui";
+  import { Button, Dialog, showToast, TextField } from "../ui";
   import { bytes } from "../format";
   import { t } from "../i18n";
-  import { describe } from "../errors";
+  import { describe, describeOperationError } from "../errors";
   import {
     diskNames,
     protectedSlices,
@@ -20,6 +20,7 @@
     distinctId,
     eligible,
     ensure,
+    growFolder,
     labels,
     minimum,
     nameOf,
@@ -478,40 +479,23 @@
           return;
         }
       }
+      // Closing the dialog clears what these depend on.
+      const growth =
+        kind === "add" && !poolDegradedOrRecovering && addChoice === "attach" && attachableFolder && p && disk
+          ? { pool: p.pool, folder: attachableFolder.folder, preset: attachableFolder.area.preset, legs: attachableFolder.legs, disk: disk.disk }
+          : null;
       submitted = true;
       close();
       // Only the original operation can resolve an interrupted reply.
       await reply;
       await refresh(true);
-      if (
-        kind === "add" &&
-        !poolDegradedOrRecovering &&
-        addChoice === "attach" &&
-        attachableFolder &&
-        p &&
-        disk
-      ) {
-        const added = current?.inventory?.members.find(
-          (m) => m.disk.id === disk.disk.id || (disk.disk.serial && m.disk.serial === disk.disk.serial),
+      if (growth && !refused) {
+        const failed = await growFolder(growth, op, { ...api, finished }).then(
+          (grown) => (grown && grown.state !== "completed" ? describeOperationError(grown.error, grown.result) : ""),
+          describe,
         );
-        if (added && !attachableFolder.legs.includes(added.records_guid)) {
-          try {
-            const attachOp = await api.plan("smart-folder-device-change", {
-              pool: p.pool,
-              folder: attachableFolder.folder.id,
-              members: [...attachableFolder.legs, added.records_guid],
-              ...(attachableFolder.area.preset === "safe"
-                ? { targetCopies: 2 }
-                : attachableFolder.area.preset === "superSafe"
-                  ? { targetCopies: 3 }
-                  : {}),
-            });
-            await api.submit(attachOp.id, attachOp.planSha256);
-            await refresh(true);
-          } catch {
-            /* Disk is already enrolled; operator can retry attaching from folder settings. */
-          }
-        }
+        if (failed) showToast("error", t("smart-grow-folder-failed", { folder: growth.folder.name }), failed + " " + t("smart-grow-folder-retry"), 0);
+        await refresh(true);
       }
     } catch {
       invalid = true;
