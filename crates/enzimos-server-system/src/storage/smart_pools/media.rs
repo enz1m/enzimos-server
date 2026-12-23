@@ -5,8 +5,10 @@ use super::{Result, invalid, require, unavailable};
 use crate::storage::erase;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs::File;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
+use std::sync::Mutex;
 
 const BLOCK: usize = 4096;
 const OFFSETS: [u64; 2] = [1 << 20, 17 << 20];
@@ -37,6 +39,13 @@ impl Header {
         b.0[CHECK..].copy_from_slice(&sum);
         Ok(b)
     }
+}
+
+static EMPTY: Mutex<BTreeSet<(String, String, usize)>> = Mutex::new(BTreeSet::new());
+
+/// Slots that were read to their end and held nothing.
+fn empty_slots() -> std::sync::MutexGuard<'static, BTreeSet<(String, String, usize)>> {
+    EMPTY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub(super) enum Slot {
@@ -103,12 +112,44 @@ impl RecordDisk {
         Ok(bytes[start..start + n].to_vec())
     }
 
+    /// Changes whenever the disk is connected again or partitioned anew. None
+    /// if that can't be told.
+    fn connection(&self) -> Option<(String, String)> {
+        let meta = self.file.metadata().ok()?;
+        if !meta.file_type().is_block_device() {
+            return None;
+        }
+        let (major, minor) = (
+            rustix::fs::major(meta.rdev()),
+            rustix::fs::minor(meta.rdev()),
+        );
+        let path = format!("/sys/dev/block/{major}:{minor}/../diskseq");
+        Some((
+            self.member.records_guid.clone(),
+            std::fs::read_to_string(path).ok()?,
+        ))
+    }
+
+    /// Reading a whole slot takes long on a slow or busy disk, and records are
+    /// read all the time. Only this service writes here.
+    fn empty(&self, index: usize) -> Result<bool> {
+        let seen = self.connection().map(|(guid, seq)| (guid, seq, index));
+        if seen.as_ref().is_some_and(|s| empty_slots().contains(s)) {
+            return Ok(true);
+        }
+        let empty = self.zero_range(OFFSETS[index], SLOT_BYTES)?;
+        if empty {
+            empty_slots().extend(seen);
+        }
+        Ok(empty)
+    }
+
     pub(super) fn slot(&self, index: usize) -> Result<Slot> {
         let b = self.read_block(OFFSETS[index])?;
         if b.0.iter().all(|v| *v == 0) {
             // A zeroed prefix is not proof of an empty slot. Look for
             // remnants anywhere, including beyond a shorter replacement.
-            return Ok(if self.zero_range(OFFSETS[index], SLOT_BYTES)? {
+            return Ok(if self.empty(index)? {
                 Slot::Empty
             } else {
                 Slot::Corrupt(None)
@@ -152,6 +193,7 @@ impl RecordDisk {
 
     pub(super) fn prepare(&self, index: usize, revision: &Revision, body: &[u8]) -> Result<()> {
         require(body.len() <= MAX_BODY, "pool records full")?;
+        empty_slots().retain(|(guid, ..)| *guid != self.member.records_guid);
         for (i, chunk) in body.chunks(BLOCK).enumerate() {
             let mut b = Block([0; BLOCK]);
             b.0[..chunk.len()].copy_from_slice(chunk);
