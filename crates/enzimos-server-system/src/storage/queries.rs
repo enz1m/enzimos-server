@@ -68,6 +68,7 @@ impl Query for Storage {
             groups: durable.groups.clone(),
             disks,
             backups: durable.backups.clone(),
+            not_started: runtime.not_started,
         };
         serde_json::to_value(overview).map_err(|e| Refusal("internal", e.to_string()))
     }

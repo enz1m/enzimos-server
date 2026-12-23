@@ -909,47 +909,53 @@ pub async fn autostart(vms: Vms) {
     }
     let v = vms.clone();
     let _ = tokio::task::spawn_blocking(move || reconcile(&v)).await;
-    let configs: Vec<VmConfig> = vms.configs().into_iter().map(|(c, _)| c).collect();
+    let _ = tokio::task::spawn_blocking(move || {
+        let configs = vms.configs().into_iter().map(|(c, _)| c).collect();
+        start_in_order(&vms, configs)
+    })
+    .await;
+}
+
+/// Starts those of these VMs that are marked to start with the server and
+/// aren't running. Returns the names of those that could not.
+pub fn start_in_order(vms: &Vms, configs: Vec<VmConfig>) -> Vec<String> {
     // Devices go to a VM only once the host's own network is up, leases
     // included: until then a USB or PCI network adapter may be the one the
     // server is about to be reached through.
-    let network_up = if configs
+    let network_up = !configs
         .iter()
         .any(|c| c.autostart.enabled && takes_devices(c))
-    {
-        tokio::task::spawn_blocking(|| {
-            guard::bounded(150, "nm-online", &["-s", "-q", "--timeout=120"])
-        })
-        .await
-        .unwrap_or(false)
-    } else {
-        true
-    };
+        || guard::bounded(150, "nm-online", &["-s", "-q", "--timeout=120"]);
+    let mut failed = Vec::new();
     for (name, delay) in schedule::autostart_order(&configs) {
         let config = configs.iter().find(|c| c.name == name);
         if let Some(why) = config.and_then(|c| held_for_network(c, network_up)) {
             tracing::warn!(vm = name, why, "not started with the server");
             super::hold_autostart(&name, &why);
+            failed.push(name);
             continue;
         }
-        let v = vms.clone();
-        let n = name.clone();
-        let started = tokio::task::spawn_blocking(move || {
-            if !guard::confirmed_stopped(&n)? {
-                return Ok(());
+        let started = guard::confirmed_stopped(&name).and_then(|stopped| {
+            if stopped {
+                super::ops::start(vms, &name)
+            } else {
+                Ok(())
             }
-            super::ops::start(&v, &n)
-        })
-        .await
-        .unwrap_or_else(|e| Err(Refusal("internal", e.to_string())));
+        });
         match started {
             Ok(()) => tracing::info!(vm = name, delay, "started with the server"),
-            Err(e) => tracing::warn!(vm = name, %e, "could not start with the server"),
+            // Someone else was faster.
+            Err(_) if guard::confirmed_stopped(&name).is_ok_and(|stopped| !stopped) => {}
+            Err(e) => {
+                tracing::warn!(vm = name, %e, "could not start with the server");
+                failed.push(name);
+            }
         }
         if delay > 0 {
-            tokio::time::sleep(Duration::from_secs(delay.into())).await;
+            std::thread::sleep(Duration::from_secs(delay.into()));
         }
     }
+    failed
 }
 
 fn takes_devices(c: &VmConfig) -> bool {

@@ -76,6 +76,19 @@ impl Plan {
         let service = &self.stack.services[key];
         self.root_capabilities && service.root_user && !service.privileged
     }
+
+    /// The pools the app needs: its own, those of its folders and Docker's.
+    fn pools(&self) -> std::collections::BTreeSet<String> {
+        let docker = super::Apps::docker_root();
+        self.storage
+            .paths
+            .values()
+            .flatten()
+            .chain(&docker)
+            .filter_map(|path| crate::resume::pool_of(path).map(str::to_owned))
+            .chain([self.stack.pool.clone()])
+            .collect()
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Retained {
@@ -106,6 +119,10 @@ struct Record {
     #[serde(default)]
     snapshots: std::collections::BTreeSet<String>,
     attempts: u8,
+    /// A pool it needs was closed. It starts once the pool is open, also
+    /// after it gave up, but not after someone stopped it.
+    #[serde(default)]
+    waits: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_logs: Option<String>,
 }
@@ -533,6 +550,7 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
         snapshot,
         snapshots,
         attempts: 0,
+        waits: false,
         last_logs: None,
     };
     {
@@ -608,6 +626,8 @@ fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
             }
             let stopping = db.apps.get_mut(id).unwrap();
             stopping.desired = false;
+            stopping.attempts = 0;
+            stopping.waits = false;
             stopping.status = "Stopping".into();
             stopping.cleanup_pending = true;
             runtime::persist(&lock()?, &db.apps[id])?;
@@ -649,8 +669,9 @@ fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
 // A failed cleanup delays retry. It never grants a restart to a stopped
 // app, an ambiguous start, or a revision that exhausted its retry budget.
 fn retry_allowed(desired: bool, in_flight: bool, attempts: u8) -> bool {
-    desired && !in_flight && attempts < 3
+    desired && !in_flight && attempts < TRIES
 }
+const TRIES: u8 = 3;
 
 #[test]
 fn cold_boot_retry_preserves_only_unambiguous_requests() {
@@ -668,6 +689,7 @@ pub fn supervise() {
     }
     let Ok(db) = State::read() else { return };
     let apps = super::Apps::system(StateFiles::system());
+    let closed = crate::resume::closed(&apps.storage);
     for id in db.apps.keys().cloned().collect::<Vec<_>>() {
         // Its earlier data goes back first.
         if super::backup::unsettled(&apps.state, &format!("custom:{id}")) {
@@ -677,13 +699,31 @@ pub fn supervise() {
         // An intentional storage pause is not a failed container launch.
         // Leave cleanup and approval state untouched until the verified mount returns.
         let pool = &r.plan.stack.pool;
+        let away = !r.plan.pools().is_disjoint(&closed);
+        let gave_up = !r.desired && r.attempts >= TRIES;
+        if away && !r.waits && (r.desired || gave_up) {
+            r.waits = true;
+            if let Ok(g) = lock() {
+                let _ = runtime::persist(&g, &r);
+            }
+        } else if !away && r.waits && gave_up && !r.cleanup_pending {
+            r.desired = true;
+            r.attempts = 0;
+            r.in_flight = None;
+            r.containers.clear();
+            if let Err(e) = wanted_again(&r) {
+                tracing::warn!(%e, "an app whose pool opened");
+                continue;
+            }
+        }
         if r.desired
             && !r.cleanup_pending
             && r.in_flight.is_none()
-            && crate::storage::smart_pools::workloads::is_alias(pool)
-            && !StateFiles::system()
-                .workloads_checked()
-                .is_ok_and(|s| s.pools.iter().any(|p| p.name == *pool))
+            && (away
+                || crate::storage::smart_pools::workloads::is_alias(pool)
+                    && !StateFiles::system()
+                        .workloads_checked()
+                        .is_ok_and(|s| s.pools.iter().any(|p| p.name == *pool)))
         {
             continue;
         }
@@ -702,17 +742,33 @@ pub fn supervise() {
         } else if !r.desired {
             continue;
         }
-        if r.desired {
+        if r.desired && !away {
             match runtime::reconcile(&mut r, &db) {
-                Ok(()) => {}
+                Ok(()) => r.waits = false,
                 Err(e) => {
                     let captured = runtime::capture_logs(&r);
                     if !captured.trim().is_empty() {
                         r.last_logs = Some(captured);
                     }
-                    r.attempts = r.attempts.saturating_add(1);
-                    r.desired = retry_allowed(r.desired, r.in_flight.is_some(), r.attempts);
-                    r.cleanup_pending = runtime::stop(&r).is_err();
+                    let closed = crate::resume::closed(&apps.storage);
+                    let interrupted = r.in_flight.is_some();
+                    if r.plan.pools().is_disjoint(&closed) {
+                        r.attempts = r.attempts.saturating_add(1);
+                        r.desired = retry_allowed(r.desired, interrupted, r.attempts);
+                        if !r.desired {
+                            r.attempts = TRIES;
+                            if std::mem::take(&mut r.waits) {
+                                let name = r.plan.stack.name.clone();
+                                crate::resume::report(&apps.storage, vec![name]);
+                            }
+                        }
+                        r.cleanup_pending = runtime::stop(&r).is_err();
+                    } else {
+                        // The pool closed during the try, which doesn't count.
+                        r.desired = true;
+                        r.waits = true;
+                        r.cleanup_pending = runtime::stop(&r).is_err() || interrupted;
+                    }
                     r.status = if r.cleanup_pending {
                         format!("Container cleanup pending · {e}")
                     } else {
@@ -726,11 +782,22 @@ pub fn supervise() {
         }
     }
 }
+/// Saves that an app is to run again. The caller holds `WORK`, so nobody
+/// stopped it meanwhile.
+fn wanted_again(r: &Record) -> Result<()> {
+    let g = lock()?;
+    let mut db = State::read()?;
+    db.apps.insert(r.plan.id.clone(), r.clone());
+    db.save(&g)
+}
+
 pub(crate) fn revoke(g: &Guard) -> std::io::Result<()> {
     let mut db = State::read().map_err(std::io::Error::other)?;
     let mut failed = false;
     for r in db.apps.values_mut().filter(|r| r.plan.stack.full()) {
         r.desired = false;
+        r.attempts = 0;
+        r.waits = false;
         r.status = "Full access revoked".into();
         r.cleanup_pending = runtime::stop(r).is_err();
         if r.cleanup_pending {

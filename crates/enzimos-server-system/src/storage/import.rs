@@ -1060,6 +1060,7 @@ mod tests {
                 shares: vec![],
             }],
             locked_pools: Default::default(),
+            not_started: None,
         };
         let found = candidates(&inventory, &runtime, &Scan::default());
         let unraid = found.iter().find(|c| c.id == "unraid").unwrap();

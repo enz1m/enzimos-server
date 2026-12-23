@@ -545,6 +545,19 @@ pub struct StorageOverview {
     pub backups: Option<String>,
     #[serde(default)]
     pub multichannel: bool,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_started: Option<NotStarted>,
+}
+
+/// Apps and VMs that didn't start after their pool opened, by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct NotStarted {
+    #[ts(type = "number")]
+    pub at: i64,
+    pub names: Vec<String>,
 }
 
 /// Where a privileged operation is in its lifecycle.

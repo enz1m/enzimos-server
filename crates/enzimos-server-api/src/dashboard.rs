@@ -1994,6 +1994,27 @@ pub fn check_message(pool: &str, check: &PoolCheck) -> Option<(NotificationLevel
 pub async fn check_pools(state: &AppState) -> Result<()> {
     let answer = state.system.query("storage").await?;
     let overview: StorageOverview = serde_json::from_value(answer).map_err(Error::internal)?;
+    if let Some(missing) = &overview.not_started {
+        let stamp = missing.at.to_string();
+        let seen = state
+            .store
+            .run(|conn| store::setting(conn, "not-started"))
+            .await?;
+        if seen.as_ref() != Some(&stamp) {
+            notify_about(
+                state,
+                "apps",
+                NotificationLevel::Warning,
+                format!("Not started: {}", missing.names.join(", ")),
+                "Their pool is open again. Start them yourself, or check their logs.".into(),
+            )
+            .await?;
+            state
+                .store
+                .run(move |conn| store::set_setting(conn, "not-started", Some(&stamp)))
+                .await?;
+        }
+    }
     for pool in &overview.pools {
         let key = format!("pool:{}", pool.name);
         let lookup = key.clone();

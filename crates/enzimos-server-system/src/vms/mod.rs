@@ -184,6 +184,18 @@ impl Vms {
         }
     }
 
+    /// The pools a VM needs: its own and those of its shared folders.
+    pub(crate) fn pools_of(&self, config: &VmConfig) -> std::collections::BTreeSet<String> {
+        let shares = self.storage.durable().shares;
+        config
+            .shared_folders
+            .iter()
+            .filter_map(|f| shares.iter().find(|s| s.name == f.share))
+            .filter_map(|s| crate::resume::pool_of(&s.path).map(str::to_owned))
+            .chain([config.pool.clone()])
+            .collect()
+    }
+
     pub fn paths(&self, pool: &str, name: &str) -> Result<VmPaths, Refusal> {
         Ok(VmPaths::new(self.pool_kind(pool)?, pool, name))
     }

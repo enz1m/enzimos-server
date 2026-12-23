@@ -268,6 +268,8 @@ pub struct Runtime {
     /// Encrypted pools currently locked and fenced from consumers: `pool_name -> reason`.
     #[serde(default)]
     pub locked_pools: BTreeMap<String, String>,
+    #[serde(default)]
+    pub not_started: Option<enzimos_server_protocol::NotStarted>,
 }
 
 /// Both parts, each saved atomically to its own file.

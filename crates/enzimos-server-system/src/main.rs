@@ -600,6 +600,12 @@ async fn main() -> ExitCode {
             }
         })
     });
+    // Before anything opens a pool, or its apps would stay off.
+    {
+        let storage = storage.clone();
+        let _ = tokio::task::spawn_blocking(move || enzimos_server_system::resume::look(&storage))
+            .await;
+    }
     // Imports do not survive a reboot (they live under /run); bring the
     // Samba configuration in line with that, after the name is claimed.
     {
@@ -687,6 +693,19 @@ async fn main() -> ExitCode {
             }
         });
     }
+    if automation_ready {
+        let (apps, vms) = (apps.clone(), vms.clone());
+        tokio::spawn(async move {
+            loop {
+                let (apps, vms) = (apps.clone(), vms.clone());
+                let _ = tokio::task::spawn_blocking(move || {
+                    enzimos_server_system::resume::start(&apps, &vms);
+                })
+                .await;
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+        });
+    }
     vms::jobs::spawn(&vms);
     let worker = tokio::spawn(worker.run(connection.clone()));
     tokio::spawn(async move {
@@ -722,6 +741,7 @@ async fn main() -> ExitCode {
             tick = (tick + 1) % 3;
             let _ = tokio::task::spawn_blocking(move || {
                 enzimos_server_system::storage::mirror::check(&state);
+                enzimos_server_system::resume::look(&state);
                 enzimos_server_system::storage::pools::reconnect(&state);
                 if run_mounts {
                     enzimos_server_system::storage::mounts::reconnect(&state);

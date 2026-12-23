@@ -154,6 +154,17 @@ impl Apps {
         Ok(())
     }
 
+    /// The pools an app needs: its own, those of its folders and Docker's.
+    pub(crate) fn pools_of(&self, app: &super::Installed) -> BTreeSet<String> {
+        let docker = Self::docker_root();
+        app.storage
+            .values()
+            .chain(&docker)
+            .filter_map(|path| crate::resume::pool_of(path).map(str::to_owned))
+            .chain([app.pool.clone()])
+            .collect()
+    }
+
     pub fn start_checked(&self, id: &str) -> bool {
         self.read(id).is_some_and(|(app, _)| {
             mounted_exactly(&self.storage, &app.dataset, &app.data_path)
@@ -178,7 +189,7 @@ impl Apps {
         names
     }
 
-    pub(super) fn stopped(&self, id: &str) -> bool {
+    pub(crate) fn stopped(&self, id: &str) -> bool {
         self.compose_file(id)
             .with_file_name(runtime::STOPPED)
             .exists()
