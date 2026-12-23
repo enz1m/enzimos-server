@@ -2708,6 +2708,66 @@ static PEEKED: std::sync::LazyLock<
     std::sync::Mutex<std::collections::BTreeMap<(String, String), bool>>,
 > = std::sync::LazyLock::new(Default::default);
 
+/// The side on record as the only one that was written since they parted.
+fn newest_side(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    journal: &super::journal::Journal,
+) -> Result<Option<String>> {
+    let path = fast_mirror_authority_path(pool, &fm.home_id);
+    if !journal.exists(&path)? {
+        return Ok(None);
+    }
+    let auth: Option<FastMirrorAuthority> = journal.single(&path)?;
+    Ok(auth
+        .filter(|auth| !authority_superseded_by_layout(auth, fm))
+        .map(|auth| auth.authoritative_side))
+}
+
+/// The mirrors whose newest files are on one of these members.
+pub(super) fn outdated_without(
+    pool: &str,
+    mirrors: &[FastMirrorRecord],
+    missing: &BTreeSet<String>,
+    journal: &super::journal::Journal,
+) -> Result<BTreeSet<String>> {
+    let mut found = BTreeSet::new();
+    for fm in mirrors {
+        let own = match newest_side(pool, fm, journal)?.as_deref() {
+            Some("ssd") => &fm.ssd_side,
+            Some("hdd") => &fm.hdd_side,
+            _ => continue,
+        };
+        if !own.is_disjoint(missing) {
+            found.insert(fm.fs_uuid.clone());
+        }
+    }
+    Ok(found)
+}
+
+/// The mirror whose newest files are on this disk and not on the other side.
+pub(super) fn holds_newest<'a>(
+    pool: &str,
+    mirrors: &'a [FastMirrorRecord],
+    members: &[super::Member],
+    guid: &str,
+    journal: &super::journal::Journal,
+) -> Result<Option<&'a FastMirrorRecord>> {
+    for fm in mirrors {
+        let side = match (fm.ssd_side.contains(guid), fm.hdd_side.contains(guid)) {
+            (true, _) => "ssd",
+            (_, true) => "hdd",
+            _ => continue,
+        };
+        let kept = newer_copy(pool, &fm.home_id, members, journal)?
+            .is_some_and(|copy| copy.disks.iter().any(|m| m.records_guid == guid));
+        if kept || newest_side(pool, fm, journal)?.as_deref() == Some(side) {
+            return Ok(Some(fm));
+        }
+    }
+    Ok(None)
+}
+
 /// Whether going on with only these disks would leave an older copy.
 pub(super) fn older_copy_without(
     pool: &str,
@@ -2725,23 +2785,17 @@ pub(super) fn older_copy_without(
         (false, true) => "hdd",
         _ => return Ok(None),
     };
-    if super::linux::mounted(&fast_mirror_mount_path(pool, &fm.home_id), &fm.fs_uuid, 5)? {
-        return Ok(None);
-    }
     let older = |certain| {
         Some(OlderCopy {
             side: side.into(),
             certain,
         })
     };
-    let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
-    if journal.exists(&auth_path)?
-        && let Some(auth) = journal.single::<Option<FastMirrorAuthority>>(&auth_path)?
-        && !authority_superseded_by_layout(&auth, fm)
-    {
-        return Ok((auth.authoritative_side != side)
-            .then(|| older(true))
-            .flatten());
+    if let Some(newest) = newest_side(pool, fm, journal)? {
+        return Ok((newest != side).then(|| older(true)).flatten());
+    }
+    if super::linux::mounted(&fast_mirror_mount_path(pool, &fm.home_id), &fm.fs_uuid, 5)? {
+        return Ok(None);
     }
     if !seen_together(pool, fm, journal)? {
         return Ok(older(false));
@@ -3296,6 +3350,73 @@ impl Drop for OpenedSides {
             let _ = super::linux::command("integritysetup", &["close", name]);
         }
     }
+}
+
+/// Unmount a home and stop its array and integrity mappings.
+pub(super) fn unmount_fast_mirror(pool: &str, fm: &FastMirrorRecord) -> Result<()> {
+    let dir = fast_mirror_mount_path(pool, &fm.home_id);
+    super::guard::verified_unmount_opt(&dir, Some(&fm.fs_uuid), None)?;
+    close_fast_mirror(pool, &fm.home_id)
+}
+
+/// Show the files of a home while the disk of one side is missing. Nothing is
+/// written, so both sides can still be compared when it is back.
+pub(super) fn hold_fast_mirror(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    present: &[super::Member],
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    let dir = fast_mirror_mount_path(pool, &fm.home_id);
+    if super::linux::mounted(&dir, &fm.fs_uuid, 5)? {
+        return super::activation::protect(&dir, &fm.fs_uuid);
+    }
+    let newest = newest_side(pool, fm, journal)?;
+    let (side, backing) = ["ssd", "hdd"]
+        .into_iter()
+        .filter(|side| newest.as_deref().is_none_or(|newest| newest == *side))
+        .find_map(|side| Some((side, side_backing(pool, fm, side, present)?)))
+        .ok_or_else(|| invalid("the FastMirror side with the newest files is missing"))?;
+    let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
+    let info = examine_side_readonly(&backing, &format!("{name}-ro"))?;
+    require(!info.rebuilding, "this side is only partly rebuilt")?;
+    open_side(&backing, &name)?;
+    let md = fast_mirror_md_path(pool, &fm.home_id);
+    let result = super::linux::command(
+        "mdadm",
+        &[
+            "--assemble",
+            "--run",
+            "--readonly",
+            &format!("--uuid={}", fm.md_uuid),
+            &md,
+            &format!("/dev/mapper/{name}"),
+        ],
+    )
+    .and_then(|_| {
+        super::activation::private_dir(&dir)?;
+        super::linux::command(
+            "mount",
+            &[
+                "-t",
+                "btrfs",
+                "-o",
+                "ro,rescue=nologreplay,nodev,nosuid,noexec",
+                &md,
+                &dir,
+            ],
+        )
+    })
+    .and_then(|_| {
+        require(
+            super::linux::mounted(&dir, &fm.fs_uuid, 5)? && super::activation::option(&dir, "ro")?,
+            "unexpected FastMirror mount",
+        )
+    });
+    if result.is_err() {
+        unmount_fast_mirror(pool, fm)?;
+    }
+    result
 }
 
 /// Assemble and mount a committed Stage C FastMirror home during pool activation/boot.
@@ -6283,6 +6404,7 @@ mod tests {
         assert_eq!(decoded.base_generation, 7);
 
         let empty_layout = super::super::Layout {
+            local: Default::default(),
             writers_active: None,
             active_writer_homes: Default::default(),
             name: "p1".into(),
@@ -6647,6 +6769,40 @@ mod tests {
             Some(AuthorityDurability::Durable(d)) if d == &next
         ));
         clear_fast_mirror_authority_latch(pool, home);
+    }
+
+    #[test]
+    fn the_disk_on_record_with_the_newest_files_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = super::super::journal::Journal::fixture(dir.path());
+        std::fs::create_dir_all(dir.path().join("pools/p1")).unwrap();
+        let fm = FastMirrorRecord {
+            home_id: "h1".into(),
+            ssd_side: ["ssd-1".to_owned()].into(),
+            hdd_side: ["hdd-1".to_owned()].into(),
+            md_uuid: String::new(),
+            fs_uuid: "fs-1".into(),
+            exported_sectors: 1000,
+            degraded_writer_epoch: false,
+        };
+        let mirrors = std::slice::from_ref(&fm);
+        let newest = |guid| {
+            holds_newest("p1", mirrors, &[], guid, &journal)
+                .unwrap()
+                .is_some()
+        };
+        assert!(!newest("ssd-1"));
+        let auth = FastMirrorAuthority {
+            authoritative_side: "ssd".into(),
+            fenced_peer_members: vec!["hdd-1".into()],
+            degraded_writer_epoch: 1,
+            md_uuid: String::new(),
+            authoritative_members: vec![],
+        };
+        journal
+            .replace(&fast_mirror_authority_path("p1", &fm.home_id), &Some(auth))
+            .unwrap();
+        assert!(newest("ssd-1") && !newest("hdd-1"));
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub(super) mod permits;
 pub(super) mod priority;
 pub(super) mod recent;
 pub mod request;
+use super::absence::Returned;
 use super::{Area, Folder, Layout, Result, Revision, Store, activation, growth, invalid, require};
 use enzimos_server_protocol::{SmartGrant, SmartOperation};
 use serde::Serialize;
@@ -19,7 +20,17 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum EditingHold {
+    /// Nobody has decided yet what to do about the missing disk.
     DiskMissing,
+    /// The disk is back, but nothing proves that its copies are the latest.
+    DiskChanged,
+    /// The disk keeps coming and going.
+    DiskUnreliable,
+    /// Some of its files are only on the missing disk.
+    Unreadable,
+    /// The pool goes on without the disk, but this folder has no full
+    /// protection until it is replaced.
+    NeedsRepair,
     CheckFailed,
     Checking,
     /// A folder's files move to other disks.
@@ -40,13 +51,11 @@ fn attempts() -> std::sync::MutexGuard<'static, BTreeMap<(String, String), Attem
     ATTEMPTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn due(key: &(String, String)) -> bool {
-    attempts()
-        .get(key)
-        .is_none_or(|a| a.next <= Instant::now())
+pub(super) fn due(key: &(String, String)) -> bool {
+    attempts().get(key).is_none_or(|a| a.next <= Instant::now())
 }
 
-fn settled(key: (String, String), failed: bool) {
+pub(super) fn settled(key: (String, String), failed: bool) {
     let mut map = attempts();
     if !failed {
         map.remove(&key);
@@ -61,6 +70,18 @@ fn settled(key: (String, String), failed: bool) {
             failures,
         },
     );
+}
+
+fn opened_path(pool: &str) -> String {
+    format!("pools/{pool}/opened-writers")
+}
+
+/// Lost with the process, so the next one verifies these homes again.
+fn verified_epochs() -> Result<std::sync::MutexGuard<'static, BTreeSet<String>>> {
+    static EPOCHS: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+    EPOCHS
+        .lock()
+        .map_err(|_| super::unavailable("writer epochs unavailable"))
 }
 
 /// Typed home descriptor for SMB writer admission, budgeting, and mount verification.
@@ -164,9 +185,10 @@ pub fn eligible(layout: &Layout, area: &Area) -> bool {
         && area.devices.values().map(|d| d.bytes).min()
             == area.devices.values().map(|d| d.bytes).max()
         && area.legs.iter().all(|id| {
-            area.devices.contains_key(id) && layout.members.iter().any(|m| m.records_guid == *id)
+            area.devices.contains_key(id)
+                && (layout.lost(id) || layout.members.iter().any(|m| m.records_guid == *id))
         })
-        && !activation::degraded(layout)
+        && !layout.home_closed(&area.fs_uuid)
 }
 
 pub fn home_eligible_static(layout: &Layout, fs_uuid: &str) -> bool {
@@ -180,8 +202,8 @@ pub fn home_eligible_static(layout: &Layout, fs_uuid: &str) -> bool {
             .parity_sets
             .iter()
             .find(|p| p.home_id == home_id)
-            .is_some_and(|ps| {
-                ps.state == super::records::ParitySetState::Ready
+            .is_some_and(|_| {
+                !layout.home_closed(fs_uuid)
                     && cache_attachment_for_home(layout, fs_uuid).is_none_or(|ca| {
                         matches!(
                             ca.ownership,
@@ -191,7 +213,7 @@ pub fn home_eligible_static(layout: &Layout, fs_uuid: &str) -> bool {
                     })
             }),
         Some(WriterHome::FastMirror { home_id, .. }) => {
-            layout.fast_mirrors.iter().any(|f| f.home_id == home_id)
+            !layout.home_closed(fs_uuid) && layout.fast_mirrors.iter().any(|f| f.home_id == home_id)
         }
         None => false,
     }
@@ -248,7 +270,7 @@ pub(super) fn home_expected_backing_devs(
             Ok(layout
                 .members
                 .iter()
-                .filter(|m| a.legs.contains(&m.records_guid))
+                .filter(|m| a.legs.contains(&m.records_guid) && !layout.lost(&m.records_guid))
                 .map(|m| activation::lv_path(pool, m, &a.fs_uuid))
                 .collect())
         }
@@ -328,7 +350,8 @@ impl Store {
         l: &Layout,
     ) -> Result<Revision> {
         let pool = &base.pool;
-        super::disk_move::others_writable(self, pool, l)?;
+        activation::home_writable(pool, l, area)?;
+        require(!l.home_degraded(area), "a disk of this storage is missing")?;
         let a = l
             .areas
             .iter()
@@ -463,6 +486,12 @@ impl Store {
         mutate: impl FnOnce(&mut Layout),
     ) -> Result<Revision> {
         super::jobs::verify_layout(base, layout)?;
+        let mut next = layout.clone();
+        mutate(&mut next);
+        if !layout.local.missing.is_empty() {
+            self.keep_epochs(&base.pool, layout, next)?;
+            return Ok(base.clone());
+        }
         self.check_loss(&base.pool)?;
         let disks = layout
             .members
@@ -470,8 +499,7 @@ impl Store {
             .cloned()
             .map(super::RecordDisk::open)
             .collect::<Result<Vec<_>>>()?;
-        let mut next = layout.clone();
-        mutate(&mut next);
+        next.settle_writers();
         let digest = super::records::digest(&super::records::encode(&(
             base,
             &next.writers_active,
@@ -495,20 +523,52 @@ impl Store {
         super::jobs::verify_layout(&revision, &observed)?;
         require(*observed == next, "writer epoch readback differs")?;
         self.check_loss(&base.pool)?;
+        if !layout.local.opened.is_empty() {
+            self.journal
+                .replace(&opened_path(&base.pool), &BTreeMap::<String, String>::new())?;
+        }
         Ok(revision)
     }
 
-    pub(super) fn persist_epoch(
-        &mut self,
-        base: &Revision,
-        layout: &Layout,
-        active: Option<(String, String)>,
-    ) -> Result<Revision> {
-        self.persist_epoch_update(base, layout, |next| {
-            next.clear_all_writers();
-            if let Some((epoch, area)) = active {
-                next.set_writer_home(area, epoch);
+    /// Not every member can take a new record now. The epochs are only this
+    /// server's own note that a home was written to, so its journal is enough
+    /// until the next record is made.
+    fn keep_epochs(&self, pool: &str, layout: &Layout, mut next: Layout) -> Result<()> {
+        next.settle_writers();
+        let mut opened = layout.local.opened.clone();
+        for home in layout.homes() {
+            match (layout.writer_epoch_for(home), next.recorded_epoch(home)) {
+                (before, Some(epoch)) if before != Some(epoch) => {
+                    opened.insert(home.to_owned(), epoch.to_owned());
+                }
+                (Some(epoch), None) => {
+                    verified_epochs()?.insert(epoch.to_owned());
+                }
+                _ => {}
             }
+        }
+        if opened != layout.local.opened {
+            self.journal.replace(&opened_path(pool), &opened)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn local(
+        &self,
+        pool: &str,
+        missing: BTreeSet<String>,
+    ) -> Result<super::records::Local> {
+        let path = opened_path(pool);
+        Ok(super::records::Local {
+            missing,
+            damaged: super::damage::recorded(&self.journal, pool)?,
+            outdated: BTreeSet::new(),
+            opened: if self.journal.exists(&path)? {
+                self.journal.single(&path)?
+            } else {
+                BTreeMap::new()
+            },
+            verified: verified_epochs()?.clone(),
         })
     }
 
@@ -539,7 +599,7 @@ impl Store {
                 super::ssd_tier::validate_fast_mirror_for_smb(&base.pool, fm, &self.journal)?;
             }
             Some(WriterHome::Area { .. }) => {
-                super::disk_move::others_writable(self, &base.pool, &layout)?;
+                activation::home_writable(&base.pool, &layout, area)?;
                 let home = layout
                     .areas
                     .iter()
@@ -596,7 +656,7 @@ impl Store {
         let home = WriterHome::resolve(&layout, area)
             .ok_or_else(|| invalid("missing writer home for closure"))?;
         if !matches!(home, WriterHome::FastMirror { .. }) {
-            require(!activation::degraded(&layout), "pool degraded")?;
+            require(!layout.home_closed(area), "storage degraded")?;
         }
         for folder in layout.folders.iter().filter(|f| f.area == area) {
             require(
@@ -610,6 +670,7 @@ impl Store {
         } else {
             require(mounted(&root, area, 5)?, "retiring home unmounted")?;
             command("btrfs", &["filesystem", "sync", &root])?;
+            super::damage::refuse(&self.journal, &base.pool, &root, area)?;
             command("mount", &["-o", "remount,ro", &root])?;
             require(
                 mounted(&root, area, 5)? && activation::option(&root, "ro")?,
@@ -652,7 +713,7 @@ impl Store {
         fs_uuid: &str,
         growing_for_this_area: Option<&super::jobs::Job>,
     ) -> Result<()> {
-        use super::linux::{command, mounted};
+        use super::linux::mounted;
         let home = WriterHome::resolve(layout, fs_uuid)
             .ok_or_else(|| invalid("unknown writer home for offline verification"))?;
         match home {
@@ -684,8 +745,8 @@ impl Store {
                     .ok_or_else(|| invalid("missing cached area origin member"))?;
                 let origin_lv = activation::lv_path(pool, m, fs_uuid);
                 super::ssd_tier::validate_cache_for_smb(pool, ca, &origin_lv, &root)?;
-                command("btrfs", &["device", "stats", "-c", &root])?;
-                self.check_loss(pool)
+                super::linux::no_device_errors(&root)?;
+                self.check_home_loss(pool, layout, fs_uuid)
             }
             WriterHome::ParitySet { home_id, .. } => {
                 let ps = layout
@@ -704,8 +765,8 @@ impl Store {
                             mounted(&root, fs_uuid, 5)? && activation::option(&root, "ro")?,
                             "parity offline verification requires read-only mount",
                         )?;
-                        command("btrfs", &["device", "stats", "-c", &root])?;
-                        self.check_loss(pool)
+                        super::linux::no_device_errors(&root)?;
+                        self.check_home_loss(pool, layout, fs_uuid)
                     })
                 };
                 // Nobody saves here yet, so a slow disk gets more time.
@@ -731,7 +792,7 @@ impl Store {
                     "FastMirror home offline verification requires read-only mount",
                 )?;
                 super::ssd_tier::validate_fast_mirror_for_smb(pool, fm, &self.journal)?;
-                command("btrfs", &["device", "stats", "-c", &root])?;
+                super::linux::no_device_errors(&root)?;
                 Ok(())
             }
         }
@@ -815,13 +876,13 @@ impl Store {
                     .is_some_and(|(old, new)| *old > 0 && new - old <= 1),
                 "writer replicas disagree",
             )?;
-            command("btrfs", &["device", "stats", "-c", &root])?;
+            super::linux::no_device_errors(&root)?;
             require(
                 mounted(&root, &a.fs_uuid, 5)? && activation::option(&root, "ro")?,
                 "recovery mount changed",
             )?;
         }
-        self.check_loss(pool)
+        self.check_home_loss(pool, layout, &a.fs_uuid)
     }
 
     /// Verification is deliberately offline. The broker drains before
@@ -829,8 +890,12 @@ impl Store {
     /// must leave the open decision intact, even if both devices returned.
     fn verify_writer_epoch(&mut self, base: &Revision, observed: u64) -> Result<Revision> {
         let layout = self.verified_layout(&base.pool)?;
-        self.verify_replicas(base, &layout, observed, None)?;
-        let closed = self.persist_epoch(base, &layout, None)?;
+        self.verify_replicas(base, &layout, &layout.unverified_homes(), observed, None)?;
+        let closed = self.persist_epoch_update(base, &layout, |next| {
+            for home in layout.unverified_homes() {
+                next.clear_writer_home(&home);
+            }
+        })?;
         require(
             cohort::offline_generation(&base.pool)? == observed,
             "loss during writer closure",
@@ -842,17 +907,14 @@ impl Store {
         &self,
         base: &Revision,
         layout: &Layout,
+        durable: &BTreeSet<String>,
         observed: u64,
         growing: Option<&super::jobs::Job>,
     ) -> Result<()> {
         use super::linux::mounted;
         super::jobs::verify_layout(base, layout)?;
-        let durable = layout.active_writer_home_ids();
-        require(
-            !durable.is_empty() && !activation::degraded(layout),
-            "no complete writer cohort",
-        )?;
-        for folder in &layout.folders {
+        require(!durable.is_empty(), "no complete writer cohort")?;
+        for folder in layout.folders.iter().filter(|f| durable.contains(&f.area)) {
             require(
                 super::linux::inactive(&folder.id)?,
                 "folder still published",
@@ -908,9 +970,9 @@ impl Store {
             self.verify_home_offline(&base.pool, layout, &fm.fs_uuid, None)?;
             verified.insert(fm.fs_uuid.clone());
         }
-        require_all_durable_homes_verified(&durable, &verified)?;
+        require_all_durable_homes_verified(durable, &verified)?;
         require(
-            cohort::offline_generation(&base.pool)? == observed,
+            cohort::pool_loss_version(&base.pool)? == observed,
             "loss during writer verification",
         )?;
         Ok(())
@@ -936,7 +998,13 @@ impl Store {
         )?;
         self.check_loss(&pool)?;
         super::readiness::detach_folders(&job.layout)?;
-        self.verify_replicas(base, &job.layout, observed, Some(&job))?;
+        self.verify_replicas(
+            base,
+            &job.layout,
+            &job.layout.unverified_homes(),
+            observed,
+            Some(&job),
+        )?;
         let home = job
             .layout
             .areas
@@ -984,6 +1052,9 @@ impl Store {
         // alive. Even a failed reconciliation must not reuse those exports.
         let observed = cohort::offline_generation(pool);
         let stopped = super::readiness::stop_pool(pool);
+        if let Ok(layout) = self.verified_layout(pool) {
+            super::damage::record(&self.journal, pool, &layout)?;
+        }
         let h = self.history(pool)?;
         if h.head.is_none()
             && !h.destroyed
@@ -1025,11 +1096,28 @@ impl Store {
             }
         }
         if let super::Assembly::Ready { revision, layout } = self.reconcile(pool)?
-            && !layout.active_writer_home_ids().is_empty()
+            && !layout.unverified_homes().is_empty()
         {
             super::readiness::detach_folders(&layout)?;
             self.verify_writer_epoch(&revision, observed)?;
-            let durable = layout.active_writer_home_ids();
+            self.remount_verified(pool, &layout, &layout.unverified_homes())?;
+        }
+        if let Some(job) = unfinished
+            && let Err(e) = self.discard(&job)
+        {
+            tracing::warn!(pool, %e, "unfinished subvolume left behind");
+        }
+        Ok(())
+    }
+
+    /// Replace the read-only mounts these homes were verified on.
+    fn remount_verified(
+        &mut self,
+        pool: &str,
+        layout: &Layout,
+        durable: &BTreeSet<String>,
+    ) -> Result<()> {
+        {
             for a in &layout.areas {
                 if !durable.contains(&a.fs_uuid) {
                     continue;
@@ -1062,11 +1150,6 @@ impl Store {
             }
             self.activate(pool, false)?;
         }
-        if let Some(job) = unfinished
-            && let Err(e) = self.discard(&job)
-        {
-            tracing::warn!(pool, %e, "unfinished subvolume left behind");
-        }
         Ok(())
     }
 
@@ -1077,14 +1160,35 @@ impl Store {
         folder: &Folder,
         editors: usize,
     ) -> Option<EditingHold> {
+        if folder.retained_until.is_none()
+            && !layout.home_readable(&folder.area, |m| layout.lost(m))
+        {
+            return Some(EditingHold::Unreadable);
+        }
         if folder.retained_until.is_some()
             || editors > 0
             || !folder.grants.iter().any(|g| g.edit == Some(true))
         {
             return None;
         }
-        if !matches!(self.loss_epoch(pool), Ok(None)) || activation::degraded(layout) {
-            return Some(EditingHold::DiskMissing);
+        if layout.local.damaged.contains(&folder.area) {
+            return Some(EditingHold::CheckFailed);
+        }
+        if layout.home_closed(&folder.area) {
+            return Some(match self.returned_to(pool, layout, &folder.area) {
+                Some(Returned::Different) => EditingHold::DiskChanged,
+                Some(Returned::Unreliable) => EditingHold::DiskUnreliable,
+                None if layout.home_uses(&folder.area, |m| layout.local.missing.contains(m)) => {
+                    EditingHold::DiskMissing
+                }
+                None => EditingHold::NeedsRepair,
+            });
+        }
+        if self
+            .being_repaired(pool, layout, &folder.area)
+            .unwrap_or(false)
+        {
+            return Some(EditingHold::Checking);
         }
         if super::disk_move::moves(self, pool, &folder.area) {
             return Some(EditingHold::Moving);
@@ -1092,7 +1196,11 @@ impl Store {
         let failed = attempts().iter().any(|((p, area), a)| {
             p == pool && (area.is_empty() || *area == folder.area) && a.failures > 1
         });
-        Some(if failed {
+        let parity = layout.parity_sets.iter().any(|p| p.fs_uuid == folder.area);
+        Some(if failed && parity && layout.home_degraded(&folder.area) {
+            // Parity that wasn't closed cleanly can't be checked without the disk.
+            EditingHold::NeedsRepair
+        } else if failed {
             EditingHold::CheckFailed
         } else {
             EditingHold::Checking
@@ -1105,9 +1213,22 @@ impl Store {
             && !super::pool_held(pool)
             && !super::access::Changing::active(pool)
             && !attempts().keys().any(|(p, _)| p == pool)
+            && matches!(
+                super::parity::rebuild::pending(&self.journal, pool),
+                Ok(None)
+            )
             && self
                 .verified_layout(pool)
-                .is_ok_and(|l| !activation::degraded(&l))
+                .is_ok_and(|l| !l.homes().any(|home| l.home_closed(home)))
+    }
+
+    /// A disk repair keeps this home closed and opens it by itself at its end.
+    fn being_repaired(&self, pool: &str, layout: &Layout, area: &str) -> Result<bool> {
+        use super::parity::rebuild;
+        Ok(
+            rebuild::current(&self.journal, pool, layout)?.is_some_and(|job| job.unattended())
+                && rebuild::blocks(&self.journal, pool, layout, area)?,
+        )
     }
 
     /// Who may edit is recorded with each folder. Open the writers of every
@@ -1121,8 +1242,7 @@ impl Store {
         if cohort::Cohort::lookup_all(pool).is_empty()
             && (!super::pool_busy(pool) || super::disk_move::running(pool))
             && let super::Assembly::Ready { layout, .. } = self.reconcile(pool)?
-            && !activation::degraded(&layout)
-            && (layout.has_active_writers() || self.ready(pool).is_err())
+            && (!layout.unverified_homes().is_empty() || self.ready(pool).is_err())
         {
             let key = (pool.to_owned(), String::new());
             if due(&key) {
@@ -1134,10 +1254,24 @@ impl Store {
         let (revision, layout) = self.ready(pool)?;
         if !super::readiness::editing_available()
             || super::pool_held(pool)
-            || activation::degraded(&layout)
-            || (layout.has_active_writers() && cohort::Cohort::lookup_all(pool).is_empty())
+            || (!layout.unverified_homes().is_empty()
+                && cohort::Cohort::lookup_all(pool).is_empty())
         {
             return Ok((revision, layout));
+        }
+        for area in layout.unverified_homes() {
+            let key = (pool.to_owned(), area.clone());
+            if cohort::Cohort::lookup_home(pool, &area).is_none()
+                && !super::disk_move::moves(self, pool, &area)
+                && (!super::pool_busy(pool) || super::disk_move::running(pool))
+                && due(&key)
+            {
+                let verified = self.verify_returned(pool, &area);
+                if let Err(e) = &verified {
+                    tracing::warn!(pool, %area, %e, "storage not verified");
+                }
+                settled(key, verified.is_err());
+            }
         }
         let wanted = {
             let issued = self.issued_filter()?;
@@ -1147,10 +1281,16 @@ impl Store {
         };
         for (area, folders) in wanted {
             let key = (pool.to_owned(), area.clone());
-            if super::home_checking(pool, &layout, &area)
+            if layout.home_closed(&area)
+                || super::home_checking(pool, &layout, &area)
                 || super::disk_move::moves(self, pool, &area)
-                || !due(&key)
+                || self.being_repaired(pool, &layout, &area)?
             {
+                // What failed before does not count once that is over.
+                settled(key, false);
+                continue;
+            }
+            if !due(&key) {
                 continue;
             }
             let opened = self.reopen_home(pool, &area, &folders);
@@ -1162,9 +1302,27 @@ impl Store {
         self.ready(pool)
     }
 
+    /// Verify one home that nobody has written to since its epoch was left open,
+    /// while the others stay in use.
+    pub(super) fn verify_returned(&mut self, pool: &str, area: &str) -> Result<()> {
+        let (revision, layout) = self.ready(pool)?;
+        super::readiness::stop_area_folders(pool, area)?;
+        super::readiness::detach_area_folders(&layout, area)?;
+        let observed = cohort::pool_loss_version(pool)?;
+        let homes = BTreeSet::from([area.to_owned()]);
+        self.verify_replicas(&revision, &layout, &homes, observed, None)?;
+        let closed = self.persist_epoch_update(&revision, &layout, |next| {
+            next.clear_writer_home(area);
+        })?;
+        if closed != revision {
+            let next = self.verified_layout(pool)?;
+            super::readiness::catch_up_writers(&closed, &next)?;
+        }
+        self.remount_verified(pool, &layout, &homes)
+    }
+
     fn reopen_home(&mut self, pool: &str, area: &str, folders: &[String]) -> Result<()> {
         use cohort::Cohort;
-        self.check_loss(pool)?;
         let live = Cohort::lookup_home(pool, area);
         if let Some(c) = &live
             && !c.admitting()

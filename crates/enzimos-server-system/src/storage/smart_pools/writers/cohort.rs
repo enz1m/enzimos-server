@@ -187,6 +187,15 @@ pub(crate) fn fence_home(pool: &str, area: &str) {
         .invalidate_home(pool, area);
 }
 
+/// A disk of this home is gone. Every verification in progress for the pool
+/// starts over, but only this home stops accepting writes.
+pub(in super::super) fn note_loss(pool: &str, area: &str) {
+    let mut registry = POOLS.lock().unwrap_or_else(|e| e.into_inner());
+    let n = registry.generation.entry(pool.to_owned()).or_default();
+    *n = n.saturating_add(1);
+    registry.invalidate_home(pool, area);
+}
+
 /// Keep the in-memory loss observation effective across an offline check,
 /// even if both paths return and the incident journal could not be written.
 pub(super) fn offline_generation(pool: &str) -> Result<u64> {
@@ -282,21 +291,32 @@ impl Store {
 /// Only after fence(), which serializes with issuing A. No gate or
 /// registry lock may be held while waiting for the worker to exit.
 pub(crate) fn stop_worker(pool: &str) -> Result<()> {
-    for c in Cohort::lookup_all(pool) {
-        let worker = c
+    Cohort::lookup_all(pool)
+        .iter()
+        .try_for_each(|c| c.stop_worker())
+}
+impl Cohort {
+    pub(in super::super) fn stop_worker(&self) -> Result<()> {
+        let worker = self
             .worker
             .lock()
             .map_err(|_| unavailable("worker unavailable"))?
             .clone();
         if let Some(w) = worker {
             w.terminate()?;
-            tracing::warn!(pool, area = %c.area, "isolated outstanding Samba worker");
+            tracing::warn!(pool = %self.revision.pool, area = %self.area, "isolated outstanding Samba worker");
         }
-        c.permits.stop()?;
+        self.permits.stop()
     }
-    Ok(())
-}
-impl Cohort {
+    /// Give up a closed home without verifying it. Its epoch stays open, so the
+    /// disks are compared before anyone writes to it again.
+    pub(in super::super) fn forget(&self) {
+        POOLS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .remove(&(self.revision.pool.clone(), self.area.clone()));
+    }
     pub(in super::super) fn attach_workloads(
         &self,
         name: &str,
@@ -454,6 +474,7 @@ impl Cohort {
         check_no_blocking_intent_jobs(store, pool, &self.area)?;
         let l = store.verified_layout(pool)?;
         super::super::jobs::verify_layout(&self.head()?, &l)?;
+        store.check_home_loss(pool, &l, &self.area)?;
         require(
             l.writer_epoch_for(&self.area) == Some(self.epoch.as_str()),
             "stale writer capability",
@@ -480,7 +501,7 @@ impl Cohort {
             Some(super::WriterHome::Area { .. }) => {}
             None => return Err(invalid("writer home offline")),
         }
-        super::super::disk_move::others_writable(store, pool, &l)?;
+        activation::home_writable(pool, &l, &self.area)?;
         let a = l
             .areas
             .iter()
@@ -513,7 +534,7 @@ impl Cohort {
             super::super::readiness::verify_mount_backing_device_in_set(&root, &allowed_refs)?,
             "writer root backing device mismatch",
         )?;
-        command("btrfs", &["device", "stats", "-c", &root])?;
+        super::super::linux::no_device_errors(&root)?;
         Ok(l)
     }
     fn unchanged(&self, store: &Store, layout: &Layout) -> Result<()> {
@@ -528,9 +549,11 @@ impl Cohort {
                         .ok_or_else(|| invalid("missing completion area"))?;
                     growth_check(pool, layout, a)?;
                 }
-                store.check_loss(pool)
+                store.check_home_loss(pool, layout, &self.area)
             }
-            Some(super::WriterHome::ParitySet { .. }) => store.check_loss(pool),
+            Some(super::WriterHome::ParitySet { .. }) => {
+                store.check_home_loss(pool, layout, &self.area)
+            }
             Some(super::WriterHome::FastMirror { .. }) => Ok(()),
             None => Err(invalid("missing completion writer home")),
         }
@@ -633,6 +656,10 @@ impl Cohort {
             Self::lookup_home(pool, &self.area).is_some_and(|c| Arc::ptr_eq(&c, self)),
             "writer cohort changed",
         )?;
+        if store.verified_layout(pool)?.home_closed(&self.area) {
+            self.forget();
+            return Ok(());
+        }
         let has_siblings = Self::lookup_all(pool).len() > 1;
         if has_siblings {
             let head = self.head()?;
@@ -650,7 +677,10 @@ impl Cohort {
         }
         store.activate_at_start(pool)?;
         let l = store.verified_layout(pool)?;
-        require(!l.has_active_writers(), "writer verification incomplete")?;
+        require(
+            l.unverified_homes().is_empty(),
+            "writer verification incomplete",
+        )?;
         POOLS
             .lock()
             .map_err(|_| unavailable("writer registry unavailable"))?
@@ -673,7 +703,10 @@ impl Cohort {
         }
         store.activate_at_start(pool)?;
         let l = store.verified_layout(pool)?;
-        require(!l.has_active_writers(), "writer verification incomplete")?;
+        require(
+            l.unverified_homes().is_empty(),
+            "writer verification incomplete",
+        )?;
         let mut pools = POOLS
             .lock()
             .map_err(|_| unavailable("writer registry unavailable"))?;
@@ -762,7 +795,11 @@ pub fn shutdown(mount: IntentMount) {
 }
 
 fn growth_check(pool: &str, l: &Layout, a: &super::Area) -> Result<()> {
-    let (_, live) = super::growth::measure(pool, l, a)?;
+    let live = if l.home_degraded(&a.fs_uuid) {
+        activation::probe(pool, l, a)?
+    } else {
+        super::growth::measure(pool, l, a)?.1
+    };
     require(live.bindings == a.devices, "completion geometry changed")
 }
 
@@ -1265,7 +1302,7 @@ pub(in super::super) fn cleanup_turn<T>(
     let root = super::home_mount_path(pool, layout, &folder.area)?;
     let result = action();
     command("btrfs", &["filesystem", "sync", &root])?;
-    store.check_loss(pool)?;
+    store.check_home_loss(pool, layout, &folder.area)?;
     result
 }
 

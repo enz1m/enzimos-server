@@ -1736,6 +1736,7 @@ mod tests {
         use super::super::records::{Layout, ParityMember, ParitySet, ParitySetState, TierKind};
 
         let mk_pm = |n: u8| ParityMember {
+            absent: Default::default(),
             member_guid: g(n),
             lv_uuid: format!("lv-{n}"),
             dm_uuid: format!("dm-{n}"),
@@ -1763,6 +1764,7 @@ mod tests {
             extra_tiers: vec![],
         };
         let layout = Layout {
+            local: Default::default(),
             writers_active: None,
             active_writer_homes: BTreeMap::new(),
             name: "p".into(),

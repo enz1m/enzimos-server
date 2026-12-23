@@ -820,6 +820,7 @@ mod tests {
         let m2 = super::super::tests::member(2);
         let area_uuid = "00000000-0000-0000-0000-0000000000aa".to_owned();
         let layout = super::super::Layout {
+            local: Default::default(),
             writers_active: None,
             active_writer_homes: Default::default(),
             name: "p".into(),
@@ -879,6 +880,7 @@ mod tests {
         let m3 = super::super::tests::member(3);
         let m4 = super::super::tests::member(4);
         let pm = |m: &super::super::Member, tag: &str| ParityMember {
+            absent: Default::default(),
             member_guid: m.records_guid.clone(),
             lv_uuid: format!("lv-{tag}"),
             dm_uuid: format!("dm-{tag}"),
@@ -889,6 +891,7 @@ mod tests {
             verified: true,
         };
         let layout = super::super::Layout {
+            local: Default::default(),
             writers_active: None,
             active_writer_homes: Default::default(),
             name: "p".into(),

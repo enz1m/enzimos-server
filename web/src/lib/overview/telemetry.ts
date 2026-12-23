@@ -234,7 +234,7 @@ export function smartUsage(pools: { inventory?: { usedBytes?: number | null } }[
   return total;
 }
 
-export function watchSmartPools<T extends { activity?: unknown }>(
+export function watchSmartPools<T extends { activity?: unknown; busy?: boolean }>(
   load: () => Promise<T>,
   update: (data: T | null) => void,
 ) {
@@ -248,7 +248,7 @@ export function watchSmartPools<T extends { activity?: unknown }>(
     const data = await load().catch(() => null);
     if (stopped) return;
     update(data);
-    if (!data || data.activity) timer = setTimeout(refresh, data ? 2000 : 15000);
+    if (!data || data.activity || data.busy) timer = setTimeout(refresh, data?.activity ? 2000 : 5000);
   }
   void refresh();
   return () => {

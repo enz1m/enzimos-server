@@ -226,9 +226,14 @@ fn include(_lock: &File) -> Result<bool> {
 }
 
 fn reload() -> Result<()> {
-    let has_exports = rewrite_include()?;
-    let included = shares::apply_config(&StateFiles::system())?;
-    require(!has_exports || included, "Smart exports rejected by Samba")
+    // Another folder can be withdrawn between the two steps.
+    for _ in 0..3 {
+        let has_exports = rewrite_include()?;
+        if shares::apply_config(&StateFiles::system())? || !has_exports {
+            return Ok(());
+        }
+    }
+    Err(invalid("Smart exports rejected by Samba"))
 }
 
 pub(super) fn publication(
@@ -1010,6 +1015,14 @@ fn live<'a>(layout: &'a Layout, id: &str) -> Result<&'a Folder> {
         .ok_or_else(|| invalid("folder not live"))
 }
 
+/// False if this pool failed with the same words last time.
+fn news(pool: &str, e: &crate::operation::Refusal) -> bool {
+    static LAST: std::sync::Mutex<BTreeMap<(String, &str), String>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    last.insert((pool.to_owned(), e.0), e.1.clone()) != Some(e.1.clone())
+}
+
 impl Store {
     pub fn publish(
         &mut self,
@@ -1047,9 +1060,7 @@ impl Store {
         enabled: &BTreeMap<String, String>,
         areas: &mut BTreeMap<String, Vec<String>>,
     ) -> Result<()> {
-        self.check_loss(&revision.pool)?;
         let f = live(layout, id)?;
-        super::disk_move::others_writable(self, &revision.pool, layout)?;
         if let Some(job) = super::disk_move::open_job(self, &revision.pool)?
             && f.area == job.area_uuid
         {
@@ -1076,8 +1087,13 @@ impl Store {
                 users.insert(uid.clone(), grant.name_at_grant.clone());
             }
         }
-        let publish = || self.publish_home(revision, layout, f, users, areas);
-        if let Some(ps) = layout.parity_sets.iter().find(|p| p.fs_uuid == f.area) {
+        super::activation::check_mappers(layout, &f.area)?;
+        // Storage that nobody may write to can still be read.
+        let saving = super::activation::home_writable(&revision.pool, layout, &f.area).is_ok();
+        let publish = || self.publish_home(revision, layout, f, users, areas, saving);
+        if !saving {
+            publish()
+        } else if let Some(ps) = layout.parity_sets.iter().find(|p| p.fs_uuid == f.area) {
             // A client that keeps a file open says nothing about the array.
             super::parity::session::validate(&self.journal, &revision.pool, ps, || Ok(publish()))?
         } else {
@@ -1092,75 +1108,76 @@ impl Store {
         f: &Folder,
         users: BTreeMap<String, String>,
         areas: &mut BTreeMap<String, Vec<String>>,
+        saving: bool,
     ) -> Result<()> {
         let id = f.id.as_str();
-        let (source, allowed_devs) = if let Some(a) =
-            layout.areas.iter().find(|a| a.fs_uuid == f.area)
-        {
-            let home = super::activation::path(&revision.pool, &f.area);
-            require(mounted(&home, &f.area, 5)?, "area unavailable")?;
-            let bare_id = a.fs_uuid.replace('-', "");
-            if let Some(ca) = layout.cache_attachments.iter().find(|c| {
-                (c.home_id == bare_id || c.home_id == a.fs_uuid)
-                    && matches!(
-                        c.ownership,
-                        super::ssd_tier::CacheOwnership::Attached { .. }
+        let (source, allowed_devs) =
+            if let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == f.area) {
+                let home = super::activation::path(&revision.pool, &f.area);
+                require(mounted(&home, &f.area, 5)?, "area unavailable")?;
+                let bare_id = a.fs_uuid.replace('-', "");
+                if let Some(ca) = layout.cache_attachments.iter().find(|c| {
+                    (c.home_id == bare_id || c.home_id == a.fs_uuid)
+                        && matches!(
+                            c.ownership,
+                            super::ssd_tier::CacheOwnership::Attached { .. }
+                        )
+                }) {
+                    let dm = format!(
+                        "/dev/mapper/{}",
+                        super::ssd_tier::cache_dm_name(&revision.pool, &ca.home_id)
+                    );
+                    require(
+                        verify_mount_backing_device_in_set(&home, &[dm.as_str()])?,
+                        "cached area root backing device mismatch",
+                    )?;
+                    (dm.clone(), vec![dm])
+                } else {
+                    let paths = area_devices(&revision.pool, layout, a, areas)?;
+                    let allowed_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+                    require(
+                        verify_mount_backing_device_in_set(&home, &allowed_refs)?,
+                        "area root backing device mismatch",
+                    )?;
+                    (paths[0].clone(), paths)
+                }
+            } else if let Some(ps) = layout.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
+                let home = super::parity::mount_path(&revision.pool, &ps.home_id);
+                require(mounted(&home, &f.area, 5)?, "parity set unavailable")?;
+                let dev = if let Some(ca) = layout.cache_attachments.iter().find(|c| {
+                    c.home_id == ps.home_id
+                        && matches!(
+                            c.ownership,
+                            super::ssd_tier::CacheOwnership::Attached { .. }
+                        )
+                }) {
+                    format!(
+                        "/dev/mapper/{}",
+                        super::ssd_tier::cache_dm_name(&revision.pool, &ca.home_id)
                     )
-            }) {
-                let dm = format!(
-                    "/dev/mapper/{}",
-                    super::ssd_tier::cache_dm_name(&revision.pool, &ca.home_id)
-                );
+                } else {
+                    super::parity::md_device_path(&revision.pool, &ps.home_id)
+                };
                 require(
-                    verify_mount_backing_device_in_set(&home, &[dm.as_str()])?,
-                    "cached area root backing device mismatch",
+                    verify_mount_backing_device_in_set(&home, &[dev.as_str()])?,
+                    "parity root backing device mismatch",
                 )?;
-                (dm.clone(), vec![dm])
-            } else {
-                let paths = area_devices(&revision.pool, layout, a, areas)?;
-                let allowed_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+                (dev.clone(), vec![dev])
+            } else if let Some(fm) = layout.fast_mirrors.iter().find(|fm| fm.fs_uuid == f.area) {
+                let home = super::ssd_tier::fast_mirror_mount_path(&revision.pool, &fm.home_id);
+                require(mounted(&home, &f.area, 5)?, "fast mirror unavailable")?;
+                let md = super::ssd_tier::fast_mirror_md_path(&revision.pool, &fm.home_id);
                 require(
-                    verify_mount_backing_device_in_set(&home, &allowed_refs)?,
-                    "area root backing device mismatch",
+                    verify_mount_backing_device_in_set(&home, &[md.as_str()])?,
+                    "fast mirror root backing device mismatch",
                 )?;
-                (paths[0].clone(), paths)
-            }
-        } else if let Some(ps) = layout.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
-            let home = super::parity::mount_path(&revision.pool, &ps.home_id);
-            require(mounted(&home, &f.area, 5)?, "parity set unavailable")?;
-            let dev = if let Some(ca) = layout.cache_attachments.iter().find(|c| {
-                c.home_id == ps.home_id
-                    && matches!(
-                        c.ownership,
-                        super::ssd_tier::CacheOwnership::Attached { .. }
-                    )
-            }) {
-                format!(
-                    "/dev/mapper/{}",
-                    super::ssd_tier::cache_dm_name(&revision.pool, &ca.home_id)
-                )
+                (md.clone(), vec![md])
             } else {
-                super::parity::md_device_path(&revision.pool, &ps.home_id)
+                return Err(invalid("missing home"));
             };
-            require(
-                verify_mount_backing_device_in_set(&home, &[dev.as_str()])?,
-                "parity root backing device mismatch",
-            )?;
-            (dev.clone(), vec![dev])
-        } else if let Some(fm) = layout.fast_mirrors.iter().find(|fm| fm.fs_uuid == f.area) {
-            let home = super::ssd_tier::fast_mirror_mount_path(&revision.pool, &fm.home_id);
-            require(mounted(&home, &f.area, 5)?, "fast mirror unavailable")?;
-            let md = super::ssd_tier::fast_mirror_md_path(&revision.pool, &fm.home_id);
-            require(
-                verify_mount_backing_device_in_set(&home, &[md.as_str()])?,
-                "fast mirror root backing device mismatch",
-            )?;
-            (md.clone(), vec![md])
-        } else {
-            return Err(invalid("missing home"));
-        };
         let allowed_refs: Vec<&str> = allowed_devs.iter().map(String::as_str).collect();
         let editors = if editing_available()
+            && saving
             && super::writers::cohort::Cohort::lookup_home(&revision.pool, &f.area).is_some_and(
                 |c| {
                     c.head().is_ok_and(|h| h == *revision)
@@ -1319,7 +1336,9 @@ impl Store {
                 && super::records::encode(&read(id)?)? == super::records::encode(&b)?,
             "withdrawal in progress",
         )?;
-        self.check_loss(&revision.pool)?;
+        if !layout.home_closed(&f.area) {
+            self.check_home_loss(&revision.pool, layout, &f.area)?;
+        }
         if let Err(e) = publish_history(&b).and_then(|_| replace(&ready, b"")) {
             detach_history(id)?;
             return Err(e);
@@ -1505,7 +1524,8 @@ pub(super) fn validate(
                 && accepts_editors(p["pool"].as_str().unwrap_or_default(), layout, &folder.area)
                 && !names.is_empty()
                 && names.iter().all(|name| users.values().any(|n| n == name))
-                && super::writers::home_eligible_static(layout, &folder.area),
+                && (super::writers::home_eligible_static(layout, &folder.area)
+                    || layout.home_degraded(&folder.area)),
             "SMB editing unavailable",
         )?;
     }
@@ -1707,7 +1727,46 @@ fn pool_shares(pool: &str) -> Result<BTreeSet<String>> {
 
 /// Publish the shares each pool's recorded grants call for. Storage is let go
 /// between pools so that writes to one never wait for the others.
+/// The accounts of the last refresh. Held during a refresh, so that none runs
+/// with accounts that have been changed since.
+static ENABLED: std::sync::Mutex<Option<BTreeMap<String, String>>> = std::sync::Mutex::new(None);
+
+/// Refresh the shares now, in the background, instead of at the next regular
+/// refresh. For changes that open or close folders.
+pub(super) fn refresh_soon(mount: &super::IntentMount) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    if WAITING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let mount = mount.clone();
+    let started = std::thread::Builder::new()
+        .name("share-refresh".into())
+        .spawn(move || {
+            for _ in 0..5 {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                WAITING.store(false, Ordering::SeqCst);
+                let enabled = ENABLED.lock().unwrap_or_else(|e| e.into_inner());
+                if enabled
+                    .as_ref()
+                    .is_none_or(|enabled| refresh(mount.clone(), enabled).is_ok())
+                {
+                    return;
+                }
+            }
+        });
+    if started.is_err() {
+        WAITING.store(false, Ordering::SeqCst);
+    }
+}
+
 pub fn refresh_shares(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Result<()> {
+    let mut last = ENABLED.lock().unwrap_or_else(|e| e.into_inner());
+    *last = Some(enabled.clone());
+    refresh(mount, enabled)
+}
+
+fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Result<()> {
     require(
         enabled
             .iter()
@@ -1731,7 +1790,7 @@ pub fn refresh_shares(mount: super::IntentMount, enabled: &BTreeMap<String, Stri
         last.remove(pool);
         match refreshed {
             Err(e) => failure = Some(e),
-            Ok(()) if store.settled_shares(pool) => {
+            Ok(()) if store.settled_shares(pool) && !store.member_gone(pool)? => {
                 last.insert(
                     pool.clone(),
                     Refreshed {
@@ -1779,7 +1838,17 @@ impl Store {
         };
         let mut keep = BTreeSet::new();
         let mut live = None;
-        let result = self.publish_pool(pool, enabled, &mut keep, &mut live);
+        let mut result = self.publish_pool(pool, enabled, &mut keep, &mut live);
+        // Reads fail while a disk is being pulled out. Its loss is on record a
+        // moment later, and folders without a part on it must not close for that.
+        for _ in 0..3 {
+            if result.is_ok() || !self.member_gone(pool)? {
+                break;
+            }
+            tracing::info!(%pool, "a disk is gone, checking the folders again");
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            result = self.publish_pool(pool, enabled, &mut keep, &mut live);
+        }
         for id in current.difference(&keep) {
             stop(id)?;
         }
@@ -1796,6 +1865,17 @@ impl Store {
         keep: &mut BTreeSet<String>,
         live: &mut Option<BTreeSet<String>>,
     ) -> Result<()> {
+        if !super::pool_busy(pool)
+            && let Err(e) = self.take_back(pool)
+            && news(pool, &e)
+        {
+            tracing::warn!(%pool, %e, "returned disk not checked");
+        }
+        if !super::pool_busy(pool)
+            && let Err(e) = self.go_on(pool)
+        {
+            tracing::warn!(%pool, %e, "saving can't go on without the missing disk");
+        }
         let assembly = self.reconcile(pool)?;
         let (unmoved, layout, moving) = match assembly {
             super::Assembly::Ready { layout, .. } => (None, layout, BTreeSet::new()),
@@ -1813,14 +1893,24 @@ impl Store {
         };
         let names = layout.folders.iter().filter(|f| f.retained_until.is_none());
         *live = Some(names.map(|f| f.name.clone()).collect());
-        if super::activation::degraded(&layout) {
-            return Ok(());
+        let mut layout = layout;
+        super::damage::record(&self.journal, pool, &layout)?;
+        layout.local.damaged = super::damage::recorded(&self.journal, pool)?;
+        if unmoved.is_none() && !super::pool_busy(pool) && !self.all_served(pool, &layout)? {
+            let key = (pool.to_owned(), "without".to_owned());
+            if super::writers::due(&key) {
+                self.activate(pool, false)?;
+                let left = !self.all_served(pool, &layout)?;
+                super::writers::settled(key, left);
+            }
         }
         let fenced = unmoved.is_some();
         let (revision, layout) = if let Some(revision) = unmoved {
             (revision, layout)
         } else {
-            if let Err(e) = self.resume_access_change(pool) {
+            if let Err(e) = self.resume_access_change(pool)
+                && news(pool, &e)
+            {
                 tracing::warn!(%pool, %e, "interrupted access change not settled");
             }
             self.reopen_writers(pool, enabled)?
@@ -1837,6 +1927,7 @@ impl Store {
                 || moving.contains(&f.area)
                 || closed.as_ref() == Some(&f.area)
                 || super::home_checking(pool, &layout, &f.area)
+                || !layout.home_readable(&f.area, |id| layout.lost(id))
             {
                 continue;
             }

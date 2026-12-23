@@ -97,6 +97,15 @@ pub(super) fn verify_mapper(m: &Member) -> Result<()> {
         "unexpected Smart crypt mapper",
     )
 }
+/// Remove a mapper whose disk went away underneath it.
+pub(super) fn discard_stale(m: &Member) -> Result<()> {
+    if let Some(c) = &m.luks
+        && Path::new(&c.path()).try_exists().map_err(unavailable)?
+    {
+        command("cryptsetup", &["close", &c.name()])?;
+    }
+    Ok(())
+}
 pub(super) fn close(m: &Member) -> Result<()> {
     if let Some(c) = &m.luks
         && Path::new(&c.path()).try_exists().map_err(unavailable)?
@@ -289,6 +298,22 @@ fn credential(pool: &str, g: &Generation) -> Result<LockedKey32> {
         return LockedKey32::from_slice(t.key.as_slice());
     }
     g.tpm(pool)
+}
+
+/// Whether this disk stays closed until someone enters the recovery key.
+pub(super) fn needs_key(j: &Journal, pool: &str, m: &Member) -> Result<bool> {
+    if m.luks.is_none() || verify_mapper(m).is_ok() {
+        return Ok(false);
+    }
+    let keys = Keys::load(j, pool)?;
+    let known = MANUAL
+        .lock()
+        .map_err(unavailable)?
+        .get(pool)
+        .is_some_and(|t| {
+            t.generation == keys.current().number() && t.expires > std::time::Instant::now()
+        });
+    Ok(keys.current().sealed.is_none() && !known)
 }
 
 fn prepared(params: &Value) -> Result<b18::PendingSecret> {
@@ -569,8 +594,14 @@ pub(super) fn status(j: &Journal, pool: &str, members: &[Member]) -> Result<Valu
         return Ok(Value::Null);
     }
     let k = Keys::load(j, pool)?;
+    // A missing disk can't be unlocked and doesn't lock the others.
+    let missing = super::absence::incident(j, pool)?;
+    let locked = members
+        .iter()
+        .filter(|m| super::absence::attached(m) && !missing.contains(&m.records_guid))
+        .any(|m| verify_mapper(m).is_err());
     Ok(
-        json!({"generation":k.current().number(),"tpmAutoUnlock":k.current().sealed.is_some(),"locked":members.iter().any(|m|verify_mapper(m).is_err()),"rotation":if k.retiring{"retiring"}else if k.pending.is_some(){"staging"}else{"idle"}}),
+        json!({"generation":k.current().number(),"tpmAutoUnlock":k.current().sealed.is_some(),"locked":locked,"rotation":if k.retiring{"retiring"}else if k.pending.is_some(){"staging"}else{"idle"}}),
     )
 }
 
@@ -705,6 +736,7 @@ impl crate::query::Query for Control {
                 MANUAL.lock().map_err(unavailable)?.remove(pool);
                 return Err(e);
             }
+            super::readiness::refresh_soon(&self.0);
         } else {
             require(
                 p["retireTpm"] != true

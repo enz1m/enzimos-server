@@ -22,6 +22,7 @@ Restart=on-failure
 # A stop must not kill a disk probe or a mount that the service still waits
 # for: it would look like a fault in the disks.
 KillMode=mixed
+TimeoutStopSec=150
 # Operations change disks, accounts and services, so the service keeps root's
 # reach; it accepts calls only from root and the API's account. It must not
 # get a mount namespace (PrivateTmp=, Protect*=): the pools and imports it

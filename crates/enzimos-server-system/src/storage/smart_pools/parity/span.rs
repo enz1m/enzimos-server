@@ -7,13 +7,13 @@
 //! so losing an entire tier leaves all surviving tiers mountable `ro,degraded` for
 //! salvage.
 
-use super::super::linux::{command, lvm, mounted};
+use super::super::linux::{command, lvm_on, mounted};
 use super::super::provision::vg;
-use super::super::records::{Member, ParityMember, ParitySet, ParityTier, TierKind};
+use super::super::records::{Member, ParityMember, ParitySet, ParityTier, TierKind, present};
 use super::super::{Result, invalid, require, unavailable};
 use super::{
     COMPACT_JOURNAL_BYTES, DEFAULT_JOURNAL_BYTES, ExamineDecision, ZERO_PROOF_RANGE_BYTES,
-    ZeroProofProgress, check_sync, dm_name, md_device_path, mount_path, parity_lv_name,
+    ZeroProofProgress, check_sync, clean, dm_name, md_device_path, mount_path, parity_lv_name,
     pending_clean, verify_zero_odirect_ranged,
 };
 use serde::{Deserialize, Serialize};
@@ -302,14 +302,15 @@ pub(super) fn running_tier_events(
 ) -> Result<Vec<(u64, bool)>> {
     let width = tier.members.len();
     let mut counts = Vec::with_capacity(width);
-    for slot in 0..width {
+    let absent = super::absent_slots(&tier.members);
+    for slot in (0..width).filter(|slot| !absent.contains(slot)) {
         let m = parse_tier_member_examine(&examine(slot)?, tier.kind)?;
         require(
             m.array_uuid == tier.md_uuid
                 && m.data_offset_sectors == tier.data_offset_sectors
                 && m.raid_devices as usize == width
                 && m.device_role as usize == slot
-                && !m.array_degraded,
+                && (!m.array_degraded || !absent.is_empty()),
             "unexpected running tier parity member",
         )?;
         counts.push((m.events, m.state_dirty));
@@ -360,12 +361,12 @@ pub fn verify_tier_healthy(
     checking: bool,
 ) -> Result<()> {
     let field = super::md_fields(&tier_md_path(pool, home_id, tier.tier_index))?;
-    let slots: Vec<(String, &str)> = tier
+    let slots: Vec<Option<(String, &str)>> = tier
         .members
         .iter()
         .map(|m| {
             let name = tier_dm_name(pool, &m.member_guid, home_id, tier.tier_index);
-            (name, &*m.dm_uuid)
+            (!m.absent.0).then_some((name, &*m.dm_uuid))
         })
         .collect();
     let level = match tier.kind {
@@ -375,7 +376,7 @@ pub fn verify_tier_healthy(
     super::all_in_place(&field, level, &tier.md_uuid, slots)?;
     check_sync(tier_protection(tier.kind), &field, checking)?;
     if !checking {
-        for pm in &tier.members {
+        for pm in tier.members.iter().filter(|m| !m.absent.0) {
             let dm = tier_dm_name(pool, &pm.member_guid, home_id, tier.tier_index);
             super::verify_checksums(&dm)?;
         }
@@ -421,7 +422,7 @@ pub fn assemble_extra_tier(
         if !Path::new(&lv).try_exists().map_err(unavailable)? {
             continue;
         }
-        let actual_lv_uuid = lvm("lvs", &["--noheadings", "-o", "lv_uuid", &lv])?
+        let actual_lv_uuid = lvm_on(member, "lvs", &["--noheadings", "-o", "lv_uuid", &lv])?
             .trim()
             .to_owned();
         if actual_lv_uuid != pm.lv_uuid {
@@ -488,6 +489,13 @@ pub fn assemble_extra_tier(
             for p in &dm_paths {
                 args.push(p);
             }
+            command("mdadm", &args)?;
+            let _ = command("btrfs", &["device", "scan", &md_dev]);
+            Ok(want_ro || clean(&tier.members) != ExamineDecision::CleanDegraded)
+        }
+        ExamineDecision::DirtyDegradedOffline if present(&tier.members) < tier.members.len() => {
+            let mut args: Vec<&str> = vec!["--assemble", "--run", &md_dev, "--uuid", &tier.md_uuid];
+            args.extend(dm_paths.iter().map(String::as_str));
             command("mdadm", &args)?;
             let _ = command("btrfs", &["device", "scan", &md_dev]);
             Ok(true)
@@ -576,7 +584,7 @@ pub fn assemble_expand_tier_existing(
             .find(|m| m.records_guid == pm.member_guid)
             .ok_or_else(|| invalid("missing member disk for expand tier assembly"))?;
         let lv = tier_lv_path(pool, member, &job.home_id, job.tier_index);
-        let actual_lv_uuid = lvm("lvs", &["--noheadings", "-o", "lv_uuid", &lv])?
+        let actual_lv_uuid = lvm_on(member, "lvs", &["--noheadings", "-o", "lv_uuid", &lv])?
             .trim()
             .to_owned();
         require(
@@ -664,10 +672,10 @@ pub fn provision_and_prove_tier_member(
 
     let lv_exists = Path::new(&lv_path).try_exists().map_err(unavailable)?;
     let (adopt_lv, already_formatted) = if lv_exists {
-        let cur_uuid = lvm("lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
+        let cur_uuid = lvm_on(member, "lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
             .trim()
             .to_owned();
-        let tags = lvm("lvs", &["--noheadings", "-o", "lv_tags", &lv_path])?;
+        let tags = lvm_on(member, "lvs", &["--noheadings", "-o", "lv_tags", &lv_path])?;
         let tag_matches = tags.split(',').any(|t| t.trim() == lv_tag);
         let prog_matches = existing_progress
             .as_ref()
@@ -700,7 +708,7 @@ pub fn provision_and_prove_tier_member(
         )?;
     }
 
-    let lv_uuid = lvm("lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
+    let lv_uuid = lvm_on(member, "lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
         .trim()
         .to_owned();
     if !already_formatted {
@@ -762,6 +770,7 @@ pub fn provision_and_prove_tier_member(
     }
 
     Ok(ParityMember {
+        absent: Default::default(),
         member_guid: member.records_guid.clone(),
         lv_uuid,
         dm_uuid,

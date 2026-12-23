@@ -57,6 +57,7 @@ pub(super) fn setup() -> (TempDir, Store, String, Layout, Vec<RecordDisk>, Vec<F
         exclusive_folder: None,
     };
     let layout = Layout {
+        local: Default::default(),
         writers_active: None,
         active_writer_homes: Default::default(),
         name: "pool".into(),
@@ -106,6 +107,20 @@ fn wider_writer_homes_require_all_distinct_equal_bindings() {
             assert!(!writers::eligible(&l, &a));
         }
     }
+}
+
+#[test]
+fn a_disk_that_is_back_is_not_trusted_over_one_that_is_still_away() {
+    let (_dir, _, _, mut layout, _, _) = setup();
+    let area = layout.areas[0].fs_uuid.clone();
+    let back = layout.members[0].records_guid.clone();
+    let away = layout.members[1].records_guid.clone();
+    layout.areas[0].legs = vec![back.clone(), away.clone()];
+    layout.local.missing = [back.clone(), away.clone()].into();
+    let lost = std::collections::BTreeSet::from([away.clone()]);
+    assert_eq!(layout.unproven(&area, &lost), vec![away]);
+    layout.local.missing.remove(&back);
+    assert!(layout.unproven(&area, &lost).is_empty());
 }
 
 #[test]

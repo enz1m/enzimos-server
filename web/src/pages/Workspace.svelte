@@ -4,12 +4,12 @@
   import { untrack } from "svelte";
   // The administrator pages that need the storage overview or the account
   // list, loaded when shown and again after every change.
-  import { api, ApiFailure, type FileSnapshot } from "../lib/api/client";
+  import { api, type FileSnapshot } from "../lib/api/client";
   import type { Account } from "../lib/api/generated/Account";
   import type { Snapshot } from "../lib/api/generated/Snapshot";
   import type { StorageOverview } from "../lib/api/generated/StorageOverview";
   import type { SystemStats } from "../lib/api/generated/SystemStats";
-  import { describe } from "../lib/errors";
+  import { describe, waiting } from "../lib/errors";
   import { t } from "../lib/i18n";
   import { Button, Row, Section } from "../lib/ui";
   import type { BackupsDemoData } from "./Backups.svelte";
@@ -99,6 +99,7 @@
 
   let generation = 0;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let starting = $state(false);
   function cancelRefresh() {
     generation++;
     clearTimeout(retry);
@@ -118,14 +119,14 @@
     }
     if (storageRes.status === "fulfilled") {
       storage = storageRes.value;
+      starting = false;
       error = "";
     } else {
       const e = storageRes.reason;
       // A Smart pool change briefly locks the inventory. Retry reads only.
-      if (e instanceof ApiFailure && e.code === "storage-state-unavailable" && attempt < 60) {
-        retry = setTimeout(() => refresh(attempt + 1), Math.min(500 * 2 ** attempt, 10000));
-        if (attempt < 3) return;
-      }
+      starting = waiting(e);
+      if (starting) retry = setTimeout(() => refresh(attempt + 1), Math.min(500 * 2 ** attempt, 3000));
+      if (starting && attempt < 3) return;
       error = describe(e);
     }
   }
@@ -193,6 +194,8 @@
       <LoadError />
     {/await}
   {/if}
+{:else if starting && !storage}
+  <Section><Row icon="clock" title={t("storage-starting")} subtitle={t("storage-starting-hint")} /></Section>
 {:else if error && !storage}
   <Section>
     <Row icon="triangle-alert" title={t("storage-unavailable")} subtitle={error}>

@@ -182,6 +182,11 @@ impl Store {
             return Ok(());
         };
         if !self.access_intact(current, &earlier.folder)? {
+            let root = super::writers::home_mount_path(pool, &layout, area)?;
+            require(
+                !super::activation::option(&root, "ro")?,
+                "this storage can't be written yet",
+            )?;
             readiness::stop(&current.id)?;
             audit::restore_root_access(pool, &layout, current, &earlier.root)?;
             let disks = layout

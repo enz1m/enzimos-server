@@ -821,6 +821,7 @@ mod tests {
     fn loss_review_keeps_the_decided_cache_and_rejects_stale_bindings() {
         let spec = sample(CacheMode::WriteBack);
         let mut layout = Layout {
+            local: Default::default(),
             name: "pool".into(),
             members: ["old", "peer", "spare"]
                 .into_iter()

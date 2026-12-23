@@ -1,6 +1,7 @@
 //! Smart pool records, pre-activation checks and resumable Linux jobs.
 //! Only locally enrolled decisions authorize a layout.
 
+mod absence;
 mod access;
 pub mod activation;
 mod adoption;
@@ -12,6 +13,7 @@ mod cache_replace;
 mod compact;
 mod conversion;
 mod crypto;
+mod damage;
 mod discard;
 mod disk_move;
 mod folders;

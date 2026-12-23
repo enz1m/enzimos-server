@@ -157,6 +157,23 @@ pub struct ParityMember {
     pub tag_size: u32,
     pub journal_size: u64,
     pub verified: bool,
+    #[serde(skip)]
+    pub absent: Absent,
+}
+
+/// Whether the pool goes on without this part. It follows from the retired
+/// members, so it is neither recorded nor compared.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Absent(pub(super) bool);
+impl PartialEq for Absent {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for Absent {}
+
+pub(super) fn present(members: &[ParityMember]) -> usize {
+    members.iter().filter(|m| !m.absent.0).count()
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -232,6 +249,18 @@ impl ParitySet {
         )
     }
 
+    pub(super) fn absent(&self) -> BTreeSet<String> {
+        self.groups()
+            .flat_map(|(_, g)| g)
+            .filter(|m| m.absent.0)
+            .map(|m| m.member_guid.clone())
+            .collect()
+    }
+
+    pub(super) fn dual(&self) -> bool {
+        matches!(self.policy.recipe, super::policy::Recipe::Parity { p: 2 })
+    }
+
     pub fn has_member(&self, member_guid: &str) -> bool {
         self.groups()
             .any(|(_, g)| g.iter().any(|m| m.member_guid == member_guid))
@@ -296,9 +325,45 @@ pub struct Layout {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cache_attachments: Vec<super::ssd_tier::CacheAttachmentRecord>,
     pub folders: Vec<Folder>,
+    /// What this server knows beyond the records. Never written to the disks.
+    #[serde(skip)]
+    pub(super) local: Local,
 }
 
+/// While a required disk is missing nothing can be recorded on all members, so
+/// writer epochs opened meanwhile are kept by the server alone.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Local {
+    /// Required members that are missing or not yet proven after coming back.
+    pub(super) missing: BTreeSet<String>,
+    /// Homes whose file system has to pass a check before anyone writes to it.
+    pub(super) damaged: BTreeSet<String>,
+    /// Homes whose newest files are on a missing member.
+    pub(super) outdated: BTreeSet<String>,
+    /// Epochs opened while a member was missing.
+    pub(super) opened: BTreeMap<String, String>,
+    /// Epochs whose disks this process has verified since they were left open.
+    pub(super) verified: BTreeSet<String>,
+}
+impl PartialEq for Local {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for Local {}
+
 impl Layout {
+    /// Add what the records don't say.
+    pub(super) fn complete(&mut self, local: Local) {
+        self.local = local;
+        for set in &mut self.parity_sets {
+            let tiers = set.extra_tiers.iter_mut().flat_map(|t| &mut t.members);
+            for m in set.members.iter_mut().chain(tiers) {
+                m.absent.0 = self.retired.iter().any(|r| r.records_guid == m.member_guid);
+            }
+        }
+    }
+
     /// Removed members that nothing in this pool refers to any more. A lost
     /// member stays out of this list until its files are restored elsewhere.
     pub(super) fn released(&self) -> Vec<String> {
@@ -309,6 +374,170 @@ impl Layout {
             .collect()
     }
 
+    pub(super) fn lost(&self, member: &str) -> bool {
+        self.local.missing.contains(member) || self.retired.iter().any(|m| m.records_guid == member)
+    }
+
+    /// Whether a disk this home needs for full protection is missing or its set
+    /// or file system is damaged.
+    pub(super) fn home_degraded(&self, fs_uuid: &str) -> bool {
+        self.home_closed(fs_uuid) || self.home_stored_on(fs_uuid, |member| self.lost(member))
+    }
+
+    /// Whether nobody may save here for now. A home that goes on without a lost
+    /// disk is degraded but not closed.
+    pub(super) fn home_closed(&self, fs_uuid: &str) -> bool {
+        self.home_held(fs_uuid)
+            || !self.home_readable(fs_uuid, |member| self.lost(member))
+            || self.home_stored_on(fs_uuid, |member| self.lost(member))
+                && !self.saves_without_disk(fs_uuid)
+            || self
+                .parity_sets
+                .iter()
+                .filter(|p| p.fs_uuid == fs_uuid)
+                .any(|p| {
+                    p.state != ParitySetState::Ready
+                        || p.extra_tiers
+                            .iter()
+                            .any(|t| t.state != ParitySetState::Ready)
+                })
+            || self
+                .fast_mirrors
+                .iter()
+                .any(|f| f.fs_uuid == fs_uuid && f.degraded_writer_epoch)
+    }
+
+    /// Whether a power cut while a disk is missing can't damage older files.
+    /// Double parity has no log for that, and a Fast mirror keeps no proof of
+    /// which side is newer.
+    pub(super) fn saves_without_disk(&self, fs_uuid: &str) -> bool {
+        self.areas.iter().any(|a| a.fs_uuid == fs_uuid)
+            || self
+                .parity_sets
+                .iter()
+                .any(|p| p.fs_uuid == fs_uuid && !p.dual())
+    }
+
+    /// Members of every redundancy group in this home, with the number of them
+    /// it can lose.
+    fn groups(&self, fs_uuid: &str) -> Vec<(Vec<&str>, usize)> {
+        let mut groups = Vec::new();
+        for a in self.areas.iter().filter(|a| a.fs_uuid == fs_uuid) {
+            let legs: Vec<&str> = a.legs.iter().map(String::as_str).collect();
+            // Wider mirrors spread their copies, they don't add any.
+            let spare = match a.preset {
+                SmartPreset::Fast => 0,
+                SmartPreset::Safe => 1,
+                SmartPreset::SuperSafe => 2,
+            };
+            groups.push((legs, spare));
+        }
+        for p in self.parity_sets.iter().filter(|p| p.fs_uuid == fs_uuid) {
+            let spare = match p.policy.recipe {
+                super::policy::Recipe::Parity { p } => usize::from(p),
+                _ => 1,
+            };
+            groups.push((
+                p.members.iter().map(|m| m.member_guid.as_str()).collect(),
+                spare,
+            ));
+            for t in &p.extra_tiers {
+                groups.push((
+                    t.members.iter().map(|m| m.member_guid.as_str()).collect(),
+                    1,
+                ));
+            }
+        }
+        groups
+    }
+
+    /// Whether one more lost disk would take files of this home with it.
+    pub(super) fn home_exposed(&self, fs_uuid: &str) -> bool {
+        self.groups(fs_uuid).iter().any(|(members, spare)| {
+            let lost = members.iter().filter(|m| self.lost(m)).count();
+            lost > 0 && lost >= *spare
+        }) || self.home_stored_on(fs_uuid, |m| self.lost(m))
+            && self.fast_mirrors.iter().any(|f| f.fs_uuid == fs_uuid)
+    }
+
+    /// Whether these members hold a part of the home, its cache included.
+    pub(super) fn home_uses(&self, fs_uuid: &str, lost: impl Fn(&str) -> bool) -> bool {
+        self.home_stored_on(fs_uuid, &lost)
+            || self
+                .caches(fs_uuid)
+                .any(|c| c.cache_members.iter().any(|m| lost(m)))
+    }
+
+    fn home_stored_on(&self, fs_uuid: &str, lost: impl Fn(&str) -> bool) -> bool {
+        self.groups(fs_uuid)
+            .iter()
+            .any(|(members, _)| members.iter().any(|m| lost(m)))
+            || self
+                .fast_mirrors
+                .iter()
+                .filter(|f| f.fs_uuid == fs_uuid)
+                .any(|f| f.ssd_side.iter().chain(&f.hdd_side).any(|m| lost(m)))
+    }
+
+    fn caches(
+        &self,
+        fs_uuid: &str,
+    ) -> impl Iterator<Item = &super::ssd_tier::CacheAttachmentRecord> {
+        let bare = fs_uuid.replace('-', "");
+        let parity = self.parity_sets.iter().find(|p| p.fs_uuid == fs_uuid);
+        self.cache_attachments.iter().filter(move |c| {
+            c.home_id == bare
+                || c.home_id == fs_uuid
+                || parity.is_some_and(|p| p.home_id == c.home_id)
+        })
+    }
+
+    pub(super) fn cache_lost(&self, home_id: &str) -> bool {
+        self.cache_attachments
+            .iter()
+            .filter(|c| c.home_id == home_id)
+            .any(|c| {
+                c.cache_members
+                    .iter()
+                    .any(|m| self.local.missing.contains(m))
+            })
+    }
+
+    /// Whether every file of this home can still be read without these members.
+    pub(super) fn home_readable(&self, fs_uuid: &str, lost: impl Fn(&str) -> bool) -> bool {
+        self.groups(fs_uuid)
+            .iter()
+            .all(|(members, spare)| members.iter().filter(|m| lost(m)).count() <= *spare)
+            && self
+                .fast_mirrors
+                .iter()
+                .filter(|f| f.fs_uuid == fs_uuid)
+                .all(|f| !f.ssd_side.iter().any(|m| lost(m)) || !f.hdd_side.iter().any(|m| lost(m)))
+            && !self.caches(fs_uuid).any(|c| self.cache_lost(&c.home_id))
+            && !self.local.outdated.contains(fs_uuid)
+    }
+
+    /// Whether saves that only the cache holds would be gone without these members.
+    pub(super) fn cached_saves_lost(&self, fs_uuid: &str, lost: impl Fn(&str) -> bool) -> bool {
+        self.caches(fs_uuid).any(|c| {
+            c.mode == super::policy::CacheMode::WriteBack && c.cache_members.iter().all(|m| lost(m))
+        })
+    }
+
+    /// Whether this home may only be read, without touching its proof or its log.
+    pub(super) fn home_held(&self, fs_uuid: &str) -> bool {
+        self.local.damaged.contains(fs_uuid)
+            || self.home_uses(fs_uuid, |m| self.local.missing.contains(m))
+    }
+
+    pub(super) fn homes(&self) -> impl Iterator<Item = &str> {
+        self.areas
+            .iter()
+            .map(|a| a.fs_uuid.as_str())
+            .chain(self.parity_sets.iter().map(|p| p.fs_uuid.as_str()))
+            .chain(self.fast_mirrors.iter().map(|f| f.fs_uuid.as_str()))
+    }
+
     pub fn has_home_fs_uuid(&self, fs_uuid: &str) -> bool {
         self.areas.iter().any(|a| a.fs_uuid == fs_uuid)
             || self.parity_sets.iter().any(|p| p.fs_uuid == fs_uuid)
@@ -316,18 +545,35 @@ impl Layout {
     }
 
     pub fn has_active_writers(&self) -> bool {
-        self.writers_active.is_some() || !self.active_writer_homes.is_empty()
+        !self.active_writer_home_ids().is_empty()
+    }
+
+    /// Homes that must be verified before anyone writes to them again. A home
+    /// with a missing disk has to wait for its repair.
+    pub(super) fn unverified_homes(&self) -> BTreeSet<String> {
+        let mut homes = self.active_writer_home_ids();
+        homes.retain(|home| !self.home_closed(home));
+        homes
     }
 
     pub fn active_writer_home_ids(&self) -> BTreeSet<String> {
-        let mut set: BTreeSet<String> = self.active_writer_homes.keys().cloned().collect();
-        if let Some((_, area)) = &self.writers_active {
-            set.insert(area.clone());
-        }
-        set
+        self.homes()
+            .filter(|home| self.writer_epoch_for(home).is_some())
+            .map(str::to_owned)
+            .collect()
     }
 
     pub fn writer_epoch_for(&self, fs_uuid: &str) -> Option<&str> {
+        self.local
+            .opened
+            .get(fs_uuid)
+            .map(String::as_str)
+            .or_else(|| self.recorded_epoch(fs_uuid))
+            .filter(|epoch| !self.local.verified.contains(*epoch))
+    }
+
+    /// The epoch on the disks themselves.
+    pub(super) fn recorded_epoch(&self, fs_uuid: &str) -> Option<&str> {
         if let Some(epoch) = self.active_writer_homes.get(fs_uuid) {
             return Some(epoch.as_str());
         }
@@ -337,14 +583,20 @@ impl Layout {
     }
 
     pub fn set_writer_home(&mut self, fs_uuid: String, epoch: String) {
+        self.local.opened.remove(&fs_uuid);
         self.active_writer_homes
             .insert(fs_uuid.clone(), epoch.clone());
-        if self.writers_active.is_none() {
+        if self
+            .writers_active
+            .as_ref()
+            .is_none_or(|(_, area)| *area == fs_uuid)
+        {
             self.writers_active = Some((epoch, fs_uuid));
         }
     }
 
     pub fn clear_writer_home(&mut self, fs_uuid: &str) {
+        self.local.opened.remove(fs_uuid);
         self.active_writer_homes.remove(fs_uuid);
         if self
             .writers_active
@@ -359,9 +611,19 @@ impl Layout {
         }
     }
 
-    pub fn clear_all_writers(&mut self) {
-        self.writers_active = None;
-        self.active_writer_homes.clear();
+    /// Put the epochs this server kept into the records.
+    pub(super) fn settle_writers(&mut self) {
+        let homes: Vec<String> = self.homes().map(str::to_owned).collect();
+        for home in homes {
+            match self.writer_epoch_for(&home).map(str::to_owned) {
+                Some(epoch) if self.recorded_epoch(&home) != Some(&epoch) => {
+                    self.set_writer_home(home, epoch)
+                }
+                Some(_) => {}
+                None => self.clear_writer_home(&home),
+            }
+        }
+        self.local.opened.clear();
     }
 
     pub(super) fn validate(&self, installation: &str) -> Result<()> {

@@ -1755,6 +1755,7 @@ mod tests {
 
         // Foreign pool layout with one 4-wide parity set (12 + 6 + 4 = 22 > 20).
         let mk_pm = |n: u8| super::super::records::ParityMember {
+            absent: Default::default(),
             member_guid: format!("00000000-0000-0000-0000-00000000000{n}"),
             lv_uuid: format!("lv-{n}"),
             dm_uuid: format!("CRYPT-INTEGRITY-{n}"),
@@ -1765,6 +1766,7 @@ mod tests {
             verified: true,
         };
         let foreign = super::super::Layout {
+            local: Default::default(),
             name: "foreign".into(),
             members: vec![],
             retired: vec![],
@@ -2387,6 +2389,7 @@ mod tests {
         let m2 = super::super::tests::member(2);
         let m3 = super::super::tests::member(3);
         let imported = super::super::Layout {
+            local: Default::default(),
             writers_active: None,
             active_writer_homes: Default::default(),
             name: "imported".into(),
@@ -2419,6 +2422,7 @@ mod tests {
                     .into_iter()
                     .enumerate()
                     .map(|(idx, g)| super::super::records::ParityMember {
+                        absent: Default::default(),
                         member_guid: g,
                         lv_uuid: format!("lv-{idx}"),
                         dm_uuid: format!("dm-{idx}"),

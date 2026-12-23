@@ -781,6 +781,7 @@ mod tests {
     #[test]
     fn record_unit_boundaries_511_512_513() {
         let mut layout = Layout {
+            local: Default::default(),
             writers_active: None,
             active_writer_homes: Default::default(),
             name: "p".into(),

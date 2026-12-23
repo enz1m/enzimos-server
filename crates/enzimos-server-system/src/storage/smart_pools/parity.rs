@@ -11,9 +11,9 @@
 //!   btrfs scrub failure (Blocker #6).
 //! - Stacked overlay rescue (B-08) and §5.6 controlled maintenance (Major #14).
 
-use super::linux::{command, lvm, mounted};
+use super::linux::{command, lvm_on, mounted};
 use super::provision::vg;
-use super::records::{Member, ParityMember, ParitySet, ParitySetState};
+use super::records::{Member, ParityMember, ParitySet, ParitySetState, present};
 use super::{Result, invalid, require, unavailable};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -537,7 +537,7 @@ pub fn provision_and_prove_member(
     let resuming = if let Some(ref p) = existing_progress
         && lv_exists
     {
-        let cur_uuid = lvm("lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
+        let cur_uuid = lvm_on(member, "lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
             .trim()
             .to_owned();
         require(
@@ -572,7 +572,7 @@ pub fn provision_and_prove_member(
             ],
         )?;
     }
-    let lv_uuid = lvm("lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
+    let lv_uuid = lvm_on(member, "lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
         .trim()
         .to_owned();
     require(!lv_uuid.is_empty(), "missing parity LV UUID")?;
@@ -654,6 +654,7 @@ pub fn provision_and_prove_member(
     }
 
     Ok(ParityMember {
+        absent: Default::default(),
         member_guid: member.records_guid.clone(),
         lv_uuid,
         dm_uuid,
@@ -1023,7 +1024,8 @@ fn verify_running_md_geometry(
         .map_err(invalid)?;
     if require_full_healthy {
         require(
-            degraded == 0 && active_devices == Some(set.members.len()),
+            degraded == (set.members.len() - present(&set.members)) as u64
+                && active_devices == Some(present(&set.members)),
             "md array became degraded before writable mount",
         )?;
     }
@@ -1040,7 +1042,15 @@ pub use span::{
 };
 
 fn dual(set: &ParitySet) -> bool {
-    matches!(set.policy.recipe, super::policy::Recipe::Parity { p: 2 })
+    set.dual()
+}
+/// How the headers of a closed set look when nothing is wrong.
+pub(super) fn clean(members: &[ParityMember]) -> ExamineDecision {
+    if present(members) == members.len() {
+        ExamineDecision::CleanFullWidth
+    } else {
+        ExamineDecision::CleanDegraded
+    }
 }
 fn protection(set: &ParitySet) -> &'static str {
     if dual(set) { "bitmap" } else { "ppl" }
@@ -1058,9 +1068,10 @@ fn check_sync(policy: &str, read: impl Fn(&str) -> Result<String>, checking: boo
     )?;
     let mismatches = read("mismatch_cnt")?.parse::<u64>().map_err(invalid)?;
     // A group keeps the count of its previous check until its turn comes. The
-    // running check judges its own result.
+    // running check judges its own result. A resync after a power cut counts
+    // the stripes it made consistent, so its count is no error.
     require(
-        mismatches == 0 || checking,
+        mismatches == 0 || checking || read("last_sync_action")? == "resync",
         "parity mismatch count is nonzero",
     )
 }
@@ -1070,9 +1081,10 @@ fn check_running_events(
     uuid: &str,
     offset: u64,
     width: usize,
+    absent: &[usize],
     examine: impl Fn(usize) -> Result<String>,
 ) -> Result<Vec<u64>> {
-    let counts = running_events(dual, uuid, offset, width, examine)?;
+    let counts = running_events(dual, uuid, offset, width, absent, examine)?;
     if counts.iter().any(|(_, dirty)| *dirty) {
         return Err(pending_clean());
     }
@@ -1090,10 +1102,11 @@ fn running_events(
     uuid: &str,
     offset: u64,
     width: usize,
+    absent: &[usize],
     examine: impl Fn(usize) -> Result<String>,
 ) -> Result<Vec<(u64, bool)>> {
     let mut counts = Vec::with_capacity(width);
-    for slot in 0..width {
+    for slot in (0..width).filter(|slot| !absent.contains(slot)) {
         let m = parse_member_examine(&examine(slot)?)?;
         require(
             m.has_ppl != dual
@@ -1101,7 +1114,7 @@ fn running_events(
                 && m.data_offset_sectors == offset
                 && m.raid_devices as usize == width
                 && m.device_role as usize == slot
-                && !m.array_degraded,
+                && (!m.array_degraded || !absent.is_empty()),
             "unexpected running parity member",
         )?;
         counts.push((m.events, m.state_dirty));
@@ -1110,13 +1123,17 @@ fn running_events(
 }
 
 /// Saves move md's count up by one, and back once it marks the array clean.
-/// Any change of the disks moves it further.
-fn only_saves(known: &[u64], now: &[(u64, bool)]) -> bool {
+/// Any change of the disks moves it further. Without one of its members md never
+/// moves it back, so there it only may not fall behind.
+fn only_saves(complete: bool, known: &[u64], now: &[(u64, bool)]) -> bool {
     known.len() == now.len()
-        && known
-            .iter()
-            .zip(now)
-            .all(|(known, (count, dirty))| known + u64::from(*dirty) == *count)
+        && known.iter().zip(now).all(|(known, (count, dirty))| {
+            if complete {
+                known + u64::from(*dirty) == *count
+            } else {
+                known <= count
+            }
+        })
 }
 
 /// Whether nothing but saves happened to the set since these counts. Doesn't
@@ -1131,33 +1148,39 @@ fn undisturbed(
         let name = move |m: &ParityMember| {
             span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier.tier_index)
         };
-        tier.members.iter().map(name)
+        there(&tier.members).map(name)
     });
-    let names: Vec<String> = set
-        .members
-        .iter()
+    let names: Vec<String> = there(&set.members)
         .map(|m| dm_name(pool, &m.member_guid, &set.home_id))
         .chain(extra)
         .collect();
     let mut headers = read_headers(&names)?.into_iter();
-    let mut next = |n: usize| headers.by_ref().take(n).collect::<Vec<String>>();
-    let base = next(set.members.len());
+    let mut next = |members: &[ParityMember]| -> Vec<String> {
+        let header = |m: &ParityMember| (!m.absent.0).then(|| headers.next()).flatten();
+        members
+            .iter()
+            .map(header)
+            .map(Option::unwrap_or_default)
+            .collect()
+    };
+    let base = next(&set.members);
     let base = running_events(
         dual(set),
         &set.md_uuid,
         set.data_offset_sectors,
         set.members.len(),
+        &absent_slots(&set.members),
         |slot| Ok(base[slot].clone()),
     )?;
-    if !only_saves(events, &base) || tiers.len() != set.extra_tiers.len() {
+    if !only_saves(complete(&set.members), events, &base) || tiers.len() != set.extra_tiers.len() {
         return Ok(false);
     }
     for tier in &set.extra_tiers {
-        let read = next(tier.members.len());
+        let read = next(&tier.members);
         let now = span::running_tier_events(tier, |slot| Ok(read[slot].clone()))?;
         if !tiers
             .get(&tier.md_uuid)
-            .is_some_and(|known| only_saves(known, &now))
+            .is_some_and(|known| only_saves(complete(&tier.members), known, &now))
         {
             return Ok(false);
         }
@@ -1232,6 +1255,28 @@ fn events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
     })
 }
 
+/// A complete array returns to the same count whenever it becomes clean. Without
+/// one of its members it counts every time instead, and never backwards.
+fn counts_follow(members: &[ParityMember], now: &[u64], known: &[u64]) -> bool {
+    if complete(members) {
+        return now == known;
+    }
+    now.len() == known.len() && now.iter().zip(known).all(|(now, known)| now >= known)
+}
+
+fn tier_counts_follow(
+    set: &ParitySet,
+    now: &BTreeMap<String, Vec<u64>>,
+    known: &BTreeMap<String, Vec<u64>>,
+) -> bool {
+    now.len() == set.extra_tiers.len()
+        && set.extra_tiers.iter().all(|t| {
+            now.get(&t.md_uuid)
+                .zip(known.get(&t.md_uuid))
+                .is_some_and(|(now, known)| counts_follow(&t.members, now, known))
+        })
+}
+
 fn settled_events(md: &str, home: &str, sample: impl Fn() -> Result<Vec<u64>>) -> Result<Vec<u64>> {
     // The safe-mode delay spans ordinary writes. A pending sample cannot
     // authorize a turn, but carries no evidence of an incident either.
@@ -1273,12 +1318,23 @@ fn expire_safe_mode(md: &str) -> Result<()> {
     std::fs::write(&path, delay.trim()).map_err(unavailable)
 }
 
+fn complete(members: &[ParityMember]) -> bool {
+    there(members).count() == members.len()
+}
+fn there(members: &[ParityMember]) -> impl Iterator<Item = &ParityMember> {
+    members.iter().filter(|m| !m.absent.0)
+}
+pub(super) fn absent_slots(members: &[ParityMember]) -> Vec<usize> {
+    let absent = |(slot, m): (usize, &ParityMember)| m.absent.0.then_some(slot);
+    members.iter().enumerate().filter_map(absent).collect()
+}
 fn clean_events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
     check_running_events(
         dual(set),
         &set.md_uuid,
         set.data_offset_sectors,
         set.members.len(),
+        &absent_slots(&set.members),
         |slot| {
             let mapper = dm_name(pool, &set.members[slot].member_guid, &set.home_id);
             command("mdadm", &["--examine", &format!("/dev/mapper/{mapper}")])
@@ -1372,12 +1428,12 @@ fn md_fields(dev: &str) -> Result<impl Fn(&str) -> Result<String> + use<>> {
 }
 
 /// Every slot of the array holds its own mapping, given as name and UUID, and
-/// works.
+/// works. A slot given as None has lost its disk.
 fn all_in_place(
     field: impl Fn(&str) -> Result<String>,
     level: &str,
     uuid: &str,
-    slots: Vec<(String, &str)>,
+    slots: Vec<Option<(String, &str)>>,
 ) -> Result<()> {
     let hex = |s: &str| s.replace([':', '-'], "");
     require(
@@ -1386,8 +1442,15 @@ fn all_in_place(
             && hex(&field("uuid")?) == hex(uuid),
         "running md array level, width or UUID mismatch",
     )?;
-    require(field("degraded")? == "0", "parity set lost a disk")?;
-    for (slot, (name, dm_uuid)) in slots.iter().enumerate() {
+    let absent = slots.iter().filter(|s| s.is_none()).count();
+    require(
+        field("degraded")? == absent.to_string(),
+        "parity set lost a disk",
+    )?;
+    for (slot, there) in slots.iter().enumerate() {
+        let Some((name, dm_uuid)) = there else {
+            continue;
+        };
         let state = field(&format!("rd{slot}/state"))?;
         require(
             state.split(',').any(|s| s == "in_sync") && !state.contains("faulty"),
@@ -1407,7 +1470,7 @@ fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result
     let slots = set
         .members
         .iter()
-        .map(|m| (dm_name(pool, &m.member_guid, &set.home_id), &*m.dm_uuid));
+        .map(|m| (!m.absent.0).then(|| (dm_name(pool, &m.member_guid, &set.home_id), &*m.dm_uuid)));
     all_in_place(
         &field,
         if dual(set) { "raid6" } else { "raid5" },
@@ -1421,7 +1484,7 @@ fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result
     check_sync(protection(set), &field, checking)?;
     // A check finds errors and repairs them, and judges them at its end.
     if !checking {
-        for pm in &set.members {
+        for pm in set.members.iter().filter(|m| !m.absent.0) {
             verify_checksums(&dm_name(pool, &pm.member_guid, &set.home_id))?;
         }
     }
@@ -1434,9 +1497,11 @@ fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result
     Ok(())
 }
 
-/// Every array of the set still has all its disks. Asks the kernel only.
+/// No array of the set lost another disk. Asks the kernel only.
 pub(super) fn protected_now(pool: &str, set: &ParitySet) -> Result<()> {
-    for dev in span::all_tier_md_paths(pool, set) {
+    for (tier, members) in set.groups() {
+        let dev = span::tier_md_path(pool, &set.home_id, tier);
+        let absent = absent_slots(members).len();
         let real = std::fs::canonicalize(&dev).map_err(unavailable)?;
         let name = real
             .file_name()
@@ -1444,7 +1509,7 @@ pub(super) fn protected_now(pool: &str, set: &ParitySet) -> Result<()> {
         let md = Path::new("/sys/block").join(name).join("md");
         let field = |key| std::fs::read_to_string(md.join(key)).map_err(unavailable);
         require(
-            field("degraded")?.trim() == "0"
+            field("degraded")?.trim() == absent.to_string()
                 && matches!(
                     field("array_state")?.trim(),
                     "clean" | "active" | "active-idle" | "write-pending"
@@ -1532,7 +1597,7 @@ pub(super) fn validate_parity_for_smb(
 }
 
 pub(super) fn assemble_readonly(pool: &str, set: &ParitySet, members: &[Member]) -> Result<()> {
-    assemble_parity_set_ex(pool, set, members, None, false, false).map(|_| ())
+    assemble_parity_set_ex(pool, set, members, None, false, false, false).map(|_| ())
 }
 
 /// The md event counts of the first group, and of the others by array UUID.
@@ -1546,6 +1611,7 @@ fn assemble_parity_set_ex(
     proof: Option<&EventProof>,
     skip_mount: bool,
     live: bool,
+    hold: bool,
 ) -> Result<bool> {
     let md_dev = md_device_path(pool, &set.home_id);
     let dir = mount_path(pool, &set.home_id);
@@ -1579,7 +1645,7 @@ fn assemble_parity_set_ex(
                 Err(e) if !live && pending(&e) => true,
                 sample => {
                     let now = sample?;
-                    proof.is_none_or(|p| now != p.0)
+                    proof.is_none_or(|p| !counts_follow(&set.members, &now, &p.0))
                 }
             }
         };
@@ -1627,7 +1693,7 @@ fn assemble_parity_set_ex(
             continue;
         }
         // Verify exact LV UUID before opening dm-integrity.
-        let actual_lv_uuid = lvm("lvs", &["--noheadings", "-o", "lv_uuid", &lv])?
+        let actual_lv_uuid = lvm_on(member, "lvs", &["--noheadings", "-o", "lv_uuid", &lv])?
             .trim()
             .to_owned();
         if actual_lv_uuid != pm.lv_uuid {
@@ -1708,7 +1774,11 @@ fn assemble_parity_set_ex(
         set.members.len() as u32,
         &refs,
     );
+    let absent = absent_slots(&set.members);
+    // The partial parity log repairs what a power cut interrupted.
+    let logged = !absent.is_empty() && !dual(set) && !hold;
     match decision {
+        ExamineDecision::DirtyDegradedOffline if logged => {}
         ExamineDecision::AmbiguousOffline | ExamineDecision::DirtyDegradedOffline => {
             close_opened(&opened_names);
             rebuild::note_dirty(
@@ -1732,16 +1802,17 @@ fn assemble_parity_set_ex(
     }
 
     // Compare the captured headers before assembly can update any superblock.
-    let mut effective_ro = want_ro || decision != ExamineDecision::CleanFullWidth;
+    let mut effective_ro = want_ro || decision != clean(&set.members);
     if !effective_ro {
         let captured = check_running_events(
             dual(set),
             &set.md_uuid,
             set.data_offset_sectors,
             set.members.len(),
+            &absent,
             |slot| {
                 per_member_out
-                    .get(slot)
+                    .get(slot - absent.iter().filter(|a| **a < slot).count())
                     .cloned()
                     .ok_or_else(|| invalid("missing parity slot"))
             },
@@ -1756,6 +1827,10 @@ fn assemble_parity_set_ex(
     }
 
     let mut asm_args: Vec<&str> = vec!["--assemble", "--run", &md_dev];
+    if hold {
+        // The counters must stay as they were when the disk went missing.
+        asm_args.push("--readonly");
+    }
     for p in &dm_paths {
         asm_args.push(p);
     }
@@ -1817,18 +1892,25 @@ fn assemble_parity_set_ex(
     if !effective_ro {
         healthy(pool, set, false, false)?;
         let now = (events(pool, set)?, span::all_extra_tier_events(pool, set)?);
-        effective_ro = Some(&now) != proof;
+        effective_ro = proof.is_none_or(|known| {
+            !counts_follow(&set.members, &now.0, &known.0)
+                || !tier_counts_follow(set, &now.1, &known.1)
+        });
     }
     if !skip_mount {
         if missing_tier {
             span::mount_spanned_salvage(pool, set, &md_dev)?;
             return Ok(true);
         }
-        mount_root(&md_dev, &dir, if effective_ro { "ro" } else { "rw" })?;
+        if let Err(e) = mount_root(&md_dev, &dir, if effective_ro { "ro" } else { "rw" }) {
+            require(hold, &e.1)?;
+            mount_unreplayed(&md_dev, &dir)?;
+        }
         // Re-check running degraded state immediately after writable mount (Row 2):
         // if a member dropped between examine and mount, withdraw rw immediately and propagate any withdrawal failure!
         if !effective_ro
-            && let Err(e) = verify_running_md_geometry(pool, &md_dev, set, set.members.len(), true)
+            && let Err(e) =
+                verify_running_md_geometry(pool, &md_dev, set, present(&set.members), true)
         {
             if let Err(we) = freeze_mount_readonly(pool, set) {
                 return Err(unavailable(format!(
@@ -1839,6 +1921,15 @@ fn assemble_parity_set_ex(
         }
     }
     Ok(effective_ro)
+}
+
+fn mount_unreplayed(dev: &str, dir: &str) -> Result<()> {
+    let opts = "ro,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5";
+    command("mount", &["-t", "btrfs", "-o", opts, dev, dir])?;
+    require(
+        super::activation::option(dir, "ro")?,
+        "unexpected parity mount mode",
+    )
 }
 
 // A read-only recovery mount permits Btrfs tree-log replay. It grants no SMB access.
@@ -2160,10 +2251,9 @@ pub fn verify_parity_mappings_closed(pool: &str, set: &ParitySet) -> bool {
 /// parity set strictly through `guard.rs`, verifying complete closure afterwards (Blocker D).
 pub fn withdraw_and_close_parity_set(pool: &str, set: &ParitySet) -> Result<()> {
     let dir = mount_path(pool, &set.home_id);
-    let md_dev = md_device_path(pool, &set.home_id);
     // Always attempt RO freeze first so even if unmount is busy, writes are withdrawn.
     let _ = freeze_mount_readonly(pool, set);
-    super::guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), Some(&md_dev))?;
+    super::guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None)?;
     let uuids =
         std::iter::once(&set.md_uuid).chain(set.extra_tiers.iter().map(|tier| &tier.md_uuid));
     for ((tier, members), uuid) in set.groups().zip(uuids) {
@@ -2184,6 +2274,190 @@ pub fn withdraw_and_close_parity_set(pool: &str, set: &ParitySet) -> Result<()> 
     )?;
     session::retire(pool, &set.home_id);
     Ok(())
+}
+
+/// Counters of a closed set as its attached members recorded them. Fails unless
+/// they agree and nothing was in flight.
+pub(super) fn examine_closed(
+    pool: &str,
+    set: &ParitySet,
+    members: &[Member],
+) -> Result<Vec<Vec<u64>>> {
+    let groups = std::iter::once((None, &set.members))
+        .chain(set.extra_tiers.iter().map(|t| (Some(t), &t.members)));
+    let mut counts = Vec::new();
+    for (tier, group) in groups {
+        let mut opened = Vec::new();
+        let result = (|| {
+            let mut found = Vec::new();
+            for pm in group.iter().filter(|m| !m.absent.0) {
+                let name = open_closed(pool, set, members, tier, pm)?;
+                opened.push(name.clone());
+                found.push(command(
+                    "mdadm",
+                    &["--examine", &format!("/dev/mapper/{name}")],
+                )?);
+            }
+            let refs: Vec<&str> = found.iter().map(String::as_str).collect();
+            let width = group.len() as u32;
+            let (decision, events): (_, Result<Vec<u64>>) = match tier {
+                None => (
+                    classify_per_member_examine(
+                        &set.md_uuid,
+                        set.data_offset_sectors,
+                        width,
+                        &refs,
+                    ),
+                    refs.iter()
+                        .map(|out| Ok(parse_member_examine(out)?.events))
+                        .collect(),
+                ),
+                Some(t) => (
+                    span::classify_tier_examine(
+                        t.kind,
+                        &t.md_uuid,
+                        t.data_offset_sectors,
+                        width,
+                        &refs,
+                    ),
+                    refs.iter()
+                        .map(|out| Ok(span::parse_tier_member_examine(out, t.kind)?.events))
+                        .collect(),
+                ),
+            };
+            require(decision == clean(group), "parity members of different age")?;
+            events
+        })();
+        for name in &opened {
+            super::guard::verified_dm_close(name, None, None)?;
+        }
+        counts.push(result?);
+    }
+    Ok(counts)
+}
+
+/// Whether every member of a closed set carries the same counters.
+pub(super) fn same_age(pool: &str, set: &ParitySet, members: &[Member]) -> Result<()> {
+    examine_closed(pool, set, members).map(drop)
+}
+
+/// Bring a closed set together again after more members were gone than it can
+/// miss. Those that stayed only counted the losses, so whatever came back with
+/// one common count missed no write. A full check follows before saving.
+pub(super) fn reunite(
+    pool: &str,
+    set: &ParitySet,
+    members: &[Member],
+    back: &BTreeSet<String>,
+) -> Result<()> {
+    for (tier, group) in set.groups() {
+        let extra = set.extra_tiers.iter().find(|t| t.tier_index == tier);
+        let mut opened = Vec::new();
+        let result = (|| {
+            require(present(group) == group.len(), "a member was given up")?;
+            let mut counts = Vec::new();
+            let mut roles = BTreeSet::new();
+            for pm in group {
+                let name = open_closed(pool, set, members, extra, pm)?;
+                opened.push(name.clone());
+                let out = command("mdadm", &["--examine", &format!("/dev/mapper/{name}")])?;
+                let (found, md, offset) = match extra {
+                    None => (
+                        parse_member_examine(&out)?,
+                        &set.md_uuid,
+                        set.data_offset_sectors,
+                    ),
+                    Some(t) => (
+                        span::parse_tier_member_examine(&out, t.kind)?,
+                        &t.md_uuid,
+                        t.data_offset_sectors,
+                    ),
+                };
+                require(
+                    found.array_uuid == *md
+                        && found.data_offset_sectors == offset
+                        && found.raid_devices as usize == group.len()
+                        && (found.device_role as usize) < group.len()
+                        && roles.insert(found.device_role),
+                    "a different parity member came back",
+                )?;
+                counts.push((back.contains(&pm.member_guid), found.events));
+            }
+            let spare = match extra.map(|t| t.kind) {
+                Some(super::records::TierKind::Raid1Mirror) => group.len() - 1,
+                _ => 1 + usize::from(dual(set)),
+            };
+            if !stopped_together(&counts, spare)? {
+                return Ok(());
+            }
+            let md_dev = span::tier_md_path(pool, &set.home_id, tier);
+            let devs: Vec<String> = opened.iter().map(|n| format!("/dev/mapper/{n}")).collect();
+            let mut args = vec!["--assemble", "--force", "--readonly", &md_dev];
+            args.extend(devs.iter().map(String::as_str));
+            let assembled = command("mdadm", &args);
+            super::guard::verified_md_stop(&md_dev, None, &opened.iter().cloned().collect())?;
+            assembled.map(drop)
+        })();
+        for name in &opened {
+            super::guard::verified_dm_close(name, None, None)?;
+        }
+        result?;
+    }
+    Ok(())
+}
+
+/// Whether the counters differ only because the array stopped. `counts` says
+/// for each member whether it was gone.
+fn stopped_together(counts: &[(bool, u64)], spare: usize) -> Result<bool> {
+    let of = |gone: bool| counts.iter().filter(move |c| c.0 == gone).map(|c| c.1);
+    let returned: BTreeSet<u64> = of(true).collect();
+    let stayed: BTreeSet<u64> = of(false).collect();
+    let common = returned.first().copied().unwrap_or_default();
+    if returned.len() == 1 && stayed.iter().all(|n| *n == common) {
+        return Ok(false);
+    }
+    require(
+        returned.len() == 1
+            && of(true).count() > spare
+            && stayed.first().is_some_and(|n| *n >= common),
+        "parity members of different age",
+    )?;
+    Ok(true)
+}
+
+fn open_closed(
+    pool: &str,
+    set: &ParitySet,
+    members: &[Member],
+    tier: Option<&super::records::ParityTier>,
+    pm: &ParityMember,
+) -> Result<String> {
+    let m = members
+        .iter()
+        .find(|m| m.records_guid == pm.member_guid)
+        .ok_or_else(|| unavailable("another disk is still missing"))?;
+    let (lv, name) = match tier {
+        None => (
+            parity_lv_path(pool, m, &set.home_id),
+            dm_name(pool, &pm.member_guid, &set.home_id),
+        ),
+        Some(t) => (
+            span::tier_lv_path(pool, m, &set.home_id, t.tier_index),
+            span::tier_dm_name(pool, &pm.member_guid, &set.home_id, t.tier_index),
+        ),
+    };
+    if !Path::new(&lv).try_exists().map_err(unavailable)? {
+        return Err(unavailable("another disk is still missing"));
+    }
+    require(
+        lvm_on(m, "lvs", &["--noheadings", "-o", "lv_uuid", &lv])?.trim() == pm.lv_uuid,
+        "a different volume came back",
+    )?;
+    command(
+        "integritysetup",
+        &["open", "--buffer-sectors", "128", &lv, &name],
+    )?;
+    Ok(name)
 }
 
 /// Scoped rescue teardown guard that unwinds all rescue resources in strict reverse order
@@ -2587,6 +2861,7 @@ mod tests {
 
         // Conflicting UUID between proved_members and job.progress MUST be rejected!
         job.proved_members.push(ParityMember {
+            absent: Default::default(),
             member_guid: "m1".into(),
             lv_uuid: "lv-conflict".into(),
             dm_uuid: "CRYPT-INTEGRITY-1".into(),
@@ -2617,6 +2892,17 @@ Consistency Policy : ppl
     }
 
     #[test]
+    fn only_members_that_stopped_an_array_together_are_reunited() {
+        let together = [(false, 900), (true, 896), (true, 896)];
+        assert!(stopped_together(&together, 1).unwrap());
+        assert!(!stopped_together(&[(false, 9), (true, 9), (true, 9)], 1).unwrap());
+        // One of them missed what was saved without it.
+        assert!(stopped_together(&[(false, 900), (true, 898), (true, 896)], 1).is_err());
+        // The others could still save.
+        assert!(stopped_together(&together, 2).is_err());
+    }
+
+    #[test]
     fn dual_parity_needs_an_internal_bitmap_and_matching_level() {
         let header = hdr("md", 0, 8, "clean", "AAAA")
             .replace("Raid Devices : 3", "Raid Devices : 4")
@@ -2634,7 +2920,7 @@ Consistency Policy : ppl
         assert!(!parse_member_examine(&dual).unwrap().has_ppl);
         assert!(parse_member_examine(&dual.replace("raid6", "raid5")).is_err());
         assert!(parse_member_examine(&dual.replace("Internal Bitmap", "External Bitmap")).is_err());
-        assert!(check_running_events(false, "md", 4096, 4, |_| Ok(dual.clone())).is_err());
+        assert!(check_running_events(false, "md", 4096, 4, &[], |_| Ok(dual.clone())).is_err());
     }
 
     #[test]
@@ -2760,20 +3046,27 @@ Consistency Policy : ppl
     #[test]
     fn saves_in_progress_are_told_from_a_change_of_the_disks() {
         let known = [42, 42, 42];
-        assert!(only_saves(&known, &[(42, false); 3]));
+        assert!(only_saves(true, &known, &[(42, false); 3]));
         // md writes one header after the other.
-        assert!(only_saves(&known, &[(43, true), (43, true), (42, false)]));
-        assert!(!only_saves(&known, &[(44, true); 3]));
-        assert!(!only_saves(&known, &[(43, false); 3]));
-        assert!(!only_saves(&known, &[(43, true); 2]));
+        assert!(only_saves(
+            true,
+            &known,
+            &[(43, true), (43, true), (42, false)]
+        ));
+        assert!(!only_saves(true, &known, &[(44, true); 3]));
+        assert!(!only_saves(true, &known, &[(43, false); 3]));
+        assert!(!only_saves(true, &known, &[(43, true); 2]));
+        let two = [42, 42];
+        assert!(only_saves(false, &two, &[(45, true), (44, false)]));
+        assert!(!only_saves(false, &two, &[(41, false), (42, false)]));
     }
 
     #[test]
     fn surviving_array_requires_matching_events_and_readable_headers() {
         let member = |slot: usize| hdr("md", slot as u32, 42, "clean", "AAA");
-        check_running_events(false, "md", 4096, 3, |slot| Ok(member(slot))).unwrap();
+        check_running_events(false, "md", 4096, 3, &[], |slot| Ok(member(slot))).unwrap();
         assert!(
-            check_running_events(false, "md", 4096, 3, |slot| Ok(hdr(
+            check_running_events(false, "md", 4096, 3, &[], |slot| Ok(hdr(
                 "md",
                 slot as u32,
                 42 + slot as u64,
@@ -2783,7 +3076,7 @@ Consistency Policy : ppl
             .is_err()
         );
         assert!(
-            check_running_events(false, "md", 4096, 3, |slot| Ok(hdr(
+            check_running_events(false, "md", 4096, 3, &[], |slot| Ok(hdr(
                 "md",
                 slot as u32,
                 42,
@@ -2793,14 +3086,17 @@ Consistency Policy : ppl
             .is_err()
         );
         assert!(
-            check_running_events(false, "md", 4096, 3, |_| Err(invalid("missing mapper"))).is_err()
+            check_running_events(false, "md", 4096, 3, &[], |_| Err(invalid(
+                "missing mapper"
+            )))
+            .is_err()
         );
     }
 
     #[test]
     fn active_transition_defers_admission_but_real_faults_and_clean_deltas_do_not_pass() {
         let sample = |active, loss| {
-            check_running_events(false, "md", 4096, 3, |slot| {
+            check_running_events(false, "md", 4096, 3, &[], |slot| {
                 Ok(hdr(
                     "md",
                     slot as u32,
@@ -2828,6 +3124,7 @@ Consistency Policy : ppl
                     Ok(match field {
                         "consistency_policy" => "ppl",
                         "sync_action" => action,
+                        "last_sync_action" => "check",
                         _ => count,
                     }
                     .into())

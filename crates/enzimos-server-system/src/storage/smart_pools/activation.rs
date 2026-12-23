@@ -1,6 +1,6 @@
 //! Reconcile records before activating the verified one-PV groups.
 //! Area mounts are private. Publication needs separate per-folder checks.
-use super::linux::{command, lvm, mounted};
+use super::linux::{command, lvm_on, mounted};
 use super::provision::{report, vg};
 use super::{
     Area, Assembly, Layout, Member, RecordDisk, Result, Store, invalid, require, unavailable,
@@ -9,6 +9,7 @@ use enzimos_server_protocol::SmartArea;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::time::Duration;
 
 fn inventory(text: &str, members: &[Member]) -> Result<()> {
     let mut ids = BTreeMap::<String, BTreeSet<String>>::new();
@@ -35,6 +36,8 @@ fn inventory(text: &str, members: &[Member]) -> Result<()> {
     }
     Ok(())
 }
+
+const LEAVING: Duration = Duration::from_secs(2);
 
 pub(super) fn check_inventory(members: &[Member]) -> Result<()> {
     inventory(
@@ -157,7 +160,8 @@ fn mounted_area(pool: &str, a: &Area) -> Option<std::fs::File> {
 }
 
 pub(super) fn verify_lv(m: &Member, lv: &str) -> Result<()> {
-    let text = lvm(
+    let text = lvm_on(
+        m,
         "lvs",
         &[
             "--noheadings",
@@ -187,9 +191,14 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
     let mut seen = BTreeSet::new();
     let mut paths = Vec::new();
     for id in &a.legs {
-        if let Some(retired) = layout.retired.iter().find(|m| &m.records_guid == id) {
+        if let Some(lost) = layout
+            .members
+            .iter()
+            .chain(&layout.retired)
+            .find(|m| &m.records_guid == id && layout.lost(id))
+        {
             require(
-                !Path::new(&lv_path(pool, retired, &a.fs_uuid))
+                !Path::new(&lv_path(pool, lost, &a.fs_uuid))
                     .try_exists()
                     .map_err(unavailable)?,
                 "retired area leg is active",
@@ -250,6 +259,7 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
     let present = layout
         .members
         .iter()
+        .filter(|m| !layout.lost(&m.records_guid))
         .map(|m| m.records_guid.clone())
         .collect();
     let status = super::health::assess(a, &tree, &devices, &present, false);
@@ -263,6 +273,26 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
     })
 }
 
+/// With two of three disks left, btrfs would write new files only once unless
+/// a chunk with two copies already exists.
+fn keep_two_copies(root: &str) -> Result<()> {
+    let chunks = command("btrfs", &["filesystem", "df", root])?;
+    let has = |kind, profile| {
+        chunks
+            .lines()
+            .any(|l| l.starts_with(&format!("{kind}, {profile}:")))
+    };
+    for (kind, convert) in [
+        ("Data", "-dconvert=raid1,limit=1"),
+        ("Metadata", "-mconvert=raid1,limit=1"),
+    ] {
+        if has(kind, "RAID1C3") && !has(kind, "RAID1") {
+            command("btrfs", &["balance", "start", "-f", convert, root])?;
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     /// A failed probe leaves this pool offline. Never discover a pool by
     /// trying to activate untrusted devices or by guessing a VG name.
@@ -273,6 +303,9 @@ impl Store {
         }
         if h.preparing() {
             self.assemble(pool, &[])?;
+        }
+        if let Some((revision, layout)) = self.without_missing(pool)? {
+            return Ok(Assembly::Ready { revision, layout });
         }
         self.check_loss(pool)?;
         let mut devices = Vec::new();
@@ -288,16 +321,42 @@ impl Store {
                 }
             }
         }
-        self.assemble(pool, &devices)
+        let mut assembly = self.assemble(pool, &devices)?;
+        if let Assembly::Ready { layout, .. } = &mut assembly {
+            layout.complete(self.local(pool, BTreeSet::new())?);
+        }
+        Ok(assembly)
     }
 
+    /// A disk being pulled can fail its reads before the kernel removes it. Only
+    /// then can the homes on the other disks be told apart.
     pub(super) fn verified_layout(&self, pool: &str) -> Result<Box<Layout>> {
+        let start = std::time::Instant::now();
+        loop {
+            let e = match self.read_layout(pool) {
+                Err(e) if !self.journal.rescue => e,
+                result => return result,
+            };
+            if self.member_gone(pool)? {
+                return self.read_layout(pool);
+            }
+            if e.0 != "storage-state-unavailable" || start.elapsed() > LEAVING {
+                return Err(e);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn read_layout(&self, pool: &str) -> Result<Box<Layout>> {
         let h = self.history(pool)?;
         require(
             !h.destroyed && h.settled() && self.pending_job(pool)?.is_none(),
             "unsettled history",
         )?;
         if !self.journal.rescue {
+            if let Some((_, layout)) = self.without_missing(pool)? {
+                return Ok(layout);
+            }
             self.check_loss(pool)?;
         }
         let head = h.head.as_ref().ok_or_else(|| invalid("missing head"))?;
@@ -324,7 +383,11 @@ impl Store {
                 )?;
             }
         }
-        Ok(Box::new(self.resolution(pool, &members)?.1))
+        let mut layout = Box::new(self.resolution(pool, &members)?.1);
+        if !self.journal.rescue {
+            layout.complete(self.local(pool, BTreeSet::new())?);
+        }
+        Ok(layout)
     }
 
     /// Rescue is pre-replay and read-only. It never mounts a folder or
@@ -345,13 +408,14 @@ impl Store {
     /// again before anything can be written.
     pub(super) fn unmount_readonly(&mut self, pool: &str) -> Result<()> {
         let layout = self.verified_layout(pool)?;
-        if !degraded(&layout) {
-            for a in &layout.areas {
-                let dir = path(pool, &a.fs_uuid);
-                if mounted(&dir, &a.fs_uuid, 5)? && option(&dir, "ro")? {
-                    super::readiness::stop_pool(pool)?;
-                    command("umount", &[&dir])?;
-                }
+        for a in &layout.areas {
+            let dir = path(pool, &a.fs_uuid);
+            if !layout.home_closed(&a.fs_uuid)
+                && mounted(&dir, &a.fs_uuid, 5)?
+                && option(&dir, "ro")?
+            {
+                super::readiness::stop_pool(pool)?;
+                command("umount", &[&dir])?;
             }
         }
         Ok(())
@@ -454,7 +518,16 @@ impl Store {
                 _ => return Err(invalid("pool is offline or fenced")),
             }
         };
-        super::crypto::activate(&self.journal, pool, &layout.members)?;
+        if !rescue {
+            self.release_lost(pool, &layout)?;
+        }
+        let present: Vec<Member> = layout
+            .members
+            .iter()
+            .filter(|m| !layout.local.missing.contains(&m.records_guid))
+            .cloned()
+            .collect();
+        super::crypto::activate(&self.journal, pool, &present)?;
         if rescue {
             for m in &layout.members {
                 for dev in [&m.disk.by_id, &super::linux::pv(m)] {
@@ -564,7 +637,7 @@ impl Store {
                 command("dmsetup", &["remove", &dm_name])?;
             }
         }
-        for m in &layout.members {
+        for m in &present {
             // The devices file can lag verified records after an OS rollback.
             // Re-enrol only the checked partition, never scan arbitrary PVs.
             if report(pool, m).is_err() {
@@ -581,7 +654,7 @@ impl Store {
                 report(pool, m)?;
             }
         }
-        for m in &layout.members {
+        for m in &present {
             let group = vg(pool, m);
             let mut args = vec!["-ay", "--activationmode", "complete"];
             // A read-only filesystem mount is too late. dm-linear otherwise
@@ -592,7 +665,7 @@ impl Store {
                 args.extend(["--config", &config]);
             }
             args.push(&group);
-            lvm("vgchange", &args)?;
+            lvm_on(m, "vgchange", &args)?;
             report(pool, m)?;
         }
         if let Some(job) = super::cache_replace::pending(self, pool)? {
@@ -608,7 +681,6 @@ impl Store {
                 tracing::warn!(pool, %e, "unfinished parity disk stays in use");
             }
         }
-        let pool_degraded = degraded(&layout);
         // Reconcile any interrupted M-B1 intent jobs and drain UUID-bound LV reclaim ledger.
         let open_move = if !rescue && !recovered {
             // R1: resolve decided layout FIRST — roll forward committed parity sets, NEVER delete them!
@@ -1090,20 +1162,19 @@ impl Store {
         };
         let mut statuses = Vec::new();
         for a in &layout.areas {
-            let degraded = a
-                .legs
-                .iter()
-                .any(|id| layout.retired.iter().any(|m| m.records_guid == *id));
-            if degraded
-                && (a.preset == enzimos_server_protocol::SmartPreset::Fast
-                    || a.legs
-                        .iter()
-                        .all(|id| layout.retired.iter().any(|m| m.records_guid == *id)))
-            {
-                require(
-                    !mounted(&path(pool, &a.fs_uuid), &a.fs_uuid, 5)?,
-                    "lost area still mounted",
-                )?;
+            // A move opens its folder itself, once all of its disks are there.
+            let moving = open_move.as_ref().filter(|j| j.area_uuid == a.fs_uuid);
+            let degraded = moving.is_none() && a.legs.iter().any(|id| layout.lost(id));
+            let unusable = if !degraded {
+                None
+            } else if !layout.home_readable(&a.fs_uuid, |id| layout.lost(id)) {
+                Some(invalid("too many disks missing"))
+            } else {
+                probe(pool, &layout, a).err()
+            };
+            if let Some(e) = unusable {
+                tracing::warn!(pool, area = %a.fs_uuid, %e, "storage not readable without its disk");
+                protect(&path(pool, &a.fs_uuid), &a.fs_uuid)?;
                 statuses.push(SmartArea {
                     id: a.fs_uuid.clone(),
                     preset: a.preset,
@@ -1115,12 +1186,8 @@ impl Store {
                 continue;
             }
             let dir = path(pool, &a.fs_uuid);
-            if let Some(job) = open_move.as_ref().filter(|j| j.area_uuid == a.fs_uuid) {
-                let opened = if degraded || pool_degraded {
-                    Err(invalid("a disk of the folder is missing"))
-                } else {
-                    super::disk_move::open(pool, &layout, job, rescue, recovered)
-                };
+            if let Some(job) = moving {
+                let opened = super::disk_move::open(pool, &layout, job, rescue, recovered);
                 // The pool and its other folders open all the same.
                 if let Err(e) = &opened {
                     tracing::warn!(pool, area = %a.fs_uuid, %e, "folder closed in the middle of a disk change");
@@ -1154,7 +1221,7 @@ impl Store {
                 .is_some_and(|c| c.admitting());
             let readonly = rescue
                 || (layout.writer_epoch_for(&a.fs_uuid).is_some() && !live)
-                || pool_degraded
+                || layout.home_closed(&a.fs_uuid)
                 || !verified.status.writable;
             if rescue {
                 for lv in &verified.paths {
@@ -1181,13 +1248,20 @@ impl Store {
                 )?;
                 // Without the lost disk nobody else replays the log that holds
                 // the newest saves. The kernel does it before it stays read-only.
-                let replay = pool_degraded && !rescue;
-                let opts = if degraded {
+                // A disk that may come back has to find the others unchanged.
+                let replay = degraded
+                    && !rescue
+                    && !layout.local.damaged.contains(&a.fs_uuid)
+                    && !a.legs.iter().any(|leg| layout.local.missing.contains(leg));
+                let opts = if degraded && !readonly {
+                    "rw,degraded,nodev,nosuid,noexec,subvolid=5"
+                } else if degraded {
                     "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
                 } else if !rescue
-                    && !pool_degraded
                     && verified.status.writable
-                    && layout.writer_epoch_for(&a.fs_uuid).is_some()
+                    && (layout.local.damaged.contains(&a.fs_uuid)
+                        || !layout.home_degraded(&a.fs_uuid)
+                            && layout.writer_epoch_for(&a.fs_uuid).is_some())
                     && !unreplayed(&verified.paths)
                 {
                     // A rescue mount can reject even a read-only scrub.
@@ -1255,6 +1329,11 @@ impl Store {
                     .any(|v| v == if readonly { "ro" } else { "rw" }),
                 "unexpected area write policy",
             )?;
+            if degraded && !readonly && a.legs.len() > 2 {
+                keep_two_copies(&dir).unwrap_or_else(
+                    |e| tracing::warn!(pool, area = %a.fs_uuid, %e, "no space for two copies"),
+                );
+            }
             let mut status = verified.status;
             status.writable &= !readonly;
             statuses.push(status);
@@ -1307,8 +1386,9 @@ impl Store {
                     &self.journal,
                     pool,
                     set,
-                    &layout.members,
+                    &present,
                     cached,
+                    layout.home_held(&set.fs_uuid),
                 )? {
                     parity_ro_homes.insert(set.home_id.clone(), ro);
                 }
@@ -1352,10 +1432,18 @@ impl Store {
                     );
                     continue;
                 }
+                if layout.home_held(&fm.fs_uuid) {
+                    if let Err(e) =
+                        super::ssd_tier::hold_fast_mirror(pool, fm, &present, &self.journal)
+                    {
+                        tracing::warn!(pool, home = %fm.home_id, %e, "FastMirror not readable");
+                    }
+                    continue;
+                }
                 match super::ssd_tier::assemble_fast_mirror_home(
                     pool,
                     fm,
-                    &layout.members,
+                    &present,
                     &self.journal,
                     None,
                 ) {
@@ -1602,7 +1690,7 @@ impl Store {
                         Some(
                             rescue
                                 || cur.writers_active.is_some()
-                                || degraded(cur)
+                                || cur.home_closed(&area.fs_uuid)
                                 || open_move
                                     .as_ref()
                                     .is_some_and(|j| j.area_uuid == area.fs_uuid)
@@ -2029,6 +2117,11 @@ impl Store {
             let cache_ledger = self.admission_ledger().ok();
             let cache_list = active_layout.cache_attachments.clone();
             for ca in &cache_list {
+                if active_layout.cache_lost(&ca.home_id) {
+                    // Its latest files may be on the cache alone.
+                    tracing::warn!(pool, home = %ca.home_id, "home offline without its SSD cache");
+                    continue;
+                }
                 let ckey = format!("{pool}:{}:cache", ca.home_id);
                 let charged = cache_ledger
                     .as_ref()
@@ -2274,25 +2367,28 @@ pub(super) fn option(dir: &str, key: &str) -> Result<bool> {
 }
 
 pub(super) fn degraded(layout: &Layout) -> bool {
-    let is_retired = |guid: &str| layout.retired.iter().any(|m| m.records_guid == guid);
-    let area_degraded = layout
-        .areas
-        .iter()
-        .any(|a| a.legs.iter().any(|leg| is_retired(leg)));
-    let parity_degraded = layout.parity_sets.iter().any(|ps| {
-        ps.state != super::records::ParitySetState::Ready
-            || ps.members.iter().any(|m| is_retired(&m.member_guid))
-            || ps.extra_tiers.iter().any(|t| {
-                t.state != super::records::ParitySetState::Ready
-                    || t.members.iter().any(|m| is_retired(&m.member_guid))
-            })
-    });
-    let fm_degraded = layout.fast_mirrors.iter().any(|fm| {
-        fm.degraded_writer_epoch
-            || fm.ssd_side.iter().any(|g| is_retired(g))
-            || fm.hdd_side.iter().any(|g| is_retired(g))
-    });
-    area_degraded || parity_degraded || fm_degraded
+    layout.homes().any(|home| layout.home_degraded(home))
+}
+
+/// Like `writable`, for one home.
+/// Every disk of this home is still the one that was unlocked for it.
+pub(super) fn check_mappers(l: &Layout, area: &str) -> Result<()> {
+    for m in &l.members {
+        if l.home_uses(area, |id| id == m.records_guid) && !l.lost(&m.records_guid) {
+            super::crypto::verify_mapper(m)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn home_writable(pool: &str, l: &Layout, area: &str) -> Result<()> {
+    require(!l.home_closed(area), "a disk of this storage is missing")?;
+    check_mappers(l, area)?;
+    let dir = super::writers::home_mount_path(pool, l, area)?;
+    require(
+        mounted(&dir, area, 5)? && option(&dir, "rw")?,
+        "maintenance deferred until repair",
+    )
 }
 
 pub(super) fn writable(pool: &str, l: &Layout) -> Result<()> {
@@ -2328,7 +2424,7 @@ pub(super) fn protect(dir: &str, uuid: &str) -> Result<()> {
 // A foreground decision can advance the head while the independent
 // watcher records a loss. Acknowledge only the exact reviewed incident,
 // never all loss through the current generation.
-fn outstanding(j: &super::journal::Journal, pool: &str) -> Result<Option<String>> {
+pub(super) fn outstanding(j: &super::journal::Journal, pool: &str) -> Result<Option<String>> {
     let path = format!("pools/{pool}/loss-epoch");
     if !j.exists(&path)? {
         return Ok(None);
@@ -2362,16 +2458,23 @@ impl Store {
         self.check_loss(pool)
     }
     pub(super) fn check_loss(&self, pool: &str) -> Result<()> {
+        let lost = super::absence::incident(&self.journal, pool)?;
+        let h = self.history(pool)?;
+        // Without a decided set of members nothing says that the loss is settled.
+        let settled = h
+            .head
+            .as_ref()
+            .is_some_and(|d| !d.required.iter().any(|m| lost.contains(&m.records_guid)));
         require(
-            self.loss_epoch(pool)?.is_none(),
-            "member loss requires owner adjudication",
+            lost.is_empty() || settled,
+            "A disk of this pool is missing. Reconnect it, or choose on the Storage page to continue without it",
         )?;
-        if let Some(r) = self.history(pool)?.tip() {
+        if let Some(r) = h.tip() {
             require(
                 !self
                     .journal
                     .exists(&format!("pools/{pool}/loss-{}", r.txid))?,
-                "member loss requires owner adjudication",
+                "A disk of this pool is missing. Reconnect it, or choose to continue without it",
             )?;
         }
         Ok(())
@@ -2400,30 +2503,26 @@ fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
         let head: Option<super::store::Decision> = j.single(&super::store::head(pool))?;
         Ok(head.map(|h| h.required).unwrap_or_default())
     })?;
-    let mark = format!("pools/{pool}/loss-epoch");
-    let incident = outstanding(j, pool);
-    let flagged = !matches!(incident, Ok(None));
-    if lost.is_empty() && !flagged {
-        return Ok(());
+    let mut missing = super::absence::incident(j, pool);
+    if lost.is_empty() && missing.as_ref().is_ok_and(BTreeSet::is_empty) {
+        return home_result;
     }
-    super::writers::cohort::fence(pool);
-    let mut result = if flagged {
-        incident.map(|_| ())
-    } else {
-        super::pause("before-loss-record");
-        let saved = super::failpoint("loss-record")
-            .and_then(|_| super::nonce())
-            .and_then(|id| j.replace(&mark, &(id, &lost)));
-        if saved.is_err() {
-            super::pause("failed-loss-record");
+    super::pause("before-loss-record");
+    let lost: BTreeSet<String> = lost.into_iter().collect();
+    let saved =
+        super::failpoint("loss-record").and_then(|_| super::absence::record(j, pool, &lost));
+    if saved.is_err() {
+        super::pause("failed-loss-record");
+    }
+    // A loss that is not on record would be forgotten by the next start.
+    let isolated = match (&saved, &mut missing) {
+        (Ok(()), Ok(missing)) => {
+            missing.extend(lost);
+            super::absence::isolate(j, pool, missing)
         }
-        saved
+        _ => isolate_pool(pool),
     };
-    if let Err(e) = isolate_pool(pool) {
-        result = Err(e);
-    }
-
-    home_result.and(result)
+    home_result.and(saved).and(isolated)
 }
 
 /// The loss incident and open writer epoch remain authoritative until
@@ -2531,14 +2630,19 @@ pub(super) fn protect_areas(pool: &str) -> Result<()> {
 
 pub fn watch(mount: super::IntentMount) -> Result<()> {
     super::crypto::expire();
-    let journal = super::journal::Journal::pin(mount, false);
+    let journal = super::journal::Journal::pin(mount.clone(), false);
     let mut result = super::parity::session::watch(journal.as_ref().ok());
     let j = journal?;
+    let mut changed = false;
     for pool in j.pools()? {
         if let Err(e) = fence(&j, &pool) {
             tracing::warn!(%pool,%e,"loss isolation incomplete");
             result = Err(e);
         }
+        changed |= super::absence::changed(&j, &pool)? || super::absence::pause_over(&pool);
+    }
+    if changed {
+        super::readiness::refresh_soon(&mount);
     }
     result
 }
@@ -2919,6 +3023,9 @@ impl Store {
         if djob.phase == super::live_change::DeviceChangePhase::Prepared {
             return unused(djob, layout);
         }
+        if djob.missed_writes() {
+            return Ok(None);
+        }
         let base = tip.ok_or_else(|| invalid("missing head"))?;
         let area_idx = layout
             .areas
@@ -3052,6 +3159,7 @@ mod tests {
         let pool_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
         let installation_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned();
         let layout = Layout {
+            local: Default::default(),
             name: "p".into(),
             members: vec![m1.clone(), m2.clone()],
             retired: vec![],

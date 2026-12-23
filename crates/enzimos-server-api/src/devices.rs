@@ -1265,13 +1265,15 @@ fn derive_smart_folder(
     };
     let readable = area.and_then(|a| a["readable"].as_bool()).unwrap_or(false);
     let pool_health = inv["health"].as_str().unwrap_or("ok");
-    let has_repair = pool["repair"].is_object();
+    // Folders with all their disks are not affected by a missing one.
+    let affected = inv["degradedHomes"]
+        .as_array()
+        .is_none_or(|homes| homes.iter().any(|h| h == area_id));
     let health = if !readable || pool_health == "offline" {
         ShareHealth::Offline
-    } else if matches!(
-        pool_health,
-        "degraded" | "partlyLost" | "frozen" | "quarantined" | "needsDecision"
-    ) || has_repair
+    } else if matches!(pool_health, "frozen" | "quarantined" | "needsDecision")
+        || affected
+            && (matches!(pool_health, "degraded" | "partlyLost") || pool["repair"].is_object())
     {
         ShareHealth::Degraded
     } else {

@@ -2,6 +2,7 @@ import { ApiFailure } from "./api/client";
 import { t } from "./i18n";
 
 const KNOWN = new Set([
+  "starting",
   "wrong-credentials",
   "wrong-code",
   "wrong-password",
@@ -47,6 +48,10 @@ export function customReason(error: unknown): CustomReason | undefined {
 export function customReasonText({ code, detail = "" }: CustomReason): string {
   return t("custom-refusal-" + code, { detail });
 }
+
+/** Storage answers by itself in a moment: it is starting or finishing a change. */
+export const waiting = (error: unknown) =>
+  error instanceof ApiFailure && ["starting", "storage-state-unavailable"].includes(error.code);
 
 /** A sentence for the person, from an API failure or anything else thrown. */
 export function describe(error: unknown): string {

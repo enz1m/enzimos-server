@@ -859,6 +859,7 @@ impl Cohort {
         let (layout, mirrors) = self.check_all(store)?;
         let path = super::home_mount_path(&self.revision.pool, &layout, &self.area)?;
         let mut inner = self.permits.inner();
+        require(!inner.withdrawn, "writers are closed")?;
         // Keep the open root. Another one would forget earlier write errors.
         let root = match &inner.home {
             Some(h) if h.path == path => h.root.clone(),

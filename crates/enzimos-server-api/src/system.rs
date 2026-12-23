@@ -410,6 +410,19 @@ fn bus_error(e: zbus::Error) -> Error {
         zbus::Error::MethodError(name, Some(message), _) if name.as_str().ends_with(".Refused") => {
             refusal(message)
         }
+        // The bus answers these while the service is not there or restarts.
+        zbus::Error::MethodError(name, ..)
+            if matches!(
+                name.as_str().rsplit('.').next(),
+                Some("ServiceUnknown" | "NameHasNoOwner" | "NoReply" | "TimedOut" | "Timeout")
+            ) =>
+        {
+            Error::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "starting",
+                "Storage is starting. Try again in a moment.",
+            )
+        }
         _ => Error::internal(format_args!("system service: {e}")),
     }
 }

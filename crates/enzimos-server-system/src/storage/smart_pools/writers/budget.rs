@@ -446,8 +446,12 @@ pub fn assess(
         .find(|a| a.fs_uuid == area)
         .ok_or_else(|| invalid("unknown writer home"))?;
     require(eligible(layout, home), "ineligible writer layout")?;
-    activation::writable(pool, layout)?;
-    if !super::is_growable_area(home) || super::home_has_attached_cache(layout, &home.fs_uuid) {
+    activation::home_writable(pool, layout, area)?;
+    // Storage without one of its disks keeps its size until the repair.
+    if !super::is_growable_area(home)
+        || super::home_has_attached_cache(layout, &home.fs_uuid)
+        || layout.home_degraded(area)
+    {
         return assess_fixed_home(
             pool,
             &home.fs_uuid,
@@ -458,6 +462,10 @@ pub fn assess(
     let (space, live) = growth::measure(pool, layout, home)?;
     require(live.bindings == home.devices, "changed writer devices")?;
     let mut extendable = Vec::with_capacity(home.legs.len());
+    // A new size has to be recorded on every disk of the pool.
+    if !layout.local.missing.is_empty() {
+        extendable.push(0);
+    }
     for id in &home.legs {
         let member = layout
             .members

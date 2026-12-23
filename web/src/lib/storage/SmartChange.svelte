@@ -27,6 +27,7 @@
     presets,
     ready,
     holdMessage,
+    folderWritable,
     review,
     same,
     standing,
@@ -189,7 +190,10 @@
     stack?.scrollTo(0, 0);
   }
   const empty = $derived(
-    disks.filter((x) => eligible(x) && (!(kind === "add" && recover) || repair?.candidates?.includes(x.disk.id))),
+    disks.filter((x) =>
+      kind === "add" && recover
+        ? repair?.candidates?.includes(x.disk.id) && (eligible(x) || x.disk.id === repair.returned)
+        : eligible(x)),
   );
   const disk = $derived(empty.find((x) => x.disk.id === selected[0]));
   const sourceMember = $derived([...(i?.members ?? []), ...(i?.retired ?? [])].find((m) => m.records_guid === source));
@@ -261,7 +265,7 @@
     original === stamp &&
       originalPool === standing(current) &&
       originalUsers === JSON.stringify(accounts) &&
-      (!p || recover || writable(p) || (kind === "destroy" && destroyable(p))),
+      (!p || recover || (f ? folderWritable(p, kind, f.area) : writable(p)) || (kind === "destroy" && destroyable(p))),
   );
   const available = $derived(enabled && unchanged);
   let estimates = $state<Record<string, string>>({});
@@ -550,10 +554,10 @@
       {#if reconnected}
         <p>{t("smart-reconnected-hint")}</p>
       {:else}
-        <p>Disks left out won’t rejoin when plugged back in. Some folders may be unavailable. This won’t rebuild files.</p>
+        <p>{t(d.review.requiresOffline ? "smart-left-out" : "smart-left-out-live")}</p>
       {/if}
       {#each (d.folders ?? []).filter((f) => f.olderCopy) as f (f.id)}
-        <p class="warning">{t(f.olderCopy?.certain ? "smart-older-decision" : "smart-older-decision-maybe", {
+        <p class="warning">{t(!f.olderCopy?.side ? "smart-older-decision-returned" : f.olderCopy.certain ? "smart-older-decision" : "smart-older-decision-maybe", {
           folder: f.name,
           disks: diskNames(d.expected.map((row) => row.expected).filter((m) => f.olderCopy?.newer.includes(m.records_guid))),
         })}</p>
@@ -611,6 +615,7 @@
                   entry.disk.serial || (kind === "add" ? "Serial required to add this disk" : "No serial"),
                   distinctId(entry.disk),
                 ].filter(Boolean).join(" · ")}
+                {#if entry.disk.id === repair?.returned}<span class="danger">{t("smart-old-disk")}</span>{/if}
               </span>
             </label>
           {:else}<p>No eligible empty disks. Check disk ownership and contents on Disks.</p>{/each}

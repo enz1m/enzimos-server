@@ -113,10 +113,6 @@ pub(super) fn others<'a>(s: &Store, pool: &str, layout: &'a Layout) -> Result<Co
     Ok(layout)
 }
 
-pub(super) fn others_writable(s: &Store, pool: &str, layout: &Layout) -> Result<()> {
-    activation::writable(pool, &*others(s, pool, layout)?)
-}
-
 fn area_of<'a>(layout: &'a Layout, job: &DeviceChangeJob) -> Result<&'a Area> {
     let mut areas = layout.areas.iter();
     areas
@@ -754,16 +750,38 @@ pub(super) fn sound(dir: &str) -> bool {
     command("btrfs", &["device", "stats", "-c", dir]).is_ok()
 }
 
+impl DeviceChangeJob {
+    /// Whether a disk was away since the move last went on.
+    pub(super) fn missed_writes(&self) -> bool {
+        let problem = self.problem.as_ref();
+        problem.is_some_and(|p| p.kind == Trouble::Disk)
+    }
+}
+
+/// Accepts a disk that is back although the move wrote to the others without
+/// it. People could not edit in the meantime, so the others hold the newest
+/// state, and the move repairs this one before it goes on.
+pub(super) fn rejoin(s: &Store, job: &mut DeviceChangeJob) -> Result<()> {
+    job.problem = Some(Problem {
+        at: crate::storage::now(),
+        kind: Trouble::Disk,
+    });
+    record(s, job)
+}
+
+fn repair(dir: &str) -> Result<()> {
+    step(&["scrub", "start", "-B", dir], &["scrub", "cancel", dir])
+}
+
 /// Repairs what a disk missed, then reads everything once more. The errors are
 /// only forgotten after the repair, so a power cut can't hide them.
 fn make_sound(dir: &str) -> Result<()> {
     if sound(dir) {
         return Ok(());
     }
-    let read = || step(&["scrub", "start", "-B", dir], &["scrub", "cancel", dir]);
-    read()?;
+    repair(dir)?;
     command("btrfs", &["device", "stats", "-z", dir])?;
-    read()?;
+    repair(dir)?;
     require(sound(dir), "a disk of the folder has errors")
 }
 
@@ -801,23 +819,40 @@ pub(super) fn finish(mount: &IntentMount, pool: &str) -> Result<()> {
                     return Err(unavailable("a disk of the folder is unreadable"));
                 }
             }
-            if job.problem.is_some() || job.boundary.is_none() {
+            // Missed writes stay on record until they are repaired.
+            let over = job.problem.is_some() && !job.missed_writes();
+            if over {
                 job.problem = None;
-                if job.boundary.is_none() {
-                    job.boundary = Some(end(&live(&dir)?));
-                }
+            }
+            if job.boundary.is_none() {
+                job.boundary = Some(end(&live(&dir)?));
+                record(&s, &job)?;
+            } else if over {
                 record(&s, &job)?;
             }
             (s.verified_layout(pool)?, job)
         };
-        let carried = carry(&layout, &job);
+        let carried = if job.missed_writes() {
+            repair(&activation::path(pool, &job.area_uuid)).and_then(|()| carry(&layout, &job))
+        } else {
+            carry(&layout, &job)
+        };
         require(!stopping(), "the server is stopping")?;
         let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
         match carried {
             Ok(()) => {
+                if job.missed_writes() {
+                    job.problem = None;
+                    record(&s, &job)?;
+                }
                 let mut layout = s.verified_layout(pool)?;
                 if let Some(mut job) = s.settle_device_change(pool, &mut layout)? {
-                    stop(&s, &mut job, Trouble::Failed)?;
+                    // The end can't be recorded without every disk of the pool.
+                    let kind = match s.loss_epoch(pool)? {
+                        Some(_) => Trouble::Disk,
+                        None => Trouble::Failed,
+                    };
+                    stop(&s, &mut job, kind)?;
                     return Err(invalid("the moved files did not verify"));
                 }
                 return require(!job.undo, NO_ROOM);
@@ -864,6 +899,10 @@ pub(super) fn resume_all(mount: &IntentMount) -> Result<()> {
             let Some(job) = open_job(&s, &pool)? else {
                 return Ok(false);
             };
+            // The end is recorded on every disk of the pool.
+            if s.member_gone(&pool)? {
+                return Ok(false);
+            }
             let h = s.history(&pool)?;
             // A folder that opened again has its disk back.
             let back = |p: &Problem| p.kind == Trouble::Disk && ready(&job).unwrap_or(false);
@@ -875,7 +914,7 @@ pub(super) fn resume_all(mount: &IntentMount) -> Result<()> {
             // Editing in the other folders comes back first.
             let layout = s.verified_layout(&pool)?;
             Ok(!super::pool_busy(&pool)
-                && (!layout.has_active_writers() || !Cohort::lookup_all(&pool).is_empty())
+                && (layout.unverified_homes().is_empty() || !Cohort::lookup_all(&pool).is_empty())
                 && !(tried && rests)
                 && !h.destroyed
                 && h.settled()
@@ -932,6 +971,7 @@ fn a_move_is_only_done_once_nothing_is_left_below_the_boundary() {
         parity_sets: vec![],
         fast_mirrors: vec![],
         cache_attachments: vec![],
+        local: Default::default(),
     };
     let mut job = DeviceChangeJob {
         job_id: String::new(),

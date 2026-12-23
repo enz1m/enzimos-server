@@ -270,6 +270,8 @@ export const api = {
     request<{ confirmed: boolean }>("POST", "/storage/encryption/confirm", { prepId, lastTwoGroups }),
   unlockEncryptedPool: (pool: string, secret: string) =>
     request<{ unlocked: boolean; name: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/unlock-encrypted`, { secret }),
+  unlockSmartPool: (pool: string, secret: string) =>
+    request<unknown>("POST", `/storage/smart-pools/${encodeURIComponent(pool)}/unlock`, { secret }),
   resealPoolTpm: (pool: string, recoveryKey: string) =>
     request<{ resealed: boolean; name: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/reseal-tpm`, { recoveryKey }),
   rotatePoolKey: (pool: string, recoveryKey: string, prepId: string, opts?: { rotateWrappingKey?: boolean; retirePassphrase?: boolean; retireTpm?: boolean }) =>

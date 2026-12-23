@@ -45,6 +45,10 @@ fn system_clock() -> Clock {
     })
 }
 
+/// How long busy pools are shown as they last were. After that something is
+/// wrong, and the old state could hide it.
+const LAST_KNOWN: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// The service object.
 #[derive(Clone)]
 pub struct Service {
@@ -54,7 +58,7 @@ pub struct Service {
     storage: Option<crate::storage::state::StateFiles>,
     smart_mount: Option<crate::storage::smart_pools::IntentMount>,
     /// The last complete status of the Smart Pools, shown while they change.
-    smart_status: Arc<Mutex<Option<Value>>>,
+    smart_status: Arc<Mutex<Option<(std::time::Instant, Value)>>>,
     apps: Option<crate::apps::Apps>,
     vms: Option<crate::vms::Vms>,
     allowed_uids: Arc<Vec<u32>>,
@@ -171,15 +175,16 @@ impl Service {
             match (answer, &activity) {
                 (Ok(status), None) => {
                     if before.is_none() {
-                        *self.smart_status.lock().await = Some(status.clone());
+                        *self.smart_status.lock().await =
+                            Some((std::time::Instant::now(), status.clone()));
                     }
                     return Ok(status);
                 }
                 (Err(e), None) => {
                     let busy = matches!(&e, Error::Refused(m) if m.ends_with(crate::storage::smart_pools::BUSY));
                     let known = self.smart_status.lock().await.clone();
-                    return match known.filter(|_| busy) {
-                        Some(mut status) => {
+                    return match known.filter(|(at, _)| busy && at.elapsed() < LAST_KNOWN) {
+                        Some((_, mut status)) => {
                             status["busy"] = json!(true);
                             Ok(status)
                         }
@@ -187,7 +192,8 @@ impl Service {
                     };
                 }
                 (Ok(mut status), Some(now)) if checks(now) && settled(&status) => {
-                    *self.smart_status.lock().await = Some(status.clone());
+                    *self.smart_status.lock().await =
+                        Some((std::time::Instant::now(), status.clone()));
                     status["activity"] = now.clone();
                     return Ok(status);
                 }
@@ -196,7 +202,7 @@ impl Service {
         }
         let known = self.smart_status.lock().await.clone();
         let mut status = match known {
-            Some(status) => status,
+            Some((_, status)) => status,
             // The service restarted during the change.
             None => self
                 .answer("smart-pool-status", json!({}))

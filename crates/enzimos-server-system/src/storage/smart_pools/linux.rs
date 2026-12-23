@@ -22,6 +22,14 @@ pub(super) fn lvm(program: &str, args: &[&str]) -> Result<String> {
     scoped.extend(args);
     command(program, &scoped)
 }
+/// Every disk has a volume group of its own. LVM fails for all of them when
+/// one of the disks it may look at is gone.
+pub(super) fn lvm_on(m: &Member, program: &str, args: &[&str]) -> Result<String> {
+    let dev = pv(m);
+    let mut scoped = vec!["--devices", dev.as_str()];
+    scoped.extend(args);
+    command(program, &scoped)
+}
 /// Process-wide tracker of active/stuck probes with a global cap (M-B2 Final Blocker 1).
 /// Keys are reserved atomically before launch and released ONLY by the worker-owned `ProbeGuard`
 /// on exit — the caller never reinserts or clears a key on timeout, eliminating the late-send race.
@@ -300,7 +308,7 @@ pub(super) fn mounted_rw_timeout(
 /// success or issue a dependent filesystem or membership change.
 pub(super) fn mutate_pv(m: &Member, program: &str, args: &[&str]) -> Result<()> {
     let device = open_pv(m)?;
-    lvm(program, args)?;
+    lvm_on(m, program, args)?;
     if program == "lvextend" {
         super::pause("extend");
         super::failpoint("extend")?;
@@ -433,7 +441,8 @@ fn group_present(j: &Job, m: &Member) -> Result<bool> {
     let dev = pv(m);
     erase::verify_partition(&super::crypto::raw(m), &m.disk.by_id, 2)?;
     super::crypto::verify_mapper(m)?;
-    let out = lvm(
+    let out = lvm_on(
+        m,
         "pvs",
         &[
             "--noheadings",
@@ -494,7 +503,8 @@ fn expected_member_lvs(layout: &super::Layout, member_guid: &str) -> BTreeSet<St
 }
 
 fn check_lvs(j: &Job, m: &Member) -> Result<()> {
-    let out = lvm(
+    let out = lvm_on(
+        m,
         "lvs",
         &[
             "--all",
@@ -723,7 +733,7 @@ impl Provider for Linux {
             Step::RemoveGroup { member: id } => {
                 let m = member(j, id)?;
                 let vg = group(j, m);
-                lvm("vgchange", &["-an", &vg])?;
+                lvm_on(m, "vgchange", &["-an", &vg])?;
                 require(group_present(j, m)?, "missing volume group")?;
                 check_lvs(j, m)?;
                 mutate_pv(m, "vgremove", &["--yes", &vg])?;
@@ -757,6 +767,16 @@ impl Provider for Linux {
         }
         Ok(())
     }
+}
+
+/// btrfs also counts what it could not write to a disk that is gone.
+pub(super) fn no_device_errors(root: &str) -> Result<()> {
+    let stats = command("btrfs", &["device", "stats", root])?;
+    let mut counts = stats.lines().filter(|l| l.starts_with("[/"));
+    require(
+        counts.clone().next().is_some() && counts.all(|l| l.split_whitespace().last() == Some("0")),
+        "a disk of this storage reported errors",
+    )
 }
 
 pub(super) fn scrub(path: &str) -> Result<()> {
@@ -937,7 +957,7 @@ impl Store {
             job.operation == SmartOperation::SmartPoolGrow
                 && (!job.layout.active_writer_home_ids().is_empty()
                     || super::pool_shared(&job.pool))
-                && !super::activation::degraded(&job.layout)
+                && !job.layout.home_degraded(&area)
                 && self.pending_job(&job.pool)?.as_ref() == Some(&job),
             "not a live writer growth job",
         )?;
@@ -1142,8 +1162,8 @@ pub(super) mod fixture {
                 call,
                 [
                     "pvs",
-                    "--devicesfile",
-                    "enzimos-pools.devices",
+                    "--devices",
+                    "/dev/disk/by-partuuid/10000000-0000-0000-0000-000000000001",
                     "--noheadings",
                     "--config",
                     "report/binary_values_as_numeric=1",
@@ -1164,6 +1184,7 @@ pub(super) mod fixture {
             ParityMember, ParitySet, ParitySetState, ParityTier, TierKind,
         };
         let pm = |guid: &str| ParityMember {
+            absent: Default::default(),
             member_guid: guid.into(),
             lv_uuid: format!("lv-{guid}"),
             dm_uuid: format!("dm-{guid}"),
@@ -1174,6 +1195,7 @@ pub(super) mod fixture {
             verified: true,
         };
         let layout = super::super::Layout {
+            local: Default::default(),
             name: "smart".into(),
             members: vec![],
             areas: vec![],

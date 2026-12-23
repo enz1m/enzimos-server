@@ -96,21 +96,23 @@ fn interrupted(s: &Store, pool: &str) -> Result<bool> {
     }
     let layout = s.verified_layout(pool)?;
     // Until editing is restored the other folders would wait for this check too.
-    if super::activation::degraded(&layout)
-        || (layout.has_active_writers()
-            && super::writers::cohort::Cohort::lookup_all(pool).is_empty())
-    {
+    if layout.has_active_writers() && super::writers::cohort::Cohort::lookup_all(pool).is_empty() {
         return Ok(false);
     }
     Ok(
         super::parity::reshape::pending_job(&s.journal, pool)?.is_none()
             && super::parity::rebuild::current(&s.journal, pool, &layout)?.is_none()
-            && layout.parity_sets.iter().any(|set| waits(pool, set)),
+            && layout
+                .parity_sets
+                .iter()
+                .any(|set| waits(pool, &layout, set)),
     )
 }
 
-fn waits(pool: &str, set: &super::records::ParitySet) -> bool {
-    set.state == ParitySetState::Ready && super::parity::session::interrupted(pool, &set.home_id)
+fn waits(pool: &str, layout: &Layout, set: &super::records::ParitySet) -> bool {
+    set.state == ParitySetState::Ready
+        && !layout.home_degraded(&set.fs_uuid)
+        && super::parity::session::interrupted(pool, &set.home_id)
 }
 
 /// Checks the parity sets that can't be saved to since the server stopped.
@@ -126,9 +128,15 @@ fn check_interrupted(mount: &IntentMount, pool: &str, now: i64) -> Result<()> {
     };
     let review = hash(&encode(&(pool, now))?);
     let mut problems = BTreeMap::new();
-    for set in layout.parity_sets.iter().filter(|set| waits(pool, set)) {
+    for set in layout
+        .parity_sets
+        .iter()
+        .filter(|set| waits(pool, &layout, set))
+    {
         let checked = check_parity_set(mount, pool, &set.home_id, &review).map(drop);
-        if checked.is_err() && (waits(pool, set) || super::writers::cohort::ended_by_stop()) {
+        if checked.is_err()
+            && (waits(pool, &layout, set) || super::writers::cohort::ended_by_stop())
+        {
             // It did not start or was cut off, so it is tried again.
             return checked;
         }
@@ -263,26 +271,51 @@ fn check_everything(
         s.check_pool_admitted(pool)?;
         s.verified_layout(pool)?
     };
-    for set in &layout.parity_sets {
+    let mut damaged = BTreeSet::new();
+    for area in &layout.local.damaged {
+        let checked = check_damaged(mount, pool, area);
+        if checked.is_err() {
+            damaged.insert(area.clone());
+        }
+        note(problems, &layout, area, checked);
+    }
+    for set in layout
+        .parity_sets
+        .iter()
+        .filter(|s| !damaged.contains(&s.fs_uuid))
+    {
         let checked = match set.state {
-            ParitySetState::Ready => check_parity_set(mount, pool, &set.home_id, review).map(drop),
+            ParitySetState::Ready if set.absent().is_empty() => {
+                check_parity_set(mount, pool, &set.home_id, review).map(drop)
+            }
             _ => Err(invalid("not checked, this storage needs repair first")),
         };
         note(problems, &layout, &set.fs_uuid, checked);
     }
-    for mirror in &layout.fast_mirrors {
+    for mirror in layout
+        .fast_mirrors
+        .iter()
+        .filter(|m| !damaged.contains(&m.fs_uuid))
+    {
         let checked = check_fast_mirror(mount, pool, mirror);
         note(problems, &layout, &mirror.fs_uuid, checked);
     }
     let mut scrubbed = BTreeSet::new();
-    for area in &layout.areas {
+    for area in layout
+        .areas
+        .iter()
+        .filter(|a| !layout.local.damaged.contains(&a.fs_uuid))
+    {
         // Homes grow while people save.
         let checked = Store::open_wait(mount.clone(), STORE_WAIT)
-            .and_then(|s| super::activation::writable(pool, &*s.verified_layout(pool)?))
+            .and_then(|s| {
+                super::activation::home_writable(pool, &*s.verified_layout(pool)?, &area.fs_uuid)
+            })
             .and_then(|()| super::linux::scrub(&super::activation::path(pool, &area.fs_uuid)));
         note(problems, &layout, &area.fs_uuid, checked);
         scrubbed.insert(area.fs_uuid.clone());
     }
+    scrubbed.extend(layout.local.damaged.iter().cloned());
     if let Some(problem) = summary(problems) {
         return Err(invalid(problem));
     }
@@ -305,6 +338,78 @@ fn check_everything(
         .filter(|f| f.retained_until.is_none())
         .map(|f| f.name.clone())
         .collect())
+}
+
+/// Checks a home that Linux stopped writing to after a file system error. Only
+/// a clean result lets anyone save there again.
+fn check_damaged(mount: &IntentMount, pool: &str, area: &str) -> Result<()> {
+    use super::linux::command;
+    let unmount = |s: &Store| -> Result<()> {
+        let layout = s.verified_layout(pool)?;
+        let root = super::writers::home_mount_path(pool, &layout, area)?;
+        super::writers::cohort::fence_home(pool, area);
+        super::readiness::stop_area_folders(pool, area)?;
+        super::readiness::detach_area_folders(&layout, area)?;
+        super::guard::verified_unmount(&root, area)
+    };
+    let dev = {
+        let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+        let layout = s.verified_layout(pool)?;
+        let root = super::writers::home_mount_path(pool, &layout, area)?;
+        let args = ["-rn", "-o", "SOURCE", "--mountpoint", &root];
+        let dev = command("findmnt", &args)?.trim().to_owned();
+        unmount(&s)?;
+        dev
+    };
+    let consistent = command("btrfs", &["check", "--readonly", &dev]);
+    let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+    if consistent.is_err() {
+        s.activate(pool, false)?;
+        return Err(invalid("its file system is damaged"));
+    }
+    let layout = s.verified_layout(pool)?;
+    let root = super::writers::home_mount_path(pool, &layout, area)?;
+    if layout.fast_mirrors.iter().any(|f| f.fs_uuid == area) {
+        // Only one side is open. Both have to take part in the first write.
+        super::damage::clear(&s.journal, pool, area)?;
+        s.activate(pool, false)?;
+        return command("btrfs", &["device", "stats", "-z", &root]).map(drop);
+    }
+    // The errors counted so far belong to the problem being checked. The mount
+    // also finishes what was saved last, which a read-only one can't.
+    let options = "rw,nodev,nosuid,noexec,subvolid=5";
+    // Behind a cache, the disk alone lacks what only the cache holds.
+    let cached = super::writers::cache_attachment_for_home(&layout, area).is_some();
+    if let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == area && !cached) {
+        super::activation::probe(pool, &layout, a)?.mount(options, &root)?;
+    } else {
+        command("mount", &["-t", "btrfs", "-o", options, &dev, &root])?;
+    }
+    let reset = command("btrfs", &["device", "stats", "-z", &root])
+        .and_then(|_| command("btrfs", &["filesystem", "sync", &root]));
+    super::guard::verified_unmount(&root, area)?;
+    s.activate(pool, false)?;
+    reset?;
+    if let Some(set) = layout.parity_sets.iter().find(|p| p.fs_uuid == area) {
+        // The full check that follows keeps it read-only until it is done.
+        super::parity::session::fence(&s.journal, pool, set)?;
+    } else {
+        drop(s);
+        command("btrfs", &["scrub", "start", "-B", "-r", &root])?;
+        let status = command("btrfs", &["scrub", "status", &root])?;
+        require(
+            super::linux::clean_scrub(&status),
+            "damaged files were found",
+        )?;
+        s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+    }
+    unmount(&s)?;
+    super::damage::clear(&s.journal, pool, area)?;
+    s.activate(pool, false)?;
+    if s.verified_layout(pool)?.unverified_homes().contains(area) {
+        s.verify_returned(pool, area)?;
+    }
+    Ok(())
 }
 
 fn note(problems: &mut BTreeMap<String, String>, layout: &Layout, area: &str, checked: Result<()>) {

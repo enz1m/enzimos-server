@@ -4,7 +4,8 @@
 use super::super::{Layout, Result, Revision, growth, invalid, journal, require, unavailable};
 use super::budget::Charge;
 use linux_raw_sys::btrfs::{
-    btrfs_ioctl_fs_info_args as FsInfo, btrfs_ioctl_get_dev_stats as DevStats,
+    btrfs_ioctl_dev_info_args as DevInfo, btrfs_ioctl_fs_info_args as FsInfo,
+    btrfs_ioctl_get_dev_stats as DevStats,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -262,8 +263,38 @@ pub(in super::super) fn fs_info(dir: &File) -> Result<FsInfo> {
     Ok(info)
 }
 
-/// The mounted filesystem accepts writes and none of its devices is missing or
-/// has reported an error. Returns the identity of the mount.
+/// Whether this device was missing when the filesystem was mounted. One that
+/// fails later keeps its path.
+#[allow(
+    unsafe_code,
+    reason = "Linux Btrfs device query uses a fixed-size in/out buffer"
+)]
+fn mounted_without(dir: &File, devid: u64) -> Result<bool> {
+    // SAFETY: The argument is a kernel UAPI structure made of integers, so zero
+    // is valid. The kernel writes only this exclusively borrowed argument of
+    // the size encoded in the request, and the directory stays open.
+    let mut info: DevInfo = unsafe { std::mem::zeroed() };
+    info.devid = devid;
+    let rc = unsafe {
+        libc::ioctl(
+            dir.as_raw_fd(),
+            linux_raw_sys::ioctl::BTRFS_IOC_DEV_INFO as _,
+            &mut info,
+        )
+    };
+    if rc != 0 {
+        return Err(unavailable(std::io::Error::last_os_error()));
+    }
+    let end = info
+        .path
+        .iter()
+        .position(|b| *b == 0)
+        .unwrap_or(info.path.len());
+    Ok(matches!(&info.path[..end], b"" | b"<missing disk>"))
+}
+
+/// The mounted filesystem accepts writes and none of the devices it was mounted
+/// with is gone or has reported an error. Returns the identity of the mount.
 #[allow(
     unsafe_code,
     reason = "Linux Btrfs device query uses a fixed-size in/out buffer"
@@ -295,7 +326,8 @@ pub(super) fn intact(dir: &File) -> Result<u64> {
         if rc == 0 {
             present += 1;
             require(
-                stats.values.iter().all(|v| *v == 0),
+                // Btrfs keeps the errors of a lost disk with the filesystem.
+                stats.values.iter().all(|v| *v == 0) || mounted_without(dir, devid)?,
                 "writer device reported errors",
             )?;
         }

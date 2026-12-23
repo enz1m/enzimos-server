@@ -239,6 +239,8 @@ pub fn assess(
     {
         return result;
     }
+    let count = devices.values().filter(|id| present.contains(*id)).count();
+    let lost = count < devices.len();
     let mut readable = true;
     let mut matches = true;
     let mut redundancy = u8::MAX;
@@ -252,7 +254,9 @@ pub fn assess(
                 live.insert(id);
             }
         }
-        matches &= c.profile == if c.kind == "DATA" { data } else { meta };
+        // Without all of its disks btrfs adds chunks with fewer copies.
+        matches &= c.profile == if c.kind == "DATA" { data } else { meta }
+            || lost && matches!(c.profile.as_str(), "raid1" | "single" | "dup");
         let striped = c.profile == "raid0";
         readable &= if striped {
             live.len() == c.stripes.len()
@@ -265,7 +269,6 @@ pub fn assess(
             live.len().saturating_sub(1) as u8
         });
     }
-    let count = devices.values().filter(|id| present.contains(*id)).count();
     let min = match meta {
         "raid1c3" => 3,
         "raid1" => 2,
@@ -273,7 +276,7 @@ pub fn assess(
     };
     result.salvage = Salvage::Known;
     result.readable = readable;
-    result.writable = readable && matches && count >= min && count == devices.len();
+    result.writable = readable && matches && (lost || count >= min);
     result.redundancy = if scrubbed && readable { redundancy } else { 0 };
     result
 }
@@ -636,7 +639,7 @@ mod tests {
         assert!(parse(&tree("single")).is_err());
     }
     #[test]
-    fn lost_stripes_and_below_minimum_mirrors_are_never_writable() {
+    fn a_mirror_goes_on_without_a_disk_and_stripes_do_not() {
         let mut a = Area {
             devices: Default::default(),
             fs_uuid: "test".into(),
@@ -648,7 +651,7 @@ mod tests {
         let ids = BTreeMap::from([(1, "a".into()), (2, "b".into())]);
         let live = BTreeSet::from(["a".into()]);
         let h = assess(&a, &tree("RAID1"), &ids, &live, true);
-        assert!(h.readable && !h.writable && h.redundancy == 0);
+        assert!(h.readable && h.writable && h.redundancy == 0);
         let all = BTreeSet::from(["a".into(), "b".into()]);
         let h = assess(&a, &tree("RAID1"), &ids, &all, true);
         assert!(h.writable && h.redundancy == 1);

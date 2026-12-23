@@ -14,7 +14,7 @@
               ? t("ui-smart-folder-shared-read-only")+" " + folder.publication.join(", ") + " · " + hold
               : t("ui-smart-folder-shared-read-only")+" " + folder.publication.join(", ")
       : folder.publication
-        ? t("ui-smart-pool-not-shared")
+        ? [t("ui-smart-pool-not-shared"), folder.editingHold === "unreadable" ? hold : null].filter(Boolean).join(" · ")
         : t("ui-smart-pool-sharing-unknown"),
   );
   const paritySet = $derived(pool.inventory?.paritySets?.find((p) => p.fs_uuid === folder.area) ?? null);

@@ -10,6 +10,7 @@
   import SmartFolder from "./SmartFolder.svelte";
   import SmartSnapshots from "../../lib/storage/SmartSnapshots.svelte";
   import LayoutBuilder from "../../lib/storage/LayoutBuilder.svelte";
+  import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
   import ParityMaintenanceDialog from "../../lib/storage/ParityMaintenanceDialog.svelte";
   import { formatDiskSlot, formatPowerOnHours, smartNeedsAttention, smartRebuildInfo } from "../../lib/storage/pools";
   import { transportName } from "../../lib/storage/roles";
@@ -38,10 +39,14 @@
     diskNames,
     holdMessage,
     parityOutlook,
+    folderWritable,
+    partlyAffected,
+    disksGivenUp,
     review,
     same,
     writable,
     destroyable,
+    locked,
     type Draft,
     type FastMirrorStatus,
     type Pool,
@@ -92,8 +97,13 @@
   const action = $derived(r.action === "adjudicate" && !ready(pool) ? "inspect" : r.action);
   const folders = $derived(i?.folders.filter((f) => !f.retainedUntil) ?? []);
   const retained = $derived(i?.folders.filter((f) => f.retainedUntil) ?? []);
+  const closed = $derived(folders.filter((f) => f.editingHold === "unreadable").map((f) => f.name));
+  const held = $derived(folders.filter((f) => f.editingHold === "needsRepair").map((f) => f.name));
+  const givenUp = $derived(disksGivenUp(pool));
+  const live = $derived(pool.decision?.review?.requiresOffline === false);
   const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable || i?.fastMirrorStatus?.some(m => m.fsUuid === f.area && m.mounted) || i?.paritySetStatus?.some((s) => s.mounted && s.folders?.includes(f.name))).map((f) => f.name));
   const missing = $derived(i?.retired.filter((m) => holdsFiles(i, m.records_guid)) ?? []);
+  let unlockOpen = $state(false);
   let panel = $state(""),
     open = $state(false),
     selected = $state(""),
@@ -123,13 +133,18 @@
   let maintOpen = $state(false);
   let maintSet = $state<ParitySetStatus | null>(null);
   const repairFirst = $derived(["add", "replace", "rejoin", "repairing", "continue-repair", "changing", "resume-reshape"].includes(r?.action ?? ""));
+  const disksOut = $derived(
+    new Set((i?.paritySets ?? []).filter((p) => i?.degradedHomes?.includes(p.fs_uuid)).map((p) => p.home_id)),
+  );
   const recoveryBanners = $derived(
     buildRecoveryBanners({
       t,
       quarantinedReason: i?.quarantinedReason ?? null,
       parityQuarantinedReason: i?.parityQuarantinedReason ?? null,
       // A missing disk has to be repaired before a disk check can help.
-      paritySets: (i?.paritySetStatus ?? []).filter((s) => s.state !== "ready" || !repairFirst),
+      paritySets: (i?.paritySetStatus ?? []).filter(
+        (s) => s.state !== "ready" || !(repairFirst || disksOut.has(s.homeId)),
+      ),
     }),
   );
   const diskInfos = $derived<DiskInfo[]>(
@@ -881,7 +896,7 @@
       {:else if i?.deviceChange}
         <Badge tone="warning">{t("health-attention")}</Badge>
       {:else if blocked}
-        <Badge tone="warning">{i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>
+        <Badge tone="warning">{givenUp.length && !held.length && !closed.length ? t("smart-disk-missing") : partlyAffected(pool) ? t("smart-partly-read-only") : i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>
       {:else if smartNeedsAttention(pool)}
         <Badge tone="warning">{t("health-attention")}</Badge>
       {:else}
@@ -1052,23 +1067,32 @@
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body" id={id + "-warning"}>
-          <strong>{t("ui-smart-pool-changes-are-blocked-for")} {name}.</strong>
+          <strong>
+            {#if action === "scrub"}{t("smart-partly-read-only")}.{:else if givenUp.length && !held.length && !closed.length}{t("smart-goes-on-title")}{:else if partlyAffected(pool)}{t("smart-disk-missing-title")}{:else}{t("ui-smart-pool-changes-are-blocked-for")} {name}.{/if}
+          </strong>
           <span>
-            {#if (action === "add" || action === "replace") && missing.length === 1 && i?.areas.some((a) => a.preset === "superSafe")}{t("ui-smart-pool-still-read-only-one-more-disk")} {/if}
             {#if action === "adjudicate" && allMembersCurrent(pool)}
               {t("smart-reconnected-hint")}
             {:else}
               {r.reason} {r.prerequisite}
             {/if}
           </span>
-          {#if readable.length}<span class="banner-meta">{t("ui-smart-pool-can-open-locally")} {readable.join(", ")}</span>{/if}
+          {#if givenUp.length}<span class="banner-meta">{t("smart-missing-disks", { disks: givenUp.join(", ") })}</span>{/if}
+          {#if i?.exposed?.length}<span class="banner-meta">{t("smart-exposed-folders", { folders: i.exposed.join(", ") })}</span>{/if}
+          {#if held.length}<span class="banner-meta">{t("smart-held-folders", { folders: held.join(", ") })}</span>{/if}
+          {#if partlyAffected(pool) && (pool.decision || held.length)}<span class="banner-meta">{t("smart-other-folders-work")}</span>{/if}
+          {#if closed.length}<span class="banner-meta">{t("smart-folders-closed", { folders: closed.join(", ") })}</span>{/if}
+          {#if readable.length && !partlyAffected(pool)}<span class="banner-meta">{t("ui-smart-pool-can-open-locally")} {readable.join(", ")}</span>{/if}
           {#if needsRestart}
             <span class="banner-meta">Reconnect the missing disk if possible. Otherwise, stop workloads and restart the server from Settings. Return here to review surviving disks before resuming access.</span>
           {:else if pool.decision && !ready(pool)}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
         </div>
         {#if action !== "repairing" && action !== "changing"}<div class="callout-actions">
-          <Button size="md" variant="primary" disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" || action === "resume-reshape" ? controlJob(action) : begin(action)}>
-            {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(allMembersCurrent(pool) ? "smart-reconnected-review" : "ui-smart-pool-review-surviving-disks") : actionLabel(action, pool)}
+          {#if locked(pool)}
+            <Button size="md" variant="primary" disabled={!enabled} onclick={() => (unlockOpen = true)}>{t("pool-unlock")}</Button>
+          {/if}
+          <Button size="md" variant={locked(pool) ? undefined : "primary"} disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" || action === "resume-reshape" ? controlJob(action) : begin(action)}>
+            {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(allMembersCurrent(pool) ? "smart-reconnected-review" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks") : actionLabel(action, pool)}
           </Button>
           {#if action === "resume-reshape" && pool.reshape?.canCancel}
             <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => controlJob("cancel-reshape")}>{t("smart-change-cancel")}</Button>
@@ -1755,8 +1779,10 @@
             onclick={() => show("changeLayout", folder.id)}
           />
         {/if}
+      {/if}
+      {#if enabled}
         {#each folder.retainedUntil ? (folder.retainedFrom ? ["retained", "accept"] : ["restore", "purge"]) : ["snapshot", "share", "move", "owners", "delete"] as kind}
-          {#if !["owners", "share"].includes(kind) || Array.isArray(folder.grants)}
+          {#if (can || folderWritable(pool, kind, folder.area)) && (!["owners", "share"].includes(kind) || Array.isArray(folder.grants))}
             {@const why = reason(kind)}<Row
               title={labels[kind]}
               subtitle={why || hints[kind]}
@@ -1815,7 +1841,7 @@
         </fieldset>
         <Button disabled={!lost.length} onclick={() => inspect("failure-preview")}>{t("ui-smart-pool-simulate-disk-loss")}</Button>
         {#each forecast as item}<p>
-            {t("ui-smart-pool-simulation")} {t("smart-" + item.profileAfterLoss.preset)} · {item.profileAfterLoss.readable
+            {t("ui-smart-pool-simulation")} {t(folderLayout(i, item.profileAfterLoss.id).label)} · {item.profileAfterLoss.readable
               ? t("ui-smart-pool-readable")
               : t("ui-smart-pool-unavailable")} · {i.folders
               .filter((f) => item.folders.includes(f.id))
@@ -1841,6 +1867,16 @@
   {/snippet}
 </Dialog>
 
+<UnlockDialog
+  bind:open={unlockOpen}
+  title={t("pool-unlock-title", { name })}
+  body={t("pool-unlock-encrypted-body")}
+  confirm={t("pool-unlock-confirm")}
+  label={t("boot-recovery-key")}
+  hint=""
+  unlock={(secret) => api.unlockSmartPool(pool.pool, secret.trim())}
+  ondone={() => void refresh(true)}
+/>
 <ParityMaintenanceDialog
   bind:open={maintOpen}
   poolName={name}

@@ -1,7 +1,7 @@
 //! Fresh disks only. A durable provisioning record precedes erase. The
 //! approved erase helper is deliberately single-shot. Recovery never
 //! infers permission to re-erase a disk from a missing PV or signature.
-use super::linux::{DEVICES, command, lvm, pv};
+use super::linux::{DEVICES, command, lvm, lvm_on, pv};
 use super::placement::{self, EXTENT, Space};
 use super::{Area, Layout, Member, RecordDisk, Result, Revision, Store, invalid, nonce, require};
 use crate::operation::plan_digest;
@@ -196,7 +196,8 @@ pub(super) fn vg(pool: &str, m: &Member) -> String {
 }
 pub(super) fn report(pool: &str, m: &Member) -> Result<(String, u64)> {
     super::crypto::verify_mapper(m)?;
-    let out = lvm(
+    let out = lvm_on(
+        m,
         "pvs",
         &[
             "--noheadings",
@@ -389,6 +390,7 @@ impl Store {
             .map_err(|e| changes.fail(e))?;
         }
         let layout = Layout {
+            local: Default::default(),
             writers_active: None,
             active_writer_homes: Default::default(),
             name: req.name,
@@ -505,7 +507,7 @@ impl Store {
                 Some(self.journal.single(&key)?)
             } else {
                 report(pool, m)?;
-                lvm("vgchange", &["-an", &vg(pool, m)])?;
+                lvm_on(m, "vgchange", &["-an", &vg(pool, m)])?;
                 report(pool, m)?;
                 RecordDisk::preview(m.clone())?.check_new(&self.history(pool)?)?;
                 None
@@ -732,6 +734,29 @@ fn ensure_area(
 }
 
 use super::jobs::{Job, Observation, Provider, Step};
+/// The folder that can lose files if this disk, which the pool goes on without,
+/// is erased.
+pub(super) fn needed_from(
+    store: &Store,
+    pool: &str,
+    l: &Layout,
+    old: &Member,
+) -> Result<Option<String>> {
+    let newest = super::ssd_tier::holds_newest(
+        pool,
+        &l.fast_mirrors,
+        &l.members,
+        &old.records_guid,
+        &store.journal,
+    )?;
+    let on_it = |f: &&super::Folder| {
+        newest.is_some_and(|fm| fm.fs_uuid == f.area)
+            || l.home_uses(&f.area, |g| g == old.records_guid)
+                && !l.home_readable(&f.area, |g| l.lost(g))
+    };
+    Ok(l.folders.iter().find(on_it).map(|f| f.name.clone()))
+}
+
 pub(super) fn reserve(
     store: &Store,
     state: &StateFiles,
@@ -743,10 +768,23 @@ pub(super) fn reserve(
     if kind == "smart-pool-disk-add" {
         require(l.members.len() < 32, "member limit")?;
         let id = p["disk"].as_str().ok_or_else(|| invalid("missing disk"))?;
-        let disks = pools::select_empty(
-            &[id.to_owned()],
-            &inventory::gather_with(&state.durable_checked()?, Some(store))?,
-        )?;
+        let mut inventory = inventory::gather_with(&state.durable_checked()?, Some(store))?;
+        // The old disk of this pool holds nothing that is still used, unless a
+        // folder was lost with it.
+        if let Some(old) = l.retired.iter().find(|m| m.disk.id == id) {
+            if let Some(folder) = needed_from(store, pool, l, old)? {
+                return Err(invalid(format!(
+                    "This disk may hold the only or the newest files of {folder}, so it is not erased."
+                )));
+            }
+            for d in inventory
+                .iter_mut()
+                .filter(|d| d.disk.id == id && d.disk.serial == old.disk.serial)
+            {
+                d.role = enzimos_server_protocol::DiskRole::Empty;
+            }
+        }
+        let disks = pools::select_empty(&[id.to_owned()], &inventory)?;
         require(
             p["confirm"] == disks[0].serial
                 && !disks[0].serial.is_empty()
@@ -953,6 +991,9 @@ impl Provider for Allocation<'_> {
                     .journal
                     .replace(&format!("pools/{}/erase-{}", j.pool, j.id), &j.plan_digest)?;
                 super::pause("add-marker");
+                for old in j.layout.retired.iter().filter(|o| o.disk.id == m.disk.id) {
+                    super::absence::close_volumes(&j.pool, old)?;
+                }
                 let held = erase::erase(&m.disk, &erase::reviewed(plan, &m.disk)?)?;
                 erase::handoff(&[held], || {
                     command(

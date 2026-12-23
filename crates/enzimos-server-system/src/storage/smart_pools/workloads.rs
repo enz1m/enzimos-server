@@ -379,7 +379,6 @@ const RESERVE: writers::budget::Charge = writers::budget::Charge {
 };
 
 fn validate(store: &Store, home: &Home, cohort: &Cohort) -> Result<()> {
-    store.check_loss(&home.pool)?;
     let layout = cohort.validate(store)?;
     require(
         headroom(home, &layout, RESERVE, 0)? == writers::Capacity::Ready,
@@ -443,7 +442,6 @@ fn headroom(
 /// Extend the home ahead of its applications. They write without asking, so
 /// keep the same distance from a full volume as SMB writers do.
 fn keep_ahead(store: &mut Store, home: &Home, cohort: &Cohort) -> Result<()> {
-    store.check_loss(&home.pool)?;
     let layout = cohort.validate(store)?;
     if cohort.covers(RESERVE) {
         return Ok(());
@@ -454,12 +452,19 @@ fn keep_ahead(store: &mut Store, home: &Home, cohort: &Cohort) -> Result<()> {
         return cohort.assessed();
     }
     // Holding Store means no SMB write is in flight, so nothing is held.
-    if let writers::Capacity::Grow(delta) = headroom(home, &layout, RESERVE, target)?
+    if let Ok(writers::Capacity::Grow(delta)) = headroom(home, &layout, RESERVE, target)
         && let Err(e) = cohort.extend(store, &layout, delta, &BTreeMap::new())
     {
         tracing::warn!(name=%home.name, %e, "home not extended, trying again");
     }
-    validate(store, home, cohort)
+    validate(store, home, cohort).or_else(|_| {
+        // Btrfs reserves far more metadata than small writes need until they
+        // are committed.
+        std::fs::File::open(home.dest())
+            .and_then(|dir| Ok(rustix::fs::syncfs(dir)?))
+            .map_err(unavailable)?;
+        validate(store, home, cohort)
+    })
 }
 
 /// Docker and QEMU do not send SMB permits. Recheck their backing devices,
@@ -481,9 +486,13 @@ pub fn watch(mount: super::IntentMount) {
         // while holding a gate or the storage transaction lock.
         if let Ok(_change) = crate::apps::backup::CHANGE.try_lock()
             && pending(&home.name).is_some()
-            && let Err(e) = drain(&home, mount.clone())
         {
-            tracing::warn!(name=%home.name,%e,"Smart workload withdrawal pending");
+            match drain(&home, mount.clone()) {
+                Ok(()) => super::readiness::refresh_soon(&mount),
+                Err(e) => {
+                    tracing::warn!(name=%home.name,%e,"Smart workload withdrawal pending");
+                }
+            }
         }
     }
     for home in active() {
@@ -539,6 +548,7 @@ pub(crate) fn pause(name: &str) -> Result<()> {
     {
         return Err(e);
     }
+    super::readiness::refresh_soon(mount);
     Ok(())
 }
 
@@ -550,7 +560,6 @@ fn drain(home: &Home, mount: super::IntentMount) -> Result<()> {
             require(c.close_admission()?, "writers still active")?;
             super::readiness::stop_area_folders(&home.pool, &home.area)?;
             let mut store = Store::open_wait(mount, Duration::from_secs(3))?;
-            store.check_loss(&home.pool)?;
             c.retire_home(&mut store)?;
         }
         require(!attached(&home.dest())?, "workload mount still present")?;
@@ -602,7 +611,7 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
             if name == Some(&h.name) {
                 require(
                     h.withdrawal.is_none(),
-                    "Smart home is still withdrawing. Wait for verification",
+                    "This folder is just being closed. Try again in a moment",
                 )?;
                 require(
                     !StateFiles::system()
@@ -613,7 +622,7 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
                     "pool name collision",
                 )?;
                 store.check_pool_admitted(&pool)?;
-                store.check_loss(&pool)?;
+                store.check_home_loss(&pool, &layout, &h.area)?;
                 let head = store
                     .history(&pool)?
                     .head

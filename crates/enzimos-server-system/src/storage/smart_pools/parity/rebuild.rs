@@ -572,6 +572,9 @@ impl Repair<'_> {
             }
             s.check_parity_admitted(self.pool, &home)?;
             let committed = slices(&set, &job.source).is_empty();
+            if !committed {
+                s.withdraw_home(self.pool, &layout, &set.fs_uuid)?;
+            }
             let count = set.total_slice_count() + job.extra_slices(&set);
             reshape::reserve(&mut s, self.pool, &set, count)?;
             session::fence(&s.journal, self.pool, &set)?;
@@ -839,7 +842,7 @@ impl Repair<'_> {
             .ok_or_else(|| invalid("missing parity disk"))?;
         let lv = span::tier_lv_path(self.pool, disk, &set.home_id, tier);
         require(
-            lvm("lvs", &["--noheadings", "-o", "lv_uuid", &lv])?.trim() == pm.lv_uuid,
+            lvm_on(disk, "lvs", &["--noheadings", "-o", "lv_uuid", &lv])?.trim() == pm.lv_uuid,
             "parity volume identity changed",
         )?;
         let name = span::tier_dm_name(self.pool, &pm.member_guid, &set.home_id, tier);

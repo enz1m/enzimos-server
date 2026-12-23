@@ -46,7 +46,7 @@
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
   import type { PoolCheck } from "../../lib/api/generated/PoolCheck";
   import { api, ApiFailure, finished, type BurnIn } from "../../lib/api/client";
-  import { describe, describeOperationError } from "../../lib/errors";
+  import { describe, describeOperationError, waiting } from "../../lib/errors";
   import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
   import { bytes, relativeTime } from "../../lib/format";
   import { t } from "../../lib/i18n";
@@ -97,6 +97,7 @@
   let smart = $state<Status | null>(null);
   let unavailable = $state(false);
   let busy = $state(false);
+  let starting = $state(false);
   let revision = 0;
   let latest = $state<StorageOverview>();
   let draft = $state<Draft>();
@@ -170,7 +171,9 @@
       .filter((p) => p.recordState !== "destroyed" || p.job)
       .sort((a, b) => Number(a.recovery.action === "none") - Number(b.recovery.action === "none")),
   );
-  const problem = $derived(busy ? t("ui-pools-busy") : t("ui-pools-smart-pools-couldn-t-be-checked"));
+  const problem = $derived(
+    starting ? t("storage-starting") : busy ? t("ui-pools-busy") : t("ui-pools-smart-pools-couldn-t-be-checked"),
+  );
   const enabled = $derived(smart?.supported === true && !smart.activity && !pending && !unavailable);
 
   let origin: HTMLElement | null = null;
@@ -243,6 +246,7 @@
         ? { ...data, pools: smart.pools }
         : data;
       unavailable = false;
+      starting = false;
       if (data.activity) live = t("ui-pools-storage-change-in-progress");
       if (!data.activity) {
         live = items
@@ -303,7 +307,8 @@
     } catch (e) {
       if (seq === revision) {
         unavailable = true;
-        busy = e instanceof ApiFailure && e.code === "storage-state-unavailable";
+        starting = waiting(e);
+        busy = !starting && e instanceof ApiFailure && e.code === "storage-state-unavailable";
       }
       return false;
     }
@@ -317,7 +322,7 @@
     let stopped = false;
     const poll = async () => {
       await refresh(true);
-      if (!stopped) timer = setTimeout(poll, pending || smart?.activity || classicRebuild ? 2000 : 8000);
+      if (!stopped) timer = setTimeout(poll, pending || starting || smart?.activity || classicRebuild ? 2000 : 8000);
     };
     void poll();
     const sync = (event: StorageEvent) => {
@@ -339,7 +344,9 @@
   const empty = $derived(storage.disks.filter((d) => eligible(d)));
   // Every disk counts as in use while a change runs or its state is unread.
   const noPoolsHint = $derived(
-    empty.length
+    starting
+      ? t("storage-starting-hint")
+      : empty.length
       ? t("pools-none-hint", { count: empty.length })
       : pending || smart?.activity
         ? t("ui-pools-storage-change-in-progress")
@@ -390,7 +397,7 @@
   // Filtered pools & disks.
   const totalPools = $derived(items.length + storage.pools.length);
   const poolsConfirmedEmpty = $derived(
-    totalPools === 0 && smart !== null && !unavailable && !pending && !smart.activity,
+    totalPools === 0 && smart !== null && !unavailable && !starting && !pending && !smart.activity,
   );
   const poolAttentionCount = $derived(
     items.filter((p) => smartNeedsAttention(p)).length +
@@ -1194,13 +1201,14 @@
   <!-- Right Inspector -->
   <main class="inspector">
     {#if (unavailable || busy) && smart}
-      <div class="callout" class:warning={!busy} class:info={busy} role="status">
-        <Icon name={busy ? "clock" : "triangle-alert"} size={16} />
+      {@const calm = busy || starting}
+      <div class="callout" class:warning={!calm} class:info={calm} role="status">
+        <Icon name={calm ? "clock" : "triangle-alert"} size={16} />
         <div class="callout-body">
           <strong>{problem}</strong>
-          <span>{busy ? t("ui-pools-busy-hint") : t("ui-pools-check-the-storage-service-and-disk")}</span>
+          <span>{starting ? t("storage-starting-hint") : busy ? t("ui-pools-busy-hint") : t("ui-pools-check-the-storage-service-and-disk")}</span>
         </div>
-        {#if !busy}<Button size="md" onclick={() => refresh(true)}>{t("ui-pools-retry")}</Button>{/if}
+        {#if !calm}<Button size="md" onclick={() => refresh(true)}>{t("ui-pools-retry")}</Button>{/if}
       </div>
     {/if}
     {#if pending || smart?.activity}
@@ -1731,7 +1739,7 @@
       {/if}
     {:else}
       <div class="empty-state">
-        <Icon name={poolsConfirmedEmpty ? "database" : unavailable && !busy ? "triangle-alert" : "clock"} size={28} />
+        <Icon name={poolsConfirmedEmpty ? "database" : unavailable && !busy && !starting ? "triangle-alert" : "clock"} size={28} />
         <h2>
           {poolsConfirmedEmpty
             ? t("pools-none")
@@ -1746,6 +1754,8 @@
             ? noPoolsHint
             : pending || smart?.activity
               ? (activityText(smart?.activity?.progress) || t("ui-pools-storage-change-in-progress"))
+              : starting
+                ? t("storage-starting-hint")
               : unavailable
                 ? busy ? t("error-storage-state-unavailable") : t("ui-pools-check-the-storage-service-and-disk")
                 : t("ui-pools-checking-burn-in-status")}

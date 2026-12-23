@@ -17,6 +17,12 @@ struct Session {
     clean: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     paused: Option<Pause>,
+    /// Members the proof does without.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    without: BTreeSet<String>,
+    /// The set was proven until it lost a member, and closed for writing then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    intact: bool,
 }
 
 /// Why saving needs a full check first.
@@ -38,12 +44,13 @@ impl Session {
         self.fs_uuid == set.fs_uuid
             && self.md_uuid == set.md_uuid
             && self.clean
-            && self.events.len() == set.members.len()
+            && self.without == set.absent()
+            && self.events.len() == present(&set.members)
             && self.tier_events.len() == set.extra_tiers.len()
             && set.extra_tiers.iter().all(|t| {
                 self.tier_events
                     .get(&t.md_uuid)
-                    .is_some_and(|ev| ev.len() == t.members.len())
+                    .is_some_and(|ev| ev.len() == present(&t.members))
             })
             && self.generation != 0
             && self.verified == Some(self.generation)
@@ -66,6 +73,7 @@ struct State {
     /// A check started since this service did.
     began: bool,
     faulted: Option<Instant>,
+    intact: bool,
 }
 
 type Homes = BTreeMap<(String, String), Arc<Mutex<State>>>;
@@ -125,6 +133,8 @@ impl State {
             tier_events: self.tier_events.clone(),
             clean: verified,
             paused: self.paused.filter(|_| !verified),
+            without: set.absent(),
+            intact: self.intact && !verified,
         };
         j.replace(&path(pool, &set.home_id), &record)?;
         if verified && !open {
@@ -141,6 +151,7 @@ impl State {
         if self.admitted.is_some() {
             self.paused = Some(Pause::Fault);
             self.faulted = Some(Instant::now());
+            self.intact = lost_member(pool, set);
         }
         self.admitted = None;
         self.monitoring = false;
@@ -188,14 +199,25 @@ impl State {
     fn close(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
         require(self.admitted(j, pool, set), "parity proof unavailable")?;
         healthy(pool, set, false, false)?;
-        let (now, tiers) = (events(pool, set)?, span::all_extra_tier_events(pool, set)?);
+        let known = self.events.clone();
         require(
-            now == self.events && tiers == self.tier_events,
-            &format!("md events went from {:?} to {now:?}", self.events),
+            self.kept_count(pool, set)?,
+            &format!("md events moved away from {known:?}"),
         )?;
         self.write(j, pool, set, true, false)?;
         self.set = None;
         Ok(())
+    }
+
+    /// Whether the arrays still count from where this state last saw them.
+    fn kept_count(&mut self, pool: &str, set: &ParitySet) -> Result<bool> {
+        let now = (events(pool, set)?, span::all_extra_tier_events(pool, set)?);
+        let kept = counts_follow(&set.members, &now.0, &self.events)
+            && tier_counts_follow(set, &now.1, &self.tier_events);
+        if kept {
+            (self.events, self.tier_events) = now;
+        }
+        Ok(kept)
     }
 
     fn open(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
@@ -215,6 +237,7 @@ impl State {
             return Ok(false);
         };
         self.generation = record.generation;
+        self.intact = record.intact;
         self.paused = if record.open && record.verified.is_some() {
             Some(Pause::UncleanStop)
         } else {
@@ -227,6 +250,107 @@ impl State {
             return Ok(true);
         }
         Ok(false)
+    }
+}
+
+/// Whether a member of this set disappeared or dropped out of its array.
+fn lost_member(pool: &str, set: &ParitySet) -> bool {
+    set.groups().any(|(tier, members)| {
+        let gone = members
+            .iter()
+            .filter(|m| !m.absent.0)
+            .any(|m| !Path::new(&format!("/dev/disk/by-partuuid/{}", m.member_guid)).exists());
+        let degraded = std::fs::canonicalize(span::tier_md_path(pool, &set.home_id, tier))
+            .ok()
+            .and_then(|dev| {
+                let sys = Path::new("/sys/block")
+                    .join(dev.file_name()?)
+                    .join("md/degraded");
+                std::fs::read_to_string(sys)
+                    .ok()?
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+            });
+        gone || degraded.is_some_and(|n| n > members.len() - present(members))
+    })
+}
+
+impl Session {
+    /// Whether the parity of this set is known to be right although a member
+    /// is gone, so that nothing needs that member.
+    fn goes_on(&self, j: &Journal, pool: &str, set: &ParitySet) -> bool {
+        self.fs_uuid == set.fs_uuid
+            && self.md_uuid == set.md_uuid
+            && (self.intact || self.sealed(j, pool, &set.home_id))
+    }
+
+    fn sealed(&self, j: &Journal, pool: &str, id: &str) -> bool {
+        !self.open
+            && self.clean
+            && self.generation != 0
+            && self.verified == Some(self.generation)
+            && j.single::<Session>(&seal(pool, id))
+                .is_ok_and(|closed| closed == *self)
+    }
+}
+
+/// Whether the pool can give up a missing member of this set. A set that was
+/// cut off in a write may need every member to be complete again.
+pub(in super::super) fn goes_on(j: &Journal, pool: &str, set: &ParitySet) -> bool {
+    read(j, pool, &set.home_id).is_ok_and(|record| record.goes_on(j, pool, set))
+}
+
+impl State {
+    /// Carry the proof of this set over the loss of a member.
+    fn go_on(
+        &mut self,
+        j: &Journal,
+        pool: &str,
+        set: &ParitySet,
+        members: &[Member],
+        cached: bool,
+        record: &Session,
+    ) -> Result<()> {
+        let sealed = record.sealed(j, pool, &set.home_id);
+        j.consume(&seal(pool, &set.home_id))?;
+        let found = examine_closed(pool, set, members)?;
+        if sealed {
+            let recorded = std::iter::once(Some(&record.events)).chain(
+                set.extra_tiers
+                    .iter()
+                    .map(|t| record.tier_events.get(&t.md_uuid)),
+            );
+            for (((_, group), now), before) in set.groups().zip(&found).zip(recorded) {
+                let kept = group
+                    .iter()
+                    .filter(|m| !record.without.contains(&m.member_guid))
+                    .zip(before.into_iter().flatten())
+                    .filter(|(m, _)| !m.absent.0)
+                    .map(|(_, n)| *n);
+                require(
+                    kept.eq(now.iter().copied()),
+                    "parity set changed while it was closed",
+                )?;
+            }
+        }
+        self.set = Some(set.clone());
+        self.generation = record
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| invalid("parity generation exhausted"))?;
+        assemble_parity_set_ex(pool, set, members, None, cached, false, false)?;
+        healthy(pool, set, false, false)?;
+        self.events = events(pool, set)?;
+        self.tier_events = span::all_extra_tier_events(pool, set)?;
+        self.paused = None;
+        self.intact = false;
+        self.write(j, pool, set, true, true)?;
+        if !cached {
+            restore(pool, set)?;
+        }
+        tracing::info!(pool, home = %set.home_id, "parity set goes on without a member");
+        Ok(())
     }
 }
 
@@ -260,7 +384,8 @@ pub(in super::super) fn fence(j: &Journal, pool: &str, set: &ParitySet) -> Resul
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
     s.running = false;
-    if s.admitted.is_some() {
+    s.intact = false;
+    if s.admitted.take().is_some() {
         tracing::warn!(pool, home = %set.home_id, "parity saving stopped for a change or a repair");
     }
     s.incident(j, pool, set)
@@ -293,9 +418,32 @@ pub(in super::super) fn activate(
     set: &ParitySet,
     members: &[Member],
     cached: bool,
+    hold: bool,
 ) -> Result<Option<bool>> {
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
+    if hold && s.set.is_none() {
+        // The proof of the last clean stop stays unused until the disk is back.
+        let result = assemble_parity_set_ex(pool, set, members, None, cached, false, true);
+        return Ok(result
+            .inspect_err(
+                |e| tracing::warn!(pool, home = %set.home_id, %e, "parity set not readable"),
+            )
+            .ok());
+    }
+    if s.set.is_none()
+        && let Ok(record) = read(j, pool, &set.home_id)
+        && !set.dual()
+        && record.without != set.absent()
+        && record.goes_on(j, pool, set)
+    {
+        match s.go_on(j, pool, set, members, cached, &record) {
+            Ok(()) => return Ok(Some(false)),
+            Err(e) => {
+                tracing::warn!(pool, home = %set.home_id, %e, "parity set not opened without its disk");
+            }
+        }
+    }
     let live = s.admitted.is_some();
     let result: Result<bool> = (|| {
         let eligible = s.open(j, pool, set)? && set.state == ParitySetState::Ready;
@@ -308,14 +456,14 @@ pub(in super::super) fn activate(
                 .as_ref(),
             cached,
             live,
+            hold,
         )?;
         if ro {
             return Ok(true);
         }
         healthy(pool, set, false, false)?;
         require(
-            events(pool, set)? == s.events
-                && span::all_extra_tier_events(pool, set)? == s.tier_events,
+            s.kept_count(pool, set)?,
             "md events changed during activation",
         )?;
         Ok(false)
@@ -442,6 +590,7 @@ pub(in super::super) fn sync_readonly(j: &Journal, pool: &str, set: &ParitySet) 
         )?;
         if !super::super::activation::option(&root, "ro")? {
             command("btrfs", &["filesystem", "sync", &root])?;
+            super::super::damage::refuse(j, pool, &root, &set.fs_uuid)?;
             command("mount", &["-o", "remount,ro", &root])?;
         }
         require(
@@ -467,6 +616,7 @@ pub(in super::super) fn begin(j: &Journal, pool: &str, set: &ParitySet) -> Resul
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
     s.admitted = None;
+    s.intact = false;
     s.paused = Some(Pause::CheckInterrupted);
     s.incident(j, pool, set)?;
     s.monitoring = true;
@@ -573,8 +723,7 @@ pub(in super::super) fn finish<T>(
         check_source(pool, set, cache)?;
         healthy(pool, set, false, false)?;
         require(
-            s.events == events(pool, set)?
-                && s.tier_events == span::all_extra_tier_events(pool, set)?,
+            s.kept_count(pool, set)?,
             "md events changed during filesystem scrub",
         )?;
         s.running = false;
@@ -584,11 +733,7 @@ pub(in super::super) fn finish<T>(
         super::super::pause("parity-after-restore");
         check_source(pool, set, cache)?;
         healthy(pool, set, false, false)?;
-        require(
-            events(pool, set)? == s.events
-                && span::all_extra_tier_events(pool, set)? == s.tier_events,
-            "md events changed during restore",
-        )?;
+        require(s.kept_count(pool, set)?, "md events changed during restore")?;
         if let Err(e) = super::super::pool_check::passed(j, pool, &set.fs_uuid) {
             tracing::warn!(pool, %e, "an old check result stays");
         }
@@ -957,6 +1102,7 @@ mod tests {
         set.home_id = "physical".into();
         let member = crate::storage::smart_pools::tests::member(67);
         set.members.push(ParityMember {
+            absent: Default::default(),
             member_guid: member.records_guid.clone(),
             lv_uuid: String::new(),
             dm_uuid: String::new(),

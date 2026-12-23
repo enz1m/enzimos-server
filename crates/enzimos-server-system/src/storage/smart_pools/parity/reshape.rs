@@ -76,6 +76,7 @@ impl Job {
             // LVM's formatted UUID is 38 bytes. Bound the full mapper UUID,
             // including the optional name suffix, by the kernel's DM_UUID_LEN.
             proposal.added = Some(ParityMember {
+                absent: Default::default(),
                 member_guid: guid.clone(),
                 lv_uuid: "0".repeat(38),
                 dm_uuid: "0".repeat(129),
@@ -203,7 +204,7 @@ impl Job {
         if !Path::new(&lv).try_exists().map_err(unavailable)? {
             return Ok(());
         }
-        let tags = lvm("lvs", &["--noheadings", "-o", "lv_tags", &lv])?;
+        let tags = lvm_on(disk, "lvs", &["--noheadings", "-o", "lv_tags", &lv])?;
         require(
             tags.trim()
                 .split(',')
@@ -316,7 +317,8 @@ pub(in super::super) fn plan(
                 .map_err(unavailable)?,
             "unexpected existing parity volume",
         )?;
-        let free = lvm(
+        let free = lvm_on(
+            m,
             "vgs",
             &[
                 "--noheadings",
@@ -486,7 +488,7 @@ fn open_member(
         .ok_or_else(|| invalid("missing parity disk"))?;
     let lv = parity_lv_path(pool, disk, &set.home_id);
     require(
-        lvm("lvs", &["--noheadings", "-o", "lv_uuid", &lv])?.trim() == m.lv_uuid,
+        lvm_on(disk, "lvs", &["--noheadings", "-o", "lv_uuid", &lv])?.trim() == m.lv_uuid,
         "parity volume identity changed",
     )?;
     let name = dm_name(pool, &m.member_guid, &set.home_id);
@@ -1501,6 +1503,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, m)| ParityMember {
+                    absent: Default::default(),
                     member_guid: m.records_guid.clone(),
                     lv_uuid: format!("lv-{i}"),
                     dm_uuid: format!("dm-{i}"),
@@ -1514,6 +1517,7 @@ mod tests {
             extra_tiers: vec![],
         };
         let mut layout = Layout {
+            local: Default::default(),
             writers_active: None,
             active_writer_homes: Default::default(),
             name: "pool".into(),
@@ -1545,6 +1549,31 @@ mod tests {
     }
     fn request(layout: &Layout, action: &str) -> Value {
         serde_json::json!({"action":action,"homeId":layout.parity_sets[0].home_id,"addMember":layout.members[3].records_guid})
+    }
+
+    #[test]
+    fn a_lost_disk_closes_a_home_only_if_saving_is_not_safe_without_it() {
+        let mut l = fixture(8);
+        let home = l.parity_sets[0].fs_uuid.clone();
+        let lost: Vec<_> = l.members.clone();
+        l.retired.push(lost[3].clone());
+        assert!(!l.home_degraded(&home));
+
+        // Until the loss is on record, nobody saves.
+        l.local.missing.insert(lost[0].records_guid.clone());
+        assert!(l.home_closed(&home));
+        l.local.missing.clear();
+        l.retired.push(lost[0].clone());
+        assert!(l.home_degraded(&home) && l.home_exposed(&home));
+        assert!(!l.home_closed(&home));
+
+        // Two parities have no log that repairs an interrupted write.
+        l.parity_sets[0].policy.recipe = Recipe::Parity { p: 2 };
+        assert!(l.home_closed(&home) && !l.home_exposed(&home));
+
+        l.parity_sets[0].policy.recipe = Recipe::Parity { p: 1 };
+        l.retired.push(lost[1].clone());
+        assert!(l.home_closed(&home));
     }
 
     #[test]

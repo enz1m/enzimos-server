@@ -31,7 +31,7 @@
 
   let list = $state<DeviceList | null>(null);
   let storage = $state<StorageOverview | null>(null);
-  let smartPools = $state<SmartPool[]>([]);
+  let smartPools = $state<SmartPool[] | null>(null);
   let error = $state("");
 
   async function refresh() {
@@ -43,7 +43,7 @@
       ]);
       list = dList;
       storage = st;
-      smartPools = rawSmart ? parseSmartPools(rawSmart).pools : [];
+      smartPools = rawSmart ? parseSmartPools(rawSmart).pools : null;
       error = "";
     } catch (e) {
       error = describe(e);
@@ -158,6 +158,8 @@
         <Row icon="archive" title={t("devices-backups-none")} subtitle={t("devices-backups-none-hint")}>
           {#snippet trailing()}<Button onclick={startSetup}>{t("devices-backups-set-up")}</Button>{/snippet}
         </Row>
+      {:else if !smartPools}
+        <Row icon="clock" title={t("storage-starting")} subtitle={t("storage-starting-hint")} />
       {:else if smartPools.length > 0}
         <Row icon="archive" title={t("devices-backups-none")} subtitle={t("devices-backups-smart-pool-attention")} />
       {:else}

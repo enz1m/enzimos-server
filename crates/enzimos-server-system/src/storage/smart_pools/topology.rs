@@ -1,7 +1,7 @@
 //! Evacuation and replace operate only on enrolled PVs. A replacement
 //! target is a previously enrolled spare, never a caller-provided path.
 use super::jobs::{Job, Observation, Provider, Step};
-use super::linux::{area_path, command, lvm, member, mounted};
+use super::linux::{area_path, command, lvm_on, member, mounted};
 use super::{
     Area, Layout, RecordDisk, Result, Revision, Store, activation, health, invalid, placement,
     provision, require, unavailable,
@@ -613,18 +613,23 @@ pub(super) fn observe(j: &Job, step: &Step) -> Result<Observation> {
 fn convert(dir: &str, a: &Area) -> Result<()> {
     super::compact::forget_interrupted(dir, &a.fs_uuid)?;
     let (data, meta) = health::profiles(a.preset, a.legs.len())?;
-    command(
-        "btrfs",
-        &[
-            "balance",
-            "start",
-            "-f",
-            &format!("-dconvert={data},soft"),
-            &format!("-mconvert={meta},soft"),
-            &format!("-sconvert={meta},soft"),
-            dir,
-        ],
-    )?;
+    let balance = || {
+        command(
+            "btrfs",
+            &[
+                "balance",
+                "start",
+                "-f",
+                &format!("-dconvert={data},soft"),
+                &format!("-mconvert={meta},soft"),
+                &format!("-sconvert={meta},soft"),
+                dir,
+            ],
+        )
+    };
+    // btrfs can call the space for its first new system chunk used up although
+    // it just made it. What is left is converted the second time.
+    balance().or_else(|_| balance())?;
     command("btrfs", &["filesystem", "sync", dir])?;
     Ok(())
 }
@@ -799,7 +804,7 @@ fn close_source(j: &Job) {
             .try_exists()
             .map_err(unavailable)?
         {
-            lvm("vgchange", &["-an", &provision::vg(&j.pool, m)])?;
+            lvm_on(m, "vgchange", &["-an", &provision::vg(&j.pool, m)])?;
             super::crypto::close(m)?;
         }
         Ok(())
@@ -885,6 +890,10 @@ impl Store {
         let mut next = j.layout.clone();
         let h = self.history(&j.pool)?;
         if h.tip() == j.base.as_ref() {
+            for id in j.moving() {
+                super::damage::refuse(&self.journal, &j.pool, &area_path(j, &id)?, &id)
+                    .map_err(|_| refused())?;
+            }
             mount_maps(j, false)?;
             self.execute(j, provider)?;
         } else {
@@ -1025,7 +1034,8 @@ fn relocation_recovery_requires_an_unambiguous_device_map() {
 pub(super) fn mount_maps(j: &Job, recovery: bool) -> Result<()> {
     for m in &j.layout.members {
         provision::report(&j.pool, m)?;
-        lvm(
+        lvm_on(
+            m,
             "vgchange",
             &[
                 "-ay",
@@ -1052,13 +1062,10 @@ pub(super) fn mount_maps(j: &Job, recovery: bool) -> Result<()> {
     Ok(())
 }
 
-/// After an error btrfs makes the file system read-only, but not its mount.
-fn failed(root: &str) -> Result<bool> {
-    let columns = ["-rn", "-o", "VFS-OPTIONS,FS-OPTIONS", "--mountpoint", root];
-    let found = command("findmnt", &columns)?;
-    let has = |options: Option<&str>, key| options.is_some_and(|o| o.split(',').any(|v| v == key));
-    let mut options = found.split_whitespace();
-    Ok(has(options.next(), "rw") && has(options.next(), "ro"))
+fn refused() -> super::Refusal {
+    invalid(
+        "The disk change can't continue, because the folder can't be opened for changes. This can happen after a file system error. The folder stays off the network. Keep all disks of this pool connected, and don't erase or reuse any of them.",
+    )
 }
 
 fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bool) -> Result<()> {
@@ -1112,18 +1119,9 @@ fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bo
     let v = activation::probe(&j.pool, &j.layout, if completed { &done } else { a })?;
     require(v.status.readable, "no authoritative source")?;
     let readonly = recovery || (missing && !completed);
-    let refused = || {
-        invalid(
-            "The disk change can't continue, because the folder can't be opened for changes. This can happen after a file system error. The folder stays off the network. Keep all disks of this pool connected, and don't erase or reuse any of them.",
-        )
-    };
     if held && copying && !readonly {
         // Opened for writing here, btrfs would carry on with the paused copy
-        // and can finish it with a part missing. A new mount would forget a
-        // file system error.
-        if failed(&root)? {
-            return Err(refused());
-        }
+        // and can finish it with a part missing.
         command("umount", &[&root])?;
         held = false;
     }
@@ -1188,7 +1186,8 @@ impl Store {
     ) -> Result<Vec<SmartArea>> {
         for m in &layout.members {
             if let Err(e) = provision::report(pool, m).and_then(|_| {
-                lvm(
+                lvm_on(
+                    m,
                     "vgchange",
                     &[
                         "-ay",
@@ -1230,6 +1229,7 @@ impl Store {
                             pool,
                             set,
                             &layout.members,
+                            false,
                             false,
                         )
                     })
@@ -1289,7 +1289,7 @@ fn mount_unmoved(pool: &str, layout: &Layout, a: &Area) -> Result<SmartArea> {
         .legs
         .iter()
         .any(|id| layout.retired.iter().any(|m| &m.records_guid == id));
-    let readonly = activation::degraded(layout)
+    let readonly = layout.home_degraded(&a.fs_uuid)
         || layout.writer_epoch_for(&a.fs_uuid).is_some()
         || !v.status.writable;
     if mounted(&dir, &a.fs_uuid, 5)? {
@@ -1347,6 +1347,7 @@ mod parity_retirement_tests {
             cache: None,
         };
         let part = |g: &str| ParityMember {
+            absent: Default::default(),
             member_guid: g.into(),
             lv_uuid: "a".into(),
             dm_uuid: "b".into(),
@@ -1358,6 +1359,7 @@ mod parity_retirement_tests {
         };
         let m5 = super::super::tests::member(5);
         let layout = Layout {
+            local: Default::default(),
             writers_active: None,
             active_writer_homes: Default::default(),
             name: "p".into(),
@@ -1395,8 +1397,7 @@ mod parity_retirement_tests {
         let home = &layout.parity_sets[0].home_id;
         assert!(super::super::ssd_tier::check_cacheable(&layout, home).is_err());
         for (m, allowed) in [(&m1, false), (&m4, true), (&m5, false)] {
-            let params =
-                serde_json::json!({"member": m.records_guid, "confirm": m.disk.serial});
+            let params = serde_json::json!({"member": m.records_guid, "confirm": m.disk.serial});
             assert_eq!(
                 plan(&layout, &params, "smart-pool-disk-remove").is_ok(),
                 allowed

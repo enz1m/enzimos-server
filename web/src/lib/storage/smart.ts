@@ -7,11 +7,27 @@ import type { Operation } from "../api/generated/Operation";
 export type Disk = { id: string; byId: string; model: string; serial: string; sizeBytes: number };
 export type Member = { disk: Disk; records_guid: string };
 export type Revision = { installation: string; pool: string; digest: string; txid: string; generation: number };
-export type EditingHold = "diskMissing" | "checkFailed" | "checking" | "moving";
+export type EditingHold =
+  | "diskMissing"
+  | "diskChanged"
+  | "diskUnreliable"
+  | "unreadable"
+  | "needsRepair"
+  | "checkFailed"
+  | "checking"
+  | "moving";
 export const holdMessage = (hold: EditingHold | null | undefined, t: (key: string) => string): string | null => {
   switch (hold) {
     case "diskMissing":
-      return "Read-only while a disk is missing. Reconnect or replace it, then editing returns.";
+      return "Read-only while a disk is missing. Reconnect it, or continue without it in Pools.";
+    case "diskChanged":
+      return "Read-only because a disk came back with files that may be older. Continue without it in Pools.";
+    case "diskUnreliable":
+      return "Read-only because a disk keeps disconnecting. Check its cable and power. Editing returns after an hour without a break.";
+    case "unreadable":
+      return "Can’t be opened because too many of its disks are missing. Reconnect them.";
+    case "needsRepair":
+      return "Read-only until its missing disk is replaced in Pools, so that a power cut can’t damage files.";
     case "checkFailed":
       return "Read-only because a check of the disks found a problem. Check the disks in Pools.";
     case "checking":
@@ -142,6 +158,12 @@ type Inventory = {
   folders: Folder[];
   usedBytes?: number | null;
   scrubVerified: boolean;
+  /** Areas and parity sets with a disk missing. */
+  degradedHomes?: string[];
+  /** Lost disks that folders still count on. */
+  disksMissing?: string[];
+  /** Folders that lose files if one more disk fails. */
+  exposed?: string[];
   fastMirrors?: { fsUuid: string; homeId: string; ssdSide?: string[]; hddSide?: string[] }[];
   writersActive?: boolean;
   paritySets?: ParitySetRecord[];
@@ -222,12 +244,13 @@ export function recoveryFolders(pool: Pool) {
 }
 
 export type Decision = {
-  folders?: { id: string; name: string; affected: boolean; olderCopy?: (OlderCopy & { newer: string[] }) | null }[] | null;
+  folders?: { id: string; name: string; affected: boolean; olderCopy?: (Partial<OlderCopy> & { newer: string[] }) | null }[] | null;
   expected: { expected: Member; state: string }[];
   verified: string[];
   retired: Member[];
   offlineReady: boolean;
   affected: string[] | null;
+  poolName?: string | null;
   revision: Revision;
   review: null | { pool: string; kind: string; keep: string[]; confirm: string; requiresOffline: boolean };
 };
@@ -251,10 +274,12 @@ export type Pool = {
   space?: { sizeBytes: number | null; usedBytes: number | null };
   inventory?: Inventory;
   decision?: Decision;
+  /** Why each disk that came back isn't used yet, by its record identity. */
+  returned?: Record<string, string>;
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string };
   provision?: { action: string; confirm: string; revision?: Revision; members?: Member[] };
-  repair?: { action: string; area?: string; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
+  repair?: { action: string; area?: string; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
   recovery: {
     action: string;
     pool: string;
@@ -284,7 +309,7 @@ export type Request = { operation: string; params: Params };
 export const presets: SmartPreset[] = ["safe", "superSafe", "fast"];
 export const minimum = { safe: 2, superSafe: 3, fast: 1 };
 export const nameOf = (p: Pool) =>
-  p.inventory?.name ?? p.decision?.review?.confirm ?? p.provision?.confirm ?? p.job?.name ?? p.pool;
+  p.inventory?.name ?? p.decision?.review?.confirm ?? p.provision?.confirm ?? p.job?.name ?? p.decision?.poolName ?? p.pool;
 export const writable = (p: Pool) =>
   p.recordState === "enrolled" &&
   p.recovery.action === "none" &&
@@ -293,8 +318,10 @@ export const writable = (p: Pool) =>
   p.inventory.areas.length > 0 &&
   p.inventory.areas.every((a) => a.readable === true && a.writable === true);
 /** A pool with damage or a lost disk can still be given up. */
+/** The pool, or a disk that came back, waits for the recovery key. */
+export const locked = (p: Pool) => p.recordState === "locked" || Object.values(p.returned ?? {}).includes("locked");
 export const destroyable = (p: Pool) =>
-  p.recordState === "enrolled" && !p.job && !p.decision && !!p.inventory && ["none", "destroy", "add", "replace", "rejoin", "discard-fast", "inspect"].includes(p.recovery.action);
+  p.recordState === "enrolled" && !p.job && !p.decision && !!p.inventory && ["none", "destroy", "add", "replace", "rejoin", "discard-fast", "scrub", "inspect"].includes(p.recovery.action);
 /** Names of the Parity folders that keep a part on this disk, in any of their groups. */
 const parityFolders = (i: Inventory, guid: string) =>
   (i.paritySets ?? [])
@@ -306,6 +333,24 @@ export const holdsFiles = (i: Inventory, guid: string) =>
   parityFolders(i, guid).length > 0 ||
   Boolean(i.fastMirrors?.some((m) => m.ssdSide?.includes(guid) || m.hddSide?.includes(guid))) ||
   Boolean(i.cacheAttachments?.some((c) => c.cacheMembers.includes(guid)));
+/** Folders with all their disks stay usable while another folder waits for a replacement. */
+export const folderWritable = (p: Pool, kind: string, area: string) =>
+  writable(p) ||
+  (p.recordState === "enrolled" &&
+    !p.job &&
+    !p.decision &&
+    ["add", "replace", "rejoin", "scrub"].includes(p.recovery.action) &&
+    (kind === "share" || (kind === "snapshot" && p.inventory?.degradedHomes?.includes(area) === false)));
+export const partlyAffected = (p: Pool) =>
+  p.recordState === "enrolled" &&
+  !p.job &&
+  !!p.inventory?.degradedHomes?.length &&
+  p.inventory.folders.some(
+    (f) => !f.retainedUntil && (!p.inventory!.degradedHomes!.includes(f.area) || (!p.decision && !f.editingHold)),
+  );
+/** Disks this pool goes on without, unless somebody still has to decide. */
+export const disksGivenUp = (p: Pool): string[] =>
+  p.recordState === "enrolled" && !p.job && !p.decision ? (p.inventory?.disksMissing ?? []) : [];
 export function sourceRefusal(kind: string, pool: Pool, guid: string) {
   const i = pool.inventory;
   if (!i) return "Inventory unavailable.";
@@ -403,7 +448,6 @@ export function ready(p: Pool) {
     !d ||
     !choice ||
     !d.offlineReady ||
-    !choice.requiresOffline ||
     choice.kind !== "smart-pool-adjudicate" ||
     !choice.confirm ||
     choice.pool !== p.pool ||
@@ -442,6 +486,7 @@ export function status(raw: unknown): Status {
           "destroy",
           "rejoin",
           "replace",
+          "scrub",
           "discard-fast",
           "import",
           "finish-import",

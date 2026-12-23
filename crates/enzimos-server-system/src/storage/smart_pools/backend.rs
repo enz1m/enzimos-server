@@ -397,10 +397,12 @@ impl Operation {
         }
         let (revision, mut layout) = s.resolution(id, &disks)?;
         drop(disks);
+        layout.complete(s.local(id, Default::default())?);
         if owner {
+            let live = s.survivable(id, &h)?;
             let mounted = super::linux::command("findmnt", &["-rn", "-o", "UUID"])?;
             require(
-                !layout
+                live || !layout
                     .areas
                     .iter()
                     .any(|a| mounted.lines().any(|uuid| uuid.trim() == a.fs_uuid)),
@@ -409,7 +411,7 @@ impl Operation {
             for m in head
                 .required
                 .iter()
-                .filter(|m| !selected.contains(&m.records_guid))
+                .filter(|m| !live && !selected.contains(&m.records_guid))
             {
                 for area in &layout.areas {
                     require(
@@ -488,7 +490,14 @@ impl Operation {
                 s.check_erasable(&revision, &layout)?;
             } else if degraded {
                 let choice = repair_choice(s, &self.state, id, &layout)?;
+                let healthy = |area: &str| !layout.home_closed(area);
                 let allowed = match self.kind {
+                    "smart-folder-share" | "smart-pool-schedule-set" => true,
+                    "smart-folder-snapshot" => layout
+                        .folders
+                        .iter()
+                        .any(|f| params["folder"] == f.id && healthy(&f.area)),
+                    "smart-folder-create" => params["area"].as_str().is_some_and(healthy),
                     "smart-fast-discard" => {
                         choice["action"] == "discard-fast" && params["area"] == choice["area"]
                     }
@@ -514,9 +523,13 @@ impl Operation {
                     | "smart-cache-detach"
                     | "smart-parity-set-scrub"
                     | "smart-parity-set-maintenance" => true,
+                    "smart-pool-scrub" => !layout.local.damaged.is_empty(),
                     _ => false,
                 };
-                require(allowed, "repair the degraded pool before ordinary changes")?;
+                require(
+                    allowed,
+                    "A disk of this pool has to be replaced first. Open the pool on the Storage page",
+                )?;
             } else if layout.areas.is_empty() && layout.folders.is_empty() {
                 return Err(invalid("release the empty pool first"));
             } else if self.kind != "smart-cache-detach" {
@@ -686,6 +699,7 @@ impl Operation {
             let stub_members = members
                 .iter()
                 .map(|g| super::records::ParityMember {
+                    absent: Default::default(),
                     member_guid: g.clone(),
                     lv_uuid: "000000-0000-0000-0000-0000-0000-000000".into(),
                     dm_uuid: "CRYPT-INTEGRITY-00000000000000000000000000000000".into(),
@@ -1304,6 +1318,7 @@ impl Operation {
                 let stub_members = members
                     .iter()
                     .map(|g| super::records::ParityMember {
+                        absent: Default::default(),
                         member_guid: g.clone(),
                         lv_uuid: "000000-0000-0000-0000-0000-0000-000000".into(),
                         dm_uuid: "CRYPT-INTEGRITY-00000000000000000000000000000000".into(),
@@ -1776,7 +1791,8 @@ impl Operation {
             .map(|v| serde_json::from_value(v.clone()).map_err(invalid))
             .transpose()?;
         let awaits_check = awaits_check(s, pool, layout, &folder.area);
-        if awaits_check {
+        let degraded = layout.home_closed(&folder.area);
+        if degraded || awaits_check {
             let had = |name: &str, edit: bool| {
                 folder
                     .grants
@@ -1787,7 +1803,7 @@ impl Operation {
             require(
                 users.values().all(|name| had(name, false))
                     && editors.iter().flatten().all(|name| had(name, true)),
-                AWAITS_CHECK,
+                if degraded { NEEDS_DISK } else { AWAITS_CHECK },
             )?;
         }
         let issued = s.issued_filter()?;
@@ -2184,7 +2200,29 @@ impl Operation {
         } else {
             current
         };
-        let plan = &current;
+        let mut plan = &current;
+        let closed;
+        // Repairs move the whole pool through a job that nobody may write during.
+        if matches!(
+            self.kind,
+            "smart-pool-disk-replace" | "smart-pool-disk-rejoin" | "smart-fast-discard"
+        ) {
+            let live = super::writers::cohort::Cohort::lookup_all(id);
+            if !live.is_empty() {
+                for c in &live {
+                    require(c.close_admission()?, "writer still executing")?;
+                }
+                drop(s);
+                drop(priority);
+                super::readiness::stop_pool(id)?;
+                s = Store::for_dispatch(self.mount.clone())?;
+                super::writers::cohort::Cohort::retire_all(id, &mut s)?;
+                priority = None;
+                closed = self.review(&s, params)?;
+                require(closed["steps"] == plan["steps"], "reviewed plan changed")?;
+                plan = &closed;
+            }
+        }
         if self.kind == "smart-pool-job-control" {
             if matches!(
                 params["action"].as_str(),
@@ -2316,39 +2354,23 @@ impl Operation {
                 // Only the reviewed survivors participate. Keep the existing
                 // phase authoritative until the new membership is durable.
                 super::crypto::open_members(&s.journal, id, &layout.members)?;
-                let disks = layout
-                    .members
-                    .iter()
-                    .cloned()
-                    .map(RecordDisk::open)
-                    .collect::<Result<Vec<_>>>()?;
+                let h = s.history(id)?;
+                if s.survivable(id, &h)? {
+                    let excluded = h
+                        .head
+                        .iter()
+                        .flat_map(|d| &d.required)
+                        .filter(|m| !layout.members.contains(m))
+                        .map(|m| m.records_guid.clone())
+                        .collect();
+                    s.release_homes(id, &excluded)?;
+                }
                 if let Some(job) = super::cache_replace::pending(&s, id)? {
                     pending_guard.arm(id);
                     job.adjudicate(&s, &base, &layout)?;
                 }
-                let decided = s.commit_layout(
-                    id,
-                    Some(&base),
-                    enzimos_server_protocol::SmartOperation::SmartPoolAdjudicate,
-                    &digest,
-                    &layout,
-                    &disks,
-                )?;
-                drop(disks);
-                if let Some(epoch) = plan["lossEpoch"].as_str() {
-                    s.acknowledge_loss(id, epoch)?;
-                }
-                s.follow_decision(id)?;
-                if let Some(mut job) = super::parity::reshape::pending_job(&s.journal, id)? {
-                    job.retry(&s, id)?;
-                }
-                if let Some(mut job) = super::parity::rebuild::current(&s.journal, id, &layout)? {
-                    job.retry(&s.journal, id)?;
-                }
-                if s.pending_job(id)?.is_none() {
-                    s.activate(id, false)?;
-                }
-                return Ok(json!(decided));
+                let epoch = plan["lossEpoch"].as_str();
+                return Ok(json!(s.decide_without(id, &base, &layout, &digest, epoch)?));
             }
             "smart-pool-area-create" | "smart-pool-disk-add" => {
                 let auto_grow = self.kind == "smart-pool-disk-add"
@@ -4256,38 +4278,44 @@ impl Operation {
                 // Recheck 3 Blocker 1: reuse activation's exact parity admission, unresolved-scrub
                 // marker (fail-closed on unreadable markers), and fresh geometry verification BEFORE
                 // mounting the bare origin on direct detach!
-                let bare_mount_ro: Option<bool> = if let Some(ps) =
-                    next.parity_sets.iter().find(|p| p.home_id == home_id)
-                {
-                    if (ps.state == super::records::ParitySetState::Ready
-                        || ps.state == super::records::ParitySetState::Frozen)
-                        && s.check_parity_admitted(id, &home_id).is_ok()
-                    {
-                        super::parity::session::activate(&s.journal, id, ps, &next.members, true)?
+                let bare_mount_ro: Option<bool> =
+                    if let Some(ps) = next.parity_sets.iter().find(|p| p.home_id == home_id) {
+                        if (ps.state == super::records::ParitySetState::Ready
+                            || ps.state == super::records::ParitySetState::Frozen)
+                            && s.check_parity_admitted(id, &home_id).is_ok()
+                        {
+                            super::parity::session::activate(
+                                &s.journal,
+                                id,
+                                ps,
+                                &next.members,
+                                true,
+                                false,
+                            )?
                             .map(|ro| {
                                 ro || next.writer_epoch_for(&ps.fs_uuid).is_some()
                                     || super::activation::degraded(&next)
                             })
+                        } else {
+                            None
+                        }
                     } else {
-                        None
-                    }
-                } else {
-                    let area_unwritable = next
-                        .areas
-                        .iter()
-                        .find(|a| a.fs_uuid.replace('-', "") == home_id || a.fs_uuid == home_id)
-                        .map(|area| {
-                            super::activation::probe(id, &next, area)
-                                .map(|v| !v.status.writable)
-                                .unwrap_or(true)
-                        })
-                        .unwrap_or(true);
-                    Some(
-                        next.writers_active.is_some()
-                            || super::activation::degraded(&next)
-                            || area_unwritable,
-                    )
-                };
+                        let area_unwritable = next
+                            .areas
+                            .iter()
+                            .find(|a| a.fs_uuid.replace('-', "") == home_id || a.fs_uuid == home_id)
+                            .map(|area| {
+                                super::activation::probe(id, &next, area)
+                                    .map(|v| !v.status.writable)
+                                    .unwrap_or(true)
+                            })
+                            .unwrap_or(true);
+                        Some(
+                            next.writers_active.is_some()
+                                || super::activation::degraded(&next)
+                                || area_unwritable,
+                        )
+                    };
                 if let Some(bare_ro) = bare_mount_ro {
                     super::parity::session::mount_origin(
                         &s.journal,
@@ -5650,6 +5678,8 @@ impl Operation {
                     }
                     if let Some(c) = open.iter().find(|c| c.area == area_id) {
                         // Samba drains while its workers may still wait for Store.
+                        // Nothing may share the folder again in between.
+                        let _changing = super::access::Changing::begin(id)?;
                         drop(s);
                         drop(priority);
                         if open.len() > 1 {
@@ -5885,6 +5915,7 @@ fn replaces(refused: &crate::operation::Refusal, params: &Value) -> bool {
     refused.0 == super::audit::OTHER_PEOPLE && params["replaceAccess"] == true
 }
 
+const NEEDS_DISK: &str = "This folder is read-only until its missing disk is replaced. Until then you can only take access away.";
 /// The people asked for, and what comparing them with the files needs. Many
 /// files take long to look through, so Store isn't held meanwhile.
 struct People {
@@ -6004,9 +6035,13 @@ impl Provider for Operation {
     fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
         let op = self.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || op.perform(&plan, &progress))
-                .await
-                .map_err(super::unavailable)?
+            tokio::task::spawn_blocking(move || {
+                let result = op.perform(&plan, &progress);
+                super::readiness::refresh_soon(&op.mount);
+                result
+            })
+            .await
+            .map_err(super::unavailable)?
         })
     }
 }
@@ -6134,13 +6169,31 @@ impl Query for Forecast {
             serde_json::from_value(params["lost"].clone()).map_err(invalid)?,
         )?;
         let mut areas = Vec::new();
-        for area in &layout.areas {
-            let v = activation::probe(id, &layout, area)?;
-            let forecast = health::assess(area, &v.tree, &v.devices, &present, scrubbed);
+        let lost = |m: &str| !present.contains(m);
+        for home in layout.homes() {
+            let mut forecast = if let Some(area) = layout.areas.iter().find(|a| a.fs_uuid == home) {
+                let v = activation::probe(id, &layout, area)?;
+                health::assess(area, &v.tree, &v.devices, &present, scrubbed)
+            } else {
+                let whole = !layout.home_uses(home, lost);
+                let readable = layout.home_readable(home, lost);
+                enzimos_server_protocol::SmartArea {
+                    id: home.to_owned(),
+                    preset: Safe,
+                    readable,
+                    writable: whole || readable && layout.saves_without_disk(home),
+                    redundancy: u8::from(whole && scrubbed),
+                    salvage: enzimos_server_protocol::Salvage::Unknown,
+                }
+            };
+            if layout.cached_saves_lost(home, lost) {
+                forecast.readable = false;
+                forecast.writable = false;
+            }
             let folders = layout
                 .folders
                 .iter()
-                .filter(|f| f.area == area.fs_uuid)
+                .filter(|f| f.area == home && f.retained_until.is_none())
                 .map(|f| &f.id)
                 .collect::<Vec<_>>();
             areas.push(json!({"profileAfterLoss":forecast,"folders":folders}));
@@ -6183,6 +6236,7 @@ fn inventory(
     let present = layout
         .members
         .iter()
+        .filter(|m| !layout.lost(&m.records_guid))
         .map(|m| m.records_guid.clone())
         .collect();
     let moving = super::disk_move::open_job(s, id)?;
@@ -6272,7 +6326,9 @@ fn inventory(
         .unwrap_or_default();
         let unresolved_scrub =
             super::activation::parity_unresolved_scrub(&s.journal, id, &ps.home_id);
+        let without_disk = layout.home_uses(&ps.fs_uuid, |m| layout.lost(m));
         let next_action = match ps.state {
+            super::records::ParitySetState::Ready if is_mounted && without_disk => None,
             super::records::ParitySetState::Frozen => {
                 parity_frozen = true;
                 Some("inspect-frozen-parity-set")
@@ -6337,9 +6393,13 @@ fn inventory(
                 let md = telemetry::md_dir(&device);
                 let absent = members
                     .iter()
-                    .filter(|m| unplugged.contains(&m.member_guid.as_str()))
+                    .filter(|m| {
+                        unplugged.contains(&m.member_guid.as_str()) || layout.lost(&m.member_guid)
+                    })
                     .count();
-                let missing = telemetry::disks_missing(md.as_deref()).map(|n| n.max(absent));
+                let missing = telemetry::disks_missing(md.as_deref())
+                    .or((absent > 0).then_some(absent))
+                    .map(|n| n.max(absent));
                 json!({"missing": missing, "filling": telemetry::filling(md.as_deref())})
             })
             .collect();
@@ -6379,11 +6439,6 @@ fn inventory(
     } else {
         SmartHealth::Ok
     };
-    if health != SmartHealth::Ok {
-        for area in &mut areas {
-            area.writable = false;
-        }
-    }
     let issued = s.issued_filter()?;
     let shares = super::names::of_pool(id);
     let mut folders = layout
@@ -6402,7 +6457,8 @@ fn inventory(
                         .iter()
                         .all(|u| grants.iter().any(|g| &g.name_at_grant == u))
                 });
-            let can_edit = health == SmartHealth::Ok
+            let can_edit = !layout.home_closed(&f.area)
+                && areas.iter().all(|a| a.id != f.area || a.writable)
                 && super::readiness::editing_available()
                 && super::readiness::accepts_editors(id, layout, &f.area)
                 && super::writers::home_eligible(s, id, layout, &f.area);
@@ -6491,26 +6547,77 @@ fn inventory(
             None
         }
     };
+    let exposed: Vec<_> = layout
+        .folders
+        .iter()
+        .filter(|f| {
+            f.retained_until.is_none()
+                && layout.home_exposed(&f.area)
+                && layout.home_readable(&f.area, |m| layout.lost(m))
+        })
+        .map(|f| &f.name)
+        .collect();
+    let disks_missing: Vec<_> = layout
+        .members
+        .iter()
+        .chain(&layout.retired)
+        .filter(|m| {
+            layout.lost(&m.records_guid)
+                && layout
+                    .homes()
+                    .any(|h| layout.home_uses(h, |g| g == m.records_guid))
+        })
+        .map(|m| format!("{} ({})", m.disk.model.trim(), m.disk.serial))
+        .collect();
     let released = layout.released();
     let retired: Vec<_> = layout
         .retired
         .iter()
         .filter(|m| !released.contains(&m.records_guid))
         .collect();
+    let spares_missing = super::absence::spares_gone(&s.journal, id)?;
     Ok(
-        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"exposed":exposed,"disksMissing":disks_missing,"sparesMissing":spares_missing,"degradedHomes":layout.homes().filter(|h| layout.home_degraded(h)).collect::<Vec<_>>(),"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 
 // Inventory never activates groups or authorizes a decision. Plan and
 // Submit both re-read the disks under the mutation lock.
 fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
+    use super::absence::Waits;
     let h = s.history(id)?;
     let head = h.head.as_ref().ok_or_else(|| invalid("missing head"))?;
     require(!h.destroyed, "destroyed")?;
     let unique = super::activation::check_inventory(&head.required)
         .and_then(|_| super::activation::check_inventory(&head.retired))
         .is_ok();
+    let live = s.survivable(id, &h)?;
+    let set_aside = if live && head.required.iter().any(super::absence::attached) {
+        s.set_aside(id)?
+    } else {
+        BTreeSet::new()
+    };
+    // Before the disks are held open below.
+    let waiting = s.waiting(id).unwrap_or_else(|e| {
+        tracing::warn!(pool = id, %e, "missing disk not reviewed");
+        None
+    });
+    let mut older = BTreeMap::new();
+    if let Some((_, layout)) = s.without_missing(id)? {
+        for area in layout.homes() {
+            let newer = layout.unproven(area, &set_aside);
+            if !newer.is_empty() {
+                older.insert(area.to_owned(), json!({"certain":false,"newer":newer}));
+            }
+        }
+    }
+    let waiting = waiting.map(|w| match w {
+        Waits::Pause => json!({"for":"pause"}),
+        Waits::OnlyCopy(folders) => json!({"for":"onlyCopy","folders":folders}),
+        Waits::Older(folders) => json!({"for":"older","folders":folders}),
+        Waits::CutOff(folders) => json!({"for":"cutOff","folders":folders}),
+        Waits::Unfinished => json!({"for":"unfinished"}),
+    });
     let mut verified = Vec::new();
     let mut members = Vec::new();
     for m in &head.required {
@@ -6521,6 +6628,8 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
             .map_err(super::unavailable)?
         {
             "missing".into()
+        } else if set_aside.contains(&m.records_guid) {
+            "returned".into()
         } else if let Ok(d) = RecordDisk::preview(m.clone())
             && let Ok(info) = super::assembly::inspect(&h, &d)
         {
@@ -6540,7 +6649,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         .map(|d| &d.member.records_guid)
         .collect::<Vec<_>>();
     let resolved = s.resolution(id, &verified).ok().map(|(_, l)| l);
-    let mut offline = false;
+    let mut offline = live;
     let mut affected = None;
     let lacks = |ps: &super::records::ParitySet| {
         head.required
@@ -6549,42 +6658,35 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
             .any(|m| !keep.contains(&&m.records_guid) && ps.has_member(&m.records_guid))
     };
     if let Some(l) = &resolved {
-        let mounted = super::linux::command("findmnt", &["-rn", "-o", "UUID"])?;
-        offline = l
-            .areas
-            .iter()
-            .all(|a| !mounted.lines().any(|uuid| uuid.trim() == a.fs_uuid));
-        for m in head
-            .required
-            .iter()
-            .filter(|m| !keep.contains(&&m.records_guid))
-        {
-            for a in &l.areas {
-                offline &= !Path::new(&super::activation::lv_path(id, m, &a.fs_uuid))
-                    .try_exists()
-                    .map_err(super::unavailable)?;
+        if !live {
+            let mounted = super::linux::command("findmnt", &["-rn", "-o", "UUID"])?;
+            offline = l
+                .areas
+                .iter()
+                .all(|a| !mounted.lines().any(|uuid| uuid.trim() == a.fs_uuid));
+            for m in head
+                .required
+                .iter()
+                .filter(|m| !keep.contains(&&m.records_guid))
+            {
+                for a in &l.areas {
+                    offline &= !Path::new(&super::activation::lv_path(id, m, &a.fs_uuid))
+                        .try_exists()
+                        .map_err(super::unavailable)?;
+                }
             }
         }
         affected = Some(
             l.folders
                 .iter()
                 .filter(|f| {
-                    let lost = |leg: &String| !keep.contains(&leg);
-                    l.areas
-                        .iter()
-                        .any(|a| a.fs_uuid == f.area && a.legs.iter().any(lost))
-                        || l.fast_mirrors.iter().any(|fm| {
-                            fm.fs_uuid == f.area && fm.ssd_side.iter().chain(&fm.hdd_side).any(lost)
-                        })
-                        || l.parity_sets
-                            .iter()
-                            .any(|ps| ps.fs_uuid == f.area && lacks(ps))
+                    f.retained_until.is_none()
+                        && l.home_uses(&f.area, |m| !keep.iter().any(|k| *k == m))
                 })
                 .map(|f| &f.name)
                 .collect::<Vec<_>>(),
         );
     }
-    let mut older = BTreeMap::new();
     let kept: Vec<_> = verified.iter().map(|d| d.member.clone()).collect();
     for fm in resolved.iter().flat_map(|l| &l.fast_mirrors) {
         if let Some(copy) = super::ssd_tier::older_copy_without(id, fm, &kept, &s.journal)? {
@@ -6599,7 +6701,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
             );
         }
     }
-    let choice=resolved.as_ref().map(|l|json!({"kind":"smart-pool-adjudicate","pool":id,"keep":keep,"confirm":l.name,"requiresOffline":true}));
+    let choice=resolved.as_ref().map(|l|json!({"kind":"smart-pool-adjudicate","pool":id,"keep":keep,"confirm":l.name,"requiresOffline":!live}));
     let issued = s.issued_filter()?;
     let shares = super::names::of_pool(id);
     let decision_folders = resolved.as_ref().map(|l| {
@@ -6655,12 +6757,15 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
             })
             .collect::<Vec<_>>()
     });
-    let decision_pool_name = resolved.as_ref().map(|l| l.name.clone());
+    let decision_pool_name = resolved
+        .as_ref()
+        .map(|l| l.name.clone())
+        .or_else(|| s.known_name(id));
     let decision_encrypted = resolved
         .as_ref()
         .is_some_and(|l| l.members.iter().any(|m| m.luks.is_some()));
     Ok(
-        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"revision":head.revision,"offlineReady":offline,"affected":affected,"poolName":decision_pool_name,"encrypted":decision_encrypted,"folders":decision_folders}),
+        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"waiting":waiting,"revision":head.revision,"offlineReady":offline,"affected":affected,"poolName":decision_pool_name,"encrypted":decision_encrypted,"folders":decision_folders}),
     )
 }
 
@@ -6730,10 +6835,13 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
     }) {
         return Ok(json!({"action":"discard-fast","area":a.fs_uuid}));
     }
-    let Some(m) = l.retired.iter().find(|m| {
+    let mut lost = l.retired.iter().filter(|m| {
         l.areas.iter().any(|a| a.legs.contains(&m.records_guid))
             || !rebuild::affected(l, &m.records_guid).is_empty()
-    }) else {
+    });
+    // A folder that can't be saved must not keep the others from their repair.
+    let repairable = |m: &&super::Member| rebuild::refusal(l, &m.records_guid).is_none();
+    let Some(m) = lost.clone().find(repairable).or_else(|| lost.next()) else {
         return Ok(Value::Null);
     };
     let inspect = |reason: &str| Ok(json!({"action":"inspect","reason":reason}));
@@ -6793,6 +6901,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
     }
     let mut candidates = Vec::new();
     let mut needed = None;
+    let mut returned = None;
     let action = if !rejoin.is_empty() {
         targets = rejoin;
         "rejoin"
@@ -6806,6 +6915,17 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         }
         let inventory = crate::storage::inventory::gather_with(&state.durable_checked()?, Some(s))?;
         for entry in &inventory {
+            if entry.disk.id == m.disk.id
+                && entry.disk.serial == m.disk.serial
+                && !entry.by_id.is_empty()
+                && !entry.identity_shared
+            {
+                if super::provision::needed_from(s, pool, l, m)?.is_none() {
+                    candidates.push(entry.disk.id.clone());
+                    returned = Some(entry.disk.id.clone());
+                }
+                continue;
+            }
             let Ok(disks) = crate::storage::pools::select_empty(
                 std::slice::from_ref(&entry.disk.id),
                 &inventory,
@@ -6854,6 +6974,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         "action": action,
         "candidates": candidates,
         "needed": needed,
+        "returned": returned,
         "member": m.records_guid,
         "targets": targets,
         "single": single,
@@ -7123,12 +7244,103 @@ fn guidance(v: &Value) -> Value {
     let reconnect = format!(
         "Reconnect the disk with serial number {absent}. No files were deleted, and you can resume once it is back."
     );
+    let waiting = &v["decision"]["waiting"];
+    let waiting_folders = waiting["folders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let missing =
+        |what: &str| format!("A disk of this pool is missing. It {what} {waiting_folders}.");
+    let only_copy = missing("has the only copy of");
+    let older = missing("may have newer files of");
+    let several =
+        format!("Disks of this pool came back with different files of {waiting_folders}.");
+    let cut_off = missing("may be needed to repair");
+    let decision = &v["decision"];
+    let newest_missing = decision["verified"].as_array().is_some_and(Vec::is_empty)
+        && decision["retired"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty())
+        && decision["expected"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|m| m["state"] == "missing");
     let (reason, prerequisite, effect) = match action {
         "resume-cache-replace" => (
             "Cache SSD replacement stopped.",
             "Keep both SSDs connected and unlock encrypted members.",
             "Verify the recorded cache and finish the replacement. The old disk remains in the pool.",
         ),
+        "adjudicate" if v["decision"]["review"]["requiresOffline"] == false => {
+            let back = v["returned"]
+                .as_object()
+                .into_iter()
+                .flat_map(|r| r.values());
+            let away = decision["expected"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|m| m["state"] == "missing");
+            if waiting["for"] == "older" && !away {
+                (
+                    several.as_str(),
+                    "The server can't tell which disk has the newest files.",
+                    "If you continue, one of these disks is left out. The newest files may be lost, and the folders may stay closed.",
+                )
+            } else if waiting["for"] == "older" {
+                (
+                    older.as_str(),
+                    "Check its cable and power first. Once it is back, the newest files are used by themselves.",
+                    "If you continue without it, you go on with the older files. Until then, nothing on the disks is changed.",
+                )
+            } else if waiting["for"] == "cutOff" {
+                (
+                    cut_off.as_str(),
+                    "The server stopped while files were being saved. Reconnect the disk, so that all files can be checked.",
+                    "Continue without it only if the disk is broken. Some files may then be damaged.",
+                )
+            } else if back.clone().any(|why| why == "unreliable") {
+                (
+                    "A disk of this pool keeps disconnecting.",
+                    "Check its cable and power. If it stays connected for an hour, it is used again by itself.",
+                    "Or continue without it. It is then never used again as it is.",
+                )
+            } else if back.clone().any(|why| why == "locked") {
+                (
+                    "A disk of this pool is back, but it is still locked.",
+                    "Unlock the pool with its recovery key. If the disk's files are still the same, it is used again by itself.",
+                    "Or continue without it. It is then never used again as it is.",
+                )
+            } else if back.clone().any(|why| why == "different") {
+                (
+                    "A disk of this pool is back, but its files may be older than those on the other disks, so it is not used.",
+                    "Continue without it.",
+                    "After that you can erase it and add it back. Nothing is erased before that.",
+                )
+            } else if waiting["for"] == "onlyCopy" {
+                (
+                    only_copy.as_str(),
+                    "Check its cable and power first.",
+                    "If you continue without it, those files are lost for good. Until then, folders that use the disk can only be opened.",
+                )
+            } else if waiting["for"] == "pause" {
+                (
+                    "A disk of this pool is missing.",
+                    "Reconnect it if you can. Otherwise editing goes on without it by itself in a few minutes.",
+                    "Continue without it now. It is then never used again as it is.",
+                )
+            } else {
+                (
+                    "A disk of this pool is missing.",
+                    "Reconnect it if you can. If its files are still the same, it is used again by itself.",
+                    "Or continue without it. It is then never used again as it is.",
+                )
+            }
+        }
         "adjudicate" if !absent.is_empty() => (
             "A disk went missing during a disk change.",
             reconnect.as_str(),
@@ -7208,6 +7420,11 @@ fn guidance(v: &Value) -> Value {
             "Check read-only rescue before discarding.",
             "Remove the lost Fast folders permanently.",
         ),
+        "add" if v["repair"]["returned"].is_string() => (
+            "The old disk of this pool is connected again. Its files no longer match, so it is not used.",
+            "Erase it and add it back, or choose another empty disk.",
+            "Everything on the disk you choose is erased. Its files are then rebuilt from the other disks.",
+        ),
         "add" | "replace" if v["repair"]["mayBeDamaged"] == true => (
             "A disk is missing, and power was lost while files were being saved.",
             "The parity folders stay offline because these files may be damaged. Replace the disk to repair the folders.",
@@ -7218,6 +7435,11 @@ fn guidance(v: &Value) -> Value {
             "Select an eligible empty disk.",
             "Prepare a spare without growing a level.",
         ),
+        "scrub" => (
+            "Saving to a folder failed, so nobody can change files there for now.",
+            "Check the files. If everything is fine, the folder can be edited again.",
+            "The folder can't be opened at the start of the check. Nothing is erased.",
+        ),
         "inspect" if v["repair"].is_object() => (
             "Repair is paused.",
             v["repair"]["reason"]
@@ -7226,9 +7448,9 @@ fn guidance(v: &Value) -> Value {
             "Check again after correcting the problem.",
         ),
         "rejoin" => (
-            "A former member was enrolled as a spare.",
-            "Check both recorded identities.",
-            "Rebuild onto the newly enrolled disk.",
+            "The disk was erased and is back in the pool.",
+            "Rebuild its copies, so that its folders are protected again.",
+            "The copies are made again on this disk. No files are deleted.",
         ),
         "replace" => (
             "A disk is missing.",
@@ -7241,6 +7463,11 @@ fn guidance(v: &Value) -> Value {
             "Copy everything you can still open to another place.",
             "The folders stay read-only.",
         ),
+        "inspect" if state == "locked" => (
+            "This pool is locked.",
+            "Unlock it with its recovery key to use its folders.",
+            "Nothing is changed.",
+        ),
         "inspect" if !absent.is_empty() => (
             "A disk went missing during a disk change.",
             reconnect.as_str(),
@@ -7250,6 +7477,11 @@ fn guidance(v: &Value) -> Value {
             "This pool was changed by a newer version of enzimOS Server.",
             "Install the update again.",
             "Nothing in the pool is changed until then.",
+        ),
+        "inspect" if newest_missing => (
+            "The disk with the newest files is missing.",
+            "Reconnect it. The disk that is connected has older files, so it is not used.",
+            "Nothing is erased. The folders come back by themselves once the disk is there.",
         ),
         _ if state == "needsReplay" => (
             "Record replay is incomplete.",
@@ -7464,6 +7696,17 @@ impl Query for Status {
                     } else if let Some(job) = super::parity::reshape::pending_job(&s.journal, &id)?
                     {
                         value["reshape"] = super::parity::reshape::status(&id, &layout, &job);
+                    } else if !layout.local.missing.is_empty() {
+                        value["decision"] = decision_inventory(&s, &id)?;
+                        value["returned"] = json!(s.returned(&id)?);
+                        for m in &layout.members {
+                            if layout.local.missing.contains(&m.records_guid)
+                                && super::absence::attached(m)
+                                && super::crypto::needs_key(&s.journal, &id, m)?
+                            {
+                                value["returned"][&m.records_guid] = json!("locked");
+                            }
+                        }
                     } else if let Some(job) =
                         super::parity::rebuild::current(&s.journal, &id, &layout)?
                     {
@@ -7473,6 +7716,8 @@ impl Query for Status {
                         // The repair is done and opens the other folders for writing again.
                         value["rebuild"] =
                             json!({"stage": "check", "changed": true, "unattended": true});
+                    } else if !layout.local.damaged.is_empty() {
+                        value["repair"] = json!({"action":"scrub"});
                     } else if super::activation::degraded(&layout) {
                         value["repair"] = repair_choice(&s, &self.1, &id, &layout)
                             .unwrap_or_else(|_| json!({"action":"inspect"}));
@@ -8010,6 +8255,7 @@ fn pending_job_cache_guard_refreshes_on_cleanup_and_retains_when_job_remains() {
         min_writer: 4,
     };
     let layout = super::Layout {
+        local: Default::default(),
         name: "p".into(),
         members: vec![],
         retired: vec![],

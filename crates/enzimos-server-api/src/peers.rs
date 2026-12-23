@@ -506,9 +506,9 @@ fn resolve_smart_peer_pools(
     cached: &mut Vec<PeerPool>,
 ) -> (Vec<PeerPool>, Vec<String>, bool) {
     let Some(status) = status else {
-        return (cached.clone(), Vec::new(), false);
+        return (cached.clone(), Vec::new(), true);
     };
-    let busy = !status["activity"].is_null();
+    let busy = !status["activity"].is_null() || status["busy"] == true;
     let (pools, attention) = smart_peer_pools(status);
     if !pools.is_empty() {
         *cached = pools.clone();

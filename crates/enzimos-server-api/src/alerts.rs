@@ -1406,6 +1406,7 @@ pub async fn summary(state: &AppState) -> String {
         ));
     }
     if let Ok(sp) = state.system.query("smart-pool-status").await
+        && sp["busy"] != true
         && let Some(line) = summarize_smart_pools(&sp)
     {
         lines.push(line);

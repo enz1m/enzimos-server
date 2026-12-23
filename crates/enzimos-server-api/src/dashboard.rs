@@ -1,7 +1,7 @@
 //! The dashboard's live data: system figures and notifications pushed as
 //! server-sent events, the disk list, and the disk-health watcher.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -297,6 +297,7 @@ async fn forget_disk_route(
 ) -> Result<Json<serde_json::Value>> {
     validate_disk_id(&id)?;
     let inventory = state.system.query("smart-pool-status").await.ok();
+    let inventory = inventory.filter(|answer| answer["busy"] != true);
     let storage = state.system.query("storage").await.ok();
     let (members, known) = pool_disks(inventory.as_ref(), storage.as_ref());
     if members.contains(&id) {
@@ -575,12 +576,17 @@ fn publish_pools(state: &AppState, mut pools: Vec<PoolGlance>) {
 /// around a limit is announced once.
 fn pool_space_transition(previous: u8, used_bytes: u64, size_bytes: u64) -> (u8, Option<u8>) {
     let at_least = |level: u8| {
-        size_bytes > 0
-            && u128::from(used_bytes) * 100 >= u128::from(size_bytes) * u128::from(level)
+        size_bytes > 0 && u128::from(used_bytes) * 100 >= u128::from(size_bytes) * u128::from(level)
     };
     let next = [enzimos_server_protocol::POOL_ALMOST_FULL, 85]
         .into_iter()
-        .find(|level| at_least(if previous >= *level { level - 5 } else { *level }))
+        .find(|level| {
+            at_least(if previous >= *level {
+                level - 5
+            } else {
+                *level
+            })
+        })
         .unwrap_or(0);
     (next, (next > previous).then_some(next))
 }
@@ -1204,6 +1210,7 @@ pub struct SmartPoolAssessment {
     pub rebuilding: Option<bool>,
     /// A check has paused saving. Only its end tells whether all is well.
     pub checking: bool,
+    pub disk_missing: bool,
 }
 
 fn format_missing_members(decision: &serde_json::Value) -> String {
@@ -1421,7 +1428,69 @@ pub fn assess_smart_pool_with_name(
                     .clone()
                     .any(|c| c["degraded"] == true || c["fenced"] == true || c["bypassed"] == true);
 
-            if matches!(
+            let folders = |hold: &str| {
+                let folders = inv["folders"].as_array().into_iter().flatten();
+                let names = folders.filter(|f| f["editingHold"] == hold);
+                names
+                    .filter_map(|f| f["name"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let list = |v: &serde_json::Value| {
+                let names = v
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|n| n.as_str());
+                names.collect::<Vec<_>>().join(", ")
+            };
+            let sentence = |text: &str, names: String| {
+                if names.is_empty() {
+                    names
+                } else {
+                    format!("{text}: {names}. ")
+                }
+            };
+            let missing = list(&inv["disksMissing"]);
+            let closed = sentence(
+                "Can't be opened until the disk is back",
+                folders("unreadable"),
+            );
+            let exposed = sentence("Lost if another disk fails", list(&inv["exposed"]));
+            if pool["decision"].is_object() {
+                let detail = format_missing_members(&pool["decision"]);
+                let waiting = &pool["decision"]["waiting"];
+                let next = match waiting["for"].as_str() {
+                    Some("pause") => {
+                        "Folders that use it are read-only for a few minutes. Then editing goes on without it by itself. Reconnect the disk or replace it in Pools.".to_owned()
+                    }
+                    Some("onlyCopy") => format!(
+                        "It has the only copy of {}. Check its cable and power first. Folders that use it are read-only until it is back or you continue without it in Pools.",
+                        list(&waiting["folders"])
+                    ),
+                    Some("cutOff") => format!(
+                        "The server stopped while files were being saved to {}. Check the disk's cable and power, so that all files can be checked. Continue without it in Pools only if it is broken: some files may then be damaged.",
+                        list(&waiting["folders"])
+                    ),
+                    Some("older") => format!(
+                        "It may hold newer files of {} than the disks that are here. Check its cable and power first. If you continue without it in Pools, you go on with the older files.",
+                        list(&waiting["folders"])
+                    ),
+                    _ => "Folders that use it are read-only. Reconnect the disk, or open Pools to continue without it.".to_owned(),
+                };
+                Some((
+                    NotificationLevel::Error,
+                    format!("A disk of {name} is missing"),
+                    format!("{detail}{closed}{exposed}{next}"),
+                ))
+            } else if !missing.is_empty() && health != "offline" && !parity_offline && !fm_offline {
+                let held = sentence("Read-only until then", folders("needsRepair"));
+                Some((
+                    NotificationLevel::Error,
+                    format!("A disk of {name} is missing"),
+                    format!("Missing: {missing}. {exposed}Replace the disk in Pools soon. {held}"),
+                ))
+            } else if matches!(
                 health,
                 "offline" | "partlyLost" | "quarantined" | "needsDecision"
             ) || inv["quarantined"] == true
@@ -1487,6 +1556,16 @@ pub fn assess_smart_pool_with_name(
                     format!("The check of Smart pool {name} did not pass"),
                     format!("{problem}. Open Pools to see the affected folders."),
                 ))
+            } else if let spares = list(&inv["sparesMissing"])
+                && !spares.is_empty()
+            {
+                Some((
+                    NotificationLevel::Warning,
+                    format!("An unused disk of {name} is missing"),
+                    format!(
+                        "Missing: {spares}. It held no files, so all folders work as before. Check its cable, or add another disk in Pools."
+                    ),
+                ))
             } else {
                 let disks: Vec<String> = pool["checkFindings"]["repaired"]
                     .as_array()
@@ -1511,12 +1590,16 @@ pub fn assess_smart_pool_with_name(
         }
     };
 
+    let disk_missing = problem
+        .as_ref()
+        .is_some_and(|(_, title, _)| title.starts_with("A disk of "));
     Some(SmartPoolAssessment {
         key,
         name,
         problem,
         rebuilding,
         checking,
+        disk_missing,
     })
 }
 
@@ -1553,6 +1636,10 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
     check_temperatures(state, &disks).await;
     let inventory = state.system.query("smart-pool-status").await.ok();
     let mut glances = Vec::new();
+    let busy = inventory
+        .as_ref()
+        .is_some_and(|answer| answer["busy"] == true);
+    let inventory = inventory.filter(|_| !busy);
     if let Some(pools) = inventory.as_ref().and_then(|v| v["pools"].as_array()) {
         for pool in pools {
             if pool["recordState"].as_str() == Some("destroyed") {
@@ -1610,7 +1697,19 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
                 .await?;
             }
             if let Some((level, title, body)) = assessment.problem {
-                reconcile_condition(state, "pools", &health_key, level, title, body).await?;
+                // A restart is a good moment to say again that a disk is missing.
+                static TOLD: std::sync::Mutex<BTreeSet<String>> =
+                    std::sync::Mutex::new(BTreeSet::new());
+                if assessment.disk_missing
+                    && TOLD
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(health_key.clone())
+                {
+                    condition(state, "pools", &health_key, level, title, body).await?;
+                } else {
+                    reconcile_condition(state, "pools", &health_key, level, title, body).await?;
+                }
             } else if !assessment.checking {
                 resolve_condition(
                     state,
@@ -1661,7 +1760,9 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
     {
         glances.extend(overview.pools.iter().map(classic_glance));
     }
-    publish_pools(state, glances);
+    if !busy {
+        publish_pools(state, glances);
+    }
     if let Some(pools) = storage_overview
         .as_ref()
         .and_then(|v| v["pools"].as_array())
@@ -1672,18 +1773,16 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
             };
             let size = pool["sizeBytes"].as_u64().unwrap_or(0);
             let used = pool["usedBytes"].as_u64().unwrap_or(0);
-            let largest = pool["datasets"]
-                .as_array()
-                .and_then(|ds| {
-                    ds.iter()
-                        .filter_map(|d| {
-                            let n = d["name"].as_str()?;
-                            let u = d["usedBytes"].as_u64().unwrap_or(0);
-                            (u > 0).then(|| (u, n.split('/').next_back().unwrap_or(n)))
-                        })
-                        .max_by_key(|(u, _)| *u)
-                        .map(|(_, n)| n)
-                });
+            let largest = pool["datasets"].as_array().and_then(|ds| {
+                ds.iter()
+                    .filter_map(|d| {
+                        let n = d["name"].as_str()?;
+                        let u = d["usedBytes"].as_u64().unwrap_or(0);
+                        (u > 0).then(|| (u, n.split('/').next_back().unwrap_or(n)))
+                    })
+                    .max_by_key(|(u, _)| *u)
+                    .map(|(_, n)| n)
+            });
             check_pool_space(state, name, used, size, largest).await?;
         }
     }
@@ -2501,6 +2600,28 @@ mod tests {
         );
         assert!(
             body.contains("2 disks are missing") && body.contains("DiskB"),
+            "{body}"
+        );
+
+        let mut lost = json!({
+            "pool": "pool-1",
+            "recordState": "enrolled",
+            "inventory": {"name": "home", "health": "partlyLost"},
+            "decision": {
+                "expected": [{"state": "missing", "expected": {"disk": {"model": "DiskB", "serial": "S2"}}}],
+                "waiting": {"for": "onlyCopy", "folders": ["photos"]}
+            }
+        });
+        let body = assess_smart_pool(&lost).unwrap().problem.unwrap().2;
+        assert!(
+            body.contains("DiskB") && body.contains("only copy of photos"),
+            "{body}"
+        );
+        lost.as_object_mut().unwrap().remove("decision");
+        lost["inventory"] = json!({"name": "home", "health": "degraded", "disksMissing": ["DiskB (S2)"], "exposed": ["photos"]});
+        let body = assess_smart_pool(&lost).unwrap().problem.unwrap().2;
+        assert!(
+            body.contains("DiskB (S2)") && body.contains("another disk fails: photos"),
             "{body}"
         );
 
