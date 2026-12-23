@@ -1106,6 +1106,8 @@
           {#if action === "resume-cache-replace" && pool.canAbortCacheReplacement}
             <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => replaceCache(undefined, undefined, true)}>{t("ui-smart-pool-cancel-replacement-and-restore-original-cache")}</Button>
           {/if}
+        </div>{:else if destroyable(pool)}<div class="callout-actions">
+          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => begin("destroy")}>{labels.destroy}</Button>
         </div>{/if}
       </div>
     {/if}

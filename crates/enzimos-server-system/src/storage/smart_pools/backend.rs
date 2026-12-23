@@ -470,8 +470,16 @@ impl Operation {
         if s.journal.exists(&djob_path)? {
             let active_djob: Option<super::live_change::DeviceChangeJob> =
                 s.journal.single(&djob_path)?;
-            // The owner can give up a disk that a stopped move waits for.
-            require(owner || active_djob.is_none(), super::disk_move::BUSY)?;
+            // The owner can give up a disk that a stopped move waits for, or
+            // the whole pool.
+            let stopped = |job: &super::live_change::DeviceChangeJob| job.problem.is_some();
+            require(
+                owner
+                    || active_djob
+                        .as_ref()
+                        .is_none_or(|job| self.kind == "smart-pool-destroy" && stopped(job)),
+                super::disk_move::BUSY,
+            )?;
         }
         if matches!(self.kind, "smart-folder-delete" | "smart-pool-destroy") {
             self.require_unused(&layout, params)?;

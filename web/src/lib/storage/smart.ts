@@ -333,8 +333,10 @@ export const writable = (p: Pool) =>
 /** A pool with damage or a lost disk can still be given up. */
 /** The pool, or a disk that came back, waits for the recovery key. */
 export const locked = (p: Pool) => p.recordState === "locked" || Object.values(p.returned ?? {}).includes("locked");
+/** A move that can't go on without a disk that may never come back. */
+const stuck = (p: Pool) => p.recovery.action === "changing" && p.inventory?.deviceChange?.problem === "disk";
 export const destroyable = (p: Pool) =>
-  p.recordState === "enrolled" && !p.job && !p.decision && !!p.inventory && ["none", "destroy", "add", "replace", "rejoin", "discard-fast", "scrub", "inspect"].includes(p.recovery.action);
+  p.recordState === "enrolled" && !p.job && !p.decision && !!p.inventory && (["none", "destroy", "add", "replace", "rejoin", "discard-fast", "scrub", "inspect"].includes(p.recovery.action) || stuck(p));
 /** Names of the Parity folders that keep a part on this disk, in any of their groups. */
 const parityFolders = (i: Inventory, guid: string) =>
   (i.paritySets ?? [])
