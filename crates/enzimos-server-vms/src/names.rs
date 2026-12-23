@@ -117,6 +117,13 @@ pub fn snapshot_id(unix: i64) -> String {
 /// Starts the names of the snapshots backups copy from. Nobody can give a
 /// snapshot such a name here, and none is listed.
 pub const BACKUP_SNAPSHOT: &str = ".enzimos-backup-";
+/// The same for off-site backups, which run beside local ones.
+pub const OFFSITE_SNAPSHOT: &str = ".enzimos-offsite-";
+
+/// Whether a snapshot is only there for a backup to read.
+pub fn for_backup(id: &str) -> bool {
+    id.starts_with(BACKUP_SNAPSHOT) || id.starts_with(OFFSITE_SNAPSHOT)
+}
 
 /// The time a snapshot id names, if it is one of ours.
 pub fn parse_snapshot_id(id: &str) -> Option<i64> {

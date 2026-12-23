@@ -5,24 +5,24 @@
   let {
     selected = $bindable(),
     sources,
-    customApps = [],
     unshared = [],
     failed = false,
-  }: { selected: string[]; sources: Source[]; customApps?: string[]; unshared?: string[]; failed?: boolean } = $props();
+  }: { selected: string[]; sources: Source[]; unshared?: string[]; failed?: boolean } = $props();
 
   const label = (source: Source) =>
     source.id.startsWith("smart:")
       ? `Smart · ${source.path}`
       : source.id
           .replace("share:", t("ui-cloud-share-prefix") + " · ")
-          .replace(/^app:.*/, () => `${t("ui-cloud-app-prefix")} · ${source.name ?? source.id.slice(4)}`);
+          .replace("folder:", t("ui-cloud-folder-prefix") + " · ")
+          .replace("vm:", t("ui-cloud-vm-prefix") + " · ")
+          .replace(/^(app|custom):.*/, () => `${t("ui-cloud-app-prefix")} · ${name(source)}`);
+  const isApp = (id: string) => /^(app|custom):/.test(id);
+  const isVm = (id: string) => id.startsWith("vm:");
+  const name = (source: Source) => source.name ?? source.id.slice(source.id.indexOf(":") + 1);
   // Kept in the list, so that saving the plan doesn't drop them unseen.
   const missing = $derived(selected.filter((id) => id !== "config" && !sources.some((s) => s.id === id)));
-  // Off-site backups can't save custom apps.
-  const leftOut = $derived([
-    ...sources.filter((s) => s.id.startsWith("app:") && !selected.includes(s.id)).map((s) => s.name ?? s.id.slice(4)),
-    ...customApps,
-  ]);
+  const leftOut = $derived(sources.filter((s) => (isApp(s.id) || isVm(s.id)) && !selected.includes(s.id)).map(name));
 </script>
 
 <fieldset>
@@ -33,7 +33,7 @@
       <label><input type="checkbox" value={source.id} bind:group={selected} />{label(source)}</label>
     {/each}
     {#each missing as id (id)}
-      <label><input type="checkbox" value={id} bind:group={selected} />{id.startsWith("app:") ? t("backups-app-removed") : id} · {t("ui-cloud-unavailable")}</label>
+      <label><input type="checkbox" value={id} bind:group={selected} />{isApp(id) ? t("backups-app-removed") : id.replace(/^(folder|vm|share):/, "")} · {t("ui-cloud-unavailable")}</label>
     {/each}
   </div>
   {#if failed}
@@ -41,7 +41,8 @@
   {:else if !selected.some((id) => id !== "config")}
     <p role="status">{t("backups-only-settings")}</p>
   {/if}
-  {#if selected.some((id) => id.startsWith("app:"))}<p>{t("backups-apps-live")}</p>{/if}
+  {#if selected.some(isApp)}<p>{t("backups-apps-live")}</p>{/if}
+  {#if selected.some(isVm)}<p>{t("backups-vms-live")}</p>{/if}
   {#if leftOut.length}<p>{t("backups-apps-left-out", { names: leftOut.join(", ") })}</p>{/if}
   {#if unshared.length}<p>{t("backups-folders-unshared", { names: unshared.join(", ") })}</p>{/if}
 </fieldset>

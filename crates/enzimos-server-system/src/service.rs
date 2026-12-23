@@ -56,6 +56,7 @@ pub struct Service {
     /// The last complete status of the Smart Pools, shown while they change.
     smart_status: Arc<Mutex<Option<Value>>>,
     apps: Option<crate::apps::Apps>,
+    vms: Option<crate::vms::Vms>,
     allowed_uids: Arc<Vec<u32>>,
     queue: mpsc::UnboundedSender<String>,
     clock: Clock,
@@ -87,6 +88,7 @@ impl Service {
             smart_mount: None,
             smart_status: Arc::default(),
             apps: None,
+            vms: None,
             allowed_uids: Arc::new(allowed_uids),
             queue,
             clock,
@@ -98,6 +100,12 @@ impl Service {
     pub fn with_queries(mut self, queries: Queries) -> Self {
         crate::hardware::restore();
         self.queries = queries;
+        self
+    }
+
+    /// Saves these VMs in off-site backups.
+    pub fn with_vms(mut self, vms: crate::vms::Vms) -> Self {
+        self.vms = Some(vms);
         self
     }
 
@@ -497,7 +505,9 @@ impl Service {
     ) -> Result<String, Error> {
         self.check_caller(&header, connection).await?;
         let (_, apps) = self.backup_parts()?;
-        tokio::task::spawn_blocking(move || crate::cloud::request(apps, &request))
+        let vms = self.vms.clone();
+        let vms = vms.ok_or_else(|| Error::Refused("unavailable: no storage here".into()))?;
+        tokio::task::spawn_blocking(move || crate::cloud::request(apps, vms, &request))
             .await
             .map_err(|_| Error::Refused("internal: backup unavailable".into()))?
             .map(|v| v.to_string())

@@ -408,6 +408,7 @@ async fn main() -> ExitCode {
         .with_smart_mount(smart_mount.clone())
         .with_storage(storage.clone())
         .with_apps(apps.clone())
+        .with_vms(vms.clone())
         .with_queries(
             queries
                 .with(Disks)
@@ -604,6 +605,7 @@ async fn main() -> ExitCode {
     // After an update or a return to the restore point, start the apps that
     // were running before it. Guard apps' web ports again (nftables rules do
     // not survive a restart).
+    enzimos_server_system::cloud::clean_up();
     // The VPN's forwarding rules don't survive a restart.
     tokio::task::spawn_blocking(|| {
         if let Err(e) = enzimos_server_system::vpn::refresh() {

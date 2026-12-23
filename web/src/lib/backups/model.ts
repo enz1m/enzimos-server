@@ -368,10 +368,10 @@ export function cloudTitle(dest: CloudStatus): string {
   return dest.label || cloudProviderLabel(dest.plan);
 }
 
-/** Settings and the people's folders. Macs already keep their files elsewhere, and apps have the App Vault. */
+/** Settings and the people's folders. Macs already keep their files elsewhere, and apps and VMs have backups of their own. */
 export function defaultSources(sources: Source[], shares: { name: string; timeMachine: unknown }[] = []): string[] {
   const macs = new Set(shares.filter((s) => s.timeMachine).map((s) => `share:${s.name}`));
-  return ["config", ...sources.map((s) => s.id).filter((id) => !id.startsWith("app:") && !macs.has(id))];
+  return ["config", ...sources.map((s) => s.id).filter((id) => !/^(app|custom|vm):/.test(id) && !macs.has(id))];
 }
 
 /** Folders that a backup can't read, because nobody has access to them yet. */
@@ -938,6 +938,9 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
       if (id === "config") return "Settings";
       if (id.startsWith("share:")) return id.slice(6);
       if (id.startsWith("app:")) return appDisplayName(id, input.appNames);
+      if (id.startsWith("vm:")) return id.slice(3);
+      if (id.startsWith("folder:")) return id.split("/").pop() ?? id;
+      if (id.startsWith("custom:")) return input.cloudSources.find((s) => s.id === id)?.name ?? id.slice(7);
       if (id.startsWith("smart:")) {
         const src = input.cloudSources.find((s) => s.id === id);
         return src ? src.path.split("/").pop() || src.path : id.slice(6);

@@ -95,6 +95,9 @@ struct Record {
     /// What the sources were called when they could last be read.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     names: BTreeMap<String, String>,
+    /// What the last backup saved without all of its disks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    partly: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     extra: Vec<Record>,
 }
@@ -197,7 +200,7 @@ impl Record {
         let plan = self.plan.as_ref().map(
             |p| json!({"kind":p.kind,"endpoint":p.endpoint,"region":p.region,"policy":p.policy}),
         );
-        json!({"id":self.dest_id(),"label":self.label,"plan":plan,"job":self.job,"last":self.last,"due":self.due,"history":self.history,"repositoryBytes":self.repository_bytes})
+        json!({"id":self.dest_id(),"label":self.label,"plan":plan,"job":self.job,"last":self.last,"due":self.due,"history":self.history,"partly":self.partly,"repositoryBytes":self.repository_bytes})
     }
     fn all_views(&self) -> Vec<Value> {
         let mut list = Vec::new();
@@ -501,6 +504,9 @@ impl Service {
         if job["action"] == "backup" {
             missed = t.missed(&job);
             t.record_backup(&job, &missed, now);
+            if let Ok(partly) = serde_json::from_value(job["data"]["partly"].clone()) {
+                t.partly = partly;
+            }
             t.started = None;
         }
         let key = t.notice(job["action"].as_str().ok_or_else(invalid)?);

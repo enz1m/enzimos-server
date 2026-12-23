@@ -106,6 +106,12 @@ pub fn health(pool: &ManagedPool) -> String {
     "unavailable".into()
 }
 
+/// Whether every disk of an array can be read. The files on a missing one are
+/// just gone from the merged view.
+pub(crate) fn whole(pool: &ManagedPool) -> bool {
+    pool.array.is_some() && health(pool) == "online"
+}
+
 /// The block device holding an array disk's file system.
 pub fn device(disk: &ArrayDisk) -> String {
     if disk.encrypted {

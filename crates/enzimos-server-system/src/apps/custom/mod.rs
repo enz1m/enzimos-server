@@ -883,6 +883,31 @@ pub(super) fn service_names() -> Result<std::collections::BTreeMap<String, Vec<S
         .collect())
 }
 
+/// The off-site backup's view of an own app.
+pub(crate) struct Saved {
+    pub id: String,
+    pub name: String,
+    pub pool: String,
+    pub dataset: String,
+    pub root: String,
+    /// What it takes to set the app up again, secrets included.
+    pub definition: Value,
+}
+pub(crate) fn saved() -> Result<Vec<Saved>> {
+    let apps = State::read()?.apps.into_iter();
+    Ok(apps
+        .filter(|(_, r)| r.prepared)
+        .map(|(id, r)| Saved {
+            id,
+            name: r.plan.stack.name.clone(),
+            pool: r.plan.stack.pool.clone(),
+            dataset: r.plan.storage.dataset,
+            root: r.plan.storage.root,
+            definition: json!({"stack":r.plan.stack,"users":r.plan.users,"images":r.plan.images,"secrets":r.secrets}),
+        })
+        .collect())
+}
+
 pub(super) fn backup_pools() -> Result<std::collections::BTreeMap<String, String>> {
     Ok(State::read()?
         .apps

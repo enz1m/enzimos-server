@@ -1328,7 +1328,7 @@ fn snapshot_summary(kind: PoolKind, inventory: &[String]) -> String {
         .iter()
         .filter(|id| {
             enzimos_server_vms::names::parse_snapshot_id(id).is_none()
-                && !id.starts_with(enzimos_server_vms::names::BACKUP_SNAPSHOT)
+                && !enzimos_server_vms::names::for_backup(id)
         })
         .count();
     let all = match ids.len() {
@@ -3083,9 +3083,7 @@ fn media_users(vms: &Vms, name: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use enzimos_server_protocol::{
-        VmDisk, VmDiskBus, VmOs,
-    };
+    use enzimos_server_protocol::{VmDisk, VmDiskBus, VmOs};
 
     use enzimos_server_vms::presets::preset;
 

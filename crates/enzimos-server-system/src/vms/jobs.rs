@@ -3,7 +3,7 @@
 //! background loops: autostart, scheduled backups, live figures and the
 //! housekeeping that follows VMs stopping.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Read;
 use std::path::Path;
 use std::sync::Mutex;
@@ -199,7 +199,7 @@ fn record(dir: &str, name: &str) -> Result<VmBackupFile, Refusal> {
 }
 
 /// Waits for a device node udev creates.
-fn wait_for(path: &str) -> Result<(), Refusal> {
+pub(crate) fn wait_for(path: &str) -> Result<(), Refusal> {
     let _ = try_run("udevadm", &["settle", "--timeout=30"]);
     for _ in 0..60 {
         if Path::new(path).exists() {
@@ -263,6 +263,55 @@ fn is_of(manifest: &Manifest, config: &VmConfig) -> bool {
     !config.uuid.is_empty() && manifest.config.uuid == config.uuid
 }
 
+/// How many backups read snapshots of each volume.
+static SHOWN: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+/// Shows a volume's snapshots as devices, until nobody needs them. A local and
+/// an off-site backup can read the same volume.
+pub(crate) struct Shown(String);
+
+impl Shown {
+    pub(crate) fn new(volume: String) -> Result<Self, Refusal> {
+        let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+        run(
+            "vm-backup-failed",
+            "zfs",
+            &["set", "snapdev=visible", &volume],
+        )?;
+        *shown.entry(volume.clone()).or_default() += 1;
+        Ok(Self(volume))
+    }
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+        let left = shown.remove(&self.0).unwrap_or_default().saturating_sub(1);
+        if left > 0 {
+            shown.insert(std::mem::take(&mut self.0), left);
+        } else {
+            let _ = try_run("zfs", &["inherit", "snapdev", &self.0]);
+        }
+    }
+}
+
+/// Takes the snapshot that a backup of this VM reads. The caller deletes it.
+pub(crate) fn backup_snapshot(
+    vms: &Vms,
+    vm: &str,
+    prefix: &str,
+) -> Result<(VmPaths, String), Refusal> {
+    // Locked through the snapshot: what is backed up is the snapshot's own
+    // configuration and disks, whatever changes afterwards.
+    let lock = vms.guards.vm(vm);
+    let _held = hold(&lock);
+    let (_, paths) = vms.find(vm)?;
+    let stamp = snapshot_id(super::now());
+    let snapshot = format!("{prefix}{}", stamp.trim_start_matches("vm-"));
+    super::ops::take_snapshot(vm, &paths, &snapshot, "Backup")?;
+    Ok((paths, snapshot))
+}
+
 fn backup_job(
     vms: &Vms,
     jobs: &Jobs,
@@ -272,20 +321,9 @@ fn backup_job(
     scheduled: bool,
 ) -> Result<String, Refusal> {
     super::ops::ensure_backups_root(vms, pool)?;
-    let stamp = snapshot_id(super::now())
-        .trim_start_matches("vm-")
-        .to_owned();
-    let snapshot = format!("{BACKUP_SNAPSHOT}{stamp}");
-    let paths = {
-        // Locked through the snapshot: what is backed up is the snapshot's
-        // own configuration and disks, whatever changes afterwards.
-        let lock = vms.guards.vm(vm);
-        let _held = hold(&lock);
-        let (_, paths) = vms.find(vm)?;
-        jobs.update(id, |j| j.detail = "snapshot".into());
-        super::ops::take_snapshot(vm, &paths, &snapshot, "Backup")?;
-        paths
-    };
+    jobs.update(id, |j| j.detail = "snapshot".into());
+    let (paths, snapshot) = backup_snapshot(vms, vm, BACKUP_SNAPSHOT)?;
+    let stamp = snapshot.trim_start_matches(BACKUP_SNAPSHOT).to_owned();
     let dir = layout::backup_dir(pool, vm, &stamp);
     let result = snapshot_config(&paths, &snapshot).and_then(|config| {
         write_backup(&dir, |stage| {
@@ -318,7 +356,7 @@ fn backup_job(
 }
 
 /// Removes the snapshots of backups that never finished.
-fn remove_snapshots(vms: &Vms) {
+pub(crate) fn remove_snapshots(vms: &Vms, prefix: &str) {
     for (config, paths) in vms.configs() {
         let left: Vec<String> = super::ops::snapshot_inventory(&paths)
             .unwrap_or_default()
@@ -327,7 +365,7 @@ fn remove_snapshots(vms: &Vms) {
                 PoolKind::Zfs => s.strip_prefix(&format!("{}@", paths.dataset())),
                 PoolKind::Btrfs | PoolKind::Array => Some(s.as_str()),
             })
-            .filter(|id| id.starts_with(BACKUP_SNAPSHOT))
+            .filter(|id| id.starts_with(prefix))
             .map(String::from)
             .collect();
         if left.is_empty() {
@@ -447,14 +485,11 @@ fn copy_out(
     let mut done = 0u64;
     for (disk, format, size) in &volumes {
         jobs.update(id, |j| j.detail = disk.clone());
+        let mut shown = None;
         let (source, source_format) = match paths.kind {
             PoolKind::Zfs => {
                 let volume = paths.volume_dataset(disk);
-                run(
-                    "vm-backup-failed",
-                    "zfs",
-                    &["set", "snapdev=visible", &volume],
-                )?;
+                shown = Some(Shown::new(volume.clone())?);
                 let device = format!("/dev/zvol/{volume}@{snapshot}");
                 wait_for(&device)?;
                 (device, "raw")
@@ -493,9 +528,7 @@ fn copy_out(
                 &out,
             ],
         );
-        if paths.kind == PoolKind::Zfs {
-            let _ = try_run("zfs", &["inherit", "snapdev", &paths.volume_dataset(disk)]);
-        }
+        drop(shown);
         converted?;
         files.push(record(dir, &format!("{disk}.qcow2"))?);
         done += size;
@@ -671,10 +704,11 @@ fn run_all_cmds(commands: &[Vec<String>]) -> Result<(), Refusal> {
 /// Runs queued jobs one at a time, for as long as the service runs.
 pub async fn run_jobs(vms: Vms) {
     loop {
-        // Jobs run one after another, so nothing writes a backup here.
+        // Jobs run one after another, so nothing writes a local backup
+        // here. Off-site backups have snapshots of their own.
         let v = vms.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            remove_snapshots(&v);
+            remove_snapshots(&v, BACKUP_SNAPSHOT);
             for (pool, _) in v.pools() {
                 if super::trust::named_state(&pool, super::trust::BACKUPS)
                     == super::trust::Root::Trusted
