@@ -907,6 +907,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "enzimos-server-sandboxes"
+version = "0.1.0"
+
+[[package]]
 name = "enzimos-server-system"
 version = "0.1.0"
 dependencies = [

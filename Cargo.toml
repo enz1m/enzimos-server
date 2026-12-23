@@ -12,6 +12,7 @@ members = [
     "crates/enzimos-server-agents",
     "crates/enzimos-server-installer",
     "crates/enzimos-server-vms",
+    "crates/enzimos-server-sandboxes",
     "tools/theme-export",
     "tools/app-catalog",
 ]
