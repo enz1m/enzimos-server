@@ -21,7 +21,7 @@
   import { GIB } from "./labels";
   import { source } from "./source";
   import "./vms.css";
-  import {DISK_IMAGE_RE, ISO_IMAGE_RE, validateVmName, parseWholeNumber } from "./vmHelpers";
+  import {DISK_IMAGE_RE, ISO_IMAGE_RE, isWindowsImage, validateVmName, parseWholeNumber } from "./vmHelpers";
 
   const VIRTIO_WIN_URL = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso";
   const VIRTIO_WIN_NAME = "virtio-win.iso";
@@ -110,6 +110,7 @@
     if (!netIface) netIface = defaultLan;
     if (!iso && installers.length) iso = installers[0];
     if (!diskImage && diskImages.length) diskImage = diskImages[0];
+    matchSystem();
   }
 
   function resetDefaults() {
@@ -121,40 +122,34 @@
     passthroughUsb = "";
     mode = initialMode;
     advanced = initialAdvanced;
+    osChosen = false;
+    applyOsDefaults("linux");
     syncMediaDefaults();
   }
 
+  const SIZES: Record<VmOs, [vcpus: string, memory: string, size: string]> = {
+    linux: ["2", "4", "32"],
+    windows11: ["4", "8", "64"],
+    generic: ["2", "4", "32"],
+  };
   function applyOsDefaults(nextOs: VmOs) {
     os = nextOs;
-    if (nextOs === "windows11") {
-      vcpus = "4";
-      memory = "8";
-      size = "64";
-      firmware = "uefiSecureBoot";
-      tpm = true;
-      balloon = false;
-      bus = "sata";
-      nicModel = "e1000e";
-      startDrivers();
-    } else if (nextOs === "linux") {
-      vcpus = "2";
-      memory = "4";
-      size = "32";
-      firmware = "uefi";
-      tpm = false;
-      balloon = true;
-      bus = "virtio";
-      nicModel = "virtio";
-    } else {
-      vcpus = "2";
-      memory = "4";
-      size = "32";
-      firmware = "uefi";
-      tpm = false;
-      balloon = true;
-      bus = "sata";
-      nicModel = "e1000e";
-    }
+    [vcpus, memory, size] = SIZES[os];
+    const windows = os === "windows11";
+    firmware = windows ? "uefiSecureBoot" : "uefi";
+    tpm = windows;
+    balloon = !windows;
+    bus = os === "linux" ? "virtio" : "sata";
+    nicModel = os === "linux" ? "virtio" : "e1000e";
+  }
+  // The system follows the chosen image until the person chooses one. Sizes they typed stay.
+  let osChosen = false;
+  function matchSystem() {
+    const next = mode !== "cloud" && isWindowsImage(mode === "iso" ? iso : diskImage) ? "windows11" : "linux";
+    if (osChosen || next === os) return;
+    const typed = [vcpus, memory, size].map((value, i) => (value === SIZES[os][i] ? null : value));
+    applyOsDefaults(next);
+    [vcpus, memory, size] = SIZES[os].map((value, i) => typed[i] ?? value);
   }
 
   async function startDrivers() {
@@ -279,6 +274,7 @@
     fromTemplate = next === "template" ? templates[0].name : "";
     if (next !== "template") mode = next as SourceMode;
     if (next === "cloud" && os === "windows11") applyOsDefaults("linux");
+    matchSystem();
   }
   const defaultLan = $derived(lanIfaces.find((i) => i.defaultRoute)?.name ?? lanIfaces[0]?.name ?? "");
   function chooseNetwork(next: string) {
@@ -316,7 +312,7 @@
         {#if !fromTemplate}
           <SelectField
             label={t("vm-create-step-os")}
-            bind:value={() => os, (next) => applyOsDefaults(next as VmOs)}
+            bind:value={() => os, (next) => { osChosen = true; applyOsDefaults(next as VmOs); if (next === "windows11") startDrivers(); }}
             options={(["linux", "windows11", "generic"] as const).filter((v) => mode !== "cloud" || v !== "windows11").map((v) => ({ value: v, label: t(`vm-os-${v}`) }))}
           />
         {/if}
@@ -324,9 +320,9 @@
       {#if !fromTemplate}
         <div class="media">
           {#if mode === "iso"}
-            <SelectField label={t("vm-create-iso")} bind:value={iso} disabled={!library?.dataset} options={optional(t("vm-create-no-iso"), installers.map((n) => ({ value: n, label: pendingIsos.includes(n) ? t("vm-iso-downloading-name", { name: n }) : n })))} />
+            <SelectField label={t("vm-create-iso")} bind:value={() => iso, (next) => { iso = next; matchSystem(); }} disabled={!library?.dataset} options={optional(t("vm-create-no-iso"), installers.map((n) => ({ value: n, label: pendingIsos.includes(n) ? t("vm-iso-downloading-name", { name: n }) : n })))} />
           {:else}
-            <SelectField label={t("vm-create-disk-image")} bind:value={diskImage} disabled={!library?.dataset || !diskImages.length} options={diskImages.length ? diskImages.map((n) => ({ value: n, label: n })) : [{ value: "", label: t("vm-create-no-disks") }]} />
+            <SelectField label={t("vm-create-disk-image")} bind:value={() => diskImage, (next) => { diskImage = next; matchSystem(); }} disabled={!library?.dataset || !diskImages.length} options={diskImages.length ? diskImages.map((n) => ({ value: n, label: n })) : [{ value: "", label: t("vm-create-no-disks") }]} />
           {/if}
           <Button variant="ghost" onclick={openLibrary}>{t("vms-library")}</Button>
         </div>

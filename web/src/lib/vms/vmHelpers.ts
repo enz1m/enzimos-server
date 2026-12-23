@@ -13,6 +13,8 @@ export const VM_NAME_RE = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 
 export const DISK_IMAGE_RE = /\.(raw|img|qcow2|vmdk|vhdx)$/i;
 export const ISO_IMAGE_RE = /\.iso$/i;
+/** Whether an installer or disk image is named like Microsoft names Windows. */
+export const isWindowsImage = (name: string) => /(^|[^a-z])win(dows)?[ _.-]*(1[01]|20\d\d|server)|[ _.-]server_eval_/i.test(name);
 
 export type VmBadgeKind = "gpu" | "usb" | "pci" | "autostart" | "secure" | "installing" | "iso";
 export type VmBadgeTone = "accent" | "purple" | "neutral" | "success" | "warning";

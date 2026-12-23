@@ -1,7 +1,7 @@
 import { canCreateVm } from "../src/lib/vms/vmHelpers.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { computeHostHeadroom, validateVmName } from "../src/lib/vms/vmHelpers.ts";
+import { computeHostHeadroom, isWindowsImage, validateVmName } from "../src/lib/vms/vmHelpers.ts";
 
 const GIB = 1024 ** 3;
 
@@ -133,6 +133,11 @@ test("validateVmName enforces naming rules and uniqueness", () => {
   assert.equal(validateVmName("Bad_Name", ["win11"]), "invalid");
   assert.equal(validateVmName("win11", ["win11"]), "taken");
   assert.equal(validateVmName("media-box", ["win11"]), null);
+});
+
+test("isWindowsImage knows Microsoft's names from other installers", () => {
+  for (const name of ["Win11_25H2_English_x64.iso", "en-us_windows_11_business.iso", "Windows Server 2025.vhdx", "26100.1.x_SERVER_EVAL_x64FRE_en-us.iso"]) assert.ok(isWindowsImage(name), name);
+  for (const name of ["", "ubuntu-24.04-live-server-amd64.iso", "debian-13-netinst.iso", "darwin-10.iso", "virtio-win.iso"]) assert.ok(!isWindowsImage(name), name);
 });
 
 test("canCreateVm requires both KVM and at least one usable pool", () => {
