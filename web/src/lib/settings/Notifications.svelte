@@ -7,7 +7,7 @@
   import type { NotificationLevel } from "../api/generated/NotificationLevel";
   import { describe } from "../errors";
   import { t } from "../i18n";
-  import { Badge, Button, Dialog, Question, Row, Section, Select, Switch, TextField, showToast } from "../ui";
+  import { Badge, Button, Dialog, Question, Row, Section, Select, SelectField, Switch, TextField, showToast } from "../ui";
   import { AGENT_FIELDS as FIELDS, AGENT_KINDS as KINDS, LAN_AGENT_KINDS as LAN_KINDS, buildAgentConfig } from "./notifications";
   const EVENTS = ["disks", "temperature", "smart", "burn-in", "pools", "checks", "power", "network", "apps", "automation", "replication", "vms", "updates", "backups", "devices", "system", "summary"];
   const DEFAULT_EVENTS = EVENTS.filter((e) => e !== "summary");
@@ -189,12 +189,21 @@
   </Row>
 </Section>
 
-<Dialog bind:open title={editing ? t("alerts-change", { name: editing.name }) : t("alerts-add")} wide>
+<Dialog
+  bind:open
+  icon="bell"
+  facts={[
+    { label: t("alerts-kind"), value: t(`alerts-kind-${kind}`) },
+    { label: t("alerts-min-level"), value: t(`alerts-level-${level}`) },
+  ]}
+  title={editing ? t("alerts-change", { name: editing.name }) : t("alerts-add")}
+>
   <div class="form">
     {#if !editing}
-      <div class="line"><span>{t("alerts-kind")}</span><Select label={t("alerts-kind")} value={kind} onchange={selectKind} options={KINDS.map((k) => ({ value: k, label: t(`alerts-kind-${k}`) }))} /></div>
+      <SelectField label={t("alerts-kind")} hint={t(`alerts-kind-${kind}-hint`)} bind:value={() => kind, selectKind} options={KINDS.map((k) => ({ value: k, label: t(`alerts-kind-${k}`) }))} />
+    {:else}
+      <p class="hint">{t(`alerts-kind-${kind}-hint`)}</p>
     {/if}
-    <p class="hint">{t(`alerts-kind-${kind}-hint`)}</p>
     <TextField label={t("alerts-name")} bind:value={name} placeholder={t(`alerts-kind-${kind}`)} />
     {#each fields as field (kind + field.key)}
       {#if field.options}
@@ -228,9 +237,9 @@
     {/if}
     {#if missing || events.length === 0}<p class="muted">{events.length === 0 ? t("alerts-needs-event") : t("alerts-needs-fields")}</p>{/if}
     {#if formError}<p class="error" role="alert">{formError}</p>{/if}
+    {#if editing}<div><Button variant="destructive" icon="trash-2" onclick={() => (confirmRemove = true)}>{t("alerts-remove")}</Button></div>{/if}
   </div>
   {#snippet actions()}
-    {#if editing}<Button variant="destructive" icon="trash-2" onclick={() => (confirmRemove = true)}>{t("alerts-remove")}</Button><span class="spacer"></span>{/if}
     <Button onclick={() => (open = false)}>{t("cancel")}</Button>
     <Button disabled={busy || missing || events.length === 0} onclick={() => save(true)}>{t("alerts-save-test")}</Button>
     <Button variant="primary" disabled={busy || missing || events.length === 0} onclick={() => save(false)}>{t("alerts-save")}</Button>
@@ -257,5 +266,4 @@
   .events label { display: flex; align-items: center; gap: var(--enz-space-3); cursor: pointer; }
   .error { margin: 0; color: var(--enz-error); }
   .muted { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); }
-  .spacer { flex: 1; }
 </style>

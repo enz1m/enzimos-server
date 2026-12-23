@@ -534,6 +534,14 @@
       {:catch}
         <LoadError />
       {/await}
+    {:else if page === "automation"}
+      {#await pages.automation()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Automation }}
+        <Automation />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "system-devices"}
       {#await pages["system-devices"]()}
         <p role="status">{t("loading")}</p>

@@ -5,7 +5,7 @@
   import { validateCron } from "../lib/automation/cron";
   import { describe } from "../lib/errors";
   import { browserTimeZones, zoneLabel } from "../lib/timezones";
-  import { Badge, Button, Dialog, PageHeader, Question, Row, Section } from "../lib/ui";
+  import { Badge, Button, Dialog, PageHeader, Question, Row, Section, TextField } from "../lib/ui";
   import Terminal from "./Terminal.svelte";
   import { pollVisible } from "../lib/poll";
 
@@ -140,23 +140,28 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
 <Dialog
   bind:open={() => !!pending, (v) => { if (!v && !busy) pending = code = ""; }}
   dismissible={!busy}
+  icon={pending === "terminal-open" ? "monitor" : pending === "delete" ? "trash-2" : pending === "arm" ? "calendar-clock" : "play"}
+  facts={pending !== "terminal-open" && saved
+    ? [
+        { label: t("ui-automation-name"), value: saved.draft.name },
+        { label: t("ui-automation-mode"), value: saved.draft.mode === "root" ? t("ui-automation-full-access-root") : t("ui-automation-sandbox") },
+      ]
+    : []}
   title={pending === "terminal-open" ? t("ui-automation-open-terminal") : pending === "delete" ? t("ui-automation-delete-script") : pending === "arm" ? t("ui-automation-arm-schedule") : t("ui-automation-run-once")}
 >
-  <div class="stack">
+  <div class="ask">
     {#if pending !== "terminal-open" && saved}
-      <strong>{saved.draft.name} · {saved.draft.mode === "root" ? t("ui-automation-full-access-root") : t("ui-automation-sandbox")}</strong>
       <pre>{saved.draft.source}</pre>
       {#if pending === "arm"}<p>{t("ui-automation-approval-by")} {library.actor} · {saved.draft.cron} · {saved.draft.zone}{t("ui-automation-this-schedule-survives-sign-out-and")}</p>{/if}
     {/if}
     {#if needsCode}
       <strong>{t("ui-automation-full-access-root-can-erase-disks")}</strong>
-      <label>{t("ui-automation-fresh-root-authenticator-code")}<input type="password" maxlength="6" inputmode="numeric" autocomplete="off" bind:value={code} /></label>
-      <small>{t("ui-automation-each-code-works-once-wait-for")}</small>
+      <TextField label={t("ui-automation-fresh-root-authenticator-code")} hint={t("ui-automation-each-code-works-once-wait-for")} type="password" inputmode="numeric" autocomplete="off" bind:value={code} />
     {/if}
   </div>
   {#snippet actions()}
     <Button disabled={busy} onclick={() => {pending = code = "";}}>{t("ui-certificate-cancel")}</Button>
-    <Button variant={needsCode || pending === "delete" ? "destructive" : "primary"} disabled={busy || (needsCode && code.length !== 6)} onclick={() => act(pending)}>{t("ui-automation-confirm")}</Button>
+    <Button variant={needsCode || pending === "delete" ? "destructive" : "primary"} disabled={busy || (needsCode && code.length !== 6)} onclick={() => act(pending)}>{pending === "terminal-open" ? t("ui-automation-open-terminal") : pending === "delete" ? t("ui-automation-delete") : pending === "arm" ? t("ui-automation-arm-schedule-2") : t("ui-automation-run-once-2")}</Button>
   {/snippet}
 </Dialog>
 <Question
@@ -234,6 +239,9 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
 {/if}
 <style>
   .stack,label {display:flex;flex-direction:column;gap:var(--enz-space-4)}
+  .ask {display:flex;flex-direction:column;gap:var(--enz-space-5)}
+  .ask pre {margin:0;padding:var(--enz-space-4) var(--enz-space-5);border-radius:var(--enz-shape-row);background:var(--enz-surface-alt);color:var(--enz-text)}
+  .ask p {margin:0}
   .stack {padding:var(--enz-space-7);border:0;min-width:0;margin:0}
   .buttons {display:flex;gap:var(--enz-space-4);align-items:center;flex-wrap:wrap}
   label {gap:var(--enz-space-2);flex:1;min-width:150px}

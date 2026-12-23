@@ -46,7 +46,23 @@ const answers: [RegExp, unknown][] = [
   [/\/api\/v1\/storage\/smart-settings$/, { short: "weekly", long: "monthly", hddWarning: 45, hddCritical: 55, ssdWarning: 60, ssdCritical: 70 }],
   [/\/api\/v1\/storage\/burn-ins$/, burnIns],
   [/\/api\/v1\/alerts\/settings$/, { summaryHour: 7 }],
+  [/\/api\/v1\/keys$/, []],
+  [/\/api\/v1\/settings\/oidc$/, {
+    issuer: "https://id.example.com", origin: "https://tower.local", clientId: "tower", secret: "", scopes: "openid profile email",
+    claim: "groups", adminValue: "server-admins", memberValue: "server-users", autoCreate: false, links: [{ subject: "00f26721", account: "anna" }],
+  }],
 ];
+
+const automation: Record<string, unknown> = {
+  list: {
+    actor: "anna", enabled: true, zone: "Europe/Dublin",
+    scripts: [{
+      id: "1", generation: "1", digest: "", armed: false, next: null,
+      draft: { name: "Disk check", mode: "root", source: "#!/bin/bash\ndf -h /srv/pools | tail -n +2", cron: "0 2 * * *", zone: "Europe/Dublin" },
+    }],
+  },
+  history: [],
+};
 
 /** Answers the demo's API calls for these pages; everything else fails as usual. */
 export function answerDemoCalls() {
@@ -57,6 +73,10 @@ export function answerDemoCalls() {
     if (path.startsWith("/api/v1/storage/smart-pools") || path.startsWith("/api/v1/operations")) return smartDemo(path,init);
     if (path === "/api/v1/storage/mounts") {
       return new Response(JSON.stringify({ mounts: [], disks: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (path === "/api/v1/automation") {
+      const { action } = JSON.parse(String(init?.body));
+      return new Response(JSON.stringify(automation[action] ?? { id: "1", challenge: "demo" }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     const hit = answers.find(([pattern]) => pattern.test(path));
     if (hit && (!init?.method || init.method === "GET")) {

@@ -104,7 +104,15 @@
     <Row icon="lock" title="Sign in locally to manage credentials" />
   {/if}
 </Section>
-<Dialog bind:open icon={mode === "configure" ? undefined : mode === "disable" ? "shield" : "key-round"} title={titles[mode]} wide={mode === "configure"} dismissible={!busy && mode !== "show"}>
+<Dialog
+  bind:open
+  icon={mode === "configure" || mode === "disable" ? "shield" : "key-round"}
+  facts={mode === "configure"
+    ? [{ label: "Provider", value: form.issuer.replace(/^https?:\/\//, "") || "–" }, { label: "New accounts", value: form.autoCreate ? "Created automatically" : "Linked by you" }]
+    : []}
+  title={titles[mode]}
+  dismissible={!busy && mode !== "show"}
+>
   <div class="form">
     {#if mode === "create"}
       <TextField label="Key name" bind:value={label} placeholder="Backup monitor" />
@@ -121,7 +129,7 @@
     {:else if mode === "disable"}
       <p>Single sign-on sessions will end. Users with a local password can still sign in.</p>
     {:else}
-      <p>Use a confidential client with authorization code, PKCE and RS256. Register this exact callback URL.</p>
+      <p>In your provider, create a confidential client (authorization code, PKCE, RS256) with this callback address.</p>
       <code>{form.origin}/api/v1/auth/oidc/callback</code>
       <div class="pair">
         <TextField label="Issuer URL" placeholder="https://id.example.com" bind:value={form.issuer} />
@@ -133,7 +141,7 @@
         <TextField label="Member value" placeholder="server-users" bind:value={form.memberValue} />
         <TextField label="Admin value (optional)" placeholder="server-admins" bind:value={form.adminValue} />
       </div>
-      <p>Match a trusted claim exactly. Request the groups scope if required. Leave a role blank to deny it. Admin wins if both match.</p>
+      <p>The claim must match a value exactly. Add the groups scope if your provider needs it. An empty role lets nobody in with it. If both match, the person becomes an admin.</p>
       <label>Account links · one provider subject and local username per line
         <textarea bind:value={linked} rows="2" placeholder="00f26721 anna"></textarea>
       </label>

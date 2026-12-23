@@ -1,7 +1,7 @@
 <script lang="ts">
   // Links another server to this one: pick it or type its address, sign in
   // as one of its administrators, then type the code it shows.
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { api, ApiFailure } from "../api/client";
   import type { NearbyServer } from "../api/generated/NearbyServer";
   import type { Peer } from "../api/generated/Peer";
@@ -75,6 +75,7 @@
   const canStart = $derived(fingerprintValid && address.trim() !== "" && name.trim() !== "" && password !== "" && (!needsTotp || totp.trim() !== ""));
   const canFinish = $derived(/^\d{6}$/.test(code.replace(/[\s-]/g, "")));
 
+  let codeForm = $state<HTMLElement>();
   async function signIn() {
     if (!canStart) return;
     busy = true;
@@ -82,6 +83,8 @@
     try {
       started = await start({ caFingerprint: normalizedFingerprint, address: address.trim(), name: name.trim(), password, ...(needsTotp ? { totpCode: totp.trim() } : {}) });
       step = "code";
+      await tick();
+      codeForm?.querySelector("input")?.focus();
     } catch (e) {
       if (e instanceof ApiFailure && e.code === "totp-required") {
         needsTotp = true;
@@ -116,7 +119,15 @@
   }
 </script>
 
-<Dialog bind:open title={step === "code" && started ? t("servers-link-code-title", { server: started.server }) : t("servers-link-title")} dismissible={!busy}>
+<Dialog
+  bind:open
+  icon="server"
+  steps={[t("login-submit"), t("servers-link-code")]}
+  step={step === "code" ? 1 : 0}
+  facts={[{ label: t("servers-link-address"), value: started?.server ?? (address.trim() || "–") }]}
+  title={step === "code" && started ? t("servers-link-code-title", { server: started.server }) : t("servers-link-title")}
+  dismissible={!busy}
+>
   {#if step === "sign-in"}
     <div class="form">
       <p class="body">{t("servers-link-body", { server })}</p>
@@ -148,7 +159,7 @@
       {#if error}<p class="error" role="alert">{error}</p>{/if}
     </div>
   {:else}
-    <div class="form">
+    <div class="form" bind:this={codeForm}>
       <p class="body">{t("servers-link-code-body", { server: started?.server ?? "" })}</p>
       <TextField label={t("servers-link-code")} bind:value={code} autocomplete="one-time-code" placeholder="123 456" />
       {#if error}<p class="error" role="alert">{error}</p>{/if}

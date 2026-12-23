@@ -192,6 +192,7 @@
 {/if}
 
 <ChangeDialog
+  icon="archive"
   bind:open={settingUp}
   title={t("devices-backups-set-up-title")}
   confirm={t("devices-backups-set-up-confirm")}

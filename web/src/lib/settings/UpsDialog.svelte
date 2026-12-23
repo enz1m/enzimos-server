@@ -66,6 +66,16 @@
   const missing = $derived(mode === "network" && (!host.trim() || !user.trim() || (!password && !overview.settings.passwordSet)));
   const noRule = $derived(mode !== "off" && charge === "0" && runtime === "0" && after === "0");
 
+  const rules = $derived([
+    charge !== "0" ? `${charge}%` : "",
+    runtime !== "0" ? t("power-ups-fact-left", { n: Number(runtime) }) : "",
+    after !== "0" ? t("power-ups-fact-after", { n: Number(after) }) : "",
+  ].filter(Boolean));
+  const facts = $derived([
+    { label: t("power-ups"), value: t(`power-ups-mode-${mode}`) },
+    ...(mode === "off" ? [] : [{ label: t("power-ups-rules"), value: rules.join(", ") || t("power-ups-rule-off") }]),
+  ]);
+
   let reveal = $state(false);
   async function copy() {
     await navigator.clipboard?.writeText(overview.settings.sharePassword ?? "").catch(() => {});
@@ -104,7 +114,7 @@
   }
 </script>
 
-<Dialog bind:open title={t("power-ups-title")} wide>
+<Dialog bind:open icon="battery-charging" {facts} title={t("power-ups-title")}>
   <div class="form">
     <Segmented
       label={t("power-ups-connection")}

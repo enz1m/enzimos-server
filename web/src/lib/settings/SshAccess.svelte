@@ -85,7 +85,7 @@
   {/if}
   {#if error && !open}<p role="alert">{error}</p>{/if}
 </Section>
-<Dialog bind:open title={t(removal ? "ssh-remove" : "ssh-add")} dismissible={!busy} wide>
+<Dialog bind:open icon="key-round" title={t(removal ? "ssh-remove" : "ssh-add")} dismissible={!busy}>
   {#if removal}
     <p>{t("ssh-revoke", {user})}</p><code>{removal.fingerprint}</code>
   {:else}
