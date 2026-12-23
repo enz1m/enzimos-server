@@ -4825,3 +4825,66 @@ connect-agent-done-hint = Вернитесь к агенту, чтобы про�
 connect-agent-refused = Этот агент не может подключиться
 error-agents-off = ИИ-агенты выключены на этом сервере. Включите их в настройках, в разделе «ИИ-агенты», и повторите попытку.
 error-agent-request-invalid = Эта ссылка неполная или больше не действует. Начните заново из агента.
+
+# Setting up backups
+backup-setup-where = Куда
+backup-setup-what = Что
+backup-setup-key = Ключ
+backup-setup-when = Когда
+backup-setup-amount = Объём копии
+backup-setup-nightly = Каждую ночь в { $time }
+backup-setup-all = Всё
+backup-setup-part = Всё, кроме исключённого
+backup-setup-where-title = Где хранить резервные копии?
+backup-setup-what-title = Что сохраняется
+backup-setup-key-title = Храните этот ключ в надёжном месте
+backup-setup-occupied-title = Здесь уже есть резервная копия
+backup-setup-suggested = Рекомендуется
+backup-setup-disk = USB-диск «{ $name }»
+backup-setup-disk-free = Свободно { $free }. Файлы на диске останутся.
+backup-setup-pool = Другой пул этого сервера: { $name }
+backup-setup-pool-free = Свободно { $free }. Пропадёт вместе с сервером при краже или пожаре.
+backup-setup-pool-same = Свободно { $free }. Часть файлов лежит здесь же, при поломке пропадёт всё.
+backup-setup-small = Слишком мало места: свободно { $free }.
+backup-setup-no-disk = USB-диск не подключён
+backup-setup-no-disk-help = Вставьте диск и подключите его в разделе «Диски», разрешив запись.
+backup-setup-internet = В интернете
+backup-setup-internet-help = Google Drive, OneDrive, Dropbox, Backblaze и другие.
+backup-setup-s3 = Backblaze, Cloudflare, Amazon и другие хранилища S3
+backup-setup-address = Адрес
+backup-setup-folders = { $count ->
+    [one] { $count } папка
+    [few] { $count } папки
+   *[other] { $count } папок
+}
+backup-setup-apps = { $count ->
+    [one] { $count } приложение
+    [few] { $count } приложения
+   *[other] { $count } приложений
+}
+backup-setup-vms = { $count ->
+    [one] { $count } виртуальная машина
+    [few] { $count } виртуальные машины
+   *[other] { $count } виртуальных машин
+}
+backup-setup-apps-help = Каждое останавливается на несколько секунд, чтобы ничего не сохранилось наполовину.
+backup-setup-choose = Выбрать: { $group }
+backup-setup-settings = Все настройки
+backup-setup-settings-help = Пользователи, общие папки, сеть
+backup-setup-kept = Новые папки, приложения и виртуальные машины добавляются сами. Хранятся последние 7 ночей, 4 недели и 12 месяцев.
+backup-setup-key-help = Копии закрыты этим ключом. Он понадобится, если сервер сломается. Без него копии не откроет никто.
+backup-setup-password-help = Ключ может увидеть только администратор.
+backup-setup-key-keep = Храните его в телефоне, в менеджере паролей или на бумаге. Не только на этом сервере.
+backup-setup-key-others = Этот ключ не открывает { $names }. Сохраните также ключ или пароль от этого места.
+backup-setup-show = Показать
+backup-setup-hide = Скрыть
+backup-setup-save = Сохранить в файл
+backup-setup-copy = Копировать
+backup-setup-copied = Ключ скопирован.
+backup-setup-file = Ключ к резервным копиям этого сервера enzimOS
+backup-setup-occupied = Введите ключ, с которым она создана. Новые копии добавятся к ней, старые останутся.
+backup-setup-next = Далее
+backup-setup-open = Открыть копию
+backup-setup-start = Ключ сохранён, начать
+backup-setup-started = Первое резервное копирование началось.
+backup-setup-opened = Копия открыта. Следующая будет сделана ночью.

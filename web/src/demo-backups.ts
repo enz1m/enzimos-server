@@ -176,9 +176,12 @@ export function makeBackupsDemo(variant: "default" | "day" | "restore" | "fix" =
     },
     cloudSnapshots,
     cloudSources: [
-      { id: "share:photos", path: "/srv/pools/tank/photos", writable: true },
-      { id: "share:media", path: "/srv/pools/tank/media", writable: true },
-      { id: "app:immich", path: "/srv/pools/tank/apps/immich", writable: false },
+      { id: "share:photos", path: "/srv/pools/tank/photos", writable: true, bytes: 384_000_000_000 },
+      { id: "share:media", path: "/srv/pools/tank/media", writable: true, bytes: 1_900_000_000_000 },
+      { id: "folder:tank/old-laptop", path: "/srv/pools/tank/old-laptop", writable: true, bytes: 120_000_000_000 },
+      { id: "app:immich", path: "/srv/pools/tank/apps/immich", writable: true, name: "Immich", bytes: 46_000_000_000 },
+      { id: "custom:recipes", path: "/srv/pools/tank/apps/recipes", writable: true, name: "Recipes", bytes: 300_000_000 },
+      { id: "vm:windows-11", path: "/srv/pools/tank/vms/windows-11", writable: false, bytes: 80_000_000_000 },
     ],
     replication: {
       jobs: [

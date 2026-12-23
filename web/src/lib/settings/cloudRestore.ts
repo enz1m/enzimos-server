@@ -1,4 +1,4 @@
-export type Source = { id: string; path: string; writable: boolean; name?: string | null };
+export type Source = { id: string; path: string; writable: boolean; name?: string | null; bytes?: number | null };
 
 type Labels = { original: string; choose: string; shared: (name: string) => string };
 

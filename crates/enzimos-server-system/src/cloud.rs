@@ -311,12 +311,20 @@ impl Job {
 pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
     let mut req: Request = serde_json::from_str(raw).map_err(|_| INVALID)?;
     if req.action == "sources" {
+        let sizes = sizes();
+        let size = |s: &Source| {
+            let dataset = s.path.strip_prefix(storage::POOL_ROOT).ok()?;
+            sizes.get(dataset.to_str()?).copied()
+        };
         return Ok(Value::Array(
             inventory(&apps, &vms, &req)?
                 .iter()
-                .map(|s| json!({"id":s.id,"path":s.path,"writable":s.writable,"name":s.name}))
+                .map(|s| json!({"id":s.id,"path":s.path,"writable":s.writable,"name":s.name,"bytes":size(s)}))
                 .collect(),
         ));
+    }
+    if req.action == "places" {
+        return places(&apps);
     }
     let mut active = ACTIVE.lock().unwrap();
     if matches!(req.action.as_str(), "status" | "cancel") {
@@ -436,6 +444,41 @@ fn valid_local_repo(s: &str) -> bool {
         && !s.split('/').any(|seg| seg == "." || seg == "..")
         && s.strip_prefix("/srv/pools/")
             .is_none_or(|rel| !crate::apps::boundary::reserved(rel))
+}
+
+/// What ZFS datasets hold, without their snapshots.
+fn sizes() -> HashMap<String, u64> {
+    let list = storage::try_run("zfs", &["list", "-H", "-p", "-o", "name,refer"]);
+    let row = |line: &str| {
+        let (name, used) = line.split_once('\t')?;
+        Some((name.to_owned(), used.trim().parse().ok()?))
+    };
+    list.iter()
+        .flat_map(|l| l.lines())
+        .filter_map(row)
+        .collect()
+}
+
+/// The disks and pools here that can hold a backup now.
+fn places(apps: &Apps) -> Result<Value> {
+    let place = |root: String, disk: bool| {
+        let held = hold_destination(apps, &format!("{root}/new")).ok()?;
+        let stat = rustix::fs::fstatvfs(&held.0).ok()?;
+        let name = root.rsplit('/').next()?;
+        Some(json!({"path":root,"name":name,"disk":disk,
+            "total":stat.f_blocks.saturating_mul(stat.f_frsize),
+            "free":stat.f_bavail.saturating_mul(stat.f_frsize)}))
+    };
+    let disks = storage::mounts::destinations(&apps.storage).into_iter();
+    let disks = disks.filter_map(|name| {
+        let (path, _) = storage::mounts::mounted(&apps.storage, name.rsplit('/').next()?)?;
+        place(path, true)
+    });
+    let pools = apps.storage.workloads_checked().map_err(|_| NO_POOL)?.pools;
+    let pools = pools
+        .iter()
+        .filter_map(|p| place(format!("{}/{}", storage::POOL_ROOT, p.name), false));
+    Ok(Value::Array(disks.chain(pools).collect()))
 }
 
 /// Opens the disk or dataset a local repository is on, so that it can't be

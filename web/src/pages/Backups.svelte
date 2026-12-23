@@ -4,7 +4,7 @@
   import { api, files, type FileEntry, type FileSnapshot, type SnapshotWithSize } from "../lib/api/client";
   import type { Peer } from "../lib/api/generated/Peer";
   import type { StorageOverview } from "../lib/api/generated/StorageOverview";
-  import type { CloudPreset, ManageKind } from "../lib/backups/ManageDialogs.svelte";
+  import type { ManageKind } from "../lib/backups/ManageDialogs.svelte";
   import {
     appDisplayName,
     buildTimeline,
@@ -105,8 +105,7 @@
   let restoreTarget = $state<RestoreTarget | null>(null);
   let manageOpen = $state<ManageKind>(null);
   let manageApp = $state("");
-  let cloudPreset = $state<CloudPreset | null>(null);
-  let cloudMode = $state<"manage" | "add">("manage");
+  let setupOpen = $state(false), setupLoaded = $state(false), setupOnline = $state(false);
   let cloudManaged = $state("");
   // Keep dialogs mounted after first use so native close and focus restoration run.
   let restoreLoaded = $state(false);
@@ -446,16 +445,13 @@
     restoreOpen = true;
   }
 
-  function openAddCloud(preset: CloudPreset | null) {
-    cloudMode = "add";
-    cloudPreset = preset;
-    manageOpen = "cloud";
+  function openSetup(online = false) {
+    setupOnline = online;
+    setupLoaded = setupOpen = true;
   }
 
-  function openManageCloud(dest?: CloudStatus) {
-    cloudMode = dest ? "manage" : "add";
+  function openManageCloud(dest: CloudStatus) {
     cloudManaged = destId(dest);
-    cloudPreset = null;
     manageOpen = "cloud";
   }
 
@@ -484,7 +480,7 @@
     const started: string[] = [];
     const failed: string[] = [];
     try {
-      const clouds = cloudDestinations(cloudStatus).filter((d) => d.plan?.policy.sources.length);
+      const clouds = cloudDestinations(cloudStatus).filter((d) => d.plan?.policy.all || d.plan?.policy.sources.length);
       if (clouds.length) {
         await api
           .cloudBackup<CloudStatus>("backup-all")
@@ -699,7 +695,7 @@
     </div>
     <div class="head-actions">
       <Button icon="refresh-cw" disabled={runningAll || loading} onclick={runAllNow}>Run all now</Button>
-      <Button variant="primary" icon="plus" onclick={() => openAddCloud(null)}>
+      <Button variant="primary" icon="plus" onclick={() => openSetup()}>
         Add destination
       </Button>
     </div>
@@ -736,7 +732,7 @@
       {#if backupGap === "automatic" && datasets.length}
         <Button onclick={() => (manageOpen = "snapshots")}>Set a schedule</Button>
       {:else}
-        <Button onclick={() => openAddCloud(null)}>Add destination</Button>
+        <Button onclick={() => openSetup()}>Add destination</Button>
       {/if}
     </div>
   {/if}
@@ -906,7 +902,7 @@
           </button>
         {/if}
       {:else}
-        <button type="button" class="dest-card clickable" onclick={() => openManageCloud()}>
+        <button type="button" class="dest-card clickable" onclick={() => openSetup()}>
           <div class="dest-top">
             <span class="dest-badge-icon cloud"><Icon name="archive" size={18} /></span>
             <div class="dest-meta">
@@ -995,11 +991,8 @@
       <div class="add-strip">
         <div class="add-title">Add destination</div>
         <div class="add-chips">
-          <button type="button" class="chip" onclick={() => openAddCloud("local")}>{t("backups-kind-local")}</button>
-          <button type="button" class="chip" onclick={() => openAddCloud("r2")}>Cloudflare R2</button>
-          <button type="button" class="chip" onclick={() => openAddCloud("s3")}>Amazon S3</button>
-          <button type="button" class="chip" onclick={() => openAddCloud("b2")}>Backblaze B2</button>
-          <button type="button" class="chip" onclick={() => openAddCloud("sftp")}>SFTP</button>
+          <button type="button" class="chip" onclick={() => openSetup()}>{t("backups-kind-local")}</button>
+          <button type="button" class="chip" onclick={() => openSetup(true)}>{t("backup-setup-internet")}</button>
           <button type="button" class="chip" onclick={() => (manageOpen = "replication")}>Second Server</button>
         </div>
       </div>
@@ -1038,6 +1031,24 @@
   {/await}
 {/if}
 
+{#if setupLoaded}
+  {#await import("../lib/backups/SetupDialog.svelte") then { default: SetupDialog }}
+    <SetupDialog
+      bind:open={setupOpen}
+      internet={setupOnline}
+      adding={!!cloudStatus?.plan}
+      sources={cloudSources}
+      failed={cloudSourcesFailed}
+      onchanged={() => {
+        onchanged();
+        void loadAll();
+      }}
+    />
+  {:catch}
+    <LoadError />
+  {/await}
+{/if}
+
 {#if manageLoaded}
   {#await import("../lib/backups/ManageDialogs.svelte")}
     <p role="status">{t("loading")}</p>
@@ -1049,12 +1060,10 @@
         restoreTarget = { kind: "snapshots", share, snapshotName };
         restoreOpen = true;
       }}
-      {cloudPreset}
-      {cloudMode}
       {storage}
       {datasetSnapshots}
       {smartFolders}
-      cloudStatus={cloudMode === "manage" ? managedCloud : cloudStatus}
+      cloudStatus={managedCloud}
       {cloudSources}
       {cloudSourcesFailed}
       {appInventory}

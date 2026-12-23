@@ -20,6 +20,9 @@ function formatBytes(n: number): string {
 export type RunResult = "success" | "partial" | "failed" | "cancelled";
 
 export type CloudPolicy = {
+  /** Everything but `except`, what is new included. `sources` and `keep` don't count then. */
+  all?: boolean;
+  except?: string[];
   sources: string[];
   limit: number;
   keep: number;
@@ -48,6 +51,8 @@ export type CloudJob = {
   error?: string;
   /** A restore found its name taken. The backups are fine. */
   refused?: boolean;
+  /** The place already holds a backup, which opens with its own key. */
+  occupied?: boolean;
   data?: CloudSnapshot[] | CloudEntry[] | { restored: string };
 };
 
@@ -368,6 +373,24 @@ export function cloudTitle(dest: CloudStatus): string {
   return dest.label || cloudProviderLabel(dest.plan);
 }
 
+/** What somebody calls a source. */
+export function sourceName(source: Source): string {
+  return source.name ?? (source.id.startsWith("smart:") ? source.path : source.id).split(/[:/]/).pop()!;
+}
+
+/** The ticks for a plan, and the plan for changed ticks. A plan for everything stays one. */
+export function pickedSources(policy: CloudPolicy, sources: Source[]): string[] {
+  const all = ["config", ...sources.map((s) => s.id)];
+  return policy.all ? all.filter((id) => !policy.except?.includes(id)) : [...policy.sources];
+}
+export function withPicked(policy: CloudPolicy, picked: string[], sources: Source[]): CloudPolicy {
+  if (!policy.all) return { ...policy, sources: picked };
+  const all = ["config", ...sources.map((s) => s.id)];
+  // What can't be seen now stays left out.
+  const hidden = (policy.except ?? []).filter((id) => !all.includes(id));
+  return { ...policy, sources: [], except: [...hidden, ...all.filter((id) => !picked.includes(id))] };
+}
+
 /** Settings and the people's folders. Macs already keep their files elsewhere, and apps and VMs have backups of their own. */
 export function defaultSources(sources: Source[], shares: { name: string; timeMachine: unknown }[] = []): string[] {
   const macs = new Set(shares.filter((s) => s.timeMachine).map((s) => `share:${s.name}`));
@@ -584,7 +607,7 @@ export function computeHealth(input: BackupsInput): HealthSummary {
     // and the settings alone bring no file back.
     secondCopy:
       clouds.some(
-        ({ dest }) => !dest.plan?.endpoint.startsWith("/srv/pools/") && dest.plan?.policy.sources.some((id) => id !== "config"),
+        ({ dest }) => !dest.plan?.endpoint.startsWith("/srv/pools/") && (dest.plan?.policy.all || dest.plan?.policy.sources.some((id) => id !== "config")),
       ) || !!input.replication?.jobs.length,
     failedAppItems,
     newAppItems,
@@ -934,7 +957,7 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
     const cloudLabel = cloudTitle(dest);
     const cloudDestination = dest.id ?? "default";
     const encrypted = dest.plan?.kind === "local" ? "Encrypted" : "Encrypted off-site";
-    const sourceLabels = (dest.plan?.policy.sources ?? []).map((id) => {
+    const sourceLabels = dest.plan?.policy.all ? ["Everything"] : (dest.plan?.policy.sources ?? []).map((id) => {
       if (id === "config") return "Settings";
       if (id.startsWith("share:")) return id.slice(6);
       if (id.startsWith("app:")) return appDisplayName(id, input.appNames);

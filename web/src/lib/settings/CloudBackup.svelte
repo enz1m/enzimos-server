@@ -4,13 +4,12 @@
   import { api } from "../api/client";
   import type { Share } from "../api/generated/Share";
   import SourceList from "../backups/SourceList.svelte";
-  import { defaultSources, missedNames, unsharedFolders, type CloudHistoryEntry } from "../backups/model";
+  import { defaultSources, missedNames, pickedSources, unsharedFolders, withPicked, type CloudHistoryEntry, type CloudPolicy as Policy } from "../backups/model";
   import { Button, Row, Section, Select, TextField } from "../ui";
 
   import { restoreChoices, type Source } from "./cloudRestore";
   import { pollVisible } from "../poll";
   import { status as parseSmartPools } from "../storage/smart";
-  type Policy = { sources: string[]; limit: number; keep: number; hour: number | null };
   type Snapshot = { id: string; time: string; host: string };
   type Entry = { path: string; type: "file" | "dir"; size: number };
   type Job = { id: string; action: string; done: boolean; bytes: number; total: number;
@@ -82,7 +81,8 @@
   const destTitle = (d: DestinationView) => d.label || d.plan?.endpoint || t("ui-cloud-repository");
 
   function policy(): Policy {
-    return {sources:selected, keep:Number(keep), limit:Number(limit), hour:hour==="off" ? null : Number(hour)};
+    const plan = adding ? undefined : status.plan?.policy;
+    return {...(plan ? withPicked(plan, selected, sources) : {sources:selected}), keep:Number(keep), limit:Number(limit), hour:hour==="off" ? null : Number(hour)};
   }
   function clearForm() {
     secret = access = hostKey = endpoint = region = destLabel = "";
@@ -115,7 +115,7 @@
     }
     if (reset && status.plan) {
       const p=status.plan.policy;
-      selected = [...p.sources]; keep = String(p.keep); limit = String(p.limit); hour = String(p.hour ?? "off");
+      selected = pickedSources(p, sources); keep = String(p.keep); limit = String(p.limit); hour = String(p.hour ?? "off");
     }
   }
   async function send(action: string, args: object = {}, reset = false) {
@@ -198,7 +198,7 @@
       try {
         [sources, { shares }] = await Promise.all([api.cloudBackup<Source[]>("sources"), api.storage()]);
         sourcesFailed = false;
-        if (!status.plan) selected = defaultSources(sources, shares);
+        selected = status.plan ? pickedSources(status.plan.policy, sources) : defaultSources(sources, shares);
       } catch { sourcesFailed = true; }
     }
   }
@@ -339,7 +339,7 @@
         </div>
       {:else}
         <div class="actions">
-          <Button variant="primary" disabled={locked || !status.plan.policy.sources.length} onclick={()=>send("backup")}>{t("ui-cloud-backup-now")}</Button>
+          <Button variant="primary" disabled={locked || !selected.length} onclick={()=>send("backup")}>{t("ui-cloud-backup-now")}</Button>
           <Button disabled={locked} onclick={()=>send("check")}>{t("ui-cloud-verify-all")}</Button>
           <Button disabled={locked} onclick={()=>{snapshot=file=""; snapshots=[]; void send("snapshots");}}>{t("ui-cloud-browse-snapshots")}</Button>
         </div>

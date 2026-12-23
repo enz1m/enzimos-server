@@ -583,6 +583,9 @@ impl Service {
         let key = t.notice(job["action"].as_str().ok_or_else(invalid)?);
         let name = t.name();
         let pending = t.pending.take();
+        let opened = pending
+            .clone()
+            .filter(|_| job["error"].is_null() && job["action"] == "connect");
         let success_notify = if job["error"].is_null() {
             if let Some(plan) = pending {
                 t.schedule(&plan.policy, now);
@@ -620,6 +623,13 @@ impl Service {
             plan.secret = tok;
         }
         t.job = job;
+        // Backups of an earlier installation were opened with its key: that
+        // stays the key here, and the next place needs no other one.
+        if root.key.is_empty()
+            && let Some(plan) = opened.filter(|p| written_key(&p.password).is_some())
+        {
+            root.key = plan.password;
+        }
         // Remove an extra destination whose initial init/connect failed.
         if let Some(id) = dest_id
             && id != "default"
@@ -870,11 +880,11 @@ async fn handle(
         .await?;
     }
     let reply = |v| ([(header::CACHE_CONTROL, "no-store")], Json(v));
-    if action == "sources" {
+    if matches!(action, "sources" | "places") {
         return Ok(reply(
             state
                 .system
-                .call(cloud_call(json!({"action":"sources","uid":admin.account.uid128,"account":admin.account.name})))
+                .call(cloud_call(json!({"action":action,"uid":admin.account.uid128,"account":admin.account.name})))
                 .await?,
         ));
     }
@@ -966,9 +976,15 @@ async fn handle(
             r.key = new_key();
             svc.save(&state.sealer, &r)?;
         }
+        // Places that were set up before, with a password or key of their own.
+        let others: Vec<_> = std::iter::once(&r)
+            .chain(&r.extra)
+            .filter(|d| d.plan.as_ref().is_some_and(|p| p.password != r.key))
+            .map(Record::name)
+            .collect();
         let name = Some(admin.account.name);
         audit(&state, name, "cloud-key", client, "ok").await;
-        return Ok(reply(json!({"key":r.key})));
+        return Ok(reply(json!({"key":r.key,"others":others})));
     }
     if r.any_busy() && action != "cancel" {
         return Err(Error::bad_request("busy", "A cloud job is running."));
@@ -1419,7 +1435,17 @@ mod tests {
         assert_eq!(index.status("vm:toy"), (false, None));
         assert!(!record.view().to_string().contains(&record.key));
         let typed = record.key.to_lowercase().replace('-', " ");
-        assert_eq!(written_key(&typed), Some(record.key));
+        assert_eq!(written_key(&typed), Some(record.key.clone()));
+        // After a new installation, the old key is the key again.
+        let mut plan = record.plan.clone().unwrap();
+        plan.password = record.key.clone();
+        let mut again = Record {
+            pending: Some(plan),
+            ..Default::default()
+        };
+        let made = json!({"action":"connect","done":true});
+        svc.finish(&state, &mut again, made).await.unwrap();
+        assert_eq!(again.key, record.key);
     }
 
     #[tokio::test]

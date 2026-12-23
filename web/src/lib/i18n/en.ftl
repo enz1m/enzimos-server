@@ -4829,3 +4829,63 @@ connect-agent-done-hint = Go back to the agent to continue.
 connect-agent-refused = This agent can't connect
 error-agents-off = AI agents are turned off on this server. Turn them on in Settings, under AI agents, then try again.
 error-agent-request-invalid = This link isn't complete or no longer works. Start again from the agent.
+
+# Setting up backups
+backup-setup-where = Where
+backup-setup-what = What
+backup-setup-key = Key
+backup-setup-when = When
+backup-setup-amount = To back up
+backup-setup-nightly = Every night at { $time }
+backup-setup-all = Everything
+backup-setup-part = Everything but what you left out
+backup-setup-where-title = Where should the backups go?
+backup-setup-what-title = What is backed up
+backup-setup-key-title = Keep this key somewhere safe
+backup-setup-occupied-title = There is already a backup here
+backup-setup-suggested = Suggested
+backup-setup-disk = USB disk “{ $name }”
+backup-setup-disk-free = { $free } free. The files already on it stay.
+backup-setup-pool = Another pool in this server: { $name }
+backup-setup-pool-free = { $free } free. It is lost too if the server is stolen or burns.
+backup-setup-pool-same = { $free } free. Holds some of the files itself, so both are lost if it breaks.
+backup-setup-small = Too small: { $free } free.
+backup-setup-no-disk = No USB disk connected
+backup-setup-no-disk-help = Plug one in and connect it under Disks, with writing allowed.
+backup-setup-internet = On the internet
+backup-setup-internet-help = Google Drive, OneDrive, Dropbox, Backblaze and others.
+backup-setup-s3 = Backblaze, Cloudflare, Amazon and other S3 storage
+backup-setup-address = Address
+backup-setup-folders = { $count ->
+    [one] 1 folder
+   *[other] { $count } folders
+}
+backup-setup-apps = { $count ->
+    [one] 1 app
+   *[other] { $count } apps
+}
+backup-setup-vms = { $count ->
+    [one] 1 virtual machine
+   *[other] { $count } virtual machines
+}
+backup-setup-apps-help = Each stops for a few seconds so that nothing is half saved.
+backup-setup-choose = Choose from { $group }
+backup-setup-settings = All settings
+backup-setup-settings-help = People, shares, network
+backup-setup-kept = New folders, apps and virtual machines are added by themselves. Kept: the last 7 nights, 4 weeks and 12 months.
+backup-setup-key-help = Backups are locked with this key. You need it if this server breaks. Nobody can open the backups without it.
+backup-setup-password-help = Only an administrator may see the key.
+backup-setup-key-keep = Keep it on your phone, in a password manager or on paper. Not only on this server.
+backup-setup-key-others = This key does not open { $names }. Keep the key or password of that place as well.
+backup-setup-show = Show
+backup-setup-hide = Hide
+backup-setup-save = Save as a file
+backup-setup-copy = Copy
+backup-setup-copied = Key copied.
+backup-setup-file = Key for the backups of this enzimOS server
+backup-setup-occupied = Type the key it was made with. New backups are then added to it, and the old ones stay.
+backup-setup-next = Next
+backup-setup-open = Open the backup
+backup-setup-start = I kept it, start the backup
+backup-setup-started = The first backup has started.
+backup-setup-opened = The backup is open. The next one runs tonight.

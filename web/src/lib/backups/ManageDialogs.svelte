@@ -21,7 +21,8 @@
     snapshotFolders,
     snapshotKeep,
     cloudTitle,
-    defaultSources,
+    pickedSources,
+    withPicked,
     type AppBackupInventory,
     type CloudPolicy,
     type CloudStatus,
@@ -30,12 +31,9 @@
   } from "./model";
 
   export type ManageKind = null | "cloud" | "snapshots" | "apps" | "replication";
-  export type CloudPreset = "local" | "b2" | "r2" | "s3" | "sftp";
 
   let {
     active = $bindable<ManageKind>(null),
-    cloudPreset = null,
-    cloudMode = "manage",
     storage,
     datasetSnapshots = {},
     smartFolders,
@@ -52,8 +50,6 @@
     onbrowse,
   }: {
     active: ManageKind;
-    cloudPreset?: CloudPreset | null;
-    cloudMode?: "manage" | "add";
     storage: StorageOverview | null;
     datasetSnapshots?: Record<string, SnapshotWithSize[]>;
     smartFolders: SmartFolderSnapshots[];
@@ -75,33 +71,10 @@
   let notice = $state("");
 
   // --- Cloud Backup state ---
-  let cKind = $state("s3");
-  let cEndpoint = $state("");
-  let cRegion = $state("");
-  let cAccess = $state("");
-  let cSecret = $state("");
-  let cHostKey = $state("");
-  let cPassword = $state("");
-  let cConfirmPassword = $state("");
   let cCurrentPassword = $state("");
-  // Until someone changes the ticks, they follow the loaded folders.
+  // Until someone changes the ticks, they follow the plan and what there is.
   let cPicked = $state<string[] | null>(null);
-  const cSelected = $derived(cPicked ?? defaultSources(cloudSources, storage?.shares));
-  let localDisks = $state<string[]>([]);
-  let localRoot = $state("");
-  let localFolder = $state("");
-  const localPlaces = $derived([
-    ...localDisks.map((path) => ({ value: path, label: t("backups-place-disk", { name: path.split("/").pop() ?? path }) })),
-    ...(storage?.pools ?? [])
-      .filter((p) => !p.locked)
-      .map((p) => ({ value: p.path, label: t("backups-place-pool", { name: p.name }) })),
-  ]);
-  // Until someone picks a place, it is the first one that has loaded.
-  const localPlace = $derived(localRoot || (localPlaces[0]?.value ?? ""));
-  const localFolderOk = $derived(
-    !localFolder.includes(":") && localFolder.split("/").every((part) => part.trim() && part !== "." && part !== ".."),
-  );
-  const cTarget = $derived(cKind !== "local" ? cEndpoint : localPlace && localFolderOk ? `${localPlace}/${localFolder}` : "");
+  const cSelected = $derived(cPicked ?? (cloudStatus?.plan ? pickedSources(cloudStatus.plan.policy, cloudSources) : []));
   let cKeep = $state("14");
   let cLimit = $state("0");
   let cHour = $state("3");
@@ -124,59 +97,21 @@
   );
   const cLimitError = $derived(cLimitValid ? "" : t("backups-limit-invalid"));
 
-  const cPasswordError = $derived(
-    cPassword !== "" && cPassword.length < 12 ? t("backups-password-short") : "",
-  );
-  const cConfirmError = $derived(
-    cConfirmPassword !== "" && cConfirmPassword !== cPassword ? t("backups-password-mismatch") : "",
-  );
-
   function buildCloudPolicy(): CloudPolicy {
-    return {
-      sources: cSelected,
-      keep: cKeepValid ? cKeepNum : 14,
-      limit: cLimitValid ? cLimitNum : 0,
-      hour: cHour === "off" ? null : Number(cHour),
-    };
-  }
-
-  function useKind(kind: string) {
-    cKind = kind;
-    cEndpoint = "";
-    cAccess = cSecret = cHostKey = "";
-  }
-
-  async function loadLocalDisks() {
-    localDisks = [];
-    try {
-      const { mounts } = await api.mounts<{ mounts: { path: string; write: boolean; online: boolean; smb?: string; nfs?: string }[] }>("list");
-      localDisks = mounts.filter((m) => m.write && m.online && !m.smb && !m.nfs).map((m) => m.path);
-    } catch (e) {
-      error = describe(e);
-    }
+    const plan = cloudStatus!.plan!.policy;
+    const changed = withPicked(plan, cSelected, cloudSources);
+    return { ...changed, keep: cKeepValid ? cKeepNum : plan.keep, limit: cLimitValid ? cLimitNum : 0, hour: cHour === "off" ? null : Number(cHour) };
   }
 
   async function cloudSend(action: string, args: object = {}) {
-    const params = addingCloud ? args : { destinationId: cloudStatus?.id, ...args };
+    const params = { destinationId: cloudStatus?.id, ...args };
     if (busy) return;
     busy = true;
     error = "";
     notice = "";
     try {
-      let st = await api.cloudBackup<CloudStatus>(action, params);
-      if (action === "init" || action === "connect") {
-        const destId = st?.id;
-        while (st?.job && !st.job.done) {
-          if (active !== "cloud") return;
-          await new Promise((r) => setTimeout(r, 1000));
-          st = await api.cloudBackup<CloudStatus>("status", destId ? { destinationId: destId } : {});
-        }
-        if (st?.job?.error) {
-          error = st.job.error;
-          return;
-        }
-        notice = action === "init" ? "Repository created." : "Connected to repository.";
-      } else if (action === "policy") notice = "Backup plan saved.";
+      await api.cloudBackup<CloudStatus>(action, params);
+      if (action === "policy") notice = "Backup plan saved.";
       else if (action === "backup") notice = "Cloud backup started.";
       else if (action === "check") notice = "Verification started.";
       else if (action === "disconnect") {
@@ -185,8 +120,8 @@
       }
       if (notice) showToast("success", notice);
       onchanged();
-      if (["disconnect", "init", "connect", "policy"].includes(action)) {
-        cCurrentPassword = cSecret = cPassword = cConfirmPassword = "";
+      if (["disconnect", "policy"].includes(action)) {
+        cCurrentPassword = "";
         active = null;
       }
     } catch (e) {
@@ -304,34 +239,11 @@
       notice = "";
       cDisconnecting = false;
       if (kind === "cloud") {
-        if (cloudStatus?.plan && cloudMode !== "add") {
-          cKind = cloudStatus.plan.kind;
-          cEndpoint = cloudStatus.plan.endpoint;
-          cRegion = cloudStatus.plan.region ?? "";
-          cPicked = [...cloudStatus.plan.policy.sources];
-          cKeep = String(cloudStatus.plan.policy.keep);
-          cLimit = String(cloudStatus.plan.policy.limit);
-          cHour = String(cloudStatus.plan.policy.hour ?? "off");
-        } else {
-          cKind = !cloudPreset || cloudPreset === "local" ? "local" : cloudPreset === "sftp" ? "sftp" : "s3";
-          localRoot = "";
-          localFolder = "server-backup";
-          cEndpoint =
-            cloudPreset === "b2"
-              ? "https://s3.us-west-004.backblazeb2.com/my-bucket/server"
-              : cloudPreset === "r2"
-                ? "https://<account-id>.r2.cloudflarestorage.com/my-bucket/server"
-                : cloudPreset === "sftp"
-                  ? "sftp://backup.example.com:22/srv/backups/server"
-                  : "";
-          cRegion = "";
-          cAccess = cSecret = cHostKey = cPassword = cConfirmPassword = cCurrentPassword = "";
-          cPicked = null;
-          cKeep = "14";
-          cLimit = "0";
-          cHour = "3";
-          void loadLocalDisks();
-        }
+        cPicked = null;
+        cCurrentPassword = "";
+        cKeep = String(cloudStatus?.plan?.policy.keep ?? 14);
+        cLimit = String(cloudStatus?.plan?.policy.limit ?? 0);
+        cHour = String(cloudStatus?.plan?.policy.hour ?? "off");
       } else if (kind === "snapshots") {
         snapDataset =
           (datasets.find((d) => !hasSchedule(d.snapshotPolicy)) ?? datasets[0])?.name ??
@@ -381,23 +293,7 @@
     }
   });
 
-  const addingCloud = $derived(cloudMode === "add" || !cloudStatus?.plan);
-  const presetTitles: Record<CloudPreset, string> = {
-    local: t("backups-add-local"),
-    r2: "Add Cloudflare R2 backup",
-    s3: "Add Amazon S3 backup",
-    b2: "Add Backblaze B2 backup",
-    sftp: "Add SFTP backup",
-  };
-  const cloudDialogTitle = $derived(
-    addingCloud
-      ? cloudPreset
-        ? presetTitles[cloudPreset]
-        : cloudStatus?.plan
-          ? "Add off-site backup"
-          : "Connect off-site backup"
-      : `Manage ${cloudTitle(cloudStatus!)}`,
-  );
+  const cloudDialogTitle = $derived(cloudStatus?.plan ? `Manage ${cloudTitle(cloudStatus)}` : "");
 </script>
 
 <!-- 1. CLOUD BACKUP DIALOG -->
@@ -409,65 +305,19 @@
   <div class="dlg-body">
     {#if error}<p class="alert" role="alert">{error}</p>{/if}
 
-    {#if addingCloud}
-      <div class="grid">
-        <SelectField
-          label="Protocol"
-          bind:value={() => cKind, useKind}
-          options={[
-            { value: "local", label: t("backups-kind-local") },
-            { value: "s3", label: "S3-compatible (B2, R2, S3, MinIO)" },
-            { value: "sftp", label: "SFTP server" },
-          ]}
-        />
-        {#if cKind === "local"}
-          <SelectField
-            label={t("backups-place")}
-            bind:value={() => localPlace, (path) => (localRoot = path)}
-            options={localPlaces}
-            hint={localDisks.length ? "" : t("backups-local-no-disk")}
-          />
-          <TextField
-            label={t("backups-place-folder")}
-            bind:value={localFolder}
-            error={localFolderOk ? "" : t("backups-place-folder-invalid")}
-          />
-        {:else}
-          <TextField
-            label="Repository URL"
-            bind:value={cEndpoint}
-            placeholder={cKind === "s3" ? "https://s3.example.com/bucket/server" : "sftp://host:22/path"}
-          />
-        {/if}
-        {#if cKind === "s3"}
-          <TextField label="Region (optional)" bind:value={cRegion} />
-          <TextField label="Access key ID" bind:value={cAccess} />
-          <TextField label="Secret access key" type="password" autocomplete="off" bind:value={cSecret} />
-        {:else if cKind === "sftp"}
-          <TextField label="SSH username" bind:value={cAccess} />
-          <TextField label="Host public key" placeholder="ssh-ed25519 …" bind:value={cHostKey} />
-          <label class="textarea-field">
-            <span>Dedicated private key (without passphrase)</span>
-            <textarea rows="4" bind:value={cSecret} spellcheck="false" autocomplete="off"></textarea>
-          </label>
-        {/if}
-        <TextField label="Repository password (12+ chars)" type="password" autocomplete="new-password" hint={t("backups-password-hint")} error={cPasswordError} bind:value={cPassword} />
-        <TextField label="Repeat password (for new repo)" type="password" autocomplete="new-password" error={cConfirmError} bind:value={cConfirmPassword} />
-        <TextField label="Dashboard password" type="password" autocomplete="current-password" bind:value={cCurrentPassword} />
-      </div>
-      <SourceList bind:selected={() => cSelected, (ids) => (cPicked = ids)} sources={cloudSources} unshared={unsharedFolders(smartFolders.map((sf) => sf.folder))} failed={cloudSourcesFailed} />
-    {:else if cloudStatus?.plan}
+    {#if cloudStatus?.plan}
       <div class="endpoint-pill">{cloudStatus.plan.endpoint}</div>
       <SourceList bind:selected={() => cSelected, (ids) => (cPicked = ids)} sources={cloudSources} unshared={unsharedFolders(smartFolders.map((sf) => sf.folder))} failed={cloudSourcesFailed} />
 
       <div class="grid three">
         <SelectField label="Daily schedule" bind:value={cHour} options={cloudHours} />
-        <TextField label="Keep snapshots" inputmode="numeric" error={cKeepError} bind:value={cKeep} />
+        {#if !cloudStatus.plan.policy.all}<TextField label="Keep snapshots" inputmode="numeric" error={cKeepError} bind:value={cKeep} />{/if}
         <TextField label="Bandwidth cap (KiB/s, 0 = none)" inputmode="numeric" error={cLimitError} bind:value={cLimit} />
       </div>
+      {#if cloudStatus.plan.policy.all}<p class="muted">{t("backup-setup-kept")}</p>{/if}
 
       <div class="row-actions">
-        <Button disabled={busy || !cloudStatus.plan.policy.sources.length} onclick={() => cloudSend("backup")}>{t("ui-cloud-backup-now")}</Button>
+        <Button disabled={busy || !cSelected.length} onclick={() => cloudSend("backup")}>{t("ui-cloud-backup-now")}</Button>
         <Button disabled={busy} onclick={() => cloudSend("check")}>Verify repository</Button>
         <Button variant="ghost" disabled={busy} onclick={() => { cDisconnecting = !cDisconnecting; cCurrentPassword = ""; }}>
           {cDisconnecting ? "Cancel disconnect" : "Disconnect…"}
@@ -495,53 +345,9 @@
 
   {#snippet actions()}
     <Button onclick={() => (active = null)}>Close</Button>
-    {#if addingCloud}
-      <Button
-        disabled={busy || !cSelected.length || cPassword.length < 12 || !cCurrentPassword || !cTarget}
-        onclick={() =>
-          cloudSend("connect", {
-            ...(cloudStatus?.plan ? { addDestination: true } : {}),
-            currentPassword: cCurrentPassword,
-            plan: {
-              kind: cKind,
-              endpoint: cTarget,
-              region: cRegion,
-              access: cAccess,
-              secret: cSecret,
-              hostKey: cHostKey,
-              password: cPassword,
-              ...buildCloudPolicy(),
-            },
-          })}
-      >
-        Connect existing
-      </Button>
-      <Button
-        variant="primary"
-        disabled={busy || !cSelected.length || cPassword.length < 12 || cConfirmPassword !== cPassword || !cCurrentPassword || !cTarget}
-        onclick={() =>
-          cloudSend("init", {
-            ...(cloudStatus?.plan ? { addDestination: true } : {}),
-            currentPassword: cCurrentPassword,
-            plan: {
-              kind: cKind,
-              endpoint: cTarget,
-              region: cRegion,
-              access: cAccess,
-              secret: cSecret,
-              hostKey: cHostKey,
-              password: cPassword,
-              ...buildCloudPolicy(),
-            },
-          })}
-      >
-        Create repository
-      </Button>
-    {:else}
       <Button variant="primary" disabled={busy || !cSelected.length || !cKeepValid || !cLimitValid} onclick={() => cloudSend("policy", { policy: buildCloudPolicy() })}>
         Save plan
       </Button>
-    {/if}
   {/snippet}
 </Dialog>
 
@@ -911,28 +717,6 @@
     margin: 0;
     color: var(--enz-text-muted);
     font-size: var(--enz-text-footnote);
-  }
-
-  .textarea-field {
-    display: flex;
-    flex-direction: column;
-    gap: var(--enz-space-2);
-    grid-column: 1 / -1;
-    font-size: var(--enz-text-footnote);
-    font-weight: var(--enz-weight-medium);
-    color: var(--enz-text-muted);
-  }
-
-  .textarea-field textarea {
-    width: 100%;
-    padding: 8px 10px;
-    border: 1px solid var(--enz-field-border);
-    border-radius: var(--enz-shape-field);
-    background: var(--enz-field);
-    color: var(--enz-text);
-    font-family: var(--enz-font-mono);
-    font-size: var(--enz-text-footnote);
-    resize: vertical;
   }
 
   .snap-list {
