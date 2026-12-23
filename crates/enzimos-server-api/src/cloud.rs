@@ -120,6 +120,12 @@ struct Record {
     /// When each source was last saved.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     saved: BTreeMap<String, i64>,
+    /// When some files were last brought back, and how that went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tried: Option<Value>,
+    /// Waits for its turn to be tried.
+    #[serde(default)]
+    trying: bool,
     /// Opens the backups at every place that was set up with it. Made here, and
     /// kept on the first record only.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -128,6 +134,8 @@ struct Record {
     extra: Vec<Record>,
 }
 const MAX_DESTINATIONS: usize = 8;
+/// A backup is tried this often.
+const TRY_SECONDS: i64 = 30 * 86400;
 impl Record {
     fn dest_id(&self) -> &str {
         if self.id.is_empty() {
@@ -211,6 +219,19 @@ impl Record {
             }
         }
     }
+    fn damaged(&self) -> bool {
+        let bad = |t: &Value| t["badCount"].as_u64().is_some_and(|n| n > 0);
+        self.tried.as_ref().is_some_and(bad)
+    }
+    fn untried(&self, now: i64) -> bool {
+        let good = |t: &&Value| t["error"].is_null() && t["badCount"] == 0;
+        let at = self
+            .tried
+            .as_ref()
+            .filter(good)
+            .and_then(|t| t["at"].as_i64());
+        at.is_none_or(|at| now - at >= TRY_SECONDS)
+    }
     fn busy(&self) -> bool {
         self.job["done"] == false
     }
@@ -231,7 +252,7 @@ impl Record {
         let plan = self.plan.as_ref().map(
             |p| json!({"kind":p.kind,"endpoint":p.endpoint,"region":p.region,"policy":p.policy}),
         );
-        json!({"id":self.dest_id(),"label":self.label,"plan":plan,"job":self.job,"last":self.last,"due":self.due,"history":self.history,"partly":self.partly,"repositoryBytes":self.repository_bytes,"saved":self.saved})
+        json!({"id":self.dest_id(),"label":self.label,"plan":plan,"job":self.job,"last":self.last,"due":self.due,"history":self.history,"partly":self.partly,"repositoryBytes":self.repository_bytes,"saved":self.saved,"tried":self.tried,"trying":self.trying})
     }
     fn all_views(&self) -> Vec<Value> {
         let mut list = Vec::new();
@@ -448,7 +469,9 @@ impl Service {
             String::new()
         };
         let arg = |k: &str| args[k].as_str().unwrap_or_default();
-        state.system.call(cloud_call(json!({"action":r.job["action"],"id":r.job["id"],"plan":plan,"known":r.names.keys().collect::<Vec<_>>(),"config":config,"resume":args["resume"].as_bool().unwrap_or(false),
+        let again = r.tried.as_ref().and_then(|t| t["again"].as_array());
+        let again = again.cloned().unwrap_or_default();
+        state.system.call(cloud_call(json!({"action":r.job["action"],"id":r.job["id"],"plan":plan,"known":r.names.keys().collect::<Vec<_>>(),"config":config,"again":again,"resume":args["resume"].as_bool().unwrap_or(false),
             // Without a schedule there are no nights to protect.
             "manual":r.manual && plan.policy.hour.is_some(),
             "folder":args["folder"].as_bool().unwrap_or(false),
@@ -595,6 +618,7 @@ impl Service {
                 t.last = None;
                 t.history.clear();
                 t.saved.clear();
+                (t.tried, t.trying) = (None, false);
                 t.repository_bytes = None;
             }
             if let Some(bytes) = job["repositoryBytes"].as_u64() {
@@ -605,6 +629,8 @@ impl Service {
                 if missed.is_empty() {
                     t.last = Some(now);
                 }
+                // While the place can be reached.
+                t.trying |= t.untried(now);
                 Some(true)
             } else {
                 Some(false)
@@ -613,6 +639,26 @@ impl Service {
             None
         };
         let is_cancelled = job["error"] == "Cancelled";
+        let mut bad = false;
+        let still = job["action"] == "try" && !job["error"].is_null() && t.damaged();
+        if job["action"] == "try" && !is_cancelled {
+            let mut tried = job["data"]["tried"].clone();
+            bad = tried["badCount"].as_u64().is_some_and(|n| n > 0);
+            if let Some(found) = t.tried.take_if(|_| still) {
+                // Nothing new is known about the damaged files.
+                tried = found;
+            } else {
+                tried["at"] = json!(now);
+            }
+            tried["error"] = job["error"].clone();
+            t.tried = Some(tried);
+        }
+        // Every file is good after all, or good again.
+        let checked = job["action"] == "check" && job["error"].is_null();
+        let cleared = checked.then(|| t.notice("try"));
+        if checked && t.untried(now) {
+            (t.tried, t.trying) = (None, true);
+        }
         // A restore never replaces a file. Whoever asked sees that at once, and
         // the backups are fine.
         let is_refused = job["refused"] == true;
@@ -644,6 +690,9 @@ impl Service {
         self.save(&state.sealer, root)?;
         if is_rotation {
             *self.rotation.lock().unwrap() = None;
+        }
+        if let Some(key) = cleared {
+            crate::inbox::clear(state, key).await?;
         }
         for app in ran {
             crate::inbox::clear(state, format!("cloud:stopped:{app}")).await?;
@@ -692,9 +741,19 @@ impl Service {
                 )
                 .await?;
             }
+            Some(false) if bad => {
+                let body = format!(
+                    "Some files from {name} came back damaged or not at all. Open Backups to see which."
+                );
+                let title = "A backup is damaged".into();
+                let level = NotificationLevel::Error;
+                crate::dashboard::condition(state, "backups", &key, level, title, body).await?;
+            }
             Some(false) => {
                 crate::inbox::clear(state, key).await?;
             }
+            // The notice about the damage stays.
+            None if still => {}
             None if !is_cancelled && !is_refused => {
                 warn(
                     state,
@@ -780,6 +839,7 @@ impl Service {
                 self.finish_target(state, &mut r, Some(&id), job).await?;
             }
         }
+        let mut backed_up = false;
         if !r.any_busy() {
             for id in &ids {
                 let due_now = {
@@ -802,8 +862,27 @@ impl Service {
                         Trigger::Scheduler,
                     )
                     .await?;
+                    backed_up = true;
                     break;
                 }
+            }
+        }
+        // Backups go first.
+        if !backed_up && !r.any_busy() {
+            let waits = |id: &&String| {
+                let t = r.target_mut(Some(id));
+                t.is_ok_and(|t| std::mem::take(&mut t.trying) && t.plan.is_some())
+            };
+            if let Some(id) = ids.iter().find(waits) {
+                self.begin_target(
+                    state,
+                    &mut r,
+                    Some(id),
+                    "try",
+                    &json!({}),
+                    Trigger::Scheduler,
+                )
+                .await?;
             }
         }
         Ok(r.any_busy())
@@ -1106,6 +1185,7 @@ async fn handle(
             for event in [
                 "backup",
                 "check",
+                "try",
                 "missed",
                 "snapshots",
                 "browse",
@@ -1139,7 +1219,7 @@ async fn handle(
                 .await?;
             "cloud-cancel"
         }
-        "backup" | "check" | "snapshots" | "browse" | "restore"
+        "backup" | "check" | "try" | "snapshots" | "browse" | "restore"
             if r.target_mut(dest_id).is_ok_and(|t| t.plan.is_some()) =>
         {
             let params = json!({"uid":admin.account.uid128,"account":admin.account.name,
@@ -1149,7 +1229,7 @@ async fn handle(
                 .await?;
             match action {
                 "backup" => "cloud-backup",
-                "check" => "cloud-check",
+                "check" | "try" => "cloud-check",
                 "restore" => "cloud-restore",
                 _ => "cloud-browse",
             }
@@ -1446,6 +1526,31 @@ mod tests {
         let made = json!({"action":"connect","done":true});
         svc.finish(&state, &mut again, made).await.unwrap();
         assert_eq!(again.key, record.key);
+    }
+
+    #[tokio::test]
+    async fn damage_is_remembered_until_a_full_check_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir);
+        let state = AppState::for_tests(None).0;
+        let mut record = Record {
+            plan: Some(example()),
+            ..Default::default()
+        };
+        let found = json!({"badCount":1,"bad":["Photos: a"],"again":["/photos/a"]});
+        for job in [
+            json!({"action":"try","done":true,"data":{"tried":found}}),
+            json!({"action":"try","done":true,"error":"Not reachable"}),
+        ] {
+            svc.finish(&state, &mut record, job).await.unwrap();
+            assert!(record.damaged());
+            assert_eq!(record.tried.as_ref().unwrap()["again"][0], "/photos/a");
+        }
+        let notices = state.store.run(|db| crate::store::notifications(db, 100));
+        assert_eq!(notices.await.unwrap()[0].title, "A backup is damaged");
+        let passed = json!({"action":"check","done":true});
+        svc.finish(&state, &mut record, passed).await.unwrap();
+        assert!(record.tried.is_none() && record.trying);
     }
 
     #[tokio::test]

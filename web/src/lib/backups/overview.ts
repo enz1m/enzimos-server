@@ -36,6 +36,8 @@ export type Place = {
   space: LocalPlace | null;
   gone: boolean;
   running: boolean;
+  /** Runs now, or as soon as nothing else does. */
+  trying: boolean;
   /** What went wrong the last time, if anything did. */
   error: string;
   authError: boolean;
@@ -54,7 +56,7 @@ export type Item = {
 };
 export type Verdict =
   | { kind: "old"; days: number; place: Place | null }
-  | { kind: "failed"; place: Place }
+  | { kind: "failed" | "damaged" | "untried"; place: Place }
   | { kind: "missed" | "waiting"; names: string[] }
   | { kind: "same" | "manual" }
   | { kind: "ok"; all: boolean };
@@ -77,6 +79,7 @@ export function places(status: CloudStatus | null, connected: LocalPlace[] | nul
       space,
       gone: !!area && connected !== null && !space,
       running: !!job && !job.done,
+      trying: !!dest.trying || (!!job && !job.done && job.action === "try"),
       error,
       authError: isCloudAuthError(error),
       last: dest.last ?? null,
@@ -132,6 +135,10 @@ export function verdict(all: Place[], list: Item[], nowSec: number): Verdict {
   const trouble = all.find((p) => p.gone) ?? all.find((p) => p.error) ?? null;
   if (nightly && newest && nowSec - newest > NIGHT) return { kind: "old", days: Math.max(1, Math.floor((nowSec - newest) / DAY)), place: trouble };
   if (trouble) return { kind: "failed", place: trouble };
+  const damaged = all.find((p) => p.dest.tried?.badCount);
+  if (damaged) return { kind: "damaged", place: damaged };
+  const untried = all.find((p) => p.dest.tried?.error);
+  if (untried) return { kind: "untried", place: untried };
   const named = (states: ItemState[]) => chosen.filter((i) => states.includes(i.state)).map((i) => i.name);
   const missed = named(nightly ? ["missed", "old"] : ["missed"]);
   if (missed.length) return { kind: "missed", names: missed };

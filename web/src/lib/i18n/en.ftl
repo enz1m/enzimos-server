@@ -4924,7 +4924,7 @@ backups-try = Try it now
 backups-tried-works = The backup works
 backups-tried-works-help = Files from every part came back and were the same.
 backups-tried-damaged = Some files didn’t come back
-backups-tried-damaged-help = These files are damaged or missing in the backup. The next backup saves them again if the server still has them. If this happens again, the disk or storage may be failing: use another one.
+backups-tried-damaged-help = These files are damaged or missing in the backup, and the next one doesn’t repair them. Check the whole backup under Manage. If that fails too, set up a new place.
 backups-tried-files =
     { $count ->
         [one] { $count } file
@@ -5013,6 +5013,7 @@ backups-restore-done = Restored to { $path }
 backups-restore-tab-copies = From other servers
 backups-over = Backup over { $name }
 backups-open-disks = Open Disks
+backups-untried = Nothing could be brought back from the backup
 backups-fix-hint = The storage refuses the saved key. Type a new one.
 backups-fix-save = Save and back up
 settings-backups-hint = Where the backups are and what they hold

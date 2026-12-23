@@ -52,6 +52,19 @@ export type CloudHistoryEntry = {
   missed?: { id: string; name: string }[];
 };
 
+/** How it went when the server brought a few files back. */
+export type Tried = {
+  at: number;
+  /** Why it could not be finished. */
+  error?: string | null;
+  folders?: { good: number; of: number } | null;
+  apps?: { good: number; of: number } | null;
+  vms?: { good: number; of: number } | null;
+  settings?: boolean | null;
+  badCount?: number;
+  bad?: string[];
+};
+
 export type CloudStatus = {
   id?: string;
   label?: string;
@@ -65,6 +78,9 @@ export type CloudStatus = {
   partly?: string[];
   /** When each source was last saved, in seconds. */
   saved?: Record<string, number>;
+  tried?: Tried | null;
+  /** Is tried as soon as nothing else runs. */
+  trying?: boolean;
   /** Every destination, on the reply for one of them. */
   destinations?: CloudStatus[];
 };

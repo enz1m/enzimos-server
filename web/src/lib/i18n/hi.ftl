@@ -4872,7 +4872,7 @@ backups-try = अभी जाँचें
 backups-tried-works = बैकअप काम करता है
 backups-tried-works-help = हर हिस्से की फ़ाइलें वापस आईं और एक जैसी थीं।
 backups-tried-damaged = कुछ फ़ाइलें वापस नहीं आईं
-backups-tried-damaged-help = ये फ़ाइलें बैकअप में ख़राब हैं या मौजूद नहीं हैं। अगर सर्वर पर अब भी हैं, तो अगला बैकअप इन्हें फिर सहेजेगा। ऐसा दोबारा हो, तो डिस्क या स्टोरेज ख़राब हो सकता है: कोई दूसरा इस्तेमाल करें।
+backups-tried-damaged-help = ये फ़ाइलें बैकअप में ख़राब हैं या मौजूद नहीं हैं, और अगला बैकअप इन्हें ठीक नहीं करता। प्रबंधन में पूरे बैकअप की जाँच करें। वह भी विफल हो, तो नई जगह सेट अप करें।
 backups-tried-files =
     { $count ->
         [one] { $count } फ़ाइल
@@ -4961,6 +4961,7 @@ backups-restore-done = { $path } में वापस लाया गया
 backups-restore-tab-copies = दूसरे सर्वरों से
 backups-over = { $name } से बैकअप
 backups-open-disks = डिस्क खोलें
+backups-untried = बैकअप से कुछ भी वापस नहीं लाया जा सका
 backups-fix-hint = स्टोरेज सहेजी गई कुंजी नहीं मान रहा। नई कुंजी लिखें।
 backups-fix-save = सहेजें और बैकअप लें
 settings-backups-hint = बैकअप कहाँ हैं और उनमें क्या है

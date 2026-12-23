@@ -25,6 +25,7 @@
     type SmartFolderSnapshots,
   } from "../lib/backups/model";
   import { appTrouble, items, joining, places, snapshotState, verdict, type Item, type LocalPlace, type Place } from "../lib/backups/overview";
+  import TriedDialog from "../lib/backups/TriedDialog.svelte";
   import type { RestoreTarget } from "../lib/backups/RestoreDialog.svelte";
   import { describe } from "../lib/errors";
   import { bytes } from "../lib/format";
@@ -102,6 +103,9 @@
   let setupOpen = $state(false), setupLoaded = $state(false);
   let whatOpen = $state(false), whatLoaded = $state(false);
   let cloudManaged = $state("");
+  let triedOpen = $state(false), triedPlace = $state("");
+  /** The place somebody waits for. */
+  let trying = $state("");
   // Keep dialogs mounted after first use so native close and focus restoration run.
   let restoreLoaded = $state(false);
   let manageLoaded = $state(false);
@@ -272,7 +276,7 @@
     if (demoData) return;
     return pollVisible(() => {
       const appBusy = appJob && !appJob.done;
-      if (all.some((p) => p.running) || appBusy) void loadAll();
+      if (all.some((p) => p.running || p.trying) || appBusy) void loadAll();
     }, 3000);
   });
 
@@ -286,6 +290,7 @@
   ]);
   /** The disk or pool that has to come back first. */
   const away = $derived("place" in main && main.place?.gone ? main.place.local : null);
+  const placeTried = $derived(all.find((p) => p.dest.id === triedPlace)?.dest.tried);
   const running = $derived(all.find((p) => p.running) ?? null);
   const first = $derived(!!running && !running.last);
   const newest = $derived(Math.max(0, ...all.map((p) => p.last ?? 0)));
@@ -318,6 +323,7 @@
   }
   const placeIcon = (p: Place) => (p.local ? (p.local.disk ? "usb" : "database") : p.dest.plan?.kind === "sftp" ? "server" : "globe");
   function placeText(p: Place): string {
+    if (p.running && p.dest.job!.action === "try") return t("backups-tried-now");
     if (p.running) return p.dest.job!.bytes ? (p.dest.job!.total ? t("backups-progress", { done: bytes(p.dest.job!.bytes), total: bytes(p.dest.job!.total) }) : bytes(p.dest.job!.bytes)) : t("backups-preparing");
     if (p.gone) return p.last ? t("backups-gone-since", { day: day(p.last) }) : "";
     if (p.error) return p.error;
@@ -352,6 +358,10 @@
         return { ...bad, title: t("backups-old", { days: main.days }), text: main.place ? [main.place.gone ? t("backups-sentence", { text: gone(main.place) }) : "", reason(main.place)].filter(Boolean).join(" ") : t("backups-old-help") };
       case "failed":
         return { ...bad, title: main.place.gone ? gone(main.place) : t("backups-failed"), text: [last, reason(main.place)].filter(Boolean).join(" ") };
+      case "damaged":
+        return { ...bad, title: t("backups-tried-damaged"), text: title(main.place.dest) };
+      case "untried":
+        return { ...bad, title: t("backups-untried"), text: main.place.dest.tried!.error! };
       case "missed":
         return { ...bad, title: t("backups-some-missed", { count: main.names.length }), text: main.names.map((n) => n || t("backup-setup-settings")).join(", ") };
       case "waiting":
@@ -363,6 +373,33 @@
       case "ok":
         return { tone: "ok", icon: "shield-check", title: t(main.all ? "backups-all-saved" : "backups-chosen-saved"), text: [last, due].filter(Boolean).join(" ") };
     }
+  });
+
+  function triedText(p: Place): string {
+    const { tried } = p.dest;
+    if (p.trying) return t("backups-tried-now");
+    if (!tried) return t("backups-tried-never");
+    return t(tried.error ? "backups-tried-unfinished" : tried.badCount ? "backups-tried-bad" : "backups-tried-ok", { day: day(tried.at) });
+  }
+  function openTried(id = "default") {
+    triedPlace = id;
+    triedOpen = true;
+  }
+  async function tryNow(dest: CloudStatus) {
+    if (demoData) return openTried(dest.id);
+    trying = dest.id ?? "default";
+    try {
+      cloudStatus = await api.cloudBackup<CloudStatus>("try", { destinationId: dest.id });
+    } catch (e) {
+      trying = "";
+      showToast("error", t("backups-tried"), describe(e));
+    }
+  }
+  $effect(() => {
+    const place = all.find((p) => p.dest.id === trying);
+    if (!place || place.trying) return;
+    trying = "";
+    if (place.dest.tried && !place.dest.tried.error) openTried(place.dest.id);
   });
 
   function openSetup() {
@@ -553,6 +590,24 @@
 {/if}
 
 {#if all.length}
+  <Section title={t("backups-tried")}>
+    {#each all as p (p.dest.id)}
+      {@const tried = p.dest.tried}
+      {@const opens = !!tried && !tried.error && !p.trying}
+      {#snippet button()}<Button disabled={!!running || p.trying || p.gone || !p.last} onclick={() => tryNow(p.dest)}>{t("backups-try")}</Button>{/snippet}
+      <Row
+        icon="check-check"
+        title={all.length > 1 ? title(p.dest) : triedText(p)}
+        subtitle={all.length > 1 ? triedText(p) : t("backups-tried-help")}
+        detail={(!p.trying && tried?.error) || undefined}
+        onclick={opens ? () => openTried(p.dest.id) : undefined}
+        trailing={opens ? undefined : button}
+        aside={opens ? button : undefined}
+      />
+    {/each}
+    {#if all.length > 1}<p class="fine">{t("backups-tried-help")}</p>{/if}
+  </Section>
+
   <Section title={t("backup-setup-what-title")}>
     {#snippet actions()}<Button onclick={openWhat}>{t("backups-change")}</Button>{/snippet}
     {#if cloudSourcesFailed}<p class="fine" role="alert">{t("ui-cloud-sources-failed")}</p>{/if}
@@ -623,6 +678,8 @@
     <LoadError />
   {/await}
 {/if}
+
+{#if placeTried}<TriedDialog bind:open={triedOpen} tried={placeTried} />{/if}
 
 {#if manageLoaded}
   {#await import("../lib/backups/ManageDialogs.svelte")}

@@ -87,6 +87,9 @@ test("the page is only green after a fresh backup of everything chosen, away fro
   assert.equal(look({ policy: { hour: null } }).said.kind, "manual");
   assert.equal(look({ connected: [] }).said.kind, "failed");
   assert.equal(look({ job: { action: "backup", done: true, error: "No space left" } }).said.place.error, "No space left");
+  assert.equal(look({ job: { action: "try", done: true, error: "Offline" } }).said.kind, "ok");
+  assert.equal(look({ tried: { at: now, badCount: 1, bad: ["Photos: a.jpg"] } }).said.kind, "damaged");
+  assert.equal(look({ tried: { at: now, error: "Restic failed" } }).said.kind, "untried");
 
   const old = look({ connected: [], saved: { "share:photos": now - 5 * DAY } }).said;
   assert.deepEqual([old.kind, old.days, old.place.gone], ["old", 5, true]);

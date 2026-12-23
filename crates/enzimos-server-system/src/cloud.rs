@@ -26,6 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod everything;
+mod tryout;
 mod vm;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Check the repository, credentials and backup options.";
@@ -90,6 +91,8 @@ struct Request {
     #[serde(skip)]
     names: HashMap<String, String>,
     config: String,
+    /// Files that came back bad from the last try.
+    again: Vec<String>,
     resume: bool,
     manual: bool,
     account: String,
@@ -364,7 +367,7 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
             } else {
                 None
             };
-            let mut sources = if matches!(req.action.as_str(), "backup" | "restore")
+            let mut sources = if matches!(req.action.as_str(), "backup" | "restore" | "try")
                 || local && matches!(req.action.as_str(), "init" | "connect")
             {
                 inventory(&apps, &vms, &req)?
@@ -752,6 +755,10 @@ enum Output<'a> {
     File(&'a mut File),
     Inventory(&'a Path, &'a mut Inventory, bool),
     Folder(&'a OwnedFd, u32, u32, Inventory),
+    /// Hands over every entry of a listing.
+    Nodes(&'a mut (dyn FnMut(&Value) + Send)),
+    /// Reads so many bytes at most, and counts them.
+    Head(u64, &'a mut u64),
 }
 
 /// Why restic failed, in fixed words: its own output can hold addresses and
@@ -859,6 +866,15 @@ fn execute(
                 std::io::copy(&mut input, &mut std::io::sink()).map_err(|_| FAILED)?;
             } else if let Some(Output::Smart(sink)) = output {
                 smart_download(job, input, sink)?;
+            } else if let Some(Output::Nodes(visit)) = output {
+                for line in input.lines() {
+                    job.check()?;
+                    let line = line.map_err(|_| FAILED)?;
+                    visit(&serde_json::from_str(&line).map_err(|_| FAILED)?);
+                }
+            } else if let Some(Output::Head(limit, count)) = output {
+                *count = std::io::copy(&mut input.take(limit), &mut std::io::sink())
+                    .map_err(|_| FAILED)?;
             } else if let Some(Output::File(target)) = output {
                 let mut buf = vec![0; 128 * 1024];
                 loop {
@@ -1691,6 +1707,7 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
         }
         "browse" => return Ok(Value::Array(listing(job, p, dir, &r.snapshot, &r.path)?)),
         "restore" => return restore(job, r, dir, sources),
+        "try" => return tryout::run(job, r, dir, sources),
         _ => return Err(INVALID),
     }
     if r.action != "update-credentials" {
@@ -2127,6 +2144,28 @@ mod tests {
         }
         let copies = call("snapshots", &mut req).unwrap();
         assert_eq!(copies.as_array().unwrap().len(), count + 1 + 2);
+
+        // A file that differs although nobody touched it means a bad backup.
+        req.plan.sources.push("config".into());
+        call("backup", &mut req).unwrap();
+        let tried = call("try", &mut req).unwrap()["tried"].take();
+        assert_eq!(
+            (&tried["badCount"], &tried["settings"]),
+            (&json!(0), &json!(true))
+        );
+        assert!(tried["folders"]["good"].as_u64() > Some(1));
+        let image = sources[0].path.join("image");
+        let at = std::fs::metadata(&image).unwrap().modified().unwrap();
+        std::fs::write(&image, b"rots").unwrap();
+        let file = File::options().write(true).open(&image).unwrap();
+        file.set_modified(at).unwrap();
+        let tried = call("try", &mut req).unwrap()["tried"].take();
+        assert_eq!(tried["bad"], json!(["Photos: image"]));
+        // What was bad comes first the next time, whatever the draw says.
+        req.again = serde_json::from_value(tried["again"].clone()).unwrap();
+        req.again.push("/gone".into());
+        let tried = call("try", &mut req).unwrap()["tried"].take();
+        assert_eq!(tried["bad"], json!(["/gone", "Photos: image"]));
     }
 
     #[test]

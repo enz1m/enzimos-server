@@ -122,6 +122,7 @@ export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fi
     repositoryBytes: 2_700_000_000_000,
     history: [],
     saved,
+    tried: { at: dayOffset(12, 3, 40), folders: { good: 40, of: 40 }, apps: { good: 3, of: 3 }, vms: { good: 1, of: 1 }, settings: true, badCount: 0 },
   };
 
   return {
