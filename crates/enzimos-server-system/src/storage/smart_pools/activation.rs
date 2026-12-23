@@ -2955,14 +2955,23 @@ impl Store {
         let mut open = super::disk_move::open_job(self, pool)?;
         if let Some(job) = &mut open {
             let tip = self.history(pool)?.tip().cloned();
-            let settled = if device_change_decision_matches(tip.as_ref(), layout, job) {
+            // After a loss, the folder's old layout can look like the new one.
+            let settled = if job.lost.is_empty()
+                && device_change_decision_matches(tip.as_ref(), layout, job)
+            {
                 Ok(Some(job.removed_lvs.clone()))
             } else {
                 self.settle_move(pool, tip.as_ref(), layout, job)
             };
             match settled {
                 Ok(Some(leftover)) => {
-                    for lv in leftover {
+                    let present = |lv: &super::live_change::ReclaimEntry| {
+                        layout
+                            .members
+                            .iter()
+                            .any(|m| m.records_guid == lv.disk_guid)
+                    };
+                    for lv in leftover.into_iter().filter(present) {
                         if !reclaim.entries.iter().any(|e| e.lv_uuid == lv.lv_uuid) {
                             reclaim.entries.push(lv);
                         }
@@ -3024,11 +3033,11 @@ impl Store {
             let found = super::live_change::discover_tagged_lvs(pool, djob, layout)?;
             Ok(Some(djob.added_lvs.iter().cloned().chain(found).collect()))
         };
+        let lost = super::disk_move::lost(layout, djob)?;
         if djob.phase == super::live_change::DeviceChangePhase::Prepared {
+            djob.target_members.retain(|id| !lost.contains(id));
+            djob.added_lvs.retain(|lv| !lost.contains(&lv.disk_guid));
             return unused(djob, layout);
-        }
-        if djob.missed_writes() {
-            return Ok(None);
         }
         let base = tip.ok_or_else(|| invalid("missing head"))?;
         let area_idx = layout
@@ -3036,6 +3045,36 @@ impl Store {
             .iter()
             .position(|a| a.fs_uuid == djob.area_uuid)
             .ok_or_else(|| invalid("unknown area"))?;
+        if !lost.is_empty() {
+            use super::disk_move::Settle;
+            match super::disk_move::settle(pool, layout, djob)? {
+                None => {}
+                Some(Settle::Here) => super::disk_move::record(self, djob)?,
+                Some(settled) => {
+                    let (area, unused, readable) = match settled {
+                        Settle::Lost(area, unused) => (area, unused, false),
+                        Settle::NeedsDisk(area, unused) => (area, unused, true),
+                        Settle::Here => unreachable!(),
+                    };
+                    if !readable {
+                        let dir = path(pool, &djob.area_uuid);
+                        super::guard::verified_unmount(&dir, &djob.area_uuid)?;
+                    }
+                    let mut next = (**layout).clone();
+                    next.areas[area_idx] = area;
+                    let verified = probe(pool, &next, &next.areas[area_idx])?;
+                    require(
+                        verified.status.readable == readable,
+                        "the remaining disks did not verify",
+                    )?;
+                    self.commit_move(pool, base, layout, next, djob)?;
+                    return Ok(Some(unused));
+                }
+            }
+        }
+        if djob.missed_writes() {
+            return Ok(None);
+        }
         match super::disk_move::stage(pool, layout, djob)? {
             Stage::Midway => return Ok(None),
             Stage::Before => {
@@ -3085,6 +3124,18 @@ impl Store {
             &verified.bindings,
         )?;
         next.areas[area_idx].devices = verified.bindings;
+        self.commit_move(pool, base, layout, next, djob)?;
+        Ok(Some(djob.removed_lvs.clone()))
+    }
+
+    fn commit_move(
+        &mut self,
+        pool: &str,
+        base: &super::records::Revision,
+        layout: &mut Box<Layout>,
+        next: Layout,
+        djob: &mut super::live_change::DeviceChangeJob,
+    ) -> Result<()> {
         super::policy::check_record_budget(&next, true)?;
         let disks = next
             .members
@@ -3113,7 +3164,7 @@ impl Store {
         }
         super::failpoint("device-change-after-commit")?;
         **layout = next;
-        Ok(Some(djob.removed_lvs.clone()))
+        Ok(())
     }
 }
 
@@ -3215,6 +3266,8 @@ mod tests {
             boundary: None,
             undo: false,
             problem: None,
+            returned: vec![],
+            lost: vec![],
         };
         // Unrelated later tip whose parent != base_digest MUST NOT match!
         let unrelated = make_rev(&later_txid, Some(&child_digest));

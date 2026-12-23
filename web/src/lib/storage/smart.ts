@@ -75,6 +75,10 @@ export type DeviceChange = {
   folder: string | null;
   /** There was too little room, so they move back. */
   undo: boolean;
+  /** A disk is lost for good, so they move to the ones that are left. */
+  lost?: boolean;
+  /** Other folders need a new disk after this. */
+  repairs?: boolean;
   open: boolean;
   percent: number | null;
   problem: "disk" | "space" | "failed" | null;
@@ -227,6 +231,15 @@ export function parityOutlook(inventory: Inventory | null | undefined, set: Pari
 
 export const diskNames = (list: Member[]) => list.map((m) => `${m.disk.model} (${m.disk.serial})`).join(", ");
 
+/** The folders of an area without copies that lost a disk, and that disk. */
+export function lostFast(inventory: Inventory, area: string | undefined) {
+  const legs = inventory.bindings.find((b) => b.fs_uuid === area)?.legs ?? [];
+  return {
+    folder: inventory.folders.filter((f) => f.area === area).map((f) => f.name).join(", "),
+    disks: diskNames((inventory.retired ?? []).filter((m) => legs.includes(m.records_guid))),
+  };
+}
+
 /** The folder of a closed older copy, and the disks that have or may have newer files. */
 export function olderFolder(inventory: Inventory | null | undefined, fm: FastMirrorStatus) {
   const mirror = inventory?.fastMirrors?.find((m) => m.homeId === fm.homeId);
@@ -244,7 +257,7 @@ export function recoveryFolders(pool: Pool) {
 }
 
 export type Decision = {
-  folders?: { id: string; name: string; affected: boolean; olderCopy?: (Partial<OlderCopy> & { newer: string[] }) | null }[] | null;
+  folders?: { id: string; name: string; affected: boolean; moving?: { lost: string[]; survives: boolean } | null; olderCopy?: (Partial<OlderCopy> & { newer: string[] }) | null }[] | null;
   expected: { expected: Member; state: string }[];
   verified: string[];
   retired: Member[];

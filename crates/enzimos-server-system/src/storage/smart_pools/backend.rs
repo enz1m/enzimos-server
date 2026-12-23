@@ -124,6 +124,7 @@ impl Store {
     fn retirement_settled(&self, pool: &str, h: &super::store::History) -> Result<bool> {
         Ok(h.settled()
             && self.pending_job(pool)?.is_none()
+            && super::disk_move::open_job(self, pool)?.is_none()
             && super::cache_replace::pending(self, pool)?.is_none())
     }
 
@@ -469,7 +470,8 @@ impl Operation {
         if s.journal.exists(&djob_path)? {
             let active_djob: Option<super::live_change::DeviceChangeJob> =
                 s.journal.single(&djob_path)?;
-            require(active_djob.is_none(), super::disk_move::BUSY)?;
+            // The owner can give up a disk that a stopped move waits for.
+            require(owner || active_djob.is_none(), super::disk_move::BUSY)?;
         }
         if matches!(self.kind, "smart-folder-delete" | "smart-pool-destroy") {
             self.require_unused(&layout, params)?;
@@ -5782,6 +5784,8 @@ impl Operation {
                     boundary: None,
                     undo: false,
                     problem: None,
+                    returned: vec![],
+                    lost: Vec::new(),
                 };
                 // Mark pending job & invalidate cached free extents right as the durable job is written.
                 pending_guard.arm(id);
@@ -6683,6 +6687,10 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
             .chain(&head.retired)
             .any(|m| !keep.contains(&&m.records_guid) && ps.has_member(&m.records_guid))
     };
+    let moving = resolved
+        .as_ref()
+        .and_then(|l| super::disk_move::without(s, id, l, &keep).transpose())
+        .transpose()?;
     if let Some(l) = &resolved {
         if !live {
             let mounted = super::linux::command("findmnt", &["-rn", "-o", "UUID"])?;
@@ -6707,7 +6715,8 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
                 .iter()
                 .filter(|f| {
                     f.retained_until.is_none()
-                        && l.home_uses(&f.area, |m| !keep.iter().any(|k| *k == m))
+                        && (l.home_uses(&f.area, |m| !keep.iter().any(|k| *k == m))
+                            || moving.as_ref().is_some_and(|(area, _)| *area == f.area))
                 })
                 .map(|f| &f.name)
                 .collect::<Vec<_>>(),
@@ -6775,6 +6784,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
                     "legs": legs,
                     "parityP": parity_p,
                     "affected": affected,
+                    "moving": moving.as_ref().filter(|(area, _)| *area == f.area).map(|(_, m)| m),
                     "olderCopy": older.get(&f.area),
                     "snapshots": f.snapshots.len(),
                     "previousVersions": f.previous_versions.unwrap_or(true),

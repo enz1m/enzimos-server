@@ -27,6 +27,7 @@
   import {
     folderLayout,
     holdsFiles,
+    lostFast,
     olderFolder,
     sourceRefusal,
     actionLabel,
@@ -1058,9 +1059,10 @@
             <strong>{t("smart-move-stopped", { folder })}</strong>
             <span>{t(`smart-move-stopped-${move.problem}`)}</span>
           {:else}
-            <strong>{move.undo ? t("smart-move-undo", { folder }) : move.percent == null ? t("smart-move", { folder }) : t("smart-move-percent", { folder, percent: move.percent })}</strong>
-            <span>{t(move.undo ? "smart-move-undo-body" : move.open ? "smart-move-body" : "smart-move-closed")}</span>
+            <strong>{move.lost ? t("smart-move-lost", { folder }) : move.undo ? t("smart-move-undo", { folder }) : move.percent == null ? t("smart-move", { folder }) : t("smart-move-percent", { folder, percent: move.percent })}</strong>
+            <span>{t(!move.open ? (move.lost ? "smart-move-lost-closed" : "smart-move-closed") : move.lost ? "smart-move-lost-body" : move.undo ? "smart-move-undo-body" : "smart-move-body")}</span>
           {/if}
+          {#if move.repairs}<span>{t("smart-move-then-repair")}</span>{/if}
         </div>
       </div>
     {:else if blocked}
@@ -1073,6 +1075,8 @@
           <span>
             {#if action === "adjudicate" && allMembersCurrent(pool)}
               {t("smart-reconnected-hint")}
+            {:else if action === "discard-fast" && i}
+              {t("smart-fast-lost", lostFast(i, pool.repair?.area))}
             {:else}
               {r.reason} {r.prerequisite}
             {/if}

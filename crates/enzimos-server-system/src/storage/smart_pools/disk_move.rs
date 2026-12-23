@@ -4,13 +4,16 @@
 use super::activation::{self, VerifiedArea, lv_path};
 use super::health::{self, Chunk};
 use super::linux::{command, mounted};
-use super::live_change::{DeviceChangeJob, DeviceChangePhase, parse_chunk_tree_dev_items};
+use super::live_change::{
+    DeviceChangeJob, DeviceChangePhase, ReclaimEntry, parse_chunk_tree_dev_items,
+};
+use super::policy::{DiskScope, LayoutPolicy};
 use super::pool_check::STORE_WAIT;
 use super::records::Device;
 use super::store::IntentMount;
 use super::writers::cohort::{Cohort, stopping};
 use super::{Area, Layout, Member, Result, Store, invalid, provision, require, unavailable};
-use enzimos_server_protocol::{Salvage, SmartArea};
+use enzimos_server_protocol::{Salvage, SmartArea, SmartPreset};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -113,6 +116,19 @@ pub(super) fn others<'a>(s: &Store, pool: &str, layout: &'a Layout) -> Result<Co
     Ok(layout)
 }
 
+/// The pool with the new disks of a move counted as disks of its folder.
+pub(super) fn spread(s: &Store, pool: &str, layout: &Layout) -> Result<Layout> {
+    let mut layout = layout.clone();
+    if let Some(job) = open_job(s, pool)?
+        && let Some(a) = layout.areas.iter_mut().find(|a| a.fs_uuid == job.area_uuid)
+    {
+        let new = job.target_members.into_iter();
+        let new: Vec<_> = new.filter(|id| !a.legs.contains(id)).collect();
+        a.legs.extend(new);
+    }
+    Ok(layout)
+}
+
 fn area_of<'a>(layout: &'a Layout, job: &DeviceChangeJob) -> Result<&'a Area> {
     let mut areas = layout.areas.iter();
     areas
@@ -140,6 +156,17 @@ impl Goal {
     fn new(layout: &Layout, job: &DeviceChangeJob) -> Result<Self> {
         let old: BTreeSet<_> = area_of(layout, job)?.legs.iter().cloned().collect();
         let new: BTreeSet<_> = job.target_members.iter().cloned().collect();
+        if !job.lost.is_empty() {
+            let (data, metadata) =
+                super::live_change::target_profiles(&job.target_policy.recipe, new.len())?;
+            return Ok(Self {
+                data,
+                metadata,
+                members: new,
+                add: Vec::new(),
+                remove: Vec::new(),
+            });
+        }
         let paths = |ids: Vec<&String>| -> Result<Vec<String>> {
             ids.into_iter()
                 .map(|id| Ok(lv_path(&job.pool, member(layout, id)?, &job.area_uuid)))
@@ -182,6 +209,305 @@ impl Goal {
     }
 }
 
+fn given_up<'a>(layout: &'a Layout, id: &str) -> Option<&'a Member> {
+    layout.retired.iter().find(|m| m.records_guid == id)
+}
+
+/// What becomes of a folder whose move lost a disk for good.
+pub(super) enum Settle {
+    /// The remaining disks hold everything at the level from before.
+    Here,
+    /// Everything is readable, but the folder needs a new disk. The volumes
+    /// hold nothing any more.
+    NeedsDisk(Area, Vec<ReclaimEntry>),
+    /// Parts of the files were only on the lost disk.
+    Lost(Area, Vec<ReclaimEntry>),
+}
+
+/// The disks of this move that the owner has given up.
+pub(super) fn lost(layout: &Layout, job: &DeviceChangeJob) -> Result<Vec<String>> {
+    let area = area_of(layout, job)?;
+    let ids: BTreeSet<_> = area
+        .legs
+        .iter()
+        .chain(&job.target_members)
+        .chain(&job.lost)
+        .filter(|id| given_up(layout, id).is_some())
+        .cloned()
+        .collect();
+    Ok(ids.into_iter().collect())
+}
+
+/// Points a move that lost disks for good at the remaining ones. Changes no
+/// disk, only the job. `None` means it has been decided already.
+pub(super) fn settle(
+    pool: &str,
+    layout: &Layout,
+    open: &mut DeviceChangeJob,
+) -> Result<Option<Settle>> {
+    let mut job = open.clone();
+    let area = area_of(layout, open)?;
+    let gone = lost(layout, open)?;
+    let copies = super::placement::copies(area.preset);
+    let full = job.problem.as_ref().map(|p| p.kind) == Some(Trouble::Space) && copies > 1;
+    if job.lost == gone && !full {
+        return Ok(None);
+    }
+    job.lost = gone;
+    let found = look(pool, layout, &job)?;
+    require(
+        found.only_lost(layout, &job)?,
+        "a disk of the folder is missing",
+    )?;
+    // What was made for the move but holds nothing goes away with it.
+    let all = job.added_lvs.drain(..).chain(job.removed_lvs.drain(..));
+    let (used, unused): (Vec<_>, Vec<_>) = all
+        .filter(|lv| !job.lost.contains(&lv.disk_guid))
+        .partition(|lv| found.legs.contains_key(&lv.disk_guid));
+    (job.added_lvs, job.removed_lvs) = (used, unused);
+    let here: Vec<String> = found.legs.keys().cloned().collect();
+    let spread = |preset, legs: Vec<String>| {
+        let mut next = area.clone();
+        next.preset = preset;
+        next.policy = Some(policy(area, preset, &legs));
+        next.exclusive_folder = Some(open.folder_id.clone());
+        next.legs = legs;
+        next
+    };
+    if !found.readable()? {
+        let mut next = spread(SmartPreset::Fast, here);
+        found.add_lost(layout, &job, &mut next)?;
+        return Ok(Some(Settle::Lost(next, job.removed_lvs)));
+    }
+    let fits = || -> Result<bool> {
+        // Without copies, everything is where it can stay.
+        if copies == 1 {
+            return Ok(true);
+        }
+        let sizes: Vec<_> = found.legs.values().map(|d| d.bytes).collect();
+        let (data, metadata) = found.used(pool, area)?;
+        Ok(holds(&sizes, copies, data, metadata))
+    };
+    if here.len() >= copies && !full && fits()? {
+        job.target_policy = policy(area, area.preset, &here);
+        job.target_members = here;
+        job.undo = false;
+        // A disk that came back earlier still has to be repaired.
+        if !job.missed_writes() {
+            job.problem = None;
+        }
+        *open = job;
+        return Ok(Some(Settle::Here));
+    }
+    let width = here.len() + found.absent.len();
+    let preset = if width >= copies {
+        area.preset
+    } else {
+        // Only a move to fewer copies has let go of so many disks.
+        super::live_change::preset_for_policy(&job.target_policy, area.preset)
+    };
+    let mut next = spread(preset, here);
+    found.add_lost(layout, &job, &mut next)?;
+    Ok(Some(Settle::NeedsDisk(next, job.removed_lvs)))
+}
+
+fn policy(area: &Area, preset: SmartPreset, legs: &[String]) -> LayoutPolicy {
+    let of = |preset| LayoutPolicy::from_stage_a_area(preset, legs.len());
+    LayoutPolicy {
+        recipe: of(preset).recipe,
+        scope: DiskScope::Exact {
+            members: legs.iter().cloned().collect(),
+        },
+        ..area.policy.clone().unwrap_or_else(|| of(preset))
+    }
+}
+
+/// Whether disks of these sizes hold the files and leave room on each.
+fn holds(sizes: &[u64], copies: usize, data: u64, metadata: u64) -> bool {
+    let mut sizes: Vec<_> = sizes.iter().map(|s| s.saturating_sub(ROOM)).collect();
+    sizes.sort_unstable();
+    // Btrfs keeps up to three copies of its own lists.
+    let need = data.saturating_add(metadata.saturating_mul(3));
+    sizes.len() >= copies
+        && (0..copies).all(|largest| {
+            let rest: u64 = sizes[..sizes.len() - largest].iter().sum();
+            rest / (copies - largest) as u64 >= need
+        })
+}
+
+impl Found {
+    /// Whether every group of files can be read from the disks that are there.
+    fn readable(&self) -> Result<bool> {
+        for c in &self.chunks {
+            let missing = c.stripes.iter();
+            let missing = missing
+                .filter(|(id, _)| self.absent.contains_key(id))
+                .count();
+            let spare = match c.profile.as_str() {
+                "raid1" => 1,
+                "raid1c3" => 2,
+                "raid0" | "single" | "dup" => 0,
+                _ => return Err(invalid("unknown layout of files")),
+            };
+            if missing > spare {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether every absent device belongs to a disk that was given up.
+    fn only_lost(&self, layout: &Layout, job: &DeviceChangeJob) -> Result<bool> {
+        let area = area_of(layout, job)?;
+        let mut unknown = 0;
+        for (devid, uuid) in &self.absent {
+            let mut known = area.devices.iter();
+            match known.find(|(_, d)| d.devid == *devid && d.uuid == *uuid) {
+                Some((id, _)) if job.lost.contains(id) => {}
+                Some(_) => return Ok(false),
+                None => unknown += 1,
+            }
+        }
+        let new = |id: &&String| !area.devices.contains_key(*id);
+        Ok(unknown <= job.lost.iter().filter(new).count())
+    }
+
+    /// Records the given up disks that still hold a part of the folder.
+    fn add_lost(&self, layout: &Layout, job: &DeviceChangeJob, next: &mut Area) -> Result<()> {
+        let area = area_of(layout, job)?;
+        next.devices.clone_from(&self.legs);
+        for (devid, uuid) in &self.absent {
+            let mut known = area.devices.iter();
+            let (id, device) = match known.find(|(_, d)| d.uuid == *uuid) {
+                Some((id, d)) => (id.clone(), d.clone()),
+                None => {
+                    let new: Vec<_> = job
+                        .lost
+                        .iter()
+                        .filter(|id| !area.devices.contains_key(*id))
+                        .collect();
+                    let [id] = new[..] else {
+                        return Err(invalid("more than one new disk is lost"));
+                    };
+                    let device = Device {
+                        devid: *devid,
+                        uuid: uuid.clone(),
+                        bytes: self
+                            .legs
+                            .values()
+                            .map(|d| d.bytes)
+                            .min()
+                            .unwrap_or_default(),
+                    };
+                    (id.clone(), device)
+                }
+            };
+            next.legs.push(id.clone());
+            next.devices.insert(id, device);
+        }
+        if let Some(LayoutPolicy {
+            scope: DiskScope::Exact { members },
+            recipe,
+            ..
+        }) = &mut next.policy
+        {
+            *members = next.legs.iter().cloned().collect();
+            *recipe = super::live_change::spread(recipe, next.legs.len());
+        }
+        Ok(())
+    }
+
+    /// The bytes of files and of the filesystem's own lists.
+    fn used(&self, pool: &str, area: &Area) -> Result<(u64, u64)> {
+        let dir = activation::path(pool, &area.fs_uuid);
+        let open = mounted(&dir, &area.fs_uuid, 5)?;
+        if !open {
+            prepare(&dir)?;
+            let mut view = self.view(area);
+            view.status.readable = true;
+            view.mount(
+                "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5",
+                &dir,
+            )?;
+        }
+        let text = command("btrfs", &["filesystem", "df", "--raw", &dir]);
+        if !open {
+            super::guard::verified_unmount(&dir, &area.fs_uuid)?;
+        }
+        used(&text?)
+    }
+}
+
+fn used(df: &str) -> Result<(u64, u64)> {
+    let (mut data, mut metadata) = (0u64, 0u64);
+    for line in df.lines().filter(|l| !l.starts_with("GlobalReserve")) {
+        let bytes: u64 = line
+            .rsplit_once("used=")
+            .ok_or_else(|| invalid("unknown space report"))?
+            .1
+            .trim()
+            .parse()
+            .map_err(invalid)?;
+        if line.starts_with("Data") {
+            data += bytes;
+        } else {
+            metadata += bytes;
+        }
+    }
+    require(data + metadata > 0, "empty space report")?;
+    Ok((data, metadata))
+}
+
+/// How many devices of an open folder the kernel misses.
+fn missing(area: &str) -> Result<usize> {
+    let mut count = 0;
+    let list = std::fs::read_dir(format!("/sys/fs/btrfs/{area}/devinfo")).map_err(unavailable)?;
+    for entry in list {
+        let state = entry.map_err(unavailable)?.path().join("missing");
+        match std::fs::read_to_string(state).map_err(unavailable)?.trim() {
+            "0" => {}
+            "1" => count += 1,
+            _ => return Err(invalid("unknown device state")),
+        }
+    }
+    Ok(count)
+}
+
+/// What going on without some disks means for the folder that is moving: the
+/// disks it would lose, and whether its files are certain to survive that.
+pub(super) fn without(
+    s: &Store,
+    pool: &str,
+    layout: &Layout,
+    keep: &[&String],
+) -> Result<Option<(String, serde_json::Value)>> {
+    let Some(job) = open_job(s, pool)? else {
+        return Ok(None);
+    };
+    let area = area_of(layout, &job)?;
+    let lost: BTreeSet<_> = area
+        .legs
+        .iter()
+        .chain(&job.target_members)
+        .filter(|id| !keep.contains(id))
+        .collect();
+    if lost.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((
+        area.fs_uuid.clone(),
+        serde_json::json!({"lost": lost, "survives": survives(area, &job, &lost)}),
+    )))
+}
+
+fn survives(area: &Area, job: &DeviceChangeJob, lost: &BTreeSet<&String>) -> bool {
+    let after = super::live_change::preset_for_policy(&job.target_policy, area.preset);
+    let copies = super::placement::copies(area.preset).min(super::placement::copies(after));
+    let bad: BTreeSet<_> = lost.iter().copied().chain(&job.returned).collect();
+    // Before the boundary is set, nothing has moved to a new disk.
+    bad.len() < copies || job.boundary.is_none() && bad.iter().all(|id| !area.legs.contains(id))
+}
+
 fn end(chunks: &[Chunk]) -> u64 {
     let ends = chunks.iter().map(|c| c.logical.saturating_add(c.length));
     ends.max().unwrap_or(0)
@@ -192,7 +518,7 @@ struct Found {
     legs: BTreeMap<String, Device>,
     paths: Vec<String>,
     /// Listed in the filesystem, but on none of the disks.
-    absent: BTreeSet<u64>,
+    absent: BTreeMap<u64, String>,
     chunks: Vec<Chunk>,
     tree: String,
     source: String,
@@ -245,6 +571,15 @@ fn look(pool: &str, layout: &Layout, job: &DeviceChangeJob) -> Result<Found> {
         .chain(&job.target_members)
         .collect::<BTreeSet<_>>()
     {
+        if let Some(m) = given_up(layout, id) {
+            // It may come back with old files on it.
+            let lv = lv_path(pool, m, &area.fs_uuid);
+            require(
+                !Path::new(&lv).try_exists().map_err(unavailable)?,
+                "a disk that was given up is active",
+            )?;
+            continue;
+        }
         let m = member(layout, id)?;
         provision::report(pool, m)?;
         let lv = lv_path(pool, m, &area.fs_uuid);
@@ -300,7 +635,7 @@ fn look(pool: &str, layout: &Layout, job: &DeviceChangeJob) -> Result<Found> {
             .all(|(id, _)| listed.contains_key(id)),
         "unknown stripe",
     )?;
-    let (mut legs, mut paths, mut absent) = (BTreeMap::new(), Vec::new(), BTreeSet::new());
+    let (mut legs, mut paths, mut absent) = (BTreeMap::new(), Vec::new(), BTreeMap::new());
     for (devid, uuid) in listed {
         match seen.remove(&uuid) {
             Some((id, device, lv)) if device.devid == devid => {
@@ -308,7 +643,7 @@ fn look(pool: &str, layout: &Layout, job: &DeviceChangeJob) -> Result<Found> {
                 paths.push(lv);
             }
             _ => {
-                absent.insert(devid);
+                absent.insert(devid, uuid);
             }
         }
     }
@@ -414,7 +749,11 @@ fn drop_unwritten(
             empty += 1;
         }
     }
-    let used = |c: &Chunk| c.stripes.iter().any(|(id, _)| found.absent.contains(id));
+    let used = |c: &Chunk| {
+        c.stripes
+            .iter()
+            .any(|(id, _)| found.absent.contains_key(id))
+    };
     if found.absent.len() != empty
         || found.chunks.iter().any(used)
         || !area.legs.iter().all(|id| found.legs.contains_key(id))
@@ -429,7 +768,7 @@ fn drop_unwritten(
     view.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5", &dir)?;
     let removed = found
         .absent
-        .iter()
+        .keys()
         .try_for_each(|_| command("btrfs", &["device", "remove", "missing", &dir]).map(drop));
     super::guard::verified_unmount(&dir, &area.fs_uuid)?;
     removed?;
@@ -440,7 +779,8 @@ fn drop_unwritten(
 /// How far a move got. Takes an empty new disk off the list first.
 pub(super) fn stage(pool: &str, layout: &Layout, job: &DeviceChangeJob) -> Result<Stage> {
     let mut found = look(pool, layout, job)?;
-    if !found.absent.is_empty() && drop_unwritten(pool, layout, job, &found)? {
+    if !found.absent.is_empty() && job.lost.is_empty() && drop_unwritten(pool, layout, job, &found)?
+    {
         found = look(pool, layout, job)?;
     }
     found.stage(layout, job)
@@ -493,7 +833,18 @@ pub(super) fn open(
     let area = area_of(layout, job)?;
     let dir = activation::path(pool, &area.fs_uuid);
     let found = look(pool, layout, job)?;
-    require(found.absent.is_empty(), "a disk of the folder is missing")?;
+    let degraded = if found.absent.is_empty() {
+        ""
+    } else {
+        require(
+            !job.lost.is_empty()
+                && !recovered
+                && found.only_lost(layout, job)?
+                && found.readable()?,
+            "a disk of the folder is missing",
+        )?;
+        "degraded,"
+    };
     if mounted(&dir, &area.fs_uuid, 5)? {
         let paths: Vec<_> = found.paths.iter().map(String::as_str).collect();
         require(
@@ -505,13 +856,20 @@ pub(super) fn open(
         }
     } else {
         prepare(&dir)?;
-        let view = found.view(area);
+        let mut view = found.view(area);
+        view.status.readable = true;
         if recovered {
             super::overlay::mount(&view.paths, &dir, &area.fs_uuid)?;
         } else if rescue {
-            view.mount("ro,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5", &dir)?;
+            view.mount(
+                &format!("ro,{degraded}rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"),
+                &dir,
+            )?;
         } else {
-            view.mount("rw,nodev,nosuid,noexec,subvolid=5", &dir)?;
+            view.mount(
+                &format!("rw,{degraded}nodev,nosuid,noexec,subvolid=5"),
+                &dir,
+            )?;
         }
     }
     require(
@@ -538,6 +896,7 @@ pub(super) fn devices(pool: &str, layout: &Layout, job: &DeviceChangeJob) -> Res
         .chain(&job.target_members)
         .collect::<BTreeSet<_>>()
         .into_iter()
+        .filter(|id| !job.lost.contains(id))
         .map(|id| Ok(lv_path(pool, member(layout, id)?, &area.fs_uuid)))
         .collect()
 }
@@ -556,15 +915,18 @@ pub(super) fn status(pool: &str, layout: &Layout, job: &DeviceChangeJob) -> serd
             live(&dir)
         })
         .ok();
-    let percent = job.boundary.filter(|_| !job.undo).and_then(|b| {
-        let sum = |only: &dyn Fn(&Chunk) -> bool| -> u64 {
-            let chunks = chunks.iter().flatten().filter(|c| only(c));
-            chunks.map(|c| c.length).sum()
-        };
-        // The end is only reached once it is recorded.
-        let moved = sum(&|c| c.logical >= b).saturating_mul(100);
-        Some(moved.checked_div(sum(&|_| true))?.min(99))
-    });
+    let percent = job
+        .boundary
+        .filter(|_| !job.undo && job.lost.is_empty())
+        .and_then(|b| {
+            let sum = |only: &dyn Fn(&Chunk) -> bool| -> u64 {
+                let chunks = chunks.iter().flatten().filter(|c| only(c));
+                chunks.map(|c| c.length).sum()
+            };
+            // The end is only reached once it is recorded.
+            let moved = sum(&|c| c.logical >= b).saturating_mul(100);
+            Some(moved.checked_div(sum(&|_| true))?.min(99))
+        });
     let folder = layout.folders.iter().find(|f| f.id == job.folder_id);
     let problem = job.problem.as_ref().and_then(|p| {
         if !ready(job).unwrap_or(false) {
@@ -574,11 +936,16 @@ pub(super) fn status(pool: &str, layout: &Layout, job: &DeviceChangeJob) -> serd
         // The disk is back once the folder can be written again.
         (p.kind != Trouble::Disk).then_some(p.kind)
     });
+    let mut others = layout.clone();
+    others.areas.retain(|a| a.fs_uuid != job.area_uuid);
     serde_json::json!({
         "area": job.area_uuid,
         "folder": folder.map(|f| &f.name),
         "undo": job.undo,
-        "open": chunks.is_some(),
+        "lost": !job.lost.is_empty(),
+        // Another folder needs a new disk, which has to wait for this one.
+        "repairs": activation::degraded(&others),
+        "open": chunks.is_some() && layout.home_readable(&job.area_uuid, |id| layout.lost(id)),
         "percent": percent,
         "problem": problem,
     })
@@ -606,6 +973,14 @@ pub(super) fn guidance(change: &serde_json::Value) -> (String, &'static str) {
                 "There was too little free space, so {folder} is moving back to its old disks."
             ),
             opens,
+        ),
+        None if change["lost"] == true && change["open"] == false => (
+            format!("{folder} is moving to the disks that are left."),
+            "Its files are kept. It opens again when it's done.",
+        ),
+        None if change["lost"] == true => (
+            format!("{folder} is moving to the disks that are left."),
+            "You can open its files. Editing in it comes back when it's done.",
         ),
         None if change["open"] == false => (
             format!("{folder} is closed until its disks are checked."),
@@ -732,8 +1107,18 @@ fn carry(layout: &Layout, job: &DeviceChangeJob) -> Result<()> {
             tracing::info!(pool = %job.pool, %area, %e, "some files are on fewer disks");
         }
     }
-    // The old copies stay until the new ones are known to be good.
-    make_sound(dir)?;
+    if job.lost.is_empty() {
+        // The old copies stay until the new ones are known to be good.
+        make_sound(dir)?;
+    }
+    while missing(area)? > 0 {
+        let left = missing(area)?;
+        step(
+            &["device", "remove", "missing", dir],
+            &["device", "remove", "cancel", dir],
+        )?;
+        require(missing(area)? < left, "a lost disk stays on the list")?;
+    }
     for lv in &goal.remove {
         if has(lv)? {
             step(
@@ -764,7 +1149,10 @@ impl DeviceChangeJob {
 /// Accepts a disk that is back although the move wrote to the others without
 /// it. People could not edit in the meantime, so the others hold the newest
 /// state, and the move repairs this one before it goes on.
-pub(super) fn rejoin(s: &Store, job: &mut DeviceChangeJob) -> Result<()> {
+pub(super) fn rejoin(s: &Store, job: &mut DeviceChangeJob, disk: &str) -> Result<()> {
+    if !job.returned.iter().any(|g| g == disk) {
+        job.returned.push(disk.to_owned());
+    }
     job.problem = Some(Problem {
         at: crate::storage::now(),
         kind: Trouble::Disk,
@@ -778,11 +1166,13 @@ fn repair(dir: &str) -> Result<()> {
 
 /// Repairs what a disk missed, then reads everything once more. The errors are
 /// only forgotten after the repair, so a power cut can't hide them.
-fn make_sound(dir: &str) -> Result<()> {
+pub(super) fn make_sound(dir: &str) -> Result<()> {
     if sound(dir) {
         return Ok(());
     }
     repair(dir)?;
+    let errors = command("btrfs", &["device", "stats", dir])?;
+    tracing::warn!(%errors, "disk errors after repairing a moved folder");
     command("btrfs", &["device", "stats", "-z", dir])?;
     repair(dir)?;
     require(sound(dir), "a disk of the folder has errors")
@@ -835,10 +1225,14 @@ pub(super) fn finish(mount: &IntentMount, pool: &str) -> Result<()> {
             }
             (s.verified_layout(pool)?, job)
         };
-        let carried = if job.missed_writes() {
-            repair(&activation::path(pool, &job.area_uuid)).and_then(|()| carry(&layout, &job))
-        } else {
+        let dir = activation::path(pool, &job.area_uuid);
+        let carried = if !job.missed_writes() {
             carry(&layout, &job)
+        } else if job.lost.is_empty() {
+            repair(&dir).and_then(|()| carry(&layout, &job))
+        } else {
+            // Everything needs its second copy before a repair can use it.
+            carry(&layout, &job).and_then(|()| repair(&dir))
         };
         require(!stopping(), "the server is stopping")?;
         let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
@@ -846,6 +1240,7 @@ pub(super) fn finish(mount: &IntentMount, pool: &str) -> Result<()> {
             Ok(()) => {
                 if job.missed_writes() {
                     job.problem = None;
+                    job.returned.clear();
                     record(&s, &job)?;
                 }
                 let mut layout = s.verified_layout(pool)?;
@@ -858,9 +1253,15 @@ pub(super) fn finish(mount: &IntentMount, pool: &str) -> Result<()> {
                     stop(&s, &mut job, kind)?;
                     return Err(invalid("the moved files did not verify"));
                 }
+                if !job.lost.is_empty() && Cohort::lookup_all(pool).is_empty() {
+                    // The lost disk kept the whole pool read-only.
+                    s.after_repair(pool)?;
+                }
                 return require(!job.undo, NO_ROOM);
             }
-            Err(e) if full(&e) && !job.undo && job.removed_lvs.is_empty() => {
+            Err(e)
+                if full(&e) && !job.undo && job.lost.is_empty() && job.removed_lvs.is_empty() =>
+            {
                 tracing::warn!(pool, area = %job.area_uuid, "too little room to move a folder's files, going back");
                 job.undo = true;
                 record(&s, &job)?;
@@ -874,6 +1275,15 @@ pub(super) fn finish(mount: &IntentMount, pool: &str) -> Result<()> {
                     Trouble::Failed
                 };
                 stop(&s, &mut job, kind)?;
+                if kind == Trouble::Space && !job.lost.is_empty() {
+                    // The folder asks for a new disk instead.
+                    let layout = s.verified_layout(pool)?;
+                    if super::placement::copies(area_of(&layout, &job)?.preset) > 1 {
+                        super::readiness::stop_pool(pool)?;
+                        Cohort::retire_all(pool, &mut s)?;
+                        s.activate(pool, false)?;
+                    }
+                }
                 return Err(e);
             }
         }
@@ -951,7 +1361,7 @@ pub(super) fn resume_all(mount: &IntentMount) -> Result<()> {
 #[test]
 fn a_move_is_only_done_once_nothing_is_left_below_the_boundary() {
     use super::live_change::spread;
-    use super::policy::{DiskScope, LayoutPolicy, PresetTemplate};
+    use super::policy::PresetTemplate;
     let members = [1, 2, 3].map(super::tests::member);
     let ids = members.clone().map(|m| m.records_guid);
     let area = "00000000-0000-0000-0000-0000000000aa";
@@ -998,6 +1408,8 @@ fn a_move_is_only_done_once_nothing_is_left_below_the_boundary() {
         boundary: Some(300),
         undo: false,
         problem: None,
+        returned: vec![],
+        lost: vec![],
     };
     let found = |legs: usize, metadata: &str, from: u64| Found {
         legs: (1..=legs as u64)
@@ -1011,7 +1423,7 @@ fn a_move_is_only_done_once_nothing_is_left_below_the_boundary() {
             })
             .collect(),
         paths: vec![],
-        absent: BTreeSet::new(),
+        absent: BTreeMap::new(),
         chunks: [
             ("SYSTEM", metadata),
             ("METADATA", metadata),
@@ -1037,9 +1449,58 @@ fn a_move_is_only_done_once_nothing_is_left_below_the_boundary() {
     assert_eq!(stage(&job, found(3, "raid1c3", 200)), Stage::Midway);
     assert_eq!(stage(&job, found(3, "raid1c3", 300)), Stage::Done);
     let mut absent = found(3, "raid1c3", 300);
-    absent.absent.insert(4);
+    absent.absent.insert(4, String::new());
     assert_eq!(stage(&job, absent), Stage::Midway);
     job.undo = true;
     assert_eq!(stage(&job, found(3, "raid1c3", 300)), Stage::Midway);
     assert_eq!(stage(&job, found(2, "raid1", 400)), Stage::Before);
+
+    let lost = BTreeSet::from([&ids[2]]);
+    job.boundary = None;
+    assert!(survives(&layout.areas[0], &job, &lost));
+    // The disk that would stay is not repaired yet.
+    job.returned = vec![ids[0].clone()];
+    assert!(!survives(&layout.areas[0], &job, &lost));
+}
+
+#[test]
+fn after_a_loss_files_only_stay_where_every_part_is_left_and_fits() {
+    let chunk = |profile: &str, on: &[u64]| Chunk {
+        kind: "DATA".into(),
+        profile: profile.into(),
+        stripes: on.iter().map(|id| (*id, 0)).collect(),
+        length: 1,
+        logical: 0,
+    };
+    let readable = |chunks| {
+        let found = Found {
+            legs: BTreeMap::new(),
+            paths: vec![],
+            absent: BTreeMap::from([(3, String::new())]),
+            chunks,
+            tree: String::new(),
+            source: String::new(),
+        };
+        found.readable().unwrap_or(false)
+    };
+    assert!(readable(vec![
+        chunk("raid1", &[1, 3]),
+        chunk("raid0", &[1, 2])
+    ]));
+    assert!(!readable(vec![
+        chunk("raid1", &[1, 3]),
+        chunk("raid0", &[2, 3])
+    ]));
+    assert!(!readable(vec![chunk("single", &[3])]));
+    assert!(!readable(vec![chunk("raid5", &[1, 2])]));
+
+    let gb = 1 << 30;
+    let disks = [12 * gb, 12 * gb, 7 * gb];
+    assert!(holds(&disks, 2, 12 * gb, gb / 10));
+    assert!(!holds(&disks, 2, 13 * gb, 0));
+    assert!(holds(&disks, 3, 5 * gb, 0));
+    assert!(!holds(&disks, 3, 5 * gb, gb));
+    assert!(!holds(&disks[..1], 2, 0, 0));
+    let df = "Data, RAID1: total=8, used=5\nMetadata, RAID1: total=4, used=2\nGlobalReserve, single: total=9, used=9\n";
+    assert_eq!(used(df).unwrap(), (5, 2));
 }

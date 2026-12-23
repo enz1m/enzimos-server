@@ -236,6 +236,13 @@ pub struct DeviceChangeJob {
     pub undo: bool,
     #[serde(default)]
     pub problem: Option<super::disk_move::Problem>,
+    /// Disks the owner gave up during the move. Once set, the files go to the
+    /// folder's remaining disks, at the level it had before.
+    #[serde(default)]
+    pub lost: Vec<String>,
+    /// Disks that are back and still lack what was written without them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returned: Vec<String>,
 }
 
 /// Durable LVM tag applied to every LV allocated by a `DeviceChangeJob` (Blocker B).

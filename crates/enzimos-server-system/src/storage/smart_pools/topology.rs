@@ -766,6 +766,8 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
             )?;
             super::failpoint("enospc")?;
             convert(&root, &next)?;
+            // The disk only leaves once the others are known to be good.
+            super::disk_move::make_sound(&root)?;
             command("btrfs", &["device", "remove", &devid, &root])?;
         }
         command("btrfs", &["filesystem", "sync", &root])?;

@@ -55,7 +55,7 @@ fn identity(store: &Store, pool: &str, m: &Member, a: &Area) -> Result<Option<St
                 found.is_none()
                     && !c[1].is_empty()
                     && c[2] == m.vg_uuid
-                    && c[3] == "enz_lv"
+                    && c[3].split(',').any(|tag| tag == "enz_lv")
                     && c[4] == "linear"
                     && (bytes == a.devices[&m.records_guid].bytes
                         || store.lost_target(pool, &a.fs_uuid, &m.records_guid)? == Some(bytes)),

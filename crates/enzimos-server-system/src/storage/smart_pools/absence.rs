@@ -500,6 +500,7 @@ impl Store {
 
     /// Close the homes of a lost disk as long as something still holds on to it.
     pub(super) fn release_lost(&mut self, pool: &str, layout: &Layout) -> Result<()> {
+        let layout = &super::disk_move::spread(self, pool, layout)?;
         for area in layout.homes().filter(|a| layout.home_degraded(a)) {
             let result: Result<()> = (|| {
                 let root = writers::home_mount_path(pool, layout, area)?;
@@ -557,7 +558,8 @@ impl Store {
 
     /// Homes the owner is about to continue without these members.
     pub(super) fn release_homes(&mut self, pool: &str, lost: &BTreeSet<String>) -> Result<()> {
-        let mut layout = *self.verified_layout(pool)?;
+        let layout = self.verified_layout(pool)?;
+        let mut layout = super::disk_move::spread(self, pool, &layout)?;
         layout.local.missing.extend(lost.iter().cloned());
         for area in layout
             .homes()
@@ -930,6 +932,7 @@ impl Store {
         asked: &BTreeSet<String>,
         verdicts: &mut BTreeMap<String, Returned>,
     ) -> Result<BTreeSet<String>> {
+        let layout = &super::disk_move::spread(self, pool, layout)?;
         let absent: BTreeSet<String> = layout.local.missing.difference(back).cloned().collect();
         let homes: Vec<&str> = layout
             .homes()
@@ -953,10 +956,9 @@ impl Store {
         let mut moving = super::disk_move::open_job(self, pool)?;
         for guid in asked {
             if let Some(job) = &mut moving
-                && (job.target_members.contains(guid)
-                    || layout.home_uses(&job.area_uuid, |m| m == guid))
+                && layout.home_uses(&job.area_uuid, |m| m == guid)
             {
-                super::disk_move::rejoin(self, job)?;
+                super::disk_move::rejoin(self, job, guid)?;
             }
             let moves = moving.as_ref().map(|job| job.area_uuid.as_str());
             let result = homes

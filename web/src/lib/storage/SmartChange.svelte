@@ -562,6 +562,12 @@
           disks: diskNames(d.expected.map((row) => row.expected).filter((m) => f.olderCopy?.newer.includes(m.records_guid))),
         })}</p>
       {/each}
+      {#each reconnected ? [] : (d.folders ?? []).filter((f) => f.moving) as f (f.id)}
+        <p class="warning">{t(f.moving?.survives ? "smart-move-decision-kept" : "smart-move-decision-lost", {
+          folder: f.name,
+          disks: diskNames(d.expected.map((row) => row.expected).filter((m) => f.moving?.lost.includes(m.records_guid))),
+        })}</p>
+      {/each}
       <p>Folders affected · {d.affected?.join(", ") || (d.affected ? "None identified" : "Unknown")}</p>
     {/if}
     {#if kind === "discard-fast"}<p class="danger">
