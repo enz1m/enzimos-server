@@ -4,7 +4,7 @@
   import { api } from "../api/client";
   import type { Share } from "../api/generated/Share";
   import SourceList from "../backups/SourceList.svelte";
-  import { defaultSources, unsharedFolders } from "../backups/model";
+  import { defaultSources, missedNames, unsharedFolders, type CloudHistoryEntry } from "../backups/model";
   import { Button, Row, Section, Select, TextField } from "../ui";
 
   import { restoreChoices, type Source } from "./cloudRestore";
@@ -21,6 +21,7 @@
     plan?: { kind: string; endpoint: string; region?: string; policy: Policy };
     last?: number;
     due?: number;
+    history?: CloudHistoryEntry[];
     job?: Job;
   };
   type Status = DestinationView & { destinations?: DestinationView[] };
@@ -55,6 +56,7 @@
   );
   let running = $derived(activeJob !== null);
   let locked = $derived(busy || running);
+  const missed = $derived(status.job?.error ? [] : missedNames(status.history?.find((h) => h.result !== "cancelled")));
   let disconnecting = $state(false);
   let lastJob = "";
   const isOAuth = $derived(kind === "gdrive" || kind === "onedrive" || kind === "dropbox");
@@ -257,6 +259,7 @@
     </Row>
   {/if}
   {#if error || status.job?.error}<p class="error" role="alert">{error || status.job?.error}</p>{/if}
+  {#if missed.length}<p class="error" role="status">{t("backups-missed", { names: missed.join(", ") })}</p>{/if}
   {#if open}
     <div class="panel">
       {#if destinations.length > 0}

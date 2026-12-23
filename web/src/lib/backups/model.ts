@@ -17,7 +17,7 @@ function formatBytes(n: number): string {
   return `${v >= 10 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
 }
 
-export type RunResult = "success" | "failed" | "cancelled";
+export type RunResult = "success" | "partial" | "failed" | "cancelled";
 
 export type CloudPolicy = {
   sources: string[];
@@ -57,6 +57,8 @@ export type CloudHistoryEntry = {
   result: RunResult;
   bytesAdded: number | null;
   error: string | null;
+  /** What a partial backup could not save. */
+  missed?: { id: string; name: string }[];
 };
 
 export type CloudStatus = {
@@ -78,6 +80,8 @@ export type CloudHealth = {
   failed: boolean;
   authError: boolean;
   message: string;
+  /** The names of what the last backup could not save. */
+  missed: string[];
   hasRun: boolean;
   automatic: boolean;
 };
@@ -215,6 +219,8 @@ export type DayEntry = {
   status: "ok" | "failed";
   count: number;
   restorable: boolean;
+  /** The names of what a partial backup could not save. */
+  missed?: string[];
   sizeBytes?: number | null;
   /** Optional identifiers used to pre-select the restore dialog. */
   dataset?: string;
@@ -377,6 +383,10 @@ function jobFailure({ job }: CloudStatus): string {
   return job?.done && !job.refused && job.error !== "Cancelled" ? (job.error ?? "") : "";
 }
 
+export function missedNames(run?: CloudHistoryEntry): string[] {
+  return run?.result === "partial" ? (run.missed ?? []).map((m) => m.name) : [];
+}
+
 function cloudHealth(dest: CloudStatus, snapshots: CloudSnapshot[]): CloudHealth {
   const latest = dest.history?.[0];
   const message = jobFailure(dest) || (latest?.result === "failed" ? (latest.error ?? "Cloud backup failed") : "");
@@ -385,7 +395,8 @@ function cloudHealth(dest: CloudStatus, snapshots: CloudSnapshot[]): CloudHealth
     failed: !!message,
     authError: isCloudAuthError(message),
     message,
-    hasRun: Boolean(dest.last) || snapshots.length > 0 || (dest.history ?? []).some((h) => h.result === "success"),
+    missed: message ? [] : missedNames((dest.history ?? []).find((h) => h.result !== "cancelled")),
+    hasRun: Boolean(dest.last) || snapshots.length > 0 || (dest.history ?? []).some((h) => h.result === "success" || h.result === "partial"),
     automatic: typeof dest.plan?.policy.hour === "number",
   };
 }
@@ -542,7 +553,7 @@ export function computeHealth(input: BackupsInput): HealthSummary {
   if (errs.cloud) issues++;
   else {
     for (const cloud of clouds) {
-      if (cloud.failed) issues++;
+      if (cloud.failed || cloud.missed.length) issues++;
       else if (cloud.automatic && cloud.hasRun) healthy++;
       else if (cloud.automatic) scheduled++;
     }
@@ -975,6 +986,24 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
             status: "failed",
             count: 1,
             restorable: false,
+          });
+        } else if (latest.result === "partial") {
+          day.layers.cloud = "failed";
+          day.hasFailure = true;
+          day.totalPoints += 1;
+          day.entries.unshift({
+            id: `cloud-partial:${cloudDestination}:${k}`,
+            kind: "cloud",
+            cloudDestination,
+            destinationLabel: cloudLabel,
+            title: "Backup incomplete",
+            detail: formatShortTime(latest.endedAt),
+            missed: missedNames(latest),
+            at: latest.endedAt,
+            status: "failed",
+            count: 1,
+            restorable: true,
+            cloudSnapshotId: cloudSnapByDay.get(k)?.id,
           });
         } else if (day.layers.cloud !== "failed") {
           day.layers.cloud = "ok";

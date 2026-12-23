@@ -11,7 +11,10 @@ use axum::{Json, Router, extract::State, http::header, response::IntoResponse, r
 use enzimos_server_protocol::NotificationLevel;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap, fs, io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf, sync::Arc,
+    time::Duration,
+};
 use tokio::sync::Mutex;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -79,6 +82,9 @@ struct Record {
     history: Vec<Value>,
     #[serde(default)]
     repository_bytes: Option<u64>,
+    /// What the sources were called when they could last be read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    names: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     extra: Vec<Record>,
 }
@@ -122,8 +128,30 @@ impl Record {
         plan.secret = field("secret")?;
         Ok(plan)
     }
-    fn record_backup(&mut self, job: &Value, now: i64) {
+    /// Takes the names from a finished backup and returns the sources it
+    /// could not save, as id and name.
+    fn missed(&mut self, job: &Value) -> Vec<(String, String)> {
+        for (id, name) in job["data"]["names"].as_object().into_iter().flatten() {
+            if let Some(name) = name.as_str() {
+                self.names.insert(id.clone(), name.into());
+            }
+        }
+        let missed = job["data"]["missed"].as_array().into_iter().flatten();
+        missed
+            .filter_map(Value::as_str)
+            .map(|id| {
+                let name = self.names.get(id).cloned();
+                let name = name.unwrap_or_else(|| match id.split_once(':') {
+                    Some(("smart", _)) | None => "a Smart Pool folder".into(),
+                    Some((_, name)) => name.into(),
+                });
+                (id.into(), name)
+            })
+            .collect()
+    }
+    fn record_backup(&mut self, job: &Value, missed: &[(String, String)], now: i64) {
         let result = match job["error"].as_str() {
+            None if !missed.is_empty() => "partial",
             None => "success",
             Some("Cancelled") => "cancelled",
             Some(_) => "failed",
@@ -134,7 +162,8 @@ impl Record {
         self.history.insert(
             0,
             json!({"startedAt":self.started.unwrap_or(now),"endedAt":now,
-            "result":result,"bytesAdded":job["bytesAdded"].as_u64(),"error":error}),
+            "result":result,"bytesAdded":job["bytesAdded"].as_u64(),"error":error,
+            "missed":missed.iter().map(|(id, name)| json!({"id":id,"name":name})).collect::<Vec<_>>()}),
         );
         self.history.truncate(500);
     }
@@ -270,14 +299,19 @@ impl Service {
             let Some(plan) = dest.plan.as_ref() else {
                 continue;
             };
-            let last_ok = dest
-                .history
-                .iter()
-                .filter(|h| h["result"] == "success")
-                .filter_map(|h| h["endedAt"].as_i64())
-                .max()
-                .or(dest.last);
+            let saved = |h: &&Value, src: &str| match h["result"].as_str() {
+                Some("success") => true,
+                Some("partial") => h["missed"]
+                    .as_array()
+                    .is_some_and(|missed| missed.iter().all(|m| m["id"] != src)),
+                _ => false,
+            };
             for src in &plan.policy.sources {
+                let runs = dest.history.iter().filter(|h| saved(h, src));
+                let last_ok = runs
+                    .filter_map(|h| h["endedAt"].as_i64())
+                    .max()
+                    .or(dest.last);
                 let entry = index.sources.entry(src.clone()).or_insert(None);
                 if let Some(ts) = last_ok {
                     *entry = Some(entry.map_or(ts, |prev| prev.max(ts)));
@@ -431,8 +465,10 @@ impl Service {
                 *rotation = None;
             }
         }
+        let mut missed = Vec::new();
         if job["action"] == "backup" {
-            t.record_backup(&job, now);
+            missed = t.missed(&job);
+            t.record_backup(&job, &missed, now);
             t.started = None;
         }
         let key = t.notice(job["action"].as_str().ok_or_else(invalid)?);
@@ -451,7 +487,10 @@ impl Service {
                 t.repository_bytes = Some(bytes);
             }
             if job["action"] == "backup" {
-                t.last = Some(now);
+                // The last time everything was saved.
+                if missed.is_empty() {
+                    t.last = Some(now);
+                }
                 Some(true)
             } else {
                 Some(false)
@@ -486,6 +525,21 @@ impl Service {
             *self.rotation.lock().unwrap() = None;
         }
         match success_notify {
+            Some(true) if !missed.is_empty() => {
+                let names: Vec<_> = missed.into_iter().map(|(_, name)| name).collect();
+                crate::dashboard::condition(
+                    state,
+                    "backups",
+                    &key,
+                    NotificationLevel::Warning,
+                    "Backup incomplete".into(),
+                    format!(
+                        "Not saved to {name}: {}. Everything else was saved.",
+                        names.join(", ")
+                    ),
+                )
+                .await?;
+            }
             Some(true) => {
                 crate::dashboard::condition(
                     state,
@@ -1184,5 +1238,45 @@ mod tests {
         assert_eq!(loaded.plan.as_ref().unwrap().drive_type, "personal");
         assert!(loaded.job.get("refreshedToken").is_none());
         assert!(!loaded.view().to_string().contains("new-ref"));
+    }
+
+    #[tokio::test]
+    async fn a_backup_that_missed_something_is_no_full_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir);
+        let state = AppState::for_tests(None).0;
+        let mut plan = example();
+        plan.policy.sources = vec!["share:Docs".into(), "smart:0f".into()];
+        let mut record = Record {
+            plan: Some(plan),
+            ..Default::default()
+        };
+        let names = json!({"share:Docs":"Docs","smart:0f":"Photos"});
+        for data in [
+            json!({"missed":[],"names":names}),
+            json!({"missed":["smart:0f"],"names":{"share:Docs":"Docs"}}),
+        ] {
+            // The first one is long ago.
+            let job = json!({"action":"backup","done":true,"data":data});
+            svc.finish(&state, &mut record, job).await.unwrap();
+            if record.history.len() == 1 {
+                record.history[0]["endedAt"] = json!(5);
+                record.last = Some(5);
+            }
+        }
+        svc.save(&state.sealer, &record).unwrap();
+        assert_eq!(record.last, Some(5));
+        assert_eq!(record.history[0]["result"], "partial");
+        assert_eq!(record.history[0]["missed"][0]["name"], "Photos");
+        let index = svc.backup_index(&state.sealer).await;
+        assert_eq!(index.status("smart:0f"), (true, Some(5)));
+        assert_eq!(index.status("share:Docs"), (true, Some(state.now())));
+        let notices = state
+            .store
+            .run(|db| crate::store::notifications(db, 100))
+            .await
+            .unwrap();
+        assert_eq!(notices[0].title, "Backup incomplete");
+        assert!(notices[0].body.contains("Photos"));
     }
 }

@@ -855,15 +855,15 @@
               </span>
               <div class="row-body">
                 <div class="row-top">
-                  <span class="row-title">{entry.title}</span>
+                  <span class="row-title">{entry.missed ? t("backups-incomplete") : entry.title}</span>
                   <span class="dest-tag {entry.kind}" class:failed={entry.status === "failed"}>
                     {entry.destinationLabel}
                   </span>
                 </div>
-                <div class="row-detail">{entry.detail}</div>
+                <div class="row-detail">{#if entry.missed}{t("backups-missed", { names: entry.missed.join(", ") })} · {/if}{entry.detail}</div>
               </div>
               <div class="row-trailing">
-                {#if entry.status === "failed" && entry.kind === "cloud"}
+                {#if entry.status === "failed" && entry.kind === "cloud" && !entry.restorable}
                   <Button variant="destructive" onclick={() => openFix(entry.cloudDestination ?? destId(cloudStatus))}>Fix</Button>
                 {:else if entry.restorable}
                   <Button onclick={() => openRestoreForDay(entry)}>Restore</Button>
@@ -891,12 +891,16 @@
               <div class="dest-meta">
                 <div class="dest-name">{cloudTitle(dest)}</div>
                 <div class="dest-sub">
-                  {dest.last ? `Last backup ${formatShortTime(dest.last)}` : "Connected · ready"}
-                  {dest.repositoryBytes != null ? ` · ${bytes(dest.repositoryBytes)}` : ""}
+                  {#if cloud.missed.length}
+                    {t("backups-missed", { names: cloud.missed.join(", ") })}
+                  {:else}
+                    {dest.last ? `Last backup ${formatShortTime(dest.last)}` : "Connected · ready"}
+                    {dest.repositoryBytes != null ? ` · ${bytes(dest.repositoryBytes)}` : ""}
+                  {/if}
                 </div>
               </div>
-              <Badge tone={cloud.hasRun && cloud.automatic ? "success" : "neutral"}>
-                {!cloud.automatic ? "By hand" : cloud.hasRun ? "Healthy" : "Scheduled"}
+              <Badge tone={cloud.missed.length ? "warning" : cloud.hasRun && cloud.automatic ? "success" : "neutral"}>
+                {cloud.missed.length ? t("backups-incomplete-badge") : !cloud.automatic ? "By hand" : cloud.hasRun ? "Healthy" : "Scheduled"}
               </Badge>
             </div>
           </button>

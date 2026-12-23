@@ -42,6 +42,7 @@ const UNREADABLE: &str = "Some files could not be read, so the backup is not com
 const UNAVAILABLE: &str = "A selected location is unavailable or no longer mounted.";
 const NO_DISK: &str = "The backup disk is not connected, or it is shared or read-only. Connect it under Disks. Nothing was saved.";
 const NO_POOL: &str = "The pool or folder for this backup is not available. Nothing was saved.";
+const NOTHING: &str = "None of the selected locations is available. Nothing was saved.";
 const SNAPSHOT: &str =
     "Could not take a snapshot of an app's data. Check the free space on its pool.";
 const PLACE: &str = "Choose a folder on a pool or on a disk connected under Disks.";
@@ -96,10 +97,16 @@ struct Source {
     /// What an app is called.
     name: Option<String>,
 }
+/// What can be read now. A backup saves the rest when some storage can't be
+/// listed, and reports what it missed.
 fn inventory(apps: &Apps, req: &Request) -> Result<Vec<Source>> {
     let mut sources = Vec::new();
     let state = &apps.storage;
-    let pools = state.workloads_checked().map_err(|_| UNAVAILABLE)?;
+    let backup = req.action == "backup";
+    let pools = match state.workloads_checked() {
+        Err(_) if backup => Default::default(),
+        pools => pools.map_err(|_| UNAVAILABLE)?,
+    };
     for s in pools.shares {
         if storage::mounted_exactly_in(&pools.pools, &s.source, &s.path) {
             sources.push(Source {
@@ -125,9 +132,11 @@ fn inventory(apps: &Apps, req: &Request) -> Result<Vec<Source>> {
             });
         }
     }
-    for (folder, path) in
-        storage::smart_pools::readiness::backup_sources().map_err(|_| UNAVAILABLE)?
-    {
+    let smart = match storage::smart_pools::readiness::backup_sources() {
+        Err(_) if backup => Vec::new(),
+        smart => smart.map_err(|_| UNAVAILABLE)?,
+    };
+    for (folder, path) in smart {
         sources.push(Source {
             id: format!("smart:{}", folder.id),
             path: path.into(),
@@ -140,6 +149,16 @@ fn inventory(apps: &Apps, req: &Request) -> Result<Vec<Source>> {
     Ok(sources)
 }
 
+impl Source {
+    fn label(&self) -> &str {
+        match (&self.name, &self.smart) {
+            (Some(name), _) => name,
+            (None, Some(folder)) => &folder.name,
+            _ => self.id.split_once(':').map_or(&self.id, |(_, name)| name),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Job {
     id: String,
@@ -148,6 +167,7 @@ struct Job {
     bytes: AtomicU64,
     total: AtomicU64,
     added: Mutex<Option<u64>>,
+    snapshot: Mutex<Option<String>>,
     repository_bytes: Mutex<Option<u64>>,
     phase: Mutex<String>,
     homes: Mutex<Vec<String>>,
@@ -702,6 +722,8 @@ fn execute(
                             *job.added.lock().unwrap() = v["data_added_packed"]
                                 .as_u64()
                                 .or_else(|| v["data_added"].as_u64());
+                            *job.snapshot.lock().unwrap() =
+                                v["snapshot_id"].as_str().map(str::to_owned);
                         }
                         if let Some(n) = v["bytes_done"]
                             .as_u64()
@@ -1227,19 +1249,11 @@ fn run(job: &Job, r: &Request, sources: &[Source]) -> Result<Value> {
 /// Copies app data from snapshots, as one moment of an app that keeps
 /// running. They appear in place of the live data, for this copy only, so
 /// that paths in the backup stay the same.
-fn copy_frozen(job: &Job, cmd: Command, live: &[&(PoolKind, String)]) -> Result<()> {
+fn copy_frozen(job: &Job, cmd: Command, frozen: &[storage::snapshots::Frozen]) -> Result<()> {
     use nix::{mount, sched};
-    if live.is_empty() {
+    if frozen.is_empty() {
         return execute(job, cmd, "backup", None).map(drop);
     }
-    let frozen = live
-        .iter()
-        .map(|(kind, dataset)| storage::snapshots::Frozen::take(*kind, dataset))
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|e| {
-            tracing::error!(%e, "off-site backup");
-            SNAPSHOT
-        })?;
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -1248,7 +1262,7 @@ fn copy_frozen(job: &Job, cmd: Command, live: &[&(PoolKind, String)]) -> Result<
                 let flags = mount::MsFlags::MS_REC | mount::MsFlags::MS_SLAVE;
                 let none = None::<&str>;
                 mount::mount(none, "/", none, flags, none).map_err(|_| FAILED)?;
-                for snapshot in &frozen {
+                for snapshot in frozen {
                     snapshot.cover().map_err(|e| {
                         tracing::error!(%e, "off-site backup");
                         SNAPSHOT
@@ -1283,7 +1297,49 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], dir: &Path) -> Result<
                 unlock.arg("unlock");
                 execute(job, unlock, "reconnecting", None)?;
             }
-            let tags = retention_tags(&p.sources);
+            // Pin selected roots while restic walks them. A disappeared
+            // mount must not turn an empty directory into the last backup.
+            let (mut saved, mut missed) = (Vec::new(), Vec::new());
+            let (mut paths, mut pinned, mut frozen) = (Vec::new(), Vec::new(), Vec::new());
+            for id in &p.sources {
+                if id == "config" {
+                    let data = data_encoding::BASE64
+                        .decode(r.config.as_bytes())
+                        .map_err(|_| INVALID)?;
+                    if !data.starts_with(b"ENZSCFG1") {
+                        return Err(INVALID);
+                    }
+                    std::fs::write(dir.join(CONFIG), data).map_err(|_| FAILED)?;
+                    paths.push(Path::new(CONFIG));
+                } else {
+                    let found = sources.iter().find(|s| s.id == *id);
+                    let Some((source, fd)) =
+                        found.and_then(|s| Some((s, safe_fs::open_dir(&s.path).ok()?)))
+                    else {
+                        missed.push(id);
+                        continue;
+                    };
+                    if let Some((kind, dataset)) = &source.live {
+                        match storage::snapshots::Frozen::take(*kind, dataset) {
+                            Ok(snapshot) => frozen.push(snapshot),
+                            Err(e) => {
+                                tracing::error!(%e, "off-site backup");
+                                missed.push(id);
+                                continue;
+                            }
+                        }
+                    }
+                    paths.push(&source.path);
+                    pinned.push((id, &source.path, fd));
+                }
+                saved.push(id.clone());
+            }
+            if saved.is_empty() {
+                return Err(NOTHING);
+            }
+            // A run that missed something counts only among runs that saved
+            // exactly the same, so it can't push out copies of the rest.
+            let tags = retention_tags(&saved);
             cmd.args([
                 "--json",
                 "backup",
@@ -1294,41 +1350,33 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], dir: &Path) -> Result<
                 &p.series,
                 "--",
             ]);
-            // Pin selected roots while restic walks them. A disappeared
-            // mount must not turn an empty directory into the last backup.
-            let mut pinned = Vec::new();
-            for id in &p.sources {
-                if id == "config" {
-                    let data = data_encoding::BASE64
-                        .decode(r.config.as_bytes())
-                        .map_err(|_| INVALID)?;
-                    if !data.starts_with(b"ENZSCFG1") {
-                        return Err(INVALID);
-                    }
-                    std::fs::write(dir.join(CONFIG), data).map_err(|_| FAILED)?;
-                    cmd.arg(CONFIG);
-                } else {
-                    let source = sources.iter().find(|s| s.id == *id).ok_or(UNAVAILABLE)?;
-                    pinned.push((
-                        &source.path,
-                        safe_fs::open_dir(&source.path).map_err(|_| UNAVAILABLE)?,
-                    ));
-                    cmd.arg(&source.path);
+            cmd.args(paths);
+            copy_frozen(job, cmd, &frozen)?;
+            drop(frozen);
+            let same = |path: &Path, fd| {
+                let (before, now) = (fs::fstat(fd).ok()?, safe_fs::open_dir(path).ok()?);
+                let after = fs::fstat(now).ok()?;
+                Some((before.st_dev, before.st_ino) == (after.st_dev, after.st_ino))
+            };
+            let before = missed.len();
+            for (id, path, fd) in pinned {
+                if same(path, fd) != Some(true) {
+                    missed.push(id);
                 }
             }
-            let live: Vec<_> = sources
-                .iter()
-                .filter(|s| p.sources.contains(&s.id))
-                .filter_map(|s| s.live.as_ref())
-                .collect();
-            copy_frozen(job, cmd, &live)?;
-            for (path, fd) in pinned {
-                let before = fs::fstat(fd).map_err(|_| UNAVAILABLE)?;
-                let after = fs::fstat(safe_fs::open_dir(path).map_err(|_| UNAVAILABLE)?)
-                    .map_err(|_| UNAVAILABLE)?;
-                if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino) {
-                    return Err(UNAVAILABLE);
-                }
+            let name = |id: &str| Some(sources.iter().find(|s| s.id == id)?.label());
+            let result = json!({
+                "missed": missed,
+                "names": p.sources.iter().filter_map(|id| Some((id.as_str(), name(id)?))).collect::<HashMap<_, _>>(),
+            });
+            if missed.len() > before {
+                // Something went away while it was copied. This copy stays
+                // for what it holds, but must not count as a full one.
+                let id = job.snapshot.lock().unwrap().clone().ok_or(FAILED)?;
+                let mut tag = repository(p, dir)?;
+                tag.args(["tag", "--set", TAG, &id]);
+                execute(job, tag, "retention", None)?;
+                return Ok(result);
             }
             let mut forget = repository(p, dir)?;
             forget.args([
@@ -1344,6 +1392,8 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], dir: &Path) -> Result<
                 "--prune",
             ]);
             execute(job, forget, "retention", None)?;
+            probe_size(job, p, dir);
+            return Ok(result);
         }
         "snapshots" => {
             cmd.args(["--json", "snapshots", "--tag", TAG]);
@@ -1360,18 +1410,22 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], dir: &Path) -> Result<
         "restore" => return restore(job, r, dir, sources),
         _ => return Err(INVALID),
     }
-    if matches!(r.action.as_str(), "connect" | "backup" | "check" | "init") {
-        // A failed size probe must not turn a committed backup into a failure.
-        if let Ok(mut stats) = repository(p, dir) {
-            stats.args(["--json", "stats", "--mode", "raw-data"]);
-            if let Ok(bytes) = execute(job, stats, "stats", None)
-                && let Ok(v) = serde_json::from_slice::<Value>(&bytes)
-            {
-                *job.repository_bytes.lock().unwrap() = v["total_size"].as_u64();
-            }
-        }
+    if r.action != "update-credentials" {
+        probe_size(job, p, dir);
     }
     Ok(Value::Null)
+}
+
+/// A failed size probe must not turn a committed backup into a failure.
+fn probe_size(job: &Job, p: &Plan, dir: &Path) {
+    if let Ok(mut stats) = repository(p, dir) {
+        stats.args(["--json", "stats", "--mode", "raw-data"]);
+        if let Ok(bytes) = execute(job, stats, "stats", None)
+            && let Ok(v) = serde_json::from_slice::<Value>(&bytes)
+        {
+            *job.repository_bytes.lock().unwrap() = v["total_size"].as_u64();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1743,6 +1797,28 @@ mod tests {
             b"only copy"
         );
         eprintln!("DESELECTED_SOURCE_RECOVERY_OK");
+
+        // One missing share is named, and costs neither the rest nor any
+        // copy of what it held.
+        req.folder = false;
+        req.plan.sources.push("share:Photos".into());
+        req.action = "backup".into();
+        for _ in 0..2 {
+            let result = run(&Job::default(), &req, &sources[1..]).unwrap();
+            assert_eq!(result["missed"], json!(["share:Photos"]));
+        }
+        let kept = call("snapshots", &mut req).unwrap();
+        assert_eq!(kept.as_array().unwrap().len(), 2);
+        assert!(
+            kept.as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["id"] == req.snapshot)
+        );
+        req.plan.sources = vec!["share:Photos".into()];
+        req.action = "backup".into();
+        assert_eq!(run(&Job::default(), &req, &[]), Err(NOTHING));
+        eprintln!("MISSING_SOURCE_OK");
     }
 
     #[test]
