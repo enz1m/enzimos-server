@@ -525,14 +525,10 @@ async fn main() -> ExitCode {
         tokio::spawn(async move {
             loop {
                 let m = mount.clone();
-                let pending = tokio::task::spawn_blocking(move || {
-                    enzimos_server_system::storage::smart_pools::activation::resume_pending_fast_mirror_jobs(m)
+                let _ = tokio::task::spawn_blocking(move || {
+                    enzimos_server_system::storage::smart_pools::activation::resume_fast_mirrors(m)
                 })
-                .await
-                .unwrap_or(false);
-                if !pending {
-                    break;
-                }
+                .await;
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             }
         });

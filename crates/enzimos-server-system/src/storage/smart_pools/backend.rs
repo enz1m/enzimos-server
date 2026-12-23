@@ -30,6 +30,99 @@ pub fn mount(value: &str) -> Result<IntentMount> {
     })
 }
 
+/// Records the rebuilt side of a Fast mirror as part of it. Writers could
+/// open during the rebuild, so they are drained, and everything is verified
+/// against the pool as it is now.
+pub(super) fn cut_over_fast_mirror(
+    s: &mut Store,
+    id: &str,
+    job: &mut super::ssd_tier::FastMirrorReplaceJob,
+    digest: &str,
+) -> Result<super::Revision> {
+    use super::ssd_tier::{self, FastMirrorAuthority, FastMirrorReplaceJob};
+    let path = format!("pools/{id}/fast-mirror-replace-job");
+    let home_id = job.home_id.clone();
+    let ready = |s: &mut Store| match s.reconcile(id)? {
+        super::Assembly::Ready { revision, layout } => Ok((revision, *layout)),
+        _ => Err(invalid("pool not ready for FastMirror replace cutover")),
+    };
+    let find = |layout: &super::Layout| {
+        layout
+            .fast_mirrors
+            .iter()
+            .find(|f| f.home_id == home_id)
+            .cloned()
+            .ok_or_else(|| invalid("FastMirror disappeared before cutover"))
+    };
+    let area = find(&*s.verified_layout(id)?)?.fs_uuid;
+    if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &area) {
+        require(
+            c.close_admission()?,
+            "FastMirror writer still executing at cutover",
+        )?;
+        super::readiness::stop_area_folders(id, &area)?;
+        c.retire(s)?;
+    }
+    let (base, layout) = ready(s)?;
+    job.phase = ssd_tier::FastMirrorReplacePhase::ReadyToCommit;
+    job.base_txid = base.txid.clone();
+    job.base_generation = base.generation;
+    s.journal.replace(&path, &Some(&*job))?;
+    let authority = ssd_tier::verify_fast_mirror_cutover(id, &find(&layout)?, job, &s.journal)?;
+    if job.in_place {
+        job.decided = true;
+        s.journal.replace(&path, &Some(&*job))?;
+    }
+    let mut next = layout.clone();
+    if let Some(fm) = next.fast_mirrors.iter_mut().find(|f| f.home_id == home_id) {
+        let side = job.replacement_members.iter().cloned().collect();
+        if job.side == "ssd" {
+            fm.ssd_side = side;
+        } else {
+            fm.hdd_side = side;
+        }
+        fm.degraded_writer_epoch = false;
+    }
+    let disks = next
+        .members
+        .iter()
+        .cloned()
+        .map(RecordDisk::open)
+        .collect::<Result<Vec<_>>>()?;
+    let r = s.commit(
+        id,
+        Some(&base),
+        enzimos_server_protocol::SmartOperation::SmartPoolDiskReplace,
+        digest,
+        &next,
+        &disks,
+    )?;
+    if !super::writers::cohort::Cohort::lookup_all(id).is_empty() {
+        super::readiness::advance_writers(&base, &r, &next)?;
+        super::writers::cohort::Cohort::advance_pool_heads(id, &r);
+    }
+    job.decided = true;
+    // Test hook for a crash between the commit and the clean-up.
+    super::failpoint("fast-mirror-replace-after-commit-before-auth-clear")?;
+    // The job goes last: it lets recovery retry an uncertain removal.
+    if authority.is_some() {
+        s.journal.replace(
+            &ssd_tier::fast_mirror_authority_path(id, &home_id),
+            &None::<FastMirrorAuthority>,
+        )?;
+    }
+    ssd_tier::clear_fast_mirror_authority_latch(id, &home_id);
+    s.journal.replace(&path, &None::<FastMirrorReplaceJob>)?;
+    follow_home(s, id, &next, &home_id)?;
+    // Folders on other disks were kept read-only until now.
+    drop(disks);
+    if let Err(e) = s.after_repair(id) {
+        tracing::warn!(pool = id, %e, "the folders of a repaired pool");
+    }
+    super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
+    Ok(r)
+}
+
 fn pool(params: &Value) -> Result<&str> {
     params["pool"]
         .as_str()
@@ -3800,20 +3893,26 @@ impl Operation {
                 };
                 s.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
                 pending_guard.arm(id);
-                let replace_start = super::ssd_tier::replace_fast_mirror_side(
+                drop(priority);
+                let replace_res = super::ssd_tier::check_fast_mirror_replace(
                     id,
                     &fm,
-                    &mut fmrjob,
+                    &fmrjob,
                     &layout.members,
                     &s.journal,
-                    &fmrjob_path,
-                );
-                drop(s);
-                drop(priority);
-                let replace_res = replace_start.and_then(|()| {
-                    super::ssd_tier::finish_fast_mirror_replace_rebuild(id, &fm, &fmrjob)
+                )
+                .and_then(|()| {
+                    s.unlocked(|away| {
+                        super::ssd_tier::rebuild_fast_mirror_side(
+                            id,
+                            &fm,
+                            &mut fmrjob,
+                            &layout.members,
+                            &mut |job| away.record(&fmrjob_path, &Some(job)),
+                        )?;
+                        super::ssd_tier::finish_fast_mirror_replace_rebuild(id, &fm, &fmrjob)
+                    })
                 });
-                s = Store::for_dispatch(self.mount.clone())?;
                 if let Err(e) = replace_res {
                     if fmrjob.phase == super::ssd_tier::FastMirrorReplacePhase::Allocating
                         && !super::ssd_tier::replacement_joined_to_parent_md(id, &fmrjob)
@@ -3826,97 +3925,12 @@ impl Operation {
                             .journal
                             .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>);
                     }
-                    super::store::set_cached_pool_pending_job(
-                        id,
-                        s.has_active_job(id).unwrap_or(true),
-                    );
+                    super::activation::resume_fast_mirrors_later();
+                    pending_guard.refresh_with(&s);
                     return Err(e);
                 }
-                // Writers can reopen during the unlocked rebuild wait. Drain them and verify against the new tip.
-                if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &fm.fs_uuid) {
-                    require(
-                        c.close_admission()?,
-                        "FastMirror writer still executing at cutover",
-                    )?;
-                    super::readiness::stop_area_folders(id, &fm.fs_uuid)?;
-                    c.retire(&mut s)?;
-                }
-                let super::Assembly::Ready {
-                    revision: cut_base,
-                    layout: cut_layout,
-                } = s.reconcile(id)?
-                else {
-                    return Err(invalid("pool not ready for FastMirror replace cutover"));
-                };
-                base = cut_base;
-                layout = *cut_layout;
-                fmrjob.phase = super::ssd_tier::FastMirrorReplacePhase::ReadyToCommit;
-                fmrjob.base_txid = base.txid.clone();
-                fmrjob.base_generation = base.generation;
-                s.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
-                let live_fm = layout
-                    .fast_mirrors
-                    .iter()
-                    .find(|f| f.home_id == home_id)
-                    .cloned()
-                    .ok_or_else(|| invalid("FastMirror disappeared before cutover"))?;
-                let verified_auth =
-                    super::ssd_tier::verify_fast_mirror_cutover(id, &live_fm, &fmrjob, &s.journal)?;
-                if fmrjob.in_place {
-                    fmrjob.decided = true;
-                    s.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
-                }
-                let mut next = layout.clone();
-                if let Some(target_fm) = next.fast_mirrors.iter_mut().find(|f| f.home_id == home_id)
-                {
-                    if side == "ssd" {
-                        target_fm.ssd_side = rep.clone();
-                    } else {
-                        target_fm.hdd_side = rep.clone();
-                    }
-                    target_fm.degraded_writer_epoch = false;
-                }
-                let disks = next
-                    .members
-                    .iter()
-                    .cloned()
-                    .map(RecordDisk::open)
-                    .collect::<Result<Vec<_>>>()?;
-                let r = s.commit(
-                    id,
-                    Some(&base),
-                    enzimos_server_protocol::SmartOperation::SmartPoolDiskReplace,
-                    &digest,
-                    &next,
-                    &disks,
-                )?;
-                if !super::writers::cohort::Cohort::lookup_all(id).is_empty() {
-                    super::readiness::advance_writers(&base, &r, &next)?;
-                    super::writers::cohort::Cohort::advance_pool_heads(id, &r);
-                }
-                fmrjob.decided = true;
-                // Test hook for Blocker #2 crash window: crash right after layout commit and
-                // before retiring FastMirrorAuthority / clearing FastMirrorReplaceJob!
-                super::failpoint("fast-mirror-replace-after-commit-before-auth-clear")?;
-                // A retained job lets recovery retry an uncertain authority removal.
-                let auth_path = super::ssd_tier::fast_mirror_authority_path(id, &home_id);
-                if verified_auth.is_some() {
-                    s.journal
-                        .replace(&auth_path, &None::<super::ssd_tier::FastMirrorAuthority>)?;
-                }
-                super::ssd_tier::clear_fast_mirror_authority_latch(id, &home_id);
-                s.journal
-                    .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
-                follow_home(&s, id, &next, &home_id)?;
-                // Folders on other disks were kept read-only until now.
-                drop(disks);
-                if let Err(e) = s.after_repair(id) {
-                    tracing::warn!(pool = id, %e, "the folders of a repaired pool");
-                }
-                super::store::set_cached_pool_pending_job(
-                    id,
-                    s.has_active_job(id).unwrap_or(false),
-                );
+                let r = cut_over_fast_mirror(&mut s, id, &mut fmrjob, &digest)
+                    .inspect_err(|_| super::activation::resume_fast_mirrors_later())?;
                 return Ok(json!({
                     "pool": id,
                     "homeId": home_id,

@@ -144,8 +144,8 @@ pub(in super::super) fn check_no_blocking_intent_jobs(
             .single::<Option<super::super::ssd_tier::FastMirrorReplaceJob>>(&fmrjob_path)?
     {
         require(
-            fmrjob.phase == super::super::ssd_tier::FastMirrorReplacePhase::Rebuilding,
-            "cannot admit writers while a FastMirror replacement is allocating or cutting over",
+            fmrjob.phase != super::super::ssd_tier::FastMirrorReplacePhase::ReadyToCommit,
+            "cannot admit writers while a FastMirror replacement is cutting over",
         )?;
     }
     Ok(())

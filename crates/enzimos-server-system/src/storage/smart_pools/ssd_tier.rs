@@ -3041,8 +3041,8 @@ pub(super) fn validate_fast_mirror_for_smb(
         && job.home_id == fm.home_id
     {
         require(
-            job.phase == FastMirrorReplacePhase::Rebuilding,
-            "FastMirror replacement is not in Rebuilding phase; SMB writes blocked",
+            job.phase != FastMirrorReplacePhase::ReadyToCommit,
+            "FastMirror replacement is cutting over; SMB writes blocked",
         )?;
     }
     if degraded == 0
@@ -3789,14 +3789,12 @@ pub fn wait_and_verify_fast_mirror_rebuild(
     Ok(())
 }
 
-/// Pure pre-device validation for resuming an interrupted `FastMirrorReplaceJob` (Recheck 3 Blocker):
-/// validates the job's recorded base decision `(base_txid, base_generation)` against the current
-/// pool tip and confirms the durable `FastMirrorAuthority` agrees with the surviving side BEFORE
-/// opening any block devices, ignoring any stale fenced LV that may still be visible on disk.
+/// Checks an interrupted job before any device is opened: it belongs to this
+/// history, and the recorded authority agrees with the side that is left. The
+/// revision may be newer than the job, as folders open and close meanwhile.
 pub fn validate_replace_resume_authority(
     job: &FastMirrorReplaceJob,
     authority: Option<&FastMirrorAuthority>,
-    tip_txid: &str,
     tip_generation: u64,
 ) -> Result<String> {
     require(
@@ -3808,8 +3806,8 @@ pub fn validate_replace_resume_authority(
         "FastMirrorReplaceJob must record a non-empty base_txid and positive base_generation",
     )?;
     require(
-        job.base_txid == tip_txid && job.base_generation == tip_generation,
-        "FastMirrorReplaceJob base decision does not match current pool tip",
+        job.base_generation <= tip_generation,
+        "FastMirrorReplaceJob is newer than the current pool tip",
     )?;
     let surv_side = if job.side == "ssd" { "hdd" } else { "ssd" };
     if let Some(auth) = authority {
@@ -3824,30 +3822,23 @@ pub fn validate_replace_resume_authority(
     Ok(surv_side.to_owned())
 }
 
-/// Resume an interrupted `FastMirrorReplaceJob` in `Rebuilding` or `ReadyToCommit` phase
-/// after a service crash/restart (including a cold restart where the old fenced LV is still
-/// visible on disk): validates base decision & authority BEFORE opening devices, independently
-/// opens the verified surviving side (ignoring any fenced old LV), opens the replacement side,
-/// re-assembles the parent RAID1 & mounts Btrfs, waits for rebuild completion, and verifies
-/// exact member slot + `in_sync` + `write_mostly`.
-pub(super) fn resume_fast_mirror_replace_job(
+/// Joins the new side of an interrupted replacement to its mirror again, so
+/// that the rebuild goes on. `false` when that side is too small to join.
+pub(super) fn join_fast_mirror_replacement(
     pool: &str,
     fm: &FastMirrorRecord,
-    job: &mut FastMirrorReplaceJob,
-    layout: &super::Layout,
+    job: &FastMirrorReplaceJob,
+    members: &[super::Member],
     journal: &super::journal::Journal,
-    job_path: &str,
-    (tip_txid, tip_generation): (&str, u64),
-) -> Result<()> {
-    let members = &layout.members;
+    tip_generation: u64,
+) -> Result<bool> {
     let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
     let authority: Option<FastMirrorAuthority> = if journal.exists(&auth_path)? {
         journal.single(&auth_path)?
     } else {
         None
     };
-    let surv_side =
-        validate_replace_resume_authority(job, authority.as_ref(), tip_txid, tip_generation)?;
+    let surv_side = validate_replace_resume_authority(job, authority.as_ref(), tip_generation)?;
 
     let lv_name = fast_mirror_lv_name(&fm.home_id);
     // 1. Independently reconstruct & open the verified surviving side (never blocked by old fenced LV).
@@ -3949,17 +3940,8 @@ pub(super) fn resume_fast_mirror_replace_job(
         )?;
     }
 
-    // A server before this check could make the side too small, and md then
-    // refused it each time. It holds nothing yet, so it is made again.
     if !job.in_place && !job.decided && mapping_sectors(&map)? < fm.exported_sectors {
-        tracing::warn!(pool, home = %fm.home_id, "making a Fast mirror side again that is too small");
-        job.phase = FastMirrorReplacePhase::Allocating;
-        job.side_bytes = replacement_side_bytes(pool, fm, &job.side, job.journal_mib, members)?;
-        journal.replace(job_path, &Some(&*job))?;
-        teardown_aborted_fast_mirror_replace(pool, job, layout)?;
-        make_replacement_side(pool, fm, job, members)?;
-        job.phase = FastMirrorReplacePhase::Rebuilding;
-        journal.replace(job_path, &Some(&*job))?;
+        return Ok(false);
     }
 
     // 3. Assemble parent RAID1 with survivor + replacement (or degrade-assemble survivor & add replacement).
@@ -4031,7 +4013,43 @@ pub(super) fn resume_fast_mirror_replace_job(
             ],
         )?;
     }
-    wait_and_verify_fast_mirror_rebuild(pool, fm, job)
+    Ok(true)
+}
+
+/// Makes a side again that a server before the size check made too small, and
+/// that md then refused each time. It holds nothing yet.
+pub(super) fn remake_replacement_side(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    job: &mut FastMirrorReplaceJob,
+    layout: &super::Layout,
+    save: &mut dyn FnMut(&FastMirrorReplaceJob) -> Result<()>,
+) -> Result<()> {
+    require(
+        !replacement_joined_to_parent_md(pool, job),
+        "the new Fast mirror side is in use",
+    )?;
+    tracing::warn!(pool, home = %fm.home_id, "making a Fast mirror side again that is too small");
+    job.side_bytes = replacement_side_bytes(pool, fm, &job.side, job.journal_mib, &layout.members)?;
+    job.phase = FastMirrorReplacePhase::Allocating;
+    save(job)?;
+    teardown_aborted_fast_mirror_replace(pool, job, layout)?;
+    rebuild_fast_mirror_side(pool, fm, job, &layout.members, save)
+}
+
+/// Whether md has copied everything to the new side.
+pub(super) fn fast_mirror_rebuilt(pool: &str, home_id: &str) -> bool {
+    let Some(name) = std::fs::canonicalize(fast_mirror_md_path(pool, home_id))
+        .ok()
+        .and_then(|p| Some(p.file_name()?.to_str()?.to_owned()))
+    else {
+        return false;
+    };
+    let is = |what: &str, wanted: &str| {
+        std::fs::read_to_string(format!("/sys/block/{name}/md/{what}"))
+            .is_ok_and(|v| v.trim() == wanted)
+    };
+    is("degraded", "0") && is("sync_action", "idle")
 }
 
 /// What the side to make has to take of its disks: at least as much as the one
@@ -4166,21 +4184,13 @@ fn make_replacement_side(
     Ok(map)
 }
 
-/// Replace a missing/failed SSD or HDD side of a degraded FastMirror home:
-/// 1. Verify the parent md array is genuinely degraded with the opposite side active/in-sync.
-/// 2. Allocate `enz_lv` + job-tagged LV(s) on `replacement_members` via `mutate_pv`.
-/// 3. Optional `md` RAID0 if multi-disk; `integritysetup format` + flush + `open` + O_DIRECT zero-proof.
-/// 4. Persist `phase = Rebuilding` BEFORE `mdadm --add` (NEVER `--assume-clean`,
-///    with `--write-mostly` when replacing the HDD side).
-/// 5. Wait for full `md` rebuild and verify exact member slot, `in_sync`, `write_mostly`,
-///    `degraded == 0`, `sync_action == "idle"`, and `write_behind == 0`.
-pub(super) fn replace_fast_mirror_side(
+/// Checks that a side can be replaced, with the mirror open on the other one.
+pub(super) fn check_fast_mirror_replace(
     pool: &str,
     fm: &FastMirrorRecord,
-    job: &mut FastMirrorReplaceJob,
+    job: &FastMirrorReplaceJob,
     members: &[super::Member],
     journal: &super::journal::Journal,
-    job_path: &str,
 ) -> Result<()> {
     require(
         job.side == "ssd" || job.side == "hdd",
@@ -4195,51 +4205,51 @@ pub(super) fn replace_fast_mirror_side(
         assemble_fast_mirror_home(pool, fm, members, journal, Some(other_side(&job.side)))?;
         verify_degraded_fast_mirror_for_replace(pool, fm, &job.side)?;
     }
-    if job.in_place {
-        return rebuild_side_in_place(pool, fm, job, members, journal, job_path);
-    }
-
-    let md_path = fast_mirror_md_path(pool, &fm.home_id);
-    let map = make_replacement_side(pool, fm, job, members)?;
-
-    // Persist `Rebuilding` phase BEFORE joining the parent md array so a crash mid-rebuild
-    // resumes instead of tearing down a live md member (Blocker #3).
-    job.phase = FastMirrorReplacePhase::Rebuilding;
-    journal.replace(job_path, &Some(&*job))?;
-
-    // Add as NEW member (NEVER --assume-clean!) and wait for full rebuild
-    let add_args = build_fast_mirror_replace_args(&md_path, &map, job.side == "hdd", true)?;
-    let add_refs: Vec<&str> = add_args.iter().map(String::as_str).collect();
-    super::linux::command("mdadm", &add_refs)?;
-
-    // Test hook for deterministic mid-rebuild crash/restart E2E verification.
-    super::failpoint("fast-mirror-replace-mid-rebuild")?;
     Ok(())
 }
 
-/// Rebuilds a stale side where it is. Its superblock is removed first, so md
-/// copies everything instead of trusting any of the old content.
-fn rebuild_side_in_place(
+/// Makes the new side and starts its rebuild. Wiping and reading the side
+/// back takes hours on large disks, so this runs without the Store.
+///
+/// `Rebuilding` is saved before the side joins the mirror, so that a crash
+/// resumes it instead of removing a live member.
+pub(super) fn rebuild_fast_mirror_side(
     pool: &str,
     fm: &FastMirrorRecord,
     job: &mut FastMirrorReplaceJob,
     members: &[super::Member],
-    journal: &super::journal::Journal,
-    job_path: &str,
+    save: &mut dyn FnMut(&FastMirrorReplaceJob) -> Result<()>,
 ) -> Result<()> {
+    let map = if job.in_place {
+        clear_stale_side(pool, fm, job, members)?
+    } else {
+        make_replacement_side(pool, fm, job, members)?
+    };
+    job.phase = FastMirrorReplacePhase::Rebuilding;
+    save(job)?;
+    // As a new member, never with --assume-clean.
+    let md_path = fast_mirror_md_path(pool, &fm.home_id);
+    let add = build_fast_mirror_replace_args(&md_path, &map, job.side == "hdd", true)?;
+    let add: Vec<&str> = add.iter().map(String::as_str).collect();
+    super::linux::command("mdadm", &add)?;
+    super::failpoint("fast-mirror-replace-mid-rebuild")
+}
+
+/// Removes the superblock of a stale side that is rebuilt where it is, so md
+/// copies everything instead of trusting any of the old content.
+fn clear_stale_side(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    job: &FastMirrorReplaceJob,
+    members: &[super::Member],
+) -> Result<String> {
     let backing = side_backing(pool, fm, &job.side, members)
         .ok_or_else(|| invalid("the side to rebuild is not connected"))?;
     let name = fast_mirror_integrity_name(pool, &fm.home_id, &job.side);
     let map = format!("/dev/mapper/{name}");
     open_side(&backing, &name)?;
     super::linux::command("mdadm", &["--zero-superblock", "--force", &map])?;
-    job.phase = FastMirrorReplacePhase::Rebuilding;
-    journal.replace(job_path, &Some(&*job))?;
-    let md_path = fast_mirror_md_path(pool, &fm.home_id);
-    let add = build_fast_mirror_replace_args(&md_path, &map, job.side == "hdd", true)?;
-    let add: Vec<&str> = add.iter().map(String::as_str).collect();
-    super::linux::command("mdadm", &add)?;
-    super::failpoint("fast-mirror-replace-mid-rebuild")
+    Ok(map)
 }
 
 pub(super) fn finish_fast_mirror_replace_rebuild(
@@ -6492,8 +6502,8 @@ mod tests {
         ready.phase = FastMirrorReplacePhase::ReadyToCommit;
         assert!(teardown_aborted_fast_mirror_replace("p1", &ready, &empty_layout).is_err());
 
-        // Recheck 3 Blocker: validate_replace_resume_authority accepts matching base + matching HDD writer,
-        // and rejects mismatched base decision or conflicting authority BEFORE opening any device!
+        // Recheck 3 Blocker: validate_replace_resume_authority accepts a matching HDD writer,
+        // and rejects a newer base decision or conflicting authority BEFORE opening any device!
         let hdd_auth = FastMirrorAuthority {
             authoritative_side: "hdd".into(),
             fenced_peer_members: vec!["ssd-old".into()],
@@ -6502,34 +6512,24 @@ mod tests {
             authoritative_members: vec![],
         };
         assert_eq!(
-            validate_replace_resume_authority(&decoded, Some(&hdd_auth), "tx-base-1", 7).unwrap(),
+            validate_replace_resume_authority(&decoded, Some(&hdd_auth), 7).unwrap(),
             "hdd"
         );
-        // Base txid/generation mismatch, empty txid, or zero generation -> refused!
-        assert!(
-            validate_replace_resume_authority(&decoded, Some(&hdd_auth), "tx-other", 7).is_err()
-        );
-        assert!(
-            validate_replace_resume_authority(&decoded, Some(&hdd_auth), "tx-base-1", 8).is_err()
-        );
+        // Folders that open and close during the rebuild make newer revisions.
+        assert!(validate_replace_resume_authority(&decoded, Some(&hdd_auth), 9).is_ok());
+        assert!(validate_replace_resume_authority(&decoded, Some(&hdd_auth), 6).is_err());
         let mut empty_tx = decoded.clone();
         empty_tx.base_txid.clear();
-        assert!(
-            validate_replace_resume_authority(&empty_tx, Some(&hdd_auth), "tx-base-1", 7).is_err()
-        );
+        assert!(validate_replace_resume_authority(&empty_tx, Some(&hdd_auth), 7).is_err());
         let mut zero_gen = decoded.clone();
         zero_gen.base_generation = 0;
-        assert!(
-            validate_replace_resume_authority(&zero_gen, Some(&hdd_auth), "tx-base-1", 7).is_err()
-        );
+        assert!(validate_replace_resume_authority(&zero_gen, Some(&hdd_auth), 7).is_err());
         // Conflicting authority (SSD marked authoritative while replacing SSD) -> refused!
         let ssd_auth = FastMirrorAuthority {
             authoritative_side: "ssd".into(),
             ..hdd_auth
         };
-        assert!(
-            validate_replace_resume_authority(&decoded, Some(&ssd_auth), "tx-base-1", 7).is_err()
-        );
+        assert!(validate_replace_resume_authority(&decoded, Some(&ssd_auth), 7).is_err());
     }
 
     #[test]

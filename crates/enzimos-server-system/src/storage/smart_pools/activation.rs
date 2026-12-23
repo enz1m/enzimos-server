@@ -1541,164 +1541,36 @@ impl Store {
                 }
             }
             if self.journal.exists(&fmrjob_path)?
-                && let Some(mut fmrjob) = self
+                && let Some(fmrjob) = self
                     .journal
                     .single::<Option<super::ssd_tier::FastMirrorReplaceJob>>(&fmrjob_path)?
             {
-                let rep_set: std::collections::BTreeSet<String> =
-                    fmrjob.replacement_members.iter().cloned().collect();
-                let auth_path = super::ssd_tier::fast_mirror_authority_path(pool, &fmrjob.home_id);
                 if fmrjob.phase != super::ssd_tier::FastMirrorReplacePhase::Allocating
                     || super::ssd_tier::replacement_joined_to_parent_md(pool, &fmrjob)
                 {
-                    tracing::info!(
-                        pool,
-                        home = %fmrjob.home_id,
-                        side = %fmrjob.side,
-                        phase = ?fmrjob.phase,
-                        "resuming interrupted FastMirrorReplaceJob after crash/restart"
-                    );
+                    // `resume_fast_mirrors` does the rest: the
+                    // rebuild can take hours, and nothing has to wait for it.
                     if let Some(fm) = layout
                         .fast_mirrors
                         .iter()
                         .find(|f| f.home_id == fmrjob.home_id)
-                        .cloned()
                     {
-                        let tip = self.history(pool).ok().and_then(|h| h.tip().cloned());
-                        let head = tip
-                            .as_ref()
-                            .map(|t| (t.txid.as_str(), t.generation))
-                            .unwrap_or(("", 0));
-                        match super::ssd_tier::resume_fast_mirror_replace_job(
+                        let generation = self
+                            .history(pool)
+                            .ok()
+                            .and_then(|h| h.tip().map(|t| t.generation))
+                            .unwrap_or(0);
+                        let joined = super::ssd_tier::join_fast_mirror_replacement(
                             pool,
-                            &fm,
-                            &mut fmrjob,
-                            &layout,
+                            fm,
+                            &fmrjob,
+                            &layout.members,
                             &self.journal,
-                            &fmrjob_path,
-                            head,
-                        ) {
-                            Ok(()) => {
-                                let base_ok = tip.as_ref().is_some_and(|t| {
-                                    (fmrjob.base_txid.is_empty() || t.txid == fmrjob.base_txid)
-                                        && (fmrjob.base_generation == 0
-                                            || t.generation == fmrjob.base_generation)
-                                });
-                                if !base_ok {
-                                    tracing::warn!(
-                                        pool,
-                                        home = %fmrjob.home_id,
-                                        base_txid = %fmrjob.base_txid,
-                                        base_gen = fmrjob.base_generation,
-                                        "skipping resumed FastMirrorReplaceJob commit: pool tip diverged from job base decision"
-                                    );
-                                } else if let Err(e) = super::ssd_tier::verify_fast_mirror_cutover(
-                                    pool,
-                                    &fm,
-                                    &fmrjob,
-                                    &self.journal,
-                                ) {
-                                    tracing::warn!(
-                                        pool,
-                                        home = %fmrjob.home_id,
-                                        error = %e,
-                                        "skipping resumed FastMirrorReplaceJob commit: cutover verification failed; preserving job and authority"
-                                    );
-                                } else {
-                                    if fmrjob.in_place {
-                                        fmrjob.decided = true;
-                                        self.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
-                                    }
-                                    let mut next = layout.clone();
-                                    if let Some(target_fm) = next
-                                        .fast_mirrors
-                                        .iter_mut()
-                                        .find(|f| f.home_id == fmrjob.home_id)
-                                    {
-                                        if fmrjob.side == "ssd" {
-                                            target_fm.ssd_side = rep_set.clone();
-                                        } else {
-                                            target_fm.hdd_side = rep_set.clone();
-                                        }
-                                        target_fm.degraded_writer_epoch = false;
-                                    }
-                                    let disks_res: Result<Vec<RecordDisk>> = next
-                                        .members
-                                        .iter()
-                                        .cloned()
-                                        .map(RecordDisk::open)
-                                        .collect();
-                                    if let Ok(disks) = disks_res {
-                                        let resume_digest = super::records::digest(
-                                            format!(
-                                                "resume-fm-replace:{}:{}:{}",
-                                                pool, fmrjob.home_id, fmrjob.side
-                                            )
-                                            .as_bytes(),
-                                        );
-                                        if let Ok(_r) = self.commit_layout(
-                                            pool,
-                                            tip.as_ref(),
-                                            enzimos_server_protocol::SmartOperation::SmartPoolDiskReplace,
-                                            &resume_digest,
-                                            &next,
-                                            &disks,
-                                        ) {
-                                            // Clear authority FIRST, job SECOND (Blocker #2).
-                                            self.journal.replace(
-                                                &auth_path,
-                                                &None::<super::ssd_tier::FastMirrorAuthority>,
-                                            )?;
-                                            super::ssd_tier::clear_fast_mirror_authority_latch(
-                                                pool,
-                                                &fmrjob.home_id,
-                                            );
-                                            self.journal.replace(
-                                                &fmrjob_path,
-                                                &None::<super::ssd_tier::FastMirrorReplaceJob>,
-                                            )?;
-                                            super::backend::follow_home(
-                                                self,
-                                                pool,
-                                                &next,
-                                                &fmrjob.home_id,
-                                            )?;
-                                            tracing::info!(
-                                                pool,
-                                                home = %fmrjob.home_id,
-                                                side = %fmrjob.side,
-                                                "resumed FastMirrorReplaceJob verified and committed"
-                                            );
-                                            // Folders on other disks were kept read-only until now.
-                                            drop(disks);
-                                            self.unmount_readonly(pool)?;
-                                            return self.activate(pool, rescue);
-                                        }
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    pool,
-                                    home = %fmrjob.home_id,
-                                    %e,
-                                    "resumed FastMirrorReplaceJob did not complete yet; keeping job active"
-                                );
-                                if fmrjob.phase
-                                    == super::ssd_tier::FastMirrorReplacePhase::Allocating
-                                    && super::ssd_tier::teardown_aborted_fast_mirror_replace(
-                                        pool, &fmrjob, &layout,
-                                    )
-                                    .is_ok()
-                                {
-                                    self.journal.replace(
-                                        &fmrjob_path,
-                                        &None::<super::ssd_tier::FastMirrorReplaceJob>,
-                                    )?;
-                                }
-                            }
-                        }
+                            generation,
+                        );
+                        tracing::info!(pool, home = %fm.home_id, side = %fmrjob.side, ?joined, "the rebuild of a Fast mirror goes on");
                     }
+                    RESUME_FAST_MIRRORS.store(true, std::sync::atomic::Ordering::Release);
                 } else {
                     tracing::warn!(
                         pool,
@@ -2774,10 +2646,105 @@ where
     provision(job, &mut persist)
 }
 
+/// Set when a Fast mirror has a job that nobody is working on.
+static RESUME_FAST_MIRRORS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+pub(super) fn resume_fast_mirrors_later() {
+    RESUME_FAST_MIRRORS.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Goes on with Fast mirror jobs that were interrupted, if there are any.
+/// Called again and again.
+pub fn resume_fast_mirrors(mount: super::IntentMount) {
+    if !RESUME_FAST_MIRRORS.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let creating = resume_pending_fast_mirror_jobs(mount.clone());
+    if resume_fast_mirror_replacements(&mount) | creating {
+        resume_fast_mirrors_later();
+    }
+}
+
+/// Finishes replacements whose rebuild is done. `true` while one is left.
+fn resume_fast_mirror_replacements(mount: &super::IntentMount) -> bool {
+    let wait = std::time::Duration::from_secs(5);
+    let Ok(pools) = Store::open_wait(mount.clone(), wait).and_then(|s| s.enrolled_pools()) else {
+        return true;
+    };
+    let mut left = false;
+    for pool in pools {
+        match resume_fast_mirror_replacement(mount, &pool, wait) {
+            Ok(done) => left |= !done,
+            Err(e) => {
+                tracing::warn!(pool, %e, "the rebuild of a Fast mirror isn't finished");
+                left = true;
+            }
+        }
+    }
+    left
+}
+
+fn resume_fast_mirror_replacement(
+    mount: &super::IntentMount,
+    pool: &str,
+    wait: std::time::Duration,
+) -> Result<bool> {
+    use super::ssd_tier::{self, FastMirrorReplaceJob};
+    let path = format!("pools/{pool}/fast-mirror-replace-job");
+    let mut s = Store::open_wait(mount.clone(), wait)?;
+    if !s.journal.exists(&path)? {
+        return Ok(true);
+    }
+    let Some(mut job) = s.journal.single::<Option<FastMirrorReplaceJob>>(&path)? else {
+        return Ok(true);
+    };
+    let _lease = super::acquire_pool_lease(pool, "smart-fast-mirror-replace")?;
+    s.check_pool_admitted(pool)?;
+    let layout = *s.verified_layout(pool)?;
+    let fm = layout
+        .fast_mirrors
+        .iter()
+        .find(|f| f.home_id == job.home_id)
+        .cloned()
+        .ok_or_else(|| invalid("unknown FastMirror home"))?;
+    require(
+        job.phase != ssd_tier::FastMirrorReplacePhase::Allocating,
+        "a new Fast mirror side isn't removed yet",
+    )?;
+    let generation = s.history(pool)?.tip().map_or(0, |t| t.generation);
+    let joined = ssd_tier::join_fast_mirror_replacement(
+        pool,
+        &fm,
+        &job,
+        &layout.members,
+        &s.journal,
+        generation,
+    )?;
+    if !joined {
+        s.unlocked(|away| {
+            ssd_tier::remake_replacement_side(pool, &fm, &mut job, &layout, &mut |job| {
+                away.record(&path, &Some(job))
+            })
+        })?;
+        return Ok(false);
+    }
+    if !ssd_tier::fast_mirror_rebuilt(pool, &fm.home_id) {
+        return Ok(false);
+    }
+    ssd_tier::finish_fast_mirror_replace_rebuild(pool, &fm, &job)?;
+    let digest = super::records::digest(
+        format!("resume-fm-replace:{pool}:{}:{}", job.home_id, job.side).as_bytes(),
+    );
+    super::backend::cut_over_fast_mirror(&mut s, pool, &mut job, &digest)?;
+    tracing::info!(pool, home = %job.home_id, side = %job.side, "a Fast mirror was rebuilt");
+    Ok(true)
+}
+
 /// Resumes any uncommitted `FastMirrorCreateJob` after startup without holding
 /// the `Store` flock across device provisioning. Returns `true` when at least one
 /// job remains pending and should be retried later.
-pub fn resume_pending_fast_mirror_jobs(mount: super::IntentMount) -> bool {
+fn resume_pending_fast_mirror_jobs(mount: super::IntentMount) -> bool {
     let wait_dur = std::time::Duration::from_secs(5);
     let mut has_remaining = false;
     let pending: Vec<(
