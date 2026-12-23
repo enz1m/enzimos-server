@@ -774,8 +774,14 @@
       poolNotice = e instanceof Error ? e.message : String(e);
     }
   }
-  async function forgetFindings(action: "forget-findings" | "forget-unchecked" = "forget-findings") {
+  let forget = $state<"forget-findings" | "forget-unchecked">("forget-findings");
+  let forgetOpen = $state(false);
+  function askForget(action: typeof forget) {
     findingsOpen = false;
+    forget = action;
+    forgetOpen = true;
+  }
+  async function forgetFindings(action: typeof forget = "forget-findings") {
     try {
       await runReviewedOp("smart-pool-job-control", { pool: pool.pool, action });
     } catch (e) {
@@ -1106,7 +1112,7 @@
           <span>{t(`${diskErrors.key}-body`, { disks: diskErrors.disks.map((d) => `${d.model} (${d.serial})`).join(", "), files: firstOf(pool.checkFindings?.unchecked ?? []) })}</span>
         </div>
         {#if pool.checkFindings?.unchecked.length}
-          <Button size="md" disabled={!enabled} onclick={() => forgetFindings("forget-unchecked")}>{t("smart-findings-forget")}</Button>
+          <Button size="md" disabled={!enabled} onclick={() => askForget("forget-unchecked")}>{t("smart-findings-forget")}</Button>
         {/if}
       </div>
     {/if}
@@ -1617,8 +1623,21 @@
   {/if}
   {#if findings?.unlisted}<p>{t("smart-findings-more", { count: findings.unlisted })}</p>{/if}
   {#snippet actions()}
-    {#if !pool.rebuild}<Button onclick={() => forgetFindings()}>{t("smart-findings-forget")}</Button>{/if}
+    {#if !pool.rebuild}<Button onclick={() => askForget("forget-findings")}>{t("smart-findings-forget")}</Button>{/if}
     <Button autofocus onclick={() => (findingsOpen = false)}>{t("close")}</Button>
+  {/snippet}
+</Dialog>
+<Dialog bind:open={forgetOpen} title={t("smart-findings-forget-title")}>
+  <p>{t("smart-findings-forget-body")}</p>
+  {#snippet actions()}
+    <Button autofocus onclick={() => (forgetOpen = false)}>{t("cancel")}</Button>
+    <Button
+      variant="destructive"
+      onclick={() => {
+        forgetOpen = false;
+        void forgetFindings(forget);
+      }}
+    >{t("smart-findings-forget")}</Button>
   {/snippet}
 </Dialog>
 <Dialog

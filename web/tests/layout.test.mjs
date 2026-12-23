@@ -197,7 +197,7 @@ test("recovery banners lead with file access, include affected folders, and map 
   });
   assert.equal(banners.length, 4);
   assert.ok(banners.some((b) => b.title.includes("Pool paused") && b.detail === "forced test fault"));
-  assert.ok(banners.some((b) => b.title.includes("frozen") && b.affectedFolders?.includes("archives")));
+  assert.ok(banners.some((b) => b.title === "smart-parity-stopped" && b.affectedFolders?.includes("archives")));
   assert.ok(banners.some((b) => b.title.includes("offline pending recovery") && b.body.includes("cannot be opened")));
   const check = banners.find((b) => b.homeId === "h3");
   assert.equal(check.actionKind, "parity-check");

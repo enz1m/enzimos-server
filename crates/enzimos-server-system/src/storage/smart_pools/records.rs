@@ -384,6 +384,12 @@ impl Layout {
         self.home_closed(fs_uuid) || self.home_stored_on(fs_uuid, |member| self.lost(member))
     }
 
+    /// Whether a folder waits for a disk to be replaced or to come back.
+    pub(super) fn lacks_disk(&self) -> bool {
+        self.homes()
+            .any(|home| self.home_stored_on(home, |member| self.lost(member)))
+    }
+
     /// Whether nobody may save here for now. A home that goes on without a lost
     /// disk is degraded but not closed.
     pub(super) fn home_closed(&self, fs_uuid: &str) -> bool {

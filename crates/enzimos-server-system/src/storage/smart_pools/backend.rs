@@ -747,7 +747,11 @@ impl Operation {
                 };
                 require(
                     allowed,
-                    "A disk of this pool has to be replaced first. Open the pool on the Storage page",
+                    if layout.lacks_disk() {
+                        "A disk of this pool has to be replaced first. Open the pool on the Storage page"
+                    } else {
+                        "A folder of this pool can't be saved to for now. Open the pool on the Storage page"
+                    },
                 )?;
             } else if layout.areas.is_empty() && layout.folders.is_empty() {
                 return Err(invalid("release the empty pool first"));
@@ -5209,7 +5213,7 @@ impl Operation {
                     Ok(proof) => {
                         if proof.mismatch_cnt > 0 {
                             damage_reason = Some(format!(
-                                "The check found {} sectors that don't match. Copy the files you need, then delete the pool and create it again.",
+                                "The check found {} sectors that don't match. You can open the files, but this folder can't be saved to for now. Keep a copy of them in another place. You don't have to delete the pool.",
                                 proof.mismatch_cnt
                             ));
                         } else if proof.degraded_during_check {

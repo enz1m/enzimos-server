@@ -1786,3 +1786,21 @@ fn a_parity_folder_counts_as_proven_without_a_disk_only_after_its_check() {
     let keep = parity::rebuild::worth_keeping(&s.journal, &p, &next).unwrap();
     assert_eq!(keep, [&next.retired[0]]);
 }
+
+#[test]
+fn a_disk_with_good_copies_stays_protected_after_its_list_is_removed() {
+    let (_dir, mut s, p, l, d, _) = setup();
+    create(&mut s, &p, &l, &d).unwrap();
+    let mut next = l.clone();
+    next.retired.push(next.members.remove(1));
+    let path = format!("pools/{p}/repair-findings");
+    let found = serde_json::json!({"fs": {
+        "damaged": ["docs/a"], "unchecked": [], "unlisted": 0, "unsaved": false,
+        "without": [next.retired[0].records_guid],
+    }});
+    s.journal.replace(&path, &found).unwrap();
+    parity::rebuild::forget_findings(&s.journal, &p).unwrap();
+    assert!(parity::rebuild::findings(&s.journal, &p).unwrap().is_none());
+    let keep = parity::rebuild::worth_keeping(&s.journal, &p, &next).unwrap();
+    assert_eq!(keep, [&next.retired[0]]);
+}

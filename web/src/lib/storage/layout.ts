@@ -772,8 +772,8 @@ export function buildRecoveryBanners(opts: {
     if (ps.state === "frozen") {
       banners.push({
         tone: "danger",
-        title: "Parity set frozen read-only",
-        body: "You can open these files, but saving is paused. Start a disk check to inspect for damage.",
+        title: t("smart-parity-stopped"),
+        body: t("smart-parity-stopped-body"),
         affectedFolders: folders,
         actionLabel: "Guided maintenance",
         actionKind: "maintenance",

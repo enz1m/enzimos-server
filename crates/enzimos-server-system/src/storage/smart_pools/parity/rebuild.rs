@@ -125,9 +125,16 @@ pub(in super::super) struct Findings {
     /// The disks this storage went on without. They may hold good copies.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     without: BTreeSet<String>,
+    /// The owner removed a list of damaged files. Those disks still count.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    removed: bool,
 }
 
 impl Findings {
+    /// Whether another disk may hold a good copy of one of these files.
+    fn names_damage(&self) -> bool {
+        self.removed || !self.damaged.is_empty() || self.unlisted > 0
+    }
     fn worth_a_look(&self) -> bool {
         !self.damaged.is_empty() || !self.unchecked.is_empty() || self.unlisted > 0
     }
@@ -203,7 +210,7 @@ pub(in super::super) fn worth_keeping<'a>(
 ) -> Result<Vec<&'a Member>> {
     let mut ids = BTreeSet::new();
     for found in all_findings(j, pool)?.into_values() {
-        if !found.damaged.is_empty() || found.unlisted > 0 {
+        if found.names_damage() {
             ids.extend(found.without);
         }
     }
@@ -232,7 +239,16 @@ fn gone(l: &Layout, set: &ParitySet) -> Vec<String> {
 }
 
 pub(in super::super) fn forget_findings(j: &Journal, pool: &str) -> Result<()> {
-    j.replace(&findings_path(pool), &BTreeMap::<String, Findings>::new())
+    let mut all = all_findings(j, pool)?;
+    all.retain(|_, f| f.names_damage() && !f.without.is_empty());
+    for f in all.values_mut() {
+        *f = Findings {
+            without: std::mem::take(&mut f.without),
+            removed: true,
+            ..Findings::default()
+        };
+    }
+    j.replace(&findings_path(pool), &all)
 }
 
 pub(in super::super) fn pending(j: &Journal, pool: &str) -> Result<Option<Job>> {
@@ -1256,6 +1272,7 @@ impl Repair<'_> {
         found.without = gone(layout, set).into_iter().collect();
         found.without.insert(job.source.clone());
         if let Some(before) = all.remove(&set.home_id) {
+            found.removed = before.names_damage();
             found.without.extend(before.without);
         }
         all.insert(set.home_id.clone(), found);
