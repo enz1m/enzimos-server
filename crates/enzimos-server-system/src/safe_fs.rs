@@ -102,6 +102,16 @@ pub fn open_file_beneath(base: &OwnedFd, rel: &Path) -> io::Result<std::fs::File
     Ok(file)
 }
 
+/// What is at `rel` beneath `base`; of a link, the link itself.
+pub fn entry_beneath(base: &OwnedFd, rel: &Path) -> io::Result<rustix::fs::Stat> {
+    let (dir, name) = parent(base, rel)?;
+    Ok(rustix::fs::statat(
+        &dir,
+        name,
+        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+    )?)
+}
+
 /// Removes the file `rel` beneath `base`; a link itself, never its target.
 pub fn remove_file_beneath(base: &OwnedFd, rel: &Path) -> io::Result<()> {
     let (dir, name) = parent(base, rel)?;

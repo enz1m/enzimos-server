@@ -1,0 +1,342 @@
+//! Bringing back what a lost server had: a list that is worked through one by
+//! one, goes on after an interruption, and holds up the backups to its place.
+use super::*;
+
+/// Backups that wait longer than this are easily forgotten.
+const REMIND_SECONDS: i64 = 7 * 86400;
+/// How long to wait before a place or pool that is away is tried again.
+const AWAY_SECONDS: i64 = 60;
+/// How long to wait before leftovers that couldn't be removed are tried again.
+const SWEEP_SECONDS: i64 = 3600;
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum State {
+    Waits,
+    Back,
+    /// Something with its name was there, and stayed.
+    Kept,
+    Failed,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Item {
+    id: String,
+    name: Option<String>,
+    /// The copy it comes from, when that was made and where it is in there.
+    snapshot: String,
+    time: Value,
+    path: String,
+    /// The folder it becomes, as `pool/name`.
+    place: String,
+    state: State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    #[serde(default)]
+    again: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Bring {
+    run: String,
+    since: i64,
+    /// Set when nothing waits or has failed any more.
+    #[serde(default)]
+    ended: Option<i64>,
+    #[serde(default)]
+    reminded: bool,
+    items: Vec<Item>,
+}
+
+/// Something half filled that nobody needs any more, on `pool`.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Litter {
+    run: String,
+    item: String,
+    pool: String,
+    /// When to try to remove it.
+    #[serde(default)]
+    at: i64,
+}
+
+#[derive(Deserialize)]
+struct Wanted {
+    id: String,
+    #[serde(default)]
+    place: Option<String>,
+    /// Put it beside what is there, with the date of the copy in its name.
+    #[serde(default)]
+    beside: bool,
+}
+
+/// `name-2026-01-31`, no longer than a folder's name may be.
+fn beside(place: &str, time: &Value) -> Option<String> {
+    let day = time.as_str()?.get(..10)?;
+    let (pool, name) = place.split_once('/')?;
+    let short: String = name.chars().take(32 - 1 - day.len()).collect();
+    Some(format!("{pool}/{short}-{day}"))
+}
+
+fn litter_of(run: &str, item: &Item) -> Litter {
+    let pool = item.place.split('/').next().unwrap_or_default();
+    Litter {
+        run: run.into(),
+        item: item.id.clone(),
+        pool: pool.into(),
+        at: 0,
+    }
+}
+
+impl Bring {
+    /// Takes what is wanted from the list of a copy that was just read.
+    pub(super) fn new(job: &Value, wanted: &Value, now: i64) -> Result<Self> {
+        if job["action"] != "contents" || job["done"] != true || !job["error"].is_null() {
+            return Err(invalid());
+        }
+        let wanted: Vec<Wanted> = serde_json::from_value(wanted.clone()).map_err(|_| invalid())?;
+        let listed = job["data"]["items"].as_array().ok_or_else(invalid)?;
+        let take = |w: Wanted| {
+            let found = listed.iter().find(|i| i["id"] == *w.id)?;
+            let text = |key: &str| found[key].as_str().map(str::to_owned);
+            let kind = w.id.split(':').next()?;
+            let mut place = w.place.or_else(|| text("place"))?;
+            if w.beside {
+                place = beside(&place, &found["time"])?;
+            }
+            matches!(kind, "share" | "folder").then_some(())?;
+            Some(Item {
+                name: text("name"),
+                snapshot: text("snapshot")?,
+                time: found["time"].clone(),
+                path: text("path")?,
+                id: w.id,
+                place,
+                state: State::Waits,
+                error: None,
+                result: None,
+                again: 0,
+            })
+        };
+        let items: Option<Vec<_>> = wanted.into_iter().map(take).collect();
+        let items = items.filter(|i| !i.is_empty()).ok_or_else(invalid)?;
+        Ok(Self {
+            run: crate::random::token(),
+            since: now,
+            ended: None,
+            reminded: false,
+            items,
+        })
+    }
+    pub(super) fn running(&self) -> bool {
+        self.ended.is_none()
+    }
+    /// The next one to bring back, as the request for it.
+    fn next(&self, now: i64) -> Option<Value> {
+        let mut items = self.items.iter();
+        let item = items.find(|i| i.state == State::Waits && i.again <= now)?;
+        Some(
+            json!({"run":self.run,"item":item.id,"snapshot":item.snapshot,"path":item.path,"destination":item.place}),
+        )
+    }
+    fn finish(&mut self, id: &str, job: &Value, now: i64) {
+        let Some(item) = self.items.iter_mut().find(|i| i.id == id) else {
+            return;
+        };
+        item.error = job["error"].as_str().map(str::to_owned);
+        item.state = match &item.error {
+            None => {
+                item.result = Some(job["data"].clone());
+                State::Back
+            }
+            Some(_) if job["refused"] == true => State::Kept,
+            // It goes on when the disk or the pool is there again.
+            Some(_) if job["away"] == true => {
+                item.again = now + AWAY_SECONDS;
+                State::Waits
+            }
+            Some(_) => State::Failed,
+        };
+        let done = |i: &Item| matches!(i.state, State::Back | State::Kept);
+        if self.items.iter().all(done) {
+            self.ended = Some(now);
+        }
+    }
+    /// Tries what failed once more, on another pool if one is given.
+    pub(super) fn again(&mut self, args: &Value, litter: &mut Vec<Litter>) -> Result<()> {
+        let id = args["item"].as_str();
+        let place = args["place"].as_str();
+        let mut found = false;
+        for item in &mut self.items {
+            let open = matches!(item.state, State::Failed | State::Waits);
+            if open && id.is_none_or(|id| item.id == id) {
+                if let (Some(place), true) = (place, id.is_some()) {
+                    let before = litter_of(&self.run, item);
+                    item.place = place.to_owned();
+                    let now = litter_of(&self.run, item);
+                    litter
+                        .retain(|l| (&l.run, &l.item, &l.pool) != (&now.run, &now.item, &now.pool));
+                    if before != now {
+                        litter.push(before);
+                    }
+                }
+                (item.state, item.error, item.again) = (State::Waits, None, 0);
+                found = true;
+            }
+        }
+        if found { Ok(()) } else { Err(invalid()) }
+    }
+    /// What to clean up when nothing more comes back.
+    pub(super) fn left(&self) -> impl Iterator<Item = Litter> {
+        let left = self.items.iter().filter(|i| i.state != State::Back);
+        left.map(|i| litter_of(&self.run, i))
+    }
+    pub(super) fn view(&self) -> Value {
+        json!({"since":self.since,"ended":self.ended,"items":self.items})
+    }
+}
+
+impl Record {
+    /// Backups wait meanwhile: they would replace good copies of what isn't
+    /// back yet.
+    pub(super) fn bringing(&self) -> bool {
+        self.bring.as_ref().is_some_and(Bring::running)
+    }
+    pub(super) fn brought(&mut self, job: &Value, now: i64) {
+        let item = self.now_back.take();
+        if let (Some(bring), Some(item)) = (&mut self.bring, item) {
+            bring.finish(&item, job, now);
+            if bring.ended.is_some() {
+                self.litter.extend(bring.left());
+            }
+        }
+    }
+    /// The next leftovers to remove, all of one run.
+    fn sweep(&mut self, now: i64) -> Option<Value> {
+        let run = self.litter.iter().find(|l| l.at <= now)?.run.clone();
+        let mut left = Vec::new();
+        for l in self.litter.iter_mut().filter(|l| l.run == run) {
+            l.at = now + SWEEP_SECONDS;
+            left.push((&l.item, &l.pool));
+        }
+        Some(json!({"run":run,"left":left}))
+    }
+    pub(super) fn swept(&mut self, job: &Value) {
+        let gone = job["data"]["gone"].as_array().into_iter().flatten();
+        for gone in gone {
+            self.litter
+                .retain(|l| job["data"]["run"] != l.run || *gone != json!([l.item, l.pool]));
+        }
+    }
+}
+
+impl Service {
+    /// Starts the next part of the list. Returns whether there was one.
+    pub(super) async fn bring_next(
+        &self,
+        state: &AppState,
+        r: &mut Record,
+        ids: &[String],
+    ) -> Result<bool> {
+        let now = state.now();
+        for id in ids {
+            let t = r.target_mut(Some(id))?;
+            let Some(args) = t.bring.as_ref().and_then(|b| b.next(now)) else {
+                continue;
+            };
+            t.now_back = args["item"].as_str().map(str::to_owned);
+            let by = Trigger::Scheduler;
+            self.begin_target(state, r, Some(id), "bring", &args, by)
+                .await?;
+            return Ok(true);
+        }
+        for id in ids {
+            if let Some(args) = r.target_mut(Some(id))?.sweep(now) {
+                let by = Trigger::Scheduler;
+                self.begin_target(state, r, Some(id), "bring-forget", &args, by)
+                    .await?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    pub(super) async fn remind(&self, state: &AppState, r: &mut Record, id: &str) -> Result<()> {
+        let now = state.now();
+        let t = r.target_mut(Some(id))?;
+        let (key, name) = (t.notice("waits"), t.name());
+        let Some(bring) = t.bring.as_mut() else {
+            return Ok(());
+        };
+        let due = bring.running() && now >= bring.since + REMIND_SECONDS;
+        if due == bring.reminded {
+            return Ok(());
+        }
+        bring.reminded = due;
+        self.save(&state.sealer, r)?;
+        if !due {
+            return crate::inbox::clear(state, key).await;
+        }
+        let body = format!(
+            "Nothing was backed up to {name} for a week, because not everything is back yet. Open Backups to finish that."
+        );
+        let title = "Backups are waiting".into();
+        let level = NotificationLevel::Warning;
+        crate::dashboard::condition(state, "backups", &key, level, title, body).await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_goes_on_until_everything_is_settled() {
+        let item = |id: &str, place: &str| json!({"id":id,"name":id,"path":format!("/srv/pools/{place}"),"place":place,"snapshot":"a","time":"2026-01-31T03:00:00Z"});
+        let list = json!({"action":"contents","done":true,"data":{"items":[
+            item("share:Docs", "tank/docs"), item("folder:tank/films", "tank/films"), item("folder:old/x", "old/x")]}});
+        let wanted = json!([{"id":"share:Docs"},{"id":"folder:tank/films","beside":true},{"id":"folder:old/x"}]);
+        let mut bring = Bring::new(&list, &wanted, 10).unwrap();
+        assert!(Bring::new(&list, &json!([{"id":"share:Other"}]), 10).is_err());
+        let next = |bring: &Bring, now| {
+            let next = bring.next(now)?;
+            Some((
+                next["item"].as_str()?.to_owned(),
+                next["destination"].clone(),
+            ))
+        };
+        let docs = Some(("share:Docs".to_owned(), json!("tank/docs")));
+        assert_eq!(next(&bring, 10), docs);
+        // The disk was pulled out: it waits, and the others go on.
+        bring.finish("share:Docs", &json!({"error":"Gone","away":true}), 10);
+        let films = next(&bring, 10).unwrap();
+        assert_eq!(films.1, "tank/films-2026-01-31");
+        bring.finish(&films.0, &json!({"error":"There","refused":true}), 10);
+        bring.finish("folder:old/x", &json!({"error":"No room"}), 10);
+        assert_eq!(next(&bring, 10), None);
+        assert_eq!(next(&bring, 100), docs);
+        bring.finish("share:Docs", &json!({"data":{"files":3}}), 100);
+        assert!(bring.running());
+        let mut record = Record::default();
+        bring
+            .again(
+                &json!({"item":"folder:old/x","place":"tank/x"}),
+                &mut record.litter,
+            )
+            .unwrap();
+        // What was half filled on the first pool goes, once that is there.
+        let left = record.sweep(100).unwrap();
+        assert_eq!(left["left"], json!([["folder:old/x", "old"]]));
+        assert!(record.sweep(100).is_none());
+        record.swept(&json!({"error":"Gone"}));
+        assert_eq!(record.sweep(100 + SWEEP_SECONDS), Some(left.clone()));
+        record.swept(&json!({"data":{"run":left["run"],"gone":left["left"]}}));
+        assert!(record.litter.is_empty());
+        assert_eq!(next(&bring, 100).unwrap().1, "tank/x");
+        bring.finish("folder:old/x", &json!({"data":{}}), 200);
+        assert_eq!((bring.running(), bring.ended), (false, Some(200)));
+    }
+}

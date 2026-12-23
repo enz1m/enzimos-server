@@ -134,15 +134,16 @@ pub(super) fn resting(apps: &Apps, req: &Request, found: &[Source]) -> Vec<Strin
         .collect()
 }
 
+pub(super) fn mark(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(id.as_bytes());
+    format!("has-{}", data_encoding::HEXLOWER.encode(&hash[..12]))
+}
+
 /// Marks a copy with what it holds, whole. One without marks is never the last
 /// good copy of anything.
 pub(super) fn tags(saved: &[String]) -> String {
-    use sha2::{Digest, Sha256};
-    let mark = |id: &String| {
-        let hash = Sha256::digest(id.as_bytes());
-        format!("has-{}", data_encoding::HEXLOWER.encode(&hash[..12]))
-    };
-    let marks: Vec<_> = saved.iter().map(mark).collect();
+    let marks: Vec<_> = saved.iter().map(|id| mark(id)).collect();
     format!("{TAG},{ALL_TAG},{}", marks.join(","))
 }
 

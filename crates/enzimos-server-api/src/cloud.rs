@@ -130,6 +130,15 @@ struct Record {
     /// ends this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unsound: Option<i64>,
+    /// What is brought back from here to a server that lost it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bring: Option<bring::Bring>,
+    /// The part of it that is brought back now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    now_back: Option<String>,
+    /// Half-filled folders to remove.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    litter: Vec<bring::Litter>,
     /// Waits for its turn to be tried.
     #[serde(default)]
     trying: bool,
@@ -269,7 +278,7 @@ impl Record {
         let plan = self.plan.as_ref().map(
             |p| json!({"kind":p.kind,"endpoint":p.endpoint,"region":p.region,"policy":p.policy}),
         );
-        json!({"id":self.dest_id(),"label":self.label,"plan":plan,"job":self.job,"last":self.last,"due":self.due,"history":self.history,"partly":self.partly,"repositoryBytes":self.repository_bytes,"saved":self.saved,"tried":self.tried,"trying":self.trying,"uncleaned":self.uncleaned,"unsound":self.unsound})
+        json!({"id":self.dest_id(),"label":self.label,"plan":plan,"job":self.job,"last":self.last,"due":self.due,"history":self.history,"partly":self.partly,"repositoryBytes":self.repository_bytes,"saved":self.saved,"tried":self.tried,"trying":self.trying,"uncleaned":self.uncleaned,"unsound":self.unsound,"bring":self.bring.as_ref().map(bring::Bring::view),"bringing":self.now_back})
     }
     fn all_views(&self) -> Vec<Value> {
         let mut list = Vec::new();
@@ -338,6 +347,7 @@ impl Record {
         Ok(())
     }
 }
+mod bring;
 pub(crate) struct Service {
     dir: PathBuf,
     lock: Mutex<()>,
@@ -486,13 +496,14 @@ impl Service {
             String::new()
         };
         let arg = |k: &str| args[k].as_str().unwrap_or_default();
+        let left = args["left"].as_array().cloned().unwrap_or_default();
         let again = r.tried.as_ref().and_then(|t| t["again"].as_array());
         let again = again.cloned().unwrap_or_default();
         state.system.call(cloud_call(json!({"action":r.job["action"],"id":r.job["id"],"plan":plan,"known":r.names.keys().collect::<Vec<_>>(),"config":config,"again":again,"resume":args["resume"].as_bool().unwrap_or(false),
             // Without a schedule there are no nights to protect.
             "manual":r.manual && plan.policy.hour.is_some(),
             "folder":args["folder"].as_bool().unwrap_or(false),
-            "uid":arg("uid"),"account":arg("account"),"snapshot":arg("snapshot"),"path":arg("path"),"destination":arg("destination"),"name":arg("name")}))).await
+            "uid":arg("uid"),"account":arg("account"),"snapshot":arg("snapshot"),"path":arg("path"),"destination":arg("destination"),"name":arg("name"),"run":arg("run"),"item":arg("item"),"left":left}))).await
     }
     #[cfg(test)]
     async fn begin(
@@ -611,6 +622,12 @@ impl Service {
                 t.partly = partly;
             }
             t.started = None;
+        }
+        let is_part = job["action"] == "bring" || job["action"] == "bring-forget";
+        if job["action"] == "bring" {
+            t.brought(&job, now);
+        } else if is_part {
+            t.swept(&job);
         }
         let stopped: Vec<_> = job["stopped"]
             .as_array()
@@ -795,6 +812,8 @@ impl Service {
             }
             // The notice about the damage stays.
             None if still => {}
+            // Its list says so.
+            None if is_part => {}
             None if !is_cancelled && !is_refused => {
                 warn(
                     state,
@@ -821,7 +840,9 @@ impl Service {
                 if let (Some(plan), Some(since)) = (&t.plan, t.since) {
                     t.due = plan.policy.next(since);
                 }
-                if t.due.is_some_and(|at| now >= at + 3600) && !t.missed {
+                if t.bringing() {
+                    None
+                } else if t.due.is_some_and(|at| now >= at + 3600) && !t.missed {
                     t.missed = true;
                     Some((t.notice("missed"), t.name()))
                 } else {
@@ -837,6 +858,7 @@ impl Service {
                 .await?;
                 self.save(&state.sealer, &r)?;
             }
+            self.remind(state, &mut r, id).await?;
         }
         let busy_id = ids
             .iter()
@@ -867,6 +889,11 @@ impl Service {
                         Trigger::Scheduler,
                     )
                     .await?;
+                } else if job_action == "bring" && !cancelled {
+                    // It goes on where it was.
+                    let t = r.target_mut(Some(&id))?;
+                    (t.job, t.now_back) = (Value::Null, None);
+                    self.save(&state.sealer, &r)?;
                 } else {
                     let error = if cancelled {
                         "Cancelled"
@@ -885,6 +912,9 @@ impl Service {
             for id in &ids {
                 let due_now = {
                     let t = r.target_mut(Some(id))?;
+                    if t.bringing() {
+                        continue;
+                    }
                     let due = t.due.is_some_and(|at| now >= at);
                     let queued = std::mem::take(&mut t.queued);
                     if due && let Some(policy) = t.plan.as_ref().map(|p| p.policy.clone()) {
@@ -909,7 +939,7 @@ impl Service {
             }
         }
         // Backups go first.
-        if !backed_up && !r.any_busy() {
+        if !backed_up && !r.any_busy() && !self.bring_next(state, &mut r, &ids).await? {
             let waits = |id: &&String| {
                 let t = r.target_mut(Some(id));
                 t.is_ok_and(|t| std::mem::take(&mut t.trying) && t.plan.is_some())
@@ -1109,6 +1139,16 @@ async fn handle(
     if r.any_busy() && action != "cancel" {
         return Err(Error::bad_request("busy", "A cloud job is running."));
     }
+    let adds = args["addDestination"] == true;
+    if matches!(action, "disconnect" | "init" | "connect" | "backup")
+        && !adds
+        && r.target_mut(dest_id).is_ok_and(|t| t.bringing())
+    {
+        return Err(Error::bad_request(
+            "bringing-back",
+            "Not everything is back yet. Finish that first.",
+        ));
+    }
     let mut active_dest = dest_id.map(str::to_owned);
     let event = match action {
         "init" | "connect" => {
@@ -1197,6 +1237,34 @@ async fn handle(
                 .await?;
             "cloud-update-credentials"
         }
+        "bring" => {
+            let now = state.now();
+            let t = r.target_mut(dest_id)?;
+            if t.bringing() {
+                return Err(invalid());
+            }
+            t.bring = Some(bring::Bring::new(&t.job, &args["items"], now)?);
+            svc.save(&state.sealer, &r)?;
+            "cloud-restore"
+        }
+        "bring-again" => {
+            let t = r.target_mut(dest_id)?;
+            let list = t.bring.as_mut().filter(|b| b.running());
+            list.ok_or_else(invalid)?.again(&args, &mut t.litter)?;
+            svc.save(&state.sealer, &r)?;
+            "cloud-restore"
+        }
+        "bring-end" => {
+            let t = r.target_mut(dest_id)?;
+            let list = t.bring.take().ok_or_else(invalid)?;
+            if list.running() {
+                t.litter.extend(list.left());
+            }
+            let key = t.notice("waits");
+            svc.save(&state.sealer, &r)?;
+            crate::inbox::clear(&state, key).await?;
+            "cloud-restore"
+        }
         "disconnect" => {
             let gone = r.target_mut(dest_id)?.clone();
             match dest_id {
@@ -1261,7 +1329,7 @@ async fn handle(
                 .await?;
             "cloud-cancel"
         }
-        "backup" | "check" | "try" | "snapshots" | "browse" | "restore"
+        "backup" | "check" | "try" | "snapshots" | "browse" | "restore" | "contents"
             if r.target_mut(dest_id).is_ok_and(|t| t.plan.is_some()) =>
         {
             let params = json!({"uid":admin.account.uid128,"account":admin.account.name,

@@ -1,0 +1,589 @@
+//! Brings whole folders back, with owners and rights, to a server that lost
+//! them. Each is one job that goes on where the last one stopped.
+use super::*;
+use crate::storage::{POOL_ROOT, run, state::ManagedPool};
+use std::collections::BTreeMap;
+
+/// Says in every copy what is in it and where it was.
+pub(super) const CONTENTS: &str = "contents.json";
+const NO_COPY: &str = "There is no backup of this server here yet.";
+const NO_LIST: &str = "The list of files in this backup is damaged. Choose an earlier night.";
+const NO_ROOM: &str = "There is not enough free space on this pool.";
+const NOT_MADE: &str = "The folder could not be made on this pool.";
+/// Hidden everywhere until it is whole.
+const STAGE: &str = ".enzimos-restore-";
+/// On a folder that came back, so that one is never brought back twice.
+const MARK: &str = "trusted.enzimos.restored";
+/// On one that this server made for that and hasn't finished.
+const STARTED: &str = "trusted.enzimos.restoring";
+/// Names of files that didn't come back which are passed on.
+const NAMED: usize = 20;
+
+pub(super) fn describe(r: &Request, sources: &[Source]) -> Value {
+    let item = |id: &String| {
+        let source = sources.iter().find(|s| s.id == *id);
+        let name = source.map(Source::label);
+        let name = name.or_else(|| r.names.get(id).map(String::as_str));
+        let place = source.and_then(|s| s.path.strip_prefix(POOL_ROOT).ok());
+        json!({"id":id,"name":name,"path":source.map(|s| &s.path),"place":place})
+    };
+    let ids = r.plan.sources.iter().filter(|id| *id != "config");
+    let server = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    // The files name this group by its number, which another server can use for
+    // something else.
+    let group = nix::unistd::Group::from_name(storage::shares::GROUP);
+    let group = group.ok().flatten().map(|g| g.gid.as_raw());
+    json!({"server":server.trim(),"shareGroup":group,"items":ids.map(item).collect::<Vec<_>>()})
+}
+
+/// What a copy holds. What it has not whole comes from the last copy that has.
+pub(super) fn contents(job: &Job, r: &Request, dir: &Path) -> Result<Value> {
+    let mut cmd = repository(&r.plan, dir)?;
+    cmd.args(["--json", "snapshots", "--tag", ALL_TAG]);
+    let rows: Vec<Value> =
+        serde_json::from_slice(&execute(job, cmd, "snapshots", None)?).map_err(|_| FAILED)?;
+    let chosen = match r.snapshot.as_str() {
+        "" => rows.len().checked_sub(1),
+        id => rows.iter().position(|row| row["id"] == id),
+    };
+    let chosen = chosen.ok_or(NO_COPY)?;
+    let mut lists: HashMap<&str, Value> = HashMap::new();
+    let mut list = |row: &'_ Value| -> Result<Value> {
+        let id = rows.iter().filter_map(|r| r["id"].as_str());
+        let id = id.into_iter().find(|id| row["id"] == *id).ok_or(FAILED)?;
+        if let Some(list) = lists.get(id) {
+            return Ok(list.clone());
+        }
+        let mut cmd = repository(&r.plan, dir)?;
+        cmd.args(["--no-lock", "dump", id, &format!("/{CONTENTS}")]);
+        let list: Value =
+            serde_json::from_slice(&execute(job, cmd, "browse", None)?).map_err(|_| FAILED)?;
+        lists.insert(id, list.clone());
+        Ok(list)
+    };
+    let newest = &rows[chosen];
+    // Newest first, and only of the same server.
+    let copies = || {
+        let earlier = rows[..=chosen].iter().rev();
+        earlier.filter(|row| row["hostname"] == newest["hostname"])
+    };
+    let holds = |row: &Value, id: &str| {
+        let mut tags = row["tags"].as_array().into_iter().flatten();
+        let mark = everything::mark(id);
+        tags.any(|tag| *tag == *mark)
+    };
+    // What isn't about the list itself is told as it is.
+    let unreadable = |e| match e {
+        FAILED => still_there(job, &r.plan, dir, "browse"),
+        e => Err(e),
+    };
+    let all = match list(newest) {
+        Ok(all) => all,
+        Err(e) => return unreadable(e).and(Err(NO_LIST)),
+    };
+    let mut items = Vec::new();
+    for item in all["items"].as_array().into_iter().flatten() {
+        let id = item["id"].as_str().ok_or(FAILED)?;
+        let copy = copies().find(|row| holds(row, id));
+        let mut found = item.clone();
+        if let Some(copy) = copy {
+            let of = list(copy).or_else(|e| unreadable(e).map(|()| Value::Null))?;
+            let mut of = of["items"].as_array().into_iter().flatten();
+            found["time"] = copy["time"].clone();
+            if let Some(of) = of.find(|i| i["id"] == id) {
+                found = of.clone();
+                (found["snapshot"], found["time"]) = (copy["id"].clone(), copy["time"].clone());
+            } else {
+                // Without its list there is no telling where it was.
+                found["unreadable"] = json!(true);
+            }
+        }
+        items.push(found);
+    }
+    let settings = copies().find(|row| holds(row, "config"));
+    let copy = |row: &Value| json!({"snapshot":row["id"],"time":row["time"]});
+    let mut result = copy(newest);
+    for key in ["server", "shareGroup"] {
+        result[key] = all[key].clone();
+    }
+    result["settings"] = settings.map(copy).into();
+    result["items"] = items.into();
+    result["copies"] = rows
+        .iter()
+        .rev()
+        .map(|row| json!({"snapshot":row["id"],"time":row["time"],"host":row["hostname"]}))
+        .collect();
+    Ok(result)
+}
+
+fn stage_name(run: &str, id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(format!("{run}\n{id}"));
+    format!("{STAGE}{}", data_encoding::HEXLOWER.encode(&hash[..12]))
+}
+
+fn made(result: std::result::Result<String, crate::operation::Refusal>) -> Result<()> {
+    result.map(drop).map_err(|e| {
+        tracing::error!(%e, "bringing back");
+        NOT_MADE
+    })
+}
+
+/// A folder of a pool: a dataset, a subvolume or, on an array, just a folder.
+struct Place<'a> {
+    pool: &'a ManagedPool,
+    dataset: String,
+    path: PathBuf,
+}
+
+impl<'a> Place<'a> {
+    fn new(pool: &'a ManagedPool, name: &str) -> Self {
+        let dataset = format!("{}/{name}", pool.name);
+        let path = Path::new(POOL_ROOT).join(&dataset);
+        Self {
+            pool,
+            dataset,
+            path,
+        }
+    }
+    fn there(&self) -> bool {
+        match (self.pool.kind, self.path.to_str()) {
+            (PoolKind::Array, _) => self.path.is_dir(),
+            (_, Some(path)) => {
+                storage::mounted_exactly_in(std::slice::from_ref(self.pool), &self.dataset, path)
+            }
+            _ => false,
+        }
+    }
+    /// Makes it, or finds it as it was left. Returns whether it is new.
+    fn make(&self) -> Result<bool> {
+        if self.there() {
+            return Ok(false);
+        }
+        let zfs = |args: &[&str]| run("command-failed", "zfs", args);
+        let exists = self.pool.kind == PoolKind::Zfs
+            && zfs(&["list", "-H", "-o", "name", &self.dataset]).is_ok();
+        let path = self.path.to_str().ok_or(NOT_MADE)?;
+        match self.pool.kind {
+            PoolKind::Zfs if exists => made(zfs(&["mount", &self.dataset]))?,
+            PoolKind::Zfs if self.pool.encrypted => {
+                made(zfs(&["create", "-o", "canmount=noauto", &self.dataset]))?;
+                made(zfs(&["mount", &self.dataset]))?;
+            }
+            PoolKind::Zfs => made(zfs(&["create", &self.dataset]))?,
+            PoolKind::Btrfs => made(run(
+                "command-failed",
+                "btrfs",
+                &["subvolume", "create", path],
+            ))?,
+            PoolKind::Array => std::fs::create_dir(path).map_err(|_| NOT_MADE)?,
+        }
+        match self.there() {
+            true => Ok(!exists),
+            false => Err(NOT_MADE),
+        }
+    }
+    fn rename(&self, to: &Self) -> Result<()> {
+        if self.pool.kind != PoolKind::Zfs {
+            let root = safe_fs::open_dir(&Path::new(POOL_ROOT).join(&self.pool.name));
+            let root = root.map_err(|_| NO_POOL)?;
+            let name = |p: &Self| p.path.file_name().map(OsStr::to_owned).ok_or(NOT_MADE);
+            let (from, to) = (name(self)?, name(to)?);
+            let kept = fs::renameat_with(&root, &from, &root, &to, fs::RenameFlags::NOREPLACE);
+            return match kept {
+                // The merged view of an array can't promise that by itself.
+                Err(rustix::io::Errno::INVAL) => {
+                    vacant(&root, &to)?;
+                    fs::renameat(&root, &from, &root, &to).map_err(|_| NOT_MADE)
+                }
+                done => done.map_err(|e| taken_or(e, NOT_MADE)),
+            };
+        }
+        made(run(
+            "command-failed",
+            "zfs",
+            &["rename", &self.dataset, &to.dataset],
+        ))?;
+        if to.there() {
+            return Ok(());
+        }
+        made(run("mount-failed", "zfs", &["mount", &to.dataset]))
+    }
+    fn remove(&self) -> Result<()> {
+        let path = self.path.to_str().ok_or(NOT_MADE)?;
+        match self.pool.kind {
+            PoolKind::Zfs => {
+                if run("command-failed", "zfs", &["list", "-H", &self.dataset]).is_err() {
+                    return Ok(());
+                }
+                made(run(
+                    "command-failed",
+                    "zfs",
+                    &["destroy", "-r", &self.dataset],
+                ))
+            }
+            _ if !self.there() => Ok(()),
+            PoolKind::Btrfs => made(run(
+                "command-failed",
+                "btrfs",
+                &["subvolume", "delete", path],
+            )),
+            PoolKind::Array => std::fs::remove_dir_all(path).map_err(|_| NOT_MADE),
+        }
+    }
+    /// Whether it was made for this run, or holds nothing.
+    fn started(&self, stage: &str) -> bool {
+        let Ok(folder) = safe_fs::open_dir(&self.path) else {
+            return false;
+        };
+        let mut buf = [0; 128];
+        let len = fs::fgetxattr(&folder, STARTED, &mut buf[..]);
+        len.is_ok_and(|len| buf[..len] == *stage.as_bytes())
+            || self.mark(stage).is_some()
+            || std::fs::read_dir(&self.path).is_ok_and(|mut d| d.next().is_none())
+    }
+    /// Removes what an unfinished job of a run left, and nothing else.
+    fn discard(&self, stage: &str) -> Result<()> {
+        if !self.there() {
+            let zfs = |args: &[&str]| run("command-failed", "zfs", args);
+            if self.pool.kind != PoolKind::Zfs || zfs(&["list", "-H", &self.dataset]).is_err() {
+                return Ok(());
+            }
+            made(zfs(&["mount", &self.dataset]))?;
+        }
+        if self.started(stage) {
+            return self.remove();
+        }
+        tracing::error!(dataset = %self.dataset, "not made by this restore, so it stays");
+        Ok(())
+    }
+    /// What a finished job of this run left on it.
+    fn mark(&self, stage: &str) -> Option<Value> {
+        let folder = safe_fs::open_dir(&self.path).ok()?;
+        let mut buf = vec![0; 64 * 1024];
+        let len = fs::fgetxattr(&folder, MARK, &mut buf[..]).ok()?;
+        let mark: Value = serde_json::from_slice(&buf[..len]).ok()?;
+        (mark["stage"] == stage).then_some(mark)
+    }
+}
+
+fn pool(state: &storage::state::Durable, name: &str) -> Result<ManagedPool> {
+    let pool = state.pools.iter().find(|p| p.name == name).ok_or(NO_POOL)?;
+    let there = match pool.kind {
+        PoolKind::Array => storage::array::whole(pool),
+        _ => storage::mounted_at(&format!("{POOL_ROOT}/{name}")),
+    };
+    match there {
+        true => Ok(pool.clone()),
+        false => Err(NO_POOL),
+    }
+}
+
+/// Brings one folder of a copy back as `destination`, which must be free.
+pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Value> {
+    let (home, name) = r.destination.split_once('/').ok_or(INVALID)?;
+    // All of this comes from the backup, which can hold anything.
+    if !storage::shares::valid_dataset(&r.destination)
+        || crate::apps::boundary::reserved(&r.destination)
+        || names::is_reserved_dataset(&r.destination)
+        || !directory(&r.path)
+        || r.snapshot.len() != 64
+        || !r.snapshot.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(INVALID);
+    }
+    let state = &vms.storage;
+    let durable = state.workloads_checked().map_err(|_| NO_POOL)?;
+    state.require_unlocked(home).map_err(|_| NO_POOL)?;
+    let pool = pool(&durable, home)?;
+    job.homes.lock().unwrap().push(home.into());
+    let hidden = stage_name(&r.run, &r.item);
+    let (stage, target) = (Place::new(&pool, &hidden), Place::new(&pool, name));
+    let mut result = match target.mark(&hidden) {
+        Some(done) => done,
+        None => {
+            let listed = durable
+                .pools
+                .iter()
+                .any(|p| p.kind != PoolKind::Array && p.datasets.contains(&target.dataset));
+            if listed || std::fs::symlink_metadata(&target.path).is_ok() {
+                return Err(EXISTS);
+            }
+            let new = stage.make()?;
+            if new {
+                let folder = safe_fs::open_dir(&stage.path).map_err(|_| NOT_MADE)?;
+                let flags = fs::XattrFlags::empty();
+                fs::fsetxattr(&folder, STARTED, hidden.as_bytes(), flags).map_err(|_| NOT_MADE)?;
+            }
+            let mut done = fill(job, r, dir, &stage.path, new).inspect_err(|e| {
+                // Nothing is there yet that a second try could use.
+                if new && *e == NO_ROOM {
+                    let _ = stage.remove();
+                }
+            })?;
+            done["stage"] = json!(hidden);
+            let folder = safe_fs::open_dir(&stage.path).map_err(|_| NOT_MADE)?;
+            let mark = done.to_string();
+            fs::fsetxattr(&folder, MARK, mark.as_bytes(), fs::XattrFlags::empty())
+                .map_err(|_| NOT_MADE)?;
+            let _ = fs::fremovexattr(&folder, STARTED);
+            fs::syncfs(&folder).map_err(|_| NOT_MADE)?;
+            if pool.kind == PoolKind::Array {
+                // Its merged view doesn't pass that on to the disks.
+                fs::sync();
+            }
+            drop(folder);
+            job.check()?;
+            stage.rename(&target)?;
+            done
+        }
+    };
+    let listed = state.update_durable(|s| {
+        if let Some(pool) = s.pools.iter_mut().find(|p| p.name == home)
+            && !pool.datasets.contains(&target.dataset)
+        {
+            pool.datasets.push(target.dataset.clone());
+        }
+        Ok(())
+    });
+    listed.map_err(|_| NOT_MADE)?;
+    result["dataset"] = json!(target.dataset);
+    Ok(result)
+}
+
+/// Removes what unfinished jobs of a run left behind, and tells what is gone.
+pub(super) fn forget(r: &Request, vms: &Vms) -> Result<Value> {
+    let durable = vms.storage.workloads_checked().map_err(|_| NO_POOL)?;
+    let stage = |id: &str| stage_name(&r.run, id);
+    let gone = r
+        .left
+        .iter()
+        .filter(|(id, home)| match pool(&durable, home) {
+            Ok(pool) => Place::new(&pool, &stage(id)).discard(&stage(id)).is_ok(),
+            // A pool that is gone took it along, one that is away still has it.
+            Err(_) => !durable.pools.iter().any(|p| p.name == *home),
+        });
+    Ok(json!({"run":r.run,"gone":gone.collect::<Vec<_>>()}))
+}
+
+#[repr(C)]
+struct MountAttr {
+    set: u64,
+    clear: u64,
+    propagation: u64,
+    userns: u64,
+}
+
+#[allow(unsafe_code, reason = "neither libc nor nix wraps mount_setattr")]
+fn writable(path: &Path, writable: bool, below: bool) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| INVALID)?;
+    const READ_ONLY: u64 = 1;
+    let attr = MountAttr {
+        set: if writable { 0 } else { READ_ONLY },
+        clear: if writable { READ_ONLY } else { 0 },
+        propagation: 0,
+        userns: 0,
+    };
+    let flags = if below { libc::AT_RECURSIVE } else { 0 };
+    // SAFETY: the path and the struct, of the size given, outlive the call.
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_mount_setattr,
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            flags,
+            &raw const attr,
+            size_of::<MountAttr>(),
+        )
+    };
+    if done == 0 { Ok(()) } else { Err(FAILED) }
+}
+
+/// For a thread of its own: shows `stage` as `at`, and lets it write only
+/// there and in `dir`, whatever links and names a backup holds.
+fn confine(dir: &Path, stage: &Path, at: &Path) -> Result<()> {
+    use nix::mount::{MsFlags, mount};
+    nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNS).map_err(|_| FAILED)?;
+    let none = None::<&str>;
+    let flags = MsFlags::MS_REC | MsFlags::MS_SLAVE;
+    mount(none, "/", none, flags, none).map_err(|_| FAILED)?;
+    for (from, to) in [(dir, dir), (stage, at)] {
+        mount(Some(from), to, none, MsFlags::MS_BIND, none).map_err(|_| FAILED)?;
+    }
+    writable(Path::new("/"), false, true)?;
+    writable(dir, true, false)?;
+    writable(at, true, false)?;
+    // A device file would open a disk to whoever may write to the folder.
+    rustix::thread::remove_capability_from_bounding_set(rustix::thread::CapabilitySet::MKNOD)
+        .map_err(|_| FAILED)
+}
+
+/// Restores into `stage`, skipping what is there already, and looks whether
+/// every file arrived. Those that are damaged are left out and named.
+pub(super) fn fill(job: &Job, r: &Request, dir: &Path, stage: &Path, new: bool) -> Result<Value> {
+    let root = Path::new(&r.path);
+    let walk = |visit: &mut (dyn FnMut(&Path, &Value) + Send)| {
+        let mut list = repository(&r.plan, dir)?;
+        list.args([
+            "--no-lock",
+            "--json",
+            "ls",
+            "--recursive",
+            &r.snapshot,
+            &r.path,
+        ]);
+        let mut found = false;
+        let mut visit = |node: &Value| {
+            let path = Path::new(node["path"].as_str().unwrap_or_default());
+            found |= path == root;
+            if let Ok(rel) = path.strip_prefix(root)
+                && rel != Path::new("")
+            {
+                visit(rel, node);
+            }
+        };
+        match execute(job, list, "restore", Some(Output::Nodes(&mut visit))) {
+            Err(FAILED | NO_REPOSITORY) => {
+                still_there(job, &r.plan, dir, "restore").and(Err(NO_LIST))
+            }
+            Ok(_) if !found => Err(NO_LIST),
+            done => done.map(drop),
+        }
+    };
+    let mut total = 0u64;
+    walk(&mut |_, node| total = total.saturating_add(node["size"].as_u64().unwrap_or(0)))?;
+    job.total.store(total, Relaxed);
+    let folder = safe_fs::open_dir(stage).map_err(|_| NOT_MADE)?;
+    let space = fs::fstatvfs(&folder).map_err(|_| NOT_MADE)?;
+    if new && total > space.f_bavail.saturating_mul(space.f_frsize) {
+        return Err(NO_ROOM);
+    }
+
+    let back = dir.join("back");
+    let at = back.join(root.strip_prefix("/").map_err(|_| INVALID)?);
+    std::fs::create_dir_all(&at).map_err(|_| FAILED)?;
+    let errors = dir.join("errors");
+    // restic takes the path for a pattern.
+    let include: String = (r.path.chars())
+        .flat_map(|c| {
+            matches!(c, '*' | '?' | '[' | '\\')
+                .then_some('\\')
+                .into_iter()
+                .chain([c])
+        })
+        .collect();
+    let restore = || {
+        confine(dir, stage, &at)?;
+        let mut cmd = repository(&r.plan, dir)?;
+        cmd.args(["--no-lock", "--json", "restore", &r.snapshot])
+            .args(["--exclude-xattr", "security.capability"])
+            .args(["--exclude-xattr", "trusted.enzimos.*"])
+            .args(["--include", &include, "--target"])
+            .arg(&back)
+            .stderr(File::create(&errors).map_err(|_| FAILED)?);
+        let mut progress = |v: &Value| {
+            let n = |key: &str| v[key].as_u64().unwrap_or(0);
+            let done = n("bytes_restored").saturating_add(n("bytes_skipped"));
+            job.bytes.fetch_max(done, Relaxed);
+        };
+        execute(job, cmd, "restore", Some(Output::Nodes(&mut progress)))
+    };
+    // Restores once, and tells which files restic could not bring back.
+    let once = || -> Result<BTreeMap<PathBuf, bool>> {
+        let mut bad = BTreeMap::new();
+        let done = std::thread::scope(|scope| scope.spawn(restore).join());
+        match done.map_err(|_| FAILED)? {
+            Ok(_) => return Ok(bad),
+            Err(FAILED | UNREADABLE | NO_REPOSITORY) => {}
+            Err(e) => return Err(e),
+        }
+        // Files that can't be read because the place went away are fine.
+        still_there(job, &r.plan, dir, "restore")?;
+        let log = std::fs::read(&errors).map_err(|_| FAILED)?;
+        let log = String::from_utf8_lossy(&log);
+        if reason(None, &log) == NO_SPACE {
+            return Err(NO_ROOM);
+        }
+        if !went_through(&log) {
+            return Err(FAILED);
+        }
+        for line in log.lines() {
+            let Ok(line) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let item = Path::new(line["item"].as_str().unwrap_or_default());
+            if let Ok(rel) = item.strip_prefix(root) {
+                let message = line["error"]["message"].as_str().unwrap_or_default();
+                *bad.entry(rel.to_owned()).or_default() |= !only_rights(message);
+            }
+        }
+        // A damaged file has its full size, with holes in it.
+        for (rel, _) in bad.iter().filter(|(_, damaged)| **damaged) {
+            let _ = safe_fs::remove_file_beneath(&folder, rel);
+        }
+        if bad.is_empty() { Err(FAILED) } else { Ok(bad) }
+    };
+    let mut bad = once()?;
+    if !bad.is_empty() {
+        // The place may have been away for a moment. What is really damaged
+        // fails again, and nothing else does.
+        let first = std::mem::replace(&mut bad, once()?);
+        if bad.keys().any(|rel| !first.contains_key(rel)) {
+            return Err(if r.plan.kind == "local" {
+                FAILED
+            } else {
+                UNREACHABLE
+            });
+        }
+    }
+    let mut files = 0u64;
+    walk(&mut |rel, node| {
+        let whole = match node["type"].as_str() {
+            Some("file") => {
+                files += 1;
+                same_size(&folder, rel, node["size"].as_u64())
+            }
+            Some("dir") => safe_fs::open_dir_beneath(&folder, rel).is_ok(),
+            // Programs make their sockets again.
+            Some("socket") => true,
+            _ => safe_fs::entry_beneath(&folder, rel).is_ok(),
+        };
+        if !whole {
+            bad.insert(rel.to_owned(), true);
+        }
+    })?;
+    let named = bad.keys().take(NAMED);
+    let named: Vec<_> = named.map(|p| p.to_string_lossy()).collect();
+    Ok(json!({"files":files,"bytes":total,"badCount":bad.len(),"bad":named}))
+}
+
+/// Whether restic got to the end and counted its errors. One that was killed
+/// has not named every file it left out.
+fn went_through(log: &str) -> bool {
+    let last = log.lines().rfind(|l| !l.trim().is_empty());
+    last.is_some_and(|l| l.contains("There were ") && l.contains(" errors"))
+}
+
+/// The file itself came back, but not all that belongs to it.
+fn only_rights(message: &str) -> bool {
+    let message = message.to_lowercase();
+    ["lchown", "chmod", "utime", "chtimes", "xattr"]
+        .iter()
+        .any(|part| message.split(' ').next().is_some_and(|w| w.contains(part)))
+}
+
+fn same_size(folder: &OwnedFd, rel: &Path, size: Option<u64>) -> bool {
+    let Ok(stat) = safe_fs::entry_beneath(folder, rel) else {
+        return false;
+    };
+    // A program that runs as root for everybody has no place in a folder.
+    if stat.st_uid == 0
+        && stat.st_mode & 0o4000 != 0
+        && let Ok(file) = safe_fs::open_file_beneath(folder, rel)
+    {
+        let _ = fs::fchmod(&file, Mode::from_raw_mode(stat.st_mode & 0o1777));
+    }
+    fs::FileType::from_raw_mode(stat.st_mode) == fs::FileType::RegularFile
+        && u64::try_from(stat.st_size).ok() == size
+}

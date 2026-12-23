@@ -25,6 +25,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+mod bring;
 mod everything;
 mod tryout;
 mod vm;
@@ -106,6 +107,11 @@ struct Request {
     folder: bool,
     destination: String,
     name: String,
+    /// One go at bringing everything back, and what is brought back now.
+    run: String,
+    item: String,
+    /// What wasn't finished, and the pool it was to go to.
+    left: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -303,7 +309,7 @@ impl Job {
         let result = self.result.lock().unwrap();
         let mut status = json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),
             "bytesAdded":*self.added.lock().unwrap(),"repositoryBytes":*self.repository_bytes.lock().unwrap(),"phase":*self.phase.lock().unwrap(),"stopped":*self.stopped.lock().unwrap(),"done":result.is_some(),
-            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
+            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"away":matches!(&*result,Some(Err(NO_DISK|NO_POOL|UNREACHABLE|LOCKED))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
         if let Some(tok) = self.refreshed_token.lock().unwrap().as_ref() {
             status["refreshedToken"] = json!(tok);
         }
@@ -412,6 +418,9 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
                 })
             {
                 return Err(INSIDE);
+            }
+            if req.action == "bring-forget" {
+                return bring::forget(&req, &vms);
             }
             run(&job, &req, &sources, &vms)
         })();
@@ -1585,6 +1594,7 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
             // Pin selected roots while restic walks them. A disappeared
             // mount must not turn an empty directory into the last backup.
             let (mut saved, mut missed) = (Vec::new(), Vec::new());
+            let contents = String::from(bring::CONTENTS);
             let (mut paths, mut pinned) = (Vec::<(&String, PathBuf)>::new(), Vec::new());
             let (mut frozen, mut machines) = (Vec::new(), Vec::new());
             let (mut partly, mut locked) = (Vec::new(), Vec::new());
@@ -1659,6 +1669,11 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
             }
             if saved.is_empty() {
                 return Err(NOTHING);
+            }
+            if p.all {
+                let list = bring::describe(r, sources).to_string();
+                std::fs::write(dir.join(bring::CONTENTS), list).map_err(|_| FAILED)?;
+                paths.push((&contents, bring::CONTENTS.into()));
             }
             // A run that missed something counts only among runs that saved
             // exactly the same, so it can't push out copies of the rest.
@@ -1775,6 +1790,8 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
         "browse" => return Ok(Value::Array(listing(job, p, dir, &r.snapshot, &r.path)?)),
         "restore" => return restore(job, r, dir, sources),
         "try" => return tryout::run(job, r, dir, sources),
+        "contents" => return bring::contents(job, r, dir),
+        "bring" => return bring::bring(job, r, dir, vms),
         _ => return Err(INVALID),
     }
     if r.action != "update-credentials" {
@@ -2234,6 +2251,42 @@ mod tests {
         req.again.push("/gone".into());
         let tried = call("try", &mut req).unwrap()["tried"].take();
         assert_eq!(tried["bad"], json!(["/gone", "Photos: image"]));
+
+        // A whole folder comes back as it was, from the last copy that has it
+        // whole, and a second go skips what is there.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o2750)).unwrap();
+        std::os::unix::fs::symlink("/etc", path.join("out")).unwrap();
+        call("backup", &mut req).unwrap();
+        req.action = "backup".into();
+        run(&Job::default(), &req, &sources[..1], &vms).unwrap();
+        req.snapshot.clear();
+        let held = call("contents", &mut req).unwrap();
+        let mut items = held["items"].as_array().unwrap().iter();
+        let docs = items.find(|i| i["id"] == "share:Docs").unwrap();
+        assert_ne!(docs["snapshot"], held["snapshot"]);
+        req.snapshot = docs["snapshot"].as_str().unwrap().into();
+        req.path = docs["path"].as_str().unwrap().into();
+        let stage = root.path().join("stage");
+        std::fs::create_dir(&stage).unwrap();
+        let mark = "trusted.enzimos.restoring";
+        rustix::fs::setxattr(&stage, mark, b"run", rustix::fs::XattrFlags::empty()).unwrap();
+        for new in [true, false] {
+            let dir = tempfile::tempdir_in("/run").unwrap();
+            let done = bring::fill(&Job::default(), &req, dir.path(), &stage, new).unwrap();
+            assert_eq!(done["badCount"], 0, "{done}");
+        }
+        assert!(rustix::fs::getxattr(&stage, mark, &mut [0; 8][..]).is_ok());
+        let was = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode();
+        assert_eq!(was(&stage), was(&path));
+        assert_eq!(
+            std::fs::read(stage.join("note")).unwrap(),
+            std::fs::read(path.join("note")).unwrap()
+        );
+        assert_eq!(
+            std::fs::read_link(stage.join("out")).unwrap(),
+            Path::new("/etc")
+        );
+        eprintln!("FOLDER_BROUGHT_BACK_OK");
     }
 
     #[test]

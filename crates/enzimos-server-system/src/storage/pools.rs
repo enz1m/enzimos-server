@@ -891,12 +891,13 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                     .lines()
                     .filter_map(|l| {
                         let f: Vec<&str> = l.split('\t').collect();
-                        (f.len() == 3 && f[0] != pool.name).then(|| Dataset {
-                            name: f[0].to_owned(),
-                            used_bytes: f[1].parse().unwrap_or(0),
-                            path: f[2].to_owned(),
-                            snapshot_policy: policy(f[0]),
-                        })
+                        (f.len() == 3 && f[0] != pool.name && !super::replication_dataset(f[0]))
+                            .then(|| Dataset {
+                                name: f[0].to_owned(),
+                                used_bytes: f[1].parse().unwrap_or(0),
+                                path: f[2].to_owned(),
+                                snapshot_policy: policy(f[0]),
+                            })
                     })
                     .collect();
                     (
