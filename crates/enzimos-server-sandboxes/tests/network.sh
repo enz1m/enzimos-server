@@ -1,5 +1,6 @@
 # The server is this namespace. `world` holds everything behind its uplink.
 mount -t tmpfs tmpfs /run
+mkdir /run/heard /run/serving
 peer() { # NAMESPACE INTERFACE SERVER_ADDRESS PEER_ADDRESS PREFIX
     ip netns add "$1"
     ip link add "$2" type veth peer name eth0 netns "$1"
@@ -10,15 +11,16 @@ peer() { # NAMESPACE INTERFACE SERVER_ADDRESS PEER_ADDRESS PREFIX
     ip -n "$1" link set lo up
     ip -n "$1" route add default via "$3" 2>/dev/null
 }
-serve() { # NAMESPACE PORT...
-    local namespace=$1
-    shift
-    ip netns exec "$namespace" python3 -c '
-import selectors, socket, sys
+serve() { # NAME PORT..., in the namespace NAME or the server's own
+    local inside=()
+    [[ $1 == server ]] || inside=(ip netns exec "$1")
+    "${inside[@]}" python3 -c '
+import pathlib, selectors, socket, sys
 chosen = selectors.DefaultSelector()
-for port in sys.argv[1:]:
+for port in sys.argv[2:]:
     listener = socket.create_server(("::", int(port)), family=socket.AF_INET6, dualstack_ipv6=True)
     chosen.register(listener, selectors.EVENT_READ)
+pathlib.Path("/run/serving", sys.argv[1]).touch()
 while True:
     for key, _ in chosen.select():
         connection, peer = key.fileobj.accept()
@@ -50,10 +52,9 @@ table ip docker {
   chain out { type nat hook postrouting priority srcnat + 5; oifname "lan0" ip saddr 10.213.0.0/22 masquerade; }
 }
 N
+serve server 81
 serve world 25 80
 for namespace in app vm aaaa bbbb cccc dddd; do serve "$namespace" 22 80; done
-python3 -m http.server -b :: 81 >/dev/null 2>&1 &
-mkdir /run/heard
 ip netns exec aaaa python3 -c '
 import pathlib, selectors, socket
 v4 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -116,7 +117,11 @@ T
     wait "${tries[@]}" || true
     ls "$found" | sed 's/^/ /' | tr -d '\n'
 }
-for _ in $(seq 100); do try aaaa 192.168.1.5 81 && try aaaa 8.8.8.8 80 && try aaaa 10.213.0.14 80 && [[ -e /run/heard/stream ]] && break; done
+for _ in $(seq 300); do
+    [[ $(ls /run/serving | wc -l) == 8 && -e /run/heard/stream ]] && ready=1 && break
+    sleep 0.1
+done
+[[ -n ${ready:-} ]] || { echo "after 30 seconds only these are ready:" $(ls /run/serving /run/heard) >&2; exit 1; }
 
 forged() {
     ip -n aaaa addr add 10.213.0.6/32 dev eth0
