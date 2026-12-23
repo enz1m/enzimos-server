@@ -142,6 +142,11 @@ pub(super) struct Growth {
     pub(super) member_bytes: u64,
 }
 
+/// What a Parity tier of so many disks holds. Two disks are copies.
+pub(super) fn tier_bytes(member_bytes: u64, disks: usize) -> u64 {
+    member_bytes.saturating_mul(disks as u64 - 1)
+}
+
 fn record(pool: &str) -> String {
     format!("pools/{pool}/parity-expand-job")
 }
@@ -218,7 +223,8 @@ pub(super) fn run(
         .cloned()
         .ok_or_else(|| invalid("unknown parity set"))?;
     let dir = parity::mount_path(pool, &growth.home_id);
-    super::keep::require_room_for_tier(&dir)?;
+    let new = tier_bytes(growth.member_bytes, growth.members.len());
+    super::keep::require_room_for_tier(&dir, new)?;
     let path = record(pool);
     if s.journal.exists(&path)?
         && let Some(old) = s.journal.single::<Option<ParityExpandJob>>(&path)?
@@ -270,7 +276,7 @@ pub(super) fn run(
     let ready = prepare(s, &layout, &mut job)
         .and_then(|()| close(s, &layout, &set, &job))
         // Files may have been saved since the first look.
-        .and_then(|()| super::keep::require_room_for_tier(&dir));
+        .and_then(|()| super::keep::require_room_for_tier(&dir, new));
     drop(running);
     if let Err(e) = ready {
         if let Err(e) = discard(s, pool, &layout, &job) {

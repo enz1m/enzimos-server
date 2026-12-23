@@ -316,6 +316,23 @@ fn clear_one(dir: &str, area: &str, until: Instant) -> Result<Outcome> {
     outcome
 }
 
+/// Moves files to a new tier until records have room to grow on the old ones
+/// too. The caller has closed the folder. What is left is cleared later like
+/// deleted files.
+pub(super) fn make_room(dir: &str) -> Result<()> {
+    let until = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < until {
+        if keep::short(dir)?.is_none() {
+            break;
+        }
+        let Some(start) = keep::clearable(dir, &BTreeSet::new(), until)? else {
+            break;
+        };
+        move_chunk(dir, start, until)?;
+    }
+    Ok(())
+}
+
 fn move_chunk(dir: &str, start: u64, until: Instant) -> Result<Outcome> {
     let filter = format!("-dvrange={start}..{},limit=1", start + 1);
     let (done, finished) = mpsc::channel::<()>();

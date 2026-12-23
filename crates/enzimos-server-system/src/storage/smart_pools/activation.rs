@@ -891,17 +891,30 @@ impl Store {
                             ejob.data_offset_sectors = Some(data_offset_sectors);
                             let _ = super::parity::assemble_readonly(pool, &ps, &layout.members);
                             let dir = super::parity::mount_path(pool, &ps.home_id);
+                            // Without `skip_balance` the kernel goes on with the interrupted
+                            // conversion by itself, and ours could not start.
                             if super::linux::mounted(&dir, &ps.fs_uuid, 5)? {
-                                let _ = super::linux::command("mount", &["-o", "remount,rw", &dir]);
+                                let _ = super::linux::command(
+                                    "mount",
+                                    &["-o", "remount,rw,skip_balance", &dir],
+                                );
                             } else {
                                 mount_point(&dir)?;
                                 let md0 = super::parity::md_device_path(pool, &ps.home_id);
                                 let _ = super::linux::command("btrfs", &["device", "scan", &md0]);
                                 super::linux::command(
                                     "mount",
-                                    &["-t", "btrfs", "-o", "nodev,nosuid,noexec", &md0, &dir],
+                                    &[
+                                        "-t",
+                                        "btrfs",
+                                        "-o",
+                                        "nodev,nosuid,noexec,skip_balance",
+                                        &md0,
+                                        &dir,
+                                    ],
                                 )?;
                             }
+                            super::compact::forget_interrupted(&dir, &ps.fs_uuid)?;
                             let new_md = super::parity::span::tier_md_path(
                                 pool,
                                 &ps.home_id,

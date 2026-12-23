@@ -503,10 +503,13 @@ fn only_device(path: &str) -> Result<Option<(u64, u64, u64)>> {
 }
 
 /// Gives a Parity file system its whole device, but for the end that a second
-/// tier needs. One that uses that end already keeps it.
-pub(super) fn fill_device(path: &str) -> Result<()> {
+/// tier needs. With `shrink`, it also gives up an end that it uses already.
+pub(super) fn fill_device(path: &str, shrink: bool) -> Result<()> {
     let to = match only_device(path)? {
-        Some((id, now, whole)) if now <= without_tail(whole) => {
+        Some((id, now, whole)) if now <= without_tail(whole) || shrink => {
+            if now > without_tail(whole) {
+                require_room_to_move(path)?;
+            }
             format!("{id}:{}", without_tail(whole))
         }
         _ => "max".into(),
@@ -514,17 +517,39 @@ pub(super) fn fill_device(path: &str) -> Result<()> {
     command("btrfs", &["filesystem", "resize", &to, path]).map(drop)
 }
 
-/// Refuses to add a second Parity tier to a file system without room for it.
-/// Its records then get a copy on each tier, so a whole chunk for them has to
-/// fit on the first one too. In a smaller piece Btrfs turns read-only halfway.
-pub fn require_room_for_tier(path: &str) -> Result<()> {
+/// Lets the file system have the end of its device for a second tier.
+pub(super) fn take_tail(path: &str) -> Result<()> {
+    if let Some((id, ..)) = only_device(path)? {
+        command(
+            "btrfs",
+            &["filesystem", "resize", &format!("{id}:max"), path],
+        )?;
+    }
+    Ok(())
+}
+
+/// Refuses to add a second Parity tier of `new` bytes to a file system without
+/// room for it, or if all of its records don't fit on the new tier as well.
+pub fn require_room_for_tier(path: &str, new: u64) -> Result<()> {
     command("btrfs", &["filesystem", "sync", path])?;
     let dir = File::open(path).map_err(unavailable)?;
     let (uuid, space) = Space::read(&dir)?;
     let chunk = allocation(&uuid, "metadata/chunk_size")?;
-    let [left] = space.unallocated[..] else {
+    let ([left], Some((_, now, whole))) = (&space.unallocated[..], only_device(path)?) else {
         return Ok(());
     };
+    let records = allocation(&uuid, "metadata/bytes_used")?;
+    let needed = records + records / 8 + chunk + 64 * MIB;
+    if new < needed {
+        return Err(crate::operation::Refusal(
+            TOO_FULL,
+            format!(
+                "The space on the new disks is too small for this folder. It needs at least {} GB there. Nothing was changed. Use larger disks.",
+                needed.div_ceil(1_000_000_000)
+            ),
+        ));
+    }
+    let left = left + whole.saturating_sub(now);
     let missing = (chunk + 64 * MIB).saturating_sub(left);
     if missing == 0 {
         return Ok(());

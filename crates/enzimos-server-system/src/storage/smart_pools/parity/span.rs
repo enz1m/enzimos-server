@@ -7,6 +7,7 @@
 //! so losing an entire tier leaves all surviving tiers mountable `ro,degraded` for
 //! salvage.
 
+use super::super::keep;
 use super::super::linux::{command, lvm_on, mounted};
 use super::super::provision::vg;
 use super::super::records::{Member, ParityMember, ParitySet, ParityTier, TierKind, present};
@@ -997,7 +998,12 @@ pub fn attach_tier_to_btrfs(
     let devid = match find_btrfs_devid(mount_dir, md_dev)? {
         Some(existing) => existing,
         None => {
-            command("btrfs", &["device", "add", "-f", md_dev, mount_dir])?;
+            keep::take_tail(mount_dir)?;
+            command("btrfs", &["device", "add", "-f", md_dev, mount_dir]).inspect_err(|_| {
+                if let Err(e) = keep::fill_device(mount_dir, true) {
+                    tracing::warn!(%mount_dir, %e, "no room kept for another tier");
+                }
+            })?;
             command("btrfs", &["filesystem", "sync", mount_dir])?;
             find_btrfs_devid(mount_dir, md_dev)?
                 .ok_or_else(|| unavailable("added tier device missing from btrfs device usage"))?
@@ -1008,20 +1014,29 @@ pub fn attach_tier_to_btrfs(
     on_job(job)?;
 
     // Ensure metadata and system chunks are mirrored across distinct tiers (RAID1).
-    if verify_metadata_raid1(mount_dir).is_err() {
-        command(
+    // On a full first tier the last chunk can miss its room until the ones before it are gone.
+    for _ in 0..3 {
+        if verify_metadata_raid1(mount_dir).is_ok() {
+            break;
+        }
+        if let Err(e) = command(
             "btrfs",
             &[
                 "balance",
                 "start",
-                "-mconvert=raid1",
-                "-sconvert=raid1",
+                "-mconvert=raid1,soft",
+                "-sconvert=raid1,soft",
                 "-f",
                 mount_dir,
             ],
-        )?;
+        ) {
+            tracing::warn!(%mount_dir, %e, "records not all copied to the new tier yet");
+        }
         command("btrfs", &["filesystem", "sync", mount_dir])?;
-        verify_metadata_raid1(mount_dir)?;
+    }
+    verify_metadata_raid1(mount_dir)?;
+    if let Err(e) = super::super::compact::make_room(mount_dir) {
+        tracing::warn!(%mount_dir, %e, "little room for records on the first tier");
     }
     job.phase = ParityExpandPhase::Committing;
     on_job(job)?;
@@ -1146,7 +1161,7 @@ pub fn check_evacuate_preflight(
     let target_allocated =
         target_alloc.ok_or_else(|| unavailable("target tier device not present in btrfs"))?;
     preflight_evacuate_space(target_allocated, &remaining_unalloc)?;
-    super::super::keep::require_room_to_move(mount_dir)
+    keep::require_room_to_move(mount_dir)
 }
 
 /// Evacuate an extra tier (`tier_index >= 1`) from a mounted spanned parity filesystem.
@@ -1203,6 +1218,11 @@ pub fn evacuate_extra_tier_from_btrfs(
         on_job(job)?;
         command("btrfs", &["device", "remove", &md_dev, mount_dir])?;
         command("btrfs", &["filesystem", "sync", mount_dir])?;
+        if remaining_unalloc.len() == 1
+            && let Err(e) = keep::fill_device(mount_dir, true)
+        {
+            tracing::warn!(%mount_dir, %e, "no room kept for another tier");
+        }
     }
     job.phase = ParityEvacuatePhase::Committing;
     on_job(job)?;

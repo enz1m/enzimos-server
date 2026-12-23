@@ -4768,7 +4768,10 @@ impl Operation {
                     available.iter().all(|&a| a >= member_bytes),
                     "not enough free space on one of the selected disks (after recovery reserve)",
                 )?;
-                super::keep::require_room_for_tier(&super::parity::mount_path(id, &home_id))?;
+                super::keep::require_room_for_tier(
+                    &super::parity::mount_path(id, &home_id),
+                    super::expand::tier_bytes(member_bytes, selected.len()),
+                )?;
                 let tier_index = ps.next_tier_index();
                 let (tier, r) = super::expand::run(
                     &mut s,

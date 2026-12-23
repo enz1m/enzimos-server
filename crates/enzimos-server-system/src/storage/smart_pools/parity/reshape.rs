@@ -564,7 +564,7 @@ fn resize_fs(pool: &str, set: &ParitySet, size: Option<u64>) -> Result<()> {
     )?;
     mount_root(&md, &dir, "rw")?;
     let result = check_source(pool, set, None).and_then(|()| match size {
-        None => super::super::keep::fill_device(&dir),
+        None => super::super::keep::fill_device(&dir, false),
         Some(size) => {
             super::super::keep::require_room_to_move(&dir)?;
             command("btrfs", &["filesystem", "resize", &size.to_string(), &dir]).map(drop)
