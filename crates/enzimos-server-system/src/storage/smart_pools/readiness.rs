@@ -26,7 +26,9 @@ struct Binding {
     generation: u64,
     pool: String,
     folder: Folder,
-    /// Its name on the network.
+    /// Its name on the network. Shares published by older versions don't say
+    /// it, `read` fills it in.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     share: String,
     mount_id: u64,
     users: BTreeMap<String, String>,
@@ -173,7 +175,17 @@ impl Binding {
 
 fn read(id: &str) -> Result<Binding> {
     require(valid_id(id), "bad readiness ID")?;
-    super::records::decode(&std::fs::read(format!("{ROOT}/{id}.json")).map_err(unavailable)?)
+    parse(
+        id,
+        &std::fs::read(format!("{ROOT}/{id}.json")).map_err(unavailable)?,
+    )
+}
+fn parse(id: &str, raw: &[u8]) -> Result<Binding> {
+    let mut b: Binding = super::records::decode(raw)?;
+    if b.share.is_empty() {
+        b.share = format!("sp-{id}");
+    }
+    Ok(b)
 }
 fn markers(suffix: &str) -> Result<BTreeSet<String>> {
     let mut ids = BTreeSet::new();
@@ -1573,6 +1585,13 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
         },
     };
     b.validate(&id).unwrap();
+    let old = Binding {
+        share: String::new(),
+        ..serde_json::from_value(serde_json::to_value(&b).unwrap()).unwrap()
+    };
+    let old = parse(&id, &super::records::encode(&old).unwrap()).unwrap();
+    old.validate(&id).unwrap();
+    assert!(old.render().starts_with(&format!("[sp-{id}]\n")));
     assert!(b.render().contains("valid users = anna\n"));
     assert!(b.render().contains("read only = yes"));
     assert!(b.render().contains("smb3 unix extensions = no\n"));
