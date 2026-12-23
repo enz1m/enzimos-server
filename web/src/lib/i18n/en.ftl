@@ -3434,6 +3434,7 @@ overview-activity-action-totp-off = Two-factor sign-in turned off
 overview-activity-action-sign-in-failed = Sign-in failed
 overview-activity-action-failed = { $action } · failed
 overview-activity-action-ai = Local AI changed
+overview-activity-action-app = App changed
 overview-activity-action-vm = Virtual machine changed
 overview-activity-action-account = Accounts changed
 overview-activity-action-device = Paired devices changed

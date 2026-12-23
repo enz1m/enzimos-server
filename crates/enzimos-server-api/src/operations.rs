@@ -130,7 +130,8 @@ pub(crate) async fn submit(
     id: String,
     req: OperationSubmit,
 ) -> Result<Operation> {
-    if status(state, id.clone()).await?.needs_password {
+    let planned = status(state, id.clone()).await?;
+    if planned.needs_password {
         if !caller.signed_in.local {
             return Err(Error::password_unavailable());
         }
@@ -150,6 +151,10 @@ pub(crate) async fn submit(
     {
         crate::storage::spawn_app_install_watcher(state.clone(), id);
     }
+    let action = OPERATIONS
+        .iter()
+        .find(|(name, _)| *name == planned.operation)
+        .map_or("operation-submit", |(name, _)| name);
     let outcome = if record.is_ok() {
         "submitted"
     } else {
@@ -158,7 +163,7 @@ pub(crate) async fn submit(
     audit(
         state,
         Some(caller.signed_in.account.name),
-        "operation-submit",
+        action,
         caller.client,
         outcome,
     )

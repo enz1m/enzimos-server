@@ -19,7 +19,7 @@ const entry = (ago: number, action: string, actor: string | null, agent: string 
   ({ at: now - ago * 60, actor, action, outcome, agent });
 export const activityLog: ActivityEntry[] = [
   entry(4, "agent-use", "anna", "Claude Code"),
-  entry(38, "operation-submit", "anna"),
+  entry(38, "app-install", "anna", null, "submitted"),
   entry(41, "sign-in", "anna"),
   entry(95, "sign-in", null, null, "wrong-password"),
   entry(1500, "agent-connect", "anna", "Claude Code"),
@@ -27,5 +27,5 @@ export const activityLog: ActivityEntry[] = [
   entry(1720, "vm-start", "ben"),
   entry(1730, "sign-in", "ben"),
   entry(3100, "backup-run", "anna", null, "failed"),
-  entry(4400, "operation-submit", "automatic updates"),
+  entry(4400, "app-update", "automatic updates", null, "submitted"),
 ];

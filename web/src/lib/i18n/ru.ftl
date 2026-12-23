@@ -3403,6 +3403,7 @@ overview-activity-action-totp-off = Двухфакторный вход выкл
 overview-activity-action-sign-in-failed = Не удалось войти
 overview-activity-action-failed = { $action } · не удалось
 overview-activity-action-ai = Изменён локальный ИИ
+overview-activity-action-app = Изменено приложение
 overview-activity-action-vm = Изменена виртуальная машина
 overview-activity-action-account = Изменены учётные записи
 overview-activity-action-device = Изменены сопряжённые устройства

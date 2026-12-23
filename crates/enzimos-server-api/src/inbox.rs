@@ -482,7 +482,9 @@ async fn activity(
         .store
         .run(move |db| {
             let mut stmt = db.prepare(
-                "SELECT at,actor,action,outcome,agent FROM audit ORDER BY id DESC LIMIT ?",
+                // A plan alone changes nothing.
+                "SELECT at,actor,action,outcome,agent FROM audit
+                 WHERE outcome <> 'planned' ORDER BY id DESC LIMIT ?",
             )?;
             let rows = stmt.query_map([q.limit.unwrap_or(10).min(100)], |r| {
                 Ok(json!({

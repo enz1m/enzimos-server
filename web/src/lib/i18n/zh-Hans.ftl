@@ -3382,6 +3382,7 @@ overview-activity-action-totp-off = 已关闭两步验证
 overview-activity-action-sign-in-failed = 登录失败
 overview-activity-action-failed = { $action } · 失败
 overview-activity-action-ai = 本地 AI 已更改
+overview-activity-action-app = 应用已更改
 overview-activity-action-vm = 虚拟机已更改
 overview-activity-action-account = 账户已更改
 overview-activity-action-device = 已配对设备已更改

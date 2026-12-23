@@ -328,7 +328,8 @@ pub(super) async fn activity(state: &AppState) -> Result<Value> {
         .store
         .run(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT at, actor, action, outcome, agent FROM audit ORDER BY id DESC LIMIT 30",
+                "SELECT at, actor, action, outcome, agent FROM audit
+                 WHERE outcome <> 'planned' ORDER BY id DESC LIMIT 30",
             )?;
             let changes = stmt
                 .query_map([], |r| {

@@ -3385,6 +3385,7 @@ overview-activity-action-totp-off = দ্বি-স্তরীয় সাই
 overview-activity-action-sign-in-failed = সাইন ইন ব্যর্থ হয়েছে
 overview-activity-action-failed = { $action } · ব্যর্থ
 overview-activity-action-ai = লোকাল AI পরিবর্তন করা হয়েছে
+overview-activity-action-app = অ্যাপ পরিবর্তন করা হয়েছে
 overview-activity-action-vm = ভার্চুয়াল মেশিন পরিবর্তন করা হয়েছে
 overview-activity-action-account = অ্যাকাউন্ট পরিবর্তন করা হয়েছে
 overview-activity-action-device = পেয়ার করা ডিভাইস পরিবর্তন করা হয়েছে

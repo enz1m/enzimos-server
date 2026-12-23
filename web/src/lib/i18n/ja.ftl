@@ -3382,6 +3382,7 @@ overview-activity-action-totp-off = 2段階認証を無効にしました
 overview-activity-action-sign-in-failed = サインインに失敗しました
 overview-activity-action-failed = { $action }・失敗
 overview-activity-action-ai = ローカル AI を変更
+overview-activity-action-app = アプリを変更
 overview-activity-action-vm = 仮想マシンを変更
 overview-activity-action-account = アカウントを変更
 overview-activity-action-device = ペアリング済みデバイスを変更

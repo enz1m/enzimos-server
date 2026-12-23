@@ -3385,6 +3385,7 @@ overview-activity-action-totp-off = दो-चरणीय साइन इन �
 overview-activity-action-sign-in-failed = साइन इन विफल रहा
 overview-activity-action-failed = { $action } · विफल
 overview-activity-action-ai = लोकल AI बदला गया
+overview-activity-action-app = ऐप बदला गया
 overview-activity-action-vm = वर्चुअल मशीन बदली गई
 overview-activity-action-account = खाते बदले गए
 overview-activity-action-device = पेयर किए गए डिवाइस बदले गए

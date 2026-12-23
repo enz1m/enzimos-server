@@ -3382,6 +3382,7 @@ overview-activity-action-totp-off = Masuk dua langkah dinonaktifkan
 overview-activity-action-sign-in-failed = Gagal masuk
 overview-activity-action-failed = { $action } · gagal
 overview-activity-action-ai = AI Lokal diubah
+overview-activity-action-app = Aplikasi diubah
 overview-activity-action-vm = Mesin virtual diubah
 overview-activity-action-account = Akun diubah
 overview-activity-action-device = Perangkat terpasang diubah
