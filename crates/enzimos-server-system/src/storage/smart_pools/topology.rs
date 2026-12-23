@@ -698,6 +698,7 @@ pub(super) fn apply(journal: &super::journal::Journal, j: &Job, step: &Step) -> 
     let a = area(j, id)?;
     let root = area_path(j, id)?;
     require(mounted(&root, id, 5)?, "area unavailable for relocation")?;
+    super::damage::note_before_change(journal, &j.pool, id, &j.id, &root)?;
     let next = projected(a, source, target.as_deref())?;
     let missing = j.layout.retired.iter().any(|m| &m.records_guid == source);
     if let Some(t) = target {
@@ -783,9 +784,10 @@ pub(super) fn apply(journal: &super::journal::Journal, j: &Job, step: &Step) -> 
             if !missing {
                 super::go_back::note_start(journal, j, a, &root)?;
             }
-            let replace = super::failpoint("repair")
-                .and_then(|_| command("btrfs", &["replace", "start", "-B", &devid, &lv, &root]));
-            replace?;
+            super::damage::copy_to(journal, &j.pool, id, t, || {
+                super::failpoint("repair")?;
+                command("btrfs", &["replace", "start", "-B", &devid, &lv, &root]).map(drop)
+            })?;
         } else {
             super::compact::forget_interrupted(&root, id)?;
             command(

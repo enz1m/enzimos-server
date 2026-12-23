@@ -270,6 +270,7 @@ pub(super) fn reopen(j: &Journal, job: &Job, id: &str, source: &str) -> Result<(
         topology::matching(job, a, &root)?,
         "source membership differs",
     )?;
+    damage::drop_copies(j, &job.pool, id)?;
     if let Some(before) = started(j, job)?.areas.get(id) {
         drop_errors(j, job, a, &lv, recorded, before, &root)?;
     }

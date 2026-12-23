@@ -5,7 +5,10 @@ use super::journal::Journal;
 use super::writers::recent::{ErrorCounts, errors_of, settle};
 use super::{Layout, Result, invalid, require, unavailable, writers};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 static CHECKED: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 
@@ -259,6 +262,150 @@ pub(super) fn forget(j: &Journal, pool: &str, area: &str) -> Result<()> {
     accept(j, pool, area, ErrorCounts::new())
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BeforeChange {
+    job: String,
+    counts: ErrorCounts,
+    /// New disks whose copy may lack a block that no disk could read.
+    copies: BTreeSet<String>,
+}
+
+fn before_change_path(pool: &str) -> String {
+    format!("pools/{pool}/errors-before-change")
+}
+
+/// Keeps the errors counted before this job first changes the disks of a home.
+pub(super) fn note_before_change(
+    j: &Journal,
+    pool: &str,
+    area: &str,
+    job: &str,
+    root: &str,
+) -> Result<()> {
+    let mut all: BTreeMap<String, BeforeChange> = saved(j, &before_change_path(pool))?;
+    if all.get(area).is_some_and(|before| before.job == job) {
+        return Ok(());
+    }
+    let before = BeforeChange {
+        job: job.to_owned(),
+        counts: errors_of(root)?,
+        copies: BTreeSet::new(),
+    };
+    all.insert(area.to_owned(), before);
+    j.replace(&before_change_path(pool), &all)
+}
+
+/// Runs the copy to a new disk. It stays on record unless every block was read
+/// from some disk. The disk that leaves takes its error counts along.
+pub(super) fn copy_to(
+    j: &Journal,
+    pool: &str,
+    area: &str,
+    target: &str,
+    copy: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let note = |open: bool| -> Result<()> {
+        let mut all: BTreeMap<String, BeforeChange> = saved(j, &before_change_path(pool))?;
+        let before = all
+            .get_mut(area)
+            .ok_or_else(|| invalid("disk change without its error counts"))?;
+        if open {
+            before.copies.insert(target.to_owned());
+        } else {
+            before.copies.remove(target);
+        }
+        j.replace(&before_change_path(pool), &all)
+    };
+    note(true)?;
+    if all_read(copy)? {
+        note(false)?;
+    }
+    Ok(())
+}
+
+/// Forgets the copy to a new disk that was lost. The old disk stays.
+pub(super) fn drop_copies(j: &Journal, pool: &str, area: &str) -> Result<()> {
+    let mut all: BTreeMap<String, BeforeChange> = saved(j, &before_change_path(pool))?;
+    match all.get_mut(area) {
+        Some(before) if !before.copies.is_empty() => before.copies.clear(),
+        _ => return Ok(()),
+    }
+    j.replace(&before_change_path(pool), &all)
+}
+
+/// Btrfs reports a block that no disk could read only to the kernel log.
+fn all_read(copy: impl FnOnce() -> Result<()>) -> Result<bool> {
+    let log = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open("/dev/kmsg")
+        .and_then(|mut log| log.seek(SeekFrom::End(0)).map(|_| log));
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let watch = scope.spawn(|| {
+            let mut log = log.ok()?;
+            let (mut lines, mut buf) = (Vec::new(), [0u8; 8192]);
+            loop {
+                let last = done.load(Ordering::SeqCst);
+                loop {
+                    match log.read(&mut buf) {
+                        Ok(n) => {
+                            let line = String::from_utf8_lossy(&buf[..n]);
+                            if line.to_lowercase().contains("btrfs") && lines.len() < BURST {
+                                lines.push(line.into_owned());
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                        // Lines were overwritten before they could be read.
+                        Err(_) => return None,
+                    }
+                }
+                if last {
+                    return Some(lines);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        });
+        let result = copy();
+        done.store(true, Ordering::SeqCst);
+        let lines = watch.join().ok().flatten();
+        result.map(|()| lines.is_some_and(|lines| nothing_unread(&lines)))
+    })
+}
+
+/// Btrfs drops further messages after this many within a few seconds.
+const BURST: usize = 100;
+
+/// Whether these lines of Btrfs only tell of blocks that another disk had, and
+/// of no failed write.
+fn nothing_unread(lines: &[String]) -> bool {
+    lines.len() < BURST
+        && lines.iter().all(|line| {
+            let error = line.contains("BTRFS error") || line.contains("BTRFS critical");
+            // A failed write to the new disk also counts on the old one.
+            let read = line.contains("fixed up error") || line.contains(" errs: wr 0,");
+            !line.contains("callbacks suppressed") && (!error || read)
+        })
+}
+
+/// What a disk counted earlier. A new disk starts from zero under the same
+/// device ID.
+fn earlier(known: &ErrorCounts, devid: u64, now: &[u64; 5]) -> [u64; 5] {
+    known
+        .get(&devid)
+        .filter(|old| old.iter().zip(now).all(|(old, now)| old <= now))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Btrfs copies a block that no disk can read as if it were fine when it has no
+/// checksum. Only the disk it tried to read from counts an error.
+fn failed_reads(known: &ErrorCounts, now: &ErrorCounts) -> bool {
+    now.iter()
+        .any(|(devid, now)| now[1] > earlier(known, *devid, now)[1])
+}
+
 pub(super) struct Home<'a> {
     pub(super) pool: &'a str,
     pub(super) area: &'a str,
@@ -273,7 +420,7 @@ impl Home<'_> {
     fn unchecked(&self, j: &Journal, counts: &ErrorCounts) -> Result<Vec<String>> {
         let known = settled(j, self.pool)?.remove(self.area).unwrap_or_default();
         let failed = counts.iter().any(|(devid, now)| {
-            let old = known.get(devid).unwrap_or(&[0; 5]);
+            let old = earlier(&known, *devid, now);
             (now[0], now[2]) != (old[0], old[2])
         });
         if !failed && !unproven(j, self.pool, self.area)? {
@@ -309,15 +456,10 @@ pub(super) fn accept_new(
 ) -> Result<()> {
     let (pool, area) = (home.pool, home.area);
     let unchecked = home.unchecked(j, &counts)?;
-    let earlier = settled(j, pool)?.remove(area).unwrap_or_default();
+    let known = settled(j, pool)?.remove(area).unwrap_or_default();
     let mut seen = BTreeMap::new();
     for (devid, now) in &counts {
-        // A new disk starts from zero under the same device ID.
-        let old = earlier
-            .get(devid)
-            .filter(|old| old.iter().zip(now).all(|(old, now)| old <= now))
-            .copied()
-            .unwrap_or_default();
+        let old = earlier(&known, *devid, now);
         let new = |i: usize| now[i] - old[i];
         let (damaged, failed) = (new(3) + new(4), new(0) + new(1) + new(2));
         if damaged + failed == 0 {
@@ -411,8 +553,10 @@ pub(super) fn read_clean(
 /// Reads all of a home after a disk change, which also ends a check that still
 /// waits. If a disk that stays may have missed a write, reading can't tell
 /// about files without checksums. Their check goes on waiting and names them.
+/// They are also named when a block could not be read during the change.
 pub(super) fn read_after_change(
     j: &Journal,
+    job: &str,
     home: &Home,
     paths: &[String],
     member: impl Fn(u64) -> Option<String>,
@@ -420,6 +564,19 @@ pub(super) fn read_after_change(
     let counts = read_all(home, paths)?;
     if !home.unchecked(j, &counts)?.is_empty() {
         return Ok(());
+    }
+    let mut all: BTreeMap<String, BeforeChange> = saved(j, &before_change_path(home.pool))?;
+    let before = all.remove(home.area).filter(|before| before.job == job);
+    let (known, unread) = match before {
+        Some(before) => (before.counts, !before.copies.is_empty()),
+        None => (
+            settled(j, home.pool)?.remove(home.area).unwrap_or_default(),
+            false,
+        ),
+    };
+    if unread || failed_reads(&known, &counts) {
+        let names = super::parity::rebuild::unchecked_files(home.root, home.layout)?;
+        super::pool_check::keep_errors(j, home.pool, BTreeMap::new(), &names)?;
     }
     accept_new(j, home, counts, member)?;
     clear(j, home.pool, home.area)?;
@@ -543,4 +700,29 @@ fn only_a_file_system_error_holds_back_a_new_disk() {
     refuse_stopped(j, &pool, "/none", area).unwrap();
     add(j, &pool, BTreeSet::from([area.to_owned()])).unwrap();
     assert!(refuse_stopped(j, &pool, "/none", area).is_err());
+}
+
+#[test]
+fn only_reads_that_failed_since_the_change_count() {
+    let counts = |reads: u64| ErrorCounts::from([(1, [0, reads, 0, 0, 0]), (2, [0; 5])]);
+    assert!(!failed_reads(&counts(3), &counts(3)));
+    assert!(failed_reads(&counts(3), &counts(4)));
+    // The disk that was replaced had counted errors of its own.
+    let replaced = ErrorCounts::from([(1, [0, 3, 0, 0, 0]), (2, [5, 9, 0, 0, 0])]);
+    assert!(!failed_reads(&replaced, &counts(3)));
+
+    let read = |text: &str| nothing_unread(&[format!("3,1,1,-;{text}")]);
+    assert!(read(
+        "BTRFS error (device dm-4): scrub: fixed up error at logical 1 on dev /dev/dm-4 physical 1"
+    ));
+    assert!(read(
+        "BTRFS error (device dm-4): bdev /dev/dm-4 errs: wr 0, rd 1, flush 0, corrupt 0, gen 0"
+    ));
+    assert!(!read(
+        "BTRFS error (device dm-4): scrub: unable to fixup (regular) error at logical 1 on dev /dev/dm-4 physical 1"
+    ));
+    assert!(!read(
+        "BTRFS error (device dm-4): bdev /dev/dm-4 errs: wr 1, rd 0, flush 0, corrupt 0, gen 0"
+    ));
+    assert!(!read("btrfs_printk: 7 callbacks suppressed"));
 }
