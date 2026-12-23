@@ -545,6 +545,15 @@ impl Operation {
                 decision["review"]["keep"] == params["keep"] && decision["offlineReady"] == true,
                 "verified survivors or offline prerequisites changed",
             )?;
+            for (guid, folders) in s.needed(id)? {
+                require(
+                    chosen.contains(&guid),
+                    &format!(
+                        "A connected disk has the only copy of {}. It can't be left out.",
+                        folders.join(", ")
+                    ),
+                )?;
+            }
             selected = chosen;
         } else {
             s.check_loss(id)?;
@@ -5779,6 +5788,26 @@ fn stopped_status_is_bound_to_the_job_and_distinguishes_replay() {
     }
 }
 
+#[test]
+fn a_returned_disk_with_the_only_copy_is_never_offered_for_erasing() {
+    let disk = json!({"records_guid":"b","disk":{"model":"HDD","serial":"S2"}});
+    let mut v = json!({"recordState":"enrolled","returned":{"b":"different"},"decision":{
+        "review":{"keep":["a","b"],"requiresOffline":false},"needed":{"b":["docs"]},
+        "expected":[{"expected":{"records_guid":"a"},"state":"current"},{"expected":disk,"state":"current"}],
+    }});
+    let warning = "Don't erase HDD (S2). It has the only copy of docs.";
+    let g = guidance(&v);
+    assert_eq!(g["prerequisite"], warning);
+    assert!(!g["effect"].as_str().unwrap().contains("can erase"));
+    v["decision"]["expected"][0]["state"] = json!("returned");
+    assert!(
+        guidance(&v)["prerequisite"]
+            .as_str()
+            .unwrap()
+            .ends_with(warning)
+    );
+}
+
 struct Forecast {
     mount: IntentMount,
     kind: &'static str,
@@ -6330,6 +6359,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         tracing::warn!(pool = id, %e, "missing disk not reviewed");
     }
     let waiting = waiting.unwrap_or_default();
+    let needed = if live { s.needed(id)? } else { BTreeMap::new() };
     let mut older = BTreeMap::new();
     if let Some((_, layout)) = s.without_missing(id)? {
         for area in layout.homes() {
@@ -6499,7 +6529,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         .as_ref()
         .is_some_and(|l| l.members.iter().any(|m| m.luks.is_some()));
     Ok(
-        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"waiting":waiting,"revision":head.revision,"offlineReady":offline,"affected":affected,"poolName":decision_pool_name,"encrypted":decision_encrypted,"folders":decision_folders}),
+        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"waiting":waiting,"needed":needed,"revision":head.revision,"offlineReady":offline,"affected":affected,"poolName":decision_pool_name,"encrypted":decision_encrypted,"folders":decision_folders}),
     )
 }
 
@@ -7024,6 +7054,34 @@ fn guidance(v: &Value) -> Value {
         format!("Disks of this pool came back with different files of {waiting_folders}.");
     let cut_off = missing("may be needed to repair");
     let decision = &v["decision"];
+    let named = |m: &Value| {
+        let disk = &m["expected"]["disk"];
+        let text = |key: &str| disk[key].as_str().unwrap_or_default().trim();
+        format!("{} ({})", text("model"), text("serial"))
+    };
+    let expected = decision["expected"].as_array().into_iter().flatten();
+    let (needed, others): (Vec<_>, Vec<_>) = expected.partition(|m| {
+        let guid = m["expected"]["records_guid"].as_str().unwrap_or_default();
+        decision["needed"][guid].is_array()
+    });
+    let keep = needed
+        .iter()
+        .map(|m| {
+            let guid = m["expected"]["records_guid"].as_str().unwrap_or_default();
+            let folders: Vec<_> = decision["needed"][guid]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            format!(
+                "Don't erase {}. It has the only copy of {}.",
+                named(m),
+                folders.join(", ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     let newest_missing = decision["verified"].as_array().is_some_and(Vec::is_empty)
         && decision["retired"]
             .as_array()
@@ -7049,7 +7107,17 @@ fn guidance(v: &Value) -> Value {
                 .into_iter()
                 .flatten()
                 .any(|m| m["state"] == "missing");
-            if waiting["for"] == "older" && !away {
+            if !needed.is_empty() && others.iter().all(|m| m["state"] == "current") {
+                (
+                    if back.clone().any(|why| why == "unreliable") {
+                        "A disk of this pool keeps disconnecting."
+                    } else {
+                        "A disk of this pool is back, but other folders may have newer files on the other disks."
+                    },
+                    keep.as_str(),
+                    "If you continue, all connected disks stay in the pool. Nothing is erased.",
+                )
+            } else if waiting["for"] == "older" && !away {
                 (
                     several.as_str(),
                     "The server can't tell which disk has the newest files.",
@@ -7271,6 +7339,10 @@ fn guidance(v: &Value) -> Value {
         }
         _ => prerequisite.to_owned(),
     };
+    let mut prerequisite = prerequisite.to_owned();
+    if action == "adjudicate" && !prerequisite.contains(&keep) {
+        prerequisite = format!("{prerequisite} {keep}");
+    }
     json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect})
 }
 

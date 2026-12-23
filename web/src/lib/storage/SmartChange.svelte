@@ -16,6 +16,7 @@
     sourceRefusal,
     actionLabel,
     allMembersCurrent,
+    keepsOnlyCopy,
     affected,
     distinctId,
     eligible,
@@ -529,7 +530,7 @@
         This change is blocked. The pool, accounts or disks changed. Close this dialog and check again.
       </p>{:else if !enabled && !submitted}<p class="warning" role="status">{t("error-storage-state-unavailable")}</p>{/if}
     {#if kind === "destroy" && p && !recover && (!writable(p) || i?.paritySetStatus?.some((x) => x.state === "frozen" || x.state === "dirtyDegraded"))}<p class="warning">{t("smart-destroy-damaged")}</p>{/if}
-    {#if recover && p && !reconnected}<p class="warning">{p.recovery.reason} {p.recovery.prerequisite} {p.recovery.effect}</p>{/if}
+    {#if recover && p && (!reconnected || keepsOnlyCopy(p))}<p class="warning">{p.recovery.reason} {p.recovery.prerequisite} {p.recovery.effect}</p>{/if}
     {#if kind === "adjudicate" && d?.review}
       <strong>{button} of {d.review.confirm}?</strong>
       <p title={d.revision.digest}>Generation {d.revision.generation} · {d.revision.digest.slice(0, 12)}</p>
@@ -542,9 +543,9 @@
         </div>
       {/each}
       {#each d.retired as m}<p>Previously retired · {[m.disk.model, m.disk.serial, m.disk.id === `serial-${m.disk.serial}` || m.disk.id === m.disk.serial ? "" : m.disk.id].filter(Boolean).join(" · ")}</p>{/each}
-      {#if reconnected}
+      {#if reconnected && !keepsOnlyCopy(p)}
         <p>{t("smart-reconnected-hint")}</p>
-      {:else}
+      {:else if !reconnected}
         <p>{t(d.review.requiresOffline ? "smart-left-out" : "smart-left-out-live")}</p>
         {#if closedAfter.length}<p class="warning">{t("smart-stays-read-only", { folders: closedAfter.join(", ") })}</p>{/if}
       {/if}

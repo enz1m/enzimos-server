@@ -33,6 +33,7 @@
     sourceRefusal,
     actionLabel,
     allMembersCurrent,
+    keepsOnlyCopy,
     ensure,
     labels,
     nameOf,
@@ -1135,7 +1136,7 @@
             {#if action === "scrub"}{t("smart-partly-read-only")}.{:else if givenUp.length && !held.length && !closed.length}{t("smart-goes-on-title")}{:else if action === "changing" && checked.length}{t("smart-parity-checking")}{:else if partlyAffected(pool)}{t("smart-disk-missing-title")}{:else}{t("ui-smart-pool-changes-are-blocked-for")} {name}.{/if}
           </strong>
           <span>
-            {#if action === "adjudicate" && allMembersCurrent(pool)}
+            {#if action === "adjudicate" && allMembersCurrent(pool) && !keepsOnlyCopy(pool)}
               {t("smart-reconnected-hint")}
             {:else if action === "discard-fast" && i}
               {t("smart-fast-lost", lostFast(i, pool.repair?.area))}
@@ -1144,7 +1145,7 @@
             {/if}
           </span>
           {#if pool.decision && !allMembersCurrent(pool)}<span class="banner-meta">{t("smart-newest-hidden")}</span>{/if}
-          {#if givenUp.length || (pool.decision && i?.disksMissing?.length)}<span class="banner-meta">{t("smart-missing-disks", { disks: (i?.disksMissing ?? []).join(", ") })}</span>{/if}
+          {#if givenUp.length || (pool.decision && !keepsOnlyCopy(pool) && i?.disksMissing?.length)}<span class="banner-meta">{t("smart-missing-disks", { disks: (i?.disksMissing ?? []).join(", ") })}</span>{/if}
           {#if i?.deviceChange}<span class="banner-meta">{t("smart-move-waits", { folder: i.deviceChange.folder ?? t("smart-move-folder") })}</span>{/if}
           {#if i?.exposed?.length}<span class="banner-meta">{t("smart-exposed-folders", { folders: i.exposed.join(", ") })}</span>{/if}
           {#if held.length}<span class="banner-meta">{t("smart-held-folders", { folders: held.join(", ") })}</span>{/if}

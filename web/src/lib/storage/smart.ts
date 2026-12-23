@@ -275,6 +275,8 @@ export type Decision = {
   expected: { expected: Member; state: string }[];
   verified: string[];
   retired: Member[];
+  /** Folders with their only copy on a disk that came back and can't be left out. */
+  needed?: Record<string, string[]>;
   offlineReady: boolean;
   affected: string[] | null;
   poolName?: string | null;
@@ -509,6 +511,10 @@ export function ready(p: Pool) {
 }
 export function allMembersCurrent(p: Pool) {
   return ready(p) && p.decision!.expected.every(member => member.state === "current");
+}
+/** A disk that came back stays in, although other disks may have newer files. */
+export function keepsOnlyCopy(p: Pool) {
+  return Object.keys(p.decision?.needed ?? {}).length > 0;
 }
 export function status(raw: unknown): Status {
   const s = raw as Status;

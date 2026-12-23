@@ -950,6 +950,31 @@ impl Store {
         Ok(aside)
     }
 
+    /// Disks of the open loss that are back and stay in, although they could not
+    /// be taken back, with the folders that can't be read without them.
+    pub(super) fn needed(&self, pool: &str) -> Result<BTreeMap<String, Vec<String>>> {
+        let Some((_, layout)) = self.without_missing(pool)? else {
+            return Ok(BTreeMap::new());
+        };
+        let aside = self.set_aside(pool)?;
+        let known = self.returned(pool)?;
+        let retired = |g: &str| layout.retired.iter().any(|r| r.records_guid == g);
+        Ok(layout
+            .local
+            .missing
+            .iter()
+            .filter(|g| !aside.contains(*g) && known.contains_key(*g))
+            .map(|g| {
+                let lost = |m: &str| m == g || aside.contains(m) || retired(m);
+                let on = |area: &str| {
+                    layout.home_uses(area, |m| m == g) && !layout.home_readable(area, lost)
+                };
+                (g.clone(), folder_names(&layout, on))
+            })
+            .filter(|(_, folders)| !folders.is_empty())
+            .collect())
+    }
+
     /// Take back missing disks that are attached again and hold the same data
     /// as the others. Everything else waits for the owner.
     pub(super) fn take_back(&mut self, pool: &str) -> Result<()> {
