@@ -104,6 +104,7 @@ fn io(e: std::io::Error) -> Refusal {
         Some(libc::ELOOP) | Some(libc::EXDEV) => {
             refuse("request-invalid", "that path leaves the share")
         }
+        Some(libc::ENOSPC | libc::EDQUOT) => refuse("folder-full", "the folder is full"),
         Some(libc::ENOTEMPTY) => refuse("request-invalid", "the folder is not empty"),
         _ => refuse("command-failed", e.to_string()),
     }

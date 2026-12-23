@@ -12,8 +12,16 @@
   const list = $derived([...(folder.history ?? [])].sort((a, b) => b.createdAt - a.createdAt));
   const kind = (s: Snapshot) => t(s.automatic?.length ? "snapshot-automatic" : "snapshot-by-hand");
   const taken = (s: Snapshot) => new Date(s.createdAt * 1000).toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short" });
+  function remove(snapshot: Snapshot) {
+    target = snapshot;
+    open = true;
+  }
 </script>
 
+{#if folder.full}
+  <p>{t("smart-full-snapshots")}</p>
+  <Button icon="trash-2" onclick={() => remove(list[list.length - 1])}>{t("smart-full-oldest")}</Button>
+{/if}
 <ul>
   {#each list as snap (snap.name)}
     <li>
@@ -22,15 +30,7 @@
         <span class="taken">{taken(snap)}</span>
       </div>
       {#if onbrowse}<Button onclick={() => onbrowse(snap.name)}>{t("smart-history-open")}</Button>{/if}
-      <Button
-        variant="ghost"
-        onclick={() => {
-          target = snap;
-          open = true;
-        }}
-      >
-        {t("snapshot-remove")}
-      </Button>
+      <Button variant="ghost" onclick={() => remove(snap)}>{t("snapshot-remove")}</Button>
     </li>
   {/each}
 </ul>

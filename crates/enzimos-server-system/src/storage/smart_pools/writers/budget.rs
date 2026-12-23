@@ -392,12 +392,26 @@ pub(super) fn checked_assess(
     held: &BTreeMap<String, u64>,
 ) -> Result<Capacity> {
     let layout = &*super::super::disk_move::others(store, pool, layout)?;
-    let probe = || assess(pool, layout, area, charge, preferred, held);
+    let probe = || {
+        let result = assess(pool, layout, area, charge, preferred, held)?;
+        Ok(within_limit(result, keep::enforced(area), charge))
+    };
     if let Some(ps) = layout.parity_sets.iter().find(|p| p.fs_uuid == area) {
         super::super::parity::session::validate(&store.journal, pool, ps, probe)
     } else {
         probe()
     }
+}
+
+/// The reservation counts far more metadata than a save takes, and may find no
+/// place for it until deleted files are cleared. The limit for files already
+/// keeps room for metadata, as it does for apps, which reserve nothing.
+fn within_limit(result: Capacity, left: Option<u64>, charge: Charge) -> Capacity {
+    let enough = charge.data.saturating_add(16 * MIB);
+    if result == Capacity::Full && left.is_some_and(|left| left >= enough) {
+        return Capacity::Ready;
+    }
+    result
 }
 
 pub fn assess(
@@ -912,6 +926,20 @@ fn data_chunk_slack_is_recomputed_before_using_the_last_quantum() {
     assert_eq!(cost(q, q, q).2, Capacity::Full);
     assert_eq!(cost(q, q, 2 * q).2, Capacity::Grow(2 * q));
     assert_eq!(cost(q, 0, q).2, Capacity::Ready);
+}
+
+#[test]
+fn a_save_that_the_limit_for_files_allows_is_not_refused() {
+    let charge = Charge {
+        data: 8 * MIB,
+        metadata: 400 * MIB,
+        allocate: true,
+        deletes: false,
+    };
+    let full = |left| within_limit(Capacity::Full, left, charge);
+    assert_eq!(full(Some(24 * MIB)), Capacity::Ready);
+    assert_eq!(full(Some(20 * MIB)), Capacity::Full);
+    assert_eq!(full(None), Capacity::Full);
 }
 
 #[test]

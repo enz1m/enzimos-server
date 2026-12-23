@@ -731,10 +731,14 @@ pub(super) fn create_parity_set_on_linux(
     }
     let parsed = parsed_first.ok_or_else(|| invalid("missing examined md member"))?;
 
+    let device = command("blockdev", &["--getsize64", &md_dev])?;
+    let size = super::keep::without_tail(device.trim().parse().map_err(invalid)?);
     command(
         "mkfs.btrfs",
         &[
             "-q",
+            "--byte-count",
+            &size.to_string(),
             "-O",
             "block-group-tree,squota",
             "-d",

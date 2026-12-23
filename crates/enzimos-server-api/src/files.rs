@@ -327,11 +327,12 @@ async fn upload(
     drop(file);
     lease.check().await?;
     if let Err(e) = written {
-        return Err(Error::new(
-            StatusCode::BAD_REQUEST,
-            "upload-failed",
-            e.to_string(),
-        ));
+        use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+        let code = match e.kind() {
+            QuotaExceeded | StorageFull => "folder-full",
+            _ => "upload-failed",
+        };
+        return Err(Error::new(StatusCode::BAD_REQUEST, code, e.to_string()));
     }
     params["name"] = json!(name);
     let committed = files(&state, &account, "commit", params).await?;

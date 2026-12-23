@@ -24,6 +24,8 @@ const GROUP: u64 = (1 << 48) | 1;
 const STOP: u64 = MIB;
 /// A piece of disk too small for a new chunk.
 const SCRAP: u64 = 32 * MIB;
+/// The room that stays for clearing when writing has stopped.
+const CLEARING: u64 = 48 * MIB;
 /// Clearing a chunk with more references than this takes too long.
 const MOST_REFS: u64 = 60_000;
 
@@ -33,6 +35,7 @@ static LIMIT: Mutex<()> = Mutex::new(());
 /// The space of one mounted file system, as the kernel has it in memory.
 #[derive(Clone, Debug)]
 struct Space {
+    ids: Vec<u64>,
     size: Vec<u64>,
     unallocated: Vec<u64>,
     data_copies: u64,
@@ -48,17 +51,8 @@ impl Space {
     fn read(dir: &File) -> Result<(String, Self)> {
         let info = super::writers::recent::fs_info(dir)?;
         let uuid = name(&info.fsid);
-        let (mut size, mut unallocated) = (Vec::new(), Vec::new());
-        for devid in 0..=info.max_id {
-            let mut dev = zeroed::<sys::btrfs_ioctl_dev_info_args>();
-            dev.devid = devid;
-            match control(dir, ioctl::BTRFS_IOC_DEV_INFO, &mut dev) {
-                Err(e) if e.raw_os_error() == Some(libc::ENODEV) => continue,
-                done => done.map_err(unavailable)?,
-            }
-            size.push(dev.total_bytes);
-            unallocated.push(dev.total_bytes.saturating_sub(dev.bytes_used));
-        }
+        let devices = devices(dir, info.max_id)?;
+        let size: Vec<u64> = devices.iter().map(|d| d.total_bytes).collect();
         let read = |key: &str| allocation(&uuid, key);
         let copies = |kind: &str| -> Result<u64> {
             let total = read(&format!("{kind}/total_bytes"))?;
@@ -74,12 +68,19 @@ impl Space {
         let space = Self {
             data_copies: copies("data")?,
             record_copies: copies("metadata")?,
-            data_chunk: read("data/chunk_size")?.min(size.iter().sum::<u64>() / 10),
+            // No device gives more than 1 GiB to a chunk.
+            data_chunk: read("data/chunk_size")?
+                .min(size.iter().sum::<u64>() / 10)
+                .min(1 << 30),
             files: free("data")?,
             records: free("metadata")?,
             reserve: read("global_rsv_size")?,
+            ids: devices.iter().map(|d| d.devid).collect(),
+            unallocated: devices
+                .iter()
+                .map(|d| d.total_bytes.saturating_sub(d.bytes_used))
+                .collect(),
             size,
-            unallocated,
         };
         Ok((uuid, space))
     }
@@ -99,8 +100,27 @@ impl Space {
     }
 
     /// With less room than this, a change under way might not fit any more.
-    fn stop_at(&self) -> u64 {
+    fn least(&self) -> u64 {
         64 * MIB + self.reserve / 2
+    }
+
+    /// Writing stops while a chunk can still be cleared.
+    fn stop_at(&self) -> u64 {
+        self.least() + CLEARING
+    }
+
+    /// The device that keeps records from growing, and the space that files on
+    /// it could move to. Records need two devices, files only one.
+    fn tightest(&self) -> Option<(u64, u64)> {
+        if self.data_copies > 1 || self.record_copies < 2 || self.ids.len() < 2 {
+            return None;
+        }
+        let (n, least) = self
+            .unallocated
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, free)| **free)?;
+        Some((self.ids[n], self.unallocated.iter().sum::<u64>() - least))
     }
 
     /// How much more files may take. The kernel puts each new chunk on the
@@ -136,7 +156,7 @@ impl Space {
     /// The limit to set next, or None if the one there is will do.
     fn limit(&self, used: u64, now: Option<u64>) -> Option<u64> {
         let stopped = now == Some(STOP);
-        let enough = self.stop_at() + if stopped { 64 * MIB } else { 0 };
+        let enough = self.stop_at() + if stopped { 32 * MIB } else { 0 };
         if self.room() < enough {
             return (!stopped).then_some(STOP);
         }
@@ -151,6 +171,20 @@ impl Space {
         };
         (stopped || left.abs_diff(allowed) > slack).then_some(next)
     }
+}
+
+fn devices(dir: &File, max_id: u64) -> Result<Vec<sys::btrfs_ioctl_dev_info_args>> {
+    let mut out = Vec::new();
+    for devid in 0..=max_id {
+        let mut dev = zeroed::<sys::btrfs_ioctl_dev_info_args>();
+        dev.devid = devid;
+        match control(dir, ioctl::BTRFS_IOC_DEV_INFO, &mut dev) {
+            Err(e) if e.raw_os_error() == Some(libc::ENODEV) => continue,
+            done => done.map_err(unavailable)?,
+        }
+        out.push(dev);
+    }
+    Ok(out)
 }
 
 fn name(fsid: &[u8; 16]) -> String {
@@ -282,6 +316,28 @@ fn data_chunks(dir: &File) -> Result<Vec<Chunk>> {
     Ok(out)
 }
 
+/// The chunks that have a piece on this device.
+fn chunks_on(dir: &File, devid: u64) -> Result<BTreeSet<u64>> {
+    type Item = sys::btrfs_chunk;
+    let mut out = BTreeSet::new();
+    let kind = sys::BTRFS_CHUNK_ITEM_KEY;
+    let (from, to) = ((0, kind, 0), (u64::MAX, kind, u64::MAX));
+    let tree = sys::BTRFS_CHUNK_TREE_OBJECTID;
+    walk(dir, tree, from, to, |(_, found, start), item| {
+        if found == kind {
+            let pieces = u16::from_le_bytes(take(item, offset_of!(Item, num_stripes))?);
+            for n in 0..usize::from(pieces) {
+                let at = offset_of!(Item, stripe) + n * size_of::<sys::btrfs_stripe>();
+                if u64::from_le_bytes(take(item, at)?) == devid {
+                    out.insert(start);
+                }
+            }
+        }
+        Ok(true)
+    })?;
+    Ok(out)
+}
+
 /// How many places refer to the pieces of files in a chunk. None if there are
 /// more than `most`.
 fn references(dir: &File, chunk: &Chunk, most: u64) -> Result<Option<u64>> {
@@ -304,16 +360,35 @@ fn moving(refs: u64) -> u64 {
 }
 
 /// The chunk that is cleared with the least work and surely fits. The files
-/// in it move into the free space of the others.
-pub(super) fn clearable(path: &str, but: &BTreeSet<u64>) -> Result<Option<u64>> {
+/// in it move into the free space of the others, or to another device if this
+/// one keeps the records from growing.
+pub(super) fn clearable(path: &str, but: &BTreeSet<u64>, until: Instant) -> Result<Option<u64>> {
     let dir = File::open(path).map_err(unavailable)?;
-    let (_, space) = Space::read(&dir)?;
-    let room = space.room().saturating_sub(space.stop_at());
+    let (uuid, space) = Space::read(&dir)?;
+    let room = space.room().saturating_sub(space.least());
     let mut chunks = data_chunks(&dir)?;
+    let (tight, more) = match space.tightest() {
+        Some((device, more)) => (chunks_on(&dir, device)?, more),
+        None => Default::default(),
+    };
+    // No save can take the space while writing is stopped, and then even a
+    // chunk that is nearly full is worth the work.
+    let (spare, most_used) = if stopped(&uuid) {
+        (128 * MIB, 100)
+    } else {
+        (512 * MIB, 90)
+    };
     chunks.retain(|c| {
+        let away = tight.contains(&c.start);
         let elsewhere = space.files.saturating_sub(c.len.saturating_sub(c.used));
-        !but.contains(&c.start) && c.used <= c.len / 10 * 9 && elsewhere >= c.used + 512 * MIB
+        !but.contains(&c.start)
+            && (away || c.used <= c.len / 100 * most_used)
+            && elsewhere + if away { more } else { 0 } >= c.used + spare
     });
+    // Only space on the tightest device lets the records grow.
+    if chunks.iter().any(|c| tight.contains(&c.start)) {
+        chunks.retain(|c| tight.contains(&c.start));
+    }
     chunks.sort_unstable_by_key(|c| c.used);
     let most = (room.saturating_sub(moving(0)) >> 10).min(MOST_REFS);
     if room < moving(0) {
@@ -325,24 +400,33 @@ pub(super) fn clearable(path: &str, but: &BTreeSet<u64>) -> Result<Option<u64>> 
             // Moving a reference takes about as long as copying this much.
             fitting.push((c.used + refs * (16 << 10), c.start));
         }
-        if fitting.len() == 4 {
+        if fitting.len() == 4 || Instant::now() >= until {
             break;
         }
     }
     Ok(fitting.into_iter().min().map(|(_, start)| start))
 }
 
-/// Whether the space held back is partly gone.
-pub(super) fn short(path: &str) -> Result<bool> {
+/// If the space held back is partly gone, how much files could take on other
+/// devices than the one that is short of it.
+pub(super) fn short(path: &str) -> Result<Option<u64>> {
     let (_, space) = Space::read(&File::open(path).map_err(unavailable)?)?;
-    Ok(space.room() < space.held() + space.stop_at())
+    let short = space.room() < space.held() + space.stop_at();
+    Ok(short.then(|| space.tightest().map_or(0, |(_, more)| more)))
+}
+
+/// Whether saves over the network may find no space for another chunk of files
+/// beside one for records.
+pub(super) fn narrow(path: &str) -> Result<bool> {
+    let (_, space) = Space::read(&File::open(path).map_err(unavailable)?)?;
+    Ok(space.growable() < 2 << 30)
 }
 
 /// Whether new snapshots should wait. Files that are shared with them need
 /// more records when they change.
 pub(super) fn crowded(path: &str) -> Result<bool> {
     let (_, space) = Space::read(&File::open(path).map_err(unavailable)?)?;
-    Ok(space.room() < 2 * space.stop_at())
+    Ok(space.room() < space.stop_at() + space.least())
 }
 
 /// Ask this before anything that makes Btrfs move files to other chunks, such
@@ -352,7 +436,7 @@ pub(super) fn crowded(path: &str) -> Result<bool> {
 pub fn missing_to_move(path: &str) -> Result<u64> {
     let dir = File::open(path).map_err(unavailable)?;
     let (_, space) = Space::read(&dir)?;
-    let room = space.room().saturating_sub(space.stop_at());
+    let room = space.room().saturating_sub(space.least());
     // More than a chunk of the smallest pieces with several snapshots takes.
     if room >= 2 << 30 {
         return Ok(0);
@@ -382,6 +466,53 @@ pub fn require_room_to_move(path: &str) -> Result<()> {
 }
 
 pub(super) const TOO_FULL: &str = "smart-no-room-to-move";
+
+/// What a Parity file system on a device of this size leaves unused at the
+/// end, so that a second tier can be added however full it is. Its records then
+/// get a copy on each tier, so a whole chunk for them has to fit on the first
+/// one too. In a smaller piece Btrfs turns read-only halfway.
+fn tail(device: u64) -> u64 {
+    let chunk = if device > 50 << 30 {
+        1 << 30
+    } else {
+        256 * MIB
+    };
+    chunk.min(device / 10) + 64 * MIB
+}
+
+/// The size of a Parity file system on one device.
+pub(super) fn without_tail(device: u64) -> u64 {
+    device.saturating_sub(tail(device)) / MIB * MIB
+}
+
+/// The only device of a file system: its number, the size used and its own.
+fn only_device(path: &str) -> Result<Option<(u64, u64, u64)>> {
+    let dir = File::open(path).map_err(unavailable)?;
+    let info = super::writers::recent::fs_info(&dir)?;
+    let [dev] = &devices(&dir, info.max_id)?[..] else {
+        return Ok(None);
+    };
+    let name = dev.path.split(|&c| c == 0).next().unwrap_or_default();
+    let name = std::str::from_utf8(name).map_err(invalid)?;
+    let whole = command("blockdev", &["--getsize64", name])?;
+    Ok(Some((
+        dev.devid,
+        dev.total_bytes,
+        whole.trim().parse().map_err(invalid)?,
+    )))
+}
+
+/// Gives a Parity file system its whole device, but for the end that a second
+/// tier needs. One that uses that end already keeps it.
+pub(super) fn fill_device(path: &str) -> Result<()> {
+    let to = match only_device(path)? {
+        Some((id, now, whole)) if now <= without_tail(whole) => {
+            format!("{id}:{}", without_tail(whole))
+        }
+        _ => "max".into(),
+    };
+    command("btrfs", &["filesystem", "resize", &to, path]).map(drop)
+}
 
 /// Refuses to add a second Parity tier to a file system without room for it.
 /// Its records then get a copy on each tier, so a whole chunk for them has to
@@ -430,12 +561,43 @@ pub(super) fn left(uuid: &str) -> u64 {
     limit.saturating_sub(taken[0]).saturating_sub(taken[1])
 }
 
+/// The same, or None if the limit might not hold: one that can't be read, or
+/// while space moves between chunks or devices.
+pub(super) fn enforced(uuid: &str) -> Option<u64> {
+    let doing = format!("/sys/fs/btrfs/{uuid}/exclusive_operation");
+    if std::fs::read_to_string(doing).ok()?.trim() != "none" {
+        return None;
+    }
+    let taken = group(uuid, "referenced")?.checked_add(group(uuid, "rsv_data")?)?;
+    Some(limit_now(uuid)?.saturating_sub(taken))
+}
+
 /// The free space that files can really use.
 pub(super) fn usable(path: &str, free: u64) -> u64 {
     let info = File::open(path)
         .ok()
         .and_then(|dir| super::writers::recent::fs_info(&dir).ok());
     info.map_or(free, |i| free.min(left(&name(&i.fsid))))
+}
+
+/// Since when nothing can be saved, by file system.
+static FULL: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+
+fn note_full(uuid: &str) {
+    let mut full = FULL.lock().unwrap_or_else(|e| e.into_inner());
+    if left(uuid) >= 16 * MIB {
+        full.remove(uuid);
+    } else if !full.contains_key(uuid) {
+        full.insert(uuid.into(), Instant::now());
+    }
+}
+
+/// Whether nothing more can be saved, for want of space for files or records.
+/// Writing can also stop for a moment under load, which nobody has to know.
+pub(super) fn full(uuid: &str) -> bool {
+    let full = FULL.lock().unwrap_or_else(|e| e.into_inner());
+    full.get(uuid)
+        .is_some_and(|since| since.elapsed() > Duration::from_secs(10))
 }
 
 fn set_limit(dir: &File, limit: u64) -> Result<()> {
@@ -600,6 +762,7 @@ pub fn watch(mount: &IntentMount) {
         seen.retain(|path, _| homes.iter().any(|h| &h.path == path));
         let mut near = false;
         let mut wanted = BTreeSet::new();
+        let mut open = BTreeSet::new();
         for home in &homes {
             let last = seen.entry(home.path.clone()).or_default();
             match look(&home.path, last) {
@@ -614,10 +777,16 @@ pub fn watch(mount: &IntentMount) {
                     last.failed = true;
                 }
             }
-            if super::compact::worth_it(&home.path) {
+            note_full(&last.uuid);
+            open.insert(last.uuid.clone());
+            if !last.uuid.is_empty() && super::compact::worth_it(&home.path, &last.uuid) {
                 wanted.insert(home.pool.clone());
             }
         }
+        // One that was closed is not full but closed.
+        let mut full = FULL.lock().unwrap_or_else(|e| e.into_inner());
+        full.retain(|uuid, _| open.contains(uuid));
+        drop(full);
         if !wanted.is_empty()
             && STARTED.load(Ordering::SeqCst)
             && cleared.elapsed() > Duration::from_secs(5)
@@ -670,6 +839,7 @@ fn look(path: &str, last: &mut Seen) -> Result<bool> {
 fn files_leave_room_for_records_and_stop_when_it_runs_out() {
     let gib = 1u64 << 30;
     let mirror = |unallocated: u64, files: u64, records: u64| Space {
+        ids: vec![1, 2],
         size: vec![48 * gib; 2],
         unallocated: vec![unallocated; 2],
         data_copies: 2,
@@ -700,6 +870,12 @@ fn files_leave_room_for_records_and_stop_when_it_runs_out() {
         ..mirror(0, 0, 250 * MIB)
     };
     assert_eq!(grown.allowance(), 99 * gib);
+    // Files leave the first one, as records need space on both.
+    assert_eq!(grown.tightest(), Some((1, 100 * gib)));
+    assert_eq!(full.tightest(), None);
+    // A second tier always finds a whole chunk for records on the first.
+    assert_eq!(24 * gib - without_tail(24 * gib), 320 * MIB);
+    assert_eq!(60 * gib - without_tail(60 * gib), 1088 * MIB);
     // Two copies on one disk, and on disks of different sizes.
     assert_eq!(fitting(&[gib], 2), gib / 2);
     assert_eq!(fitting(&[gib, 5 * gib], 2), gib);

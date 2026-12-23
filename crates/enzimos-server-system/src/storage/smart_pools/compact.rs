@@ -39,8 +39,10 @@ const ROOM: budget::Charge = budget::Charge {
 static SEEN: Mutex<BTreeMap<String, (u64, u64)>> = Mutex::new(BTreeMap::new());
 static RESTING: Mutex<BTreeMap<String, Rest>> = Mutex::new(BTreeMap::new());
 
-/// Chunks that took too long. Until the next rest is over, the others get
-/// their turn first.
+/// The least free space for files since the last look.
+static LEAST: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+
+/// Chunks that took too long. All others get their turn first.
 static SLOW: Mutex<BTreeMap<String, Slow>> = Mutex::new(BTreeMap::new());
 
 #[derive(Clone, Default)]
@@ -69,19 +71,43 @@ enum Outcome {
     Late,
 }
 
-/// The areas to look at. This reads no disk. A home behind an SSD cache is
+/// One file system and where it is mounted.
+struct Home<'a> {
+    area: &'a str,
+    dir: String,
+}
+
+/// The file systems to look at. This reads no disk. One behind an SSD cache is
 /// mounted elsewhere, so a power cut there would leave the clearing to the
 /// kernel.
-fn wanting<'a>(pool: &str, layout: &'a Layout) -> Vec<&'a str> {
-    let cached = |area: &str| {
-        let home = area.replace('-', "");
-        let mut caches = layout.cache_attachments.iter();
-        caches.any(|c| c.home_id == home || c.home_id == area)
-    };
-    let areas = layout.areas.iter().map(|a| a.fs_uuid.as_str());
+fn wanting<'a>(pool: &str, layout: &'a Layout) -> Vec<Home<'a>> {
+    let areas = layout.areas.iter();
+    let areas = areas.map(|a| (&a.fs_uuid, activation::path(pool, &a.fs_uuid)));
+    let parity = layout.parity_sets.iter();
+    let parity = parity.map(|p| (&p.fs_uuid, super::parity::mount_path(pool, &p.home_id)));
+    let mirrors = layout.fast_mirrors.iter().map(|m| {
+        let dir = super::ssd_tier::fast_mirror_mount_path(pool, &m.home_id);
+        (&m.fs_uuid, dir)
+    });
     areas
-        .filter(|a| !cached(a) && wants(&activation::path(pool, a), a).unwrap_or(false))
+        .chain(parity)
+        .chain(mirrors)
+        .filter(|(area, dir)| wants(dir, area).unwrap_or(false))
+        .filter(|(area, _)| {
+            let cached = layout.caches(area).next().is_some();
+            if cached {
+                note(area, &Ok(Outcome::Nothing));
+            }
+            !cached
+        })
+        .map(|(area, dir)| Home { area, dir })
         .collect()
+}
+
+/// Whether a power cut can have left a clearing for us to stop. Elsewhere the
+/// kernel goes on with it when it mounts, as it does with a change of disks.
+fn paused(path: &str, area: &str) -> Result<bool> {
+    Ok(activation::area_at(path).is_some() && interrupted(area)?)
 }
 
 fn slow(area: &str) -> Slow {
@@ -99,13 +125,27 @@ fn wants(path: &str, area: &str) -> Result<bool> {
     let news = SEEN.lock().is_ok_and(|seen| seen.get(area) != Some(&free));
     let eager = || slow(area).tries < TRIES && keep::stopped(area);
     Ok((rested(area, free.0) || eager())
-        && (interrupted(area)? || news && low(path, area, free)?)
+        && (paused(path, area)? || news && low(path, area, free)?)
         && activation::option(path, "rw")?)
 }
 
 /// Whether a mounted area could give space back now. This reads no disk.
-pub(super) fn worth_it(path: &str) -> bool {
-    activation::area_at(path).is_some_and(|area| wants(path, area).unwrap_or(false))
+/// Everything else can wait for the regular maintenance: a look keeps saves on
+/// all pools waiting.
+pub(super) fn worth_it(path: &str, area: &str) -> bool {
+    let deleted = deleted(area).unwrap_or(false);
+    let now = keep::stopped(area) || keep::short(path).is_ok_and(|more| more.is_some());
+    (now || deleted && keep::narrow(path).unwrap_or(false)) && wants(path, area).unwrap_or(false)
+}
+
+/// Whether enough was deleted since the last look. A copy doesn't count.
+fn deleted(area: &str) -> Result<bool> {
+    let (data, _) = free(area)?;
+    let mut all = LEAST.lock().map_err(super::unavailable)?;
+    Ok(all.get_mut(area).is_none_or(|least| {
+        *least = data.min(*least);
+        data >= least.saturating_add(DELETED)
+    }))
 }
 
 /// Remembers how it went, so that the next look knows when it is worth it.
@@ -114,6 +154,12 @@ fn note(area: &str, outcome: &Result<Outcome>) {
     else {
         return;
     };
+    if let Ok(mut least) = LEAST.lock() {
+        match outcome {
+            Ok(Outcome::Cleared) => least.remove(area),
+            _ => least.insert(area.into(), free.0),
+        };
+    }
     let last = resting
         .remove(area)
         .filter(|r| free.0 < r.data.saturating_add(DELETED));
@@ -166,8 +212,8 @@ pub(super) fn maintain(mount: &IntentMount, pool: &str) -> Result<()> {
         if activation::degraded(&layout) {
             return Ok(());
         }
-        for area in wanting(pool, &layout) {
-            let outcome = clear_area(pool, &layout, area, until);
+        for Home { area, dir } in wanting(pool, &layout) {
+            let outcome = clear_area(pool, &layout, area, &dir, until);
             note(area, &outcome);
             match outcome {
                 Ok(Outcome::Nothing) if Instant::now() < until => continue,
@@ -186,20 +232,28 @@ pub(super) fn maintain(mount: &IntentMount, pool: &str) -> Result<()> {
     Ok(())
 }
 
-fn clear_area(pool: &str, layout: &Layout, area: &str, until: Instant) -> Result<Outcome> {
-    let dir = activation::path(pool, area);
-    forget_interrupted(&dir, area)?;
+fn clear_area(
+    pool: &str,
+    layout: &Layout,
+    area: &str,
+    dir: &str,
+    until: Instant,
+) -> Result<Outcome> {
+    if paused(dir, area)? {
+        forget_interrupted(dir, area)?;
+    }
     let free = free(area)?;
     let more = budget::Charge {
         data: free.0.saturating_add(2 << 30),
         ..ROOM
     };
-    // While the disks have space, the area grows instead.
-    if !low(&dir, area, free)?
-        || matches!(
-            budget::assess(pool, layout, area, more, 0, &BTreeMap::new())?,
-            Capacity::Grow(_)
-        )
+    let assess = |charge| budget::assess(pool, layout, area, charge, 0, &BTreeMap::new());
+    // While the disks have space, the area grows instead. Saves over the
+    // network ask for more room than what is held back.
+    let grows = layout.areas.iter().any(|a| a.fs_uuid == area);
+    if !low(dir, area, free)?
+        || grows && matches!(assess(more)?, Capacity::Grow(_))
+        || keep::short(dir)?.is_none() && assess(ROOM)? != Capacity::Full
     {
         return Ok(Outcome::Nothing);
     }
@@ -208,7 +262,7 @@ fn clear_area(pool: &str, layout: &Layout, area: &str, until: Instant) -> Result
     } else {
         until
     };
-    clear_one(&dir, area, until)
+    clear_one(dir, area, until)
 }
 
 /// The room in the chunks for files and in those for Btrfs's own data.
@@ -219,30 +273,39 @@ fn free(area: &str) -> Result<(u64, u64)> {
     ))
 }
 
-fn low(path: &str, area: &str, (data, _): (u64, u64)) -> Result<bool> {
+fn low(path: &str, area: &str, (data, records): (u64, u64)) -> Result<bool> {
+    let Some(more) = keep::short(path)? else {
+        let reserve = growth::allocation(area, "global_rsv_size")?;
+        return Ok(data >= FREE_DATA && records < reserve.saturating_add(1 << 30));
+    };
     let enough = if keep::stopped(area) {
         1 << 30
     } else {
         FREE_DATA
     };
-    Ok(data >= enough && keep::short(path)?)
+    Ok(data + more >= enough)
 }
 
 /// The files of a cleared chunk move into the room of the others.
 fn clear_one(dir: &str, area: &str, until: Instant) -> Result<Outcome> {
-    let mut slow = if rested(area, free(area)?.0) {
-        Slow::default()
-    } else {
-        slow(area)
-    };
-    let next = keep::clearable(dir, &slow.chunks)?;
+    let mut slow = slow(area);
+    if rested(area, free(area)?.0) {
+        slow.tries = 0;
+    }
+    let next = keep::clearable(dir, &slow.chunks, until)?;
     let outcome = match next {
-        None if slow.chunks.is_empty() => return Ok(Outcome::Nothing),
-        None => {
-            slow.tries = TRIES;
+        _ if Instant::now() >= until => {
+            slow.tries += 1;
             Ok(Outcome::Late)
         }
-        Some(_) if Instant::now() >= until => return Ok(Outcome::Late),
+        None if slow.chunks.is_empty() => return Ok(Outcome::Nothing),
+        None => {
+            slow = Slow {
+                tries: TRIES,
+                ..Slow::default()
+            };
+            Ok(Outcome::Late)
+        }
         Some(start) => move_chunk(dir, start, until).inspect_err(|_| {
             slow.chunks.insert(start);
             slow.tries += 1;

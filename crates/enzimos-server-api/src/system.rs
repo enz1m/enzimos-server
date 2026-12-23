@@ -222,6 +222,7 @@ const CODES: &[&str] = &[
     "app-folder-closed",
     "app-folder-nobody",
     "app-folder-full",
+    "folder-full",
     "storage-state-unavailable",
     "smart-provider-failed",
     "snapshot-failed",

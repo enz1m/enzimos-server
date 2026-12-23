@@ -1060,6 +1060,19 @@
         {/if}
       </div>
     {/each}
+    {#each folders.filter((f) => f.full) as f (f.id)}
+      <div class="callout warning">
+        <Icon name="triangle-alert" size={16} />
+        <div class="callout-body">
+          <strong>{t("smart-full-title", { folder: f.name })}</strong>
+          <span>{t("smart-full-body")}</span>
+          {#if f.snapshots}<span>{t("smart-full-snapshots")}</span>{/if}
+        </div>
+        {#if can && f.history?.length}
+          <Button size="md" onclick={() => show("folder", f.id)}>{t("smart-space-snapshots")}</Button>
+        {/if}
+      </div>
+    {/each}
     {#if pool.checkFindings?.problem}
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
@@ -1885,6 +1898,9 @@
       </p>
       {#if !folder.editors?.length && folder.editingHold}
         <p>{holdMessage(folder, i, t)}</p>
+      {/if}
+      {#if folder.full && !folder.retainedUntil}
+        <p>{t("error-folder-full")}</p>
       {/if}
       {#if newer}
         <p>{t(newer.certain ? "smart-newer-kept" : "smart-newer-kept-maybe", { date: new Date(newer.opened * 1000).toLocaleDateString(dateLocale()), disks: diskNames(newer.disks) })}</p>

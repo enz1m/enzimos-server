@@ -36,6 +36,7 @@ const KNOWN = new Set([
   "ai-out-of-memory",
   "ai-disabled",
   "exists",
+  "folder-full",
   "pool-newer",
   "backup-newer",
   "backups-changed",

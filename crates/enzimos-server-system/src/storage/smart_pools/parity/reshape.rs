@@ -350,6 +350,7 @@ pub(in super::super) fn plan(
             &["filesystem", "usage", "-b", &mount_path(pool, &set.home_id)],
         )?;
         let used = field(&used, "Used")?.parse::<u64>().map_err(invalid)?;
+        let bytes = file_system_bytes(set, bytes);
         require(
             used < bytes,
             "data does not fit the smaller parity home. Free space before shrinking",
@@ -544,7 +545,17 @@ fn wait(md: &str, lost: usize) -> Result<()> {
     }
 }
 
-fn resize_fs(pool: &str, set: &ParitySet, size: &str) -> Result<()> {
+/// How much of a smaller array its file system uses.
+fn file_system_bytes(set: &ParitySet, bytes: u64) -> u64 {
+    if set.is_spanned() {
+        bytes
+    } else {
+        super::super::keep::without_tail(bytes)
+    }
+}
+
+/// Without a size, the file system gets what the array has.
+fn resize_fs(pool: &str, set: &ParitySet, size: Option<u64>) -> Result<()> {
     let md = md_device_path(pool, &set.home_id);
     let dir = mount_path(pool, &set.home_id);
     require(
@@ -552,14 +563,15 @@ fn resize_fs(pool: &str, set: &ParitySet, size: &str) -> Result<()> {
         "unexpected filesystem on parity array",
     )?;
     mount_root(&md, &dir, "rw")?;
-    let result = check_source(pool, set, None)
-        .and_then(|()| match size {
-            "max" => Ok(()),
-            _ => super::super::keep::require_room_to_move(&dir),
-        })
-        .and_then(|()| command("btrfs", &["filesystem", "resize", size, &dir]));
+    let result = check_source(pool, set, None).and_then(|()| match size {
+        None => super::super::keep::fill_device(&dir),
+        Some(size) => {
+            super::super::keep::require_room_to_move(&dir)?;
+            command("btrfs", &["filesystem", "resize", &size.to_string(), &dir]).map(drop)
+        }
+    });
     guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), Some(&md))?;
-    result.map(|_| ())
+    result
 }
 
 /// The disks with blocks on record that they failed to write. They may still
@@ -904,7 +916,7 @@ impl Array<'_> {
         }
         wait(&self.md, self.lost(&self.target))?;
         if self.job.change == Change::Shrink {
-            resize_fs(self.pool, &self.target, "max")?;
+            resize_fs(self.pool, &self.target, None)?;
         }
         Ok(())
     }
@@ -1038,7 +1050,7 @@ impl Array<'_> {
         wait(md, lost)?;
         self.complete()?;
         if matches!(self.job.change, Change::Grow | Change::Shrink) {
-            resize_fs(self.pool, &self.target, "max")?;
+            resize_fs(self.pool, &self.target, None)?;
         }
         Ok(())
     }
@@ -1336,7 +1348,7 @@ fn offline(
             healthy(pool, &before, true, false)?;
             if job.change == Change::Shrink {
                 let bytes = shrink_bytes(&array.md, &before)?;
-                resize_fs(pool, &before, &bytes.to_string())?;
+                resize_fs(pool, &before, Some(file_system_bytes(&before, bytes)))?;
             }
             super::super::failpoint("reshape-before-prepare")?;
             let mut prepared = job.clone();
@@ -1462,7 +1474,7 @@ fn rollback(mut s: Store, pool: &str, layout: &Layout, job: &Job) -> Result<()> 
             let dir = mount_path(pool, &set.home_id);
             let md = md_device_path(pool, &set.home_id);
             guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), Some(&md))?;
-            resize_fs(pool, set, "max")
+            resize_fs(pool, set, None)
         };
         match restore() {
             // Only space is missing until the lost disk is replaced.

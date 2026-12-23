@@ -74,6 +74,8 @@ export type Folder = {
   editors?: string[] | null;
   canEdit?: boolean;
   editingHold?: EditingHold | null;
+  /** Nothing more can be saved until there is space again. */
+  full?: boolean;
 };
 import type { api, finished } from "../api/client";
 import type { SnapshotPolicy } from "../api/generated/SnapshotPolicy";

@@ -662,6 +662,35 @@ async fn report_stray_files(state: &AppState, pool: &str, paths: &serde_json::Va
     Ok(())
 }
 
+async fn report_full(state: &AppState, folder: &serde_json::Value) -> Result<()> {
+    let (Some(id), Some(name), Some(full)) = (
+        folder["id"].as_str(),
+        folder["name"].as_str(),
+        folder["full"].as_bool(),
+    ) else {
+        return Ok(());
+    };
+    let key = format!("folder-full:{id}");
+    let known = crate::inbox::active(state, &key).await?;
+    if full && !known && folder["retainedUntil"].is_null() {
+        let held = if folder["snapshots"].as_u64() > Some(0) {
+            " Deleted files keep taking up space while a snapshot still holds them. If deleting doesn't help, remove the oldest snapshots."
+        } else {
+            ""
+        };
+        let title = format!("{name} is full");
+        let body = format!(
+            "Nothing more can be saved in this folder. Delete files or add a disk. You can go on opening files.{held}"
+        );
+        condition(state, "pools", &key, NotificationLevel::Error, title, body).await?;
+    } else if !full && known {
+        let title = format!("You can save to {name} again");
+        let body = "The folder has free space again.".into();
+        resolve_condition(state, "pools", &key, title, body).await?;
+    }
+    Ok(())
+}
+
 /// Since when a pool's snapshots wait for something only a person can solve,
 /// and when they last did.
 #[derive(Clone, Copy)]
@@ -1968,6 +1997,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
                 .flatten()
             {
                 report_trimmed_snapshots(state, folder).await?;
+                report_full(state, folder).await?;
             }
             report_stuck_snapshots(state, pool).await?;
             report_stray_files(state, name, &pool["strayFiles"]).await?;

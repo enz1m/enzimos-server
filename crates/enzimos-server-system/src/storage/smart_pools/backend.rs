@@ -6212,7 +6212,7 @@ fn inventory(
             );
             let share = shares.get(&f.name).filter(|_| f.retained_until.is_none());
             json!({"id":f.id,"name":f.name,"share":share,"area":f.area,"retainedUntil":f.retained_until,
-               "retainedFrom":f.retained_from,"snapshots":f.snapshots.len(),"grants":grants,
+               "retainedFrom":f.retained_from,"full":super::keep::full(&f.area),"snapshots":f.snapshots.len(),"grants":grants,
                "history":f.snapshots.iter().map(|s|json!({"name":s.id,"createdAt":s.created,"automatic":s.automatic})).collect::<Vec<_>>(),
                "previousVersions":f.previous_versions.unwrap_or(true),"recordedGrants":f.grants.len(),"publication":published.as_ref().map(|p| &p.0),
                "editors":published.as_ref().map(|p| &p.1),"canEdit":can_edit,
