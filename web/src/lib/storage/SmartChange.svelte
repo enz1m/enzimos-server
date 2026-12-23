@@ -863,7 +863,7 @@
             {#if entry.contents}<span>
                 {entry.contents.partitions.length} partitions · {entry.contents.signatures.length} signatures
               </span>{/if}
-            {#if entry.spare}<span>Will be erased and kept as a spare.</span>{/if}
+            {#if entry.spare && (kind !== "add" || addChoice === "spare")}<span>Will be erased and kept as a spare.</span>{/if}
           </div>
         {/each}
       {/if}
@@ -918,7 +918,11 @@
       {#if kind === "discard-fast"}<p class="danger">
           All Fast folders and snapshots listed below will be permanently lost. This cannot be undone.
         </p>{/if}
-      {#if kind === "add"}<p>The disk joins as a spare. Select it with another disk in a new protected area, or use it for replacement. Existing folders keep their current layout.</p>{/if}
+      {#if kind === "add"}<p>
+          {addChoice === "attach" && attachableFolder
+            ? t("smart-add-grow", { folder: attachableFolder.folder.name })
+            : t(addChoice === "autogrow" ? "smart-add-protected" : "smart-add-spare")}
+        </p>{/if}
       {#if p && i && (topology || f || ["destroy", "discard-fast"].includes(kind))}
         <strong>Affected folders and shares</strong>
         {#each affected(p, q) as item}<p>
