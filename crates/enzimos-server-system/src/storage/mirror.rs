@@ -22,7 +22,8 @@ use enzimos_server_protocol::{PoolKind, PoolLayout};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::state::{ManagedPool, StateFiles};
+use super::pool_crypto::{self, PendingMappings};
+use super::state::{LuksMember, ManagedPool, StateFiles};
 use super::{POOL_ROOT, health, inventory, run, try_run};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
@@ -45,6 +46,11 @@ const OTHER_DISKS: &str = "other-disks";
 /// a colon.
 const OLD_DATA: &str = "old-data";
 
+/// Encrypted, and not unlocked since the settings came.
+const LOCKED: &str = "manual-unlock-required";
+/// Encrypted, and closed because a disk is missing.
+const MISSING: &str = "missing-member";
+
 /// Whether a pool is fenced for a reason from here.
 pub fn is_fence(reason: &str) -> bool {
     [WRONG_DISK, UNKNOWN_DISK, CLOSING, REBUILDING].contains(&reason)
@@ -59,6 +65,9 @@ pub fn is_fence(reason: &str) -> bool {
 pub struct Replacement {
     pub pool: String,
     pub old: String,
+    /// The new disk of an encrypted pool, once it is encrypted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<LuksMember>,
 }
 
 /// What was stopped to close a pool, started again when it is back.
@@ -98,8 +107,123 @@ pub fn mounted_devices(uuid: &str) -> Vec<String> {
     names
 }
 
+/// Whether a device is still there. An encrypted one stays open when the disk
+/// under it is gone.
 fn is_connected(device: &str) -> bool {
-    Path::new("/sys/class/block").join(device).exists()
+    let there = |name: &str| Path::new("/sys/class/block").join(name).exists();
+    let below = disks_under(device);
+    there(device) && below.iter().all(|disk| there(disk))
+}
+
+/// The disk under an open encrypted device; none for a disk itself.
+fn disks_under(device: &str) -> Vec<String> {
+    names_in(&format!("/sys/class/block/{device}/slaves"))
+}
+
+fn names_in(folder: &str) -> Vec<String> {
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Whether a pool is mounted from this disk, named as the kernel does.
+pub fn uses(pool: &ManagedPool, disk: &str) -> bool {
+    mounted_devices(&pool.uuid)
+        .iter()
+        .any(|device| device == disk || disks_under(device).iter().any(|d| d == disk))
+}
+
+/// Whether an open encrypted device has the name of one of this pool's disks.
+fn is_mapper_of(pool: &str, name: &str) -> bool {
+    name.strip_prefix(&pool_crypto::mapper_name(pool, ""))
+        .is_some_and(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A pool's open encrypted devices: the kernel's name and their own.
+fn mappers(pool: &str) -> Vec<(String, String)> {
+    names_in("/sys/class/block")
+        .into_iter()
+        .filter_map(|device| {
+            let name =
+                std::fs::read_to_string(format!("/sys/class/block/{device}/dm/name")).ok()?;
+            let name = name.trim().to_owned();
+            is_mapper_of(pool, &name).then_some((device, name))
+        })
+        .collect()
+}
+
+/// Closes a pool's encrypted devices, except the ones to `keep`.
+pub fn close_mappers(pool: &ManagedPool, keep: &[LuksMember]) {
+    if !pool.encrypted {
+        return;
+    }
+    for (_, name) in mappers(&pool.name) {
+        if !keep.iter().any(|m| m.mapper == name) {
+            close_mapper(&name);
+        }
+    }
+}
+
+pub fn close_mapper(name: &str) {
+    for _ in 0..5 {
+        // Something can still be looking at a device that was just opened.
+        let _ = try_run("udevadm", &["settle"]);
+        if !Path::new("/dev/mapper").join(name).exists()
+            || try_run("cryptsetup", &["close", name]).is_some()
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    tracing::warn!(name, "an encrypted disk is still open");
+}
+
+/// Where a disk's part of the pool can be read: the disk, or its open
+/// encrypted device.
+pub fn contents(pool: &ManagedPool, disk: &str) -> Option<String> {
+    if !pool.encrypted {
+        return by_id(disk);
+    }
+    let name = &inventory::passive()
+        .into_iter()
+        .find(|d| d.id == disk)?
+        .name;
+    mapper_on(pool, name)
+}
+
+fn mapper_on(pool: &ManagedPool, disk: &str) -> Option<String> {
+    mappers(&pool.name)
+        .into_iter()
+        .find(|(device, _)| disks_under(device).iter().any(|d| d == disk))
+        .map(|(_, name)| format!("/dev/mapper/{name}"))
+}
+
+/// The arguments of a copy to a new disk. Refuses one that isn't encrypted
+/// for a pool that is. With `avoid`, it is read from the other disks: the old
+/// one may hold old data.
+pub fn replace_args<'a>(
+    pool: &ManagedPool,
+    devid: &'a str,
+    target: &'a str,
+    path: &'a str,
+    avoid: bool,
+) -> Result<Vec<&'a str>, Refusal> {
+    let encrypted = target
+        .strip_prefix("/dev/mapper/")
+        .is_some_and(|name| is_mapper_of(&pool.name, name));
+    if pool.encrypted && !encrypted {
+        return Err(Refusal(
+            "replace-failed",
+            format!("{} is encrypted, but its new disk isn't", pool.name),
+        ));
+    }
+    let mut args = vec!["replace", "start", "-B", "-f"];
+    args.extend(avoid.then_some("-r"));
+    args.extend([devid, target, path]);
+    Ok(args)
 }
 
 /// The ids of the connected disks a mounted file system uses. One that died
@@ -113,7 +237,8 @@ fn live_disks(uuid: &str) -> Result<Vec<String>, Refusal> {
     devices
         .iter()
         .map(|name| {
-            super::layout::kernel_disk(&format!("/dev/{name}"))
+            let below = disks_under(name).pop().unwrap_or_else(|| name.clone());
+            super::layout::kernel_disk(&format!("/dev/{below}"))
                 .and_then(|disk| disks.iter().find(|d| d.name == disk))
                 .map(|d| d.id.clone())
                 .ok_or_else(|| Refusal("lsblk-failed", format!("{name} can't be identified now")))
@@ -219,7 +344,7 @@ fn superblock(path: &str, uuid: &str) -> Option<Super> {
 }
 
 fn device_id(pool: &ManagedPool, disk: &str) -> Option<u64> {
-    superblock(&by_id(disk)?, &pool.uuid).map(|s| s.device)
+    superblock(&contents(pool, disk)?, &pool.uuid).map(|s| s.device)
 }
 
 fn parse_super(shown: &str, uuid: &str) -> Option<Super> {
@@ -286,15 +411,17 @@ fn behind(found: &BTreeMap<String, Super>, own: &[String]) -> Option<String> {
 /// can't be told apart.
 fn on_disks(pool: &ManagedPool) -> BTreeMap<String, Super> {
     let mut found = BTreeMap::new();
-    if !is_mirror(pool) || pool.encrypted || !mounted_devices(&pool.uuid).is_empty() {
+    if !is_mirror(pool) || !mounted_devices(&pool.uuid).is_empty() {
         return found;
     }
     let links = inventory::by_id_links(Path::new("/dev/disk/by-id"));
     for disk in inventory::passive() {
-        let Some(on_disk) = links
-            .get(&disk.name)
-            .and_then(|path| superblock(path, &pool.uuid))
-        else {
+        let path = if pool.encrypted {
+            mapper_on(pool, &disk.name)
+        } else {
+            links.get(&disk.name).cloned()
+        };
+        let Some(on_disk) = path.and_then(|path| superblock(&path, &pool.uuid)) else {
             continue;
         };
         if disk.id.starts_with("name-") || found.insert(disk.id, on_disk).is_some() {
@@ -322,6 +449,13 @@ pub fn mount_restored(
     pool: &mut ManagedPool,
     durable: &mut super::state::Durable,
 ) -> Result<bool, Refusal> {
+    if pool.encrypted {
+        fence(state, &pool.name, Some(LOCKED))?;
+        return Err(Refusal(
+            "manual-unlock-required",
+            format!("{} is encrypted; unlock it on the Storage page", pool.name),
+        ));
+    }
     let found = on_disks(pool);
     let other = other_disks(pool, &durable.replaced_disks);
     if let Some(now) = &other {
@@ -361,6 +495,7 @@ fn take_disks(pool: &mut ManagedPool, durable: &mut super::state::Durable, now: 
     pool.disks = now.to_vec();
     if let Some(p) = durable.pools.iter_mut().find(|p| p.name == pool.name) {
         p.disks = now.to_vec();
+        p.luks_members = pool.luks_members.clone();
     }
 }
 
@@ -470,9 +605,17 @@ pub fn has_taken_over(pool: &ManagedPool, new: &str) -> bool {
     device_id(pool, new).is_some_and(|id| id > 0)
 }
 
-/// Whether a disk carries a copy for the pool that never finished.
-pub fn is_unfinished(pool: &ManagedPool, disk: &str) -> bool {
-    device_id(pool, disk) == Some(0)
+/// Whether a disk carries a copy for the pool that never finished. While it is
+/// locked, a disk of an encrypted pool is known by its encryption header.
+pub fn is_unfinished(pool: &ManagedPool, disk: &str, attempt: &Replacement) -> bool {
+    match device_id(pool, disk) {
+        Some(id) => id == 0,
+        None => attempt.member.as_ref().is_some_and(|member| {
+            by_id(disk)
+                .and_then(|path| try_run("cryptsetup", &["luksUUID", &path]))
+                .is_some_and(|uuid| uuid.trim() == member.luks_uuid)
+        }),
+    }
 }
 
 fn by_id(disk: &str) -> Option<String> {
@@ -561,10 +704,7 @@ fn open_from(pool: &ManagedPool, names: &[String]) -> Result<(), Refusal> {
         };
         // With the new disk of a copy gone, only a degraded mount works. It
         // is safe while the pool's own disks can all be read.
-        let whole = names
-            .iter()
-            .all(|path| superblock(path, &pool.uuid).is_some_and(|s| s.device > 0));
-        if !whole || super::mounted_at(&format!("{POOL_ROOT}/{}", pool.name)) {
+        if !all_own(pool, names) || super::mounted_at(&format!("{POOL_ROOT}/{}", pool.name)) {
             return Err(e);
         }
         end_copy(pool, names).map_err(|_| e)?;
@@ -574,6 +714,13 @@ fn open_from(pool: &ManagedPool, names: &[String]) -> Result<(), Refusal> {
     mount()
 }
 
+/// Whether each of these devices can be read and is a full member.
+fn all_own(pool: &ManagedPool, devices: &[String]) -> bool {
+    devices
+        .iter()
+        .all(|path| superblock(path, &pool.uuid).is_some_and(|s| s.device > 0))
+}
+
 /// Takes the unfinished btrfs headers off all disks a copy for this closed
 /// pool was going to, except from `keep`: that one is erased against its
 /// review. `true` when there were any.
@@ -581,7 +728,7 @@ pub fn clear_targets(pool: &ManagedPool, keep: Option<&str>) -> bool {
     let targets: Vec<String> = inventory::passive()
         .into_iter()
         .map(|d| d.id)
-        .filter(|id| Some(id.as_str()) != keep && is_unfinished(pool, id))
+        .filter(|id| Some(id.as_str()) != keep && device_id(pool, id) == Some(0))
         .collect();
     targets.iter().for_each(|id| clear_target(pool, id));
     !targets.is_empty()
@@ -715,10 +862,12 @@ fn settle(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refu
     let fenced = state.runtime().locked_pools.get(&pool.name).cloned();
     if fenced.as_deref() == Some(REBUILDING) && !complete {
         // The replacement it was opened for is over.
-        return close(state, pool, REBUILDING, boot)
-            .and_then(|()| fence(state, &pool.name, None).map(|_| ()));
+        return close(state, pool, REBUILDING, boot).and_then(|()| rebuild_over(state, pool));
     }
-    if !pool.encrypted && complete {
+    if pool.encrypted {
+        // The new disk of a replacement that was stopped.
+        close_mappers(pool, &pool.luks_members);
+    } else if complete {
         mount(state, pool)?;
     }
     release(state, pool, boot)?;
@@ -740,7 +889,11 @@ fn settle(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refu
 
 /// Lifts the fence and starts what was stopped for it.
 fn release(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refusal> {
-    let changed = fence(state, &pool.name, None)?;
+    let mut changed = fence(state, &pool.name, None)?;
+    if pool.encrypted {
+        // Open, so it is unlocked too.
+        changed |= state.update_runtime(|r| Ok(r.locked_pools.remove(&pool.name).is_some()))?;
+    }
     let stopped = state.durable().stopped.remove(&pool.name);
     if changed || stopped.is_some() {
         start_binds(&pool.name);
@@ -869,6 +1022,162 @@ fn reopen(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refu
     super::shares::sync_runtime_exports(state)
 }
 
+/// The reason a pool that stayed locked was closed for, if it is old data.
+pub fn old_data(state: &StateFiles, pool: &str) -> Option<String> {
+    let reason = state.runtime().locked_pools.remove(pool)?;
+    reason.starts_with(OLD_DATA).then_some(reason)
+}
+
+/// Unlocks an encrypted pool's disks with `open` and mounts it from exactly
+/// those. Continues or finishes a replacement that was cut short.
+pub fn open_encrypted(
+    state: &StateFiles,
+    pool: &ManagedPool,
+    open: &dyn Fn(&LuksMember) -> Result<(), Refusal>,
+    boot: bool,
+) -> Result<(), Refusal> {
+    let path = format!("{POOL_ROOT}/{}", pool.name);
+    if super::mounted_at(&path) {
+        return Ok(());
+    }
+    if pool.luks_members.is_empty() {
+        return Err(Refusal("missing-member", "no LUKS members recorded".into()));
+    }
+    let mut opened = PendingMappings::default();
+    let mut own = pool.clone();
+    let mut done = None;
+    let mut interrupted = false;
+    let unfinished = replacements(state, &pool.name);
+    for (new, old) in &unfinished {
+        let Some(member) = member_of(state, new) else {
+            continue;
+        };
+        if opened.attach(&member, open).is_err() {
+            continue;
+        }
+        match device_id(pool, new) {
+            Some(0) => {
+                clear_target(pool, new);
+                interrupted = true;
+            }
+            Some(_) => {
+                take_member(&mut own, old, member);
+                done = Some((new, old));
+                break;
+            }
+            None => {}
+        }
+    }
+    let mut attached = Ok(());
+    for member in &own.luks_members {
+        match opened.attach(member, open) {
+            Err(e) if e.0 == "missing-member" => attached = Err(e),
+            other => other?,
+        }
+    }
+    if is_mirror(pool) && done.is_none() && !interrupted {
+        // One that was away is known, and brought up to date afterwards.
+        let away = state.durable().one_copy.contains(&pool.name);
+        let stale = behind(&on_disks(pool), &pool.disks).filter(|_| !away);
+        if attached.is_err() || stale.is_some() {
+            // The list can be from before a disk was replaced.
+            if !boot && let Some(newest) = newest_members(state, pool, &mut opened, open) {
+                own.luks_members = newest;
+                let now: Vec<String> = own.luks_members.iter().map(|m| m.id.clone()).collect();
+                state.update_durable(|s| {
+                    take_disks(&mut own, s, &now);
+                    Ok(())
+                })?;
+                attached = Ok(());
+            } else if attached.is_ok()
+                && let Some(old) = stale
+            {
+                fence(state, &pool.name, Some(&format!("{OLD_DATA}:{old}")))?;
+                return Err(Refusal(
+                    "missing-member",
+                    format!("{old} holds older data than the pool's other disks"),
+                ));
+            }
+        }
+    }
+    attached?;
+    close_mappers(pool, &own.luks_members);
+    std::fs::create_dir_all(&path).map_err(|e| Refusal("mount-failed", e.to_string()))?;
+    let devices: Vec<String> = own
+        .luks_members
+        .iter()
+        .map(|m| format!("/dev/mapper/{}", m.mapper))
+        .collect();
+    // As in `open_from`: an interrupted copy never goes on.
+    if interrupted {
+        end_copy(pool, &devices)?;
+    }
+    forget()?;
+    if let Err(e) = mount_directly(pool, OPTIONS, &devices) {
+        if done.is_some() || interrupted || unfinished.is_empty() || !all_own(pool, &devices) {
+            return Err(e);
+        }
+        end_copy(pool, &devices).map_err(|_| e)?;
+        mount_directly(pool, OPTIONS, &devices)?;
+    }
+    opened.0.clear();
+    if let Some((new, old)) = done {
+        return finish(state, pool, old, new, boot);
+    }
+    let wrong = match verdict(state, &own)? {
+        Verdict::Own | Verdict::Grown(_) => return Ok(()),
+        Verdict::Old => WRONG_DISK,
+        Verdict::Unknown => UNKNOWN_DISK,
+    };
+    close(state, &own, wrong, boot)?;
+    Err(Refusal(
+        "mount-failed",
+        format!("{} opened with a disk that isn't part of it", pool.name),
+    ))
+}
+
+/// The encrypted disks that hold all of a mirror's newest data, when they
+/// aren't the ones in its list: see [`other_disks`]. The same key opens them.
+fn newest_members(
+    state: &StateFiles,
+    pool: &ManagedPool,
+    opened: &mut PendingMappings,
+    open: &dyn Fn(&LuksMember) -> Result<(), Refusal>,
+) -> Option<Vec<LuksMember>> {
+    let durable = state.durable();
+    let links = inventory::by_id_links(Path::new("/dev/disk/by-id"));
+    let mut members = pool.luks_members.clone();
+    for disk in inventory::passive() {
+        if durable.pools.iter().any(|p| p.disks.contains(&disk.id))
+            || durable.replaced_disks.get(&disk.id) == Some(&pool.name)
+        {
+            continue;
+        }
+        let Some(by_id) = links.get(&disk.name) else {
+            continue;
+        };
+        let Some(luks_uuid) = try_run("cryptsetup", &["luksUUID", by_id]) else {
+            continue;
+        };
+        let luks_uuid = luks_uuid.trim().to_owned();
+        let member = LuksMember {
+            id: disk.id,
+            by_id: by_id.clone(),
+            mapper: pool_crypto::mapper_name(&pool.name, &luks_uuid),
+            luks_uuid,
+        };
+        if opened.attach(&member, open).is_ok() {
+            members.retain(|m| m.luks_uuid != member.luks_uuid);
+            members.push(member);
+        }
+    }
+    let disks = other_disks(pool, &durable.replaced_disks)?;
+    disks
+        .iter()
+        .map(|id| members.iter().find(|m| m.id == *id).cloned())
+        .collect()
+}
+
 /// Fences a pool that is about to be opened with a disk missing, only to
 /// replace it. New data would have one copy, so nothing may use it.
 pub fn open_for_rebuild(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
@@ -888,9 +1197,21 @@ pub fn close_after_rebuild(state: &StateFiles, pool: &ManagedPool) {
         tracing::error!(pool = pool.name, %e, "still open with a disk missing");
         return;
     }
-    if let Err(e) = fence(state, &pool.name, None) {
+    close_mappers(pool, &[]);
+    if let Err(e) = rebuild_over(state, pool) {
         tracing::error!(pool = pool.name, %e, "fence");
     }
+}
+
+/// Lifts the fence of a rebuild. An encrypted pool stays locked.
+fn rebuild_over(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
+    let complete = pool
+        .luks_members
+        .iter()
+        .all(|m| Path::new(&m.by_id).exists());
+    let locked = if complete { LOCKED } else { MISSING };
+    let reason = pool.encrypted.then_some(locked);
+    fence(state, &pool.name, reason).map(|_| ())
 }
 
 /// Ends all attempts to replace `old` with a disk other than `new`. Those
@@ -902,19 +1223,24 @@ pub fn end_attempts(
     new: &str,
 ) -> Result<(), Refusal> {
     let tried = state.update_durable(|s| {
-        let tried: Vec<String> = s
+        let tried: Vec<(String, Option<LuksMember>)> = s
             .replacements
             .iter()
             .filter(|(id, r)| *id != new && r.pool == pool.name && r.old == old)
-            .map(|(id, _)| id.clone())
+            .map(|(id, r)| (id.clone(), r.member.clone()))
             .collect();
-        for id in &tried {
+        for (id, _) in &tried {
             s.replacements.remove(id);
             s.replaced_disks.insert(id.clone(), pool.name.clone());
         }
         Ok(tried)
     })?;
-    tried.iter().for_each(|id| clear_target(pool, id));
+    for (id, member) in tried {
+        clear_target(pool, &id);
+        if let Some(member) = member {
+            close_mapper(&member.mapper);
+        }
+    }
     Ok(())
 }
 
@@ -957,7 +1283,7 @@ fn clear_target(pool: &ManagedPool, disk: &str) {
     if device_id(pool, disk) != Some(0) {
         return;
     }
-    if let Some(path) = by_id(disk)
+    if let Some(path) = contents(pool, disk)
         && let Err(e) = run("command-failed", "wipefs", &["-a", "-t", "btrfs", &path])
     {
         tracing::warn!(pool = pool.name, %e, "an unfinished copy");
@@ -976,9 +1302,13 @@ pub fn finish(
     end_attempts(state, pool, old, new)?;
     let mut now = pool.clone();
     super::replace::replace_member_id(&mut now.disks, old, new);
+    if let Some(member) = member_of(state, new) {
+        take_member(&mut now, old, member);
+    }
     state.update_durable(|s| {
         if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool.name) {
             p.disks = now.disks.clone();
+            p.luks_members = now.luks_members.clone();
         }
         s.replacements.remove(new);
         s.replaced_disks.remove(new);
@@ -988,10 +1318,22 @@ pub fn finish(
         Ok(())
     })?;
     CHECKED.lock().expect("checked pools").remove(&pool.name);
-    if !pool.encrypted {
+    if pool.encrypted {
+        close_mappers(&now, &now.luks_members);
+    } else {
         mount(state, &now)?;
     }
     release(state, &now, boot)
+}
+
+/// The encrypted new disk of a replacement.
+fn member_of(state: &StateFiles, new: &str) -> Option<LuksMember> {
+    state.durable().replacements.remove(new)?.member
+}
+
+fn take_member(pool: &mut ManagedPool, old: &str, new: LuksMember) {
+    pool.luks_members.retain(|m| m.id != old && m.id != new.id);
+    pool.luks_members.push(new);
 }
 
 /// Runs `work`, which waits for a copy, and cancels the copy once the new
@@ -1141,6 +1483,7 @@ fn close(state: &StateFiles, pool: &ManagedPool, reason: &str, boot: bool) -> Re
     own.iter().for_each(|p| unmount(p));
     for _ in 0..20 {
         if mounted_devices(&pool.uuid).is_empty() {
+            close_mappers(pool, &[]);
             fence(state, &pool.name, Some(reason))?;
             return Ok(());
         }
@@ -1503,5 +1846,27 @@ mod tests {
         assert_eq!(offered(&[("a", 1, 90), ("b", 2, 90), ("c", 2, 90)]), None);
         // A power cut between writing the two disks isn't old data.
         assert_eq!(offered(&[("a", 1, 90), ("new", 2, 89)]), new);
+    }
+
+    #[test]
+    fn an_encrypted_mirror_is_only_copied_to_its_own_encrypted_disk() {
+        let mut pool: ManagedPool = serde_json::from_value(json!({
+            "name": "mir", "kind": "btrfs", "layout": "mirror", "disks": [], "uuid": "u",
+            "encrypted": true,
+        }))
+        .unwrap();
+        let taken =
+            |pool: &ManagedPool, to: &str| replace_args(pool, "2", to, "/srv/mir", false).is_ok();
+        let raw = "/dev/disk/by-id/ata-NEW";
+        assert!(taken(&pool, "/dev/mapper/enzimos-pool-mir-0123456789ab"));
+        for other in [
+            raw,
+            "/dev/mapper/enzimos-pool-mir-two-0123456789ab",
+            "/dev/mapper/other",
+        ] {
+            assert!(!taken(&pool, other), "{other}");
+        }
+        pool.encrypted = false;
+        assert!(taken(&pool, raw));
     }
 }

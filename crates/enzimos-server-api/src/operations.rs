@@ -59,9 +59,12 @@ pub(crate) async fn plan(
     if !req.params.is_object() {
         return Err(Error::bad_request("request-invalid", "params is an object"));
     }
-    if matches!(req.operation.as_str(), "smart-pool-create" | "pool-create")
-        && req.params["encrypted"].as_bool() == Some(true)
-    {
+    let held_key = match req.operation.as_str() {
+        "smart-pool-create" | "pool-create" => req.params["encrypted"].as_bool() == Some(true),
+        "disk-replace" => req.params["prepId"].is_string(),
+        _ => false,
+    };
+    if held_key {
         let session_id = data_encoding::HEXLOWER.encode(&caller.signed_in.token_hash);
         req.params["prepActor"] = json!(account);
         req.params["prepSession"] = json!(session_id);

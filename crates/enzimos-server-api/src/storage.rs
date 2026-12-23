@@ -211,6 +211,7 @@ pub fn routes() -> Router<AppState> {
                     post(unlock_encrypted_pool),
                 )
                 .route("/storage/pools/{name}/reseal-tpm", post(reseal_pool_tpm))
+                .route("/storage/pools/{name}/replace-key", post(pool_replace_key))
                 .route("/storage/pools/{name}/rotate-key", post(rotate_pool_key))
                 .route(
                     "/storage/smart-pools/{name}/unlock",
@@ -416,6 +417,45 @@ async fn reseal_pool_tpm(
         outcome,
     )
     .await;
+    Ok(no_store_json(result?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplaceKeyRequest {
+    old: String,
+    recovery_key: String,
+    #[serde(default)]
+    passphrase: Option<String>,
+}
+
+async fn pool_replace_key(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Path(name): Path<String>,
+    Json(req): Json<ReplaceKeyRequest>,
+) -> Result<Response> {
+    if !valid_pool_name(&name) {
+        return Err(Error::bad_request("request-invalid", "not a pool name"));
+    }
+    let query = "pool-replace-key";
+    let result = state
+        .system
+        .call(Call::Query {
+            name: query.into(),
+            params: json!({
+                "name": name,
+                "old": req.old,
+                "recoveryKey": req.recovery_key,
+                "passphrase": req.passphrase,
+                "actor": signed_in.account.name,
+                "sessionId": data_encoding::HEXLOWER.encode(&signed_in.token_hash),
+            }),
+        })
+        .await;
+    let outcome = if result.is_ok() { "ok" } else { "refused" };
+    audit(&state, Some(signed_in.account.name), query, client, outcome).await;
     Ok(no_store_json(result?))
 }
 

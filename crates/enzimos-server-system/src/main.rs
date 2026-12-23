@@ -472,6 +472,9 @@ async fn main() -> ExitCode {
                 .with(queries::PoolResealTpm {
                     state: storage.clone(),
                 })
+                .with(queries::PoolReplaceKey {
+                    state: storage.clone(),
+                })
                 .with(queries::PoolRotateKey {
                     state: storage.clone(),
                 })

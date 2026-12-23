@@ -742,6 +742,30 @@ impl PendingSecretStore {
         };
         let key = generate_recovery_key()?;
         let stored_key = LockedString::from_str_secret(&key)?;
+        let prep_id = self.keep(admin, session_id, stored_key, locked_pass, false)?;
+        Ok((prep_id, key))
+    }
+
+    /// Holds a key that was already checked, for one operation of the same
+    /// admin and session.
+    pub fn hold(
+        &self,
+        admin: &str,
+        session_id: &str,
+        recovery_key: LockedString,
+        passphrase: Option<LockedString>,
+    ) -> Result<String, Refusal> {
+        self.keep(admin, session_id, recovery_key, passphrase, true)
+    }
+
+    fn keep(
+        &self,
+        admin: &str,
+        session_id: &str,
+        recovery_key: LockedString,
+        passphrase: Option<LockedString>,
+        confirmed: bool,
+    ) -> Result<String, Refusal> {
         let mut id_bytes = [0u8; 16];
         getrandom::fill(&mut id_bytes).map_err(|e| Refusal("internal", format!("prep id: {e}")))?;
         let prep_id = BASE64URL_NOPAD.encode(&id_bytes);
@@ -756,15 +780,15 @@ impl PendingSecretStore {
         map.insert(
             prep_id.clone(),
             PendingSecret {
-                recovery_key: stored_key,
-                passphrase: locked_pass,
+                recovery_key,
+                passphrase,
                 admin: admin.to_owned(),
                 session_id: session_id.to_owned(),
-                confirmed: false,
+                confirmed,
                 created: Instant::now(),
             },
         );
-        Ok((prep_id, key))
+        Ok(prep_id)
     }
 
     /// Verifies that the initiating admin saved the recovery key by checking

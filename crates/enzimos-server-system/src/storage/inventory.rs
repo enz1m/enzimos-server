@@ -642,21 +642,21 @@ pub fn recorded_owner<'a>(managed: &'a Durable, id: &str) -> Option<&'a String> 
 /// still looks like a member, but holds old data and may be erased.
 fn replaced(managed: &Durable, pool: &str, disk: &enzimos_server_protocol::Disk) -> bool {
     managed.replaced_disks.get(&disk.id).map(String::as_str) == Some(pool)
-        && managed.pools.iter().all(|p| {
-            !p.disks.contains(&disk.id)
-                && !super::mirror::mounted_devices(&p.uuid).contains(&disk.name)
-        })
+        && managed
+            .pools
+            .iter()
+            .all(|p| !p.disks.contains(&disk.id) && !super::mirror::uses(p, &disk.name))
 }
 
 /// The pool a disk was being copied to for when that stopped: it isn't a
 /// member and may be erased, or used for another try. Only while it still
 /// carries that copy: it may have been used for something else since.
 fn unfinished(managed: &Durable, disk: &enzimos_server_protocol::Disk) -> Option<String> {
-    let name = &managed.replacements.get(&disk.id)?.pool;
-    let pool = managed.pools.iter().find(|p| p.name == *name)?;
+    let attempt = managed.replacements.get(&disk.id)?;
+    let pool = managed.pools.iter().find(|p| p.name == attempt.pool)?;
     let used = managed.pools.iter().any(|p| p.disks.contains(&disk.id))
-        || super::mirror::mounted_devices(&pool.uuid).contains(&disk.name);
-    (!used && super::mirror::is_unfinished(pool, &disk.id)).then(|| name.clone())
+        || super::mirror::uses(pool, &disk.name);
+    (!used && super::mirror::is_unfinished(pool, &disk.id, attempt)).then(|| pool.name.clone())
 }
 
 /// The role of a disk that a pool owns, whatever its contents say.

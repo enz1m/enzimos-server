@@ -163,6 +163,12 @@ pub fn add_commands(
         if role != "data" {
             return refuse("only ZFS pools take a cache or special disks");
         }
+        if pool.encrypted {
+            return Err(Refusal(
+                "pool-unsupported",
+                format!("{name} is encrypted, and the new disk wouldn't be"),
+            ));
+        }
         let mut add: Vec<String> = ["btrfs", "device", "add", "-f"].map(String::from).into();
         add.extend(paths(disks));
         add.push(format!("{POOL_ROOT}/{name}"));

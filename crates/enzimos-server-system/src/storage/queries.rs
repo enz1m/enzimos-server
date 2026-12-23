@@ -214,7 +214,15 @@ impl Query for PoolUnlock {
             PoolKind::Zfs => {
                 let _ = pool_crypto::unlock_zfs_pool_secret(&self.state, pool, secret)?;
             }
-            PoolKind::Btrfs => pool_crypto::unlock_btrfs_pool_secret(pool, secret)?,
+            PoolKind::Btrfs => {
+                let key = format!("{name}/unlock");
+                if super::health::pool_busy(name) || !super::health::claim(&key) {
+                    return Err(Refusal("operation-running", format!("{name} is busy")));
+                }
+                let opened = pool_crypto::unlock_btrfs_pool_secret(&self.state, pool, secret);
+                super::health::release(&key);
+                opened?;
+            }
             PoolKind::Array => {
                 return Err(Refusal(
                     "not-supported",
@@ -270,6 +278,43 @@ impl Query for PoolResealTpm {
             }
         }
         Ok(json!({ "resealed": true, "name": name }))
+    }
+}
+
+/// Checks the recovery key for replacing a disk of an encrypted btrfs mirror,
+/// and holds it in memory for that one operation.
+pub struct PoolReplaceKey {
+    pub state: StateFiles,
+}
+
+impl Query for PoolReplaceKey {
+    fn name(&self) -> &'static str {
+        "pool-replace-key"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let name = super::param_str(params, "name")?;
+        let old = super::param_str(params, "old")?;
+        let recovery_key = super::param_str(params, "recoveryKey")?;
+        let actor = super::param_str(params, "actor")?;
+        let session_id = super::param_str(params, "sessionId")?;
+        let passphrase = params["passphrase"].as_str().filter(|p| !p.is_empty());
+        let durable = self.state.durable_checked()?;
+        let pool = durable
+            .pools
+            .iter()
+            .find(|p| p.name == name)
+            .ok_or_else(|| Refusal("not-found", format!("pool {name} not found")))?;
+        if !pool.encrypted || pool.kind != PoolKind::Btrfs {
+            return Err(Refusal(
+                "request-invalid",
+                format!("{name} needs no key to replace a disk"),
+            ));
+        }
+        let (recovery, passphrase) =
+            pool_crypto::check_replace_keys(pool, old, recovery_key, passphrase)?;
+        let prep_id = PENDING_SECRETS.hold(actor, session_id, recovery, passphrase)?;
+        Ok(json!({ "prepId": prep_id }))
     }
 }
 
@@ -358,7 +403,18 @@ impl Query for PoolRotateKey {
                     retire_passphrase,
                     retire_tpm,
                 };
-                pool_crypto::two_phase_rotate_btrfs(&self.state, pool, &req)?
+                // A disk that is being replaced meanwhile would get the old key.
+                let key = format!("{name}/keys");
+                if super::health::pool_busy(name) || !super::health::claim(&key) {
+                    return Err(Refusal("operation-running", format!("{name} is busy")));
+                }
+                // One may just have been replaced.
+                let durable = self.state.durable();
+                let now = durable.pools.iter().find(|p| p.name == name);
+                let rotated =
+                    pool_crypto::two_phase_rotate_btrfs(&self.state, now.unwrap_or(pool), &req);
+                super::health::release(&key);
+                rotated?
             }
             PoolKind::Array => {
                 return Err(Refusal(

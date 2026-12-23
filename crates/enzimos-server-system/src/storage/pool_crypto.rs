@@ -1345,18 +1345,31 @@ pub fn parse_tpm2_keyslots(metadata_json: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+impl LuksMember {
+    /// A disk that is about to be encrypted for a pool.
+    pub(super) fn new(pool: &str, disk: &PlannedDisk) -> Self {
+        let luks_uuid = enzimos_server_vms::names::new_uuid();
+        Self {
+            id: disk.id.clone(),
+            by_id: disk.by_id.clone(),
+            mapper: mapper_name(pool, &luks_uuid),
+            luks_uuid,
+        }
+    }
+}
+
 /// Formats one Btrfs member disk with an independent 512-bit LUKS2 XTS volume
 /// key, enrolls the pool's single 8×8 modhex recovery key (+ optional passphrase
 /// and TPM2 token), verifies recovery unlock, wipes the temporary format slot,
 /// and opens the mapper. Passes all key material through pipes or anonymous
 /// `memfd_create` descriptors (never writing any file under `/run`).
-fn format_and_open_luks_member(
-    pool_name: &str,
+pub(super) fn format_and_open_luks_member(
     disk: &PlannedDisk,
+    member: &LuksMember,
     recovery_key: &str,
     passphrase: Option<&str>,
     tpm_auto_unlock: bool,
-) -> Result<LuksMember, Refusal> {
+) -> Result<(), Refusal> {
     let norm_rec = normalize_recovery_key(recovery_key)?;
     let formatted_rec = format_recovery_key(&norm_rec)?;
     let temp_key = generate_raw_key()?;
@@ -1373,6 +1386,8 @@ fn format_and_open_luks_member(
             "luksFormat",
             "--type",
             "luks2",
+            "--uuid",
+            &member.luks_uuid,
             "--sector-size",
             sector_size,
             "--cipher",
@@ -1443,35 +1458,133 @@ fn format_and_open_luks_member(
         ],
         formatted_rec.as_bytes(),
     )?;
-    let luks_uuid = run("command-failed", "cryptsetup", &["luksUUID", &disk.by_id])?
-        .trim()
-        .to_owned();
-    let short = luks_uuid.replace('-', "");
-    let short = &short[..short.len().min(12)];
-    let mapper = format!("enzimos-pool-{pool_name}-{short}");
     run_with_secret_bytes(
         "cryptsetup",
-        &["open", "--key-file", "-", &disk.by_id, &mapper],
+        &["open", "--key-file", "-", &disk.by_id, &member.mapper],
         formatted_rec.as_bytes(),
     )?;
-    Ok(LuksMember {
-        id: disk.id.clone(),
-        by_id: disk.by_id.clone(),
-        luks_uuid,
-        mapper,
-    })
+    Ok(())
 }
 
 // Keep pre-existing mappings open and unwind only members opened by this attempt.
 #[derive(Default)]
-struct PendingMappings(Vec<String>);
+pub(super) struct PendingMappings(pub(super) Vec<String>);
+
+impl PendingMappings {
+    /// Unlocks a member with `open`, unless it is open.
+    pub(super) fn attach(
+        &mut self,
+        member: &LuksMember,
+        open: &dyn Fn(&LuksMember) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        if Path::new(&format!("/dev/mapper/{}", member.mapper)).exists() {
+            return Ok(());
+        }
+        if !Path::new(&member.by_id).exists() {
+            return Err(Refusal(
+                "missing-member",
+                format!("member disk {} is not present", member.id),
+            ));
+        }
+        open(member)?;
+        self.0.push(member.mapper.clone());
+        Ok(())
+    }
+}
 
 impl Drop for PendingMappings {
     fn drop(&mut self) {
         for mapper in self.0.iter().rev() {
-            let _ = try_run("cryptsetup", &["close", mapper]);
+            super::mirror::close_mapper(mapper);
         }
     }
+}
+
+/// The name under which a pool's disk with this LUKS UUID is opened.
+pub fn mapper_name(pool: &str, luks_uuid: &str) -> String {
+    let short: String = luks_uuid.chars().filter(|c| *c != '-').take(12).collect();
+    format!("enzimos-pool-{pool}-{short}")
+}
+
+/// Unlocks a member with a recovery key as [`format_recovery_key`] writes it,
+/// or a passphrase.
+pub fn open_member(member: &LuksMember, secret: &LockedString) -> Result<(), Refusal> {
+    run_with_secret_bytes(
+        "cryptsetup",
+        &["open", "--key-file", "-", &member.by_id, &member.mapper],
+        secret.as_bytes(),
+    )
+    .map(|_| ())
+    .map_err(|_| {
+        Refusal(
+            "authentication-failed",
+            "recovery key or passphrase rejected".into(),
+        )
+    })
+}
+
+/// Checks the recovery key, and the passphrase if the pool has one, against
+/// every disk that stays when `old` is replaced. Returns both ready for use.
+pub fn check_replace_keys(
+    pool: &ManagedPool,
+    old: &str,
+    recovery_key: &str,
+    passphrase: Option<&str>,
+) -> Result<(LockedString, Option<LockedString>), Refusal> {
+    check_secret_environment()?;
+    let recovery = format_recovery_key(&normalize_recovery_key(recovery_key)?)?;
+    if let Some(p) = passphrase
+        && try_normalize_recovery_key(p)?.is_some()
+    {
+        return Err(Refusal(
+            "request-invalid",
+            "that is a recovery key, not a passphrase".into(),
+        ));
+    }
+    let left: Vec<&LuksMember> = pool.luks_members.iter().filter(|m| m.id != old).collect();
+    if left.is_empty() || left.len() == pool.luks_members.len() {
+        return Err(Refusal(
+            "missing-member",
+            format!("no encrypted disk of {} is left", pool.name),
+        ));
+    }
+    for m in left {
+        if !Path::new(&m.by_id).exists() {
+            return Err(Refusal(
+                "missing-member",
+                format!("member disk {} is not present", m.id),
+            ));
+        }
+        let wrong = |what: &str| {
+            Refusal(
+                "authentication-failed",
+                format!("this isn't the {what} of {}", pool.name),
+            )
+        };
+        luks_verify_existing_member(&m.by_id, &recovery).map_err(|_| wrong("recovery key"))?;
+        if let Some(p) = passphrase {
+            luks_verify_existing_member(&m.by_id, p).map_err(|_| wrong("passphrase"))?;
+            continue;
+        }
+        let metadata = run(
+            "command-failed",
+            "cryptsetup",
+            &["luksDump", "--dump-json-metadata", &m.by_id],
+        )?;
+        let (_, tpm) = parse_tpm2_tokens_and_slots(&metadata)?;
+        // One of the others is the recovery key.
+        if parse_active_keyslots(&metadata)?.len() > tpm.len() + 1 {
+            return Err(Refusal(
+                "passphrase-required",
+                format!(
+                    "{} also has a passphrase; enter it too, so that the new disk gets it",
+                    pool.name
+                ),
+            ));
+        }
+    }
+    let passphrase = passphrase.map(LockedString::from_str_secret).transpose()?;
+    Ok((recovery, passphrase))
 }
 
 /// Creates a LUKS2-encrypted ordinary Btrfs pool with independent 512-bit XTS
@@ -1491,8 +1604,8 @@ pub fn create_encrypted_btrfs(
     let mut mappings = PendingMappings::default();
     let mut opened = Vec::new();
     for disk in disks {
-        let member =
-            format_and_open_luks_member(name, disk, recovery_key, passphrase, tpm_auto_unlock)?;
+        let member = LuksMember::new(name, disk);
+        format_and_open_luks_member(disk, &member, recovery_key, passphrase, tpm_auto_unlock)?;
         mappings.0.push(member.mapper.clone());
         opened.push(member);
     }
@@ -1546,7 +1659,7 @@ pub fn create_encrypted_btrfs(
 
 /// Unlocks an encrypted Btrfs LUKS2 pool at boot using TPM2 tokens only.
 /// Unwinds all partial mappings if any member fails.
-pub fn unlock_btrfs_pool_tpm(pool: &ManagedPool) -> Result<(), Refusal> {
+pub fn unlock_btrfs_pool_tpm(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
     check_secret_environment()?;
     if !pool.tpm_auto_unlock {
         return Err(Refusal(
@@ -1554,107 +1667,42 @@ pub fn unlock_btrfs_pool_tpm(pool: &ManagedPool) -> Result<(), Refusal> {
             "TPM automatic unlock is disabled for this pool".into(),
         ));
     }
-    if pool.luks_members.is_empty() {
-        return Err(Refusal("missing-member", "no LUKS members recorded".into()));
-    }
-    let mut mappings = PendingMappings::default();
-    for m in &pool.luks_members {
-        if Path::new(&format!("/dev/mapper/{}", m.mapper)).exists() {
-            continue;
-        }
-        if !Path::new(&m.by_id).exists() {
-            return Err(Refusal(
-                "missing-member",
-                format!("member disk {} is not present", m.id),
-            ));
-        }
-        if run(
+    let open = |m: &LuksMember| {
+        run(
             "tpm-refused",
             "systemd-cryptsetup",
-            &["attach", &m.mapper, &m.by_id, "none", "tpm2-device=auto"],
+            &[
+                "attach",
+                &m.mapper,
+                &m.by_id,
+                "none",
+                // Otherwise it waits for a passphrase on the console.
+                "tpm2-device=auto,headless=true",
+            ],
         )
-        .is_err()
-        {
-            return Err(Refusal(
+        .map(|_| ())
+        .map_err(|_| {
+            Refusal(
                 "tpm-refused",
                 format!("TPM2 refused to unlock member {}", m.id),
-            ));
-        }
-        mappings.0.push(m.mapper.clone());
-    }
-    let mount_path = format!("{POOL_ROOT}/{}", pool.name);
-    std::fs::create_dir_all(&mount_path).map_err(|e| Refusal("mount-failed", e.to_string()))?;
-    let first = format!("/dev/mapper/{}", pool.luks_members[0].mapper);
-    run(
-        "mount-failed",
-        "mount",
-        &[
-            "-t",
-            "btrfs",
-            "-o",
-            "noatime,compress=zstd:1",
-            &first,
-            &mount_path,
-        ],
-    )?;
-    mappings.0.clear();
-    Ok(())
+            )
+        })
+    };
+    super::mirror::open_encrypted(state, pool, &open, true)
 }
 
 /// Unlocks an encrypted Btrfs LUKS2 pool using recovery key or passphrase.
-pub fn unlock_btrfs_pool_secret(pool: &ManagedPool, secret: &str) -> Result<(), Refusal> {
+pub fn unlock_btrfs_pool_secret(
+    state: &StateFiles,
+    pool: &ManagedPool,
+    secret: &str,
+) -> Result<(), Refusal> {
     check_secret_environment()?;
-    if pool.luks_members.is_empty() {
-        return Err(Refusal("missing-member", "no LUKS members recorded".into()));
-    }
     let effective = match try_normalize_recovery_key(secret)? {
         Some(norm) => format_recovery_key(&norm)?,
         None => LockedString::from_str_secret(secret)?,
     };
-    let mut mappings = PendingMappings::default();
-    for m in &pool.luks_members {
-        if Path::new(&format!("/dev/mapper/{}", m.mapper)).exists() {
-            continue;
-        }
-        if !Path::new(&m.by_id).exists() {
-            return Err(Refusal(
-                "missing-member",
-                format!("member disk {} is not present", m.id),
-            ));
-        }
-        if run_with_secret_bytes(
-            "cryptsetup",
-            &["open", "--key-file", "-", &m.by_id, &m.mapper],
-            effective.as_bytes(),
-        )
-        .is_err()
-        {
-            return Err(Refusal(
-                "authentication-failed",
-                "recovery key or passphrase rejected".into(),
-            ));
-        }
-        mappings.0.push(m.mapper.clone());
-    }
-    let mount_path = format!("{POOL_ROOT}/{}", pool.name);
-    std::fs::create_dir_all(&mount_path).map_err(|e| Refusal("mount-failed", e.to_string()))?;
-    let first = format!("/dev/mapper/{}", pool.luks_members[0].mapper);
-    if !super::mounted_at(&mount_path) {
-        run(
-            "mount-failed",
-            "mount",
-            &[
-                "-t",
-                "btrfs",
-                "-o",
-                "noatime,compress=zstd:1",
-                &first,
-                &mount_path,
-            ],
-        )?;
-    }
-    mappings.0.clear();
-    Ok(())
+    super::mirror::open_encrypted(state, pool, &|m| open_member(m, &effective), false)
 }
 
 /// Outcome of inspecting `systemd-tpm2` token IDs before and after `systemd-cryptenroll`.
@@ -2083,12 +2131,13 @@ pub fn unlock_all_at_boot(state: &StateFiles) -> Result<(), Refusal> {
     for pool in durable.pools.iter().filter(|p| p.encrypted) {
         let res = match pool.kind {
             PoolKind::Zfs => unlock_zfs_pool_tpm(pool),
-            PoolKind::Btrfs => unlock_btrfs_pool_tpm(pool),
+            PoolKind::Btrfs => unlock_btrfs_pool_tpm(state, pool),
             PoolKind::Array => continue,
         };
         if let Err(refusal) = res {
             tracing::warn!(pool = %pool.name, code = refusal.0, "encrypted pool remains locked at boot");
-            locked.insert(pool.name.clone(), refusal.0.to_owned());
+            let reason = super::mirror::old_data(state, &pool.name);
+            locked.insert(pool.name.clone(), reason.unwrap_or(refusal.0.to_owned()));
         }
     }
     let _ = state.update_runtime(|r| {

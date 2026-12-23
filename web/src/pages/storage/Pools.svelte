@@ -648,6 +648,21 @@
   let replaceOld = $state("");
   let replaceNew = $state("");
   let replaceOpen = $state(false);
+  // The new disk of an encrypted mirror gets the pool's own keys.
+  let replaceKey = $state("");
+  let replacePassphrase = $state("");
+  const replaceEncrypted = $derived(!!replacePool?.encrypted && replacePool.kind === "btrfs");
+  $effect(() => {
+    if (!replaceOpen) replaceKey = replacePassphrase = "";
+  });
+  const replaceRequest = (prepId?: string) => ({
+    operation: "disk-replace",
+    params: { pool: replacePool?.name, old: replaceOld, new: replaceNew, ...(prepId ? { prepId } : {}) },
+  });
+  async function prepareReplace() {
+    if (!replacePool || !replaceEncrypted) return replaceRequest();
+    return replaceRequest((await api.replaceKey(replacePool.name, replaceOld, replaceKey, replacePassphrase)).prepId);
+  }
   const replaceCandidates = $derived(eligibleReplacementDisks(replacePool, replaceOld, [
     // An interrupted try can go on with its disk.
     ...storage.disks.filter((d) => d.role.kind === "unfinished" && d.role.pool === replacePool?.name && !!d.byId && !d.identityShared),
@@ -2000,9 +2015,10 @@
   backgroundOnSteps={["resilvering", "balancing", "replace-rebuild"]}
   backgroundNotice={t("pool-replace-background")}
   request={() =>
-    replacePool && replaceOld && replaceCandidates.some((d) => d.disk.id === replaceNew)
-      ? { operation: "disk-replace", params: { pool: replacePool.name, old: replaceOld, new: replaceNew } }
+    replacePool && replaceOld && replaceCandidates.some((d) => d.disk.id === replaceNew) && (!replaceEncrypted || replaceKey.trim())
+      ? replaceRequest()
       : null}
+  prepare={prepareReplace}
   ondone={onchanged}
 >
   {#snippet form()}
@@ -2021,6 +2037,10 @@
           <p class="hint-text">{t("pool-replace-no-disk")}</p>
         {/each}
       </fieldset>
+      {#if replaceEncrypted}
+        <TextField label={t("boot-recovery-key")} type="password" autocomplete="off" bind:value={replaceKey} hint={t("pool-replace-key-hint")} />
+        <TextField label={t("pool-replace-passphrase")} type="password" autocomplete="off" bind:value={replacePassphrase} hint={t("pool-replace-passphrase-hint")} />
+      {/if}
     </div>
   {/snippet}
 </ChangeDialog>

@@ -3,7 +3,8 @@
 //! - ZFS (mirror, RAIDZ): `zpool replace`, then the resilver is waited for.
 //! - btrfs mirror: mounted degraded if the disk is gone, `btrfs replace`,
 //!   then a balance converts anything written while degraded back to
-//!   mirrored chunks.
+//!   mirrored chunks. In an encrypted pool the new disk is encrypted with
+//!   the pool's own recovery key first.
 //! - An array with SnapRAID parity: the new disk gets XFS (encrypted like
 //!   the rest of an encrypted array) at the old disk's place, SnapRAID
 //!   rebuilds its files from parity, checks them, and syncs.
@@ -16,12 +17,14 @@ use enzimos_server_protocol::{DiskRole, PoolKind, StorageDisk};
 use serde_json::{Value, json};
 
 use super::array;
+use super::encryption::LockedString;
 use super::erase::{Changes, Contents};
 use super::health;
 use super::import::{ImportDisk, check_import_identities, import_disk};
 use super::layout::Leaf;
+use super::pool_crypto::{self, PendingMappings};
 use super::pools::PlannedDisk;
-use super::state::{ArrayDisk, ManagedPool, StateFiles};
+use super::state::{ArrayDisk, LuksMember, ManagedPool, StateFiles};
 use super::{POOL_ROOT, inventory, param_str, run, try_run};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
@@ -125,8 +128,12 @@ impl Provider for DiskReplace {
                 format!("{pool_name} keeps no copies or parity, so a lost disk can't be rebuilt"),
             ));
         }
-        if pool.encrypted && pool.kind == PoolKind::Btrfs {
-            return Err(encrypted_mirror(pool_name));
+        let encrypted_mirror = pool.encrypted && pool.kind == PoolKind::Btrfs;
+        if encrypted_mirror && params["prepId"].as_str().is_none_or(str::is_empty) {
+            return Err(Refusal(
+                "confirmation-required",
+                format!("enter the recovery key of {pool_name} first"),
+            ));
         }
         if health::pool_busy(pool_name) {
             return Err(Refusal(
@@ -198,6 +205,7 @@ impl Provider for DiskReplace {
             ));
         }
         super::burnin::guard([(new.disk.id.as_str(), new.by_id.as_str())])?;
+        crate::vms::refuse_vm_disks(&self.state, std::slice::from_ref(&new.disk.id))?;
         if new.by_id.is_empty() {
             return Err(Refusal("disk-no-identity", new.disk.model.clone()));
         }
@@ -235,6 +243,10 @@ impl Provider for DiskReplace {
                 "replace-sync",
             ],
         };
+        let prep = |key: &str| match encrypted_mirror {
+            true => params[key].clone(),
+            false => Value::Null,
+        };
         Ok(json!({
             "pool": pool_name,
             "kind": pool.kind,
@@ -253,7 +265,11 @@ impl Provider for DiskReplace {
             "erases": "replace",
             "fromParity": pool.kind == PoolKind::Array,
             "lastParityUpdate": last_parity_update(&durable, pool),
-            "encrypted": pool.array.as_ref().is_some_and(|a| a.disks.iter().any(|d| d.encrypted)),
+            "encrypted": encrypted_mirror
+                || pool.array.as_ref().is_some_and(|a| a.disks.iter().any(|d| d.encrypted)),
+            "prepId": prep("prepId"),
+            "prepActor": prep("prepActor"),
+            "prepSession": prep("prepSession"),
             "stepIds": steps,
         }))
     }
@@ -424,6 +440,7 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
     let inventory = inventory::gather(&durable)?;
     check_import_identities(std::slice::from_ref(new), &inventory)?;
     super::burnin::guard([(new.id.as_str(), new.by_id.as_str())])?;
+    crate::vms::refuse_vm_disks(state, std::slice::from_ref(&new.id))?;
     // The new disk must still be the empty disk that was reviewed.
     match inventory.iter().find(|d| d.disk.id == new.id) {
         Some(d) if can_take(&d.role, &pool_name) && !d.identity_shared => {}
@@ -477,7 +494,15 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
             )?;
         }
         PoolKind::Btrfs => {
-            replace_btrfs(state, &pool, &old_id, &old_by_id, new, &reviewed, progress)?;
+            let key = pool.encrypted.then(|| held_key(&pool, &old_id, plan));
+            let replacing = Replacing {
+                old_id: &old_id,
+                old_by_id: &old_by_id,
+                new,
+                reviewed: &reviewed,
+                key: key.transpose()?,
+            };
+            replace_btrfs(state, &pool, &replacing, progress)?;
             return Ok(json!({ "pool": pool_name, "replaced": old_id, "with": new.id }));
         }
         PoolKind::Array => {
@@ -606,12 +631,30 @@ fn can_take(role: &DiskRole, pool: &str) -> bool {
     }
 }
 
-/// The new disk would have to be encrypted too.
-fn encrypted_mirror(pool: &str) -> Refusal {
-    Refusal(
-        "pool-unsupported",
-        format!("replacing a disk of the encrypted btrfs pool {pool} is not supported yet"),
-    )
+/// What replaces what in a btrfs mirror.
+struct Replacing<'a> {
+    old_id: &'a str,
+    old_by_id: &'a str,
+    new: &'a ImportDisk,
+    reviewed: &'a Contents,
+    /// The recovery key and passphrase of an encrypted pool.
+    key: Option<(LockedString, Option<LockedString>)>,
+}
+
+/// The key the admin entered for this replacement, checked once more against
+/// the disks that are left.
+fn held_key(
+    pool: &ManagedPool,
+    old_id: &str,
+    plan: &Value,
+) -> Result<(LockedString, Option<LockedString>), Refusal> {
+    let secret = super::encryption::PENDING_SECRETS.consume(
+        plan["prepId"].as_str().unwrap_or_default(),
+        plan["prepActor"].as_str().unwrap_or_default(),
+        plan["prepSession"].as_str().unwrap_or_default(),
+    )?;
+    let passphrase = secret.passphrase.as_deref();
+    pool_crypto::check_replace_keys(pool, old_id, &secret.recovery_key, passphrase)
 }
 
 /// Replaces a disk of a btrfs mirror. What is intended is saved first, and
@@ -620,79 +663,95 @@ fn encrypted_mirror(pool: &str) -> Refusal {
 fn replace_btrfs(
     state: &StateFiles,
     pool: &ManagedPool,
-    old_id: &str,
-    old_by_id: &str,
-    new: &ImportDisk,
-    reviewed: &Contents,
+    r: &Replacing,
     progress: &ProgressFn,
 ) -> Result<(), Refusal> {
-    if pool.encrypted {
-        return Err(encrypted_mirror(&pool.name));
-    }
-    state.update_durable(|s| {
-        s.disk_erased(&new.id);
-        s.replacements.insert(
-            new.id.clone(),
-            super::mirror::Replacement {
-                pool: pool.name.clone(),
-                old: old_id.to_owned(),
-            },
-        );
-        // Until it has been checked, whatever interrupts that.
-        s.unproven.insert(new.id.clone(), pool.name.clone());
-        Ok(())
-    })?;
-    let opened = !super::mounted_at(&format!("{POOL_ROOT}/{}", pool.name));
-    // At start-up its unit would let btrfs go on with an interrupted copy.
-    super::pools::remove_unit(&pool.name)?;
-    let copied = if opened {
-        super::mirror::open_for_rebuild(state, pool)
-            .and_then(|()| mount_degraded(state, pool, old_id, &new.id))
-    } else {
-        Ok(())
-    }
-    .and_then(|()| copy_btrfs(state, pool, old_id, old_by_id, new, reviewed, progress));
-    let name = format!("{} {}", new.model, new.serial);
-    let mut sound = true;
-    let copied = copied.and_then(|old_is_left| {
-        sound = make_sound(&new.by_id);
-        if sound || !old_is_left || !go_back(state, pool, old_id, old_by_id, &new.by_id)? {
-            return Ok(());
-        }
-        let mut message = format!(
-            "{name} returns errors, so {} uses the old disk again",
-            pool.name
-        );
-        if make_sound(old_by_id) {
-            proven(state, old_id)?;
-        } else {
-            message += ". The old disk returns errors too. Replace it with another disk soon, and leave it connected until then";
-        }
-        Err(Refusal("replace-failed", message))
-    });
-    if let Err(e) = copied {
-        if opened {
-            super::mirror::close_after_rebuild(state, pool);
-        } else if let Err(e) = super::mirror::mount(state, pool) {
-            tracing::warn!(pool = pool.name, %e, "the pool's mount unit");
-        }
-        return Err(e);
-    }
-    super::mirror::finish(state, pool, old_id, &new.id, false)?;
+    let sound = copied_before(state, pool, r)? || copy_and_check(state, pool, r, progress)?;
     progress("balancing");
     let doubled = super::mirror::two_copies(state, &pool.name);
-    if !sound || !make_sound(&new.by_id) {
+    if !sound || !make_sound(&device(pool, &r.new.id, &r.new.by_id)) {
         let mut message = format!(
-            "{name} is part of {} now, but it returns errors. Replace it with another disk soon, and leave it connected until then",
-            pool.name
+            "{} {} is part of {} now, but it returns errors. Replace it with another disk soon, and leave it connected until then",
+            r.new.model, r.new.serial, pool.name
         );
         if let Err(e) = doubled {
             message += &format!(" ({})", e.1);
         }
         return Err(Refusal("replace-failed", message));
     }
-    proven(state, &new.id)?;
+    proven(state, &r.new.id)?;
     doubled
+}
+
+/// Copies the pool to the new disk and saves the new list. `false` when the
+/// new disk returns errors and the old one can't be used any more.
+fn copy_and_check(
+    state: &StateFiles,
+    pool: &ManagedPool,
+    r: &Replacing,
+    progress: &ProgressFn,
+) -> Result<bool, Refusal> {
+    state.update_durable(|s| {
+        s.disk_erased(&r.new.id);
+        s.replacements.insert(
+            r.new.id.clone(),
+            super::mirror::Replacement {
+                pool: pool.name.clone(),
+                old: r.old_id.to_owned(),
+                member: None,
+            },
+        );
+        // Until it has been checked, whatever interrupts that.
+        s.unproven.insert(r.new.id.clone(), pool.name.clone());
+        Ok(())
+    })?;
+    let opened = !super::mounted_at(&format!("{POOL_ROOT}/{}", pool.name));
+    // At start-up its unit would let btrfs go on with an interrupted copy.
+    super::pools::remove_unit(&pool.name)?;
+    let copied = if opened {
+        super::mirror::open_for_rebuild(state, pool).and_then(|()| mount_degraded(state, pool, r))
+    } else {
+        Ok(())
+    }
+    .and_then(|()| copy_btrfs(state, pool, r, progress));
+    let copied = copied.and_then(|old_is_left| {
+        let sound = make_sound(&device(pool, &r.new.id, &r.new.by_id));
+        if sound || !old_is_left || !go_back(state, pool, r)? {
+            return Ok(sound);
+        }
+        let mut message = format!(
+            "{} {} returns errors, so {} uses the old disk again",
+            r.new.model, r.new.serial, pool.name
+        );
+        if make_sound(&device(pool, r.old_id, r.old_by_id)) {
+            proven(state, r.old_id)?;
+        } else {
+            message += ". The old disk returns errors too. Replace it with another disk soon, and leave it connected until then";
+        }
+        Err(Refusal("replace-failed", message))
+    });
+    if let Err(e) = &copied {
+        if opened {
+            super::mirror::close_after_rebuild(state, pool);
+        } else if pool.encrypted {
+            super::mirror::close_mappers(pool, &pool.luks_members);
+        } else if let Err(e) = super::mirror::mount(state, pool) {
+            tracing::warn!(pool = pool.name, %e, "the pool's mount unit");
+        }
+        tracing::warn!(pool = pool.name, %e, "a replacement");
+        return copied;
+    }
+    super::mirror::finish(state, pool, r.old_id, &r.new.id, false)?;
+    copied
+}
+
+/// What btrfs calls a disk of a pool: the disk, or its open encrypted device.
+fn device(pool: &ManagedPool, id: &str, by_id: &str) -> String {
+    match pool.luks_members.iter().find(|m| m.id == id) {
+        Some(member) => format!("/dev/mapper/{}", member.mapper),
+        None if pool.encrypted => super::mirror::contents(pool, id).unwrap_or_default(),
+        None => by_id.to_owned(),
+    }
 }
 
 /// The disk holds a good copy of everything.
@@ -707,23 +766,28 @@ fn proven(state: &StateFiles, disk: &str) -> Result<(), Refusal> {
 /// disk. Otherwise the error counts start again for the next check.
 pub fn checked(state: &StateFiles, pool: &str, clean: bool) {
     let durable = state.durable();
-    let Some(disk) = durable
-        .pools
-        .iter()
-        .find(|p| p.name == pool)
-        .and_then(|p| durable.unproven_disk(p))
-    else {
+    let Some(pool) = durable.pools.iter().find(|p| p.name == pool) else {
         return;
     };
-    let Ok(device) = super::mirror::named(state, std::slice::from_ref(disk)) else {
+    let Some(disk) = durable.unproven_disk(pool) else {
         return;
     };
-    if clean && try_run("btrfs", &["device", "stats", "-c", &device[0]]).is_some() {
+    let device = if pool.encrypted {
+        super::mirror::contents(pool, disk)
+    } else {
+        super::mirror::named(state, std::slice::from_ref(disk))
+            .ok()
+            .and_then(|names| names.into_iter().next())
+    };
+    let Some(device) = device else {
+        return;
+    };
+    if clean && try_run("btrfs", &["device", "stats", "-c", &device]).is_some() {
         if let Err(e) = proven(state, disk) {
-            tracing::error!(pool, %e, "a checked disk");
+            tracing::error!(pool = pool.name, %e, "a checked disk");
         }
     } else {
-        let _ = try_run("btrfs", &["device", "stats", "-z", &device[0]]);
+        let _ = try_run("btrfs", &["device", "stats", "-z", &device]);
     }
 }
 
@@ -745,37 +809,52 @@ fn make_sound(disk: &str) -> bool {
 /// to the old one, which was still in use. `true` once btrfs uses the old
 /// one: its header alone doesn't say so, as btrfs may have failed to remove it
 /// after the first copy.
-fn go_back(
-    state: &StateFiles,
-    pool: &ManagedPool,
-    old_id: &str,
-    old_by_id: &str,
-    new_by_id: &str,
-) -> Result<bool, Refusal> {
+fn go_back(state: &StateFiles, pool: &ManagedPool, r: &Replacing) -> Result<bool, Refusal> {
+    let old = device(pool, r.old_id, r.old_by_id);
+    let new = device(pool, &r.new.id, &r.new.by_id);
     let path = format!("{POOL_ROOT}/{}", pool.name);
     let devid = |disk: &str| {
         let show = try_run("btrfs", &["filesystem", "show", "--raw", &path])?;
         btrfs_devid(&show, Some(disk))
     };
-    let Some(id) = devid(new_by_id) else {
+    let Some(id) = devid(&new) else {
         return Ok(false);
     };
     state.update_durable(|s| {
-        s.unproven.insert(old_id.to_owned(), pool.name.clone());
+        s.unproven.insert(r.old_id.to_owned(), pool.name.clone());
         Ok(())
     })?;
-    super::mirror::while_writable(pool, || {
-        try_run(
-            "btrfs",
-            &["replace", "start", "-B", "-f", "-r", &id, old_by_id, &path],
-        )
-    });
-    if devid(old_by_id) != Some(id) || devid(new_by_id).is_some() {
+    let args = super::mirror::replace_args(pool, &id, &old, &path, true)?;
+    super::mirror::while_writable(pool, || try_run("btrfs", &args));
+    if devid(&old).as_ref() != Some(&id) || devid(&new).is_some() {
         return Ok(false);
     }
     // The new disk isn't used again by itself, but can be erased.
-    super::mirror::end_attempts(state, pool, old_id, old_id)?;
+    super::mirror::end_attempts(state, pool, r.old_id, r.old_id)?;
     Ok(true)
+}
+
+/// Whether an earlier copy to the same encrypted disk was complete, and only
+/// the list wasn't saved. That shows once the disk is unlocked. The pool is
+/// open then.
+fn copied_before(state: &StateFiles, pool: &ManagedPool, r: &Replacing) -> Result<bool, Refusal> {
+    let earlier = state.durable().replacements.remove(&r.new.id);
+    let Some((recovery, _)) = &r.key else {
+        return Ok(false);
+    };
+    let Some(member) = earlier
+        .filter(|e| e.pool == pool.name && e.old == r.old_id)
+        .and_then(|e| e.member)
+    else {
+        return Ok(false);
+    };
+    let open = |m: &LuksMember| pool_crypto::open_member(m, recovery);
+    let done = PendingMappings::default().attach(&member, &open).is_ok()
+        && super::mirror::has_taken_over(pool, &r.new.id);
+    if done {
+        super::mirror::open_encrypted(state, pool, &open, false)?;
+    }
+    Ok(done)
 }
 
 /// How far a mounted pool's replacement is, while it is copying.
@@ -789,42 +868,46 @@ pub fn btrfs_progress(path: &str) -> Option<String> {
 fn copy_btrfs(
     state: &StateFiles,
     pool: &ManagedPool,
-    old_id: &str,
-    old_by_id: &str,
-    new: &ImportDisk,
-    reviewed: &Contents,
+    r: &Replacing,
     progress: &ProgressFn,
 ) -> Result<bool, Refusal> {
+    let new = r.new;
     let path = format!("{POOL_ROOT}/{}", pool.name);
     let show = run(
         "command-failed",
         "btrfs",
         &["filesystem", "show", "--raw", &path],
     )?;
-    let present = !old_by_id.is_empty() && Path::new(old_by_id).exists();
+    let old_device = device(pool, r.old_id, r.old_by_id);
+    let connected = !r.old_by_id.is_empty();
+    // An encrypted device stays open when the disk under it is gone, and btrfs
+    // then doesn't call the disk missing.
+    let present = (connected || pool.encrypted) && Path::new(&old_device).exists();
     // Btrfs may have let go of it in an earlier attempt.
     let listed = present
-        .then(|| btrfs_devid(&show, Some(old_by_id)))
+        .then(|| btrfs_devid(&show, Some(&old_device)))
         .flatten();
-    let old_is_left = listed.is_some();
+    let old_is_left = connected && listed.is_some();
     let devid = listed
         .or_else(|| btrfs_devid(&show, None))
         .ok_or_else(|| Refusal("plan-stale", "btrfs does not list the old disk".into()))?;
     progress("replacing");
     // One that was interrupted before would make btrfs refuse every new one.
     super::mirror::cancel(&path)?;
-    super::mirror::end_attempts(state, pool, old_id, &new.id)?;
+    super::mirror::end_attempts(state, pool, r.old_id, &new.id)?;
+    // The new disk can still be open from an earlier attempt.
+    super::mirror::close_mappers(pool, &pool.luks_members);
+    let avoid = !connected || state.durable().unproven.contains_key(r.old_id);
     let mut changes = Changes::default();
-    let prepared = super::erase::erase(&new.into(), reviewed)?;
+    let prepared = super::erase::erase(&new.into(), r.reviewed)?;
     changes.done(format!("{} {} was erased", new.model, new.serial));
     super::erase::handoff(&[prepared], || {
-        super::mirror::while_writable(pool, || {
-            run(
-                "replace-failed",
-                "btrfs",
-                &["replace", "start", "-B", "-f", &devid, &new.by_id, &path],
-            )
-        })
+        let target = match &r.key {
+            Some(key) => encrypt_new(state, pool, new, key)?,
+            None => new.by_id.clone(),
+        };
+        let args = super::mirror::replace_args(pool, &devid, &target, &path, avoid)?;
+        super::mirror::while_writable(pool, || run("replace-failed", "btrfs", &args))
     })
     .map_err(|e| changes.fail(e))?;
     // It also ends without an error when it was cancelled.
@@ -837,24 +920,55 @@ fn copy_btrfs(
     Ok(old_is_left)
 }
 
-/// Mounts a mirror that misses a disk, only for the replacement, from
-/// exactly the disks that are left.
-fn mount_degraded(
+/// Encrypts the new disk like the pool's others and returns its open device.
+fn encrypt_new(
     state: &StateFiles,
     pool: &ManagedPool,
-    old_id: &str,
-    new_id: &str,
-) -> Result<(), Refusal> {
+    new: &ImportDisk,
+    (recovery, passphrase): &(LockedString, Option<LockedString>),
+) -> Result<String, Refusal> {
+    let tpm = pool.tpm_auto_unlock && super::encryption::tpm_seal_preconditions().is_ok();
+    // Saved first: if this is cut short, the disk is still known as the pool's.
+    let member = LuksMember::new(&pool.name, &new.into());
+    state.update_durable(|s| {
+        if let Some(r) = s.replacements.get_mut(&new.id) {
+            r.member = Some(member.clone());
+        }
+        Ok(())
+    })?;
+    pool_crypto::format_and_open_luks_member(
+        &new.into(),
+        &member,
+        recovery,
+        passphrase.as_deref(),
+        tpm,
+    )?;
+    Ok(format!("/dev/mapper/{}", member.mapper))
+}
+
+/// Mounts a mirror that misses a disk, only for the replacement, from
+/// exactly the disks that are left.
+fn mount_degraded(state: &StateFiles, pool: &ManagedPool, r: &Replacing) -> Result<(), Refusal> {
+    let old_id = r.old_id;
     let left: Vec<String> = pool
         .disks
         .iter()
         .filter(|d| *d != old_id)
         .cloned()
         .collect();
-    let left = super::mirror::named(state, &left)?;
-    super::mirror::clear_targets(pool, Some(new_id));
+    super::mirror::clear_targets(pool, Some(&r.new.id));
     // A failing disk still helps when it is connected and can be read.
-    let failing = super::mirror::named(state, &[old_id.to_owned()]).unwrap_or_default();
+    let old = [old_id.to_owned()];
+    let (left, failing) = match &r.key {
+        Some((recovery, _)) => (
+            unlock(pool, &left, recovery)?,
+            unlock(pool, &old, recovery).unwrap_or_default(),
+        ),
+        None => (
+            super::mirror::named(state, &left)?,
+            super::mirror::named(state, &old).unwrap_or_default(),
+        ),
+    };
     let mount = |devices: &[String]| {
         super::mirror::forget()?;
         let options = format!("degraded,{}", super::mirror::OPTIONS);
@@ -864,6 +978,23 @@ fn mount_degraded(
         return Ok(());
     }
     mount(&left)
+}
+
+/// Opens some of an encrypted pool's disks and returns their devices. They
+/// are closed together with the pool.
+fn unlock(
+    pool: &ManagedPool,
+    disks: &[String],
+    recovery: &LockedString,
+) -> Result<Vec<String>, Refusal> {
+    let mut opened = PendingMappings::default();
+    let mut devices = Vec::new();
+    for member in pool.luks_members.iter().filter(|m| disks.contains(&m.id)) {
+        opened.attach(member, &|m| pool_crypto::open_member(m, recovery))?;
+        devices.push(format!("/dev/mapper/{}", member.mapper));
+    }
+    opened.0.clear();
+    Ok(devices)
 }
 
 fn replace_array(

@@ -274,6 +274,8 @@ export const api = {
     request<unknown>("POST", `/storage/smart-pools/${encodeURIComponent(pool)}/unlock`, { secret }),
   resealPoolTpm: (pool: string, recoveryKey: string) =>
     request<{ resealed: boolean; name: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/reseal-tpm`, { recoveryKey }),
+  replaceKey: (pool: string, old: string, recoveryKey: string, passphrase: string) =>
+    request<{ prepId: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/replace-key`, { old, recoveryKey, ...(passphrase ? { passphrase } : {}) }),
   rotatePoolKey: (pool: string, recoveryKey: string, prepId: string, opts?: { rotateWrappingKey?: boolean; retirePassphrase?: boolean; retireTpm?: boolean }) =>
     request<{ rotated: boolean; keyGeneration: number }>("POST", `/storage/pools/${encodeURIComponent(pool)}/rotate-key`, { recoveryKey, prepId, ...opts }),
   recoverZfsPool: (pool: string, recoveryKey: string) =>
