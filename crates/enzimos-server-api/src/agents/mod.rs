@@ -65,6 +65,20 @@ CREATE TABLE agent_codes (
 );
 ";
 
+/// Changes under way, so that they still belong to their agent after a
+/// restart.
+pub(crate) const CHANGES_SCHEMA: &str = "
+CREATE TABLE agent_changes (
+ operation TEXT PRIMARY KEY,
+ connection TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ agent TEXT NOT NULL,
+ action TEXT NOT NULL,
+ detail TEXT NOT NULL,
+ client TEXT NOT NULL
+);
+";
+
 /// Left out of settings backups: a restored server starts with agents off.
 const ENABLED: &str = "agents-enabled";
 /// Whether this server has sandboxes to give.
@@ -75,6 +89,8 @@ const OFFERED: &[AgentLevel] = &[AgentLevel::Look];
 const DAY: i64 = 24 * 60 * 60;
 const LIFETIMES: [u16; 4] = [7, 30, 90, 365];
 const CONNECTIONS_PER_ACCOUNT: i64 = 32;
+
+pub(crate) use work::resume;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()

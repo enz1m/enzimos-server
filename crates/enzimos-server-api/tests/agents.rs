@@ -577,4 +577,28 @@ async fn agents_only_carry_out_known_plans_while_connected() {
         .map(|entry| entry["outcome"].as_str().unwrap())
         .collect();
     assert_eq!(outcomes, ["cancelled", "submitted", "refused", "submitted"]);
+
+    // One that was still waiting when the service stopped.
+    let left = async || {
+        let count = "SELECT count(*) FROM agent_changes";
+        state
+            .store
+            .run(move |conn| Ok(conn.query_row(count, [], |r| r.get::<_, i64>(0))?))
+            .await
+            .unwrap()
+    };
+    assert_eq!(left().await, 0);
+    let row = "INSERT INTO agent_changes VALUES
+        ('00000000000000000000000000000000', 'gone', 'anna', 'Codex', 'app-control', 'stop Immich', 'a')";
+    state
+        .store
+        .run(move |conn| Ok(conn.execute(row, [])?))
+        .await
+        .unwrap();
+    let before = system.calls().len();
+    enzimos_server_api::resume_agent_changes(state.clone()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let after = system.calls().split_off(before);
+    assert!(after.iter().any(|c| matches!(c, Call::Cancel { .. })));
+    assert_eq!(left().await, 0);
 }

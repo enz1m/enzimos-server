@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 
 const SCHEMA: &str = "
 CREATE TABLE accounts (
@@ -224,7 +224,7 @@ impl Store {
         let upgrade_3 = format!(
             "{SCHEMA_3} INSERT INTO settings (key, value) VALUES ('{CLEAR_SHARE_LOGINS}', '1');"
         );
-        let steps: [(i64, &str); 14] = [
+        let steps: [(i64, &str); 15] = [
             (1, SCHEMA),
             (2, SCHEMA_2),
             (3, &upgrade_3),
@@ -255,6 +255,7 @@ impl Store {
                  AND NOT EXISTS (SELECT 1 FROM accounts WHERE name = actor);",
             ),
             (14, "ALTER TABLE audit ADD COLUMN detail TEXT;"),
+            (15, crate::agents::CHANGES_SCHEMA),
         ];
         for (to, sql) in steps {
             if version < to {
@@ -931,10 +932,11 @@ pub fn audit_agent(
 }
 
 /// A change an agent asked for.
+#[derive(Clone)]
 pub(crate) struct AgentChange {
     pub actor: String,
     pub agent: String,
-    pub action: &'static str,
+    pub action: String,
     /// What to which: a word and a name, such as `stop Immich`.
     pub detail: String,
     pub client: String,

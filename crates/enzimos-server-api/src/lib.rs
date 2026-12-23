@@ -405,6 +405,11 @@ impl Drop for SetupReservation {
     }
 }
 
+/// Goes on with the changes agents had under way when this service stopped.
+pub async fn resume_agent_changes(state: AppState) {
+    agents::resume(state).await;
+}
+
 /// Once the server has an administrator, finishes a restore that was cut
 /// off and has the root service end setup for good; retried until done.
 pub fn spawn_setup_guard(state: AppState) {

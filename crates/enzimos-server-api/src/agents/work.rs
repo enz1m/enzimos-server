@@ -474,29 +474,30 @@ pub(super) async fn start(
                     return;
                 }
             };
-            let entry = |outcome| AgentChange {
-                actor: who.account.clone(),
-                agent: who.agent.clone(),
-                action: operation,
-                detail: change.detail.clone(),
-                client: asker.client.clone(),
-                outcome,
+            let entry = AgentChange {
+                actor: who.account,
+                agent: who.agent,
+                action: operation.into(),
+                detail: change.detail,
+                client: asker.client,
+                outcome: "submitted",
             };
-            let submitted = submit(&state, &asker, &who.account, operation, &change.params).await;
+            let submitted = submit(&state, &asker.connection, &entry, &change.params).await;
             let (step, note) = match submitted {
                 Ok(id) => {
-                    record(&state, entry("submitted")).await;
-                    follow(&state, &asker, &job, id).await
+                    record(&state, entry.clone()).await;
+                    finish(&state, &asker.connection, &job, id, entry).await
                 }
-                Err(e) => (Step::Refused, Some(told(e))),
+                Err(e) => {
+                    let outcome = Step::Refused.name();
+                    record(&state, AgentChange { outcome, ..entry }).await;
+                    (Step::Refused, Some(told(e)))
+                }
             };
             let note = match step {
                 Step::Done => change.note.map(str::to_owned),
                 _ => note,
             };
-            if step != Step::Done {
-                record(&state, entry(step.name())).await;
-            }
             state.agent_jobs.set(&job, step, note, state.now());
         });
         let _ = tokio::time::timeout(PATIENCE, work).await;
@@ -568,21 +569,21 @@ async fn cancel(state: &AppState, id: &str) -> bool {
 /// Returns the operation's id, which the agent never sees.
 async fn submit(
     state: &AppState,
-    asker: &Asker,
-    account: &str,
-    operation: &'static str,
+    connection: &str,
+    entry: &AgentChange,
     params: &Value,
 ) -> Result<String> {
     let id = operations::new_id();
+    let operation = entry.action.as_str();
     let plan = Call::Plan {
         id: id.clone(),
         operation: operation.into(),
         params: params.clone(),
-        actor: account.into(),
+        actor: entry.actor.clone(),
     };
     let planned = operations::operation(state.system.call(plan).await?)?;
     // Access can have ended while the server was planning.
-    let decision = match holder(state, &asker.connection).await {
+    let decision = match holder(state, connection).await {
         Ok(who) => decide(who.level, operation, params, &planned.plan),
         Err(e) => {
             cancel(state, &id).await;
@@ -595,6 +596,10 @@ async fn submit(
             "An agent can't do this on its own. Ask the person to do it in the dashboard.",
         ));
     }
+    if let Err(e) = remember(state, &id, connection, entry).await {
+        cancel(state, &id).await;
+        return Err(e);
+    }
     let submitted = state
         .system
         .call(Call::Submit {
@@ -605,15 +610,103 @@ async fn submit(
     if let Err(e) = submitted {
         // Without an answer it may have been queued all the same.
         if cancel(state, &id).await || e.code != "internal" {
+            forget(state, id).await;
             return Err(e);
         }
     }
     Ok(id)
 }
 
+async fn remember(state: &AppState, id: &str, connection: &str, entry: &AgentChange) -> Result<()> {
+    let (id, connection, entry) = (id.to_owned(), connection.to_owned(), entry.clone());
+    let keep = move |conn: &mut rusqlite::Connection| {
+        conn.execute(
+            "INSERT INTO agent_changes (operation, connection, actor, agent, action, detail, client)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                id,
+                connection,
+                entry.actor,
+                entry.agent,
+                entry.action,
+                entry.detail,
+                entry.client
+            ],
+        )?;
+        Ok(())
+    };
+    state.store.run(keep).await
+}
+
+async fn forget(state: &AppState, id: String) {
+    let gone = state
+        .store
+        .run(move |conn| Ok(conn.execute("DELETE FROM agent_changes WHERE operation = ?1", [id])?))
+        .await;
+    if let Err(e) = gone {
+        tracing::warn!(error = %e.message, "a finished change of an agent is still kept");
+    }
+}
+
+/// Goes on with the changes that were under way when this service stopped.
+pub(crate) async fn resume(state: AppState) {
+    let kept = state
+        .store
+        .run(|conn| {
+            let mut all = conn.prepare("SELECT * FROM agent_changes")?;
+            let rows = all.query_map([], |r| {
+                let entry = AgentChange {
+                    actor: r.get("actor")?,
+                    agent: r.get("agent")?,
+                    action: r.get("action")?,
+                    detail: r.get("detail")?,
+                    client: r.get("client")?,
+                    outcome: "submitted",
+                };
+                let id: String = r.get("operation")?;
+                Ok((id, r.get::<_, String>("connection")?, entry))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await;
+    match kept {
+        Ok(kept) => {
+            for (id, connection, entry) in kept {
+                let state = state.clone();
+                // Its job was forgotten with the restart.
+                tokio::spawn(async move { finish(&state, &connection, "", id, entry).await });
+            }
+        }
+        Err(e) => tracing::error!(error = %e.message, "the changes of agents are out of sight"),
+    }
+}
+
+/// Waits for the end of a submitted change and puts it in the activity list
+/// if it didn't work.
+async fn finish(
+    state: &AppState,
+    connection: &str,
+    job: &str,
+    id: String,
+    entry: AgentChange,
+) -> (Step, Option<String>) {
+    let (step, note) = follow(state, connection, job, id.clone()).await;
+    if step != Step::Done {
+        let outcome = step.name();
+        record(state, AgentChange { outcome, ..entry }).await;
+    }
+    forget(state, id).await;
+    (step, note)
+}
+
 /// Waits for the end of a submitted change. One that hasn't begun when the
 /// agent's access ends never does.
-async fn follow(state: &AppState, asker: &Asker, job: &str, id: String) -> (Step, Option<String>) {
+async fn follow(
+    state: &AppState,
+    connection: &str,
+    job: &str,
+    id: String,
+) -> (Step, Option<String>) {
     let mut silent = 0;
     let (step, note) = loop {
         match operations::status(state, id.clone()).await {
@@ -633,7 +726,7 @@ async fn follow(state: &AppState, asker: &Asker, job: &str, id: String) -> (Step
                     }
                     OperationState::Running => Step::Running,
                     OperationState::Planned | OperationState::Queued => {
-                        let gone = holder(state, &asker.connection).await;
+                        let gone = holder(state, connection).await;
                         if gone.is_err_and(|e| e.code == "not-found") && cancel(state, &id).await {
                             return (Step::Cancelled, None);
                         }
