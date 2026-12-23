@@ -224,6 +224,9 @@ pub struct TlsInfo {
     /// `.local`. Empty from servers that predate it.
     #[serde(default)]
     pub apps_ca_pem: String,
+    /// The server's [`LINK_VERSION`].
+    #[serde(default = "first_link_version")]
+    pub link_version: u32,
 }
 }
 

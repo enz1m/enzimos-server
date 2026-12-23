@@ -18,6 +18,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
+use enzimos_server_protocol::{LINK_VERSION, LINK_VERSION_HEADER};
+
 use crate::Error;
 
 const CONNECT: Duration = Duration::from_secs(10);
@@ -275,7 +277,8 @@ impl Client {
         let mut request = hyper::Request::builder()
             .method(method)
             .uri(path)
-            .header("host", self.authority());
+            .header("host", self.authority())
+            .header(LINK_VERSION_HEADER, LINK_VERSION);
         if body.is_some() {
             request = request.header("content-type", "application/json");
         }

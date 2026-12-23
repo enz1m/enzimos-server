@@ -778,7 +778,7 @@ mod tests {
     #[ignore = "requires local Pebble, its root, lego and isolated DNS"]
     async fn pebble_and_pinned_pairing() {
         use crate::tls::{Identity, Pki};
-        use enzimos_server_link as link;
+        use enzimos_server_client as link;
         use rustls::pki_types::{CertificateDer, pem::PemObject};
         use tokio::net::TcpListener;
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();

@@ -6,7 +6,7 @@ mod common;
 use axum::Router;
 use axum::routing::{get, post};
 use common::Server;
-use enzimos_server_link::{Error, Paired};
+use enzimos_server_client::{Error, Paired};
 use enzimos_server_protocol::DeviceFeature;
 use serde_json::{Value, json};
 
@@ -38,7 +38,7 @@ fn inference(socket: &std::path::Path) -> tokio::task::JoinHandle<()> {
 }
 
 async fn pair(server: &Server, features: &[DeviceFeature]) -> Paired {
-    let pairing = enzimos_server_link::start(
+    let pairing = enzimos_server_client::start(
         "localhost",
         server.addr.port(),
         "anna",
@@ -49,7 +49,7 @@ async fn pair(server: &Server, features: &[DeviceFeature]) -> Paired {
     .await
     .unwrap();
     let (_, code) = server.pending_code().await;
-    enzimos_server_link::finish(pairing, &code, features)
+    enzimos_server_client::finish(pairing, &code, features)
         .await
         .unwrap()
 }

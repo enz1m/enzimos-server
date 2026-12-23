@@ -4,7 +4,7 @@
 mod common;
 
 use common::Server;
-use enzimos_server_link::{Client, Error, Paired};
+use enzimos_server_client::{Client, Error, Paired};
 use enzimos_server_protocol::{DeviceFeature, DeviceSharesResponse};
 use serde_json::json;
 
@@ -14,7 +14,7 @@ async fn pair_account(
     password: &str,
     features: &[DeviceFeature],
 ) -> Paired {
-    let pairing = enzimos_server_link::start(
+    let pairing = enzimos_server_client::start(
         "localhost",
         server.addr.port(),
         account,
@@ -25,7 +25,7 @@ async fn pair_account(
     .await
     .unwrap();
     let (_, code) = server.pending_code().await;
-    enzimos_server_link::finish(pairing, &code, features)
+    enzimos_server_client::finish(pairing, &code, features)
         .await
         .unwrap()
 }

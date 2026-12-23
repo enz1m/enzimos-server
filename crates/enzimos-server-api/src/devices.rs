@@ -3,7 +3,7 @@
 //! A desktop signs in with a server account, the server shows a six-digit
 //! code to that account's open sessions, to administrators and on its
 //! console, and the person types the code on the desktop. The two sides run
-//! the handshake in [`enzimos_server_pairing`]; the server then signs the
+//! the handshake in [`enzimos_pairing`]; the server then signs the
 //! desktop's certificate request with the device authority. From then on the
 //! desktop authenticates with that certificate. Removing a device makes its
 //! certificate useless at once, because every request looks the device up.
@@ -13,18 +13,19 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::extract::{FromRequestParts, Path, State};
-use axum::http::StatusCode;
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use data_encoding::BASE64;
-use enzimos_server_pairing as pairing;
+use enzimos_pairing as pairing;
 use enzimos_server_protocol::{
     BackupRepository, Device, DeviceCredentials, DeviceFeature, DeviceInfo, DeviceList,
-    DeviceQuota, DeviceShare, DeviceSharesResponse, PairingAnswer, PairingExchange, PairingFinish,
-    PairingResult, PairingStart, PairingStarted, PendingPairing, Role, ShareAccessState,
-    ShareHealth, ShareLayoutKind, SharePoolKind, ShareProtection, ShareProtectionLevel,
+    DeviceQuota, DeviceShare, DeviceSharesResponse, LINK_VERSION, LINK_VERSION_HEADER,
+    PAIRING_CONTEXT, PairingAnswer, PairingExchange, PairingFinish, PairingResult, PairingStart,
+    PairingStarted, PendingPairing, Role, ShareAccessState, ShareHealth, ShareLayoutKind,
+    SharePoolKind, ShareProtection, ShareProtectionLevel,
 };
 use tokio_stream::Stream;
 
@@ -132,6 +133,25 @@ pub fn routes() -> Router<AppState> {
         .route("/device/events", get(device_events))
 }
 
+/// The oldest link version of a client this server works with.
+const OLDEST_CLIENT: u32 = 1;
+
+/// Refuses a computer or linked server that needs an update first.
+fn supported(headers: &HeaderMap) -> Result<()> {
+    let version = headers
+        .get(LINK_VERSION_HEADER)
+        .and_then(|v| v.to_str().ok()?.parse::<u32>().ok())
+        .unwrap_or(1);
+    if version < OLDEST_CLIENT {
+        return Err(Error::new(
+            StatusCode::UPGRADE_REQUIRED,
+            "client-too-old",
+            "this computer or server needs an update first",
+        ));
+    }
+    Ok(())
+}
+
 fn pending_view(id: &str, p: &Pairing) -> PendingPairing {
     PendingPairing {
         id: id.to_owned(),
@@ -195,8 +215,10 @@ fn clean_device_name(name: &str) -> Result<String> {
 async fn start(
     State(state): State<AppState>,
     Client(client): Client,
+    headers: HeaderMap,
     Json(req): Json<PairingStart>,
 ) -> Result<(StatusCode, Json<PairingStarted>)> {
+    supported(&headers)?;
     let name = req.name.trim().to_ascii_lowercase();
     let device_name = clean_device_name(&req.device_name)?;
     let keys = vec![format!("account:{name}"), format!("client:{client}")];
@@ -324,8 +346,9 @@ async fn exchange(
         return Err(no_pairing());
     }
     pairing.exchanged = true;
-    let answer = pairing::server_answer(&pairing.code, &id, &fingerprint, &message)
-        .map_err(|e| Error::bad_request("bad-request", e.to_string()))?;
+    let answer =
+        pairing::server_answer(PAIRING_CONTEXT, &pairing.code, &id, &fingerprint, &message)
+            .map_err(|e| Error::bad_request("bad-request", e.to_string()))?;
     pairing.keys = Some(answer.keys);
     show_on_console(&state, &pairings);
     Ok(Json(PairingAnswer {
@@ -1361,15 +1384,22 @@ pub async fn device_info(state: &AppState, row: &DeviceRow) -> Result<DeviceInfo
         backups,
         backups_ready,
         vpn: crate::vpn::running(state).await,
+        link_version: LINK_VERSION,
     })
 }
 
-async fn info(State(state): State<AppState>, auth: DeviceAuth) -> Result<Json<DeviceInfo>> {
+async fn info(
+    State(state): State<AppState>,
+    auth: DeviceAuth,
+    headers: HeaderMap,
+) -> Result<Json<DeviceInfo>> {
+    supported(&headers)?;
     Ok(Json(device_info(&state, &auth.device).await?))
 }
 
 #[derive(serde::Deserialize)]
 struct FeaturesRequest {
+    #[serde(deserialize_with = "enzimos_server_protocol::known_entries")]
     features: Vec<DeviceFeature>,
 }
 
@@ -1792,6 +1822,19 @@ async fn device_events(
 
     Sse::new(tokio_stream::wrappers::ReceiverStream::new(rx))
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn clients_without_a_version_are_the_first_and_older_ones_are_refused() {
+        let mut headers = HeaderMap::new();
+        assert!(supported(&headers).is_ok());
+        headers.insert(LINK_VERSION_HEADER, (OLDEST_CLIENT - 1).into());
+        assert!(supported(&headers).is_err());
+    }
 }
 
 #[cfg(test)]

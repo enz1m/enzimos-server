@@ -7,7 +7,8 @@ members = [
     "crates/enzimos-server-console",
     "crates/enzimos-server-system",
     "crates/enzimos-server-apps",
-    "crates/enzimos-server-pairing",
+    "crates/enzimos-pairing",
+    "crates/enzimos-server-client",
     "crates/enzimos-server-link",
     "crates/enzimos-server-agents",
     "crates/enzimos-server-installer",
@@ -28,7 +29,8 @@ publish = false
 enzimos-server-protocol = { path = "crates/enzimos-server-protocol" }
 enzimos-server-system = { path = "crates/enzimos-server-system" }
 enzimos-server-apps = { path = "crates/enzimos-server-apps" }
-enzimos-server-pairing = { path = "crates/enzimos-server-pairing" }
+enzimos-pairing = { path = "crates/enzimos-pairing" }
+enzimos-server-client = { path = "crates/enzimos-server-client" }
 enzimos-server-sandboxes = { path = "crates/enzimos-server-sandboxes" }
 enzimos-server-vms = { path = "crates/enzimos-server-vms" }
 serde = { version = "1", features = ["derive"] }

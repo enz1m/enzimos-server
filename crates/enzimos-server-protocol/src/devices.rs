@@ -5,6 +5,43 @@ use ts_rs::TS;
 
 use crate::Role;
 
+/// The version of what paired computers and linked servers use from a server:
+/// pairing and the `/device` and `/peer` routes. It rises only when an older
+/// client or server could not work with the other; added fields and values
+/// don't need it. Each side states its version and refuses one it no longer
+/// supports.
+pub const LINK_VERSION: u32 = 1;
+
+/// The request header with the client's [`LINK_VERSION`]. A client without it
+/// has version 1.
+pub const LINK_VERSION_HEADER: &str = "x-enzimos-link-version";
+
+/// Names the pairing handshake's purpose. Both sides must use the same.
+pub const PAIRING_CONTEXT: &str = "enzimos-server";
+
+pub(crate) fn first_link_version() -> u32 {
+    1
+}
+
+/// The entries this version knows, leaving out those a newer one added.
+pub fn known_entries<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let all = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(all
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value(entry).ok())
+        .collect())
+}
+
+/// A role a newer server added counts as the one with fewer rights.
+fn known_role<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Role, D::Error> {
+    let role = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(role).unwrap_or(Role::Member))
+}
+
 macro_rules! api_type {
     ($item:item) => {
         #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -111,6 +148,7 @@ pub struct PairingFinish {
     pub request: String,
     /// base64.
     pub tag: String,
+    #[serde(deserialize_with = "known_entries")]
     pub features: Vec<DeviceFeature>,
 }
 }
@@ -152,6 +190,7 @@ pub enum ShareProtectionLevel {
     /// No disk-failure redundancy.
     Unprotected,
     /// Protection level cannot be determined.
+    #[serde(other)]
     Unknown,
 }
 
@@ -176,6 +215,7 @@ pub enum ShareLayoutKind {
     ArraySnapraid,
     ArrayIndependent,
     Imported,
+    #[serde(other)]
     Unknown,
 }
 
@@ -257,6 +297,7 @@ pub struct ShareProtection {
 api_type! {
 /// `GET /api/v1/device/shares`: per-share protection and status for a paired device.
 pub struct DeviceSharesResponse {
+    #[serde(deserialize_with = "known_entries")]
     pub shares: Vec<ShareProtection>,
 }
 }
@@ -280,6 +321,7 @@ pub struct DeviceInfo {
     pub device: Device,
     /// The server's host name.
     pub server: String,
+    #[serde(deserialize_with = "known_role")]
     pub role: Role,
     pub credentials: DeviceCredentials,
     /// Models the server offers, when the device has the AI feature.
@@ -292,6 +334,9 @@ pub struct DeviceInfo {
     /// The server runs a VPN this device can join (`POST /device/vpn`).
     #[serde(default)]
     pub vpn: bool,
+    /// The server's [`LINK_VERSION`].
+    #[serde(default = "first_link_version")]
+    pub link_version: u32,
 }
 }
 
@@ -314,6 +359,7 @@ pub struct Device {
     pub id: String,
     pub name: String,
     pub account: String,
+    #[serde(deserialize_with = "known_entries")]
     pub features: Vec<DeviceFeature>,
     /// Unix seconds.
     #[ts(type = "number")]
@@ -391,4 +437,35 @@ pub struct AiStatus {
     pub available: bool,
     pub models: Vec<String>,
 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn additions_of_a_newer_server_are_left_out() {
+        let device: Device = serde_json::from_value(json!({
+            "id": "d1", "name": "laptop", "account": "anna", "pairedAt": 1, "lastSeen": 1,
+            "features": ["files", "calendars", "ai"], "backupBytes": 0, "cleanupUntil": 0,
+            "quotaBytes": 0, "aiRequestsToday": 0, "colour": "green",
+        }))
+        .unwrap();
+        assert_eq!(device.features, [DeviceFeature::Files, DeviceFeature::Ai]);
+        let share = |name: &str, layout: &str, health: &str| {
+            json!({
+                "share": name, "displayName": name, "poolKind": "smart", "level": "protected",
+                "layout": layout, "failuresTolerated": 1, "health": health, "access": "editable",
+                "previousVersions": false, "backupConfigured": false, "encrypted": true,
+            })
+        };
+        let reply: DeviceSharesResponse = serde_json::from_value(json!({"shares": [
+            share("photos", "smartTriple", "healthy"),
+            share("films", "smartSafe", "resting"),
+        ]}))
+        .unwrap();
+        assert_eq!(reply.shares.len(), 1);
+        assert_eq!(reply.shares[0].layout, ShareLayoutKind::Unknown);
+    }
 }

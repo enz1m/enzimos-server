@@ -66,6 +66,8 @@
 
   function explain(e: unknown): string {
     if (e instanceof ApiFailure && ["unreachable", "link-failed"].includes(e.code)) return t("servers-link-unreachable");
+    if (e instanceof ApiFailure && e.code === "update-this") return t("servers-link-update-this");
+    if (e instanceof ApiFailure && e.code === "update-other") return t("servers-link-update-other");
     return describe(e);
   }
 

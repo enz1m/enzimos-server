@@ -18,7 +18,7 @@ use zbus::object_server::SignalEmitter;
 
 use crate::integrations::Integrations;
 use crate::store::{Store, server_id};
-use crate::{Error, PORT, Paired, Pairing};
+use crate::{CLIENT_TOO_OLD, Error, PORT, Paired, Pairing};
 
 pub const NAME: &str = "dev.enzim.ServerLink1";
 pub const PATH: &str = "/dev/enzim/ServerLink1";
@@ -40,6 +40,10 @@ pub enum LinkError {
     CodeMismatch(String),
     /// The server did not answer.
     Unreachable(String),
+    /// This computer needs an update to work with the server.
+    UpdateComputer(String),
+    /// The server needs an update to work with this computer.
+    UpdateServer(String),
     /// The server refused; the message is its error code.
     Refused(String),
     NotFound(String),
@@ -62,7 +66,11 @@ impl From<Error> for LinkError {
             Error::Refused { code, .. } if code == "pairing-not-found" => {
                 LinkError::CodeMismatch(code)
             }
+            Error::Refused { code, .. } if code == CLIENT_TOO_OLD => {
+                LinkError::UpdateComputer(code)
+            }
             Error::Refused { code, .. } => LinkError::Refused(code),
+            Error::ServerTooOld => LinkError::UpdateServer(e.to_string()),
             Error::Protocol(m) => LinkError::Failed(m),
         }
     }
@@ -74,6 +82,9 @@ struct Server {
     online: bool,
     /// The server removed this computer.
     removed: bool,
+    /// What needs an update before the two work together again: `computer`
+    /// or `server`.
+    update: Option<&'static str>,
     /// Cached per-share protection metadata from `/api/v1/device/shares`.
     /// Retained while offline so Files can degrade gracefully.
     share_protections: Vec<ShareProtection>,
@@ -181,6 +192,7 @@ fn server_json(id: &str, s: &Server) -> Value {
         "features": info.device.features,
         "online": s.online,
         "removed": s.removed,
+        "update": s.update,
         "shares": info.credentials.shares,
         "shareProtections": s.share_protections,
         "aiModels": info.ai_models,
@@ -235,6 +247,7 @@ impl<S: Store + 'static> Link<S> {
                 paired,
                 online: false,
                 removed: false,
+                update: None,
                 share_protections: Vec::new(),
                 events: Some(events),
             },
@@ -284,6 +297,16 @@ impl<S: Store + 'static> Link<S> {
         Ok(())
     }
 
+    async fn set_update(&self, id: &str, update: Option<&'static str>) {
+        let mut servers = self.inner.servers.lock().await;
+        let Some(server) = servers.get_mut(id).filter(|s| s.update != update) else {
+            return;
+        };
+        server.update = update;
+        drop(servers);
+        self.changed().await;
+    }
+
     async fn set_online(&self, id: &str, online: bool, removed: bool) {
         let mut changed = false;
         if let Some(server) = self.inner.servers.lock().await.get_mut(id) {
@@ -314,6 +337,10 @@ impl<S: Store + 'static> Link<S> {
                         self.inner.integrations.withdraw(&id).await;
                         return;
                     }
+                    Err(Error::Refused { code, .. }) if code == CLIENT_TOO_OLD => {
+                        self.set_update(&id, Some("computer")).await;
+                    }
+                    Err(Error::ServerTooOld) => self.set_update(&id, Some("server")).await,
                     Ok(()) => pause = Duration::from_secs(2),
                     Err(_) => {}
                 }
@@ -336,8 +363,9 @@ impl<S: Store + 'static> Link<S> {
                 code: "events".into(),
             });
         }
-        self.set_online(id, true, false).await;
         self.refresh(id).await?;
+        self.set_update(id, None).await;
+        self.set_online(id, true, false).await;
         let mut body = response.into_body();
         let mut buffer = String::new();
         let mut refresh = tokio::time::interval(Duration::from_secs(60));

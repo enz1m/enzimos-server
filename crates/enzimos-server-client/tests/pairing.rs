@@ -1,27 +1,17 @@
-//! Pairing between a real HTTPS server and the `enzimos-server-link` command
-//! in its own process.
+//! Pairing with a real HTTPS server.
 
 mod common;
 
-use common::{Server, pair_command, read_paired};
-use enzimos_server_link::Error;
+use common::{Server, pair};
+use enzimos_server_client::Error;
 use enzimos_server_protocol::DeviceFeature;
 use serde_json::{Value, json};
 
 #[tokio::test]
-async fn pairs_in_another_process_and_uses_the_device_certificate() {
+async fn pairs_and_uses_the_device_certificate() {
     let server = Server::start().await;
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("tower.json");
-    let (ok, err) = pair_command(&server, &file, None, &["files", "notifications"]).await;
-    assert!(ok, "{err}");
-
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(
-        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    let mut paired = read_paired(&file);
+    let features = [DeviceFeature::Files, DeviceFeature::Notifications];
+    let mut paired = pair(&server, None, &features).await.unwrap();
     assert_eq!(paired.info.credentials.share_user, "anna");
     let password = paired
         .info
@@ -77,24 +67,20 @@ async fn pairs_in_another_process_and_uses_the_device_certificate() {
 #[tokio::test]
 async fn a_wrong_code_fails_on_both_sides() {
     let server = Server::start().await;
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("tower.json");
     let shown = {
-        // Start in the command and type a different code.
-        let (ok, err) = pair_command(&server, &file, Some("000000"), &["files"]).await;
+        let result = pair(&server, Some("000000"), &[DeviceFeature::Files]).await;
         // A server code of 000000 is possible but unlikely enough to retry.
-        if ok {
+        if result.is_ok() {
             return;
         }
-        assert!(err.contains("code-mismatch"), "{err}");
-        assert!(!file.exists());
+        assert!(matches!(result, Err(Error::CodeMismatch)));
         server.devices().await
     };
     assert!(shown.devices.is_empty());
     assert!(shown.pending.is_empty(), "the code was used up");
 
     // A desktop that ignores the server's proof is refused by the server.
-    let pairing = enzimos_server_link::start(
+    let pairing = enzimos_server_client::start(
         "localhost",
         server.addr.port(),
         "anna",
@@ -110,7 +96,8 @@ async fn a_wrong_code_fails_on_both_sides() {
     } else {
         "123456"
     };
-    let start = enzimos_server_pairing::DeviceStart::new(
+    let start = enzimos_pairing::DeviceStart::new(
+        enzimos_server_protocol::PAIRING_CONTEXT,
         wrong,
         &pairing.pairing_id,
         pairing.ca_fingerprint(),
@@ -148,7 +135,7 @@ async fn a_wrong_code_fails_on_both_sides() {
 #[tokio::test]
 async fn one_guess_per_code() {
     let server = Server::start().await;
-    let pairing = enzimos_server_link::start(
+    let pairing = enzimos_server_client::start(
         "localhost",
         server.addr.port(),
         "anna",
@@ -161,7 +148,8 @@ async fn one_guess_per_code() {
     let client = server.client();
     let path = format!("/api/v1/pairing/{}/exchange", pairing.pairing_id);
     for expected in [200u16, 404] {
-        let start = enzimos_server_pairing::DeviceStart::new(
+        let start = enzimos_pairing::DeviceStart::new(
+            enzimos_server_protocol::PAIRING_CONTEXT,
             "111111",
             &pairing.pairing_id,
             pairing.ca_fingerprint(),
@@ -187,7 +175,7 @@ async fn one_guess_per_code() {
 #[tokio::test]
 async fn wrong_password_starts_nothing() {
     let server = Server::start().await;
-    let result = enzimos_server_link::start(
+    let result = enzimos_server_client::start(
         "localhost",
         server.addr.port(),
         "anna",
@@ -207,13 +195,8 @@ async fn wrong_password_starts_nothing() {
 #[tokio::test]
 async fn removing_a_device_revokes_it_and_rotates_the_share_password() {
     let server = Server::start().await;
-    let dir = tempfile::tempdir().unwrap();
-    let laptop = dir.path().join("laptop.json");
-    let desktop = dir.path().join("desktop.json");
-    assert!(pair_command(&server, &laptop, None, &["files"]).await.0);
-    assert!(pair_command(&server, &desktop, None, &["files"]).await.0);
-    let laptop = read_paired(&laptop);
-    let mut desktop = read_paired(&desktop);
+    let laptop = pair(&server, None, &[DeviceFeature::Files]).await.unwrap();
+    let mut desktop = pair(&server, None, &[DeviceFeature::Files]).await.unwrap();
     let before = desktop.info.credentials.share_password.clone().unwrap();
     assert_eq!(
         laptop.info.credentials.share_password.as_deref(),

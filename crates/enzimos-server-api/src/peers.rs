@@ -22,7 +22,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use enzimos_server_link as link;
+use enzimos_server_client as link;
 use enzimos_server_protocol::{
     AppsOverview, DeviceFeature, NearbyServer, Peer, PeerCondition, PeerJoinFinish, PeerJoinStart,
     PeerJoinStarted, PeerLinkBack, PeerList, PeerPool, PeerState, PeerSummary, StorageOverview,
@@ -110,6 +110,7 @@ fn link_error(e: link::Error) -> Error {
                 ),
                 "too-many-requests" => ("too-many-requests", "too many attempts; try again later"),
                 "code-mismatch" => ("code-mismatch", "the codes did not match"),
+                link::CLIENT_TOO_OLD => ("update-this", "this server needs an update first"),
                 _ => ("refused", "the other server refused"),
             };
             let status = StatusCode::from_u16(status)
@@ -122,6 +123,11 @@ fn link_error(e: link::Error) -> Error {
             StatusCode::FORBIDDEN,
             "code-mismatch",
             "the codes did not match",
+        ),
+        link::Error::ServerTooOld => Error::new(
+            StatusCode::CONFLICT,
+            "update-other",
+            "the other server needs an update first",
         ),
         link::Error::Unreachable(_) => Error::new(
             StatusCode::BAD_GATEWAY,

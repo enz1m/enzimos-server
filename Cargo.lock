@@ -736,6 +736,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
+name = "enzimos-pairing"
+version = "0.1.0"
+dependencies = [
+ "hmac 0.12.1",
+ "pake-cpace",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "enzimos-server-agents"
 version = "0.1.0"
 dependencies = [
@@ -754,8 +763,8 @@ dependencies = [
  "bytes",
  "chacha20poly1305",
  "data-encoding",
- "enzimos-server-link",
- "enzimos-server-pairing",
+ "enzimos-pairing",
+ "enzimos-server-client",
  "enzimos-server-protocol",
  "enzimos-server-system",
  "enzimos-server-vms",
@@ -836,6 +845,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "enzimos-server-client"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "data-encoding",
+ "enzimos-pairing",
+ "enzimos-server-api",
+ "enzimos-server-protocol",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "mdns-sd",
+ "rcgen",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
+ "x509-parser",
+]
+
+[[package]]
 name = "enzimos-server-console"
 version = "0.1.0"
 dependencies = [
@@ -867,7 +903,7 @@ dependencies = [
  "bytes",
  "data-encoding",
  "enzimos-server-api",
- "enzimos-server-pairing",
+ "enzimos-server-client",
  "enzimos-server-protocol",
  "futures-util",
  "http-body-util",
@@ -875,7 +911,6 @@ dependencies = [
  "hyper-util",
  "mdns-sd",
  "oo7",
- "rcgen",
  "rustix",
  "rustls",
  "serde",
@@ -885,18 +920,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
- "webpki-roots",
- "x509-parser",
  "zbus",
-]
-
-[[package]]
-name = "enzimos-server-pairing"
-version = "0.1.0"
-dependencies = [
- "hmac 0.12.1",
- "pake-cpace",
- "sha2 0.10.9",
 ]
 
 [[package]]

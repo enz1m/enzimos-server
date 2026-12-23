@@ -19,4 +19,8 @@ caPem: string,
  * The authority of apps' own names (`SERVER-APP.local`), limited to
  * `.local`. Empty from servers that predate it.
  */
-appsCaPem: string, };
+appsCaPem: string, 
+/**
+ * The server's [`LINK_VERSION`].
+ */
+linkVersion: number, };

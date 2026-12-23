@@ -1,6 +1,6 @@
 [package]
-name = "enzimos-server-pairing"
-description = "Pairing handshake shared by enzimOS Server and its desktops"
+name = "enzimos-pairing"
+description = "Pairing two devices with a six-digit code"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

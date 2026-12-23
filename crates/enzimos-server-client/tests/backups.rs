@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Output;
 
 use common::Server;
-use enzimos_server_link::Paired;
+use enzimos_server_client::Paired;
 use enzimos_server_protocol::DeviceFeature;
 use serde_json::Value;
 
@@ -26,7 +26,7 @@ fn restic_available() -> bool {
 }
 
 async fn pair(server: &Server, name: &str) -> Paired {
-    let pairing = enzimos_server_link::start(
+    let pairing = enzimos_server_client::start(
         "localhost",
         server.addr.port(),
         "anna",
@@ -37,7 +37,7 @@ async fn pair(server: &Server, name: &str) -> Paired {
     .await
     .unwrap();
     let (_, code) = server.pending_code().await;
-    enzimos_server_link::finish(pairing, &code, &[DeviceFeature::Backups])
+    enzimos_server_client::finish(pairing, &code, &[DeviceFeature::Backups])
         .await
         .unwrap()
 }

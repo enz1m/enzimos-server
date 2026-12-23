@@ -1,6 +1,7 @@
 //! The `dev.enzim.ServerLink1` service in its own process on a private
 //! session bus, pairing with a real server, with a stand-in for Files.
 
+#[path = "../../enzimos-server-client/tests/common/mod.rs"]
 mod common;
 
 use std::path::Path;
@@ -155,7 +156,10 @@ async fn pairs_over_dbus_and_sets_up_files_and_ai() {
         std::fs::create_dir_all(dir.path().join(sub)).unwrap();
     }
     let store = dir.path().join("pairings.json");
-    let mut service = tokio::process::Command::new(env!("CARGO_BIN_EXE_enzimos-server-link"))
+    // Another version of the desktop, to check it against this server.
+    let binary = std::env::var_os("ENZIMOS_SERVER_LINK_BINARY")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_enzimos-server-link").into());
+    let mut service = tokio::process::Command::new(binary)
         .arg("service")
         .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
         .env("ENZIMOS_SERVER_LINK_STORE", &store)

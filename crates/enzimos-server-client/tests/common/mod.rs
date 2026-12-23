@@ -1,17 +1,15 @@
-//! A real HTTPS server for Server Link's tests, with an administrator signed in.
+//! A real HTTPS server for the client's and Server Link's tests, with an administrator signed in.
 #![allow(dead_code)]
 
 use std::net::SocketAddr;
-use std::process::Stdio;
 use std::sync::Arc;
 
 use enzimos_server_api::system::FixedSystem;
 use enzimos_server_api::tls::{Identity, Pki};
 use enzimos_server_api::{AppState, router};
-use enzimos_server_link::{Client, Paired};
-use enzimos_server_protocol::DeviceList;
+use enzimos_server_client::{Client, Paired};
+use enzimos_server_protocol::{DeviceFeature, DeviceList};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 pub struct Server {
     pub addr: SocketAddr,
@@ -222,45 +220,22 @@ impl Server {
     }
 }
 
-/// Runs `enzimos-server-link pair` in its own process, typing the password
-/// and then `code` (or the code the server shows).
-pub async fn pair_command(
+/// Pairs a computer called `anna-laptop` with `code`, or with the code the
+/// server shows.
+pub async fn pair(
     server: &Server,
-    file: &std::path::Path,
     code: Option<&str>,
-    features: &[&str],
-) -> (bool, String) {
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_enzimos-server-link"))
-        .arg("pair")
-        .arg(format!("localhost:{}", server.addr.port()))
-        .arg("anna")
-        .arg("anna-laptop")
-        .arg(file)
-        .args(features)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(b"correct horse battery\n").await.unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
-    let line = stdout.next_line().await.unwrap().unwrap_or_default();
-    assert!(line.starts_with("code shown"), "{line}");
-    let shown = server.pending_code().await.1;
-    let typed = code.map_or(shown, str::to_owned);
-    stdin
-        .write_all(format!("{typed}\n").as_bytes())
-        .await
-        .unwrap();
-    drop(stdin);
-    let output = child.wait_with_output().await.unwrap();
-    (
-        output.status.success(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
+    features: &[DeviceFeature],
+) -> Result<Paired, enzimos_server_client::Error> {
+    let pairing = enzimos_server_client::start(
+        "localhost",
+        server.addr.port(),
+        "anna",
+        "correct horse battery",
+        None,
+        "anna-laptop",
     )
-}
-
-pub fn read_paired(file: &std::path::Path) -> Paired {
-    serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+    .await?;
+    let shown = server.pending_code().await.1;
+    enzimos_server_client::finish(pairing, code.unwrap_or(&shown), features).await
 }

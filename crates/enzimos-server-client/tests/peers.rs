@@ -9,7 +9,7 @@ use serde_json::json;
 const PASSWORD: &str = "correct horse battery";
 
 fn fingerprint(server: &Server) -> String {
-    enzimos_server_link::client::fingerprint(&server.pki.ca_pem().unwrap()).unwrap()
+    enzimos_server_client::client::fingerprint(&server.pki.ca_pem().unwrap()).unwrap()
 }
 
 fn address(server: &Server) -> String {
@@ -137,20 +137,20 @@ async fn a_desktop_cannot_pair_as_a_server() {
     let tower = Server::start_named("tower").await;
     let port = tower.addr.port();
     // A desktop's pairing asks for the peer feature: refused at the end.
-    let pairing = enzimos_server_link::start("localhost", port, "anna", PASSWORD, None, "laptop")
+    let pairing = enzimos_server_client::start("localhost", port, "anna", PASSWORD, None, "laptop")
         .await
         .unwrap();
     let (_, code) = tower.pending_code().await;
-    let refused = enzimos_server_link::finish(pairing, &code, &[DeviceFeature::Peer]).await;
+    let refused = enzimos_server_client::finish(pairing, &code, &[DeviceFeature::Peer]).await;
     assert!(
         matches!(
             refused,
-            Err(enzimos_server_link::Error::Refused { status: 403, .. })
+            Err(enzimos_server_client::Error::Refused { status: 403, .. })
         ),
         "{refused:?}"
     );
     // A server link that asks for desktop features is refused too.
-    let pairing = enzimos_server_link::start_with(
+    let pairing = enzimos_server_client::start_with(
         "localhost",
         port,
         "anna",
@@ -162,20 +162,20 @@ async fn a_desktop_cannot_pair_as_a_server() {
     .await
     .unwrap();
     let (_, code) = tower.pending_code().await;
-    let refused = enzimos_server_link::finish(pairing, &code, &[DeviceFeature::Backups]).await;
+    let refused = enzimos_server_client::finish(pairing, &code, &[DeviceFeature::Backups]).await;
     assert!(
         matches!(
             refused,
-            Err(enzimos_server_link::Error::Refused { status: 403, .. })
+            Err(enzimos_server_client::Error::Refused { status: 403, .. })
         ),
         "{refused:?}"
     );
     // A paired desktop cannot read a server's summary or ask it to link back.
-    let pairing = enzimos_server_link::start("localhost", port, "anna", PASSWORD, None, "laptop")
+    let pairing = enzimos_server_client::start("localhost", port, "anna", PASSWORD, None, "laptop")
         .await
         .unwrap();
     let (_, code) = tower.pending_code().await;
-    let desktop = enzimos_server_link::finish(pairing, &code, &[DeviceFeature::Backups])
+    let desktop = enzimos_server_client::finish(pairing, &code, &[DeviceFeature::Backups])
         .await
         .unwrap();
     let client = desktop.client().unwrap();
@@ -185,7 +185,7 @@ async fn a_desktop_cannot_pair_as_a_server() {
     assert!(
         matches!(
             summary,
-            Err(enzimos_server_link::Error::Refused { status: 403, .. })
+            Err(enzimos_server_client::Error::Refused { status: 403, .. })
         ),
         "{summary:?}"
     );
@@ -198,7 +198,7 @@ async fn a_desktop_cannot_pair_as_a_server() {
         .await;
     assert!(matches!(
         offers,
-        Err(enzimos_server_link::Error::Refused { status: 403, .. })
+        Err(enzimos_server_client::Error::Refused { status: 403, .. })
     ));
     let back = client
         .json::<serde_json::Value>(
@@ -210,7 +210,7 @@ async fn a_desktop_cannot_pair_as_a_server() {
     assert!(
         matches!(
             back,
-            Err(enzimos_server_link::Error::Refused { status: 403, .. })
+            Err(enzimos_server_client::Error::Refused { status: 403, .. })
         ),
         "{back:?}"
     );

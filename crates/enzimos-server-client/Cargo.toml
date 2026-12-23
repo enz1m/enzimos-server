@@ -1,0 +1,37 @@
+[package]
+name = "enzimos-server-client"
+description = "Pairing with an enzimOS Server and HTTPS pinned to it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+enzimos-pairing.workspace = true
+enzimos-server-protocol.workspace = true
+bytes = "1"
+data-encoding = "2"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+mdns-sd = { version = "0.20", default-features = false }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tokio = { workspace = true, features = ["process"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+webpki-roots = "1"
+x509-parser = "0.18"
+
+[dev-dependencies]
+axum = "0.8"
+enzimos-server-api = { path = "../enzimos-server-api" }
+tempfile = "3"
+time = "0.3"
+tokio = { workspace = true, features = ["process", "io-util"] }
+
+[lints]
+workspace = true

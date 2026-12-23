@@ -9,7 +9,7 @@ use crate::{
     system::Call,
 };
 use axum::{Json, Router, extract::State, http::header, response::IntoResponse, routing::post};
-use enzimos_server_link::{Paired, client::fingerprint};
+use enzimos_server_client::{Paired, client::fingerprint};
 use enzimos_server_protocol::Role;
 use serde_json::{Value, json};
 // One 256 KiB binary frame becomes 349,528 bytes in base64. Reserve 4 KiB

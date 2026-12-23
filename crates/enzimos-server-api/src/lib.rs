@@ -49,7 +49,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use enzimos_server_protocol::{API_PREFIX, Health, TlsInfo};
+use enzimos_server_protocol::{API_PREFIX, Health, LINK_VERSION, TlsInfo};
 use tower::{Layer, ServiceExt};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -650,6 +650,7 @@ async fn tls_info(State(state): State<AppState>) -> Result<Json<TlsInfo>, Error>
         ca_fingerprint: pki.ca_fingerprint()?,
         ca_pem: pki.ca_pem()?,
         apps_ca_pem: pki.apps_ca_pem(time::OffsetDateTime::now_utc())?,
+        link_version: LINK_VERSION,
     }))
 }
 

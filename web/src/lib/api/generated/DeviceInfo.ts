@@ -28,4 +28,8 @@ backupsReady: boolean,
 /**
  * The server runs a VPN this device can join (`POST /device/vpn`).
  */
-vpn: boolean, };
+vpn: boolean, 
+/**
+ * The server's [`LINK_VERSION`].
+ */
+linkVersion: number, };
