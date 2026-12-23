@@ -50,6 +50,8 @@ export type CloudHistoryEntry = {
   error: string | null;
   /** What a partial backup could not save. */
   missed?: { id: string; name: string }[];
+  /** What it left out because its pool is kept locked. */
+  locked?: { id: string; name: string }[];
 };
 
 /** How it went when the server brought a few files back. */
@@ -79,6 +81,10 @@ export type CloudStatus = {
   /** When each source was last saved, in seconds. */
   saved?: Record<string, number>;
   tried?: Tried | null;
+  /** Old copies could not be removed after the last backup. */
+  uncleaned?: boolean;
+  /** When a check of the whole backup found damage. */
+  unsound?: number | null;
   /** Is tried as soon as nothing else runs. */
   trying?: boolean;
   /** Every destination, on the reply for one of them. */

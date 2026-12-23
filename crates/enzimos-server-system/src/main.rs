@@ -496,6 +496,8 @@ async fn main() -> ExitCode {
             tokio::task::spawn_blocking(enzimos_server_system::automation::reconcile).await,
             Ok(Ok(()))
         );
+    // Before anybody can ask for a new run.
+    enzimos_server_system::cloud::clean_up();
     let built = zbus::connection::Builder::system()
         .serve_at(OBJECT_PATH, service)
         .serve_at(OBJECT_PATH, console)
@@ -603,15 +605,16 @@ async fn main() -> ExitCode {
     {
         let storage = storage.clone();
         let apps = apps.clone();
+        let vms = vms.clone();
         tokio::task::spawn_blocking(move || {
             enzimos_server_system::storage::pools::reconnect(&storage);
+            enzimos_server_system::cloud::clean_up_snapshots(&apps, &vms);
             enzimos_server_system::config_backup::on_start(&storage, &apps);
         });
     }
     // After an update or a return to the restore point, start the apps that
     // were running before it. Guard apps' web ports again (nftables rules do
     // not survive a restart).
-    enzimos_server_system::cloud::clean_up();
     // The VPN's forwarding rules don't survive a restart.
     tokio::task::spawn_blocking(|| {
         if let Err(e) = enzimos_server_system::vpn::refresh() {

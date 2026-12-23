@@ -51,6 +51,7 @@ const PLACE: &str = "Choose a folder on a pool or on a disk connected under Disk
 const INSIDE: &str = "The backup folder is inside a folder it would save. Choose another place.";
 const DEST: &str = "Choose a writable location and a new name. Existing files are never replaced.";
 const EXISTS: &str = "There is already something with this name. Nothing was replaced. Choose another name or place.";
+const DAMAGED: &str = "The whole backup was read, and parts of it are damaged or missing.";
 const OCCUPIED: &str =
     "There is already a backup at this place. Open it with its key, or choose another folder.";
 const TAG: &str = "enzimos-cloud";
@@ -90,6 +91,9 @@ struct Request {
     /// What things are called that can't be read now.
     #[serde(skip)]
     names: HashMap<String, String>,
+    /// What can't be read because its pool is kept locked.
+    #[serde(skip)]
+    resting: Vec<String>,
     config: String,
     /// Files that came back bad from the last try.
     again: Vec<String>,
@@ -265,6 +269,8 @@ struct Job {
     refreshed_token: Mutex<Option<String>>,
     /// Apps that didn't start again after their snapshot.
     stopped: Mutex<Vec<String>>,
+    /// Where the disks and pools of a local place are known.
+    storage: std::sync::OnceLock<storage::state::StateFiles>,
     result: Mutex<Option<Result<Value>>>,
 }
 static ACTIVE: Mutex<Option<Arc<Job>>> = Mutex::new(None);
@@ -297,7 +303,7 @@ impl Job {
         let result = self.result.lock().unwrap();
         let mut status = json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),
             "bytesAdded":*self.added.lock().unwrap(),"repositoryBytes":*self.repository_bytes.lock().unwrap(),"phase":*self.phase.lock().unwrap(),"stopped":*self.stopped.lock().unwrap(),"done":result.is_some(),
-            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
+            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
         if let Some(tok) = self.refreshed_token.lock().unwrap().as_ref() {
             status["refreshedToken"] = json!(tok);
         }
@@ -361,7 +367,8 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
         let result = (|| {
             let local = req.plan.kind == "local";
             let _held = if local {
-                let (folder, pool) = hold_destination(&apps, &req.plan.endpoint)?;
+                let (folder, pool) = hold_destination(&apps.storage, &req.plan.endpoint)?;
+                let _ = job.storage.set(apps.storage.clone());
                 job.homes.lock().unwrap().extend(pool);
                 Some(folder)
             } else {
@@ -376,6 +383,9 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
             };
             if req.plan.all {
                 (req.plan.sources, req.names) = everything::sources(&apps, &req, &sources);
+            }
+            if req.action == "backup" {
+                req.resting = everything::resting(&apps, &req, &sources);
             }
             for s in &mut sources {
                 if req.plan.all && s.live.is_some() {
@@ -465,7 +475,7 @@ fn sizes() -> HashMap<String, u64> {
 /// The disks and pools here that can hold a backup now.
 fn places(apps: &Apps) -> Result<Value> {
     let place = |root: String, disk: bool| {
-        let held = hold_destination(apps, &format!("{root}/new")).ok()?;
+        let held = hold_destination(&apps.storage, &format!("{root}/new")).ok()?;
         let stat = rustix::fs::fstatvfs(&held.0).ok()?;
         let name = root.rsplit('/').next()?;
         Some(json!({"path":root,"name":name,"disk":disk,
@@ -487,13 +497,15 @@ fn places(apps: &Apps) -> Result<Value> {
 /// Opens the disk or dataset a local repository is on, so that it can't be
 /// unmounted while restic runs, and returns its pool. restic creates missing
 /// folders: without the mount it would fill the system disk instead.
-fn hold_destination(apps: &Apps, endpoint: &str) -> Result<(File, Option<String>)> {
+fn hold_destination(
+    state: &storage::state::StateFiles,
+    endpoint: &str,
+) -> Result<(File, Option<String>)> {
     if !valid_local_repo(endpoint) {
         return Err(PLACE);
     }
     let (external, rest) = local_root(endpoint).ok_or(INVALID)?;
     let name = rest.split('/').next().unwrap_or_default();
-    let state = &apps.storage;
     let held = if external {
         let mount = format!("{}{name}", storage::mounts::PREFIX);
         let folder = storage::mounts::destination(state, &mount)
@@ -565,6 +577,26 @@ fn read_refreshed_rclone_token(dir: &Path, original: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Whether the place still answers after something failed there, so that the
+/// failure says something about the backup.
+fn still_there(job: &Job, p: &Plan, dir: &Path, phase: &str) -> Result<()> {
+    if let Some(state) = job.storage.get() {
+        hold_destination(state, &p.endpoint)?;
+    }
+    let mut ask = repository(p, dir)?;
+    ask.args(["--no-lock", "cat", "config"]);
+    let gone = match local_root(&p.endpoint) {
+        Some((true, _)) if p.kind == "local" => NO_DISK,
+        _ if p.kind == "local" => NO_POOL,
+        _ => UNREACHABLE,
+    };
+    let answer = execute(job, ask, phase, None).map(drop);
+    answer.map_err(|e| match e {
+        FAILED | NO_REPOSITORY => gone,
+        e => e,
+    })
 }
 
 fn repository(p: &Plan, dir: &Path) -> Result<Command> {
@@ -776,6 +808,8 @@ fn reason(code: Option<i32>, output: &str) -> &'static str {
         let any = |parts: &[&str]| parts.iter().any(|p| text.contains(p));
         if any(&["config file already exists", "already initialized"]) {
             Some(OCCUPIED)
+        } else if any(&["repository contains errors"]) {
+            Some(DAMAGED)
         } else if any(&["host key verification failed", "host key mismatch"]) {
             Some(HOST_KEY)
         } else if any(&[
@@ -1425,6 +1459,26 @@ pub fn clean_up() {
     }
 }
 
+/// Removes the hidden snapshots of runs that were killed. No run can start
+/// meanwhile, and one that is running has removed them already.
+pub fn clean_up_snapshots(apps: &Apps, vms: &Vms) {
+    let active = ACTIVE.lock().unwrap();
+    if active.is_some() {
+        return;
+    }
+    crate::vms::jobs::remove_snapshots(vms, names::OFFSITE_SNAPSHOT);
+    let own = crate::apps::custom::saved().unwrap_or_default();
+    let datasets = (apps.installed().into_iter())
+        .map(|(a, _)| (a.pool, a.dataset))
+        .chain(own.into_iter().map(|a| (a.pool, a.dataset)));
+    let pools = apps.storage.workloads().pools;
+    for (pool, dataset) in datasets {
+        if let Some(pool) = pools.iter().find(|p| p.name == pool) {
+            storage::snapshots::Frozen::clear(pool.kind, &dataset);
+        }
+    }
+}
+
 fn run(job: &Job, r: &Request, sources: &[Source], vms: &Vms) -> Result<Value> {
     let tmp = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
@@ -1499,7 +1553,17 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                 "check" => cmd.args(["check", "--read-data"]),
                 _ => cmd.arg("init"),
             };
-            execute(job, cmd, &r.action, None)?;
+            if r.action == "check" {
+                // A place that doesn't answer says nothing about the backup.
+                let mut ask = repository(p, dir)?;
+                ask.args(["cat", "config"]);
+                execute(job, ask, "check", None)?;
+            }
+            let done = execute(job, cmd, &r.action, None);
+            if done == Err(DAMAGED) {
+                still_there(job, p, dir, "check")?;
+            }
+            done?;
         }
         "backup" => {
             if p.sources.is_empty() {
@@ -1523,7 +1587,7 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
             let (mut saved, mut missed) = (Vec::new(), Vec::new());
             let (mut paths, mut pinned) = (Vec::<(&String, PathBuf)>::new(), Vec::new());
             let (mut frozen, mut machines) = (Vec::new(), Vec::new());
-            let mut partly = Vec::new();
+            let (mut partly, mut locked) = (Vec::new(), Vec::new());
             for id in &p.sources {
                 if id == "config" {
                     let data = data_encoding::BASE64
@@ -1539,7 +1603,10 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                     let Some((source, fd)) =
                         found.and_then(|s| Some((s, safe_fs::open_dir(&s.path).ok()?)))
                     else {
-                        missed.push(id);
+                        match r.resting.contains(id) {
+                            true => locked.push(id),
+                            false => missed.push(id),
+                        }
                         continue;
                     };
                     if let Some((kind, dataset)) = &source.live {
@@ -1645,8 +1712,9 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                 found.or_else(|| r.names.get(id).map(String::as_str))
             };
             saved.retain(|id| !missed.contains(&id));
-            let result = json!({
+            let mut result = json!({
                 "missed": missed,
+                "locked": locked,
                 "partly": partly.iter().filter(|id| !missed.contains(id)).collect::<Vec<_>>(),
                 "saved": saved,
                 "names": p.sources.iter().filter_map(|id| Some((id.as_str(), name(id)?))).collect::<HashMap<_, _>>(),
@@ -1667,9 +1735,14 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
             if changed {
                 return Ok(result);
             }
-            let mut forget = repository(p, dir)?;
-            forget.args(["forget", "--host", &p.series]);
-            if p.all {
+            let clean = || -> Result<()> {
+                let mut forget = repository(p, dir)?;
+                forget.args(["forget", "--host", &p.series]);
+                if !p.all {
+                    forget.args(["--tag", &tags, "--group-by", "host", "--keep-last"]);
+                    forget.args([&p.keep.to_string(), "--prune"]);
+                    return execute(job, forget, "retention", None).map(drop);
+                }
                 forget.args(["--tag", ALL_TAG]).args(everything::KEEP);
                 let groups = serde_json::from_slice(&execute(job, forget, "thinning", None)?);
                 let gone = groups.ok().and_then(|g| everything::expendable(&g));
@@ -1679,18 +1752,12 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                     forget.args(["forget", "--prune", "--"]).args(gone);
                     execute(job, forget, "retention", None)?;
                 }
-            } else {
-                forget.args([
-                    "--tag",
-                    &tags,
-                    "--group-by",
-                    "host",
-                    "--keep-last",
-                    &p.keep.to_string(),
-                    "--prune",
-                ]);
-                execute(job, forget, "retention", None)?;
-            }
+                Ok(())
+            };
+            // The new copy is whole already. Damage in old ones stops this too.
+            let cleaned = clean();
+            job.check()?;
+            result["uncleaned"] = json!(cleaned.is_err());
             probe_size(job, p, dir);
             return Ok(result);
         }
@@ -1751,6 +1818,7 @@ mod tests {
             (1, "Fatal: open /x/keys: permission denied", NOT_ALLOWED),
             (3, "error: open /home/a: permission denied", UNREADABLE),
             (12, "", PASSWORD),
+            (1, "Fatal: repository contains errors", DAMAGED),
             (1, "Fatal: something at https://key@host", FAILED),
         ] {
             assert_eq!(reason(Some(code), output), expected, "{output}");
@@ -2267,11 +2335,11 @@ mod tests {
             dir.path().join("imports.json"),
         ));
         assert_eq!(
-            hold_destination(&apps, &local.endpoint).err(),
+            hold_destination(&apps.storage, &local.endpoint).err(),
             Some(NO_DISK)
         );
         assert_eq!(
-            hold_destination(&apps, "/srv/pools/tank/backup").err(),
+            hold_destination(&apps.storage, "/srv/pools/tank/backup").err(),
             Some(NO_POOL)
         );
 

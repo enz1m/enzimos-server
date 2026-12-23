@@ -372,6 +372,14 @@ impl Frozen {
         Ok(frozen)
     }
 
+    /// Removes what a killed run left behind.
+    pub(crate) fn clear(kind: PoolKind, dataset: &str) {
+        drop(Self {
+            kind,
+            dataset: dataset.into(),
+        });
+    }
+
     /// Shows the snapshot in place of the dataset. For a thread with a mount
     /// namespace of its own.
     pub(crate) fn cover(&self) -> Result<(), Refusal> {

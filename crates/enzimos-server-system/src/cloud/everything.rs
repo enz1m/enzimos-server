@@ -96,6 +96,44 @@ pub(super) fn sources(
     (ids.into_iter().collect(), names)
 }
 
+/// What the plan wants that is only out of reach because somebody has to unlock
+/// their pool after every restart. That is meant to be, so it is no failure.
+pub(super) fn resting(apps: &Apps, req: &Request, found: &[Source]) -> Vec<String> {
+    let Ok(state) = apps.storage.workloads_checked() else {
+        return Vec::new();
+    };
+    let reasons = apps.storage.runtime().locked_pools;
+    let locked = |pool: &str| {
+        reasons
+            .get(pool)
+            .is_some_and(|r| r == "manual-unlock-required")
+    };
+    // Where a VM was can't be read while its pool is away.
+    let mut away = req.names.keys().filter_map(|id| id.strip_prefix("pool:"));
+    let only_locked = away.clone().next().is_some() && away.all(locked);
+    let installed = apps.installed();
+    let own = crate::apps::custom::saved().unwrap_or_default();
+    let pool_of = |id: &str| {
+        let (kind, name) = id.split_once(':')?;
+        let place = match kind {
+            "share" => &state.shares.iter().find(|s| s.name == name)?.source,
+            "app" => &installed.iter().find(|(a, _)| a.id == name)?.0.pool,
+            "custom" => &own.iter().find(|a| a.id == name)?.pool,
+            "folder" | "pool" => name,
+            _ => return None,
+        };
+        place.split('/').next().map(str::to_owned)
+    };
+    let missing = (req.plan.sources.iter()).filter(|id| !found.iter().any(|s| s.id == **id));
+    missing
+        .filter(|id| match pool_of(id) {
+            Some(pool) => locked(&pool),
+            None => only_locked && id.starts_with("vm:"),
+        })
+        .cloned()
+        .collect()
+}
+
 /// Marks a copy with what it holds, whole. One without marks is never the last
 /// good copy of anything.
 pub(super) fn tags(saved: &[String]) -> String {

@@ -123,6 +123,13 @@ struct Record {
     /// When some files were last brought back, and how that went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tried: Option<Value>,
+    /// Old copies could not be removed after the last backup.
+    #[serde(default)]
+    uncleaned: bool,
+    /// When a check of the whole backup found damage. Only one that finds none
+    /// ends this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unsound: Option<i64>,
     /// Waits for its turn to be tried.
     #[serde(default)]
     trying: bool,
@@ -175,16 +182,16 @@ impl Record {
         plan.secret = field("secret")?;
         Ok(plan)
     }
-    /// Takes the names from a finished backup and returns the sources it
-    /// could not save, as id and name.
-    fn missed(&mut self, job: &Value) -> Vec<(String, String)> {
+    /// Takes the names from a finished backup and returns the sources that are
+    /// `missed` or `locked`, as id and name.
+    fn named(&mut self, job: &Value, which: &str) -> Vec<(String, String)> {
         for (id, name) in job["data"]["names"].as_object().into_iter().flatten() {
             if let Some(name) = name.as_str() {
                 self.names.insert(id.clone(), name.into());
             }
         }
-        let missed = job["data"]["missed"].as_array().into_iter().flatten();
-        missed
+        let which = job["data"][which].as_array().into_iter().flatten();
+        which
             .filter_map(Value::as_str)
             .map(|id| {
                 let name = self.names.get(id).cloned();
@@ -196,7 +203,17 @@ impl Record {
             })
             .collect()
     }
-    fn record_backup(&mut self, job: &Value, missed: &[(String, String)], now: i64) {
+    fn record_backup(
+        &mut self,
+        job: &Value,
+        missed: &[(String, String)],
+        locked: &[(String, String)],
+        now: i64,
+    ) {
+        let list = |of: &[(String, String)]| -> Vec<_> {
+            let row = |(id, name): &_| json!({"id":id,"name":name});
+            of.iter().map(row).collect()
+        };
         let result = match job["error"].as_str() {
             None if !missed.is_empty() => "partial",
             None => "success",
@@ -210,7 +227,7 @@ impl Record {
             0,
             json!({"startedAt":self.started.unwrap_or(now),"endedAt":now,
             "result":result,"bytesAdded":job["bytesAdded"].as_u64(),"error":error,
-            "missed":missed.iter().map(|(id, name)| json!({"id":id,"name":name})).collect::<Vec<_>>()}),
+            "missed":list(missed),"locked":list(locked)}),
         );
         self.history.truncate(500);
         for id in job["data"]["saved"].as_array().into_iter().flatten() {
@@ -252,7 +269,7 @@ impl Record {
         let plan = self.plan.as_ref().map(
             |p| json!({"kind":p.kind,"endpoint":p.endpoint,"region":p.region,"policy":p.policy}),
         );
-        json!({"id":self.dest_id(),"label":self.label,"plan":plan,"job":self.job,"last":self.last,"due":self.due,"history":self.history,"partly":self.partly,"repositoryBytes":self.repository_bytes,"saved":self.saved,"tried":self.tried,"trying":self.trying})
+        json!({"id":self.dest_id(),"label":self.label,"plan":plan,"job":self.job,"last":self.last,"due":self.due,"history":self.history,"partly":self.partly,"repositoryBytes":self.repository_bytes,"saved":self.saved,"tried":self.tried,"trying":self.trying,"uncleaned":self.uncleaned,"unsound":self.unsound})
     }
     fn all_views(&self) -> Vec<Value> {
         let mut list = Vec::new();
@@ -584,8 +601,12 @@ impl Service {
         }
         let mut missed = Vec::new();
         if job["action"] == "backup" {
-            missed = t.missed(&job);
-            t.record_backup(&job, &missed, now);
+            missed = t.named(&job, "missed");
+            let locked = t.named(&job, "locked");
+            t.record_backup(&job, &missed, &locked, now);
+            if let Some(uncleaned) = job["data"]["uncleaned"].as_bool() {
+                t.uncleaned = uncleaned;
+            }
             if let Ok(partly) = serde_json::from_value(job["data"]["partly"].clone()) {
                 t.partly = partly;
             }
@@ -604,6 +625,8 @@ impl Service {
             .filter(|name| !stopped.contains(name))
             .collect();
         let key = t.notice(job["action"].as_str().ok_or_else(invalid)?);
+        let cleaning = (job["action"] == "backup" && job["error"].is_null())
+            .then(|| (t.notice("clean"), t.uncleaned));
         let name = t.name();
         let pending = t.pending.take();
         let opened = pending
@@ -619,6 +642,7 @@ impl Service {
                 t.history.clear();
                 t.saved.clear();
                 (t.tried, t.trying) = (None, false);
+                (t.uncleaned, t.unsound) = (false, None);
                 t.repository_bytes = None;
             }
             if let Some(bytes) = job["repositoryBytes"].as_u64() {
@@ -656,6 +680,11 @@ impl Service {
         // Every file is good after all, or good again.
         let checked = job["action"] == "check" && job["error"].is_null();
         let cleared = checked.then(|| t.notice("try"));
+        if checked {
+            t.unsound = None;
+        } else if job["damaged"] == true {
+            t.unsound = Some(now);
+        }
         if checked && t.untried(now) {
             (t.tried, t.trying) = (None, true);
         }
@@ -693,6 +722,18 @@ impl Service {
         }
         if let Some(key) = cleared {
             crate::inbox::clear(state, key).await?;
+        }
+        match cleaning {
+            Some((key, true)) => {
+                let body = format!(
+                    "The new backup on {name} is saved, but old ones there couldn’t be removed. Part of them may be damaged. Open Backups to check the whole backup."
+                );
+                let title = "Old backups couldn’t be cleaned up".into();
+                let level = NotificationLevel::Warning;
+                crate::dashboard::condition(state, "backups", &key, level, title, body).await?;
+            }
+            Some((key, false)) => crate::inbox::clear(state, key).await?,
+            None => {}
         }
         for app in ran {
             crate::inbox::clear(state, format!("cloud:stopped:{app}")).await?;
@@ -1184,6 +1225,7 @@ async fn handle(
             svc.save(&state.sealer, &r)?;
             for event in [
                 "backup",
+                "clean",
                 "check",
                 "try",
                 "missed",
@@ -1548,9 +1590,21 @@ mod tests {
         }
         let notices = state.store.run(|db| crate::store::notifications(db, 100));
         assert_eq!(notices.await.unwrap()[0].title, "A backup is damaged");
+        for job in [
+            json!({"action":"check","done":true,"error":"Damaged","damaged":true}),
+            json!({"action":"backup","done":true,"data":{"uncleaned":true,"locked":["pool:safe"]}}),
+        ] {
+            svc.finish(&state, &mut record, job).await.unwrap();
+            assert!(record.unsound.is_some());
+        }
+        assert_eq!(record.history[0]["result"], "success");
+        assert_eq!(record.history[0]["locked"][0]["name"], "safe");
+        let notices = state.store.run(|db| crate::store::notifications(db, 100));
+        let old = "Old backups couldn’t be cleaned up";
+        assert!(notices.await.unwrap().iter().any(|n| n.title == old));
         let passed = json!({"action":"check","done":true});
         svc.finish(&state, &mut record, passed).await.unwrap();
-        assert!(record.tried.is_none() && record.trying);
+        assert!(record.tried.is_none() && record.trying && record.unsound.is_none());
     }
 
     #[tokio::test]

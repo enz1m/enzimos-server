@@ -43,7 +43,7 @@ export type Place = {
   authError: boolean;
   last: number | null;
 };
-export type ItemState = "ok" | "old" | "missed" | "waiting" | "out";
+export type ItemState = "ok" | "old" | "missed" | "waiting" | "locked" | "out";
 export type Item = {
   id: string;
   name: string;
@@ -56,7 +56,7 @@ export type Item = {
 };
 export type Verdict =
   | { kind: "old"; days: number; place: Place | null }
-  | { kind: "failed" | "damaged" | "untried"; place: Place }
+  | { kind: "failed" | "unsound" | "damaged" | "untried"; place: Place }
   | { kind: "missed" | "waiting"; names: string[] }
   | { kind: "same" | "manual" }
   | { kind: "ok"; all: boolean };
@@ -102,11 +102,13 @@ const group = (id: string): Item["group"] =>
 export function items(all: Place[], sources: Source[], nowSec: number): Item[] {
   const plans = all.map((p) => p.dest);
   const names = new Map(sources.map((s) => [s.id, sourceName(s)]));
+  const lastRun = (d: CloudStatus) => d.history?.find((h) => h.result !== "cancelled" && h.result !== "failed");
   const missedBy = (d: CloudStatus) => {
-    const run = d.history?.find((h) => h.result !== "cancelled" && h.result !== "failed");
+    const run = lastRun(d);
     return run?.result === "partial" ? (run.missed ?? []) : [];
   };
-  for (const { id, name } of plans.flatMap(missedBy)) if (!names.has(id)) names.set(id, name);
+  const lockedBy = (d: CloudStatus) => lastRun(d)?.locked ?? [];
+  for (const { id, name } of plans.flatMap((d) => [...missedBy(d), ...lockedBy(d)])) if (!names.has(id)) names.set(id, name);
   for (const id of plans.flatMap((d) => (d.plan!.policy.all ? [] : d.plan!.policy.sources)))
     if (!names.has(id)) names.set(id, id.split(/[:/]/).pop()!);
   names.set("config", "");
@@ -116,7 +118,9 @@ export function items(all: Place[], sources: Source[], nowSec: number): Item[] {
     const late = at !== null && nowSec - at > NIGHT;
     const state: ItemState = !saving.length
       ? "out"
-      : saving.some((d) => missedBy(d).some((m) => m.id === id)) && (at === null || late || saving.length === 1)
+      : saving.some((d) => lockedBy(d).some((m) => m.id === id))
+        ? "locked"
+        : saving.some((d) => missedBy(d).some((m) => m.id === id)) && (at === null || late || saving.length === 1)
         ? "missed"
         : at === null
           ? "waiting"
@@ -135,6 +139,8 @@ export function verdict(all: Place[], list: Item[], nowSec: number): Verdict {
   const trouble = all.find((p) => p.gone) ?? all.find((p) => p.error) ?? null;
   if (nightly && newest && nowSec - newest > NIGHT) return { kind: "old", days: Math.max(1, Math.floor((nowSec - newest) / DAY)), place: trouble };
   if (trouble) return { kind: "failed", place: trouble };
+  const unsound = all.find((p) => p.dest.unsound);
+  if (unsound) return { kind: "unsound", place: unsound };
   const damaged = all.find((p) => p.dest.tried?.badCount);
   if (damaged) return { kind: "damaged", place: damaged };
   const untried = all.find((p) => p.dest.tried?.error);
@@ -148,7 +154,7 @@ export function verdict(all: Place[], list: Item[], nowSec: number): Verdict {
   if (!nightly) return { kind: "manual" };
   // What was left out and can't be seen now is not in the list.
   const unseen = all.some((p) => p.dest.plan!.policy.except?.some((id) => !list.some((i) => i.id === id)));
-  return { kind: "ok", all: chosen.length === list.length && !unseen && !chosen.some((i) => i.partly) };
+  return { kind: "ok", all: chosen.length === list.length && !unseen && !chosen.some((i) => i.partly || i.state === "locked") };
 }
 
 /** A plan with some things added and others left out. */

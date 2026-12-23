@@ -290,6 +290,7 @@
   /** The disk or pool that has to come back first. */
   const away = $derived("place" in main && main.place?.gone ? main.place.local : null);
   const placeTried = $derived(all.find((p) => p.dest.id === triedPlace)?.dest.tried);
+  const asleep = $derived(list.filter((i) => i.state === "locked").map((i) => i.name));
   const running = $derived(all.find((p) => p.running) ?? null);
   const first = $derived(!!running && !running.last);
   const newest = $derived(Math.max(0, ...all.map((p) => p.last ?? 0)));
@@ -323,7 +324,7 @@
     if (p.error) return p.error;
     const { policy } = p.dest.plan!;
     const used = p.space ? t("backups-used", { used: bytes(p.space.total - p.space.free), total: bytes(p.space.total) }) : p.dest.repositoryBytes != null ? t("backups-holds", { size: bytes(p.dest.repositoryBytes) }) : "";
-    return [policy.all ? t("backups-kept-all") : t("backups-kept-last", { count: policy.keep }), used].filter(Boolean).join(" · ");
+    return [policy.all ? t("backups-kept-all") : t("backups-kept-last", { count: policy.keep }), used, p.dest.uncleaned ? t("backups-uncleaned") : ""].filter(Boolean).join(" · ");
   }
 
   /** "last night", "tonight", "yesterday" or a date. */
@@ -352,6 +353,8 @@
         return { ...bad, title: t("backups-old", { days: main.days }), text: main.place ? [main.place.gone ? t("backups-sentence", { text: gone(main.place) }) : "", reason(main.place)].filter(Boolean).join(" ") : t("backups-old-help") };
       case "failed":
         return { ...bad, title: main.place.gone ? gone(main.place) : t("backups-failed"), text: [last, reason(main.place)].filter(Boolean).join(" ") };
+      case "unsound":
+        return { ...bad, title: t("backups-unsound"), text: t("backups-unsound-help", { name: cloudTitle(main.place.dest) }) };
       case "damaged":
         return { ...bad, title: t("backups-tried-damaged"), text: cloudTitle(main.place.dest) };
       case "untried":
@@ -365,7 +368,7 @@
       case "manual":
         return { tone: "warn", icon: "triangle-alert", title: t("backups-by-hand"), text: last };
       case "ok":
-        return { tone: "ok", icon: "shield-check", title: t(main.all ? "backups-all-saved" : "backups-chosen-saved"), text: [last, due].filter(Boolean).join(" ") };
+        return { tone: "ok", icon: "shield-check", title: t(main.all ? "backups-all-saved" : "backups-chosen-saved"), text: [last, due, asleep.length ? t("backups-locked", { names: asleep.join(", ") }) : ""].filter(Boolean).join(" ") };
     }
   });
 
@@ -490,8 +493,8 @@
   >
     {#snippet trailing()}
       <span class="state {i.state}">
-        {#if i.state === "ok"}<Icon name="circle-check" size={16} />{:else if i.state === "old"}<Icon name="clock" size={16} />{/if}
-        {i.state === "out" ? t("backups-item-out") : i.state === "missed" ? t("backups-item-missed") : i.at === null ? t("backups-item-waiting") : capital(day(i.at))}
+        {#if i.state === "ok"}<Icon name="circle-check" size={16} />{:else if i.state === "old"}<Icon name="clock" size={16} />{:else if i.state === "locked"}<Icon name="lock" size={16} />{/if}
+        {i.state === "out" ? t("backups-item-out") : i.state === "missed" ? t("backups-item-missed") : i.state === "locked" ? t("backups-item-locked") : i.at === null ? t("backups-item-waiting") : capital(day(i.at))}
       </span>
     {/snippet}
   </Row>

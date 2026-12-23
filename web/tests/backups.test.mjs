@@ -95,6 +95,12 @@ test("the page is only green after a fresh backup of everything chosen, away fro
   assert.deepEqual([old.kind, old.days, old.place.gone], ["old", 5, true]);
   assert.deepEqual(look({ saved: { ...fresh, "app:notes": undefined } }).said, { kind: "waiting", names: ["Notes"] });
 
+  // A pool that is kept locked is no failure, but the page doesn't say "everything".
+  const asleep = look({ history: [{ endedAt: now - 60, result: "success", locked: [{ id: "pool:safe", name: "safe" }] }] });
+  assert.deepEqual(asleep.said, { kind: "ok", all: false });
+  assert.equal(asleep.list.find((i) => i.id === "pool:safe").state, "locked");
+  assert.equal(look({ unsound: now - 9 * DAY }).said.kind, "unsound");
+
   // Named although nobody can read it now, and still possible to leave out.
   const gone = { id: "smart:7", name: "Films" };
   const { list, said } = look({ history: [{ endedAt: now - 60, result: "partial", missed: [gone] }] });
