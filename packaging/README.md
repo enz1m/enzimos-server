@@ -12,6 +12,7 @@
 | `etc/server.toml` | `/etc/enzimos-server/server.toml`, the administrator's settings (all commented defaults) |
 | `zfs/PKGBUILD` | `enzimos-zfs` (OpenZFS userland, `provides=zfs-utils`) and `enzimos-driver-zfs` (the module for one exact Arch `linux` release) |
 | `storage-tools/` | `enzimos-mergerfs` and `enzimos-snapraid`, for adopted Unraid arrays |
+| `sandbox/` | The Ubuntu image sandboxes start from. Not part of a package: a server downloads it when sandboxes are turned on |
 
 ## mergerfs and SnapRAID
 
@@ -22,6 +23,21 @@ ship either, so the server builds both from their upstream releases:
 ```sh
 packaging/storage-tools/build . storage-tools-out/
 ```
+
+## Sandbox image
+
+Sandboxes share one read-only Ubuntu image and its kernel. Docker is all the
+build needs:
+
+```sh
+packaging/sandbox/build . sandbox-out/
+```
+
+`sandbox/versions` pins everything that goes in: the base image by digest,
+Ubuntu's packages to one moment of its snapshot archive, Node.js and rustup by
+checksum. To update the image, change that file and build again. The image
+holds no keys and no machine ID; each sandbox gets its own on its disk, which
+`sandbox/init` lays over the image.
 
 ## ZFS
 

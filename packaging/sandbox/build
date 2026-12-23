@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Builds the Ubuntu image that sandboxes start from, in disposable containers:
+# packaging/sandbox/build SOURCE_DIR OUTPUT_DIR
+set -euo pipefail
+source_dir=$(realpath "${1:?usage: build SOURCE_DIR OUTPUT_DIR}")
+output=$(realpath -m "${2:?usage: build SOURCE_DIR OUTPUT_DIR}")
+# shellcheck source=versions
+. "$source_dir/packaging/sandbox/versions"
+container=
+trap '[[ -z $container ]] || docker rm -f "$container" >/dev/null' EXIT
+mkdir -p -- "$output"
+container=$(docker create --env-file "$source_dir/packaging/sandbox/versions" \
+    -v "$source_dir/packaging/sandbox:/sandbox:ro" "$UBUNTU" bash /sandbox/provision)
+docker start -a "$container"
+docker export "$container" | docker run --rm -i --env-file "$source_dir/packaging/sandbox/versions" \
+    -v "$source_dir/packaging/sandbox:/sandbox:ro" -v "$output:/out" "$UBUNTU" bash /sandbox/pack "$(id -u):$(id -g)"
+(cd "$output" && sha256sum image.squashfs vmlinux | tee SHA256SUMS)

@@ -1,0 +1,17 @@
+#!/bin/sh
+# First program in a sandbox: lays the sandbox's own disk over the shared read-only image.
+set -e
+mount -t proc proc /proc
+modprobe -a overlay vmw_vsock_virtio_transport
+mount -t ext4 -o noatime /dev/vdb /mnt
+mkdir -p /mnt/upper /mnt/work /mnt/docker /mnt/containerd /mnt/root
+mount -t overlay sandbox -o lowerdir=/,upperdir=/mnt/upper,workdir=/mnt/work /mnt/root
+cd /mnt/root
+# Docker can't keep its own layers on an overlay.
+mkdir -p var/lib/docker var/lib/containerd
+mount --bind /mnt/docker var/lib/docker
+mount --bind /mnt/containerd var/lib/containerd
+mount --move /proc proc
+mount --move /dev dev
+mount --move . /
+exec chroot . /sbin/init
