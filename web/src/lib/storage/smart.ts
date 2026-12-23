@@ -153,6 +153,32 @@ export function folderLayout(inventory: Inventory | null | undefined, id: string
   };
 }
 
+/** What the next failed disk means for a Parity folder, by the group that has lost the most. Null when the server can't tell. */
+export function parityOutlook(inventory: Inventory | null | undefined, set: ParitySetRecord): string | null {
+  const parity = set.policy?.recipe?.p ?? 1;
+  const status = inventory?.paritySetStatus?.find((s) => s.homeId === set.home_id);
+  const retired = new Set(inventory?.retired?.map((m) => m.records_guid));
+  const groups = [set, ...(set.extra_tiers ?? [])].map((group, n) => {
+    const lost = group.members.filter((m) => retired.has(m.member_guid)).length;
+    const now = status?.groups?.[n];
+    const missing = Math.max(lost, now?.missing ?? 0);
+    return { known: typeof now?.missing === "number", missing, spare: (n ? 1 : parity) - missing, filling: now?.missing === 1 && now.filling };
+  });
+  const known = groups.every((g) => g.known);
+  const spare = Math.min(...groups.map((g) => g.spare));
+  if (spare < 0) return "smart-outlook-lost";
+  const short = groups.filter((g) => g.missing);
+  if (short.length) return short.every((g) => g.filling) ? "smart-outlook-filling" : "smart-outlook-missing";
+  if (!known || status?.state !== "ready" || !status.mounted || status.unresolvedScrub) return null;
+  if (parity > 1) {
+    // New files may exist only on the two SSDs of a cache for a while.
+    const cached = inventory?.cacheAttachments?.some((c) => c.homeId === set.home_id);
+    if (cached && inventory?.cacheStatus?.find((c) => c.homeId === set.home_id)?.mode !== "writeThrough") return null;
+    return "smart-outlook-two";
+  }
+  return groups.length > 1 ? "smart-outlook-groups" : "smart-outlook-one";
+}
+
 export const diskNames = (list: Member[]) => list.map((m) => `${m.disk.model} (${m.disk.serial})`).join(", ");
 
 /** The folder of a closed older copy, and the disks that have or may have newer files. */

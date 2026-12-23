@@ -197,6 +197,7 @@ function fixture(mode: string): Pool {
               mounted: true,
               writable: !isMb2Recovery,
               unresolvedScrub: isMb2Recovery,
+              groups: [{ missing: isMb2Rebuild ? 1 : 0, filling: isMb2Rebuild }],
               rebuilding: isMb2Rebuild,
               rebuildProgress: isMb2Rebuild ? "640000 / 1000000" : null,
               rebuildBytesPerSecond: isMb2Rebuild ? 148_000_000 : null,

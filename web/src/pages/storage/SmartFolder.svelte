@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Row, Badge } from "../../lib/ui";
   import { t } from "../../lib/i18n";
-  import { folderLayout, holdMessage, type Pool, type Folder } from "../../lib/storage/smart";
+  import { folderLayout, holdMessage, parityOutlook, type Pool, type Folder } from "../../lib/storage/smart";
   let { pool, folder, select }: { pool: Pool; folder: Folder; select: () => void } = $props();
   const layout = $derived(folderLayout(pool.inventory, folder.area));
   const checked = $derived(pool.audit?.folders?.[folder.id]?.uncheckedFiles);
@@ -18,16 +18,8 @@
         : t("ui-smart-pool-sharing-unknown"),
   );
   const paritySet = $derived(pool.inventory?.paritySets?.find((p) => p.fs_uuid === folder.area) ?? null);
-  const failureSummary = $derived.by(() => {
-    if (!paritySet) return null;
-    if (paritySet.policy?.recipe?.p === 2) {
-      return "Up to 2 disks fail: nothing lost (fixed double-parity set)";
-    }
-    const tiers = 1 + (paritySet.extra_tiers?.length ?? 0);
-    return tiers > 1
-      ? "1 disk fails: nothing lost · 2 disks in one group fail: that group's files lost, rest readable"
-      : "1 disk fails: nothing lost · 2 disks fail: this parity set's files are lost";
-  });
+  const outlook = $derived(paritySet && parityOutlook(pool.inventory, paritySet));
+  const failureSummary = $derived(outlook && t(outlook));
 </script>
 
 <Row

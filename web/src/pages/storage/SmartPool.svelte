@@ -35,6 +35,7 @@
     recoveryFolders,
     ready,
     holdMessage,
+    parityOutlook,
     review,
     same,
     writable,
@@ -1083,6 +1084,7 @@
           <div class="tier-list">
             {#each i.paritySets as ps (ps.home_id)}
               {@const parityDisks = ps.policy?.recipe?.p === 2 ? 2 : 1}
+              {@const outlook = parityOutlook(i, ps)}
               {@const isAuto = (ps.policy?.scope?.mode ?? "auto") === "auto"}
               {@const hasCache = (i.cacheAttachments ?? []).some((c) => c.homeId === ps.home_id)}
               {@const autoGrowEligible = parityDisks === 1 && isAuto && !hasCache}
@@ -1097,7 +1099,7 @@
                     <strong>{parityDisks === 2 ? "Double parity" : "Protected parity"} · {bytes(totalProtected)}{tierCount > 1 ? ` across ${tierCount} groups` : ""}</strong>
                     <small>
                       {#if parityDisks === 2}
-                        Survives up to 2 disk failures · Fixed double-parity set (no automatic spanning)
+                        Fixed double-parity set (no automatic spanning)
                       {:else if autoGrowEligible}
                         One shared space across the pool — grows automatically when you add disks
                       {:else}
@@ -1119,17 +1121,7 @@
                       <span>{bytes(tUsable)} · {tier.state}</span>
                     </div>
                   {/each}
-                  <p class="parity-failure-note">
-                    {#if parityDisks === 2}
-                      <strong>If up to 2 disks fail:</strong> nothing is lost — replace failed disks to rebuild.
-                    {:else if tierCount > 1}
-                      <strong>If 1 disk fails:</strong> nothing is lost — replace the disk to rebuild.
-                      <strong>If 2 disks in one group fail:</strong> files stored on that group are lost; files on all other groups stay readable read-only for salvage.
-                    {:else}
-                      <strong>If 1 disk fails:</strong> nothing is lost — replace the disk to rebuild.
-                      <strong>If 2 disks fail:</strong> files in this parity set are lost.
-                    {/if}
-                  </p>
+                  {#if outlook}<p class="parity-failure-note">{t(outlook)}</p>{/if}
                 </div>
               </details>
             {/each}

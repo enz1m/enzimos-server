@@ -152,6 +152,8 @@ export interface ParitySetStatus {
   unresolvedScrub?: boolean;
   /** Why saving waits for a full check. */
   paused?: "uncleanStop" | "checkInterrupted" | "fault" | "checking" | null;
+  /** Disks each group runs without, the one being filled included. Null when unknown. */
+  groups?: { missing: number | null; filling: boolean }[];
   rebuilding?: boolean;
   rebuildProgress?: string | null;
   rebuildBytesPerSecond?: number | null;

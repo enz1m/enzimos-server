@@ -36,6 +36,18 @@ pub(super) fn md_dir(device: &str) -> Option<std::path::PathBuf> {
     Some(Path::new("/sys/block").join(path.file_name()?).join("md"))
 }
 
+/// How many disks an md device runs without, the one being filled included.
+pub(super) fn disks_missing(dir: Option<&Path>) -> Option<usize> {
+    let count = std::fs::read_to_string(dir?.join("degraded")).ok()?;
+    count.trim().parse().ok()
+}
+
+/// Whether md fills a new disk.
+pub(super) fn filling(dir: Option<&Path>) -> bool {
+    dir.and_then(|d| std::fs::read_to_string(d.join("sync_action")).ok())
+        .is_some_and(|action| action.trim() == "recover")
+}
+
 pub(super) fn sample(dir: Option<&Path>, uuid: &str) -> Rebuild {
     let read = |key| {
         std::fs::read_to_string(dir?.join(key))

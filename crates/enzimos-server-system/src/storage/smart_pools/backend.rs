@@ -6048,6 +6048,12 @@ fn inventory(
             let _ = sample();
         }
     }
+    let unplugged: Vec<&str> = layout
+        .members
+        .iter()
+        .filter(|m| !std::path::Path::new(&m.disk.by_id).exists())
+        .map(|m| m.records_guid.as_str())
+        .collect();
     let mut parity_statuses = Vec::new();
     let mut parity_frozen = false;
     let mut parity_offline = false;
@@ -6118,6 +6124,21 @@ fn inventory(
         if let (Some(fields), Value::Object(extra)) = (status.as_object_mut(), json!(rebuild)) {
             fields.extend(extra);
         }
+        // md drops a failed disk long before a person records it as lost, and
+        // notices an unplugged one only at the next write.
+        status["groups"] = ps
+            .groups()
+            .map(|(tier, members)| {
+                let device = super::parity::span::tier_md_path(id, &ps.home_id, tier);
+                let md = telemetry::md_dir(&device);
+                let absent = members
+                    .iter()
+                    .filter(|m| unplugged.contains(&m.member_guid.as_str()))
+                    .count();
+                let missing = telemetry::disks_missing(md.as_deref()).map(|n| n.max(absent));
+                json!({"missing": missing, "filling": telemetry::filling(md.as_deref())})
+            })
+            .collect();
         parity_statuses.push(status);
     }
     let area_missing = layout

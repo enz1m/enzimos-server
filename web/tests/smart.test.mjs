@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { distinctId, growFolder, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
+import { distinctId, growFolder, parityOutlook, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
   disk: { id, byId: "/dev/disk/by-id/" + id, serial: "duplicate", sizeBytes: 2 ** 40, model: "Disk" },
@@ -276,4 +276,37 @@ test("a folder grows only after its new disk is in the pool", async () => {
   const done = await growFolder(growth, { id: "add", state: "running" }, server);
   assert.deepEqual(planned, { pool: "photos", folder: "f", members: ["a", "b", "new"], targetCopies: 2 });
   assert.equal(done.state, "failed");
+});
+
+test("Parity texts follow failed and refilled disks", () => {
+  const group = (...ids) => ({ members: ids.map((member_guid) => ({ member_guid })) });
+  const set = (p, ...extra_tiers) => ({ home_id: "h", ...group("a", "b", "c", "d"), policy: { recipe: { p } }, extra_tiers });
+  const at = (retired, groups, more) => ({
+    retired: retired.map((records_guid) => ({ records_guid })),
+    paritySetStatus: [{ homeId: "h", state: "ready", mounted: true, groups: groups.map((g) => (typeof g === "string" ? { missing: 1, filling: true } : { missing: g, filling: false })), ...more }],
+  });
+  const cases = [
+    [set(1), at([], [0]), "one"],
+    [set(1), at(["old"], [0]), "one"],
+    [set(2), at([], [0]), "two"],
+    [set(1, group("c", "d")), at([], [0, 0]), "groups"],
+    [set(1, group("e", "f")), at(["e"], [0, 1]), "missing"],
+    [set(1, group("e", "f")), at(["e", "f"], [0, null]), "lost"],
+    [set(2), at(["a"], [1]), "missing"],
+    [set(2), at(["a", "b"], [2]), "missing"],
+    [set(1), at([], ["filling"]), "filling"],
+    [set(2), at([], ["filling"]), "filling"],
+    [set(1), at(["a"], ["filling"]), "filling"],
+    [set(2), { ...at([], [0]), cacheAttachments: [{ homeId: "h" }], cacheStatus: [{ homeId: "h", mode: "writeBack" }] }, null],
+    // Dropped by the server, and not recorded as lost yet.
+    [set(1), at([], [1]), "missing"],
+    // One recorded as lost while another is filled.
+    [set(2), at(["a"], [2]), "missing"],
+    // Nothing is promised while the server can't tell.
+    [set(1), at([], [null]), null],
+    [set(1), at([], [0], { state: "frozen" }), null],
+    [set(1), { retired: [] }, null],
+    [set(2), at(["a"], [null]), "missing"],
+  ];
+  for (const [parity, inventory, text] of cases) assert.equal(parityOutlook(inventory, parity), text && "smart-outlook-" + text);
 });
