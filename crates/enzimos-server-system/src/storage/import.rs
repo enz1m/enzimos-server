@@ -1059,6 +1059,7 @@ mod tests {
                 locked: vec![],
                 shares: vec![],
             }],
+            last_change: BTreeMap::new(),
             locked_pools: Default::default(),
             not_started: None,
         };

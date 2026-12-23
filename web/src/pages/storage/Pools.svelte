@@ -1,5 +1,6 @@
 <script lang="ts">
   import { displayedPoolHealth, eligibleReplacementDisks } from "../../lib/storage/pools";
+  import { olderState } from "../../lib/storage/older";
   import DatasetActions from "../../lib/storage/DatasetActions.svelte";
   import { diskReadings } from "../../lib/storage/pools";
   import SmartPool from "./SmartPool.svelte";
@@ -655,6 +656,23 @@
   const hasOtherDisks = (p: Pool) => !!p.lockReason?.startsWith("other-disks");
   let useDisksPool = $state<Pool | null>(null);
   let useDisksOpen = $state(false);
+
+  // Reading files from a mirror with a missing disk.
+  let readOnlyPool = $state<Pool | null>(null);
+  let readOnlyOpen = $state(false);
+  let readOnlyKeyOpen = $state(false);
+  let readOnlyEnd = $state(false);
+  const allConnected = (p: Pool) => p.disks.every((id) => member(id));
+  const canOpenReadOnly = (p: Pool) =>
+    p.kind === "btrfs" && p.layout === "mirror" && (isPoolClosed(p) || isLocked(p)) && !allConnected(p) && p.disks.some((id) => member(id)) &&
+    !/^(rebuilding|other-disks|wrong-disk-)/.test(p.lockReason ?? "");
+  function openReadOnly(pool: Pool) {
+    readOnlyPool = pool;
+    if (pool.encrypted) readOnlyKeyOpen = true;
+    else readOnlyOpen = true;
+  }
+  // Closing it also opens it normally, or lets it be unlocked, once all disks are back.
+  const readOnlyEnding = $derived(readOnlyPool && !readOnlyPool.encrypted && allConnected(readOnlyPool) ? "pool-open-normally" : "pool-close-read-only");
 
   // Replacing a missing or failing disk.
   let replacePool = $state<Pool | null>(null);
@@ -1385,14 +1403,24 @@
               <strong>{t("pool-locked")}</strong>
               <span>{lockReasonText(pool)}</span>
             </div>
+            {#if canOpenReadOnly(pool)}
+              <Button size="md" onclick={() => openReadOnly(pool)}>{t("pool-open-read-only")}</Button>
+            {/if}
             <Button variant="primary" size="md" onclick={() => { unlockPool = pool; unlockOpen = true; }}>{t("pool-unlock")}</Button>
           </div>
         {/if}
 
         {#if !locked && pool.lockReason}
-          <div class="callout {pool.lockReason === "rebuilding" ? "warning" : "danger"}">
+          {@const readOnly = pool.lockReason === "read-only"}
+          <div class="callout {readOnly || pool.lockReason === "rebuilding" ? "warning" : "danger"}">
             <Icon name="triangle-alert" size={16} />
-            <div class="callout-body"><span>{lockReasonText(pool)}</span></div>
+            <div class="callout-body"><span>{readOnly && allConnected(pool) ? t(pool.encrypted ? "pool-read-only-returned-encrypted" : "pool-read-only-returned", { name: pool.name }) : lockReasonText(pool)}{readOnly && pool.older ? ` ${olderState(pool.older.lastChange)}` : ""}</span></div>
+            {#if readOnly}
+              <Button size="md" onclick={() => { readOnlyPool = pool; readOnlyEnd = true; }}>{t(!pool.encrypted && allConnected(pool) ? "pool-open-normally" : "pool-close-read-only")}</Button>
+            {/if}
+            {#if canOpenReadOnly(pool)}
+              <Button size="md" onclick={() => openReadOnly(pool)}>{t("pool-open-read-only")}</Button>
+            {/if}
             {#if hasOtherDisks(pool)}
               <Button variant="primary" size="md" onclick={() => { useDisksPool = pool; useDisksOpen = true; }}>{t("pool-use-disks")}</Button>
             {/if}
@@ -1432,6 +1460,9 @@
                   : t("pool-unavailable-reconnecting")}
               </span>
             </div>
+            {#if canOpenReadOnly(pool)}
+              <Button size="md" onclick={() => openReadOnly(pool)}>{t("pool-open-read-only")}</Button>
+            {/if}
           </div>
         {/if}
 
@@ -2014,6 +2045,37 @@
   confirm={t("pool-use-disks-confirm")}
   done={t("pool-use-disks-done", { name: useDisksPool?.name ?? "" })}
   request={() => (useDisksPool ? { operation: "pool-use-disks", params: { pool: useDisksPool.name } } : null)}
+  ondone={onchanged}
+/>
+
+<ChangeDialog
+  icon="hard-drive"
+  bind:open={readOnlyOpen}
+  guard={stamp}
+  title={t("pool-open-read-only-title", { name: readOnlyPool?.name ?? "" })}
+  confirm={t("pool-open-read-only-confirm")}
+  done={t("pool-open-read-only-done", { name: readOnlyPool?.name ?? "" })}
+  request={() => (readOnlyPool ? { operation: "pool-open-read-only", params: { pool: readOnlyPool.name } } : null)}
+  ondone={onchanged}
+/>
+
+<UnlockDialog
+  bind:open={readOnlyKeyOpen}
+  title={t("pool-open-read-only-title", { name: readOnlyPool?.name ?? "" })}
+  body={`${t("pool-open-read-only-body", { name: readOnlyPool?.name ?? "" })}${readOnlyPool?.older ? ` ${olderState(null)}` : ""}`}
+  confirm={t("pool-open-read-only-confirm")}
+  unlock={(secret) => api.unlockEncryptedPool(readOnlyPool?.name ?? "", secret, true)}
+  ondone={onchanged}
+/>
+
+<ChangeDialog
+  icon="hard-drive"
+  bind:open={readOnlyEnd}
+  guard={stamp}
+  title={t(`${readOnlyEnding}-title`, { name: readOnlyPool?.name ?? "" })}
+  confirm={t(`${readOnlyEnding}-confirm`)}
+  done={t(`${readOnlyEnding}-done`, { name: readOnlyPool?.name ?? "" })}
+  request={() => (readOnlyPool ? { operation: "pool-close-read-only", params: { pool: readOnlyPool.name } } : null)}
   ondone={onchanged}
 />
 

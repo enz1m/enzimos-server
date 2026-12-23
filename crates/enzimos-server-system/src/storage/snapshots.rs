@@ -305,6 +305,10 @@ fn create_snapshot(kind: PoolKind, dataset: &str, name: &str) -> Result<(), Refu
         )
         .map(drop),
         PoolKind::Btrfs => {
+            let pool = dataset.split('/').next().unwrap_or_default();
+            if !super::pool_mounted(pool) {
+                return Err(Refusal("pool-not-mounted", format!("{pool} is closed")));
+            }
             let dir = btrfs_snapshot_dir(dataset);
             std::fs::create_dir_all(&dir).map_err(|e| Refusal("snapshot-failed", e.to_string()))?;
             run(
@@ -454,6 +458,9 @@ pub fn tick(state: &StateFiles, now: i64) -> Value {
         let Some(kind) = pool_kind(&durable, dataset) else {
             continue;
         };
+        if kind == PoolKind::Btrfs && state.require_open(dataset).is_err() {
+            continue;
+        }
         let existing: Vec<String> = list_snapshots(&durable, dataset)
             .into_iter()
             .map(|(n, _)| n)

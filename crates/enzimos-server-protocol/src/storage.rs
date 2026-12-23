@@ -134,6 +134,16 @@ pub struct Dataset {
     pub snapshot_policy: SnapshotPolicy,
 }
 
+/// What is known of a pool that may hold an older state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct OlderState {
+    /// When its files last changed, once it is open.
+    #[ts(type = "number | null")]
+    pub last_change: Option<i64>,
+}
+
 /// A pool this server manages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
@@ -167,6 +177,11 @@ pub struct Pool {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unproven_disk: Option<String>,
+    /// A mirror with a missing disk whose other disk was away or failed
+    /// before, so it may hold an older state.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older: Option<OlderState>,
     /// Whether a disk's replacement was started and never finished.
     #[serde(default)]
     pub replace_interrupted: bool,

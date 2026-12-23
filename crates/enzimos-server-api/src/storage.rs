@@ -144,6 +144,8 @@ pub const OPERATIONS: &[(&str, Confirm)] = &[
     ("vpn-peer-remove", Session),
     ("disk-replace", Session),
     ("pool-use-disks", Session),
+    ("pool-open-read-only", Session),
+    ("pool-close-read-only", Session),
     ("share-set", Session),
     ("share-remove", Session),
     ("share-group-set", Session),
@@ -349,6 +351,9 @@ async fn encryption_confirm(
 #[serde(rename_all = "camelCase")]
 struct EncryptedUnlockRequest {
     secret: String,
+    /// Only to read its files, while a disk of the mirror is missing.
+    #[serde(default)]
+    read_only: bool,
 }
 
 async fn unlock_encrypted_pool(
@@ -378,7 +383,7 @@ async fn unlock_encrypted_pool(
         .system
         .call(Call::Query {
             name: query.into(),
-            params: json!({ (if smart {"pool"} else {"name"}): name, "secret": req.secret }),
+            params: json!({ (if smart {"pool"} else {"name"}): name, "secret": req.secret, "readOnly": req.read_only }),
         })
         .await;
     let outcome = if result.is_ok() { "ok" } else { "refused" };

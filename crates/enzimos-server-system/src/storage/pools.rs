@@ -1092,6 +1092,7 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                 checks: Vec::new(),
                 replaceable: Vec::new(),
                 unproven_disk: None,
+                older: None,
                 replace_interrupted: false,
                 replaceable_min_bytes: None,
             }

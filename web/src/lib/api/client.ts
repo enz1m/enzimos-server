@@ -268,8 +268,8 @@ export const api = {
     request<{ prepId: string; recoveryKey: string }>("POST", "/storage/encryption/prepare", passphrase ? { passphrase } : {}),
   confirmEncryption: (prepId: string, lastTwoGroups: string) =>
     request<{ confirmed: boolean }>("POST", "/storage/encryption/confirm", { prepId, lastTwoGroups }),
-  unlockEncryptedPool: (pool: string, secret: string) =>
-    request<{ unlocked: boolean; name: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/unlock-encrypted`, { secret }),
+  unlockEncryptedPool: (pool: string, secret: string, readOnly = false) =>
+    request<{ unlocked: boolean; name: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/unlock-encrypted`, { secret, readOnly }),
   unlockSmartPool: (pool: string, secret: string) =>
     request<unknown>("POST", `/storage/smart-pools/${encodeURIComponent(pool)}/unlock`, { secret }),
   resealPoolTpm: (pool: string, recoveryKey: string) =>

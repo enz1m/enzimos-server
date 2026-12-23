@@ -312,6 +312,12 @@ async fn main() -> ExitCode {
         .with(enzimos_server_system::storage::mirror::UseDisks {
             state: storage.clone(),
         })
+        .with(enzimos_server_system::storage::mirror::OpenReadOnly {
+            state: storage.clone(),
+        })
+        .with(enzimos_server_system::storage::mirror::CloseReadOnly {
+            state: storage.clone(),
+        })
         .with(layout::PoolAdd {
             state: storage.clone(),
         })

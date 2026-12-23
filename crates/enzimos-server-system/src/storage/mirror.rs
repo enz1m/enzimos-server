@@ -22,6 +22,7 @@ use enzimos_server_protocol::{PoolKind, PoolLayout};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::encryption::LockedString;
 use super::pool_crypto::{self, PendingMappings};
 use super::state::{LuksMember, ManagedPool, StateFiles};
 use super::{POOL_ROOT, health, inventory, run, try_run};
@@ -39,6 +40,10 @@ const IN_USE: &str = "wrong-disk-in-use";
 /// Open with a disk missing, only for the replacement.
 const REBUILDING: &str = "rebuilding";
 
+/// Open read-only from the disks that are left, until it is closed or the
+/// server restarts.
+pub const READ_ONLY: &str = "read-only";
+
 /// Closed: its data is complete, but on other disks than its list says. Their
 /// ids follow a colon.
 const OTHER_DISKS: &str = "other-disks";
@@ -53,7 +58,7 @@ const MISSING: &str = "missing-member";
 
 /// Whether a pool is fenced for a reason from here.
 pub fn is_fence(reason: &str) -> bool {
-    [WRONG_DISK, UNKNOWN_DISK, CLOSING, REBUILDING].contains(&reason)
+    [WRONG_DISK, UNKNOWN_DISK, CLOSING, REBUILDING, READ_ONLY].contains(&reason)
         || reason.starts_with(IN_USE)
         || reason.starts_with(OTHER_DISKS)
         || reason.starts_with(OLD_DATA)
@@ -794,7 +799,7 @@ fn check_pool(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), 
             reopen(state, pool, boot)
         };
     }
-    if !is_mirror(pool) {
+    if !is_mirror(pool) || is_read_only(state, pool) {
         return Ok(());
     }
     let recorded = state.durable().one_copy.contains(&pool.name);
@@ -1038,7 +1043,18 @@ pub fn open_encrypted(
 ) -> Result<(), Refusal> {
     let path = format!("{POOL_ROOT}/{}", pool.name);
     if super::mounted_at(&path) {
-        return Ok(());
+        if is_read_only(state, pool) {
+            return Err(Refusal(
+                "pool-read-only",
+                format!("{} is open read-only. Close it first", pool.name),
+            ));
+        }
+        // The key is checked all the same.
+        let member = pool
+            .luks_members
+            .iter()
+            .find(|m| pool_crypto::is_open(m) && Path::new(&m.by_id).exists());
+        return member.map_or(Ok(()), open);
     }
     if pool.luks_members.is_empty() {
         return Err(Refusal("missing-member", "no LUKS members recorded".into()));
@@ -1176,6 +1192,287 @@ fn newest_members(
         .iter()
         .map(|id| members.iter().find(|m| m.id == *id).cloned())
         .collect()
+}
+
+pub fn is_read_only(state: &StateFiles, pool: &ManagedPool) -> bool {
+    state
+        .runtime()
+        .locked_pools
+        .get(&pool.name)
+        .map(String::as_str)
+        == Some(READ_ONLY)
+}
+
+/// Whether what is left of a mirror with a missing disk may be an older state,
+/// because one of its disks was away or failed before.
+pub fn may_be_older(durable: &super::state::Durable, pool: &ManagedPool) -> bool {
+    durable.one_copy.contains(&pool.name) || durable.unproven_disk(pool).is_some()
+}
+
+/// When files on a closed pool's disk last changed.
+fn last_change(device: &str) -> Option<i64> {
+    let trees = try_run(
+        "btrfs",
+        &["inspect-internal", "dump-tree", "-t", "root", device],
+    )?;
+    latest_change(&trees)
+}
+
+fn latest_change(trees: &str) -> Option<i64> {
+    trees
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("ctime "))
+        .filter_map(|time| time.split(['.', ' ']).next()?.parse().ok())
+        .max()
+        .filter(|time| *time > 0)
+}
+
+/// The disks of a closed mirror that are connected, when others are missing.
+fn left(state: &StateFiles, pool: &ManagedPool) -> Result<Vec<String>, Refusal> {
+    let name = &pool.name;
+    if !is_mirror(pool) {
+        return Err(Refusal(
+            "pool-unsupported",
+            format!("{name} isn't a Btrfs mirror"),
+        ));
+    }
+    if super::mounted_at(&format!("{POOL_ROOT}/{name}")) || !mounted_devices(&pool.uuid).is_empty()
+    {
+        return Err(Refusal("plan-stale", format!("{name} is open")));
+    }
+    let left: Vec<String> = pool
+        .disks
+        .iter()
+        .filter(|d| by_id(d).is_some())
+        .cloned()
+        .collect();
+    if left.is_empty() {
+        return Err(Refusal(
+            "missing-member",
+            format!("no disk of {name} is connected"),
+        ));
+    }
+    if left.len() == pool.disks.len() {
+        return Err(Refusal(
+            "plan-stale",
+            format!("all disks of {name} are connected"),
+        ));
+    }
+    let locked = state.runtime().locked_pools;
+    let old = locked
+        .get(name)
+        .and_then(|r| r.strip_prefix(OLD_DATA)?.strip_prefix(':'));
+    if let Some(old) = old.filter(|old| left.iter().any(|d| d == old)) {
+        return Err(Refusal(
+            "old-data",
+            format!("{old} holds older data than the missing disk. Connect the missing disk"),
+        ));
+    }
+    Ok(left)
+}
+
+/// Opens a mirror with a missing disk so that its files can be read. Nothing
+/// is written to the disks that are left, not even what btrfs would catch up
+/// on after a power cut. An encrypted pool needs its key.
+pub fn open_read_only(
+    state: &StateFiles,
+    pool: &ManagedPool,
+    secret: Option<&LockedString>,
+) -> Result<(), Refusal> {
+    let key = format!("{}/unlock", pool.name);
+    if health::pool_busy(&pool.name) || !health::claim(&key) {
+        return Err(Refusal(
+            "operation-running",
+            format!("{} is busy", pool.name),
+        ));
+    }
+    // One that is open by now stays as it is.
+    let left = match left(state, pool) {
+        Ok(left) => left,
+        Err(e) => {
+            health::release(&key);
+            return Err(e);
+        }
+    };
+    let before = state.runtime().locked_pools.remove(&pool.name);
+    let opened = mount_read_only(state, pool, &left, secret);
+    if opened.is_err() {
+        if !mounted_devices(&pool.uuid).is_empty() {
+            unmount(&format!("{POOL_ROOT}/{}", pool.name));
+        }
+        close_mappers(pool, &[]);
+        let _ = state.update_runtime(|r| {
+            r.locked_pools.remove(&pool.name);
+            r.locked_pools
+                .extend(before.map(|reason| (pool.name.clone(), reason)));
+            Ok(())
+        });
+    }
+    health::release(&key);
+    opened?;
+    super::shares::sync_runtime_exports(state)
+}
+
+fn mount_read_only(
+    state: &StateFiles,
+    pool: &ManagedPool,
+    left: &[String],
+    secret: Option<&LockedString>,
+) -> Result<(), Refusal> {
+    let devices = match secret {
+        Some(secret) => super::replace::unlock(pool, left, secret)?,
+        None if pool.encrypted => {
+            return Err(Refusal(
+                "manual-unlock-required",
+                format!("{} is encrypted and needs its key", pool.name),
+            ));
+        }
+        None => named(state, left)?,
+    };
+    let path = format!("{POOL_ROOT}/{}", pool.name);
+    std::fs::create_dir_all(&path).map_err(|e| Refusal("mount-failed", e.to_string()))?;
+    let changed = devices.first().and_then(|device| last_change(device));
+    state.update_runtime(|r| {
+        r.last_change.remove(&pool.name);
+        r.last_change
+            .extend(changed.map(|time| (pool.name.clone(), time)));
+        Ok(())
+    })?;
+    fence(state, &pool.name, Some(READ_ONLY))?;
+    forget()?;
+    mount_directly(pool, "ro,degraded,rescue=nologreplay,noatime", &devices)?;
+    if live_disks(&pool.uuid)?.iter().any(|d| !left.contains(d)) {
+        return Err(Refusal(
+            "mount-failed",
+            format!("{} opened with a disk that isn't part of it", pool.name),
+        ));
+    }
+    Ok(())
+}
+
+/// Closes a pool that is open read-only. An encrypted one is locked then.
+pub fn close_read_only(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
+    if !is_read_only(state, pool) {
+        return Ok(());
+    }
+    if let Err(e) = close(state, pool, REBUILDING, false) {
+        fence(state, &pool.name, Some(READ_ONLY))?;
+        super::shares::sync_runtime_exports(state)?;
+        return Err(e);
+    }
+    rebuild_over(state, pool)
+}
+
+/// `pool-open-read-only`: `{pool}`. For a mirror with a missing disk. One
+/// that is encrypted is opened with its key, through `pool-unlock`.
+pub struct OpenReadOnly {
+    pub state: StateFiles,
+}
+
+impl Provider for OpenReadOnly {
+    fn name(&self) -> &'static str {
+        "pool-open-read-only"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let pool = recorded(&self.state, params)?;
+        let left = left(&self.state, &pool)?;
+        let older = may_be_older(&self.state.durable_checked()?, &pool);
+        let changed = named(&self.state, &left)?
+            .first()
+            .filter(|_| older && !pool.encrypted)
+            .and_then(|device| last_change(device));
+        Ok(json!({
+            "pool": pool.name,
+            "readOnly": "open",
+            "older": older,
+            "lastChange": changed,
+            "stepIds": ["open-read-only"],
+        }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let state = self.state.clone();
+        in_background(move || {
+            progress("open-read-only");
+            open_read_only(&state, &recorded(&state, &plan)?, None)?;
+            Ok(json!({ "pool": plan["pool"] }))
+        })
+    }
+}
+
+/// `pool-close-read-only`: `{pool}`. It opens normally afterwards when all of
+/// its disks are connected; an encrypted one has to be unlocked.
+pub struct CloseReadOnly {
+    pub state: StateFiles,
+}
+
+impl Provider for CloseReadOnly {
+    fn name(&self) -> &'static str {
+        "pool-close-read-only"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let pool = recorded(&self.state, params)?;
+        if !is_read_only(&self.state, &pool) {
+            return Err(Refusal(
+                "plan-stale",
+                format!("{} isn't open read-only", pool.name),
+            ));
+        }
+        Ok(json!({ "pool": pool.name, "readOnly": "close", "stepIds": ["close-read-only"] }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let state = self.state.clone();
+        in_background(move || {
+            progress("close-read-only");
+            let pool = recorded(&state, &plan)?;
+            let key = format!("{}/unlock", pool.name);
+            if health::pool_busy(&pool.name) || !health::claim(&key) {
+                return Err(Refusal(
+                    "operation-running",
+                    format!("{} is busy", pool.name),
+                ));
+            }
+            let closed = close_read_only(&state, &pool).and_then(|()| {
+                if pool.encrypted {
+                    return Ok(());
+                }
+                reopen(&state, &pool, false)?;
+                if pool.disks.iter().all(|d| by_id(d).is_some())
+                    && mounted_devices(&pool.uuid).is_empty()
+                {
+                    return Err(Refusal(
+                        "mount-failed",
+                        format!("{} did not open", pool.name),
+                    ));
+                }
+                Ok(())
+            });
+            health::release(&key);
+            closed?;
+            Ok(json!({ "pool": pool.name }))
+        })
+    }
+}
+
+fn recorded(state: &StateFiles, params: &Value) -> Result<ManagedPool, Refusal> {
+    let name = super::param_str(params, "pool")?;
+    state
+        .durable_checked()?
+        .pools
+        .into_iter()
+        .find(|p| p.name == name)
+        .ok_or_else(|| Refusal("pool-not-found", name.into()))
+}
+
+fn in_background(work: impl FnOnce() -> Result<Value, Refusal> + Send + 'static) -> RunFuture {
+    Box::pin(async move {
+        tokio::task::spawn_blocking(work)
+            .await
+            .map_err(|e| Refusal("internal", e.to_string()))?
+    })
 }
 
 /// Fences a pool that is about to be opened with a disk missing, only to
@@ -1792,6 +2089,15 @@ fn unmount_all(pool: &ManagedPool, path: &str) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_change_is_the_newest_subvolume_time() {
+        let trees = "\titem 3 key (FS_TREE ROOT_ITEM 0)\n\t\tctime 1700000100.5 (2023-11-14)\n\
+                     \t\totime 1800000000.0 (2027-01-15)\n\t\tctime 1700000200.0 (2023-11-14)\n\
+                     \t\tctime 0.0 (1970-01-01)\n";
+        assert_eq!(latest_change(trees), Some(1_700_000_200));
+        assert_eq!(latest_change("\t\tctime 0.0 (1970-01-01)\n"), None);
+    }
 
     #[test]
     fn only_a_copy_that_could_go_on_counts_as_left() {

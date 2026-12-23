@@ -666,6 +666,7 @@ fn replace_btrfs(
     r: &Replacing,
     progress: &ProgressFn,
 ) -> Result<(), Refusal> {
+    super::mirror::close_read_only(state, pool)?;
     let sound = copied_before(state, pool, r)? || copy_and_check(state, pool, r, progress)?;
     progress("balancing");
     let doubled = super::mirror::two_copies(state, &pool.name);
@@ -982,15 +983,15 @@ fn mount_degraded(state: &StateFiles, pool: &ManagedPool, r: &Replacing) -> Resu
 
 /// Opens some of an encrypted pool's disks and returns their devices. They
 /// are closed together with the pool.
-fn unlock(
+pub(super) fn unlock(
     pool: &ManagedPool,
     disks: &[String],
-    recovery: &LockedString,
+    secret: &LockedString,
 ) -> Result<Vec<String>, Refusal> {
     let mut opened = PendingMappings::default();
     let mut devices = Vec::new();
     for member in pool.luks_members.iter().filter(|m| disks.contains(&m.id)) {
-        opened.attach(member, &|m| pool_crypto::open_member(m, recovery))?;
+        opened.attach(member, &|m| pool_crypto::open_member(m, secret))?;
         devices.push(format!("/dev/mapper/{}", member.mapper));
     }
     opened.0.clear();

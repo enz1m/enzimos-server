@@ -1275,19 +1275,25 @@ pub fn reseal_zfs_tpm(
     })
 }
 
+/// Arguments to open a disk as `mapper` with the key on standard input only.
+/// Without `--disable-external-tokens`, the TPM opens it whatever the key is.
+fn with_typed_key<'a>(by_id: &'a str, mapper: &'a str) -> [&'a str; 6] {
+    [
+        "open",
+        "--disable-external-tokens",
+        "--key-file",
+        "-",
+        by_id,
+        mapper,
+    ]
+}
+
 /// Verifies a supplied credential against an existing LUKS2 member before
 /// enrolling any new/replacement Btrfs disk.
 pub fn luks_verify_existing_member(by_id: &str, secret: &str) -> Result<(), Refusal> {
     run_with_secret_bytes(
         "cryptsetup",
-        &[
-            "open",
-            "--test-passphrase",
-            "--disable-external-tokens",
-            "--key-file",
-            "-",
-            by_id,
-        ],
+        &with_typed_key(by_id, "--test-passphrase"),
         secret.as_bytes(),
     )
     .map(|_| ())
@@ -1460,7 +1466,7 @@ pub(super) fn format_and_open_luks_member(
     )?;
     run_with_secret_bytes(
         "cryptsetup",
-        &["open", "--key-file", "-", &disk.by_id, &member.mapper],
+        &with_typed_key(&disk.by_id, &member.mapper),
         formatted_rec.as_bytes(),
     )?;
     Ok(())
@@ -1471,23 +1477,26 @@ pub(super) fn format_and_open_luks_member(
 pub(super) struct PendingMappings(pub(super) Vec<String>);
 
 impl PendingMappings {
-    /// Unlocks a member with `open`, unless it is open.
+    /// Unlocks a member with `open`, which checks the key if it is open.
     pub(super) fn attach(
         &mut self,
         member: &LuksMember,
         open: &dyn Fn(&LuksMember) -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
-        if Path::new(&format!("/dev/mapper/{}", member.mapper)).exists() {
-            return Ok(());
-        }
+        let was_open = is_open(member);
         if !Path::new(&member.by_id).exists() {
+            if was_open {
+                return Ok(());
+            }
             return Err(Refusal(
                 "missing-member",
                 format!("member disk {} is not present", member.id),
             ));
         }
         open(member)?;
-        self.0.push(member.mapper.clone());
+        if !was_open {
+            self.0.push(member.mapper.clone());
+        }
         Ok(())
     }
 }
@@ -1506,12 +1515,21 @@ pub fn mapper_name(pool: &str, luks_uuid: &str) -> String {
     format!("enzimos-pool-{pool}-{short}")
 }
 
+pub fn is_open(member: &LuksMember) -> bool {
+    Path::new(&format!("/dev/mapper/{}", member.mapper)).exists()
+}
+
 /// Unlocks a member with a recovery key as [`format_recovery_key`] writes it,
-/// or a passphrase.
+/// or a passphrase. One that is open must match it too.
 pub fn open_member(member: &LuksMember, secret: &LockedString) -> Result<(), Refusal> {
+    let mapper = if is_open(member) {
+        "--test-passphrase"
+    } else {
+        &member.mapper
+    };
     run_with_secret_bytes(
         "cryptsetup",
-        &["open", "--key-file", "-", &member.by_id, &member.mapper],
+        &with_typed_key(&member.by_id, mapper),
         secret.as_bytes(),
     )
     .map(|_| ())
@@ -1668,6 +1686,9 @@ pub fn unlock_btrfs_pool_tpm(state: &StateFiles, pool: &ManagedPool) -> Result<(
         ));
     }
     let open = |m: &LuksMember| {
+        if is_open(m) {
+            return Ok(());
+        }
         run(
             "tpm-refused",
             "systemd-cryptsetup",
@@ -1691,17 +1712,21 @@ pub fn unlock_btrfs_pool_tpm(state: &StateFiles, pool: &ManagedPool) -> Result<(
     super::mirror::open_encrypted(state, pool, &open, true)
 }
 
+pub fn key_or_passphrase(secret: &str) -> Result<LockedString, Refusal> {
+    check_secret_environment()?;
+    match try_normalize_recovery_key(secret)? {
+        Some(norm) => format_recovery_key(&norm),
+        None => LockedString::from_str_secret(secret),
+    }
+}
+
 /// Unlocks an encrypted Btrfs LUKS2 pool using recovery key or passphrase.
 pub fn unlock_btrfs_pool_secret(
     state: &StateFiles,
     pool: &ManagedPool,
     secret: &str,
 ) -> Result<(), Refusal> {
-    check_secret_environment()?;
-    let effective = match try_normalize_recovery_key(secret)? {
-        Some(norm) => format_recovery_key(&norm)?,
-        None => LockedString::from_str_secret(secret)?,
-    };
+    let effective = key_or_passphrase(secret)?;
     super::mirror::open_encrypted(state, pool, &|m| open_member(m, &effective), false)
 }
 
@@ -2127,8 +2152,13 @@ pub fn unlock_all_at_boot(state: &StateFiles) -> Result<(), Refusal> {
     // groups so a first upgrade can never expose stale `/etc/exports.d` files.
     super::nfs::ensure_runtime_exports_symlink()?;
     let durable = state.durable_checked()?;
-    let mut locked = std::collections::BTreeMap::new();
+    // Still open read-only when only the services restarted.
+    let mut locked = state.runtime().locked_pools;
+    locked.retain(|_, reason| reason == super::mirror::READ_ONLY);
     for pool in durable.pools.iter().filter(|p| p.encrypted) {
+        if super::mirror::is_read_only(state, pool) {
+            continue;
+        }
         let res = match pool.kind {
             PoolKind::Zfs => unlock_zfs_pool_tpm(pool),
             PoolKind::Btrfs => unlock_btrfs_pool_tpm(state, pool),
@@ -2154,6 +2184,15 @@ pub fn unlock_all_at_boot(state: &StateFiles) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrong_typed_key_is_not_made_good_by_the_tpm() {
+        for mapper in ["enzimos-pool-tank-1", "--test-passphrase"] {
+            assert!(
+                with_typed_key("/dev/disk/by-id/a", mapper).contains(&"--disable-external-tokens")
+            );
+        }
+    }
 
     #[test]
     fn pending_reconciliation_protects_live_pending_generation() {

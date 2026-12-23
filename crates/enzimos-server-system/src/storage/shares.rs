@@ -437,17 +437,23 @@ fn left_behind(mounts: &str, path: &str) -> bool {
 }
 
 /// Filters durable shares to those whose backing pool is unlocked and mounted,
-/// for encrypted pools with that exact dataset/subvolume.
+/// for encrypted pools with that exact dataset/subvolume. Those on a pool that
+/// is open read-only are read-only too.
 pub fn eligible_shares(state: &StateFiles) -> Result<Vec<ShareConfig>, Refusal> {
     let durable = state.durable_checked()?;
     let runtime = state.runtime();
     let mounts = std::fs::read_to_string("/proc/self/mountinfo")
         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
     let mut out = Vec::new();
-    for share in durable.shares {
+    for mut share in durable.shares {
         let pool_name = share.source.split('/').next().unwrap_or("");
-        if runtime.locked_pools.contains_key(pool_name) {
-            continue;
+        match runtime.locked_pools.get(pool_name).map(String::as_str) {
+            None => {}
+            Some(super::mirror::READ_ONLY) => {
+                share.read_only = true;
+                share.time_machine = None;
+            }
+            Some(_) => continue,
         }
         if let Some(pool) = durable.pools.iter().find(|p| p.name == pool_name)
             && (left_behind(&mounts, &share.path)
@@ -1580,6 +1586,31 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn a_pool_that_is_open_read_only_is_shared_read_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = StateFiles::new(temp.path().join("durable"), temp.path().join("runtime"));
+        state
+            .update_durable(|s| {
+                s.shares = vec![share("films", false, &[("anna", AccessLevel::Write)])];
+                Ok(())
+            })
+            .unwrap();
+        let shared = |reason: &str| {
+            state
+                .update_runtime(|r| {
+                    r.locked_pools.insert("tank".into(), reason.into());
+                    Ok(())
+                })
+                .unwrap();
+            eligible_shares(&state).unwrap()
+        };
+        let config = render(&shared(super::super::mirror::READ_ONLY), &[]);
+        assert!(config.contains("[films]") && !config.contains("write list"));
+        assert!(state.require_unlocked("tank/films").is_err());
+        assert!(shared("rebuilding").is_empty());
     }
 
     #[test]

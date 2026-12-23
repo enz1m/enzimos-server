@@ -280,6 +280,9 @@ pub struct Runtime {
     /// Encrypted pools currently locked and fenced from consumers: `pool_name -> reason`.
     #[serde(default)]
     pub locked_pools: BTreeMap<String, String>,
+    /// When files on a pool that is open read-only last changed.
+    #[serde(default)]
+    pub last_change: BTreeMap<String, i64>,
     #[serde(default)]
     pub not_started: Option<enzimos_server_protocol::NotStarted>,
 }
@@ -348,6 +351,12 @@ impl StateFiles {
             .get(pool)
         {
             None => Ok(()),
+            Some(reason) if reason == super::mirror::READ_ONLY => Err(Refusal(
+                "pool-read-only",
+                format!(
+                    "{pool} is open read-only because a disk is missing. Replace the disk first"
+                ),
+            )),
             Some(reason) if super::mirror::is_fence(reason) => Err(Refusal(
                 "pool-fenced",
                 format!("{pool} can't be used right now; Pools says why"),

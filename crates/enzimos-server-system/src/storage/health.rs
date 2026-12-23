@@ -216,6 +216,7 @@ pub fn tick(state: &StateFiles, now: i64) {
             let schedule = effective_schedule(&record, default);
             if next_due(&record, schedule, now).is_some_and(|d| d <= now)
                 && !pool_busy(&pool.name)
+                && state.require_unlocked(&pool.name).is_ok()
                 && ready(pool)
             {
                 due.push((pool.name.clone(), kind));
@@ -536,6 +537,7 @@ impl Provider for CheckNow {
 
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let (pool, kind, managed) = check_params(&self.state, params)?;
+        self.state.require_unlocked(pool)?;
         if pool_busy(pool) {
             return Err(Refusal(
                 "operation-running",

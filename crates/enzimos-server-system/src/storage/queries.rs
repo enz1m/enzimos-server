@@ -1,6 +1,6 @@
 //! Read-only storage queries.
 
-use enzimos_server_protocol::{PoolKind, PoolLayout, StorageOverview};
+use enzimos_server_protocol::{OlderState, PoolKind, PoolLayout, StorageOverview};
 use serde_json::{Value, json};
 
 use super::encryption::PENDING_SECRETS;
@@ -45,6 +45,22 @@ impl Query for Storage {
                     .any(|id| !disks.iter().any(|d| d.disk.id == *id))
             {
                 pool.health = "degraded".into();
+            }
+            if let Some(managed) = durable.pools.iter().find(|p| p.name == pool.name)
+                && managed
+                    .disks
+                    .iter()
+                    .any(|id| !disks.iter().any(|d| d.disk.id == *id))
+                && super::mirror::may_be_older(&durable, managed)
+            {
+                let read_only = pool.lock_reason.as_deref() == Some(super::mirror::READ_ONLY);
+                pool.older = Some(OlderState {
+                    last_change: runtime
+                        .last_change
+                        .get(&pool.name)
+                        .copied()
+                        .filter(|_| read_only),
+                });
             }
             // Not healthy before all of its data has a second copy again.
             let one_copy = durable.one_copy.contains(&pool.name);
@@ -209,6 +225,11 @@ impl Query for PoolUnlock {
                 "not-encrypted",
                 format!("pool {name} is not encrypted"),
             ));
+        }
+        if params["readOnly"] == true {
+            let secret = pool_crypto::key_or_passphrase(secret)?;
+            super::mirror::open_read_only(&self.state, pool, Some(&secret))?;
+            return Ok(json!({ "unlocked": true, "name": name }));
         }
         match pool.kind {
             PoolKind::Zfs => {

@@ -12,6 +12,7 @@
   import VmPlan from "../vms/VmPlan.svelte";
   import { describeAccess, levelName } from "./accessText";
   import { classifyPlanChanges } from "./planChanges";
+  import { olderState } from "./older";
 
   type PlanDisk = { id?: string; model: string; serial: string; sizeBytes: number; filesystem?: string };
   // The serial, and the WWN or namespace id when the disk has one: two
@@ -207,6 +208,12 @@
   {/if}
   {#if Array.isArray(plan.use)}
     <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-use-disks", { name: String(plan.pool) })}</span></p>
+  {/if}
+  {#if plan.readOnly}
+    <p class="note safe"><Icon name="shield" size={16} /><span>{t(`plan-${plan.readOnly}-read-only`, { name: String(plan.pool) })}</span></p>
+    {#if plan.older}
+      <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{olderState(typeof plan.lastChange === "number" ? plan.lastChange : null)}</span></p>
+    {/if}
   {/if}
   {#if plan.erases === "replace"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-replace", { serial: disks[0]?.serial ?? "" })}</span></p>

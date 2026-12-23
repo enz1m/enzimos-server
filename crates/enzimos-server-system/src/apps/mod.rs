@@ -2654,6 +2654,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
         .find(|p| p.name == installed.pool)
         .map(|p| p.kind)
         .ok_or_else(|| Refusal("pool-not-found", installed.pool.clone()))?;
+    apps.storage.require_open(&installed.dataset)?;
     progress("app-snapshot");
     let snapshot = snapshot_name(&installed.version);
     let btrfs_snapshot = format!(

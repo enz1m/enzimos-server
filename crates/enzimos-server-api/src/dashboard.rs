@@ -2657,6 +2657,7 @@ mod tests {
             checks: vec![],
             replaceable: replaceable.iter().map(|s| s.to_string()).collect(),
             unproven_disk: None,
+            older: None,
             replace_interrupted: false,
             replaceable_min_bytes: None,
             vdevs: vec![],
