@@ -583,6 +583,42 @@ fn pool_space_transition(previous: u8, used_bytes: u64, size_bytes: u64) -> (u8,
     (next, (next > previous).then_some(next))
 }
 
+/// Says once a day that a folder lost old snapshots to make room.
+async fn report_trimmed_snapshots(state: &AppState, folder: &serde_json::Value) -> Result<()> {
+    let (Some(id), Some(name), Some(at)) = (
+        folder["id"].as_str(),
+        folder["name"].as_str(),
+        folder["snapshotsTrimmedAt"].as_i64(),
+    ) else {
+        return Ok(());
+    };
+    let key = format!("snapshots_trimmed:{id}");
+    let lookup = key.clone();
+    let last: i64 = state
+        .store
+        .run(move |conn| store::setting(conn, &lookup))
+        .await?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if at < last + 86_400 {
+        return Ok(());
+    }
+    state
+        .store
+        .run(move |conn| store::set_setting(conn, &key, Some(&at.to_string())))
+        .await?;
+    notify_about(
+        state,
+        "pools",
+        NotificationLevel::Warning,
+        format!("Older snapshots of {name} were removed early"),
+        "The pool is short of space. Delete files you don't need or add a disk to keep more snapshots."
+            .into(),
+    )
+    .await?;
+    Ok(())
+}
+
 async fn check_pool_space(
     state: &AppState,
     name: &str,
@@ -1557,6 +1593,13 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
             let size = pool["space"]["sizeBytes"].as_u64().unwrap_or(0);
             let used = pool["space"]["usedBytes"].as_u64().unwrap_or(0);
             check_pool_space(state, name, used, size, None).await?;
+            for folder in pool["inventory"]["folders"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                report_trimmed_snapshots(state, folder).await?;
+            }
         }
     }
     let (pool_member_ids, pools_known) = pool_disks(inventory.as_ref(), storage_overview.as_ref());

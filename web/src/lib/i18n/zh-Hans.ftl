@@ -563,6 +563,20 @@ kind-label-hourly = 每小时
 kind-label-daily = 日常的
 kind-label-weekly = 每周
 kind-label-monthly = 每月
+snapshot-manual = 手动的
+snapshot-automatic = 自动
+snapshot-by-hand = 手动拍摄
+snapshots-smart-most = 此文件夹最多保留 200 个自动快照。
+snapshots-waiting-busy = 下一个快照正在等待存储池空闲。
+snapshots-waiting-room = 空间不足，无法保留更多快照。请删除不需要的文件或添加磁盘。
+snapshots-waiting-limit = 此文件夹已有 256 个快照，已达上限。
+snapshots-trimmed = 为腾出空间，较旧的快照已提前删除（{ $date }）。
+snapshots-clearing = 正在删除自动快照。
+snapshots-left = 此文件夹没有计划，但仍保留着 { $count } 个自动快照。
+snapshots-clear = 删除自动快照
+snapshots-clear-title = 要删除“{ $name }”的 { $count } 个自动快照吗？
+snapshot-take = 拍摄快照
+snapshot-take-confirm = 拍摄快照
 snapshot-name = 名称
 
 ## Import

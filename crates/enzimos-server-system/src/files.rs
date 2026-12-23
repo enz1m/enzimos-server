@@ -424,7 +424,7 @@ pub fn handle(
                     folder
                         .snapshots
                         .iter()
-                        .map(|s| json!({"name":s.id,"createdAt":s.created}))
+                        .map(|s| json!({"name":s.id,"createdAt":s.created,"automatic":s.automatic}))
                         .collect::<Vec<_>>()
                 ));
             }

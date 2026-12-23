@@ -573,16 +573,16 @@ async fn main() -> ExitCode {
         });
     }
     let smart_mount_shutdown = smart_mount.clone();
+    let scheduled = storage.clone();
     let maintenance_task = smart_mount.map(|mount| {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                let mount = mount.clone();
+                let (mount, state) = (mount.clone(), scheduled.clone());
                 let result = tokio::task::spawn_blocking(move || {
-                    enzimos_server_system::storage::smart_pools::pool_check::maintain(
-                        &mount,
-                        enzimos_server_system::storage::now(),
-                    )
+                    use enzimos_server_system::storage::{now, smart_pools};
+                    let kept = smart_pools::pool_check::maintain(&mount, now());
+                    smart_pools::schedule::tick(&mount, &state, now()).and(kept)
                 })
                 .await;
                 if !matches!(result, Ok(Ok(()))) {

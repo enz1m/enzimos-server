@@ -467,18 +467,23 @@ export function computeHealth(input: BackupsInput): HealthSummary {
   const errs = input.loadErrors ?? {};
 
   const datasets = snapshotFolders(input.storage);
-  const scheduledDatasets = datasets.flatMap((d) => {
-    const grace = SNAPSHOT_GRACE.find(([kind]) => d.snapshotPolicy?.[kind])?.[1];
+  const scheduledDatasets = [
+    ...datasets.map((d) => ({ policy: d.snapshotPolicy, taken: (input.datasetSnapshots[d.name] ?? []).filter((s) => s.automatic) })),
+    ...input.smartFolders.map((sf) => ({
+      policy: sf.folder.snapshotPolicy,
+      taken: (sf.folder.history ?? []).filter((s) => s.automatic?.length),
+    })),
+  ].flatMap(({ policy, taken }) => {
+    const grace = SNAPSHOT_GRACE.find(([kind]) => policy?.[kind])?.[1];
     if (!grace) return [];
-    const last = Math.max(0, ...(input.datasetSnapshots[d.name] ?? []).filter((s) => s.automatic).map((s) => s.createdAt));
+    const last = Math.max(0, ...taken.map((s) => s.createdAt));
     return [{ last, overdue: last > 0 && last < input.nowSec - grace }];
   });
-  // Smart Pool folders have no snapshot schedule.
   const totalFolders = datasets.length + input.smartFolders.length;
   const coveredFolders = scheduledDatasets.length;
   const manualTimes = [
     ...Object.values(input.datasetSnapshots).flatMap((list) => list.filter((s) => !s.automatic)),
-    ...input.smartFolders.flatMap((sf) => sf.folder.history ?? []),
+    ...input.smartFolders.flatMap((sf) => (sf.folder.history ?? []).filter((s) => !s.automatic?.length)),
   ].map((s) => s.createdAt);
   const snapshotStatus: SnapshotStatus = !coveredFolders
     ? "off"
@@ -676,7 +681,7 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
 
   // 1b. Smart pool folder snapshots
   for (const sf of input.smartFolders) {
-    const perDay = new Map<string, { name: string; createdAt: number }[]>();
+    const perDay = new Map<string, NonNullable<SmartFolderSnapshots["folder"]["history"]>>();
     for (const snap of sf.folder.history ?? []) {
       const k = dayKey(snap.createdAt * 1000);
       if (!dayMap.has(k)) continue;
@@ -697,8 +702,8 @@ export function buildTimeline(input: BackupsInput): TimelineDay[] {
         title: sf.folder.name,
         detail:
           list.length > 1
-            ? `${list.length} snapshots · latest ${formatShortTime(latest.createdAt)}, taken by hand`
-            : `Taken by hand · ${formatShortTime(latest.createdAt)}`,
+            ? `${list.length} snapshots · latest ${formatShortTime(latest.createdAt)}${latest.automatic?.length ? "" : ", taken by hand"}`
+            : `${latest.automatic?.length ? "Automatic snapshot" : "Taken by hand"} · ${formatShortTime(latest.createdAt)}`,
         at: latest.createdAt,
         status: "ok",
         count: list.length,

@@ -88,6 +88,8 @@ pub enum Step {
         area: String,
         folder: String,
         target: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        automatic: Vec<String>,
     },
     Scrub {
         area: String,

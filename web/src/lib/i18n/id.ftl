@@ -563,6 +563,20 @@ kind-label-hourly = Per jam
 kind-label-daily = Sehari-hari
 kind-label-weekly = Mingguan
 kind-label-monthly = Bulanan
+snapshot-manual = petunjuk
+snapshot-automatic = Otomatis
+snapshot-by-hand = Diambil dengan tangan
+snapshots-smart-most = Simpan paling banyak 200 cuplikan otomatis dari folder ini.
+snapshots-waiting-busy = Cuplikan berikutnya menunggu sampai pool bebas.
+snapshots-waiting-room = Ruang terlalu sedikit untuk cuplikan lagi. Hapus file yang tidak diperlukan atau tambahkan disk.
+snapshots-waiting-limit = Folder ini punya 256 cuplikan, jumlah terbanyak yang bisa disimpan.
+snapshots-trimmed = Cuplikan lama dihapus lebih awal untuk memberi ruang ({ $date }).
+snapshots-clearing = Cuplikan otomatis sedang dihapus.
+snapshots-left = Folder ini tidak punya jadwal, dan { $count } cuplikan otomatis masih disimpan.
+snapshots-clear = Hapus cuplikan otomatis
+snapshots-clear-title = Hapus { $count } cuplikan otomatis dari “{ $name }”?
+snapshot-take = Ambil cuplikan
+snapshot-take-confirm = Ambil cuplikan
 snapshot-name = Nama
 
 ## Import

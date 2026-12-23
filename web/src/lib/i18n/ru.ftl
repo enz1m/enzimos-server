@@ -572,6 +572,28 @@ kind-label-hourly = Ежечасно
 kind-label-daily = Ежедневно
 kind-label-weekly = Еженедельно
 kind-label-monthly = Ежемесячно
+snapshot-manual = Руководство
+snapshot-automatic = Автоматический
+snapshot-by-hand = Сделан вручную
+snapshots-smart-most = Храните не более 200 автоматических снимков этой папки.
+snapshots-waiting-busy = Следующий снимок ждёт, пока пул освободится.
+snapshots-waiting-room = Слишком мало места для новых снимков. Удалите ненужные файлы или добавьте диск.
+snapshots-waiting-limit = У этой папки 256 снимков, больше быть не может.
+snapshots-trimmed = Старые снимки удалены раньше срока, чтобы освободить место ({ $date }).
+snapshots-clearing = Автоматические снимки удаляются.
+snapshots-left = { $count ->
+    [one] У этой папки нет расписания, но хранится { $count } автоматический снимок.
+    [few] У этой папки нет расписания, но хранятся { $count } автоматических снимка.
+   *[other] У этой папки нет расписания, но хранится { $count } автоматических снимков.
+}
+snapshots-clear = Удалить автоматические снимки
+snapshots-clear-title = { $count ->
+    [one] Удалить { $count } автоматический снимок папки «{ $name }»?
+    [few] Удалить { $count } автоматических снимка папки «{ $name }»?
+   *[other] Удалить { $count } автоматических снимков папки «{ $name }»?
+}
+snapshot-take = Сделать снимок
+snapshot-take-confirm = Сделать снимок
 snapshot-name = Имя
 
 ## Import

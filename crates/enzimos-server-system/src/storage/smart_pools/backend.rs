@@ -93,10 +93,29 @@ fn parse_journal_mib(params: &Value) -> Result<u32> {
 }
 
 #[derive(Clone)]
-struct Operation {
+pub(super) struct Operation {
     kind: &'static str,
     mount: IntentMount,
     state: StateFiles,
+}
+
+impl Operation {
+    pub(super) fn new(kind: &'static str, mount: &IntentMount, state: &StateFiles) -> Self {
+        Self {
+            kind,
+            mount: mount.clone(),
+            state: state.clone(),
+        }
+    }
+
+    /// Reviews and does the change without a person in between.
+    pub(super) fn run_now(&self, params: &Value) -> Result<Value> {
+        let plan = {
+            let _priority = super::writers::priority::policy(self.kind)?;
+            self.review(&Store::review_policy(self.mount.clone())?, params)?
+        };
+        self.perform(&plan, &(std::sync::Arc::new(|_: &str| {}) as ProgressFn))
+    }
 }
 
 impl Store {
@@ -542,6 +561,21 @@ impl Operation {
                 "invalid scrub schedule",
             )?;
             return Ok(json!({"params":params,"revision":revision,"previous":s.schedule(id)?}));
+        }
+        if self.kind == "smart-folder-snapshot-policy-set" {
+            super::schedule::parse(params)?;
+            require(
+                params["remove"].is_null() || params["remove"].is_boolean(),
+                "invalid snapshot removal",
+            )?;
+            require(
+                layout
+                    .folders
+                    .iter()
+                    .any(|f| params["folder"] == f.id && f.retained_until.is_none()),
+                "missing folder",
+            )?;
+            return Ok(json!({"params":params}));
         }
         if matches!(self.kind, "smart-pool-area-create" | "smart-pool-disk-add") {
             let reservation =
@@ -1920,6 +1954,7 @@ impl Operation {
             self.kind,
             "smart-folder-share"
                 | "smart-folder-snapshot"
+                | "smart-folder-snapshot-policy-set"
                 | "smart-folder-create"
                 | "smart-folder-delete"
                 | "smart-folder-restore-deleted"
@@ -1974,6 +2009,7 @@ impl Operation {
             self.kind,
             "smart-folder-share"
                 | "smart-folder-snapshot"
+                | "smart-folder-snapshot-policy-set"
                 | "smart-folder-create"
                 | "smart-pool-schedule-set"
         )
@@ -2205,6 +2241,12 @@ impl Operation {
             let days = serde_json::from_value(params["days"].clone()).map_err(invalid)?;
             s.set_schedule(id, days, crate::storage::now())?;
             return s.schedule(id);
+        }
+        if self.kind == "smart-folder-snapshot-policy-set" {
+            let folder = params["folder"].as_str().unwrap_or_default();
+            let policy = super::schedule::parse(params)?;
+            s.set_snapshot_policy(id, folder, policy, params["remove"] == true)?;
+            return Ok(json!({"pool":id,"folder":folder}));
         }
         let base = serde_json::from_value(plan["revision"].clone()).map_err(invalid)?;
         let layout: super::Layout =
@@ -5811,6 +5853,12 @@ impl Operation {
                     s.advance_live(&base)?;
                     return Ok(json!({"pool":id}));
                 }
+                if super::folders::additive(&job) {
+                    let done = s.resume_linux(id);
+                    s.settle_additive(&job, done)?;
+                    s.advance_live(&base)?;
+                    return Ok(json!({"pool":id}));
+                }
             }
             _ => return Err(invalid("unsupported Smart operation")),
         }
@@ -5925,7 +5973,7 @@ impl People {
 const AWAITS_CHECK: &str =
     "This folder is read-only until its disk check has passed. Try again after that.";
 
-fn awaits_check(s: &Store, pool: &str, layout: &super::Layout, area: &str) -> bool {
+pub(super) fn awaits_check(s: &Store, pool: &str, layout: &super::Layout, area: &str) -> bool {
     layout.parity_sets.iter().any(|set| {
         set.fs_uuid == area && super::parity::session::unresolved(&s.journal, pool, &set.home_id)
     })
@@ -5963,6 +6011,11 @@ impl Provider for Operation {
             plan["installation"] = json!(s.installation());
             return Ok(plan);
         }
+        // Only the schedule marks a snapshot as its own.
+        require(
+            params.get("automatic").is_none(),
+            "unexpected snapshot kind",
+        )?;
         let mut plan = self.review(&s, params)?;
         if self.kind == "smart-folder-share" {
             let layout = serde_json::from_value(plan["layout"].clone()).map_err(invalid)?;
@@ -6350,7 +6403,7 @@ fn inventory(
     }
     let issued = s.issued_filter()?;
     let shares = super::names::of_pool(id);
-    let folders = layout
+    let mut folders = layout
         .folders
         .iter()
         .map(|f| {
@@ -6379,12 +6432,13 @@ fn inventory(
             let share = shares.get(&f.name).filter(|_| f.retained_until.is_none());
             json!({"id":f.id,"name":f.name,"share":share,"area":f.area,"retainedUntil":f.retained_until,
                "retainedFrom":f.retained_from,"snapshots":f.snapshots.len(),"grants":grants,
-               "history":f.snapshots.iter().map(|s|json!({"name":s.id,"createdAt":s.created})).collect::<Vec<_>>(),
+               "history":f.snapshots.iter().map(|s|json!({"name":s.id,"createdAt":s.created,"automatic":s.automatic})).collect::<Vec<_>>(),
                "previousVersions":f.previous_versions.unwrap_or(true),"recordedGrants":f.grants.len(),"publication":published.as_ref().map(|p| &p.0),
                "editors":published.as_ref().map(|p| &p.1),"canEdit":can_edit,
                "editingHold":hold})
         })
         .collect::<Vec<_>>();
+    s.snapshot_status(id, &mut folders);
     // Inventory must never grant authority to a surviving side.
     let fm_statuses: Vec<super::ssd_tier::FastMirrorRuntimeStatus> = layout
         .fast_mirrors
@@ -7681,6 +7735,7 @@ pub fn register(
         "smart-cache-replace",
         "smart-cache-detach",
         "smart-folder-snapshot",
+        "smart-folder-snapshot-policy-set",
         "smart-folder-delete",
         "smart-folder-restore-deleted",
         "smart-folder-purge-deleted",

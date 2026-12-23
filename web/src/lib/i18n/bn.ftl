@@ -566,6 +566,20 @@ kind-label-hourly = ঘণ্টায়
 kind-label-daily = দৈনিক
 kind-label-weekly = সাপ্তাহিক
 kind-label-monthly = মাসিক
+snapshot-manual = ম্যানুয়াল
+snapshot-automatic = স্বয়ংক্রিয়
+snapshot-by-hand = হাতে নেওয়া
+snapshots-smart-most = এই ফোল্ডারের সর্বাধিক 200টি স্বয়ংক্রিয় স্ন্যাপশট রাখুন।
+snapshots-waiting-busy = পুলটি খালি না হওয়া পর্যন্ত পরবর্তী স্ন্যাপশট অপেক্ষা করছে।
+snapshots-waiting-room = আরও স্ন্যাপশটের জন্য জায়গা খুব কম। অপ্রয়োজনীয় ফাইল মুছুন বা একটি ডিস্ক যোগ করুন।
+snapshots-waiting-limit = এই ফোল্ডারে 256টি স্ন্যাপশট আছে, এর বেশি রাখা যায় না।
+snapshots-trimmed = জায়গা করতে পুরনো স্ন্যাপশট আগেভাগে সরানো হয়েছে ({ $date })।
+snapshots-clearing = স্বয়ংক্রিয় স্ন্যাপশটগুলি সরানো হচ্ছে।
+snapshots-left = এই ফোল্ডারের কোনো সময়সূচি নেই, আর { $count }টি স্বয়ংক্রিয় স্ন্যাপশট রাখা আছে।
+snapshots-clear = স্বয়ংক্রিয় স্ন্যাপশট সরান
+snapshots-clear-title = “{ $name }”-এর { $count }টি স্বয়ংক্রিয় স্ন্যাপশট সরাবেন?
+snapshot-take = স্ন্যাপশট নিন
+snapshot-take-confirm = স্ন্যাপশট নিন
 snapshot-name = নাম
 
 ## Import

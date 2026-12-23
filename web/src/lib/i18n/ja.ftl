@@ -563,6 +563,20 @@ kind-label-hourly = 毎時
 kind-label-daily = 毎日
 kind-label-weekly = 毎週
 kind-label-monthly = 毎月
+snapshot-manual = マニュアル
+snapshot-automatic = 自動
+snapshot-by-hand = 手動で作成
+snapshots-smart-most = このフォルダーの自動スナップショットは最大 200 個までにしてください。
+snapshots-waiting-busy = 次のスナップショットは、プールが空くまで待機しています。
+snapshots-waiting-room = スナップショットを増やす空き容量が足りません。不要なファイルを削除するか、ディスクを追加してください。
+snapshots-waiting-limit = このフォルダーには上限の 256 個のスナップショットがあります。
+snapshots-trimmed = 空き容量を確保するため、古いスナップショットを早めに削除しました（{ $date }）。
+snapshots-clearing = 自動スナップショットを削除しています。
+snapshots-left = このフォルダーにはスケジュールがなく、自動スナップショットが { $count } 個残っています。
+snapshots-clear = 自動スナップショットを削除
+snapshots-clear-title = 「{ $name }」の自動スナップショット { $count } 個を削除しますか？
+snapshot-take = スナップショットを撮る
+snapshot-take-confirm = スナップショットを撮る
 snapshot-name = 名前
 
 ## Import

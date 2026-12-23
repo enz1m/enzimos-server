@@ -996,9 +996,7 @@ impl Store {
             if job.operation == SmartOperation::SmartPoolAreaCreate {
                 // The new home has no writers yet.
                 self.resume_linux(pool)?;
-            } else if super::folders::additive(&job)
-                && !job.layout.active_writer_home_ids().is_empty()
-            {
+            } else if super::folders::additive(&job) {
                 if self.history(pool)?.decided_job(&job) {
                     self.resume_linux(pool)?;
                 } else {

@@ -77,7 +77,10 @@ pub(super) fn discard(j: &Job, area: &str, id: &str) -> Result<()> {
 }
 pub(super) fn binding(j: &Job, s: &Step) -> Result<Snapshot> {
     let Step::Snapshot {
-        target, created, ..
+        target,
+        created,
+        automatic,
+        ..
     } = s
     else {
         return Err(invalid("wrong snapshot step"));
@@ -91,10 +94,18 @@ pub(super) fn binding(j: &Job, s: &Step) -> Result<Snapshot> {
         created: *created,
         subvolume_id,
         subvolume_uuid,
+        automatic: automatic.clone(),
     })
 }
+/// Delete a snapshot that the records no longer name.
+pub(super) fn delete(pool: &str, layout: &Layout, area: &str, s: &Snapshot) -> Result<()> {
+    checked_in(pool, layout, area, s)?.map_or(Ok(()), |p| remove(&p))
+}
 fn checked(pool: &str, layout: &Layout, f: &Folder, s: &Snapshot) -> Result<Option<String>> {
-    let p = path(pool, layout, &f.area, &s.id)?;
+    checked_in(pool, layout, &f.area, s)
+}
+fn checked_in(pool: &str, layout: &Layout, area: &str, s: &Snapshot) -> Result<Option<String>> {
+    let p = path(pool, layout, area, &s.id)?;
     let Some((id, uuid)) = folders::identity(&p)? else {
         return Ok(None);
     };

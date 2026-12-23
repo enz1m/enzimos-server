@@ -33,6 +33,7 @@ pub mod preview;
 pub mod provision;
 pub mod readiness;
 mod records;
+pub mod schedule;
 mod snapshots;
 pub mod ssd_tier;
 mod store;

@@ -29,7 +29,15 @@ export type Folder = {
   retainedFrom: string | null;
   retainedUntil: number | null;
   snapshots: number;
-  history?: {name:string; createdAt:number}[];
+  /** `automatic` names the schedules that took it. A person took the others. */
+  history?: {name:string; createdAt:number; automatic?:string[]}[];
+  snapshotPolicy?: SnapshotPolicy;
+  /** Why a due snapshot isn't taken yet. */
+  snapshotWaiting?: "busy" | "room" | "limit" | null;
+  /** When older snapshots last went early to make room. */
+  snapshotsTrimmedAt?: number | null;
+  /** The automatic snapshots of a folder without a schedule are being removed. */
+  snapshotsClearing?: boolean;
   grants: SmartGrant[];
   previousVersions?: boolean;
   recordedGrants?: number;
@@ -39,6 +47,7 @@ export type Folder = {
   editingHold?: EditingHold | null;
 };
 import type { api, finished } from "../api/client";
+import type { SnapshotPolicy } from "../api/generated/SnapshotPolicy";
 import type { HostBudgetSummary, ParitySetStatus, RebuildSample } from "./layout";
 
 type Binding = { fs_uuid: string; legs: string[]; preset: SmartPreset };

@@ -34,7 +34,7 @@ pub enum Kind {
 impl Kind {
     pub const ALL: [Kind; 4] = [Kind::Hourly, Kind::Daily, Kind::Weekly, Kind::Monthly];
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Kind::Hourly => "hourly",
             Kind::Daily => "daily",
@@ -173,9 +173,12 @@ pub fn plan_tick(
             plan.create.push(auto_name(kind, now));
             kept = 1;
         }
-        for (_, name) in ours {
-            // Snapshots dated in the future (a clock that went back) count as
-            // the newest and are kept until they age out of the count.
+        for (t, name) in ours {
+            // One dated in the future (a clock that went back) stays without
+            // taking the place of another.
+            if keep > 0 && t > now {
+                continue;
+            }
             if kept < keep {
                 kept += 1;
             } else {
@@ -842,10 +845,9 @@ mod tests {
         let existing: Vec<String> = (0..2)
             .map(|d| auto_name(Kind::Daily, T + d * DAY))
             .collect();
-        // The clock jumps back a year: one new snapshot, and only the oldest
-        // beyond the count of two goes.
+        // The clock jumps back a year: one new snapshot, and nothing goes.
         let plan = plan_tick(T - 365 * DAY, &TimeZone::UTC, &policy, &existing);
         assert_eq!(plan.create.len(), 1);
-        assert_eq!(plan.destroy, [auto_name(Kind::Daily, T)]);
+        assert!(plan.destroy.is_empty());
     }
 }

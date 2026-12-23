@@ -91,6 +91,7 @@ pub const OPERATIONS: &[(&str, Confirm)] = &[
     ("smart-cache-replace", Session),
     ("smart-cache-detach", Session),
     ("smart-folder-snapshot", Session),
+    ("smart-folder-snapshot-policy-set", Session),
     ("smart-folder-delete", Session),
     ("smart-folder-restore-deleted", Session),
     ("smart-folder-purge-deleted", Password),

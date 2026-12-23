@@ -1,0 +1,587 @@
+//! Automatic snapshots of Smart folders. Taking one and removing old ones both
+//! wait until nothing else works on the pool, and then catch up once.
+use super::backend::Operation;
+use super::linux::{command, mounted};
+use super::media::RecordDisk;
+use super::records::{Snapshot, digest, encode};
+use super::store::IntentMount;
+use super::{Folder, Layout, Result, Revision, Store, invalid, require, unavailable};
+use crate::storage::{
+    snapshots::{Kind, auto_name, plan_tick},
+    state::StateFiles,
+};
+use enzimos_server_protocol::{SmartOperation, SnapshotPolicy};
+use jiff::tz::TimeZone;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{LazyLock, Mutex};
+
+/// Leaves room for snapshots taken by hand below the limit of the records.
+const MOST: u32 = 200;
+/// Saving waits while the records change, so a long list is spread out.
+const AT_ONCE: usize = 4;
+const DAY: i64 = 86_400;
+const HOUR: i64 = 3_600;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plans {
+    #[serde(default)]
+    folders: BTreeMap<String, SnapshotPolicy>,
+    /// When snapshots last went early to make room.
+    #[serde(default)]
+    trimmed: BTreeMap<String, i64>,
+    /// Folders without a schedule whose automatic snapshots are to go.
+    #[serde(default)]
+    clearing: BTreeSet<String>,
+    /// Taken out of the records, or about to be, and not deleted yet.
+    #[serde(default)]
+    leaving: Vec<Leaving>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Leaving {
+    area: String,
+    folder: String,
+    snapshot: Snapshot,
+}
+
+/// Why a due snapshot is not taken yet, by folder.
+static WAITING: LazyLock<Mutex<HashMap<String, &'static str>>> = LazyLock::new(Default::default);
+
+/// A home that is being freed: its free bytes before the last removal, or the
+/// time until which removing more is pointless.
+#[derive(Clone, Copy)]
+enum Freeing {
+    Before(u64),
+    Until(i64),
+}
+static FREEING: LazyLock<Mutex<HashMap<String, Freeing>>> = LazyLock::new(Default::default);
+
+fn path(pool: &str) -> String {
+    format!("pools/{pool}/snapshot-schedules")
+}
+
+fn wait(folder: &str, reason: Option<&'static str>) {
+    let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+    match reason {
+        Some(reason) => waiting.insert(folder.into(), reason),
+        None => waiting.remove(folder),
+    };
+}
+
+pub(super) fn parse(params: &serde_json::Value) -> Result<SnapshotPolicy> {
+    let policy: SnapshotPolicy =
+        serde_json::from_value(params["policy"].clone()).map_err(invalid)?;
+    let total = [policy.hourly, policy.daily, policy.weekly, policy.monthly]
+        .into_iter()
+        .try_fold(0u32, u32::checked_add);
+    require(
+        total.is_some_and(|n| n <= MOST),
+        "Keep at most 200 automatic snapshots of a folder.",
+    )?;
+    Ok(policy)
+}
+
+impl Store {
+    fn snapshot_plans(&self, pool: &str) -> Result<Plans> {
+        let path = path(pool);
+        if self.journal.exists(&path)? {
+            self.journal.single(&path)
+        } else {
+            Ok(Plans::default())
+        }
+    }
+
+    pub(super) fn set_snapshot_policy(
+        &self,
+        pool: &str,
+        folder: &str,
+        policy: SnapshotPolicy,
+        remove: bool,
+    ) -> Result<()> {
+        let mut plans = self.snapshot_plans(pool)?;
+        plans.clearing.remove(folder);
+        if policy == SnapshotPolicy::default() {
+            plans.folders.remove(folder);
+            if remove {
+                plans.clearing.insert(folder.into());
+            }
+            wait(folder, None);
+        } else {
+            plans.folders.insert(folder.into(), policy);
+        }
+        self.journal.replace(&path(pool), &plans)
+    }
+
+    /// What the pages show about the schedules of a pool.
+    pub(super) fn snapshot_status(&self, pool: &str, folders: &mut [serde_json::Value]) {
+        let plans = self.snapshot_plans(pool).unwrap_or_else(|e| {
+            tracing::warn!(pool, %e, "snapshot schedules unreadable");
+            Plans::default()
+        });
+        let waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+        for folder in folders {
+            let id = folder["id"].as_str().unwrap_or_default().to_owned();
+            folder["snapshotPolicy"] =
+                serde_json::json!(plans.folders.get(&id).copied().unwrap_or_default());
+            folder["snapshotWaiting"] = serde_json::json!(waiting.get(&id));
+            folder["snapshotsClearing"] = serde_json::json!(plans.clearing.contains(&id));
+            folder["snapshotsTrimmedAt"] = serde_json::json!(plans.trimmed.get(&id));
+        }
+    }
+
+    /// The pool as recorded, if nothing is changing, checking or repairing it.
+    fn quiet(&self, pool: &str) -> Result<Option<(Revision, Box<Layout>)>> {
+        let h = self.history(pool)?;
+        if super::pool_busy(pool)
+            || h.destroyed
+            || !h.settled()
+            || self.has_active_job(pool)?
+            || self.access_change(pool)?.is_some()
+        {
+            return Ok(None);
+        }
+        let Some(revision) = h.tip().cloned() else {
+            return Ok(None);
+        };
+        let layout = self.verified_layout(pool)?;
+        if super::activation::degraded(&layout)
+            || super::adoption::unfinished(self, pool, &layout)?
+            || super::activation::writable(pool, &layout).is_err()
+        {
+            return Ok(None);
+        }
+        Ok(Some((revision, layout)))
+    }
+
+    /// Take snapshots out of the records and delete them after. A crash in
+    /// between leaves them listed, so their space is not lost.
+    fn retire_snapshots(
+        &mut self,
+        base: &Revision,
+        layout: &Layout,
+        plans: &mut Plans,
+        gone: Vec<Leaving>,
+    ) -> Result<()> {
+        let pool = &base.pool;
+        let mut leaving = Vec::new();
+        for item in gone {
+            if super::readiness::release_snapshot(&item.snapshot.id)? {
+                leaving.push(item);
+            }
+        }
+        if leaving.is_empty() {
+            return Ok(());
+        }
+        plans.leaving.extend(leaving.iter().cloned());
+        self.journal.replace(&path(pool), plans)?;
+        let mut next = layout.clone();
+        for f in &mut next.folders {
+            f.snapshots
+                .retain(|s| leaving.iter().all(|gone| gone.snapshot != *s));
+        }
+        let disks = next
+            .members
+            .iter()
+            .cloned()
+            .map(RecordDisk::open)
+            .collect::<Result<Vec<_>>>()?;
+        self.commit(
+            pool,
+            Some(base),
+            SmartOperation::SmartFolderSnapshot,
+            &digest(&encode(&leaving)?),
+            &next,
+            &disks,
+        )?;
+        drop(disks);
+        self.advance_live(base)
+    }
+
+    /// Delete what the records no longer name. A person or a restore that
+    /// still reads one keeps it until the next round.
+    fn delete_retired(&mut self, pool: &str, layout: &Layout, plans: &mut Plans) -> Result<()> {
+        if plans.leaving.is_empty() {
+            return Ok(());
+        }
+        let recorded: BTreeSet<&str> = layout
+            .folders
+            .iter()
+            .flat_map(|f| &f.snapshots)
+            .map(|s| s.id.as_str())
+            .collect();
+        let mut left = Vec::new();
+        let mut turns = AT_ONCE;
+        let mut idle = BTreeMap::new();
+        for item in std::mem::take(&mut plans.leaving) {
+            if recorded.contains(item.snapshot.id.as_str()) {
+                continue;
+            }
+            // Without its home there is nothing left to delete.
+            let Ok(home) = super::snapshots::home_root(pool, layout, &item.area) else {
+                continue;
+            };
+            let idle = match idle.get(&home) {
+                Some(idle) => *idle,
+                None => *idle.entry(home.clone()).or_insert(!cleaning(&home)?),
+            };
+            if turns == 0 || !idle || in_use(&item.snapshot.id)? {
+                left.push(item);
+                continue;
+            }
+            turns -= 1;
+            if let Err(e) = super::snapshots::delete(pool, layout, &item.area, &item.snapshot) {
+                tracing::warn!(pool, %e, "old snapshot not deleted yet");
+                left.push(item);
+            }
+        }
+        plans.leaving = left;
+        self.journal.replace(&path(pool), plans)
+    }
+}
+
+/// Whether a process has this snapshot open. Windows reads it through a mount
+/// of its own, which refuses to go while it is used.
+pub(super) fn in_use(id: &str) -> Result<bool> {
+    let name = format!("/.history-{id}");
+    let inside = |link: &std::path::Path| {
+        std::fs::read_link(link).is_ok_and(|to| to.to_string_lossy().contains(&name))
+    };
+    for process in std::fs::read_dir("/proc").map_err(unavailable)?.flatten() {
+        if !process
+            .file_name()
+            .to_string_lossy()
+            .bytes()
+            .all(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
+        let process = process.path();
+        if inside(&process.join("cwd"))
+            || std::fs::read_dir(process.join("fd"))
+                .is_ok_and(|mut open| open.any(|fd| fd.is_ok_and(|fd| inside(&fd.path()))))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether Btrfs still frees the space of deleted snapshots here.
+fn cleaning(home: &str) -> Result<bool> {
+    Ok(!command("btrfs", &["subvolume", "list", "-d", home])?
+        .trim()
+        .is_empty())
+}
+
+/// What saves must find free before snapshots may hold on to more.
+fn reserve(total: u64) -> u64 {
+    (total / 20).clamp(1 << 30, 20 << 30)
+}
+
+fn has_room(pool: &str, layout: &Layout, area: &str) -> Result<(bool, u64)> {
+    let home = super::snapshots::home_root(pool, layout, area)?;
+    require(mounted(&home, area, 5)?, "snapshot home not mounted")?;
+    let (total, free) =
+        super::telemetry::fs_space(true, &home).ok_or_else(|| invalid("unknown free space"))?;
+    let reserve = reserve(total);
+    if free >= reserve {
+        return Ok((true, free));
+    }
+    // Only these homes still grow into free space of the pool.
+    let grows = layout.areas.iter().any(|a| {
+        a.fs_uuid == area
+            && super::writers::is_growable_area(a)
+            && !super::writers::home_has_attached_cache(layout, area)
+    });
+    if !grows {
+        return Ok((false, free));
+    }
+    let charge = super::writers::budget::Charge {
+        data: reserve,
+        metadata: 0,
+        allocate: true,
+    };
+    let room = super::writers::budget::assess(pool, layout, area, charge, 0, &BTreeMap::new())?;
+    Ok((room != super::writers::Capacity::Full, free))
+}
+
+fn kinds(s: &Snapshot) -> impl Iterator<Item = Kind> {
+    Kind::ALL
+        .into_iter()
+        .filter(|k| s.automatic.iter().any(|name| name == k.name()))
+}
+
+/// The kinds a new snapshot is due for, and the automatic snapshots that no
+/// kind keeps any longer.
+fn due<'a>(
+    now: i64,
+    tz: &TimeZone,
+    policy: &SnapshotPolicy,
+    folder: &'a Folder,
+) -> (Vec<String>, Vec<&'a Snapshot>) {
+    let names = |s: &Snapshot| {
+        kinds(s)
+            .map(|k| auto_name(k, s.created))
+            .collect::<Vec<_>>()
+    };
+    let all: Vec<String> = folder.snapshots.iter().flat_map(names).collect();
+    let plan = plan_tick(now, tz, policy, &all);
+    let take = Kind::ALL
+        .into_iter()
+        .filter(|k| plan.create.contains(&auto_name(*k, now)))
+        .map(|k| k.name().to_owned())
+        .collect();
+    let old = folder
+        .snapshots
+        .iter()
+        .filter(|s| {
+            let names = names(s);
+            !names.is_empty() && names.iter().all(|n| plan.destroy.contains(n))
+        })
+        .collect();
+    (take, old)
+}
+
+/// The oldest automatic snapshot that may go early. The newest of each kind
+/// stays, and everything of the last day, or filling a folder by mistake
+/// would also remove the way back.
+fn spare<'a>(
+    now: i64,
+    folders: impl Iterator<Item = &'a Folder>,
+) -> Option<(&'a Folder, &'a Snapshot)> {
+    folders
+        .flat_map(|f| {
+            let newest: BTreeSet<&str> = Kind::ALL
+                .into_iter()
+                .filter_map(|kind| {
+                    f.snapshots
+                        .iter()
+                        // A date in the future says nothing about its age.
+                        .filter(|s| s.created <= now && kinds(s).any(|k| k == kind))
+                        .max_by_key(|s| s.created)
+                })
+                .map(|s| s.id.as_str())
+                .collect();
+            f.snapshots
+                .iter()
+                .filter(move |s| {
+                    kinds(s).next().is_some()
+                        && !newest.contains(s.id.as_str())
+                        && s.created <= now - DAY
+                })
+                .map(move |s| (f, s))
+        })
+        .min_by_key(|(_, s)| s.created)
+}
+
+fn leaving(f: &Folder, s: &Snapshot) -> Leaving {
+    Leaving {
+        area: f.area.clone(),
+        folder: f.id.clone(),
+        snapshot: s.clone(),
+    }
+}
+
+/// Runs the schedules of every pool.
+pub fn tick(mount: &IntentMount, state: &StateFiles, now: i64) -> Result<()> {
+    let pools = Store::open(mount.clone())?.enrolled_pools()?;
+    let mut result = Ok(());
+    for pool in pools {
+        if super::writers::cohort::stopping() {
+            break;
+        }
+        if let Err(e) = tick_pool(mount, state, &pool, now) {
+            tracing::warn!(%pool, %e, "snapshot schedule deferred");
+            result = Err(e);
+        }
+    }
+    result
+}
+
+fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> Result<()> {
+    let tz = crate::timezone::current();
+    let mut take = Vec::new();
+    {
+        let mut s = Store::open(mount.clone())?;
+        let mut plans = s.snapshot_plans(pool)?;
+        if plans.folders.is_empty() && plans.clearing.is_empty() && plans.leaving.is_empty() {
+            return Ok(());
+        }
+        let Some((base, layout)) = s.quiet(pool)? else {
+            // The records may be unreadable now, so every schedule waits.
+            for folder in plans.folders.keys() {
+                wait(folder, Some("busy"));
+            }
+            return Ok(());
+        };
+        let ids: BTreeSet<&str> = layout.folders.iter().map(|f| f.id.as_str()).collect();
+        let known = plans.folders.len() + plans.clearing.len();
+        plans.folders.retain(|id, _| ids.contains(id.as_str()));
+        plans.trimmed.retain(|id, _| ids.contains(id.as_str()));
+        plans.clearing.retain(|id| {
+            let folder = layout.folders.iter().find(|f| f.id == *id);
+            folder.is_some_and(|f| f.snapshots.iter().any(|s| kinds(s).next().is_some()))
+        });
+        if plans.folders.len() + plans.clearing.len() != known {
+            s.journal.replace(&path(pool), &plans)?;
+        }
+        s.delete_retired(pool, &layout, &mut plans)?;
+
+        let mut gone = Vec::new();
+        for f in layout.folders.iter().filter(|f| f.retained_until.is_none()) {
+            if plans.clearing.contains(&f.id) {
+                let automatic = f.snapshots.iter().filter(|s| kinds(s).next().is_some());
+                gone.extend(automatic.map(|s| leaving(f, s)));
+            }
+            let Some(policy) = plans.folders.get(&f.id) else {
+                continue;
+            };
+            let (kinds, old) = due(now, &tz, policy, f);
+            gone.extend(old.into_iter().map(|s| leaving(f, s)));
+            if kinds.is_empty() {
+                wait(&f.id, None);
+            } else {
+                take.push((f.clone(), kinds));
+            }
+        }
+        let areas: BTreeSet<&str> = layout.folders.iter().map(|f| f.area.as_str()).collect();
+        let mut full = BTreeSet::new();
+        for area in areas {
+            let folders = || {
+                layout
+                    .folders
+                    .iter()
+                    .filter(move |f| f.area == area && f.retained_until.is_none())
+            };
+            if !folders().any(|f| plans.folders.contains_key(&f.id)) {
+                continue;
+            }
+            // A home that can't tell must not collect more snapshots.
+            let (room, free) = has_room(pool, &layout, area).unwrap_or_else(|e| {
+                tracing::warn!(pool, area, %e, "room for snapshots unknown");
+                (false, u64::MAX)
+            });
+            let mut freeing = FREEING.lock().unwrap_or_else(|e| e.into_inner());
+            if room {
+                freeing.remove(area);
+                continue;
+            }
+            full.insert(area.to_owned());
+            // Judge again only when the last removal has given its space back.
+            let waits = free == u64::MAX
+                || gone.iter().chain(&plans.leaving).any(|l| l.area == area)
+                || cleaning(&super::snapshots::home_root(pool, &layout, area)?)?;
+            if waits {
+                continue;
+            }
+            match freeing.get(area) {
+                Some(Freeing::Until(until)) if now < *until => continue,
+                Some(Freeing::Before(before)) if free <= *before => {
+                    freeing.insert(area.into(), Freeing::Until(now + HOUR));
+                    continue;
+                }
+                _ => {}
+            }
+            if let Some((f, snapshot)) = spare(now, folders()) {
+                freeing.insert(area.into(), Freeing::Before(free));
+                plans.trimmed.insert(f.id.clone(), now);
+                // Ahead of the ordinary ones, which free no space here.
+                gone.insert(0, leaving(f, snapshot));
+            }
+        }
+        gone.truncate(AT_ONCE);
+        s.retire_snapshots(&base, &layout, &mut plans, gone)?;
+        if let Some((_, layout)) = s.quiet(pool)? {
+            s.delete_retired(pool, &layout, &mut plans)?;
+        }
+        take.retain(|(f, _)| {
+            let reason = if full.contains(&f.area) {
+                Some("room")
+            } else if f.snapshots.len() >= 256 {
+                Some("limit")
+            } else if super::backend::awaits_check(&s, pool, &layout, &f.area) {
+                Some("busy")
+            } else {
+                None
+            };
+            wait(&f.id, reason);
+            reason.is_none()
+        });
+    }
+    let op = Operation::new("smart-folder-snapshot", mount, state);
+    let mut result = Ok(());
+    // Saving goes on between two snapshots, because each takes Store anew.
+    for (f, kinds) in take.into_iter().take(AT_ONCE) {
+        if super::pool_busy(pool) {
+            wait(&f.id, Some("busy"));
+            continue;
+        }
+        let params = serde_json::json!({
+            "pool": pool, "folder": f.id, "confirm": f.name, "automatic": kinds,
+        });
+        match op.run_now(&params) {
+            Ok(_) => wait(&f.id, None),
+            Err(e) => {
+                wait(&f.id, Some("busy"));
+                tracing::warn!(pool, folder = f.id, %e, "automatic snapshot deferred");
+                result = Err(e);
+            }
+        }
+    }
+    result
+}
+
+#[test]
+fn old_snapshots_go_by_schedule_and_early_only_when_safe() {
+    let now = 1_800_000_000;
+    let snap = |created: i64, kinds: &[&str]| Snapshot {
+        id: super::nonce().unwrap(),
+        subvolume_id: 300,
+        subvolume_uuid: String::new(),
+        created,
+        automatic: kinds.iter().map(|k| (*k).to_owned()).collect(),
+    };
+    let mut folder = Folder {
+        previous_versions: None,
+        snapshots: vec![
+            snap(now - 9 * DAY, &[]),
+            snap(now - 5 * DAY, &["hourly", "daily"]),
+            snap(now - 4 * DAY, &["hourly"]),
+            snap(now - 3 * DAY, &["daily"]),
+            snap(now - 2 * HOUR, &["hourly"]),
+        ],
+        retained_from: None,
+        id: super::nonce().unwrap(),
+        name: "docs".into(),
+        area: "area".into(),
+        subvolume_id: 257,
+        subvolume_uuid: String::new(),
+        grants: vec![],
+        retained_until: None,
+    };
+    let policy = SnapshotPolicy {
+        hourly: 2,
+        daily: 2,
+        weekly: 0,
+        monthly: 0,
+    };
+    let (take, old) = due(now, &TimeZone::UTC, &policy, &folder);
+    // Days of downtime are caught up with one snapshot for both kinds.
+    assert_eq!(take, ["hourly", "daily"]);
+    let old: Vec<i64> = old.iter().map(|s| s.created).collect();
+    assert_eq!(old, [now - 5 * DAY, now - 4 * DAY]);
+
+    let early = |f: &Folder| spare(now, std::iter::once(f)).map(|(_, s)| s.created);
+    assert_eq!(early(&folder), Some(now - 5 * DAY));
+    folder.snapshots.remove(1);
+    assert_eq!(early(&folder), Some(now - 4 * DAY));
+    folder.snapshots.remove(1);
+    // Left are one by hand and the newest of each kind.
+    assert_eq!(early(&folder), None);
+    // One dated in the future takes no other's place.
+    folder.snapshots.push(snap(now + DAY, &["hourly", "daily"]));
+    assert_eq!(early(&folder), None);
+}

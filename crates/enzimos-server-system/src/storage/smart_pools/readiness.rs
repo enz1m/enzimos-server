@@ -318,6 +318,31 @@ fn detach_history(id: &str) -> Result<()> {
     std::fs::remove_dir(dir).map_err(unavailable)
 }
 
+/// Take a snapshot out of its share before it is deleted. False while someone
+/// has it open. It is shown again if it stays in the records.
+pub(super) fn release_snapshot(id: &str) -> Result<bool> {
+    require(valid_id(id), "invalid snapshot")?;
+    let _lock = runtime()?;
+    if super::schedule::in_use(id)? {
+        return Ok(false);
+    }
+    let mounts = std::fs::read_to_string("/proc/thread-self/mountinfo").map_err(unavailable)?;
+    let shown = mounts.lines().filter_map(|l| {
+        let mut cols = l.split(' ').skip(3);
+        let (root, at) = (cols.next()?, cols.next()?);
+        (root.ends_with(&format!("/.history-{id}")) && at.starts_with(HISTORY_ROOT)).then_some(at)
+    });
+    for at in shown {
+        STALE.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Err(e) = command("umount", &[at]) {
+            tracing::debug!(at, %e, "snapshot still open");
+            return Ok(false);
+        }
+        std::fs::remove_dir(at).map_err(unavailable)?;
+    }
+    Ok(true)
+}
+
 pub(crate) fn browser_shares(uid: &str, account: &str) -> Result<Vec<crate::files::Visible>> {
     if !valid_id(uid) || !Path::new(ROOT).is_dir() {
         return Ok(Vec::new());
@@ -1840,9 +1865,8 @@ fn is_writer_binding_for_pool(b: &Binding, pool_id: &str) -> bool {
     b.pool_id == pool_id && !b.editors.is_empty()
 }
 
-/// Rebind only unchanged live editor trees. Read-only bindings are skipped so an
-/// existing read-only share at an older pool generation can never interrupt an
-/// active writer on another home. Validates all editor bindings before writing any
+/// Rebind only unchanged live trees. A read-only binding that can't follow is
+/// skipped, so it never interrupts an active writer on another home. Validates all editor bindings before writing any
 /// runtime file so a failure never leaves a partial replacement.
 /// The folder as recorded now. Live writers keep it only if nothing but its
 /// snapshots changed.
@@ -1913,6 +1937,15 @@ pub(super) fn advance_writers(old: &Revision, new: &Revision, layout: &Layout) -
         for id in active()? {
             let b = read(&id)?;
             if !is_writer_binding_for_pool(&b, &old.pool) {
+                // A share that people only read stays open if it can follow.
+                // Otherwise the next refresh opens it again.
+                if b.pool_id == old.pool
+                    && b.generation == old.generation
+                    && b.verify(&id).is_ok()
+                    && let Ok(folder) = current(&b, layout)
+                {
+                    updates.push((id, b, folder));
+                }
                 continue;
             }
             b.verify(&id)?;
@@ -1959,7 +1992,7 @@ pub(super) fn catch_up_writers(tip: &Revision, layout: &Layout) -> Result<()> {
 }
 
 #[test]
-fn advance_writers_skips_read_only_bindings_and_keeps_strict_editor_check() {
+fn only_editor_bindings_are_checked_strictly() {
     use enzimos_server_protocol::SmartGrant;
     let pool_id = super::nonce().unwrap();
     let other_pool = super::nonce().unwrap();
@@ -1992,7 +2025,6 @@ fn advance_writers_skips_read_only_bindings_and_keeps_strict_editor_check() {
             retained_until: None,
         },
     };
-    // Read-only binding R at an older generation G is NOT a writer binding and is skipped.
     let ro = mk(&pool_id, 5, vec![]);
     assert!(!is_writer_binding_for_pool(&ro, &pool_id));
     // Active editor binding A in the same pool IS selected for strict generation advancement.
@@ -2128,7 +2160,12 @@ pub(super) fn protect_exports(pool: &str, detach: bool) -> Result<()> {
 
 pub(crate) fn can_restore(f: &Folder, uid: &str, account: &str) -> bool {
     let Ok(b) = read(&f.id) else { return false };
-    b.folder == *f
+    // A snapshot taken meanwhile doesn't end a restore.
+    let same = Folder {
+        snapshots: f.snapshots.clone(),
+        ..b.folder.clone()
+    };
+    same == *f
         && b.users.get(uid).is_some_and(|u| u == account)
         && b.editors.iter().any(|u| u == account)
         && super::writers::cohort::Cohort::lookup_home(&b.pool_id, &f.area)

@@ -948,6 +948,7 @@ fn snapshot_records_bind_unique_private_subvolumes_and_require_live_sources() {
         subvolume_id: 258,
         subvolume_uuid: member(4).data_guid,
         created: 42,
+        automatic: vec![],
     };
     l.folders.push(Folder {
         id: folder.clone(),

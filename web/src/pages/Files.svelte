@@ -563,7 +563,7 @@
       <p class="muted">{t("loading")}</p>
     {:else}
     {#each snapshots as s (s.name)}
-      {@const kind = /^auto-(hourly|daily|weekly|monthly)-/.exec(s.name)?.[1]}
+      {@const kind = /^auto-(hourly|daily|weekly|monthly)-/.exec(s.name)?.[1] ?? s.automatic?.[0]}
       <!-- Snapshots of Smart Pool folders have an ID instead of a name. -->
       {@const unnamed = /^[0-9a-f]{32}$/.test(s.name)}
       <Row icon="history" title={when(s.createdAt)} subtitle={[relativeTime(s.createdAt), kind ? t(`snapshot-auto-${kind}`) : unnamed ? "" : t("files-snapshot-manual", { name: s.name })].filter(Boolean).join(" · ")} onclick={() => useSnapshot(s)} />

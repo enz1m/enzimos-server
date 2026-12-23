@@ -228,6 +228,9 @@ pub struct Snapshot {
     pub subvolume_id: u64,
     pub subvolume_uuid: String,
     pub created: i64,
+    /// The kinds of the schedule that took it. Empty when a person did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automatic: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -648,7 +651,12 @@ impl Layout {
                         && subvols.insert((&f.area, snap.subvolume_id))
                         && guid(&snap.subvolume_uuid)
                         && sub_ids.insert(&snap.subvolume_uuid)
-                        && snap.created > 0,
+                        && snap.created > 0
+                        && snap.automatic.iter().all(|name| {
+                            crate::storage::snapshots::Kind::ALL
+                                .iter()
+                                .any(|k| k.name() == name)
+                        }),
                     "invalid snapshot binding",
                 )?;
             }

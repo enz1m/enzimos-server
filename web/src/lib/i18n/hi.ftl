@@ -566,6 +566,20 @@ kind-label-hourly = प्रति घंटा
 kind-label-daily = दैनिक
 kind-label-weekly = साप्ताहिक
 kind-label-monthly = महीने के
+snapshot-manual = नियमावली
+snapshot-automatic = स्वचालित
+snapshot-by-hand = हाथ से लिया गया
+snapshots-smart-most = इस फ़ोल्डर के अधिकतम 200 स्वचालित स्नैपशॉट रखें।
+snapshots-waiting-busy = अगला स्नैपशॉट पूल के खाली होने की प्रतीक्षा कर रहा है।
+snapshots-waiting-room = और स्नैपशॉट के लिए जगह बहुत कम है। अनावश्यक फ़ाइलें हटाएँ या डिस्क जोड़ें।
+snapshots-waiting-limit = इस फ़ोल्डर में 256 स्नैपशॉट हैं, इससे ज़्यादा नहीं हो सकते।
+snapshots-trimmed = जगह बनाने के लिए पुराने स्नैपशॉट समय से पहले हटाए गए ({ $date })।
+snapshots-clearing = स्वचालित स्नैपशॉट हटाए जा रहे हैं।
+snapshots-left = इस फ़ोल्डर का कोई शेड्यूल नहीं है, और { $count } स्वचालित स्नैपशॉट रखे हुए हैं।
+snapshots-clear = स्वचालित स्नैपशॉट हटाएँ
+snapshots-clear-title = “{ $name }” के { $count } स्वचालित स्नैपशॉट हटाएँ?
+snapshot-take = आशुचित्र लें
+snapshot-take-confirm = आशुचित्र लें
 snapshot-name = नाम
 
 ## Import

@@ -208,14 +208,20 @@
   let smartSnapTarget = $state<SmartFolderSnapshots | null>(null);
   let smartSnapConfirm = $state("");
   let smartReviewOpen = $state(false);
+  let smartClearOpen = $state(false);
+  let smartClearTarget = $state<SmartFolderSnapshots | null>(null);
 
   const snapCounts = $derived(Object.fromEntries(KINDS.map((k) => [k, Number(keep[k])])));
-  const snapCountsOk = $derived(KINDS.every((k) => Number.isInteger(snapCounts[k]) && snapCounts[k] >= 0 && snapCounts[k] <= 1000));
+  const snapSmart = $derived(smartFolders.find((sf) => sf.folder.id === snapDataset));
+  const snapPolicy = $derived(snapSmart?.folder.snapshotPolicy ?? datasets.find((d) => d.name === snapDataset)?.snapshotPolicy);
+  const snapTotalOk = $derived(!snapSmart || KINDS.reduce((sum, k) => sum + snapCounts[k], 0) <= 200);
+  const snapCountsOk = $derived(snapTotalOk && KINDS.every((k) => Number.isInteger(snapCounts[k]) && snapCounts[k] >= 0 && snapCounts[k] <= 1000));
   const SNAP_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 
-  function syncDatasetPolicy(name: string) {
-    const ds = datasets.find((d) => d.name === name);
-    keep = snapshotKeep(ds?.snapshotPolicy);
+  const automaticCount = (sf: SmartFolderSnapshots) => sf.folder.history?.filter((s) => s.automatic?.length).length ?? 0;
+
+  function syncDatasetPolicy() {
+    keep = snapshotKeep(snapPolicy);
   }
 
   // --- App Vault state ---
@@ -327,8 +333,11 @@
           void loadLocalDisks();
         }
       } else if (kind === "snapshots") {
-        snapDataset = (datasets.find((d) => !hasSchedule(d.snapshotPolicy)) ?? datasets[0])?.name ?? "";
-        if (snapDataset) syncDatasetPolicy(snapDataset);
+        snapDataset =
+          (datasets.find((d) => !hasSchedule(d.snapshotPolicy)) ?? datasets[0])?.name ??
+          (smartFolders.find((sf) => !hasSchedule(sf.folder.snapshotPolicy)) ?? smartFolders[0])?.folder.id ??
+          "";
+        if (snapDataset) syncDatasetPolicy();
         takeSnapName = "";
       } else if (kind === "apps") {
         appItem = initialApp || (allAppItems[0] ?? "");
@@ -363,7 +372,7 @@
   });
   $effect(() => {
     if (active === "snapshots" && snapDataset) {
-      syncDatasetPolicy(snapDataset);
+      syncDatasetPolicy();
     }
   });
   $effect(() => {
@@ -539,11 +548,14 @@
 <!-- 2. LOCAL SNAPSHOTS DIALOG -->
 <Dialog bind:open={snapshotsOpen} title="Local snapshots & schedules" icon="camera" facts={datasets.length ? snapshotFacts : []}>
   <div class="dlg-body">
-    {#if datasets.length}
+    {#if datasets.length || smartFolders.length}
       <SelectField
         label={t("snapshots-dataset")}
         bind:value={snapDataset}
-        options={datasets.map((d) => ({ value: d.name, label: d.name }))}
+        options={[
+          ...datasets.map((d) => ({ value: d.name, label: d.name })),
+          ...smartFolders.map((sf) => ({ value: sf.folder.id, label: sf.label })),
+        ]}
       />
       <div class="grid">
         {#each KINDS as kind (kind)}
@@ -554,29 +566,32 @@
           />
         {/each}
       </div>
-      {#if !hasSchedule(datasets.find((d) => d.name === snapDataset)?.snapshotPolicy)}<p class="muted">{t("snapshots-suggested")}</p>{/if}
+      {#if !hasSchedule(snapPolicy)}<p class="muted">{t("snapshots-suggested")}</p>{/if}
+      {#if !snapTotalOk}<p class="muted">{t("snapshots-smart-most")}</p>{/if}
       <div class="row-actions">
         <Button variant="primary" disabled={!snapCountsOk} onclick={() => (policyReviewOpen = true)}>
           Save schedule
         </Button>
-        {#if datasets.length > 1}
+        {#if datasets.length > 1 && !snapSmart}
           <Button disabled={!snapCountsOk || KINDS.every((k) => !snapCounts[k])} onclick={() => (policyAllOpen = true)}>
             Use for all folders…
           </Button>
         {/if}
       </div>
 
-      <div class="divider"></div>
-      <div class="section-label">Take manual snapshot</div>
-      <div class="inline-field">
-        <TextField label="Snapshot name" placeholder="before-upgrade" bind:value={takeSnapName} />
-        <Button
-          disabled={!SNAP_NAME.test(takeSnapName) || takeSnapName.startsWith("auto-")}
-          onclick={() => (takeReviewOpen = true)}
-        >
-          Take snapshot
-        </Button>
-      </div>
+      {#if !snapSmart}
+        <div class="divider"></div>
+        <div class="section-label">Take manual snapshot</div>
+        <div class="inline-field">
+          <TextField label="Snapshot name" placeholder="before-upgrade" bind:value={takeSnapName} />
+          <Button
+            disabled={!SNAP_NAME.test(takeSnapName) || takeSnapName.startsWith("auto-")}
+            onclick={() => (takeReviewOpen = true)}
+          >
+            Take snapshot
+          </Button>
+        </div>
+      {/if}
 
       {#if (datasetSnapshots[snapDataset] ?? []).length}
         <div class="divider"></div>
@@ -601,7 +616,7 @@
     {/if}
 
     {#if smartFolders.length}
-      {#if datasets.length}<div class="divider"></div>{/if}
+      <div class="divider"></div>
       <div class="section-label">Smart pool folders</div>
       {#each smartFolders as sf (sf.folder.id)}
         <div class="smart-row">
@@ -617,13 +632,32 @@
             Take snapshot
           </Button>
         </div>
+        {#if sf.folder.snapshotWaiting}<p class="muted">{t(`snapshots-waiting-${sf.folder.snapshotWaiting}`)}</p>{/if}
+        {#if sf.folder.snapshotsTrimmedAt}
+          <p class="muted">{t("snapshots-trimmed", { date: new Date(sf.folder.snapshotsTrimmedAt * 1000).toLocaleDateString(undefined, { dateStyle: "medium" }) })}</p>
+        {/if}
+        {#if sf.folder.snapshotsClearing}
+          <p class="muted">{t("snapshots-clearing")}</p>
+        {:else if !hasSchedule(sf.folder.snapshotPolicy) && automaticCount(sf)}
+          <div class="smart-row">
+            <p class="muted">{t("snapshots-left", { count: automaticCount(sf) })}</p>
+            <Button
+              onclick={() => {
+                smartClearTarget = sf;
+                smartClearOpen = true;
+              }}
+            >
+              {t("snapshots-clear")}
+            </Button>
+          </div>
+        {/if}
         {#if sf.folder.history?.length}
           {#if !sf.accessible}<p class="muted">{t("smart-history-private")}</p>{/if}
           <div class="snap-list">
             {#each smartHistory(sf) as snap (snap.name)}
               <div class="snap-row">
                 <div class="snap-info">
-                  <span class="snap-name">{snap.name}</span>
+                  <span class="snap-name">{t(snap.automatic?.length ? "snapshot-automatic" : "snapshot-by-hand")}</span>
                   <span class="snap-sub">{new Date(snap.createdAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</span>
                 </div>
                 {#if sf.accessible}
@@ -647,11 +681,32 @@
 
 <ChangeDialog
   bind:open={policyReviewOpen}
-  title={`Update snapshot schedule for ${snapDataset}`}
+  title={`Update snapshot schedule for ${snapSmart?.folder.name ?? snapDataset}`}
   confirm="Save schedule"
   icon="calendar-clock"
   done="Snapshot schedule saved."
-  request={() => (snapCountsOk && snapDataset ? { operation: "snapshot-policy-set", params: { dataset: snapDataset, policy: snapCounts } } : null)}
+  request={() =>
+    !snapCountsOk || !snapDataset
+      ? null
+      : snapSmart
+        ? { operation: "smart-folder-snapshot-policy-set", params: { pool: snapSmart.pool, folder: snapSmart.folder.id, policy: snapCounts } }
+        : { operation: "snapshot-policy-set", params: { dataset: snapDataset, policy: snapCounts } }}
+  ondone={onchanged}
+/>
+
+<ChangeDialog
+  bind:open={smartClearOpen}
+  title={t("snapshots-clear-title", { count: smartClearTarget ? automaticCount(smartClearTarget) : 0, name: smartClearTarget?.folder.name ?? "" })}
+  confirm={t("snapshots-clear")}
+  destructive
+  done={t("snapshots-clearing")}
+  request={() =>
+    smartClearTarget
+      ? {
+          operation: "smart-folder-snapshot-policy-set",
+          params: { pool: smartClearTarget.pool, folder: smartClearTarget.folder.id, policy: { hourly: 0, daily: 0, weekly: 0, monthly: 0 }, remove: true },
+        }
+      : null}
   ondone={onchanged}
 />
 

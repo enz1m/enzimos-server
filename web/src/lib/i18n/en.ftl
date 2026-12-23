@@ -599,6 +599,26 @@ kind-label-hourly = Hourly
 kind-label-daily = Daily
 kind-label-weekly = Weekly
 kind-label-monthly = Monthly
+snapshot-manual = Manual
+snapshot-automatic = Automatic
+snapshot-by-hand = Taken by hand
+snapshots-smart-most = Keep at most 200 automatic snapshots of this folder.
+snapshots-waiting-busy = The next snapshot is waiting until the pool is free.
+snapshots-waiting-room = There is too little space for more snapshots. Delete files you don’t need or add a disk.
+snapshots-waiting-limit = This folder has 256 snapshots, which is the most it can have.
+snapshots-trimmed = Older snapshots were removed early to make room ({ $date }).
+snapshots-clearing = Automatic snapshots are being removed.
+snapshots-left = { $count ->
+    [one] This folder has no schedule, and 1 automatic snapshot is kept.
+   *[other] This folder has no schedule, and { $count } automatic snapshots are kept.
+}
+snapshots-clear = Remove automatic snapshots
+snapshots-clear-title = { $count ->
+    [one] Remove 1 automatic snapshot of “{ $name }”?
+   *[other] Remove { $count } automatic snapshots of “{ $name }”?
+}
+snapshot-take = Take snapshot
+snapshot-take-confirm = Take snapshot
 snapshot-name = Name
 
 ## Import

@@ -100,6 +100,7 @@ pub(super) fn steps(
                 folder: f.id.clone(),
                 created: now,
                 target: nonce()?,
+                automatic: serde_json::from_value(p["automatic"].clone()).unwrap_or_default(),
             }],
         ));
     }
@@ -405,6 +406,13 @@ impl Store {
         let done = self
             .check_loss(pool)
             .and_then(|()| self.drive_mounted(job.clone()));
+        self.settle_additive(job, done)
+    }
+
+    /// A failed folder or snapshot is finished if it was already recorded, and
+    /// dropped otherwise. Left unfinished it would keep every share closed.
+    pub(super) fn settle_additive(&mut self, job: &Job, done: Result<()>) -> Result<()> {
+        let pool = &job.pool;
         if done.is_ok() || self.pending_job(pool)?.as_ref() != Some(job) {
             return done;
         }
@@ -487,13 +495,10 @@ impl Store {
         Ok(())
     }
 
-    /// Tell live writers about a commit that kept their folders and epochs.
+    /// Tell live shares about a commit that kept their folders and epochs.
     pub(super) fn advance_live(&self, base: &Revision) -> Result<()> {
         use super::writers::cohort::Cohort;
         let pool = &base.pool;
-        if Cohort::lookup_all(pool).is_empty() {
-            return Ok(());
-        }
         let layout = self.verified_layout(pool)?;
         let tip = self
             .history(pool)?
