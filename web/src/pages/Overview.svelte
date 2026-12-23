@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { waiting } from "../lib/errors";
+  import { poolAnswers, type Answer } from "../lib/storage/answer";
   import { displayedPoolHealth, isPoolClosed, smartNeedsAttention } from "../lib/storage/pools";
   import { nameOf, status, type Pool as SmartPool } from "../lib/storage/smart";
   import { activityTitle, loadActivity as fetchActivity, type ActivityEntry } from "../lib/overview/activity";
@@ -105,8 +105,7 @@
   let diskFailed = $state(false);
   let usageMap = $state<Record<string, { cpu: number; mem: number }>>({});
   let smartBusy = $state(false);
-  let smartOld = $state(false);
-  let starting = $state(false);
+  let answer = $state<Answer>("fresh");
   let smartPools = $state<SmartPool[] | null>(null);
   let storage = $state<StorageOverview | null>(null);
   let sensors = $state<Sensor[]>([]);
@@ -242,21 +241,22 @@
       void fetchHistory(range);
     }
     if (!admin) return;
+    const answered = poolAnswers();
     const load = async () => {
       try {
         const data = status(await api.smartPools());
-        if (starting && !storage) void loadStorage().then((s) => (storage = s)).catch(() => {});
-        starting = false;
+        if (answer !== "fresh" && !storage) void loadStorage().then((s) => (storage = s)).catch(() => {});
+        answer = answered(undefined, data.busy === true);
         return data;
       } catch (e) {
-        starting = waiting(e);
+        answer = answered(e);
         throw e;
       }
     };
     const stopPools = watchSmartPools(load, (data) => {
       smartBusy = Boolean(data?.activity);
-      smartOld = data?.busy === true;
-      if (starting) return;
+      // The last known pools stay until the next answer.
+      if (!data && answer !== "failed") return;
       if (!smartBusy || data?.pools.length) smartPools = data?.pools.filter((p) => p.recordState !== "destroyed" || p.job) ?? null;
     });
     const stopUsage = pollVisible(refreshUsage, 15_000);
@@ -721,10 +721,14 @@
             </button>
           </div>
 
-          {#if starting}<p class="empty-inline">{t("storage-starting")}</p>{/if}
+          {#if answer === "late"}
+            <p class="empty-inline">{t("storage-late")} · {t(smartPools ? "storage-late-known" : "storage-late-hint")}</p>
+          {:else if answer === "starting" || (answer === "busy" && !smartPools)}
+            <p class="empty-inline">{t(answer === "busy" ? "ui-pools-busy" : "storage-starting")} · {t("storage-updates-itself")}</p>
+          {/if}
           {#if smartBusy && !smartPools?.length}<p class="empty-inline">{t("loading")}</p>{/if}
           {#if !storage?.pools.length && !smartPools?.length && (!storage || !smartPools)}
-            {#if !smartBusy && !starting}<p class="empty-inline">—</p>{/if}
+            {#if !smartBusy && (answer === "fresh" || answer === "failed")}<p class="empty-inline">—</p>{/if}
           {:else if !storage?.pools.length && !smartPools?.length}
             <p class="empty-inline">{t("pools-none")}</p>
           {:else}
@@ -740,7 +744,8 @@
                     </div>
                     <div class="pool-right">
                       {#if item.inventory?.usedBytes != null}<strong>{bytes(item.inventory.usedBytes)}</strong>{/if}
-                      {#if smartOld}<Badge tone="neutral">{t("ui-pools-busy")}</Badge>
+                      {#if answer === "late"}<Badge tone="warning">{t("health-attention")}</Badge>
+                      {:else if answer !== "fresh"}<Badge tone="neutral">{t(answer === "busy" ? "ui-pools-busy" : "storage-starting")}</Badge>
                       {:else}<Badge tone={attention ? "warning" : "success"}>{t(attention ? "health-attention" : "health-pool-online")}</Badge>{/if}
                     </div>
                   </div>

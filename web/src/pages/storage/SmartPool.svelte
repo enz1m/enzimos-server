@@ -61,6 +61,8 @@
     storageDisks = [],
     hostBudget = null,
     enabled,
+    unsure = "",
+    offReason = "",
     change,
     refresh,
     onInspectDisk,
@@ -70,6 +72,10 @@
     storageDisks?: StorageDisk[];
     hostBudget?: HostBudgetSummary | null;
     enabled: boolean;
+    /** Replaces "Healthy" while the server can't say so. */
+    unsure?: string;
+    /** Why changes are off while the last answer is missing. */
+    offReason?: string;
     change: (d: Draft) => void;
     refresh: (check: boolean) => Promise<boolean>;
     onInspectDisk?: (diskId: string) => void;
@@ -941,6 +947,8 @@
         <Badge tone="warning">{givenUp.length && !held.length && !closed.length ? t("smart-disk-missing") : partlyAffected(pool) ? t("smart-partly-read-only") : i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>
       {:else if smartNeedsAttention(pool)}
         <Badge tone="warning">{t("health-attention")}</Badge>
+      {:else if unsure}
+        <Badge tone="neutral">{unsure}</Badge>
       {:else}
         <Badge tone="success">Healthy</Badge>
       {/if}
@@ -1929,7 +1937,7 @@
           {/if}
         {/each}
       {:else if !enabled}
-        <p role="status">{t("ui-pools-busy")}. {t("ui-pools-busy-hint")}</p>
+        <p role="status">{offReason || `${t("ui-pools-busy")}. ${t("ui-pools-busy-hint")}`}</p>
       {/if}
     {:else if panel === "disks" && i}
       {#each [...i.members, ...i.retired] as m (m.records_guid)}

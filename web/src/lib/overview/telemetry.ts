@@ -248,7 +248,7 @@ export function watchSmartPools<T extends { activity?: unknown; busy?: boolean }
     const data = await load().catch(() => null);
     if (stopped) return;
     update(data);
-    if (!data || data.activity || data.busy) timer = setTimeout(refresh, data?.activity ? 2000 : 5000);
+    timer = setTimeout(refresh, data?.activity ? 2000 : !data || data.busy ? 5000 : 30_000);
   }
   void refresh();
   return () => {

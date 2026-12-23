@@ -159,7 +159,7 @@
           {#snippet trailing()}<Button onclick={startSetup}>{t("devices-backups-set-up")}</Button>{/snippet}
         </Row>
       {:else if !smartPools}
-        <Row icon="clock" title={t("storage-starting")} subtitle={t("storage-starting-hint")} />
+        <Row icon="clock" title={t("storage-starting")} subtitle={t("storage-updates-itself")} />
       {:else if smartPools.length > 0}
         <Row icon="archive" title={t("devices-backups-none")} subtitle={t("devices-backups-smart-pool-attention")} />
       {:else}

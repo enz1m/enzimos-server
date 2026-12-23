@@ -48,7 +48,8 @@
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
   import type { PoolCheck } from "../../lib/api/generated/PoolCheck";
   import { api, ApiFailure, finished, type BurnIn } from "../../lib/api/client";
-  import { describe, describeOperationError, waiting } from "../../lib/errors";
+  import { describe, describeOperationError } from "../../lib/errors";
+  import { poolAnswers, type Answer } from "../../lib/storage/answer";
   import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
   import { bytes, relativeTime } from "../../lib/format";
   import { t } from "../../lib/i18n";
@@ -98,8 +99,11 @@
 
   let smart = $state<Status | null>(null);
   let unavailable = $state(false);
-  let busy = $state(false);
-  let starting = $state(false);
+  let answer = $state<Answer>("fresh");
+  const answered = poolAnswers();
+  const busy = $derived(answer === "busy");
+  const late = $derived(answer === "late");
+  const starting = $derived(answer === "starting");
   let revision = 0;
   let latest = $state<StorageOverview>();
   let draft = $state<Draft>();
@@ -174,7 +178,16 @@
       .sort((a, b) => Number(a.recovery.action === "none") - Number(b.recovery.action === "none")),
   );
   const problem = $derived(
-    starting ? t("storage-starting") : busy ? t("ui-pools-busy") : t("ui-pools-smart-pools-couldn-t-be-checked"),
+    starting ? t("storage-starting") : busy ? t("ui-pools-busy") : late ? t("storage-late") : t("ui-pools-smart-pools-couldn-t-be-checked"),
+  );
+  const problemHint = $derived(
+    starting
+      ? t("storage-updates-itself")
+      : busy
+        ? t("ui-pools-busy-hint")
+        : late
+          ? t("storage-late-known")
+          : t("ui-pools-check-the-storage-service-and-disk"),
   );
   const enabled = $derived(smart?.supported === true && !smart.activity && !pending && !unavailable);
 
@@ -234,21 +247,20 @@
           })
         : null;
       const data = status(await api.smartPools());
-      // Under load the disk list takes seconds. The pools need not wait for it.
+      // Under load the disk list takes seconds or fails. The pools need not wait for it.
       if (seq === revision) {
-        busy = data.busy === true;
-        smart ??= data;
+        if (data.busy) answer = answered(undefined, true);
+        smart = data.activity && data.pools.length === 0 && smart?.pools.length
+          ? { ...data, pools: smart.pools }
+          : data;
       }
       const allBurns = await api.burnIns().catch(() => null);
       const fresh = checkDisks && !data.activity ? await loadStorage() : null;
       if (seq !== revision) return false;
       burnIns = allBurns;
       if (fresh) latest = fresh;
-      smart = data.activity && data.pools.length === 0 && smart?.pools.length
-        ? { ...data, pools: smart.pools }
-        : data;
       unavailable = false;
-      starting = false;
+      if (!data.busy) answer = answered();
       if (data.activity) live = t("ui-pools-storage-change-in-progress");
       if (!data.activity) {
         live = items
@@ -321,8 +333,7 @@
     } catch (e) {
       if (seq === revision) {
         unavailable = true;
-        starting = waiting(e);
-        busy = !starting && e instanceof ApiFailure && e.code === "storage-state-unavailable";
+        answer = answered(e);
       }
       return false;
     }
@@ -359,7 +370,7 @@
   // Every disk counts as in use while a change runs or its state is unread.
   const noPoolsHint = $derived(
     starting
-      ? t("storage-starting-hint")
+      ? t("storage-updates-itself")
       : empty.length
       ? t("pools-none-hint", { count: empty.length })
       : pending || smart?.activity
@@ -1083,8 +1094,10 @@
                 </Badge>
               {:else if isBlocked}
                 <Badge tone="warning">Attention</Badge>
-              {:else if smartNeedsAttention(item)}
+              {:else if late || smartNeedsAttention(item)}
                 <Badge tone="warning">{t("health-attention")}</Badge>
+              {:else if answer !== "fresh"}
+                <Badge tone="neutral">{problem}</Badge>
               {:else}
                 <Badge tone="success">Healthy</Badge>
               {/if}
@@ -1248,13 +1261,13 @@
 
   <!-- Right Inspector -->
   <main class="inspector">
-    {#if (unavailable || busy) && smart}
+    {#if (unavailable || busy || late) && smart}
       {@const calm = busy || starting}
       <div class="callout" class:warning={!calm} class:info={calm} role="status">
         <Icon name={calm ? "clock" : "triangle-alert"} size={16} />
         <div class="callout-body">
           <strong>{problem}</strong>
-          <span>{starting ? t("storage-starting-hint") : busy ? t("ui-pools-busy-hint") : t("ui-pools-check-the-storage-service-and-disk")}</span>
+          <span>{problemHint}</span>
         </div>
         {#if !calm}<Button size="md" onclick={() => refresh(true)}>{t("ui-pools-retry")}</Button>{/if}
       </div>
@@ -1309,6 +1322,8 @@
           storageDisks={storage.disks}
           hostBudget={smart?.hostBudget ?? null}
           {enabled}
+          offReason={answer === "fresh" ? "" : `${problem}. ${problemHint}`}
+          unsure={late ? t("health-attention") : answer === "fresh" ? "" : problem}
           change={openSmart}
           {refresh}
           onInspectDisk={openDiskSmart}
@@ -1815,10 +1830,12 @@
             ? noPoolsHint
             : pending || smart?.activity
               ? (activityText(smart?.activity?.progress) || t("ui-pools-storage-change-in-progress"))
-              : starting
-                ? t("storage-starting-hint")
+              : starting || busy
+                ? t("storage-updates-itself")
+              : late
+                ? t("storage-late-hint")
               : unavailable
-                ? busy ? t("error-storage-state-unavailable") : t("ui-pools-check-the-storage-service-and-disk")
+                ? t("ui-pools-check-the-storage-service-and-disk")
                 : t("ui-pools-checking-burn-in-status")}
         </p>
         {#if poolsConfirmedEmpty && (empty.length > 0 || enabled)}

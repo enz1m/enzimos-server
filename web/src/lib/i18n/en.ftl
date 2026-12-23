@@ -189,7 +189,6 @@ nav-files = Files
 nav-users = Users
 storage-unavailable = Storage information is unavailable
 storage-starting = Storage is starting…
-storage-starting-hint = Your pools and files are still there. This page updates by itself.
 
 ## Reviewing a change
 
@@ -4873,6 +4872,10 @@ smart-destroy-damaged = This pool has damage or a missing disk. Copy the files y
 smart-destroy-not-erased = The disk with serial number { $serials } did not answer and was not erased.
 ui-pools-busy = Storage is busy
 ui-pools-busy-hint = This page shows the last known state and updates by itself.
+storage-updates-itself = This page updates by itself.
+storage-late = Storage hasn’t answered for a while
+storage-late-known = The last known state is shown. A disk may have a problem.
+storage-late-hint = A disk may have a problem.
 ui-custom-state-running = Running
 ui-custom-state-starting = Starting
 ui-custom-state-downloading = Downloading and starting

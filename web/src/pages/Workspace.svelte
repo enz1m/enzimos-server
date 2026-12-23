@@ -202,7 +202,7 @@
     {/await}
   {/if}
 {:else if starting && !storage}
-  <Section><Row icon="clock" title={t("storage-starting")} subtitle={t("storage-starting-hint")} /></Section>
+  <Section><Row icon="clock" title={t("storage-starting")} subtitle={t("storage-updates-itself")} /></Section>
 {:else if error && !storage}
   <Section>
     <Row icon="triangle-alert" title={t("storage-unavailable")} subtitle={error}>
