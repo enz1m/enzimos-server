@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { api, type ApiKey, type Provider } from "../api/client";
   import { describe } from "../errors";
+  import { t } from "../i18n";
   import { Badge, Button, Dialog, Row, Section, Select, TextField } from "../ui";
 
   let { admin }: { admin: boolean } = $props();
@@ -10,7 +11,7 @@
   let local = $state(false);
   let open = $state(false);
   let mode = $state<"create" | "show" | "revoke" | "configure" | "disable">("create");
-  const titles = { create: "Create API key", show: "Save your API key", revoke: "Revoke API key?", configure: "Single sign-on", disable: "Disable single sign-on?" };
+  const titles = { create: t("access-keys-create-title"), show: t("access-keys-show-title"), revoke: t("access-keys-revoke-title"), configure: t("access-keys-sso"), disable: t("access-keys-off-title") };
   let busy = $state(false);
   let error = $state("");
   let label = $state("");
@@ -60,7 +61,7 @@
       } else {
         const links = linked.trim().split("\n").filter(l => l.trim()).map(line => {
           const i = line.trim().lastIndexOf(" ");
-          if (i < 1) throw new Error("Enter a subject and account separated by a space.");
+          if (i < 1) throw new Error(t("access-keys-link-invalid"));
           return { subject: line.trim().slice(0, i), account: line.trim().slice(i + 1) };
         });
         await api.saveOidc(mode === "disable" ? null : { ...form, links });
@@ -76,87 +77,87 @@
   }
 </script>
 
-<Section title="Sign-in and automation">
+<Section title={t("access-keys-title")}>
   {#if local}
     {#if admin}
-      <Row icon="shield" title="Single sign-on" subtitle={provider?.issuer ?? "Connect an OpenID Connect provider. Local sign-in stays available."}>
+      <Row icon="shield" title={t("access-keys-sso")} subtitle={provider?.issuer ?? t("access-keys-sso-hint")}>
         {#snippet trailing()}
           {#if provider}
-            <Badge tone="success">Enabled</Badge>
-            <Button onclick={() => begin("disable")}>Disable</Button>
+            <Badge tone="success">{t("access-keys-on")}</Badge>
+            <Button onclick={() => begin("disable")}>{t("settings-disable")}</Button>
           {/if}
-          <Button onclick={() => begin("configure")}>{provider ? "Configure" : "Connect provider"}</Button>
+          <Button onclick={() => begin("configure")}>{provider ? t("settings-configure") : t("access-keys-connect")}</Button>
         {/snippet}
       </Row>
     {/if}
-    <Row icon="key-round" title="Your API keys" subtitle="Give each automation its own expiring key. Revoke it when it’s no longer needed.">
-      {#snippet trailing()}<Button onclick={() => begin("create")}>Create key</Button>{/snippet}
+    <Row icon="key-round" title={t("access-keys-keys")} subtitle={t("access-keys-keys-hint")}>
+      {#snippet trailing()}<Button onclick={() => begin("create")}>{t("access-keys-create")}</Button>{/snippet}
     </Row>
     {#each keys as key (key.id)}
-      <Row icon="key-round" title={key.label} subtitle={(key.expires <= Date.now() / 1000 ? "Expired " : "Expires ") + date(key.expires) + " · " + (key.lastUsed ? "Last used " + date(key.lastUsed) : "Never used")}>
+      <Row icon="key-round" title={key.label} subtitle={t(key.expires <= Date.now() / 1000 ? "access-keys-expired" : "access-keys-expires", { date: date(key.expires) }) + " · " + (key.lastUsed ? t("access-keys-used", { date: date(key.lastUsed) }) : t("access-keys-unused"))}>
         {#snippet trailing()}
-          <Badge tone={key.scope === "read" ? "neutral" : "warning"}>{key.scope === "read" ? "Read only" : "Admin"}</Badge>
-          <Button onclick={() => begin("revoke", key)}>Revoke</Button>
+          <Badge tone={key.scope === "read" ? "neutral" : "warning"}>{key.scope === "read" ? t("share-read-only") : t("access-keys-admin")}</Badge>
+          <Button onclick={() => begin("revoke", key)}>{t("access-keys-revoke")}</Button>
         {/snippet}
       </Row>
     {/each}
   {:else}
-    <Row icon="lock" title="Sign in locally to manage credentials" />
+    <Row icon="lock" title={t("access-keys-local")} />
   {/if}
 </Section>
 <Dialog
   bind:open
   icon={mode === "configure" || mode === "disable" ? "shield" : "key-round"}
   facts={mode === "configure"
-    ? [{ label: "Provider", value: form.issuer.replace(/^https?:\/\//, "") || "–" }, { label: "New accounts", value: form.autoCreate ? "Created automatically" : "Linked by you" }]
+    ? [{ label: t("access-keys-provider"), value: form.issuer.replace(/^https?:\/\//, "") || "–" }, { label: t("access-keys-accounts"), value: form.autoCreate ? t("access-keys-accounts-auto") : t("access-keys-accounts-linked") }]
     : []}
   title={titles[mode]}
   dismissible={!busy && mode !== "show"}
 >
   <div class="form">
     {#if mode === "create"}
-      <TextField label="Key name" bind:value={label} placeholder="Backup monitor" />
+      <TextField label={t("access-keys-key-name")} bind:value={label} placeholder={t("access-keys-key-name-example")} />
       {#if admin}
-        <div class="line">Access<Select label="Access" bind:value={scope} options={[{ value: "read", label: "Read only" }, { value: "admin", label: "Admin" }]} /></div>
+        <div class="line">{t("ops-access")}<Select label={t("ops-access")} bind:value={scope} options={[{ value: "read", label: t("share-read-only") }, { value: "admin", label: t("access-keys-admin") }]} /></div>
       {/if}
-      <p>{scope === "admin" ? "Can run destructive operations, including erasing disks, removing apps and changing network settings. Use only for trusted automation." : "Can read monitoring data within your account permissions. Cannot make changes."}</p>
-      <div class="line">Expires in<Select label="Expires in" bind:value={days} options={["7","30","90","180","365"].map(value => ({ value, label: value + " days" }))} /></div>
+      <p>{scope === "admin" ? t("access-keys-scope-admin") : t("access-keys-scope-read")}</p>
+      <div class="line">{t("access-keys-expires-in")}<Select label={t("access-keys-expires-in")} bind:value={days} options={["7","30","90","180","365"].map(value => ({ value, label: t("access-keys-days", { count: Number(value) }) }))} /></div>
     {:else if mode === "show"}
-      <p>This key appears only once. Save it in your secret manager and use it as a bearer token.</p>
+      <p>{t("access-keys-key-once")}</p>
       <code>{token}</code>
     {:else if mode === "revoke"}
-      <p>Requests using <strong>{selected?.label}</strong> will stop working immediately.</p>
+      <p>{t("access-keys-revoke-body", { name: selected?.label ?? "" })}</p>
     {:else if mode === "disable"}
-      <p>Single sign-on sessions will end. Users with a local password can still sign in.</p>
+      <p>{t("access-keys-off-body")}</p>
     {:else}
-      <p>In your provider, create a confidential client (authorization code, PKCE, RS256) with this callback address.</p>
+      <p>{t("access-keys-callback")}</p>
       <code>{form.origin}/api/v1/auth/oidc/callback</code>
       <div class="pair">
-        <TextField label="Issuer URL" placeholder="https://id.example.com" bind:value={form.issuer} />
-        <TextField label="Dashboard origin" bind:value={form.origin} />
-        <TextField label="Client ID" bind:value={form.clientId} />
-        <TextField label="Client secret" type="password" autocomplete="new-password" bind:value={form.secret} />
-        <TextField label="Scopes" bind:value={form.scopes} />
-        <TextField label="ID token claim" bind:value={form.claim} />
-        <TextField label="Member value" placeholder="server-users" bind:value={form.memberValue} />
-        <TextField label="Admin value (optional)" placeholder="server-admins" bind:value={form.adminValue} />
+        <TextField label={t("access-keys-issuer")} placeholder="https://id.example.com" bind:value={form.issuer} />
+        <TextField label={t("access-keys-origin")} bind:value={form.origin} />
+        <TextField label={t("access-keys-client-id")} bind:value={form.clientId} />
+        <TextField label={t("access-keys-client-secret")} type="password" autocomplete="new-password" bind:value={form.secret} />
+        <TextField label={t("access-keys-scopes")} bind:value={form.scopes} />
+        <TextField label={t("access-keys-claim")} bind:value={form.claim} />
+        <TextField label={t("access-keys-member-value")} placeholder="server-users" bind:value={form.memberValue} />
+        <TextField label={t("access-keys-admin-value")} placeholder="server-admins" bind:value={form.adminValue} />
       </div>
-      <p>The claim must match a value exactly. Add the groups scope if your provider needs it. An empty role lets nobody in with it. If both match, the person becomes an admin.</p>
-      <label>Account links · one provider subject and local username per line
+      <p>{t("access-keys-claim-hint")}</p>
+      <label>{t("access-keys-links")}
         <textarea bind:value={linked} rows="2" placeholder="00f26721 anna"></textarea>
       </label>
-      <label><input type="checkbox" bind:checked={form.autoCreate} /> Create accounts for new subjects with a matching role</label>
-      <p>Saving ends existing single sign-on sessions. Local passwords are unchanged.</p>
+      <label><input type="checkbox" bind:checked={form.autoCreate} /> {t("access-keys-auto-create")}</label>
+      <p>{t("access-keys-save-hint")}</p>
     {/if}
     {#if error}<p role="alert">{error}</p>{/if}
   </div>
   {#snippet actions()}
     {#if mode === "show"}
-      <Button variant="primary" onclick={() => open = false}>Done</Button>
+      <Button variant="primary" onclick={() => open = false}>{t("done")}</Button>
     {:else}
-      <Button disabled={busy} onclick={() => open = false}>Cancel</Button>
+      <Button disabled={busy} onclick={() => open = false}>{t("cancel")}</Button>
       <Button variant={mode === "revoke" || mode === "disable" ? "destructive" : "primary"} disabled={busy || (mode === "create" && !label.trim()) || (mode === "configure" && !valid)} onclick={save}>
-        {mode === "create" ? "Create key" : mode === "revoke" ? "Revoke key" : mode === "disable" ? "Disable" : "Save provider"}
+        {mode === "create" ? t("access-keys-create") : mode === "revoke" ? t("access-keys-revoke-confirm") : mode === "disable" ? t("settings-disable") : t("access-keys-save")}
       </Button>
     {/if}
   {/snippet}
