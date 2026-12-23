@@ -168,6 +168,8 @@ struct Log {
     cursor: usize,
     entered: bool,
     seen: std::collections::BTreeSet<String>,
+    /// Disks whose add was given up. They may carry this pool's partitions.
+    given_up: Vec<String>,
 }
 
 impl Job {
@@ -431,6 +433,10 @@ impl Log {
                     && j.operation == SmartOperation::SmartPoolDiskAdd
                     && self.cursor <= 1 =>
             {
+                self.given_up.extend(j.steps.iter().filter_map(|s| match s {
+                    Step::NewDisk { member } => Some(member.records_guid.clone()),
+                    _ => None,
+                }));
                 self.active = None
             }
             Change::Discard(id) if id == j.id && super::folders::additive(j) => self.active = None,
@@ -574,6 +580,10 @@ impl Store {
             &mut log,
             Change::Defer(j.id.clone(), crate::storage::now()),
         )
+    }
+
+    pub(super) fn given_up(&self, pool: &str) -> Result<Vec<String>> {
+        Ok(self.job_log(pool)?.given_up)
     }
 
     // A disk add never writes existing pool data. Until Decide, abort

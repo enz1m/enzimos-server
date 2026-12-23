@@ -129,11 +129,12 @@ impl Store {
     }
 
     /// Records partitions that no pool needs any more: those of deleted pools
-    /// and of removed or replaced disks.
+    /// and of removed or replaced disks, or of disks that were never added.
     pub(crate) fn released_records(&self) -> Result<BTreeSet<String>> {
         let mut ids = BTreeSet::new();
         for pool in self.enrolled_pools()? {
             let h = self.history(&pool)?;
+            ids.extend(self.given_up(&pool)?);
             let settled = self.retirement_settled(&pool, &h)?;
             let Some(head) = h.head else { continue };
             if h.destroyed && self.pending_job(&pool)?.is_none() {

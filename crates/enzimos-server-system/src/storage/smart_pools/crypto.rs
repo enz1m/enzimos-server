@@ -88,6 +88,11 @@ pub(super) fn verify_mapper(m: &Member) -> Result<()> {
     let Some(c) = &m.luks else { return Ok(()) };
     let partition = erase::verify_partition(&raw(m), &m.disk.by_id, 2)?;
     erase::verify_mapper(&c.path(), &partition)?;
+    verify_name(c)
+}
+
+/// Whether the mapper with this container's name belongs to it.
+fn verify_name(c: &Container) -> Result<()> {
     let uuid = command(
         "dmsetup",
         &["info", "-c", "--noheadings", "-o", "uuid", &c.path()],
@@ -110,7 +115,12 @@ pub(super) fn close(m: &Member) -> Result<()> {
     if let Some(c) = &m.luks
         && Path::new(&c.path()).try_exists().map_err(unavailable)?
     {
-        verify_mapper(m)?;
+        if Path::new(&m.disk.by_id).try_exists().map_err(unavailable)? {
+            verify_mapper(m)?;
+        } else {
+            // The disk was pulled, so nothing can be read from it any more.
+            verify_name(c)?;
+        }
         command("cryptsetup", &["close", &c.name()])?;
         require(
             !Path::new(&c.path()).try_exists().map_err(unavailable)?,
