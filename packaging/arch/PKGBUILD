@@ -17,7 +17,7 @@ sha256sums=(SKIP)
 build() {
     cd "enzimos-server-$pkgver"
     export CARGO_TARGET_DIR="$srcdir/target"
-    cargo build --release --locked -p enzimos-server-api -p enzimos-server-system -p enzimos-server-cli \
+    cargo build --release --locked -p enzimos-server-api -p enzimos-server-system -p enzimos-server-agents -p enzimos-server-cli \
         -p enzimos-server-console -p enzimos-server-link -p enzimos-server-installer
     # shellcheck disable=SC2046
     ${CC:-cc} $CFLAGS -Wall -Wextra -Werror -std=gnu11 -o "$srcdir/enzimos-server-kiosk" console/kiosk.c \
@@ -76,6 +76,7 @@ package_enzimos-server-system() {
              enzimos-mergerfs enzimos-snapraid cryptsetup nfs-utils nut hdparm wireguard-tools wsdd jq rsync acl iputils tar)
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/target/release/enzimos-server-system" "$pkgdir/usr/lib/enzimos-server/enzimos-server-system"
+    install -Dm755 "$srcdir/target/release/enzimos-server-agent-start" "$pkgdir/usr/lib/enzimos-server/agent-start"
     install -Dm755 "$srcdir/target/release/enzimos-server" "$pkgdir/usr/bin/enzimos-server"
     install -Dm644 packaging/systemd/enzimos-server-full-access.service -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 packaging/systemd/enzimos-fullaccess.slice -t "$pkgdir/usr/lib/systemd/system"
