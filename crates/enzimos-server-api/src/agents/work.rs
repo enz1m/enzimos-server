@@ -1,0 +1,419 @@
+//! Changes agents make. Each becomes a job that goes on when the agent stops
+//! listening, and that only its own connection can look up.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use enzimos_server_protocol::{AgentLevel, OperationState};
+use rusqlite::OptionalExtension;
+use serde_json::{Value, json};
+
+use super::decide::{Decision, decide};
+use super::{access_from, in_good_standing, look, not_connected};
+use crate::error::{Error, Result};
+use crate::system::Call;
+use crate::{AppState, operations, store};
+
+const CHANGES_A_MINUTE: u32 = 10;
+/// Changes agents may have under way on the whole server.
+const AT_ONCE: usize = 3;
+/// How long an answer waits for the change to finish.
+const PATIENCE: Duration = Duration::from_secs(5);
+/// How long a finished job can be looked up.
+const KEPT: i64 = 60 * 60;
+/// Questions in a row the server may leave unanswered, one a second.
+const SILENCE: u32 = 300;
+
+/// The connection a change is for.
+#[derive(Clone)]
+pub(super) struct Asker {
+    pub connection: String,
+    /// The address it calls from.
+    pub client: String,
+}
+
+pub(super) struct Change {
+    params: Value,
+    /// What was asked for, in the words of the tool.
+    asked: Value,
+    page: Option<String>,
+    undo: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Waiting,
+    Running,
+    Done,
+    Refused,
+    Failed,
+    Cancelled,
+    Unknown,
+}
+
+impl Step {
+    fn name(self) -> &'static str {
+        match self {
+            Step::Waiting => "waiting",
+            Step::Running => "running",
+            Step::Done => "done",
+            Step::Refused => "refused",
+            Step::Failed => "failed",
+            Step::Cancelled => "cancelled",
+            Step::Unknown => "unknown",
+        }
+    }
+
+    fn open(self) -> bool {
+        matches!(self, Step::Waiting | Step::Running)
+    }
+}
+
+struct Job {
+    id: String,
+    connection: String,
+    asked: Value,
+    page: Option<String>,
+    undo: Option<&'static str>,
+    step: Step,
+    note: Option<String>,
+    at: i64,
+}
+
+#[derive(Default)]
+pub(crate) struct Jobs(Mutex<Vec<Job>>);
+
+impl Jobs {
+    /// The job for `change`, and whether it is a new one.
+    fn take(&self, connection: &str, change: &Change, now: i64) -> Result<(String, bool)> {
+        let mut jobs = self.0.lock().expect("agent jobs");
+        jobs.retain(|job| job.step.open() || now - job.at < KEPT);
+        let mut open = jobs.iter().filter(|job| job.step.open());
+        if let Some(job) = open.clone().find(|job| job.connection == connection) {
+            if job.asked == change.asked {
+                return Ok((job.id.clone(), false));
+            }
+            return Err(busy(format!(
+                "Another change of yours is still under way. Wait until get_job says that {} is finished.",
+                job.id
+            )));
+        }
+        if open.nth(AT_ONCE - 1).is_some() {
+            return Err(busy(
+                "The server is busy with changes by other agents. Try again in a minute.".into(),
+            ));
+        }
+        let id = data_encoding::HEXLOWER.encode(&crate::random::bytes::<8>());
+        jobs.push(Job {
+            id: id.clone(),
+            connection: connection.into(),
+            asked: change.asked.clone(),
+            page: change.page.clone(),
+            undo: change.undo,
+            step: Step::Waiting,
+            note: None,
+            at: now,
+        });
+        Ok((id, true))
+    }
+
+    fn set(&self, id: &str, step: Step, note: Option<String>, now: i64) {
+        let mut jobs = self.0.lock().expect("agent jobs");
+        if let Some(job) = jobs.iter_mut().find(|job| job.id == id) {
+            (job.step, job.note, job.at) = (step, note, now);
+        }
+    }
+
+    fn show(&self, connection: &str, id: &str) -> Result<Value> {
+        let jobs = self.0.lock().expect("agent jobs");
+        let job = jobs
+            .iter()
+            .find(|job| job.id == id && job.connection == connection)
+            .ok_or_else(|| {
+                Error::bad_request(
+                    "request-invalid",
+                    "There is no such job. Finished ones are forgotten after an hour or when the server restarts: look at the app or virtual machine itself.",
+                )
+            })?;
+        if job.step == Step::Refused {
+            return Err(refused(job.note.clone().unwrap_or_default()));
+        }
+        let mut answer = json!({"job": job.id, "state": job.step.name(), "asked": job.asked});
+        let fields = answer.as_object_mut().expect("a literal object");
+        if let Some(note) = &job.note {
+            fields.insert("note".into(), json!(note));
+        }
+        if job.step.open() {
+            fields.insert("next".into(), json!("Ask get_job in a few seconds."));
+        }
+        if job.step == Step::Done {
+            fields.extend(job.page.iter().map(|page| ("page".into(), json!(page))));
+            fields.extend(job.undo.iter().map(|undo| ("undo".into(), json!(undo))));
+        }
+        Ok(answer)
+    }
+}
+
+fn busy(text: String) -> Error {
+    Error::new(StatusCode::CONFLICT, "busy", text)
+}
+
+fn refused(text: impl Into<String>) -> Error {
+    Error::new(StatusCode::CONFLICT, "agent-refused", text)
+}
+
+pub(super) async fn control_app(state: &AppState, app: &str, action: &str) -> Result<Change> {
+    let page = look::app_page(state, app).await?;
+    Ok(Change {
+        params: json!({"id": app, "action": action}),
+        asked: json!({"app": app, "action": action}),
+        page: page.filter(|_| action != "stop"),
+        undo: match action {
+            "start" => Some("control_app with stop"),
+            "stop" => Some("control_app with start"),
+            _ => None,
+        },
+    })
+}
+
+pub(super) async fn control_vm(state: &AppState, vm: &str, action: &str) -> Result<Change> {
+    look::vm_exists(state, vm).await?;
+    Ok(Change {
+        params: json!({
+            "name": vm,
+            "action": if action == "restart" { "reboot" } else { action },
+        }),
+        asked: json!({"vm": vm, "action": action}),
+        page: Some(look::console(state, vm)),
+        undo: match action {
+            "start" => Some("control_vm with shutdown"),
+            "shutdown" => Some(
+                "control_vm with start, once get_vms says that it stopped: its system takes a moment and can ignore the request",
+            ),
+            "pause" => Some("control_vm with resume"),
+            "resume" => Some("control_vm with pause"),
+            _ => None,
+        },
+    })
+}
+
+pub(super) fn job(state: &AppState, asker: &Asker, id: &str) -> Result<Value> {
+    state.agent_jobs.show(&asker.connection, id)
+}
+
+pub(super) async fn start(
+    state: &AppState,
+    asker: &Asker,
+    operation: &'static str,
+    change: Change,
+) -> Result<Value> {
+    let now = state.now();
+    let (id, new) = state.agent_jobs.take(&asker.connection, &change, now)?;
+    if new {
+        if let Err(e) = state.access_limits.check(
+            format!("agent-changes:{}", asker.connection),
+            now,
+            CHANGES_A_MINUTE,
+        ) {
+            let text = "Too many changes. Wait a minute.";
+            state
+                .agent_jobs
+                .set(&id, Step::Refused, Some(text.into()), now);
+            return Err(Error {
+                message: text.into(),
+                ..e
+            });
+        }
+        // On its own, so that a dropped call can't leave it half done.
+        let (state, asker, job) = (state.clone(), asker.clone(), id.clone());
+        let work = tokio::spawn(async move {
+            let (step, note) = match submit(&state, &asker, operation, &change.params).await {
+                Ok((id, holder)) => {
+                    let ended = follow(&state, &asker, &job, id).await;
+                    if matches!(ended.0, Step::Failed | Step::Unknown) {
+                        record(&state, &asker, &holder, operation, "failed").await;
+                    }
+                    ended
+                }
+                Err(e) => (Step::Refused, Some(told(e))),
+            };
+            state.agent_jobs.set(&job, step, note, state.now());
+        });
+        let _ = tokio::time::timeout(PATIENCE, work).await;
+    }
+    state.agent_jobs.show(&asker.connection, &id)
+}
+
+/// Who a connection belongs to, while it still may make everyday changes.
+struct Holder {
+    level: AgentLevel,
+    account: String,
+    agent: String,
+}
+
+async fn holder(state: &AppState, connection: &str) -> Result<Holder> {
+    let (now, connection) = (state.now(), connection.to_owned());
+    state
+        .store
+        .run(move |conn| {
+            let found = conn
+                .query_row(
+                    "SELECT * FROM agent_connections WHERE id = ?1 AND expires > ?2",
+                    rusqlite::params![connection, now],
+                    |r| {
+                        Ok((
+                            access_from(r)?.level,
+                            r.get::<_, i64>("owner")?,
+                            r.get::<_, Vec<u8>>("password")?,
+                            r.get::<_, String>("name")?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((level, owner, password, agent)) = found else {
+                return Err(not_connected());
+            };
+            let account = store::account_by_id(conn, owner)?
+                .filter(|account| in_good_standing(account, &password))
+                .filter(|_| level >= AgentLevel::Everyday)
+                .ok_or_else(not_connected)?;
+            Ok(Holder {
+                level,
+                account: account.name,
+                agent,
+            })
+        })
+        .await
+}
+
+async fn record(
+    state: &AppState,
+    asker: &Asker,
+    holder: &Holder,
+    action: &'static str,
+    outcome: &'static str,
+) {
+    let (now, client) = (state.now(), asker.client.clone());
+    let (account, agent) = (holder.account.clone(), holder.agent.clone());
+    let kept = state
+        .store
+        .run(move |conn| store::audit_agent(conn, now, &account, &agent, action, &client, outcome))
+        .await;
+    if let Err(e) = kept {
+        tracing::error!(error = %e.message, "an agent's change is missing from the activity list");
+    }
+}
+
+async fn cancel(state: &AppState, id: &str) -> bool {
+    let answer = state.system.call(Call::Cancel { id: id.into() }).await;
+    answer
+        .and_then(operations::operation)
+        .is_ok_and(|operation| operation.state == OperationState::Cancelled)
+}
+
+/// Plans the change and submits it if the plan is one an agent may carry out.
+/// Returns the operation's id, which the agent never sees, and who it was for.
+async fn submit(
+    state: &AppState,
+    asker: &Asker,
+    operation: &'static str,
+    params: &Value,
+) -> Result<(String, Holder)> {
+    let account = holder(state, &asker.connection).await?.account;
+    let id = operations::new_id();
+    let plan = Call::Plan {
+        id: id.clone(),
+        operation: operation.into(),
+        params: params.clone(),
+        actor: account,
+    };
+    let planned = operations::operation(state.system.call(plan).await?)?;
+    // Access can have ended while the server was planning.
+    let holder = match holder(state, &asker.connection).await {
+        Ok(holder) => holder,
+        Err(e) => {
+            cancel(state, &id).await;
+            return Err(e);
+        }
+    };
+    let decision = decide(holder.level, operation, params, &planned.plan);
+    if decision != Decision::Run {
+        cancel(state, &id).await;
+        record(state, asker, &holder, operation, "refused").await;
+        return Err(refused(
+            "An agent can't do this on its own. Ask the person to do it in the dashboard.",
+        ));
+    }
+    let submitted = state
+        .system
+        .call(Call::Submit {
+            id: id.clone(),
+            plan_sha256: planned.plan_sha256,
+        })
+        .await;
+    if let Err(e) = submitted {
+        // Without an answer it may have been queued all the same.
+        if cancel(state, &id).await || e.code != "internal" {
+            record(state, asker, &holder, operation, "refused").await;
+            return Err(e);
+        }
+    }
+    record(state, asker, &holder, operation, "submitted").await;
+    Ok((id, holder))
+}
+
+/// Waits for the end of a submitted change. One that hasn't begun when the
+/// agent's access ends never does.
+async fn follow(state: &AppState, asker: &Asker, job: &str, id: String) -> (Step, Option<String>) {
+    let mut silent = 0;
+    let (step, note) = loop {
+        match operations::status(state, id.clone()).await {
+            Ok(operation) => {
+                silent = 0;
+                let step = match operation.state {
+                    OperationState::Completed => return (Step::Done, None),
+                    OperationState::Cancelled => return (Step::Cancelled, None),
+                    OperationState::Failed => {
+                        break (Step::Failed, "It didn't work. The dashboard says more.");
+                    }
+                    OperationState::Uncertain => {
+                        break (
+                            Step::Unknown,
+                            "The server doesn't know whether it worked. Look before trying again.",
+                        );
+                    }
+                    OperationState::Running => Step::Running,
+                    OperationState::Planned | OperationState::Queued => {
+                        let gone = holder(state, &asker.connection).await;
+                        if gone.is_err_and(|e| e.code == "not-found") && cancel(state, &id).await {
+                            return (Step::Cancelled, None);
+                        }
+                        Step::Waiting
+                    }
+                };
+                state.agent_jobs.set(job, step, None, state.now());
+            }
+            Err(_) => {
+                silent += 1;
+                if silent == SILENCE {
+                    break (
+                        Step::Unknown,
+                        "The server gave no answer. Look before trying again.",
+                    );
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    (step, Some(note.into()))
+}
+
+/// Why a change was refused. Only sentences known to hold nothing private:
+/// others can name disks by their serial number.
+fn told(e: Error) -> String {
+    match e.code {
+        "agent-refused" | "vm-state" | "not-found" | "vm-not-found" => look::plain(&e.message),
+        _ => "The server refused this. The dashboard says why.".into(),
+    }
+}

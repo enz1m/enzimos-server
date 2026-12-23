@@ -8,7 +8,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use data_encoding::BASE64URL_NOPAD;
-use enzimos_server_api::system::FixedSystem;
+use enzimos_server_api::system::{Call, FixedSystem};
 use enzimos_server_api::{AppState, router};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -457,4 +457,91 @@ async fn looking_shows_no_secrets_or_serials_and_helps_with_wrong_names() {
     ] {
         assert!(use_tool("get_storage", wrong).await["error"].is_object());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn agents_only_carry_out_known_plans_while_connected() {
+    let (state, _, anna) = server().await;
+    let system = FixedSystem::default().with(
+        "apps",
+        json!({"catalogue": [], "plainWebPorts": false, "installed": [{"id": "immich",
+            "name": "Immich", "version": "1", "status": "running", "dataset": "tank/a",
+            "gpu": false, "storage": [], "updateExpansions": [], "manualMigrations": false,
+            "hasIcon": false}]}),
+    );
+    let state = state.with_system(system.clone());
+    let answers = |step: &str, plan: Value| {
+        for (call, state) in [("plan", "planned"), ("submit", "queued"), ("status", step)] {
+            let record = json!({"id": "0", "operation": "app-control", "state": state,
+                "plan": plan, "planSha256": "d", "progress": "", "result": null});
+            system.set(call, record);
+        }
+        let cancelled = json!({"id": "0", "operation": "app-control", "state": "cancelled",
+            "plan": plan, "planSha256": "d", "progress": "", "result": null});
+        system.set("cancel", cancelled);
+    };
+    let plan = json!({"id": "immich", "name": "Immich", "action": "stop"});
+    let client = register(&state).await;
+    let (token, _) = connect(&state, &anna, &client, PASSWORD).await;
+    let client = register(&state).await;
+    let (other, _) = connect(&state, &anna, &client, PASSWORD).await;
+    let use_tool = async |token: &str, name: &str, arguments: Value| {
+        let call = json!({"name": name, "arguments": arguments});
+        ask(&state, token, "tools/call", call).await.body
+    };
+    let stop = json!({"app": "immich", "action": "stop"});
+    let submits = || {
+        let calls = system.calls();
+        calls
+            .iter()
+            .filter(|c| matches!(c, Call::Submit { .. }))
+            .count()
+    };
+
+    answers("completed", plan.clone());
+    let looking = use_tool(&token, "control_app", stop.clone()).await;
+    assert!(looking["error"].is_object(), "{looking}");
+    state
+        .store
+        .run(|conn| Ok(conn.execute("UPDATE agent_connections SET level = 'everyday'", [])?))
+        .await
+        .unwrap();
+    let done = use_tool(&token, "control_app", stop.clone()).await;
+    assert_eq!(
+        done["result"]["structuredContent"]["state"], "done",
+        "{done}"
+    );
+    let shown = api(&state, &anna, "GET", "/activity", Value::Null)
+        .await
+        .body;
+    assert!(shown.to_string().contains("app-control"), "{shown}");
+
+    let mut wider = plan.clone();
+    wider["volumes"] = json!("removed");
+    answers("completed", wider);
+    let refused = use_tool(&token, "control_app", stop.clone()).await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert!(matches!(system.calls().last(), Some(Call::Cancel { .. })));
+    assert_eq!(submits(), 1);
+
+    answers("queued", plan);
+    let waiting = use_tool(&token, "control_app", stop.clone()).await;
+    let waiting = &waiting["result"]["structuredContent"];
+    assert_eq!(waiting["state"], "waiting", "{waiting}");
+    let job = json!({"job": waiting["job"]});
+    let again = use_tool(&token, "control_app", stop).await;
+    assert_eq!(again["result"]["structuredContent"]["job"], waiting["job"]);
+    let start = json!({"app": "immich", "action": "start"});
+    let second = use_tool(&token, "control_app", start).await;
+    assert_eq!(second["result"]["isError"], true);
+    let foreign = use_tool(&other, "get_job", job).await;
+    assert_eq!(foreign["result"]["isError"], true);
+    assert_eq!(submits(), 2);
+
+    let before = system.calls().len();
+    let off = json!({"enabled": false});
+    api(&state, &anna, "PUT", "/agents/enabled", off).await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let after = system.calls().split_off(before);
+    assert!(after.iter().any(|c| matches!(c, Call::Cancel { .. })));
 }

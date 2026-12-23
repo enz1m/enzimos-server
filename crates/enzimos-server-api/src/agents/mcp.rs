@@ -1,7 +1,7 @@
 //! `/mcp`: the tools an agent sees and what each needs.
 
+use std::collections::HashMap;
 use std::net::IpAddr;
-
 use std::sync::Arc;
 
 use axum::Router;
@@ -25,9 +25,10 @@ use serde_json::{Value, json};
 
 use super::look::{self, plain};
 use super::oauth::Origin;
+use super::work::{self, Asker};
 use super::{DAY, access_from, in_good_standing, sha256};
 use crate::auth::Client;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::system::Call;
 use crate::{AppState, store};
 
@@ -62,7 +63,7 @@ pub(super) fn routes(state: &AppState) -> Router<AppState> {
 /// The connected agent behind a request.
 #[derive(Clone)]
 struct Agent {
-    id: String,
+    asker: Asker,
     access: AgentAccess,
 }
 
@@ -122,10 +123,11 @@ async fn authenticate(
         }
         return response;
     };
-    if let Err(e) = state
-        .access_limits
-        .check(format!("agent:{}", agent.id), now, CALLS_A_MINUTE)
-    {
+    if let Err(e) = state.access_limits.check(
+        format!("agent:{}", agent.asker.connection),
+        now,
+        CALLS_A_MINUTE,
+    ) {
         return e.into_response();
     }
     request.extensions_mut().insert(agent);
@@ -151,7 +153,10 @@ async fn find(
                     |r| {
                         Ok((
                             Agent {
-                                id: r.get("id")?,
+                                asker: Asker {
+                                    connection: r.get("id")?,
+                                    client: client.clone(),
+                                },
                                 access: access_from(r)?,
                             },
                             r.get::<_, i64>("owner")?,
@@ -172,17 +177,20 @@ async fn find(
             let account = store::account_by_id(conn, owner)?
                 .filter(|account| in_good_standing(account, &password));
             let Some(account) = account else {
-                conn.execute("DELETE FROM agent_connections WHERE id = ?1", [&agent.id])?;
+                conn.execute(
+                    "DELETE FROM agent_connections WHERE id = ?1",
+                    [&agent.asker.connection],
+                )?;
                 return Ok(None);
             };
             // Once a day, or looking would bury everything else in the list.
             if last_used.is_none_or(|at| at / DAY != now / DAY) {
-                store::audit_agent(conn, now, &account.name, &name, "agent-use", &client)?;
+                store::audit_agent(conn, now, &account.name, &name, "agent-use", &client, "ok")?;
             }
             if !used {
                 conn.execute(
                     "UPDATE agent_tokens SET used = 1 WHERE connection = ?1 AND number = ?2",
-                    params![agent.id, number],
+                    params![agent.asker.connection, number],
                 )?;
             }
             if last_used.is_none_or(|at| now - at >= 60)
@@ -190,7 +198,7 @@ async fn find(
             {
                 conn.execute(
                     "UPDATE agent_connections SET last_used = ?1, last_address = ?2 WHERE id = ?3",
-                    params![now, client, agent.id],
+                    params![now, client, agent.asker.connection],
                 )?;
             }
             Ok(Some(agent))
@@ -206,15 +214,18 @@ struct Entry {
     needs: AgentAccess,
     /// Changes nothing.
     looks: bool,
-    /// The one thing it can be asked about, which may be left out.
-    about: Option<About>,
+    /// The change it plans; [`super::decide`] says when that runs.
+    plans: Option<&'static str>,
+    asks: &'static [Asks],
 }
 
-struct About {
+/// Something the agent says in a call.
+struct Asks {
     name: &'static str,
     description: &'static str,
     /// Empty when any text may be sent.
     choices: &'static [&'static str],
+    required: bool,
 }
 
 const fn server(level: AgentLevel) -> AgentAccess {
@@ -231,7 +242,8 @@ const TOOLS: &[Entry] = &[
         description: "How the server is doing: load, memory, how full the pools are, the busiest apps, current problems and whether an update is waiting. Start here when something is slow.",
         needs: server(AgentLevel::Look),
         looks: true,
-        about: None,
+        plans: None,
+        asks: &[],
     },
     Entry {
         name: "get_apps",
@@ -239,11 +251,13 @@ const TOOLS: &[Entry] = &[
         description: "The installed apps and whether they run. With `app`, one of them: its page, folders, limits, updates and the names of changed settings. What a setting is set to is never shown.",
         needs: server(AgentLevel::Look),
         looks: true,
-        about: Some(About {
+        plans: None,
+        asks: &[Asks {
             name: "app",
             description: "The exact `app` value from the list",
             choices: &[],
-        }),
+            required: false,
+        }],
     },
     Entry {
         name: "get_vms",
@@ -251,11 +265,13 @@ const TOOLS: &[Entry] = &[
         description: "The virtual machines and whether they run. With `vm`, one of them: its processors, memory, addresses, snapshots, backups, problems and the page with its screen.",
         needs: server(AgentLevel::Look),
         looks: true,
-        about: Some(About {
+        plans: None,
+        asks: &[Asks {
             name: "vm",
             description: "The exact `vm` value from the list",
             choices: &[],
-        }),
+            required: false,
+        }],
     },
     Entry {
         name: "get_storage",
@@ -263,11 +279,13 @@ const TOOLS: &[Entry] = &[
         description: "Pools with their checks, the health of the disks, folders, and shares with who may use them. Long lists are cut and `leftOut` says by how much: use `only` to see more of one.",
         needs: server(AgentLevel::Look),
         looks: true,
-        about: Some(About {
+        plans: None,
+        asks: &[Asks {
             name: "only",
             description: "Show only this list",
             choices: &["pools", "disks", "folders", "shares"],
-        }),
+            required: false,
+        }],
     },
     Entry {
         name: "get_activity",
@@ -275,7 +293,66 @@ const TOOLS: &[Entry] = &[
         description: "The newest changes with who made them, and the newest notifications. Times are in seconds since 1970, newest first. `account` is null when it isn't known.",
         needs: server(AgentLevel::Look),
         looks: true,
-        about: None,
+        plans: None,
+        asks: &[],
+    },
+    Entry {
+        name: "control_app",
+        title: "Start or stop an app",
+        description: "Starts, stops or restarts an installed app. People can't use it while it is stopped. Returns a job.",
+        needs: server(AgentLevel::Everyday),
+        looks: false,
+        plans: Some("app-control"),
+        asks: &[
+            Asks {
+                name: "app",
+                description: "The exact `app` value from get_apps",
+                choices: &[],
+                required: true,
+            },
+            Asks {
+                name: "action",
+                description: "What to do",
+                choices: &["start", "stop", "restart"],
+                required: true,
+            },
+        ],
+    },
+    Entry {
+        name: "control_vm",
+        title: "Start or stop a virtual machine",
+        description: "Starts, shuts down, restarts, pauses or resumes a virtual machine. Shutting down and restarting ask its system, which can ignore it. Returns a job.",
+        needs: server(AgentLevel::Everyday),
+        looks: false,
+        plans: Some("vm-power"),
+        asks: &[
+            Asks {
+                name: "vm",
+                description: "The exact `vm` value from get_vms",
+                choices: &[],
+                required: true,
+            },
+            Asks {
+                name: "action",
+                description: "What to do",
+                choices: &["start", "shutdown", "restart", "pause", "resume"],
+                required: true,
+            },
+        ],
+    },
+    Entry {
+        name: "get_job",
+        title: "A change's result",
+        description: "How a change you started is doing. Only needed when its answer said `waiting` or `running`.",
+        needs: server(AgentLevel::Everyday),
+        looks: true,
+        plans: None,
+        asks: &[Asks {
+            name: "job",
+            description: "The `job` value from the change's answer",
+            choices: &[],
+            required: true,
+        }],
     },
 ];
 
@@ -289,15 +366,19 @@ fn allows(access: AgentAccess, needs: AgentAccess) -> bool {
 
 fn tool(entry: &Entry) -> Tool {
     let mut properties = serde_json::Map::new();
-    if let Some(about) = &entry.about {
-        let mut property = json!({"type": "string", "description": about.description});
-        if !about.choices.is_empty() {
-            property["enum"] = json!(about.choices);
+    let mut required = Vec::new();
+    for asks in entry.asks {
+        let mut property = json!({"type": "string", "description": asks.description});
+        if !asks.choices.is_empty() {
+            property["enum"] = json!(asks.choices);
         }
-        properties.insert(about.name.into(), property);
+        properties.insert(asks.name.into(), property);
+        if asks.required {
+            required.push(asks.name);
+        }
     }
-    let Value::Object(schema) =
-        json!({"type": "object", "properties": properties, "additionalProperties": false})
+    let Value::Object(schema) = json!({"type": "object", "properties": properties,
+        "required": required, "additionalProperties": false})
     else {
         unreachable!("a literal object")
     };
@@ -313,33 +394,47 @@ fn tool(entry: &Entry) -> Tool {
     tool
 }
 
-/// What the call asks about. Anything the schema doesn't allow is refused.
-fn asked(
+/// What the call says, by name. Anything the schema doesn't allow is refused.
+fn said(
     entry: &Entry,
     arguments: Option<serde_json::Map<String, Value>>,
-) -> Result<Option<String>, ErrorData> {
-    let mut asked = None;
+) -> Result<HashMap<&'static str, String>, ErrorData> {
+    let wrong = || ErrorData::invalid_params("The arguments don't match this tool's schema", None);
+    let mut said = HashMap::new();
     for (name, value) in arguments.unwrap_or_default() {
-        let about = entry.about.as_ref().filter(|about| about.name == name);
-        asked = match (about, value) {
-            (Some(about), Value::String(value))
-                if about.choices.is_empty() || about.choices.contains(&value.as_str()) =>
+        let asks = entry.asks.iter().find(|asks| asks.name == name);
+        match (asks, value) {
+            (Some(asks), Value::String(value))
+                if asks.choices.is_empty() || asks.choices.contains(&value.as_str()) =>
             {
-                Some(value)
+                said.insert(asks.name, value);
             }
-            _ => {
-                return Err(ErrorData::invalid_params(
-                    "The arguments don't match this tool's schema",
-                    None,
-                ));
-            }
-        };
+            _ => return Err(wrong()),
+        }
     }
-    Ok(asked)
+    let missing = |asks: &Asks| asks.required && !said.contains_key(asks.name);
+    if entry.asks.iter().any(missing) {
+        return Err(wrong());
+    }
+    Ok(said)
 }
 
 struct Tools {
     state: AppState,
+}
+
+impl Tools {
+    async fn carry_out(
+        &self,
+        entry: &Entry,
+        asker: &Asker,
+        change: Result<work::Change>,
+    ) -> Result<Value> {
+        let operation = entry
+            .plans
+            .ok_or_else(|| Error::internal(format_args!("{} changes nothing", entry.name)))?;
+        work::start(&self.state, asker, operation, change?).await
+    }
 }
 
 /// How this server introduces itself. An agent that may only use sandboxes
@@ -424,20 +519,30 @@ impl ServerHandler for Tools {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let access = agent(&context)?.access;
+        let Agent { asker, access } = agent(&context)?.clone();
         // A tool it may not use looks like one that doesn't exist.
         let entry = TOOLS
             .iter()
             .find(|entry| entry.name == request.name && allows(access, entry.needs))
             .ok_or_else(|| ErrorData::invalid_params("Unknown tool", None))?;
-        let asked = asked(entry, request.arguments)?;
-        let asked = asked.as_deref();
+        let said = said(entry, request.arguments)?;
+        let maybe = |name| said.get(name).map(String::as_str);
+        let given = |name| maybe(name).unwrap_or_default();
         let result = match entry.name {
             "server_status" => status(&self.state).await,
-            "get_apps" => look::apps(&self.state, asked).await,
-            "get_vms" => look::vms(&self.state, asked).await,
-            "get_storage" => look::storage(&self.state, asked).await,
+            "get_apps" => look::apps(&self.state, maybe("app")).await,
+            "get_vms" => look::vms(&self.state, maybe("vm")).await,
+            "get_storage" => look::storage(&self.state, maybe("only")).await,
             "get_activity" => look::activity(&self.state).await,
+            "control_app" => {
+                let change = work::control_app(&self.state, given("app"), given("action")).await;
+                self.carry_out(entry, &asker, change).await
+            }
+            "control_vm" => {
+                let change = work::control_vm(&self.state, given("vm"), given("action")).await;
+                self.carry_out(entry, &asker, change).await
+            }
+            "get_job" => work::job(&self.state, &asker, given("job")),
             _ => return Err(ErrorData::invalid_params("Unknown tool", None)),
         };
         Ok(match result {

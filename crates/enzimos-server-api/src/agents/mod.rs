@@ -2,9 +2,13 @@
 //! that here, signed in with the server password; agents themselves only
 //! reach [`oauth`] and [`mcp`].
 
+mod decide;
 mod look;
 mod mcp;
 mod oauth;
+mod work;
+
+pub(crate) use work::Jobs;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -302,7 +306,7 @@ async fn change(
             if changed == 0 {
                 return Err(not_connected());
             }
-            store::audit_agent(conn, now, &actor, &name, "agent-change", &client)
+            store::audit_agent(conn, now, &actor, &name, "agent-change", &client, "ok")
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -327,7 +331,7 @@ async fn disconnect(
                 )
                 .optional()?
                 .ok_or_else(not_connected)?;
-            store::audit_agent(conn, now, &actor, &name, "agent-disconnect", &client)
+            store::audit_agent(conn, now, &actor, &name, "agent-disconnect", &client, "ok")
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)

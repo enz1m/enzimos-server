@@ -17,7 +17,7 @@ pub(crate) struct Caller {
     pub client: String,
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     data_encoding::HEXLOWER.encode(&random::bytes::<16>())
 }
 

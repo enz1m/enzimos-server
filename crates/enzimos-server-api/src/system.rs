@@ -58,6 +58,10 @@ pub enum Call {
     Status {
         id: String,
     },
+    /// Drops a change that hasn't begun.
+    Cancel {
+        id: String,
+    },
     SetShareUser {
         name: String,
         password: String,
@@ -465,6 +469,7 @@ impl SystemClient for BusSystem {
                 }
                 Call::Submit { id, plan_sha256 } => proxy.submit(&id, &plan_sha256).await,
                 Call::Status { id } => proxy.status(&id).await,
+                Call::Cancel { id } => proxy.cancel(&id).await,
                 Call::SetShareUser { name, password } => proxy
                     .set_share_user(&name, &password)
                     .await
@@ -607,6 +612,7 @@ impl SystemClient for FixedSystem {
             Call::Plan { .. } => "plan".into(),
             Call::Submit { .. } => "submit".into(),
             Call::Status { .. } => "status".into(),
+            Call::Cancel { .. } => "cancel".into(),
             Call::RefreshSmartShares { .. } => "smart-refresh".into(),
             Call::RevokeSmartAccount { .. } => "smart-revoke".into(),
             Call::SetShareUser { .. } | Call::RemoveShareUser { .. } => "share-user".into(),

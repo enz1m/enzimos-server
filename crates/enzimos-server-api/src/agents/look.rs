@@ -2,7 +2,7 @@
 //! new field elsewhere, such as a serial number or a secret, stays here.
 
 use enzimos_server_protocol::{
-    AccessLevel, AppsOverview, StorageOverview, VmDetails, VmDiskSource, VmsOverview,
+    AccessLevel, AppsOverview, InstalledApp, StorageOverview, VmDetails, VmDiskSource, VmsOverview,
 };
 use serde_json::{Value, json};
 
@@ -75,9 +75,26 @@ async fn query<T: serde::de::DeserializeOwned>(
     serde_json::from_value(answer).map_err(Error::internal)
 }
 
+async fn installed(state: &AppState) -> Result<AppsOverview> {
+    query(state, "apps", json!({"refresh": false, "dashboard": true})).await
+}
+
+fn find<'a>(overview: &'a AppsOverview, id: &str) -> Result<&'a InstalledApp> {
+    let mut apps = overview.installed.iter();
+    apps.clone()
+        .find(|app| app.id == id)
+        .ok_or_else(|| unknown("installed app", id, apps.by_ref().map(|app| app.id.clone())))
+}
+
+/// The page of an installed app, if it has one.
+pub(super) async fn app_page(state: &AppState, id: &str) -> Result<Option<String>> {
+    let overview = installed(state).await?;
+    let app = find(&overview, id)?;
+    Ok(app.web_url.clone().or_else(|| app.plain_url.clone()))
+}
+
 pub(super) async fn apps(state: &AppState, one: Option<&str>) -> Result<Value> {
-    let overview: AppsOverview =
-        query(state, "apps", json!({"refresh": false, "dashboard": true})).await?;
+    let overview = installed(state).await?;
     let Some(id) = one else {
         let list: Vec<_> = overview
             .installed
@@ -93,13 +110,7 @@ pub(super) async fn apps(state: &AppState, one: Option<&str>) -> Result<Value> {
             .collect();
         return Ok(fit(json!({"apps": list})));
     };
-    let Some(app) = overview.installed.iter().find(|app| app.id == id) else {
-        return Err(unknown(
-            "installed app",
-            id,
-            overview.installed.into_iter().map(|app| app.id),
-        ));
-    };
+    let app = find(&overview, id)?;
     // The person's own settings can hold passwords, also in the command and
     // labels: their names are shown, never what they are set to.
     let own = app.advanced.as_ref();
@@ -135,6 +146,24 @@ pub(super) async fn apps(state: &AppState, one: Option<&str>) -> Result<Value> {
     })))
 }
 
+fn known_vm(overview: VmsOverview, name: &str) -> Result<()> {
+    if overview.vms.iter().any(|vm| vm.name == name) {
+        return Ok(());
+    }
+    let names = overview.vms.into_iter().map(|vm| vm.name);
+    Err(unknown("virtual machine", name, names))
+}
+
+pub(super) async fn vm_exists(state: &AppState, name: &str) -> Result<()> {
+    known_vm(query(state, "vms", json!({"watch": true})).await?, name)
+}
+
+/// The page with a virtual machine's screen. It opens only for someone signed
+/// in there.
+pub(super) fn console(state: &AppState, name: &str) -> String {
+    format!("https://{}/vms/{name}", state.reach().0)
+}
+
 pub(super) async fn vms(state: &AppState, one: Option<&str>) -> Result<Value> {
     let overview: VmsOverview = query(state, "vms", json!({"watch": true})).await?;
     let Some(name) = one else {
@@ -155,13 +184,7 @@ pub(super) async fn vms(state: &AppState, one: Option<&str>) -> Result<Value> {
             .collect();
         return Ok(fit(json!({"vms": list})));
     };
-    if !overview.vms.iter().any(|vm| vm.name == name) {
-        return Err(unknown(
-            "virtual machine",
-            name,
-            overview.vms.into_iter().map(|vm| vm.name),
-        ));
-    }
+    known_vm(overview, name)?;
     let vm: VmDetails = query(state, "vm", json!({"name": name})).await?;
     let config = &vm.config;
     let backups = vm.backup_health.as_ref();
@@ -202,8 +225,7 @@ pub(super) async fn vms(state: &AppState, one: Option<&str>) -> Result<Value> {
         "backupFailedAt": backups.and_then(|b| b.failed_at),
         "backupOverdue": backups.map(|b| b.overdue),
         "problems": problems,
-        // Opens only for someone signed in there.
-        "console": format!("https://{}/vms/{}", state.reach().0, config.name),
+        "console": console(state, &config.name),
     })))
 }
 

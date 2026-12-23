@@ -921,10 +921,11 @@ pub fn audit_agent(
     agent: &str,
     action: &str,
     client: &str,
+    outcome: &str,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO audit (at, actor, agent, action, client, outcome) VALUES (?1, ?2, ?3, ?4, ?5, 'ok')",
-        params![now, actor, agent, action, client],
+        "INSERT INTO audit (at, actor, agent, action, client, outcome) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![now, actor, agent, action, client, outcome],
     )?;
     Ok(())
 }
