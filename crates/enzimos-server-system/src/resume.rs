@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-use enzimos_server_protocol::NotStarted;
+use enzimos_server_protocol::{NotStarted, VmState};
 
 use crate::apps::Apps;
 use crate::storage::{POOL_ROOT, mounted_at, now, state::StateFiles};
@@ -14,11 +14,14 @@ struct Seen {
     closed: BTreeSet<String>,
     /// Opened since, with apps and VMs still to start.
     opened: BTreeSet<String>,
+    /// The VMs that were off while their pools were open.
+    off: BTreeSet<String>,
 }
 
 static SEEN: Mutex<Seen> = Mutex::new(Seen {
     closed: BTreeSet::new(),
     opened: BTreeSet::new(),
+    off: BTreeSet::new(),
 });
 
 impl Seen {
@@ -27,6 +30,48 @@ impl Seen {
         self.opened.extend(opened);
         self.opened.retain(|pool| !closed.contains(pool));
         self.closed = closed;
+    }
+
+    /// Notes whether a VM is off. One whose pools aren't open, or only just
+    /// opened, is off for that reason, and what was noted before stays.
+    fn vm(&mut self, name: &str, uses: &BTreeSet<String>, off: bool, closed: &BTreeSet<String>) {
+        if !uses.is_disjoint(&self.opened)
+            || !uses.is_disjoint(&self.closed)
+            || !uses.is_disjoint(closed)
+        {
+            return;
+        }
+        if off {
+            self.off.insert(name.to_owned());
+        } else {
+            self.off.remove(name);
+        }
+    }
+}
+
+/// Notes which of the VMs that start with the server are off, once they had
+/// their turn. Those stay off when their pool closes and opens again.
+fn note_off(vms: &Vms) {
+    let configs: Vec<_> = vms
+        .configs()
+        .into_iter()
+        .map(|(config, _)| config)
+        .filter(|config| config.autostart.enabled)
+        .collect();
+    if configs.is_empty() || !crate::vms::jobs::autostarted() {
+        return;
+    }
+    let Some(states) = vms.try_states() else {
+        return;
+    };
+    // Asked after the states: a pool is closed before its VMs are stopped.
+    let closed = closed(&vms.storage);
+    let mut seen = SEEN.lock().expect("seen pools");
+    for config in configs {
+        if let Some(state) = states.get(&config.name) {
+            let off = *state == VmState::Stopped;
+            seen.vm(&config.name, &vms.pools_of(&config), off, &closed);
+        }
     }
 }
 
@@ -67,12 +112,14 @@ fn due(uses: &BTreeSet<String>, opened: &BTreeSet<String>, closed: &BTreeSet<Str
 /// Starts what waited for a pool, once each. Custom apps are started by
 /// their own supervisor.
 pub fn start(apps: &Apps, vms: &Vms) {
+    note_off(vms);
     let Ok(turn) = crate::apps::backup::CHANGE.try_lock() else {
         return;
     };
-    let (opened, away) = {
+    let (opened, away, off) = {
         let mut seen = SEEN.lock().expect("seen pools");
-        (std::mem::take(&mut seen.opened), seen.closed.clone())
+        let opened = std::mem::take(&mut seen.opened);
+        (opened, seen.closed.clone(), seen.off.clone())
     };
     if opened.is_empty() {
         return;
@@ -89,6 +136,7 @@ pub fn start(apps: &Apps, vms: &Vms) {
         .configs()
         .into_iter()
         .map(|(config, _)| config)
+        .filter(|config| !off.contains(&config.name))
         .filter(|config| due(&vms.pools_of(config), &opened, &away))
         .collect();
     failed.extend(crate::vms::jobs::start_in_order(vms, configs));
@@ -131,6 +179,16 @@ mod tests {
         seen.opened.clear();
         seen.look(set(""));
         assert!(due(&set("a b"), &seen.opened, &seen.closed));
+        // A VM's own shutdown counts, not the one by its closing pool.
+        seen.opened.clear();
+        seen.vm("shut", &set("a"), true, &set(""));
+        seen.vm("ran", &set("a"), false, &set(""));
+        seen.vm("ran", &set("a"), true, &set("a"));
+        seen.look(set("a"));
+        seen.vm("ran", &set("a"), true, &set(""));
+        seen.look(set(""));
+        seen.vm("ran", &set("a"), true, &set(""));
+        assert_eq!(seen.off, set("shut"));
         // Closed again before anything started.
         seen.look(set("b"));
         assert!(!due(&set("b"), &seen.opened, &seen.closed));

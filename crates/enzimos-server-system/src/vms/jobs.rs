@@ -6,7 +6,10 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Read;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use enzimos_server_protocol::{
@@ -890,6 +893,7 @@ pub fn reconcile(vms: &Vms) {
 pub async fn autostart(vms: Vms) {
     let marker = format!("{}/autostarted", super::RUNTIME_DIR);
     if Path::new(&marker).exists() {
+        AUTOSTARTED.store(true, Ordering::Relaxed);
         return;
     }
     let _ = std::fs::create_dir_all(super::RUNTIME_DIR);
@@ -914,6 +918,14 @@ pub async fn autostart(vms: Vms) {
         start_in_order(&vms, configs)
     })
     .await;
+    AUTOSTARTED.store(true, Ordering::Relaxed);
+}
+
+static AUTOSTARTED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the VMs that start with the server had their turn.
+pub fn autostarted() -> bool {
+    AUTOSTARTED.load(Ordering::Relaxed)
 }
 
 /// Starts those of these VMs that are marked to start with the server and
