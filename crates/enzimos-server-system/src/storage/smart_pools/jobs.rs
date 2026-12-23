@@ -932,6 +932,8 @@ impl Store {
     }
 }
 
+type Unseen = Vec<(Revision, Box<Layout>)>;
+
 impl Log {
     fn scrub_failed(&mut self, now: i64) {
         self.scrub_revision = None;
@@ -957,18 +959,19 @@ impl Store {
         let mut log = self.job_log(pool)?;
         self.record_job(pool, &mut log, Change::Schedule(days, now))
     }
-    /// Returns the pools that are due for a check, and whether the other
-    /// maintenance went through.
-    pub fn maintenance(&mut self, now: i64) -> Result<(Vec<String>, Result<()>)> {
+    /// Returns the pools that are due for a check, those whose files are to be
+    /// looked through, and whether the other maintenance went through.
+    pub(super) fn maintenance(&mut self, now: i64) -> Result<(Vec<String>, Unseen, Result<()>)> {
         super::readiness::refresh_history();
         let mut due = Vec::new();
+        let mut unseen = Vec::new();
         let mut result = Ok(());
         for id in self.enrolled_pools()? {
             // A change under a running check would leave saving paused.
             if super::pool_busy(&id) {
                 continue;
             }
-            match self.tick(&id, now) {
+            match self.tick(&id, now, &mut unseen) {
                 Ok(true) => due.push(id),
                 Ok(false) => {}
                 Err(e) => {
@@ -977,7 +980,7 @@ impl Store {
                 }
             }
         }
-        Ok((due, result))
+        Ok((due, unseen, result))
     }
     /// The folders whose time in Recently deleted is over. The clock may have been
     /// wrong when it was deleted, so the days also count from when it was
@@ -1004,7 +1007,7 @@ impl Store {
         Ok(layout.folders.iter().filter(due).collect())
     }
     /// Whether a check is due.
-    fn tick(&mut self, id: &str, now: i64) -> Result<bool> {
+    fn tick(&mut self, id: &str, now: i64, unseen: &mut Unseen) -> Result<bool> {
         let log = self.job_log(id)?;
         if let Some(j) = log.active {
             if matches!(
@@ -1050,7 +1053,7 @@ impl Store {
             return Ok(true);
         }
         if !editable && self.recent_scan(id, &layout, now).is_none() {
-            self.scan(base, &layout, now)?;
+            unseen.push((base.clone(), layout));
         }
         Ok(false)
     }

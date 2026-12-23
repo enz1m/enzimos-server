@@ -2268,7 +2268,9 @@ impl Operation {
         progress(self.kind);
         match self.kind {
             "smart-pool-audit" => {
-                return Ok(json!(s.scan(&base, &layout, crate::storage::now())?));
+                drop(s);
+                let now = crate::storage::now();
+                return Ok(json!(super::audit::scan(&self.mount, &base, &layout, now)?));
             }
             "smart-pool-adjudicate" => {
                 // Only the reviewed survivors participate. Keep the existing

@@ -17,7 +17,7 @@ import {
   type CloudPolicy,
   type CloudStatus,
   type SmartFolderSnapshots,
-} from "./model";
+} from "./model.ts";
 
 const HOUR = 3600;
 const DAY = 24 * HOUR;

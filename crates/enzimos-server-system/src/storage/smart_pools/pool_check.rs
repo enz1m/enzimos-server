@@ -27,13 +27,13 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
     if let Err(e) = super::parity::reshape::resume_all(mount) {
         tracing::warn!(%e, "parity changes deferred");
     }
-    let (due, stopped, full, result) = {
+    let (due, unseen, stopped, full, result) = {
         let mut s = Store::open(mount.clone())?;
         require(
             !super::writers::cohort::stopping(),
             "the server is stopping",
         )?;
-        let (due, result) = s.maintenance(now)?;
+        let (due, unseen, result) = s.maintenance(now)?;
         let mut stopped = s.enrolled_pools()?;
         let mut full = stopped.clone();
         full.retain(|pool| !due.contains(pool) && super::compact::due(&s, pool).unwrap_or(false));
@@ -45,7 +45,7 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
                     false
                 })
         });
-        (due, stopped, full, result)
+        (due, unseen, stopped, full, result)
     };
     if super::writers::cohort::stopping() {
         return result;
@@ -77,6 +77,11 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
                 }
             })
             .map_err(invalid)?;
+    }
+    for (revision, layout) in unseen {
+        if let Err(e) = super::audit::scan(mount, &revision, &layout, now) {
+            tracing::warn!(pool = revision.pool, %e, "files not looked through yet");
+        }
     }
     result
 }

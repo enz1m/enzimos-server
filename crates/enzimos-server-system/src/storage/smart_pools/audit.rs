@@ -1,5 +1,6 @@
 //! Walk by pinned descriptors, without following a share's symlinks,
 //! opening device nodes, crossing mounts or entering child subvolumes.
+use super::store::IntentMount;
 use super::{Layout, Result, Revision, Store, require, unavailable};
 use crate::storage::{shares::FIRST_UID, state::StateFiles};
 use rustix::fs::{self, Dir, FileType, IFlags, Mode, OFlags, ResolveFlags};
@@ -182,9 +183,10 @@ fn home_path(pool: &str, layout: Option<&Layout>, f: &super::Folder) -> String {
         super::activation::path(pool, &f.area)
     }
 }
-fn inspect(file: &File) -> Result<Counts> {
+fn inspect(file: &File, going: impl Fn() -> Result<()>) -> Result<Counts> {
     let mut counts = Counts::default();
     walk(file, 0, &mut BTreeSet::new(), &mut |fd, m| {
+        going()?;
         require(counts.owners.len() < 4096, "owner inventory too large")?;
         *counts.owners.entry(m.uid()).or_default() += 1;
         if fs::ioctl_getflags(fd)
@@ -208,24 +210,32 @@ impl Store {
             && (0..86400).contains(&now.saturating_sub(scan.at)))
         .then_some(scan)
     }
-    pub(super) fn scan(&self, revision: &Revision, layout: &Layout, now: i64) -> Result<Scan> {
-        let mut folders = BTreeMap::new();
-        for f in layout.folders.iter().filter(|f| f.retained_until.is_none()) {
-            folders.insert(
-                f.id.clone(),
-                inspect(&root_in_layout(&revision.pool, Some(layout), f)?)?,
-            );
-        }
-        let scan = Scan {
-            revision: revision.clone(),
-            at: now,
-            folders,
-            files: files(layout)?,
-        };
-        self.journal
-            .replace(&format!("pools/{}/audit", revision.pool), &scan)?;
-        Ok(scan)
+}
+/// Looks through all files of a pool. The caller must not have Store: this can
+/// take minutes, and saving to any pool needs it.
+pub(super) fn scan(
+    mount: &IntentMount,
+    revision: &Revision,
+    layout: &Layout,
+    now: i64,
+) -> Result<Scan> {
+    let pool = &revision.pool;
+    let mut folders = BTreeMap::new();
+    for f in layout.folders.iter().filter(|f| f.retained_until.is_none()) {
+        let reading = Reading::begin(pool, layout, f)?;
+        let counts = inspect(&root_in_layout(pool, Some(layout), f)?, || reading.going())?;
+        folders.insert(f.id.clone(), counts);
     }
+    let scan = Scan {
+        revision: revision.clone(),
+        at: now,
+        folders,
+        files: files(layout)?,
+    };
+    let s = Store::open(mount.clone())?;
+    require(!s.history(pool)?.destroyed, "pool destroyed")?;
+    s.journal.replace(&format!("pools/{pool}/audit"), &scan)?;
+    Ok(scan)
 }
 #[test]
 fn metadata_walk_skips_symlinks_and_visits_hard_links_once() {
@@ -290,7 +300,9 @@ pub(super) fn owners(pool: &str, l: &Layout, p: &serde_json::Value) -> Result<Ve
         from >= 1000
             && from != u32::MAX
             && from != to
-            && inspect(&root(pool, f)?)?.owners.contains_key(&from),
+            && inspect(&root(pool, f)?, || Ok(()))?
+                .owners
+                .contains_key(&from),
         "invalid or absent source uid",
     )?;
     Ok(vec![
