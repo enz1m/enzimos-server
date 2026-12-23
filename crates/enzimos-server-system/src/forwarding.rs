@@ -1,7 +1,10 @@
-//! Which network interfaces forward packets, shared by the server's services.
+//! Which network interfaces forward packets, shared with enzimOS Sandboxes.
 //!
 //! The VPN and the sandboxes can need the same interface. Each says what it
 //! needs, and an interface stops forwarding only when nobody needs it.
+//!
+//! Both programs have this code and change the same file. Whoever changes its
+//! path, its format or how it is locked must change both.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Error, ErrorKind, Result};

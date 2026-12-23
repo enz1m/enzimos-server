@@ -20,8 +20,7 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use enzimos_server_sandboxes::forwarding::Forwarding;
-
+use crate::forwarding::Forwarding;
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 use crate::query::Query;

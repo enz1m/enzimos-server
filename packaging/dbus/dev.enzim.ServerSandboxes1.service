@@ -1,5 +1,0 @@
-[D-BUS Service]
-Name=dev.enzim.ServerSandboxes1
-Exec=/bin/false
-User=root
-SystemdService=enzimos-server-sandboxes.service

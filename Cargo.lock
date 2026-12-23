@@ -792,23 +792,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "enzimos-server-sandboxes"
-version = "0.1.0"
-dependencies = [
- "enzimos-server-vms",
- "getrandom 0.3.4",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "zbus",
-]
-
-[[package]]
 name = "enzimos-server-system"
 version = "0.1.0"
 dependencies = [
@@ -819,7 +802,6 @@ dependencies = [
  "enzimos-server-apps",
  "enzimos-server-console",
  "enzimos-server-protocol",
- "enzimos-server-sandboxes",
  "enzimos-server-vms",
  "futures-util",
  "getrandom 0.3.4",

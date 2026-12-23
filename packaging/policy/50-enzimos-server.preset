@@ -25,7 +25,6 @@ enable zfs-import.target
 enable zfs.target
 enable zfs-zed.service
 disable zfs-import-scan.service
-enable enzimos-server-sandboxes.timer
 # Virtual machines: libvirt's modular daemons start on demand from their
 # sockets; the monolithic libvirtd stays off.
 enable virtqemud.socket
