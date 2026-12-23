@@ -7064,6 +7064,19 @@ fn guidance(v: &Value) -> Value {
         .filter_map(Value::as_str)
         .collect::<Vec<_>>()
         .join(", ");
+    let back = &v["job"]["goBack"];
+    let name = |disk: &Value| {
+        let part = |i: usize| disk[i].as_str().unwrap_or_default().trim().to_owned();
+        format!("{} ({})", part(0), part(1))
+    };
+    let (old, new) = (name(&back["old"]), name(&back["new"]));
+    let new_gone = format!("The new disk {new} went missing before the files were moved to it.");
+    let to_old = format!(
+        "Reconnect it to go on with the replacement, or go back to the old disk {old}. All saved files are on the disks that are still connected."
+    );
+    let new_needed = format!(
+        "Reconnect it to go on. The server can't prove that the old disk {old} still has every file, so it can't open the pool without the new disk."
+    );
     let reconnect = format!(
         "Reconnect the disk with serial number {absent}. No files were deleted, and you can resume once it is back."
     );
@@ -7261,6 +7274,21 @@ fn guidance(v: &Value) -> Value {
                 )
             }
         }
+        "resume" if v["job"]["returning"] == true => (
+            "Going back to the old disk isn't finished.",
+            "Resume to open the folders again.",
+            "All files are checked. Nothing is erased.",
+        ),
+        "adjudicate" if back.is_object() => (
+            new_gone.as_str(),
+            to_old.as_str(),
+            "If you go back, the new disk is not used any more. If it comes back, you can only erase it and add it again.",
+        ),
+        "inspect" if back.is_object() && state != "locked" => (
+            new_gone.as_str(),
+            new_needed.as_str(),
+            "The files on the other disks are not gone. Don't erase or reuse any disk of this pool.",
+        ),
         "adjudicate" if !absent.is_empty() => (
             "A disk went missing during a disk change.",
             reconnect.as_str(),
@@ -7590,6 +7618,7 @@ impl Query for Status {
                         value["job"]["damaged"] = json!(true);
                     }
                     value["nextAction"] = json!(action);
+                    value["job"]["returning"] = json!(j.goes_back().is_some());
                     if action == "adjudicate" {
                         value["decision"] = decision_inventory(&s, &id)?;
                     }
@@ -7602,6 +7631,16 @@ impl Query for Status {
                                 .map(|m| m.disk.serial.clone())
                                 .collect::<Vec<_>>()
                         );
+                        let lost = head.absent().map(|m| m.records_guid.as_str());
+                        if j.lost_target(lost) {
+                            value["job"]["goBack"] = json!(j.replaced_by().map(|(old, new)| {
+                                let disk = |id: &str| {
+                                    let m = j.layout.members.iter().find(|m| m.records_guid == id);
+                                    m.map(|m| [&m.disk.model, &m.disk.serial])
+                                };
+                                json!({"old":disk(old),"new":disk(new)})
+                            }));
+                        }
                     }
                 }
                 if state == "needsReplay"

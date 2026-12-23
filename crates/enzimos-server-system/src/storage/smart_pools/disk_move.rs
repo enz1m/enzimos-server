@@ -861,7 +861,7 @@ pub(super) fn open(
         let mut view = found.view(area);
         view.status.readable = true;
         if recovered {
-            super::overlay::mount(&view.paths, &dir, &area.fs_uuid)?;
+            super::overlay::mount(&view.paths, &dir, &area.fs_uuid, "")?;
         } else if rescue {
             view.mount(
                 &format!("ro,{degraded}rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"),

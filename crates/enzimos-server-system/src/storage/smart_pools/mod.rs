@@ -21,6 +21,7 @@ mod disk_move;
 mod expand;
 mod folders;
 mod found;
+mod go_back;
 mod growth;
 pub mod guard;
 pub mod health;

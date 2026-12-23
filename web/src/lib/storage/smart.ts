@@ -341,7 +341,7 @@ export type Pool = {
   /** Why each disk that came back isn't used yet, by its record identity. */
   returned?: Record<string, string>;
   planSha256?: string;
-  job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string };
+  job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string; goBack?: object };
   provision?: { action: string; confirm: string; revision?: Revision };
   repair?: { action: string; area?: string; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
   recovery: {

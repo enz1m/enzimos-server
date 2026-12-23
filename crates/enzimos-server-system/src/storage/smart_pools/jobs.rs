@@ -183,6 +183,9 @@ impl Job {
     }
     /// The areas a relocation changes. Empty for any other job.
     pub(super) fn moving(&self) -> std::collections::BTreeSet<String> {
+        if let Some((areas, _)) = self.goes_back() {
+            return areas;
+        }
         self.steps
             .iter()
             .filter_map(|step| match step {
@@ -193,7 +196,10 @@ impl Job {
     }
     /// A replacement goes on without its source: the other copies are read
     /// instead. An area without copies needs the source until its copy ends.
-    fn outlives<'a>(&self, mut lost: impl Iterator<Item = &'a str>) -> bool {
+    fn outlives<'a>(&self, mut lost: impl Iterator<Item = &'a str> + Clone) -> bool {
+        if self.lost_target(lost.clone()) {
+            return true;
+        }
         let source = self.steps.iter().find_map(|step| match step {
             Step::Reconfigure { source, .. } => Some(source.as_str()),
             _ => None,
@@ -250,6 +256,8 @@ impl Job {
                 && revision.generation == base.generation + 1,
             "not an immediately succeeding decision",
         )?;
+        let members = self.layout.members.iter().map(|m| m.records_guid.as_str());
+        let back = self.lost_target(members.filter(|id| !keep.iter().any(|k| k == id)));
         let mut next = self.layout.clone();
         next.members.retain(|m| {
             if keep.contains(&m.records_guid) {
@@ -268,6 +276,9 @@ impl Job {
             Step::Extend { member, .. } | Step::Resize { member, .. } => keep.contains(member),
             _ => true,
         });
+        if back {
+            self.go_back();
+        }
         self.base = Some(revision);
         self.layout = next;
         Ok(())
@@ -641,9 +652,11 @@ impl Store {
         let absent = absent.map(|m| m.records_guid.as_str()).collect::<Vec<_>>();
         let lost = self.check_loss(&job.pool).is_err() || !absent.is_empty();
         let undecided = job.base.as_ref() == h.tip();
+        let new_disk = job.lost_target(absent.iter().copied());
         if lost
-            && job.outlives(absent.into_iter())
+            && job.outlives(absent.iter().copied())
             && (undecided || job.recoverable() && h.decided_job(job))
+            && (!new_disk || super::go_back::check(&self.journal, job).is_ok())
         {
             return Ok("adjudicate");
         }

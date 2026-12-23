@@ -1119,6 +1119,9 @@ impl Store {
         note_opened(&(pool.to_owned(), String::new()), &result);
         if result.is_err() {
             activation::isolate_pool(pool)?;
+            if let Err(e) = self.open_for_review(pool) {
+                tracing::warn!(pool, %e, "the old disk of a replacement can't be checked");
+            }
         }
         result
     }

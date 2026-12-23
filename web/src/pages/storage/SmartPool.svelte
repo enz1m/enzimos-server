@@ -1201,7 +1201,7 @@
             <Button size="md" variant="primary" disabled={!enabled} onclick={() => (unlockOpen = true)}>{t("pool-unlock")}</Button>
           {/if}
           <Button size="md" variant={locked(pool) ? undefined : "primary"} disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" || action === "resume-reshape" ? controlJob(action) : begin(action)}>
-            {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(allMembersCurrent(pool) ? "smart-reconnected-review" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks") : actionLabel(action, pool)}
+            {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(pool.job?.goBack ? "smart-go-back" : allMembersCurrent(pool) ? "smart-reconnected-review" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks") : actionLabel(action, pool)}
           </Button>
           {#if action === "resume-reshape" && pool.reshape?.canCancel}
             <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => controlJob("cancel-reshape")}>{t("smart-change-cancel")}</Button>

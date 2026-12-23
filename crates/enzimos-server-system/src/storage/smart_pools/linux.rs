@@ -760,7 +760,14 @@ impl Provider for Linux {
                 };
                 let member = |devid| super::topology::member_with(j, area, devid);
                 if j.moving().contains(area) {
-                    super::damage::read_after_change(&store.journal, &home, &paths, member)?;
+                    let read =
+                        super::damage::read_after_change(&store.journal, &home, &paths, member);
+                    if j.goes_back().is_some() {
+                        // There is no other disk to copy a damaged file from.
+                        super::pool_check::keep_problem(&store.journal, &home, read)?;
+                    } else {
+                        read?;
+                    }
                 } else {
                     // The owner is told what this check accepts.
                     super::damage::read_clean(&store.journal, &home, &paths, true, member)?;

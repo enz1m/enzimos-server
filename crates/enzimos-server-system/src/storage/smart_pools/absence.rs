@@ -1308,6 +1308,14 @@ impl Store {
         digest: &str,
         epoch: Option<&str>,
     ) -> Result<Revision> {
+        if let Some(job) = self.pending_job(pool)? {
+            let keep = |id| layout.members.iter().any(|m| m.records_guid == id);
+            let members = job.layout.members.iter().map(|m| m.records_guid.as_str());
+            let lost: Vec<_> = members.filter(|id| !keep(*id)).collect();
+            if job.lost_target(lost.into_iter()) {
+                super::go_back::try_out(&self.journal, &job)?;
+            }
+        }
         // The disks that know the name can all be missing later.
         self.journal.replace(&name_path(pool), &layout.name)?;
         let disks = layout
@@ -1328,7 +1336,10 @@ impl Store {
         if let Some(epoch) = epoch {
             self.acknowledge_loss(pool, epoch)?;
         }
-        self.advance_live(base)?;
+        // Nothing is live while a job is pending.
+        if self.pending_job(pool)?.is_none() {
+            self.advance_live(base)?;
+        }
         self.follow_decision(pool)?;
         if let Some(mut job) = parity::reshape::pending_job(&self.journal, pool)? {
             job.retry(self, pool)?;
@@ -1336,8 +1347,10 @@ impl Store {
         if let Some(mut job) = parity::rebuild::current(&self.journal, pool, layout)? {
             job.retry(&self.journal, pool)?;
         }
-        if self.pending_job(pool)?.is_none() {
-            self.activate(pool, false)?;
+        match self.pending_job(pool)? {
+            None => drop(self.activate(pool, false)?),
+            Some(job) if job.goes_back().is_some() => self.resume_linux(pool)?,
+            Some(_) => {}
         }
         Ok(decided)
     }

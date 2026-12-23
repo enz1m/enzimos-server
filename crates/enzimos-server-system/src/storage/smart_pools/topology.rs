@@ -298,7 +298,7 @@ fn projected(a: &Area, source: &str, target: Option<&str>) -> Result<Area> {
     health::profiles(a.preset, next.legs.len())?;
     Ok(next)
 }
-fn signature(path: &str, fs: &str) -> Result<Option<activation::Super>> {
+pub(super) fn signature(path: &str, fs: &str) -> Result<Option<activation::Super>> {
     if command("wipefs", &["--noheadings", "--output", "TYPE", path])?
         .trim()
         .is_empty()
@@ -347,31 +347,19 @@ fn target_state(j: &Job, id: &str, target: &str, devid: u64) -> Result<Target> {
 /// the switch. A power cut between the two leaves the old device complete but
 /// unrecognised, so put the signature back. Only the recorded device with an
 /// otherwise intact superblock qualifies.
-fn restore_signature(path: &str, fs: &str, recorded: &super::records::Device) -> Result<bool> {
+pub(super) fn restore_signature(
+    path: &str,
+    fs: &str,
+    recorded: &super::records::Device,
+) -> Result<bool> {
     use std::os::unix::fs::FileExt;
-    const SUPER: u64 = 64 << 10;
-    const MAGIC: std::ops::Range<usize> = 0x40..0x48;
-    const DEVICE: usize = 0xc9;
+    if !lacks_only_signature(path, fs, recorded)? {
+        return Ok(false);
+    }
     let disk = std::fs::OpenOptions::new()
-        .read(true)
         .write(true)
         .open(path)
         .map_err(unavailable)?;
-    let mut head = [0u8; 0x200];
-    disk.read_exact_at(&mut head, SUPER).map_err(unavailable)?;
-    let hex = |from: usize| -> String {
-        head[from..from + 16]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
-    };
-    if head[MAGIC] != [0; 8]
-        || hex(0x20) != fs.replace('-', "")
-        || head[DEVICE..DEVICE + 8] != recorded.devid.to_le_bytes()
-        || hex(DEVICE + 0x42) != recorded.uuid.replace('-', "")
-    {
-        return Ok(false);
-    }
     let put = |magic: &[u8]| -> Result<()> {
         disk.write_all_at(magic, SUPER + MAGIC.start as u64)
             .and_then(|_| disk.sync_all())
@@ -386,6 +374,29 @@ fn restore_signature(path: &str, fs: &str, recorded: &super::records::Device) ->
         put(&[0; 8])?;
     }
     Ok(whole)
+}
+const SUPER: u64 = 64 << 10;
+const MAGIC: std::ops::Range<usize> = 0x40..0x48;
+pub(super) fn lacks_only_signature(
+    path: &str,
+    fs: &str,
+    recorded: &super::records::Device,
+) -> Result<bool> {
+    use std::os::unix::fs::FileExt;
+    const DEVICE: usize = 0xc9;
+    let disk = std::fs::File::open(path).map_err(unavailable)?;
+    let mut head = [0u8; 0x200];
+    disk.read_exact_at(&mut head, SUPER).map_err(unavailable)?;
+    let hex = |from: usize| -> String {
+        head[from..from + 16]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    Ok(head[MAGIC] == [0; 8]
+        && hex(0x20) == fs.replace('-', "")
+        && head[DEVICE..DEVICE + 8] == recorded.devid.to_le_bytes()
+        && hex(DEVICE + 0x42) == recorded.uuid.replace('-', ""))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -412,7 +423,7 @@ fn replace_state(root: &str) -> Result<Replace> {
     )?))
 }
 /// Cancels a replace that btrfs still has on record, without its target.
-fn forget_replace(legs: &activation::VerifiedArea, root: &str) -> Result<()> {
+pub(super) fn forget_replace(legs: &activation::VerifiedArea, root: &str) -> Result<()> {
     legs.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5", root)?;
     settle_replace(root)?;
     command("umount", &[root])?;
@@ -477,7 +488,7 @@ fn replace_status_tells_a_running_copy_from_one_that_stopped() {
         assert_eq!(replace_status(text), want, "{text}");
     }
 }
-fn matching(j: &Job, a: &Area, root: &str) -> Result<bool> {
+pub(super) fn matching(j: &Job, a: &Area, root: &str) -> Result<bool> {
     let missing = missing_ids(j, a);
     let mut want = BTreeSet::new();
     for id in &a.legs {
@@ -769,6 +780,9 @@ pub(super) fn apply(journal: &super::journal::Journal, j: &Job, step: &Step) -> 
             }
             super::pause("before-replace");
             super::compact::forget_interrupted(&root, id)?;
+            if !missing {
+                super::go_back::note_start(journal, j, a, &root)?;
+            }
             let replace = super::failpoint("repair")
                 .and_then(|_| command("btrfs", &["replace", "start", "-B", &devid, &lv, &root]));
             replace?;
@@ -870,17 +884,8 @@ impl Store {
             super::jobs::verify_layout(base, &j.layout)?;
             super::crypto::open_members(&self.journal, pool, &j.layout.members)?;
         }
-        let ids = j
-            .steps
-            .iter()
-            .filter_map(|s| {
-                if let Step::Reconfigure { area, .. } = s {
-                    Some(area.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>();
+        let moving = j.moving();
+        let ids = moving.iter().map(String::as_str).collect::<Vec<_>>();
         // A folder left mounted keeps the file system open, and btrfs then
         // refuses the half-copied disk.
         super::readiness::stop_pool(pool)?;
@@ -929,6 +934,11 @@ impl Store {
                     .map_err(|_| refused())?;
             }
             mount_maps(j, false)?;
+            if let Some((areas, source)) = j.goes_back() {
+                for id in &areas {
+                    super::go_back::reopen(&self.journal, j, id, source)?;
+                }
+            }
             self.execute(j, provider)?;
         } else {
             // The decision and all provider steps may have survived a reset

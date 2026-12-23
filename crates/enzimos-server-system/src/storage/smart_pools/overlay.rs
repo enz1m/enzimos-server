@@ -6,9 +6,14 @@ use std::collections::BTreeSet;
 use std::fs::{OpenOptions, canonicalize};
 use std::os::unix::fs::OpenOptionsExt;
 
-struct Cow {
+pub(super) struct Cow {
     device: String,
     name: String,
+}
+impl Cow {
+    pub(super) fn path(&self) -> String {
+        format!("/dev/mapper/{}", self.name)
+    }
 }
 impl Drop for Cow {
     fn drop(&mut self) {
@@ -18,7 +23,7 @@ impl Drop for Cow {
         let _ = command("losetup", &["-d", &self.device]);
     }
 }
-fn snapshot(path: &str) -> Result<Cow> {
+pub(super) fn snapshot(path: &str) -> Result<Cow> {
     let name = format!("ez-rescue-{}", nonce()?);
     let device = snapshot_as(path, &name)?;
     Ok(Cow { device, name })
@@ -52,13 +57,13 @@ pub(super) fn snapshot_as(path: &str, name: &str) -> Result<String> {
     std::fs::remove_file(file).map_err(unavailable)?;
     result
 }
-pub(super) fn mount(paths: &[String], dir: &str, uuid: &str) -> Result<()> {
+pub(super) fn mount(paths: &[String], dir: &str, uuid: &str, more: &str) -> Result<()> {
     require(
         command("stat", &["-f", "-c", "%T", "/run"])?.trim() == "tmpfs",
         "rescue requires volatile scratch",
     )?;
     let mut cows = Vec::new();
-    let mut opts = String::from("ro,nodev,nosuid,noexec,subvolid=5");
+    let mut opts = format!("ro,nodev,nosuid,noexec,subvolid=5{more}");
     let mut devices = BTreeSet::new();
     for path in paths {
         command("blockdev", &["--setro", path])?;
@@ -68,7 +73,7 @@ pub(super) fn mount(paths: &[String], dir: &str, uuid: &str) -> Result<()> {
         )?;
         command("btrfs", &["device", "scan", "--forget", path])?;
         let cow = snapshot(path)?;
-        let dm = format!("/dev/mapper/{}", cow.name);
+        let dm = cow.path();
         devices.insert(canonicalize(&dm).map_err(unavailable)?);
         opts += &format!(",device={dm}");
         cows.push(cow);
@@ -82,7 +87,9 @@ pub(super) fn mount(paths: &[String], dir: &str, uuid: &str) -> Result<()> {
         require(mounted(dir, uuid, 5)?, "wrong recovery mount")?;
         let mut found = BTreeSet::new();
         for row in command("btrfs", &["filesystem", "show", "--raw", dir])?.lines() {
-            if let Some((_, dev)) = row.split_once(" path ") {
+            if let Some((_, dev)) = row.split_once(" path ")
+                && dev.trim() != "MISSING"
+            {
                 found.insert(canonicalize(dev.trim()).map_err(unavailable)?);
             }
         }

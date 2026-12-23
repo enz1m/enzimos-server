@@ -1355,7 +1355,7 @@ impl Store {
                 };
                 if recovered {
                     require(!degraded, "recovered view requires every leg")?;
-                    super::overlay::mount(&verified.paths, &dir, &a.fs_uuid)?;
+                    super::overlay::mount(&verified.paths, &dir, &a.fs_uuid, "")?;
                 } else {
                     let logged = unreplayed(&verified.paths);
                     let mut replayed = !opts.contains("nologreplay");

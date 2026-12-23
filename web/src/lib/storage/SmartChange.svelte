@@ -82,9 +82,10 @@
     repair = p?.repair,
     recover = p?.recovery.action === kind;
   const alertId = $props.id();
+  const goBack = kind === "adjudicate" && !!p?.job?.goBack;
   const reconnected = kind === "adjudicate" && p && allMembersCurrent(p);
   const closedAfter = (d?.folders ?? []).filter((x) => x.affected && !x.olderCopy && (x.layout === "fastMirror" || x.parityP === 2)).map((x) => x.name);
-  const title = (reconnected ? t("smart-reconnected-review") : kind === "expand" ? t("smart-expand") : labels[kind]) + (p ? " · " + (f?.name ?? nameOf(p)) : "");
+  const title = (goBack ? t("smart-go-back") : reconnected ? t("smart-reconnected-review") : kind === "expand" ? t("smart-expand") : labels[kind]) + (p ? " · " + (f?.name ?? nameOf(p)) : "");
   const validName = /^[a-z][a-z0-9_-]{0,31}$/;
   let open = $state(true),
     error = $state(""),
@@ -212,7 +213,7 @@
   const asksPassword = kind === "destroy" || kind === "purge" || kind === "discard-fast";
   let password = $state("");
   const required = $derived(
-    asksPassword
+    asksPassword || goBack
       ? undefined
       : resumingErase
         ? p!.job!.name
@@ -313,7 +314,7 @@
       return;
     const pool = p?.pool,
       folder = f?.id,
-      confirm = asksPassword ? (f?.name ?? nameOf(p!)) : typed;
+      confirm = asksPassword ? (f?.name ?? nameOf(p!)) : goBack ? d?.review?.confirm : typed;
     const amount = Number(size) * 2 ** 30;
     if (capacity && (!/^[1-9]\d*$/.test(size) || !Number.isSafeInteger(amount))) return;
     const make = (key: string, params: Record<string, unknown>) => ({ operation: "smart-" + key, params });
@@ -422,7 +423,9 @@
         ? "Erase and add disk"
         : kind === "expand"
           ? t("smart-expand")
-          : actionLabel(kind, p),
+          : goBack
+            ? t("smart-go-back")
+            : actionLabel(kind, p),
   );
   $effect(() => {
     if (!open && !busy) close();
@@ -531,7 +534,7 @@
       </p>{:else if !enabled && !submitted}<p class="warning" role="status">{t("error-storage-state-unavailable")}</p>{/if}
     {#if kind === "destroy" && p && !recover && (!writable(p) || i?.paritySetStatus?.some((x) => x.state === "frozen" || x.state === "dirtyDegraded"))}<p class="warning">{t("smart-destroy-damaged")}</p>{/if}
     {#if recover && p && (!reconnected || keepsOnlyCopy(p))}<p class="warning">{p.recovery.reason} {p.recovery.prerequisite} {p.recovery.effect}</p>{/if}
-    {#if kind === "adjudicate" && d?.review}
+    {#if kind === "adjudicate" && d?.review && !goBack}
       <strong>{button} of {d.review.confirm}?</strong>
       <p title={d.revision.digest}>Generation {d.revision.generation} · {d.revision.digest.slice(0, 12)}</p>
       {#each d.expected as row}
@@ -829,7 +832,7 @@
     {:else}
       {@const summary = planned.summary}
       {@const q = planned.req.params}
-      {#if p?.job}<p>
+      {#if p?.job && !goBack}<p>
           Interrupted change · {p.job.kind.replace(/^smart-(pool-|folder-)?/, "").replaceAll("-", " ")} · {p.job.id}
         </p>{/if}
       {#if name}<strong>{name}</strong>{/if}
@@ -982,7 +985,7 @@
     <TextField label={t("server-password")} type="password" autocomplete="current-password" bind:value={password} />
   {:else if planned}
     <label class="choice approval">
-      <input type="checkbox" bind:checked={agree} disabled={invalid || busy} />I reviewed the identities and effects of this change.
+      <input type="checkbox" bind:checked={agree} disabled={invalid || busy} />{goBack ? t("smart-go-back-agree") : "I reviewed the identities and effects of this change."}
     </label>
   {:else if kind === "create"}
     <p class="hint">Review protection and initial size below the disk list.</p>

@@ -173,7 +173,7 @@ pub(super) fn report(j: &Journal, pool: &str, area: &str) -> Result<()> {
     j.replace(&reported_path(pool), &homes)
 }
 
-fn settled(j: &Journal, pool: &str) -> Result<BTreeMap<String, ErrorCounts>> {
+pub(super) fn settled(j: &Journal, pool: &str) -> Result<BTreeMap<String, ErrorCounts>> {
     saved(j, &format!("pools/{pool}/settled-errors"))
 }
 
@@ -354,8 +354,15 @@ pub(super) fn read_clean(
 ) -> Result<()> {
     let counts = read_all(home, paths)?;
     if !by_owner && let Some(names) = listed(home.unchecked(j, &counts)?) {
+        let mut areas = home.layout.areas.iter();
+        let one_copy = areas.any(|a| a.fs_uuid == home.area && a.legs.len() == 1);
+        let unknown = if one_copy {
+            "can't find damage in them"
+        } else {
+            "can't tell whether both copies are the same"
+        };
         return Err(invalid(format!(
-            "a disk missed a write, and these files have no checksums, so the check can't tell whether both copies are the same: {names}. Look at them, then start a check to save here again"
+            "a disk missed a write, and these files have no checksums, so the check {unknown}: {names}. Look at them, then start a check to save here again"
         )));
     }
     accept_new(j, home, counts, member)
@@ -393,7 +400,7 @@ fn listed(mut names: Vec<String>) -> Option<String> {
 pub(super) fn unreadable_files(root: &str, layout: &Layout) -> String {
     let (names, more) = super::parity::rebuild::unreadable_files(root, layout);
     if names.is_empty() {
-        return "the check found damaged data, but every file can be read".into();
+        return "the check found damaged data, but could not tell which files it is in".into();
     }
     let more = match more {
         0 => String::new(),

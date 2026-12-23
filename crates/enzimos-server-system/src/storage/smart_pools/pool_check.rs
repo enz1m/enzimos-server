@@ -868,6 +868,20 @@ fn note(problems: &mut BTreeMap<String, String>, layout: &Layout, area: &str, ch
         .or_insert(problem);
 }
 
+/// Names unreadable files on the pool page instead of failing.
+pub(super) fn keep_problem(
+    j: &Journal,
+    home: &super::damage::Home,
+    read: Result<()>,
+) -> Result<()> {
+    if !matches!(&read, Err(e) if e.0 == "smart-record-invalid") {
+        return read;
+    }
+    let mut found = Findings::read(j, home.pool)?;
+    note(&mut found.problems, home.layout, home.area, read);
+    found.save(j, home.pool)
+}
+
 fn check_fast_mirror(
     mount: &IntentMount,
     pool: &str,

@@ -887,7 +887,7 @@ impl crate::query::Query for Control {
             let result = if activate && members.iter().any(|m| verify_mapper(m).is_err()) {
                 s.activate_at_start(pool)
             } else {
-                open_verified(pool, &members, keys.current())
+                open_verified(pool, &members, keys.current()).and_then(|()| s.open_for_review(pool))
             };
             if let Err(e) = result {
                 MANUAL.lock().map_err(unavailable)?.remove(pool);
