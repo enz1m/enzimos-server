@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
 use std::sync::Mutex;
+use std::time::Duration;
 
 const BLOCK: usize = 4096;
 const OFFSETS: [u64; 2] = [1 << 20, 17 << 20];
@@ -182,10 +183,36 @@ pub(super) fn claim(file: &File, index: usize) -> Result<Claim> {
 /// The pool can't record anything while one of its disks refuses writes. Asked
 /// before something is closed that only a new record would open again.
 pub(super) fn records_take_writes(layout: &Layout) -> Result<()> {
-    for m in &layout.members {
-        RecordDisk::open(m.clone())?.takes_writes()?;
+    for m in layout.members.iter().cloned() {
+        in_time(&m.records_guid.clone(), || {
+            RecordDisk::open(m)?.takes_writes()
+        })
+        .unwrap_or_else(|| Err(unavailable("a disk of the pool does not answer")))?;
     }
     Ok(())
+}
+
+/// Asks a disk while others wait for the store. One that hangs gives None, and
+/// it isn't asked again before it has answered.
+pub(super) fn in_time<T: Send + 'static>(
+    disk: &str,
+    ask: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    // A disk that sleeps needs a while to start.
+    const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 20_000 });
+    static ASKED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let asked = || ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if !asked().insert(disk.to_owned()) {
+        return None;
+    }
+    let key = disk.to_owned();
+    let (tell, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let found = ask();
+        asked().remove(&key);
+        let _ = tell.send(found);
+    });
+    answer.recv_timeout(PATIENCE).ok()
 }
 
 /// A held, directly accessed records partition. Only locally selected
@@ -417,4 +444,14 @@ impl RecordDisk {
         self.file.sync_data().map_err(unavailable)?;
         require(self.slots_clear()?, "record erasure verification failed")
     }
+}
+
+#[test]
+fn a_hanging_disk_is_asked_once() {
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    assert_eq!(in_time("hangs", move || wait.recv().is_ok()), None);
+    assert_eq!(in_time("hangs", || true), None);
+    go.send(()).unwrap();
+    while in_time("hangs", || true).is_none() {}
+    assert_eq!(in_time("works", || true), Some(true));
 }

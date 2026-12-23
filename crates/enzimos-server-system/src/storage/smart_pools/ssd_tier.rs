@@ -2771,7 +2771,8 @@ pub(super) fn new_side_leads(
             ) == Some(1)
         };
         if !new_side_whole(pool, &job)
-            || !alone() && !(ask && !side_answers(pool, &fm.home_id, other_side(&job.side)))
+            || !alone()
+                && !(ask && ask_side(pool, &fm.home_id, other_side(&job.side)) == Some(false))
         {
             return Ok(None);
         }
@@ -3829,7 +3830,7 @@ pub(super) fn verify_fast_mirror_cutover(
     super::failpoint("fast-mirror-replace-before-cutover-verify")?;
     let found = verify_live_mirror(pool, fm, &job.side, journal)?;
     require(
-        side_answers(pool, &fm.home_id, other_side(&job.side)),
+        ask_side(pool, &fm.home_id, other_side(&job.side)) == Some(true),
         "the side that was copied can't be read any more",
     )?;
     // Both sides hold the same now. Only a check can settle errors, and it
@@ -3844,15 +3845,19 @@ pub(super) fn verify_fast_mirror_cutover(
 }
 
 /// Whether the integrity layer of a side still reads. Once it failed to write
-/// its journal, it refuses everything until it is opened again.
-fn side_answers(pool: &str, home_id: &str, side: &str) -> bool {
-    use std::os::unix::fs::OpenOptionsExt;
+/// its journal, it refuses everything until it is opened again. None if there
+/// is no answer yet.
+fn ask_side(pool: &str, home_id: &str, side: &str) -> Option<bool> {
     let name = fast_mirror_integrity_name(pool, home_id, side);
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECT)
-        .open(format!("/dev/mapper/{name}"))
-        .is_ok_and(|f| super::media::read_block(&f, 0).is_ok())
+    let dev = format!("/dev/mapper/{name}");
+    super::media::in_time(&name, move || {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECT)
+            .open(dev)
+            .is_ok_and(|f| super::media::read_block(&f, 0).is_ok())
+    })
 }
 
 /// Why the rebuild of a side doesn't go on by itself.
@@ -3884,7 +3889,7 @@ pub(super) fn rebuild_stuck(
     if is("array_state", "readonly") {
         return Some(Stuck::ReadOnly);
     }
-    if !side_answers(pool, &fm.home_id, other_side(&job.side)) {
+    if !ask_side(pool, &fm.home_id, other_side(&job.side))? {
         return Some(Stuck::Failed);
     }
     // A new side is idle for a moment before md starts to copy.
@@ -3905,6 +3910,21 @@ pub(super) fn fast_mirror_copies(pool: &str, home_id: &str) -> bool {
     )
 }
 
+/// The identity of a running array, without reading its disks. One that hangs
+/// would hold up everything that waits for the store.
+fn md_uuid(md_path: &str) -> Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let dev = std::fs::metadata(md_path).map_err(unavailable)?.rdev();
+    let known = format!("/run/udev/data/b{}:{}", libc::major(dev), libc::minor(dev));
+    std::fs::read_to_string(known)
+        .map_err(unavailable)?
+        .lines()
+        .find_map(|l| l.strip_prefix("E:MD_UUID="))
+        .map(str::to_owned)
+        .ok_or_else(|| unavailable("the identity of the Fast mirror is unknown"))
+}
+
+/// Asks only the kernel, because this runs while others wait for the store.
 fn verify_live_mirror(
     pool: &str,
     fm: &FastMirrorRecord,
@@ -3935,20 +3955,15 @@ fn verify_live_mirror(
         .map_err(unavailable)?
         .trim()
         .to_owned();
-    let detail = super::linux::command("mdadm", &["--detail", &md_path])?;
-    let mut observed_uuid = String::new();
-    let mut active_devices = 0usize;
-    let mut failed_devices = usize::MAX;
-    for line in detail.lines() {
-        let t = line.trim();
-        if let Some(v) = t.strip_prefix("UUID :") {
-            observed_uuid = v.trim().to_owned();
-        } else if let Some(v) = t.strip_prefix("Active Devices :") {
-            active_devices = v.trim().parse().unwrap_or(0);
-        } else if let Some(v) = t.strip_prefix("Failed Devices :") {
-            failed_devices = v.trim().parse().unwrap_or(usize::MAX);
-        }
-    }
+    let members = read_md_members(md_kname)?;
+    let is = |m: &MdMemberSysfs, what: &str| m.state.split(',').any(|s| s.trim() == what);
+    let active: Vec<&str> = members
+        .iter()
+        .filter(|m| matches!(m.slot.as_str(), "0" | "1") && is(m, "in_sync") && !is(m, "faulty"))
+        .map(|m| m.kname.as_str())
+        .collect();
+    let failed = members.iter().filter(|m| is(m, "faulty")).count();
+    let observed_uuid = md_uuid(&md_path)?;
     let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
     let existing_auth: Option<FastMirrorAuthority> = if journal.exists(&auth_path)? {
         journal.single(&auth_path)?
@@ -3960,8 +3975,8 @@ fn verify_live_mirror(
         &observed_uuid,
         degraded,
         &sync_action,
-        active_devices,
-        failed_devices,
+        active.len(),
+        failed,
         side,
         existing_auth.as_ref(),
     )?;
@@ -3969,27 +3984,15 @@ fn verify_live_mirror(
     let hdd_int = fast_mirror_integrity_name(pool, &fm.home_id, "hdd");
     let ssd_map = format!("/dev/mapper/{ssd_int}");
     let hdd_map = format!("/dev/mapper/{hdd_int}");
-    let ssd_real = std::fs::canonicalize(&ssd_map).map_err(unavailable)?;
-    let hdd_real = std::fs::canonicalize(&hdd_map).map_err(unavailable)?;
-    let mut saw_ssd = false;
-    let mut saw_hdd = false;
-    for line in detail.lines() {
-        if !line.contains("active sync") {
-            continue;
-        }
-        if let Some(dev) = line.split_whitespace().last()
-            && let Ok(real) = std::fs::canonicalize(dev)
-        {
-            if real == ssd_real {
-                saw_ssd = true;
-            }
-            if real == hdd_real {
-                saw_hdd = true;
-            }
-        }
-    }
+    let in_use = |map: &str| {
+        std::fs::canonicalize(map).is_ok_and(|dev| {
+            dev.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| active.contains(&name))
+        })
+    };
     require(
-        saw_ssd && saw_hdd,
+        in_use(&ssd_map) && in_use(&hdd_map),
         "FAST_MIRROR_CUTOVER_ABORT: both exact dm-integrity members must be active sync",
     )?;
     verify_dm_integrity_zero_mismatches(&ssd_int)?;
@@ -4999,7 +5002,7 @@ pub(super) fn replacement_lost(
         && (job.replacement_members.iter().any(gone)
             || replacement_in_md(pool, job)
                 .is_some_and(|m| m.state.split(',').any(|s| s.trim() == "faulty"))
-                && side_answers(pool, &job.home_id, other_side(&job.side)))
+                && ask_side(pool, &job.home_id, other_side(&job.side)) == Some(true))
 }
 
 /// Takes the new side out again, so that another disk can replace the lost
