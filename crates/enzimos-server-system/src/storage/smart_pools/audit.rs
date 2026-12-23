@@ -221,18 +221,21 @@ pub(super) fn scan(
 ) -> Result<Scan> {
     let pool = &revision.pool;
     let mut folders = BTreeMap::new();
+    let mut held = None;
     for f in layout.folders.iter().filter(|f| f.retained_until.is_none()) {
-        let reading = Reading::begin(pool, layout, f)?;
+        // The last one stays until the next has begun.
+        let reading = held.insert(Reading::begin(pool, layout, f)?);
         let counts = inspect(&root_in_layout(pool, Some(layout), f)?, || reading.going())?;
         folders.insert(f.id.clone(), counts);
     }
+    drop(held);
     let scan = Scan {
         revision: revision.clone(),
         at: now,
         folders,
         files: files(layout)?,
     };
-    let s = Store::open(mount.clone())?;
+    let s = Store::open_wait(mount.clone(), super::pool_check::STORE_WAIT)?;
     require(!s.history(pool)?.destroyed, "pool destroyed")?;
     s.journal.replace(&format!("pools/{pool}/audit"), &scan)?;
     Ok(scan)

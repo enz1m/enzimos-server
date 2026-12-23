@@ -1590,6 +1590,7 @@ impl Operation {
                 .iter()
                 .find(|a| a.fs_uuid == area_id)
                 .ok_or_else(|| invalid("unknown area"))?;
+            super::live_change::uncached(&layout, area_id)?;
             // Row 4: check ALL folders on the area (live AND retained siblings) and require sole owner.
             let all_folders: Vec<&super::Folder> = layout
                 .folders
@@ -1650,7 +1651,7 @@ impl Operation {
                     .ok_or_else(|| invalid("targetCopies must be 2 or 3"))?;
                 super::policy::Recipe::Copies { n: n as u8 }
             } else {
-                current_policy.recipe.clone()
+                super::live_change::spread(&current_policy.recipe, target_members.len())
             };
             let target_policy = super::policy::LayoutPolicy {
                 recipe: target_recipe,
@@ -5574,6 +5575,7 @@ impl Operation {
                     .find(|a| a.fs_uuid == area_id)
                     .ok_or_else(|| invalid("unknown area"))?
                     .clone();
+                super::live_change::uncached(&layout, &area_id)?;
                 // Row 4: check ALL folders (live AND retained siblings) and require sole live owner.
                 let all_folders: Vec<super::Folder> = layout
                     .folders
@@ -5618,7 +5620,7 @@ impl Operation {
                         .ok_or_else(|| invalid("targetCopies must be 2 or 3"))?;
                     super::policy::Recipe::Copies { n: n as u8 }
                 } else {
-                    current_policy.recipe.clone()
+                    super::live_change::spread(&current_policy.recipe, target_members.len())
                 };
                 let target_policy = super::policy::LayoutPolicy {
                     recipe: target_recipe,

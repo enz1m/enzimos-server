@@ -349,6 +349,23 @@ pub fn target_profiles(recipe: &Recipe, width: usize) -> Result<(&'static str, &
     super::health::profiles(preset, width)
 }
 
+/// The recipe of a home once it spans `width` disks: one without copies is
+/// striped from the second disk on.
+pub fn spread(recipe: &Recipe, width: usize) -> Recipe {
+    match recipe {
+        Recipe::Single if width > 1 => Recipe::Stripe,
+        recipe => recipe.clone(),
+    }
+}
+
+/// A home with an SSD cache opens only on one disk.
+pub(super) fn uncached(layout: &super::Layout, home: &str) -> Result<()> {
+    require(
+        super::writers::cache_attachment_for_home(layout, home).is_none(),
+        "This folder uses an SSD cache. Remove the cache first, then change the folder's disks.",
+    )
+}
+
 /// Plan an intent-wrapped native btrfs device add/remove/convert on a dedicated home.
 /// Uses the exact same profile table as `health::profiles`, pre-converts metadata when
 /// shrinking width drops metadata redundancy, redistributes chunks on adds, and invalidates
@@ -379,7 +396,12 @@ pub fn plan_native_device_change(
         .cloned()
         .collect();
 
-    let (cur_data, cur_meta) = target_profiles(&current_policy.recipe, current_members.len())?;
+    // A fast home may have been set up on one disk.
+    let current_recipe = match current_policy.recipe {
+        Recipe::Stripe if current_members.len() == 1 => &Recipe::Single,
+        ref recipe => recipe,
+    };
+    let (cur_data, cur_meta) = target_profiles(current_recipe, current_members.len())?;
     let (target_data_profile, target_metadata_profile) =
         target_profiles(&target_policy.recipe, target_members.len())?;
 
@@ -891,6 +913,17 @@ mod tests {
         // 3-leg Fast -> 2-leg Fast must pre-convert raid1c3 metadata to raid1
         let fast_shrink = plan_native_device_change("h1", &fast, &m3, &fast, &m2).unwrap();
         assert_eq!(fast_shrink.pre_convert_metadata, Some("raid1"));
+
+        let m1 = BTreeSet::from(["a".to_owned()]);
+        for alone in [&fast, &LayoutPolicy::from_template(PresetTemplate::Unsafe)] {
+            let target = LayoutPolicy {
+                recipe: spread(&alone.recipe, 2),
+                ..alone.clone()
+            };
+            let grow = plan_native_device_change("h1", alone, &m1, &target, &m2).unwrap();
+            assert_eq!(grow.target_data_profile, "raid0");
+            assert_eq!(grow.target_metadata_profile, "raid1");
+        }
     }
 
     #[test]

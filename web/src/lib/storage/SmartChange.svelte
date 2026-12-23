@@ -125,6 +125,7 @@
     if (!i || hasAutoParity) return null;
     for (const area of i.areas) {
       if (area.preset !== "safe" && area.preset !== "superSafe" && area.preset !== "fast") continue;
+      if (i.cacheAttachments?.some((c) => c.homeId.replaceAll("-", "") === area.id.replaceAll("-", ""))) continue;
       const onArea = i.folders.filter((f) => f.area === area.id);
       if (onArea.length === 1 && !onArea[0].retainedUntil) {
         const binding = i.bindings.find((b) => b.fs_uuid === area.id);
