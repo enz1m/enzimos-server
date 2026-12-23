@@ -562,6 +562,9 @@ struct Linux {
 }
 
 impl Provider for Linux {
+    fn forget(&mut self, pool: &str) {
+        super::jobs::remove_empty_folders(crate::storage::POOL_ROOT, pool);
+    }
     fn persist(&mut self, j: &Job, step: &Step) -> Result<()> {
         let sync = |area: &str| -> Result<()> {
             let path = area_path(j, area)?;

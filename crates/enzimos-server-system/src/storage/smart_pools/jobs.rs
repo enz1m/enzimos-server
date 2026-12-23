@@ -131,6 +131,8 @@ pub trait Provider {
     fn persist(&mut self, _: &Job, _: &Step) -> Result<()> {
         Ok(())
     }
+    /// The pool with this name is deleted.
+    fn forget(&mut self, _: &str) {}
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -925,11 +927,76 @@ impl Store {
             self.tombstone_for_job(base, &job.plan_digest)?;
         }
         self.execute(job, provider)?;
+        provider.forget(&job.layout.name);
         let mut ledger = self.admission_ledger()?;
         ledger.release_pool(&job.pool);
         self.save_admission_ledger(&ledger)?;
         self.end_job(job)
     }
+}
+
+/// Removes the places where a deleted pool's folders were, so that a new pool
+/// can have its name. Leaves anything mounted or holding files. The places are
+/// immutable, because files must never land in one that isn't mounted.
+pub(super) fn remove_empty_folders(root: &str, pool: &str) {
+    let remove = || -> std::io::Result<()> {
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo")?;
+        let plain = |path: &std::path::Path| {
+            Ok::<_, std::io::Error>(
+                std::fs::symlink_metadata(path)?.is_dir()
+                    && !super::ssd_tier::mountpoint_present_in_mountinfo(
+                        &mounts,
+                        &path.to_string_lossy(),
+                    ),
+            )
+        };
+        let path = std::path::Path::new(root).join(pool);
+        if !plain(&path)? {
+            return Err(std::io::Error::other("not an ordinary folder"));
+        }
+        for entry in std::fs::read_dir(&path)? {
+            let folder = entry?.path();
+            if !plain(&folder)? {
+                continue;
+            }
+            let name = folder.to_string_lossy();
+            let _ = super::linux::command("chattr", &["-i", &name]);
+            if let Err(e) = std::fs::remove_dir(&folder) {
+                tracing::warn!(pool, folder = %name, %e, "a deleted pool's folder stays");
+                if let Err(e) = super::linux::command("chattr", &["+i", &name]) {
+                    tracing::warn!(pool, folder = %name, %e, "folder stays writable");
+                }
+            }
+        }
+        std::fs::remove_dir(&path)
+    };
+    if let Err(e) = remove()
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(pool, %e, "a deleted pool's name stays in use");
+    }
+}
+
+#[test]
+fn a_deleted_pool_leaves_no_empty_folders() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = |path: &str| root.path().join(path);
+    for path in [
+        "gone/docs",
+        "gone/photos",
+        "kept/docs",
+        "kept/empty",
+        "other/docs",
+    ] {
+        std::fs::create_dir_all(dir(path)).unwrap();
+    }
+    std::fs::write(dir("kept/docs/file"), "x").unwrap();
+    std::os::unix::fs::symlink(dir("other"), dir("linked")).unwrap();
+    for pool in ["gone", "kept", "linked"] {
+        remove_empty_folders(root.path().to_str().unwrap(), pool);
+    }
+    assert!(!dir("gone").exists() && !dir("kept/empty").exists());
+    assert!(dir("kept/docs/file").exists() && dir("other/docs").exists());
 }
 
 type Unseen = Vec<(Revision, Box<Layout>)>;
