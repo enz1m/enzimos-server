@@ -1,7 +1,7 @@
-//! Adoption requires a reviewed recovery inventory and unanimous media.
+//! Adoption requires every disk of the pool and one state they all hold.
 //! The foreign head remains as the parent of the first local decision.
 //! Foreign account grants never become local grants.
-use super::linux::{DEVICES, command, lvm, pv};
+use super::linux::{DEVICES, command, lvm_on, pv};
 use super::media::Slot;
 use super::store::{Decision, History};
 use super::{
@@ -13,6 +13,8 @@ use crate::storage::state::StateFiles;
 use enzimos_server_protocol::SmartOperation;
 use serde_json::{Value, json};
 
+/// Finds the imported revision in one of the slots. The other may hold what a
+/// power cut left there, but nothing newer that was decided.
 pub(super) fn foreign(
     disk: &RecordDisk,
     base: &Revision,
@@ -21,8 +23,7 @@ pub(super) fn foreign(
     let mut found = None;
     for i in 0..2 {
         match disk.slot(i)? {
-            Slot::Empty => (),
-            Slot::Valid(h) if h.decided && h.revision == *base => {
+            Slot::Valid(h) if h.revision == *base => {
                 require(found.is_none(), "duplicate import head")?;
                 let bytes = disk.body(i, &h)?;
                 require(
@@ -31,18 +32,20 @@ pub(super) fn foreign(
                 )?;
                 found = Some((i, super::records::decode(&bytes)?));
             }
-            Slot::Valid(h)
-                if h.decided
-                    && h.revision.pool == base.pool
-                    && h.revision.installation == base.installation
-                    && h.revision.generation + 1 == base.generation
-                    && Some(&h.revision.digest) == base.parent.as_ref() => {}
-            Slot::Valid(h) if !h.decided && history.is_some_and(|s| s.aborted(&h.revision)) => (),
+            Slot::Empty | Slot::Corrupt(None) => {}
+            Slot::Valid(h) | Slot::Corrupt(Some(h))
+                if h.revision.pool == base.pool
+                    && (h.revision.generation < base.generation
+                        || !h.decided
+                            && h.revision.generation == base.generation + 1
+                            && h.revision.parent.as_ref() == Some(&base.digest)
+                        || !h.decided && history.is_some_and(|s| s.aborted(&h.revision))) => {}
             _ => return Err(invalid("ambiguous foreign history")),
         }
     }
     found.ok_or_else(|| invalid("missing exact foreign decision"))
 }
+
 pub(super) fn review(s: &Store, state: &StateFiles, p: &Value) -> Result<Value> {
     let base: Revision = serde_json::from_value(p["revision"].clone()).map_err(invalid)?;
     base.validate()?;
@@ -50,63 +53,55 @@ pub(super) fn review(s: &Store, state: &StateFiles, p: &Value) -> Result<Value> 
         base.installation != s.installation() && base.generation < super::records::MAX_EPOCH,
         "not an adoptable foreign decision",
     )?;
-    let members: Vec<Member> = serde_json::from_value(p["members"].clone()).map_err(invalid)?;
-    require((1..=32).contains(&members.len()), "invalid member count")?;
+    let found = super::found::complete(s, &base.pool)?;
     require(
-        members.iter().all(|m| m.luks.is_none()),
-        "encrypted imports require the original intent store",
+        found.revision == base,
+        "The disks of this pool changed. Look for pools again",
     )?;
-    activation::check_inventory(&members)?;
+    let mut layout = found.layout;
     let h = if s.enrolled_pools()?.contains(&base.pool) {
         let h = s.history(&base.pool)?;
         require(
-            !h.destroyed
-                && h.tip().is_none()
-                && h.settled()
-                && h.origin.as_ref().is_some_and(|o| o.revision == base),
+            h.settled() && h.origin.as_ref().is_some_and(|o| o.revision == base),
             "pool already local",
         )?;
         Some(h)
     } else {
         None
     };
-    let disks = members
+    activation::check_inventory(&layout.members)?;
+    let disks = layout
+        .members
         .iter()
         .cloned()
         .map(RecordDisk::preview)
         .collect::<Result<Vec<_>>>()?;
     assembly::unique(&disks)?;
-    let mut layout = None;
     for d in &disks {
-        let (_, body) = foreign(d, &base, h.as_ref())?;
         require(
-            body.members == members
-                && body.areas.iter().all(|a| {
-                    a.legs
-                        .iter()
-                        .all(|id| members.iter().any(|m| m.records_guid == *id))
-                }),
+            foreign(d, &base, h.as_ref())?.1 == layout,
             "incomplete foreign pool",
         )?;
-        layout = Some(body);
     }
-    let mut layout = layout.ok_or_else(|| invalid("no import layout"))?;
     require(
-        p["confirm"] == layout.name
-            && !state
-                .durable_checked()?
-                .pools
-                .iter()
-                .any(|other| other.name.eq_ignore_ascii_case(&layout.name))
+        super::crypto::ready(&s.journal, &base.pool, &layout.members),
+        "Enter the recovery key of this pool first",
+    )?;
+    super::found::settled(&base.pool, &layout)?;
+    require(p["confirm"] == layout.name, "type the pool name")?;
+    require(
+        !state
+            .durable_checked()?
+            .pools
+            .iter()
+            .any(|other| other.name.eq_ignore_ascii_case(&layout.name))
             && !std::path::Path::new(crate::storage::POOL_ROOT)
                 .join(&layout.name)
                 .try_exists()
-                .map_err(unavailable)?,
-        "confirm a free pool name",
+                .map_err(unavailable)?
+            && (h.is_some() || s.check_new_name(&layout.name).is_ok()),
+        "Another pool on this server already has this name",
     )?;
-    if h.is_none() {
-        s.check_new_name(&layout.name)?;
-    }
     for f in &mut layout.folders {
         f.grants.clear();
     }
@@ -119,14 +114,6 @@ pub(super) fn review(s: &Store, state: &StateFiles, p: &Value) -> Result<Value> 
         0,
         &layout,
     )?;
-    for m in &layout.retired {
-        require(
-            !std::path::Path::new(&pv(m))
-                .try_exists()
-                .map_err(unavailable)?,
-            "disconnect retired media",
-        )?;
-    }
     Ok(json!({"params":p,"layout":layout,"installation":s.installation(),"unmapped":true}))
 }
 fn valid_system(id: &str) -> bool {
@@ -136,7 +123,33 @@ fn valid_system(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
-pub(super) fn adopt_groups(pool: &str, l: &Layout) -> Result<()> {
+/// The host that owns the volume group of a disk, which must be the recorded one.
+pub(super) fn group_owner(pool: &str, m: &Member) -> Result<String> {
+    let out = lvm_on(
+        m,
+        "pvs",
+        &[
+            "--foreign",
+            "--readonly",
+            "--noheadings",
+            "--separator",
+            "|",
+            "-o",
+            "pv_uuid,vg_uuid,vg_name,pv_count,vg_systemid",
+            &pv(m),
+        ],
+    )?;
+    let fields = out.trim().split('|').map(str::trim).collect::<Vec<_>>();
+    let vg = super::provision::vg(pool, m);
+    require(
+        fields.len() == 5
+            && fields[..4] == [m.pv_uuid.as_str(), m.vg_uuid.as_str(), vg.as_str(), "1"]
+            && valid_system(fields[4]),
+        "foreign PV identity differs",
+    )?;
+    Ok(fields[4].to_owned())
+}
+fn adopt_groups(pool: &str, l: &Layout) -> Result<()> {
     let out = command("lvm", &["systemid"])?;
     let local = out
         .trim()
@@ -149,28 +162,10 @@ pub(super) fn adopt_groups(pool: &str, l: &Layout) -> Result<()> {
         let _hold = RecordDisk::preview(m.clone())?;
         let path = pv(m);
         command("lvmdevices", &["--devicesfile", DEVICES, "--adddev", &path])?;
-        let out = lvm(
-            "pvs",
-            &[
-                "--foreign",
-                "--noheadings",
-                "--separator",
-                "|",
-                "-o",
-                "pv_uuid,vg_uuid,vg_name,pv_count,vg_systemid",
-                &path,
-            ],
-        )?;
-        let fields = out.trim().split('|').map(str::trim).collect::<Vec<_>>();
-        let vg = super::provision::vg(pool, m);
-        require(
-            fields.len() == 5
-                && fields[..4] == [m.pv_uuid.as_str(), m.vg_uuid.as_str(), vg.as_str(), "1"]
-                && valid_system(fields[4]),
-            "foreign PV identity differs",
-        )?;
-        if fields[4] != local {
-            changes.push((m, vg, format!("local/extra_system_ids=[\"{}\"]", fields[4])));
+        let owner = group_owner(pool, m)?;
+        if owner != local {
+            let vg = super::provision::vg(pool, m);
+            changes.push((m, vg, format!("local/extra_system_ids=[\"{owner}\"]")));
         }
     }
     for (m, vg, config) in changes {
@@ -190,12 +185,10 @@ pub(super) fn unfinished(s: &Store, pool: &str, l: &Layout) -> Result<bool> {
     let Some(origin) = h.origin.as_ref() else {
         return Ok(false);
     };
-    let path = format!("pools/{pool}/adopting");
     if h.destroyed
         || !h.settled()
         || s.pending_job(pool)?.is_some()
         || activation::degraded(l)
-        || !s.journal.exists(&path)?
         || !h.tip().is_some_and(|r| {
             r.parent.as_ref() == Some(&origin.revision.digest)
                 && r.generation == origin.revision.generation + 1
@@ -203,14 +196,25 @@ pub(super) fn unfinished(s: &Store, pool: &str, l: &Layout) -> Result<bool> {
     {
         return Ok(false);
     }
-    let pending: Option<Revision> = s.journal.single(&path)?;
-    Ok(pending.as_ref() == Some(&origin.revision))
+    Ok(pending(&s.journal, pool)?.as_ref() == Some(&origin.revision))
+}
+
+pub(super) fn pending(j: &super::journal::Journal, pool: &str) -> Result<Option<Revision>> {
+    let path = format!("pools/{pool}/adopting");
+    if j.exists(&path)? {
+        j.single(&path)
+    } else {
+        Ok(None)
+    }
 }
 
 pub(super) fn finish(s: &mut Store, pool: &str, l: &Layout) -> Result<()> {
     require(unfinished(s, pool, l)?, "no pending adoption")?;
+    super::crypto::open_members(&s.journal, pool, &l.members)?;
     adopt_groups(pool, l)?;
     s.activate(pool, false)?;
+    super::folders::put_back(&s.journal, pool, l)?;
+    super::crypto::settle(&s.journal, pool, &l.members)?;
     s.journal
         .replace(&format!("pools/{pool}/adopting"), &None::<Revision>)
 }
@@ -238,6 +242,10 @@ pub(super) fn perform(s: &mut Store, plan: &Value) -> Result<Value> {
     s.save_admission_ledger(&ledger)?;
     if !s.enrolled_pools()?.contains(&pool) {
         s.enroll_import(&origin, &layout.name)?;
+    }
+    super::crypto::adopt(&s.journal, &pool, &layout.members)?;
+    for set in &layout.parity_sets {
+        super::parity::session::adopt(&s.journal, &pool, set)?;
     }
     let disks = layout
         .members

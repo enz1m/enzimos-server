@@ -505,7 +505,7 @@ fn group_present(j: &Job, m: &Member) -> Result<bool> {
     )?;
     Ok(true)
 }
-fn expected_member_lvs(layout: &super::Layout, member_guid: &str) -> BTreeSet<String> {
+pub(super) fn expected_member_lvs(layout: &super::Layout, member_guid: &str) -> BTreeSet<String> {
     let mut expected = layout
         .areas
         .iter()

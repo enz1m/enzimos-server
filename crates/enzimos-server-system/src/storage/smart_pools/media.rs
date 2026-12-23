@@ -1,6 +1,6 @@
 //! Two fixed-size slots, a checksummed 4 KiB header and a bounded JSON
 //! body. All physical transfers are aligned, including the last body block.
-use super::records::{Layout, MAX_BODY, Member, Revision, decode, digest, encode};
+use super::records::{Layout, MAX_BODY, Member, Revision, VERSION, decode, digest, encode};
 use super::{Result, invalid, require, unavailable};
 use crate::storage::erase;
 use serde::{Deserialize, Serialize};
@@ -71,8 +71,116 @@ pub(super) enum Slot {
     Valid(Box<Header>),
 }
 
+fn read_block(file: &File, offset: u64) -> Result<Block> {
+    let mut b = Block([0; BLOCK]);
+    file.read_exact_at(&mut b.0, offset).map_err(unavailable)?;
+    Ok(b)
+}
+
+/// The last commit in the Btrfs superblock of this volume: its number and the
+/// place of its root.
+pub(super) fn commit(file: &File, volume: u64, fs_uuid: &str) -> Result<(u64, u64)> {
+    let b = read_block(file, volume + (64 << 10))?.0;
+    let id: String = data_encoding::HEXLOWER.encode(&b[0x20..0x30]);
+    require(
+        &b[0x40..0x48] == b"_BHRfS_M" && id == fs_uuid.replace('-', ""),
+        "a volume holds another file system",
+    )?;
+    let field = |at: usize| -> Result<u64> {
+        Ok(u64::from_le_bytes(
+            b[at..at + 8].try_into().map_err(invalid)?,
+        ))
+    };
+    Ok((field(0x48)?, field(0x50)?))
+}
+
+fn read_body(file: &File, index: usize, h: &Header) -> Result<Vec<u8>> {
+    let n = h.length as usize;
+    require((1..=MAX_BODY).contains(&n), "invalid body length")?;
+    // Direct I/O needs an aligned buffer. One transfer matters on a busy
+    // disk, where every request waits its turn.
+    let len = n.next_multiple_of(BLOCK);
+    let mut bytes = vec![0; len + BLOCK];
+    let start = bytes.as_ptr().align_offset(BLOCK);
+    file.read_exact_at(
+        &mut bytes[start..start + len],
+        OFFSETS[index] + BLOCK as u64,
+    )
+    .map_err(unavailable)?;
+    Ok(bytes[start..start + n].to_vec())
+}
+
+fn header_text(b: &Block) -> Result<&[u8]> {
+    require(&b.0[..8] == MAGIC, "unknown record magic")?;
+    let n = u32::from_le_bytes(b.0[8..12].try_into().map_err(invalid)?) as usize;
+    require(
+        n <= CHECK - 12 && b.0[12 + n..CHECK].iter().all(|v| *v == 0),
+        "invalid header length or padding",
+    )?;
+    Ok(&b.0[12..12 + n])
+}
+
+/// What a slot says before its disk is known to this server.
+pub(super) enum Claim {
+    Nothing,
+    /// Written by a newer version, for this pool if that can be told.
+    Newer(Option<String>),
+    Record {
+        header: Box<Header>,
+        /// None if the body is damaged.
+        layout: Option<Box<Layout>>,
+    },
+}
+
+/// Reads a slot of any records partition. The disk it names still has to be
+/// compared with the real one.
+pub(super) fn claim(file: &File, index: usize) -> Result<Claim> {
+    let b = read_block(file, OFFSETS[index])?;
+    if b.0[..6] == MAGIC[..6] && b.0[..8] > MAGIC[..] {
+        return Ok(Claim::Newer(None));
+    }
+    if &b.0[..8] != MAGIC || Sha256::digest(&b.0[..CHECK])[..] != b.0[CHECK..] {
+        return Ok(Claim::Nothing);
+    }
+    let text = header_text(&b)?;
+    let any: serde_json::Value = serde_json::from_slice(text).map_err(invalid)?;
+    let revision = &any["revision"];
+    if revision["min_reader"]
+        .as_u64()
+        .is_some_and(|v| v > VERSION.into())
+    {
+        let pool = revision["pool"].as_str();
+        return Ok(Claim::Newer(
+            pool.filter(|id| crate::operation::valid_id(id))
+                .map(str::to_owned),
+        ));
+    }
+    let header: Header = decode(text)?;
+    header.revision.validate()?;
+    header.disk.validate()?;
+    let bytes = read_body(file, index, &header)?;
+    let layout = if digest(&bytes) == header.revision.digest {
+        let layout: Layout = match decode(&bytes) {
+            Err(e) if e.0 == "pool-newer" => return Ok(Claim::Newer(Some(header.revision.pool))),
+            other => other?,
+        };
+        layout.validate(&header.revision.installation)?;
+        require(
+            layout.members.contains(&header.disk),
+            "record omits its own member",
+        )?;
+        Some(Box::new(layout))
+    } else {
+        None
+    };
+    Ok(Claim::Record {
+        header: Box::new(header),
+        layout,
+    })
+}
+
 /// A held, directly accessed records partition. Only locally selected
-/// identities enter this path. Discovery cannot supply a path from media.
+/// identities and those the owner confirmed for an import enter this path.
 pub struct RecordDisk {
     pub(super) member: Member,
     file: File,
@@ -105,28 +213,11 @@ impl RecordDisk {
     }
 
     fn read_block(&self, offset: u64) -> Result<Block> {
-        let mut b = Block([0; BLOCK]);
-        self.file
-            .read_exact_at(&mut b.0, offset)
-            .map_err(unavailable)?;
-        Ok(b)
+        read_block(&self.file, offset)
     }
 
     pub(super) fn body(&self, index: usize, h: &Header) -> Result<Vec<u8>> {
-        let n = h.length as usize;
-        require((1..=MAX_BODY).contains(&n), "invalid body length")?;
-        // Direct I/O needs an aligned buffer. One transfer matters on a busy
-        // disk, where every request waits its turn.
-        let len = n.next_multiple_of(BLOCK);
-        let mut bytes = vec![0; len + BLOCK];
-        let start = bytes.as_ptr().align_offset(BLOCK);
-        self.file
-            .read_exact_at(
-                &mut bytes[start..start + len],
-                OFFSETS[index] + BLOCK as u64,
-            )
-            .map_err(unavailable)?;
-        Ok(bytes[start..start + n].to_vec())
+        read_body(&self.file, index, h)
     }
 
     /// Changes whenever the disk is connected again or partitioned anew. None
@@ -175,13 +266,7 @@ impl RecordDisk {
         if Sha256::digest(&b.0[..CHECK])[..] != b.0[CHECK..] {
             return Ok(Slot::Corrupt(None));
         }
-        require(&b.0[..8] == MAGIC, "unknown record magic")?;
-        let n = u32::from_le_bytes(b.0[8..12].try_into().map_err(invalid)?) as usize;
-        require(
-            n <= CHECK - 12 && b.0[12 + n..CHECK].iter().all(|v| *v == 0),
-            "invalid header length or padding",
-        )?;
-        let h: Header = decode(&b.0[12..12 + n])?;
+        let h: Header = decode(header_text(&b)?)?;
         h.revision.validate()?;
         require(h.disk == self.member, "record belongs to another disk")?;
         let bytes = self.body(index, &h)?;

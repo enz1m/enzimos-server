@@ -1,6 +1,7 @@
 //! The private subvolume path is derived from the immutable folder ID.
 //! An owner-visible name is never used as a path below the area root.
 use super::jobs::{Job, Observation, Provider, Step};
+use super::journal::Journal;
 use super::linux::{command, mounted};
 use super::{
     Folder, Layout, RecordDisk, Result, Revision, Store, invalid, nonce, require, unavailable,
@@ -8,6 +9,7 @@ use super::{
 use crate::storage::valid_name;
 use enzimos_server_protocol::SmartOperation::{self, *};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -186,6 +188,121 @@ pub(super) fn check(path: &str, f: &Folder) -> Result<bool> {
         "subvolume replaced",
     )?;
     Ok(true)
+}
+
+fn waiting_path(pool: &str) -> String {
+    format!("pools/{pool}/folders-waiting")
+}
+
+/// Whether an import left folders to put back once their storage is open.
+pub(super) fn waiting(j: &Journal, pool: &str) -> Result<bool> {
+    let path = waiting_path(pool);
+    Ok(j.exists(&path)? && !j.single::<BTreeSet<String>>(&path)?.is_empty())
+}
+
+/// Moving a folder to another area sets the original aside before the records
+/// change. If the old server stopped in between, they still name the original.
+/// One folder that can't be reached never keeps the others closed.
+pub(super) fn put_back(j: &Journal, pool: &str, layout: &Layout) -> Result<()> {
+    let mut later = BTreeSet::new();
+    let mut lost = false;
+    for f in layout.folders.iter().filter(|f| f.retained_until.is_none()) {
+        if !layout.areas.iter().any(|a| a.fs_uuid == f.area) {
+            continue;
+        }
+        match in_place(pool, f) {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::warn!(pool, folder = %f.name, "folder missing from its storage");
+                lost = true;
+            }
+            Err(e) => {
+                tracing::warn!(pool, folder = %f.name, %e, "folder not put back yet");
+                later.insert(f.id.clone());
+            }
+        }
+    }
+    if !later.is_empty() || waiting(j, pool)? {
+        j.replace(&waiting_path(pool), &later)?;
+    }
+    if later.is_empty() && !lost {
+        for a in &layout.areas {
+            if let Err(e) = tidy(pool, layout, &a.fs_uuid) {
+                tracing::warn!(pool, area = %a.fs_uuid, %e, "unfinished copies not removed");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn in_place(pool: &str, f: &Folder) -> Result<bool> {
+    let root = super::activation::path(pool, &f.area);
+    require(mounted(&root, f.area.as_str(), 5)?, "folder home not open")?;
+    let path = format!("{root}/f{}", f.id);
+    if identity(&path)?.is_some() {
+        return Ok(true);
+    }
+    for entry in std::fs::read_dir(&root).map_err(unavailable)? {
+        let aside = entry.map_err(unavailable)?.path();
+        let Some(aside) = aside.to_str().filter(|p| p.contains("/.deleted-")) else {
+            continue;
+        };
+        if identity(aside)? != Some((f.subvolume_id, f.subvolume_uuid.clone())) {
+            continue;
+        }
+        nix::fcntl::renameat2(
+            nix::fcntl::AT_FDCWD,
+            aside,
+            nix::fcntl::AT_FDCWD,
+            path.as_str(),
+            nix::fcntl::RenameFlags::RENAME_NOREPLACE,
+        )
+        .map_err(unavailable)?;
+        command("btrfs", &["filesystem", "sync", &root])?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Removes what a move that never reached the records had copied. It takes
+/// space and would stand in the way of the next move.
+fn tidy(pool: &str, layout: &Layout, area: &str) -> Result<()> {
+    let root = super::activation::path(pool, area);
+    let list = command("btrfs", &["subvolume", "list", "-quR", &root])?;
+    for name in unfinished_copies(layout, area, &list) {
+        super::conversion::remove(&format!("{root}/{name}"))?;
+        tracing::info!(pool, area, name, "unfinished copy removed");
+    }
+    Ok(())
+}
+
+// Each line: ID N gen N top level N parent_uuid UUID received_uuid UUID uuid UUID path PATH
+fn unfinished_copies(layout: &Layout, area: &str, list: &str) -> Vec<String> {
+    let snapshots = || layout.folders.iter().flat_map(|f| &f.snapshots);
+    let valid = |id: &&str| crate::operation::valid_id(id);
+    list.lines()
+        .filter_map(|line| {
+            let value = |key: &str| {
+                let mut words = line.split_whitespace();
+                words.find(|w| *w == key).and_then(|_| words.next())
+            };
+            let name = value("path")?;
+            let copy = if let Some(id) = name.strip_prefix(".history-").filter(valid) {
+                // Only a move snapshots a snapshot or receives one.
+                !snapshots().any(|s| s.id == id)
+                    && (value("received_uuid")? != "-"
+                        || snapshots().any(|s| value("parent_uuid") == Some(&s.subvolume_uuid)))
+            } else if let Some(id) = name.strip_prefix('f').filter(valid) {
+                layout
+                    .folders
+                    .iter()
+                    .any(|f| f.id == id && f.retained_until.is_none() && f.area != area)
+            } else {
+                name.strip_prefix(".move-").filter(valid).is_some()
+            };
+            copy.then(|| name.to_owned())
+        })
+        .collect()
 }
 
 /// Only the records say that a folder is deleted. Earlier versions also
@@ -570,5 +687,87 @@ impl Store {
             disk.sync()?;
         }
         self.end_job(j)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_in_closed_storage_waits_without_blocking_the_import() {
+        let (_dir, mut s, pool, mut l, d, _f) = super::super::tests::setup();
+        l.folders.push(Folder {
+            previous_versions: None,
+            snapshots: vec![],
+            retained_from: None,
+            id: nonce().unwrap(),
+            name: "docs".into(),
+            area: l.areas[0].fs_uuid.clone(),
+            subvolume_id: 257,
+            subvolume_uuid: super::super::tests::member(3).data_guid,
+            grants: vec![],
+            retained_until: None,
+        });
+        super::super::tests::create(&mut s, &pool, &l, &d).unwrap();
+        assert!(!waiting(&s.journal, &pool).unwrap());
+        put_back(&s.journal, &pool, &l).unwrap();
+        assert!(waiting(&s.journal, &pool).unwrap());
+    }
+
+    #[test]
+    fn only_copies_of_an_unrecorded_move_are_unfinished() {
+        let (_dir, _s, _pool, mut l, _d, _f) = super::super::tests::setup();
+        let id = |n: u32| format!("{n:032x}");
+        let uuid = |n: u32| format!("20000000-0000-0000-0000-{n:012x}");
+        let (source, target) = (uuid(1), uuid(2));
+        let folder = |n: u32, until| Folder {
+            previous_versions: None,
+            snapshots: vec![super::super::records::Snapshot {
+                id: id(n + 100),
+                subvolume_id: 300,
+                subvolume_uuid: uuid(n + 100),
+                created: 1,
+                automatic: vec![],
+            }],
+            retained_from: None,
+            id: id(n),
+            name: format!("folder{n}"),
+            area: source.clone(),
+            subvolume_id: 257,
+            subvolume_uuid: uuid(n + 10),
+            grants: vec![],
+            retained_until: until,
+        };
+        l.folders = vec![folder(1, None), folder(2, Some(9))];
+        let line = |parent: &str, received: &str, path: &str| {
+            format!(
+                "ID 260 gen 9 top level 5 parent_uuid {parent} received_uuid {received} uuid {} path {path}\n",
+                uuid(50)
+            )
+        };
+        let list = [
+            line("-", "-", &format!("f{}", id(1))),
+            line("-", "-", &format!("f{}", id(2))),
+            line("-", "-", &format!("f{}", id(3))),
+            line("-", "-", &format!(".deleted-{}", id(4))),
+            line(&uuid(11), "-", &format!(".move-{}", id(5))),
+            line(&uuid(11), "-", &format!(".history-{}", id(101))),
+            line("-", &uuid(77), &format!(".history-{}", id(102))),
+            line(&uuid(11), "-", &format!(".history-{}", id(6))),
+            line(&uuid(101), "-", &format!(".history-{}", id(7))),
+            line("-", &uuid(78), &format!(".history-{}", id(8))),
+        ]
+        .concat();
+        let copies = [
+            format!(".move-{}", id(5)),
+            format!(".history-{}", id(7)),
+            format!(".history-{}", id(8)),
+        ];
+        assert_eq!(unfinished_copies(&l, &source, &list), copies);
+        // The records place the live folder elsewhere, so nobody ever used this one.
+        let mut there = vec![format!("f{}", id(1))];
+        there.extend(copies);
+        assert_eq!(unfinished_copies(&l, &target, &list), there);
     }
 }

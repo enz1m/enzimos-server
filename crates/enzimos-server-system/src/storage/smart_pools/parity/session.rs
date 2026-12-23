@@ -101,6 +101,27 @@ fn read(j: &Journal, pool: &str, id: &str) -> Result<Session> {
     j.single(&path(pool, id))
 }
 
+/// A set from another server. Whether that one closed it is not known here, so
+/// it counts as an unclean stop.
+pub(in super::super) fn adopt(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    j.replace(
+        &path(pool, &set.home_id),
+        &Session {
+            fs_uuid: set.fs_uuid.clone(),
+            md_uuid: set.md_uuid.clone(),
+            generation: 0,
+            verified: None,
+            open: true,
+            events: Vec::new(),
+            tier_events: BTreeMap::new(),
+            clean: false,
+            paused: Some(Pause::UncleanStop),
+            without: BTreeSet::new(),
+            intact: false,
+        },
+    )
+}
+
 impl State {
     fn admitted(&self, j: &Journal, pool: &str, set: &ParitySet) -> bool {
         self.admitted.as_ref().is_some_and(|s| {

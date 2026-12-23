@@ -4,6 +4,7 @@ use super::journal::Journal;
 use super::linux::{command, lvm};
 use super::ssd_tier::{FastMirrorRecord, NewerCopy, newer_copy, newer_copy_path};
 use super::{Layout, Member, RecordDisk, Result, Store, invalid, require, unavailable};
+use enzimos_server_protocol::{DiskRole, StorageDisk};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use serde_json::{Value, json};
@@ -73,7 +74,33 @@ fn forget(j: &Journal, pool: &str, home_id: &str) -> Result<()> {
     j.replace(&newer_copy_path(pool, home_id), &None::<NewerCopy>)
 }
 
+/// Why a disk of `Store::left_before` is not erased.
+pub(crate) const LEFT_BEFORE: &str = "may hold newer files than the pool, so it is not erased";
+
+/// Whether one of these disks still has its old records.
+pub(super) fn still_holds(d: &StorageDisk, m: &Member, before: &BTreeMap<String, String>) -> bool {
+    before.contains_key(&m.records_guid) && matches!(d.role, DiskRole::InUse { .. })
+}
+
 impl Store {
+    /// Disks that an imported pool went on without on its previous server, and
+    /// the name of that pool. Only that server knew whether they hold newer
+    /// files.
+    pub(crate) fn left_before(&self) -> Result<BTreeMap<String, String>> {
+        let mut disks = BTreeMap::new();
+        for pool in self.enrolled_pools()? {
+            let h = self.history(&pool)?;
+            let Some(origin) = h.origin.filter(|_| !h.destroyed) else {
+                continue;
+            };
+            let name = self.pool_name(&pool)?;
+            for m in origin.retired {
+                disks.insert(m.records_guid, name.clone());
+            }
+        }
+        Ok(disks)
+    }
+
     /// Leaves out the disks with newer files that the owner has not let go.
     /// They must not be erased or used for anything else.
     pub(super) fn erasable(&self, pool: &str, released: Vec<String>) -> Vec<String> {

@@ -42,6 +42,7 @@ async fn forecast(
 ) -> Result<Json<serde_json::Value>> {
     let name = match kind.as_str() {
         "recovery-kit" => "smart-pool-recovery-kit",
+        "found" => "smart-pool-found",
         "space" => "smart-pool-space",
         "failure-preview" => "smart-pool-failure-preview",
         "layout-preview" => "smart-pool-layout-preview",

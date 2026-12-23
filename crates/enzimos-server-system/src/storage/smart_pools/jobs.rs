@@ -1112,6 +1112,9 @@ impl Store {
             return Ok(false);
         }
         super::activation::writable(id, &layout)?;
+        if super::folders::waiting(&self.journal, id)? && !self.has_active_job(id)? {
+            super::folders::put_back(&self.journal, id, &layout)?;
+        }
         let base = h.tip().ok_or_else(|| invalid("missing head"))?;
         // An unfinished change resumes only from the records it started with.
         let expired = if self.has_active_job(id)? {

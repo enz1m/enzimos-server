@@ -35,13 +35,13 @@
     writable,
     destroyable,
     type Draft,
-    type Member,
     type Pool,
     type Request,
     type Review,
     type Revision,
   } from "./smart";
   import { transportName } from "./roles";
+  import SmartFound, { type FoundPool } from "./SmartFound.svelte";
 
   let {
     draft,
@@ -173,9 +173,7 @@
   const people = $derived(JSON.stringify([users, editors]));
   let mismatch = $state("");
   let replaceFor = $state("");
-  let kit = $state<{ revision: Revision; members: Member[] } | undefined>(
-    p?.provision?.revision && p.provision.members ? { revision: p.provision.revision, members: p.provision.members } : undefined,
-  );
+  let found = $state<FoundPool>();
   let planned = $state<{ op: Operation; req: Request; summary: Review }>();
   let back = $state<HTMLElement>(),
     stack = $state<HTMLElement>(),
@@ -218,6 +216,8 @@
       ? undefined
       : resumingErase
         ? p!.job!.name
+        : kind === "import"
+          ? found?.name
         : kind === "add"
           ? disk?.disk.serial
           : sourceMember
@@ -374,7 +374,7 @@
       case "finish-import":
         return make("pool-job-control", { pool, confirm, action: kind, ...(discard ? { discard } : {}) });
       case "import":
-        return kit && typed ? make("pool-import", { revision: kit.revision, members: kit.members, confirm }) : undefined;
+        return found ? make("pool-import", { revision: found.revision, confirm }) : undefined;
       case "schedule":
         return /^\d+$/.test(days) && Number(days) <= 365 ? make("pool-schedule-set", { pool, days: Number(days) }) : undefined;
       case "scrub":
@@ -516,20 +516,6 @@
         await tick();
         resetFocus();
       }
-    }
-  }
-  async function loadKit(file?: File) {
-    kit = undefined;
-    error = "";
-    try {
-      ensure(file && file.size <= 12 * 1024 * 1024);
-      const obj = JSON.parse(await file.text());
-      ensure(
-        obj.schema === 1 && obj.revision?.pool && Array.isArray(obj.members) && obj.members.length && obj.members.length <= 32,
-      );
-      kit = { revision: obj.revision, members: obj.members };
-    } catch {
-      error = "Select a valid recovery kit.";
     }
   }
 </script>
@@ -731,11 +717,7 @@
         <p>Excludes extra space for copies and filesystem overhead. Actual file capacity isn’t guaranteed.</p>
       {/if}
       {#if kind === "import"}
-        {#if !recover}<label>
-            Recovery kit <input type="file" accept=".json" onchange={(e) => loadKit(e.currentTarget.files?.[0])} />
-          </label>{/if}
-        {#if kit}<p>Pool ID · {kit.revision.pool} · {kit.members.length} disks. Old grants won’t be restored.</p>
-          <TextField label="Type the original pool name" bind:value={typed} />{/if}
+        <SmartFound only={p?.pool} bind:chosen={found} />
       {/if}
       {#if kind === "scrub" || kind === "schedule"}<p>{t("smart-check-covers")}</p>{/if}
       {#if kind === "schedule"}<TextField
@@ -893,10 +875,18 @@
         {#if kind === "replace" && repair?.offline?.length}<p class="warning">{t("smart-repair-offline", { folders: repair.offline.join(", ") })}</p>{/if}
         {#if single}<p>Only one copy remains. Another failure during rebuilding can lose these files.</p>{/if}
       {/if}
-      {#if kind === "import"}<p>
-          Verify the existing disks and adopt {typed}. Previous grants are removed. Check file ownership before sharing.
-        </p>
-        {#each kit?.members ?? [] as m}<p>{m.disk.model} · {m.disk.serial} · {m.disk.id}</p>{/each}{/if}
+      {#if kind === "import" && found}
+        <p>{t("smart-found-review", { name: found.name ?? "" })}</p>
+        {#each found.disks as m}<p>{m.model} · {bytes(m.sizeBytes)} · {m.serial}</p>{/each}
+        {#if found.left?.length}<p>{t("smart-found-left")} {found.left.map((d) => d.serial).join(", ")}</p>{/if}
+        <strong>{t("smart-found-after")}</strong>
+        <ul>
+          <li>{t("smart-found-after-access")}</li>
+          <li>{t("smart-found-after-viewing")}</li>
+          <li>{t("smart-found-after-times")}</li>
+          {#if found.encrypted}<li>{t("smart-found-after-key")}</li>{/if}
+        </ul>
+      {/if}
       {#if kind === "schedule"}<p>{days === "0" ? "Stop scheduled checks" : "Check every " + days + " days"}</p>{/if}
       {#if kind === "move"}<p>
           From {t("smart-" + i?.areas.find((a) => a.id === f?.area)?.preset)}. Transfer requires {bytes(summary.transfer!)}. The
@@ -1045,6 +1035,7 @@
   .creating { max-height: min(62dvh, max(140px, 100dvh - 310px)); }
   .creating > :global(*) { flex-shrink: 0; }
   .approval, .hint { margin-top: 12px; }
+  ul { margin: 0; padding-inline-start: 18px; }
   p {
     margin: 0;
   }

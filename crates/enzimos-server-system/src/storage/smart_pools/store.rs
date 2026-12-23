@@ -98,6 +98,17 @@ impl History {
         })
     }
 
+    /// What the pool's previous server left in the slots: the imported revision
+    /// on its members, older ones on the disks it had already removed.
+    pub(super) fn inherited(&self, disk: &Member, r: &Revision) -> bool {
+        self.origin.as_ref().is_some_and(|o| {
+            o.required.contains(disk) && *r == o.revision
+                || o.retired.contains(disk)
+                    && r.pool == o.revision.pool
+                    && r.generation < o.revision.generation
+        })
+    }
+
     pub(super) fn preparing(&self) -> bool {
         self.pending.is_some()
     }

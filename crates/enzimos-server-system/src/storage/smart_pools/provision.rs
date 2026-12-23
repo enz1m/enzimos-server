@@ -777,10 +777,18 @@ pub(super) fn reserve(
                     "This disk may hold the only or the newest files of {folder}, so it is not erased."
                 )));
             }
+            let before = store.left_before()?;
             for d in inventory
                 .iter_mut()
                 .filter(|d| d.disk.id == id && d.disk.serial == old.disk.serial)
             {
+                if super::returned::still_holds(d, old, &before) {
+                    return Err(invalid(format!(
+                        "This disk was part of {} on another server. It {}.",
+                        l.name,
+                        super::returned::LEFT_BEFORE
+                    )));
+                }
                 d.role = enzimos_server_protocol::DiskRole::Empty;
             }
         }

@@ -334,6 +334,133 @@ pub(super) fn needs_key(j: &Journal, pool: &str, m: &Member) -> Result<bool> {
     Ok(keys.current().sealed.is_none() && !known)
 }
 
+/// The wrapped keys a disk carries for this pool, newest first. During a change
+/// of the recovery key there are two.
+fn carried(pool: &str, m: &Member) -> Result<Vec<Generation>> {
+    let info = header(m)?;
+    slots(&info)?;
+    let (a, b) = ids(pool)?;
+    let mut found = Vec::new();
+    for slot in ["0", "1"] {
+        let token = &info["tokens"][slot];
+        if token.is_null() {
+            continue;
+        }
+        let g = Generation {
+            envelope: serde_json::from_value(token["envelope"].clone()).map_err(invalid)?,
+            sealed: None,
+        };
+        g.envelope.validate()?;
+        require(
+            g.slot() == slot
+                && g.token() == *token
+                && g.envelope.source_pool_guid == a
+                && g.envelope.encryption_root_guid == b,
+            "unexpected recovery token",
+        )?;
+        found.push(g);
+    }
+    found.sort_by_key(|g| std::cmp::Reverse(g.number()));
+    Ok(found)
+}
+
+/// Opens the disks of a pool this server does not know yet with its recovery
+/// key. The key that opens all of them counts.
+pub(super) fn unlock_found(pool: &str, members: &[Member], secret: &str) -> Result<u64> {
+    let mut shared: Option<Vec<Generation>> = None;
+    for m in members {
+        let here = carried(pool, m)?;
+        shared = Some(match shared {
+            None => here,
+            Some(mut all) => {
+                all.retain(|g| here.iter().any(|h| h.envelope == g.envelope));
+                all
+            }
+        });
+    }
+    let mut refused = invalid("the disks don't share a recovery key");
+    for g in shared.unwrap_or_default() {
+        let key = match g.recover(pool, secret) {
+            Ok(key) => key,
+            Err(e) => {
+                refused = e;
+                continue;
+            }
+        };
+        for m in members {
+            g.test(m, &key)?;
+        }
+        remember(pool, &g, &key)?;
+        if let Err(e) = open_verified(pool, members, &g) {
+            MANUAL.lock().map_err(unavailable)?.remove(pool);
+            return Err(e);
+        }
+        return Ok(g.number());
+    }
+    Err(refused)
+}
+
+fn entered(pool: &str) -> Option<u64> {
+    let tickets = MANUAL.lock().ok()?;
+    let t = tickets.get(pool)?;
+    (t.expires > std::time::Instant::now()).then_some(t.generation)
+}
+
+/// Whether an import can go on without asking for the recovery key.
+pub(super) fn ready(j: &Journal, pool: &str, members: &[Member]) -> bool {
+    members.iter().all(|m| m.luks.is_none())
+        || (members.iter().all(|m| verify_mapper(m).is_ok())
+            && (entered(pool).is_some() || Keys::load(j, pool).is_ok()))
+}
+
+/// Takes the wrapped key from the disks into this server's records.
+pub(super) fn adopt(j: &Journal, pool: &str, members: &[Member]) -> Result<()> {
+    let Some(first) = members.first().filter(|m| m.luks.is_some()) else {
+        return Ok(());
+    };
+    if let Some(number) = entered(pool) {
+        let active = carried(pool, first)?
+            .into_iter()
+            .find(|g| g.number() == number)
+            .ok_or_else(|| invalid("recovery key changed on the disks"))?;
+        let key = credential(pool, &active)?;
+        for m in members {
+            active.test(m, &key)?;
+        }
+        Keys {
+            active,
+            pending: None,
+            retiring: false,
+        }
+        .save(j, pool)?;
+    }
+    open_members(j, pool, members)
+}
+
+/// Removes the other key if the old server stopped while it changed the
+/// recovery key. A later change needs that place.
+pub(super) fn settle(j: &Journal, pool: &str, members: &[Member]) -> Result<()> {
+    if members.iter().all(|m| m.luks.is_none()) {
+        return Ok(());
+    }
+    let active = Keys::load(j, pool)?.active;
+    for m in members {
+        let info = header(m)?;
+        let mut other = carried(pool, m)?
+            .into_iter()
+            .find(|g| g.slot() != active.slot());
+        if other.is_none() && slots(&info)?.len() > 1 {
+            let mut unnamed = active.clone();
+            unnamed.envelope.key_generation += 1;
+            other = Some(unnamed);
+        }
+        if let Some(other) = other {
+            retire(m, &other, &active, &credential(pool, &active)?)?;
+        }
+    }
+    Ok(())
+}
+
 fn prepared(params: &Value) -> Result<b18::PendingSecret> {
     let field = |k: &str| {
         params[k]
@@ -717,6 +844,14 @@ impl crate::query::Query for Control {
             .ok_or_else(|| invalid("invalid pool ID"))?;
         let _lease = super::acquire_pool_lease(pool, self.1)?;
         let mut s = Store::open(self.0.clone())?;
+        if self.1 == "smart-pool-unlock" && super::found::unknown(&s, pool)? {
+            let secret = p["secret"]
+                .as_str()
+                .filter(|v| !v.is_empty() && v.len() <= 512)
+                .ok_or_else(|| invalid("recovery key required"))?;
+            let generation = super::found::unlock(&s, pool, secret)?;
+            return Ok(json!({"pool":pool,"generation":generation}));
+        }
         let mut keys = Keys::load(&s.journal, pool)?;
         let field = |k: &str| {
             p[k].as_str()
@@ -735,7 +870,11 @@ impl crate::query::Query for Control {
                         present.push(super::RecordDisk::preview(m.clone())?);
                     }
                 }
-                unlock_view(&s, pool, &head.required, &present)?
+                let (members, complete) = unlock_view(&s, pool, &head.required, &present)?;
+                (
+                    members,
+                    complete && super::adoption::pending(&s.journal, pool)?.is_none(),
+                )
             } else {
                 (s.initial_geometry(pool)?.1, false)
             };

@@ -512,6 +512,10 @@ pub(crate) fn gather_with(
         .map(|s| s.released_records())
         .transpose()?
         .unwrap_or_default();
+    let before = store
+        .map(|s| s.left_before())
+        .transpose()?
+        .unwrap_or_default();
     let listing = super::run(
         "lsblk-failed",
         "lsblk",
@@ -609,8 +613,18 @@ pub(crate) fn gather_with(
                             .as_str()
                             .is_some_and(|id| released.contains(id))
                     }) {
+                    let pool = block
+                        .all()
+                        .into_iter()
+                        .find_map(|d| before.get(d.raw["partuuid"].as_str()?));
                     DiskRole::InUse {
-                        reason: "Smart pool member or recovery disk".into(),
+                        reason: match pool {
+                            Some(pool) => format!(
+                                "was part of {pool} on another server and {}",
+                                super::smart_pools::LEFT_BEFORE
+                            ),
+                            None => "Smart pool member or recovery disk".into(),
+                        },
                     }
                 } else {
                     role

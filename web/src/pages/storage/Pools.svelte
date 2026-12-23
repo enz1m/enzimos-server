@@ -283,6 +283,8 @@
                 ? t(
                     data.pools.some((p) => p.pool === (op.result as { pool?: string } | null)?.pool && p.recovery.action === "repairing")
                       ? "smart-repair-started"
+                      : op.operation === "smart-pool-import"
+                        ? "smart-found-done"
                       : op.operation === "smart-pool-scrub"
                         ? "ui-pools-check-completed"
                         : "ui-pools-change-completed",
@@ -1833,7 +1835,7 @@
 <Dialog bind:open={choosing} title={t("pools-new")}>
   <Row title={t("ui-smart-pool-smart-pool")} subtitle={t("ui-pools-choose-protection-for-each-folder")} icon="layers" onclick={() => { choosing = false; openSmart({ kind: "create" }); }} />
   <Row title={t("ui-pools-classic-pool")} subtitle={t("ui-pools-use-one-layout-for-the-whole")} icon="database" onclick={() => { choosing = false; startPool(); }} />
-  <Row title={t("ui-pools-import-smart-pool")} subtitle={t("ui-pools-verify-an-existing-recovery-kit")} icon="folder" onclick={() => { choosing = false; openSmart({ kind: "import" }); }} />
+  <Row title={t("ui-pools-import-smart-pool")} subtitle={t("smart-found-row")} icon="folder" onclick={() => { choosing = false; openSmart({ kind: "import" }); }} />
   {#snippet actions()}<Button autofocus onclick={() => (choosing = false)}>{t("cancel")}</Button>{/snippet}
 </Dialog>
 

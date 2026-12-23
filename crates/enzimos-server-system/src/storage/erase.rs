@@ -1174,6 +1174,9 @@ fn erasable(inventory: &[StorageDisk], id: &str) -> Result<(PlannedDisk, DiskRol
                 format!("{name} is part of {pool}; take it out of the pool first"),
             ));
         }
+        DiskRole::InUse { reason } if reason.ends_with(super::smart_pools::LEFT_BEFORE) => {
+            return Err(Refusal("disk-in-use", format!("{name} {reason}")));
+        }
         DiskRole::InUse { reason } => {
             return Err(Refusal(
                 "disk-in-use",

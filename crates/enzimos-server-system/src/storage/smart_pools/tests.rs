@@ -71,7 +71,7 @@ pub(super) fn setup() -> (TempDir, Store, String, Layout, Vec<RecordDisk>, Vec<F
     };
     (dir, store, pool, layout, disks, files)
 }
-fn create(s: &mut Store, p: &str, l: &Layout, d: &[RecordDisk]) -> Result<Revision> {
+pub(super) fn create(s: &mut Store, p: &str, l: &Layout, d: &[RecordDisk]) -> Result<Revision> {
     s.commit(p, None, SmartPoolCreate, &digest(b"create"), l, d)
 }
 fn slot(d: &RecordDisk, i: usize) -> Box<media::Header> {
@@ -913,7 +913,7 @@ fn relocation_preserves_the_profile_minimum_and_requires_an_independent_target()
 
 #[test]
 fn adoption_advances_foreign_history_and_permanently_excludes_prior_grants() {
-    let (_dir, mut old, p, mut l, d, _files) = setup();
+    let (_dir, mut old, p, mut l, mut d, _files) = setup();
     let uid = nonce().unwrap();
     let id = nonce().unwrap();
     let grant = old.issue(&id, &uid, "anna").unwrap();
@@ -929,7 +929,16 @@ fn adoption_advances_foreign_history_and_permanently_excludes_prior_grants() {
         retained_until: None,
         retained_from: None,
     });
-    let base = create(&mut old, &p, &l, &d).unwrap();
+    let gone = member(3);
+    l.members.push(gone.clone());
+    d.push(disk(&gone).0);
+    let first = create(&mut old, &p, &l, &d).unwrap();
+    l.retired.push(l.members.pop().unwrap());
+    d.pop();
+    let plan = digest(b"remove");
+    let base = old
+        .commit(&p, Some(&first), SmartPoolDiskRemove, &plan, &l, &d)
+        .unwrap();
     let dir = tempdir().unwrap();
     let mut local = Store::fixture(dir.path(), true).unwrap();
     local
@@ -937,8 +946,8 @@ fn adoption_advances_foreign_history_and_permanently_excludes_prior_grants() {
             &store::Decision {
                 revision: base.clone(),
                 required: l.members.clone(),
-                retired: vec![],
-                released: vec![],
+                retired: l.retired.clone(),
+                released: l.released(),
             },
             &l.name,
         )
@@ -975,6 +984,10 @@ fn adoption_advances_foreign_history_and_permanently_excludes_prior_grants() {
             &d,
         )
         .unwrap();
+    // Only the previous server knew whether this disk holds newer files.
+    let kept = local.left_before().unwrap();
+    assert_eq!(kept.get(&gone.records_guid), Some(&l.name));
+    assert!(old.left_before().unwrap().is_empty());
 }
 
 #[test]

@@ -1914,7 +1914,7 @@
       </p>
       {#if i}
         <Button onclick={() => inspect("recovery-kit")}>{t("ui-smart-pool-download-recovery-kit")}</Button>
-        <p>{t("ui-smart-pool-keep-this-sensitive-file-elsewhere-it")}</p>
+        <p>{t("smart-kit-hint")}</p>
         <fieldset>
           <legend>{t("ui-smart-pool-simulate-losing-disks")}</legend>
           {#each i.members as m}<label>

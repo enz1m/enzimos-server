@@ -67,6 +67,11 @@ pub(super) fn inspect(history: &History, disk: &RecordDisk) -> Result<Inspect> {
     for index in 0..2 {
         let header = match disk.slot(index)? {
             Slot::Empty => continue,
+            Slot::Valid(h) | Slot::Corrupt(Some(h))
+                if history.inherited(&disk.member, &h.revision) =>
+            {
+                continue;
+            }
             Slot::Valid(h) => h,
             Slot::Corrupt(header) => {
                 damaged = true;
@@ -81,14 +86,6 @@ pub(super) fn inspect(history: &History, disk: &RecordDisk) -> Result<Inspect> {
             }
         };
         let revision = &header.revision;
-        if header.decided
-            && history
-                .origin
-                .as_ref()
-                .is_some_and(|d| d.revision == *revision && d.required.contains(&disk.member))
-        {
-            continue;
-        }
         if revision.installation != history.installation || revision.pool != history.pool {
             return Ok(Inspect {
                 state: MemberState::Foreign,

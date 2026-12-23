@@ -18,6 +18,7 @@ mod damage;
 mod discard;
 mod disk_move;
 mod folders;
+mod found;
 mod growth;
 pub mod guard;
 pub mod health;
@@ -53,6 +54,7 @@ pub mod writers;
 pub use assembly::{Assembly, MemberState};
 pub use media::RecordDisk;
 pub use records::{Area, Folder, Layout, Member, Revision};
+pub(crate) use returned::LEFT_BEFORE;
 pub use store::{AccountEvent, IntentMount, Store};
 
 use crate::operation::Refusal;

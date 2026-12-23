@@ -224,6 +224,7 @@ impl Store {
     /// Records partitions that no pool needs any more: those of deleted pools
     /// and of removed or replaced disks, or of disks that were never added.
     pub(crate) fn released_records(&self) -> Result<BTreeSet<String>> {
+        let before = self.left_before()?;
         let mut ids = BTreeSet::new();
         for pool in self.enrolled_pools()? {
             let h = self.history(&pool)?;
@@ -241,6 +242,7 @@ impl Store {
                 ids.extend(self.erasable(&pool, head.released));
             }
         }
+        ids.retain(|id| !before.contains_key(id));
         Ok(ids)
     }
 
@@ -7037,7 +7039,9 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
                 && !entry.by_id.is_empty()
                 && !entry.identity_shared
             {
-                if super::provision::needed_from(s, pool, l, m)?.is_none() {
+                if super::provision::needed_from(s, pool, l, m)?.is_none()
+                    && !super::returned::still_holds(entry, m, &s.left_before()?)
+                {
                     candidates.push(entry.disk.id.clone());
                     returned = Some(entry.disk.id.clone());
                 }
@@ -7738,7 +7742,7 @@ impl Query for Status {
                     if value["encryption"]["locked"] == true && state == "enrolled" {
                         // Missing/conflicting media or a loss incident needs
                         // owner review even when no mapper survived the reboot.
-                        s.verified_layout(&id)?;
+                        value["name"] = json!(s.verified_layout(&id)?.name);
                         value["recordState"] = json!("locked");
                         return Ok(value);
                     }
@@ -7796,7 +7800,7 @@ impl Query for Status {
                 {
                     let plan: Value = s.journal.single(&format!("pools/{id}/provision"))?;
                     value["recordState"] = json!("adopting");
-                    value["provision"] = json!({"action":"import","confirm":plan["request"]["name"],"revision":origin.revision,"members":origin.required});
+                    value["provision"] = json!({"action":"import","confirm":plan["request"]["name"],"revision":origin.revision});
                 }
                 if state == "enrolled" {
                     let layout = s.verified_layout(&id)?;
@@ -8135,6 +8139,7 @@ pub fn register(
             "smart-pool-rotate-key",
         ))
         .with(Status(mount.clone(), state.clone()))
+        .with(super::found::Found(mount.clone()))
         .with(LayoutPreviewQuery);
     for kind in [
         "smart-pool-space",

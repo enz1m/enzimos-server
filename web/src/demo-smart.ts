@@ -29,6 +29,8 @@ const sample = (d: StorageDisk, n: number) => ({
   records_guid: slot(n),
   disk: { id: d.disk.id, model: d.disk.model, serial: d.disk.serial, sizeBytes: d.disk.sizeBytes, byId: d.byId },
 });
+let foundLocked = true;
+
 export function fixtureStorage() {
   const mode = new URLSearchParams(location.search).get("smart");
   const isMb2 = mode === "mb2" || mode === "mb2-recovery" || mode === "mb2-rebuild";
@@ -326,6 +328,47 @@ export function smartDemo(path: string, init?: RequestInit) {
     : { supported: false, pools: [] };
   if (mode === "outage") return Response.json({}, { status: 503 });
   if (path === "/api/v1/storage/smart-pools") return Response.json(status);
+  if (path === `/api/v1/storage/smart-pools/${pool}/unlock`) {
+    foundLocked = false;
+    return Response.json({ pool, generation: 1 });
+  }
+  if (path === "/api/v1/storage/smart-pools/found") {
+    const show = (m: Member, state?: string) => ({ model: m.disk.model, serial: m.disk.serial, sizeBytes: m.disk.sizeBytes, state });
+    return Response.json({
+      pools: [
+        {
+          pool,
+          name: "family",
+          revision,
+          encrypted: true,
+          locked: foundLocked,
+          problem: null,
+          disks: [show(member(1), "ready"), show(member(2), "ready"), show(member(5), "ready")],
+          left: [show(member(3))],
+          states: [],
+          folders: ["documents", "photos"],
+        },
+        {
+          pool: "c".repeat(32),
+          name: "media",
+          revision,
+          encrypted: false,
+          locked: false,
+          problem: mode === "missing" ? "missing" : "conflict",
+          disks: [show(member(3), "ready"), show(member(4), mode === "missing" ? "missing" : "ready")],
+          left: [],
+          states:
+            mode === "missing"
+              ? []
+              : [
+                  { newest: 1797668000, disks: [show(member(3))] },
+                  { newest: 1795000000, disks: [show(member(4))] },
+                ],
+          folders: ["films"],
+        },
+      ],
+    });
+  }
   if (path === "/api/v1/storage/smart-pools/layout-preview") {
     const body = JSON.parse(String(init?.body ?? "{}"));
     const policy = body.policy as LayoutPolicySpec;
@@ -430,6 +473,7 @@ export function smartDemo(path: string, init?: RequestInit) {
         },
       });
     }
+    if (operation === "smart-pool-import") return Response.json({ ...planned, plan: { params, layout: { name: "family" } } });
     if (operation === "smart-pool-grow" && params.area === area && params.bytes === 100 * 2 ** 30)
       return Response.json({
         ...planned,

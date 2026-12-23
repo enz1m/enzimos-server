@@ -1064,7 +1064,7 @@ fn check_sync(policy: &str, read: impl Fn(&str) -> Result<String>, checking: boo
     )?;
     let action = read("sync_action")?;
     require(
-        action == "idle" || (checking && action == "check"),
+        action == "idle" || (checking && matches!(action.as_str(), "check" | "resync")),
         "unexpected parity sync action",
     )?;
     let mismatches = read("mismatch_cnt")?.parse::<u64>().map_err(invalid)?;
@@ -2099,6 +2099,19 @@ fn run_verified_md_check(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> 
 /// Runs a full md `check` and collects the proof that it covered everything.
 pub(super) fn observe_md_check(kname: &str) -> Result<ScrubProof> {
     let md_sys = format!("/sys/block/{kname}/md");
+    // md refuses a check while it brings the disks back in line after an
+    // unclean stop, which can take hours.
+    while std::fs::read_to_string(format!("{md_sys}/sync_action"))
+        .map_err(unavailable)?
+        .trim()
+        == "resync"
+    {
+        require(
+            !super::writers::cohort::stopping(),
+            "the server is stopping",
+        )?;
+        std::thread::sleep(Duration::from_secs(1));
+    }
 
     let mut kmsg = OpenOptions::new()
         .read(true)
@@ -3193,6 +3206,8 @@ Consistency Policy : ppl
         };
         assert!(probe("idle", "0", false).is_ok());
         assert!(probe("check", "0", true).is_ok());
+        // A check waits for the resync after an unclean stop.
+        assert!(probe("resync", "0", true).is_ok());
         assert!(probe("idle", "1", true).is_ok());
         for (action, count) in [
             ("", "0"),
@@ -3200,6 +3215,7 @@ Consistency Policy : ppl
             ("idle", ""),
             ("idle", "1"),
             ("check", "0"),
+            ("resync", "0"),
         ] {
             assert!(probe(action, count, false).is_err());
         }

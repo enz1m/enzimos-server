@@ -289,6 +289,8 @@ export type Pool = {
   };
   findings?: { damaged: number; unchecked: number; unlisted: number; unsaved: boolean };
   recordState: string;
+  /** Set while an encrypted pool is locked. */
+  name?: string;
   canAbortCacheReplacement?: boolean;
   /** A stopped or running change of the disks of parity folders. */
   reshape?: { canCancel: boolean };
@@ -301,7 +303,7 @@ export type Pool = {
   returned?: Record<string, string>;
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string };
-  provision?: { action: string; confirm: string; revision?: Revision; members?: Member[] };
+  provision?: { action: string; confirm: string; revision?: Revision };
   repair?: { action: string; area?: string; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
   recovery: {
     action: string;
@@ -737,7 +739,7 @@ export function review(
         plan.job.plan_digest === p.job.planSha256 &&
         q.action === p.recovery.action,
     );
-  if (kind === "smart-pool-import") ensure(plan.layout.name === q.confirm && same(plan.layout.members, q.members));
+  if (kind === "smart-pool-import") ensure(plan.layout.name === q.confirm);
   if (kind === "smart-pool-adjudicate" && p) {
     ensure(ready(p) && same(q.keep, p.decision?.verified));
     ensure(
