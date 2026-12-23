@@ -18,6 +18,23 @@ const CHECK: usize = BLOCK - 32;
 #[repr(align(4096))]
 struct Block([u8; BLOCK]);
 
+/// A hard disk needs about one rotation per direct transfer, whatever its
+/// size, so whole slots go in large pieces.
+const WINDOW: usize = 1 << 20;
+/// Direct I/O needs an aligned buffer.
+struct Window(Vec<u8>, usize);
+
+impl Window {
+    fn new() -> Self {
+        let bytes = vec![0; WINDOW + BLOCK];
+        let start = bytes.as_ptr().align_offset(BLOCK);
+        Self(bytes, start)
+    }
+    fn bytes(&mut self) -> &mut [u8] {
+        &mut self.0[self.1..self.1 + WINDOW]
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Header {
@@ -249,16 +266,12 @@ impl RecordDisk {
     }
 
     fn zero_range(&self, start: u64, len: u64) -> Result<bool> {
-        // Keep the address, offset and length aligned for direct I/O.
-        const WINDOW: usize = 128 << 10;
-        #[repr(align(4096))]
-        struct Window([u8; WINDOW]);
-        let mut buf = Window([0; WINDOW]);
+        let mut buf = Window::new();
         for offset in (start..start + len).step_by(WINDOW) {
             self.file
-                .read_exact_at(&mut buf.0, offset)
+                .read_exact_at(buf.bytes(), offset)
                 .map_err(unavailable)?;
-            if buf.0 != [0; WINDOW] {
+            if buf.bytes().iter().any(|b| *b != 0) {
                 return Ok(false);
             }
         }
@@ -268,9 +281,12 @@ impl RecordDisk {
         // The aligned I/O unit may contain eight independently durable
         // physical sectors. Record only nonzero sectors, bound to offsets.
         let mut sectors = Vec::new();
-        for pos in (OFFSETS[0]..OFFSETS[1] + SLOT_BYTES).step_by(BLOCK) {
-            let block = self.read_block(pos)?;
-            for (i, sector) in block.0.as_chunks::<512>().0.iter().enumerate() {
+        let mut buf = Window::new();
+        for pos in (OFFSETS[0]..OFFSETS[1] + SLOT_BYTES).step_by(WINDOW) {
+            self.file
+                .read_exact_at(buf.bytes(), pos)
+                .map_err(unavailable)?;
+            for (i, sector) in buf.bytes().as_chunks::<512>().0.iter().enumerate() {
                 if *sector != [0; 512] {
                     sectors.push(format!("{:08x}:{}", pos + i as u64 * 512, digest(sector)));
                 }
@@ -287,10 +303,10 @@ impl RecordDisk {
             observed.iter().all(|got| remaining.any(|want| want == got)),
             "records changed during retirement",
         )?;
-        let zero = Block([0; BLOCK]);
-        for offset in (OFFSETS[0]..OFFSETS[1] + SLOT_BYTES).step_by(BLOCK) {
+        let mut zero = Window::new();
+        for offset in (OFFSETS[0]..OFFSETS[1] + SLOT_BYTES).step_by(WINDOW) {
             self.file
-                .write_all_at(&zero.0, offset)
+                .write_all_at(zero.bytes(), offset)
                 .map_err(unavailable)?;
         }
         self.file.sync_data().map_err(unavailable)?;
