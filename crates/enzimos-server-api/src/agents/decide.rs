@@ -3,7 +3,7 @@
 //! agents, their connections, limits and rooms are no such changes: only
 //! people reach those, in the dashboard.
 
-use enzimos_server_protocol::AgentLevel::{self, Everyday, Manage};
+use enzimos_server_protocol::AgentLevel::{self, Everyday};
 use serde_json::{Value, json};
 
 #[derive(Debug, PartialEq)]
@@ -15,35 +15,36 @@ pub(super) enum Decision {
 }
 
 enum Rule {
-    /// Runs when the check knows everything in the plan, and asks otherwise.
-    /// The check gets what was asked for and the plan.
-    RunsIf(AgentLevel, fn(&Value, &Value) -> bool),
-    Asks(AgentLevel),
+    /// From this level on, the check decides with what was asked for and the
+    /// plan. A plan it doesn't know in full is never carried out, also not
+    /// when a person would agree: nobody thought about showing them that.
+    Checked(AgentLevel, fn(&Value, &Value) -> Decision),
+    /// Also what no tool plans yet: its check comes with the tool.
     Never,
 }
-use Rule::{Asks, Never, RunsIf};
+use Rule::{Checked, Never};
 
 const RULES: &[(&str, Rule)] = &[
-    ("app-control", RunsIf(Everyday, app_control)),
-    ("vm-power", RunsIf(Everyday, vm_power)),
-    ("app-configure", RunsIf(Everyday, app_configure)),
-    ("app-update", Asks(Everyday)),
-    ("app-update-policy", Asks(Everyday)),
-    ("vm-update", RunsIf(Everyday, vm_update)),
-    ("snapshot-create", Asks(Everyday)),
-    ("vm-snapshot", Asks(Everyday)),
-    ("app-install", Asks(Manage)),
-    ("app-remove", Asks(Manage)),
-    ("vm-delete", Asks(Manage)),
-    ("vm-snapshot-delete", Asks(Manage)),
-    ("share-set", Asks(Manage)),
-    ("share-remove", Asks(Manage)),
-    ("snapshot-policy-set", Asks(Manage)),
-    ("pool-check-run", Asks(Manage)),
-    ("smart-pool-scrub", Asks(Manage)),
-    ("system-power", Asks(Manage)),
-    ("system-update", Asks(Manage)),
-    ("network-change", Asks(Manage)),
+    ("app-control", Checked(Everyday, app_control)),
+    ("vm-power", Checked(Everyday, vm_power)),
+    ("app-configure", Checked(Everyday, app_configure)),
+    ("app-update", Never),
+    ("app-update-policy", Never),
+    ("vm-update", Checked(Everyday, vm_update)),
+    ("snapshot-create", Never),
+    ("vm-snapshot", Never),
+    ("app-install", Never),
+    ("app-remove", Never),
+    ("vm-delete", Never),
+    ("vm-snapshot-delete", Never),
+    ("share-set", Never),
+    ("share-remove", Never),
+    ("snapshot-policy-set", Never),
+    ("pool-check-run", Never),
+    ("smart-pool-scrub", Never),
+    ("system-power", Never),
+    ("system-update", Never),
+    ("network-change", Never),
     ("app-move", Never),
     ("app-restore-retry", Never),
     ("apps-web-ports", Never),
@@ -129,32 +130,37 @@ const RULES: &[(&str, Rule)] = &[
 
 pub(super) fn decide(level: AgentLevel, operation: &str, params: &Value, plan: &Value) -> Decision {
     match RULES.iter().find(|(name, _)| *name == operation) {
-        Some((_, RunsIf(needs, known))) if level >= *needs => {
-            if known(params, plan) {
-                Decision::Run
-            } else {
-                Decision::Ask
-            }
-        }
-        Some((_, Asks(needs))) if level >= *needs => Decision::Ask,
+        Some((_, Checked(needs, check))) if level >= *needs => check(params, plan),
         _ => Decision::Never,
     }
 }
 
-fn app_control(params: &Value, plan: &Value) -> bool {
-    matches!(
-        params["action"].as_str(),
-        Some("start" | "stop" | "restart")
-    ) && plan["name"].is_string()
-        && *plan == json!({"id": params["id"], "name": plan["name"], "action": params["action"]})
+fn run_if(known: bool) -> Decision {
+    if known {
+        Decision::Run
+    } else {
+        Decision::Never
+    }
 }
 
-/// Cutting the power loses what the guest hasn't saved, so it asks.
-fn vm_power(params: &Value, plan: &Value) -> bool {
-    matches!(
-        params["action"].as_str(),
-        Some("start" | "shutdown" | "reboot" | "pause" | "resume")
-    ) && plan["vm"]["uuid"].is_string()
+fn app_control(params: &Value, plan: &Value) -> Decision {
+    let action = params["action"].as_str();
+    let known = json!({"id": params["id"], "name": plan["name"], "action": action});
+    let mut way_in = known.clone();
+    way_in["wayIn"] = json!(true);
+    if !plan["name"].is_string() || !matches!(action, Some("start" | "stop" | "restart")) {
+        Decision::Never
+    } else if action == Some("stop") && *plan == way_in {
+        // Without it, neither the person nor the agent may reach the server.
+        Decision::Ask
+    } else {
+        run_if(*plan == known)
+    }
+}
+
+fn vm_power(params: &Value, plan: &Value) -> Decision {
+    let known = plan["vm"]["uuid"].is_string()
+        && plan["warnings"].is_array()
         && *plan
             == json!({
                 "vm": {
@@ -162,16 +168,23 @@ fn vm_power(params: &Value, plan: &Value) -> bool {
                     "action": params["action"],
                     "uuid": plan["vm"]["uuid"],
                 },
-                "warnings": [],
-            })
+                "warnings": plan["warnings"],
+            });
+    let quiet = plan["warnings"] == json!([]);
+    match params["action"].as_str() {
+        Some("start" | "shutdown" | "reboot" | "pause" | "resume") => run_if(known && quiet),
+        // Loses what the guest hasn't saved.
+        Some("force-off" | "reset") if known => Decision::Ask,
+        _ => Decision::Never,
+    }
 }
 
 /// Only the memory and processor limits differ from what the app has now.
-fn app_configure(params: &Value, plan: &Value) -> bool {
+fn app_configure(params: &Value, plan: &Value) -> Decision {
     let lan = &params["lanAddress"];
     let lan = if *lan == "" { &Value::Null } else { lan };
     let limits = |change: &Value| matches!(change["field"].as_str(), Some("memoryMb" | "cpus"));
-    plan["name"].is_string()
+    let known = plan["name"].is_string()
         && plan["dataset"].is_string()
         && plan["choices"].is_object()
         && plan["previousAdvancedHash"].is_string()
@@ -194,17 +207,18 @@ fn app_configure(params: &Value, plan: &Value) -> bool {
                 "diff": plan["diff"],
                 "dataset": plan["dataset"],
                 "stepIds": ["app-configure", "app-start", "app-health"],
-            })
+            });
+    run_if(known)
 }
 
 /// Only memory, processors and starting with the server differ from what the
 /// virtual machine has now; `generation` ties the plan to that.
-fn vm_update(params: &Value, plan: &Value) -> bool {
+fn vm_update(params: &Value, plan: &Value) -> Decision {
     let all = |list: &Value, known: fn(&str) -> bool| {
         list.as_array()
             .is_some_and(|list| list.iter().all(|text| text.as_str().is_some_and(known)))
     };
-    plan["vm"]["uuid"].is_string()
+    let known = plan["vm"]["uuid"].is_string()
         && plan["generation"].is_string()
         && plan["hardware"].is_boolean()
         && all(&plan["changes"], |change| {
@@ -213,13 +227,7 @@ fn vm_update(params: &Value, plan: &Value) -> bool {
                 || change.starts_with("Start with the server ")
                 || change == "Do not start with the server"
         })
-        // About how it was set up, which this doesn't change.
-        && all(&plan["warnings"], |warning| {
-            warning == "Secure Boot starts only systems signed with Microsoft's keys."
-                || warning == "Windows 11 Setup refuses to install without a TPM and Secure Boot."
-                || warning == "Most GPUs need UEFI to work when passed through."
-                || warning.ends_with("Add the virtio-win ISO to the library.")
-        })
+        && all(&plan["warnings"], |_| true)
         && *plan
             == json!({
                 "vm": {"name": params["name"], "action": "update", "uuid": plan["vm"]["uuid"]},
@@ -230,7 +238,19 @@ fn vm_update(params: &Value, plan: &Value) -> bool {
                 "live": [],
                 "hardware": plan["hardware"],
                 "warnings": plan["warnings"],
-            })
+            });
+    // About how it was set up, which this doesn't change.
+    let old_news = all(&plan["warnings"], |warning| {
+        warning == "Secure Boot starts only systems signed with Microsoft's keys."
+            || warning == "Windows 11 Setup refuses to install without a TPM and Secure Boot."
+            || warning == "Most GPUs need UEFI to work when passed through."
+            || warning.ends_with("Add the virtio-win ISO to the library.")
+    });
+    match known {
+        true if old_news => Decision::Run,
+        true => Decision::Ask,
+        false => Decision::Never,
+    }
 }
 
 #[cfg(test)]
@@ -261,17 +281,23 @@ mod tests {
         for (field, value) in [("id", "other"), ("action", "start"), ("new", "x")] {
             let mut changed = plan.clone();
             changed[field] = value.into();
-            assert_eq!(app(Manage, &changed), Decision::Ask, "{field}");
+            assert_eq!(app(Everyday, &changed), Decision::Never, "{field}");
         }
+        let mut way_in = plan.clone();
+        way_in["wayIn"] = json!(true);
+        assert_eq!(app(Everyday, &way_in), Decision::Ask);
         let power = |action: &str, warnings: Value| {
             let plan = json!({"vm": {"name": "a", "action": action, "uuid": "u"},
                 "warnings": warnings});
             let asked = json!({"name": "a", "action": action});
-            decide(Manage, "vm-power", &asked, &plan)
+            decide(Everyday, "vm-power", &asked, &plan)
         };
         assert_eq!(power("start", json!([])), Decision::Run);
-        assert_eq!(power("start", json!(["Something new"])), Decision::Ask);
-        assert_eq!(power("force-off", json!([])), Decision::Ask);
+        assert_eq!(power("start", json!(["Something new"])), Decision::Never);
+        assert_eq!(
+            power("force-off", json!(["Like pulling the plug"])),
+            Decision::Ask
+        );
         let params = json!({"id": "a", "storage": {"photos": "Photos"}, "gpu": true,
             "coral": false, "lanAddress": "", "advanced": {"memoryMb": 512}});
         let plan = json!({"id": "a", "name": "A", "storage": [], "choices": {},
@@ -291,7 +317,7 @@ mod tests {
         ] {
             let mut changed = plan.clone();
             *changed.pointer_mut(place).unwrap() = value;
-            assert_eq!(limits(&changed), Decision::Ask, "{place}");
+            assert_eq!(limits(&changed), Decision::Never, "{place}");
         }
         let params = json!({"name": "a", "config": {"tpm": true}});
         let plan = json!({"vm": {"name": "a", "action": "update", "uuid": "u"},
@@ -303,15 +329,17 @@ mod tests {
             ("changes", json!(["Processors change", "TPM change"])),
             ("config", json!({"tpm": false})),
             ("commands", json!([["zfs"]])),
-            ("warnings", json!(["Something new"])),
             ("erases", json!("disk0")),
         ] {
             let mut changed = plan.clone();
             changed[field] = value;
-            assert_eq!(update(&changed), Decision::Ask, "{field}");
+            assert_eq!(update(&changed), Decision::Never, "{field}");
         }
+        let mut warned = plan.clone();
+        warned["warnings"] = json!(["Something new"]);
+        assert_eq!(update(&warned), Decision::Ask);
         assert_eq!(
-            decide(Manage, "no-such-change", &json!({}), &json!({})),
+            decide(AgentLevel::Manage, "no-such-change", &json!({}), &json!({})),
             Decision::Never
         );
     }

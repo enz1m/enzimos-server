@@ -15,10 +15,12 @@ export const aiAgents: AgentOverview = {
   ],
 };
 
-const entry = (ago: number, action: string, actor: string | null, agent: string | null = null, outcome = "ok"): ActivityEntry =>
-  ({ at: now - ago * 60, actor, action, outcome, agent });
+const entry = (ago: number, action: string, actor: string | null, agent: string | null = null, outcome = "ok", detail: string | null = null): ActivityEntry =>
+  ({ at: now - ago * 60, actor, action, outcome, agent, detail });
 export const activityLog: ActivityEntry[] = [
   entry(4, "agent-use", "anna", "Claude Code"),
+  entry(6, "app-control", "anna", "Claude Code", "submitted", "restart Immich"),
+  entry(9, "app-control", "anna", "Claude Code", "refused", "stop Tailscale"),
   entry(38, "app-install", "anna", null, "submitted"),
   entry(41, "sign-in", "anna"),
   entry(95, "sign-in", null, null, "wrong-password"),

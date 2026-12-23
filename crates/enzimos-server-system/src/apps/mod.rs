@@ -3357,6 +3357,37 @@ impl Apps {
 
 pub struct AppControl(pub Apps);
 
+/// Whether people may reach the server from outside through this app. Told by
+/// its images, so that apps people added themselves count too.
+fn is_way_in(app: &App) -> bool {
+    const PROGRAMS: &[&str] = &[
+        "tailscale",
+        "cloudflared",
+        "netbird",
+        "zerotier",
+        "wireguard",
+        "wg-easy",
+        "openvpn",
+        "headscale",
+        "nebula",
+        "twingate",
+        "pangolin",
+        "newt",
+        "ngrok",
+        "frpc",
+        "rathole",
+        "traefik",
+        "caddy",
+        "nginx-proxy-manager",
+        "swag",
+        "haproxy",
+    ];
+    app.services.values().any(|service| {
+        let image = service.image.split('@').next().unwrap_or_default();
+        PROGRAMS.iter().any(|program| image.contains(program))
+    })
+}
+
 impl Provider for AppControl {
     fn name(&self) -> &'static str {
         "app-control"
@@ -3371,11 +3402,15 @@ impl Provider for AppControl {
                 "action is start, stop or restart".into(),
             ));
         }
-        let (installed, _) = self
+        let (installed, app) = self
             .0
             .read(id)
             .ok_or_else(|| Refusal("not-found", format!("{id} is not installed")))?;
-        Ok(json!({ "id": id, "name": installed.name, "action": action }))
+        let mut plan = json!({ "id": id, "name": installed.name, "action": action });
+        if action == "stop" && is_way_in(&app) {
+            plan["wayIn"] = json!(true);
+        }
+        Ok(plan)
     }
 
     fn run(&self, plan: Value, _progress: ProgressFn) -> RunFuture {
@@ -3429,6 +3464,17 @@ fn array_refusal() -> Refusal {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn apps_that_carry_the_way_in_are_known() {
+        let app = |id: &str| {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalogue");
+            let text = std::fs::read_to_string(dir.join(id).join("app.toml")).unwrap();
+            toml::from_str::<App>(&text).unwrap()
+        };
+        assert!(is_way_in(&app("tailscale")) && is_way_in(&app("cloudflared")));
+        assert!(!is_way_in(&app("immich")));
+    }
+
     #[test]
     fn retained_docker_data_is_never_loaded() {
         let dir = tempfile::tempdir().unwrap();

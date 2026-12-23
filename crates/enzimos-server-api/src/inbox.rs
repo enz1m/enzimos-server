@@ -483,7 +483,7 @@ async fn activity(
         .run(move |db| {
             let mut stmt = db.prepare(
                 // A plan alone changes nothing.
-                "SELECT at,actor,action,outcome,agent FROM audit
+                "SELECT at,actor,action,outcome,agent,detail FROM audit
                  WHERE outcome <> 'planned' ORDER BY id DESC LIMIT ?",
             )?;
             let rows = stmt.query_map([q.limit.unwrap_or(10).min(100)], |r| {
@@ -492,7 +492,8 @@ async fn activity(
                     "actor":r.get::<_,Option<String>>(1)?,
                     "action":r.get::<_,String>(2)?,
                     "outcome":r.get::<_,String>(3)?,
-                    "agent":r.get::<_,Option<String>>(4)?
+                    "agent":r.get::<_,Option<String>>(4)?,
+                    "detail":r.get::<_,Option<String>>(5)?
                 }))
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

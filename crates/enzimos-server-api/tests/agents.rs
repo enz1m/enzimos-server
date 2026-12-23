@@ -514,7 +514,7 @@ async fn agents_only_carry_out_known_plans_while_connected() {
     let shown = api(&state, &anna, "GET", "/activity", Value::Null)
         .await
         .body;
-    assert!(shown.to_string().contains("app-control"), "{shown}");
+    assert_eq!(shown[0]["detail"], "stop Immich", "{shown}");
 
     let mut wider = plan.clone();
     wider["volumes"] = json!("removed");
@@ -544,4 +544,15 @@ async fn agents_only_carry_out_known_plans_while_connected() {
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let after = system.calls().split_off(before);
     assert!(after.iter().any(|c| matches!(c, Call::Cancel { .. })));
+    let shown = api(&state, &anna, "GET", "/activity", Value::Null)
+        .await
+        .body;
+    let outcomes: Vec<_> = shown
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["action"] == "app-control")
+        .map(|entry| entry["outcome"].as_str().unwrap())
+        .collect();
+    assert_eq!(outcomes, ["cancelled", "submitted", "refused", "submitted"]);
 }

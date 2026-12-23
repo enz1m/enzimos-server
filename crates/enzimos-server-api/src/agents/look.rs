@@ -352,7 +352,7 @@ pub(super) async fn activity(state: &AppState) -> Result<Value> {
         .store
         .run(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT at, actor, action, outcome, agent FROM audit
+                "SELECT at, actor, action, outcome, agent, detail FROM audit
                  WHERE outcome <> 'planned' ORDER BY id DESC LIMIT 30",
             )?;
             let changes = stmt
@@ -363,6 +363,7 @@ pub(super) async fn activity(state: &AppState) -> Result<Value> {
                         "action": r.get::<_, String>(2)?,
                         "outcome": r.get::<_, String>(3)?,
                         "agent": r.get::<_, Option<String>>(4)?.as_deref().map(plain),
+                        "detail": r.get::<_, Option<String>>(5)?.as_deref().map(plain),
                     }))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

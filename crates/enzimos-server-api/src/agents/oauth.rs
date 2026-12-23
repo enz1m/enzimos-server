@@ -475,15 +475,7 @@ pub(super) async fn connect(
                     expires
                 ],
             )?;
-            store::audit_agent(
-                conn,
-                now,
-                &actor,
-                &asking.name,
-                "agent-allow",
-                &client,
-                "ok",
-            )
+            store::audit_agent(conn, now, &actor, &asking.name, "agent-allow", &client)
         })
         .await?;
     Ok(Json(AgentAllowed { redirect }))
@@ -568,15 +560,7 @@ async fn token(
             let _ = state
                 .store
                 .run(move |conn| {
-                    store::audit_agent(
-                        conn,
-                        now,
-                        &owner,
-                        &agent,
-                        "agent-token-reused",
-                        &client,
-                        "ok",
-                    )
+                    store::audit_agent(conn, now, &owner, &agent, "agent-token-reused", &client)
                 })
                 .await;
             let _ = crate::dashboard::notify_about(
@@ -599,15 +583,7 @@ async fn token(
                 state
                     .store
                     .run(move |conn| {
-                        store::audit_agent(
-                            conn,
-                            now,
-                            &owner,
-                            &agent,
-                            "agent-connect",
-                            &client,
-                            "ok",
-                        )
+                        store::audit_agent(conn, now, &owner, &agent, "agent-connect", &client)
                     })
                     .await?;
             }

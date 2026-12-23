@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 
 const SCHEMA: &str = "
 CREATE TABLE accounts (
@@ -224,7 +224,7 @@ impl Store {
         let upgrade_3 = format!(
             "{SCHEMA_3} INSERT INTO settings (key, value) VALUES ('{CLEAR_SHARE_LOGINS}', '1');"
         );
-        let steps: [(i64, &str); 13] = [
+        let steps: [(i64, &str); 14] = [
             (1, SCHEMA),
             (2, SCHEMA_2),
             (3, &upgrade_3),
@@ -254,6 +254,7 @@ impl Store {
                  UPDATE audit SET actor = NULL WHERE outcome = 'wrong-password'
                  AND NOT EXISTS (SELECT 1 FROM accounts WHERE name = actor);",
             ),
+            (14, "ALTER TABLE audit ADD COLUMN detail TEXT;"),
         ];
         for (to, sql) in steps {
             if version < to {
@@ -921,11 +922,38 @@ pub fn audit_agent(
     agent: &str,
     action: &str,
     client: &str,
-    outcome: &str,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO audit (at, actor, agent, action, client, outcome) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![now, actor, agent, action, client, outcome],
+        "INSERT INTO audit (at, actor, agent, action, client, outcome) VALUES (?1, ?2, ?3, ?4, ?5, 'ok')",
+        params![now, actor, agent, action, client],
+    )?;
+    Ok(())
+}
+
+/// A change an agent asked for.
+pub(crate) struct AgentChange {
+    pub actor: String,
+    pub agent: String,
+    pub action: &'static str,
+    /// What to which: a word and a name, such as `stop Immich`.
+    pub detail: String,
+    pub client: String,
+    pub outcome: &'static str,
+}
+
+pub(crate) fn audit_agent_change(conn: &Connection, now: i64, change: &AgentChange) -> Result<()> {
+    conn.execute(
+        "INSERT INTO audit (at, actor, agent, action, detail, client, outcome)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            now,
+            change.actor,
+            change.agent,
+            change.action,
+            change.detail,
+            change.client,
+            change.outcome
+        ],
     )?;
     Ok(())
 }

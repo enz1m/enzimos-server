@@ -10,13 +10,19 @@ export type ActivityEntry = {
   outcome: string;
   /** The AI agent it was done by or is about. */
   agent?: string | null;
+  /** What an agent did to what: a word and a name, such as "stop Immich". */
+  detail?: string | null;
 };
 
 export const loadActivity = (limit: number) => request<ActivityEntry[]>("GET", `/activity?limit=${limit}`);
 
 export function activityTitle(entry: ActivityEntry): string {
   const { key, ok } = activityLabel(entry);
-  return ok || key.endsWith("sign-in-failed") ? t(key) : t("overview-activity-action-failed", { action: t(key) });
+  const [, did, name] = entry.detail?.match(/^(start|stop|restart|shutdown|pause|resume|change) (.+)$/) ?? [];
+  const action = did ? t(`overview-activity-did-${did}`, { name }) : t(key);
+  if (ok || key.endsWith("sign-in-failed")) return action;
+  const outcome = entry.agent && ["refused", "cancelled", "unknown"].includes(entry.outcome) ? entry.outcome : "failed";
+  return t(`overview-activity-action-${outcome}`, { action });
 }
 
 export function activityIcon(entry: ActivityEntry): string {

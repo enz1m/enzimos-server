@@ -185,7 +185,7 @@ async fn find(
             };
             // Once a day, or looking would bury everything else in the list.
             if last_used.is_none_or(|at| at / DAY != now / DAY) {
-                store::audit_agent(conn, now, &account.name, &name, "agent-use", &client, "ok")?;
+                store::audit_agent(conn, now, &account.name, &name, "agent-use", &client)?;
             }
             if !used {
                 conn.execute(
@@ -352,7 +352,7 @@ const TOOLS: &[Entry] = &[
     Entry {
         name: "control_vm",
         title: "Start or stop a virtual machine",
-        description: "Starts, shuts down, restarts, pauses or resumes a virtual machine. Shutting down and restarting ask its system, which can ignore it. Returns a job.",
+        description: "Starts, shuts down, restarts, pauses or resumes a virtual machine. Shutting down and restarting ask its system, which can ignore it. A virtual machine can carry the network, for example as the router: if it might, ask the person before stopping it. Returns a job.",
         needs: server(AgentLevel::Everyday),
         looks: false,
         plans: Some("vm-power"),

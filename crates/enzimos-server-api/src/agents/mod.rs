@@ -306,7 +306,7 @@ async fn change(
             if changed == 0 {
                 return Err(not_connected());
             }
-            store::audit_agent(conn, now, &actor, &name, "agent-change", &client, "ok")
+            store::audit_agent(conn, now, &actor, &name, "agent-change", &client)
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -331,7 +331,7 @@ async fn disconnect(
                 )
                 .optional()?
                 .ok_or_else(not_connected)?;
-            store::audit_agent(conn, now, &actor, &name, "agent-disconnect", &client, "ok")
+            store::audit_agent(conn, now, &actor, &name, "agent-disconnect", &client)
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)

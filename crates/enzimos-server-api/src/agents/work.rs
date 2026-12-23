@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use super::decide::{Decision, decide};
 use super::{access_from, in_good_standing, look, not_connected};
 use crate::error::{Error, Result};
+use crate::store::AgentChange;
 use crate::system::Call;
 use crate::{AppState, operations, store};
 
@@ -40,6 +41,8 @@ pub(super) struct Change {
     params: Value,
     /// What was asked for, in the words of the tool.
     asked: Value,
+    /// For the activity list: a word and a name.
+    detail: String,
     page: Option<String>,
     undo: Option<String>,
 }
@@ -171,11 +174,12 @@ fn page(app: InstalledApp) -> Option<String> {
 }
 
 pub(super) async fn control_app(state: &AppState, app: &str, action: &str) -> Result<Change> {
-    let page = page(look::app(state, app).await?);
+    let now = look::app(state, app).await?;
     Ok(Change {
         params: json!({"id": app, "action": action}),
         asked: json!({"app": app, "action": action}),
-        page: page.filter(|_| action != "stop"),
+        detail: format!("{action} {}", look::plain(&now.name)),
+        page: page(now).filter(|_| action != "stop"),
         undo: match action {
             "start" => Some("control_app with stop".into()),
             "stop" => Some("control_app with start".into()),
@@ -192,6 +196,7 @@ pub(super) async fn control_vm(state: &AppState, vm: &str, action: &str) -> Resu
             "action": if action == "restart" { "reboot" } else { action },
         }),
         asked: json!({"vm": vm, "action": action}),
+        detail: format!("{action} {vm}"),
         page: Some(look::console(state, vm)),
         undo: match action {
             "start" => Some("control_vm with shutdown".into()),
@@ -255,6 +260,7 @@ pub(super) async fn change_app(
             "advanced": advanced,
         }),
         asked,
+        detail: format!("change {}", look::plain(&now.name)),
         page: page(now),
         undo: Some(format!("change_app with {}", undo.join(" and "))),
     })
@@ -309,6 +315,7 @@ pub(super) async fn change_vm(
     Ok(Change {
         params: json!({"name": vm, "config": config}),
         asked,
+        detail: format!("change {vm}"),
         page: Some(look::console(state, vm)),
         undo: Some(format!("change_vm with {}", undo.join(" and "))),
     })
@@ -344,16 +351,33 @@ pub(super) async fn start(
         // On its own, so that a dropped call can't leave it half done.
         let (state, asker, job) = (state.clone(), asker.clone(), id.clone());
         let work = tokio::spawn(async move {
-            let (step, note) = match submit(&state, &asker, operation, &change.params).await {
-                Ok((id, holder)) => {
-                    let ended = follow(&state, &asker, &job, id).await;
-                    if matches!(ended.0, Step::Failed | Step::Unknown) {
-                        record(&state, &asker, &holder, operation, "failed").await;
-                    }
-                    ended
+            let who = match holder(&state, &asker.connection).await {
+                Ok(who) => who,
+                Err(e) => {
+                    let note = Some(told(e));
+                    state.agent_jobs.set(&job, Step::Refused, note, state.now());
+                    return;
+                }
+            };
+            let entry = |outcome| AgentChange {
+                actor: who.account.clone(),
+                agent: who.agent.clone(),
+                action: operation,
+                detail: change.detail.clone(),
+                client: asker.client.clone(),
+                outcome,
+            };
+            let submitted = submit(&state, &asker, &who.account, operation, &change.params).await;
+            let (step, note) = match submitted {
+                Ok(id) => {
+                    record(&state, entry("submitted")).await;
+                    follow(&state, &asker, &job, id).await
                 }
                 Err(e) => (Step::Refused, Some(told(e))),
             };
+            if step != Step::Done {
+                record(&state, entry(step.name())).await;
+            }
             state.agent_jobs.set(&job, step, note, state.now());
         });
         let _ = tokio::time::timeout(PATIENCE, work).await;
@@ -403,18 +427,11 @@ async fn holder(state: &AppState, connection: &str) -> Result<Holder> {
         .await
 }
 
-async fn record(
-    state: &AppState,
-    asker: &Asker,
-    holder: &Holder,
-    action: &'static str,
-    outcome: &'static str,
-) {
-    let (now, client) = (state.now(), asker.client.clone());
-    let (account, agent) = (holder.account.clone(), holder.agent.clone());
+async fn record(state: &AppState, change: AgentChange) {
+    let now = state.now();
     let kept = state
         .store
-        .run(move |conn| store::audit_agent(conn, now, &account, &agent, action, &client, outcome))
+        .run(move |conn| store::audit_agent_change(conn, now, &change))
         .await;
     if let Err(e) = kept {
         tracing::error!(error = %e.message, "an agent's change is missing from the activity list");
@@ -429,34 +446,32 @@ async fn cancel(state: &AppState, id: &str) -> bool {
 }
 
 /// Plans the change and submits it if the plan is one an agent may carry out.
-/// Returns the operation's id, which the agent never sees, and who it was for.
+/// Returns the operation's id, which the agent never sees.
 async fn submit(
     state: &AppState,
     asker: &Asker,
+    account: &str,
     operation: &'static str,
     params: &Value,
-) -> Result<(String, Holder)> {
-    let account = holder(state, &asker.connection).await?.account;
+) -> Result<String> {
     let id = operations::new_id();
     let plan = Call::Plan {
         id: id.clone(),
         operation: operation.into(),
         params: params.clone(),
-        actor: account,
+        actor: account.into(),
     };
     let planned = operations::operation(state.system.call(plan).await?)?;
     // Access can have ended while the server was planning.
-    let holder = match holder(state, &asker.connection).await {
-        Ok(holder) => holder,
+    let decision = match holder(state, &asker.connection).await {
+        Ok(who) => decide(who.level, operation, params, &planned.plan),
         Err(e) => {
             cancel(state, &id).await;
             return Err(e);
         }
     };
-    let decision = decide(holder.level, operation, params, &planned.plan);
     if decision != Decision::Run {
         cancel(state, &id).await;
-        record(state, asker, &holder, operation, "refused").await;
         return Err(refused(
             "An agent can't do this on its own. Ask the person to do it in the dashboard.",
         ));
@@ -471,12 +486,10 @@ async fn submit(
     if let Err(e) = submitted {
         // Without an answer it may have been queued all the same.
         if cancel(state, &id).await || e.code != "internal" {
-            record(state, asker, &holder, operation, "refused").await;
             return Err(e);
         }
     }
-    record(state, asker, &holder, operation, "submitted").await;
-    Ok((id, holder))
+    Ok(id)
 }
 
 /// Waits for the end of a submitted change. One that hasn't begun when the
