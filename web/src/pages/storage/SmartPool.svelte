@@ -1120,6 +1120,7 @@
               {r.reason} {r.prerequisite}
             {/if}
           </span>
+          {#if pool.decision && !allMembersCurrent(pool)}<span class="banner-meta">{t("smart-newest-hidden")}</span>{/if}
           {#if givenUp.length}<span class="banner-meta">{t("smart-missing-disks", { disks: givenUp.join(", ") })}</span>{/if}
           {#if i?.exposed?.length}<span class="banner-meta">{t("smart-exposed-folders", { folders: i.exposed.join(", ") })}</span>{/if}
           {#if held.length}<span class="banner-meta">{t("smart-held-folders", { folders: held.join(", ") })}</span>{/if}
@@ -1844,7 +1845,7 @@
             : t("ui-smart-pool-sharing-unknown")}
       </p>
       {#if !folder.editors?.length && folder.editingHold}
-        <p>{holdMessage(folder.editingHold, t)}</p>
+        <p>{holdMessage(folder, i, t)}</p>
       {/if}
       {#if newer}
         <p>{t(newer.certain ? "smart-newer-kept" : "smart-newer-kept-maybe", { date: new Date(newer.opened * 1000).toLocaleDateString(dateLocale()), disks: diskNames(newer.disks) })}</p>

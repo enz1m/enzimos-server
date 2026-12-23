@@ -1497,7 +1497,7 @@ pub fn assess_smart_pool_with_name(
                 let waiting = &pool["decision"]["waiting"];
                 let next = match waiting["for"].as_str() {
                     Some("pause") => {
-                        "Folders that use it are read-only for a few minutes. Then editing goes on without it by itself. Reconnect the disk or replace it in Pools.".to_owned()
+                        "Folders that use it are read-only for a few minutes. Then the pool goes on without it by itself. Fast mirror and double parity folders stay read-only until a new disk is in. Reconnect the disk or replace it in Pools.".to_owned()
                     }
                     Some("onlyCopy") => format!(
                         "It has the only copy of {}. Check its cable and power first. Folders that use it are read-only until it is back or you continue without it in Pools.",

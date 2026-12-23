@@ -7427,7 +7427,7 @@ fn guidance(v: &Value) -> Value {
             } else if waiting["for"] == "pause" {
                 (
                     "A disk of this pool is missing.",
-                    "Reconnect it if you can. Otherwise editing goes on without it by itself in a few minutes.",
+                    "Reconnect it if you can. Otherwise the pool goes on without it by itself in a few minutes.",
                     "Continue without it now. It is then never used again as it is.",
                 )
             } else {

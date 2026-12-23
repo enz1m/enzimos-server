@@ -82,6 +82,7 @@
     recover = p?.recovery.action === kind;
   const alertId = $props.id();
   const reconnected = kind === "adjudicate" && p && allMembersCurrent(p);
+  const closedAfter = (d?.folders ?? []).filter((x) => x.affected && !x.olderCopy && (x.layout === "fastMirror" || x.parityP === 2)).map((x) => x.name);
   const title = (reconnected ? t("smart-reconnected-review") : labels[kind]) + (p ? " · " + (f?.name ?? nameOf(p)) : "");
   const validName = /^[a-z][a-z0-9_-]{0,31}$/;
   let open = $state(true),
@@ -556,6 +557,7 @@
         <p>{t("smart-reconnected-hint")}</p>
       {:else}
         <p>{t(d.review.requiresOffline ? "smart-left-out" : "smart-left-out-live")}</p>
+        {#if closedAfter.length}<p class="warning">{t("smart-stays-read-only", { folders: closedAfter.join(", ") })}</p>{/if}
       {/if}
       {#each (d.folders ?? []).filter((f) => f.olderCopy) as f (f.id)}
         <p class="warning">{t(!f.olderCopy?.side ? "smart-older-decision-returned" : f.olderCopy.certain ? "smart-older-decision" : "smart-older-decision-maybe", {
@@ -813,7 +815,7 @@
           <fieldset>
             <legend>Allow editing</legend>
             {#if !f?.editors?.length && f?.editingHold}
-              <p>{holdMessage(f.editingHold, t)}</p>
+              <p>{holdMessage(f, i, t)}</p>
             {/if}
             <p>Everyone else with access can only read and copy files.</p>
             {#each users as name}

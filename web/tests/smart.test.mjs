@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { distinctId, growFolder, parityOutlook, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
+import { distinctId, holdMessage, growFolder, parityOutlook, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
   disk: { id, byId: "/dev/disk/by-id/" + id, serial: "duplicate", sizeBytes: 2 ** 40, model: "Disk" },
@@ -309,4 +309,9 @@ test("Parity texts follow failed and refilled disks", () => {
     [set(2), at(["a"], [null]), "missing"],
   ];
   for (const [parity, inventory, text] of cases) assert.equal(parityOutlook(inventory, parity), text && "smart-outlook-" + text);
+});
+test("only folders that can save without a disk promise it", () => {
+  const i = { areas: [], fastMirrors: [{ fsUuid: "m" }], paritySets: [{ fs_uuid: "one", policy: { recipe: { p: 1 } } }, { fs_uuid: "two", policy: { recipe: { p: 2 } } }] };
+  const says = (area) => holdMessage({ area, editingHold: "diskMissing" }, i, (key) => key).includes("or continue without it");
+  assert.deepEqual(["m", "one", "two", "plain"].map(says), [false, true, false, true]);
 });

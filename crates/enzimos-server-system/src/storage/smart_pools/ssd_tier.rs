@@ -2185,7 +2185,7 @@ pub fn probe_fast_mirror_status(
             )
         } else {
             format!(
-                "the {side_label} side is missing. {rw_note}, but losing the remaining side will lose this folder. Replace the {side_label} side."
+                "the {side_label} side is missing. You can open and copy the files, but not save new ones. Losing the remaining side will lose this folder. Replace the {side_label} side."
             )
         };
         (

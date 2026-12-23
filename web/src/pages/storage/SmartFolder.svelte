@@ -5,7 +5,7 @@
   let { pool, folder, select }: { pool: Pool; folder: Folder; select: () => void } = $props();
   const layout = $derived(folderLayout(pool.inventory, folder.area));
   const checked = $derived(pool.audit?.folders?.[folder.id]?.uncheckedFiles);
-  const hold = $derived(!folder.editors?.length ? holdMessage(folder.editingHold, t) : null);
+  const hold = $derived(!folder.editors?.length ? holdMessage(folder, pool.inventory, t) : null);
   const sharing = $derived(
     folder.publication?.length
       ? folder.editors?.length

@@ -16,18 +16,26 @@ export type EditingHold =
   | "checkFailed"
   | "checking"
   | "moving";
-export const holdMessage = (hold: EditingHold | null | undefined, t: (key: string) => string): string | null => {
-  switch (hold) {
+/** A Fast mirror or double parity stays read-only until a new disk is in, even
+ * once the pool goes on without the missing one. */
+export const needsNewDisk = (i: Inventory | null | undefined, area: string) =>
+  Boolean(i?.fastMirrors?.some((m) => m.fsUuid === area) || i?.paritySets?.some((p) => p.fs_uuid === area && p.policy?.recipe?.p === 2));
+export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: (key: string) => string): string | null => {
+  const copy = folderLayout(i, folder.area).readable ? [t("smart-hold-copy")] : [];
+  switch (folder.editingHold) {
     case "diskMissing":
-      return "Read-only while a disk is missing. Reconnect it, or continue without it in Pools.";
+      return [
+        ...(needsNewDisk(i, folder.area) ? [t("smart-hold-new-disk"), ...copy] : ["Read-only while a disk is missing. Reconnect it, or continue without it in Pools."]),
+        t("smart-newest-hidden"),
+      ].join(" ");
     case "diskChanged":
-      return "Read-only because a disk came back with files that may be older. Continue without it in Pools.";
+      return needsNewDisk(i, folder.area) ? [t("smart-hold-old-disk"), ...copy].join(" ") : "Read-only because a disk came back with files that may be older. Continue without it in Pools.";
     case "diskUnreliable":
       return "Read-only because a disk keeps disconnecting. Check its cable and power. Editing returns after an hour without a break.";
     case "unreadable":
       return "Can’t be opened because too many of its disks are missing. Reconnect them.";
     case "needsRepair":
-      return "Read-only until its missing disk is replaced in Pools, so that a power cut can’t damage files.";
+      return [t("smart-hold-repair"), ...copy].join(" ");
     case "checkFailed":
       return "Read-only because a check of the disks found a problem. Check the disks in Pools.";
     case "checking":
@@ -259,7 +267,7 @@ export function recoveryFolders(pool: Pool) {
 }
 
 export type Decision = {
-  folders?: { id: string; name: string; affected: boolean; moving?: { lost: string[]; survives: boolean } | null; olderCopy?: (Partial<OlderCopy> & { newer: string[] }) | null }[] | null;
+  folders?: { id: string; name: string; affected: boolean; layout?: string | null; parityP?: number | null; moving?: { lost: string[]; survives: boolean } | null; olderCopy?: (Partial<OlderCopy> & { newer: string[] }) | null }[] | null;
   expected: { expected: Member; state: string }[];
   verified: string[];
   retired: Member[];
