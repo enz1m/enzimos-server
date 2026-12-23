@@ -236,7 +236,7 @@ pub fn plan(disks: &[(StorageDisk, bool)], answers: &Answers) -> Result<Plan, St
 
 /// The new partition table: an EFI system partition and the root.
 pub const PARTITIONS: &str = "label: gpt\n\
-size=1GiB, type=uefi, name=\"EFI system\"\n\
+size=2GiB, type=uefi, name=\"EFI system\"\n\
 type=linux, name=\"enzimOS Server\"\n";
 
 /// The device of partition `number` on `device`.
