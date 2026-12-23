@@ -44,6 +44,7 @@
   type Line = { icon: string; text: string; full?: boolean };
   const lines = $derived.by(() => {
     const out: Line[] = [{ icon: "database", text: t("custom-may-data", { pool: homeLabel(homes, stack.pool), size: stack.dataGib }) }];
+    if (plan.kept) out.push({ icon: "archive", text: t("custom-may-kept", { folders: (plan.confirmed_reuse ?? []).join(", ") }) });
     for (const m of parts.flatMap((s) => s.mounts)) {
       if (m.kind === "share") out.push({ icon: "folder", text: t(m.readOnly ? "custom-may-read-share" : "custom-may-change-share", { name: m.source }) });
       if (m.kind === "host") out.push({ icon: "folder", text: t(m.readOnly ? "custom-may-read-folder" : "custom-may-change-folder", { name: m.source }), full: true });

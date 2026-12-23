@@ -7,6 +7,7 @@
   import AdvancedDockerSettings from "./AdvancedDockerSettings.svelte";
   import CustomApps from "./CustomApps.svelte";
   import CustomDetail from "./CustomDetail.svelte";
+  import KeptData from "./KeptData.svelte";
   import { mainImage, pages, publisher, send, stateTone, type CustomApp, type Inventory, type Task } from "./custom";
   import { api, screenshotUrl, type HistoryReply } from "../../lib/api/client";
   import type { AppDetails } from "../../lib/api/generated/AppDetails";
@@ -109,6 +110,7 @@
   }
   let stopOpen = $state(false);
   let removeCustomOpen = $state(false);
+  let keptOpen = $state(false);
   let keepCustomData = $state(true);
   let changing = $state(false);
   let changeError = $state("");
@@ -1012,6 +1014,7 @@
           <div class="master-links">
             <Button icon="plus" disabled={!inventory} onclick={() => startTask({ kind: "add" })}>{t("ui-custom-apps-add-container")}</Button>
             <Button icon="archive" onclick={() => { task = undefined; subview = "backups"; }}>{t("app-backups")}</Button>
+            {#if inventory?.kept}<Button icon="database" onclick={() => (keptOpen = true)}>{t("custom-kept-title")}</Button>{/if}
           </div>
           <SearchField bind:value={installedQuery} placeholder={t("apps-filter")} />
           <div class="filter-pills" role="group" aria-label={t("apps-filter-status")}>
@@ -1704,6 +1707,8 @@
   onconfirm={() => changeCustom("stop")}
 />
 
+<KeptData bind:open={keptOpen} {homes} onchanged={refreshCustom} />
+
 <Question
   bind:open={removeCustomOpen}
   icon="trash-2"
@@ -1715,9 +1720,7 @@
   error={changeError}
   onconfirm={() => changeCustom("remove")}
 >
-  {#if customApp?.plan.full}
-    <p>{t("ui-custom-apps-full-access-data-stays-on-the")}</p>
-  {:else if customApp}
+  {#if customApp}
     <div class="line">
       <span>{t("apps-keep-data")}<span class="hint">{keepCustomData ? t("custom-app-keep-data-hint", { pool: homeLabel(homes, customApp.plan.stack.pool) }) : t("custom-app-delete-data-hint")}</span></span>
       <Switch label={t("apps-keep-data")} bind:checked={keepCustomData} disabled={changing} />
@@ -1811,6 +1814,7 @@
   }
   .master-links {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--enz-space-2);
   }
   .filter-pills {

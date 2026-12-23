@@ -5,7 +5,7 @@
   import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import { Button, Icon, IconButton, Question, Segmented, SelectField, Switch, TextArea, TextField } from "../../lib/ui";
   import { full, ImportError, parse, service, type Mount, type Port, type Remark, type Service, type Stack } from "./import";
-  import { send, type Inventory, type Review, type Task } from "./custom";
+  import { keptDetails, keptName, send, type Inventory, type Kept, type Review, type Task } from "./custom";
   import CustomReview from "./CustomReview.svelte";
 
   let { homes = [], inventory, task, onclose }: {
@@ -40,6 +40,15 @@
   let missingFolders = $state<{ service: string; folders: string[] }>();
   let busy = $state(false);
 
+  /** Data of removed apps, and the one this app is to start with. */
+  let keptRows = $state.raw<Kept[]>([]);
+  let keptId = $state("");
+  const keptHere = $derived.by(() => {
+    const same = (k: Kept) => !!k.name && k.name.toLowerCase() === draft.name.trim().toLowerCase();
+    return keptRows.filter((k) => k.pool === draft.pool).sort((a, b) => Number(same(b)) - Number(same(a)) || (b.removed ?? 0) - (a.removed ?? 0));
+  });
+  const kept = $derived(keptHere.find((k) => k.id === keptId));
+
   let review = $state.raw<Review>();
   let request: { read_only_system?: Record<string, boolean>; [key: string]: unknown } = {};
   let retained = $state<string[]>([]);
@@ -52,7 +61,27 @@
   ]);
   const showForm = $derived(how === "hand" || converted);
 
+  async function loadKept() {
+    try {
+      keptRows = (await send<{ kept: Kept[] }>("kept")).kept;
+    } catch {
+      keptRows = [];
+    }
+  }
+
+  /** Points the app's folders at the ones that had the same place before. */
+  function useKept(id: string) {
+    keptId = id;
+    if (!kept) return;
+    draft.dataGib = Math.max(draft.dataGib, kept.dataGib);
+    for (const m of services.flatMap(([, s]) => s.mounts)) {
+      const before = m.kind === "data" && kept.folders.find((f) => f.target === m.target);
+      if (before) m.source = before.name;
+    }
+  }
+
   onMount(() => {
+    if (task.kind === "add" && inventory.kept) void loadKept();
     if (task.kind === "review") {
       void run(() => inspect());
       return;
@@ -100,12 +129,14 @@
     if (["image-name", "not-found", "platform", "download", "too-big"].includes(reason.code)) field = "image:" + key;
     else if (reason.code === "port-taken") field = portAt((p) => String(p.published) === reason.detail);
     else if (reason.code === "address-taken") field = "address";
+    else if (reason.code === "kept-larger") field = "limit";
     const folders = reason.code === "folders-missing" ? (reason.detail ?? "").split(", ").filter(Boolean) : [];
     if (folders.length) {
       missingFolders = { service: key, folders };
       error = t("custom-form-check");
     } else if (field) problems = { ...problems, [field]: text };
     else error = [several ? reason.service : "", text].filter(Boolean).join(": ");
+    if (reason.code === "kept-gone") void loadKept();
     if (["limits", "address-taken", "device"].includes(reason.code)) more[key] = true;
   }
 
@@ -133,6 +164,7 @@
       problems = {};
       error = "";
       converted = true;
+      useKept(keptId);
     } catch (e) {
       if (!(e instanceof ImportError)) throw e;
       unread = e.remarks.map(remark);
@@ -176,7 +208,7 @@
     const base = existing ? { id: existing.id, revision: existing.revision } : {};
     const body = task.kind === "review"
       ? { ...base, previous_definition: !!task.prior, confirm_reuse, ...(task.writable ? { read_only_system: Object.fromEntries(task.writable.map((key) => [key, false])) } : {}) }
-      : { ...base, previous_definition: false, stack: { ...draft, registries: askRegistry ? registries : [] }, secrets, confirm_reuse };
+      : { ...base, previous_definition: false, stack: { ...draft, registries: askRegistry ? registries : [] }, secrets, confirm_reuse, ...(kept ? { kept: kept.id } : {}) };
     review = await send<Review>("review", body);
     request = body;
     retained = [];
@@ -402,8 +434,13 @@
             <TextField label={t("custom-field-image") + (several ? " · " + key : "")} placeholder="busybox:1.37" bind:value={() => s.image, (value) => { s.image = value; askRegistry = false; }} error={problems["image:" + key]} hint={t("custom-form-image-hint")} />
           {/each}
           <SelectField label={t("custom-form-pool")} disabled={!!existing} bind:value={draft.pool} options={inventory.pools.map((pool) => ({ value: pool, label: homeLabel(homes, pool) }))} />
-          {@render numberField(t("custom-form-data-limit"), () => draft.dataGib, (v) => (draft.dataGib = v))}
+          {@render numberField(t("custom-form-data-limit"), () => draft.dataGib, (v) => (draft.dataGib = v), "limit")}
         </div>
+        {#if keptHere.length}
+          <SelectField label={t("custom-kept-choose")} bind:value={() => kept?.id ?? "", useKept}
+            hint={kept ? t("custom-kept-use-hint", { folders: kept.folders.map((f) => f.name).join(", ") }) : t("custom-kept-choose-hint")}
+            options={[{ value: "", label: t("custom-kept-new") }, ...keptHere.map((k) => ({ value: k.id, label: [keptName(k), keptDetails(k)].filter(Boolean).join(" · ") }))]} />
+        {/if}
         {#if registries.length}
           {@render option(t("custom-form-registry", { names: registries.join(", ") }), t("custom-form-registry-hint"), () => askRegistry, (on) => (askRegistry = on))}
         {/if}

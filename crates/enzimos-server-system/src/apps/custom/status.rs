@@ -46,6 +46,12 @@ pub(super) mod refusal {
     pub const DATA_COPIED: &str = "Retire replication of this app's data first";
     pub const DATA_OPEN: &str = "A folder of this app's data is open";
     pub const DATA_LEFT: &str = "The app data could not be deleted completely";
+    pub const KEPT_GONE: &str = "The kept data is not there any more";
+    pub const KEPT_USED: &str = "Something else uses the kept data";
+    /// Before the names.
+    pub const KEPT_FOLDERS: &str = "None of this app's folders is in the kept data: ";
+    /// Before the size.
+    pub const KEPT_LARGER: &str = "The kept data needs a higher limit: ";
     pub const NEW_APP: &str =
         "Use a new installation for another pool, LAN address or lower trust tier";
     pub const BUSY: &str = "Another app change is in progress";
@@ -69,6 +75,8 @@ fn reason(text: &str) -> Option<Value> {
         (refusal::DATA_CHILDREN, "data-children"),
         (refusal::DATA_USED, "data-used"),
         (refusal::DATA_HELD, "data-held"),
+        (refusal::KEPT_FOLDERS, "kept-folders"),
+        (refusal::KEPT_LARGER, "kept-larger"),
     ] {
         if let Some(names) = text.strip_prefix(words) {
             return Some(json!({"code":code,"detail":names}));
@@ -133,6 +141,8 @@ fn reason(text: &str) -> Option<Value> {
         refusal::DATA_COPIED => "data-copied",
         refusal::DATA_OPEN => "data-open",
         refusal::DATA_LEFT => "data-left",
+        refusal::KEPT_GONE => "kept-gone",
+        refusal::KEPT_USED => "kept-used",
         refusal::POOL_UNKNOWN
         | refusal::POOL_NOT_MOUNTED
         | refusal::POOL_WRONG

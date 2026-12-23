@@ -7,6 +7,7 @@ use enzimos_server_protocol::PoolKind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -116,7 +117,10 @@ pub(super) fn resolve(id: &str, stack: &Stack) -> Result<(Storage, Vec<File>)> {
 pub(super) fn storage_id(plan: &Plan) -> Result<String> {
     identity(&plan.stack.pool, &plan.storage)
 }
-fn identity(name: &str, data: &Storage) -> Result<String> {
+pub(super) fn pool_id(name: &str) -> Result<String> {
+    pool(&StateFiles::system(), name).map(|(_, uuid)| uuid)
+}
+pub(super) fn identity(name: &str, data: &Storage) -> Result<String> {
     let root = &data.root;
     match pool(&StateFiles::system(), name)?.0 {
         PoolKind::Zfs => command("zfs", &["get", "-Hp", "-o", "value", "guid", &data.dataset]),
@@ -262,12 +266,32 @@ pub(super) fn prepare_folders(
             if m.kind == Kind::Data {
                 let folder = crate::safe_fs::ensure_dirs(&root, Path::new(&m.source), 0o700)
                     .map_err(|_| "Cannot create app folder")?;
+                // What a privileged service left can belong to anybody.
+                let sure = plan.kept.is_empty();
+                own_contents(&folder, uid, s.privileged, sure)?;
                 crate::safe_fs::own(&folder, uid, uid, 0o700)
                     .map_err(|_| "Cannot set app ownership")?;
             }
         }
     }
     Ok(())
+}
+
+/// Gives everything in a folder to the service that takes it over. With
+/// `sure`, the folder's own owner tells that this was done. The folder
+/// itself changes last, so a second try finishes an interrupted one. A
+/// privileged service can do this itself and may keep files of several users.
+fn own_contents(folder: &OwnedFd, uid: u32, privileged: bool, sure: bool) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    let owner = nix::sys::stat::fstat(folder)
+        .map_err(|_| "Folder unavailable")?
+        .st_uid;
+    if privileged || sure && owner == uid {
+        return Ok(());
+    }
+    let path = format!("/proc/{}/fd/{}/.", std::process::id(), folder.as_raw_fd());
+    let user = format!("{uid}:{uid}");
+    command("chown", &["-R", "-P", "-h", "--", &user, &path]).map(drop)
 }
 
 // Remember the identity before applying limits so a failed quota operation
@@ -354,16 +378,13 @@ pub(super) fn snapshot_name() -> Result<String> {
         .map(|id| format!("custom-{id}"))
         .map_err(|_| "Snapshot ID unavailable".into())
 }
-pub(super) fn snapshot(plan: &Plan, name: &str) -> Result<()> {
-    match pool(&StateFiles::system(), &plan.stack.pool)?.0 {
+pub(super) fn snapshot(home: &str, data: &Storage, name: &str) -> Result<()> {
+    match pool(&StateFiles::system(), home)?.0 {
         PoolKind::Zfs => {
-            command(
-                "zfs",
-                &["snapshot", &format!("{}@{name}", plan.storage.dataset)],
-            )?;
+            command("zfs", &["snapshot", &format!("{}@{name}", data.dataset)])?;
         }
         PoolKind::Btrfs => {
-            let dest = format!("{POOL_ROOT}/{}/.snapshots", plan.stack.pool);
+            let dest = format!("{POOL_ROOT}/{home}/.snapshots");
             std::fs::create_dir_all(&dest).map_err(|_| "Cannot create snapshot folder")?;
             boundary::directory(Path::new(&dest)).map_err(|e| e.1)?;
             command(
@@ -372,7 +393,7 @@ pub(super) fn snapshot(plan: &Plan, name: &str) -> Result<()> {
                     "subvolume",
                     "snapshot",
                     "-r",
-                    &plan.storage.root,
+                    &data.root,
                     &format!("{dest}/{name}"),
                 ],
             )?;
@@ -394,7 +415,9 @@ pub(super) fn allocate(db: &State, id: &str, stack: &Stack) -> Result<BTreeMap<S
         } else if let Some(old) = db
             .apps
             .get(id)
-            .and_then(|r| r.plan.users.get(key))
+            .map(|r| &r.plan.users)
+            .or_else(|| db.kept.get(id).map(|k| &k.users))
+            .and_then(|users| users.get(key))
             .filter(|u| **u != 0)
         {
             *old
@@ -442,6 +465,31 @@ pub(super) fn share_access(plan: &Plan, key: &str, provision: bool) -> Result<()
         }
     }
     Ok(())
+}
+
+/// The bytes the data takes with its snapshots, and without them.
+pub(super) fn size(home: &str, data: &Storage) -> Result<(u64, u64)> {
+    let rows = match pool(&StateFiles::system(), home)?.0 {
+        PoolKind::Zfs => command(
+            "zfs",
+            &["list", "-Hp", "-o", "used,referenced", &data.dataset],
+        )?,
+        _ => {
+            let sub = command("btrfs", &["inspect-internal", "rootid", &data.root])?;
+            let rows = command("btrfs", &["qgroup", "show", "--raw", "-r", &data.root])?;
+            let all = rows
+                .lines()
+                .find_map(|l| l.trim().strip_prefix(&format!("0/{sub} ")))
+                .and_then(|row| row.split_whitespace().next())
+                .ok_or("Data size unavailable")?;
+            format!("{all} {all}")
+        }
+    };
+    let mut fields = rows.split_whitespace().map(str::parse::<u64>);
+    match (fields.next(), fields.next()) {
+        (Some(Ok(used)), Some(Ok(data))) => Ok((used, data)),
+        _ => Err("Data size unavailable".into()),
+    }
 }
 
 /// What is needed to find an app's data again and to delete it.
@@ -782,6 +830,7 @@ mod tests {
                 parent: None,
                 secret_versions: BTreeMap::new(),
                 confirmed_reuse: confirmed,
+                kept: String::new(),
             }
         };
 

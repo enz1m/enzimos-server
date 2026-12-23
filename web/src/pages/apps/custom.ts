@@ -1,14 +1,17 @@
 import { api } from "../../lib/api/client";
 import { customReasonText, type CustomReason } from "../../lib/errors";
+import { bytes } from "../../lib/format";
 import { t } from "../../lib/i18n";
 import { readOnlySystem, type Stack } from "./import";
 
 export type Image = { registry: string; repository: string; reference: string; config: string; manifest: string; index: string; entrypoint: string[]; command: string[]; health: boolean };
-export type Plan = { id: string; stack: Stack; images: Record<string, Image>; users: Record<string, number>; full: boolean; secret_versions: Record<string, Record<string, string>>; confirmed_reuse?: string[] };
+export type Plan = { id: string; stack: Stack; images: Record<string, Image>; users: Record<string, number>; full: boolean; secret_versions: Record<string, Record<string, string>>; confirmed_reuse?: string[]; kept?: string };
 export type AppState = { code: string; service?: string; exit?: number | null; detail?: string; reason?: CustomReason };
 export type CustomApp = { id: string; revision: string; plan: Plan; desired: boolean; previousDefinition: boolean; state: AppState; snapshot?: string; log?: string | null };
 export type Review = { ticket: string; revision: string; plan: Plan; previous?: Plan };
-export type Inventory = { apps: CustomApp[]; pools: string[]; shares: string[]; enabled: boolean };
+export type Inventory = { apps: CustomApp[]; pools: string[]; shares: string[]; enabled: boolean; kept?: number };
+/** Data that stayed when its app was removed. Without a name and date when the server has no note of the removal. */
+export type Kept = { id: string; name: string; removed: number | null; changed: number | null; pool: string; bytes: number; dataGib: number; folders: { name: string; target: string | null }[] };
 
 /** Adding an app, giving one a new definition, or reviewing a saved one. */
 export type Task =
@@ -17,6 +20,14 @@ export type Task =
   | { kind: "review"; app: CustomApp; prior?: boolean; writable?: string[] };
 
 export const send = <T,>(action: string, body = {}) => api.automation<T>({ action: "custom-" + action, ...body });
+
+export const keptName = (kept: Kept) => kept.name || t("custom-kept-unknown");
+export const keptDetails = (kept: Kept) =>
+  [
+    kept.removed && t("custom-kept-removed", { date: new Date(kept.removed * 1000).toLocaleDateString(undefined, { dateStyle: "medium" }) }),
+    !kept.removed && kept.changed && t("custom-kept-changed", { date: new Date(kept.changed * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) }),
+    kept.bytes && bytes(kept.bytes),
+  ].filter(Boolean).join(" · ");
 
 export function stateTone({ code }: AppState): "success" | "accent" | "neutral" | "error" {
   if (code === "running") return "success";

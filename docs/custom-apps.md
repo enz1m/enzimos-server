@@ -74,5 +74,4 @@ own backup policies. External host writes, Docker state, secrets and app
 grants are outside that snapshot. Neither system rollback nor settings
 export backs up the app dataset. Maintain an independent backup and test
 recovery before using a new image. Removal keeps app data unless you
-separately request deletion for a standard app. Snapshots can prevent ZFS
-dataset deletion. Inspect full-access data locally before removing it.
+separately request deletion. Snapshots can prevent ZFS dataset deletion.

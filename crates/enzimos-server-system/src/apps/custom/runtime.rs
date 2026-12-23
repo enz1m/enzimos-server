@@ -179,11 +179,6 @@ pub(super) fn stop(r: &Record) -> Result<()> {
 }
 /// Refuses to delete the data of an app while something else depends on it.
 pub(super) fn check_delete(r: &Record, db: &State) -> Result<()> {
-    if r.plan.stack.full() {
-        return Err(
-            "Retain full-access data and remove it locally after checking its contents".into(),
-        );
-    }
     let held = storage::Held::of(r);
     if r.storage_id.is_empty() || storage::gone(&held)? {
         return Ok(());

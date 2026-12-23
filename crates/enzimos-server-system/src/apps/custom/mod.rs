@@ -1,5 +1,6 @@
 //! Separate from catalogue operations. Review tickets and root challenges
 //! live only in this process. Only installed revisions survive a restart.
+mod kept;
 mod lan;
 mod registry;
 mod runtime;
@@ -24,6 +25,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Instant;
 
 type Result<T> = std::result::Result<T, String>;
+type Work = MutexGuard<'static, ()>;
 type Secrets = BTreeMap<String, BTreeMap<String, String>>;
 static REVIEW: LazyLock<Mutex<BTreeMap<String, Review>>> = LazyLock::new(Default::default);
 static WORK: Mutex<()> = Mutex::new(());
@@ -59,6 +61,10 @@ struct Plan {
     secret_versions: Secrets,
     #[serde(default)]
     confirmed_reuse: std::collections::BTreeSet<String>,
+    /// The identity of the kept data this app starts with. Left out when
+    /// empty: the digest of a plan is the app's revision.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    kept: String,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Retained {
@@ -98,6 +104,9 @@ struct State {
     // Never reassign an identity that may still own files or ACL entries.
     #[serde(default)]
     high_uid: u32,
+    /// The data of removed apps, by the app's id.
+    #[serde(default)]
+    kept: BTreeMap<String, kept::Kept>,
 }
 impl State {
     fn read() -> Result<Self> {
@@ -144,6 +153,12 @@ struct Request {
     confirm_reuse: std::collections::BTreeSet<String>,
     #[serde(default)]
     read_only_system: BTreeMap<String, bool>,
+    /// The id of kept data to start a new app with.
+    #[serde(default)]
+    kept: String,
+    /// The date the kept data to delete was shown with.
+    #[serde(default)]
+    removed: Option<i64>,
 }
 
 fn visible(p: &Plan) -> Value {
@@ -237,11 +252,18 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
     if stack.full() && !lock()?.state.enabled() {
         return Err(refusal::ACCESS_OFF.into());
     }
-    let id = old.map(|r| r.plan.id.clone()).unwrap_or_default();
-    let id = if id.is_empty() {
-        format!("c{}", &nonce()?[..20])
+    if old.is_some() && !req.kept.is_empty() {
+        return Err(refusal::NEW_APP.into());
+    }
+    let id = match old {
+        Some(r) => r.plan.id.clone(),
+        None if !req.kept.is_empty() => req.kept.clone(),
+        None => format!("c{}", &nonce()?[..20]),
+    };
+    let kept = if req.kept.is_empty() {
+        String::new()
     } else {
-        id
+        kept::offer(&db, &id, &stack)?.storage_id
     };
     check_ports(&id, &stack, &db)?;
     let (storage, _) = storage::resolve(&id, &stack)?;
@@ -251,7 +273,7 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
     let reuses = storage::retained_reuses(Path::new(&storage.root), &stack, &old_mounts)?;
     let unconfirmed = reuses
         .iter()
-        .filter(|f| !req.confirm_reuse.contains(*f))
+        .filter(|f| kept.is_empty() && !req.confirm_reuse.contains(*f))
         .cloned()
         .collect::<Vec<_>>();
     if !unconfirmed.is_empty() {
@@ -326,6 +348,7 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
         parent,
         secret_versions,
         confirmed_reuse: reuses,
+        kept,
     };
     let ticket = nonce()?;
     let result = json!({"ticket":ticket,"revision":digest(&plan),"plan":visible(&plan),"previous":old.map(|r|visible(&r.plan))});
@@ -366,7 +389,7 @@ fn validate(p: &Plan, db: &State) -> Result<Vec<std::fs::File>> {
 }
 
 /// The supervisor holds the lock while it watches a service start.
-fn change_guard() -> Result<MutexGuard<'static, ()>> {
+fn change_guard() -> Result<Work> {
     for _ in 0..40 {
         if let Ok(guard) = WORK.try_lock() {
             return Ok(guard);
@@ -411,6 +434,15 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
         return Err(format!("{}{}", storage::RETAINED, missing_reuse.join(", ")));
     }
     let _pins = validate(plan, &db)?;
+    let kept = if plan.kept.is_empty() {
+        None
+    } else {
+        let kept = kept::offer(&db, &plan.id, &plan.stack)?;
+        if kept.storage_id != plan.kept {
+            return Err(refusal::KEPT_GONE.into());
+        }
+        Some(kept)
+    };
     let mut guard = lock()?;
     if plan.stack.full()
         && let Some(challenge) = crate::automation::approve_app(
@@ -447,10 +479,17 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
         runtime::stop(&db.apps[&id])?;
     }
     let old = db.apps.get(&id);
-    let storage_id = old.map(|r| r.storage_id.clone()).unwrap_or_default();
+    let mut storage_id = old.map(|r| r.storage_id.clone()).unwrap_or_default();
+    let mut snapshots = old.map(|r| r.snapshots.clone()).unwrap_or_default();
     if let (Some(old), Some(name)) = (old, &snapshot) {
         storage::verify(&old.plan, &old.storage_id)?;
-        storage::snapshot(&old.plan, name)?;
+        storage::snapshot(&old.plan.stack.pool, &old.plan.storage, name)?;
+    }
+    if let Some(kept) = kept {
+        let (kept, name) = kept::snapshot(&id, kept)?;
+        snapshot = Some(name);
+        storage_id = kept.storage_id;
+        snapshots = kept.snapshots;
     }
     let prior_mounts = old
         .map(|r| storage::owned_data_mounts(&r.plan.stack))
@@ -476,7 +515,7 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
         containers: BTreeMap::new(),
         in_flight: None,
         snapshot,
-        snapshots: old.map(|r| r.snapshots.clone()).unwrap_or_default(),
+        snapshots,
         attempts: 0,
         last_logs: None,
     };
@@ -495,6 +534,7 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
                 .max()
                 .unwrap_or_default(),
         );
+        db.kept.remove(&id);
         db.apps.insert(id.clone(), record);
         db.save(&g)?;
     }
@@ -524,11 +564,19 @@ fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
                 json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"state":state,"desired":r.desired,"snapshot":r.snapshot,"previousDefinition":r.prior.is_some(),"log":r.last_logs.as_deref().map(runtime::last_lines)})
             }).collect();
             Ok(
-                json!({"apps":apps,"enabled":lock()?.state.enabled(),"pools":storage.pools.iter().filter(|p|p.kind!=enzimos_server_protocol::PoolKind::Array).map(|p|&p.name).collect::<Vec<_>>(),"shares":storage.shares.iter().map(|s|&s.name).collect::<Vec<_>>() }),
+                json!({"apps":apps,"kept":kept::count(&db),"enabled":lock()?.state.enabled(),"pools":storage.pools.iter().filter(|p|p.kind!=enzimos_server_protocol::PoolKind::Array).map(|p|&p.name).collect::<Vec<_>>(),"shares":storage.shares.iter().map(|s|&s.name).collect::<Vec<_>>() }),
             )
         }
         "custom-review" => review(req, actor, session),
         "custom-apply" => apply(req, actor, session),
+        "custom-kept" => kept::list(),
+        "custom-kept-delete" => {
+            kept::delete(&change_guard()?, &req.id, req.removed)?;
+            lock()?
+                .audit(actor, &req.action, &req.id, "complete")
+                .map_err(|_| "Audit unavailable")?;
+            Ok(json!({}))
+        }
         "custom-stop" | "custom-remove" => {
             let id = &req.id;
             let delete = req.action == "custom-remove" && req.delete_data;
@@ -556,7 +604,12 @@ fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
             let mut db = State::read()?;
             checked_record(&db, &req)?;
             if req.action == "custom-remove" {
-                db.apps.remove(id);
+                if let Some(removed) = db.apps.remove(id)
+                    && !delete
+                    && !removed.storage_id.is_empty()
+                {
+                    db.kept.insert(id.clone(), kept::Kept::of(&removed));
+                }
             } else {
                 let stopped = db.apps.get_mut(id).unwrap();
                 stopped.status = "stopped".into();
