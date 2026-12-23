@@ -627,6 +627,41 @@ async fn report_trimmed_snapshots(state: &AppState, folder: &serde_json::Value) 
     Ok(())
 }
 
+/// Files somebody saved while the pool's storage was closed. Only memory holds
+/// them, so they are gone after the next restart.
+async fn report_stray_files(state: &AppState, pool: &str, paths: &serde_json::Value) -> Result<()> {
+    for path in paths.as_array().into_iter().flatten() {
+        let Some(path) = path.as_str() else {
+            continue;
+        };
+        let key = format!("stray_files:{path}");
+        let lookup = key.clone();
+        if state
+            .store
+            .run(move |conn| store::setting(conn, &lookup))
+            .await?
+            .is_some()
+        {
+            continue;
+        }
+        notify_about(
+            state,
+            "pools",
+            NotificationLevel::Warning,
+            format!("Files for {pool} were saved outside the pool"),
+            format!(
+                "They were written while its storage was closed and are now in {path} on the server. Copy what you need from there before you restart the server: a restart deletes them."
+            ),
+        )
+        .await?;
+        state
+            .store
+            .run(move |conn| store::set_setting(conn, &key, Some("1")))
+            .await?;
+    }
+    Ok(())
+}
+
 /// Since when a pool's snapshots wait for something only a person can solve,
 /// and when they last did.
 #[derive(Clone, Copy)]
@@ -1805,6 +1840,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
                 report_trimmed_snapshots(state, folder).await?;
             }
             report_stuck_snapshots(state, pool).await?;
+            report_stray_files(state, name, &pool["strayFiles"]).await?;
         }
     }
     let (pool_member_ids, pools_known) = pool_disks(inventory.as_ref(), storage_overview.as_ref());

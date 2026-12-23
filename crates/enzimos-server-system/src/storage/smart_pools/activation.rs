@@ -54,14 +54,90 @@ pub(super) fn area_at(path: &str) -> Option<&str> {
     path.rsplit('/').next()?.strip_prefix('a')
 }
 pub(super) fn private_dir(name: &str) -> Result<()> {
+    open_private(name).map(drop)
+}
+
+fn open_private(name: &str) -> Result<std::fs::File> {
     let root = crate::safe_fs::open_dir(Path::new("/run")).map_err(unavailable)?;
     let relative = Path::new(name).strip_prefix("/run").map_err(invalid)?;
-    let fd = crate::safe_fs::ensure_dirs(&root, relative, 0o700).map_err(unavailable)?;
-    let meta = std::fs::File::from(fd).metadata().map_err(unavailable)?;
+    let dir = crate::safe_fs::ensure_dirs(&root, relative, 0o700).map_err(unavailable)?;
+    let dir = std::fs::File::from(dir);
+    let meta = dir.metadata().map_err(unavailable)?;
     require(
         meta.uid() == 0 && meta.mode() & 0o077 == 0,
         "pool mountpoint is not private",
-    )
+    )?;
+    Ok(dir)
+}
+
+fn device(path: &Path) -> std::io::Result<u64> {
+    Ok(std::fs::metadata(path)?.dev())
+}
+
+/// Whether the open folder `dir` takes files. Never touches the root of
+/// something mounted at `path`.
+fn accept_files(dir: &std::fs::File, path: &Path, accept: bool) -> std::io::Result<()> {
+    use rustix::fs::{IFlags, ioctl_getflags, ioctl_setflags};
+    if Some(dir.metadata()?.dev()) != path.parent().and_then(|p| device(p).ok()) {
+        return Ok(());
+    }
+    let mut flags = ioctl_getflags(dir)?;
+    flags.set(IFlags::IMMUTABLE, !accept);
+    Ok(ioctl_setflags(dir, flags)?)
+}
+
+/// The folder a home is mounted on. Without the home it takes no files, because
+/// they would only be kept in memory.
+pub(super) fn mount_point(name: &str) -> Result<()> {
+    static REFUSED: std::sync::Once = std::sync::Once::new();
+    let path = Path::new(name);
+    let parent = path.parent().ok_or_else(|| invalid("bad mount point"))?;
+    if device(path).ok() == device(parent).ok()
+        && let Err(e) = std::fs::remove_dir(path)
+        && e.kind() == std::io::ErrorKind::DirectoryNotEmpty
+    {
+        keep_stray(path)?;
+    }
+    if let Err(e) = accept_files(&open_private(name)?, path, false) {
+        REFUSED.call_once(|| tracing::warn!(name, %e, "closed folders can't be made read-only"));
+    }
+    Ok(())
+}
+
+/// Removes the empty folder of a home that is gone.
+pub(super) fn remove_mount_point(path: &Path) {
+    let Ok(dir) = std::fs::File::open(path) else {
+        return;
+    };
+    let _ = accept_files(&dir, path, true);
+    if std::fs::remove_dir(path).is_err() {
+        let _ = accept_files(&dir, path, false);
+    }
+}
+
+const STRAY: &str = "/run/enzimos-server/stray";
+
+/// Files written while the home was closed may be the only copy.
+fn keep_stray(from: &Path) -> Result<()> {
+    let base = from
+        .strip_prefix("/run/enzimos-server/pools")
+        .map_err(invalid)?;
+    let into = Path::new(STRAY).join(base);
+    let into = format!("{}-{}", into.display(), super::nonce()?);
+    let kept = Path::new(&into).parent().unwrap_or(Path::new(STRAY));
+    private_dir(&kept.to_string_lossy())?;
+    std::fs::rename(from, &into).map_err(unavailable)?;
+    tracing::warn!(from = %from.display(), into, "kept files that were saved while the storage was closed");
+    Ok(())
+}
+
+/// Where such files of this pool are now.
+pub(super) fn stray(pool: &str) -> Vec<String> {
+    std::fs::read_dir(format!("{STRAY}/{pool}"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path().to_string_lossy().into_owned()))
+        .collect()
 }
 
 pub(super) fn lv_path(pool: &str, m: &Member, area: &str) -> String {
@@ -837,7 +913,7 @@ impl Store {
                             if super::linux::mounted(&dir, &ps.fs_uuid, 5)? {
                                 let _ = super::linux::command("mount", &["-o", "remount,rw", &dir]);
                             } else {
-                                std::fs::create_dir_all(&dir).map_err(unavailable)?;
+                                mount_point(&dir)?;
                                 let md0 = super::parity::md_device_path(pool, &ps.home_id);
                                 let _ = super::linux::command("btrfs", &["device", "scan", &md0]);
                                 super::linux::command(
@@ -1242,7 +1318,7 @@ impl Store {
             }
             verified.require_complete(a)?;
             if !mounted(&dir, &a.fs_uuid, 5)? {
-                private_dir(&dir)?;
+                mount_point(&dir)?;
                 require(
                     std::fs::read_dir(&dir)
                         .map_err(unavailable)?

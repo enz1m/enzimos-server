@@ -767,7 +767,7 @@ pub(super) fn create_parity_set_on_linux(
     let generation = session::begin(journal, pool, &set)?;
     healthy(pool, &set, true, false)?;
     let dir = mount_path(pool, home_id);
-    super::activation::private_dir(&dir)?;
+    super::activation::mount_point(&dir)?;
     command(
         "mount",
         &[
@@ -1984,7 +1984,7 @@ fn mount_unreplayed(dev: &str, dir: &str) -> Result<()> {
 
 // A read-only recovery mount permits Btrfs tree-log replay. It grants no SMB access.
 fn mount_root(dev: &str, dir: &str, mode: &str) -> Result<()> {
-    super::activation::private_dir(dir)?;
+    super::activation::mount_point(dir)?;
     command(
         "mount",
         &[
@@ -2656,7 +2656,7 @@ pub(super) fn rescue_parity_set(
     let h8 = &set.home_id[..set.home_id.len().min(8)];
     let dir = mount_path(pool, &set.home_id);
     let scratch_dir = format!("/run/enzimos-server/rescue/{pool}/{}/{sess}", set.home_id);
-    super::activation::private_dir(&dir)?;
+    super::activation::mount_point(&dir)?;
     super::activation::private_dir(&scratch_dir)?;
 
     let md_dev = format!("/dev/md/ezr-{p8}-{h8}-{sess}");

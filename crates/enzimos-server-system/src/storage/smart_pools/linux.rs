@@ -589,7 +589,7 @@ impl Provider for Linux {
         // Where its storage areas were mounted. Anything in use stays.
         let dir = format!("/run/enzimos-server/pools/{}", job.pool);
         for area in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let _ = std::fs::remove_dir(area.path());
+            super::activation::remove_mount_point(&area.path());
         }
         let _ = std::fs::remove_dir(dir);
     }

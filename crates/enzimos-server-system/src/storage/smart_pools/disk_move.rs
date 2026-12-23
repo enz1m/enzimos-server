@@ -787,7 +787,7 @@ pub(super) fn stage(pool: &str, layout: &Layout, job: &DeviceChangeJob) -> Resul
 }
 
 fn prepare(dir: &str) -> Result<()> {
-    activation::private_dir(dir)?;
+    activation::mount_point(dir)?;
     require(
         std::fs::read_dir(dir)
             .map_err(unavailable)?

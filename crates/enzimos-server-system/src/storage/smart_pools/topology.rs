@@ -1140,7 +1140,7 @@ fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bo
         }
         return Ok(());
     }
-    activation::private_dir(&root)?;
+    activation::mount_point(&root)?;
     if copying && let Some(t) = target {
         let lv = activation::lv_path(&j.pool, member(j, t)?, id);
         if readonly {
@@ -1305,7 +1305,7 @@ fn mount_unmoved(pool: &str, layout: &Layout, a: &Area) -> Result<SmartArea> {
             activation::protect(&dir, &a.fs_uuid)?;
         }
     } else {
-        activation::private_dir(&dir)?;
+        activation::mount_point(&dir)?;
         v.mount(
             if missing {
                 "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"

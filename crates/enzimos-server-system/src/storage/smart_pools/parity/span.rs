@@ -521,11 +521,11 @@ pub fn assemble_extra_tier(
 /// Because metadata/system are `RAID1` across tiers, surviving tiers mount `ro,degraded,rescue=nologreplay`.
 pub fn mount_spanned_salvage(pool: &str, set: &ParitySet, online_dev: &str) -> Result<()> {
     let dir = mount_path(pool, &set.home_id);
-    std::fs::create_dir_all(&dir).map_err(unavailable)?;
     if mounted(&dir, &set.fs_uuid, 5)? {
         let _ = command("mount", &["-o", "remount,ro", &dir]);
         return Ok(());
     }
+    super::super::activation::mount_point(&dir)?;
     command(
         "mount",
         &[

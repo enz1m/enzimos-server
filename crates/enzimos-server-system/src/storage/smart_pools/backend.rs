@@ -3274,7 +3274,7 @@ impl Operation {
                         "new Unsafe filesystem failed profile verification",
                     )?;
                     area.devices = verified.bindings.clone();
-                    super::activation::private_dir(&dir)?;
+                    super::activation::mount_point(&dir)?;
                     verified.mount("subvolid=5", &dir)?;
                     let subvol_path = format!("{dir}/f{folder_id}");
                     super::linux::command("btrfs", &["subvolume", "create", &subvol_path])?;
@@ -7797,6 +7797,7 @@ impl Query for Status {
             });
             item["recovery"] = guidance(&item);
             item["space"] = pool_space(&item);
+            item["strayFiles"] = json!(super::activation::stray(&id));
             if item["recordState"] == "enrolled" {
                 ANSWERS
                     .lock()

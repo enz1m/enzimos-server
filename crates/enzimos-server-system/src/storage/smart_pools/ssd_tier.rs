@@ -1446,8 +1446,8 @@ pub fn provision_fast_mirror_home(
         uuid
     };
     let mount_dir = fast_mirror_mount_path(pool, &job.home_id);
-    std::fs::create_dir_all(&mount_dir).map_err(unavailable)?;
     if !super::linux::mounted(&mount_dir, &fs_uuid, 5)? {
+        super::activation::mount_point(&mount_dir)?;
         super::linux::command(
             "mount",
             &[
@@ -3394,7 +3394,7 @@ pub(super) fn hold_fast_mirror(
         ],
     )
     .and_then(|_| {
-        super::activation::private_dir(&dir)?;
+        super::activation::mount_point(&dir)?;
         super::linux::command(
             "mount",
             &[
@@ -3681,7 +3681,7 @@ fn assemble_sides(
             wb.trim()
         ),
     )?;
-    std::fs::create_dir_all(&mount_dir).map_err(unavailable)?;
+    super::activation::mount_point(&mount_dir)?;
     super::linux::command(
         "mount",
         &[
@@ -4008,7 +4008,9 @@ pub(super) fn resume_fast_mirror_replace_job(
     if !super::linux::mounted_rw_timeout(&mount_dir, &fm.fs_uuid, std::time::Duration::from_secs(2))
         .unwrap_or(false)
     {
-        std::fs::create_dir_all(&mount_dir).map_err(unavailable)?;
+        if !super::linux::mounted(&mount_dir, &fm.fs_uuid, 5)? {
+            super::activation::mount_point(&mount_dir)?;
+        }
         super::linux::command(
             "mount",
             &[
@@ -4881,7 +4883,7 @@ pub fn mount_cache_home(
     let status_out = super::linux::command("dmsetup", &["status", &dm_name])?;
     let parsed = parse_dm_cache_status(&status_out)?;
     parsed.verify_active_mode(ca.mode)?;
-    private_mountpoint(mount_dir)?;
+    super::activation::mount_point(mount_dir)?;
     let opts = if read_only {
         "ro,nodev,nosuid,noexec"
     } else {
@@ -4972,7 +4974,7 @@ pub fn teardown_aborted_cache_attach(
     if Path::new(origin_dev).try_exists().unwrap_or(false)
         && !verify_mount_source(mount_dir, origin_dev).unwrap_or(false)
     {
-        private_mountpoint(mount_dir)?;
+        super::activation::mount_point(mount_dir)?;
         super::linux::command(
             "mount",
             &[
@@ -5554,13 +5556,6 @@ fn enforce_mount_readonly_or_withdraw(pool: &str, mount_dir: &str) -> Result<()>
     }
 }
 
-/// The parity storage mounts here too and only accepts a private folder.
-fn private_mountpoint(dir: &str) -> Result<()> {
-    // Removes only an unused empty folder.
-    let _ = std::fs::remove_dir(dir);
-    super::activation::private_dir(dir)
-}
-
 /// Mount bare origin after durable CleanHandoff or Bypassed commit, enforcing `read_only`
 /// even when the bare origin is already mounted, and verifying actual source + mount mode!
 pub fn mount_bare_origin(
@@ -5577,7 +5572,7 @@ pub fn mount_bare_origin(
         }
         return Ok(());
     }
-    private_mountpoint(mount_dir)?;
+    super::activation::mount_point(mount_dir)?;
     let opts = if read_only {
         "ro,nodev,nosuid,noexec"
     } else {
