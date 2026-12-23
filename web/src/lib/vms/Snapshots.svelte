@@ -89,6 +89,7 @@
 
 <ChangeDialog
   bind:open={takeOpen}
+  icon="camera"
   title={t("vm-snap-take-title", { name })}
   confirm={t("vm-snap-take")}
   done={t("vm-snap-taken", { name })}
@@ -105,6 +106,7 @@
 
 <ChangeDialog
   bind:open={rollbackOpen}
+  icon="rotate-ccw"
   title={t("vm-snap-rollback-title", { name })}
   confirm={t("vm-snap-rollback")}
   destructive
@@ -133,6 +135,7 @@
 
 <ChangeDialog
   bind:open={cloneOpen}
+  icon="copy"
   title={asTemplate ? t("vm-copies-template-title", { name }) : t("vm-copies-clone-title", { name })}
   confirm={asTemplate ? t("vm-copies-template-button") : t("vm-copies-clone-button")}
   done={t("vm-copies-done", { name: newName })}

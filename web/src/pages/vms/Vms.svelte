@@ -461,6 +461,7 @@
 
 <ChangeDialog
   bind:open={importOpen}
+  icon="download"
   title={t("vms-foreign-import-title", { pool: importPool })}
   confirm={t("vms-foreign-import")}
   done={t("vms-foreign-imported")}

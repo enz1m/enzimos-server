@@ -1,3 +1,4 @@
+import type { VmConfig } from "../api/generated/VmConfig";
 import type { VmState } from "../api/generated/VmState";
 import { binaryBytes } from "../format";
 import { t } from "../i18n";
@@ -17,6 +18,13 @@ export const stateLabel = (state: string) => t(`vm-state-${state}`);
 
 /** `4 CPUs · 8 GiB`. */
 export const sizeLabel = (vcpus: number, memoryBytes: number) => t("vm-size", { cpus: vcpus, memory: binaryBytes(memoryBytes) });
+
+/** What a VM's dialogs are about: its name and what it has now. */
+export const vmFacts = (config: VmConfig) => [
+  { label: t("vm-plan-vm"), value: config.name },
+  { label: t("stat-cpu"), value: t("vm-hw-cpu-value", { count: config.cpu.sockets * config.cpu.cores * config.cpu.threads }) },
+  { label: t("stat-memory"), value: binaryBytes(config.memory.maxBytes) },
+];
 
 export const GIB = 1024 * 1024 * 1024;
 export const MIB = 1024 * 1024;

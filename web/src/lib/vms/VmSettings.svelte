@@ -57,7 +57,7 @@
   </Row>
 </Section>
 
-<ChangeDialog bind:open={startOpen} title={t("vm-settings-start-title", { name: config.name })} confirm={t("vm-save")} done={t("vm-saved")} request={startRequest} ondone={onchanged}>
+<ChangeDialog icon="power" bind:open={startOpen} title={t("vm-settings-start-title", { name: config.name })} confirm={t("vm-save")} done={t("vm-saved")} request={startRequest} ondone={onchanged}>
   {#snippet form()}
     <div class="vm-form">
       <div class="vm-line"><span>{t("vm-settings-autostart")}<span class="vm-hint">{t("vm-settings-autostart-hint")}</span></span><Switch label={t("vm-settings-autostart")} bind:checked={start.enabled} /></div>
@@ -71,7 +71,7 @@
   {/snippet}
 </ChangeDialog>
 
-<ChangeDialog bind:open={describeOpen} title={t("vm-settings-description-title")} confirm={t("vm-save")} done={t("vm-saved")} request={() => (description.length <= 500 ? update((c) => (c.description = description.trim())) : null)} ondone={onchanged}>
+<ChangeDialog icon="pencil" bind:open={describeOpen} title={t("vm-settings-description-title")} confirm={t("vm-save")} done={t("vm-saved")} request={() => (description.length <= 500 ? update((c) => (c.description = description.trim())) : null)} ondone={onchanged}>
   {#snippet form()}
     <div class="vm-form"><TextField label={t("vm-settings-description")} bind:value={description} /></div>
   {/snippet}
@@ -79,7 +79,7 @@
 
 <ChangeDialog icon="monitor" bind:open={templateOpen} title={config.template ? t("vm-settings-template-undo-title", { name: config.name }) : t("vm-settings-template-do-title", { name: config.name })} confirm={config.template ? t("vm-settings-template-undo") : t("vm-settings-template-do")} done={t("vm-saved")} request={() => update((c) => { c.template = !c.template; c.autostart.enabled = false; })} ondone={onchanged} />
 
-<ChangeDialog bind:open={deleteOpen} title={t("vm-settings-delete-title", { name: config.name })} confirm={t("vm-settings-delete-button")} destructive done={t("vm-deleted", { name: config.name })} request={() => (typed === config.name ? { operation: "vm-delete", params: { name: config.name } } : null)} ondone={ondeleted}>
+<ChangeDialog icon="trash-2" bind:open={deleteOpen} title={t("vm-settings-delete-title", { name: config.name })} confirm={t("vm-settings-delete-button")} destructive done={t("vm-deleted", { name: config.name })} request={() => (typed === config.name ? { operation: "vm-delete", params: { name: config.name } } : null)} ondone={ondeleted}>
   {#snippet form()}
     <div class="vm-form">
       <p class="vm-hint">{t("vm-settings-delete-hint")}</p>

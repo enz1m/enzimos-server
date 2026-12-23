@@ -1,7 +1,7 @@
 <script lang="ts">
   // One privileged change: fill in the form, review the root service's plan,
   // then run exactly that plan and wait for it.
-  import type { Snippet } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import { api, ApiFailure, finished } from "../api/client";
   import type { Operation } from "../api/generated/Operation";
   import { describe, describeOperationError } from "../errors";
@@ -19,6 +19,8 @@
     destructive = false,
     size,
     icon,
+    facts = [],
+    prepare,
     confirmFor,
     done,
     form,
@@ -38,8 +40,10 @@
     confirm: string;
     destructive?: boolean;
     size?: "sm" | "md" | "lg";
-    /** Shows a short question as one, see Dialog. For a plan with few details. */
+    /** Picks the layout together with `facts`, see Dialog. */
     icon?: string;
+    /** What the change is about, for a change with many details. A form then shows its steps too. */
+    facts?: { label: string; value: string }[];
     /** The confirm label for a particular plan, such as "Allow and update". */
     confirmFor?: (op: Operation) => string | undefined;
     /** The toast shown when it worked. */
@@ -48,6 +52,8 @@
     form?: Snippet;
     /** The change to plan, or null while the form is incomplete. */
     request: () => Request | null;
+    /** Finishes the change when that needs the server; `request` then only says that the form is complete. */
+    prepare?: () => Promise<Request>;
     ondone?: (op: Operation) => void;
     /** How to name a dataset whose pool has only an internal name. */
     datasetName?: (dataset: string) => string;
@@ -72,6 +78,12 @@
     outcome = UNCHANGED.has(c) ? "unchanged" : PARTIAL.has(c) ? "partial" : "unknown";
   }
   let backButton = $state<HTMLElement>();
+  let content = $state<HTMLElement>();
+  async function backToForm() {
+    stage = { kind: "form" };
+    await tick();
+    (content?.querySelector<HTMLElement>("[data-autofocus]") ?? content?.querySelector<HTMLElement>("input, select, textarea, button"))?.focus();
+  }
   const busy = $derived(stage.kind === "planning" || stage.kind === "running");
   // A destructive confirmation starts on the safe button.
   $effect(() => {
@@ -95,13 +107,14 @@
   async function plan() {
     recorded=guard;
     invalidated=false;
-    const req = request();
+    let req = request();
     if (!req) return;
     error = "";
     nothing = false;
     outcome = "";
     stage = { kind: "planning" };
     try {
+      if (prepare) req = await prepare();
       stage = { kind: "review", op: await api.plan(req.operation, req.params) };
     } catch (e) {
       nothing = e instanceof ApiFailure && e.code === "unchanged" && (!!nothingToChange || e.message === "nothing to change");
@@ -185,8 +198,11 @@
   wide={stage.kind !== "form" && !size}
   {size}
   {icon}
+  {facts}
+  steps={form && facts.length ? [t("nav-settings"), t("change-review")] : []}
+  step={stage.kind === "review" || stage.kind === "running" ? 1 : 0}
 >
-  <div class="content">
+  <div class="content" bind:this={content}>
     {#if stage.kind === "review"}
       <svelte:boundary>
         <PlanReview plan={stage.op.plan} {datasetName} />
@@ -210,7 +226,7 @@
     {#if stage.kind === "review"}
       {@const op = stage.op}
       <span class="back" bind:this={backButton}>
-        {#if form}<Button autofocus onclick={() => (stage = { kind: "form" })}>{t("change-back")}</Button>{:else}<Button autofocus onclick={() => (open = false)}>{t("cancel")}</Button>{/if}
+        {#if form}<Button autofocus onclick={backToForm}>{t("change-back")}</Button>{:else}<Button autofocus onclick={() => (open = false)}>{t("cancel")}</Button>{/if}
       </span>
       {#if outcome}
         <Button variant="primary" onclick={plan}>{t("change-review-again")}</Button>

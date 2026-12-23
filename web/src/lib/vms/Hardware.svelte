@@ -19,7 +19,7 @@
   import { formatHostUse, formatIommuProblem } from "./labels";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
   import { Badge, Button, Dialog, Icon, Row, Section, SelectField, Switch, TextField, showToast } from "../ui";
-  import { GIB } from "./labels";
+  import { GIB, vmFacts } from "./labels";
   import PciPicker from "./PciPicker.svelte";
   import { source } from "./source";
   import "./vms.css";
@@ -126,6 +126,11 @@
     }
   }
 
+  const icons: Record<Kind, string> = {
+    cpu: "cpu", memory: "memory-stick", firmware: "shield", graphics: "monitor", mdev: "monitor", pci: "cpu", usb: "usb",
+    "disk-add": "hard-drive", "disk-resize": "hard-drive", "disk-remove": "hard-drive", cdrom: "archive", "cdrom-add": "archive", "cdrom-remove": "archive",
+    nic: "network", "nic-remove": "network", "folder-add": "folder", "folder-remove": "folder",
+  };
   const noForm: Kind[] = ["disk-remove", "cdrom-remove", "nic-remove", "folder-remove", "cdrom-add"];
   const liveKinds: Kind[] = ["cdrom", "memory"];
 
@@ -443,6 +448,8 @@
 
 <ChangeDialog
   bind:open
+  icon={icons[kind]}
+  facts={noForm.includes(kind) ? [] : vmFacts(config)}
   title={t(titles[kind], { name: config.name })}
   confirm={t("vm-hw-apply")}
   destructive={kind === "disk-remove"}

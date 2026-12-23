@@ -256,6 +256,7 @@
 
 <ChangeDialog
   bind:open={saveOpen}
+  icon="cpu"
   title={t("devices-sys-save-title")}
   confirm={t("devices-sys-save")}
   done={t("devices-sys-saved")}

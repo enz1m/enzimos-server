@@ -7,6 +7,7 @@
   import type { VmJobSummary } from "../api/generated/VmJobSummary";
   import { binaryBytes, relativeTime } from "../format";
   import { t } from "../i18n";
+  import { vmFacts } from "./labels";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
   import { Badge, Button, Meter, Row, Section, SelectField, Switch, TextField } from "../ui";
   import "./vms.css";
@@ -102,6 +103,7 @@
 
 <ChangeDialog
   bind:open={nowOpen}
+  icon="archive"
   title={t("vm-backup-now-title", { name })}
   confirm={t("vm-backup-now")}
   done={t("vm-backup-started", { name })}
@@ -116,7 +118,7 @@
   {/snippet}
 </ChangeDialog>
 
-<ChangeDialog bind:open={scheduleOpen} title={t("vm-backup-schedule-title", { name })} confirm={t("vm-save")} done={t("vm-backup-schedule-saved")} request={scheduleRequest} ondone={onchanged}>
+<ChangeDialog bind:open={scheduleOpen} icon="calendar-clock" facts={vmFacts(details.config)} title={t("vm-backup-schedule-title", { name })} confirm={t("vm-save")} done={t("vm-backup-schedule-saved")} request={scheduleRequest} ondone={onchanged}>
   {#snippet form()}
     <div class="vm-form">
       <div class="vm-line"><span>{t("vm-backup-schedule-on")}</span><Switch label={t("vm-backup-schedule-on")} bind:checked={s.on} /></div>
@@ -140,6 +142,8 @@
 
 <ChangeDialog
   bind:open={restoreOpen}
+  icon="history"
+  facts={chosen ? [{ label: t("vm-plan-vm"), value: name }, { label: t("vm-backup-from"), value: when(chosen) }, { label: t("vm-backup-pool"), value: pools.find((p) => p.value === chosen!.pool)?.label ?? chosen.pool }] : []}
   title={t("vm-backup-restore-title")}
   confirm={t("vm-backup-restore")}
   done={t("vm-backup-restore-started", { name: restoreName })}

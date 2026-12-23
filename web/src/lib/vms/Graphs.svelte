@@ -141,6 +141,7 @@
 
 <style>
   .graphs-wrap {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: var(--enz-space-4);
@@ -251,12 +252,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  @media (max-width: 1180px) {
+  @container (max-width: 760px) {
     .graphs {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
-  @media (max-width: 520px) {
+  @container (max-width: 420px) {
     .graphs {
       grid-template-columns: 1fr;
     }
