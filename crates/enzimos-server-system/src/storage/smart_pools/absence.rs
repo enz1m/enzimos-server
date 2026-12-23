@@ -301,6 +301,13 @@ fn release(pool: &str, layout: &Layout, area: &str) -> Result<()> {
     }
     for dev in layout.stale_volumes(pool, area) {
         if let Some(name) = mapping(&dev)? {
+            // Btrfs would go on listing the volume by its number and refuse
+            // the next volume that gets the same one.
+            if layout.areas.iter().any(|a| a.fs_uuid == area)
+                && let Err(e) = command("btrfs", &["device", "scan", "--forget", &dev])
+            {
+                tracing::warn!(pool, area, %e, "Btrfs still lists a lost volume");
+            }
             command("dmsetup", &["remove", &name])?;
         }
     }
