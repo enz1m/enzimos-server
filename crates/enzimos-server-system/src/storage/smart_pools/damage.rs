@@ -423,14 +423,17 @@ impl Home<'_> {
             let old = earlier(&known, *devid, now);
             (now[0], now[2]) != (old[0], old[2])
         });
-        if !failed && !unproven(j, self.pool, self.area)? {
+        // Linux forgets which writes failed when it stops the file system.
+        let copies = |a: &super::records::Area| a.fs_uuid == self.area && a.legs.len() > 1;
+        let stopped = self.layout.areas.iter().any(copies)
+            && file_system_errors(j, self.pool)?.contains(self.area);
+        if !failed && !stopped && !unproven(j, self.pool, self.area)? {
             return Ok(vec![]);
         }
         super::parity::rebuild::unchecked_files(self.root, self.layout)
     }
 
-    /// The same for a parity home before its check. Linux forgets which writes
-    /// failed when it stops the file system, so all of them are named then.
+    /// The same for a parity home before its check.
     pub(super) fn before_check(&self, j: &Journal, counts: &ErrorCounts) -> Result<Vec<String>> {
         if file_system_errors(j, self.pool)?.contains(self.area) {
             return super::parity::rebuild::unchecked_files(self.root, self.layout);
@@ -612,18 +615,25 @@ pub(super) fn unreadable_files(root: &str, layout: &Layout) -> String {
 
 /// A read-only remount changes the mount and its file system. After an error
 /// only the file system is read-only.
-fn stopped_in(mountinfo: &str, root: &str) -> bool {
+fn stopped_in(mountinfo: &str, is: impl Fn(&str) -> bool) -> bool {
     let has = |options: Option<&str>, key| options.is_some_and(|o| o.split(',').any(|v| v == key));
     mountinfo
         .lines()
         .filter_map(|line| line.split_once(" - "))
-        .filter(|(mount, _)| mount.split(' ').nth(4) == Some(root))
+        .filter(|(mount, _)| mount.split(' ').nth(4).is_some_and(&is))
         .any(|(mount, fs)| has(mount.split(' ').nth(5), "rw") && has(fs.split(' ').nth(2), "ro"))
 }
 
 pub(super) fn stopped(root: &str) -> Result<bool> {
     let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?;
-    Ok(stopped_in(&mounts, root))
+    Ok(stopped_in(&mounts, |at| at == root))
+}
+
+/// Whether the file system of any home of this pool has stopped.
+pub(super) fn any_stopped(pool: &str) -> Result<bool> {
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?;
+    let homes = format!("/run/enzimos-server/pools/{pool}/");
+    Ok(stopped_in(&mounts, |at| at.starts_with(&homes)))
 }
 
 fn add(j: &Journal, pool: &str, found: BTreeSet<String>) -> Result<()> {
@@ -647,7 +657,8 @@ pub(super) fn record(j: &Journal, pool: &str, layout: &Layout) -> Result<()> {
     let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?;
     let mut found = BTreeSet::new();
     for area in layout.homes() {
-        if stopped_in(&mounts, &writers::home_mount_path(pool, layout, area)?) {
+        let root = writers::home_mount_path(pool, layout, area)?;
+        if stopped_in(&mounts, |at| at == root) {
             found.insert(area.to_owned());
         }
     }
@@ -685,10 +696,11 @@ fn only_a_file_system_error_counts_as_stopped() {
     let line = |mount, fs| {
         format!("36 25 0:32 / /pool/a {mount},nodev - btrfs /dev/dm-3 {fs},space_cache=v2\n")
     };
-    assert!(stopped_in(&line("rw", "ro"), "/pool/a"));
-    assert!(!stopped_in(&line("rw", "ro"), "/pool/b"));
-    assert!(!stopped_in(&line("ro", "ro"), "/pool/a"));
-    assert!(!stopped_in(&line("rw", "rw"), "/pool/a"));
+    let stopped = |mount, fs, root| stopped_in(&line(mount, fs), |at| at == root);
+    assert!(stopped("rw", "ro", "/pool/a"));
+    assert!(!stopped("rw", "ro", "/pool/b"));
+    assert!(!stopped("ro", "ro", "/pool/a"));
+    assert!(!stopped("rw", "rw", "/pool/a"));
 }
 
 #[test]

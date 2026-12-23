@@ -815,6 +815,21 @@ pub fn shutdown(mount: IntentMount) {
             tracing::warn!(%pool, area = %c.area, %e, "shares not closed at shutdown");
         }
     }
+    // The next start can't see any more that a file system stopped.
+    let pools: std::collections::BTreeSet<_> = cohorts.iter().map(|c| &c.revision.pool).collect();
+    for pool in pools {
+        if !super::super::damage::any_stopped(pool).unwrap_or(true) {
+            continue;
+        }
+        let Some(known) = super::super::store::get_cached_layout_snapshot(pool) else {
+            continue;
+        };
+        if let Err(e) = super::super::journal::Journal::for_dispatch(mount.clone())
+            .and_then(|j| super::super::damage::record(&j, pool, &known.layout))
+        {
+            tracing::warn!(%pool, %e, "file system errors not recorded at shutdown");
+        }
+    }
     let start = std::time::Instant::now();
     loop {
         let last = start.elapsed() > std::time::Duration::from_secs(45);

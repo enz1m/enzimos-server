@@ -1758,7 +1758,9 @@ impl Refreshed {
             })
             && super::writers::cohort::Cohort::lookup_all(pool)
                 .iter()
-                .all(|c| c.admitting()))
+                .all(|c| c.admitting())
+            // Programs that save directly close no home when that fails.
+            && !super::damage::any_stopped(pool)?)
     }
 }
 
