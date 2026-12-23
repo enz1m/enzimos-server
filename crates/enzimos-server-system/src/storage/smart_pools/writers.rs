@@ -21,6 +21,8 @@ pub enum EditingHold {
     DiskMissing,
     CheckFailed,
     Checking,
+    /// A folder's files move to other disks.
+    Moving,
 }
 
 struct Attempt {
@@ -1071,6 +1073,9 @@ impl Store {
         if !matches!(self.loss_epoch(pool), Ok(None)) || activation::degraded(layout) {
             return Some(EditingHold::DiskMissing);
         }
+        if !matches!(super::disk_move::open_job(self, pool), Ok(None)) {
+            return Some(EditingHold::Moving);
+        }
         let failed = attempts().iter().any(|((p, area), a)| {
             p == pool && (area.is_empty() || *area == folder.area) && a.failures > 1
         });
@@ -1116,6 +1121,7 @@ impl Store {
         let (revision, layout) = self.ready(pool)?;
         if !super::readiness::editing_available()
             || super::pool_held(pool)
+            || super::disk_move::open_job(self, pool)?.is_some()
             || activation::degraded(&layout)
             || (layout.has_active_writers() && cohort::Cohort::lookup_all(pool).is_empty())
         {

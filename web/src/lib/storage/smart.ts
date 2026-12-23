@@ -7,8 +7,8 @@ import type { Operation } from "../api/generated/Operation";
 export type Disk = { id: string; byId: string; model: string; serial: string; sizeBytes: number };
 export type Member = { disk: Disk; records_guid: string };
 export type Revision = { installation: string; pool: string; digest: string; txid: string; generation: number };
-export type EditingHold = "diskMissing" | "checkFailed" | "checking";
-export const holdMessage = (hold: EditingHold | null | undefined): string | null => {
+export type EditingHold = "diskMissing" | "checkFailed" | "checking" | "moving";
+export const holdMessage = (hold: EditingHold | null | undefined, t: (key: string) => string): string | null => {
   switch (hold) {
     case "diskMissing":
       return "Read-only while a disk is missing. Reconnect or replace it, then editing returns.";
@@ -16,6 +16,8 @@ export const holdMessage = (hold: EditingHold | null | undefined): string | null
       return "Read-only because a check of the disks found a problem. Check the disks in Pools.";
     case "checking":
       return "Read-only while the disks are checked. Editing returns by itself.";
+    case "moving":
+      return t("smart-move-hold");
     default:
       return null;
   }
@@ -51,6 +53,16 @@ import type { SnapshotPolicy } from "../api/generated/SnapshotPolicy";
 import type { HostBudgetSummary, ParitySetStatus, RebuildSample } from "./layout";
 
 type Binding = { fs_uuid: string; legs: string[]; preset: SmartPreset; exclusive_folder?: string | null };
+/** Files of a folder that move to other disks. */
+export type DeviceChange = {
+  area: string;
+  folder: string | null;
+  /** There was too little room, so they move back. */
+  undo: boolean;
+  open: boolean;
+  percent: number | null;
+  problem: "disk" | "space" | "failed" | null;
+};
 export type ParityTierRecord = {
   tier_index: number;
   kind: "raid5Ppl" | "raid1Mirror";
@@ -134,6 +146,7 @@ type Inventory = {
   writersActive?: boolean;
   paritySets?: ParitySetRecord[];
   activeExpandJob?: ActiveExpandJob | null;
+  deviceChange?: DeviceChange | null;
   parityHealth?: string;
   paritySetStatus?: ParitySetStatus[];
   fastMirrorHealth?: string;

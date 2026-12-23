@@ -1031,7 +1031,22 @@
         <Button size="md" onclick={showFindings}>{t("smart-findings-show")}</Button>
       </div>
     {/if}
-    {#if blocked}
+    {#if i?.deviceChange}
+      {@const move = i.deviceChange}
+      {@const folder = move.folder ?? t("smart-move-folder")}
+      <div class="callout" class:warning={move.problem} class:info={!move.problem} role="status">
+        <Icon name={move.problem ? "triangle-alert" : "hard-drive"} size={16} />
+        <div class="callout-body" id={id + "-warning"}>
+          {#if move.problem}
+            <strong>{t("smart-move-stopped", { folder })}</strong>
+            <span>{t(`smart-move-stopped-${move.problem}`)}</span>
+          {:else}
+            <strong>{move.undo ? t("smart-move-undo", { folder }) : move.percent == null ? t("smart-move", { folder }) : t("smart-move-percent", { folder, percent: move.percent })}</strong>
+            <span>{t(move.undo ? "smart-move-undo-body" : move.open ? "smart-move-body" : "smart-move-closed")}</span>
+          {/if}
+        </div>
+      </div>
+    {:else if blocked}
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body" id={id + "-warning"}>
@@ -1721,7 +1736,7 @@
             : t("ui-smart-pool-sharing-unknown")}
       </p>
       {#if !folder.editors?.length && folder.editingHold}
-        <p>{holdMessage(folder.editingHold)}</p>
+        <p>{holdMessage(folder.editingHold, t)}</p>
       {/if}
       {#if newer}
         <p>{t(newer.certain ? "smart-newer-kept" : "smart-newer-kept-maybe", { date: new Date(newer.opened * 1000).toLocaleDateString(dateLocale()), disks: diskNames(newer.disks) })}</p>

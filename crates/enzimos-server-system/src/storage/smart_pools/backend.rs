@@ -437,6 +437,7 @@ impl Operation {
             self.everyday() || !super::pool_checking(id),
             "A check is running on this pool. Try again when it has finished.",
         )?;
+        require(!super::disk_move::running(id), super::disk_move::BUSY)?;
         require(
             !super::pool_held(id),
             "pool is owned by an active storage operation",
@@ -465,10 +466,7 @@ impl Operation {
         if s.journal.exists(&djob_path)? {
             let active_djob: Option<super::live_change::DeviceChangeJob> =
                 s.journal.single(&djob_path)?;
-            require(
-                active_djob.is_none(),
-                "another device change job is already in flight or needs recovery",
-            )?;
+            require(active_djob.is_none(), super::disk_move::BUSY)?;
         }
         if matches!(self.kind, "smart-folder-delete" | "smart-pool-destroy") {
             self.require_unused(&layout, params)?;
@@ -1563,15 +1561,6 @@ impl Operation {
                 )?;
             }
         } else if self.kind == "smart-folder-device-change" {
-            let djob_path = format!("pools/{id}/device-change-job");
-            if s.journal.exists(&djob_path)? {
-                let active_job: Option<super::live_change::DeviceChangeJob> =
-                    s.journal.single(&djob_path)?;
-                require(
-                    active_job.is_none(),
-                    "another device change job is already in flight",
-                )?;
-            }
             let area_id = if let Some(fid) = params["folder"].as_str() {
                 layout
                     .folders
@@ -1684,12 +1673,19 @@ impl Operation {
                         .join("; "),
                 ));
             }
-            super::live_change::plan_native_device_change(
+            let dev_plan = super::live_change::plan_native_device_change(
                 area_id,
                 &current_policy,
                 &current_members,
                 &target_policy,
                 &target_members,
+            )?;
+            super::disk_move::check(
+                id,
+                &layout,
+                area,
+                &dev_plan.add_members,
+                dev_plan.target_data_profile.starts_with("raid1"),
             )?;
             // Row 13: enforce record budget on BOTH intermediate union-of-legs (using worst-case
             // u64::MAX decimal devid/bytes so JSON size is a strict upper bound) and final layout.
@@ -5673,12 +5669,16 @@ impl Operation {
                     .ok_or_else(|| invalid("missing head"))?;
                 let layout = *s.verified_layout(id)?;
 
-                let root = super::activation::path(id, &area_id);
-                super::compact::forget_interrupted(&root, &area_id)?;
+                super::disk_move::check(
+                    id,
+                    &layout,
+                    &area,
+                    &dev_plan.add_members,
+                    dev_plan.target_data_profile.starts_with("raid1"),
+                )?;
 
                 // R3: persist durable DeviceChangeJob (Prepared) BEFORE calling lvcreate!
                 let djob_path = format!("pools/{id}/device-change-job");
-                let mut remove_lvs = Vec::new();
                 let mut removed_entries = Vec::new();
                 for guid in &dev_plan.remove_members {
                     let m = layout
@@ -5689,7 +5689,6 @@ impl Operation {
                     let vg_name = super::provision::vg(id, m);
                     let lv_name = format!("a{area_id}");
                     let lv_uuid = super::live_change::lv_uuid_of(&vg_name, &lv_name)?;
-                    remove_lvs.push(format!("/dev/{vg_name}/{lv_name}"));
                     removed_entries.push(super::live_change::ReclaimEntry {
                         disk_guid: guid.clone(),
                         vg_name,
@@ -5704,14 +5703,17 @@ impl Operation {
                     base_txid: base.txid.clone(),
                     base_digest: base.digest.clone(),
                     pool: id.to_owned(),
-                    folder_id: exclusive_folder_id.clone(),
+                    folder_id: exclusive_folder_id,
                     area_uuid: area_id.clone(),
-                    target_policy: target_policy.clone(),
+                    target_policy,
                     target_members: target_members.iter().cloned().collect(),
                     added_lvs: Vec::new(),
-                    removed_lvs: removed_entries.clone(),
+                    removed_lvs: removed_entries,
                     phase: super::live_change::DeviceChangePhase::Prepared,
                     decision_txid: None,
+                    boundary: None,
+                    undo: false,
+                    problem: None,
                 };
                 // Mark pending job & invalidate cached free extents right as the durable job is written.
                 pending_guard.arm(id);
@@ -5726,7 +5728,6 @@ impl Operation {
                     .map(|d| d.bytes)
                     .min()
                     .ok_or_else(|| invalid("missing existing leg size"))?;
-                let mut add_lvs = Vec::new();
                 for guid in &dev_plan.add_members {
                     let m = layout
                         .members
@@ -5762,137 +5763,24 @@ impl Operation {
                     // Mark pending job & invalidate cached free extents right as the durable job is written.
                     pending_guard.arm(id);
                     s.journal.replace(&djob_path, &Some(&djob))?;
-                    add_lvs.push(lv_path);
                 }
-                let retained_guid = target_members
-                    .iter()
-                    .next()
-                    .ok_or_else(|| invalid("no retained member"))?;
-                let retained_m = layout
-                    .members
-                    .iter()
-                    .find(|m| m.records_guid == *retained_guid)
-                    .ok_or_else(|| invalid("missing retained member"))?;
-                let retained_dev_path = super::activation::lv_path(id, retained_m, &area_id);
-
                 djob.phase = super::live_change::DeviceChangePhase::Mutating;
                 // Mark pending job & invalidate cached free extents right as the durable job is written.
                 pending_guard.arm(id);
                 s.journal.replace(&djob_path, &Some(&djob))?;
 
-                // Drop Store lock during long btrfs add/balance/remove while holding `_lease` (#11, R6).
-                let wait_dur = std::time::Duration::from_secs(20);
+                // Drop Store lock while the files move, holding `_lease` (#11, R6).
                 drop(s);
                 drop(priority);
-
-                super::live_change::execute_native_device_change(
-                    &root,
-                    &dev_plan,
-                    &add_lvs,
-                    &remove_lvs,
-                    &retained_dev_path,
-                )?;
-                super::failpoint("device-change-before-commit")?;
-
-                // Reacquire Store lock via bounded wait, preserve retained bindings for probe() (#7),
-                // verify added LV UUIDs, commit v4 layout, then persist Committed + ReclaimLedger (R2, R3).
-                let mut s = Store::open_wait(self.mount.clone(), wait_dur)?;
-                let mut next = layout.clone();
-                let area_idx = next
-                    .areas
-                    .iter()
-                    .position(|a| a.fs_uuid == area_id)
-                    .ok_or_else(|| invalid("lost area"))?;
-                let new_legs: Vec<String> = target_members.iter().cloned().collect();
-                super::live_change::apply_target_area_policy(
-                    &mut next.areas[area_idx],
-                    new_legs.clone(),
-                    target_policy,
-                    exclusive_folder_id,
-                );
-                // Row 7: keep retained device bindings intact so activation::probe checks
-                // expected.devid, expected.uuid, and bytes >= expected.bytes!
-                let mut probe_area = next.areas[area_idx].clone();
-                probe_area.devices.retain(|g, _| target_members.contains(g));
-                for added in &djob.added_lvs {
-                    let live_lv_uuid =
-                        super::live_change::lv_uuid_of(&added.vg_name, &added.lv_name)?;
-                    require(
-                        live_lv_uuid == added.lv_uuid,
-                        "added leg LV UUID changed before commit",
-                    )?;
-                }
-                let verified = super::activation::probe(id, &next, &probe_area)?;
-                require(
-                    verified.status.writable,
-                    "post-change btrfs area did not verify writable",
-                )?;
-                next.areas[area_idx].devices = verified.bindings;
-                super::policy::check_record_budget(&next, true)?;
-                let disks = next
-                    .members
-                    .iter()
-                    .cloned()
-                    .map(RecordDisk::open)
-                    .collect::<Result<Vec<_>>>()?;
-                let r = s.commit(
-                    id,
-                    Some(&base),
-                    enzimos_server_protocol::SmartOperation::SmartPoolGrow,
-                    &digest,
-                    &next,
-                    &disks,
-                )?;
-                if !super::writers::cohort::Cohort::lookup_all(id).is_empty() {
-                    super::readiness::advance_writers(&base, &r, &next)?;
-                    super::writers::cohort::Cohort::advance_pool_heads(id, &r);
-                }
-                // R3 failpoint: crash AFTER durable records commit and BEFORE updating reclaim-ledger.
-                super::failpoint("device-change-after-commit")?;
-                djob.phase = super::live_change::DeviceChangePhase::Committed;
-                djob.decision_txid = Some(r.txid.clone());
-                // Mark pending job & invalidate cached free extents right as the durable job is written.
-                pending_guard.arm(id);
-                s.journal.replace(&djob_path, &Some(&djob))?;
-                // Record removed LVs in durable ReclaimLedger BEFORE clearing DeviceChangeJob.
-                let mut reclaim = if s.journal.exists(&reclaim_path)? {
-                    s.journal
-                        .single::<super::live_change::ReclaimLedger>(&reclaim_path)?
-                } else {
-                    super::live_change::ReclaimLedger::default()
-                };
-                for entry in removed_entries {
-                    if !reclaim.entries.iter().any(|e| e.lv_uuid == entry.lv_uuid) {
-                        reclaim.entries.push(entry);
-                    }
-                }
-                s.journal.replace(&reclaim_path, &reclaim)?;
-                s.journal
-                    .replace(&djob_path, &None::<super::live_change::DeviceChangeJob>)?;
+                super::disk_move::finish(&self.mount, id)?;
+                let s = Store::open_wait(self.mount.clone(), std::time::Duration::from_secs(20))?;
                 pending_guard.refresh_with(&s);
-                super::failpoint("device-change-before-reclaim")?;
-                // Drain ReclaimLedger using layout-checked, UUID-verified LV removal (R2, R3).
-                let mut remaining = Vec::new();
-                for entry in reclaim.entries {
-                    if let Err(e) =
-                        super::live_change::reclaim_detached_lv_verified(id, &next, None, &entry)
-                    {
-                        tracing::warn!(
-                            pool = id,
-                            lv = %format!("{}/{}", entry.vg_name, entry.lv_name),
-                            %e,
-                            "deferred LV reclaim retry"
-                        );
-                        remaining.push(entry);
-                    }
-                }
-                s.journal.replace(
-                    &reclaim_path,
-                    &super::live_change::ReclaimLedger { entries: remaining },
-                )?;
-                return Ok(
-                    json!({"pool": id, "area": area_id, "legs": new_legs, "generation": r.generation}),
-                );
+                return Ok(json!({
+                    "pool": id,
+                    "area": area_id,
+                    "legs": target_members,
+                    "generation": s.history(id)?.tip().map(|r| r.generation),
+                }));
             }
             kind if kind.starts_with("smart-folder-") => {
                 let (op, steps) =
@@ -6280,9 +6168,24 @@ fn inventory(
         .iter()
         .map(|m| m.records_guid.clone())
         .collect();
+    let moving = super::disk_move::open_job(s, id)?;
+    let device_change = moving
+        .as_ref()
+        .map(|job| super::disk_move::status(id, layout, job));
     let mut areas = Vec::new();
     for a in &layout.areas {
         let inspect = || -> Result<SmartArea> {
+            if let Some(change) = device_change.as_ref().filter(|c| c["area"] == a.fs_uuid) {
+                require(change["open"] == true, "area offline")?;
+                return Ok(SmartArea {
+                    id: a.fs_uuid.clone(),
+                    preset: a.preset,
+                    readable: true,
+                    writable: false,
+                    redundancy: 0,
+                    salvage: Salvage::Unknown,
+                });
+            }
             let root = activation::path(id, &a.fs_uuid);
             require(linux::mounted(&root, &a.fs_uuid, 5)?, "area offline")?;
             let v = activation::probe(id, layout, a)?;
@@ -6575,7 +6478,7 @@ fn inventory(
         .filter(|m| !released.contains(&m.records_guid))
         .collect();
     Ok(
-        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 
@@ -7165,6 +7068,11 @@ fn guidance(v: &Value) -> Value {
     if v["rebuild"].is_object() {
         let (action, reason, prerequisite, effect) = rebuild_guidance(&v["rebuild"]);
         return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect});
+    }
+    if v["inventory"]["deviceChange"].is_object() {
+        let (reason, prerequisite) =
+            super::disk_move::guidance(&v["inventory"]["deviceChange"]);
+        return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":"changing","reason":reason,"prerequisite":prerequisite,"effect":"The server goes on by itself."});
     }
     let explicit = v["nextAction"]
         .as_str()

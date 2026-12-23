@@ -1048,8 +1048,20 @@ impl Store {
         areas: &mut BTreeMap<String, Vec<String>>,
     ) -> Result<()> {
         self.check_loss(&revision.pool)?;
-        super::activation::writable(&revision.pool, layout)?;
-        self.publish_folder(revision, layout, live(layout, id)?, enabled, areas)
+        let f = live(layout, id)?;
+        if let Some(job) = super::disk_move::open_job(self, &revision.pool)? {
+            // Its files can be on the old and the new disks.
+            let mut others = layout.clone();
+            others.areas.retain(|a| a.fs_uuid != job.area_uuid);
+            super::activation::writable(&revision.pool, &others)?;
+            if f.area == job.area_uuid {
+                let devices = super::disk_move::devices(&revision.pool, layout, &job)?;
+                areas.insert(job.area_uuid, devices);
+            }
+        } else {
+            super::activation::writable(&revision.pool, layout)?;
+        }
+        self.publish_folder(revision, layout, f, enabled, areas)
     }
 
     fn publish_folder(
@@ -1808,10 +1820,15 @@ impl Store {
         };
         let mut failure = None;
         let mut areas = BTreeMap::new();
+        // A folder whose files move opens only if all its disks are there.
+        let closed = super::disk_move::open_job(self, pool)?
+            .filter(|job| super::disk_move::devices(pool, &layout, job).is_err())
+            .map(|job| job.area_uuid);
         for f in &layout.folders {
             if f.retained_until.is_some()
                 || f.grants.is_empty()
                 || moving.contains(&f.area)
+                || closed.as_ref() == Some(&f.area)
                 || super::home_checking(pool, &layout, &f.area)
             {
                 continue;

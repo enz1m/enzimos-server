@@ -156,6 +156,31 @@ fn mounted_area(pool: &str, a: &Area) -> Option<std::fs::File> {
     (super::journal::uuid_bytes(&a.fs_uuid).ok()? == info.fsid).then_some(root)
 }
 
+pub(super) fn verify_lv(m: &Member, lv: &str) -> Result<()> {
+    let text = lvm(
+        "lvs",
+        &[
+            "--noheadings",
+            "--separator",
+            "|",
+            "-o",
+            "vg_uuid,lv_tags,segtype",
+            lv,
+        ],
+    )?;
+    require(
+        !text.trim().is_empty()
+            && text.lines().all(|l| {
+                let f: Vec<&str> = l.split('|').map(str::trim).collect();
+                f.len() == 3
+                    && f[0] == m.vg_uuid.as_str()
+                    && f[1].split(',').any(|t| t == "enz_lv")
+                    && f[2] == "linear"
+            }),
+        "unexpected LV binding",
+    )
+}
+
 pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedArea> {
     let mut bindings = BTreeMap::new();
     let mut devices = BTreeMap::new();
@@ -187,28 +212,7 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
             .ok_or_else(|| invalid("degraded area needs a verified missing-device map"))?;
         report(pool, m)?;
         let lv = lv_path(pool, m, &a.fs_uuid);
-        let text = lvm(
-            "lvs",
-            &[
-                "--noheadings",
-                "--separator",
-                "|",
-                "-o",
-                "vg_uuid,lv_tags,segtype",
-                &lv,
-            ],
-        )?;
-        require(
-            !text.trim().is_empty()
-                && text.lines().all(|l| {
-                    let f: Vec<&str> = l.split('|').map(str::trim).collect();
-                    f.len() == 3
-                        && f[0] == m.vg_uuid.as_str()
-                        && f[1].split(',').any(|t| t == "enz_lv")
-                        && f[2] == "linear"
-                }),
-            "unexpected LV binding",
-        )?;
+        verify_lv(m, &lv)?;
         let (devid, uuid) = super_identity(
             &command("btrfs", &["inspect-internal", "dump-super", &lv])?,
             &a.fs_uuid,
@@ -606,8 +610,7 @@ impl Store {
         }
         let pool_degraded = degraded(&layout);
         // Reconcile any interrupted M-B1 intent jobs and drain UUID-bound LV reclaim ledger.
-        let mut interrupted_device_change_areas = BTreeSet::new();
-        if !rescue && !recovered {
+        let open_move = if !rescue && !recovered {
             // R1: resolve decided layout FIRST — roll forward committed parity sets, NEVER delete them!
             let pjob_path = format!("pools/{pool}/parity-create-job");
             if self.journal.exists(&pjob_path)?
@@ -1081,118 +1084,10 @@ impl Store {
                     self.has_active_job(pool).unwrap_or(true),
                 );
             }
-            // R2 & R3: read reclaim-ledger strictly (fail closed if unreadable) and reconcile DeviceChangeJob.
-            let djob_path = format!("pools/{pool}/device-change-job");
-            let reclaim_path = format!("pools/{pool}/reclaim-ledger");
-            let mut reclaim = if self.journal.exists(&reclaim_path)? {
-                self.journal
-                    .single::<super::live_change::ReclaimLedger>(&reclaim_path)?
-            } else {
-                super::live_change::ReclaimLedger::default()
-            };
-            let mut active_djob: Option<super::live_change::DeviceChangeJob> = None;
-            if self.journal.exists(&djob_path)?
-                && let Some(djob) = self
-                    .journal
-                    .single::<Option<super::live_change::DeviceChangeJob>>(&djob_path)?
-            {
-                let tip = self.history(pool)?.tip().cloned();
-                // Blocker B: bind roll-forward strictly to the actual child decision of base_txid
-                // (or exact recorded decision_txid) AND exact target membership/policy/owner!
-                if device_change_decision_matches(tip.as_ref(), &layout, &djob) {
-                    // R3 roll-forward: target membership is durably decided -> queue removed LVs & clear job.
-                    for lv in djob.removed_lvs {
-                        if !reclaim.entries.iter().any(|e| e.lv_uuid == lv.lv_uuid) {
-                            reclaim.entries.push(lv);
-                        }
-                    }
-                    self.journal.replace(&reclaim_path, &reclaim)?;
-                    self.journal
-                        .replace(&djob_path, &None::<super::live_change::DeviceChangeJob>)?;
-                    super::store::set_cached_pool_pending_job(
-                        pool,
-                        self.has_active_job(pool).unwrap_or(true),
-                    );
-                } else {
-                    match djob.phase {
-                        super::live_change::DeviceChangePhase::Prepared => {
-                            // Blocker B: discover and validate all tagged LVs through `guard.rs`!
-                            let discovered =
-                                super::live_change::discover_tagged_lvs(pool, &djob, &layout)?;
-                            for lv in djob.added_lvs.into_iter().chain(discovered) {
-                                if !reclaim.entries.iter().any(|e| e.lv_uuid == lv.lv_uuid) {
-                                    reclaim.entries.push(lv);
-                                }
-                            }
-                            self.journal.replace(&reclaim_path, &reclaim)?;
-                            self.journal.replace(
-                                &djob_path,
-                                &None::<super::live_change::DeviceChangeJob>,
-                            )?;
-                            super::store::set_cached_pool_pending_job(
-                                pool,
-                                self.has_active_job(pool).unwrap_or(true),
-                            );
-                        }
-                        super::live_change::DeviceChangePhase::Mutating
-                        | super::live_change::DeviceChangePhase::Committed => {
-                            // Blocker B: recover using BOTH intended (target) and old maps without
-                            // failing on missing old superblocks first!
-                            let recovered_outcome = self.recover_mutating_device_change(
-                                pool,
-                                tip.as_ref(),
-                                &mut layout,
-                                &djob,
-                                &mut reclaim,
-                                &reclaim_path,
-                                &djob_path,
-                            );
-                            match recovered_outcome {
-                                Ok(true) => {
-                                    tracing::info!(
-                                        pool,
-                                        area = %djob.area_uuid,
-                                        "reconciled interrupted native device change cleanly"
-                                    );
-                                }
-                                Ok(false) | Err(_) => {
-                                    tracing::warn!(
-                                        pool,
-                                        area = %djob.area_uuid,
-                                        "interrupted native device change could not be reconciled; keeping area read-only"
-                                    );
-                                    interrupted_device_change_areas.insert(djob.area_uuid.clone());
-                                    active_djob = Some(djob);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if !reclaim.entries.is_empty() {
-                let mut remaining = Vec::new();
-                for entry in reclaim.entries {
-                    if let Err(e) = super::live_change::reclaim_detached_lv_verified(
-                        pool,
-                        &layout,
-                        active_djob.as_ref(),
-                        &entry,
-                    ) {
-                        tracing::warn!(
-                            pool,
-                            lv = %format!("{}/{}", entry.vg_name, entry.lv_name),
-                            %e,
-                            "deferred LV reclaim retry"
-                        );
-                        remaining.push(entry);
-                    }
-                }
-                self.journal.replace(
-                    &reclaim_path,
-                    &super::live_change::ReclaimLedger { entries: remaining },
-                )?;
-            }
-        }
+            self.settle_device_change(pool, &mut layout)?
+        } else {
+            super::disk_move::open_job(self, pool)?
+        };
         let mut statuses = Vec::new();
         for a in &layout.areas {
             let degraded = a
@@ -1220,27 +1115,23 @@ impl Store {
                 continue;
             }
             let dir = path(pool, &a.fs_uuid);
-            if interrupted_device_change_areas.contains(&a.fs_uuid)
-                && probe(pool, &layout, a).is_err()
-            {
-                // Blocker B: if an interrupted mid-mutation area cannot pass old-leg probe,
-                // withdraw any writable mount to verified ro (or unmounted) and PROPAGATE failure!
-                if mounted(&dir, &a.fs_uuid, 5)? {
-                    let _ = command("mount", &["-o", "remount,ro", &dir]);
-                    if !option(&dir, "ro").unwrap_or(false) {
-                        super::guard::verified_unmount(&dir, &a.fs_uuid)?;
-                    }
+            if let Some(job) = open_move.as_ref().filter(|j| j.area_uuid == a.fs_uuid) {
+                let opened = if degraded || pool_degraded {
+                    Err(invalid("a disk of the folder is missing"))
+                } else {
+                    super::disk_move::open(pool, &layout, job, rescue, recovered)
+                };
+                // The pool and its other folders open all the same.
+                if let Err(e) = &opened {
+                    tracing::warn!(pool, area = %a.fs_uuid, %e, "folder closed in the middle of a disk change");
                     if mounted(&dir, &a.fs_uuid, 5)? {
-                        require(
-                            option(&dir, "ro")?,
-                            "failed to verify read-only withdrawal on interrupted device-change area",
-                        )?;
+                        super::guard::verified_unmount(&dir, &a.fs_uuid)?;
                     }
                 }
                 statuses.push(SmartArea {
                     id: a.fs_uuid.clone(),
                     preset: a.preset,
-                    readable: mounted(&dir, &a.fs_uuid, 5)?,
+                    readable: opened.is_ok(),
                     writable: false,
                     redundancy: 0,
                     salvage: enzimos_server_protocol::Salvage::Unknown,
@@ -1264,7 +1155,6 @@ impl Store {
             let readonly = rescue
                 || (layout.writer_epoch_for(&a.fs_uuid).is_some() && !live)
                 || pool_degraded
-                || interrupted_device_change_areas.contains(&a.fs_uuid)
                 || !verified.status.writable;
             if rescue {
                 for lv in &verified.paths {
@@ -1291,9 +1181,7 @@ impl Store {
                 )?;
                 // Without the lost disk nobody else replays the log that holds
                 // the newest saves. The kernel does it before it stays read-only.
-                let replay = pool_degraded
-                    && !rescue
-                    && !interrupted_device_change_areas.contains(&a.fs_uuid);
+                let replay = pool_degraded && !rescue;
                 let opts = if degraded {
                     "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
                 } else if !rescue
@@ -1715,7 +1603,9 @@ impl Store {
                             rescue
                                 || cur.writers_active.is_some()
                                 || degraded(cur)
-                                || interrupted_device_change_areas.contains(&area.fs_uuid)
+                                || open_move
+                                    .as_ref()
+                                    .is_some_and(|j| j.area_uuid == area.fs_uuid)
                                 || area_unwritable,
                         )
                     }
@@ -2939,36 +2829,125 @@ pub(super) fn device_change_decision_matches(
 }
 
 impl Store {
-    /// Blocker B: recover an interrupted `Mutating` native device change using BOTH the
-    /// intended (target) map and the old map without failing on a missing old superblock.
-    /// Returns `Ok(true)` if cleanly rolled forward or rolled back; `Ok(false)` if genuinely
-    /// mid-mutation and must remain read-only.
-    #[allow(clippy::too_many_arguments)]
-    fn recover_mutating_device_change(
+    /// Closes a change of a folder's disks that is over, whether it was
+    /// recorded, not begun or went back. Returns it if files still have to move.
+    pub(super) fn settle_device_change(
+        &mut self,
+        pool: &str,
+        layout: &mut Box<Layout>,
+    ) -> Result<Option<super::live_change::DeviceChangeJob>> {
+        let djob_path = format!("pools/{pool}/device-change-job");
+        let reclaim_path = format!("pools/{pool}/reclaim-ledger");
+        let mut reclaim = if self.journal.exists(&reclaim_path)? {
+            self.journal
+                .single::<super::live_change::ReclaimLedger>(&reclaim_path)?
+        } else {
+            super::live_change::ReclaimLedger::default()
+        };
+        let mut open = super::disk_move::open_job(self, pool)?;
+        if let Some(job) = &mut open {
+            let tip = self.history(pool)?.tip().cloned();
+            let settled = if device_change_decision_matches(tip.as_ref(), layout, job) {
+                Ok(Some(job.removed_lvs.clone()))
+            } else {
+                self.settle_move(pool, tip.as_ref(), layout, job)
+            };
+            match settled {
+                Ok(Some(leftover)) => {
+                    for lv in leftover {
+                        if !reclaim.entries.iter().any(|e| e.lv_uuid == lv.lv_uuid) {
+                            reclaim.entries.push(lv);
+                        }
+                    }
+                    self.journal.replace(&reclaim_path, &reclaim)?;
+                    self.journal
+                        .replace(&djob_path, &None::<super::live_change::DeviceChangeJob>)?;
+                    super::store::set_cached_pool_pending_job(
+                        pool,
+                        self.has_active_job(pool).unwrap_or(true),
+                    );
+                    super::failpoint("device-change-before-reclaim")?;
+                    open = None;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(pool, area = %job.area_uuid, %e, "disk change not settled")
+                }
+            }
+        }
+        if !reclaim.entries.is_empty() {
+            let mut remaining = Vec::new();
+            for entry in reclaim.entries {
+                if let Err(e) = super::live_change::reclaim_detached_lv_verified(
+                    pool,
+                    layout,
+                    open.as_ref(),
+                    &entry,
+                ) {
+                    tracing::warn!(
+                        pool,
+                        lv = %format!("{}/{}", entry.vg_name, entry.lv_name),
+                        %e,
+                        "deferred LV reclaim retry"
+                    );
+                    remaining.push(entry);
+                }
+            }
+            self.journal.replace(
+                &reclaim_path,
+                &super::live_change::ReclaimLedger { entries: remaining },
+            )?;
+        }
+        Ok(open)
+    }
+
+    /// Commits a finished move or confirms that the old layout is back, by what
+    /// the disks say. Returns the volumes nobody needs any more, or None if
+    /// files still have to move.
+    fn settle_move(
         &mut self,
         pool: &str,
         tip: Option<&super::records::Revision>,
         layout: &mut Box<Layout>,
-        djob: &super::live_change::DeviceChangeJob,
-        reclaim: &mut super::live_change::ReclaimLedger,
-        reclaim_path: &str,
-        djob_path: &str,
-    ) -> Result<bool> {
-        let Some(base) = tip.filter(|r| r.txid == djob.base_txid) else {
-            return Ok(false);
+        djob: &mut super::live_change::DeviceChangeJob,
+    ) -> Result<Option<Vec<super::live_change::ReclaimEntry>>> {
+        use super::disk_move::Stage;
+        let unused = |djob: &super::live_change::DeviceChangeJob, layout: &Layout| {
+            let found = super::live_change::discover_tagged_lvs(pool, djob, layout)?;
+            Ok(Some(djob.added_lvs.iter().cloned().chain(found).collect()))
         };
-        let Some(area_idx) = layout
+        if djob.phase == super::live_change::DeviceChangePhase::Prepared {
+            return unused(djob, layout);
+        }
+        let base = tip.ok_or_else(|| invalid("missing head"))?;
+        let area_idx = layout
             .areas
             .iter()
             .position(|a| a.fs_uuid == djob.area_uuid)
-        else {
-            return Ok(false);
-        };
-
-        // 1. Check whether the live btrfs filesystem ALREADY matches the complete TARGET map
-        //    (using the shared preset + policy updater so RAID1<->RAID1C3 conversions probe with
-        //    the exact target preset, M-B2 Code #1)!
-        let target_set: BTreeSet<String> = djob.target_members.iter().cloned().collect();
+            .ok_or_else(|| invalid("unknown area"))?;
+        match super::disk_move::stage(pool, layout, djob)? {
+            Stage::Midway => return Ok(None),
+            Stage::Before => {
+                // An added device without files must never pass for the old state.
+                let area = &layout.areas[area_idx];
+                let verified = probe(pool, layout, area)?;
+                require(verified.status.writable, "old layout did not verify")?;
+                super::live_change::verify_complete_btrfs_inventory(
+                    pool,
+                    layout,
+                    area,
+                    &verified.bindings,
+                )?;
+                return unused(djob, layout);
+            }
+            Stage::Done => {
+                // Only an open folder tells whether its disks took everything.
+                let dir = path(pool, &djob.area_uuid);
+                if !mounted(&dir, &djob.area_uuid, 5)? || !super::disk_move::sound(&dir) {
+                    return Ok(None);
+                }
+            }
+        }
         let mut next = (**layout).clone();
         super::live_change::apply_target_area_policy(
             &mut next.areas[area_idx],
@@ -2976,100 +2955,54 @@ impl Store {
             djob.target_policy.clone(),
             djob.folder_id.clone(),
         );
-        let mut target_probe_area = next.areas[area_idx].clone();
-        target_probe_area
+        let target = &mut next.areas[area_idx];
+        target
             .devices
-            .retain(|g, _| target_set.contains(g));
-
-        let added_uuids_ok = djob.added_lvs.iter().all(|added| {
-            super::live_change::lv_uuid_of(&added.vg_name, &added.lv_name)
-                .is_ok_and(|u| u == added.lv_uuid)
-        });
-        if added_uuids_ok
-            && let Ok(verified_target) = probe(pool, &next, &target_probe_area)
-            && verified_target.status.writable
-            && super::live_change::verify_complete_btrfs_inventory(
-                pool,
-                &next,
-                &target_probe_area,
-                &verified_target.bindings,
-            )
-            .is_ok()
-        {
-            next.areas[area_idx].devices = verified_target.bindings;
-            super::policy::check_record_budget(&next, true)?;
-            let disks = next
-                .members
-                .iter()
-                .cloned()
-                .map(RecordDisk::open)
-                .collect::<Result<Vec<_>>>()?;
-            let digest = super::records::digest(
-                serde_json::to_vec(&serde_json::json!({
-                    "pool": pool,
-                    "folderId": djob.folder_id,
-                    "area": djob.area_uuid,
-                    "recoveredMutating": true,
-                }))
-                .map_err(invalid)?
-                .as_slice(),
-            );
-            self.commit(
-                pool,
-                Some(base),
-                enzimos_server_protocol::SmartOperation::SmartPoolGrow,
-                &digest,
-                &next,
-                &disks,
+            .retain(|g, _| djob.target_members.contains(g));
+        for added in &djob.added_lvs {
+            require(
+                super::live_change::lv_uuid_of(&added.vg_name, &added.lv_name)? == added.lv_uuid,
+                "added leg LV UUID changed before commit",
             )?;
-            for lv in &djob.removed_lvs {
-                if !reclaim.entries.iter().any(|e| e.lv_uuid == lv.lv_uuid) {
-                    reclaim.entries.push(lv.clone());
-                }
-            }
-            self.journal.replace(reclaim_path, reclaim)?;
-            self.journal
-                .replace(djob_path, &None::<super::live_change::DeviceChangeJob>)?;
-            super::store::set_cached_pool_pending_job(
-                pool,
-                self.has_active_job(pool).unwrap_or(true),
-            );
-            **layout = next;
-            return Ok(true);
         }
-
-        // 2. Otherwise check whether the live btrfs filesystem STILL matches the complete OLD map
-        //    (including exact DEV_ITEM + kernel devinfo inventory so an attached zero-stripe added
-        //    device NEVER triggers a false rollback or reclaim, Blocker B)!
-        let old_area = &layout.areas[area_idx];
-        if let Ok(verified_old) = probe(pool, layout, old_area)
-            && verified_old.status.writable
-            && verified_old.devices.len() == old_area.legs.len()
-            && super::live_change::verify_complete_btrfs_inventory(
-                pool,
-                layout,
-                old_area,
-                &verified_old.bindings,
-            )
-            .is_ok()
-        {
-            let discovered = super::live_change::discover_tagged_lvs(pool, djob, layout)?;
-            for lv in djob.added_lvs.iter().cloned().chain(discovered) {
-                if !reclaim.entries.iter().any(|e| e.lv_uuid == lv.lv_uuid) {
-                    reclaim.entries.push(lv);
-                }
-            }
-            self.journal.replace(reclaim_path, reclaim)?;
-            self.journal
-                .replace(djob_path, &None::<super::live_change::DeviceChangeJob>)?;
-            super::store::set_cached_pool_pending_job(
-                pool,
-                self.has_active_job(pool).unwrap_or(true),
-            );
-            return Ok(true);
+        let verified = probe(pool, &next, &next.areas[area_idx])?;
+        require(verified.status.writable, "new layout did not verify")?;
+        super::live_change::verify_complete_btrfs_inventory(
+            pool,
+            &next,
+            &next.areas[area_idx],
+            &verified.bindings,
+        )?;
+        next.areas[area_idx].devices = verified.bindings;
+        super::policy::check_record_budget(&next, true)?;
+        let disks = next
+            .members
+            .iter()
+            .cloned()
+            .map(RecordDisk::open)
+            .collect::<Result<Vec<_>>>()?;
+        let digest = super::records::digest(&super::records::encode(&*djob)?);
+        // The records may have moved on since the change was reviewed.
+        if djob.base_txid != base.txid || djob.base_digest != base.digest {
+            djob.base_txid = base.txid.clone();
+            djob.base_digest = base.digest.clone();
+            super::disk_move::record(self, djob)?;
         }
-
-        Ok(false)
+        let r = self.commit(
+            pool,
+            Some(base),
+            enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+            &digest,
+            &next,
+            &disks,
+        )?;
+        if !super::writers::cohort::Cohort::lookup_all(pool).is_empty() {
+            super::readiness::advance_writers(base, &r, &next)?;
+            super::writers::cohort::Cohort::advance_pool_heads(pool, &r);
+        }
+        super::failpoint("device-change-after-commit")?;
+        **layout = next;
+        Ok(Some(djob.removed_lvs.clone()))
     }
 }
 
@@ -3167,6 +3100,9 @@ mod tests {
             removed_lvs: vec![],
             phase: super::super::live_change::DeviceChangePhase::Committed,
             decision_txid: None,
+            boundary: None,
+            undo: false,
+            problem: None,
         };
         // Unrelated later tip whose parent != base_digest MUST NOT match!
         let unrelated = make_rev(&later_txid, Some(&child_digest));

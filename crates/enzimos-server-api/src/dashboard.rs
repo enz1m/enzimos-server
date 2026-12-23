@@ -1330,6 +1330,23 @@ pub fn assess_smart_pool_with_name(
             format!("Smart pool {name} is locked"),
             format!("The encrypted disks in {name} are locked. Open Pools to unlock it."),
         )),
+        _ if inv["deviceChange"].is_object() => {
+            let text = |key: &str| pool["recovery"][key].as_str().unwrap_or_default();
+            let body = format!("{} {}", text("reason"), text("prerequisite"));
+            Some(if inv["deviceChange"]["problem"].is_null() {
+                (
+                    NotificationLevel::Warning,
+                    format!("The disks of Smart pool {name} are being changed"),
+                    body,
+                )
+            } else {
+                (
+                    NotificationLevel::Error,
+                    format!("The disk change in Smart pool {name} has stopped"),
+                    body,
+                )
+            })
+        }
         _ if pool["reshape"].is_object() || pool["rebuild"]["changed"] == true => {
             let running =
                 pool["reshape"]["running"] == true || pool["rebuild"]["unattended"] == true;

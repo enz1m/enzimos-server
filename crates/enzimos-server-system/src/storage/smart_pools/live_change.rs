@@ -203,7 +203,7 @@ pub struct ReclaimLedger {
 pub enum DeviceChangePhase {
     /// New LVs created and recorded; btrfs filesystem has not been mutated yet.
     Prepared,
-    /// btrfs device add/balance/remove is in flight; crash recovery must mount RO.
+    /// The files move. `disk_move` goes on with it after a crash.
     Mutating,
     /// New membership committed to v4 records; old LVs queued in ReclaimLedger.
     Committed,
@@ -227,6 +227,15 @@ pub struct DeviceChangeJob {
     pub phase: DeviceChangePhase,
     #[serde(default)]
     pub decision_txid: Option<String>,
+    /// Where the filesystem ended before the first file moved. Everything
+    /// below it still has to move.
+    #[serde(default)]
+    pub boundary: Option<u64>,
+    /// There was too little room, so everything goes back.
+    #[serde(default)]
+    pub undo: bool,
+    #[serde(default)]
+    pub problem: Option<super::disk_move::Problem>,
 }
 
 /// Durable LVM tag applied to every LV allocated by a `DeviceChangeJob` (Blocker B).
@@ -321,13 +330,10 @@ pub fn apply_target_area_policy(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeDevicePlan {
     pub home_id: String,
-    pub pre_convert_metadata: Option<&'static str>,
     pub add_members: Vec<String>,
     pub remove_members: Vec<String>,
     pub target_data_profile: &'static str,
     pub target_metadata_profile: &'static str,
-    pub profile_changed: bool,
-    pub rebalance_required: bool,
     pub invalidate_writer_epoch: bool,
 }
 
@@ -367,9 +373,8 @@ pub(super) fn uncached(layout: &super::Layout, home: &str) -> Result<()> {
 }
 
 /// Plan an intent-wrapped native btrfs device add/remove/convert on a dedicated home.
-/// Uses the exact same profile table as `health::profiles`, pre-converts metadata when
-/// shrinking width drops metadata redundancy, redistributes chunks on adds, and invalidates
-/// SMB writer epochs whenever membership or SMB eligibility changes.
+/// Uses the exact same profile table as `health::profiles` and invalidates SMB writer
+/// epochs whenever membership or SMB eligibility changes.
 pub fn plan_native_device_change(
     home_id: &str,
     current_policy: &LayoutPolicy,
@@ -396,130 +401,21 @@ pub fn plan_native_device_change(
         .cloned()
         .collect();
 
-    // A fast home may have been set up on one disk.
-    let current_recipe = match current_policy.recipe {
-        Recipe::Stripe if current_members.len() == 1 => &Recipe::Single,
-        ref recipe => recipe,
-    };
-    let (cur_data, cur_meta) = target_profiles(current_recipe, current_members.len())?;
     let (target_data_profile, target_metadata_profile) =
         target_profiles(&target_policy.recipe, target_members.len())?;
 
-    // When shrinking width reduces metadata profile (e.g. 3-leg raid1c3 -> 2-leg raid1,
-    // or 2-leg raid1 -> 1-leg dup), convert metadata/system BEFORE `btrfs device remove`.
-    let pre_convert_metadata =
-        if target_members.len() < current_members.len() && cur_meta != target_metadata_profile {
-            Some(target_metadata_profile)
-        } else {
-            None
-        };
-
-    let profile_changed = cur_data != target_data_profile || cur_meta != target_metadata_profile;
-    let rebalance_required = !add_members.is_empty() || profile_changed;
     let invalidate_writer_epoch = !target_policy.supports_smb_editing(target_members.len())
         || current_members != target_members
         || current_policy != target_policy;
 
     Ok(NativeDevicePlan {
         home_id: home_id.to_owned(),
-        pre_convert_metadata,
         add_members,
         remove_members,
         target_data_profile,
         target_metadata_profile,
-        profile_changed,
-        rebalance_required,
         invalidate_writer_epoch,
     })
-}
-
-/// Verify every DATA, METADATA, and SYSTEM chunk in `dump-tree -t chunk` matches
-/// the exact target profiles (no substring matching).
-pub fn verify_chunk_profiles(
-    chunk_tree: &str,
-    expected_data: &str,
-    expected_meta: &str,
-) -> Result<()> {
-    let chunks = super::health::parse(chunk_tree)?;
-    for chunk in &chunks {
-        let want = if chunk.kind == "DATA" {
-            expected_data
-        } else {
-            expected_meta
-        };
-        require(
-            chunk.profile == want,
-            &format!(
-                "post-change {} chunk profile '{}' did not match expected '{}'",
-                chunk.kind, chunk.profile, want
-            ),
-        )?;
-    }
-    Ok(())
-}
-
-/// Execute an intent-wrapped native btrfs device add/remove/convert on Linux.
-/// Caller persists `DeviceChangeJob` in `Mutating` BEFORE calling this, commits updated
-/// membership AFTER this returns Ok, and only then drains `ReclaimLedger`.
-pub fn execute_native_device_change(
-    area_mount: &str,
-    plan: &NativeDevicePlan,
-    add_lv_paths: &[String],
-    remove_lv_paths: &[String],
-    retained_dev_path: &str,
-) -> Result<()> {
-    use super::linux::command;
-    if let Some(meta) = plan.pre_convert_metadata {
-        let m = format!("-mconvert={meta},soft");
-        let s = format!("-sconvert={meta},soft");
-        command("btrfs", &["balance", "start", &m, &s, "-f", area_mount])?;
-    }
-    for lv in add_lv_paths {
-        command("btrfs", &["device", "add", "-f", lv, area_mount])?;
-    }
-    super::failpoint("device-change-after-add")?;
-    if plan.rebalance_required {
-        if !add_lv_paths.is_empty() && !plan.profile_changed {
-            // Same-profile add: run full rebalance without `soft` so existing chunks
-            // actually redistribute onto the newly added device(s).
-            command(
-                "btrfs",
-                &["balance", "start", "-d", "-m", "-s", "-f", area_mount],
-            )?;
-        } else if !add_lv_paths.is_empty() {
-            // Profile change + add: convert without `soft` so all chunks move and convert.
-            let d = format!("-dconvert={}", plan.target_data_profile);
-            let m = format!("-mconvert={}", plan.target_metadata_profile);
-            let s = format!("-sconvert={}", plan.target_metadata_profile);
-            command("btrfs", &["balance", "start", &d, &m, &s, "-f", area_mount])?;
-        } else {
-            let d = format!("-dconvert={},soft", plan.target_data_profile);
-            let m = format!("-mconvert={},soft", plan.target_metadata_profile);
-            let s = format!("-sconvert={},soft", plan.target_metadata_profile);
-            command("btrfs", &["balance", "start", &d, &m, &s, "-f", area_mount])?;
-        }
-    }
-    for lv in remove_lv_paths {
-        command("btrfs", &["device", "remove", lv, area_mount])?;
-    }
-    command("btrfs", &["filesystem", "sync", area_mount])?;
-    // Verify EVERY DATA, METADATA, and SYSTEM chunk via dump-tree before committing.
-    let tree = command(
-        "btrfs",
-        &[
-            "inspect-internal",
-            "dump-tree",
-            "-t",
-            "chunk",
-            retained_dev_path,
-        ],
-    )?;
-    verify_chunk_profiles(
-        &tree,
-        plan.target_data_profile,
-        plan.target_metadata_profile,
-    )?;
-    Ok(())
 }
 
 /// Read the durable LVM UUID of an existing LV (`lvs --noheadings -o lv_uuid`).
@@ -890,15 +786,13 @@ mod tests {
     }
 
     #[test]
-    fn native_device_plan_matches_health_profiles_and_preconverts_metadata() {
+    fn native_device_plan_matches_health_profiles() {
         let safe = LayoutPolicy::from_template(PresetTemplate::Safe);
         let fast = LayoutPolicy::from_template(PresetTemplate::Fast);
         let m3 = BTreeSet::from(["a".into(), "b".into(), "c".into()]);
         let m2 = BTreeSet::from(["a".into(), "b".into()]);
 
-        // 3-leg Safe -> 2-leg Safe must pre-convert raid1c3 metadata to raid1 before removing c
         let shrink = plan_native_device_change("h1", &safe, &m3, &safe, &m2).unwrap();
-        assert_eq!(shrink.pre_convert_metadata, Some("raid1"));
         assert_eq!(shrink.remove_members, vec!["c"]);
         assert_eq!(shrink.target_metadata_profile, "raid1");
         assert!(shrink.invalidate_writer_epoch);
@@ -907,12 +801,6 @@ mod tests {
         let fast_grow = plan_native_device_change("h1", &fast, &m2, &fast, &m3).unwrap();
         assert_eq!(fast_grow.target_data_profile, "raid0");
         assert_eq!(fast_grow.target_metadata_profile, "raid1c3");
-        assert!(fast_grow.profile_changed);
-        assert!(fast_grow.rebalance_required);
-
-        // 3-leg Fast -> 2-leg Fast must pre-convert raid1c3 metadata to raid1
-        let fast_shrink = plan_native_device_change("h1", &fast, &m3, &fast, &m2).unwrap();
-        assert_eq!(fast_shrink.pre_convert_metadata, Some("raid1"));
 
         let m1 = BTreeSet::from(["a".to_owned()]);
         for alone in [&fast, &LayoutPolicy::from_template(PresetTemplate::Unsafe)] {
@@ -924,33 +812,6 @@ mod tests {
             assert_eq!(grow.target_data_profile, "raid0");
             assert_eq!(grow.target_metadata_profile, "raid1");
         }
-    }
-
-    #[test]
-    fn verify_chunk_profiles_rejects_raid1_substring_and_system_mismatch() {
-        let tree_raid1c3 = "\
-key (FIRST_CHUNK_TREE CHUNK_ITEM 1048576)
-length 1048576 owner 2 stripe_len 65536 type DATA|RAID1C3
-num_stripes 3 sub_stripes 1
-stripe 0 devid 1 offset 1048576
-stripe 1 devid 2 offset 1048576
-stripe 2 devid 3 offset 1048576
-key (FIRST_CHUNK_TREE CHUNK_ITEM 2097152)
-length 1048576 owner 2 stripe_len 65536 type METADATA|RAID1C3
-num_stripes 3 sub_stripes 1
-stripe 0 devid 1 offset 2097152
-stripe 1 devid 2 offset 2097152
-stripe 2 devid 3 offset 2097152
-key (FIRST_CHUNK_TREE CHUNK_ITEM 3145728)
-length 1048576 owner 2 stripe_len 65536 type SYSTEM|RAID1
-num_stripes 2 sub_stripes 1
-stripe 0 devid 1 offset 3145728
-stripe 1 devid 2 offset 3145728
-";
-        // RAID1C3 must NOT satisfy expected "raid1"
-        assert!(verify_chunk_profiles(tree_raid1c3, "raid1", "raid1").is_err());
-        // SYSTEM|RAID1 must NOT satisfy expected "raid1c3"
-        assert!(verify_chunk_profiles(tree_raid1c3, "raid1c3", "raid1c3").is_err());
     }
 
     #[test]

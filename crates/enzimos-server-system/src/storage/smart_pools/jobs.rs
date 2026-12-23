@@ -1025,6 +1025,7 @@ impl Store {
         let layout = self.verified_layout(id)?;
         if super::parity::rebuild::current(&self.journal, id, &layout)?.is_some()
             || super::parity::reshape::pending_job(&self.journal, id)?.is_some()
+            || super::disk_move::open_job(self, id)?.is_some()
         {
             return Ok(false);
         }

@@ -27,6 +27,9 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
     if let Err(e) = super::parity::reshape::resume_all(mount) {
         tracing::warn!(%e, "parity changes deferred");
     }
+    if let Err(e) = super::disk_move::resume_all(mount) {
+        tracing::warn!(%e, "interrupted disk changes deferred");
+    }
     let (due, unseen, stopped, full, result) = {
         let mut s = Store::open(mount.clone())?;
         require(

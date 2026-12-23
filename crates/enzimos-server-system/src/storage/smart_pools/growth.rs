@@ -115,7 +115,7 @@ pub(super) fn measure(
     require(v.status.writable, "area not writable")?;
     // The chunk tree on disk is one commit behind. Read the live totals after
     // it, and count what they have more as taken from the unallocated space.
-    let uncommitted = health::uncommitted(a.preset, &v.tree, |kind| {
+    let uncommitted = health::uncommitted(&v.tree, |kind| {
         allocation(&a.fs_uuid, &format!("{kind}/total_bytes"))
     })?;
     let mut device_bytes = BTreeMap::new();

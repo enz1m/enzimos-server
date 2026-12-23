@@ -801,7 +801,7 @@
           <fieldset>
             <legend>Allow editing</legend>
             {#if !f?.editors?.length && f?.editingHold}
-              <p>{holdMessage(f.editingHold)}</p>
+              <p>{holdMessage(f.editingHold, t)}</p>
             {/if}
             <p>Everyone else with access can only read and copy files.</p>
             {#each users as name}

@@ -31,6 +31,8 @@ pub(super) struct Chunk {
     pub(super) profile: String,
     pub(super) stripes: Vec<(u64, u64)>,
     pub(super) length: u64,
+    /// Where it starts. A new chunk always comes behind all others.
+    pub(super) logical: u64,
 }
 
 impl Chunk {
@@ -134,7 +136,8 @@ pub(super) fn parse(tree: &str) -> Result<Vec<Chunk>> {
         let (key, body) = block
             .split_once(')')
             .ok_or_else(|| invalid("missing chunk key"))?;
-        require(logical.insert(number(key)?), "duplicate chunk")?;
+        let start = number(key)?;
+        require(logical.insert(start), "duplicate chunk")?;
         let mut length = None;
         let mut profile = None;
         let mut count = None;
@@ -185,7 +188,8 @@ pub(super) fn parse(tree: &str) -> Result<Vec<Chunk>> {
             match p {
                 "DUP" => n == 2 && distinct == 1 && stripes[0] != stripes[1],
                 "SINGLE" | "single" => n == 1,
-                "RAID0" => distinct == n && n >= 2 && length.is_multiple_of(n as u64),
+                // On one disk if only that one had room.
+                "RAID0" => distinct == n && n >= 1 && length.is_multiple_of(n as u64),
                 "RAID1" => distinct == 2 && n == 2,
                 "RAID1C3" => distinct == 3 && n == 3,
                 _ => false,
@@ -198,6 +202,7 @@ pub(super) fn parse(tree: &str) -> Result<Vec<Chunk>> {
             profile: p.to_ascii_lowercase(),
             stripes,
             length,
+            logical: start,
         });
     }
     require(
@@ -284,24 +289,15 @@ pub struct LiveSpace {
 }
 
 /// Most bytes per device that new chunks took since `tree` was committed.
-pub(super) fn uncommitted(
-    p: SmartPreset,
-    tree: &str,
-    total: impl Fn(&str) -> Result<u64>,
-) -> Result<u64> {
+pub(super) fn uncommitted(tree: &str, total: impl Fn(&str) -> Result<u64>) -> Result<u64> {
     let mut listed = BTreeMap::new();
     for c in parse(tree)? {
         *listed.entry(c.kind.to_lowercase()).or_insert(0u64) += c.length;
     }
     let mut sum = 0;
     for kind in ["data", "metadata", "system"] {
-        let new = total(kind)?.saturating_sub(listed.get(kind).copied().unwrap_or(0));
-        // Striped chunks spread their length over at least two devices.
-        sum += if kind == "data" && p == SmartPreset::Fast {
-            new.div_ceil(2)
-        } else {
-            new
-        };
+        // A striped chunk lies on one device if only that one had room.
+        sum += total(kind)?.saturating_sub(listed.get(kind).copied().unwrap_or(0));
     }
     Ok(sum)
 }
@@ -709,7 +705,7 @@ mod tests {
     #[test]
     fn chunks_the_tree_does_not_list_yet_are_not_offered_again() {
         let map = tree("RAID1");
-        let new = uncommitted(SmartPreset::Safe, &map, |kind| {
+        let new = uncommitted(&map, |kind| {
             Ok(if kind == "data" { 41 << 20 } else { 1 << 20 })
         })
         .unwrap();

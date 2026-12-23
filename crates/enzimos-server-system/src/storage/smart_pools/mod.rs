@@ -13,6 +13,7 @@ mod compact;
 mod conversion;
 mod crypto;
 mod discard;
+mod disk_move;
 mod folders;
 mod growth;
 pub mod guard;
