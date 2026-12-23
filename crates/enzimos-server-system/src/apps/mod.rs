@@ -122,6 +122,18 @@ impl Apps {
         self.state.join("installed").join(id)
     }
 
+    /// Tells one installation of an app from a later one with the same ID.
+    fn installation(&self, id: &str) -> Option<String> {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::fs::metadata(self.dir(id)).ok()?;
+        let created = dir
+            .created()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        Some(format!("{}-{}", dir.ino(), created.as_nanos()))
+    }
+
     fn compose_file(&self, id: &str) -> PathBuf {
         self.dir(id).join("compose.json")
     }
@@ -2827,6 +2839,7 @@ impl Provider for AppRemove {
             "name": installed.name,
             "keepData": keep,
             "dataset": installed.dataset,
+            "installation": self.0.installation(id),
             "stepIds": if keep { json!(["app-remove-stop", "app-keep-data"]) } else { json!(["app-remove-stop", "app-delete-data"]) },
         }))
     }
@@ -2839,6 +2852,16 @@ impl Provider for AppRemove {
                 let (installed, _) = apps
                     .read(&id)
                     .ok_or_else(|| Refusal("not-found", id.clone()))?;
+                let installation = apps.installation(&id);
+                if installation.is_none()
+                    || plan["installation"].as_str() != installation.as_deref()
+                    || plan["dataset"].as_str() != Some(installed.dataset.as_str())
+                {
+                    return Err(Refusal(
+                        "plan-stale",
+                        "the app was moved or installed again since the review".into(),
+                    ));
+                }
                 progress("app-remove-stop");
                 stop_and_forget_images(&apps, &id)?;
                 if plan["keepData"] == false {
@@ -3449,6 +3472,35 @@ mod tests {
         assert!(check_restored_overrides(&app, &backed).is_err());
         backed.memory_mb = Some(65_536);
         assert!(check_restored_overrides(&app, &backed).is_ok());
+    }
+
+    #[tokio::test]
+    async fn removal_refuses_an_app_installed_again_since_the_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = Apps {
+            state: dir.path().to_owned(),
+            storage: StateFiles::new(dir.path().join("durable"), dir.path().join("runtime")),
+        };
+        let installed: Installed = serde_json::from_value(json!({
+            "id":"immich","name":"Immich","version":"1","sha256":"","pool":"tank",
+            "dataset":"tank/app-immich","dataPath":"","storage":{},"shares":{},
+            "gpu":false,"secrets":{}
+        }))
+        .unwrap();
+        let template = include_bytes!("../../../../catalogue/immich/app.toml");
+        apps.save(&installed, template, &json!({})).unwrap();
+        let remove = AppRemove(apps.clone());
+        let plan = remove
+            .plan(&json!({"id":"immich","keepData":false}))
+            .unwrap();
+        std::fs::rename(apps.dir("immich"), dir.path().join("earlier")).unwrap();
+        apps.save(&installed, template, &json!({})).unwrap();
+        let refusal = remove
+            .run(plan, std::sync::Arc::new(|_| {}))
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.0, "plan-stale");
+        assert!(apps.dir("immich").exists());
     }
 
     #[test]
