@@ -1049,8 +1049,27 @@ fn check_running_events(
     width: usize,
     examine: impl Fn(usize) -> Result<String>,
 ) -> Result<Vec<u64>> {
+    let counts = running_events(dual, uuid, offset, width, examine)?;
+    if counts.iter().any(|(_, dirty)| *dirty) {
+        return Err(pending_clean());
+    }
+    let counts: Vec<u64> = counts.into_iter().map(|(count, _)| count).collect();
+    require(
+        counts.windows(2).all(|pair| pair[0] == pair[1]),
+        "running parity member event counts differ",
+    )?;
+    Ok(counts)
+}
+
+/// The event count of each member, and whether md marked it as being written to.
+fn running_events(
+    dual: bool,
+    uuid: &str,
+    offset: u64,
+    width: usize,
+    examine: impl Fn(usize) -> Result<String>,
+) -> Result<Vec<(u64, bool)>> {
     let mut counts = Vec::with_capacity(width);
-    let mut pending = false;
     for slot in 0..width {
         let m = parse_member_examine(&examine(slot)?)?;
         require(
@@ -1062,25 +1081,107 @@ fn check_running_events(
                 && !m.array_degraded,
             "unexpected running parity member",
         )?;
-        pending |= m.state_dirty;
-        counts.push(m.events);
+        counts.push((m.events, m.state_dirty));
     }
-    if pending {
-        return Err(pending_clean());
-    }
-    require(
-        counts.windows(2).all(|pair| pair[0] == pair[1]),
-        "running parity member event counts differ",
-    )?;
     Ok(counts)
 }
 
+/// Saves move md's count up by one, and back once it marks the array clean.
+/// Any change of the disks moves it further.
+fn only_saves(known: &[u64], now: &[(u64, bool)]) -> bool {
+    known.len() == now.len()
+        && known
+            .iter()
+            .zip(now)
+            .all(|(known, (count, dirty))| known + u64::from(*dirty) == *count)
+}
+
+/// Whether nothing but saves happened to the set since these counts. Doesn't
+/// wait for a pause between the saves, and not long for a disk that hangs.
+fn undisturbed(
+    pool: &str,
+    set: &ParitySet,
+    events: &[u64],
+    tiers: &BTreeMap<String, Vec<u64>>,
+) -> Result<bool> {
+    let extra = set.extra_tiers.iter().flat_map(|tier| {
+        let name = move |m: &ParityMember| {
+            span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier.tier_index)
+        };
+        tier.members.iter().map(name)
+    });
+    let names: Vec<String> = set
+        .members
+        .iter()
+        .map(|m| dm_name(pool, &m.member_guid, &set.home_id))
+        .chain(extra)
+        .collect();
+    let mut headers = read_headers(&names)?.into_iter();
+    let mut next = |n: usize| headers.by_ref().take(n).collect::<Vec<String>>();
+    let base = next(set.members.len());
+    let base = running_events(
+        dual(set),
+        &set.md_uuid,
+        set.data_offset_sectors,
+        set.members.len(),
+        |slot| Ok(base[slot].clone()),
+    )?;
+    if !only_saves(events, &base) || tiers.len() != set.extra_tiers.len() {
+        return Ok(false);
+    }
+    for tier in &set.extra_tiers {
+        let read = next(tier.members.len());
+        let now = span::running_tier_events(tier, |slot| Ok(read[slot].clone()))?;
+        if !tiers
+            .get(&tier.md_uuid)
+            .is_some_and(|known| only_saves(known, &now))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Reads md's header on every mapping. A disk that takes too long proves
+/// nothing, neither that all is well nor that it failed.
+fn read_headers(mappings: &[String]) -> Result<Vec<String>> {
+    let read = |name: &String| {
+        super::linux::command_timeout_detached(
+            &format!("md-header-{name}"),
+            "mdadm",
+            &["--examine", &format!("/dev/mapper/{name}")],
+            Duration::from_secs(2),
+        )
+        .map_err(|e| match e.0 {
+            "smart-provider-failed" => e,
+            _ => crate::operation::Refusal(PENDING, "a disk answers too slowly".into()),
+        })
+    };
+    let mut headers = Vec::with_capacity(mappings.len());
+    for some in mappings.chunks(8) {
+        let read: Result<Vec<_>> = std::thread::scope(|s| {
+            let reads: Vec<_> = some
+                .iter()
+                .map(|name| s.spawn(move || read(name)))
+                .collect();
+            reads
+                .into_iter()
+                .map(|r| r.join().map_err(|_| unavailable("md header not read"))?)
+                .collect()
+        });
+        headers.extend(read?);
+    }
+    Ok(headers)
+}
+
+const PENDING: &str = "smart-parity-active";
+
 fn pending_clean() -> crate::operation::Refusal {
-    crate::operation::Refusal("smart-parity-active", "waiting for clean md headers".into())
+    crate::operation::Refusal(PENDING, "waiting for clean md headers".into())
 }
 
 pub(super) fn pending(e: &crate::operation::Refusal) -> bool {
-    e.0 == "smart-parity-active"
+    e.0 == PENDING
 }
 
 fn sample_events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
@@ -1232,20 +1333,69 @@ fn mappings(pool: &str, set: &ParitySet) -> Vec<(String, String)> {
     base.chain(extra).map(|(dm, m)| (dm, m.clone())).collect()
 }
 
-fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result<()> {
-    let dev = md_device_path(pool, &set.home_id);
-    verify_running_md_geometry(pool, &dev, set, set.members.len(), true)?;
-    let real = std::fs::canonicalize(&dev).map_err(unavailable)?;
+/// Reads what the kernel says about an array. Unlike `mdadm --detail` this
+/// touches no disk, so it doesn't wait for one that hangs.
+fn md_fields(dev: &str) -> Result<impl Fn(&str) -> Result<String> + use<>> {
+    let real = std::fs::canonicalize(dev).map_err(unavailable)?;
     let name = real
         .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| invalid("invalid md name"))?;
-    let field = |key: &str| {
-        std::fs::read_to_string(format!("/sys/block/{name}/md/{key}"))
+        .ok_or_else(|| invalid("invalid md device name"))?;
+    let md = Path::new("/sys/block").join(name).join("md");
+    Ok(move |key: &str| {
+        std::fs::read_to_string(md.join(key))
             .map(|s| s.trim().to_owned())
-            .map_err(unavailable)
-    };
-    check_sync(protection(set), field, checking)?;
+            .map_err(|e| unavailable(format!("md {key}: {e}")))
+    })
+}
+
+/// Every slot of the array holds its own mapping, given as name and UUID, and
+/// works.
+fn all_in_place(
+    field: impl Fn(&str) -> Result<String>,
+    level: &str,
+    uuid: &str,
+    slots: Vec<(String, &str)>,
+) -> Result<()> {
+    let hex = |s: &str| s.replace([':', '-'], "");
+    require(
+        field("level")? == level
+            && field("raid_disks")? == slots.len().to_string()
+            && hex(&field("uuid")?) == hex(uuid),
+        "running md array level, width or UUID mismatch",
+    )?;
+    require(field("degraded")? == "0", "parity set lost a disk")?;
+    for (slot, (name, dm_uuid)) in slots.iter().enumerate() {
+        let state = field(&format!("rd{slot}/state"))?;
+        require(
+            state.split(',').any(|s| s == "in_sync") && !state.contains("faulty"),
+            "parity set lost a disk",
+        )?;
+        require(
+            field(&format!("rd{slot}/block/dm/name"))? == *name
+                && field(&format!("rd{slot}/block/dm/uuid"))? == *dm_uuid,
+            "md component dm-integrity mapping identity mismatch",
+        )?;
+    }
+    Ok(())
+}
+
+fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result<()> {
+    let field = md_fields(&md_device_path(pool, &set.home_id))?;
+    let slots = set
+        .members
+        .iter()
+        .map(|m| (dm_name(pool, &m.member_guid, &set.home_id), &*m.dm_uuid));
+    all_in_place(
+        &field,
+        if dual(set) { "raid6" } else { "raid5" },
+        &set.md_uuid,
+        slots.collect(),
+    )?;
+    require(
+        field("chunk_size")? == set.chunk_bytes.to_string(),
+        "unexpected parity chunk size",
+    )?;
+    check_sync(protection(set), &field, checking)?;
     // A check finds errors and repairs them, and judges them at its end.
     if !checking {
         for pm in &set.members {
@@ -2572,6 +2722,17 @@ Consistency Policy : ppl
             classify_per_member_examine(u, 4096, 3, &[&no_arr, &h1, &h2]),
             ExamineDecision::AmbiguousOffline
         );
+    }
+
+    #[test]
+    fn saves_in_progress_are_told_from_a_change_of_the_disks() {
+        let known = [42, 42, 42];
+        assert!(only_saves(&known, &[(42, false); 3]));
+        // md writes one header after the other.
+        assert!(only_saves(&known, &[(43, true), (43, true), (42, false)]));
+        assert!(!only_saves(&known, &[(44, true); 3]));
+        assert!(!only_saves(&known, &[(43, false); 3]));
+        assert!(!only_saves(&known, &[(43, true); 2]));
     }
 
     #[test]

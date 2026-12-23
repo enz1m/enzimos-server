@@ -278,18 +278,32 @@ pub fn sample_tier_events(pool: &str, home_id: &str, tier: &ParityTier) -> Resul
         _ => Err(invalid("unexpected tier md state")),
     };
     settled()?;
+    let counts = running_tier_events(tier, |slot| {
+        let member = &tier.members[slot].member_guid;
+        let mapper = tier_dm_name(pool, member, home_id, tier.tier_index);
+        command("mdadm", &["--examine", &format!("/dev/mapper/{mapper}")])
+    })?;
+    if counts.iter().any(|(_, dirty)| *dirty) {
+        return Err(pending_clean());
+    }
+    let counts: Vec<u64> = counts.into_iter().map(|(count, _)| count).collect();
+    require(
+        counts.windows(2).all(|pair| pair[0] == pair[1]),
+        "running tier member event counts differ",
+    )?;
+    settled()?;
+    Ok(counts)
+}
+
+/// The event count of each member, and whether md marked it as being written to.
+pub(super) fn running_tier_events(
+    tier: &ParityTier,
+    examine: impl Fn(usize) -> Result<String>,
+) -> Result<Vec<(u64, bool)>> {
     let width = tier.members.len();
     let mut counts = Vec::with_capacity(width);
-    let mut pending = false;
     for slot in 0..width {
-        let mapper = tier_dm_name(
-            pool,
-            &tier.members[slot].member_guid,
-            home_id,
-            tier.tier_index,
-        );
-        let out = command("mdadm", &["--examine", &format!("/dev/mapper/{mapper}")])?;
-        let m = parse_tier_member_examine(&out, tier.kind)?;
+        let m = parse_tier_member_examine(&examine(slot)?, tier.kind)?;
         require(
             m.array_uuid == tier.md_uuid
                 && m.data_offset_sectors == tier.data_offset_sectors
@@ -298,17 +312,8 @@ pub fn sample_tier_events(pool: &str, home_id: &str, tier: &ParityTier) -> Resul
                 && !m.array_degraded,
             "unexpected running tier parity member",
         )?;
-        pending |= m.state_dirty;
-        counts.push(m.events);
+        counts.push((m.events, m.state_dirty));
     }
-    if pending {
-        return Err(pending_clean());
-    }
-    require(
-        counts.windows(2).all(|pair| pair[0] == pair[1]),
-        "running tier member event counts differ",
-    )?;
-    settled()?;
     Ok(counts)
 }
 
@@ -368,49 +373,24 @@ pub fn verify_tier_healthy(
     examine: bool,
     checking: bool,
 ) -> Result<()> {
-    let dev = tier_md_path(pool, home_id, tier.tier_index);
-    let detail = command("mdadm", &["--detail", &dev])?;
-    let mut found_uuid = None;
-    let mut active_devices = None;
-    for line in detail.lines() {
-        let t = line.trim();
-        if let Some(v) = t.strip_prefix("UUID :") {
-            found_uuid = Some(v.trim().to_owned());
-        } else if let Some(v) = t.strip_prefix("Active Devices :") {
-            active_devices = v.trim().parse::<usize>().ok();
-        }
-    }
-    require(
-        found_uuid.as_deref() == Some(tier.md_uuid.as_str()),
-        "running tier md UUID mismatch",
-    )?;
-    let real = std::fs::canonicalize(&dev).map_err(unavailable)?;
-    let name = real
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| invalid("invalid tier md name"))?;
-    let degraded = std::fs::read_to_string(format!("/sys/block/{name}/md/degraded"))
-        .map_err(unavailable)?
-        .trim()
-        .parse::<u64>()
-        .map_err(invalid)?;
-    require(
-        degraded == 0 && active_devices == Some(tier.members.len()),
-        "spanned parity tier became degraded",
-    )?;
-    let field = |key: &str| {
-        std::fs::read_to_string(format!("/sys/block/{name}/md/{key}"))
-            .map(|s| s.trim().to_owned())
-            .map_err(unavailable)
+    let field = super::md_fields(&tier_md_path(pool, home_id, tier.tier_index))?;
+    let slots: Vec<(String, &str)> = tier
+        .members
+        .iter()
+        .map(|m| {
+            let name = tier_dm_name(pool, &m.member_guid, home_id, tier.tier_index);
+            (name, &*m.dm_uuid)
+        })
+        .collect();
+    let level = match tier.kind {
+        TierKind::Raid5Ppl => "raid5",
+        TierKind::Raid1Mirror => "raid1",
     };
-    check_sync(tier_protection(tier.kind), field, checking)?;
-    for pm in &tier.members {
-        let dm = tier_dm_name(pool, &pm.member_guid, home_id, tier.tier_index);
-        require(
-            super::super::guard::verify_dm_identity(&dm, Some(&pm.dm_uuid), None)?,
-            "tier dm-integrity mapping identity mismatch",
-        )?;
-        if !checking {
+    super::all_in_place(&field, level, &tier.md_uuid, slots)?;
+    check_sync(tier_protection(tier.kind), &field, checking)?;
+    if !checking {
+        for pm in &tier.members {
+            let dm = tier_dm_name(pool, &pm.member_guid, home_id, tier.tier_index);
             super::verify_checksums(&dm)?;
         }
     }

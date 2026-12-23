@@ -835,11 +835,8 @@ impl Cohort {
         })();
         if let Err(e) = opened {
             tracing::warn!(pool = %self.revision.pool, folder = %client.request().folder, %e, "Smart SMB permit refused");
-            let _ = client.refuse(if e.0 == "storage-state-unavailable" {
-                Refusal::Busy
-            } else {
-                Refusal::Denied
-            });
+            let busy = e.0 == "storage-state-unavailable" || super::super::parity::pending(&e);
+            let _ = client.refuse(if busy { Refusal::Busy } else { Refusal::Denied });
         }
     }
 

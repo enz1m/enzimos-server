@@ -380,8 +380,7 @@ pub(in super::super) fn validate<T>(
         )?;
         healthy(pool, set, false, false)?;
         require(
-            events(pool, set)? == s.events
-                && span::all_extra_tier_events(pool, set)? == s.tier_events,
+            undisturbed(pool, set, &s.events, &s.tier_events)?,
             "md events changed since parity check",
         )?;
         check()

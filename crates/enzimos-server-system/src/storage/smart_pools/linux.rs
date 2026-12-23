@@ -197,10 +197,13 @@ pub(super) fn command_timeout_detached(
             let stderr = stderr_h.and_then(|h| h.join().ok()).unwrap_or_default();
             let res = match status_res {
                 Ok(status) if status.success() => Ok(String::from_utf8_lossy(&stdout).into_owned()),
-                Ok(status) => Err(unavailable(format!(
-                    "{prog_owned} failed ({status}): {}",
-                    String::from_utf8_lossy(&stderr).trim()
-                ))),
+                Ok(status) => Err(super::Refusal(
+                    "smart-provider-failed",
+                    format!(
+                        "{prog_owned} failed ({status}): {}",
+                        String::from_utf8_lossy(&stderr).trim()
+                    ),
+                )),
                 Err(e) => Err(unavailable(format!("failed waiting on {prog_owned}: {e}"))),
             };
             let _ = tx.send(res);
