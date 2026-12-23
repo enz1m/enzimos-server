@@ -517,6 +517,17 @@ impl Operation {
             } else if degraded {
                 let choice = repair_choice(s, &self.state, id, &layout)?;
                 let healthy = |area: &str| !layout.home_closed(area);
+                let mirror = params["autoGrow"] != true
+                    && layout
+                        .fast_mirrors
+                        .iter()
+                        .any(|f| layout.home_degraded(&f.fs_uuid));
+                if self.kind == "smart-pool-disk-add" && mirror {
+                    require(
+                        !s.has_active_job(id)?,
+                        "A Fast mirror is still being rebuilt. Add the disk when that is done.",
+                    )?;
+                }
                 let allowed = match self.kind {
                     "smart-folder-share" | "smart-pool-schedule-set" => true,
                     "smart-folder-snapshot" => layout
@@ -528,10 +539,12 @@ impl Operation {
                         choice["action"] == "discard-fast" && params["area"] == choice["area"]
                     }
                     "smart-pool-disk-add" => {
-                        choice["action"] == "add"
-                            && choice["candidates"]
-                                .as_array()
-                                .is_some_and(|ids| ids.contains(&params["disk"]))
+                        // A Fast mirror is repaired with a disk that is in the pool.
+                        mirror
+                            || choice["action"] == "add"
+                                && choice["candidates"]
+                                    .as_array()
+                                    .is_some_and(|ids| ids.contains(&params["disk"]))
                     }
                     "smart-pool-disk-replace" | "smart-pool-disk-rejoin" => {
                         choice["action"]

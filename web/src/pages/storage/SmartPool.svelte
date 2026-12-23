@@ -40,6 +40,7 @@
     ready,
     diskNames,
     holdMessage,
+    mirrorWaits,
     parityOutlook,
     folderWritable,
     partlyAffected,
@@ -714,7 +715,8 @@
     const mirror = i?.fastMirrors?.find((m) => m.homeId === fm.homeId);
     const own = (side === "ssd" ? mirror?.ssdSide : mirror?.hddSide) ?? [];
     const used = [...own, ...((side === "ssd" ? mirror?.hddSide : mirror?.ssdSide) ?? [])];
-    const spare = diskInfos.find((d) => d.media === side && !used.includes(d.memberGuid));
+    // The disk added last comes first: an older one may be too small or failing.
+    const spare = diskInfos.filter((d) => d.media === side && !used.includes(d.memberGuid)).at(-1);
     const members = fm.rebuildInPlace ? own : spare ? [spare.memberGuid] : [];
     if (!members.length) {
       poolNotice = t("ui-smart-pool-no-replacement-arg1-disk-is-available-in", {arg1: side.toUpperCase(), arg2: String(name)});
@@ -1012,6 +1014,9 @@
         </div>
         {#if fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
           {@const side = fm.missingSide}
+          {#if blocked && mirrorWaits(pool)}
+            <Button size="md" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>Add disk</Button>
+          {/if}
           <Button size="md" disabled={layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
             {t(fm.rebuildInPlace ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}
           </Button>

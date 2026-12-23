@@ -27,6 +27,7 @@
     presets,
     ready,
     holdMessage,
+    mirrorWaits,
     folderWritable,
     review,
     same,
@@ -265,7 +266,7 @@
     original === stamp &&
       originalPool === standing(current) &&
       originalUsers === JSON.stringify(accounts) &&
-      (!p || recover || (f ? folderWritable(p, kind, f.area) : writable(p)) || (kind === "destroy" && destroyable(p))),
+      (!p || recover || (f ? folderWritable(p, kind, f.area) : writable(p)) || (kind === "add" && mirrorWaits(p)) || (kind === "destroy" && destroyable(p))),
   );
   const available = $derived(enabled && unchanged);
   let estimates = $state<Record<string, string>>({});

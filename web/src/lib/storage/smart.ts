@@ -358,6 +358,13 @@ export const folderWritable = (p: Pool, kind: string, area: string) =>
     !p.decision &&
     ["add", "replace", "rejoin", "scrub"].includes(p.recovery.action) &&
     (kind === "share" || (kind === "snapshot" && p.inventory?.degradedHomes?.includes(area) === false)));
+/** A Fast mirror lost a disk. Only a disk that is in the pool can replace it. */
+export const mirrorWaits = (p: Pool) =>
+  p.recordState === "enrolled" &&
+  !p.job &&
+  !p.decision &&
+  !p.rebuild &&
+  Boolean(p.inventory?.fastMirrorStatus?.some((m) => m.nextAction === "replace-side"));
 export const partlyAffected = (p: Pool) =>
   p.recordState === "enrolled" &&
   !p.job &&
