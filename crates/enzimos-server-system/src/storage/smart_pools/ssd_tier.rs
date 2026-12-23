@@ -5653,6 +5653,13 @@ pub(super) fn assemble_cache_home(
                 // existing rw mount; stop writers and fail closed if withdrawal cannot be proven!
                 if read_only {
                     enforce_mount_readonly_or_withdraw(pool, mount_dir)?;
+                } else if super::activation::option(mount_dir, "ro")? {
+                    // The last stop of the service closed it to writes.
+                    super::linux::command("mount", &["-o", "remount,rw", mount_dir])?;
+                    require(
+                        super::activation::option(mount_dir, "rw")?,
+                        "cached home not opened for writing",
+                    )?;
                 }
                 return Ok(CacheAssembleOutcome::Attached {
                     degraded: verified_present < ca.cache_members.len(),
