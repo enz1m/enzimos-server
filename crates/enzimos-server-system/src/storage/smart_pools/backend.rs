@@ -2455,15 +2455,18 @@ impl Operation {
         ) {
             let live = super::writers::cohort::Cohort::lookup_all(id);
             if !live.is_empty() {
+                // Samba drains while its workers may still wait for Store. The
+                // refresh must not open the folders again in between: that takes
+                // longer than this waits.
+                let _changing = super::access::Changing::begin(id)?;
                 for c in &live {
                     require(c.close_admission()?, "writer still executing")?;
                 }
                 drop(s);
                 drop(priority);
                 super::readiness::stop_pool(id)?;
-                s = Store::for_dispatch(self.mount.clone())?;
+                (s, priority) = self.take_again()?;
                 super::writers::cohort::Cohort::retire_all(id, &mut s)?;
-                priority = None;
                 closed = self.review(&s, params)?;
                 require(closed["steps"] == plan["steps"], "reviewed plan changed")?;
                 plan = &closed;
@@ -4016,6 +4019,9 @@ impl Operation {
                 let mut layout = layout;
                 super::readiness::require_closed(id, &layout, Some(&origin_uuid))?;
                 if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &origin_uuid) {
+                    let _changing = (self.kind == "smart-cache-replace")
+                        .then(|| super::access::Changing::begin(id))
+                        .transpose()?;
                     require(
                         if let Some(turn) = priority.as_ref() {
                             c.close_for_maintenance(turn)?
@@ -4028,7 +4034,7 @@ impl Operation {
                         drop(s);
                         drop(priority.take());
                         super::readiness::stop_area_folders(id, &origin_uuid)?;
-                        s = Store::for_dispatch(self.mount.clone())?;
+                        s = self.take_again()?.0;
                         require(
                             s.history(id)?.tip() == Some(&base),
                             "cache decision changed during withdrawal",
@@ -5417,11 +5423,11 @@ impl Operation {
                         if open.len() > 1 {
                             // People go on saving in the other folders.
                             super::readiness::stop_area_folders(id, &area_id)?;
-                            s = Store::for_dispatch(self.mount.clone())?;
+                            s = self.take_again()?.0;
                             c.retire(&mut s)?;
                         } else {
                             super::readiness::stop_pool(id)?;
-                            s = Store::for_dispatch(self.mount.clone())?;
+                            s = self.take_again()?.0;
                             super::writers::cohort::Cohort::retire_all(id, &mut s)?;
                         }
                         priority = None;

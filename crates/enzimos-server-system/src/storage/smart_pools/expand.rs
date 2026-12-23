@@ -469,7 +469,10 @@ fn close(s: &mut Store, layout: &Layout, set: &ParitySet, job: &ParityExpandJob)
         let Some(writers) = Cohort::lookup_home(pool, area) else {
             break;
         };
-        if writers.close_admission()? {
+        // Nothing may share the folders again until they are retired. While
+        // someone changes who may use the pool, this waits like for open files.
+        let changing = super::access::Changing::begin(pool);
+        if changing.is_ok() && writers.close_admission()? {
             // Samba drains while its workers may still wait for Store.
             let closed = s.unlocked(|_| {
                 Ok(readiness::stop_area_folders(pool, area)
