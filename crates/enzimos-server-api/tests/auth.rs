@@ -1120,16 +1120,26 @@ struct Files(Arc<std::sync::Mutex<Vec<String>>>);
 
 const LARGE: usize = 4 * 1024 * 1024;
 
+/// What is under `endless` can't arrive before a sign-out stops it.
+fn size(params: &Value) -> usize {
+    let path = params["path"].as_str().unwrap_or_default();
+    if path.starts_with("endless") {
+        1 << 40
+    } else {
+        LARGE
+    }
+}
+
 impl SystemClient for Files {
     fn call(&self, call: Call) -> QueryFuture<'_> {
         Box::pin(async move {
-            let Call::Files { action, .. } = call else {
+            let Call::Files { action, params, .. } = call else {
                 return Ok(json!({}));
             };
             self.0.lock().unwrap().push(action.clone());
             Ok(match action.as_str() {
                 "list" => json!({
-                    "entries": [{"name":"large.bin","kind":"file","size":LARGE}],
+                    "entries": [{"name":"large.bin","kind":"file","size":size(&params)}],
                     "next": null
                 }),
                 _ => json!({}),
@@ -1137,15 +1147,15 @@ impl SystemClient for Files {
         })
     }
 
-    fn open_file<'a>(&'a self, _: &'a str, mode: &'a str, _: Value) -> OpenedFuture<'a> {
+    fn open_file<'a>(&'a self, _: &'a str, mode: &'a str, params: Value) -> OpenedFuture<'a> {
         Box::pin(async move {
             let file = tempfile::tempfile().unwrap();
             if mode == "read" {
-                file.set_len(LARGE as u64).unwrap();
+                file.set_len(size(&params) as u64).unwrap();
             }
             Ok((
                 file.into(),
-                json!({"name":"large.bin","size":LARGE,"temp":".enzimos-upload-1"}),
+                json!({"name":"large.bin","size":size(&params),"temp":".enzimos-upload-1"}),
             ))
         })
     }
@@ -1158,9 +1168,15 @@ async fn transfers_finish_and_stop_when_the_session_ends() {
     let actions = files.0.clone();
     s.state.system = Arc::new(files);
     s.set_up().await;
-    for path in [
-        "/files/photos/download?path=large.bin",
-        "/files/photos/archive?path=album",
+    for (path, endless) in [
+        (
+            "/files/photos/download?path=large.bin",
+            "/files/photos/download?path=endless.bin",
+        ),
+        (
+            "/files/photos/archive?path=album",
+            "/files/photos/archive?path=endless",
+        ),
     ] {
         let auth = signed_in(&s.login("anna", PASSWORD).await);
         let whole = s.open("GET", path, Body::empty(), &auth).await;
@@ -1168,11 +1184,20 @@ async fn transfers_finish_and_stop_when_the_session_ends() {
         let (bytes, complete) = drain(whole.into_body()).await;
         assert!(complete && bytes.len() >= LARGE, "{path}");
 
-        let cut = s.open("GET", path, Body::empty(), &auth).await;
+        let cut = s.open("GET", endless, Body::empty(), &auth).await;
         let mut body = cut.into_body();
         body.frame().await.unwrap().unwrap();
         assert_eq!(s.post("/auth/logout", json!({}), &auth).await.status, 204);
-        assert!(!drain(body).await.1, "{path}");
+        let cut_off = async {
+            loop {
+                match body.frame().await {
+                    Some(Ok(_)) => {}
+                    end => break end.is_some(),
+                }
+            }
+        };
+        let cut_off = tokio::time::timeout(Duration::from_secs(30), cut_off).await;
+        assert_eq!(cut_off, Ok(true), "{endless}");
     }
 
     let auth = signed_in(&s.login("anna", PASSWORD).await);
