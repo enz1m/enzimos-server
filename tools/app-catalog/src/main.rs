@@ -715,12 +715,6 @@ async fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_shipped_catalogue_passes() {
-        let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalogue");
-        assert!(!build(&apps).unwrap().apps.is_empty());
-    }
-
     /// A daily renewal with only the timestamp key keeps the catalogue
     /// loadable by the server's client, with the same targets.
     #[tokio::test]

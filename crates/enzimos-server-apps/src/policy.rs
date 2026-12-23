@@ -1279,7 +1279,7 @@ mod tests {
 
     #[test]
     fn web_port_cannot_replace_a_lan_mapping() {
-        let app = crate::parse(include_str!("../../../catalogue/gitea/app.toml")).unwrap();
+        let app = crate::parse(include_str!("../tests/apps/gitea.toml")).unwrap();
         let error = check_install_overrides(&app, Some(2222), &[], &BTreeMap::new(), None, 65536)
             .unwrap_err();
         assert!(error.contains("Git over SSH"));
@@ -1287,7 +1287,7 @@ mod tests {
 
     #[test]
     fn install_overrides_validation() {
-        let app = crate::parse(include_str!("../../../catalogue/immich/app.toml")).unwrap();
+        let app = crate::parse(include_str!("../tests/apps/immich.toml")).unwrap();
         let good_env = BTreeMap::from([
             ("IMMICH_LOG_LEVEL".to_owned(), "log".to_owned()),
             ("TZ".to_owned(), "Europe/Dublin".to_owned()),
@@ -1331,7 +1331,7 @@ mod tests {
 
     #[test]
     fn vpn_tunnel_policy_enforces_isolation() {
-        let mut app = crate::parse(include_str!("../../../catalogue/gluetun/app.toml")).unwrap();
+        let mut app = crate::parse(include_str!("../tests/apps/gluetun.toml")).unwrap();
         assert!(check(&app).is_empty());
 
         // Combining vpn_tunnel with host networking is rejected.
@@ -1365,7 +1365,7 @@ mod tests {
 
     #[test]
     fn command_placeholders_are_checked_by_policy() {
-        let mut app = crate::parse(include_str!("../../../catalogue/kopia/app.toml")).unwrap();
+        let mut app = crate::parse(include_str!("../tests/apps/kopia.toml")).unwrap();
         app.services
             .get_mut("server")
             .unwrap()
@@ -1387,7 +1387,7 @@ mod tests {
         };
         use crate::schema::Protocol;
 
-        let app = crate::parse(include_str!("../../../catalogue/radarr/app.toml")).unwrap();
+        let app = crate::parse(include_str!("../tests/apps/radarr.toml")).unwrap();
         let vpn_apps = vec!["gluetun".to_owned()];
 
         // Valid full advanced config passes.
@@ -1572,7 +1572,7 @@ mod tests {
 
     #[test]
     fn rendered_gate_blocks_root_user_trailing_parent_dir_and_bad_deploy() {
-        let app = crate::parse(include_str!("../../../catalogue/radarr/app.toml")).unwrap();
+        let app = crate::parse(include_str!("../tests/apps/radarr.toml")).unwrap();
         let allowed = vec!["/srv/pools/tank/movies".to_owned()];
         let adv = AdvancedConfig::default();
 
@@ -1681,7 +1681,7 @@ mod tests {
     #[test]
     fn healthcheck_test_escapes_dollar_interpolation() {
         use crate::overrides::HealthcheckOverride;
-        let app = crate::parse(include_str!("../../../catalogue/radarr/app.toml")).unwrap();
+        let app = crate::parse(include_str!("../tests/apps/radarr.toml")).unwrap();
         let install = crate::render::Install {
             project: "enzimos-app-radarr".into(),
             time_zone: "UTC".into(),

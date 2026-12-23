@@ -6,7 +6,7 @@
 # Each release has its own repository directory, so a channel file always
 # names exactly the packages it was made with.
 # usage: make-channel OUT PACKAGE_DIR CHANNEL SEQUENCE RELEASED ARCH_SNAPSHOT BASE_URL [EXPIRES_DAYS] [SUMMARY]
-#   PACKAGE_DIR   the server, sandbox and ZFS packages
+#   PACKAGE_DIR   the server, app catalogue, sandbox and ZFS packages (Server Link is for desktops)
 #   RELEASED      YYYY-MM-DD
 #   ARCH_SNAPSHOT https://archive.archlinux.org/repos/YYYY/MM/DD
 #   BASE_URL      where OUT/server is served, such as https://packages.enzim.dev/server

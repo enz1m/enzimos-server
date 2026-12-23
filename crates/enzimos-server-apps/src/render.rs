@@ -588,7 +588,7 @@ mod tests {
 
     #[test]
     fn command_secrets_are_substituted() {
-        let app = crate::parse(include_str!("../../../catalogue/kopia/app.toml")).unwrap();
+        let app = crate::parse(include_str!("../tests/apps/kopia.toml")).unwrap();
         assert_eq!(secret_names(&app), vec!["repo_password", "server_password"]);
         let install = Install {
             project: "enzim-kopia".into(),
@@ -625,7 +625,7 @@ mod tests {
 
     #[test]
     fn gluetun_renders_vpn_tunnel_without_host_network() {
-        let app = crate::parse(include_str!("../../../catalogue/gluetun/app.toml")).unwrap();
+        let app = crate::parse(include_str!("../tests/apps/gluetun.toml")).unwrap();
         assert!(crate::policy::check(&app).is_empty());
         let install = Install {
             project: "enzim-gluetun".into(),
@@ -652,7 +652,7 @@ mod tests {
         use crate::overrides::{
             ExtraMount, HealthcheckOverride, MountSourceKind, PortMapping, RestartPolicy,
         };
-        let app = crate::parse(include_str!("../../../catalogue/qbittorrent/app.toml")).unwrap();
+        let app = crate::parse(include_str!("../tests/apps/qbittorrent.toml")).unwrap();
         let advanced = AdvancedConfig {
             env: BTreeMap::from([("UMASK".into(), "002".into())]),
             web_port: None,

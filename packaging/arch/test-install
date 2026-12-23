@@ -3,6 +3,8 @@
 # installed result: accounts, directory modes, units, firewall files, the bus
 # policy and HTTPS from the installed API.
 # usage: packaging/arch/test-install PACKAGE_DIR ZFS_PACKAGE_DIR
+# PACKAGE_DIR also needs enzimos-server-apps, built from the repository of the
+# same name.
 # ZFS_PACKAGE_DIR holds enzimos-zfs and enzimos-driver-zfs (packaging/zfs/build).
 set -euo pipefail
 packages=$(realpath "${1:?usage: test-install PACKAGE_DIR ZFS_PACKAGE_DIR}")
@@ -35,6 +37,7 @@ echo "{\"data-root\":\"/srv/pools/smart-0123456789abcdef01234567/docker\"}" >/et
 check "Smart Docker shutdown avoids circular wait" test ! -e "/tmp/smart/$order"
 check "Docker waits for its Smart mount" grep -Fx ConditionPathIsMountPoint=/srv/pools/smart-0123456789abcdef01234567 /tmp/smart/docker.service.d/50-enzimos-home.conf
 unlink /etc/docker/daemon.json
+check "the app catalogue is its own package" bash -c "pacman -Qqo /usr/share/enzimos-server-apps/catalogue.json | grep -Fx enzimos-server-apps"
 check "sysusers" systemd-sysusers
 check "disk converter has a private identity" id enzimos-image
 check "tmpfiles" systemd-tmpfiles --create /usr/lib/tmpfiles.d/enzimos-server.conf

@@ -3,6 +3,7 @@
 | Path | Installed as |
 | --- | --- |
 | `arch/PKGBUILD` | Split packages `enzimos-server` (meta), `enzimos-server-api`, `enzimos-server-system`, `enzimos-server-console`, `enzimos-server-policy` |
+| (another repository) | `enzimos-server-apps`, the installed copy of the app catalogue, is built by `packaging/build` in [enzimos-server-apps](https://github.com/enz1m/enzimos-server-apps). Put it beside the other packages before building an image or a channel |
 | `systemd/` | `enzimos-server-api.service` (unprivileged, hardened), `enzimos-server-system.service` (root, D-Bus activated), `enzimos-server-console.service` (tty1, the display manager) |
 | `dbus/` | Bus policy and activation for `dev.enzim.ServerSystem1`: only root and `enzimos-server` may call it |
 | `sysusers/`, `tmpfiles/` | The `enzimos-server` account, the `enzimos-console` group and `/run/enzimos-server-console` |

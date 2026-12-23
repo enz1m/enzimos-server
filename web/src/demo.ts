@@ -7,12 +7,14 @@ import { answerDemoCalls } from "./demo-disks";
 
 answerDemoCalls();
 
-// The catalogue's own logos and screenshots, bundled into the demo page.
-const icons = import.meta.glob("../../catalogue/*/icon.svg", { query: "?url", import: "default", eager: true }) as Record<string, string>;
-const shots = import.meta.glob("../../catalogue/*/screenshots/*.webp", { query: "?url", import: "default", eager: true }) as Record<string, string>;
-const shotsOf = (id: string) => Object.keys(shots).filter((k) => k.includes(`/catalogue/${id}/`)).sort().map((k) => shots[k]);
+// The catalogue's own logos and screenshots, from the enzimos-server-apps
+// checkout beside this repository.
+const icons = import.meta.glob("../../../enzimos-server-apps/apps/*/icon.svg", { query: "?url", import: "default", eager: true }) as Record<string, string>;
+const shots = import.meta.glob("../../../enzimos-server-apps/apps/*/screenshots/*.webp", { query: "?url", import: "default", eager: true }) as Record<string, string>;
+if (!Object.keys(icons).length) throw new Error("The demo needs a checkout of enzimos-server-apps beside this repository.");
+const shotsOf = (id: string) => Object.keys(shots).filter((k) => k.includes(`/apps/${id}/`)).sort().map((k) => shots[k]);
 useAssets({
-  icon: (id) => icons[`../../catalogue/${id}/icon.svg`] ?? "",
+  icon: (id) => icons[`../../../enzimos-server-apps/apps/${id}/icon.svg`] ?? "",
   screenshot: (id, index) => shotsOf(id)[index] ?? "",
 });
 export const screenshotCount = (id: string) => shotsOf(id).length;

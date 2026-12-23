@@ -214,7 +214,7 @@ fn a_restart_review_leaves_out_apps_their_owner_stopped() {
         });
         std::fs::write(apps.dir(id).join("install.json"), install.to_string()).unwrap();
         let template = format!(
-            "{}/../../catalogue/{id}/app.toml",
+            "{}/../enzimos-server-apps/tests/apps/{id}.toml",
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::copy(template, apps.dir(id).join("app.toml")).unwrap();

@@ -3896,8 +3896,9 @@ mod tests {
     #[test]
     fn apps_that_carry_the_way_in_are_known() {
         let app = |id: &str| {
-            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalogue");
-            let text = std::fs::read_to_string(dir.join(id).join("app.toml")).unwrap();
+            let dir =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../enzimos-server-apps/tests/apps");
+            let text = std::fs::read_to_string(dir.join(format!("{id}.toml"))).unwrap();
             toml::from_str::<App>(&text).unwrap()
         };
         assert!(is_way_in(&app("tailscale")) && is_way_in(&app("cloudflared")));
@@ -3968,8 +3969,10 @@ mod tests {
 
     #[test]
     fn restore_rejects_protected_credentials_and_excess_memory() {
-        let app = enzimos_server_apps::parse(include_str!("../../../../catalogue/immich/app.toml"))
-            .unwrap();
+        let app = enzimos_server_apps::parse(include_str!(
+            "../../../enzimos-server-apps/tests/apps/immich.toml"
+        ))
+        .unwrap();
         let mut backed: Installed = serde_json::from_value(json!({
             "id":"immich","name":"Immich","version":"1","sha256":"","pool":"tank",
             "dataset":"tank/app-immich","dataPath":"","storage":{},"shares":{},
@@ -3997,7 +4000,7 @@ mod tests {
             "gpu":false,"secrets":{}
         }))
         .unwrap();
-        let template = include_bytes!("../../../../catalogue/immich/app.toml");
+        let template = include_bytes!("../../../enzimos-server-apps/tests/apps/immich.toml");
         apps.save(&installed, template, &json!({})).unwrap();
         let remove = AppRemove(apps.clone());
         let plan = remove
@@ -4042,7 +4045,7 @@ mod tests {
     #[test]
     fn a_backup_brings_its_own_template_only_for_a_withdrawn_app() {
         let path = format!(
-            "{}/../../catalogue/gitea/app.toml",
+            "{}/../enzimos-server-apps/tests/apps/gitea.toml",
             env!("CARGO_MANIFEST_DIR")
         );
         let template = std::fs::read_to_string(path).unwrap();
@@ -4095,12 +4098,11 @@ mod tests {
             "https://tower-jellyfin.local/web/"
         );
         assert_eq!(plain_url_for("tower", 8000, "/"), "http://tower.local:8000");
-        let app = |id: &str| {
-            let path = format!("{}/../../catalogue/{id}/app.toml", env!("CARGO_MANIFEST_DIR"));
-            enzimos_server_apps::parse(&std::fs::read_to_string(path).unwrap()).unwrap()
-        };
-        assert!(plain_url(&app("gitea"), Some(3000)).is_some());
-        assert_eq!(plain_url(&app("vaultwarden"), Some(8080)), None);
+        let template = include_str!("../../../enzimos-server-apps/tests/apps/gitea.toml");
+        let mut app = enzimos_server_apps::parse(template).unwrap();
+        assert!(plain_url(&app, Some(3000)).is_some());
+        app.id = "vaultwarden".into();
+        assert_eq!(plain_url(&app, Some(3000)), None);
     }
 
     #[test]
@@ -4134,7 +4136,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             record.join("app.toml"),
-            include_str!("../../../../catalogue/uptime-kuma/app.toml"),
+            include_str!("../../../enzimos-server-apps/tests/apps/uptime-kuma.toml"),
         )
         .unwrap();
         let routes = AppsQuery(apps).run(&json!({"routesOnly":true})).unwrap();
@@ -4237,7 +4239,8 @@ mod tests {
             storage: storage.clone(),
         };
         let frigate_toml = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalogue/frigate/app.toml"),
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../enzimos-server-apps/tests/apps/frigate.toml"),
         )
         .unwrap();
         let frigate = enzimos_server_apps::parse(&frigate_toml).unwrap();
@@ -4409,7 +4412,7 @@ mod tests {
             state: dir.path().join("apps"),
             storage,
         };
-        let toml_bytes = include_bytes!("../../../../catalogue/uptime-kuma/app.toml");
+        let toml_bytes = include_bytes!("../../../enzimos-server-apps/tests/apps/uptime-kuma.toml");
         let app = enzimos_server_apps::parse(std::str::from_utf8(toml_bytes).unwrap()).unwrap();
         let installed = Installed {
             id: "uptime-kuma".into(),
@@ -4584,7 +4587,7 @@ mod tests {
     #[test]
     fn only_a_later_catalogue_or_a_higher_version_is_an_update() {
         let (app, entry) = enzimos_server_apps::catalogue::entry(
-            include_bytes!("../../../../catalogue/uptime-kuma/app.toml"),
+            include_bytes!("../../../enzimos-server-apps/tests/apps/uptime-kuma.toml"),
             None,
             vec![],
         )
@@ -4616,9 +4619,10 @@ mod tests {
 
     #[test]
     fn malicious_backup_restore_advanced_overrides_are_rejected() {
-        let radarr =
-            enzimos_server_apps::parse(include_str!("../../../../catalogue/radarr/app.toml"))
-                .unwrap();
+        let radarr = enzimos_server_apps::parse(include_str!(
+            "../../../enzimos-server-apps/tests/apps/radarr.toml"
+        ))
+        .unwrap();
         let mk = |advanced: AdvancedConfig| Installed {
             id: "radarr".into(),
             name: "Radarr".into(),

@@ -18,8 +18,9 @@ copy of anything you store on it.
   Backups settings. Each desktop has a separate repository that only it can
   open.
 - **Apps.** Apps come from a signed online catalogue that the server
-  checks about once a day. A copy is installed with the server
-  ([catalogue/](catalogue/README.md)). Apps run in Docker under policies the server enforces. Images are pinned by
+  checks about once a day. A copy is installed with the server. Both come
+  from [enzimos-server-apps](https://github.com/enz1m/enzimos-server-apps).
+  Apps run in Docker under policies the server enforces. Images are pinned by
   digest, and each app's data is snapshotted before it updates.
   `/etc/enzimos-server/server.toml` can turn the online catalogue off.
 - **AI offload.** Paired desktops can send AI requests to models that run on
@@ -63,8 +64,7 @@ download page or the installer shows. See
 | `crates/enzimos-pairing` | The pairing handshake, by a six-digit code |
 | `crates/enzimos-server-client` | Pairing with a server and HTTPS pinned to it, for linked servers and for desktops, whose side is [enzimos-server-link](https://github.com/enz1m/enzimos-server-link) |
 | `crates/enzimos-server-cli` | Command-line administration |
-| `catalogue/` | The installed app catalogue: templates, logos and screenshots |
-| `tools/app-catalog` | Checks and publishes the signed online app catalogue |
+| `tools/app-catalog` | Checks, builds and publishes the app catalogue kept in [enzimos-server-apps](https://github.com/enz1m/enzimos-server-apps) |
 | `tools/theme-export` | Exports the enzUI theme as CSS custom properties |
 | `web/` | The web UI (Svelte and TypeScript) |
 | `packaging/` | Arch packages, units, the ZFS packages and the installer image; see [packaging/README.md](packaging/README.md) |
@@ -83,7 +83,9 @@ cd web && npm ci && npm run check && npm run build
 The component kit in `web/src/lib/ui/` mirrors the enzUI widgets. `web/kit.html`
 shows every component (append `?theme=light` or `?theme=dark`), and
 `web/demo.html` shows the real pages with sample data
-(`?screen=setup|login|code|overview`). Neither is installed.
+(`?screen=setup|login|code|overview`). Neither is installed. The demo takes app
+logos and screenshots from a checkout of `enzimos-server-apps` beside this
+repository, and the build leaves it out without one.
 
 UI strings live in Fluent catalogues under `web/src/lib/i18n/`.
 
@@ -130,7 +132,7 @@ unmodified OpenZFS sources, which are under the CDDL-1.0. Samba, Docker and the
 other system components come from Arch Linux unmodified, under their own
 licences. Apps in the catalogue are third-party software under their own
 licences; their logos and screenshots are listed in
-[catalogue/README.md](catalogue/README.md).
+[enzimos-server-apps](https://github.com/enz1m/enzimos-server-apps/blob/main/SOURCES.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute and
 [SECURITY.md](SECURITY.md) to report a vulnerability.
