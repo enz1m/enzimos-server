@@ -2644,6 +2644,7 @@ app-backup-restore = Restore
 app-backup-empty = No readable backups here
 backups-app-restoring = Restoring { $name }…
 backups-app-restored = Restored { $name }.
+backups-app-ask = Restore { $name } from { $when }?
 app-backup-review = Restore this backup?
 app-backup-replace = This replaces the app's current data and can start the app. Only restore a backup you trust. Shares it uses must exist under their original names.
 app-backup-pool = Installation pool

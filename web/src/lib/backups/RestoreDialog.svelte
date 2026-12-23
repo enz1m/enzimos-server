@@ -9,7 +9,7 @@
   import { targetOptions } from "./targets";
   import { restoreChoices, type Source } from "../settings/cloudRestore";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
-  import { Badge, Button, Dialog, Icon, Segmented, SelectField, TextField, showToast } from "../ui";
+  import { Badge, Button, Dialog, Icon, Question, Segmented, SelectField, TextField, showToast } from "../ui";
   import {
     appDisplayName,
     smartHistory,
@@ -673,12 +673,31 @@
     void loadForeignArchives(foreignTarget, foreignKey);
   });
 
+  const when = (seconds: number) =>
+    new Date(seconds * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  const restoreFacts = $derived.by(() => {
+    const facts = [{ label: t("backups-restore-from"), value: tabs.find((s) => s.value === tab)?.label ?? "–" }];
+    if (tab === "snapshots") {
+      const point = localSnapOptions.find((o) => o.value === localSnap);
+      if (point) facts.push({ label: t("backups-restore-point"), value: point.label });
+    } else if (tab === "cloud") {
+      const point = snapshots.find((s) => s.id === cloudSnapId);
+      if (point) facts.push({ label: t("backups-restore-point"), value: when(Date.parse(point.time) / 1000) });
+    } else if (tab === "apps" && selectedAppPoint) {
+      facts.push(
+        { label: t("ui-cloud-app-prefix"), value: appDisplayName(selectedAppPoint.item, appNames) },
+        { label: t("backups-restore-point"), value: when(selectedAppPoint.at) },
+      );
+    }
+    return facts;
+  });
+
   function leaf(path: string): string {
     return path.slice(path.lastIndexOf("/") + 1) || "/";
   }
 </script>
 
-<Dialog bind:open title={initial?.dayLabel ? `Restore from ${initial.dayLabel}` : "Restore files or apps"} wide>
+<Dialog bind:open title={initial?.dayLabel ? `Restore from ${initial.dayLabel}` : "Restore files or apps"} icon="history" facts={restoreFacts}>
   <div class="restore-body">
     {#if tabs.length > 1}
       <div class="tab-scroll">
@@ -1024,28 +1043,23 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={appReviewOpen} title={t("app-backup-review")}>
-  {#if selectedAppPoint}
-    <strong>{appDisplayName(selectedAppPoint.item, appNames)} · {new Date(selectedAppPoint.at * 1000).toLocaleString()}</strong>
-    <p>{t("app-backup-replace")}</p>
-  {/if}
-  {#snippet actions()}
-    <Button onclick={() => (appReviewOpen = false)}>{t("cancel")}</Button>
-    <Button
-      variant="destructive"
-      onclick={() => {
-        appReviewOpen = false;
-        void restoreAppPoint();
-      }}
-    >
-      {t("app-backup-restore")}
-    </Button>
-  {/snippet}
-</Dialog>
+<Question
+  bind:open={appReviewOpen}
+  icon="archive"
+  title={selectedAppPoint ? t("backups-app-ask", { name: appDisplayName(selectedAppPoint.item, appNames), when: when(selectedAppPoint.at) }) : ""}
+  text={t("app-backup-replace")}
+  confirm={t("app-backup-restore")}
+  destructive
+  onconfirm={() => {
+    appReviewOpen = false;
+    void restoreAppPoint();
+  }}
+/>
 
 <ChangeDialog
   bind:open={vmReviewOpen}
   title="Review VM restore"
+  icon="monitor"
   confirm="Restore VM"
   done="VM restored."
   request={() => vmPlan}

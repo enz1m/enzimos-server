@@ -232,6 +232,22 @@
     ...new Set([...(appInventory?.items ?? []), ...Object.keys(appInventory?.settings.schedules ?? {})]),
   ]);
 
+  const snapshotFacts = $derived.by(() => {
+    const smart = smartFolders.find((sf) => sf.folder.id === snapDataset);
+    return [
+      { label: t("snapshots-dataset"), value: smart?.label ?? (snapDataset || "–") },
+      { label: t("snapshots-title"), value: String(smart?.folder.snapshots ?? (datasetSnapshots[snapDataset] ?? []).length) },
+    ];
+  });
+  // What is saved now, beside the fields that change it.
+  const appFacts = $derived.by(() => {
+    const saved = appInventory?.settings.schedules[appItem];
+    return [
+      { label: t("ui-cloud-app-prefix"), value: appItem ? appDisplayName(appItem, appNames) : "–" },
+      { label: t("app-backup-schedule"), value: saved ? (appHours[saved.hour]?.label ?? "–") : t("app-backup-off") },
+    ];
+  });
+
   function syncAppSchedule(item: string) {
     const sc = appInventory?.settings.schedules[item];
     appTarget = sc?.target ?? appInventory?.targets[0] ?? "";
@@ -521,7 +537,7 @@
 </Dialog>
 
 <!-- 2. LOCAL SNAPSHOTS DIALOG -->
-<Dialog bind:open={snapshotsOpen} title="Local snapshots & schedules" wide>
+<Dialog bind:open={snapshotsOpen} title="Local snapshots & schedules" icon="camera" facts={datasets.length ? snapshotFacts : []}>
   <div class="dlg-body">
     {#if datasets.length}
       <SelectField
@@ -633,6 +649,7 @@
   bind:open={policyReviewOpen}
   title={`Update snapshot schedule for ${snapDataset}`}
   confirm="Save schedule"
+  icon="calendar-clock"
   done="Snapshot schedule saved."
   request={() => (snapCountsOk && snapDataset ? { operation: "snapshot-policy-set", params: { dataset: snapDataset, policy: snapCounts } } : null)}
   ondone={onchanged}
@@ -642,6 +659,7 @@
   bind:open={policyAllOpen}
   title={`Use this schedule for all ${datasets.length} folders?`}
   confirm="Use for all folders"
+  icon="calendar-clock"
   done={`Snapshot schedule saved for ${datasets.length} folders.`}
   request={() => (snapCountsOk ? { operation: "snapshot-policy-set", params: { datasets: datasets.map((d) => d.name), policy: snapCounts } } : null)}
   ondone={onchanged}
@@ -650,6 +668,7 @@
 <ChangeDialog
   bind:open={takeReviewOpen}
   title="Take snapshot"
+  icon="camera"
   confirm="Create snapshot"
   done={`Snapshot ${takeSnapName} created.`}
   request={() =>
@@ -665,6 +684,7 @@
 <ChangeDialog
   bind:open={smartReviewOpen}
   title="Take Smart folder snapshot"
+  icon="camera"
   confirm="Create snapshot"
   done="Smart folder snapshot created."
   request={() =>
@@ -679,7 +699,7 @@
 </ChangeDialog>
 
 <!-- 3. APP VAULT DIALOG -->
-<Dialog bind:open={appsOpen} title="App Vault schedules" wide>
+<Dialog bind:open={appsOpen} title="App Vault schedules" icon="archive" facts={allAppItems.length ? appFacts : []}>
   <div class="dlg-body">
     {#if error}<p class="alert" role="alert">{error}</p>{/if}
     {#if allAppItems.length}
@@ -697,13 +717,12 @@
         />
       </div>
       {#if appInventory && !appInventory.keySaved}{@render appKey(false)}{/if}
-      <div class="grid three">
+      <div class="grid short">
         <SelectField label="Daily time" bind:value={appHour} options={appHours} />
         <TextField label="Keep daily" type="number" bind:value={appDaily} />
         <TextField label="Keep weekly" type="number" bind:value={appWeekly} />
       </div>
       <div class="row-actions">
-        <Button variant="primary" disabled={busy || !appTarget || !appInventory?.keySaved} onclick={() => saveAppSchedule(true)}>Save schedule</Button>
         <Button disabled={busy || !appTarget || !appInventory?.keySaved} onclick={runAppBackupNow}>Back up now</Button>
         {#if appInventory?.settings.schedules[appItem]}
           <Button variant="ghost" disabled={busy} onclick={() => saveAppSchedule(false)}>Disable</Button>
@@ -723,6 +742,9 @@
   </div>
   {#snippet actions()}
     <Button onclick={() => (active = null)}>Close</Button>
+    {#if allAppItems.length}
+      <Button variant="primary" disabled={busy || !appTarget || !appInventory?.keySaved} onclick={() => saveAppSchedule(true)}>Save schedule</Button>
+    {/if}
   {/snippet}
 </Dialog>
 
@@ -755,6 +777,10 @@
 
   .grid.three {
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  }
+
+  .grid.short {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
   }
 
   .endpoint-pill {
