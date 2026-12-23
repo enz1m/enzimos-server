@@ -7319,6 +7319,11 @@ fn guidance(v: &Value) -> Value {
             reconnect.as_str(),
             "The pool waits for the disk. Don't erase or reuse any disk of this pool.",
         ),
+        _ if v["newer"] == true => (
+            "This pool was changed by a newer version of enzimOS Server.",
+            "Install the update again.",
+            "Nothing in the pool is changed until then.",
+        ),
         _ if state == "needsReplay" => (
             "Record replay is incomplete.",
             "Check the storage service at the console with the original disks connected.",
@@ -7553,9 +7558,11 @@ impl Query for Status {
                 }
                 Ok(value)
             })();
-            let mut item = entry.unwrap_or_else(|_| {
+            let mut item = entry.unwrap_or_else(|e| {
                 let mut status = json!({"pool":id,"recordState":"needsDecision"});
-                if matches!(s.pending_job(&id), Ok(None))
+                if e.0 == "pool-newer" {
+                    status["newer"] = json!(true);
+                } else if matches!(s.pending_job(&id), Ok(None))
                     && let Ok(decision) = decision_inventory(&s, &id)
                 {
                     status["revision"] = decision["revision"].clone();

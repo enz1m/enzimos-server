@@ -36,6 +36,9 @@ use crate::ups::write_private;
 use std::path::Path;
 
 pub const VERSION: u64 = 2;
+/// The first released one. Every version from it on must stay readable for
+/// good: a backup can be the only copy of the settings.
+const OLDEST: u64 = 2;
 /// The system accounts whose ids files on the pools carry.
 const SYSTEM_IDS: &[(&str, bool)] = &[
     (shares::GROUP, true),
@@ -301,10 +304,15 @@ fn check_groups(saved: &[ShareGroup], users: &[String]) -> Result<Vec<ShareGroup
 /// Checks the whole bundle against this system without changing anything.
 /// `approve` names pools last used by another system that may be imported.
 pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan, Refusal> {
-    if bundle["version"].as_u64() != Some(VERSION) {
-        return Err(bad(
-            "this backup was made by a different version of enzimOS Server",
-        ));
+    match bundle["version"].as_u64() {
+        Some(OLDEST..=VERSION) => {}
+        Some(n) if n > VERSION => {
+            return Err(Refusal(
+                "backup-newer",
+                enzimos_server_vms::backup::NEWER.into(),
+            ));
+        }
+        _ => return Err(bad("this backup has an unknown format")),
     }
     let saved: Durable = serde_json::from_value(bundle["storage"].clone())
         .map_err(|e| bad(format!("storage settings: {e}")))?;

@@ -17,6 +17,13 @@ use serde_json::Value;
 use crate::names::{valid_disk_id, valid_mac, valid_pool_name, valid_uuid, valid_vm_name};
 use crate::{Problem, problem};
 
+/// Must stay readable for good, like every later one: a backup can be the only
+/// copy of a VM.
+const SCHEMA: u32 = 1;
+/// Said about any kind of backup in a format this version doesn't know yet.
+pub const NEWER: &str =
+    "This backup was made by a newer version of enzimOS Server. Update this server first.";
+
 /// `manifest.json`, written last: a backup without it is incomplete.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +41,17 @@ pub struct Manifest {
 pub const CONFIG: &str = "vm.json";
 pub const NVRAM: &str = "nvram.fd";
 pub const TPM: &str = "tpm.tar";
+
+/// Reads `manifest.json`. A newer one is told by its schema alone, because
+/// nothing else in it has to be known here.
+pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Problem> {
+    let damaged = |e: serde_json::Error| problem("backup-damaged", e.to_string());
+    let value: Value = serde_json::from_slice(bytes).map_err(damaged)?;
+    if value["schema"].as_u64().is_some_and(|n| n > SCHEMA.into()) {
+        return Err(problem("backup-newer", NEWER));
+    }
+    serde_json::from_value(value).map_err(damaged)
+}
 
 /// Exactly the files a backup of `config` holds.
 pub fn expected_files(config: &VmConfig) -> BTreeSet<String> {
@@ -88,7 +106,7 @@ pub fn check_config_shape(c: &VmConfig) -> Result<(), Problem> {
 /// Checks a manifest against the backup's id (`vm`) and the `vm.json` stored
 /// beside it.
 pub fn check_manifest(m: &Manifest, vm: &str, stored: &VmConfig) -> Result<(), Problem> {
-    if m.schema != 1 {
+    if m.schema != SCHEMA {
         return Err(problem(
             "backup-damaged",
             format!("unknown backup format {}", m.schema),

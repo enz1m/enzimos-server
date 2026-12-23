@@ -1,6 +1,6 @@
 //! Strict wire format. Struct field order and ordered collections are
 //! part of the encoding. Reject noncanonical forms, including duplicate keys.
-use super::{Result, invalid, require};
+use super::{Result, invalid, newer, require};
 use crate::operation::valid_id;
 use crate::storage::{erase, pools::PlannedDisk, valid_name};
 use enzimos_server_protocol::{SmartGrant, SmartPreset};
@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Released servers read exactly 4, and after going back to a restore point
+/// they meet what a newer version wrote. They tell that only by a `min_reader`
+/// above their own, anywhere in a record or journal entry. So a new form must
+/// carry it, and keep the magic, the checksums and the header's place. Keep
+/// reading 4, and write a new form only once no older system can come back.
 pub(super) const VERSION: u32 = 4;
 pub(super) const MAX_BODY: usize = 8 << 20;
 pub(super) const MAX_EPOCH: u64 = (1 << 53) - 1;
@@ -21,9 +26,26 @@ pub(super) fn encode<T: Serialize>(v: &T) -> Result<Vec<u8>> {
 }
 
 pub(super) fn decode<T: DeserializeOwned + Serialize>(raw: &[u8]) -> Result<T> {
-    let v = serde_json::from_slice(raw).map_err(invalid)?;
-    require(encode(&v)? == raw, "noncanonical record")?;
-    Ok(v)
+    let strict = || {
+        let v = serde_json::from_slice(raw).map_err(invalid)?;
+        require(encode(&v)? == raw, "noncanonical record")?;
+        Ok(v)
+    };
+    strict().map_err(|e| if is_newer(raw) { newer() } else { e })
+}
+
+fn is_newer(raw: &[u8]) -> bool {
+    use serde_json::Value;
+    fn above(v: &Value) -> bool {
+        match v {
+            Value::Object(fields) => fields.iter().any(|(name, v)| {
+                name == "min_reader" && v.as_u64().is_some_and(|n| n > VERSION.into()) || above(v)
+            }),
+            Value::Array(all) => all.iter().any(above),
+            _ => false,
+        }
+    }
+    serde_json::from_slice(raw).is_ok_and(|v| above(&v))
 }
 
 pub(super) fn hash(s: &str) -> bool {
@@ -711,6 +733,9 @@ pub struct Revision {
 
 impl Revision {
     pub(super) fn validate(&self) -> Result<()> {
+        if self.min_reader > VERSION {
+            return Err(newer());
+        }
         require(
             valid_id(&self.pool)
                 && valid_id(&self.installation)

@@ -3,8 +3,11 @@
 use super::{Job, Point, Result};
 use aead::stream::{DecryptorBE32, EncryptorBE32};
 use chacha20poly1305::XChaCha20Poly1305;
+use enzimos_server_vms::backup::NEWER;
 use std::io::{Read, Write};
 
+/// The digits are the version. Every version from 1 on must stay readable for
+/// good: a backup can be the only copy of an app's data.
 const MAGIC: &[u8; 8] = b"ENZAPP01";
 const BLOCK: usize = 1024 * 1024;
 const INVALID: &str = "Damaged backup or incorrect recovery key";
@@ -69,6 +72,12 @@ impl<R: Read> Reader<R> {
     pub fn open(mut input: R, key: &[u8; 32]) -> Result<Self> {
         let mut magic = [0; 8];
         input.read_exact(&mut magic)?;
+        if magic.starts_with(b"ENZAPP")
+            && magic[6..].iter().all(u8::is_ascii_digit)
+            && magic > *MAGIC
+        {
+            return Err(NEWER.into());
+        }
         if &magic != MAGIC {
             return Err(INVALID.into());
         }
@@ -132,6 +141,10 @@ mod tests {
                 .extract(std::io::sink(), &job)
                 .is_err()
         );
+        let mut newer = data.clone();
+        newer[7] = b'2';
+        let refused = Reader::open(&newer[..], &[4; 32]).err().unwrap();
+        assert_eq!(refused.to_string(), NEWER);
         data[200] ^= 1;
         assert!(
             Reader::open(&data[..], &[4; 32])

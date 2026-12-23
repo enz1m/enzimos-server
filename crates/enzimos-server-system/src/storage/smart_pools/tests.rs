@@ -451,6 +451,29 @@ fn no_corrupt_copy_can_be_ignored_or_overwritten() {
 }
 
 #[test]
+fn a_pool_from_a_newer_version_is_named_and_left_alone() {
+    let (_dir, mut s, p, l, d, files) = setup();
+    create(&mut s, &p, &l, &d).unwrap();
+    let mut header = serde_json::to_value(slot(&d[1], 0)).unwrap();
+    header["revision"]["min_reader"] = (records::VERSION + 1).into();
+    header["later"] = true.into();
+    let header = serde_json::to_vec(&header).unwrap();
+    let mut block = [0; 4096];
+    block[..8].copy_from_slice(b"ENZREC03");
+    block[8..12].copy_from_slice(&(header.len() as u32).to_le_bytes());
+    block[12..12 + header.len()].copy_from_slice(&header);
+    let sum = data_encoding::HEXLOWER
+        .decode(digest(&block[..4064]).as_bytes())
+        .unwrap();
+    block[4064..].copy_from_slice(&sum);
+    files[1].write_all_at(&block, 1 << 20).unwrap();
+    assert_eq!(s.assemble(&p, &d).err().unwrap().0, "pool-newer");
+    let mut after = [0; 4096];
+    files[1].read_exact_at(&mut after, 1 << 20).unwrap();
+    assert_eq!(after, block);
+}
+
+#[test]
 fn returning_retiree_cannot_hide_a_fork() {
     let (_dir, mut s, p, mut l, d, files) = setup();
     let mut r = create(&mut s, &p, &l, &d).unwrap();

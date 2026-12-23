@@ -35,6 +35,8 @@ const MAGIC: &[u8; 8] = b"ENZSCFG1";
 const SALT: usize = 16;
 const NONCE: usize = 24;
 const FORMAT: &str = "enzimos-server-config";
+/// Every version from 1 on must stay readable for good: a backup can be the
+/// only copy of the settings.
 const VERSION: u64 = 1;
 /// Uploads are small: settings, not files.
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -624,11 +626,15 @@ async fn restore(
     if bundle["format"] != FORMAT {
         return Err(unreadable());
     }
-    if bundle["version"].as_u64() != Some(VERSION) {
-        return Err(Error::bad_request(
-            "backup-newer",
-            "this backup is from a newer version of enzimOS Server",
-        ));
+    match bundle["version"].as_u64() {
+        Some(1..=VERSION) => {}
+        Some(n) if n > VERSION => {
+            return Err(Error::bad_request(
+                "backup-newer",
+                "This backup was made by a newer version of enzimOS Server. Update this server first.",
+            ));
+        }
+        _ => return Err(unreadable()),
     }
     let code = req.setup_token.trim().to_owned();
     if !req.apply {

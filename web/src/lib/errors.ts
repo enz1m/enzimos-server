@@ -33,6 +33,8 @@ const KNOWN = new Set([
   "ai-out-of-memory",
   "ai-disabled",
   "exists",
+  "pool-newer",
+  "backup-newer",
 ]);
 
 /** Why the server refused a custom app or couldn't start it. */

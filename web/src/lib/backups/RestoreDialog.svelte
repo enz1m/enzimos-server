@@ -407,6 +407,7 @@
   let foreignKey = $state("");
   let foreignPoints = $state<AppBackupPoint[] | null>(null);
   let foreignUnreadable = $state(0);
+  let foreignNewer = $state(0);
   let foreignLoading = $state(false);
   let showForeignKey = $state(false);
   let vmPlan = $state<{ operation: string; params: Record<string, unknown> } | null>(null);
@@ -421,24 +422,25 @@
     const trimmed = key.trim();
     if (!trimmed) {
       foreignPoints = null;
-      foreignUnreadable = 0;
+      foreignUnreadable = foreignNewer = 0;
       return;
     }
     if (trimmed.length !== 64 || !targetDataset) {
       foreignPoints = [];
-      foreignUnreadable = 0;
+      foreignUnreadable = foreignNewer = 0;
       return;
     }
     foreignLoading = true;
     error = "";
     try {
-      const res = await api.appBackup<{ points: AppBackupPoint[]; unreadable: number }>("archives", {
+      const res = await api.appBackup<{ points: AppBackupPoint[]; unreadable: number; newer: number }>("archives", {
         target: targetDataset,
         key: trimmed,
       });
       if (req !== foreignReqId) return;
       foreignPoints = res.points.map((p) => ({ ...p, target: targetDataset }));
       foreignUnreadable = res.unreadable;
+      foreignNewer = res.newer;
       appPointId = foreignPoints[0]?.id ?? "";
     } catch (e) {
       if (req !== foreignReqId) return;
@@ -609,7 +611,7 @@
       foreignTarget = initial?.appTarget ?? appInventory?.targets[0] ?? "";
       foreignKey = "";
       foreignPoints = null;
-      foreignUnreadable = 0;
+      foreignUnreadable = foreignNewer = 0;
       showForeignKey = appPoints.length === 0;
 
       if (tab === "snapshots" && localShare && localSnap) {
@@ -975,7 +977,12 @@
             type="password"
             autocomplete="off"
             bind:value={foreignKey}
-            hint={foreignUnreadable ? t("app-backup-unreadable", { count: foreignUnreadable }) : undefined}
+            hint={[
+              foreignUnreadable && t("app-backup-unreadable", { count: foreignUnreadable }),
+              foreignNewer && t("app-backup-newer", { count: foreignNewer }),
+            ]
+              .filter(Boolean)
+              .join(" ") || undefined}
           />
         </div>
       </details>

@@ -41,11 +41,11 @@ pub fn checked_manifest(dir: &str, vm: &str) -> Result<Manifest, Refusal> {
         }
         std::fs::read(&path).map_err(|e| Refusal("backup-damaged", format!("{name}: {e}")))
     };
-    let manifest: Manifest = serde_json::from_slice(
+    let manifest = backup::parse_manifest(
         &read("manifest.json")
             .map_err(|_| Refusal("not-found", "the backup is incomplete".into()))?,
     )
-    .map_err(|e| Refusal("backup-damaged", e.to_string()))?;
+    .map_err(refusal)?;
     let stored: VmConfig = serde_json::from_slice(&read(backup::CONFIG)?)
         .map_err(|e| Refusal("backup-damaged", e.to_string()))?;
     backup::check_manifest(&manifest, vm, &stored).map_err(refusal)?;

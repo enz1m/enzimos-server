@@ -364,9 +364,10 @@ impl Target {
         }
         Ok(reader)
     }
-    fn points(&self, key: &[u8; 32]) -> Result<(Vec<Point>, usize)> {
+    /// Also how many can't be read, and how many are from a newer version.
+    fn points(&self, key: &[u8; 32]) -> Result<(Vec<Point>, usize, usize)> {
         let mut points = vec![];
-        let mut unreadable = 0;
+        let (mut unreadable, mut newer) = (0, 0);
         for entry in fs::read_dir(self.dir())? {
             let name = entry?.file_name();
             let Some(id) = name
@@ -376,7 +377,7 @@ impl Target {
             else {
                 continue;
             };
-            if points.len() + unreadable >= 4096 {
+            if points.len() + unreadable + newer >= 4096 {
                 return Err("Too many archives in this dataset".into());
             }
             match self.reader(id, key) {
@@ -384,11 +385,12 @@ impl Target {
                     config: Value::Null,
                     ..r.point
                 }),
+                Err(e) if e.to_string() == enzimos_server_vms::backup::NEWER => newer += 1,
                 Err(_) => unreadable += 1,
             }
         }
         points.sort_by_key(|p| std::cmp::Reverse(p.at));
-        Ok((points, unreadable))
+        Ok((points, unreadable, newer))
     }
 }
 
@@ -503,7 +505,7 @@ fn verify_and_retain(
         return Err(format!("Backup verification failed: {error}").into());
     }
     if let Some(policy) = policy {
-        let (points, _) = target.points(key)?;
+        let (points, ..) = target.points(key)?;
         if !points.iter().any(|p| p.id == job.id) {
             return Err("Backup was moved before verification".into());
         }
@@ -678,11 +680,11 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
             if req.target.ends_with(&format!("/{PRIVATE}"))
                 && !Path::new(POOL_ROOT).join(&req.target).try_exists()?
             {
-                return Ok(json!({"points":[],"unreadable":0}));
+                return Ok(json!({"points":[],"unreadable":0,"newer":0}));
             }
-            let (points, unreadable) =
+            let (points, unreadable, newer) =
                 Target::open(&apps, &req.target, false)?.points(&key(&apps, &req.key)?)?;
-            Ok(json!({"points":points,"unreadable":unreadable}))
+            Ok(json!({"points":points,"unreadable":unreadable,"newer":newer}))
         }
         "schedule" => {
             if let Some(s) = &req.schedule {

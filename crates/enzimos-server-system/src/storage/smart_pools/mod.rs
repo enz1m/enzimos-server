@@ -215,6 +215,14 @@ fn invalid(detail: impl ToString) -> Refusal {
     Refusal("smart-record-invalid", detail.to_string())
 }
 
+fn newer() -> Refusal {
+    Refusal(
+        "pool-newer",
+        "This pool was changed by a newer version of enzimOS Server. Install the update again."
+            .into(),
+    )
+}
+
 fn require(condition: bool, detail: &str) -> Result<()> {
     if !condition {
         return Err(invalid(detail));
