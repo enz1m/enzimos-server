@@ -1255,10 +1255,15 @@ pub fn assess_smart_pool_with_name(
 
             let fm_offline = fm_health.eq_ignore_ascii_case("offline")
                 || mirrors.clone().any(|m| m["mounted"] == false);
+            // The first copy to the SSD has both sides in place.
+            let copying = |m: &serde_json::Value| {
+                m["nextAction"] == "rebuilding" && m["missingSide"].is_null()
+            };
             let fm_degraded = fm_health.eq_ignore_ascii_case("degraded")
-                || mirrors
-                    .clone()
-                    .any(|m| m["degraded"] == true || m["nextAction"] == "replace-side");
+                && !mirrors.clone().any(copying)
+                || mirrors.clone().any(|m| {
+                    m["degraded"] == true && !copying(m) || m["nextAction"] == "replace-side"
+                });
             let parity_offline = parity_health.eq_ignore_ascii_case("offline")
                 || parity_sets.clone().any(|p| p["mounted"] == false);
             let parity_degraded = parity_health.eq_ignore_ascii_case("degraded")
@@ -2357,6 +2362,15 @@ mod tests {
         let a = assess_smart_pool(&rebuilding).unwrap();
         assert!(a.problem.is_none());
         assert_eq!(a.rebuilding, Some(true));
+
+        let mut copying = rebuilding;
+        copying["inventory"]["fastMirrorHealth"] = json!("degraded");
+        copying["inventory"]["fastMirrorStatus"][0] = json!({
+            "degraded": true, "mounted": true, "rebuilding": true, "nextAction": "rebuilding"
+        });
+        assert!(assess_smart_pool(&copying).unwrap().problem.is_none());
+        copying["inventory"]["fastMirrorStatus"][0]["missingSide"] = json!("ssd");
+        assert!(assess_smart_pool(&copying).unwrap().problem.is_some());
 
         let healthy = json!({
             "pool": "pool-1",
