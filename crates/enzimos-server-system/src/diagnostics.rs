@@ -363,6 +363,7 @@ fn kernel_lines(text: &str) -> String {
 const SECRET_KEYS: &[&str] = &[
     "password",
     "passwd",
+    "passphrase",
     "pass",
     "pwd",
     "secret",
@@ -381,10 +382,17 @@ const SECRET_KEYS: &[&str] = &[
     "cookie",
 ];
 
+/// Whether a setting with this name may hold a secret.
+pub(crate) fn names_secret(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    SECRET_KEYS.iter().any(|key| name.contains(key))
+}
+
 /// Removes secrets a log line may carry: private keys, credentials in URLs,
 /// bearer and basic tokens, `key=value` pairs naming a secret, and long
 /// opaque tokens.
 pub fn redact_secrets(text: &str) -> String {
+    let text = &without_controls(text);
     let mut out = String::with_capacity(text.len());
     let mut in_key = false;
     for line in text.split_inclusive('\n') {
@@ -402,6 +410,46 @@ pub fn redact_secrets(text: &str) -> String {
         out.push_str(&redact_line(line));
     }
     out
+}
+
+/// Takes out colour codes and control characters other than line breaks and
+/// tabs: they can stand between a name and its secret.
+pub(crate) fn without_controls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut left_out = false;
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.next_if_eq(&'[').is_some() {
+                while chars.next_if(|c| matches!(c, ' '..='?')).is_some() {}
+                chars.next_if(|c| matches!(c, '@'..='~'));
+            }
+            left_out = true;
+        } else if c.is_control() && c != '\n' && c != '\t' {
+            left_out = true;
+        } else {
+            // Two words stay two words.
+            if left_out && c.is_alphanumeric() && out.ends_with(char::is_alphanumeric) {
+                out.push(' ');
+            }
+            left_out = false;
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Where a quoted value ends whose opening quote has `escapes` backslashes
+/// before it, as in JSON inside JSON.
+fn closing_quote(value: &str, quote: char, escapes: usize) -> usize {
+    for (at, _) in value.match_indices(quote) {
+        let before = &value[..at];
+        let run = before.len() - before.trim_end_matches('\\').len();
+        if run < escapes || (run - escapes).is_multiple_of(2 * (escapes + 1)) {
+            return at - run.min(escapes);
+        }
+    }
+    value.len()
 }
 
 fn redact_line(line: &str) -> String {
@@ -434,10 +482,11 @@ fn redact_line(line: &str) -> String {
             let end = s[i..]
                 .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ',')
                 .map_or(s.len(), |e| e + i);
+            from = i;
             if end > i {
                 s.replace_range(i..end, "[TOKEN]");
+                from += "[TOKEN]".len();
             }
-            from = (i + 7).min(s.len());
         }
     }
     // key=value, key: value, "key": "value" (including camelCase like privateKey=)
@@ -451,32 +500,43 @@ fn redact_line(line: &str) -> String {
             let before_ok = pos == 0
                 || !lower.as_bytes()[pos - 1].is_ascii_alphanumeric()
                 || (orig_bytes[pos - 1].is_ascii_lowercase()
-                    && orig_bytes[pos].is_ascii_uppercase());
+                    && orig_bytes[pos].is_ascii_uppercase())
+                || ["\\n", "\\r", "\\t"]
+                    .iter()
+                    .any(|c| lower[..pos].ends_with(c));
             let mut i = pos + key.len();
             // Allow a suffix such as `_hash`? No: only the word itself, then
             // an optional closing quote.
             let bytes = lower.as_bytes();
+            while i < bytes.len() && bytes[i] == b'\\' {
+                i += 1;
+            }
             if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
                 i += 1;
             }
-            while i < bytes.len() && bytes[i] == b' ' {
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
                 i += 1;
             }
             if !before_ok || i >= bytes.len() || !(bytes[i] == b'=' || bytes[i] == b':') {
                 continue;
             }
             i += 1;
-            while i < bytes.len() && bytes[i] == b' ' {
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
                 i += 1;
             }
             // A quoted value ends at its closing quote, spaces and all.
-            let quote =
-                (i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'')).then(|| bytes[i]);
+            let escapes = bytes[i..].iter().take_while(|b| **b == b'\\').count();
+            let quote = bytes
+                .get(i + escapes)
+                .copied()
+                .filter(|b| matches!(b, b'"' | b'\''));
             if quote.is_some() {
-                i += 1;
+                i += escapes + 1;
             }
             let end = match quote {
-                Some(q) => s[i..].find(q as char).map_or(s.len(), |e| e + i),
+                Some(q) => i + closing_quote(&s[i..], q as char, escapes),
+                // The kind of sign-in stands before the secret.
+                None if *key == "authorization" => s.trim_end().len().max(i),
                 None => s[i..]
                     .find(|c: char| {
                         c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '&' | ';' | '}' | ')')
@@ -708,6 +768,11 @@ b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
 Dec 18 10:00 x[3]: login password=\"two secret words\" refused
 Dec 18 10:00 x[3]: request X-Api-Key: sh0rtk3y sent
 Dec 18 10:00 x[3]: webhook https://hooks.example/services/T0/B0/wh00k5 answered 404
+\u{1b}[36mpassword \u{1b}[0m=c0lour1 \u{1b}[36mtoken=\u{1b}[0mc0lour2 INFO\u{1b}[0mpwd=c0lour3
+Dec 18 10:00 x[3]: {\"msg\":\"{\\\"password\\\":\\\"n3sted1 \\\\\\\"n3sted2\\\"}\",\"next\":\"stays\"}
+Dec 18 10:00 x[3]: {\"password\":\"ab\\\"r3st\"} passphrase:\tphr4se
+Dec 18 10:00 x[3]: Authorization: ApiKey sch3me
+Dec 18 10:00 x[3]: Unexpected token \"aéééé\"
 Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0
 ";
         let clean = redact_secrets(log);
@@ -724,6 +789,11 @@ Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b
             "secret words",
             "sh0rtk3y",
             "wh00k5",
+            "c0lour",
+            "n3sted",
+            "r3st",
+            "phr4se",
+            "sch3me",
         ] {
             assert!(!clean.contains(secret), "{secret} survived:\n{clean}");
         }
@@ -731,6 +801,7 @@ Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b
             clean.contains("[PRIVATE KEY]")
                 && clean.contains("https://[CREDENTIALS]@mirror.example")
         );
+        assert!(clean.contains("\"next\":\"stays\""), "{clean}");
         // The host of a URL stays, to tell which service it was.
         assert!(clean.contains("https://hooks.example/[PATH]"), "{clean}");
         // What helps stays: pool state, numeric GUIDs, image digests.

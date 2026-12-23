@@ -1196,7 +1196,79 @@ impl Query for AiTokensQuery {
     }
 }
 
-/// `app-logs`: `{id, lines}`.
+/// What may be secret in the arguments a person typed: whole ones and their
+/// values. A command line can also be a single argument.
+fn secrets_in_arguments(args: &[&str]) -> Vec<String> {
+    let names_secret = crate::diagnostics::names_secret;
+    let bare = |word: &str| word.trim_matches(['"', '\'']).to_owned();
+    let mut found = vec![];
+    let mut named = false;
+    for word in args.iter().flat_map(|arg| arg.split_whitespace()).map(bare) {
+        let option = word.starts_with('-');
+        if !option && (named || word.len() >= 8) {
+            found.push(word.clone());
+        }
+        let parts = word.split_once('=');
+        if let Some((name, value)) = parts
+            && (names_secret(name) || value.len() >= 8)
+        {
+            found.push(bare(value));
+        }
+        named = option && parts.is_none() && names_secret(&word);
+    }
+    let whole = args.iter().filter(|arg| arg.len() >= 8 && !arg.starts_with('-'));
+    found.extend(whole.map(|arg| arg.to_string()));
+    found
+}
+
+/// Compose gives the lines of one container after another's, each with its
+/// time after the container's name.
+fn by_time(log: &str) -> String {
+    let mut last = "";
+    let mut lines: Vec<(&str, &str)> = log
+        .split_inclusive('\n')
+        .map(|line| {
+            let time = line.split_once("| ").and_then(|(_, rest)| rest.split(' ').next());
+            last = time.filter(|time| time.starts_with("20")).unwrap_or(last);
+            (last, line)
+        })
+        .collect();
+    lines.sort_by_key(|(time, _)| *time);
+    lines.into_iter().map(|(_, line)| line).collect()
+}
+
+/// Takes out of an app's log what the server knows to be secret there, then
+/// what looks like it.
+fn without_secrets(installed: &Installed, log: &str) -> String {
+    let advanced = installed.effective_advanced();
+    let args = advanced.command.iter().flatten().chain(&advanced.extra_args);
+    let args: Vec<&str> = args.map(String::as_str).collect();
+    let typed = secrets_in_arguments(&args);
+    let env = &advanced.env;
+    // Short values, such as "true" or a port, would be taken out everywhere.
+    let known = env
+        .iter()
+        .filter(|(name, value)| value.len() >= 8 || crate::diagnostics::names_secret(name))
+        .map(|(_, value)| value.as_str())
+        .chain(installed.secrets.values().map(String::as_str))
+        .chain(typed.iter().map(String::as_str));
+    let mut parts: Vec<String> = known
+        .flat_map(|value| {
+            let quoted = json!(value).to_string();
+            let escaped = quoted[1..quoted.len() - 1].to_owned();
+            value.lines().map(str::to_owned).chain([escaped]).collect::<Vec<_>>()
+        })
+        .filter(|part| part.trim().len() >= 4)
+        .collect();
+    parts.sort_by_key(|part| std::cmp::Reverse(part.len()));
+    let mut log = crate::diagnostics::without_controls(log);
+    for part in &parts {
+        log = log.replace(part, "[REDACTED]");
+    }
+    crate::diagnostics::redact_secrets(&log)
+}
+
+/// `app-logs`: `{id, lines, clean}`. A `clean` log is for AI agents.
 pub struct LogsQuery(pub Apps);
 
 impl Query for LogsQuery {
@@ -1211,14 +1283,23 @@ impl Query for LogsQuery {
             .unwrap_or(200)
             .clamp(1, 2000)
             .to_string();
-        if self.0.read(id).is_none() {
+        let clean = params["clean"] == true;
+        let Some((installed, _)) = self.0.read(id) else {
+            if clean {
+                return Err(Refusal("not-found", format!("{id} is not installed")));
+            }
             return containers::logs(&self.0, id, &lines);
-        }
+        };
         let out = runtime::compose(
             id,
             &self.0.compose_file(id),
             &["logs", "--no-color", "--timestamps", "--tail", &lines],
         )?;
+        let out = if clean {
+            without_secrets(&installed, &by_time(&out))
+        } else {
+            out
+        };
         Ok(json!({ "logs": out }))
     }
 }
@@ -3515,6 +3596,29 @@ mod tests {
         assert!(carries_way_in("gluetun", &through("cloudflared", "gluetun")));
         assert!(!carries_way_in("other", &through("cloudflared", "gluetun")));
         assert!(!carries_way_in("gluetun", &through("immich", "gluetun")));
+    }
+
+    #[test]
+    fn a_clean_log_has_no_known_secrets() {
+        let installed = serde_json::from_value(json!({"id": "a", "name": "A", "version": "1",
+            "sha256": "", "pool": "", "dataset": "", "dataPath": "", "storage": {}, "shares": {},
+            "gpu": false, "webPort": null, "secrets": {"db": "made-up-value"},
+            "advanced": {"env": {"ADMIN_PASSWORD": "a\"bc", "MODE": "true", "GREETING": "made up"},
+                "command": ["app", "--db=made-up-1", "--password", "sh0rt"],
+                "extraArgs": ["sh -c 'app --token t0ken'"]}}))
+        .unwrap();
+        let log = "app | opening made-up-value\napp | {\"got\":\"a\\\"bc\"} is true\n";
+        assert_eq!(
+            without_secrets(&installed, log),
+            "app | opening [REDACTED]\napp | {\"got\":\"[REDACTED]\"} is true\n"
+        );
+        let started = without_secrets(&installed, "app --db made-up-1 --password sh0rt t0ken\n");
+        assert_eq!(
+            started,
+            "app --db [REDACTED] --password [REDACTED] [REDACTED]\n"
+        );
+        let log = "a  | 2026-01-01T00:00:02Z x\nb  | 2026-01-01T00:00:01Z y\n";
+        assert!(by_time(log).starts_with("b "));
     }
 
     #[test]
