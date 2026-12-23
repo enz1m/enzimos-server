@@ -77,9 +77,7 @@ struct Home<'a> {
     dir: String,
 }
 
-/// The file systems to look at. This reads no disk. One behind an SSD cache is
-/// mounted elsewhere, so a power cut there would leave the clearing to the
-/// kernel.
+/// The file systems to look at. This reads no disk.
 fn wanting<'a>(pool: &str, layout: &'a Layout) -> Vec<Home<'a>> {
     let areas = layout.areas.iter();
     let areas = areas.map(|a| (&a.fs_uuid, activation::path(pool, &a.fs_uuid)));
@@ -93,13 +91,6 @@ fn wanting<'a>(pool: &str, layout: &'a Layout) -> Vec<Home<'a>> {
         .chain(parity)
         .chain(mirrors)
         .filter(|(area, dir)| wants(dir, area).unwrap_or(false))
-        .filter(|(area, _)| {
-            let cached = layout.caches(area).next().is_some();
-            if cached {
-                note(area, &Ok(Outcome::Nothing));
-            }
-            !cached
-        })
         .map(|(area, dir)| Home { area, dir })
         .collect()
 }

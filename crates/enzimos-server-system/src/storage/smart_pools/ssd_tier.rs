@@ -4956,6 +4956,26 @@ pub fn provision_and_attach_cache(
     Ok(rec)
 }
 
+fn mount_home(dev: &str, dir: &str, read_only: bool) -> Result<()> {
+    let area = super::activation::area_at(dir);
+    let mut opts = "nodev,nosuid,noexec".to_owned();
+    if read_only {
+        opts.push_str(",ro");
+    }
+    // Clearing that a power cut interrupted must not go on by itself. In Parity
+    // folders it does, because a change of their disks has to.
+    if area.is_some() {
+        opts.push_str(",skip_balance");
+    }
+    super::linux::command("mount", &["-t", "btrfs", "-o", &opts, dev, dir])?;
+    if let Some(area) = area.filter(|_| !read_only)
+        && let Err(e) = super::compact::forget_interrupted(dir, area)
+    {
+        tracing::warn!(area, %e, "interrupted clearing not stopped yet");
+    }
+    Ok(())
+}
+
 /// Mount `mount_dir` through a verified, durably committed Stage D `dm-cache` target.
 /// NEVER call this before canonical `Finish` is durable on all required pool members!
 pub fn mount_cache_home(
@@ -4972,12 +4992,7 @@ pub fn mount_cache_home(
     let parsed = parse_dm_cache_status(&status_out)?;
     parsed.verify_active_mode(ca.mode)?;
     super::activation::mount_point(mount_dir)?;
-    let opts = if read_only {
-        "ro,nodev,nosuid,noexec"
-    } else {
-        "nodev,nosuid,noexec"
-    };
-    super::linux::command("mount", &["-t", "btrfs", "-o", opts, &dm_path, mount_dir])?;
+    mount_home(&dm_path, mount_dir, read_only)?;
     require(
         verify_mount_source(mount_dir, &dm_path)?,
         &format!("mount verification failed: {mount_dir} is not backed by {dm_path}"),
@@ -5102,17 +5117,7 @@ pub fn teardown_aborted_cache_attach(
         && !verify_mount_source(mount_dir, origin_dev).unwrap_or(false)
     {
         super::activation::mount_point(mount_dir)?;
-        super::linux::command(
-            "mount",
-            &[
-                "-t",
-                "btrfs",
-                "-o",
-                "nodev,nosuid,noexec",
-                origin_dev,
-                mount_dir,
-            ],
-        )?;
+        mount_home(origin_dev, mount_dir, false)?;
     }
     Ok(())
 }
@@ -5701,12 +5706,7 @@ pub fn mount_bare_origin(
         return Ok(());
     }
     super::activation::mount_point(mount_dir)?;
-    let opts = if read_only {
-        "ro,nodev,nosuid,noexec"
-    } else {
-        "nodev,nosuid,noexec"
-    };
-    super::linux::command("mount", &["-t", "btrfs", "-o", opts, origin_dev, mount_dir])?;
+    mount_home(origin_dev, mount_dir, read_only)?;
     require(
         verify_mount_source(mount_dir, origin_dev)?,
         &format!("bare origin mount verification failed for {mount_dir}"),
