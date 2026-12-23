@@ -3,6 +3,7 @@
   import type { BootSecurity } from "../api/generated/BootSecurity";
   import { describe } from "../errors";
   import { t } from "../i18n";
+  import RecoveryKey from "./RecoveryKey.svelte";
   import { Badge, Button, Dialog, Row, Section, TextField, showToast } from "../ui";
 
   let {
@@ -89,6 +90,7 @@
       {#snippet trailing()}<Badge tone={unlock.tone}>{unlock.badge}</Badge>{/snippet}
     </Row>
   {/if}
+  {#if boot.encryption}<RecoveryKey {boot} {onchanged} />{/if}
   {#if canBind}
     <Row icon="refresh-cw" title={t("boot-rebind")} subtitle={t("boot-rebind-hint")}>
       {#snippet trailing()}<Button onclick={open}>{t("boot-rebind-button")}</Button>{/snippet}

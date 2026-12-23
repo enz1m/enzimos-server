@@ -23,6 +23,7 @@ pub mod power;
 pub mod power_settings;
 pub mod provider;
 pub mod query;
+pub mod recovery_key;
 pub mod replication;
 pub(crate) mod safe_fs;
 pub mod service;

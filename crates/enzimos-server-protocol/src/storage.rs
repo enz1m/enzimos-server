@@ -655,6 +655,14 @@ pub struct BootSecurity {
     /// Whether the disk has a recovery key.
     #[serde(default)]
     pub recovery_key: Option<bool>,
+    /// When the recovery key was made, in Unix seconds.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub recovery_key_made: Option<u64>,
+    /// When the recovery key last opened the disk in a check.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub recovery_key_checked: Option<u64>,
     /// The owner certificate's SHA-1 fingerprint, as the MOK manager shows it.
     #[serde(default)]
     pub owner_certificate_sha1: Option<String>,
@@ -673,6 +681,24 @@ impl std::fmt::Debug for TpmBindRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("TpmBindRequest { .. }")
     }
+}
+
+/// `POST /api/v1/settings/recovery-key/prepare`: make a new recovery key.
+/// The current key is needed only when the TPM doesn't open the disk.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryKeyPrepareRequest {
+    pub password: String,
+    #[serde(default)]
+    pub recovery_key: String,
+}
+
+/// `POST /api/v1/settings/recovery-key/replace`: the end of the new key, as a
+/// sign that a copy exists.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryKeyReplaceRequest {
+    pub last_groups: String,
 }
 
 /// `PUT /api/v1/settings/time-zone`.

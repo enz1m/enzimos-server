@@ -105,7 +105,7 @@ fn output(program: &str, args: &[&str]) -> Option<String> {
 }
 
 /// The encrypted system partition behind `enzimos-root`, if any.
-fn system_partition() -> Option<String> {
+pub(crate) fn system_partition() -> Option<String> {
     let status = output("cryptsetup", &["status", ROOT_MAPPING])?;
     status.lines().find_map(|line| {
         let line = line.trim();
@@ -147,10 +147,8 @@ pub fn bind_tpm(recovery_key: &str) -> Result<(), Refusal> {
     if !std::path::Path::new("/dev/tpmrm0").exists() {
         return Err(Refusal("no-tpm", "this server has no TPM".into()));
     }
-    let key = recovery_key.trim();
-    if key.is_empty() || key.len() > 128 {
-        return Err(Refusal("request-invalid", "recovery key".into()));
-    }
+    let key = crate::recovery_key::written(recovery_key)
+        .ok_or_else(|| Refusal("recovery-key-refused", "this is not a recovery key".into()))?;
     let out = std::process::Command::new("systemd-cryptenroll")
         .args([
             "--tpm2-device=auto",
@@ -161,7 +159,7 @@ pub fn bind_tpm(recovery_key: &str) -> Result<(), Refusal> {
             &device,
         ])
         // systemd-cryptenroll unlocks with $PASSWORD; it never reaches a log.
-        .env("PASSWORD", key)
+        .env("PASSWORD", key.as_str())
         .env("SYSTEMD_LOG_LEVEL", "err")
         .stdin(std::process::Stdio::null())
         .output()
@@ -191,6 +189,7 @@ impl Query for BootSecurity {
             .and_then(|device| output("cryptsetup", &["luksDump", "--dump-json-metadata", &device]))
             .and_then(|text| serde_json::from_str::<Value>(&text).ok());
         let pending = std::path::Path::new(SEAL_PENDING).exists();
+        let dates = crate::recovery_key::dates();
         Ok(serde_json::json!({
             "secureBoot": secure,
             "lockdown": mode,
@@ -198,6 +197,8 @@ impl Query for BootSecurity {
             "tpm": std::path::Path::new("/dev/tpmrm0").exists(),
             "tpmUnlock": metadata.as_ref().map(|m| tpm_unlock(m, pending)),
             "recoveryKey": metadata.as_ref().map(recovery_key),
+            "recoveryKeyMade": dates["made"],
+            "recoveryKeyChecked": dates["checked"],
             "ownerCertificateSha1": owner_fingerprint(),
         }))
     }

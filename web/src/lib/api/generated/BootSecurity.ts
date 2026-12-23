@@ -32,6 +32,14 @@ tpmUnlock: string | null,
  */
 recoveryKey: boolean | null, 
 /**
+ * When the recovery key was made, in Unix seconds.
+ */
+recoveryKeyMade: number | null, 
+/**
+ * When the recovery key last opened the disk in a check.
+ */
+recoveryKeyChecked: number | null, 
+/**
  * The owner certificate's SHA-1 fingerprint, as the MOK manager shows it.
  */
 ownerCertificateSha1: string | null, };

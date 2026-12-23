@@ -269,6 +269,9 @@ async fn main() -> ExitCode {
             tracing::warn!(%e,"Smart storage unavailable");
         }
     }
+    if state_dir == std::path::Path::new("/var/lib/enzimos-server-system") {
+        std::thread::spawn(enzimos_server_system::recovery_key::recover);
+    }
     let storage = StateFiles::system();
     enzimos_server_system::files::recover_staged_restores(&storage);
     let apps = apps::Apps::system(storage.clone());

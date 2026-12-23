@@ -159,7 +159,7 @@
       },
     ],
   };
-  const bootOn: BootSecurity = { secureBoot: true, lockdown: "integrity", encryption: "luks2", tpm: true, tpmUnlock: "sealed", recoveryKey: true, ownerCertificateSha1: "89:67:01:80:56:0C:EC:DD:C0:16:A3:E4:D4:B1:B9:F9:54:8C:30:9A" };
+  const bootOn: BootSecurity = { secureBoot: true, lockdown: "integrity", encryption: "luks2", tpm: true, tpmUnlock: "sealed", recoveryKey: true, recoveryKeyMade: 1796342400, recoveryKeyChecked: null, ownerCertificateSha1: "89:67:01:80:56:0C:EC:DD:C0:16:A3:E4:D4:B1:B9:F9:54:8C:30:9A" };
   const bootOff: BootSecurity = { ...bootOn, secureBoot: false, lockdown: "none" };
   // The screen is chosen once, from the address.
   const initial = untrack(() => screen);

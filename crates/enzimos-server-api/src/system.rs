@@ -13,6 +13,15 @@ use crate::error::{Error, Result};
 
 pub type QueryFuture<'a> = Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>>;
 
+/// Something `Debug` must not print.
+#[derive(Clone, PartialEq)]
+pub struct Private<T>(pub T);
+impl<T> std::fmt::Debug for Private<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<private>")
+    }
+}
+
 /// One request to the root service.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
@@ -66,7 +75,11 @@ pub enum Call {
         name: String,
     },
     BindTpm {
-        recovery_key: String,
+        recovery_key: Private<String>,
+    },
+    RecoveryKey {
+        action: &'static str,
+        params: Private<Value>,
     },
     UnlockDisks {
         target: String,
@@ -166,6 +179,12 @@ const CODES: &[&str] = &[
     "no-tpm",
     "not-encrypted",
     "recovery-key-refused",
+    "recovery-key-needed",
+    "recovery-key-expired",
+    "recovery-key-mismatch",
+    "recovery-key-incomplete",
+    "old-key-kept",
+    "new-key-kept",
     "already-imported",
     "already-set-up",
     "already-shared",
@@ -468,9 +487,12 @@ impl SystemClient for BusSystem {
                     proxy.set_time_zone(&zone).await.map(|()| "null".to_owned())
                 }
                 Call::BindTpm { recovery_key } => proxy
-                    .bind_tpm(&recovery_key)
+                    .bind_tpm(&recovery_key.0)
                     .await
                     .map(|()| "null".to_owned()),
+                Call::RecoveryKey { action, params } => {
+                    proxy.recovery_key(action, &params.0.to_string()).await
+                }
                 Call::UnlockDisks {
                     target,
                     passphrase,
@@ -590,6 +612,7 @@ impl SystemClient for FixedSystem {
             Call::SetShareUser { .. } | Call::RemoveShareUser { .. } => "share-user".into(),
             Call::SetTimeZone { .. } => "set-time-zone".into(),
             Call::BindTpm { .. } => "bind-tpm".into(),
+            Call::RecoveryKey { .. } => "recovery-key".into(),
             Call::UnlockDisks { .. } => "unlock-disks".into(),
             Call::LockDisks { .. } => "lock-disks".into(),
             Call::Files { action, .. } => format!("files-{action}"),

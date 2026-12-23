@@ -274,13 +274,13 @@ fn end(state: &AppState) {
     *state.way_back.lock().expect("way back lock") = None;
 }
 
-async fn tell(state: &AppState, title: &str, body: String) {
+pub(crate) async fn tell(state: &AppState, title: &str, body: String) {
     let level = NotificationLevel::Warning;
     let sent = crate::dashboard::notify_about(state, "security", level, title.into(), body).await;
     if let Err(e) = sent {
         tracing::warn!(
             code = e.code,
-            "administrators not told about a new password"
+            "administrators not told about a security change"
         );
     }
 }

@@ -855,6 +855,7 @@ dependencies = [
  "enzimos-server-system",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

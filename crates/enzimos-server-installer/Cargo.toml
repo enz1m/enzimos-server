@@ -12,6 +12,7 @@ enzimos-server-protocol.workspace = true
 enzimos-server-system = { path = "../enzimos-server-system" }
 serde.workspace = true
 serde_json.workspace = true
+zeroize = "1"
 
 [lints]
 workspace = true

@@ -352,16 +352,6 @@ pub fn channel_files(channel: &serde_json::Value) -> Result<(String, String, Val
     ))
 }
 
-/// The recovery key in `systemd-cryptenroll --recovery-key` output: eight
-/// groups of eight modhex characters.
-pub fn recovery_key(output: &str) -> Option<String> {
-    output.split_whitespace().find_map(|word| {
-        let groups: Vec<&str> = word.split('-').collect();
-        let modhex = |g: &&str| g.len() == 8 && g.bytes().all(|b| b"cbdefghijklnrtuv".contains(&b));
-        (groups.len() == 8 && groups.iter().all(modhex)).then(|| word.to_owned())
-    })
-}
-
 /// The NetworkManager profile for a fixed address; `None` for automatic.
 pub fn connection(network: &Network) -> Option<String> {
     let Network::Fixed {

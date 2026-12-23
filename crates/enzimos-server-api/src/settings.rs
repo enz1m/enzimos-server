@@ -7,12 +7,15 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use enzimos_server_protocol::{ServerSettings, TimeZoneRequest, TpmBindRequest};
+use enzimos_server_protocol::{
+    RecoveryKeyPrepareRequest, RecoveryKeyReplaceRequest, ServerSettings, TimeZoneRequest,
+    TpmBindRequest,
+};
 
 use crate::AppState;
-use crate::auth::{Admin, Client, audit};
+use crate::auth::{Admin, Client, LocalAdmin, SignedIn, audit};
 use crate::error::{Error, Result};
-use crate::system::Call;
+use crate::system::{Call, Private};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -23,6 +26,9 @@ pub fn routes() -> Router<AppState> {
         .route("/sensors", get(crate::sensors::read))
         .route("/settings/time-zone", put(set_time_zone))
         .route("/settings/tpm", post(bind_tpm))
+        .route("/settings/recovery-key/check", post(check_recovery_key))
+        .route("/settings/recovery-key/prepare", post(prepare_recovery_key))
+        .route("/settings/recovery-key/replace", post(replace_recovery_key))
         .route("/settings/logs", get(logs))
         .route("/settings/diagnostics", get(diagnostics))
         .route("/settings/ups/test", post(test_ups))
@@ -145,7 +151,7 @@ struct ResetRequest {
 
 async fn factory_reset(
     State(state): State<AppState>,
-    Admin(admin): Admin,
+    LocalAdmin(admin): LocalAdmin,
     Client(client): Client,
     Json(req): Json<ResetRequest>,
 ) -> Result<Json<serde_json::Value>> {
@@ -381,7 +387,7 @@ async fn bind_tpm(
     let result = state
         .system
         .call(Call::BindTpm {
-            recovery_key: req.recovery_key,
+            recovery_key: Private(req.recovery_key),
         })
         .await;
     audit(
@@ -394,6 +400,80 @@ async fn bind_tpm(
     .await;
     result?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// One step with the system disk's recovery key. Keys go straight to the
+/// root service and are neither logged nor stored.
+async fn recovery_key(
+    state: &AppState,
+    signed_in: SignedIn,
+    client: String,
+    action: &'static str,
+    event: &'static str,
+    mut params: serde_json::Value,
+) -> Result<serde_json::Value> {
+    params["actor"] = signed_in.account.name.as_str().into();
+    params["sessionId"] = data_encoding::HEXLOWER.encode(&signed_in.token_hash).into();
+    let result = state
+        .system
+        .call(Call::RecoveryKey {
+            action,
+            params: Private(params),
+        })
+        .await;
+    let outcome = if result.is_ok() { "ok" } else { "refused" };
+    audit(state, Some(signed_in.account.name), event, client, outcome).await;
+    result
+}
+
+async fn check_recovery_key(
+    State(state): State<AppState>,
+    LocalAdmin(admin): LocalAdmin,
+    Client(client): Client,
+    Json(req): Json<TpmBindRequest>,
+) -> Result<StatusCode> {
+    let params = serde_json::json!({ "recoveryKey": req.recovery_key });
+    recovery_key(&state, admin, client, "check", "recovery-key-check", params).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Makes a new recovery key and shows it once. The disk keeps its key until
+/// the new one is confirmed.
+async fn prepare_recovery_key(
+    State(state): State<AppState>,
+    LocalAdmin(admin): LocalAdmin,
+    Client(client): Client,
+    Json(req): Json<RecoveryKeyPrepareRequest>,
+) -> Result<Json<serde_json::Value>> {
+    crate::auth::confirm_password(&state, &admin, &client, req.password).await?;
+    let params = serde_json::json!({ "recoveryKey": req.recovery_key });
+    let event = "recovery-key-prepare";
+    recovery_key(&state, admin, client, "prepare", event, params)
+        .await
+        .map(Json)
+}
+
+async fn replace_recovery_key(
+    State(state): State<AppState>,
+    LocalAdmin(admin): LocalAdmin,
+    Client(client): Client,
+    Json(req): Json<RecoveryKeyReplaceRequest>,
+) -> Result<StatusCode> {
+    let params = serde_json::json!({ "lastGroups": req.last_groups });
+    let event = "recovery-key-replace";
+    let name = admin.account.name.clone();
+    let result = recovery_key(&state, admin, client, "replace", event, params).await;
+    if result
+        .as_ref()
+        .err()
+        .is_none_or(|e| e.code == "old-key-kept")
+    {
+        let title = "The disk has a new recovery key";
+        let body =
+            format!("{name} made it in Settings. Keys written down before may no longer work.");
+        crate::auth::way_back::tell(&state, title, body).await;
+    }
+    result.map(|_| StatusCode::NO_CONTENT)
 }
 
 pub(crate) static SSH_ACCESS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

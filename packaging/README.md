@@ -184,5 +184,9 @@ only the ESP (shim, the boot loader, the signed kernel image) is plain.
   Then Settings › Boot and disk security binds the TPM to the new boot with
   the recovery key.
 - **Without a TPM**, type the recovery key at every start.
+- **The console** takes the key as it was shown, with its capitals and dashes.
+  The web page takes it in any case, with or without dashes.
+- **Settings › Boot and disk security** checks the key against the disk and
+  replaces it. The old key works until the new one is confirmed.
 
 Storage pools on other disks are not encrypted by this.

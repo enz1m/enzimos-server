@@ -18,6 +18,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
 use enzimos_server_protocol::StorageDisk;
+use enzimos_server_system::recovery_key;
 use plan::{Answers, Eligibility, Network, Plan};
 use serde_json::Value;
 
@@ -640,7 +641,7 @@ fn encrypt(system: &str) -> Result<(), String> {
 
 /// How the disk key is protected once installed.
 struct Protection {
-    recovery_key: String,
+    recovery_key: zeroize::Zeroizing<String>,
     tpm: bool,
 }
 
@@ -648,21 +649,11 @@ struct Protection {
 /// server's own signed kernel images; then wipes the temporary key. The
 /// first start binds the TPM key to the boot chain (PCR 7) as well.
 fn protect(system: &str) -> Result<Protection, String> {
-    // Not through run(): its output is logged, and the log is kept.
-    let output = Command::new("systemd-cryptenroll")
-        .args(["--unlock-key-file", INSTALL_KEY, "--recovery-key", system])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("systemd-cryptenroll: {e}"))?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let recovery_key = match plan::recovery_key(&text) {
-        Some(key) if output.status.success() => key,
-        _ => return Err("the recovery key could not be added".into()),
-    };
+    let recovery_key = recovery_key::generate().map_err(|e| e.1)?;
+    let opener = std::fs::read(INSTALL_KEY).map_err(|e| format!("{INSTALL_KEY}: {e}"))?;
+    recovery_key::add(system, &recovery_key::Opener::Key(&opener), &recovery_key)
+        .map_err(|e| format!("the recovery key could not be added: {}", e.1))?;
+    write(recovery_key::DATES, &recovery_key::made_now(), 0o600)?;
     log("recovery key added");
     let tpm = Path::new("/dev/tpmrm0").exists();
     if tpm {
@@ -694,7 +685,7 @@ fn protect(system: &str) -> Result<Protection, String> {
 fn show_recovery_key(protection: &Protection) {
     println!(
         "\nThe system partition is encrypted. Its recovery key unlocks it if the TPM can't:\n\n    {}\n",
-        protection.recovery_key
+        protection.recovery_key.as_str()
     );
     if protection.tpm {
         println!("The TPM unlocks it at every start, as long as the boot chain is unchanged.");

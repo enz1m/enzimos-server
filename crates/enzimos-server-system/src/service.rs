@@ -867,6 +867,25 @@ impl Service {
         Ok(())
     }
 
+    /// Checks or replaces the system disk's recovery key. Not an operation:
+    /// the key must never be stored.
+    async fn recovery_key(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        action: String,
+        params: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let params: Value = serde_json::from_str(&params)
+            .map_err(|_| Error::Refused("request-invalid: recovery key".into()))?;
+        let result =
+            tokio::task::spawn_blocking(move || crate::recovery_key::act(&action, &params))
+                .await
+                .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(result.to_string())
+    }
+
     /// Unlocks encrypted disks with the user's passphrase: `unraid` (a
     /// connected Unraid array, read-only or read-write) or `pool:NAME` (an
     /// adopted array after a start). Not an operation: the passphrase must
@@ -1096,6 +1115,7 @@ pub trait ServerSystem {
     fn vpn_add_peer(&self, name: &str, public_key: &str, device: &str) -> zbus::Result<String>;
     fn vpn_forget_device(&self, device: &str) -> zbus::Result<String>;
     fn bind_tpm(&self, recovery_key: &str) -> zbus::Result<()>;
+    fn recovery_key(&self, action: &str, params: &str) -> zbus::Result<String>;
     fn unlock_disks(&self, target: &str, passphrase: &str, writable: bool) -> zbus::Result<String>;
     fn lock_disks(&self, target: &str) -> zbus::Result<()>;
     fn files(&self, account: &str, action: &str, params: &str) -> zbus::Result<String>;
