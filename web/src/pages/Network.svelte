@@ -321,7 +321,7 @@
   const editables = $derived(editableInterfaces(shown));
   const freeWired = $derived(shown.filter((i) => i.kind === "ethernet" && !i.portOf));
   const lanBridge = $derived(shown.find((i) => i.name === "enzimos-lan") ?? null);
-  const verdict = $derived(reachabilityVerdict(net, appAccess, cert, vpnState));
+  const verdict = $derived(reachabilityVerdict(net, appAccess, cert, vpnState, t));
   const tailscaleConnected = $derived(appAccess?.status === "Running");
 
   const wolMap = $derived(new Map((hardware?.wired ?? []).map((w) => [w.name, w.enabled])));
@@ -349,7 +349,7 @@
     const v4 = primaryIpv4(i, true);
     if (v4) parts.push(v4);
     else if (!i.state.startsWith("connected")) parts.push(t(`net-state-${i.state.split(" ")[0]}`, {}) || i.state);
-    if (wolMap.has(i.name)) parts.push(wolMap.get(i.name) ? "WoL on" : "WoL off");
+    if (wolMap.has(i.name)) parts.push(wolMap.get(i.name) ? t("net-wol-on") : t("net-wol-off"));
     if (i.vlan?.id) parts.push(t("net-vlan-on", { id: i.vlan.id, parent: i.vlan.parent ?? "" }));
     if (i.ports.length) parts.push(t("net-ports", { ports: i.ports.join(", ") }));
     return parts.join(" · ") || i.state;
@@ -424,10 +424,10 @@
     hardwareBusy = true;
     try {
       await runHardware("wol", { device, enabled });
-      showToast("success", `Wake-on-LAN ${enabled ? "enabled" : "disabled"} on ${device}`);
+      showToast("success", t(enabled ? "net-wol-enabled" : "net-wol-disabled", { name: device }));
       await refreshHardware();
     } catch (e) {
-      showToast("error", "Wake-on-LAN failed", describe(e));
+      showToast("error", t("net-wol-failed"), describe(e));
     } finally {
       hardwareBusy = false;
     }
@@ -441,10 +441,10 @@
       await runHardware("wifi", { device: wifiDevice, ssid: wifiSsid.trim(), password: wifiPassword });
       wifiPassword = "";
       wifiOpen = false;
-      showToast("success", `Connecting to ${wifiSsid.trim()}`);
+      showToast("success", t("net-wifi-connecting", { name: wifiSsid.trim() }));
       await Promise.all([refresh(), refreshHardware()]);
     } catch (e) {
-      wifiError = describeNetworkRefusal(e, describe);
+      wifiError = describeNetworkRefusal(e, describe, t);
     } finally {
       hardwareBusy = false;
     }
@@ -455,12 +455,12 @@
     wifiNotice = "";
     try {
       await runHardware("wifi-radio", { enabled });
-      showToast("success", enabled ? "Wi-Fi turned on" : "Wi-Fi turned off");
+      showToast("success", t(enabled ? "net-wifi-on" : "net-wifi-off"));
       await Promise.all([refresh(), refreshHardware()]);
     } catch (e) {
-      const msg = describeNetworkRefusal(e, describe);
+      const msg = describeNetworkRefusal(e, describe, t);
       wifiNotice = msg;
-      showToast("error", "Wi-Fi change refused", msg);
+      showToast("error", t("net-wifi-refused"), msg);
       await refreshHardware();
     } finally {
       hardwareBusy = false;
@@ -472,12 +472,12 @@
     wifiNotice = "";
     try {
       await runHardware("wifi-disconnect", { device });
-      showToast("success", `Disconnected ${device}`);
+      showToast("success", t("net-disconnected", { name: device }));
       await Promise.all([refresh(), refreshHardware()]);
     } catch (e) {
-      const msg = describeNetworkRefusal(e, describe);
+      const msg = describeNetworkRefusal(e, describe, t);
       wifiNotice = msg;
-      showToast("error", "Disconnect refused", msg);
+      showToast("error", t("net-disconnect-refused"), msg);
     } finally {
       hardwareBusy = false;
     }
@@ -490,9 +490,9 @@
     try {
       const reply = (await runHardware("wifi-scan", { device: wifiDevice })) as { networks?: WifiNetwork[] };
       wifiNetworks = reply?.networks ?? [];
-      if (wifiNetworks.length === 0) wifiError = "No Wi-Fi networks found nearby.";
+      if (wifiNetworks.length === 0) wifiError = t("net-wifi-none");
     } catch (e) {
-      wifiError = describeNetworkRefusal(e, describe);
+      wifiError = describeNetworkRefusal(e, describe, t);
     } finally {
       wifiScanning = false;
     }
@@ -512,7 +512,7 @@
       await runHardware("send", { mac: wolMac.trim() });
       wolSendOpen = false;
       wolMac = "";
-      showToast("success", "Wake packet sent");
+      showToast("success", t("net-wol-sent"));
     } catch (e) {
       wolError = describe(e);
     } finally {
@@ -554,7 +554,7 @@
       if (tailscaleEnable) {
         if (controlMode === "custom") {
           if (!normalizedCustomControl) {
-            tailscaleError = "Enter a valid HTTPS origin such as https://control.example.com:8443 (no path or credentials).";
+            tailscaleError = t("net-control-invalid");
             tailscaleBusy = false;
             return;
           }
@@ -567,17 +567,17 @@
       tailscaleOpen = false;
       await refreshAppAccess();
     } catch (e) {
-      tailscaleError = describeNetworkRefusal(e, describe);
+      tailscaleError = describeNetworkRefusal(e, describe, t);
     } finally {
       tailscaleBusy = false;
     }
   }
 
   function peerLastSeen(lastSeen: string | null): string {
-    if (!lastSeen) return "Never seen";
+    if (!lastSeen) return t("net-seen-never");
     const ms = Date.parse(lastSeen);
-    if (!Number.isFinite(ms)) return "Seen recently";
-    return `Last seen ${relativeTime(Math.floor(ms / 1000))}`;
+    if (!Number.isFinite(ms)) return t("net-seen-recently");
+    return t("net-seen", { when: relativeTime(Math.floor(ms / 1000)) });
   }
 
   // Server rename.
@@ -648,7 +648,7 @@
         {/if}
         {#if editables.length}
           <span class="mobile-only">
-            <Button icon="sliders-horizontal" onclick={() => (mobileEditOpen = true)}>Edit IP</Button>
+            <Button icon="sliders-horizontal" onclick={() => (mobileEditOpen = true)}>{t("net-edit-ip")}</Button>
           </span>
         {/if}
       </div>
@@ -677,7 +677,7 @@
       <div class="asym">
         <div class="feed">
           <!-- Verdict Card: 3 reachability tiles on desktop, compact single-line strip on mobile -->
-          <section class="verdict" aria-label="Server reachability">
+          <section class="verdict" aria-label={t("net-reachability")}>
             <div class="verdict-head">
               <div class="verdict-title-wrap">
                 <span class="status-dot {verdict.tone}" aria-hidden="true"></span>
@@ -688,7 +688,7 @@
                 type="button"
                 class="mobile-expand"
                 aria-expanded={mobileDetailsOpen}
-                aria-label="Toggle reachability details"
+                aria-label={t("net-show-details")}
                 onclick={() => (mobileDetailsOpen = !mobileDetailsOpen)}
               >
                 <Icon name={mobileDetailsOpen ? "chevron-down" : "chevron-right"} size={16} />
@@ -717,14 +717,14 @@
                 onclick={() => (certOpen = true)}
               >
                 <Icon name="lock" size={12} />
-                <span>{verdict.publicActive ? verdict.publicDomain : "HTTPS off"}</span>
+                <span>{verdict.publicActive ? verdict.publicDomain : t("net-https-off")}</span>
               </button>
             </div>
 
             <!-- 3 reachability tiles: always shown on desktop/tablet, expandable on mobile -->
             <div class="ways" class:mobile-shown={mobileDetailsOpen}>
               <button type="button" class="way" onclick={openRename}>
-                <span class="way-label"><Icon name="server" size={13} /> At home</span>
+                <span class="way-label"><Icon name="server" size={13} /> {t("net-at-home")}</span>
                 <span class="way-value mono">{verdict.homeHost}</span>
                 <span class="way-detail">{verdict.homeDetail}</span>
               </button>
@@ -734,7 +734,7 @@
                 <span class="way-detail">{verdict.remoteDetail}</span>
               </button>
               <button type="button" class="way" onclick={() => (certOpen = true)}>
-                <span class="way-label"><Icon name="lock" size={13} /> Public web</span>
+                <span class="way-label"><Icon name="lock" size={13} /> {t("net-public-web")}</span>
                 <span class="way-value mono">{verdict.publicDomain}</span>
                 <span class="way-detail">{verdict.publicDetail}</span>
               </button>
@@ -753,15 +753,15 @@
           />
 
           <!-- Cables, Wi-Fi & App Bridge -->
-          <section class="feed-card" aria-label="Cables, Wi-Fi and App Bridge">
+          <section class="feed-card" aria-label={t("net-card-cables-wifi")}>
             <div class="card-head">
               <h2 class="card-title"><Icon name="network" size={16} /> {t("net-card-cables-wifi")}</h2>
               <div class="head-actions">
                 {#if freeWired.length >= 2}
-                  <Button icon="plus" onclick={startBond}>Bond</Button>
+                  <Button icon="plus" onclick={startBond}>{t("net-kind-bond")}</Button>
                 {/if}
                 {#if vlanParents.length}
-                  <Button icon="plus" onclick={startVlan}>VLAN</Button>
+                  <Button icon="plus" onclick={startVlan}>{t("net-kind-vlan")}</Button>
                 {/if}
               </div>
             </div>
@@ -796,7 +796,7 @@
                       {#key wifiRadioKnown}
                         <Switch
                           size="row"
-                          label="Wi-Fi radio"
+                          label={t("net-kind-wifi")}
                           checked={wifiRadioKnown}
                           disabled={hardwareBusy}
                           onchange={(next) => void toggleWifiRadio(next)}
@@ -804,16 +804,16 @@
                       {/key}
                     {:else}
                       <Badge tone={connected ? "success" : "neutral"}>
-                        {connected ? speed || "Connected" : t(`net-state-${iface.state.split(" ")[0]}`, {}) || "Off"}
+                        {connected ? speed || t("net-state-connected") : t(`net-state-${iface.state.split(" ")[0]}`)}
                       </Badge>
                     {/if}
                   </div>
                   <div class="iface-sub">
                     {#if iface.kind === "wifi"}
                       {wifiMeta?.ssid
-                        ? `Connected to ${wifiMeta.ssid}`
+                        ? t("net-wifi-to", { name: wifiMeta.ssid })
                         : wifiMeta?.enabled === false
-                          ? "Wi-Fi radio off"
+                          ? t("net-off")
                           : ifaceLine(iface)}
                     {:else}
                       {ifaceLine(iface)}
@@ -837,7 +837,7 @@
                         onclick={() => void toggleWol(iface.name, !wolMap.get(iface.name))}
                       >
                         <Icon name="zap" size={12} />
-                        {wolMap.get(iface.name) ? "Disable WoL" : "Enable WoL"}
+                        {wolMap.get(iface.name) ? t("net-wol-disable") : t("net-wol-enable")}
                       </button>
                     {/if}
                     {#if iface.kind === "wifi"}
@@ -847,7 +847,7 @@
                         disabled={hardwareBusy || wifiRadioKnown === false}
                         onclick={() => openWifiDialog(iface.name)}
                       >
-                        {wifiMeta?.ssid ? "Switch network…" : "Connect…"}
+                        {wifiMeta?.ssid ? t("net-wifi-switch") : t("net-wifi-connect")}
                       </button>
                       {#if wifiMeta?.ssid || connected}
                         <button
@@ -856,7 +856,7 @@
                           disabled={hardwareBusy}
                           onclick={() => void disconnectWifi(iface.name)}
                         >
-                          Disconnect
+                          {t("ui-app-access-disconnect")}
                         </button>
                       {/if}
                     {/if}
@@ -879,27 +879,27 @@
               {#each extraWifiAdapters as adapter (adapter.device)}
                 <div class="iface-card">
                   <div class="iface-top">
-                    <div class="iface-name"><strong>Wi-Fi · {adapter.device}</strong></div>
+                    <div class="iface-name"><strong>{t("net-kind-wifi")} · {adapter.device}</strong></div>
                     {#if adapter.enabled !== null}
                       {#key adapter.enabled}
                         <Switch
                           size="row"
-                          label="Wi-Fi radio"
+                          label={t("net-kind-wifi")}
                           checked={adapter.enabled}
                           disabled={hardwareBusy}
                           onchange={(next) => void toggleWifiRadio(next)}
                         />
                       {/key}
                     {:else}
-                      <Badge tone={adapter.ssid ? "success" : "neutral"}>{adapter.ssid ? "Connected" : "Off"}</Badge>
+                      <Badge tone={adapter.ssid ? "success" : "neutral"}>{t(adapter.ssid ? "net-state-connected" : "net-off")}</Badge>
                     {/if}
                   </div>
                   <div class="iface-sub">
                     {adapter.ssid
-                      ? `Connected to ${adapter.ssid}`
+                      ? t("net-wifi-to", { name: adapter.ssid })
                       : adapter.enabled === false
-                        ? "Wi-Fi radio off"
-                        : "Wireless adapter available"}
+                        ? t("net-off")
+                        : t("net-state-disconnected")}
                   </div>
                   <div class="iface-foot">
                     <button
@@ -908,7 +908,7 @@
                       disabled={hardwareBusy || adapter.enabled === false}
                       onclick={() => openWifiDialog(adapter.device)}
                     >
-                      {adapter.ssid ? "Switch network…" : "Connect…"}
+                      {adapter.ssid ? t("net-wifi-switch") : t("net-wifi-connect")}
                     </button>
                     {#if adapter.ssid}
                       <button
@@ -917,7 +917,7 @@
                         disabled={hardwareBusy}
                         onclick={() => void disconnectWifi(adapter.device)}
                       >
-                        Disconnect
+                        {t("ui-app-access-disconnect")}
                       </button>
                     {/if}
                   </div>
@@ -948,15 +948,15 @@
                   <Icon name="power" size={15} />
                   <div>
                     <div class="bridge-title">{t("net-wake-another-machine")}</div>
-                    <div class="bridge-sub">Send a Wake-on-LAN magic packet on this LAN</div>
+                    <div class="bridge-sub">{t("net-wol-hint")}</div>
                   </div>
                 </div>
-                <Button onclick={() => ((wolError = ""), (wolSendOpen = true))}>Send packet…</Button>
+                <Button onclick={() => ((wolError = ""), (wolSendOpen = true))}>{t("net-wol-send")}</Button>
               </div>
             </div>
           </section>
 
-          <section class="feed-card" aria-label="Remote access">
+          <section class="feed-card" aria-label={t("net-card-remote-access")}>
             <div class="card-head">
               <h2 class="card-title"><Icon name="shield-check" size={16} /> {t("net-card-remote-access")}</h2>
             </div>
@@ -969,7 +969,7 @@
                     <div class="remote-title">
                       <span>{tailscaleCustomControl ? "Headscale" : "Tailscale"}</span>
                       <Badge tone={tailscaleConnected ? "success" : appAccess.enabled ? "warning" : "neutral"}>
-                        {tailscaleConnected ? t("ui-app-access-connected") : appAccess.enabled ? "Connecting" : "Off"}
+                        {tailscaleConnected ? t("ui-app-access-connected") : appAccess.enabled ? t("net-state-connecting") : t("net-off")}
                       </Badge>
                       {#if tailscaleCustomControl}
                         <Badge tone="neutral">{controlServerHost(appAccess.controlUrl)}</Badge>
@@ -979,12 +979,12 @@
                       {#if appAccess.ip}
                         <span class="mono">{appAccess.ip}</span>
                         {#if tailscalePeerCount > 0}
-                          · {tailscalePeerCount} {tailscalePeerCount === 1 ? "device" : "devices"}
+                          · {t("net-devices-count", { count: tailscalePeerCount })}
                         {/if}
                       {:else if appAccess.enabled}
                         {appAccess.login ? t("ui-app-access-finish-signing-in-below") : t("ui-app-access-waiting-for-the-tailscale-node")}
                       {:else}
-                        Private mesh access without port forwarding
+                        {t("net-tailscale-off-hint")}
                       {/if}
                     </div>
                   </div>
@@ -992,7 +992,7 @@
                 <div class="head-actions">
                   {#if tailscaleConnected && tailscalePeers.length > 0}
                     <Button variant="ghost" onclick={() => (tailscalePeersOpen = !tailscalePeersOpen)}>
-                      {tailscalePeersOpen ? "Hide devices" : `Devices (${tailscalePeerCount})`}
+                      {tailscalePeersOpen ? t("net-devices-hide") : t("net-devices-show", { count: tailscalePeerCount })}
                     </Button>
                   {/if}
                   {#if !tailscaleConnected && !appAccess.login}
@@ -1015,11 +1015,11 @@
                         <div>
                           <div class="ts-peer-name">{peer.name}</div>
                           <div class="remote-sub">
-                            {[peer.os, peer.online ? "Online" : peerLastSeen(peer.lastSeen)].filter(Boolean).join(" · ")}
+                            {[peer.os, peer.online ? t("ui-shares-online") : peerLastSeen(peer.lastSeen)].filter(Boolean).join(" · ")}
                           </div>
                         </div>
                       </div>
-                      <Badge tone={peer.online ? "success" : "neutral"}>{peer.online ? "Online" : "Offline"}</Badge>
+                      <Badge tone={peer.online ? "success" : "neutral"}>{t(peer.online ? "ui-shares-online" : "net-offline")}</Badge>
                     </div>
                   {/each}
                 </div>
@@ -1052,7 +1052,7 @@
                 <div class="head-actions">
                   {#if birdOnline}
                     <Button variant="ghost" onclick={() => (birdPeers = !birdPeers)}>
-                      {t("ui-netbird-devices")} ({bird?.peerCount ?? 0})
+                      {birdPeers ? t("net-devices-hide") : t("net-devices-show", { count: bird?.peerCount ?? 0 })}
                     </Button>
                   {/if}
                   {#if bird?.retryable}
@@ -1066,7 +1066,7 @@
                   {#each bird.peers as peer}
                     <div class="ts-peer-row">
                       <span class="ts-peer-name">{peer.name}</span>
-                      <Badge tone={peer.online ? "success" : "neutral"}>{peer.online ? t("ui-shares-online") : t("ui-smart-pool-fenced-offline")}</Badge>
+                      <Badge tone={peer.online ? "success" : "neutral"}>{peer.online ? t("ui-shares-online") : t("net-offline")}</Badge>
                     </div>
                   {/each}
                 </div>
@@ -1830,7 +1830,7 @@
 
   /* Tablet breakpoint */
   @media (max-width: 1020px) {
-    .asym { grid-template-columns: 1fr; }
+    .asym { grid-template-columns: minmax(0, 1fr); }
     .side-rail { position: static; }
   }
 

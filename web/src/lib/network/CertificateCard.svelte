@@ -19,7 +19,7 @@
   } = $props();
 
   let remove = $state(false);
-  const summary = $derived(certStatusSummary(status));
+  const summary = $derived(certStatusSummary(status, t));
 
   // Opened from elsewhere on the page, it sets a certificate up.
   $effect(() => {
@@ -31,7 +31,7 @@
   }
 </script>
 
-<section class="rail-card" aria-label="Certificate and DDNS">
+<section class="rail-card" aria-label={t("net-card-cert-ddns")}>
   <div class="card-head">
     <h3 class="card-title"><Icon name="lock" size={15} /> {t("net-card-cert-ddns")}</h3>
     <Badge tone={summary.tone}>{summary.badge}</Badge>
@@ -39,7 +39,7 @@
   <div class="domain">{summary.domain}</div>
   <div class="detail">{summary.detail}</div>
   {#if status?.ddns && status.dns.address}
-    <div class="ddns-ip">External IP · <span class="mono">{status.dns.address}</span></div>
+    <div class="ddns-ip">{t("net-external-ip")} · <span class="mono">{status.dns.address}</span></div>
   {/if}
   <div class="card-actions">
     <Button disabled={status?.busy} onclick={() => configure(false)}>

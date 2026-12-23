@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
 
-  type Option = { value: string; label: string };
+  type Option = { value: string; label: string; disabled?: boolean };
   let {
     value = $bindable(),
     options,
@@ -13,7 +13,7 @@
 
 <span class="select">
   <select bind:value aria-label={label} {disabled} onchange={() => onchange?.(value)}>
-    {#each options as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
+    {#each options as option (option.value)}<option value={option.value} disabled={option.disabled}>{option.label}</option>{/each}
   </select>
   <Icon name="chevron-down" size={14} />
 </span>

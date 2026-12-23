@@ -133,7 +133,7 @@
         <Icon name="shield" size={16} />
         <div>
           <div class="vpn-title">WireGuard VPN</div>
-          <div class="vpn-sub">Off</div>
+          <div class="vpn-sub">{t("vpn-off")}</div>
         </div>
       </div>
       <div class="vpn-actions">
@@ -150,18 +150,18 @@
             {#if !vpn.running}
               <Badge tone="error">{t("vpn-not-running")}</Badge>
             {:else}
-              <Badge tone="success">Active</Badge>
+              <Badge tone="success">{t("boot-on")}</Badge>
             {/if}
           </div>
           <div class="vpn-sub">
             <span class="mono">{vpn.endpoint}:{vpn.port}</span>
-            · {vpn.peers.length} {vpn.peers.length === 1 ? "device" : "devices"}
+            · {t("net-devices-count", { count: vpn.peers.length })}
           </div>
         </div>
       </div>
       <div class="vpn-actions">
         <Button variant="ghost" onclick={() => (peersOpen = !peersOpen)}>
-          {peersOpen ? "Hide devices" : `Devices (${vpn.peers.length})`}
+          {peersOpen ? t("net-devices-hide") : t("net-devices-show", { count: vpn.peers.length })}
         </Button>
         <Button icon="plus" onclick={startAdd}>{t("vpn-add")}</Button>
         <Button onclick={editSettings}>{t("vpn-change")}</Button>

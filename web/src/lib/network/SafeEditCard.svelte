@@ -29,19 +29,19 @@
 
   const current = $derived(interfaces.find((i) => i.name === selected) ?? interfaces[0] ?? null);
   const canMtu = $derived(current?.kind === "ethernet" || current?.kind === "bond");
-  const currentIpv4 = $derived(primaryIpv4(current, true) || "Assigned by router");
+  const currentIpv4 = $derived(primaryIpv4(current, true) || t("net-ip-from-router"));
   const noPrimaryGw = $derived(missingPrimaryGateway(current, ip));
   const invalidStatic = $derived((ip.v4 === "manual" && !ip.address.trim()) || noPrimaryGw);
 </script>
 
-<section class:rail-card={!embedded} class:embedded aria-label="Edit IP and DNS safely">
+<section class:rail-card={!embedded} class:embedded aria-label={t("net-card-safe-edit")}>
   {#if !embedded}
     <div class="card-head">
       <h3 class="card-title"><Icon name="sliders-horizontal" size={15} /> {t("net-card-safe-edit")}</h3>
       {#if interfaces.length > 1}
         <select
           class="nic-select"
-          aria-label="Interface to edit"
+          aria-label={t("net-interface")}
           value={selected}
           onchange={(e) => onselect?.((e.currentTarget as HTMLSelectElement).value)}
         >
@@ -55,7 +55,7 @@
     </div>
   {:else if interfaces.length > 1}
     <div class="field-group">
-      <label class="field-label" for="mobile-nic-select">Interface</label>
+      <label class="field-label" for="mobile-nic-select">{t("net-interface")}</label>
       <select
         id="mobile-nic-select"
         class="nic-select full"
@@ -71,8 +71,8 @@
 
   {#if current}
     <div class="field-group">
-      <span class="field-label">Address Mode</span>
-      <div class="mode-toggle" role="radiogroup" aria-label="Address Mode">
+      <span class="field-label">{t("net-address-mode")}</span>
+      <div class="mode-toggle" role="radiogroup" aria-label={t("net-address-mode")}>
         <button
           type="button"
           role="radio"
@@ -89,14 +89,14 @@
           class:active={ip.v4 === "manual"}
           onclick={() => (ip = applyStaticLeaseDefaults(ip, current))}
         >
-          Static IP
+          {t("net-static")}
         </button>
       </div>
     </div>
 
     {#if ip.v4 === "manual"}
       <TextField
-        label="IPv4 Address"
+        label={t("net-ipv4")}
         bind:value={ip.address}
         placeholder="192.168.1.20/24"
         autocomplete="off"
@@ -112,20 +112,20 @@
       {/if}
     {:else}
       <div class="field-group">
-        <span class="field-label">IPv4 Address</span>
-        <div class="readonly-field mono" title="Assigned automatically by DHCP">{currentIpv4}</div>
+        <span class="field-label">{t("net-ipv4")}</span>
+        <div class="readonly-field mono">{currentIpv4}</div>
       </div>
     {/if}
 
     <TextField
-      label="DNS Servers"
+      label={t("net-dns")}
       bind:value={ip.dns}
       placeholder="1.1.1.1, 9.9.9.9"
       autocomplete="off"
     />
 
     <details class="advanced">
-      <summary>Advanced (IPv6{canMtu ? " & MTU" : ""})</summary>
+      <summary>{t("net-advanced")} (IPv6{canMtu ? " · MTU" : ""})</summary>
       <div class="advanced-body">
         <div class="field-group">
           <span class="field-label">IPv6</span>
@@ -140,8 +140,8 @@
           />
         </div>
         {#if ip.v6 === "manual"}
-          <TextField label="IPv6 Address" bind:value={ip.address6} placeholder="fd00::20/64" autocomplete="off" />
-          <TextField label="IPv6 Gateway" bind:value={ip.gateway6} placeholder="fd00::1" autocomplete="off" />
+          <TextField label={t("net-ipv6")} bind:value={ip.address6} placeholder="fd00::20/64" autocomplete="off" />
+          <TextField label={t("net-ipv6-gateway")} bind:value={ip.gateway6} placeholder="fd00::1" autocomplete="off" />
         {/if}
         {#if canMtu}
           <TextField label={t("net-mtu")} type="number" bind:value={mtu} placeholder="1500" />
@@ -151,7 +151,7 @@
 
     <div class="safety-note">
       <Icon name="rotate-ccw" size={14} />
-      <span>Reverts automatically in 2 min if you lose access.</span>
+      <span>{t("net-revert-short")}</span>
     </div>
 
     <div class="apply-wrap">
@@ -165,7 +165,7 @@
       </Button>
     </div>
   {:else}
-    <p class="empty">No editable network interface found.</p>
+    <p class="empty">{t("net-none-editable")}</p>
   {/if}
 </section>
 

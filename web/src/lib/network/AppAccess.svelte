@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { tick } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import { ApiFailure, api, iconUrl, type AppAccess, type RemoteApp } from "../api/client";
   import { describe } from "../errors";
   import { t } from "../i18n";
-  import { Badge, Button, Dialog, Icon, showToast } from "../ui";
+  import { Badge, Button, Dialog, Icon, Select, showToast } from "../ui";
   import {
     appAccessUrl,
     appExposure,
@@ -40,13 +42,31 @@
   let modeHint = $state<Record<string, string>>({});
 
   const connected = $derived(current?.status === "Running");
+  const phone = new MediaQuery("max-width: 720px");
+  const narrow = $derived(phone.current);
+  // The list goes back to the present choice until the new one is confirmed.
+  let picked = $state<{ id: string; mode: AppExposureMode }>();
+  async function pick(item: RemoteApp, next: AppExposureMode) {
+    picked = { id: item.id, mode: next };
+    requestMode(item, next);
+    await tick();
+    picked = undefined;
+  }
+
+  const modes = (item: RemoteApp, now: AppExposureMode) =>
+    ([
+      { value: "home", label: t("net-app-home"), possible: true },
+      { value: "tailscale", label: "Tailscale", possible: item.running && (connected || Boolean(onmanagetailscale)) },
+      { value: "netbird", label: "NetBird", possible: item.running },
+      { value: "public", label: t("net-app-public"), possible: item.running && (Boolean(current?.domain) || Boolean(onconfigurecert)) },
+    ] as const).map(({ value, label, possible }) => ({ value, label, disabled: !possible && now !== value }));
 
   const dialogTitle = $derived.by(() => {
     if (!targetApp) return "";
     if (targetMode === "netbird") return t("ui-netbird-share") + " · " + targetApp.name;
-    if (targetMode === "home") return `Keep ${targetApp.name} on home network only?`;
-    if (targetMode === "tailscale") return `Share ${targetApp.name} on Tailscale?`;
-    return `Publish ${targetApp.name} over Public HTTPS?`;
+    if (targetMode === "home") return t("net-app-home-title", { name: targetApp.name });
+    if (targetMode === "tailscale") return t("net-app-tailscale-title", { name: targetApp.name });
+    return t("net-app-public-title", { name: targetApp.name });
   });
 
   function requestMode(item: RemoteApp, mode: AppExposureMode) {
@@ -85,18 +105,18 @@
     try {
       await setExposure(targetApp.id, exposureTarget(targetMode));
       open = false;
-      showToast("success", `${targetApp.name} updated`);
+      showToast("success", t("net-app-updated", { name: targetApp.name }));
       await onchanged?.();
     } catch (e) {
       certRequiredError = e instanceof ApiFailure && e.code === "certificate-required";
-      dialogError = describeNetworkRefusal(e, describe);
+      dialogError = describeNetworkRefusal(e, describe, t);
     } finally {
       busy = false;
     }
   }
 </script>
 
-<section class="feed-card" aria-label="App access">
+<section class="feed-card" aria-label={t("net-card-app-access")}>
   <div class="card-head">
     <h2 class="card-title"><Icon name="globe" size={16} /> {t("net-card-app-access")}</h2>
     <div class="head-actions">
@@ -117,7 +137,7 @@
         />
       {/if}
       <div class="login-copy">
-        <strong>Finish signing in to Tailscale</strong>
+        <strong>{t("net-tailscale-finish")}</strong>
         <p>{t("ui-app-access-scan-the-code-or-open-this")}</p>
         <a href={current.login} target="_blank" rel="noreferrer">{current.login}</a>
       </div>
@@ -127,7 +147,7 @@
   {#if error}
     <div class="state-row error" role="alert">{error}</div>
   {:else if !current}
-    <div class="state-row">Loading apps…</div>
+    <div class="state-row">{t("loading")}</div>
   {:else if current.apps.length === 0}
     <div class="state-row">{t("ui-app-access-no-web-apps-installed")}</div>
   {:else}
@@ -135,8 +155,6 @@
       {#each current.apps as item (item.id)}
         {@const mode = appExposure(item)}
         {@const url = appAccessUrl(item, current.domain, current.ip, current.netbird?.ip)}
-        {@const canTailscale = item.running && (connected || Boolean(onmanagetailscale))}
-        {@const canPublic = item.running && (Boolean(current.domain) || Boolean(onconfigurecert))}
         <div class="app-row">
           <div class="app-info">
             <div class="app-icon" aria-hidden="true">
@@ -155,7 +173,7 @@
             <div class="app-meta">
               <div class="app-name">
                 <span>{item.name}</span>
-                {#if !item.running}<Badge tone="neutral">Stopped</Badge>{/if}
+                {#if !item.running}<Badge tone="neutral">{t("apps-status-stopped")}</Badge>{/if}
                 {#if item.public && item.tailnet}<Badge tone="neutral">+ Tailscale</Badge>{/if}
               </div>
               <div class="app-sub">
@@ -166,53 +184,34 @@
                 {:else if item.netbird}
                   {t("ui-netbird-unavailable")}
                 {:else}
-                  Only on your home network
+                  {t("net-app-home-hint")}
                 {/if}
               </div>
             </div>
           </div>
 
-          <div class="mode-group" role="radiogroup" aria-label={`Access for ${item.name}`}>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={mode === "home"}
-              class:active={mode === "home"}
-              onclick={() => requestMode(item, "home")}
-            >
-              Home only
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={mode === "tailscale"}
-              class:active={mode === "tailscale"}
-              disabled={!canTailscale && mode !== "tailscale"}
-              onclick={() => requestMode(item, "tailscale")}
-            >
-              Tailscale
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={mode === "netbird"}
-              class:active={mode === "netbird"}
-              disabled={!item.running}
-              onclick={() => requestMode(item, "netbird")}
-            >
-              NetBird
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={mode === "public"}
-              class:active={mode === "public"}
-              disabled={!canPublic && mode !== "public"}
-              onclick={() => requestMode(item, "public")}
-            >
-              Public HTTPS
-            </button>
-          </div>
+          {#if narrow}
+            <Select
+              label={t("net-app-access-for", { name: item.name })}
+              bind:value={() => (picked?.id === item.id ? picked.mode : mode), (next) => pick(item, next as AppExposureMode)}
+              options={modes(item, mode)}
+            />
+          {:else}
+            <div class="mode-group" role="radiogroup" aria-label={t("net-app-access-for", { name: item.name })}>
+              {#each modes(item, mode) as option (option.value)}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === option.value}
+                  class:active={mode === option.value}
+                  disabled={option.disabled}
+                  onclick={() => requestMode(item, option.value)}
+                >
+                  {option.label}
+                </button>
+              {/each}
+            </div>
+          {/if}
           {#if modeHint[item.id]}
             <p class="mode-hint" role="status">{modeHint[item.id]}</p>
           {/if}
@@ -255,11 +254,11 @@
           onconfigurecert?.();
         }}
       >
-        Configure certificate
+        {t("net-app-certificate")}
       </Button>
     {:else}
       <Button variant={targetMode === "home" ? "destructive" : "primary"} disabled={busy} onclick={applyMode}>
-        {targetMode === "home" ? "Set to Home only" : targetMode === "tailscale" ? "Share on Tailscale" : targetMode === "netbird" ? t("ui-netbird-share") : "Publish HTTPS"}
+        {targetMode === "home" ? t("net-app-home-confirm") : targetMode === "tailscale" ? t("ui-app-access-share-on-tailscale") : targetMode === "netbird" ? t("ui-netbird-share") : t("net-app-public-confirm")}
       </Button>
     {/if}
   {/snippet}
@@ -442,27 +441,8 @@
   }
   @media (max-width: 720px) {
     .card-head { padding: var(--enz-space-6) var(--enz-space-7); }
-    .app-row {
-      flex-direction: column;
-      align-items: stretch;
-      gap: var(--enz-space-4);
-      padding: var(--enz-space-6) var(--enz-space-7);
-    }
-    .mode-group {
-      width: 100%;
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 4px;
-      border-radius: 12px;
-      padding: 4px;
-    }
-    .mode-group button {
-      padding: 0 var(--enz-space-2);
-      text-align: center;
-      font-size: var(--enz-text-label);
-      min-height: 36px;
-      border-radius: 8px;
-    }
+    .app-row { flex-wrap: wrap; gap: var(--enz-space-3); padding: var(--enz-space-4) var(--enz-space-7); }
+    .app-row :global(select) { min-height: 44px; }
   }
   .mode-hint { margin: 4px 0 0; font-size: var(--enz-text-footnote); color: var(--enz-text-muted); flex-basis: 100%; }
 </style>

@@ -8,6 +8,9 @@ import type {
 } from "../api/client";
 import type { SystemStats } from "../api/generated/SystemStats";
 
+/** Gives the text of a key; pass `t`. */
+export type Say = (key: string, args?: Record<string, string | number>) => string;
+
 export type AppExposureMode = "home" | "netbird" | "tailscale" | "public";
 export type BackendAppExposure = "home" | "netbird" | "tailnet" | "public";
 
@@ -130,14 +133,14 @@ export function validateControlUrl(raw: string): string | null {
 }
 
 /** Formats backend refusal errors with clear, actionable guidance. */
-export function describeNetworkRefusal(error: unknown, fallback: (e: unknown) => string): string {
+export function describeNetworkRefusal(error: unknown, fallback: (e: unknown) => string, say: Say): string {
   const err = error as { code?: unknown; status?: unknown; message?: unknown } | null | undefined;
   if (err && typeof err.code === "string") {
     if (err.code === "certificate-required") {
-      return "Public HTTPS requires an active, unexpired wildcard certificate matching your domain. Set up or renew your certificate first.";
+      return say("net-cert-required");
     }
     if (err.code === "logout-failed") {
-      return "Could not log out of the current control server. Your existing connection was kept — try disconnecting again.";
+      return say("net-logout-failed");
     }
   }
   return fallback(error);
@@ -169,20 +172,21 @@ const METHOD_LABELS: Record<string, string> = {
 /** Compact summary for the Certificate & DDNS card and verdict tile. */
 export function certStatusSummary(
   cert: DashboardCertificate | null | undefined,
+  say: Say,
   nowSec: number = Math.floor(Date.now() / 1000),
 ): CertSummary {
   if (!cert) {
     return {
       tone: "neutral",
-      badge: "Private CA",
-      domain: "Not configured",
-      detail: "Set up Let’s Encrypt for public HTTPS",
+      badge: say("net-cert-private"),
+      domain: say("net-cert-none"),
+      detail: say("net-cert-hint"),
       active: false,
     };
   }
   const days = certDaysRemaining(cert.expires, nowSec);
   const methodLabel = (cert.method && METHOD_LABELS[cert.method]) || cert.method || "ACME";
-  const displayDomain = cert.wildcard && cert.domain ? `*.${cert.domain}` : cert.active ?? cert.domain ?? "Private CA";
+  const displayDomain = cert.wildcard && cert.domain ? `*.${cert.domain}` : cert.active ?? cert.domain ?? say("net-cert-private");
   const pending =
     cert.busy ||
     Boolean(cert.domain && !cert.failed && (cert.active !== cert.domain || (cert.wildcard && !cert.wildcardActive)));
@@ -190,27 +194,27 @@ export function certStatusSummary(
   if (cert.failed && cert.domain) {
     return {
       tone: "error",
-      badge: "Retry",
+      badge: say("ui-certificate-could-not-verify"),
       domain: displayDomain,
-      detail: `${methodLabel} · Verification failed`,
+      detail: methodLabel,
       active: false,
     };
   }
   if (pending && cert.domain) {
     return {
       tone: "warning",
-      badge: "Verifying",
+      badge: say("ui-certificate-verifying"),
       domain: displayDomain,
-      detail: `${methodLabel} · Requesting certificate`,
+      detail: `${methodLabel} · ${say("net-cert-requesting")}`,
       active: false,
     };
   }
   if (cert.active) {
-    const parts = [methodLabel, "Auto-renew"];
-    if (cert.ddns) parts.push(cert.dns.failed ? "DDNS retrying" : "DDNS active");
+    const parts = [methodLabel, say("net-cert-auto")];
+    if (cert.ddns) parts.push(cert.dns.failed ? say("net-ddns-retrying") : say("net-ddns-active"));
     return {
       tone: days !== null && days <= 14 ? "warning" : "success",
-      badge: days !== null ? `${days}d` : "Trusted",
+      badge: days !== null ? say("net-cert-days", { days }) : say("ui-certificate-trusted"),
       domain: displayDomain,
       detail: parts.join(" · "),
       active: true,
@@ -218,9 +222,9 @@ export function certStatusSummary(
   }
   return {
     tone: "neutral",
-    badge: "Private CA",
-    domain: "Private certificate",
-    detail: "Set up a domain for trusted HTTPS",
+    badge: say("net-cert-private"),
+    domain: say("ui-certificate-private-certificate"),
+    detail: say("net-cert-hint"),
     active: false,
   };
 }
@@ -273,6 +277,7 @@ export function reachabilityVerdict(
   access: AppAccess | null | undefined,
   cert: DashboardCertificate | null | undefined,
   vpn: VpnOverview | null | undefined,
+  say: Say,
   nowSec: number = Math.floor(Date.now() / 1000),
 ): Verdict {
   const host = net?.hostname ? `${net.hostname}.local` : "server.local";
@@ -280,7 +285,7 @@ export function reachabilityVerdict(
   const ip = primaryIpv4(main, false);
   const speed = formatSpeed(main?.speedMbps);
   const connectedLocal = Boolean(main && main.state.startsWith("connected"));
-  const homeDetail = [ip, speed].filter(Boolean).join(" · ") || (connectedLocal ? "Connected" : "No active link");
+  const homeDetail = [ip, speed].filter(Boolean).join(" · ") || say(connectedLocal ? "net-state-connected" : "net-no-link");
 
   const tailscaleConnected = access?.status === "Running";
   const tailscaleEnabled = Boolean(access?.enabled);
@@ -289,22 +294,22 @@ export function reachabilityVerdict(
 
   let remoteKind: "tailscale" | "netbird" | "wireguard" = "tailscale";
   let remoteLabel = customControl ? "Headscale" : "Tailscale";
-  let remoteAddress = "Off";
-  let remoteDetail = "Not connected";
+  let remoteAddress = say("net-off");
+  let remoteDetail = say("net-state-disconnected");
   let remoteActive = false;
 
   if (tailscaleConnected) {
     remoteKind = "tailscale";
-    remoteAddress = access?.ip ?? "Connected";
+    remoteAddress = access?.ip ?? say("net-state-connected");
     const parts: string[] = [];
     if (typeof access?.peerCount === "number") {
-      parts.push(`${access.peerCount} ${access.peerCount === 1 ? "device" : "devices"}`);
+      parts.push(say("net-devices-count", { count: access.peerCount }));
     } else {
-      parts.push("Connected");
+      parts.push(say("net-state-connected"));
     }
     if (access?.netbird?.status === "Running") parts.push("NetBird");
     if (vpnRunning && vpn) {
-      parts.push(`WireGuard ${vpn.peers.length} ${vpn.peers.length === 1 ? "peer" : "peers"}`);
+      parts.push(`WireGuard: ${say("net-devices-count", { count: vpn.peers.length })}`);
     }
     remoteDetail = parts.join(" · ");
     remoteActive = true;
@@ -319,23 +324,23 @@ export function reachabilityVerdict(
     remoteKind = "wireguard";
     remoteLabel = "WireGuard";
     remoteAddress = `${vpn.endpoint}:${vpn.port}`;
-    remoteDetail = `${vpn.peers.length} ${vpn.peers.length === 1 ? "peer" : "peers"}`;
+    remoteDetail = say("net-devices-count", { count: vpn.peers.length });
     remoteActive = true;
   } else if (tailscaleEnabled) {
     remoteKind = "tailscale";
-    remoteAddress = access?.login ? "Sign in required" : "Connecting…";
-    remoteDetail = access?.login ? "Finish sign-in below" : "Waiting for tailnet";
+    remoteAddress = say(access?.login ? "net-sign-in-required" : "net-state-connecting");
+    remoteDetail = say(access?.login ? "ui-app-access-finish-signing-in-below" : "ui-app-access-waiting-for-the-tailscale-node");
   }
 
-  const certInfo = certStatusSummary(cert, nowSec);
+  const certInfo = certStatusSummary(cert, say, nowSec);
   const publicAppsCount = (access?.apps ?? []).filter((a) => a.public && a.running).length;
-  const publicDomain = cert?.active ?? cert?.domain ?? "Off";
+  const publicDomain = cert?.active ?? cert?.domain ?? say("net-off");
   const publicActive = certInfo.active;
   let publicDetail = certInfo.detail;
   if (certInfo.active) {
     const days = certDaysRemaining(cert?.expires, nowSec);
-    const parts = [days !== null ? `Renews in ${days}d` : "Valid"];
-    if (publicAppsCount > 0) parts.push(`${publicAppsCount} ${publicAppsCount === 1 ? "app" : "apps"}`);
+    const parts = [days !== null ? say("net-cert-renews", { days }) : say("net-cert-valid")];
+    if (publicAppsCount > 0) parts.push(say("net-apps-count", { count: publicAppsCount }));
     publicDetail = parts.join(" · ");
   }
 
@@ -344,19 +349,19 @@ export function reachabilityVerdict(
   // inbound router port forwarding.
   const tone = !connectedLocal ? "error" : remoteActive ? "success" : "warning";
   const title = !connectedLocal
-    ? "Server network is offline"
+    ? say("net-offline-title")
     : remoteActive
-      ? "Your server is reachable from anywhere"
+      ? say("net-reachable-anywhere")
       : publicActive
-        ? "Reachable at home · HTTPS certificate ready"
-        : "Your server is reachable at home";
+        ? say("net-home-https")
+        : say("net-reachable-home");
   const compactTitle = !connectedLocal
-    ? "Network offline"
+    ? say("net-offline-short")
     : remoteActive
-      ? "Reachable from anywhere"
+      ? say("net-anywhere-short")
       : publicActive
-        ? "At home · HTTPS ready"
-        : "Reachable at home";
+        ? say("net-home-https-short")
+        : say("net-home-short");
 
   return {
     tone,

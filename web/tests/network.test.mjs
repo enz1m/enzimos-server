@@ -64,18 +64,20 @@ test("Headscale control URL validation and refusal messages", () => {
   assert.equal(isCustomControlUrl("https://control.example.com:8443"), true);
 
   const fallback = (e) => (e && typeof e.message === "string" ? e.message : String(e));
+  const key = (k) => k;
   assert.match(
-    describeNetworkRefusal({ status: 400, code: "certificate-required", message: "missing cert" }, fallback),
-    /wildcard certificate/i,
+    describeNetworkRefusal({ status: 400, code: "certificate-required", message: "missing cert" }, fallback, key),
+    /^net-cert-required$/,
   );
   assert.match(
-    describeNetworkRefusal({ status: 400, code: "logout-failed", message: "timed out" }, fallback),
-    /log out/i,
+    describeNetworkRefusal({ status: 400, code: "logout-failed", message: "timed out" }, fallback, key),
+    /^net-logout-failed$/,
   );
   assert.equal(
     describeNetworkRefusal(
       { status: 400, code: "management-link", message: "Cannot turn off Wi-Fi while managing the server over it." },
       fallback,
+      key,
     ),
     "Cannot turn off Wi-Fi while managing the server over it.",
   );
@@ -89,5 +91,5 @@ test("NetBird exposure uses its own address and replaces other grants", () => {
   assert.deepEqual(appExposureChanges(app, "home"), [{ action: "netbird", enabled: false }]);
   assert.equal(appAccessUrl(app, null, "100.64.1.1"), null);
   assert.equal(appAccessUrl(app, null, "100.64.1.1", "100.70.1.1"), "http://100.70.1.1:9000");
-  assert.equal(reachabilityVerdict(null, { netbird: { status: "Running", ip: "100.70.1.1", controlUrl: "https://api.netbird.io" } }).remoteKind, "netbird");
+  assert.equal(reachabilityVerdict(null, { netbird: { status: "Running", ip: "100.70.1.1", controlUrl: "https://api.netbird.io" } }, null, null, (k) => k).remoteKind, "netbird");
 });

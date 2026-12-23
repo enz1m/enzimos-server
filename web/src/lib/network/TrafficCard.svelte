@@ -45,7 +45,7 @@
   const txPath = $derived(buildTrafficPath(series.tx, series.maxBytes, 300, 80));
 </script>
 
-<section class="rail-card" aria-label="Live Traffic">
+<section class="rail-card" aria-label={t("net-card-live-traffic")}>
   <div class="card-head">
     <h3 class="card-title"><Icon name="arrow-right-left" size={15} /> {t("net-card-live-traffic")}</h3>
     <span class="period">24h</span>
@@ -55,7 +55,7 @@
     <span class="tx">↑ {bytes(series.currentTx)}/s</span>
   </div>
   {#if series.hasHistory}
-    <svg class="chart" viewBox="0 0 300 80" preserveAspectRatio="none" role="img" aria-label="24-hour network traffic">
+    <svg class="chart" viewBox="0 0 300 80" preserveAspectRatio="none" role="img" aria-label={t("net-traffic-24h")}>
       <defs>
         <linearGradient id="net-rx-fill" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="var(--enz-accent)" stop-opacity="0.22" />
@@ -75,7 +75,7 @@
       <path d={txPath.line} fill="none" stroke="var(--enz-success, #22c55e)" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" />
     </svg>
   {:else}
-    <div class="empty">{loading ? "Loading traffic history…" : "Collecting 24h traffic samples…"}</div>
+    <div class="empty">{loading ? t("loading") : t("net-traffic-empty")}</div>
   {/if}
 </section>
 
