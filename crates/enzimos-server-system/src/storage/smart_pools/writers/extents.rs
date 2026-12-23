@@ -11,6 +11,10 @@ use std::fs::File;
 use std::mem::{offset_of, size_of};
 use std::os::fd::AsRawFd;
 
+/// Each page moves on by at least one item, and holds 22 chunks or 48 extents
+/// if there are that many. No real list gets near this.
+const PAGES: u32 = 1 << 20;
+
 #[allow(
     unsafe_code,
     reason = "Linux Btrfs tree search uses a fixed-size in/out buffer"
@@ -89,7 +93,7 @@ fn count_page(mut buf: &[u8], n: u32, ino: u64, start: u64) -> Result<(u64, u64)
 
 pub(crate) fn paths(file: &File, ino: u64) -> Result<u64> {
     let (mut offset, mut total) = (0, 0u64);
-    for _ in 0..4096 {
+    for _ in 0..PAGES {
         let result = search(file, 0, ino, DATA, offset)?;
         if result.key.nr_items == 0 {
             return Ok(total);
@@ -113,7 +117,7 @@ pub(crate) fn paths(file: &File, ino: u64) -> Result<u64> {
 /// it from disks that may be busy.
 pub(crate) fn chunks(root: &File) -> Result<String> {
     let (mut offset, mut out) = (0, String::new());
-    for _ in 0..4096 {
+    for _ in 0..PAGES {
         let found = search(root, CHUNK_TREE.into(), CHUNKS.into(), CHUNK, offset)?;
         if found.key.nr_items == 0 {
             return Ok(out);

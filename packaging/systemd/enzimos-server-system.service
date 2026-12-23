@@ -12,6 +12,9 @@ MemoryDenyWriteExecute=yes
 Type=dbus
 BusName=dev.enzim.ServerSystem1
 ExecStart=/usr/lib/enzimos-server/enzimos-server-system --state-dir /var/lib/enzimos-server-system --allow-user enzimos-server
+# The pools open first. Mounting a very large one from hard disks takes many
+# minutes, and stopping it halfway only starts it all over.
+TimeoutStartSec=1h
 ExecStopPost=/usr/lib/enzimos-server/enzimos-server-system --stop-smart-workloads
 StateDirectory=enzimos-server-system
 StateDirectoryMode=0700
