@@ -3479,6 +3479,7 @@ overview-activity-did-shutdown = Shut down { $name }
 overview-activity-did-pause = Paused { $name }
 overview-activity-did-resume = Resumed { $name }
 overview-activity-did-change = Changed { $name }
+overview-activity-did-update = Updated { $name }
 overview-activity-action-ai = Local AI changed
 overview-activity-action-app = App changed
 overview-activity-action-vm = Virtual machine changed

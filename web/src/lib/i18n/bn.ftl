@@ -3430,6 +3430,7 @@ overview-activity-did-shutdown = { $name } বন্ধ করা হয়ে�
 overview-activity-did-pause = { $name } বিরতিতে রাখা হয়েছে
 overview-activity-did-resume = { $name } আবার শুরু করা হয়েছে
 overview-activity-did-change = { $name } পরিবর্তন করা হয়েছে
+overview-activity-did-update = { $name } আপডেট করা হয়েছে
 overview-activity-action-ai = লোকাল AI পরিবর্তন করা হয়েছে
 overview-activity-action-app = অ্যাপ পরিবর্তন করা হয়েছে
 overview-activity-action-vm = ভার্চুয়াল মেশিন পরিবর্তন করা হয়েছে

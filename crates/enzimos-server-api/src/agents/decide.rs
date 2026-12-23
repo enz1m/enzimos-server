@@ -28,8 +28,8 @@ const RULES: &[(&str, Rule)] = &[
     ("app-control", Checked(Everyday, app_control)),
     ("vm-power", Checked(Everyday, vm_power)),
     ("app-configure", Checked(Everyday, app_configure)),
-    ("app-update", Never),
-    ("app-update-policy", Never),
+    ("app-update", Checked(Everyday, app_update)),
+    ("app-update-policy", Checked(Everyday, app_update_policy)),
     ("vm-update", Checked(Everyday, vm_update)),
     ("snapshot-create", Never),
     ("vm-snapshot", Never),
@@ -211,6 +211,49 @@ fn app_configure(params: &Value, plan: &Value) -> Decision {
     run_if(known)
 }
 
+fn app_update(params: &Value, plan: &Value) -> Decision {
+    let known = ["name", "from", "to", "sha256", "dataset"]
+        .iter()
+        .all(|field| plan[*field].is_string())
+        && *plan
+            == json!({
+                "id": params["id"],
+                "name": plan["name"],
+                "from": plan["from"],
+                "to": plan["to"],
+                "sha256": plan["sha256"],
+                "expansions": plan["expansions"],
+                "manualMigrations": plan["manualMigrations"],
+                "dataset": plan["dataset"],
+                "stepIds": [
+                    "app-snapshot", "app-pull", "app-start", "app-health",
+                    "app-rollback-on-failure",
+                ],
+            });
+    let same_rights = plan["expansions"] == json!([]);
+    match (known, &plan["manualMigrations"]) {
+        (true, Value::Bool(false)) if same_rights => Decision::Run,
+        (true, Value::Bool(_)) if plan["expansions"].is_array() => Decision::Ask,
+        _ => Decision::Never,
+    }
+}
+
+/// Turning updates off for good is for people.
+fn app_update_policy(params: &Value, plan: &Value) -> Decision {
+    let known = matches!(params["policy"].as_str(), Some("notify" | "auto"))
+        && plan["name"].is_string()
+        && plan["from"].is_string()
+        && *plan
+            == json!({
+                "id": params["id"],
+                "name": plan["name"],
+                "from": plan["from"],
+                "to": params["policy"],
+                "stepIds": ["app-update-policy"],
+            });
+    run_if(known)
+}
+
 /// Only memory, processors and starting with the server differ from what the
 /// virtual machine has now; `generation` ties the plan to that.
 fn vm_update(params: &Value, plan: &Value) -> Decision {
@@ -319,6 +362,27 @@ mod tests {
             *changed.pointer_mut(place).unwrap() = value;
             assert_eq!(limits(&changed), Decision::Never, "{place}");
         }
+        let mut plan = json!({"id": "a", "name": "A", "from": "1", "to": "2", "sha256": "s",
+            "expansions": [], "manualMigrations": false, "dataset": "tank/a",
+            "stepIds": ["app-snapshot", "app-pull", "app-start", "app-health",
+                "app-rollback-on-failure"]});
+        let update = |plan: &Value| decide(Everyday, "app-update", &json!({"id": "a"}), plan);
+        assert_eq!(update(&plan), Decision::Run);
+        plan["manualMigrations"] = json!(true);
+        assert_eq!(update(&plan), Decision::Ask);
+        plan["manualMigrations"] = json!(false);
+        plan["expansions"] = json!([{"kind": "device", "value": "gpu"}]);
+        assert_eq!(update(&plan), Decision::Ask);
+        plan["new"] = json!(true);
+        assert_eq!(update(&plan), Decision::Never);
+        let policy = |to: &str| {
+            let plan = json!({"id": "a", "name": "A", "from": "notify", "to": to,
+                "stepIds": ["app-update-policy"]});
+            let params = json!({"id": "a", "policy": to});
+            decide(Everyday, "app-update-policy", &params, &plan)
+        };
+        assert_eq!(policy("auto"), Decision::Run);
+        assert_eq!(policy("off"), Decision::Never);
         let params = json!({"name": "a", "config": {"tpm": true}});
         let plan = json!({"vm": {"name": "a", "action": "update", "uuid": "u"},
             "generation": "g", "config": {"tpm": true}, "changes": ["Processors change"],

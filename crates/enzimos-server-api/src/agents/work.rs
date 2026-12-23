@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use enzimos_server_protocol::{AgentLevel, InstalledApp, OperationState};
+use enzimos_server_protocol::{AgentLevel, AppUpdatePolicy, InstalledApp, OperationState};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
@@ -263,6 +263,34 @@ pub(super) async fn change_app(
         detail: format!("change {}", look::plain(&now.name)),
         page: page(now),
         undo: Some(format!("change_app with {}", undo.join(" and "))),
+    })
+}
+
+pub(super) async fn update_app(state: &AppState, app: &str) -> Result<Change> {
+    let now = look::app(state, app).await?;
+    Ok(Change {
+        // New permissions stay for a person to accept.
+        params: json!({"id": app}),
+        asked: json!({"app": app, "update": now.update}),
+        detail: format!("update {}", look::plain(&now.name)),
+        page: page(now),
+        undo: None,
+    })
+}
+
+pub(super) async fn set_app_updates(state: &AppState, app: &str, updates: &str) -> Result<Change> {
+    let now = look::app(state, app).await?;
+    let undo = match now.update_policy {
+        Some(AppUpdatePolicy::Notify) => "set_app_updates with notify",
+        Some(AppUpdatePolicy::Auto) => "set_app_updates with auto",
+        _ => "It was off before. A person can turn it off in the dashboard.",
+    };
+    Ok(Change {
+        params: json!({"id": app, "policy": updates}),
+        asked: json!({"app": app, "updates": updates}),
+        detail: format!("change {}", look::plain(&now.name)),
+        page: None,
+        undo: Some(undo.into()),
     })
 }
 
@@ -544,6 +572,10 @@ fn told(e: Error) -> String {
     match e.code {
         "agent-refused" | "vm-state" | "vm-running" | "unchanged" | "no-change" | "not-found"
         | "vm-not-found" => look::plain(&e.message),
+        "up-to-date" => "It already is the newest version.".into(),
+        "permissions-expanded" | "storage-added" => {
+            "The new version needs more than the app has now. Ask the person to update it in the dashboard.".into()
+        }
         _ => "The server refused this. The dashboard says why.".into(),
     }
 }

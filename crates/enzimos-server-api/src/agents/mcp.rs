@@ -400,6 +400,42 @@ const TOOLS: &[Entry] = &[
         ],
     },
     Entry {
+        name: "update_app",
+        title: "Update an app",
+        description: "Updates an installed app to the version get_apps shows as `update`. The server saves its data first and goes back if the new version doesn't start. An update with new permissions or manual steps needs a person. Returns a job.",
+        needs: server(AgentLevel::Everyday),
+        looks: false,
+        plans: Some("app-update"),
+        asks: &[Asks {
+            name: "app",
+            description: "The exact `app` value from get_apps",
+            kind: Kind::Text,
+            required: true,
+        }],
+    },
+    Entry {
+        name: "set_app_updates",
+        title: "How an app updates",
+        description: "Sets whether the server tells people about an app's updates (`notify`) or installs them itself (`auto`). Returns a job.",
+        needs: server(AgentLevel::Everyday),
+        looks: false,
+        plans: Some("app-update-policy"),
+        asks: &[
+            Asks {
+                name: "app",
+                description: "The exact `app` value from get_apps",
+                kind: Kind::Text,
+                required: true,
+            },
+            Asks {
+                name: "updates",
+                description: "What to do with updates",
+                kind: Kind::OneOf(&["notify", "auto"]),
+                required: true,
+            },
+        ],
+    },
+    Entry {
         name: "change_vm",
         title: "Change a virtual machine",
         description: "Changes a virtual machine's memory and processors, which needs it shut down first, or whether it starts with the server. Everything left out stays as it is. Returns a job.",
@@ -631,6 +667,15 @@ impl ServerHandler for Tools {
             }
             "change_app" => {
                 let change = work::change_app(&self.state, given("app"), &said).await;
+                self.carry_out(entry, &asker, change).await
+            }
+            "update_app" => {
+                let change = work::update_app(&self.state, given("app")).await;
+                self.carry_out(entry, &asker, change).await
+            }
+            "set_app_updates" => {
+                let change =
+                    work::set_app_updates(&self.state, given("app"), given("updates")).await;
                 self.carry_out(entry, &asker, change).await
             }
             "change_vm" => {

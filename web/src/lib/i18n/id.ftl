@@ -3427,6 +3427,7 @@ overview-activity-did-shutdown = { $name } dimatikan
 overview-activity-did-pause = { $name } dijeda
 overview-activity-did-resume = { $name } dilanjutkan
 overview-activity-did-change = { $name } diubah
+overview-activity-did-update = { $name } diperbarui
 overview-activity-action-ai = AI Lokal diubah
 overview-activity-action-app = Aplikasi diubah
 overview-activity-action-vm = Mesin virtual diubah

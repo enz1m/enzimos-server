@@ -3448,6 +3448,7 @@ overview-activity-did-shutdown = Выключение: { $name }
 overview-activity-did-pause = Пауза: { $name }
 overview-activity-did-resume = Возобновление: { $name }
 overview-activity-did-change = Изменение: { $name }
+overview-activity-did-update = Обновление: { $name }
 overview-activity-action-ai = Изменён локальный ИИ
 overview-activity-action-app = Изменено приложение
 overview-activity-action-vm = Изменена виртуальная машина
