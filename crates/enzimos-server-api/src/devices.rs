@@ -595,7 +595,7 @@ async fn shares_for(state: &AppState, account: &str) -> Vec<DeviceShare> {
                 if !folder["retainedUntil"].is_null() {
                     continue;
                 }
-                let Some(id) = folder["id"].as_str() else {
+                let Some(name) = folder["share"].as_str() else {
                     continue;
                 };
                 let Some(display) = folder["name"].as_str() else {
@@ -617,7 +617,7 @@ async fn shares_for(state: &AppState, account: &str) -> Vec<DeviceShare> {
                     .as_str()
                     .is_some_and(|r| !r.is_empty());
                 result.push(DeviceShare {
-                    name: format!("sp-{id}"),
+                    name: name.to_owned(),
                     read_only: !is_editor || held,
                     display_name: Some(display.to_owned()),
                 });
@@ -641,11 +641,10 @@ async fn share_protections_for(state: &AppState, account: &str) -> Vec<ShareProt
     );
     if let Some(cloud) = state.cloud.as_ref() {
         let backups = cloud.backup_index(&state.sealer).await;
+        let folders = smart.as_ref().map(smart_folder_ids).unwrap_or_default();
         for item in &mut protections {
             let source_id = if item.pool_kind == SharePoolKind::Smart {
-                item.share
-                    .strip_prefix("sp-")
-                    .map(|id| format!("smart:{id}"))
+                folders.get(&item.share).map(|id| format!("smart:{id}"))
             } else {
                 Some(format!("share:{}", item.share))
             };
@@ -657,6 +656,21 @@ async fn share_protections_for(state: &AppState, account: &str) -> Vec<ShareProt
         }
     }
     protections
+}
+
+/// The Smart Pool folders by their name on the network.
+fn smart_folder_ids(smart: &serde_json::Value) -> HashMap<String, String> {
+    let pools = smart["pools"].as_array().into_iter().flatten();
+    pools
+        .flat_map(|pool| [&pool["inventory"]["folders"], &pool["decision"]["folders"]])
+        .flat_map(|folders| folders.as_array().into_iter().flatten())
+        .filter_map(|f| {
+            Some((
+                f["share"].as_str()?.to_owned(),
+                f["id"].as_str()?.to_owned(),
+            ))
+        })
+        .collect()
 }
 
 /// Pure derivation of share protection metadata from `storage`, `snapshots`,
@@ -770,7 +784,7 @@ pub(crate) fn build_share_protections(
                     if !folder["retainedUntil"].is_null() {
                         continue;
                     }
-                    let Some(id) = folder["id"].as_str() else {
+                    let Some(share) = folder["share"].as_str() else {
                         continue;
                     };
                     let Some(display) = folder["name"].as_str() else {
@@ -813,7 +827,7 @@ pub(crate) fn build_share_protections(
                     let free_bytes = space.and_then(|s| s["freeBytes"].as_u64());
                     let total_bytes = space.and_then(|s| s["totalBytes"].as_u64());
                     out.push(ShareProtection {
-                        share: format!("sp-{id}"),
+                        share: share.to_owned(),
                         display_name: display.to_owned(),
                         pool_name: pool_name.clone(),
                         pool_kind: SharePoolKind::Smart,
@@ -843,7 +857,7 @@ pub(crate) fn build_share_protections(
                 let encrypted = decision["encrypted"].as_bool().unwrap_or(false)
                     || pool["encryption"].is_object();
                 for folder in folders {
-                    let Some(id) = folder["id"].as_str() else {
+                    let Some(share) = folder["share"].as_str() else {
                         continue;
                     };
                     let Some(display) = folder["name"].as_str() else {
@@ -906,7 +920,7 @@ pub(crate) fn build_share_protections(
                         (ShareAccessState::ReadOnly, None)
                     };
                     out.push(ShareProtection {
-                        share: format!("sp-{id}"),
+                        share: share.to_owned(),
                         display_name: display.to_owned(),
                         pool_name: pool_name.clone(),
                         pool_kind: SharePoolKind::Smart,
@@ -1881,6 +1895,7 @@ mod share_protection_tests {
                         "folders": [
                             {
                                 "id": "f-safe",
+                                "share": "photos",
                                 "name": "Photos",
                                 "area": "area-safe",
                                 "retainedUntil": null,
@@ -1895,6 +1910,7 @@ mod share_protection_tests {
                             },
                             {
                                 "id": "f-fast",
+                                "share": "scratch",
                                 "name": "Scratch",
                                 "area": "area-fast",
                                 "retainedUntil": null,
@@ -1906,6 +1922,7 @@ mod share_protection_tests {
                             },
                             {
                                 "id": "f-fm",
+                                "share": "media",
                                 "name": "Media",
                                 "area": "area-fm",
                                 "retainedUntil": null,
@@ -1948,7 +1965,7 @@ mod share_protection_tests {
         assert_eq!(vault.access, ShareAccessState::ReadOnly);
         assert!(!vault.previous_versions);
 
-        let photos = list.iter().find(|s| s.share == "sp-f-safe").unwrap();
+        let photos = list.iter().find(|s| s.share == "photos").unwrap();
         assert_eq!(photos.display_name, "Photos");
         assert_eq!(photos.pool_kind, SharePoolKind::Smart);
         assert_eq!(photos.layout, ShareLayoutKind::SmartSafe);
@@ -1961,14 +1978,14 @@ mod share_protection_tests {
         assert_eq!(photos.free_bytes, Some(1_200_000_000));
         assert!(photos.encrypted);
 
-        let scratch = list.iter().find(|s| s.share == "sp-f-fast").unwrap();
+        let scratch = list.iter().find(|s| s.share == "scratch").unwrap();
         assert_eq!(scratch.layout, ShareLayoutKind::SmartFast);
         assert_eq!(scratch.level, ShareProtectionLevel::Unprotected);
         assert_eq!(scratch.failures_tolerated, 0);
         assert_eq!(scratch.access, ShareAccessState::Editable);
         assert!(!scratch.previous_versions);
 
-        let media = list.iter().find(|s| s.share == "sp-f-fm").unwrap();
+        let media = list.iter().find(|s| s.share == "media").unwrap();
         assert_eq!(media.layout, ShareLayoutKind::SmartFastMirror);
         assert_eq!(media.level, ShareProtectionLevel::Protected);
         assert_eq!(media.health, ShareHealth::Healthy);
@@ -2003,6 +2020,7 @@ mod share_protection_tests {
                         "folders": [
                             {
                                 "id": "f-parity",
+                                "share": "archive",
                                 "name": "Archive",
                                 "area": "ps-1",
                                 "layout": "parity",
@@ -2017,6 +2035,7 @@ mod share_protection_tests {
                             },
                             {
                                 "id": "f-fm",
+                                "share": "fastdata",
                                 "name": "FastData",
                                 "area": "fm-1",
                                 "layout": "fastMirror",
@@ -2046,8 +2065,8 @@ mod share_protection_tests {
                             {"homeId": "h2", "mounted": true, "degraded": true, "rebuilding": false, "unresolvedScrub": false}
                         ],
                         "folders": [
-                            {"id": "fp1", "name": "ParOk", "area": "ps-ok", "retainedUntil": null, "snapshots": 0, "publication": ["alice"], "editors": ["alice"], "grants": [{"accountUid": "u1", "installationId": "i1", "nameAtGrant": "alice", "edit": true, "epoch": 1}]},
-                            {"id": "fp2", "name": "ParDeg", "area": "ps-deg", "retainedUntil": null, "snapshots": 0, "publication": ["alice"], "editors": [], "grants": [{"accountUid": "u1", "installationId": "i1", "nameAtGrant": "alice", "edit": false, "epoch": 1}], "editingHold": "diskMissing"}
+                            {"id": "fp1", "share": "parok", "name": "ParOk", "area": "ps-ok", "retainedUntil": null, "snapshots": 0, "publication": ["alice"], "editors": ["alice"], "grants": [{"accountUid": "u1", "installationId": "i1", "nameAtGrant": "alice", "edit": true, "epoch": 1}]},
+                            {"id": "fp2", "share": "pardeg", "name": "ParDeg", "area": "ps-deg", "retainedUntil": null, "snapshots": 0, "publication": ["alice"], "editors": [], "grants": [{"accountUid": "u1", "installationId": "i1", "nameAtGrant": "alice", "edit": false, "epoch": 1}], "editingHold": "diskMissing"}
                         ]
                     }
                 }
@@ -2078,7 +2097,7 @@ mod share_protection_tests {
         assert_eq!(imp.pool_kind, SharePoolKind::Import);
         assert_eq!(imp.layout, ShareLayoutKind::Imported);
 
-        let dec_parity = alice.iter().find(|s| s.share == "sp-f-parity").unwrap();
+        let dec_parity = alice.iter().find(|s| s.share == "archive").unwrap();
         assert_eq!(dec_parity.layout, ShareLayoutKind::SmartParity);
         assert_eq!(dec_parity.level, ShareProtectionLevel::SuperSafe);
         assert_eq!(dec_parity.health, ShareHealth::Degraded);
@@ -2088,20 +2107,20 @@ mod share_protection_tests {
 
         // Read-only user on the same decision folder gets plain ReadOnly, never ReadOnlyForNow.
         let bob = build_share_protections(Some(&storage), None, Some(&smart), "bob");
-        let bob_parity = bob.iter().find(|s| s.share == "sp-f-parity").unwrap();
+        let bob_parity = bob.iter().find(|s| s.share == "archive").unwrap();
         assert_eq!(bob_parity.access, ShareAccessState::ReadOnly);
         assert_eq!(bob_parity.editing_hold, None);
 
-        let dec_fm = alice.iter().find(|s| s.share == "sp-f-fm").unwrap();
+        let dec_fm = alice.iter().find(|s| s.share == "fastdata").unwrap();
         assert_eq!(dec_fm.layout, ShareLayoutKind::SmartFastMirror);
         assert_eq!(dec_fm.health, ShareHealth::Healthy);
         assert_eq!(dec_fm.access, ShareAccessState::ReadOnly);
         assert_eq!(dec_fm.editing_hold, None);
 
         // Per-parity-set health isolation: ParOk stays Healthy despite pool-wide parityHealth=degraded.
-        let par_ok = alice.iter().find(|s| s.share == "sp-fp1").unwrap();
+        let par_ok = alice.iter().find(|s| s.share == "parok").unwrap();
         assert_eq!(par_ok.health, ShareHealth::Healthy);
-        let par_deg = alice.iter().find(|s| s.share == "sp-fp2").unwrap();
+        let par_deg = alice.iter().find(|s| s.share == "pardeg").unwrap();
         assert_eq!(par_deg.health, ShareHealth::Degraded);
         // Read-only grant on ParDeg does not report ReadOnlyForNow.
         assert_eq!(par_deg.access, ShareAccessState::ReadOnly);

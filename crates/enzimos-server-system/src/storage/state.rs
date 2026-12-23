@@ -275,6 +275,10 @@ impl StateFiles {
         self.durable.with_file_name("smart-restores")
     }
 
+    pub(super) fn smart_names(&self) -> PathBuf {
+        self.durable.with_file_name("smart-names.json")
+    }
+
     pub(super) fn mounts_dir(&self) -> PathBuf {
         self.durable.with_file_name("mounts")
     }
@@ -352,7 +356,9 @@ fn read<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> T {
 
 /// The state at `path`, the defaults when there is none, or a refusal when
 /// it exists but can't be read.
-fn read_checked<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> Result<T, Refusal> {
+pub(super) fn read_checked<T: Default + for<'de> Deserialize<'de>>(
+    path: &Path,
+) -> Result<T, Refusal> {
     let unreadable = |e: String| Refusal("state-unreadable", format!("{}: {e}", path.display()));
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| unreadable(e.to_string())),

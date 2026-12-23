@@ -428,6 +428,7 @@ pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan
     for share in &saved.shares {
         let checked = check_share(share, &names, &durable.groups)?;
         if on(&checked.source) {
+            shares::check_free(&StateFiles::system(), &checked.name)?;
             durable.shares.push(checked);
         }
     }

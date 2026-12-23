@@ -596,7 +596,8 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
         locked: Vec::new(),
         shares: Vec::new(),
     };
-    let mut taken: Vec<String> = durable.shares.iter().map(|s| s.name.clone()).collect();
+    let mut taken = super::smart_pools::names::taken(state)?;
+    taken.extend(durable.shares.iter().map(|s| s.name.clone()));
     taken.extend(
         state
             .runtime()

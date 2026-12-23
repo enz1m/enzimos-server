@@ -861,6 +861,7 @@ fn ensure_media_share(apps: &Apps, pool: &str, name: &str) -> Result<String, Ref
     if let Some(existing) = durable.shares.iter().find(|s| s.name == name) {
         return Ok(existing.path.clone());
     }
+    crate::storage::shares::check_free(&apps.storage, name)?;
     let path = format!("{POOL_ROOT}/{dataset}");
     if Path::new(&path).exists() {
         return Err(Refusal(

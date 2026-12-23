@@ -7,6 +7,7 @@ import {
   buildShareRequest,
   hasWriter,
   nfsConflict,
+  smartShares,
 } from "../src/lib/storage/shares.ts";
 
 test("share candidates exclude private workload trees", () => {
@@ -210,4 +211,18 @@ test("Time Machine needs a person or a group with members who can edit", () => {
   assert.equal(hasWriter(draft, null, GROUPS), false);
   draft.groupLevels.a1 = "write";
   assert.equal(hasWriter(draft, null, GROUPS), true);
+});
+
+test("shared Smart Pool folders are listed by their network name with their people", () => {
+  const grants = [{ nameAtGrant: "anna", edit: true }, { nameAtGrant: "ben" }];
+  const folder = { name: "docs", share: "docs-media", retainedUntil: null, grants };
+  const folders = [
+    { ...folder, id: "a" },
+    { ...folder, id: "deleted", retainedUntil: 1 },
+    { ...folder, id: "private", grants: [] },
+    { ...folder, id: "new", share: null },
+  ];
+  assert.deepEqual(smartShares([{ inventory: { name: "media", folders } }, {}]), [
+    { id: "a", name: "docs-media", folder: "docs", pool: "media", people: [{ user: "anna", level: "write" }, { user: "ben", level: "read" }] },
+  ]);
 });

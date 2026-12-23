@@ -23,11 +23,14 @@
     shareNeedsAttention,
     sharePool,
     shareUsedBytes,
+    smartShares,
     stackedAccessUsers,
     timeMachineLimitValid,
     type ShareDraft,
     type ShareFilter,
+    type SmartShare,
   } from "../../lib/storage/shares";
+  import { levelName } from "../../lib/storage/accessText";
   import { status } from "../../lib/storage/smart";
   import {
     Badge,
@@ -63,15 +66,20 @@
   } = $props();
 
   let smart = $state(false);
+  let smartLoading = $state(true);
+  let folders = $state<SmartShare[]>([]);
   onMount(() => {
     if (openPools) {
       void api
         .smartPools()
         .then((data) => {
-          smart = status(data).supported;
+          const now = status(data);
+          smart = now.supported;
+          folders = smartShares(now.pools);
         })
-        .catch(() => {});
-    }
+        .catch(() => {})
+        .finally(() => (smartLoading = false));
+    } else smartLoading = false;
   });
 
   const datasets = $derived(storage.pools.flatMap((p) => p.datasets.map((d) => d.name).filter(shareableDataset)));
@@ -87,6 +95,16 @@
   const tmCount = $derived(storage.shares.filter((s) => !!s.timeMachine).length);
   const attentionCount = $derived(storage.shares.filter((s) => shareNeedsAttention(s, storage)).length);
   const visibleShares = $derived(filterShares(storage.shares, storage, query, filter));
+
+  let selectedFolder = $state<string | null>(null);
+  const visibleFolders = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    if (filter !== "all") return [];
+    return folders.filter((f) => [f.name, f.folder, f.pool, ...f.people.map((p) => p.user)].some((text) => text.toLowerCase().includes(q)));
+  });
+  const folder = $derived(
+    folders.find((f) => f.id === selectedFolder) ?? (storage.shares.length === 0 ? (visibleFolders[0] ?? folders[0]) : undefined),
+  );
 
   const selected = $derived(
     storage.shares.find((s) => s.name === selectedName) ?? visibleShares[0] ?? storage.shares[0] ?? null,
@@ -118,6 +136,7 @@
   $effect(() => {
     if (initiallyOpen && storage.shares.some((s) => s.name === initiallyOpen)) {
       untrack(() => {
+        selectedFolder = null;
         selectedName = initiallyOpen;
         mobileInspector = true;
       });
@@ -169,6 +188,7 @@
   }
 
   function selectShare(share: Share) {
+    selectedFolder = null;
     selectedName = share.name;
     mobileInspector = true;
   }
@@ -182,6 +202,7 @@
     else if (event.key === "End") next = visibleShares.length - 1;
     if (next < 0) return;
     event.preventDefault();
+    selectedFolder = null;
     selectedName = visibleShares[next].name;
     const list = (event.currentTarget as HTMLElement).parentElement;
     (list?.children[next] as HTMLElement | undefined)?.focus();
@@ -214,7 +235,9 @@
   }
 </script>
 
-{#if storage.shares.length === 0}
+{#if storage.shares.length === 0 && smartLoading}
+  <p class="muted" role="status">{t("loading")}</p>
+{:else if storage.shares.length === 0 && folders.length === 0}
   <div class="empty-wrap">
     <div class="empty-head">
       <div>
@@ -276,7 +299,7 @@
 
         <div class="filters" role="group" aria-label={t("ui-shares-filter-shares-by-type")}>
           <button type="button" class="pill" class:active={filter === "all"} aria-pressed={filter === "all"} onclick={() => (filter = "all")}>
-            {t("ui-shares-all")} {storage.shares.length}
+            {t("ui-shares-all")} {storage.shares.length + folders.length}
           </button>
           {#if nfsCount > 0}
             <button type="button" class="pill" class:active={filter === "nfs"} aria-pressed={filter === "nfs"} onclick={() => (filter = "nfs")}>
@@ -305,11 +328,11 @@
       </div>
 
       <div class="items" role="listbox" aria-label={t("shares-title")}>
-        {#if visibleShares.length === 0}
+        {#if visibleShares.length === 0 && visibleFolders.length === 0}
           <div class="no-matches">{t("ui-shares-no-shares-match-your-filter")}</div>
         {:else}
           {#each visibleShares as share, i (share.name)}
-            {@const isSel = selected?.name === share.name}
+            {@const isSel = !folder && selected?.name === share.name}
             {@const pool = sharePool(share, storage)}
             {@const isLocked = !!pool?.locked}
             {@const used = shareUsedBytes(share, storage)}
@@ -365,11 +388,56 @@
               </span>
             </button>
           {/each}
+          {#each visibleFolders as item (item.id)}
+            <button
+              type="button"
+              role="option"
+              aria-selected={folder?.id === item.id}
+              class="item"
+              class:selected={folder?.id === item.id}
+              onclick={() => { selectedFolder = item.id; mobileInspector = true; }}
+            >
+              <span class="item-icon"><Icon name="folder" size={16} /></span>
+              <span class="item-body">
+                <span class="item-name">{item.name}</span>
+                <span class="item-sub"><span class="item-sub-text">{t("smart-share-folder", { folder: item.folder, pool: item.pool })}</span></span>
+              </span>
+            </button>
+          {/each}
         {/if}
       </div>
     {/snippet}
 
-    {#if selected}
+    {#if folder}
+      <section class="inspector" aria-label={folder.name}>
+        <button type="button" class="mobile-back" onclick={() => (mobileInspector = false)}>
+          <Icon name="chevron-left" size={16} />
+          <span>{t("shares-title")}</span>
+        </button>
+        <header class="insp-head">
+          <div class="insp-title-block">
+            <div class="insp-title-row"><h2>{folder.name}</h2></div>
+            <p class="insp-meta">{t("smart-share-folder", { folder: folder.folder, pool: folder.pool })}</p>
+          </div>
+          {#if openPools}<Button onclick={openPools}>{t("smart-share-manage")}</Button>{/if}
+        </header>
+        {#if folder.name !== folder.folder}<p class="muted">{t("smart-share-renamed", { folder: folder.folder })}</p>{/if}
+        <div class="card connect-card">
+          <div class="connect-top">
+            <span class="card-kicker">{t("ui-shares-smb-address")}</span>
+            <Button variant="ghost" icon={copied ? "check" : "copy"} onclick={() => copySmbAddress(folder.name)}>
+              {copied ? t("share-password-copied") : t("share-password-copy")}
+            </Button>
+          </div>
+          <code class="smb-addr">\\{server}\{folder.name}</code>
+        </div>
+        <Section title={t("share-access")}>
+          {#each folder.people as person (person.user)}
+            <Row title={person.user} subtitle={levelName(person.level)} />
+          {/each}
+        </Section>
+      </section>
+    {:else if selected}
       <section class="inspector" aria-label={t("share-edit", { name: selected.name })}>
         <button type="button" class="mobile-back" onclick={() => (mobileInspector = false)}>
           <Icon name="chevron-left" size={16} />
@@ -553,6 +621,7 @@
   done={t("share-saved", { name: createDraft.name })}
   request={() => buildShareRequest(createDraft, null, storage.groups)}
   ondone={() => {
+    selectedFolder = null;
     selectedName = createDraft.name;
     onchanged();
   }}

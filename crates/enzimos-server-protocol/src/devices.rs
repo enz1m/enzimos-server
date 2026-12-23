@@ -120,8 +120,8 @@ api_type! {
 pub struct DeviceShare {
     pub name: String,
     pub read_only: bool,
-    /// Human-readable folder name when the SMB share name is an internal id
-    /// (such as `sp-<id>` for a Smart Pool folder).
+    /// The Smart Pool folder's own name. The share name can also have the
+    /// pool's name in it.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
@@ -205,7 +205,7 @@ api_type! {
 /// Protection, health, snapshot, backup, space and encryption metadata for one
 /// share accessible to a paired device.
 pub struct ShareProtection {
-    /// SMB share name (`photos` or `sp-<folder_id>`).
+    /// SMB share name (`photos`).
     pub share: String,
     /// Human-readable label shown in Files.
     pub display_name: String,

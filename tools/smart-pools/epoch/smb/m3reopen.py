@@ -22,7 +22,7 @@ def identity():
  assert len(sid)==1
  return [int(sp.check_output(['id','-u','ben'])),sid[0]]
 def smb(name,cmd,deny=False):
- r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U',name,'-m','SMB3','-c',cmd],capture_output=True,env=dict(os.environ,PASSWD=accounts[name]),timeout=2000)
+ r=sp.run(['smbclient','//127.0.0.1/docs','-U',name,'-m','SMB3','-c',cmd],capture_output=True,env=dict(os.environ,PASSWD=accounts[name]),timeout=2000)
  print(name,cmd,r.returncode,(r.stdout+r.stderr).decode(errors='replace')[-240:])
  if deny:assert b'NT_STATUS_ACCESS_DENIED' in r.stdout+r.stderr or b'NT_STATUS_MEDIA_WRITE_PROTECTED' in r.stdout+r.stderr
  else:assert r.returncode==0 and b'NT_STATUS_' not in r.stdout+r.stderr
@@ -70,7 +70,7 @@ if os.getenv('REAUTH'):
  smb('alice','get renewed checked')
  assert hashlib.sha256(pathlib.Path('checked').read_bytes()).hexdigest()==digest
  print('PASS explicitly renewed same-role writers with unchanged ACLs after verification')
-held=sp.Popen(['smbclient','//127.0.0.1/sp-'+f,'-U','ben','-m','SMB3'],stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT,env=dict(os.environ,PASSWD=accounts['ben']))
+held=sp.Popen(['smbclient','//127.0.0.1/docs','-U','ben','-m','SMB3'],stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT,env=dict(os.environ,PASSWD=accounts['ben']))
 held.stdin.write(b'get witness positive\n')
 held.stdin.flush()
 for _ in range(120):
@@ -79,7 +79,7 @@ for _ in range(120):
 else:raise AssertionError('no live read control')
 assert held.poll() is None
 connections=json.loads(sp.check_output(['smbstatus','--json']))['tcons']
-assert any(x['service']=='sp-'+f for x in connections.values())
+assert any(x['service']=='docs' for x in connections.values())
 print('PASS positive live tree before revoke')
 keep={k:v for k,v in uids.items() if v!='ben'}
 op('smart-folder-share',pool=p,folder=f,users=list(keep.values()),principals=keep)

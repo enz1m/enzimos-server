@@ -5,6 +5,7 @@ import type { Share } from "../api/generated/Share";
 import type { ShareAccess } from "../api/generated/ShareAccess";
 import type { ShareGroup } from "../api/generated/ShareGroup";
 import type { StorageOverview } from "../api/generated/StorageOverview";
+import type { Pool as SmartPool } from "./smart";
 
 export const SHARE_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 export const NFS_CLIENT = /^([0-9.]+|[0-9a-fA-F:]+)(\/\d{1,3})?$/;
@@ -48,6 +49,36 @@ const AVATAR_PALETTE = [
   "#4338ca",
   "#15803d",
 ];
+
+/** A shared Smart Pool folder. Its access is changed in Pools. */
+export type SmartShare = {
+  id: string;
+  /** What computers call it. */
+  name: string;
+  folder: string;
+  pool: string;
+  people: { user: string; level: "read" | "write" }[];
+};
+
+export function smartShares(pools: Pick<SmartPool, "inventory">[]): SmartShare[] {
+  return pools
+    .flatMap(({ inventory }) =>
+      (inventory?.folders ?? []).flatMap((f) =>
+        f.share && !f.retainedUntil && f.grants?.length
+          ? [
+              {
+                id: f.id,
+                name: f.share,
+                folder: f.name,
+                pool: inventory?.name ?? "",
+                people: f.grants.map((g) => ({ user: g.nameAtGrant, level: g.edit ? ("write" as const) : ("read" as const) })),
+              },
+            ]
+          : [],
+      ),
+    )
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
 
 /** Two-letter initials for an account name: "mary-jane" -> "MJ", "anna" -> "AN". */
 export function shareableDataset(name: string): boolean {

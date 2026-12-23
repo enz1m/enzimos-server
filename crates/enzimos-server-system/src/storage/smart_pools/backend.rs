@@ -6148,6 +6148,7 @@ fn inventory(
         }
     }
     let issued = s.issued_filter()?;
+    let shares = super::names::of_pool(id)?;
     let folders = layout
         .folders
         .iter()
@@ -6174,7 +6175,8 @@ fn inventory(
                 f,
                 published.as_ref().map_or(0, |(_, editors)| editors.len()),
             );
-            json!({"id":f.id,"name":f.name,"area":f.area,"retainedUntil":f.retained_until,
+            let share = shares.get(&f.name).filter(|_| f.retained_until.is_none());
+            json!({"id":f.id,"name":f.name,"share":share,"area":f.area,"retainedUntil":f.retained_until,
                "retainedFrom":f.retained_from,"snapshots":f.snapshots.len(),"grants":grants,
                "history":f.snapshots.iter().map(|s|json!({"name":s.id,"createdAt":s.created})).collect::<Vec<_>>(),
                "previousVersions":f.previous_versions.unwrap_or(true),"recordedGrants":f.grants.len(),"publication":published.as_ref().map(|p| &p.0),
@@ -6352,6 +6354,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     }
     let choice=resolved.as_ref().map(|l|json!({"kind":"smart-pool-adjudicate","pool":id,"keep":keep,"confirm":l.name,"requiresOffline":true}));
     let issued = s.issued_filter()?;
+    let shares = super::names::of_pool(id)?;
     let decision_folders = resolved.as_ref().map(|l| {
         l.folders
             .iter()
@@ -6390,6 +6393,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
                 json!({
                     "id": f.id,
                     "name": f.name,
+                    "share": shares.get(&f.name),
                     "area": f.area,
                     "layout": layout_kind,
                     "preset": preset,

@@ -335,6 +335,9 @@ pub(super) fn remove_user(state: &StateFiles, name: &str) -> Result<()> {
     }
     Ok(())
 }
+pub(super) fn names(state: &StateFiles) -> Result<Vec<String>> {
+    Ok(load(state)?.into_iter().map(|p| p.name).collect())
+}
 pub(super) fn reserved(state: &StateFiles, name: &str) -> bool {
     load(state).is_ok_and(|list| list.iter().any(|p| p.name == name))
 }
@@ -575,6 +578,7 @@ fn change(state: &StateFiles, raw: &str) -> Result<Value> {
     {
         return Err("That name is already in use".into());
     }
+    shares::check_free(state, &name).map_err(|e| e.1)?;
     if let Err(e) = p.attach(state) {
         if p.local() {
             return Err(e);

@@ -11,7 +11,7 @@ import type { ShareProtectionLevel } from "./ShareProtectionLevel";
  */
 export type ShareProtection = { 
 /**
- * SMB share name (`photos` or `sp-<folder_id>`).
+ * SMB share name (`photos`).
  */
 share: string, 
 /**

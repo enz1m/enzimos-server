@@ -22,6 +22,7 @@ mod linux;
 pub mod live_change;
 mod manifest;
 mod media;
+pub(crate) mod names;
 mod overlay;
 pub mod parity;
 mod parity_capacity;

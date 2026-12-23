@@ -199,6 +199,20 @@ pub(crate) fn valid_share_name(name: &str) -> bool {
     valid_name(name) && !reserved_section(name)
 }
 
+/// Refuses a name that a Smart Pool folder has on the network.
+pub(crate) fn check_free(state: &StateFiles, name: &str) -> Result<(), Refusal> {
+    if super::smart_pools::names::taken(state)?
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(name))
+    {
+        return Err(Refusal(
+            "name-taken",
+            format!("A Smart Pool folder is already shared as {name}"),
+        ));
+    }
+    Ok(())
+}
+
 /// The whole `smb.conf` for these shares.
 pub fn render(shares: &[ShareConfig], groups: &[ShareGroup]) -> String {
     configured(shares, groups, false)
@@ -1117,6 +1131,7 @@ impl Provider for ShareSet {
         if super::mounts::reserved(&self.state, name) {
             return Err(Refusal("name-taken", "Mount name already used".into()));
         }
+        check_free(&self.state, name)?;
         crate::apps::custom::check_storage(None, Some(name))?;
         if !valid_share_name(name) {
             return Err(Refusal(
@@ -1260,6 +1275,7 @@ impl Provider for ShareSet {
             tokio::task::spawn_blocking(move || {
                 let name = param_str(&plan, "name")?.to_owned();
                 let _guard = crate::apps::custom::storage_guard()?;
+                check_free(&state, &name)?;
                 crate::apps::custom::check_storage(None, Some(&name))?;
                 crate::apps::Apps::system(state.clone()).check_bindings(Some((&name,Some(param_str(&plan,"path")?))),None)?;
                 let share = planned_share(&plan)?;

@@ -26,6 +26,8 @@ struct Binding {
     generation: u64,
     pool: String,
     folder: Folder,
+    /// Its name on the network.
+    share: String,
     mount_id: u64,
     users: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -86,6 +88,7 @@ impl Binding {
                 && valid_id(&self.pool_id)
                 && f.id == id
                 && valid_name(&self.pool)
+                && super::names::valid(&self.share)
                 && valid_name(&f.name)
                 && f.retained_until.is_none()
                 && self.mount_id != 0
@@ -161,8 +164,8 @@ impl Binding {
             ));
         }
         format!(
-            "[sp-{}]\n\tpath = {}\n\tguest ok = no\n\tvalid users = {users}\n\tread only = yes\n\tsmb3 unix extensions = no\n\twide links = no\n\tfollow symlinks = no\n\tveto files = /.enzimos-restore-*/\n{edit}",
-            self.folder.id,
+            "[{}]\n\tpath = {}\n\taccess based share enum = yes\n\tguest ok = no\n\tvalid users = {users}\n\tread only = yes\n\tsmb3 unix extensions = no\n\twide links = no\n\tfollow symlinks = no\n\tveto files = /.enzimos-restore-*/\n{edit}",
+            self.share,
             target(&self.pool, &self.folder.name)
         )
     }
@@ -451,11 +454,10 @@ fn await_smb(id: &str, closed: impl Fn(&str, &str, &str) -> Result<bool>) -> Res
     let b = read(id)?;
     b.validate(id)?;
     let path = target(&b.pool, &b.folder.name);
-    let name = format!("sp-{id}");
     for _ in 0..50 {
         if closed(
             &command("smbstatus", &["--json", "--numeric"])?,
-            &name,
+            &b.share,
             &path,
         )? {
             return Ok(());
@@ -503,14 +505,16 @@ pub fn withdraw(id: &str) -> Result<()> {
     // Commit withdrawal before any interaction with Samba. Its workers
     // can be synchronously waiting on bound_folder() in this process.
     let closing = format!("{ROOT}/{id}.closing");
-    let (binding, token) = {
+    let (share, binding, token) = {
         let _lock = runtime()?;
         mark_closing(id)?;
         if !Path::new(&closing).try_exists().map_err(unavailable)? {
             return Ok(());
         }
+        let b = read(id)?;
         (
-            super::records::encode(&read(id)?)?,
+            b.share.clone(),
+            super::records::encode(&b)?,
             File::open(&closing).map_err(unavailable)?,
         )
     };
@@ -538,7 +542,7 @@ pub fn withdraw(id: &str) -> Result<()> {
             "active" => {
                 command("smbcontrol", &["smbd", "reload-config"])?;
                 super::failpoint("share-close")?;
-                command("smbcontrol", &["smbd", "close-share", &format!("sp-{id}")])?;
+                command("smbcontrol", &["smbd", "close-share", &share])?;
                 // An accepted control message is not proof of withdrawal.
                 // Leave .closing in place on timeout or incomplete evidence.
                 await_close(id)?;
@@ -621,27 +625,25 @@ impl Drop for Settling {
 /// Samba closes only the connections that the new list no longer allows.
 fn settle_people(id: &str) -> Result<()> {
     let marker = format!("{ROOT}/{id}.people");
-    let (token, uids) = {
+    let (share, token, uids) = {
         let _lock = runtime()?;
         if active()?.contains(id) && !markers(".people")?.contains(id) {
             return Ok(());
         }
         let token = File::open(&marker).map_err(unavailable)?;
         let mut uids = BTreeSet::new();
-        for name in read(id)?.users.values() {
+        let b = read(id)?;
+        for name in b.users.values() {
             if let Some(user) = nix::unistd::User::from_name(name).map_err(unavailable)? {
                 uids.insert(user.uid.as_raw().into());
             }
         }
-        (token, uids)
+        (b.share, token, uids)
     };
     reload()?;
     command("smbcontrol", &["smbd", "reload-config"])?;
     super::failpoint("share-people")?;
-    command(
-        "smbcontrol",
-        &["smbd", "close-denied-share", &format!("sp-{id}")],
-    )?;
+    command("smbcontrol", &["smbd", "close-denied-share", &share])?;
     await_smb(id, |report, name, path| {
         only_open_for(report, name, path, &uids)
     })?;
@@ -1000,6 +1002,7 @@ impl Store {
             Vec::new()
         };
         let path = target(&layout.name, &f.name);
+        let share = super::names::claim(&revision.pool, &layout.name, &f.name)?;
         let ready = {
             let _lock = runtime()?;
             active()?.contains(id)
@@ -1011,6 +1014,7 @@ impl Store {
             && current.generation == revision.generation
             && current.pool == layout.name
             && current.folder == *f
+            && current.share == share
             && current.editors.is_empty() == editors.is_empty()
             && current.verify(id).is_ok()
             && verify_mount_backing_device_in_set(&path, &allowed_refs).unwrap_or(false)
@@ -1090,6 +1094,7 @@ impl Store {
             generation: revision.generation,
             pool: layout.name.clone(),
             folder: f.clone(),
+            share,
             mount_id: mount_id(&path)?,
             users,
             editors,
@@ -1338,6 +1343,7 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
         pool_id: super::nonce().unwrap(),
         generation: 1,
         pool: "pool".into(),
+        share: "docs".into(),
         mount_id: 18,
         users: BTreeMap::from([(uid.clone(), "anna".into())]),
         folder: Folder {
@@ -1527,9 +1533,13 @@ impl Store {
                 .collect()
         };
         let mut keep = BTreeSet::new();
-        let result = self.publish_pool(pool, enabled, &mut keep);
+        let mut live = None;
+        let result = self.publish_pool(pool, enabled, &mut keep, &mut live);
         for id in current.difference(&keep) {
             stop(id)?;
+        }
+        if let Some(live) = live {
+            super::names::release(pool, &live)?;
         }
         result
     }
@@ -1539,6 +1549,7 @@ impl Store {
         pool: &str,
         enabled: &BTreeMap<String, String>,
         keep: &mut BTreeSet<String>,
+        live: &mut Option<BTreeSet<String>>,
     ) -> Result<()> {
         let assembly = self.reconcile(pool)?;
         let (unmoved, layout, moving) = match assembly {
@@ -1549,8 +1560,14 @@ impl Store {
                 };
                 (Some(revision), Box::new(layout), moving)
             }
+            super::Assembly::Destroyed => {
+                *live = Some(BTreeSet::new());
+                return Ok(());
+            }
             _ => return Ok(()),
         };
+        let names = layout.folders.iter().filter(|f| f.retained_until.is_none());
+        *live = Some(names.map(|f| f.name.clone()).collect());
         if super::activation::degraded(&layout) {
             return Ok(());
         }
@@ -1830,6 +1847,7 @@ fn advance_writers_skips_read_only_bindings_and_keeps_strict_editor_check() {
         pool_id: pool.into(),
         generation,
         pool: "pool".into(),
+        share: "docs".into(),
         mount_id: 18,
         users: BTreeMap::from([(uid.clone(), "anna".into())]),
         folder: Folder {

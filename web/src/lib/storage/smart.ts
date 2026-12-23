@@ -22,6 +22,8 @@ export const holdMessage = (hold: EditingHold | null | undefined): string | null
 };
 export type Folder = {
   name: string;
+  /** Its name on the network, once it was shared. */
+  share?: string | null;
   id: string;
   area: string;
   retainedFrom: string | null;

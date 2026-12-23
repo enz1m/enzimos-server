@@ -80,7 +80,7 @@ if os.getenv('ACLFAIL'):
  else:raise AssertionError('unexpected authorization')
  sp.run(["busctl","--timeout=90","call",bus,"/dev/enzim/ServerSystem1",bus,"RefreshSmartShares","s",json.dumps(uids)],check=True)
  config=pathlib.Path('/run/enzimos-server-system/smart/smb-smart.conf').read_text()
- assert 'sp-'+f in config and 'write list' not in config and 'enzimos:folder' not in config
+ assert '[docs]' in config and 'write list' not in config and 'enzimos:folder' not in config
  flags=sp.check_output(['findmnt','-rn','-o','OPTIONS','--mountpoint','/srv/pools/pool/docs'],text=True)
  assert 'ro' in flags.strip().split(',') and (src/'existing').read_bytes()==b'preserve'
  print('PASS refused unverified permissions even after explicit refresh')
@@ -107,7 +107,7 @@ if os.getenv('EXHAUST'):
 if os.getenv('LOAD'):
  print(sp.check_output(['btrfs','filesystem','show','--raw',str(src.parent)],text=True))
 def smb(name,cmd,deny=False):
- r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U',name,'-m','SMB3',*(['-t','90'] if os.getenv('GROW') else []),'-c',cmd],capture_output=True,env=dict(os.environ,PASSWD=accounts[name]),timeout=95)
+ r=sp.run(['smbclient','//127.0.0.1/docs','-U',name,'-m','SMB3',*(['-t','90'] if os.getenv('GROW') else []),'-c',cmd],capture_output=True,env=dict(os.environ,PASSWD=accounts[name]),timeout=95)
  print(name,cmd,r.returncode,(r.stdout+r.stderr).decode(errors='replace')[-240:])
  if deny:assert b'NT_STATUS_ACCESS_DENIED' in r.stdout+r.stderr or b'NT_STATUS_MEDIA_WRITE_PROTECTED' in r.stdout+r.stderr
  else:assert r.returncode==0 and b'NT_STATUS_' not in r.stdout+r.stderr
@@ -122,18 +122,18 @@ assert pathlib.Path('reply').read_bytes()==data
 # Restoring timestamps and DOS attributes must preserve the named reader's mask.
 with tarfile.open('album.tar','w') as archive:
  archive.add('payload',arcname='recovered')
-sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U','alice','-m','SMB3','-Tx','album.tar'],
+sp.run(['smbclient','//127.0.0.1/docs','-U','alice','-m','SMB3','-Tx','album.tar'],
        check=True,env=dict(os.environ,PASSWD=accounts['alice']),timeout=95)
 assert (src/'recovered').stat().st_mode & 0o777 == 0o660
 smb('cora','get recovered restored')
 assert pathlib.Path('restored').read_bytes()==data
 if os.getenv('REAUTH'):
- enabled=sp.check_output(['testparm','-s','--section-name=sp-'+f,'--parameter-name=smb3 unix extensions'],text=True)
+ enabled=sp.check_output(['testparm','-s','--section-name=docs','--parameter-name=smb3 unix extensions'],text=True)
  assert enabled.strip().lower()=='no',enabled
  target=src/'recovered'
  before=os.getxattr(target,'system.posix_acl_access')
  for mode in ('0620','0600','0777'):
-  r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U','alice','-m','SMB3','-c','posix;chmod '+mode+' recovered'],
+  r=sp.run(['smbclient','//127.0.0.1/docs','-U','alice','-m','SMB3','-c','posix;chmod '+mode+' recovered'],
            capture_output=True,env=dict(os.environ,PASSWD=accounts['alice']),timeout=95)
   assert r.returncode!=0 and b'posix' in (r.stdout+r.stderr).lower(),(r.stdout,r.stderr)
   assert target.stat().st_mode & 0o777 == 0o660 and os.getxattr(target,'system.posix_acl_access')==before
@@ -159,7 +159,7 @@ if os.getenv('REVIEW'):
  root='/'.join(['d']*127)
  smb('alice','mkdir '+root+'/end')
  def rejected(cmd):
-  r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U','alice','-m','SMB3','-c',cmd],capture_output=True,env=dict(os.environ,PASSWD=accounts['alice']),timeout=45)
+  r=sp.run(['smbclient','//127.0.0.1/docs','-U','alice','-m','SMB3','-c',cmd],capture_output=True,env=dict(os.environ,PASSWD=accounts['alice']),timeout=45)
   print('REJECT',r.returncode,(r.stdout+r.stderr)[-100:])
   assert b'NT_STATUS_' in r.stdout+r.stderr
  rejected('mkdir '+root+'/end/extra')
@@ -195,7 +195,7 @@ if os.getenv('REVIEW'):
  print('PASS scheduled scrub deferred and manual scrub refused before journaling, editor saved')
  pathlib.Path('pause-in-flight').touch()
  def client(label):
-  return sp.Popen(['smbclient','//127.0.0.1/sp-'+f,'-U','ben','-m','SMB3','-c','put payload '+label],env=dict(os.environ,PASSWD=accounts['ben']),stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+  return sp.Popen(['smbclient','//127.0.0.1/docs','-U','ben','-m','SMB3','-c','put payload '+label],env=dict(os.environ,PASSWD=accounts['ben']),stdout=sp.DEVNULL,stderr=sp.DEVNULL)
  first=client('active')
  barrier=pathlib.Path('out/wait-in-flight')
  for _ in range(120):
@@ -225,7 +225,7 @@ if os.getenv('ISOLATE'):
   for point in ['share-close-retry','folder-remount-retry','folder-unmount']:
    pathlib.Path('fail-'+point).touch()
  pathlib.Path('stall-worker').touch()
- worker=sp.Popen(['smbclient','//127.0.0.1/sp-'+f,'-U','alice','-m','SMB3','-c','put payload stalled'],env=dict(os.environ,PASSWD=accounts['alice']),stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+ worker=sp.Popen(['smbclient','//127.0.0.1/docs','-U','alice','-m','SMB3','-c','put payload stalled'],env=dict(os.environ,PASSWD=accounts['alice']),stdout=sp.DEVNULL,stderr=sp.DEVNULL)
  for _ in range(140):
   if pathlib.Path('out/stalled').exists():break
   time.sleep(.1)
@@ -323,7 +323,7 @@ if os.getenv('GROWCUT'):
  pathlib.Path('pause-extend').touch()
  with os.fdopen(os.open("one-use",os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as private:
   private.write("username = alice\npassword = "+accounts['alice']+"\n")
- sp.run(['systemd-run','--quiet','--unit=spf-resize','--working-directory=/root/spf','/usr/bin/smbclient','//127.0.0.1/sp-'+f,'-A','/root/spf/one-use','-m','SMB3','-c','put payload pending'],check=True)
+ sp.run(['systemd-run','--quiet','--unit=spf-resize','--working-directory=/root/spf','/usr/bin/smbclient','//127.0.0.1/docs','-A','/root/spf/one-use','-m','SMB3','-c','put payload pending'],check=True)
  for _ in range(300):
   if pathlib.Path('out/wait-extend').exists():break
   time.sleep(.1)
@@ -350,7 +350,7 @@ if os.getenv('LOAD'):
   expected=digest_of(path)
   starts.wait()
   begin=time.monotonic()
-  r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U',name,'-m','SMB3','-t','150','-b','1048576','-c',f'put src{i} file{i}'],capture_output=True,env=dict(os.environ,PASSWD=accounts[name]),timeout=4600)
+  r=sp.run(['smbclient','//127.0.0.1/docs','-U',name,'-m','SMB3','-t','150','-b','1048576','-c',f'put src{i} file{i}'],capture_output=True,env=dict(os.environ,PASSWD=accounts[name]),timeout=4600)
   seconds=time.monotonic()-begin
   print('LOAD',i,r.returncode,round(seconds,3),(r.stdout+r.stderr).decode(errors='replace')[-280:])
   assert r.returncode==0 and b'NT_STATUS_' not in r.stdout+r.stderr
@@ -381,7 +381,7 @@ if os.getenv('LOAD'):
   assert lib.smbc_init(login,0)==0
   lib.smbc_lseek.restype=c.c_longlong
   lib.smbc_write.restype=c.c_ssize_t
-  fd=lib.smbc_open(('smb://127.0.0.1/sp-'+f+'/file0').encode(),os.O_RDWR,0)
+  fd=lib.smbc_open(('smb://127.0.0.1/docs/file0').encode(),os.O_RDWR,0)
   assert fd>=0,c.get_errno()
   expected=piece.read_bytes()
   for pos,block in [(len(expected),b'editor append'),(17,b'in-place edit')]:
@@ -423,7 +423,7 @@ if os.getenv('CLASSIC'):
   if sp.run(['systemctl','is-active','--quiet','spf-m1.service']).returncode!=0:break
   time.sleep(.1)
  else:raise AssertionError('broker still active')
- r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U','alice','-m','SMB3','-c','put payload unconfirmed'],env=dict(os.environ,PASSWD=accounts['alice']),timeout=25,capture_output=True)
+ r=sp.run(['smbclient','//127.0.0.1/docs','-U','alice','-m','SMB3','-c','put payload unconfirmed'],env=dict(os.environ,PASSWD=accounts['alice']),timeout=25,capture_output=True)
  print('Smart stopped',r.returncode,(r.stdout+r.stderr)[-180:])
  assert r.returncode!=0 and not (src/'unconfirmed').exists() and (src/'known').read_bytes()==data
  classic_write('after')
@@ -435,7 +435,7 @@ if os.getenv('EXHAUST'):
  with open('random-input','xb') as datafile:
   for _ in range(2600):datafile.write(os.urandom(1048576))
  window=['-b','8388608'] if os.getenv('SINGLE') else []
- r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U','alice','-m','SMB3','-t','150',*window,'-c','put random-input fill'],env=dict(os.environ,PASSWD=accounts['alice']),capture_output=True,timeout=4300)
+ r=sp.run(['smbclient','//127.0.0.1/docs','-U','alice','-m','SMB3','-t','150',*window,'-c','put random-input fill'],env=dict(os.environ,PASSWD=accounts['alice']),capture_output=True,timeout=4300)
  print('FILL',r.returncode,(r.stdout+r.stderr)[-260:])
  left=remaining()
  assert r.returncode!=0 and b'NT_STATUS_DISK_FULL' in r.stdout+r.stderr
@@ -460,7 +460,7 @@ if os.getenv('EXHAUST'):
   size=(src/'fill').stat().st_size
   assert size>4096
   end=(size & ~4095)-1
-  fd=lib.smbc_open(('smb://127.0.0.1/sp-'+f+'/fill').encode(),os.O_RDWR,0)
+  fd=lib.smbc_open(('smb://127.0.0.1/docs/fill').encode(),os.O_RDWR,0)
   assert fd>=0,c.get_errno()
   rc=lib.smbc_ftruncate(fd,c.c_longlong(end))
   err=c.get_errno()

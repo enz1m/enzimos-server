@@ -681,7 +681,8 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
         return Err(e);
     }
     progress("sharing");
-    let mut taken: Vec<String> = durable.shares.iter().map(|s| s.name.clone()).collect();
+    let mut taken = super::smart_pools::names::taken(state)?;
+    taken.extend(durable.shares.iter().map(|s| s.name.clone()));
     let mut new_shares = Vec::new();
     for dataset in folders(&name) {
         let folder = dataset.split_once('/').map_or(dataset.as_str(), |(_, f)| f);

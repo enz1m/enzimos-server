@@ -194,12 +194,8 @@ pub fn unlock(state: &StateFiles, dataset: &str, secret: &str) -> Result<Value, 
             level: AccessLevel::Read,
         })
         .collect();
-    let mut taken: Vec<String> = state
-        .durable()
-        .shares
-        .iter()
-        .map(|s| s.name.clone())
-        .collect();
+    let mut taken = super::smart_pools::names::taken(state)?;
+    taken.extend(state.durable().shares.into_iter().map(|s| s.name));
     taken.extend(
         runtime
             .imports

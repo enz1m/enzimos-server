@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { api } from "../lib/api/client";
   import type { Account } from "../lib/api/generated/Account";
   import type { Share } from "../lib/api/generated/Share";
@@ -22,10 +22,11 @@
     userShares,
     type UserFilter,
   } from "../lib/account/users";
-  import { describeAccess, ownOptions } from "../lib/storage/accessText";
+  import { describeAccess, levelName, ownOptions } from "../lib/storage/accessText";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import SharePassword from "../lib/storage/SharePassword.svelte";
-  import { accountAvatarUrl, ownLevel } from "../lib/storage/shares";
+  import { accountAvatarUrl, ownLevel, smartShares, type SmartShare } from "../lib/storage/shares";
+  import { status } from "../lib/storage/smart";
   import {
     Badge,
     Button,
@@ -66,6 +67,12 @@
   } = $props();
 
   const me = $derived(account.name);
+
+  let folders = $state<SmartShare[]>([]);
+  onMount(() => {
+    if (admin) void api.smartPools().then((data) => (folders = smartShares(status(data).pools))).catch(() => {});
+  });
+  const levelIn = (folder: SmartShare, user: string) => folder.people.find((p) => p.user === user)?.level ?? "none";
 
   // Filter & master-detail selection
   let query = $state("");
@@ -312,7 +319,7 @@
           {:else}
             {#each visibleAccounts as user, i (user.name)}
               {@const isSel = selected.name === user.name}
-              {@const grants = userShares(user.name, shares)}
+              {@const grants = userShares(user.name, shares).length + folders.filter((f) => levelIn(f, user.name) !== "none").length}
               <button
                 type="button"
                 role="option"
@@ -335,7 +342,7 @@
                 </span>
 
                 <span class="item-meta">
-                  <span class="item-count">{grants.length} {grants.length === 1 ? "share" : "shares"}</span>
+                  <span class="item-count">{t("groups-share-count", { count: grants })}</span>
                   <span class="sec-icons" aria-label={`${user.totpEnabled ? t("ui-users-two-step-sign-in-on") : t("ui-users-two-step-sign-in-off")}, ${user.sharePassword ? t("ui-users-share-password-set") : t("ui-users-no-share-password")}`}>
                     <span class="sec-ic" class:ok={user.totpEnabled}>
                       <Icon name="shield-check" size={13} />
@@ -480,7 +487,7 @@
               {/snippet}
             </Row>
           </div>
-        {:else if shares.length > 0}
+        {:else if shares.length + folders.length > 0}
           <div class="card">
             <div class="card-head">
               <h3>{t("shares-title")}</h3>
@@ -512,7 +519,19 @@
                   </div>
                 </div>
               {/each}
+              {#each folders as folder (folder.id)}
+                <div class="share-row">
+                  <div class="share-info">
+                    <Icon name="folder" size={15} />
+                    <div>
+                      <strong>{folder.name}</strong>
+                      <small>{levelName(levelIn(folder, selected.name))} · {t("smart-share-folder", { folder: folder.folder, pool: folder.pool })}</small>
+                    </div>
+                  </div>
+                </div>
+              {/each}
             </div>
+            {#if folders.length > 0}<p class="card-hint">{t("ops-smart-access")}</p>{/if}
             <p class="card-hint">{groups.length ? `${t("share-own-wins")} ` : ""}{t("share-no-access-note")}</p>
           </div>
         {/if}
