@@ -50,7 +50,7 @@ import type { api, finished } from "../api/client";
 import type { SnapshotPolicy } from "../api/generated/SnapshotPolicy";
 import type { HostBudgetSummary, ParitySetStatus, RebuildSample } from "./layout";
 
-type Binding = { fs_uuid: string; legs: string[]; preset: SmartPreset };
+type Binding = { fs_uuid: string; legs: string[]; preset: SmartPreset; exclusive_folder?: string | null };
 export type ParityTierRecord = {
   tier_index: number;
   kind: "raid5Ppl" | "raid1Mirror";

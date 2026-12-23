@@ -293,6 +293,8 @@
     for (const a of i.areas) {
       if (a.preset !== wantPreset) continue;
       const b = i.bindings.find((x) => x.fs_uuid === a.id);
+      // A folder that changed its disks keeps them to itself.
+      if (b?.exclusive_folder) continue;
       const legs = new Set(b?.legs ?? []);
       if (wantSet.size > 0 && (legs.size !== wantSet.size || ![...wantSet].every((m) => legs.has(m)))) {
         continue;
