@@ -121,10 +121,12 @@ impl Drop for Journal {
 }
 
 impl Journal {
+    #[track_caller]
     pub fn open(mount: IntentMount) -> Result<Self> {
         Self::open_mode(mount, false)
     }
 
+    #[track_caller]
     pub(super) fn open_mode(mount: IntentMount, rescue: bool) -> Result<Self> {
         let mut journal = Self::take(mount, rescue, std::time::Duration::from_secs(20))?;
         journal.hush()?;
@@ -142,12 +144,14 @@ impl Journal {
     /// Dispatch and shutdown can wait here before taking any gate or home
     /// mutex. Short status reads must not
     /// abort an in-progress client upload. Recheck the mount after waiting.
+    #[track_caller]
     pub(super) fn for_dispatch(mount: IntentMount) -> Result<Self> {
         Self::open_mode(mount, false)
     }
 
     /// For the checks of open permits. Edits may be waiting for them, so they
     /// go ahead of everyone else in line.
+    #[track_caller]
     pub(super) fn for_permits(mount: IntentMount) -> Result<Self> {
         Self::take_turn(mount, false, std::time::Duration::from_secs(20), true)
     }
@@ -163,6 +167,7 @@ impl Journal {
     /// Waits briefly for a concurrent reader or short transaction so parallel
     /// status queries (e.g. storage overview + smart-pool-status) do not fail
     /// with transient 409 conflicts.
+    #[track_caller]
     pub(super) fn open_wait(mount: IntentMount, budget: std::time::Duration) -> Result<Self> {
         let mut journal = Self::take(mount, false, budget)?;
         journal.hush()?;
@@ -170,16 +175,19 @@ impl Journal {
     }
 
     /// Changes nothing, so edits go on.
+    #[track_caller]
     pub(super) fn for_review(mount: IntentMount, budget: std::time::Duration) -> Result<Self> {
         let mut journal = Self::take(mount, false, budget)?;
         journal.review = true;
         Ok(journal)
     }
 
+    #[track_caller]
     fn take(mount: IntentMount, rescue: bool, budget: std::time::Duration) -> Result<Self> {
         Self::take_turn(mount, rescue, budget, false)
     }
 
+    #[track_caller]
     fn take_turn(
         mount: IntentMount,
         rescue: bool,

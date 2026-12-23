@@ -496,7 +496,7 @@ pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
     let store = SMART
         .get()
         .cloned()
-        .map(super::smart_pools::Store::review)
+        .map(|mount| super::smart_pools::Store::review(mount))
         .transpose()?;
     gather_with(managed, store.as_ref())
 }

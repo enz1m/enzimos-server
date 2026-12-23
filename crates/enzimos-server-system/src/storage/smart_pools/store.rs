@@ -412,22 +412,26 @@ pub(super) fn get_cached_ledger() -> Option<super::ledger::AdmissionLedger> {
 
 impl Store {
     /// Bounded retry when reacquiring Store after unlocked long-running work (R6).
+    #[track_caller]
     pub(super) fn open_wait(mount: IntentMount, timeout: std::time::Duration) -> Result<Self> {
         Self::load(Journal::open_wait(mount, timeout)?)
     }
 }
 
 impl Store {
+    #[track_caller]
     pub fn initialize(mount: IntentMount) -> Result<Self> {
         let journal = Journal::open(mount)?;
         journal.initialize()?;
         Self::load(journal)
     }
 
+    #[track_caller]
     pub(super) fn for_dispatch(mount: IntentMount) -> Result<Self> {
         Self::load(Journal::for_dispatch(mount)?)
     }
 
+    #[track_caller]
     pub(super) fn for_permits(mount: IntentMount) -> Result<Self> {
         Self::load(Journal::for_permits(mount)?)
     }
@@ -436,12 +440,14 @@ impl Store {
         Self::load(Journal::for_writers(mount)?)
     }
 
+    #[track_caller]
     pub fn open(mount: IntentMount) -> Result<Self> {
         Self::load(Journal::open(mount)?)
     }
 
     /// The caller mounts @storage-intents read-only with log replay disabled.
     /// No transaction, checkpoint or orphan cleanup is allowed in this view.
+    #[track_caller]
     pub fn rescue(
         mount: IntentMount,
         pool: &str,
@@ -449,6 +455,7 @@ impl Store {
         Self::load(Journal::open_mode(mount, true)?)?.activate(pool, true)
     }
 
+    #[track_caller]
     pub fn recovered(
         mount: IntentMount,
         pool: &str,
@@ -456,16 +463,19 @@ impl Store {
         Self::load(Journal::open_mode(mount, true)?)?.activate_view(pool, true, true)
     }
 
+    #[track_caller]
     pub(super) fn review_policy(mount: IntentMount) -> Result<Self> {
         let mut journal = Journal::for_dispatch(mount)?;
         journal.review = true;
         Self::load(journal)
     }
 
+    #[track_caller]
     pub(crate) fn review(mount: IntentMount) -> Result<Self> {
         Self::review_within(mount, std::time::Duration::from_secs(20))
     }
 
+    #[track_caller]
     pub(super) fn review_within(mount: IntentMount, budget: std::time::Duration) -> Result<Self> {
         Self::load(Journal::for_review(mount, budget)?)
     }

@@ -3,6 +3,7 @@
 //! the queue, the admission gate or the loss interlock held.
 use super::super::{Result, require, unavailable};
 use std::collections::VecDeque;
+use std::panic::Location;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -31,9 +32,37 @@ struct Priority {
 
 static PRIORITY: std::sync::LazyLock<Priority> = std::sync::LazyLock::new(Default::default);
 
+/// Whose turn it is, by the line that asked for it, and since when.
+struct Held {
+    task: &'static Location<'static>,
+    since: Instant,
+}
+
+impl Held {
+    #[track_caller]
+    fn new() -> Self {
+        Self {
+            task: Location::caller(),
+            since: Instant::now(),
+        }
+    }
+
+    fn report(&self) {
+        let held = self.since.elapsed();
+        if held > Duration::from_secs(5) {
+            tracing::warn!(
+                task = %self.task,
+                seconds = held.as_secs(),
+                "Smart storage was kept from others"
+            );
+        }
+    }
+}
+
 pub(in super::super) struct Lease<'a> {
     priority: &'a Priority,
     policy: bool,
+    held: Held,
 }
 
 impl Drop for Lease<'_> {
@@ -46,6 +75,7 @@ impl Drop for Lease<'_> {
         if self.policy {
             state.policy = false;
         } else {
+            self.held.report();
             state.dispatch = false;
         }
         self.priority.changed.notify_all();
@@ -72,9 +102,11 @@ impl Priority {
         Ok(Lease {
             priority: self,
             policy: true,
+            held: Held::new(),
         })
     }
 
+    #[track_caller]
     fn dispatch(&self, budget: Duration) -> Result<Lease<'_>> {
         let mut state = self
             .state
@@ -97,9 +129,11 @@ impl Priority {
         Ok(Lease {
             priority: self,
             policy: false,
+            held: Held::new(),
         })
     }
 
+    #[track_caller]
     fn turn(&self, budget: Duration, first: bool) -> Result<Turn<'_>> {
         let mut state = self
             .state
@@ -132,7 +166,7 @@ impl Priority {
         }
         Ok(Turn {
             priority: self,
-            since: Instant::now(),
+            held: Held::new(),
         })
     }
 }
@@ -140,18 +174,12 @@ impl Priority {
 /// Everyone but the dispatcher takes one before Store and keeps it as long.
 pub(in super::super) struct Turn<'a> {
     priority: &'a Priority,
-    since: Instant,
+    held: Held,
 }
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        let held = self.since.elapsed();
-        if held > Duration::from_secs(5) {
-            tracing::warn!(
-                seconds = held.as_secs(),
-                "Smart storage was kept from writers"
-            );
-        }
+        self.held.report();
         self.priority
             .state
             .lock()
@@ -161,6 +189,7 @@ impl Drop for Turn<'_> {
     }
 }
 
+#[track_caller]
 pub(in super::super) fn turn(budget: Duration, first: bool) -> Result<Turn<'static>> {
     PRIORITY.turn(budget, first)
 }
@@ -171,6 +200,7 @@ pub(in super::super) fn policy(kind: &str) -> Result<Option<Lease<'static>>> {
         .transpose()
 }
 
+#[track_caller]
 pub(super) fn dispatch() -> Result<Lease<'static>> {
     PRIORITY.dispatch(Duration::from_secs(15))
 }
