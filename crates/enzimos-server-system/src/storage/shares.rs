@@ -213,6 +213,17 @@ pub(crate) fn check_free(state: &StateFiles, name: &str) -> Result<(), Refusal> 
     Ok(())
 }
 
+/// Keeps a free name from being given to a Smart Pool folder until the share
+/// is saved.
+pub(crate) fn reserve(
+    state: &StateFiles,
+    name: &str,
+) -> Result<std::sync::MutexGuard<'static, ()>, Refusal> {
+    let held = super::smart_pools::names::hold()?;
+    check_free(state, name)?;
+    Ok(held)
+}
+
 /// The whole `smb.conf` for these shares.
 pub fn render(shares: &[ShareConfig], groups: &[ShareGroup]) -> String {
     configured(shares, groups, false)
@@ -1293,6 +1304,7 @@ impl Provider for ShareSet {
                 progress("configuring");
                 let before = if plan["readOnly"] == true {
                     let mut durable = state.durable_checked()?;
+                    let _name = reserve(&state, &name)?;
                     state.update_runtime(|r| {
                         let before = View::new(&durable, r);
                         before.require_reviewed(&plan)?;
@@ -1326,6 +1338,7 @@ impl Provider for ShareSet {
                             )
                         })
                         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+                    let _name = reserve(&state, &name)?;
                     state.update_durable(|s| {
                         let before = View::new(s, &runtime);
                         before.require_reviewed(&plan)?;

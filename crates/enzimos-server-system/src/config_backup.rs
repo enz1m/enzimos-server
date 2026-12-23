@@ -1000,6 +1000,16 @@ pub fn restore(
         }
         here
     });
+    let held = crate::storage::smart_pools::names::hold()?;
+    durable
+        .shares
+        .retain(|s| match shares::check_free(state, &s.name) {
+            Ok(()) => true,
+            Err(e) => {
+                notes.push(format!("share {} wasn't restored: {}", s.name, e.1));
+                false
+            }
+        });
     durable.snapshot_policies.retain(|d, _| on(d));
     durable.checks.retain(|k, _| on(k));
     durable.backups = durable.backups.filter(|d| on(d));
@@ -1020,6 +1030,7 @@ pub fn restore(
         s.retired_uid = retired;
         Ok(())
     })?;
+    drop(held);
     if let Err(e) = crate::power_settings::apply_button(&durable.power.button) {
         notes.push(format!("power button: {}", e.1));
     }

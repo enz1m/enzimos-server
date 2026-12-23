@@ -194,6 +194,7 @@ pub fn unlock(state: &StateFiles, dataset: &str, secret: &str) -> Result<Value, 
             level: AccessLevel::Read,
         })
         .collect();
+    let held = super::smart_pools::names::hold()?;
     let mut taken = super::smart_pools::names::taken(state)?;
     taken.extend(state.durable().shares.into_iter().map(|s| s.name));
     taken.extend(
@@ -230,6 +231,7 @@ pub fn unlock(state: &StateFiles, dataset: &str, secret: &str) -> Result<Value, 
         }
         Ok(())
     })?;
+    drop(held);
     shares::apply(state)?;
     Ok(json!({ "unlocked": dataset, "shares": names }))
 }

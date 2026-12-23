@@ -681,6 +681,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
         return Err(e);
     }
     progress("sharing");
+    let held = super::smart_pools::names::hold()?;
     let mut taken = super::smart_pools::names::taken(state)?;
     taken.extend(durable.shares.iter().map(|s| s.name.clone()));
     let mut new_shares = Vec::new();
@@ -741,6 +742,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
         s.shares.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(())
     })?;
+    drop(held);
     shares::apply(state)?;
     Ok(json!({ "pool": name, "shares": names, "parity": "none" }))
 }

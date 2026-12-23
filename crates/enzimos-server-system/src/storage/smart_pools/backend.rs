@@ -6148,7 +6148,7 @@ fn inventory(
         }
     }
     let issued = s.issued_filter()?;
-    let shares = super::names::of_pool(id)?;
+    let shares = super::names::of_pool(id);
     let folders = layout
         .folders
         .iter()
@@ -6354,7 +6354,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     }
     let choice=resolved.as_ref().map(|l|json!({"kind":"smart-pool-adjudicate","pool":id,"keep":keep,"confirm":l.name,"requiresOffline":true}));
     let issued = s.issued_filter()?;
-    let shares = super::names::of_pool(id)?;
+    let shares = super::names::of_pool(id);
     let decision_folders = resolved.as_ref().map(|l| {
         l.folders
             .iter()

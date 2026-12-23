@@ -3,10 +3,11 @@
 //! pool's name is added. A folder keeps the name it got, so that computers
 //! still find it when the other share is gone.
 use super::{Result, unavailable};
+use crate::operation::Refusal;
 use crate::storage::{mounts, shares, state, state::StateFiles};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Owner {
@@ -16,17 +17,32 @@ struct Owner {
 
 type Names = BTreeMap<String, Owner>;
 
-/// Held from reading the names until they are written again.
 static CHANGING: Mutex<()> = Mutex::new(());
+
+/// Nobody else gives out a network name while this is held. Whoever saves a
+/// share holds it from the last look at the names until the share is saved.
+pub(crate) fn hold() -> Result<MutexGuard<'static, ()>> {
+    CHANGING.lock().map_err(unavailable)
+}
 
 /// Never starts over when the file can't be read: the names of a pool that is
 /// away are recorded nowhere else.
 fn read(files: &StateFiles) -> Result<Names> {
-    state::read_checked(&files.smart_names())
+    state::read_checked(&files.smart_names()).map_err(|e| {
+        tracing::error!(error = %e.1, "network names unreadable");
+        Refusal(
+            "state-unreadable",
+            "The list of network names can't be read, so nothing can be shared. Go back to an earlier version of the system under Updates."
+                .into(),
+        )
+    })
 }
 
-fn change<T>(files: &StateFiles, change: impl FnOnce(&mut Names) -> T) -> Result<T> {
-    let _changing = CHANGING.lock().map_err(unavailable)?;
+fn change<T>(
+    files: &StateFiles,
+    _held: &MutexGuard<()>,
+    change: impl FnOnce(&mut Names) -> T,
+) -> Result<T> {
     let before = read(files)?;
     let mut names = before.clone();
     let out = change(&mut names);
@@ -89,6 +105,7 @@ fn choose(
 /// The name to share this folder under.
 pub(super) fn claim(pool: &str, pool_name: &str, folder: &str) -> Result<String> {
     let files = StateFiles::system();
+    let held = hold()?;
     let used = files
         .durable_checked()?
         .shares
@@ -98,7 +115,7 @@ pub(super) fn claim(pool: &str, pool_name: &str, folder: &str) -> Result<String>
         .chain(mounts::names(&files).map_err(unavailable)?)
         .map(|name| name.to_ascii_lowercase())
         .collect();
-    change(&files, |names| {
+    change(&files, &held, |names| {
         choose(names, &used, pool, pool_name, folder)
     })
 }
@@ -106,18 +123,20 @@ pub(super) fn claim(pool: &str, pool_name: &str, folder: &str) -> Result<String>
 /// Lets go of the names of the pool's deleted folders. Their shares must be
 /// closed, because another share can have the names right after this.
 pub(super) fn release(pool: &str, live: &BTreeSet<String>) -> Result<()> {
-    change(&StateFiles::system(), |names| {
+    change(&StateFiles::system(), &hold()?, |names| {
         names.retain(|_, o| o.pool != pool || live.contains(&o.folder))
     })
 }
 
-/// The names of the pool's folders on the network, by folder name.
-pub(super) fn of_pool(pool: &str) -> Result<BTreeMap<String, String>> {
-    Ok(read(&StateFiles::system())?
+/// The names of the pool's folders on the network, by folder name. None when
+/// they can't be read: the pool itself is fine then and is shown.
+pub(super) fn of_pool(pool: &str) -> BTreeMap<String, String> {
+    read(&StateFiles::system())
+        .unwrap_or_default()
         .into_iter()
         .filter(|(_, o)| o.pool == pool)
         .map(|(name, o)| (o.folder, name))
-        .collect())
+        .collect()
 }
 
 /// The names that other shares can't have.

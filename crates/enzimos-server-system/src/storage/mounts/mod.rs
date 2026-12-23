@@ -586,7 +586,12 @@ fn change(state: &StateFiles, raw: &str) -> Result<Value> {
         p.failed(e.as_ref(), now());
     }
     list.push(p.clone());
-    if let Err(e) = save(state, &list) {
+    // Connecting took a while, so the name may be gone by now.
+    let saved = match shares::reserve(state, &name) {
+        Ok(_name) => save(state, &list),
+        Err(e) => Err(e.1.into()),
+    };
+    if let Err(e) = saved {
         if p.owns() {
             let _ = umount(p.path().as_str());
         }

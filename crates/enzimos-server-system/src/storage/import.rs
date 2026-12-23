@@ -596,15 +596,6 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
         locked: Vec::new(),
         shares: Vec::new(),
     };
-    let mut taken = super::smart_pools::names::taken(state)?;
-    taken.extend(durable.shares.iter().map(|s| s.name.clone()));
-    taken.extend(
-        state
-            .runtime()
-            .imports
-            .iter()
-            .flat_map(|i| i.shares.iter().map(|s| s.name.clone())),
-    );
     let access: Vec<ShareAccess> = readers
         .iter()
         .map(|user| ShareAccess {
@@ -794,6 +785,23 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
         release_mounts(&active);
         return Err(e);
     }
+    let names = super::smart_pools::names::hold()
+        .and_then(|held| Ok((held, super::smart_pools::names::taken(state)?)));
+    let (held, mut taken) = match names {
+        Ok(names) => names,
+        Err(e) => {
+            release_mounts(&active);
+            return Err(e);
+        }
+    };
+    taken.extend(state.durable().shares.into_iter().map(|s| s.name));
+    taken.extend(
+        state
+            .runtime()
+            .imports
+            .iter()
+            .flat_map(|i| i.shares.iter().map(|s| s.name.clone())),
+    );
     for (folder, path) in folders {
         if let Some(name) = share_name(&folder, &taken) {
             taken.push(name.clone());
@@ -817,6 +825,7 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
         r.imports.push(active.clone());
         Ok(())
     })?;
+    drop(held);
     progress("sharing");
     shares::apply(state)?;
     Ok(json!({ "imported": id, "shares": names }))
