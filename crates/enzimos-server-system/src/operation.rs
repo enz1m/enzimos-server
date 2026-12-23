@@ -258,7 +258,7 @@ impl Store {
             }
             return Ok(existing.clone());
         }
-        self.retire();
+        self.retire(now);
         let record = Record {
             schema: 1,
             id: id.to_owned(),
@@ -461,20 +461,26 @@ impl Store {
         Ok(())
     }
 
-    /// Removes the oldest finished records beyond capacity, and abandoned plans.
-    fn retire(&mut self) {
-        let mut finished: Vec<(i64, String)> = self
+    /// Makes room for another record. Plans nobody carried out go first, so
+    /// that many of them can't push out what was done.
+    fn retire(&mut self, now: i64) {
+        let abandoned = |r: &Record| {
+            r.state == State::Cancelled
+                || r.state == State::Planned
+                    && now.saturating_sub(r.created_at) > PLAN_LIFETIME_SECONDS
+        };
+        let mut finished: Vec<(bool, i64, String)> = self
             .records
             .values()
-            .filter(|r| r.state.is_finished() && r.state != State::Uncertain)
-            .map(|r| (r.updated_at, r.id.clone()))
+            .filter(|r| abandoned(r) || r.state.is_finished() && r.state != State::Uncertain)
+            .map(|r| (!abandoned(r), r.updated_at, r.id.clone()))
             .collect();
         if self.records.len() < CAPACITY {
             return;
         }
         finished.sort();
         let excess = self.records.len() + 1 - CAPACITY;
-        for (_, id) in finished.into_iter().take(excess) {
+        for (_, _, id) in finished.into_iter().take(excess) {
             if std::fs::remove_file(self.path(&id)).is_ok() {
                 self.records.remove(&id);
             }
@@ -693,6 +699,22 @@ mod tests {
             store.submit(ID, &plan.plan_sha256, 0).unwrap_err().0,
             "plan-expired"
         );
+    }
+
+    #[test]
+    fn cancelled_plans_never_push_out_what_was_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), 0).unwrap();
+        let plan = store.plan(ID, "noop", "anna", json!({}), 0).unwrap();
+        store.submit(ID, &plan.plan_sha256, 0).unwrap();
+        store.start(ID, 0).unwrap();
+        store.finish(ID, Ok(json!({})), 0).unwrap();
+        for n in 0..=CAPACITY {
+            let id = format!("{n:032x}");
+            store.plan(&id, "noop", "anna", json!({}), 1).unwrap();
+            store.cancel(&id, 1).unwrap();
+        }
+        assert!(store.get(ID).is_some());
     }
 
     #[test]
