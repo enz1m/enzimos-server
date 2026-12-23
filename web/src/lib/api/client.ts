@@ -270,6 +270,8 @@ export const api = {
   login: (name: string, password: string) => request<LoginResponse>("POST", "/auth/login", { name, password }),
   loginCode: (pendingToken: string, code: string) =>
     request<LoginResponse>("POST", "/auth/login/totp", { pendingToken, code }),
+  loginNewPassword: (pendingToken: string, newPassword: string) =>
+    request<LoginResponse>("POST", "/auth/login/new-password", { pendingToken, newPassword }),
   logout: () => request<void>("POST", "/auth/logout", {}),
   changePassword: (currentPassword: string, newPassword: string) =>
     request<void>("POST", "/auth/password", { currentPassword, newPassword }),

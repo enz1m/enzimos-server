@@ -127,6 +127,18 @@ pub enum LoginResponse {
     /// with this pending token within five minutes.
     #[serde(rename_all = "camelCase")]
     TotpRequired { pending_token: String },
+    /// It was the one-time password from the server's own screen; send an
+    /// own one to `/api/v1/auth/login/new-password` with this token.
+    #[serde(rename_all = "camelCase")]
+    NewPassword { pending_token: String },
+}
+
+api_type! {
+/// `POST /api/v1/auth/login/new-password`.
+pub struct NewPasswordRequest {
+    pub pending_token: String,
+    pub new_password: String,
+}
 }
 
 api_type! {

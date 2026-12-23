@@ -1,5 +1,5 @@
 [Unit]
-Description=Local full access enrollment
+Description=Menu on the server's own screen
 After=systemd-user-sessions.service getty@tty2.service
 Conflicts=getty@tty2.service
 RequiresMountsFor=/var/lib/enzimos-server-automation

@@ -110,8 +110,9 @@ impl Clock {
 }
 
 /// A password step waiting for its second factor: account id, start time,
-/// wrong codes so far.
-type Pending = HashMap<String, (i64, i64, u32, [u8; 32])>;
+/// wrong codes so far, the stored password's digest, and whether an own
+/// password has to be chosen next.
+type Pending = HashMap<String, (i64, i64, u32, [u8; 32], bool)>;
 
 /// State shared by every request.
 #[derive(Clone)]
@@ -123,6 +124,7 @@ pub struct AppState {
     pub hasher: Hasher,
     pub limiter: Arc<Limiter>,
     pub pending: Arc<Mutex<Pending>>,
+    pub(crate) way_back: Arc<Mutex<Option<auth::way_back::WayBack>>>,
     pub setup_token: Arc<Mutex<Option<String>>>,
     /// Held by first setup or a settings restore while either runs: one
     /// at a time.
@@ -197,6 +199,7 @@ impl AppState {
             oidc_flows: Arc::default(),
             selection_tickets: Arc::default(),
             pending: Arc::default(),
+            way_back: Arc::default(),
             setup_token: Arc::new(Mutex::new(None)),
             restoring: Arc::default(),
             configured: Arc::new(configured.into()),
@@ -240,6 +243,7 @@ impl AppState {
             oidc_flows: Arc::default(),
             selection_tickets: Arc::default(),
             pending: Arc::default(),
+            way_back: Arc::default(),
             setup_token: Arc::new(Mutex::new(Some("test-setup-code".into()))),
             restoring: Arc::default(),
             configured: Arc::default(),

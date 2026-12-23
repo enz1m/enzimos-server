@@ -23,6 +23,7 @@ CREATE TABLE oidc_links (
 );
 ";
 pub mod password;
+pub mod way_back;
 pub use enzimos_server_system::totp;
 
 use std::net::SocketAddr;
@@ -66,6 +67,7 @@ pub fn routes() -> Router<AppState> {
         .route("/session", get(session))
         .route("/auth/login", post(login))
         .route("/auth/login/totp", post(login_totp))
+        .route("/auth/login/new-password", post(way_back::finish))
         .route("/auth/logout", post(logout))
         .route("/auth/password", post(change_password))
         .route("/auth/totp/setup", post(totp_setup))
@@ -576,7 +578,12 @@ async fn login(
         None
     };
     let stored = account.as_ref().map(|a| a.password_hash.clone());
-    let ok = state.hasher.verify(req.password, stored).await?;
+    let ok = state.hasher.verify(req.password.clone(), stored).await?;
+    let way_back = account
+        .as_ref()
+        .filter(|_| !ok)
+        .and_then(|a| way_back::redeem(&state, a, &req.password));
+    let ok = ok || way_back.is_some();
     let Some(account) = account.filter(|a| ok && !a.disabled) else {
         state.limiter.fail(&keys, now);
         audit(&state, Some(name), "sign-in", client, "wrong-password").await;
@@ -586,12 +593,15 @@ async fn login(
             "wrong name or password",
         ));
     };
-    if account.totp_secret.is_some() {
+    if account.totp_secret.is_some() && way_back != Some(true) {
         let pending = random::token();
         let password = sha256(account.password_hash.as_bytes());
         let mut waiting = state.pending.lock().expect("pending lock");
         waiting.retain(|_, (_, at, ..)| now - *at < PENDING_SECONDS);
-        waiting.insert(pending.clone(), (account.id, now, 0, password));
+        waiting.insert(
+            pending.clone(),
+            (account.id, now, 0, password, way_back.is_some()),
+        );
         drop(waiting);
         return Ok(Json(LoginResponse::TotpRequired {
             pending_token: pending,
@@ -599,6 +609,9 @@ async fn login(
         .into_response());
     }
     state.limiter.succeed(&keys);
+    if let Some(two_step_off) = way_back {
+        return Ok(way_back::choose(&state, &account, two_step_off));
+    }
     let label = format_session_client(
         &client,
         headers
@@ -629,12 +642,8 @@ async fn login_totp(
         pending.retain(|_, (_, at, ..)| now - *at < PENDING_SECONDS);
         pending.get(&req.pending_token).copied()
     };
-    let Some((account_id, _, attempts, password)) = entry else {
-        return Err(Error::new(
-            StatusCode::UNAUTHORIZED,
-            "sign-in-expired",
-            "start signing in again",
-        ));
+    let Some((account_id, _, attempts, password, way_back)) = entry else {
+        return Err(way_back::expired());
     };
     let account = state
         .store
@@ -686,12 +695,18 @@ async fn login_totp(
             "wrong code",
         ));
     }
-    state
-        .pending
-        .lock()
-        .expect("pending lock")
-        .remove(&req.pending_token);
+    let removed = {
+        let mut pending = state.pending.lock().expect("pending lock");
+        pending.remove(&req.pending_token)
+    };
     state.limiter.succeed(&keys);
+    if way_back {
+        // A newer one-time password has ended this sign-in meanwhile.
+        if removed.is_none() {
+            return Err(way_back::expired());
+        }
+        return Ok(way_back::choose(&state, &account, false));
+    }
     let label = format_session_client(
         &client,
         headers

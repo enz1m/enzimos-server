@@ -4,4 +4,4 @@ import type { Session } from "./Session";
 /**
  * The outcome of a password or second-factor step.
  */
-export type LoginResponse = { "status": "signedIn", session: Session, } | { "status": "totpRequired", pendingToken: string, };
+export type LoginResponse = { "status": "signedIn", session: Session, } | { "status": "totpRequired", pendingToken: string, } | { "status": "newPassword", pendingToken: string, };

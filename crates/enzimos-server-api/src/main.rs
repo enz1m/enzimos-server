@@ -332,6 +332,10 @@ async fn main() -> ExitCode {
     enzimos_server_api::dashboard::check_unclean_shutdown(&state).await;
     enzimos_server_api::dashboard::spawn_background(state.clone());
     enzimos_server_api::spawn_setup_guard(state.clone());
+    enzimos_server_api::auth::way_back::listen(
+        state.clone(),
+        std::path::Path::new(enzimos_server_system::way_back::SOCKET),
+    );
     enzimos_server_api::updates::spawn(state.clone());
     enzimos_server_api::apps::spawn(state.clone());
     tokio::spawn(enzimos_server_api::serve::serve(

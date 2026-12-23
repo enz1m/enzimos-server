@@ -88,12 +88,21 @@ addresses, a QR code, the setup code and the CA fingerprint. The kiosk shows
 only the local origin and accepts only certificates the server's CA issued.
 Nothing it stores survives a restart.
 
-The root-owned tty2 menu is separate. Use Ctrl+Alt+F2 at the server keyboard
-to enroll, rotate or disable the server authenticator. Ctrl+Alt+F1 returns
-to the dashboard. Without Ctrl, the graphical console keeps the keys to
-itself. Anyone with
-physical console access can change this setting. The menu runs without
-the API and never sends its QR code to the console exchange directory.
+The root-owned tty2 menu is separate. Ctrl+Alt+F2 at the server keyboard
+opens it, Ctrl+Alt+F1 returns to the dashboard. Without Ctrl, the graphical
+console keeps the keys to itself. Anyone with physical console access can use
+the menu. It does two things:
+
+- **A new password for an administrator.** The menu asks the API over
+  `/run/enzimos-server-local/way-back.sock`, which answers only a root process
+  of `enzimos-server-full-access.service`. The API makes a one-time password,
+  keeps only its hash in memory, and tells the administrators. It works once
+  and for 30 minutes, and ends when another one is made or the API restarts.
+  Signing in with it leads to choosing an own password. Until then nothing
+  changes.
+- **Full access:** enroll, rotate or disable the server authenticator. This
+  works without the API, and its QR code never goes to the console exchange
+  directory.
 
 Check the installed packages in a fresh container:
 

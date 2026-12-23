@@ -725,12 +725,18 @@ pub fn enable_totp(
 
 pub fn disable_totp(conn: &mut Connection, id: i64) -> Result<()> {
     let tx = conn.transaction()?;
+    clear_totp(&tx, id)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// [`disable_totp`] as part of a larger transaction.
+pub fn clear_totp(tx: &Connection, id: i64) -> Result<()> {
     tx.execute(
         "UPDATE accounts SET totp_secret = NULL, totp_pending = NULL, totp_last_step = 0 WHERE id = ?1",
         [id],
     )?;
     tx.execute("DELETE FROM recovery_codes WHERE account_id = ?1", [id])?;
-    tx.commit()?;
     Ok(())
 }
 

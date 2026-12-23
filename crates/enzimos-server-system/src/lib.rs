@@ -35,6 +35,7 @@ pub mod update;
 pub mod ups;
 pub mod vms;
 pub mod vpn;
+pub mod way_back;
 
 pub use operation::{Record, State, Store};
 pub use provider::{Provider, Registry};
