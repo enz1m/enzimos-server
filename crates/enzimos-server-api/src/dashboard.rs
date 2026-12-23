@@ -1702,6 +1702,16 @@ pub fn assess_smart_pool_with_name(
                     format!("Smart pool {name} is being opened"),
                     "A program on this server still uses its files. The server tries again by itself.".to_owned(),
                 ))
+            } else if let Some(warning) = caches
+                .clone()
+                .find(|c| c["failed"] == true)
+                .and_then(|c| c["warning"].as_str())
+            {
+                Some((
+                    NotificationLevel::Error,
+                    format!("An SSD cache of {name} doesn't work"),
+                    warning.to_owned(),
+                ))
             } else if matches!(
                 health,
                 "offline" | "partlyLost" | "quarantined" | "needsDecision"

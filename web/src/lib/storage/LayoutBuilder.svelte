@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "../i18n";
   import { untrack } from "svelte";
   import { api } from "../api/client";
   import { bytes } from "../format";
@@ -572,7 +573,7 @@
           </fieldset>
           {#if cacheMode === "writeBack"}
             <p class="hint">
-              Write-back requires 2 mirrored SSDs. If both cache SSDs fail at the same time, acknowledged writes held only in the cache can be lost and the folder is fenced offline.
+              {t("smart-write-back-risk")}
             </p>
           {/if}
         </div>

@@ -689,6 +689,11 @@ fn add(j: &Journal, pool: &str, found: BTreeSet<String>) -> Result<()> {
     j.replace(&path(pool), &homes)
 }
 
+/// Has a home checked before anybody saves there again.
+pub(super) fn suspect(j: &Journal, pool: &str, area: &str) -> Result<()> {
+    add(j, pool, BTreeSet::from([area.to_owned()]))
+}
+
 pub(super) fn record(j: &Journal, pool: &str, layout: &Layout) -> Result<()> {
     let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?;
     let mut found = BTreeSet::new();

@@ -818,7 +818,7 @@ pub fn preview(
                 "{sum} Write-through SSD cache: if a cache SSD fails, zero data is lost (reads fall back to disk speed)."
             ),
             Some(_) => format!(
-                "{sum} Mirrored Write-back SSD cache: survives 1 cache SSD failure (drains safely to disk); if both cache SSDs fail before destage, unsaved cached writes may be lost."
+                "{sum} Write-back SSD cache: one of the two SSDs can fail. If both fail, files in this folder can be lost, including older ones. Keep a backup."
             ),
             None => sum,
         };

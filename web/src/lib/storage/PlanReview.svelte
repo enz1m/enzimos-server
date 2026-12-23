@@ -25,6 +25,23 @@
   let { plan, datasetName = (d) => d }: { plan: Record<string, unknown>; datasetName?: (dataset: string) => string } = $props();
   const disks = $derived((plan.disks as PlanDisk[] | undefined) ?? []);
   const untouched = $derived((plan.untouchedDisks as PlanDisk[] | undefined) ?? []);
+  /** The pool goes on without the SSDs of this cache for good. */
+  const cacheGone = $derived.by(() => {
+    const params = plan.params as { homeId?: string } | undefined;
+    const smart = plan.layout as { cache_attachments?: { home_id: string; cache_members: string[] }[]; members?: { records_guid: string }[] } | undefined;
+    const ssds = smart?.cache_attachments?.find((c) => c.home_id === params?.homeId)?.cache_members ?? [];
+    return !ssds.some((id) => smart?.members?.some((m) => m.records_guid === id));
+  });
+  const lostCache = $derived.by(() => {
+    const params = plan.params as { homeId?: string; discard?: string } | undefined;
+    if (params?.discard !== "Discard cached files") return "";
+    const smart = plan.layout as {
+      cache_attachments?: { home_id: string; origin_uuid: string }[];
+      folders?: { area: string; name: string; retained_until?: unknown }[];
+    };
+    const home = smart.cache_attachments?.find((c) => c.home_id === params.homeId)?.origin_uuid;
+    return (smart.folders ?? []).filter((f) => f.area === home && f.retained_until == null).map((f) => `“${f.name}”`).join(", ");
+  });
   const steps = $derived((plan.stepIds as string[] | undefined) ?? []);
   type OldDisk = { model: string; serial: string; sizeBytes: number; present: boolean };
   const old = $derived(plan.old as OldDisk | undefined);
@@ -165,6 +182,10 @@
     </dl>
   {/if}
   {#if plan.vm}<VmPlan {plan} />{/if}
+  {#if lostCache}
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("smart-cache-discard-loss", { folders: lostCache })}{#if plan.damaged}{" "}{t("smart-cache-discard-damaged")}{/if}</span></p>
+    <p class="hint">{t(cacheGone ? "smart-cache-discard-backup" : "smart-cache-discard-reconnect")}</p>
+  {/if}
   {#if plan.takes === "snapshot"}
     <dl>
       <dt>{t("snapshots-dataset")}</dt><dd>{datasetName(String(plan.dataset))}</dd>

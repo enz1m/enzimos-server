@@ -2319,6 +2319,7 @@ impl Store {
                                 pool, ca, origin_dev, mount_dir,
                             );
                             if works.is_ok()
+                                && !without
                                 && !super::damage::file_system_errors(&self.journal, pool)?
                                     .contains(area)
                             {

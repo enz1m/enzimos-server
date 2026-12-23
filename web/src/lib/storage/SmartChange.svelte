@@ -832,6 +832,18 @@
     {:else}
       {@const summary = planned.summary}
       {@const q = planned.req.params}
+      {#each (planned.op.plan as { caches?: { folders: string[]; alone: string }[] }).caches ?? [] as cache}
+        {@const folders = cache.folders.map((name) => `“${name}”`).join(", ")}
+        <p class="danger">
+          {#if cache.alone === "closed"}
+            {t("smart-cache-left-out-closed", { folders })}
+          {:else}
+            {t("smart-cache-left-out", { folders })}
+            {#if cache.alone !== "opens"}{t(cache.alone === "damaged" ? "smart-cache-discard-damaged" : "smart-cache-left-out-unknown")}{/if}
+          {/if}
+        </p>
+        <p>{t("smart-cache-left-out-last")}</p>
+      {/each}
       {#if p?.job && !goBack}<p>
           Interrupted change · {p.job.kind.replace(/^smart-(pool-|folder-)?/, "").replaceAll("-", " ")} · {p.job.id}
         </p>{/if}

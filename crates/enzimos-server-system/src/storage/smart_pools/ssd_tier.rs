@@ -338,6 +338,9 @@ pub struct CacheRuntimeStatus {
     pub degraded: bool,
     pub bypassed: bool,
     pub fenced: bool,
+    /// No SSD of a write-back cache works.
+    #[serde(default)]
+    pub failed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nr_dirty: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5067,6 +5070,20 @@ pub(super) fn gave_up(pool: &str, ca: &CacheAttachmentRecord) -> bool {
             .is_ok_and(|status| status_gave_up(&status, ca))
 }
 
+/// Whether the kernel gave a cache up, or never got it to work.
+pub(super) fn stopped_working(pool: &str, ca: &CacheAttachmentRecord) -> bool {
+    if ca.exclusively_write_through() {
+        return gave_up(pool, ca);
+    }
+    let name = cache_dm_name(pool, &ca.home_id);
+    let working = super::linux::command("dmsetup", &["status", "--noflush", &name])
+        .and_then(|status| parse_dm_cache_status(&status))
+        .is_ok_and(|status| {
+            matches!(status, DmCacheStatus::Active { mode, needs_check, .. } if mode == "rw" && !needs_check)
+        });
+    matches!(ca.ownership, CacheOwnership::Attached { .. }) && !working
+}
+
 /// Keep the cache from writing its saves to the disks, or let it go on. Once
 /// this returns, nothing is on its way to the disks any more.
 pub(super) fn hold_write_back(pool: &str, home_id: &str, hold: bool) -> Result<()> {
@@ -5558,6 +5575,10 @@ pub fn reclaim_cache_lvs_guarded(
         ) {
             Ok(o) => o,
             Err(e) if e.to_string().contains("Failed to find logical volume") => continue,
+            Err(e) if !super::cache_ssd::answers(m) => {
+                tracing::warn!(pool, home_id, %e, "cache left on an SSD that doesn't answer");
+                continue;
+            }
             Err(e) => return Err(e),
         };
         for line in out.lines() {
@@ -5603,7 +5624,12 @@ pub fn reclaim_cache_lvs_guarded(
             .find(|m| m.records_guid == item.disk_guid)
             .ok_or_else(|| invalid("missing member for guarded Cache LV reclaim"))?;
         let target = format!("{}/{}", item.vg_name, item.lv_name);
-        super::linux::mutate_pv(m, "lvremove", &["-y", &target])?;
+        if let Err(e) = super::linux::mutate_pv(m, "lvremove", &["-y", &target]) {
+            if super::cache_ssd::answers(m) {
+                return Err(e);
+            }
+            tracing::warn!(pool, home_id, %e, "cache left on an SSD that doesn't answer");
+        }
         if idx == 0 && plan.len() > 1 {
             super::failpoint("cache-detach-between-lvremoves")?;
         }
@@ -5810,24 +5836,198 @@ pub fn mount_bare_origin(
 }
 
 /// Takes a cache off that could not be emptied because it doesn't work any
-/// more. `why` is returned if it may hold saves that the disks lack.
+/// more. If it may hold saves that the disks lack, `refusal` is returned, or
+/// without one, those saves are given up.
 pub(super) fn take_off_failed(
     pool: &str,
     ca: &CacheAttachmentRecord,
     origin_dev: &str,
     mount_dir: &str,
+    layout: &super::Layout,
     journal: &super::journal::Journal,
-    why: super::super::super::operation::Refusal,
+    refusal: Option<super::super::super::operation::Refusal>,
 ) -> Result<()> {
-    if !matches!(ca.ownership, CacheOwnership::Attached { .. }) || !ca.exclusively_write_through() {
-        return Err(why);
+    let only_copies =
+        matches!(ca.ownership, CacheOwnership::Attached { .. }) && ca.exclusively_write_through();
+    if !only_copies && let Some(refusal) = refusal {
+        return Err(refusal);
     }
-    tracing::warn!(pool, home = %ca.home_id, %why, "SSD cache taken off without being emptied");
+    tracing::warn!(pool, home = %ca.home_id, only_copies, "SSD cache taken off without being emptied");
     super::writers::cohort::fence_home(pool, &ca.origin_uuid);
     withdraw_mount_if_present(pool, mount_dir)?;
     stop_cache_kernel_stack_strict(pool, &ca.home_id)?;
     verify_origin_healthy(origin_dev, ca.origin_sectors)?;
+    if !only_copies {
+        opens_alone(ca, origin_dev, mount_dir, layout)?;
+        super::damage::suspect(journal, pool, &ca.origin_uuid)?;
+        super::damage::report_unproven(journal, pool, &ca.origin_uuid)?;
+    }
     super::damage::blame_cache(journal, pool, &ca.origin_uuid)
+}
+
+/// Whether a cache can't give its files back any more. Anything unclear, and
+/// every error of the other disks, counts as no.
+pub(super) fn beyond_reach(pool: &str, ca: &CacheAttachmentRecord, layout: &super::Layout) -> bool {
+    ca.cache_members.iter().all(|id| {
+        let member = layout.members.iter().find(|m| m.records_guid == *id);
+        member.map_or_else(
+            || layout.retired.iter().any(|m| m.records_guid == *id),
+            |m| unreadable(pool, ca, m),
+        )
+    })
+}
+
+/// A cache is no use without its metadata.
+fn unreadable(pool: &str, ca: &CacheAttachmentRecord, m: &super::Member) -> bool {
+    let (vg, lv) = (super::provision::vg(pool, m), cache_lv_name(&ca.home_id));
+    // The journal of a mirrored cache comes before that.
+    let start = (ca.meta_offset_sectors + ca.meta_sectors) * 512 + (16 << 20);
+    super::cache_ssd::unreadable(format!("/dev/{vg}/{lv}"), start)
+}
+
+/// Whether the disks of this home reported errors, or saving to it failed.
+fn suspect(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    layout: &super::Layout,
+    journal: &super::journal::Journal,
+) -> bool {
+    super::damage::recorded(journal, pool).is_ok_and(|homes| {
+        homes
+            .iter()
+            .any(|h| layout.caches(h).any(|c| c.home_id == ca.home_id))
+    })
+}
+
+/// Whether what only this cache has can be given up now. An SSD that takes no
+/// records any more is disconnected first.
+pub(super) fn can_be_given_up(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    layout: &super::Layout,
+) -> bool {
+    beyond_reach(pool, ca, layout)
+        && !layout
+            .members
+            .iter()
+            .filter(|m| ca.cache_members.contains(&m.records_guid))
+            .any(super::cache_ssd::refuses)
+}
+
+pub(super) fn may_hold_files() -> super::super::super::operation::Refusal {
+    invalid(
+        "The SSD cache can still hold the newest files, so nothing was removed. If the SSD works, a hard disk of this folder keeps it from being emptied. Look at the disks of this pool first.",
+    )
+}
+
+/// The folders that lose their newest files when this pool goes on without its
+/// left out disks, and what the other disks say about them.
+pub(super) fn lost_caches(pool: &str, layout: &super::Layout) -> Vec<serde_json::Value> {
+    let gone = |id: &String| !layout.members.iter().any(|m| m.records_guid == *id);
+    layout
+        .cache_attachments
+        .iter()
+        .filter(|ca| !ca.exclusively_write_through() && ca.cache_members.iter().all(gone))
+        .map(|ca| {
+            let folders: Vec<_> = layout
+                .folders
+                .iter()
+                .filter(|f| f.area == ca.origin_uuid && f.retained_until.is_none())
+                .map(|f| &f.name)
+                .collect();
+            let alone = match resolve_cache_origin(pool, &ca.home_id, layout) {
+                Ok((origin, _, dir)) if Path::new(&origin).exists() && !loaded(pool, ca) => {
+                    match damaged_alone(pool, ca, &origin, &dir, layout) {
+                        Ok(false) => "opens",
+                        Ok(true) => "damaged",
+                        Err(_) => "closed",
+                    }
+                }
+                _ => "unknown",
+            };
+            serde_json::json!({"folders": folders, "alone": alone})
+        })
+        .collect()
+}
+
+/// The disks can lack any block that only the cache had, even those that
+/// everything else is found by.
+fn opens_alone(
+    ca: &CacheAttachmentRecord,
+    origin_dev: &str,
+    mount_dir: &str,
+    layout: &super::Layout,
+) -> Result<()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = format!("{mount_dir}-alone");
+    super::activation::mount_point(&dir)?;
+    let opts = "ro,rescue=nologreplay,nodev,nosuid,noexec";
+    let opened = super::linux::command("mount", &["-t", "btrfs", "-o", opts, origin_dev, &dir])
+        .and_then(|_| {
+            let found = layout
+                .folders
+                .iter()
+                .filter(|f| f.area == ca.origin_uuid && f.retained_until.is_none())
+                .try_for_each(|f| {
+                    std::fs::read_dir(format!("{dir}/f{}", f.id))?.try_for_each(|e| e.map(drop))
+                })
+                .map_err(unavailable);
+            super::linux::command("umount", &[&dir])?;
+            found
+        });
+    super::activation::remove_mount_point(Path::new(&dir));
+    opened.map_err(|e| {
+        tracing::warn!(home = %ca.home_id, %e, "home not readable without its cache");
+        closed_alone(ca, layout)
+    })
+}
+
+fn closed_alone(
+    ca: &CacheAttachmentRecord,
+    layout: &super::Layout,
+) -> super::super::super::operation::Refusal {
+    let connected = layout
+        .members
+        .iter()
+        .any(|m| ca.cache_members.contains(&m.records_guid));
+    invalid(if connected {
+        "The other disks can't be opened without the SSD cache, so nothing was changed. Connect the SSD again, or restore the files from a backup into a new folder."
+    } else {
+        "The other disks can't be opened without the SSD cache, so nothing was changed. Restore the files from a backup into a new folder."
+    })
+}
+
+/// Nothing else can open the disks of a home as long as its cache is loaded.
+fn loaded(pool: &str, ca: &CacheAttachmentRecord) -> bool {
+    Path::new("/dev/mapper")
+        .join(cache_dm_name(pool, &ca.home_id))
+        .exists()
+}
+
+/// Reads all that the disks hold about their files, as far as that takes no
+/// longer than a person waits, and changes nothing. Says whether some of it is
+/// damaged.
+pub(super) fn damaged_alone(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    origin_dev: &str,
+    mount_dir: &str,
+    layout: &super::Layout,
+) -> Result<bool> {
+    require(
+        !loaded(pool, ca),
+        "The server still uses the SSD cache of this folder, so the other disks couldn't be checked and nothing was changed. Restart the server, then try again.",
+    )?;
+    opens_alone(ca, origin_dev, mount_dir, layout)?;
+    let read = std::process::Command::new("timeout")
+        .args(["20", "btrfs", "inspect-internal", "dump-tree", origin_dev])
+        .env("LC_ALL", "C")
+        .stdout(std::process::Stdio::null())
+        .output()
+        .map_err(unavailable)?;
+    let late = read.status.code() == Some(124);
+    Ok(!read.stderr.trim_ascii().is_empty() || !read.status.success() && !late)
 }
 
 /// Opens a home for reading while an SSD of its write-through cache is missing.
@@ -5843,7 +6043,7 @@ pub(super) fn read_without_cache(
     )?;
     let dm_path = format!("/dev/mapper/{}", cache_dm_name(pool, &ca.home_id));
     if verify_mount_source(mount_dir, &dm_path).unwrap_or(false) {
-        withdraw_mount_if_present(pool, mount_dir)?;
+        withdraw_mount_if_present(pool, mount_dir).map_err(|e| unavailable(e.1))?;
     }
     stop_cache_kernel_stack_strict(pool, &ca.home_id)?;
     verify_origin_healthy(origin_dev, ca.origin_sectors)?;
@@ -5871,12 +6071,7 @@ pub(super) fn has_to_go(
         .exists();
     live && matches!(ca.ownership, CacheOwnership::Attached { .. })
         && ca.exclusively_write_through()
-        && (gave_up(pool, ca)
-            || super::damage::recorded(journal, pool).is_ok_and(|homes| {
-                homes
-                    .iter()
-                    .any(|h| layout.caches(h).any(|c| c.home_id == ca.home_id))
-            }))
+        && (gave_up(pool, ca) || suspect(pool, ca, layout, journal))
 }
 
 /// Boot / restart assembly of a Stage D cached home following `reconcile_cache_on_boot`.
@@ -5991,11 +6186,12 @@ pub(super) fn assemble_cache_home(
 
 /// Fail-closed runtime health probe of a Stage D SSD cache attachment for `inventory()`,
 /// B16 diagnostics, and B16 alerts.
-pub fn probe_cache_status(
+pub(super) fn probe_cache_status(
     pool: &str,
     ca: &CacheAttachmentRecord,
     mount_dir: &str,
     layout: &super::Layout,
+    journal: &super::journal::Journal,
 ) -> CacheRuntimeStatus {
     let members = &layout.members;
     let dm_name = cache_dm_name(pool, &ca.home_id);
@@ -6045,8 +6241,30 @@ pub fn probe_cache_status(
         && !is_bypassed_record
         && !is_handoff_record
         && ca.mode == CacheMode::WriteBack;
+    // Once the last SSD of a mirrored cache refused a write, all others fail too.
+    let refused = std::fs::canonicalize(cache_md_path(pool, &ca.home_id))
+        .ok()
+        .and_then(|md| Some(Path::new("/sys/block").join(md.file_name()?)))
+        .and_then(|md| std::fs::read_to_string(md.join("md/array_state")).ok())
+        .is_some_and(|state| state.trim() == "broken");
+    // The kernel can take long to notice that no SSD of a cache works.
+    let failed = ca.mode == CacheMode::WriteBack
+        && matches!(ca.ownership, CacheOwnership::Attached { .. })
+        && (fail_mode
+            || refused
+            || (!mounted_any || suspect(pool, ca, layout, journal))
+                && ca.cache_members.iter().all(|id| {
+                    let member = members.iter().find(|m| m.records_guid == *id);
+                    member.is_none_or(|m| {
+                        !super::absence::attached(m)
+                            || super::cache_ssd::failing(m)
+                            || unreadable(pool, ca, m)
+                    })
+                }));
     let fenced = !mounted_any
         || fail_mode
+        || failed
+        || has_to_go(pool, ca, layout, journal)
         || illegal_bare_wb
         || (live_target && mounted_any && !mounted_via_cache);
     let degraded = !bypassed && (!gone.is_empty() || fail_mode);
@@ -6057,27 +6275,74 @@ pub fn probe_cache_status(
         CacheOwnership::Bypassed { .. } => "bypassed",
     }
     .to_owned();
-    let blamed = if gone.is_empty() { &present } else { &gone };
+    let attached = matches!(
+        ca.ownership,
+        CacheOwnership::Attached { .. } | CacheOwnership::Draining { .. }
+    );
+    let all = ca.cache_members.iter().collect();
+    let blamed = match (failed, gone.is_empty()) {
+        (true, _) => &all,
+        (_, true) => &present,
+        _ => &gone,
+    };
     let ssds = layout.disk_names(blamed.iter().map(|g| g.as_str()));
     let folders = layout.folder_names(&ca.origin_uuid);
     let (warning, next_action) = if fenced {
         (
             Some(if ca.exclusively_write_through() {
+                let users = super::readiness::users_of_home(pool, layout, &ca.origin_uuid)
+                    .unwrap_or_default();
+                let users = users.into_iter().collect::<Vec<_>>().join(", ");
+                let until = if users.is_empty() {
+                    String::new()
+                } else {
+                    format!(" That waits until these close their files there: {users}.")
+                };
                 format!(
-                    "The SSD cache of {folders} doesn't work ({ssds}). All files are complete on the other disks, and the server opens it again without the SSD."
+                    "The SSD cache of {folders} doesn't work ({ssds}). All files are complete on the other disks, and the server opens it again without the SSD.{until}"
+                )
+            } else if ca
+                .cache_members
+                .iter()
+                .all(|id| layout.retired.iter().any(|m| m.records_guid == *id))
+            {
+                format!(
+                    "{folders} is closed, because this pool goes on without the SSD of its cache. The newest files were only there. To open it without them, press “Continue without it” here."
+                )
+            } else if !failed && gone.is_empty() {
+                format!(
+                    "{folders} is closed. The newest files may be only on the SSD of its cache ({ssds}). Keep it connected, and don't erase it."
                 )
             } else {
+                let keep = if gone.is_empty() {
+                    "Keep it connected"
+                } else {
+                    "Connect it again"
+                };
                 format!(
-                    "{folders} is closed, because its SSD cache doesn't work ({ssds}). The newest files may be only on the SSD. Connect it again, and don't erase it."
+                    "{folders} is closed, because its SSD cache doesn't work ({ssds}). The newest files may be only on the SSD. {keep}, and don't erase it."
                 )
             }),
-            Some("fence-inspect".into()),
+            Some(
+                if attached && !ca.exclusively_write_through() && can_be_given_up(pool, ca, layout)
+                {
+                    "discard-cache".into()
+                } else {
+                    "fence-inspect".into()
+                },
+            ),
         )
     } else if bypassed {
         (
-            Some(format!(
-                "The SSD cache of {folders} failed or is missing ({ssds}). The folder works without it, and its files are complete. Turn the cache off, or replace the SSD."
-            )),
+            Some(if gone.is_empty() {
+                format!(
+                    "The SSD cache of {folders} was turned off after disk errors. The folder works without it, and its files are complete. Check the disks of this pool, then remove the cache or replace its SSD ({ssds})."
+                )
+            } else {
+                format!(
+                    "The SSD of the cache of {folders} is missing ({ssds}). The folder works without it, and its files are complete. Remove the cache, or replace the SSD."
+                )
+            }),
             Some("detach-cache".into()),
         )
     } else if degraded {
@@ -6099,6 +6364,7 @@ pub fn probe_cache_status(
         degraded,
         bypassed,
         fenced,
+        failed,
         nr_dirty,
         warning,
         next_action,

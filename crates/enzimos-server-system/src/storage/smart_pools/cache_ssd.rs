@@ -1,7 +1,9 @@
 //! A dying SSD often stays visible and only stops answering. Everything that
 //! asks it for something then waits or fails. One that only holds caches is
 //! disconnected, so that the pool goes on as if it had been pulled out.
-use super::{Layout, Member, Result, absence, invalid, journal::Journal, ssd_tier, unavailable};
+use super::{
+    Layout, Member, Result, absence, damage, invalid, journal::Journal, ssd_tier, unavailable,
+};
 use std::collections::BTreeMap;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -91,21 +93,33 @@ fn probes() -> std::sync::MutexGuard<'static, BTreeMap<String, Probe>> {
     PROBES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether this disk holds a cache, and every file can be read without it.
-fn only_caches(layout: &Layout, m: &Member) -> bool {
+/// The caches of a disk that holds nothing else.
+fn only_caches<'a>(layout: &'a Layout, m: &Member) -> Vec<&'a ssd_tier::CacheAttachmentRecord> {
     let id = m.records_guid.as_str();
-    let mut cached = false;
-    for home in layout.homes().filter(|h| layout.home_uses(h, |g| g == id)) {
-        cached |= layout.caches(home).any(|c| c.cache_members.contains(id));
-        let copies = layout
-            .caches(home)
-            .filter(|c| c.cache_members.contains(id))
-            .all(|c| c.exclusively_write_through());
-        if !copies || layout.home_stored_on(home, |g| g == id) {
-            return false;
-        }
+    if layout
+        .homes()
+        .any(|h| layout.home_stored_on(h, |g| g == id))
+    {
+        return vec![];
     }
-    cached
+    layout
+        .homes()
+        .flat_map(|h| layout.caches(h))
+        .filter(|c| c.cache_members.contains(id))
+        .collect()
+}
+
+/// While one SSD of a write-back cache still answers, the newest files can be
+/// read from it.
+fn last_hope(all: &BTreeMap<String, Probe>, layout: &Layout, m: &Member) -> bool {
+    let caches = only_caches(layout, m);
+    let mut others = caches
+        .iter()
+        .filter(|c| !c.exclusively_write_through())
+        .flat_map(|c| &c.cache_members)
+        .filter_map(|id| layout.members.iter().find(|m| m.records_guid == *id));
+    others
+        .any(|m| absence::attached(m) && all.get(&m.records_guid).is_none_or(|p| p.errors < ERRORS))
 }
 
 /// Runs in the loss watcher, so nothing here may wait for a disk.
@@ -117,15 +131,20 @@ pub(super) fn watch(j: &Journal, pool: &str) {
         return;
     };
     let layout = &snapshot.layout;
-    for m in layout.members.iter().filter(|m| only_caches(layout, m)) {
+    for m in &layout.members {
+        let caches: Vec<_> = only_caches(layout, m).into_iter().cloned().collect();
+        if caches.is_empty() {
+            continue;
+        }
         let id = &m.records_guid;
         let mut all = probes();
         if !absence::attached(m) {
             all.remove(id);
             continue;
         }
+        let last_hope = last_hope(&all, layout, m);
         let probe = all.entry(id.clone()).or_default();
-        if probe.dead(Instant::now()) {
+        if !last_hope && probe.dead(Instant::now()) {
             probe.given_up = true;
             tracing::error!(pool, member = %id, "cache SSD does not answer, disconnecting it");
             let (pool, id) = (pool.to_owned(), id.clone());
@@ -136,16 +155,14 @@ pub(super) fn watch(j: &Journal, pool: &str) {
             });
         } else if probe.due() {
             probe.asked = Some(Instant::now());
+            let suspect = damage::recorded(j, pool).is_ok_and(|homes| {
+                let mut stopped = homes.iter().flat_map(|h| layout.caches(h));
+                stopped.any(|c| !c.exclusively_write_through() && caches.contains(c))
+            });
             let (pool, id) = (pool.to_owned(), id.clone());
-            let caches: Vec<_> = layout
-                .cache_attachments
-                .iter()
-                .filter(|c| c.cache_members.contains(&id))
-                .cloned()
-                .collect();
             std::thread::spawn(move || {
                 // Reading can still work when writing doesn't.
-                let write = caches.iter().any(|c| ssd_tier::gave_up(&pool, c));
+                let write = suspect || caches.iter().any(|c| ssd_tier::stopped_working(&pool, c));
                 let start = Instant::now();
                 let result = ask(&id, write);
                 let took = start.elapsed();
@@ -163,8 +180,47 @@ pub(super) fn watch(j: &Journal, pool: &str) {
     }
 }
 
+/// Whether an SSD can be read now. A thread that hangs on it ends with it.
+pub(super) fn answers(m: &Member) -> bool {
+    let (id, (done, answer)) = (m.records_guid.clone(), std::sync::mpsc::channel());
+    std::thread::spawn(move || done.send(ask(&id, false).is_ok()));
+    answer.recv_timeout(PATIENCE).unwrap_or(false)
+}
+
+/// Whether the last question to an SSD ended with an error.
+pub(super) fn failing(m: &Member) -> bool {
+    probes().get(&m.records_guid).is_some_and(|p| p.errors > 0)
+}
+
+/// Whether an SSD refuses to be written. Anything unclear counts as no.
+pub(super) fn refuses(m: &Member) -> bool {
+    let id = m.records_guid.clone();
+    told(move || ask(&id, true))
+}
+
+/// Whether an SSD can't read the first bytes of a volume. Anything unclear
+/// counts as no.
+pub(super) fn unreadable(volume: String, bytes: u64) -> bool {
+    told(move || {
+        let volume = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_CLOEXEC | libc::O_DIRECT)
+            .open(volume)?;
+        let mut part = Block([0; 64 << 10]);
+        (0..bytes)
+            .step_by(part.0.len())
+            .try_for_each(|at| volume.read_exact_at(&mut part.0, at))
+    })
+}
+
+fn told(ask: impl FnOnce() -> std::io::Result<()> + Send + 'static) -> bool {
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(ask().is_err_and(|e| by_disk(&e))));
+    answer.recv_timeout(SLOW * 2).unwrap_or(false)
+}
+
 #[repr(align(4096))]
-struct Block([u8; 4096]);
+struct Block<const N: usize>([u8; N]);
 
 /// The server itself can lack memory or run out of open files.
 fn by_disk(e: &std::io::Error) -> bool {

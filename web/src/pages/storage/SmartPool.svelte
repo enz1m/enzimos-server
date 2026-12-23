@@ -11,6 +11,7 @@
   import SmartFolder from "./SmartFolder.svelte";
   import SmartSnapshots from "../../lib/storage/SmartSnapshots.svelte";
   import LayoutBuilder from "../../lib/storage/LayoutBuilder.svelte";
+  import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
   import ParityMaintenanceDialog from "../../lib/storage/ParityMaintenanceDialog.svelte";
   import { formatDurationSeconds, formatDiskSlot, formatPowerOnHours, smartNeedsAttention, smartRebuildInfo } from "../../lib/storage/pools";
@@ -864,6 +865,12 @@
       layoutSubmitting = false;
     }
   }
+  let lostCache = $state("");
+  let discardingCache = $state(false);
+  function discardCache(ca: { homeId: string }) {
+    lostCache = ca.homeId;
+    discardingCache = true;
+  }
   async function detachSsdCache(ca: { homeId: string }) {
     try {
       await runReviewedOp("smart-cache-detach", {
@@ -1078,6 +1085,8 @@
         </div>
         {#if !ca.fenced}
           <Button size="md" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>{t("ui-smart-pool-detach-ssd-cache")}</Button>
+        {:else if ca.nextAction === "discard-cache"}
+          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => discardCache(ca)}>{t("smart-cache-discard")}</Button>
         {/if}
       </div>
     {/each}
@@ -1717,6 +1726,18 @@
     {/snippet}
   </Dialog>
 {/if}
+<ChangeDialog
+  bind:open={discardingCache}
+  title={t("smart-cache-discard-title")}
+  confirm={t("smart-cache-discard")}
+  destructive
+  done={t("smart-cache-discard-done")}
+  request={() => ({
+    operation: "smart-fast-discard",
+    params: { pool: pool.pool, homeId: lostCache, discard: "Discard cached files" },
+  })}
+  ondone={() => void refresh(true)}
+/>
 <Dialog
   bind:open
   wide
@@ -1821,6 +1842,10 @@
           {#if !ca.fenced}
             <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
               {t("ui-smart-pool-detach-ssd-cache")}
+            </button>
+          {:else if ca.nextAction === "discard-cache"}
+            <button class="recovery" disabled={!enabled || layoutSubmitting} onclick={() => discardCache(ca)}>
+              {t("smart-cache-discard")}
             </button>
           {/if}
         </div>

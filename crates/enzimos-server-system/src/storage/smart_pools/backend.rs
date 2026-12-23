@@ -735,6 +735,7 @@ impl Operation {
                     }
                     "smart-fast-mirror-replace"
                     | "smart-cache-detach"
+                    | "smart-cache-discard"
                     | "smart-parity-set-scrub"
                     | "smart-parity-set-maintenance" => true,
                     "smart-pool-scrub" => {
@@ -755,7 +756,7 @@ impl Operation {
                 )?;
             } else if layout.areas.is_empty() && layout.folders.is_empty() {
                 return Err(invalid("release the empty pool first"));
-            } else if self.kind != "smart-cache-detach" {
+            } else if !matches!(self.kind, "smart-cache-detach" | "smart-cache-discard") {
                 super::activation::writable(id, &layout)?;
                 require(
                     inventory(s, id, &layout, &revision)?["health"] == "ok",
@@ -1358,7 +1359,11 @@ impl Operation {
                     writeback: mode == super::policy::CacheMode::WriteBack,
                 },
             )?;
-        } else if self.kind == "smart-cache-detach" {
+        } else if matches!(self.kind, "smart-cache-detach" | "smart-cache-discard") {
+            require(
+                self.kind == "smart-cache-detach" || params["discard"] == "Discard cached files",
+                "confirm that files in the cache can be lost",
+            )?;
             s.check_pool_admitted(id)?;
             require(
                 !super::pool_busy(id) && !s.has_active_job(id)?,
@@ -1382,6 +1387,15 @@ impl Operation {
                     ps.state == super::records::ParitySetState::Ready,
                     "cannot attach SSD cache to a parity set that is not Ready",
                 )?;
+            }
+            if self.kind == "smart-cache-discard"
+                && let Some(ca) = layout
+                    .cache_attachments
+                    .iter()
+                    .find(|c| c.home_id == home_id && !c.exclusively_write_through())
+                && !super::ssd_tier::can_be_given_up(id, ca, &layout)
+            {
+                return Err(super::ssd_tier::may_hold_files());
             }
         } else if self.kind == "smart-parity-folder-create" {
             s.check_pool_admitted(id)?;
@@ -2261,6 +2275,7 @@ impl Operation {
                 | "smart-cache-attach"
                 | "smart-cache-replace"
                 | "smart-cache-detach"
+                | "smart-cache-discard"
                 | "smart-fast-mirror-replace"
                 | "smart-parity-set-scrub"
                 | "smart-pool-scrub"
@@ -2419,6 +2434,8 @@ impl Operation {
         let mut reviewed = plan.clone();
         if let Some(fields) = reviewed.as_object_mut() {
             fields.remove("apps");
+            fields.remove("damaged");
+            fields.remove("caches");
         }
         require(
             current == reviewed
@@ -4010,7 +4027,7 @@ impl Operation {
                     "generation": r.generation,
                 }));
             }
-            "smart-cache-detach" | "smart-cache-replace" => {
+            "smart-cache-detach" | "smart-cache-discard" | "smart-cache-replace" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
                 s.check_pool_admitted(id)?;
                 let home_id = params["homeId"]
@@ -4122,13 +4139,22 @@ impl Operation {
                     )
                     .or_else(|e| {
                         dropped = true;
+                        tracing::warn!(pool = id, home = %home_id, %e, "SSD cache not emptied");
+                        let refusal = if self.kind != "smart-cache-discard" {
+                            Some(e)
+                        } else if super::ssd_tier::beyond_reach(id, &ca, &layout) {
+                            None
+                        } else {
+                            Some(super::ssd_tier::may_hold_files())
+                        };
                         super::ssd_tier::take_off_failed(
                             id,
                             &ca,
                             &origin_dev,
                             &mount_dir,
+                            &layout,
                             &s.journal,
-                            e,
+                            refusal,
                         )
                     })
                 };
@@ -4278,7 +4304,9 @@ impl Operation {
                                     .map_or(true, |v| !v.status.writable)
                         }))
                     };
-                if let Some(bare_ro) = bare_mount_ro {
+                let suspect =
+                    super::damage::file_system_errors(&s.journal, id)?.contains(&origin_uuid);
+                if let Some(bare_ro) = bare_mount_ro.map(|ro| ro || suspect) {
                     super::parity::session::mount_origin(
                         &s.journal,
                         id,
@@ -5743,6 +5771,35 @@ impl Provider for Operation {
         self.kind
     }
     fn plan(&self, params: &Value) -> Result<Value> {
+        self.of(params).plan_as(params)
+    }
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let op = self.of(&plan["params"]);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let result = op.perform(&plan, &progress);
+                super::readiness::refresh_soon(&op.mount);
+                result
+            })
+            .await
+            .map_err(super::unavailable)?
+        })
+    }
+}
+
+impl Operation {
+    /// Giving up what only a cache holds needs the password, like everything
+    /// else that `smart-fast-discard` gives up. Apart from that it takes the
+    /// same way as turning the cache off.
+    fn of(&self, params: &Value) -> Self {
+        let mut op = self.clone();
+        if op.kind == "smart-fast-discard" && params["homeId"].is_string() {
+            op.kind = "smart-cache-discard";
+        }
+        op
+    }
+
+    fn plan_as(&self, params: &Value) -> Result<Value> {
         let priority = super::writers::priority::policy(self.kind)?;
         let s = if priority.is_some() {
             Store::review_policy(self.mount.clone())?
@@ -5762,7 +5819,32 @@ impl Provider for Operation {
             "unexpected snapshot kind",
         )?;
         let mut plan = self.review(&s, params)?;
-        if self.kind == "smart-folder-share" {
+        if self.kind == "smart-cache-discard" {
+            let layout: super::Layout =
+                serde_json::from_value(plan["layout"].clone()).map_err(invalid)?;
+            let ca = layout
+                .cache_attachments
+                .iter()
+                .find(|c| params["homeId"] == c.home_id)
+                .ok_or_else(|| invalid("no SSD cache is attached to this home"))?;
+            let (origin, _, dir) =
+                super::ssd_tier::resolve_cache_origin(pool(params)?, &ca.home_id, &layout)?;
+            // Everything else in the pool goes on while this is read.
+            drop(s);
+            drop(priority);
+            plan["damaged"] = json!(super::ssd_tier::damaged_alone(
+                pool(params)?,
+                ca,
+                &origin,
+                &dir,
+                &layout
+            )?);
+            return Ok(plan);
+        }
+        let mut store = Some((s, priority));
+        if self.kind == "smart-folder-share"
+            && let Some((s, priority)) = store.take()
+        {
             let layout = serde_json::from_value(plan["layout"].clone()).map_err(invalid)?;
             let people = Self::requested(&s, pool(params)?, &layout, params)?;
             drop(s);
@@ -5784,20 +5866,13 @@ impl Provider for Operation {
             if !apps.is_empty() {
                 plan["apps"] = json!(apps);
             }
+            if self.kind == "smart-pool-adjudicate" {
+                // Everything else in the pool goes on while the disks are read.
+                drop(store.take());
+                plan["caches"] = json!(super::ssd_tier::lost_caches(pool(params)?, &layout));
+            }
         }
         Ok(plan)
-    }
-    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
-        let op = self.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let result = op.perform(&plan, &progress);
-                super::readiness::refresh_soon(&op.mount);
-                result
-            })
-            .await
-            .map_err(super::unavailable)?
-        })
     }
 }
 
@@ -6069,7 +6144,7 @@ fn inventory(
     for ca in &layout.cache_attachments {
         let mut sample = || {
             let (_, _, mnt) = super::ssd_tier::resolve_cache_origin(id, &ca.home_id, layout)?;
-            let status = super::ssd_tier::probe_cache_status(id, ca, &mnt, layout);
+            let status = super::ssd_tier::probe_cache_status(id, ca, &mnt, layout, &s.journal);
             let healthy = !status.fenced && !status.degraded;
             cache_statuses.push(status);
             require(healthy, "cache health unavailable during inventory")
