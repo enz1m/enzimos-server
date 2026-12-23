@@ -18,6 +18,7 @@
     size,
     heading,
     icon,
+    mark,
     facts = [],
     steps = [],
     step = 0,
@@ -35,13 +36,15 @@
     /** Replaces the plain title, such as with an app's tile beside it. */
     heading?: Snippet;
     icon?: string;
+    /** Stands where the icon would, such as an app's tile, at the given size. */
+    mark?: Snippet<[size: number]>;
     /** What the change is about, such as the pool and the disk. */
     facts?: { label: string; value: string }[];
     /** The names of the steps, and the index of the current one. */
     steps?: string[];
     step?: number;
   } = $props();
-  const halves = $derived(!!icon && (facts.length > 0 || steps.length > 0));
+  const halves = $derived(!!(icon || mark) && (facts.length > 0 || steps.length > 0));
   let element: HTMLDialogElement | undefined = $state();
 
   // The browser focuses the first control. A marked one is meant instead, and a
@@ -89,7 +92,7 @@
   bind:this={element}
   class:wide={wide || size === "md"}
   class:large={size === "lg"}
-  class:question={!!icon && !halves}
+  class:question={!!(icon || mark) && !halves}
   class:halves
   onclose={() => (open = false)}
   oncancel={(e) => {
@@ -99,7 +102,7 @@
 >
   {#if halves}
     <div class="about">
-      <span class="badge"><Icon name={icon!} size={20} /></span>
+      {#if mark}{@render mark(40)}{:else}<span class="badge"><Icon name={icon!} size={20} /></span>{/if}
       {#if steps.length}
         <ol>
           {#each steps as name, i (i)}
@@ -115,7 +118,7 @@
     </div>
   {/if}
   <div class="main">
-    {#if icon && !halves}<span class="badge"><Icon name={icon} size={26} /></span>{/if}
+    {#if mark && !halves}<span class="mark">{@render mark(54)}</span>{:else if icon && !halves}<span class="badge"><Icon name={icon} size={26} /></span>{/if}
     {#if heading}<div class="heading">{@render heading()}</div>{:else}<h2>{title}</h2>{/if}
     <div class="body">{@render children()}</div>
     {#if actions}<div class="actions">{@render actions()}</div>{/if}
@@ -169,6 +172,7 @@
 
   dialog.question { width: min(400px, calc(100vw - 32px)); border-radius: 26px; }
   .question .badge { width: 54px; height: 54px; margin: 24px auto 0; border-radius: 50%; }
+  .mark { flex: none; margin: 24px auto 0; }
   .question h2 { padding: 14px 24px 6px; text-align: center; }
   .question .body { padding-inline: 24px; text-align: center; }
   /* Sentences stand in the middle; lists, fields and notes read from the left. */

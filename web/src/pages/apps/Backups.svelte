@@ -200,31 +200,34 @@
   </Section>
 {:else if !error}<p>{t("loading")}</p>{/if}
 
-<Dialog bind:open={show} title={t("app-backup-review")}>
+<Dialog bind:open={show} icon="archive" facts={selected ? [{ label: t("app-backup-app"), value: label(selected.item) }, { label: t("vm-backup-from"), value: time(selected.at) }] : []} title={t("app-backup-review")}>
   {#if selected && inventory}
-    <strong>{label(selected.item)} · {time(selected.at)}</strong>
-    <p>{t(selected.item.startsWith("vm:") ? "app-backup-vm" : "app-backup-replace")}</p>
-    <SelectField label={t("app-backup-pool")} bind:value={pool} options={names(inventory.pools)} />
-    {#if selected.item.startsWith("custom:")}
-      <p>{t("app-backup-custom")}</p>
-      <SelectField label={t("app-backup-stack")} bind:value={custom} options={sources(inventory.items.filter(i => i.startsWith("custom:")))} />
-      {#if installedPool}
-        <p>{t("app-backup-bound", { home: homeLabel(homes,installedPool) })}</p>
+    <div class="restore">
+      <p>{t(selected.item.startsWith("vm:") ? "app-backup-vm" : "app-backup-replace")}</p>
+      <SelectField label={t("app-backup-pool")} hint={selected.item.startsWith("vm:") ? undefined : t("app-backup-pool-hint")} bind:value={pool} options={names(inventory.pools)} />
+      {#if selected.item.startsWith("custom:")}
+        <p>{t("app-backup-custom")}</p>
+        <SelectField label={t("app-backup-stack")} bind:value={custom} options={sources(inventory.items.filter(i => i.startsWith("custom:")))} />
+        {#if installedPool}
+          <p>{t("app-backup-bound", { home: homeLabel(homes,installedPool) })}</p>
+        {/if}
+        {#if mismatched}<p role="alert">{t("app-backup-mismatch")}</p>{/if}
+        <Button disabled={busy || !pool} onclick={() => run(() => restore(true))}>{t("app-backup-review-stack")}</Button>
       {/if}
-      {#if mismatched}<p role="alert">{t("app-backup-mismatch")}</p>{/if}
-      <Button disabled={busy || !pool} onclick={() => run(() => restore(true))}>{t("app-backup-review-stack")}</Button>
-    {/if}
-    {#if error}<p role="alert">{error}</p>{/if}
+      {#if error}<p role="alert">{error}</p>{/if}
+    </div>
   {/if}
   {#snippet actions()}
     <Button onclick={() => show = false}>{t("cancel")}</Button>
     <Button variant="destructive" disabled={busy || !pool || !!mismatched} onclick={() => run(() => restore())}>{t("app-backup-restore")}</Button>
   {/snippet}
 </Dialog>
-<ChangeDialog bind:open={reviewing} title={t("app-backup-vm-review")} confirm={t("app-backup-restore")} done={t("app-backup-vm-done")} request={() => plan ?? null} ondone={onchanged}/>
+<ChangeDialog bind:open={reviewing} icon="archive" title={t("app-backup-vm-review")} confirm={t("app-backup-restore")} done={t("app-backup-vm-done")} request={() => plan ?? null} ondone={onchanged}/>
 
 <style>
   .form { padding: var(--enz-space-8); display: grid; gap: var(--enz-space-6); }
+  .restore { display: flex; flex-direction: column; align-items: flex-start; gap: var(--enz-space-6); }
+  .restore > :global(.field) { align-self: stretch; }
   .grid { display: grid; gap: var(--enz-space-6); grid-template-columns: repeat(auto-fit,minmax(min(100%, 220px),1fr)); }
   .actions { display: flex; flex-wrap: wrap; gap: var(--enz-space-4); align-items: center; }
   p { color: var(--enz-text-muted); margin: 0; font-size: var(--enz-text-footnote); }

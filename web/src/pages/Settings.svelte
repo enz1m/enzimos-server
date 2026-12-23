@@ -1340,6 +1340,7 @@
 {/if}
 
 <ChangeDialog
+  icon="download"
   bind:open={updating}
   title={t("updates-install-title", { sequence: offeredRelease?.sequence ?? 0 })}
   confirm={t("updates-install-confirm")}
@@ -1349,6 +1350,7 @@
 />
 
 <ChangeDialog
+  icon="rotate-ccw"
   bind:open={rollingBack}
   title={t("updates-roll-back-title")}
   confirm={t("updates-roll-back-confirm")}
@@ -1359,6 +1361,7 @@
 />
 
 <ChangeDialog
+  icon="globe"
   bind:open={mirrorOpen}
   title={t("settings-update-mirror")}
   confirm={t("settings-save")}

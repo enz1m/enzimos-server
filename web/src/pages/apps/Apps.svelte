@@ -33,7 +33,7 @@
   import { binaryBytes, bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
-  import { Badge, Button, Dialog, Icon, PageHeader, Question, Row, SearchField, Section, SelectField, Sparkline, SplitView, Switch, TextField, showToast } from "../../lib/ui";
+  import { Badge, Button, Dialog, Icon, PageHeader, Question, Row, SearchField, Section, Segmented, SelectField, Sparkline, SplitView, Switch, TextField, showToast } from "../../lib/ui";
   import { pollVisible } from "../../lib/poll";
 
   let {
@@ -616,6 +616,10 @@
     installOpen = true;
   }
 
+  const installFacts = $derived([
+    ...(chosen && shownVersion(chosen.version) ? [{ label: t("plan-app-version"), value: shownVersion(chosen.version) }] : []),
+    { label: t("apps-pool"), value: targets.find((p) => p.name === pool)?.label ?? pool },
+  ]);
   function installRequest() {
     if (!chosen || !pool || shareStorage.some((s) => !shareChoice[s.key]) || !installValidation.valid) return null;
     if (hasExistingData && existingData === "fresh" && !confirmFresh) return null;
@@ -1512,11 +1516,18 @@
   {/snippet}
 </Dialog>
 
-<!-- Step 2: Install Dialog with Tidy Aligned Advanced Settings -->
+{#snippet chosenTile(size: number)}
+  {#if chosen}<AppTile id={chosen.id} name={chosen.name} hasIcon={chosen.hasIcon} {size} />{/if}
+{/snippet}
+{#snippet selectedTile(size: number)}
+  {#if selected}<AppTile id={selected.id} name={selected.name} hasIcon={selected.hasIcon} {size} />{/if}
+{/snippet}
+
 <ChangeDialog
   bind:open={installOpen}
+  mark={chosenTile}
+  facts={installFacts}
   datasetName={displayDataset}
-  size="lg"
   title={t("apps-install-title", { name: chosen?.name ?? "" })}
   reviewTitle={t("apps-install-review", { name: chosen?.name ?? "" })}
   confirm={t("apps-install")}
@@ -1535,97 +1546,48 @@
 >
   {#snippet form()}
     <div class="install-form">
-      <div class="aligned-grid">
-        {#if targets.length > 1}
-          <label class="field-label" for="install-pool">
-            <span>{t("apps-pool")}</span>
-            <span class="hint">{t("apps-pool-hint")}</span>
-          </label>
-          <div class="field-control">
-            <select id="install-pool" class="grid-input" bind:value={pool}>
-              {#each targets as p (p.name)}
-                <option value={p.name}>{p.label}</option>
-              {/each}
-            </select>
-          </div>
-        {:else if targets.length === 1}
-          <div class="field-label">
-            <span>{t("apps-pool")}</span>
-            <span class="hint">{t("apps-pool-hint")}</span>
-          </div>
-          <div class="field-control">
-            <span class="pool-summary mono">{targets[0].label}</span>
-          </div>
+      {#if targets.length > 1}
+        <SelectField label={t("apps-pool")} hint={t("apps-pool-hint")} bind:value={pool} options={targets.map((p) => ({ value: p.name, label: p.label }))} />
+      {/if}
+      {#if hasExistingData}
+        <div class="existing">
+          <span class="field-title">{t("apps-existing-data-label")}<span class="hint">{t("apps-existing-data-hint")}</span></span>
+          <Segmented
+            label={t("apps-existing-data-label")}
+            bind:value={() => existingData, (chosen) => { existingData = chosen as typeof existingData; confirmFresh = false; }}
+            options={[{ value: "reuse", label: t("apps-existing-data-reuse") }, { value: "fresh", label: t("apps-existing-data-fresh") }]}
+          />
+          {#if existingData === "fresh"}
+            <label class="existing-confirm">
+              <input type="checkbox" bind:checked={confirmFresh} />
+              <span>{t("apps-existing-data-fresh-confirm")}</span>
+            </label>
+          {/if}
+        </div>
+      {/if}
+      {#each shareStorage as s (s.key)}
+        {@const options = sharesFor(s.access, s.suggestedShare)}
+        {#if options.length}
+          <SelectField label={s.label} hint={t(s.access === "rw" ? "apps-share-rw" : "apps-share-ro")} bind:value={shareChoice[s.key]} {options} />
+        {:else}
+          <p class="error">{t("apps-share-missing", { label: s.label })}</p>
         {/if}
-
-        {#if hasExistingData}
-          <label class="field-label" for="install-existing-data">
-            <span>{t("apps-existing-data-label")}</span>
-            <span class="hint">{t("apps-existing-data-hint")}</span>
-          </label>
-          <div class="field-control">
-            <select id="install-existing-data" class="grid-input" bind:value={existingData} onchange={() => (confirmFresh = false)}>
-              <option value="reuse">{t("apps-existing-data-reuse")}</option>
-              <option value="fresh">{t("apps-existing-data-fresh")}</option>
-            </select>
-            {#if existingData === "fresh"}
-              <label class="existing-confirm">
-                <input type="checkbox" bind:checked={confirmFresh} />
-                <span>{t("apps-existing-data-fresh-confirm")}</span>
-              </label>
-            {/if}
-          </div>
-        {/if}
-
-        {#each shareStorage as s (s.key)}
-          {@const options = sharesFor(s.access, s.suggestedShare)}
-          <label class="field-label" for="install-share-{s.key}">
-            <span>{s.label}</span>
-            <span class="hint">{t(s.access === "rw" ? "apps-share-rw" : "apps-share-ro")}</span>
-          </label>
-          <div class="field-control">
-            {#if options.length}
-              <select id="install-share-{s.key}" class="grid-input" bind:value={shareChoice[s.key]}>
-                {#each options as opt (opt.value)}
-                  <option value={opt.value}>{opt.label}</option>
-                {/each}
-              </select>
-            {:else}
-              <p class="error">{t("apps-share-missing", { label: s.label })}</p>
-            {/if}
-          </div>
-        {/each}
-
-        {#if details && details.permissions.gpu === "optional"}
-          <div class="field-label">
-            <span>{t("apps-gpu")}</span>
-            <span class="hint">{details.gpuAvailable ? t("apps-gpu-hint") : t("apps-gpu-none")}</span>
-          </div>
-          <div class="field-control switch-cell">
-            <Switch label={t("apps-gpu")} bind:checked={gpu} disabled={!details.gpuAvailable} />
-          </div>
-        {/if}
-
-        {#if details && details.permissions.coral === "optional"}
-          <div class="field-label">
-            <span>{t("apps-coral")}</span>
-            <span class="hint">{details.coralAvailable ? t("apps-coral-hint") : t("apps-coral-none")}</span>
-          </div>
-          <div class="field-control switch-cell">
-            <Switch label={t("apps-coral")} bind:checked={coral} disabled={!details.coralAvailable} />
-          </div>
-        {/if}
-
-        {#if details && details.permissions.macvlan}
-          <label class="field-label" for="install-lan">
-            <span>{t("apps-macvlan-address")}</span>
-            <span class="hint">{t("apps-macvlan-hint")}</span>
-          </label>
-          <div class="field-control">
-            <input id="install-lan" class="grid-input" type="text" bind:value={lanAddress} placeholder="192.168.1.50" />
-          </div>
-        {/if}
-      </div>
+      {/each}
+      {#if details && details.permissions.gpu === "optional"}
+        <div class="line">
+          <span>{t("apps-gpu")}<span class="hint">{details.gpuAvailable ? t("apps-gpu-hint") : t("apps-gpu-none")}</span></span>
+          <Switch label={t("apps-gpu")} bind:checked={gpu} disabled={!details.gpuAvailable} />
+        </div>
+      {/if}
+      {#if details && details.permissions.coral === "optional"}
+        <div class="line">
+          <span>{t("apps-coral")}<span class="hint">{details.coralAvailable ? t("apps-coral-hint") : t("apps-coral-none")}</span></span>
+          <Switch label={t("apps-coral")} bind:checked={coral} disabled={!details.coralAvailable} />
+        </div>
+      {/if}
+      {#if details && details.permissions.macvlan}
+        <TextField label={t("apps-macvlan-address")} hint={t("apps-macvlan-hint")} bind:value={lanAddress} placeholder="192.168.1.50" autocomplete="off" />
+      {/if}
 
       <div class="advanced-box">
         <button
@@ -1704,6 +1666,7 @@
 />
 
 <ChangeDialog
+  mark={selectedTile}
   bind:open={updateOpen}
   datasetName={displayDataset}
   title={t("apps-update-title", { name: selected?.name ?? "" })}
@@ -1718,6 +1681,7 @@
 />
 
 <ChangeDialog
+  mark={selectedTile}
   bind:open={removeOpen}
   datasetName={displayDataset}
   title={t("apps-remove-title", { name: selected?.name ?? "" })}
@@ -1768,6 +1732,7 @@
 </Question>
 
 <ChangeDialog
+  mark={selectedTile}
   bind:open={configureConfirmOpen}
   title={t("apps-settings-title", { name: selected?.name ?? "" })}
   confirm={t("apps-settings-confirm")}
@@ -1777,6 +1742,7 @@
 />
 
 <ChangeDialog
+  mark={selectedTile}
   bind:open={imageCheckOpen}
   title={t("apps-adv-image-check")}
   confirm={t("apps-settings-confirm")}
@@ -1797,6 +1763,7 @@
 />
 
 <ChangeDialog
+  mark={selectedTile}
   bind:open={moveOpen}
   datasetName={displayDataset}
   title={t("apps-move-title", { name: selected?.name ?? "" })}
@@ -2392,50 +2359,6 @@
     gap: var(--enz-space-6);
     color: var(--enz-text);
   }
-  .aligned-grid {
-    display: grid;
-    grid-template-columns: 200px minmax(0, 1fr);
-    gap: var(--enz-space-5) var(--enz-space-6);
-    align-items: start;
-  }
-  .field-label {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding-top: 7px;
-    font-size: var(--enz-text-label);
-    font-weight: var(--enz-weight-medium, 500);
-    color: var(--enz-text);
-  }
-  .field-control {
-    display: flex;
-    flex-direction: column;
-    gap: var(--enz-space-2);
-    min-width: 0;
-  }
-  .switch-cell {
-    padding-top: 6px;
-    align-items: flex-start;
-  }
-  .grid-input {
-    width: 100%;
-    box-sizing: border-box;
-    height: 36px;
-    padding: 0 var(--enz-space-4);
-    border: var(--enz-stroke-hairline) solid var(--enz-field-border, var(--enz-border));
-    border-radius: var(--enz-shape-field, 8px);
-    background: var(--enz-surface);
-    color: var(--enz-text);
-    font: inherit;
-    font-size: var(--enz-text-label);
-  }
-  .grid-input:focus {
-    outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring);
-    outline-offset: -1px;
-  }
-  .grid-input.invalid {
-    border-color: var(--enz-error);
-  }
   .field-error {
     margin: 0;
     font-size: var(--enz-text-footnote);
@@ -2538,17 +2461,11 @@
     .spotlight {
       grid-template-columns: 1fr;
     }
-    .aligned-grid {
-      grid-template-columns: 1fr;
-      gap: var(--enz-space-2);
-    }
-    .field-label {
-      padding-top: var(--enz-space-3);
-    }
     .detail-pane :global(.kv-row) {
       grid-template-columns: 1fr;
       gap: 4px;
     }
   }
-  .existing-confirm { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: var(--enz-text-footnote); color: var(--enz-error); }
+  .existing, .field-title { display: flex; flex-direction: column; gap: var(--enz-space-2); }
+  .existing-confirm { display: flex; align-items: center; gap: 8px; font-size: var(--enz-text-footnote); color: var(--enz-error); }
 </style>

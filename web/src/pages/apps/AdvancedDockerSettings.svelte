@@ -582,7 +582,7 @@
 </div>
 
 <style>
-  .adv-root { display: flex; flex-direction: column; gap: var(--enz-space-4); }
+  .adv-root { container-type: inline-size; display: flex; flex-direction: column; gap: var(--enz-space-4); }
   .adv-tabs {
     display: flex;
     flex-wrap: wrap;
@@ -719,9 +719,16 @@
   .field-err { margin: 0; color: var(--enz-error); font-size: var(--enz-text-label); }
   .panel-actions { display: flex; justify-content: flex-start; }
 
-  @media (max-width: 720px) {
+  /* By the room it gets: the install dialog is narrower than the app's page. */
+  @container (max-width: 560px) {
     .aligned-grid { grid-template-columns: 1fr; gap: var(--enz-space-2); }
-    .mount-row, .port-row, .kv-edit-row { grid-template-columns: 1fr; }
-    .arrow { display: none; }
+    .field-control { margin-bottom: var(--enz-space-3); }
+    .row-list { gap: var(--enz-space-5); }
+    .mount-row { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
+    .mount-row > :nth-child(2) { grid-column: 2 / span 2; }
+    .port-row { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; }
+    .port-row > :nth-child(4) { grid-area: 2 / 1; }
+    .port-row > :nth-child(5) { grid-area: 2 / 3; }
+    .mount-row > .icon-btn, .port-row > .icon-btn { grid-area: 1 / 4; }
   }
 </style>

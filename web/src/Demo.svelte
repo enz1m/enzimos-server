@@ -588,7 +588,7 @@
     <PairingCode pending={[demoLinkPairing]} ondismiss={() => {}} />
   {/if}
   {#if updateReview}
-    <Dialog open wide title={initial === "updates-review" ? t("updates-install-title", { sequence: 2 }) : t("updates-roll-back-title")}>
+    <Dialog open icon={initial === "updates-review" ? "download" : "rotate-ccw"} title={initial === "updates-review" ? t("updates-install-title", { sequence: 2 }) : t("updates-roll-back-title")}>
       <PlanReview plan={updateReview} />
       {#snippet actions()}
         <Button autofocus>{t("cancel")}</Button>

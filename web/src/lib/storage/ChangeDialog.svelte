@@ -19,6 +19,7 @@
     destructive = false,
     size,
     icon,
+    mark,
     facts = [],
     prepare,
     confirmFor,
@@ -42,6 +43,8 @@
     size?: "sm" | "md" | "lg";
     /** Picks the layout together with `facts`, see Dialog. */
     icon?: string;
+    /** Stands where the icon would, such as an app's tile. */
+    mark?: Snippet<[size: number]>;
     /** What the change is about, for a change with many details. A form then shows its steps too. */
     facts?: { label: string; value: string }[];
     /** The confirm label for a particular plan, such as "Allow and update". */
@@ -207,6 +210,7 @@
   wide={stage.kind !== "form" && !size}
   {size}
   {icon}
+  {mark}
   {facts}
   steps={form && facts.length ? [t("nav-settings"), t("change-review")] : []}
   step={stage.kind === "review" || stage.kind === "running" ? 1 : 0}
