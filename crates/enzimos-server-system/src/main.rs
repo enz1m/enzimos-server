@@ -625,7 +625,7 @@ async fn main() -> ExitCode {
     if state_dir == std::path::Path::new("/var/lib/enzimos-server-system") {
         tokio::spawn(async {
             loop {
-                let sharing = !shares::list(&StateFiles::system()).is_empty();
+                let sharing = shares::sharing(&StateFiles::system());
                 if let Err(e) = enzimos_server_system::network::discovery::refresh(sharing) {
                     tracing::warn!(%e,"discovery");
                 }

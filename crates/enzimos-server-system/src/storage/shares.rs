@@ -369,8 +369,8 @@ const AVAHI_SMB: &str = "/etc/avahi/services/enzimos-server-smb.service";
 /// The mDNS services for the shares: SMB while anything is shared, and the
 /// records Time Machine looks for while a share is a Time Machine
 /// destination.
-pub fn avahi(shares: &[ShareConfig]) -> Option<String> {
-    if shares.is_empty() {
+pub fn avahi(shares: &[ShareConfig], smart: bool) -> Option<String> {
+    if shares.is_empty() && !smart {
         return None;
     }
     let mut out = String::from(
@@ -399,6 +399,11 @@ pub fn avahi(shares: &[ShareConfig]) -> Option<String> {
     }
     out.push_str("</service-group>\n");
     Some(out)
+}
+
+/// Whether anything is shared, Smart Pool folders included.
+pub fn sharing(state: &StateFiles) -> bool {
+    !list(state).is_empty() || smart_include(super::smart_pools::readiness::INCLUDE)
 }
 
 fn smart_include(path: &str) -> bool {
@@ -677,7 +682,7 @@ fn configure(state: &StateFiles) -> Result<Applied, Refusal> {
     // whole, and only when it differs: a half-written file makes avahi
     // withdraw and re-announce the services, and it can then take its own
     // records for another host's and rename this server ("tower-2").
-    match avahi(&shares) {
+    match avahi(&shares, smart) {
         Some(text) if std::fs::read_to_string(AVAHI_SMB).ok().as_deref() != Some(text.as_str()) => {
             let temporary = "/etc/avahi/services/.enzimos-server-smb.new";
             if std::fs::write(temporary, &text).is_ok() {
@@ -1588,10 +1593,11 @@ mod tests {
     fn time_machine_turns_on_apple_extensions_and_advertises_the_share() {
         let plain = vec![share("media", false, &[("anna", AccessLevel::Write)])];
         assert!(!render(&plain, &[]).contains("fruit"));
-        let avahi_plain = avahi(&plain).unwrap();
+        let avahi_plain = avahi(&plain, false).unwrap();
         assert!(avahi_plain.contains("<type>_smb._tcp</type><port>445</port>"));
         assert!(!avahi_plain.contains("_adisk"));
-        assert_eq!(avahi(&[]), None);
+        assert_eq!(avahi(&[], false), None);
+        assert_eq!(avahi(&[], true), Some(avahi_plain.clone()));
 
         let mut backups = share("macs", false, &[("anna", AccessLevel::Write)]);
         backups.time_machine = Some(enzimos_server_protocol::TimeMachine {
@@ -1615,7 +1621,7 @@ mod tests {
             .next()
             .unwrap();
         assert!(!media.contains("time machine"));
-        let avahi = avahi(&shares).unwrap();
+        let avahi = avahi(&shares, false).unwrap();
         assert!(avahi.contains("<txt-record>dk0=adVN=macs,adVF=0x82</txt-record>"));
         assert!(avahi.contains("<txt-record>sys=waMa=0,adVF=0x100</txt-record>"));
         assert!(avahi.contains("model=TimeCapsule8,119"));
