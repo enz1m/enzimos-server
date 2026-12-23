@@ -323,7 +323,9 @@ impl State {
         };
         self.generation = record.generation;
         self.intact = record.intact;
-        self.paused = if record.open && record.verified.is_some() {
+        // A set closed while it grew has no proof for its new tier.
+        let grown = record.tier_events.len() != set.extra_tiers.len();
+        self.paused = if record.verified.is_some() && (record.open || grown) {
             Some(Pause::UncleanStop)
         } else {
             record.paused
@@ -1245,6 +1247,11 @@ pub(in super::super) fn shutdown(mount: IntentMount, last: bool) -> Result<()> {
 pub(in super::super) fn sync_tiers(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
+    // Before the set is opened, this would hide that the last stop was unclean,
+    // and no check would start.
+    if s.set.is_none() {
+        return Ok(());
+    }
     s.set = Some(set.clone());
     if s.admitted.is_some() {
         healthy(pool, set, false, false)?;
@@ -1259,6 +1266,7 @@ pub(in super::super) fn sync_tiers(j: &Journal, pool: &str, set: &ParitySet) -> 
 mod tests {
     use super::*;
     use crate::storage::smart_pools::policy::{LayoutPolicy, PresetTemplate};
+    use crate::storage::smart_pools::records::{ParityTier, TierKind};
 
     fn fixture() -> (tempfile::TempDir, Journal, ParitySet) {
         let dir = tempfile::tempdir().unwrap();
@@ -1298,6 +1306,30 @@ mod tests {
         assert!(live.open(&j, "p", &set).unwrap());
         assert!(live.admitted(&j, "p", &set));
         assert!(!State::default().open(&j, "p", &set).unwrap());
+    }
+
+    #[test]
+    fn a_tier_added_at_the_start_leads_to_a_check() {
+        for open in [true, false] {
+            let (_dir, j, mut set) = fixture();
+            set.home_id = format!("grown-{open}");
+            State::default().write(&j, "p", &set, true, open).unwrap();
+            set.extra_tiers.push(ParityTier {
+                tier_index: 1,
+                kind: TierKind::Raid1Mirror,
+                md_uuid: "tier".into(),
+                devid: 2,
+                data_offset_sectors: 4096,
+                chunk_bytes: 0,
+                member_bytes: 1 << 30,
+                state: ParitySetState::Ready,
+                members: vec![],
+            });
+            sync_tiers(&j, "p", &set).unwrap();
+            let h = home("p", &set.home_id);
+            assert!(!h.lock().unwrap().open(&j, "p", &set).unwrap());
+            assert!(interrupted("p", &set.home_id));
+        }
     }
 
     #[test]
