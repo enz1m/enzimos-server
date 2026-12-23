@@ -440,6 +440,12 @@ pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan
             durable.snapshot_policies.insert(dataset.clone(), *policy);
         }
     }
+    for (key, policy) in &saved.smart_snapshot_policies {
+        crate::storage::smart_pools::schedule::check(policy).map_err(|e| bad(e.1))?;
+        // Smart pools are imported after the restore and then find these.
+        durable.smart_snapshot_policies.insert(key.clone(), *policy);
+        durable.restored_snapshot_policies.insert(key.clone());
+    }
     for (key, record) in &saved.checks {
         let (pool, kind) = key.split_once('/').unwrap_or_default();
         if !valid_name(pool) || !["scrub", "sync", "scrub-parity", "balance"].contains(&kind) {

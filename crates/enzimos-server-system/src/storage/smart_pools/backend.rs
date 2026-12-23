@@ -2252,7 +2252,9 @@ impl Operation {
         if self.kind == "smart-folder-snapshot-policy-set" {
             let folder = params["folder"].as_str().unwrap_or_default();
             let policy = super::schedule::parse(params)?;
-            s.set_snapshot_policy(id, folder, policy, params["remove"] == true)?;
+            let clear = params["remove"] == true && policy == Default::default();
+            super::schedule::set_policy(&self.state, id, folder, policy)?;
+            s.clear_snapshots(id, folder, clear)?;
             return Ok(json!({"pool":id,"folder":folder}));
         }
         if self.kind == "smart-folder-snapshot-delete" {

@@ -26,8 +26,6 @@ const HOUR: i64 = 3_600;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Plans {
-    #[serde(default)]
-    folders: BTreeMap<String, SnapshotPolicy>,
     /// When snapshots last went early to make room.
     #[serde(default)]
     trimmed: BTreeMap<String, i64>,
@@ -82,16 +80,100 @@ fn wait(folder: &str, reason: Option<&'static str>) {
 }
 
 pub(super) fn parse(params: &serde_json::Value) -> Result<SnapshotPolicy> {
-    let policy: SnapshotPolicy =
-        serde_json::from_value(params["policy"].clone()).map_err(invalid)?;
+    let policy = serde_json::from_value(params["policy"].clone()).map_err(invalid)?;
+    check(&policy)?;
+    Ok(policy)
+}
+
+pub(crate) fn check(policy: &SnapshotPolicy) -> Result<()> {
     let total = [policy.hourly, policy.daily, policy.weekly, policy.monthly]
         .into_iter()
         .try_fold(0u32, u32::checked_add);
     require(
         total.is_some_and(|n| n <= MOST),
         "Keep at most 200 automatic snapshots of a folder.",
-    )?;
-    Ok(policy)
+    )
+}
+
+/// Leaves out the schedule of a folder that keeps nothing.
+pub(super) fn set_policy(
+    state: &StateFiles,
+    pool: &str,
+    folder: &str,
+    policy: SnapshotPolicy,
+) -> Result<()> {
+    let key = format!("{pool}/{folder}");
+    let off = policy == SnapshotPolicy::default();
+    state
+        .update_durable(|s| {
+            s.restored_snapshot_policies.remove(&key);
+            if off {
+                s.smart_snapshot_policies.remove(&key);
+            } else {
+                s.smart_snapshot_policies.insert(key, policy);
+            }
+            Ok(())
+        })
+        .map_err(|e| unavailable(e.1))?;
+    if off {
+        wait(folder, None);
+    }
+    Ok(())
+}
+
+/// The numbers of a restored schedule, raised to the snapshots that the folder
+/// has. It may have got them after the settings backup.
+fn raised(policy: SnapshotPolicy, folder: &Folder) -> SnapshotPolicy {
+    let there = Kind::ALL.map(|kind| {
+        let of = |s: &&Snapshot| kinds(s).any(|k| k == kind);
+        folder.snapshots.iter().filter(of).count() as u32
+    });
+    let mut left = MOST;
+    let mut raised = there.map(|n| {
+        let n = n.min(left);
+        left -= n;
+        n
+    });
+    let saved = [policy.hourly, policy.daily, policy.weekly, policy.monthly];
+    for (n, saved) in raised.iter_mut().zip(saved) {
+        let more = saved.saturating_sub(*n).min(left);
+        *n += more;
+        left -= more;
+    }
+    let [hourly, daily, weekly, monthly] = raised;
+    SnapshotPolicy {
+        hourly,
+        daily,
+        weekly,
+        monthly,
+    }
+}
+
+/// Restored schedules must not remove what they find.
+fn meet_restored(state: &StateFiles, pool: &str, layout: &Layout) -> Result<()> {
+    let all = state.durable_checked().map_err(|e| unavailable(e.1))?;
+    for folder in &layout.folders {
+        let key = format!("{pool}/{}", folder.id);
+        if !all.restored_snapshot_policies.contains(&key) {
+            continue;
+        }
+        if let Some(policy) = all.smart_snapshot_policies.get(&key) {
+            set_policy(state, pool, &folder.id, raised(*policy, folder))?;
+        }
+    }
+    Ok(())
+}
+
+fn policies(state: &StateFiles, pool: &str) -> Result<BTreeMap<String, SnapshotPolicy>> {
+    let all = state.durable_checked().map_err(|e| unavailable(e.1))?;
+    Ok(all
+        .smart_snapshot_policies
+        .into_iter()
+        .filter_map(|(key, policy)| {
+            let (of, folder) = key.split_once('/')?;
+            (of == pool).then(|| (folder.to_owned(), policy))
+        })
+        .collect())
 }
 
 /// The snapshot that a request names.
@@ -131,25 +213,18 @@ impl Store {
         }
     }
 
-    pub(super) fn set_snapshot_policy(
-        &self,
-        pool: &str,
-        folder: &str,
-        policy: SnapshotPolicy,
-        remove: bool,
-    ) -> Result<()> {
+    /// Whether the automatic snapshots of a folder without a schedule go.
+    pub(super) fn clear_snapshots(&self, pool: &str, folder: &str, clear: bool) -> Result<()> {
         let mut plans = self.snapshot_plans(pool)?;
-        plans.clearing.remove(folder);
-        if policy == SnapshotPolicy::default() {
-            plans.folders.remove(folder);
-            if remove {
-                plans.clearing.insert(folder.into());
-            }
-            wait(folder, None);
+        let changed = if clear {
+            plans.clearing.insert(folder.into())
         } else {
-            plans.folders.insert(folder.into(), policy);
+            plans.clearing.remove(folder)
+        };
+        if changed {
+            self.journal.replace(&path(pool), &plans)?;
         }
-        self.journal.replace(&path(pool), &plans)
+        Ok(())
     }
 
     /// Remove one snapshot that a person chose.
@@ -178,14 +253,19 @@ impl Store {
             tracing::warn!(pool, %e, "snapshot schedules unreadable");
             Plans::default()
         });
+        let policies = policies(&StateFiles::system(), pool).unwrap_or_else(|e| {
+            tracing::warn!(pool, %e, "snapshot schedules unreadable");
+            BTreeMap::new()
+        });
         let waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
         for folder in folders {
             let id = folder["id"].as_str().unwrap_or_default().to_owned();
             folder["snapshotPolicy"] =
-                serde_json::json!(plans.folders.get(&id).copied().unwrap_or_default());
-            let waiting = waiting.get(&id).filter(|_| plans.folders.contains_key(&id));
+                serde_json::json!(policies.get(&id).copied().unwrap_or_default());
+            let waiting = waiting.get(&id).filter(|_| policies.contains_key(&id));
             folder["snapshotWaiting"] = serde_json::json!(waiting);
-            folder["snapshotsClearing"] = serde_json::json!(plans.clearing.contains(&id));
+            folder["snapshotsClearing"] =
+                serde_json::json!(plans.clearing.contains(&id) && !policies.contains_key(&id));
             folder["snapshotsTrimmedAt"] = serde_json::json!(plans.trimmed.get(&id));
         }
     }
@@ -472,7 +552,8 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
     {
         let mut s = Store::open(mount.clone())?;
         let mut plans = s.snapshot_plans(pool)?;
-        if plans.folders.is_empty()
+        let mut policies = policies(state, pool)?;
+        if policies.is_empty()
             && plans.clearing.is_empty()
             && plans.leaving.is_empty()
             && searched(pool)
@@ -481,22 +562,28 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
         }
         let Some((base, layout)) = s.quiet(pool)? else {
             // The records may be unreadable now, so every schedule waits.
-            for folder in plans.folders.keys() {
+            for folder in policies.keys() {
                 wait(folder, Some("busy"));
             }
             return Ok(());
         };
         let ids: BTreeSet<&str> = layout.folders.iter().map(|f| f.id.as_str()).collect();
-        let known = plans.folders.len() + plans.clearing.len();
-        plans.folders.retain(|id, _| ids.contains(id.as_str()));
-        plans.trimmed.retain(|id, _| ids.contains(id.as_str()));
+        for gone in policies.keys().filter(|id| !ids.contains(id.as_str())) {
+            set_policy(state, pool, gone, SnapshotPolicy::default())?;
+        }
+        let clearing = plans.clearing.len();
         plans.clearing.retain(|id| {
             let folder = layout.folders.iter().find(|f| f.id == *id);
-            folder.is_some_and(|f| f.snapshots.iter().any(|s| kinds(s).next().is_some()))
+            !policies.contains_key(id)
+                && folder.is_some_and(|f| f.snapshots.iter().any(|s| kinds(s).next().is_some()))
         });
-        if plans.folders.len() + plans.clearing.len() != known {
+        if plans.clearing.len() != clearing {
             s.journal.replace(&path(pool), &plans)?;
         }
+        meet_restored(state, pool, &layout)?;
+        policies = self::policies(state, pool)?;
+        policies.retain(|id, _| ids.contains(id.as_str()));
+        plans.trimmed.retain(|id, _| ids.contains(id.as_str()));
         if !searched(pool) {
             let areas: BTreeSet<&str> = layout.folders.iter().map(|f| f.area.as_str()).collect();
             let mut all = true;
@@ -530,7 +617,7 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
                 let automatic = f.snapshots.iter().filter(|s| kinds(s).next().is_some());
                 gone.extend(automatic.map(|s| leaving(f, s)));
             }
-            let Some(policy) = plans.folders.get(&f.id) else {
+            let Some(policy) = policies.get(&f.id) else {
                 continue;
             };
             let (kinds, old) = due(now, &tz, policy, f);
@@ -544,6 +631,7 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
         let areas: BTreeSet<&str> = layout.folders.iter().map(|f| f.area.as_str()).collect();
         let mut full = BTreeSet::new();
         let mut timeless = BTreeSet::new();
+        let mut unknown = BTreeSet::new();
         for area in areas {
             let folders = || {
                 layout
@@ -551,14 +639,18 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
                     .iter()
                     .filter(move |f| f.area == area && f.retained_until.is_none())
             };
-            if !folders().any(|f| plans.folders.contains_key(&f.id)) {
+            if !folders().any(|f| policies.contains_key(&f.id)) {
                 continue;
             }
             // A home that can't tell must not collect more snapshots.
-            let (room, free) = has_room(pool, &layout, area).unwrap_or_else(|e| {
-                tracing::warn!(pool, area, %e, "room for snapshots unknown");
-                (false, u64::MAX)
-            });
+            let (room, free) = match has_room(pool, &layout, area) {
+                Ok(found) => found,
+                Err(e) => {
+                    tracing::warn!(pool, area, %e, "room for snapshots unknown");
+                    unknown.insert(area.to_owned());
+                    continue;
+                }
+            };
             let mut freeing = FREEING.lock().unwrap_or_else(|e| e.into_inner());
             if room {
                 freeing.remove(area);
@@ -566,9 +658,8 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
             }
             full.insert(area.to_owned());
             // Judge again only when the last removal has given its space back.
-            let waits = free == u64::MAX
-                || gone.iter().chain(&plans.leaving).any(|l| l.area == area)
-                || cleaning(&super::snapshots::home_root(pool, &layout, area)?)?;
+            let waits = gone.iter().chain(&plans.leaving).any(|l| l.area == area)
+                || cleaning(&super::snapshots::home_root(pool, &layout, area)?).unwrap_or(true);
             if waits {
                 continue;
             }
@@ -602,7 +693,9 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
             s.delete_retired(pool, &layout, &mut plans)?;
         }
         take.retain(|(f, _)| {
-            let reason = if timeless.contains(&f.area) {
+            let reason = if unknown.contains(&f.area) {
+                Some("busy")
+            } else if timeless.contains(&f.area) {
                 Some("clock")
             } else if full.contains(&f.area) {
                 Some("room")
@@ -638,6 +731,40 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
         }
     }
     result
+}
+
+#[test]
+fn a_restored_schedule_keeps_the_snapshots_that_are_there() {
+    let folder = |hourly: usize, daily: usize| Folder {
+        previous_versions: None,
+        snapshots: (0..hourly + daily)
+            .map(|n| Snapshot {
+                id: super::nonce().unwrap(),
+                subvolume_id: 300,
+                subvolume_uuid: String::new(),
+                created: n as i64,
+                automatic: vec![if n < hourly { "hourly" } else { "daily" }.into()],
+            })
+            .collect(),
+        retained_from: None,
+        id: super::nonce().unwrap(),
+        name: "docs".into(),
+        area: "area".into(),
+        subvolume_id: 257,
+        subvolume_uuid: String::new(),
+        grants: vec![],
+        retained_until: None,
+    };
+    let policy = |hourly, daily, weekly| SnapshotPolicy {
+        hourly,
+        daily,
+        weekly,
+        monthly: 0,
+    };
+    let saved = policy(5, 7, 4);
+    assert_eq!(raised(saved, &folder(24, 0)), policy(24, 7, 4));
+    // What is there goes before what the schedule may still take.
+    assert_eq!(raised(saved, &folder(100, 98)), policy(100, 98, 2));
 }
 
 #[test]

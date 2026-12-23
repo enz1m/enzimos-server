@@ -1,7 +1,7 @@
 //! What the server remembers about storage it manages: its pools, shares and
 //! snapshot policies (durable), and what is imported right now (runtime).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -130,6 +130,11 @@ pub struct Durable {
     pub retired_uid: Option<u32>,
     /// Snapshot policy per dataset (`pool/name`).
     pub snapshot_policies: BTreeMap<String, SnapshotPolicy>,
+    /// The same for Smart folders, by the IDs of pool and folder
+    /// (`pool/folder`). A pool that isn't imported yet keeps its entries.
+    pub smart_snapshot_policies: BTreeMap<String, SnapshotPolicy>,
+    /// Those from a settings backup whose folder hasn't been seen since.
+    pub restored_snapshot_policies: BTreeSet<String>,
     /// The dataset holding paired devices' backups, once set up.
     pub backups: Option<String>,
     /// Scheduled checks by `pool/kind` (`tank/scrub`, `tower/sync`).
