@@ -577,6 +577,11 @@ impl Operation {
             )?;
             return Ok(json!({"params":params}));
         }
+        if self.kind == "smart-folder-snapshot-delete" {
+            let (_, snapshot) = super::schedule::chosen(&layout, params)?;
+            super::schedule::unused(&snapshot.id)?;
+            return Ok(json!({"params":params,"removesSnapshot":snapshot}));
+        }
         if matches!(self.kind, "smart-pool-area-create" | "smart-pool-disk-add") {
             let reservation =
                 super::provision::reserve(s, &self.state, id, &layout, params, self.kind)?;
@@ -1955,6 +1960,7 @@ impl Operation {
             "smart-folder-share"
                 | "smart-folder-snapshot"
                 | "smart-folder-snapshot-policy-set"
+                | "smart-folder-snapshot-delete"
                 | "smart-folder-create"
                 | "smart-folder-delete"
                 | "smart-folder-restore-deleted"
@@ -2010,6 +2016,7 @@ impl Operation {
             "smart-folder-share"
                 | "smart-folder-snapshot"
                 | "smart-folder-snapshot-policy-set"
+                | "smart-folder-snapshot-delete"
                 | "smart-folder-create"
                 | "smart-pool-schedule-set"
         )
@@ -2247,6 +2254,10 @@ impl Operation {
             let policy = super::schedule::parse(params)?;
             s.set_snapshot_policy(id, folder, policy, params["remove"] == true)?;
             return Ok(json!({"pool":id,"folder":folder}));
+        }
+        if self.kind == "smart-folder-snapshot-delete" {
+            s.remove_snapshot(id, params)?;
+            return Ok(json!({"pool":id}));
         }
         let base = serde_json::from_value(plan["revision"].clone()).map_err(invalid)?;
         let layout: super::Layout =
@@ -7492,7 +7503,7 @@ impl Query for Status {
                         value["provision"] =
                             json!({"action":"finish-import","confirm":layout.name});
                     }
-                    value["audit"] = json!(s.recent_scan(revision, crate::storage::now()));
+                    value["audit"] = json!(s.recent_scan(&id, &layout, crate::storage::now()));
                 }
                 Ok(value)
             })();
@@ -7739,6 +7750,7 @@ pub fn register(
         "smart-cache-detach",
         "smart-folder-snapshot",
         "smart-folder-snapshot-policy-set",
+        "smart-folder-snapshot-delete",
         "smart-folder-delete",
         "smart-folder-restore-deleted",
         "smart-folder-purge-deleted",

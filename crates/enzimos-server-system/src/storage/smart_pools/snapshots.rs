@@ -97,6 +97,54 @@ pub(super) fn binding(j: &Job, s: &Step) -> Result<Snapshot> {
         automatic: automatic.clone(),
     })
 }
+/// Snapshots of recorded folders that no record names. An interrupted
+/// removal leaves them behind, and nothing else would free their space.
+pub(super) fn unrecorded(
+    pool: &str,
+    layout: &Layout,
+    area: &str,
+) -> Result<Vec<(String, Snapshot)>> {
+    let root = home_root(pool, layout, area)?;
+    require(mounted(&root, area, 5)?, "snapshot home not mounted")?;
+    let mut found = Vec::new();
+    // Each line: ID N gen N top level N parent_uuid UUID uuid UUID path PATH
+    for line in command("btrfs", &["subvolume", "list", "-qur", &root])?.lines() {
+        let value = |key: &str| {
+            let mut words = line.split_whitespace();
+            words.find(|w| *w == key).and_then(|_| words.next())
+        };
+        let Some(id) = value("path")
+            .and_then(|p| p.strip_prefix(".history-"))
+            .filter(|id| crate::operation::valid_id(id))
+        else {
+            continue;
+        };
+        let of = layout
+            .folders
+            .iter()
+            .find(|f| f.area == area && value("parent_uuid") == Some(f.subvolume_uuid.as_str()));
+        let recorded = layout.folders.iter().flat_map(|f| &f.snapshots);
+        let (Some(f), Some(uuid)) = (of, value("uuid")) else {
+            continue;
+        };
+        if recorded.into_iter().any(|s| s.id == id) {
+            continue;
+        }
+        found.push((
+            f.id.clone(),
+            Snapshot {
+                id: id.into(),
+                created: 0,
+                subvolume_id: value("ID")
+                    .and_then(|n| n.parse().ok())
+                    .ok_or_else(|| invalid("unreadable subvolume list"))?,
+                subvolume_uuid: uuid.into(),
+                automatic: Default::default(),
+            },
+        ));
+    }
+    Ok(found)
+}
 /// Delete a snapshot that the records no longer name.
 pub(super) fn delete(pool: &str, layout: &Layout, area: &str, s: &Snapshot) -> Result<()> {
     checked_in(pool, layout, area, s)?.map_or(Ok(()), |p| remove(&p))

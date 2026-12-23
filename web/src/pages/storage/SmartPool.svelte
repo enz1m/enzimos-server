@@ -8,6 +8,7 @@
   import { bytes } from "../../lib/format";
   import { dateLocale, t } from "../../lib/i18n";
   import SmartFolder from "./SmartFolder.svelte";
+  import SmartSnapshots from "../../lib/storage/SmartSnapshots.svelte";
   import LayoutBuilder from "../../lib/storage/LayoutBuilder.svelte";
   import ParityMaintenanceDialog from "../../lib/storage/ParityMaintenanceDialog.svelte";
   import { formatDiskSlot, formatPowerOnHours, smartNeedsAttention, smartRebuildInfo } from "../../lib/storage/pools";
@@ -1722,6 +1723,9 @@
       {/if}
       {#if newer}
         <p>{t(newer.certain ? "smart-newer-kept" : "smart-newer-kept-maybe", { date: new Date(newer.opened * 1000).toLocaleDateString(dateLocale()), disks: diskNames(newer.disks) })}</p>
+      {/if}
+      {#if can && !folder.retainedUntil && folder.history?.length}
+        <SmartSnapshots pool={pool.pool} {folder} onchanged={() => void refresh(true)} />
       {/if}
       {#if can}
         {#if !folder.retainedUntil}

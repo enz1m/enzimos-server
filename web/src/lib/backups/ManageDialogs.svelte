@@ -9,13 +9,13 @@
   import type { Source } from "../settings/cloudRestore";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
   import DatasetActions from "../storage/DatasetActions.svelte";
+  import SmartSnapshots from "../storage/SmartSnapshots.svelte";
   import AppKey from "./AppKey.svelte";
   import SourceList from "./SourceList.svelte";
   import { targetOptions } from "./targets";
   import Replication from "../../pages/Replication.svelte";
   import { Button, Dialog, SelectField, TextField, showToast } from "../ui";
   import {
-    smartHistory,
     hasSchedule,
     snapshotFolders,
     snapshotKeep,
@@ -458,19 +458,7 @@
         {/if}
         {#if sf.folder.history?.length}
           {#if !sf.accessible}<p class="muted">{t("smart-history-private")}</p>{/if}
-          <div class="snap-list">
-            {#each smartHistory(sf) as snap (snap.name)}
-              <div class="snap-row">
-                <div class="snap-info">
-                  <span class="snap-name">{t(snap.automatic?.length ? "snapshot-automatic" : "snapshot-by-hand")}</span>
-                  <span class="snap-sub">{new Date(snap.createdAt * 1000).toLocaleString(currentLocale(), { dateStyle: "medium", timeStyle: "short" })}</span>
-                </div>
-                {#if sf.accessible}
-                  <Button onclick={() => onbrowse(sf.share, snap.name)}>{t("smart-history-open")}</Button>
-                {/if}
-              </div>
-            {/each}
-          </div>
+          <SmartSnapshots pool={sf.pool} folder={sf.folder} onbrowse={sf.accessible ? (name) => onbrowse(sf.share, name) : undefined} {onchanged} />
         {/if}
       {/each}
     {/if}

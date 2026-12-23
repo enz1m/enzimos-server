@@ -59,6 +59,16 @@ enum Freeing {
 }
 static FREEING: LazyLock<Mutex<HashMap<String, Freeing>>> = LazyLock::new(Default::default);
 
+/// Pools searched for snapshots that no record names, once after each start.
+static SEARCHED: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(Default::default);
+
+fn searched(pool: &str) -> bool {
+    SEARCHED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(pool)
+}
+
 fn path(pool: &str) -> String {
     format!("pools/{pool}/snapshot-schedules")
 }
@@ -82,6 +92,33 @@ pub(super) fn parse(params: &serde_json::Value) -> Result<SnapshotPolicy> {
         "Keep at most 200 automatic snapshots of a folder.",
     )?;
     Ok(policy)
+}
+
+/// The snapshot that a request names.
+pub(super) fn chosen<'a>(
+    layout: &'a Layout,
+    params: &serde_json::Value,
+) -> Result<(&'a Folder, &'a Snapshot)> {
+    layout
+        .folders
+        .iter()
+        .find(|f| params["folder"] == f.id && f.retained_until.is_none())
+        .and_then(|f| {
+            let snapshot = f.snapshots.iter().find(|s| params["snapshot"] == s.id)?;
+            Some((f, snapshot))
+        })
+        .ok_or_else(|| invalid("missing snapshot"))
+}
+
+pub(super) fn unused(id: &str) -> Result<()> {
+    if in_use(id)? { Err(used()) } else { Ok(()) }
+}
+
+fn used() -> crate::operation::Refusal {
+    crate::operation::Refusal(
+        "smart-snapshot-in-use",
+        "This snapshot is being used right now. Try again when nobody has its files open and no restore is running.".into(),
+    )
 }
 
 impl Store {
@@ -115,6 +152,26 @@ impl Store {
         self.journal.replace(&path(pool), &plans)
     }
 
+    /// Remove one snapshot that a person chose.
+    pub(super) fn remove_snapshot(&mut self, pool: &str, params: &serde_json::Value) -> Result<()> {
+        let (base, layout) = self
+            .quiet(pool)?
+            .ok_or_else(|| invalid("pool changed, review the change again"))?;
+        let (folder, snapshot) = chosen(&layout, params)?;
+        let mut plans = self.snapshot_plans(pool)?;
+        let gone = vec![leaving(folder, snapshot)];
+        self.retire_snapshots(&base, &layout, &mut plans, gone)?;
+        let layout = self.verified_layout(pool)?;
+        if chosen(&layout, params).is_ok() {
+            return Err(used());
+        }
+        // The schedule repeats what fails here.
+        if let Err(e) = self.delete_retired(pool, &layout, &mut plans) {
+            tracing::warn!(pool, %e, "removed snapshot not deleted yet");
+        }
+        Ok(())
+    }
+
     /// What the pages show about the schedules of a pool.
     pub(super) fn snapshot_status(&self, pool: &str, folders: &mut [serde_json::Value]) {
         let plans = self.snapshot_plans(pool).unwrap_or_else(|e| {
@@ -126,7 +183,8 @@ impl Store {
             let id = folder["id"].as_str().unwrap_or_default().to_owned();
             folder["snapshotPolicy"] =
                 serde_json::json!(plans.folders.get(&id).copied().unwrap_or_default());
-            folder["snapshotWaiting"] = serde_json::json!(waiting.get(&id));
+            let waiting = waiting.get(&id).filter(|_| plans.folders.contains_key(&id));
+            folder["snapshotWaiting"] = serde_json::json!(waiting);
             folder["snapshotsClearing"] = serde_json::json!(plans.clearing.contains(&id));
             folder["snapshotsTrimmedAt"] = serde_json::json!(plans.trimmed.get(&id));
         }
@@ -225,7 +283,11 @@ impl Store {
             };
             let idle = match idle.get(&home) {
                 Some(idle) => *idle,
-                None => *idle.entry(home.clone()).or_insert(!cleaning(&home)?),
+                None => {
+                    // A home that didn't open waits, and the others go on.
+                    let ready = cleaning(&home).is_ok_and(|busy| !busy);
+                    *idle.entry(home.clone()).or_insert(ready)
+                }
             };
             if turns == 0 || !idle || in_use(&item.snapshot.id)? {
                 left.push(item);
@@ -346,14 +408,14 @@ fn due<'a>(
     (take, old)
 }
 
-/// The oldest automatic snapshot that may go early. The newest of each kind
+/// The automatic snapshots that may go early, oldest first. The newest of each kind
 /// stays, and everything of the last day, or filling a folder by mistake
 /// would also remove the way back.
 fn spare<'a>(
     now: i64,
     folders: impl Iterator<Item = &'a Folder>,
-) -> Option<(&'a Folder, &'a Snapshot)> {
-    folders
+) -> Vec<(&'a Folder, &'a Snapshot)> {
+    let mut list: Vec<_> = folders
         .flat_map(|f| {
             let newest: BTreeSet<&str> = Kind::ALL
                 .into_iter()
@@ -375,7 +437,9 @@ fn spare<'a>(
                 })
                 .map(move |s| (f, s))
         })
-        .min_by_key(|(_, s)| s.created)
+        .collect();
+    list.sort_by_key(|(_, s)| s.created);
+    list
 }
 
 fn leaving(f: &Folder, s: &Snapshot) -> Leaving {
@@ -408,7 +472,11 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
     {
         let mut s = Store::open(mount.clone())?;
         let mut plans = s.snapshot_plans(pool)?;
-        if plans.folders.is_empty() && plans.clearing.is_empty() && plans.leaving.is_empty() {
+        if plans.folders.is_empty()
+            && plans.clearing.is_empty()
+            && plans.leaving.is_empty()
+            && searched(pool)
+        {
             return Ok(());
         }
         let Some((base, layout)) = s.quiet(pool)? else {
@@ -428,6 +496,31 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
         });
         if plans.folders.len() + plans.clearing.len() != known {
             s.journal.replace(&path(pool), &plans)?;
+        }
+        if !searched(pool) {
+            let areas: BTreeSet<&str> = layout.folders.iter().map(|f| f.area.as_str()).collect();
+            let mut all = true;
+            for area in areas {
+                // A home that didn't open must not hold up the others.
+                let found = super::snapshots::unrecorded(pool, &layout, area).unwrap_or_else(|e| {
+                    tracing::warn!(pool, area, %e, "leftover snapshots not searched");
+                    all = false;
+                    Vec::new()
+                });
+                for (folder, snapshot) in found {
+                    if plans.leaving.iter().all(|l| l.snapshot.id != snapshot.id) {
+                        plans.leaving.push(Leaving {
+                            area: area.into(),
+                            folder,
+                            snapshot,
+                        });
+                    }
+                }
+            }
+            if all {
+                let mut searched = SEARCHED.lock().unwrap_or_else(|e| e.into_inner());
+                searched.insert(pool.into());
+            }
         }
         s.delete_retired(pool, &layout, &mut plans)?;
 
@@ -450,6 +543,7 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
         }
         let areas: BTreeSet<&str> = layout.folders.iter().map(|f| f.area.as_str()).collect();
         let mut full = BTreeSet::new();
+        let mut timeless = BTreeSet::new();
         for area in areas {
             let folders = || {
                 layout
@@ -486,7 +580,16 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
                 }
                 _ => {}
             }
-            if let Some((f, snapshot)) = spare(now, folders()) {
+            // One that a restore reads must not hold up the others.
+            let old = spare(now, folders())
+                .into_iter()
+                .find(|(_, s)| in_use(&s.id).is_ok_and(|used| !used));
+            // A wrong clock makes new snapshots look old.
+            if old.is_some() && !super::jobs::clock_synchronized() {
+                timeless.insert(area.to_owned());
+                continue;
+            }
+            if let Some((f, snapshot)) = old {
                 freeing.insert(area.into(), Freeing::Before(free));
                 plans.trimmed.insert(f.id.clone(), now);
                 // Ahead of the ordinary ones, which free no space here.
@@ -499,7 +602,9 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
             s.delete_retired(pool, &layout, &mut plans)?;
         }
         take.retain(|(f, _)| {
-            let reason = if full.contains(&f.area) {
+            let reason = if timeless.contains(&f.area) {
+                Some("clock")
+            } else if full.contains(&f.area) {
                 Some("room")
             } else if f.snapshots.len() >= 256 {
                 Some("limit")
@@ -575,7 +680,11 @@ fn old_snapshots_go_by_schedule_and_early_only_when_safe() {
     let old: Vec<i64> = old.iter().map(|s| s.created).collect();
     assert_eq!(old, [now - 5 * DAY, now - 4 * DAY]);
 
-    let early = |f: &Folder| spare(now, std::iter::once(f)).map(|(_, s)| s.created);
+    let early = |f: &Folder| {
+        spare(now, std::iter::once(f))
+            .first()
+            .map(|(_, s)| s.created)
+    };
     assert_eq!(early(&folder), Some(now - 5 * DAY));
     folder.snapshots.remove(1);
     assert_eq!(early(&folder), Some(now - 4 * DAY));

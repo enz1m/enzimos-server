@@ -33,7 +33,7 @@ export type Folder = {
   history?: {name:string; createdAt:number; automatic?:string[]}[];
   snapshotPolicy?: SnapshotPolicy;
   /** Why a due snapshot isn't taken yet. */
-  snapshotWaiting?: "busy" | "room" | "limit" | null;
+  snapshotWaiting?: "busy" | "room" | "clock" | "limit" | null;
   /** When older snapshots last went early to make room. */
   snapshotsTrimmedAt?: number | null;
   /** The automatic snapshots of a folder without a schedule are being removed. */

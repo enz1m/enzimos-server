@@ -1049,7 +1049,7 @@ impl Store {
         if log.due().is_some_and(|t| t <= now) {
             return Ok(true);
         }
-        if !editable && self.recent_scan(base, now).is_none() {
+        if !editable && self.recent_scan(id, &layout, now).is_none() {
             self.scan(base, &layout, now)?;
         }
         Ok(false)
@@ -1076,7 +1076,7 @@ fn deleted_since(
 /// Like systemd, which ignores STA_UNSYNC because time services also set it to
 /// keep the kernel away from the hardware clock.
 #[allow(unsafe_code, reason = "adjtimex only fills a plain struct")]
-fn clock_synchronized() -> bool {
+pub(super) fn clock_synchronized() -> bool {
     let mut state: libc::timex = unsafe { std::mem::zeroed() };
     (unsafe { libc::adjtimex(&mut state) }) >= 0 && state.maxerror < 16_000_000
 }

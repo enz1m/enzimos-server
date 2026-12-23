@@ -23,6 +23,16 @@ pub(super) struct Scan {
     revision: Revision,
     at: i64,
     folders: BTreeMap<String, Counts>,
+    /// The layout without its snapshots, which hold no living file.
+    #[serde(default)]
+    files: String,
+}
+fn files(layout: &Layout) -> Result<String> {
+    let mut layout = layout.clone();
+    for f in &mut layout.folders {
+        f.snapshots.clear();
+    }
+    Ok(super::records::digest(&super::records::encode(&layout)?))
 }
 /// A look through a folder's files without Store, so that edits go on. It
 /// keeps the home's mount busy and gives way when that has to go.
@@ -192,13 +202,11 @@ fn inspect(file: &File) -> Result<Counts> {
     Ok(counts)
 }
 impl Store {
-    pub(super) fn recent_scan(&self, revision: &Revision, now: i64) -> Option<Scan> {
-        let scan: Scan = self
-            .journal
-            .single(&format!("pools/{}/audit", revision.pool))
-            .ok()?;
-        (scan.revision == *revision && (0..86400).contains(&now.saturating_sub(scan.at)))
-            .then_some(scan)
+    pub(super) fn recent_scan(&self, pool: &str, layout: &Layout, now: i64) -> Option<Scan> {
+        let scan: Scan = self.journal.single(&format!("pools/{pool}/audit")).ok()?;
+        (files(layout).is_ok_and(|now| now == scan.files)
+            && (0..86400).contains(&now.saturating_sub(scan.at)))
+        .then_some(scan)
     }
     pub(super) fn scan(&self, revision: &Revision, layout: &Layout, now: i64) -> Result<Scan> {
         let mut folders = BTreeMap::new();
@@ -212,6 +220,7 @@ impl Store {
             revision: revision.clone(),
             at: now,
             folders,
+            files: files(layout)?,
         };
         self.journal
             .replace(&format!("pools/{}/audit", revision.pool), &scan)?;

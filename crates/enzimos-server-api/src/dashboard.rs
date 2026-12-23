@@ -1,7 +1,9 @@
 //! The dashboard's live data: system figures and notifications pushed as
 //! server-sent events, the disk list, and the disk-health watcher.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use axum::extract::{Path, State};
@@ -616,6 +618,91 @@ async fn report_trimmed_snapshots(state: &AppState, folder: &serde_json::Value) 
             .into(),
     )
     .await?;
+    Ok(())
+}
+
+/// Since when a pool's snapshots wait for something only a person can solve,
+/// and when they last did.
+#[derive(Clone, Copy)]
+struct Stuck {
+    since: Option<i64>,
+    last: i64,
+}
+
+/// By pool id.
+static STUCK: LazyLock<Mutex<HashMap<String, Stuck>>> = LazyLock::new(Default::default);
+
+/// Whether to say that snapshots wait, or that they go on. Neither at first:
+/// room can come back within minutes, and after a restart of the service no
+/// reason is known yet.
+fn snapshots_stuck(known: Option<Stuck>, waiting: bool, now: i64) -> (Stuck, Option<bool>) {
+    let mut known = known.unwrap_or(Stuck {
+        since: None,
+        last: now,
+    });
+    if waiting {
+        known.last = now;
+        let since = *known.since.get_or_insert(now);
+        return (known, (now >= since + 3600).then_some(true));
+    }
+    if now < known.last + 600 {
+        return (known, None);
+    }
+    known.since = None;
+    (known, Some(false))
+}
+
+async fn report_stuck_snapshots(state: &AppState, pool: &serde_json::Value) -> Result<()> {
+    let (Some(id), Some(name)) = (pool["pool"].as_str(), pool["inventory"]["name"].as_str()) else {
+        return Ok(());
+    };
+    let folders = pool["inventory"]["folders"].as_array();
+    let waiting = |reason: &str| {
+        folders
+            .into_iter()
+            .flatten()
+            .find(|f| f["snapshotWaiting"] == reason)
+            .and_then(|f| f["name"].as_str())
+    };
+    let body = if waiting("clock").is_some() {
+        Some(
+            "There is too little space, and old snapshots stay because the server's clock isn't set from the internet. Connect the server to the internet, delete files you don't need or add a disk."
+                .to_owned(),
+        )
+    } else if waiting("room").is_some() {
+        Some("There is too little space. Delete files you don't need or add a disk.".to_owned())
+    } else {
+        waiting("limit").map(|folder| {
+            format!("{folder} has 256 snapshots, which is the most it can have. Remove some of them.")
+        })
+    };
+    let say = {
+        let mut stuck = STUCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (next, say) = snapshots_stuck(stuck.get(id).copied(), body.is_some(), unix_now());
+        stuck.insert(id.to_owned(), next);
+        say
+    };
+    let key = format!("snapshots:{id}");
+    match (say, body) {
+        (Some(true), Some(body)) => {
+            let title = format!("No new snapshots in pool {name}");
+            let level = NotificationLevel::Warning;
+            match crate::inbox::active_state(state, &key).await? {
+                None => {
+                    condition(state, "pools", &key, level, title, body).await?;
+                }
+                Some((_, _, old, _)) if old != body => {
+                    update_condition_silent(state, "pools", &key, level, title, body).await?;
+                }
+                Some(_) => {}
+            }
+        }
+        (Some(false), _) => {
+            let title = format!("Snapshots in pool {name} no longer wait");
+            resolve_condition(state, "pools", &key, title, String::new()).await?;
+        }
+        _ => {}
+    }
     Ok(())
 }
 
@@ -1455,6 +1542,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
                 if let Some(id) = pool["pool"].as_str() {
                     let _ = crate::inbox::clear(state, format!("smart:{id}")).await;
                     let _ = crate::inbox::clear(state, format!("rebuild:smart:{id}")).await;
+                    let _ = crate::inbox::clear(state, format!("snapshots:{id}")).await;
                 }
                 continue;
             }
@@ -1600,6 +1688,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
             {
                 report_trimmed_snapshots(state, folder).await?;
             }
+            report_stuck_snapshots(state, pool).await?;
         }
     }
     let (pool_member_ids, pools_known) = pool_disks(inventory.as_ref(), storage_overview.as_ref());
@@ -2193,6 +2282,20 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn stuck_snapshots_are_reported_after_an_hour_and_cleared_when_they_go_on() {
+        let (known, say) = snapshots_stuck(None, true, 1000);
+        assert_eq!(say, None);
+        let (known, say) = snapshots_stuck(Some(known), true, 4600);
+        assert_eq!(say, Some(true));
+        // A restart forgets the reason for a moment.
+        let (known, say) = snapshots_stuck(Some(known), false, 4700);
+        assert_eq!(say, None);
+        let (known, say) = snapshots_stuck(Some(known), false, 5200);
+        assert_eq!(say, Some(false));
+        assert_eq!(snapshots_stuck(Some(known), true, 9000).1, None);
     }
 
     #[test]

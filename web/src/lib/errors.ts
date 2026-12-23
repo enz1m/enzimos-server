@@ -25,6 +25,7 @@ const KNOWN = new Set([
   "unreachable",
   "channel-unreachable",
   "smart-folder-people",
+  "smart-snapshot-in-use",
   "disk-in-pool",
   "disk-pools-unknown",
   "storage-state-unavailable",

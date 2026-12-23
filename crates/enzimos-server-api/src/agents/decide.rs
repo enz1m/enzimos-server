@@ -99,6 +99,7 @@ const RULES: &[(&str, Rule)] = &[
     ("smart-folder-restore-retained", Never),
     ("smart-folder-share", Never),
     ("smart-folder-snapshot", Never),
+    ("smart-folder-snapshot-delete", Never),
     ("smart-folder-snapshot-policy-set", Never),
     ("smart-parity-evacuate", Never),
     ("smart-parity-expand", Never),

@@ -217,6 +217,7 @@ const CODES: &[&str] = &[
     "share-config-failed",
     "smart-record-invalid",
     "smart-folder-people",
+    "smart-snapshot-in-use",
     "storage-state-unavailable",
     "smart-provider-failed",
     "snapshot-failed",

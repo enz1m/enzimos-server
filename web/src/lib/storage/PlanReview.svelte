@@ -166,6 +166,7 @@
       <dt>{t("snapshot-name")}</dt><dd>{String(plan.name)}</dd>
     </dl>
   {/if}
+  {#if plan.removesSnapshot}<p>{t("snapshot-remove-hint")}</p>{/if}
   {#if schedule}
     <dl><dt>{t("snapshots-schedule")}</dt><dd>{keeps(schedule.policy)}</dd></dl>
     <dl><dt>{t("plan-schedule-folders")}</dt><dd>{schedule.folders.map(datasetName).join(", ")}</dd></dl>
