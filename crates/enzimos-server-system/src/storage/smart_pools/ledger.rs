@@ -1372,8 +1372,6 @@ impl Store {
                             charged_job = Some(ob);
                         }
                         let change = super::parity::reshape::pending_job(&self.journal, &pool)?;
-                        let rebuild =
-                            super::parity::rebuild::current(&self.journal, &pool, &layout)?;
                         for set in &layout.parity_sets {
                             let j_mib = set
                                 .members
@@ -1407,12 +1405,7 @@ impl Store {
                                     role,
                                     journal_mib: j_mib,
                                     count: change.as_ref().map_or_else(
-                                        || {
-                                            set.total_slice_count()
-                                                + rebuild
-                                                    .as_ref()
-                                                    .map_or(0, |job| job.extra_slices(set))
-                                        },
+                                        || set.total_slice_count(),
                                         |job| job.reservation(set),
                                     ),
                                 },

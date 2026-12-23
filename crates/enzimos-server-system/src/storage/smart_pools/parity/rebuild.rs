@@ -248,13 +248,6 @@ impl Job {
             .as_ref()
             .is_some_and(|h| h.id == home && !h.committed && !self.needs_review())
     }
-    /// Slices of a home that exist in addition to the recorded ones.
-    pub(in super::super) fn extra_slices(&self, set: &ParitySet) -> usize {
-        match &self.home {
-            Some(h) if h.id == set.home_id => slices(set, &self.source).len(),
-            _ => 0,
-        }
-    }
     /// The owner went on without a lost disk, so a failed repair can go on.
     pub(in super::super) fn retry(&mut self, j: &Journal, pool: &str) -> Result<()> {
         self.failed = None;
@@ -575,8 +568,8 @@ impl Repair<'_> {
             if !committed {
                 s.withdraw_home(self.pool, &layout, &set.fs_uuid)?;
             }
-            let count = set.total_slice_count() + job.extra_slices(&set);
-            reshape::reserve(&mut s, self.pool, &set, count)?;
+            // The new part takes the place of the one on the lost disk.
+            reshape::reserve(&mut s, self.pool, &set, set.total_slice_count())?;
             session::fence(&s.journal, self.pool, &set)?;
             let set = if committed {
                 drop(s);
