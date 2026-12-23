@@ -1186,15 +1186,26 @@ impl Store {
             && !users.is_empty()
             && let Ok(current) = read(id)
             && current.pool_id == revision.pool
-            && current.generation == revision.generation
+            && (current.generation == revision.generation && current.folder == *f
+                || editors.is_empty() && follows(&current, revision.generation, f))
             && current.pool == layout.name
-            && current.folder == *f
             && current.share == share
             && current.editors.is_empty() == editors.is_empty()
             && current.verify(id).is_ok()
             && verify_mount_backing_device_in_set(&path, &allowed_refs).unwrap_or(false)
             && command("systemctl", &["is-active", "--quiet", &unit(id)]).is_ok()
         {
+            let current = if current.generation == revision.generation {
+                current
+            } else {
+                {
+                    let _lock = runtime()?;
+                    require(active()?.contains(id), "withdrawal in progress")?;
+                    store_writers(vec![(id.into(), current, f.clone())], revision.generation)?;
+                }
+                refresh_history();
+                read(id)?
+            };
             let same = current.editors == editors && current.users == users;
             if same && (!markers(".people")?.contains(id) || Settling::list().contains(id)) {
                 return Ok(());
@@ -1975,10 +1986,24 @@ fn current(binding: &Binding, layout: &Layout) -> Result<Folder> {
     Ok(recorded.clone())
 }
 
+/// Whether a share that nobody edits can go on under a later revision. Its
+/// folder is still the same and got nothing but new snapshots.
+fn follows(binding: &Binding, generation: u64, recorded: &Folder) -> bool {
+    let shown = &binding.folder.snapshots;
+    binding.editors.is_empty()
+        && binding.generation < generation
+        && shown.iter().all(|s| recorded.snapshots.contains(s))
+        && binding.folder
+            == Folder {
+                snapshots: shown.clone(),
+                ..recorded.clone()
+            }
+}
+
 /// Set when a live share could not show its latest snapshots.
 static STALE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Record the revision each live writer now belongs to. The records already
+/// Record the revision each live share now belongs to. The records already
 /// changed, so a share that cannot show a new snapshot yet keeps working.
 fn store_writers(bindings: Vec<(String, Binding, Folder)>, generation: u64) -> Result<()> {
     let mut changed = false;
@@ -2118,6 +2143,12 @@ fn only_editor_bindings_are_checked_strictly() {
     };
     let ro = mk(&pool_id, 5, vec![]);
     assert!(!is_writer_binding_for_pool(&ro, &pool_id));
+    // It follows a later revision as long as its folder stays the same.
+    assert!(follows(&ro, 6, &ro.folder));
+    assert!(!follows(&ro, 4, &ro.folder));
+    let mut other_people = ro.folder.clone();
+    other_people.grants.clear();
+    assert!(!follows(&ro, 6, &other_people));
     // Active editor binding A in the same pool IS selected for strict generation advancement.
     let rw = mk(&pool_id, 6, vec!["anna".into()]);
     assert!(is_writer_binding_for_pool(&rw, &pool_id));
