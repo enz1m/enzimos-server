@@ -730,6 +730,8 @@ impl Vms {
                 let fields: Vec<&str> = line.split_whitespace().collect();
                 if let Some(addr) = fields.last()
                     && let Some((ip, _)) = addr.split_once('/')
+                    // A guest's agent can answer anything.
+                    && ip.parse::<std::net::IpAddr>().is_ok()
                     && !ip.starts_with("127.")
                     && ip != "::1"
                     && !ip.starts_with("fe80")

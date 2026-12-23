@@ -580,6 +580,8 @@ async fn login(
         None
     };
     let stored = account.as_ref().map(|a| a.password_hash.clone());
+    // Never what was typed: that can be a password in the wrong field.
+    let known = account.as_ref().map(|a| a.name.clone());
     let ok = state.hasher.verify(req.password.clone(), stored).await?;
     let way_back = account
         .as_ref()
@@ -588,7 +590,7 @@ async fn login(
     let ok = ok || way_back.is_some();
     let Some(account) = account.filter(|a| ok && !a.disabled) else {
         state.limiter.fail(&keys, now);
-        audit(&state, Some(name), "sign-in", client, "wrong-password").await;
+        audit(&state, known, "sign-in", client, "wrong-password").await;
         return Err(Error::new(
             StatusCode::UNAUTHORIZED,
             "wrong-credentials",

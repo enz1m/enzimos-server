@@ -2,6 +2,7 @@
 //! that here, signed in with the server password; agents themselves only
 //! reach [`oauth`] and [`mcp`].
 
+mod look;
 mod mcp;
 mod oauth;
 

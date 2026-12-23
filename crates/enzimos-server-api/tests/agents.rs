@@ -372,3 +372,82 @@ async fn agents_reach_the_server_only_locally_and_while_the_switch_is_on() {
     api(&state, &anna, "PUT", "/agents/enabled", on).await;
     assert_eq!(send(NEAR, None).await, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn looking_shows_no_secrets_or_serials_and_helps_with_wrong_names() {
+    let (state, _, anna) = server().await;
+    let app = |id: &str| {
+        json!({"id": id, "name": id, "version": "1", "status": "running", "dataset": "tank/a",
+            "gpu": false, "storage": [["photos", "Photos"]], "updateExpansions": [],
+            "manualMigrations": false, "hasIcon": false,
+            "advanced": {"memoryMb": 2048, "env": {"DB_PASSWORD": "hidden-value"},
+                "command": ["serve", "hidden-value"]}})
+    };
+    let apps: Vec<_> = (0..200)
+        .map(|n| app(&format!("filler-{n}")))
+        .chain([app("immich")])
+        .collect();
+    let system = FixedSystem::default().with(
+        "apps",
+        json!({"catalogue": [], "installed": apps, "plainWebPorts": false}),
+    );
+    system.set(
+        "storage",
+        json!({"pools": [], "imports": [], "shares": [], "groups": [], "disks": [{
+            "role": {"kind": "empty"}, "byId": "ata-hidden-value",
+            "disk": {"name": "sda", "id": "wwn-hidden-value", "model": "Disk", "serial": "hidden-value",
+                "sizeBytes": 1, "rotational": true, "transport": "sata", "health": "good",
+                "healthNotes": []}}]}),
+    );
+    let state = state.with_system(system);
+    let client = register(&state).await;
+    let (token, _) = connect(&state, &anna, &client, PASSWORD).await;
+    let use_tool = async |name: &str, arguments: Value| {
+        let call = json!({"name": name, "arguments": arguments});
+        let body = ask(&state, &token, "tools/call", call).await.body;
+        assert!(!body.to_string().contains("hidden-value"), "{body}");
+        body
+    };
+    let one = use_tool("get_apps", json!({"app": "immich"})).await;
+    let one = &one["result"]["structuredContent"];
+    assert_eq!(one["memoryLimitMb"], 2048);
+    assert_eq!(one["variablesSet"], json!(["DB_PASSWORD"]));
+    let all = use_tool("get_apps", json!({})).await;
+    let all = &all["result"]["structuredContent"];
+    assert!(all.to_string().len() <= 3000 && all["leftOut"]["apps"].as_u64() > Some(100));
+    let wrong = use_tool("get_apps", json!({"app": "Imich"})).await;
+    let help = wrong["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(help.contains("The closest: immich"), "{help}");
+    let disks = use_tool("get_storage", json!({"only": "disks"})).await;
+    let disks = &disks["result"]["structuredContent"];
+    assert_eq!(disks["disks"][0]["disk"], "sda");
+    assert!(disks["pools"].is_null());
+    // A password typed into the name field, now and in an older entry.
+    let typed = json!({"name": "hidden-value", "password": "x"});
+    let nobody = Person {
+        cookie: String::new(),
+        csrf: String::new(),
+    };
+    api(&state, &nobody, "POST", "/auth/login", typed).await;
+    let old = |conn: &mut rusqlite::Connection| {
+        conn.execute(
+            "UPDATE audit SET actor = 'hidden-value' WHERE action = 'sign-in' AND actor IS NULL",
+            [],
+        )?;
+        Ok(())
+    };
+    state.store.run(old).await.unwrap();
+    let shown = api(&state, &anna, "GET", "/activity", Value::Null).await;
+    assert!(!shown.body.to_string().contains("hidden-value"));
+    let activity = use_tool("get_activity", json!({})).await;
+    let newest = &activity["result"]["structuredContent"]["changes"][0];
+    assert_eq!(newest["outcome"], "wrong-password");
+    assert!(newest["account"].is_null());
+    for wrong in [
+        json!({"only": "files"}),
+        json!({"disk": "sda"}),
+        json!({"only": 1}),
+    ] {
+        assert!(use_tool("get_storage", wrong).await["error"].is_object());
+    }
+}

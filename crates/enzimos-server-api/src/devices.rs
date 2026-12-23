@@ -215,6 +215,7 @@ async fn start(
         None
     };
     let stored = account.as_ref().map(|a| a.password_hash.clone());
+    let known = account.as_ref().map(|a| a.name.clone());
     let ok = state.hasher.verify(req.password, stored).await?;
     let account = account.filter(|a| ok && !a.disabled);
     let account = match account {
@@ -230,14 +231,7 @@ async fn start(
         }
         _ => {
             state.limiter.fail(&keys, now);
-            audit(
-                &state,
-                Some(name),
-                "pairing-start",
-                client,
-                "wrong-password",
-            )
-            .await;
+            audit(&state, known, "pairing-start", client, "wrong-password").await;
             return Err(Error::new(
                 StatusCode::UNAUTHORIZED,
                 "wrong-credentials",

@@ -890,6 +890,11 @@ pub fn expire_sessions(
     Ok(deleted)
 }
 
+/// Who an audit entry shows. Older failed sign-ins and pairings hold whatever was typed as
+/// the name, which can be a password.
+pub(crate) const ACTOR: &str = "CASE WHEN outcome = 'wrong-password'
+ AND NOT EXISTS (SELECT 1 FROM accounts WHERE name = actor) THEN NULL ELSE actor END";
+
 pub fn audit(
     conn: &Connection,
     now: i64,

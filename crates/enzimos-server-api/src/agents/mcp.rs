@@ -23,6 +23,7 @@ use rmcp::transport::streamable_http_server::{
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
+use super::look::{self, plain};
 use super::oauth::Origin;
 use super::{access_from, in_good_standing, sha256};
 use crate::auth::Client;
@@ -200,6 +201,15 @@ struct Entry {
     needs: AgentAccess,
     /// Changes nothing.
     looks: bool,
+    /// The one thing it can be asked about, which may be left out.
+    about: Option<About>,
+}
+
+struct About {
+    name: &'static str,
+    description: &'static str,
+    /// Empty when any text may be sent.
+    choices: &'static [&'static str],
 }
 
 const fn server(level: AgentLevel) -> AgentAccess {
@@ -209,13 +219,60 @@ const fn server(level: AgentLevel) -> AgentAccess {
     }
 }
 
-const TOOLS: &[Entry] = &[Entry {
-    name: "server_status",
-    title: "Server status",
-    description: "How the server is doing: load, memory, how full the pools are, the busiest apps, current problems and whether an update is waiting. Start here when something is slow.",
-    needs: server(AgentLevel::Look),
-    looks: true,
-}];
+const TOOLS: &[Entry] = &[
+    Entry {
+        name: "server_status",
+        title: "Server status",
+        description: "How the server is doing: load, memory, how full the pools are, the busiest apps, current problems and whether an update is waiting. Start here when something is slow.",
+        needs: server(AgentLevel::Look),
+        looks: true,
+        about: None,
+    },
+    Entry {
+        name: "get_apps",
+        title: "Apps",
+        description: "The installed apps and whether they run. With `app`, one of them: its page, folders, limits, updates and the names of changed settings. What a setting is set to is never shown.",
+        needs: server(AgentLevel::Look),
+        looks: true,
+        about: Some(About {
+            name: "app",
+            description: "The exact `app` value from the list",
+            choices: &[],
+        }),
+    },
+    Entry {
+        name: "get_vms",
+        title: "Virtual machines",
+        description: "The virtual machines and whether they run. With `vm`, one of them: its processors, memory, addresses, snapshots, backups, problems and the page with its screen.",
+        needs: server(AgentLevel::Look),
+        looks: true,
+        about: Some(About {
+            name: "vm",
+            description: "The exact `vm` value from the list",
+            choices: &[],
+        }),
+    },
+    Entry {
+        name: "get_storage",
+        title: "Storage",
+        description: "Pools with their checks, the health of the disks, folders, and shares with who may use them. Long lists are cut and `leftOut` says by how much: use `only` to see more of one.",
+        needs: server(AgentLevel::Look),
+        looks: true,
+        about: Some(About {
+            name: "only",
+            description: "Show only this list",
+            choices: &["pools", "disks", "folders", "shares"],
+        }),
+    },
+    Entry {
+        name: "get_activity",
+        title: "Recent activity",
+        description: "The newest changes with who made them, and the newest notifications. Times are in seconds since 1970, newest first. `account` is null when it isn't known.",
+        needs: server(AgentLevel::Look),
+        looks: true,
+        about: None,
+    },
+];
 
 fn allows(access: AgentAccess, needs: AgentAccess) -> bool {
     if needs.sandboxes {
@@ -226,8 +283,16 @@ fn allows(access: AgentAccess, needs: AgentAccess) -> bool {
 }
 
 fn tool(entry: &Entry) -> Tool {
+    let mut properties = serde_json::Map::new();
+    if let Some(about) = &entry.about {
+        let mut property = json!({"type": "string", "description": about.description});
+        if !about.choices.is_empty() {
+            property["enum"] = json!(about.choices);
+        }
+        properties.insert(about.name.into(), property);
+    }
     let Value::Object(schema) =
-        json!({"type": "object", "properties": {}, "additionalProperties": false})
+        json!({"type": "object", "properties": properties, "additionalProperties": false})
     else {
         unreachable!("a literal object")
     };
@@ -241,6 +306,31 @@ fn tool(entry: &Entry) -> Tool {
         Some(false),
     ));
     tool
+}
+
+/// What the call asks about. Anything the schema doesn't allow is refused.
+fn asked(
+    entry: &Entry,
+    arguments: Option<serde_json::Map<String, Value>>,
+) -> Result<Option<String>, ErrorData> {
+    let mut asked = None;
+    for (name, value) in arguments.unwrap_or_default() {
+        let about = entry.about.as_ref().filter(|about| about.name == name);
+        asked = match (about, value) {
+            (Some(about), Value::String(value))
+                if about.choices.is_empty() || about.choices.contains(&value.as_str()) =>
+            {
+                Some(value)
+            }
+            _ => {
+                return Err(ErrorData::invalid_params(
+                    "The arguments don't match this tool's schema",
+                    None,
+                ));
+            }
+        };
+    }
+    Ok(asked)
 }
 
 struct Tools {
@@ -292,14 +382,14 @@ impl ServerHandler for Tools {
             .iter()
             .find(|entry| entry.name == request.name && allows(access, entry.needs))
             .ok_or_else(|| ErrorData::invalid_params("Unknown tool", None))?;
-        if request.arguments.is_some_and(|a| !a.is_empty()) {
-            return Err(ErrorData::invalid_params(
-                "This tool takes no arguments",
-                None,
-            ));
-        }
+        let asked = asked(entry, request.arguments)?;
+        let asked = asked.as_deref();
         let result = match entry.name {
             "server_status" => status(&self.state).await,
+            "get_apps" => look::apps(&self.state, asked).await,
+            "get_vms" => look::vms(&self.state, asked).await,
+            "get_storage" => look::storage(&self.state, asked).await,
+            "get_activity" => look::activity(&self.state).await,
             _ => return Err(ErrorData::invalid_params("Unknown tool", None)),
         };
         Ok(match result {
@@ -308,11 +398,6 @@ impl ServerHandler for Tools {
         }
         .into())
     }
-}
-
-/// A name or title from the server, short and on one line.
-fn plain(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(120).collect()
 }
 
 async fn status(state: &AppState) -> Result<Value> {

@@ -481,8 +481,10 @@ async fn activity(
     state
         .store
         .run(move |db| {
-            let mut stmt =
-                db.prepare("SELECT at,actor,action,outcome FROM audit ORDER BY id DESC LIMIT ?")?;
+            let mut stmt = db.prepare(&format!(
+                "SELECT at,{},action,outcome FROM audit ORDER BY id DESC LIMIT ?",
+                store::ACTOR
+            ))?;
             let rows = stmt.query_map([q.limit.unwrap_or(10).min(100)], |r| {
                 Ok(json!({
                     "at":r.get::<_,i64>(0)?,
