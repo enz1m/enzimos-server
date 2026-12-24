@@ -1479,7 +1479,7 @@
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
               <strong>{t(`pool-second-copy-${pool.secondCopy}`)}</strong>
-              <span>{t(`pool-second-copy-${pool.secondCopy}-hint`)}</span>
+              <span>{t(`pool-second-copy-${pool.secondCopy}-hint`, { serial: pool.unprovenDisk ? shortId(pool.unprovenDisk) : "" })}</span>
             </div>
             {#if pool.secondCopy === "damaged" && pool.unprovenDisk && pool.replaceable.includes(pool.unprovenDisk)}
               {@const away = pool.unprovenDisk}
@@ -1517,11 +1517,12 @@
         {/if}
 
         {#if pool.health === "degraded" && pool.replaceable.length === 0 && !pool.lockReason && !pool.secondCopy && !classicRebuild}
+          {@const unused = pool.kind === "zfs" && pool.layout !== "single" && allConnected(pool)}
           <div class="callout danger">
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
-              <strong>{t("pool-degraded-unprotected")}</strong>
-              <span>{t("pool-degraded-unprotected-hint")}</span>
+              <strong>{t(unused ? "pool-disk-unused" : "pool-degraded-unprotected")}</strong>
+              <span>{t(unused ? "pool-disk-unused-hint" : "pool-degraded-unprotected-hint")}</span>
             </div>
           </div>
         {/if}
@@ -1586,7 +1587,7 @@
                 {@const d = entry.disk}
                 {@const bay = formatDiskSlot(d?.disk)}
                 {@const isSel = selectedMember?.id === entry.id}
-                {@const tone = !d || entry.replaceable || d.disk.health === "failing" ? "err" : d.disk.health === "attention" ? "warn" : "ok"}
+                {@const tone = !d || entry.replaceable || pool.unprovenDisk === entry.id || d.disk.health === "failing" ? "err" : d.disk.health === "attention" ? "warn" : "ok"}
                 <button
                   type="button"
                   class="disk-tile"

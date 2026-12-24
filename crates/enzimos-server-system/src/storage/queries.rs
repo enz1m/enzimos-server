@@ -1,6 +1,6 @@
 //! Read-only storage queries.
 
-use enzimos_server_protocol::{OlderState, PoolKind, PoolLayout, StorageOverview};
+use enzimos_server_protocol::{OlderState, PoolKind, PoolLayout, SecondCopy, StorageOverview};
 use serde_json::{Value, json};
 
 use super::encryption::PENDING_SECRETS;
@@ -69,6 +69,14 @@ impl Query for Storage {
                         .iter()
                         .all(|id| disks.iter().any(|d| d.disk.id == *id)),
             );
+            // Also while the disk is disconnected: replacing it gives up what
+            // only it has.
+            if pool.health == "degraded"
+                && let Some(managed) = durable.pools.iter().find(|p| p.name == pool.name)
+                && super::zfs_return::changed_disk(&durable, managed).is_some()
+            {
+                pool.second_copy = Some(SecondCopy::Changed);
+            }
             // Not healthy before all of its data has a good second copy again.
             let one_copy = durable.one_copy.contains(&pool.name);
             let unproven = pool

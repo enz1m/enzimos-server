@@ -400,6 +400,8 @@ pool-replaced = { $name } এর ডিস্ক প্রতিস্থাপ�
 pool-replace-background = ডিস্ক প্রতিস্থাপন শুরু হয়েছে। পুল পুনর্গঠনের সময় আপনি সার্ভার ব্যবহার করতে পারবেন।
 pool-degraded-unprotected = একটি ডিস্ক অনুপস্থিত
 pool-degraded-unprotected-hint = এই পুলটি কোনও অনুলিপি বা সমতা রাখে না, তাই ডিস্কটি পুনর্নির্মাণ করা যাবে না। এটির ফাইলগুলিতে পৌঁছানোর জন্য এটি পুনরায় সংযোগ করুন৷
+pool-disk-unused = একটি ডিস্ক ব্যবহার হচ্ছে না
+pool-disk-unused-hint = সব ডিস্ক সংযুক্ত আছে, কিন্তু পুলটি একটি ডিস্ক ব্যবহার করছে না, তাই নতুন ফাইলের একটি অনুলিপি কম থাকে। সার্ভার নিজেই আবার এটি ব্যবহার করার চেষ্টা করে। এই বার্তাটি থেকে গেলে সার্ভার রিস্টার্ট করার আগে পুলের ব্যাকআপ নিন।
 pool-unavailable-title = পুল অনুপলব্ধ
 pool-unavailable-missing = অনুপস্থিত ডিস্ক: { $disks }। { $count ->
     [one] এটি
@@ -2745,6 +2747,8 @@ pool-second-copy-updating = A disk is being brought up to date
 pool-second-copy-updating-hint = One disk was away or the power failed, so the server copies the newer disk to the other and checks both. Until that is done, some files have only one good copy. Your files stay available, but keep all disks connected.
 pool-second-copy-failed = The pool couldn't be repaired
 pool-second-copy-failed-hint = The check found errors it couldn't correct, or couldn't finish. Some files may have only one good copy, so back up what matters. If a disk was reconnected while the server was running, restart the server. If this message comes back, replace the disk.
+pool-second-copy-changed = একটি ডিস্কে নিজস্ব পরিবর্তন আছে
+pool-second-copy-changed-hint = ডিস্ক { $serial } অন্য ডিস্কটি ছাড়া ব্যবহার করা হয়েছিল, তাই পুলটি এখন এটি ব্যবহার করছে না। এতে থাকা কিছুই মুছে ফেলা হয়নি। সার্ভার রিস্টার্ট করার আগে এটির সংযোগ খুলে ফেলুন, নইলে দুটি ডিস্কের একটির পরিবর্তন হারিয়ে যেতে পারে। এটি থেকে ফাইল নিতে সার্ভার বন্ধ করুন, শুধু এই ডিস্কটি সংযুক্ত করুন এবং আবার চালু করুন। ফাইলগুলি আর দরকার না হলে এটি সংযোগহীন রেখে প্রতিস্থাপন বেছে নিন।
 pool-unfinished-title = ডিস্ক বদলানো মাঝপথে থেমে গেছে
 pool-unfinished = নতুন ডিস্কে কপি সম্পূর্ণ হয়নি। আবার “প্রতিস্থাপন” শুরু করুন। একই নতুন ডিস্ক ব্যবহার করতে পারবেন।
 pool-lock-reason-default = এই এনক্রিপ্ট করা পুলটি লক করা আছে। আনলক না করা পর্যন্ত { $name }-এর শেয়ার, অ্যাপ ও VM স্থগিত থাকবে।

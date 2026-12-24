@@ -134,6 +134,8 @@ pub enum SecondCopy {
     Failed,
     /// A disk that stayed has errors, so the one that was away wasn't changed.
     Damaged,
+    /// A disk that was away was used alone, so the pool doesn't use it.
+    Changed,
 }
 
 /// A file system or subvolume inside a pool.

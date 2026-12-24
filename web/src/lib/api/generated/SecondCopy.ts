@@ -3,4 +3,4 @@
 /**
  * Why a mirror whose disks are all connected isn't healthy yet.
  */
-export type SecondCopy = "checking" | "updating" | "failed" | "damaged";
+export type SecondCopy = "checking" | "updating" | "failed" | "damaged" | "changed";

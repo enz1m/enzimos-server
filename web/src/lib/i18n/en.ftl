@@ -443,6 +443,8 @@ pool-second-copy-updating = A disk is being brought up to date
 pool-second-copy-updating-hint = One disk was away or the power failed, so the server copies the newer disk to the other and checks both. Until that is done, some files have only one good copy. Your files stay available, but keep all disks connected.
 pool-second-copy-failed = The pool couldn't be repaired
 pool-second-copy-failed-hint = The check found errors it couldn't correct, or couldn't finish. Some files may have only one good copy, so back up what matters. If a disk was reconnected while the server was running, restart the server. If this message comes back, replace the disk.
+pool-second-copy-changed = A disk has changes of its own
+pool-second-copy-changed-hint = Disk { $serial } was used without the other disk, so the pool doesn't use it now. Nothing on it was deleted. Disconnect it before you restart the server, or the changes on one of the disks can be lost. To get files from it, shut down, connect only this disk and start again. When you no longer need them, leave it disconnected and choose Replace.
 pool-unfinished-title = Replacing a disk was interrupted
 pool-unfinished = The copy to the new disk isn't complete. Start Replace again. You can use the same new disk.
 pool-lock-reason-default = This encrypted pool is locked. Shares, apps and VMs on { $name } stay paused until unlocked.
@@ -478,6 +480,8 @@ pool-replaced = The disk in { $name } is replaced
 pool-replace-background = Disk replacement started. You can keep using the server while the pool rebuilds.
 pool-degraded-unprotected = A disk is missing
 pool-degraded-unprotected-hint = This pool keeps no copies or parity, so the disk can't be rebuilt. Reconnect it to reach its files.
+pool-disk-unused = A disk isn't used
+pool-disk-unused-hint = All disks are connected, but the pool doesn't use one of them, so new files have a copy less. The server tries to use it again by itself. If this message stays, back up the pool before you restart the server.
 pool-unavailable-title = Pool is unavailable
 pool-unavailable-missing = Missing { $count ->
     [one] disk

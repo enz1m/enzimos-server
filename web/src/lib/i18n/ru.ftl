@@ -400,6 +400,8 @@ pool-replaced = Диск в { $name } заменен.
 pool-replace-background = Замена диска началась. Пока пул восстанавливается, сервером можно пользоваться.
 pool-degraded-unprotected = Диск отсутствует
 pool-degraded-unprotected-hint = В этом пуле нет копий или четности, поэтому диск невозможно перестроить. Переподключите его, чтобы получить доступ к его файлам.
+pool-disk-unused = Один диск не используется
+pool-disk-unused-hint = Все диски подключены, но один из них пул не использует, поэтому у новых файлов на одну копию меньше. Сервер сам пытается снова его использовать. Если это сообщение не исчезает, сделайте резервную копию пула, прежде чем перезапускать сервер.
 pool-unavailable-title = Пул недоступен
 pool-unavailable-missing = { $count ->
     [one] Отсутствует диск
@@ -2763,6 +2765,8 @@ pool-second-copy-updating = A disk is being brought up to date
 pool-second-copy-updating-hint = One disk was away or the power failed, so the server copies the newer disk to the other and checks both. Until that is done, some files have only one good copy. Your files stay available, but keep all disks connected.
 pool-second-copy-failed = The pool couldn't be repaired
 pool-second-copy-failed-hint = The check found errors it couldn't correct, or couldn't finish. Some files may have only one good copy, so back up what matters. If a disk was reconnected while the server was running, restart the server. If this message comes back, replace the disk.
+pool-second-copy-changed = На одном диске есть свои изменения
+pool-second-copy-changed-hint = Диск { $serial } использовался без другого диска, поэтому сейчас пул его не использует. С него ничего не удалено. Отключите его до перезапуска сервера, иначе изменения на одном из дисков могут пропасть. Чтобы забрать с него файлы, выключите сервер, подключите только этот диск и включите снова. Когда файлы больше не нужны, оставьте диск отключённым и выберите «Заменить».
 pool-unfinished-title = Замена диска была прервана
 pool-unfinished = Копирование на новый диск не завершено. Снова запустите «Заменить». Можно использовать тот же новый диск.
 pool-lock-reason-default = Этот зашифрованный пул заблокирован. Общие ресурсы, приложения и виртуальные машины на { $name } остаются приостановленными до разблокировки.

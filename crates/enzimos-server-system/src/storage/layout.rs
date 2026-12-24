@@ -1278,6 +1278,7 @@ fn destroy_claimed(
         s.replacements.retain(|_, r| r.pool != name);
         s.one_copy.remove(&name);
         s.unproven.retain(|_, p| p != &name);
+        s.away.retain(|_, a| a.pool != name);
         s.stopped.remove(&name);
         Ok(())
     })?;

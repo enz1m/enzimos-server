@@ -2287,6 +2287,13 @@ pub fn pool_health_message(
             "Its disks are encrypted. Unlock it on the Pools page with the passphrase.".into(),
         )),
         "degraded" if pool.second_copy.is_some() => pool.second_copy.map(second_copy_message(name)),
+        // Without a disk, a btrfs mirror doesn't open by itself.
+        "degraded"
+            if pool.kind == PoolKind::Btrfs && pool.size_bytes == 0 && pool.older.is_none() => Some((
+            NotificationLevel::Error,
+            format!("Pool {name} is closed"),
+            "A disk is missing, so its files can't be reached. Connect the disk again, or open Pools to see how to go on without it.".into(),
+        )),
         "degraded" if pool.replaceable.is_empty() => Some((
             NotificationLevel::Error,
             format!("Pool {name} is degraded"),
@@ -2348,7 +2355,8 @@ fn check_needed(pool: &Pool) -> bool {
 fn second_copy_message(
     name: &str,
 ) -> impl FnOnce(SecondCopy) -> (NotificationLevel, String, String) {
-    move |state| match state {
+    move |state| {
+        match state {
         SecondCopy::Checking => (
             NotificationLevel::Warning,
             format!("Pool {name} is being repaired"),
@@ -2358,6 +2366,11 @@ fn second_copy_message(
             NotificationLevel::Error,
             format!("Pool {name} has damaged files"),
             "The disk that stayed connected has errors. The disk that was away was not changed and may still hold good copies. Open Pools to see what to do.".into(),
+        ),
+        SecondCopy::Changed => (
+            NotificationLevel::Error,
+            format!("Pool {name} doesn't use one of its disks"),
+            "A disk that was away has changes of its own. Nothing on it was deleted. Don't restart the server before you have opened Pools to see what to do.".into(),
         ),
         SecondCopy::Updating => (
             NotificationLevel::Warning,
@@ -2369,6 +2382,7 @@ fn second_copy_message(
             format!("Pool {name} could not be repaired"),
             "The check found errors it could not correct, or could not finish, so some files may have only one good copy. Open Pools to see what to do.".into(),
         ),
+    }
     }
 }
 
@@ -2852,6 +2866,7 @@ mod tests {
         assert!(body.starts_with("1 disk is missing, and newer files may be on it."));
         let mut unchecked = pool("degraded", &["old"]);
         unchecked.kind = PoolKind::Btrfs;
+        unchecked.size_bytes = 1;
         unchecked.unproven_disk = Some("old".into());
         let (_, title, _) = pool_health_message(Some("degraded"), &unchecked, 0).unwrap();
         assert_eq!(title, "Pool tank needs a full check");

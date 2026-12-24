@@ -117,6 +117,17 @@ pub struct ShareConfig {
     pub guest: Option<enzimos_server_protocol::ShareLevel>,
 }
 
+/// A device missing from an open ZFS pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Away {
+    pub pool: String,
+    /// The transaction at which the pool was first open without it.
+    pub since: u64,
+    /// The disk it is on, once that came back with changes of its own.
+    pub changed: Option<String>,
+}
+
 /// The durable part.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -160,6 +171,8 @@ pub struct Durable {
     /// by disk id, with the pool. One may lack a
     /// good copy of something until a full check finds nothing.
     pub unproven: BTreeMap<String, String>,
+    /// Devices missing from open ZFS pools, by their ZFS id.
+    pub away: BTreeMap<String, Away>,
     /// What was stopped to close a pool, by pool.
     pub stopped: BTreeMap<String, super::mirror::Stopped>,
 }

@@ -172,6 +172,10 @@ pub fn annotate(pools: &mut [Pool], durable: &Durable, disks: &[StorageDisk], no
         pool.unproven_disk = durable
             .unproven_disk(managed)
             .filter(|_| !repairing)
+            .or_else(|| {
+                super::zfs_return::changed_disk(durable, managed)
+                    .filter(|_| pool.second_copy == Some(SecondCopy::Changed))
+            })
             .cloned();
         if repairing {
             pool.replaceable

@@ -1,0 +1,497 @@
+//! Takes a disk of an open ZFS pool back into use when it is connected again.
+//!
+//! ZFS opens a mirror or RAIDZ without a disk that isn't there, but doesn't
+//! look for the disk later. Until something brings it online, new files have
+//! a copy less.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+
+use super::state::{Away, Durable, ManagedPool, StateFiles};
+use super::{run, try_run};
+use enzimos_server_protocol::PoolKind;
+
+/// After this many tries in vain a disk stays out until the pool is healthy or
+/// the service starts again.
+const TRIES: u8 = 3;
+
+/// How often each device was brought online since it was last in use.
+static TRIED: LazyLock<Mutex<BTreeMap<String, u8>>> = LazyLock::new(Mutex::default);
+/// Pools that got a disk back, until ZFS says that it copies what the disk
+/// missed.
+static STARTING: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(Mutex::default);
+
+/// Whether a disk of the pool still misses data, though ZFS may call the pool
+/// online already.
+pub fn catching_up(pool: &ManagedPool, activity: Option<&str>) -> bool {
+    STARTING.lock().is_ok_and(|s| s.contains(&pool.name))
+        || super::health::redundant(pool)
+            && !super::health::pool_busy(&pool.name)
+            && activity.is_some_and(|a| a.starts_with("resilver"))
+}
+
+/// Brings returned disks of open pools online, and remembers when others went
+/// away.
+pub fn look(state: &StateFiles) {
+    for pool in &state.durable().pools {
+        if pool.kind != PoolKind::Zfs || !super::health::redundant(pool) {
+            continue;
+        }
+        let Some(shown) = try_run(
+            "zpool",
+            &[
+                "get",
+                "-H",
+                "-o",
+                "property,value",
+                "health,guid,readonly",
+                &pool.name,
+            ],
+        ) else {
+            continue;
+        };
+        let get = |property: &str| {
+            shown
+                .lines()
+                .filter_map(|l| l.split_once('\t'))
+                .find(|(name, _)| *name == property)
+                .map(|(_, value)| value.trim())
+        };
+        // Open read-only, nothing is saved that a disk could miss.
+        if get("readonly") != Some("off") || get("guid") != Some(&pool.pool_guid) {
+            continue;
+        }
+        match get("health") {
+            Some("ONLINE") => {
+                if let Ok(mut tried) = TRIED.lock() {
+                    tried.retain(|key, _| !key.starts_with(&format!("{}/", pool.name)));
+                }
+                if !state.durable().away.values().any(|a| a.pool == pool.name) {
+                    continue;
+                }
+            }
+            Some("DEGRADED") => {}
+            _ => continue,
+        }
+        let Some(devices) = devices(pool) else {
+            continue;
+        };
+        forget_used(state, pool, &devices);
+        for device in devices.iter().filter(|d| !d.used) {
+            note(state, pool, device, &devices);
+        }
+        if super::health::pool_busy(&pool.name) {
+            continue;
+        }
+        for device in devices.iter().filter(|d| d.missing) {
+            if let Some(disk) = connected(pool, &pool.pool_guid, device) {
+                bring_back(state, pool, &pool.pool_guid, device, disk);
+            }
+        }
+    }
+}
+
+/// Forgets when devices were away that are in use again.
+fn forget_used(state: &StateFiles, pool: &ManagedPool, devices: &[Device]) {
+    let mut away = state.durable().away;
+    away.retain(|guid, a| {
+        if a.pool != pool.name {
+            return true;
+        }
+        let Some(device) = devices.iter().find(|d| d.guid == *guid) else {
+            // What a replaced disk has of its own stays known until it is
+            // erased.
+            return a
+                .changed
+                .as_ref()
+                .is_some_and(|id| !pool.disks.contains(id));
+        };
+        if device.used {
+            // Started with only this disk, the pool is what is on it.
+            a.changed = None;
+        }
+        let joined = device.is_joined(devices);
+        if joined && let Ok(mut tried) = TRIED.lock() {
+            tried.remove(&format!("{}/{guid}", pool.name));
+        }
+        !joined
+    });
+    if away != state.durable().away {
+        keep(state.update_durable(|s| {
+            s.away.retain(|guid, _| away.contains_key(guid));
+            for (guid, now) in &mut s.away {
+                now.clone_from(&away[guid]);
+            }
+            Ok(())
+        }));
+    }
+}
+
+/// A device of an open pool, from `zpool status`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Device {
+    guid: String,
+    /// The mirror or RAIDZ group it is in.
+    group: String,
+    path: String,
+    used: bool,
+    /// Not there, and not being replaced: it can be used again.
+    missing: bool,
+    /// It was in use when the pool was opened.
+    dropped: bool,
+}
+
+impl Device {
+    /// Whether it is in use together with another one of its group, and so
+    /// can't have changes of its own.
+    fn is_joined(&self, devices: &[Device]) -> bool {
+        self.used
+            && devices
+                .iter()
+                .any(|d| d.used && d.group == self.group && d.guid != self.guid)
+    }
+}
+
+/// The devices of an open pool.
+fn devices(pool: &ManagedPool) -> Option<Vec<Device>> {
+    let status = |flag| try_run("zpool", &["status", flag, &pool.name]);
+    let devices = devices_in(&status("-P")?, &status("-g")?);
+    (!devices.is_empty()).then_some(devices)
+}
+
+/// The devices that hold a pool's data, from `zpool status -P` and `-g`.
+fn devices_in(by_path: &str, by_guid: &str) -> Vec<Device> {
+    let rows = |status: &str| -> Vec<(usize, Vec<String>)> {
+        status
+            .lines()
+            .skip_while(|l| !l.trim().starts_with("NAME"))
+            .skip(1)
+            .take_while(|l| !l.trim().is_empty())
+            .map(|l| {
+                let l = l.trim_start_matches('\t');
+                let depth = l.len() - l.trim_start().len();
+                (depth, l.split_whitespace().map(str::to_owned).collect())
+            })
+            .collect()
+    };
+    let (paths, guids) = (rows(by_path), rows(by_guid));
+    if paths.len() != guids.len() {
+        return Vec::new();
+    }
+    let mut group = "";
+    let top = paths.first().map_or(0, |(depth, _)| depth + 2);
+    let mut unused: Option<usize> = None;
+    let mut swapped: Option<usize> = None;
+    let mut out = Vec::new();
+    for ((depth, row), (_, ids)) in paths.iter().zip(&guids) {
+        let (name, state) = (&row[0], row.get(1).map(String::as_str));
+        if *depth == top {
+            group = &ids[0];
+        }
+        if unused.is_none_or(|d| *depth <= d) {
+            unused = ["cache", "spares"]
+                .contains(&name.as_str())
+                .then_some(*depth);
+        }
+        if swapped.is_none_or(|d| *depth <= d) {
+            swapped =
+                (name.starts_with("replacing-") || name.starts_with("spare-")).then_some(*depth);
+        }
+        let path = if name.starts_with('/') {
+            Some(name)
+        } else {
+            row.iter()
+                .position(|w| w == "was")
+                .and_then(|i| row.get(i + 1))
+        };
+        if let (None, Some(state), Some(path)) = (unused, state, path) {
+            out.push(Device {
+                guid: ids[0].clone(),
+                group: group.to_owned(),
+                path: path.clone(),
+                used: ["ONLINE", "DEGRADED"].contains(&state),
+                missing: ["UNAVAIL", "REMOVED"].contains(&state) && swapped.is_none(),
+                dropped: state != "UNAVAIL",
+            });
+        }
+    }
+    out
+}
+
+/// The id of the connected disk that carries exactly this device.
+fn connected(pool: &ManagedPool, pool_guid: &str, device: &Device) -> Option<String> {
+    let known = || {
+        let kernel = super::layout::kernel_disk(&device.path)?;
+        let disks = super::inventory::passive();
+        let disk = disks.iter().find(|d| d.name == kernel)?;
+        pool.disks.contains(&disk.id).then(|| disk.id.clone())
+    };
+    let disk = std::path::Path::new(&device.path)
+        .exists()
+        .then(known)
+        .flatten()?;
+    let label = try_run("zdb", &["-l", &device.path]).unwrap_or_default();
+    (label_ids(&label) == Some((pool_guid, &device.guid))).then_some(disk)
+}
+
+/// The pool and the device a label is for, from `zdb -l`.
+fn label_ids(label: &str) -> Option<(&str, &str)> {
+    let value = |key: &str| label.lines().find_map(|l| l.trim().strip_prefix(key));
+    Some((value("pool_guid: ")?, value("guid: ")?))
+}
+
+fn keep(result: Result<(), crate::operation::Refusal>) {
+    if let Err(e) = result {
+        tracing::error!(e = %e.1, "the disks missing from a pool can't be saved");
+    }
+}
+
+/// Since when a device and the disk the pool runs on differ, if that disk was
+/// away itself.
+fn apart(away: &BTreeMap<String, Away>, device: &Device, devices: &[Device]) -> Option<u64> {
+    let used = devices.iter().filter(|d| d.used && d.group == device.group);
+    used.filter_map(|d| away.get(&d.guid))
+        .map(|a| a.since)
+        .min()
+}
+
+/// Saves when the pool was first open without a device. If the device was
+/// written to after that, it was used alone, and ZFS would drop what only it
+/// has.
+fn note(state: &StateFiles, pool: &ManagedPool, device: &Device, devices: &[Device]) {
+    let away = state.durable().away;
+    if away.contains_key(&device.guid) {
+        return;
+    }
+    let since = if device.dropped {
+        try_run("cat", &[&format!("/proc/spl/kstat/zfs/{}/txgs", pool.name)])
+            .and_then(|s| s.lines().last()?.split_whitespace().next()?.parse().ok())
+    } else {
+        try_run("zpool", &["history", "-i", &pool.name]).and_then(|h| last_open(&h))
+    };
+    let Some(since) =
+        since.map(|since: u64| apart(&away, device, devices).map_or(since, |a| a.min(since)))
+    else {
+        return;
+    };
+    keep(state.update_durable(|s| {
+        s.away.insert(
+            device.guid.clone(),
+            Away {
+                pool: pool.name.clone(),
+                since,
+                changed: None,
+            },
+        );
+        Ok(())
+    }));
+}
+
+/// The connected disk of a pool that has changes the pool doesn't have.
+pub fn changed_disk<'a>(durable: &'a Durable, pool: &ManagedPool) -> Option<&'a String> {
+    durable
+        .away
+        .values()
+        .filter(|a| a.pool == pool.name)
+        .filter_map(|a| a.changed.as_ref())
+        .find(|id| pool.disks.contains(id))
+}
+
+/// The newest transaction on a device, from `zdb -lu`.
+fn last_write(blocks: &str) -> Option<u64> {
+    blocks
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("txg = ")?.parse().ok())
+        .max()
+}
+
+/// The transaction at which the pool was last opened, from `zpool history -i`.
+fn last_open(history: &str) -> Option<u64> {
+    let line = history
+        .lines()
+        .rfind(|l| l.contains("] open pool version"))?;
+    line.split_once("[txg:")?.1.split_once(']')?.0.parse().ok()
+}
+
+/// The disk a partition of ZFS is on. With `autoexpand`, `zpool online` takes
+/// neither the partition nor a ZFS id.
+fn whole_disk(path: &str) -> &str {
+    path.rsplit_once("-part")
+        .filter(|(_, n)| n.parse::<u32>().is_ok())
+        .map_or(path, |(disk, _)| disk)
+}
+
+fn bring_back(
+    state: &StateFiles,
+    pool: &ManagedPool,
+    pool_guid: &str,
+    device: &Device,
+    disk: String,
+) {
+    let Some(away) = state.durable().away.remove(&device.guid) else {
+        return;
+    };
+    if away.changed.is_some() {
+        return;
+    }
+    let key = format!("{}/{}", pool.name, device.guid);
+    let tries = TRIED.lock().map_or(TRIES, |mut tried| {
+        let tries = tried.entry(key).or_default();
+        *tries = tries.saturating_add(1);
+        *tries
+    });
+    if tries > TRIES {
+        return;
+    }
+    let blocks = try_run("zdb", &["-lu", &device.path]).unwrap_or_default();
+    let Some(last) = last_write(&blocks) else {
+        tracing::warn!(pool = pool.name, disk, "a returned disk can't be read");
+        return;
+    };
+    if last >= away.since {
+        tracing::warn!(
+            pool = pool.name,
+            disk,
+            "a returned disk has changes of its own"
+        );
+        keep(state.update_durable(|s| {
+            if let Some(away) = s.away.get_mut(&device.guid) {
+                away.changed = Some(disk);
+            }
+            Ok(())
+        }));
+        return;
+    }
+    let scan = || {
+        try_run("zpool", &["status", &pool.name]).and_then(|s| {
+            Some(
+                s.lines()
+                    .find(|l| l.trim().starts_with("scan:"))?
+                    .to_owned(),
+            )
+        })
+    };
+    let before = scan();
+    let starting = |on: bool| {
+        if let Ok(mut pools) = STARTING.lock() {
+            if on {
+                pools.insert(pool.name.clone());
+            } else {
+                pools.remove(&pool.name);
+            }
+        }
+    };
+    if connected(pool, pool_guid, device) != Some(disk) {
+        return;
+    }
+    starting(true);
+    let result = run(
+        "command-failed",
+        "zpool",
+        &["online", &pool.name, whole_disk(&device.path)],
+    );
+    // The copying starts a moment later.
+    let mut back = false;
+    for _ in 0..20 {
+        if result.is_err() {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        back = devices(pool).is_some_and(|all| all.iter().any(|d| d.guid == device.guid && d.used));
+        if back && scan() != before {
+            break;
+        }
+    }
+    starting(false);
+    match result {
+        Ok(_) if back => {
+            tracing::info!(
+                pool = pool.name,
+                device.path,
+                "a returned disk is used again"
+            );
+            // At once, as it can go away again before the next look.
+            if let Some(devices) = devices(pool) {
+                forget_used(state, pool, &devices);
+            }
+        }
+        Ok(_) => tracing::warn!(
+            pool = pool.name,
+            device.path,
+            tries,
+            "ZFS doesn't use a returned disk"
+        ),
+        Err(e) => {
+            tracing::warn!(pool = pool.name, device.path, tries, e = %e.1, "a returned disk can't be used")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_device_is_brought_back() {
+        let status = |rows: &[&str]| {
+            format!(
+                "  pool: tank\n state: DEGRADED\nconfig:\n\n\tNAME STATE READ WRITE CKSUM\n\t{}\n\nerrors: No known data errors\n",
+                rows.join("\n\t")
+            )
+        };
+        let paths = status(&[
+            "tank DEGRADED 0 0 0",
+            "  raidz1-0 DEGRADED 0 0 0",
+            "    11 UNAVAIL 0 0 0 was /dev/disk/by-id/a-part1",
+            "    /dev/disk/by-id/b-part1 REMOVED 0 0 0",
+            "    /dev/disk/by-id/c-part1 FAULTED 0 0 9 too many errors",
+            "    /dev/disk/by-id/d-part1 OFFLINE 0 0 0",
+            "    replacing-4 DEGRADED 0 0 0",
+            "      15 UNAVAIL 0 0 0 was /dev/disk/by-id/e-part1",
+            "      /dev/disk/by-id/f-part1 ONLINE 0 0 0",
+            "cache",
+            "  17 UNAVAIL 0 0 0 was /dev/disk/by-id/g-part1",
+        ]);
+        let guids = status(&[
+            "1 DEGRADED 0 0 0",
+            "  2 DEGRADED 0 0 0",
+            "    11 UNAVAIL 0 0 0 was /dev/disk/by-id/a-part1",
+            "    12 REMOVED 0 0 0",
+            "    13 FAULTED 0 0 9 too many errors",
+            "    14 OFFLINE 0 0 0",
+            "    4 DEGRADED 0 0 0",
+            "      15 UNAVAIL 0 0 0 was /dev/disk/by-id/e-part1",
+            "      16 ONLINE 0 0 0",
+            "cache",
+            "  17 UNAVAIL 0 0 0 was /dev/disk/by-id/g-part1",
+        ]);
+        let found = devices_in(&paths, &guids);
+        let of = |which: fn(&Device) -> bool| -> Vec<&str> {
+            let of = found.iter().filter(|d| which(d));
+            of.map(|d| d.guid.as_str()).collect()
+        };
+        assert_eq!(of(|d| d.missing), ["11", "12"]);
+        assert_eq!(of(|d| !d.used), ["11", "12", "13", "14", "15"]);
+        assert_eq!(of(|d| !d.dropped), ["11", "15"]);
+        assert_eq!(found[0].path, "/dev/disk/by-id/a-part1");
+        assert!(found.iter().all(|d| d.group == "2" && !d.is_joined(&found)));
+        // The pool was started with 16 only, which was away itself.
+        let was_away = Away {
+            pool: "tank".into(),
+            since: 9,
+            changed: None,
+        };
+        let away = BTreeMap::from([("16".to_owned(), was_away)]);
+        assert_eq!(apart(&away, &found[0], &found), Some(9));
+        assert_eq!(whole_disk("/dev/disk/by-id/a-part1"), "/dev/disk/by-id/a");
+        let label = "    name: 'tank'\n    pool_guid: 1\n    top_guid: 2\n    guid: 11\n    vdev_tree:\n        guid: 2\n";
+        assert_eq!(label_ids(label), Some(("1", "11")));
+        assert_eq!(
+            last_write("Uberblock[1]\n\ttxg = 21\nUberblock[2]\n\ttxg = 9\n"),
+            Some(21)
+        );
+        let history = "2026-01-01.10:00:00 [txg:4] open pool version 5000; uts x\n2026-01-02.10:00:00 [txg:23] open pool version 5000; uts x\n2026-01-02.10:00:01 [txg:25] import pool version 5000\n";
+        assert_eq!(last_open(history), Some(23));
+    }
+}

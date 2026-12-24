@@ -400,6 +400,8 @@ pool-replaced = { $name } में डिस्क को बदल दिय�
 pool-replace-background = डिस्क बदलना शुरू हो गया है। पूल के दोबारा बनने के दौरान आप सर्वर का उपयोग करते रह सकते हैं।
 pool-degraded-unprotected = एक डिस्क गुम है
 pool-degraded-unprotected-hint = यह पूल कोई प्रतियाँ या समता नहीं रखता है, इसलिए डिस्क का पुनर्निर्माण नहीं किया जा सकता है। इसकी फ़ाइलों तक पहुँचने के लिए इसे पुनः कनेक्ट करें।
+pool-disk-unused = एक डिस्क का इस्तेमाल नहीं हो रहा है
+pool-disk-unused-hint = सभी डिस्क कनेक्टेड हैं, लेकिन पूल उनमें से एक का इस्तेमाल नहीं कर रहा है, इसलिए नई फ़ाइलों की एक प्रति कम है। सर्वर खुद ही इसे फिर से इस्तेमाल करने की कोशिश करता है। अगर यह संदेश बना रहे, तो सर्वर रीस्टार्ट करने से पहले पूल का बैकअप लें।
 pool-unavailable-title = पूल उपलब्ध नहीं है
 pool-unavailable-missing = गुम डिस्क: { $disks }। { $count ->
     [one] इसे
@@ -2745,6 +2747,8 @@ pool-second-copy-updating = A disk is being brought up to date
 pool-second-copy-updating-hint = One disk was away or the power failed, so the server copies the newer disk to the other and checks both. Until that is done, some files have only one good copy. Your files stay available, but keep all disks connected.
 pool-second-copy-failed = The pool couldn't be repaired
 pool-second-copy-failed-hint = The check found errors it couldn't correct, or couldn't finish. Some files may have only one good copy, so back up what matters. If a disk was reconnected while the server was running, restart the server. If this message comes back, replace the disk.
+pool-second-copy-changed = एक डिस्क में अपने अलग बदलाव हैं
+pool-second-copy-changed-hint = डिस्क { $serial } का इस्तेमाल दूसरी डिस्क के बिना हुआ था, इसलिए पूल अभी इसका इस्तेमाल नहीं करता। इस पर से कुछ भी मिटाया नहीं गया है। सर्वर को रीस्टार्ट करने से पहले इसे डिस्कनेक्ट करें, नहीं तो किसी एक डिस्क के बदलाव खो सकते हैं। इससे फ़ाइलें लेने के लिए सर्वर बंद करें, केवल यही डिस्क कनेक्ट करें और फिर से चालू करें। जब उनकी ज़रूरत न रहे, तो इसे डिस्कनेक्ट ही रखें और प्रतिस्थापित करें चुनें।
 pool-unfinished-title = डिस्क बदलना बीच में रुक गया
 pool-unfinished = नई डिस्क पर कॉपी पूरी नहीं हुई है। “प्रतिस्थापित करें” फिर से शुरू करें। आप वही नई डिस्क इस्तेमाल कर सकते हैं।
 pool-lock-reason-default = यह एन्क्रिप्टेड पूल लॉक है। { $name } पर शेयर, ऐप और VM अनलॉक होने तक रुके रहते हैं।

@@ -974,6 +974,14 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
             } else {
                 (Vec::new(), None)
             };
+            let health = if health == "online"
+                && pool.kind == PoolKind::Zfs
+                && super::zfs_return::catching_up(pool, activity.as_deref())
+            {
+                "degraded".to_owned()
+            } else {
+                health
+            };
             let locked = if !pool.encrypted {
                 false
             } else {
