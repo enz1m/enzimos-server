@@ -404,7 +404,7 @@ pub fn verify_mount_for_teardown(
         return Ok(false);
     }
     let out = std::process::Command::new("findmnt")
-        .args(["-rn", "-o", "SOURCE,UUID,FSTYPE", "--mountpoint", dir])
+        .args(["-rn", "-o", "SOURCE,FSTYPE", "--mountpoint", dir])
         .output()
         .map_err(unavailable)?;
     if !out.status.success() {
@@ -417,18 +417,18 @@ pub fn verify_mount_for_teardown(
     }
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
     require(
-        parts.len() >= 3,
+        parts.len() >= 2,
         &format!("malformed findmnt row for {dir}"),
     )?;
-    let (src, uuid, fstype) = (parts[0], parts[1], parts[2]);
+    let (src, fstype) = (parts[0], parts[1]);
     require(
         fstype == "btrfs",
         &format!("refusing teardown unmount at {dir}: unexpected fstype '{fstype}'"),
     )?;
     if let Some(exp_uuid) = expected_fs_uuid {
         require(
-            uuid == exp_uuid,
-            &format!("refusing teardown unmount at {dir}: UUID '{uuid}' != expected '{exp_uuid}'"),
+            crate::storage::btrfs_mounts::is(dir, exp_uuid, 5).map_err(unavailable)?,
+            &format!("refusing teardown unmount at {dir}: not the top of '{exp_uuid}'"),
         )?;
     }
     if let Some(exp_src) = expected_source

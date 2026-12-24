@@ -134,11 +134,7 @@ pub(super) fn teardown_aborted_parity_attach(
     session::validate(j, pool, set, || {
         let dir = mount_path(pool, &job.home_id);
         require(
-            super::linux::mounted_rw_timeout(
-                &dir,
-                &job.fs_uuid,
-                std::time::Duration::from_secs(5),
-            )?,
+            super::linux::mounted_rw(&dir, &job.fs_uuid)?,
             "refusing parity attach teardown while parity set is not mounted writable",
         )?;
         let subvol_path = format!("{dir}/f{}", job.folder_id);

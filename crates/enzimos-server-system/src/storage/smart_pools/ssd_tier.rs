@@ -2160,12 +2160,7 @@ pub fn probe_fast_mirror_status(
     members: &[super::Member],
 ) -> FastMirrorRuntimeStatus {
     let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
-    let mounted_rw = super::linux::mounted_rw_timeout(
-        &mount_dir,
-        &fm.fs_uuid,
-        std::time::Duration::from_secs(2),
-    )
-    .unwrap_or(false);
+    let mounted_rw = super::linux::mounted_rw(&mount_dir, &fm.fs_uuid).unwrap_or(false);
     let mounted_any =
         mounted_rw || super::linux::mounted(&mount_dir, &fm.fs_uuid, 5).unwrap_or(false);
     let lv_name = fast_mirror_lv_name(&fm.home_id);
@@ -4596,9 +4591,7 @@ fn assemble_sides(
     keep: Option<&str>,
 ) -> Result<bool> {
     let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
-    if super::linux::mounted_rw_timeout(&mount_dir, &fm.fs_uuid, std::time::Duration::from_secs(3))
-        .unwrap_or(false)
-    {
+    if super::linux::mounted_rw(&mount_dir, &fm.fs_uuid).unwrap_or(false) {
         // Blocker #1: if the already-mounted FastMirror degraded live before restart,
         // durably persist `FastMirrorAuthority` for the live survivor right now!
         let _ = record_live_fast_mirror_authority(pool, fm, journal)?;
@@ -4624,11 +4617,7 @@ fn assemble_sides(
             &["-o", "remount,rw,nodev,nosuid,noexec", &mount_dir],
         )?;
         require(
-            super::linux::mounted_rw_timeout(
-                &mount_dir,
-                &fm.fs_uuid,
-                std::time::Duration::from_secs(3),
-            )?,
+            super::linux::mounted_rw(&mount_dir, &fm.fs_uuid)?,
             "FastMirror remains offline",
         )?;
         return Ok(fm.saves_on.is_some());
@@ -7365,12 +7354,7 @@ pub(super) fn probe_cache_status(
     let dm_name = cache_dm_name(pool, &ca.home_id);
     let dm_path = format!("/dev/mapper/{dm_name}");
     let live_target = Path::new(&dm_path).try_exists().unwrap_or(false);
-    let mounted_rw = super::linux::mounted_rw_timeout(
-        mount_dir,
-        &ca.origin_uuid,
-        std::time::Duration::from_secs(2),
-    )
-    .unwrap_or(false);
+    let mounted_rw = super::linux::mounted_rw(mount_dir, &ca.origin_uuid).unwrap_or(false);
     let mounted_any =
         mounted_rw || super::linux::mounted(mount_dir, &ca.origin_uuid, 5).unwrap_or(false);
     let mounted_via_cache =

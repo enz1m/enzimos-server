@@ -1001,11 +1001,7 @@ pub(in super::super) fn writable(j: &Journal, pool: &str, set: &ParitySet) -> Re
     validate(j, pool, set, || {
         super::super::failpoint("parity-foreground-probe")?;
         require(
-            super::super::linux::mounted_rw_timeout(
-                &mount_path(pool, &set.home_id),
-                &set.fs_uuid,
-                Duration::from_secs(3),
-            )?,
+            super::super::linux::mounted_rw(&mount_path(pool, &set.home_id), &set.fs_uuid)?,
             "matching parity set is not mounted writable",
         )
     })

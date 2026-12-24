@@ -48,11 +48,17 @@ fn pool(state: &StateFiles, name: &str) -> Result<(PoolKind, String)> {
             command("zpool", &["get", "-H", "-o", "value", "guid", name])?
         }
         PoolKind::Btrfs => {
-            let mounted = command("findmnt", &["-n", "-o", "UUID", "--mountpoint", &path])?;
-            if mounted != p.uuid {
+            let mounts = storage::btrfs_mounts::at(&path);
+            let subvolume = match mounts.as_deref() {
+                Ok([mount]) => mount.subvolume,
+                _ => None,
+            };
+            if !subvolume
+                .is_some_and(|id| storage::btrfs_mounts::is(&path, &p.uuid, id).unwrap_or_default())
+            {
                 return Err(refusal::POOL_WRONG.into());
             }
-            mounted
+            p.uuid.clone()
         }
         PoolKind::Array => return Err(refusal::POOL_KIND.into()),
     };

@@ -53,12 +53,7 @@ fn nothing_in(roots: &str, top: &str) -> bool {
         && top == ["256 INODE_ITEM 0", "256 INODE_REF 256"]
 }
 fn offline(id: &str) -> Result<()> {
-    require(
-        !command("findmnt", &["-rn", "-o", "UUID"])?
-            .lines()
-            .any(|s| s.trim() == id),
-        "Fast area mounted",
-    )
+    require(!super::linux::in_use(id)?, "Fast area mounted")
 }
 fn identity(store: &Store, pool: &str, m: &Member, a: &Area) -> Result<Option<String>> {
     report(pool, m)?;

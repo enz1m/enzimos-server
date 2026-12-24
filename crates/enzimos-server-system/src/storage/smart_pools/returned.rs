@@ -317,7 +317,7 @@ pub(super) fn copy_newer(mount: &super::IntentMount, pool: &str, params: &Value)
     let (fm, copy) = find(&journal, pool, &layout, params)?;
     let live = super::ssd_tier::fast_mirror_mount_path(pool, &fm.home_id);
     require(
-        super::linux::mounted_rw_timeout(&live, &fm.fs_uuid, std::time::Duration::from_secs(3))?,
+        super::linux::mounted_rw(&live, &fm.fs_uuid)?,
         "The folder must be open for saving first",
     )?;
     let from = Opened::open(&journal, pool, fm, &copy)?;

@@ -1624,32 +1624,6 @@ mod tests {
         assert!(err2.to_string().contains("calibration unavailable"));
         drop(_g);
 
-        // Final Blocker 2: exact Btrfs root subvolume (subvolid=5) + rw + single mount validation.
-        let u = "11111111-2222-3333-4444-555555555555";
-        assert!(super::super::linux::parse_mounted_rw_btrfs(
-            &format!("btrfs {u} rw,relatime,subvolid=5,subvol=/\n"),
-            u,
-            5,
-        ));
-        // Wrong subvolume with the SAME UUID MUST be rejected!
-        assert!(!super::super::linux::parse_mounted_rw_btrfs(
-            &format!("btrfs {u} rw,relatime,subvolid=256,subvol=/other\n"),
-            u,
-            5,
-        ));
-        // Read-only root mount MUST be rejected!
-        assert!(!super::super::linux::parse_mounted_rw_btrfs(
-            &format!("btrfs {u} ro,relatime,subvolid=5,subvol=/\n"),
-            u,
-            5,
-        ));
-        // Stacked mounts (2 lines) MUST be rejected!
-        assert!(!super::super::linux::parse_mounted_rw_btrfs(
-            &format!("btrfs {u} rw,subvolid=5\nbtrfs {u} rw,subvolid=5\n"),
-            u,
-            5,
-        ));
-
         // Code #1: preset_for_policy maps Copies(3) -> SuperSafe and Copies(2) -> Safe so
         // normal commit and Mutating recovery always agree on the target preset.
         assert_eq!(

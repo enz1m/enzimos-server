@@ -2,7 +2,7 @@
 //! are derived from locally verified records, never command text in a plan.
 use super::jobs::{Job, Observation, Provider, Step};
 use super::{Member, RecordDisk, Result, Store, invalid, require, unavailable};
-use crate::storage::{erase, run};
+use crate::storage::{btrfs_mounts, erase, run};
 use enzimos_server_protocol::SmartOperation;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -293,57 +293,15 @@ pub(super) fn lvm_timeout(
     command_timeout_detached(key, program, &scoped, timeout)
 }
 
-/// Pure validator for `findmnt -rn -o FSTYPE,UUID,OPTIONS --mountpoint <dir>` output:
-/// requires a single line, `btrfs`, exact filesystem UUID, exact `subvolid={sub}`, and `rw`.
-pub(super) fn parse_mounted_rw_btrfs(text: &str, uuid: &str, sub: u64) -> bool {
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    if lines.len() != 1 {
-        return false;
-    }
-    let cols: Vec<&str> = lines[0].split_whitespace().collect();
-    if cols.len() != 3 || cols[0] != "btrfs" || cols[1] != uuid {
-        return false;
-    }
-    let want_sub = format!("subvolid={sub}");
-    let mut has_sub = false;
-    let mut has_rw = false;
-    for opt in cols[2].split(',') {
-        if opt == want_sub {
-            has_sub = true;
-        }
-        if opt == "rw" {
-            has_rw = true;
-        }
-    }
-    has_sub && has_rw
-}
-
-/// Bounded exact-subvolume `findmnt` check for live parity mount health during calibration (M-B2 Final Blocker 2).
-/// Rejects stacked mounts, non-btrfs mounts, wrong UUIDs, wrong subvolume IDs (must be `subvolid=5`), and read-only mounts.
-pub(super) fn mounted_rw_timeout(
-    dir: &str,
-    uuid: &str,
-    timeout: std::time::Duration,
-) -> Result<bool> {
-    let mounts = std::fs::read_to_string("/proc/thread-self/mountinfo").map_err(unavailable)?;
-    let hits = mounts
-        .lines()
-        .filter(|l| l.split_whitespace().nth(4) == Some(dir))
-        .count();
-    if hits != 1 {
-        return Ok(false);
-    }
-    let key = format!("findmnt:{dir}");
-    let out = match command_timeout_detached(
-        &key,
-        "findmnt",
-        &["-rn", "-o", "FSTYPE,UUID,OPTIONS", "--mountpoint", dir],
-        timeout,
-    ) {
-        Ok(s) => s,
-        Err(_) => return Ok(false),
+/// Whether the top of this file system is mounted here for writing, and nothing
+/// else is.
+pub(super) fn mounted_rw(dir: &str, uuid: &str) -> Result<bool> {
+    let writable = btrfs_mounts::Mount {
+        subvolume: Some(5),
+        read_only: false,
     };
-    Ok(parse_mounted_rw_btrfs(&out, uuid, 5))
+    Ok(btrfs_mounts::at(dir).map_err(unavailable)? == [writable]
+        && btrfs_mounts::is(dir, uuid, 5).map_err(unavailable)?)
 }
 /// LVM tool exit alone does not force the component drive's volatile
 /// cache. Pin the verified PV and flush it before the job can record
@@ -436,30 +394,22 @@ fn folder_path(j: &Job, id: &str) -> Result<(String, String, u64)> {
     ))
 }
 pub(super) fn mounted(path: &str, area: &str, sub: u64) -> Result<bool> {
-    let hits = || -> Result<usize> {
-        let mounts = std::fs::read_to_string("/proc/thread-self/mountinfo").map_err(unavailable)?;
-        let at = |l: &&str| l.split_whitespace().nth(4) == Some(path);
-        Ok(mounts.lines().filter(at).count())
+    let mounts = || btrfs_mounts::at(path).map_err(unavailable);
+    let found = mounts()?;
+    let Some(mount) = found.first() else {
+        return Ok(false);
     };
-    match hits()? {
-        0 => return Ok(false),
-        n => require(n == 1, "stacked mounts")?,
+    require(found.len() == 1, "stacked mounts")?;
+    if mount.subvolume == Some(sub) && btrfs_mounts::is(path, area, sub).map_err(unavailable)? {
+        return Ok(true);
     }
-    let columns = ["-rn", "-o", "FSTYPE,UUID,OPTIONS", "--mountpoint", path];
-    let text = match command("findmnt", &columns) {
-        // It was unmounted in the meantime.
-        Err(_) if hits()? == 0 => return Ok(false),
-        text => text?,
-    };
-    let cols = text.split_whitespace().collect::<Vec<_>>();
-    require(
-        cols.len() == 3
-            && cols[0] == "btrfs"
-            && cols[1] == area
-            && cols[2].split(',').any(|v| v == format!("subvolid={sub}")),
-        "unexpected mount identity",
-    )?;
-    Ok(true)
+    // It can have been unmounted in the meantime.
+    require(mounts()?.is_empty(), "unexpected mount identity")?;
+    Ok(false)
+}
+/// Whether the kernel still has this file system open.
+pub(super) fn in_use(area: &str) -> Result<bool> {
+    btrfs_mounts::in_use(area).map_err(unavailable)
 }
 fn group(j: &Job, m: &Member) -> String {
     super::provision::vg(&j.pool, m)

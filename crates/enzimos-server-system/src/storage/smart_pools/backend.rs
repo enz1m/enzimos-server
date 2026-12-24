@@ -633,14 +633,12 @@ impl Operation {
         layout.complete(s.local(id, Default::default())?);
         if owner {
             let live = s.survivable(id, &h)?;
-            let mounted = super::linux::command("findmnt", &["-rn", "-o", "UUID"])?;
-            require(
-                live || !layout
-                    .areas
-                    .iter()
-                    .any(|a| mounted.lines().any(|uuid| uuid.trim() == a.fs_uuid)),
-                "take pool offline before adjudication",
-            )?;
+            for a in layout.areas.iter().filter(|_| !live) {
+                require(
+                    !super::linux::in_use(&a.fs_uuid)?,
+                    "take pool offline before adjudication",
+                )?;
+            }
             for m in head
                 .required
                 .iter()
@@ -6476,11 +6474,10 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         .transpose()?;
     if let Some(l) = &resolved {
         if !live {
-            let mounted = super::linux::command("findmnt", &["-rn", "-o", "UUID"])?;
-            offline = l
-                .areas
-                .iter()
-                .all(|a| !mounted.lines().any(|uuid| uuid.trim() == a.fs_uuid));
+            offline = true;
+            for a in &l.areas {
+                offline &= !super::linux::in_use(&a.fs_uuid)?;
+            }
             for m in head
                 .required
                 .iter()

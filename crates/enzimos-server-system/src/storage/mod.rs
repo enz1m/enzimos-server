@@ -6,6 +6,7 @@
 pub mod access;
 pub mod array;
 pub mod backups;
+pub(crate) mod btrfs_mounts;
 pub mod burnin;
 pub mod closed;
 pub mod encryption;

@@ -1303,9 +1303,8 @@ impl Store {
                         "writable rescue volume",
                     )?;
                 }
-                let mounted_ids = command("findmnt", &["-rn", "-o", "UUID"])?;
                 require(
-                    !mounted_ids.lines().any(|id| id.trim() == a.fs_uuid),
+                    !super::linux::in_use(&a.fs_uuid)?,
                     "rescue requires an offline filesystem",
                 )?;
             }
