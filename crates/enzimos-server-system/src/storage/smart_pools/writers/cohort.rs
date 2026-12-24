@@ -937,13 +937,14 @@ impl Cohort {
         Ok(next)
     }
 
-    /// Serve an already scheduled request under Store.
+    /// Serve an already scheduled request under Store. One that has to wait
+    /// for a sleeping disk comes back, to be scheduled again.
     pub fn serve(
         &self,
         store: &mut Store,
         ticket: Ticket,
         channel: super::channel::Channel,
-    ) -> Result<()> {
+    ) -> Result<Option<super::channel::Channel>> {
         use super::{Capacity, budget, channel::Refusal};
         let request = channel.request().clone();
         let preflight: Result<_> = (|| {
@@ -1014,16 +1015,21 @@ impl Cohort {
             Ok((binding, decision))
         })();
         let binding = match preflight {
-            Ok((binding, Capacity::Ready)) => binding,
+            Ok((binding, Capacity::Ready)) if !channel.too_late() => binding,
             other => {
+                let later = matches!(&other, Err(e) if channel.wait_for_disk(e));
                 let reason = match other {
                     Ok((_, Capacity::Full)) => Refusal::Full,
-                    Ok((_, Capacity::Grow(_))) => Refusal::Busy,
+                    Ok(_) => Refusal::Busy,
+                    Err(_) if later => Refusal::Busy,
                     Err(ref error) => {
                         tracing::warn!(%error, "Smart SMB preflight refused");
-                        Refusal::Denied
+                        if super::super::parity::pending(error) {
+                            Refusal::Busy
+                        } else {
+                            Refusal::Denied
+                        }
                     }
-                    _ => Refusal::Denied,
                 };
                 // No side effect has been admitted. A retry must reacquire
                 // both its turn and its grant after any controller activity.
@@ -1032,7 +1038,10 @@ impl Cohort {
                     .map_err(|_| unavailable("writer gate unavailable"))?
                     .finish(ticket, &self.epoch, || {})
                     .map_err(|_| invalid("withdrawn writer"))?;
-                return channel.refuse(reason);
+                if later {
+                    return Ok(Some(channel));
+                }
+                return channel.refuse(reason).map(|()| None);
             }
         };
         let mut returned = false;
@@ -1096,12 +1105,13 @@ impl Cohort {
                 )?;
             }
         }
-        outcome
+        outcome.map(|()| None)
     }
 }
 
 use super::super::{IntentMount, readiness};
 use super::channel::{Channel, Refusal};
+use std::sync::mpsc::RecvTimeoutError;
 
 struct Pending {
     cohort: Arc<Cohort>,
@@ -1111,17 +1121,21 @@ struct Pending {
 
 impl Pending {
     /// No permit was sent, so the turn can be released immediately.
-    fn refuse(self) -> Result<()> {
+    fn refuse(self, reason: crate::operation::Refusal) -> Result<Option<Channel>> {
         let _ = self
             .cohort
             .gate
             .lock()
             .map_err(|_| unavailable("writer gate unavailable"))?
             .finish(self.ticket, &self.cohort.epoch, || {});
-        self.client.refuse(Refusal::Busy)
+        if self.client.wait_for_disk(&reason) {
+            return Ok(Some(self.client));
+        }
+        self.client.refuse(Refusal::Busy)?;
+        Err(reason)
     }
 
-    fn run(self, mount: IntentMount) -> Result<()> {
+    fn run(self, mount: IntentMount) -> Result<Option<Channel>> {
         let Self {
             cohort,
             ticket,
@@ -1138,18 +1152,17 @@ impl Pending {
         let mut store = match prepared {
             Ok(v) => v,
             Err(e) => {
-                Self {
+                return Self {
                     cohort,
                     ticket,
                     client,
                 }
-                .refuse()?;
-                return Err(e);
+                .refuse(e);
             }
         };
-        cohort.serve(&mut store, ticket, client)?;
+        let waiting = cohort.serve(&mut store, ticket, client)?;
         super::super::boundary("writer-handoff", cohort.head()?.generation);
-        Ok(())
+        Ok(waiting)
     }
 }
 
@@ -1172,6 +1185,40 @@ impl Queue {
         }
         None
     }
+}
+
+fn queue_up(queue: &Mutex<Queue>, client: Channel) -> Result<()> {
+    let (pool, folder) = readiness::bound_folder(&client.request().folder, client.request().uid)?;
+    let cohort =
+        Cohort::lookup_home(&pool, &folder.area).ok_or_else(|| invalid("no active writers"))?;
+    if client.request().standing {
+        cohort.open_permit(client);
+        return Ok(());
+    }
+    let mut q = queue
+        .lock()
+        .map_err(|_| unavailable("writer queue unavailable"))?;
+    let ticket = if q.0.len() >= 64 {
+        Err(Refused::Busy)
+    } else {
+        cohort.enqueue(client.request())
+    };
+    match ticket {
+        Ok(ticket) => q.0.push(Pending {
+            cohort,
+            ticket,
+            client,
+        }),
+        Err(reason) => {
+            drop(q);
+            return client.refuse(if reason == Refused::Busy {
+                Refusal::Busy
+            } else {
+                Refusal::Denied
+            });
+        }
+    }
+    Ok(())
 }
 
 static WORKERS: std::sync::OnceLock<[std::thread::JoinHandle<()>; 2]> = std::sync::OnceLock::new();
@@ -1201,7 +1248,23 @@ pub fn start(mount: IntentMount) -> Result<()> {
     let dispatcher = std::thread::Builder::new()
         .name("smart-dispatch".into())
         .spawn(move || {
-            while ready.recv().is_ok() {
+            // Requests that wait for a disk to start. The other folders are
+            // served in between.
+            let mut waiting: Vec<Channel> = Vec::new();
+            loop {
+                let woken = if waiting.is_empty() {
+                    ready.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                } else {
+                    ready.recv_timeout(std::time::Duration::from_secs(1))
+                };
+                if woken == Err(RecvTimeoutError::Disconnected) {
+                    return;
+                }
+                for client in std::mem::take(&mut waiting) {
+                    if let Err(e) = queue_up(&dispatch, client) {
+                        tracing::warn!(%e,"Smart SMB request refused");
+                    }
+                }
                 loop {
                     // A client must get an answer before it gives up on the server.
                     let lease = super::priority::dispatch();
@@ -1212,10 +1275,11 @@ pub fn start(mount: IntentMount) -> Result<()> {
                     let Some(turn) = next else { break };
                     let served = match &lease {
                         Ok(_) => turn.run(mount.clone()),
-                        Err(e) => turn.refuse().and(Err(e.clone())),
+                        Err(e) => turn.refuse(e.clone()),
                     };
-                    if let Err(e) = served {
-                        tracing::warn!(%e,"Smart SMB turn failed");
+                    match served {
+                        Ok(later) => waiting.extend(later),
+                        Err(e) => tracing::warn!(%e,"Smart SMB turn failed"),
                     }
                 }
             }
@@ -1226,39 +1290,7 @@ pub fn start(mount: IntentMount) -> Result<()> {
         .spawn(move || {
             for connection in socket.incoming() {
                 let result = (|| -> Result<()> {
-                    let client = Channel::accept(connection.map_err(unavailable)?)?;
-                    let (pool, folder) =
-                        readiness::bound_folder(&client.request().folder, client.request().uid)?;
-                    let cohort = Cohort::lookup_home(&pool, &folder.area)
-                        .ok_or_else(|| invalid("no active writers"))?;
-                    if client.request().standing {
-                        cohort.open_permit(client);
-                        return Ok(());
-                    }
-                    let mut q = queue
-                        .lock()
-                        .map_err(|_| unavailable("writer queue unavailable"))?;
-                    let ticket = if q.0.len() >= 64 {
-                        Err(Refused::Busy)
-                    } else {
-                        cohort.enqueue(client.request())
-                    };
-                    match ticket {
-                        Ok(ticket) => q.0.push(Pending {
-                            cohort,
-                            ticket,
-                            client,
-                        }),
-                        Err(reason) => {
-                            drop(q);
-                            return client.refuse(if reason == Refused::Busy {
-                                Refusal::Busy
-                            } else {
-                                Refusal::Denied
-                            });
-                        }
-                    }
-                    drop(q);
+                    queue_up(&queue, Channel::accept(connection.map_err(unavailable)?)?)?;
                     if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = wake.try_send(()) {
                         return Err(unavailable("writer dispatcher stopped"));
                     }

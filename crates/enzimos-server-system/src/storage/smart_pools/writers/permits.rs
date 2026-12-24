@@ -880,6 +880,11 @@ impl Cohort {
             Ok::<_, crate::operation::Refusal>(())
         })();
         if let Err(e) = opened {
+            let mut inner = self.permits.inner();
+            if !inner.withdrawn && client.wait_for_disk(&e) {
+                return inner.opening.push(client);
+            }
+            drop(inner);
             tracing::warn!(pool = %self.revision.pool, folder = %client.request().folder, %e, "Smart SMB permit refused");
             let busy = e.0 == "storage-state-unavailable" || super::super::parity::pending(&e);
             let _ = client.refuse(if busy { Refusal::Busy } else { Refusal::Denied });

@@ -6,12 +6,19 @@ use std::io::{BufRead, BufReader, Read, Write};
 
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct Channel {
     stream: UnixStream,
     request: Request,
+    since: Instant,
 }
+
+/// Long enough for a sleeping disk to start. Samba gives up after 45 seconds,
+/// and the last try needs some of them.
+const PATIENCE: Duration = Duration::from_secs(35);
+/// Another wait for the lock takes up to 20 seconds.
+const BUSY_PATIENCE: Duration = Duration::from_secs(22);
 
 fn trusted(stream: &UnixStream) -> Result<()> {
     let peer = rustix::net::sockopt::socket_peercred(stream).map_err(unavailable)?;
@@ -49,10 +56,31 @@ impl Channel {
         reader.read_line(&mut line).map_err(unavailable)?;
         require(reader.buffer().is_empty(), "premature completion")?;
         let request = Request::parse(&line)?;
-        Ok(Self { stream, request })
+        Ok(Self {
+            stream,
+            request,
+            since: Instant::now(),
+        })
     }
     pub fn request(&self) -> &Request {
         &self.request
+    }
+    /// Whether a request refused by this error should be tried again. A disk
+    /// that has not answered yet proves nothing.
+    pub(super) fn wait_for_disk(&self, e: &crate::operation::Refusal) -> bool {
+        let limit = if super::super::parity::pending(e) {
+            PATIENCE
+        } else if e.1 == super::super::BUSY {
+            BUSY_PATIENCE
+        } else {
+            return false;
+        };
+        self.since.elapsed() < limit
+    }
+    /// Samba is about to give up, or has. A permit it never reads would look
+    /// like a failed write and close the folder for everyone.
+    pub(super) fn too_late(&self) -> bool {
+        self.since.elapsed() > Duration::from_secs(40)
     }
     pub fn refuse(mut self, reason: Refusal) -> Result<()> {
         self.stream
