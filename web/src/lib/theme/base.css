@@ -9,6 +9,8 @@ body {
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
 }
+/* Browsers give form controls a font of their own. */
+button, input, select, textarea { font-family: inherit; font-feature-settings: inherit; }
 /* The enzimOS brand allows only ink on light surfaces and paper on dark ones. */
 :root, :root[data-theme="light"] { --enz-brand-ink: #1c1c1c; }
 :root[data-theme="dark"] { --enz-brand-ink: #f1f0ee; }
