@@ -40,7 +40,7 @@ export function fixtureStorage() {
     return {
       byId: d.byId,
       identityShared: false,
-      role: { kind: "inUse", reason: "Smart pool · photos" },
+      role: { kind: "inUse", reason: "Smart Pool · photos" },
       disk: {
         ...d,
         rotational: !isSsd,
@@ -228,7 +228,7 @@ function fixture(mode: string): Pool {
               failuresTolerated: isMb2Recovery ? 0 : 1,
               missingSide: isMb2Recovery ? "ssd" : null,
               warning: isMb2Recovery
-                ? "FastMirror is running degraded with 0 failures tolerated (missing ssd side). Replace the missing side to restore protection."
+                ? "Fast mirror is running degraded with 0 failures tolerated (missing ssd side). Replace the missing side to restore protection."
                 : null,
               nextAction: isMb2Recovery ? "replace-side" : null,
             },

@@ -1374,7 +1374,7 @@ fn disk_errors(
         .collect();
     let (title, body) = if let Some(files) = unchecked_files(found) {
         (
-            format!("A disk in Smart pool {pool} missed a write"),
+            format!("A disk in Smart Pool {pool} didn't save a change"),
             format!(
                 "These files have no checksums, so the check can't tell whether both copies are the same: {files}. Look at them, and check the cable of {}.",
                 failed.join(", ")
@@ -1382,7 +1382,7 @@ fn disk_errors(
         )
     } else if !worn.is_empty() {
         (
-            format!("A disk in Smart pool {pool} keeps returning damaged data"),
+            format!("A disk in Smart Pool {pool} keeps returning damaged data"),
             format!(
                 "The check repaired it again and no files were lost. Replace this disk: {}.",
                 worn.join(", ")
@@ -1390,7 +1390,7 @@ fn disk_errors(
         )
     } else if !repaired.is_empty() {
         (
-            format!("A disk in Smart pool {pool} returned damaged data"),
+            format!("A disk in Smart Pool {pool} returned damaged data"),
             format!(
                 "The check repaired it from the other disks, and no files were lost. If this happens again, replace the disk: {}.",
                 repaired.join(", ")
@@ -1398,7 +1398,7 @@ fn disk_errors(
         )
     } else if !failed.is_empty() {
         (
-            format!("A disk in Smart pool {pool} had read or write errors"),
+            format!("A disk in Smart Pool {pool} had read or write errors"),
             format!(
                 "All files are complete. Check the cable of {}, then start a check. If the errors come back, replace the disk.",
                 failed.join(", ")
@@ -1406,7 +1406,7 @@ fn disk_errors(
         )
     } else if !folders.is_empty() {
         (
-            format!("Disk errors in Smart pool {pool}"),
+            format!("Disk errors in Smart Pool {pool}"),
             format!(
                 "{} had errors on one of its disks. The check found nothing wrong. If this happens again, check the cables of the disks.",
                 folders.join(", ")
@@ -1497,7 +1497,7 @@ pub fn assess_smart_pool_with_name(
             let detail = format_missing_members(&pool["decision"]);
             Some((
                 NotificationLevel::Error,
-                format!("Smart pool {name} needs attention: access paused"),
+                format!("Smart Pool {name} needs attention: access paused"),
                 format!(
                     "{detail}Access to {name} is paused to protect your data. Reconnect the missing disks or open Pools to review and recover."
                 ),
@@ -1505,14 +1505,14 @@ pub fn assess_smart_pool_with_name(
         }
         Some("fenced" | "needsReplay") => Some((
             NotificationLevel::Error,
-            format!("Smart pool {name} needs recovery"),
+            format!("Smart Pool {name} needs recovery"),
             format!(
                 "Access to {name} is paused until recovery finishes. Open Pools to resume or review the pending storage job."
             ),
         )),
         Some("locked") => Some((
             NotificationLevel::Warning,
-            format!("Smart pool {name} is locked"),
+            format!("Smart Pool {name} is locked"),
             format!("The encrypted disks in {name} are locked. Open Pools to unlock it."),
         )),
         _ if inv["deviceChange"].is_object() => {
@@ -1521,13 +1521,13 @@ pub fn assess_smart_pool_with_name(
             Some(if inv["deviceChange"]["problem"].is_null() {
                 (
                     NotificationLevel::Warning,
-                    format!("The disks of Smart pool {name} are being changed"),
+                    format!("The disks of Smart Pool {name} are being changed"),
                     body,
                 )
             } else {
                 (
                     NotificationLevel::Error,
-                    format!("The disk change in Smart pool {name} has stopped"),
+                    format!("The disk change in Smart Pool {name} has stopped"),
                     body,
                 )
             })
@@ -1539,13 +1539,13 @@ pub fn assess_smart_pool_with_name(
             Some(if running {
                 (
                     NotificationLevel::Warning,
-                    format!("The disks of Smart pool {name} are being changed"),
+                    format!("The disks of Smart Pool {name} are being changed"),
                     format!("{reason} Open Pools to see how far it is."),
                 )
             } else {
                 (
                     NotificationLevel::Error,
-                    format!("The disk change in Smart pool {name} needs you"),
+                    format!("The disk change in Smart Pool {name} needs you"),
                     format!("{reason} Open Pools to continue."),
                 )
             })
@@ -1560,9 +1560,9 @@ pub fn assess_smart_pool_with_name(
                     NotificationLevel::Error
                 },
                 if running {
-                    format!("A lost disk in Smart pool {name} is being replaced")
+                    format!("A lost disk in Smart Pool {name} is being replaced")
                 } else {
-                    format!("The disk repair in Smart pool {name} needs you")
+                    format!("The disk repair in Smart Pool {name} needs you")
                 },
                 if running {
                     "Some folders are offline until the repair is finished. Open Pools to see how far it is.".into()
@@ -1699,7 +1699,7 @@ pub fn assess_smart_pool_with_name(
             } else if inv["opening"] == true {
                 Some((
                     NotificationLevel::Warning,
-                    format!("Smart pool {name} is being opened"),
+                    format!("Smart Pool {name} is being opened"),
                     "A program on this server still uses its files. The server tries again by itself.".to_owned(),
                 ))
             } else if let Some(warning) = caches
@@ -1721,7 +1721,7 @@ pub fn assess_smart_pool_with_name(
             {
                 Some((
                     NotificationLevel::Error,
-                    format!("Smart pool {name} is unavailable"),
+                    format!("Smart Pool {name} is unavailable"),
                     format!(
                         "One or more storage areas in {name} are offline or missing disks. Check disk connections and open Pools to recover."
                     ),
@@ -1734,7 +1734,7 @@ pub fn assess_smart_pool_with_name(
             {
                 Some((
                     NotificationLevel::Error,
-                    format!("Smart pool {name} is degraded"),
+                    format!("Smart Pool {name} is degraded"),
                     format!(
                         "A disk in {name} is missing or needs replacement. Open Pools to replace it before another disk fails."
                     ),
@@ -1745,7 +1745,7 @@ pub fn assess_smart_pool_with_name(
             {
                 Some((
                     NotificationLevel::Warning,
-                    format!("Smart pool {name} is being checked"),
+                    format!("Smart Pool {name} is being checked"),
                     format!(
                         "The server is checking the disks of {names}. You don't need to do anything. Saving works again once the check finds nothing wrong."
                     ),
@@ -1770,7 +1770,7 @@ pub fn assess_smart_pool_with_name(
             {
                 Some((
                     NotificationLevel::Error,
-                    format!("Smart pool {name} is frozen"),
+                    format!("Smart Pool {name} is frozen"),
                     format!(
                         "Writes to {name} are paused until its parity or scrub issue is resolved. Open Pools to review."
                     ),
@@ -1787,7 +1787,7 @@ pub fn assess_smart_pool_with_name(
             } else if let Some(problem) = pool["checkFindings"]["problem"].as_str() {
                 Some((
                     NotificationLevel::Error,
-                    format!("The check of Smart pool {name} did not pass"),
+                    format!("The check of Smart Pool {name} did not pass"),
                     format!("{problem}. Open Pools to see the affected folders."),
                 ))
             } else if let spares = list(&inv["sparesMissing"])
@@ -1931,7 +1931,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
                     state,
                     "pools",
                     &health_key,
-                    format!("Smart pool {} is healthy again", assessment.name),
+                    format!("Smart Pool {} is healthy again", assessment.name),
                     format!(
                         "All disks and storage areas in {} are working normally.",
                         assessment.name
@@ -1946,7 +1946,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
                         "pools",
                         &rebuild_key,
                         NotificationLevel::Info,
-                        format!("Smart pool {} rebuild started", assessment.name),
+                        format!("Smart Pool {} rebuild started", assessment.name),
                         format!(
                             "Redundancy is being rebuilt on {}. Open Pools to follow progress.",
                             assessment.name
@@ -1959,7 +1959,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
                         state,
                         "pools",
                         &rebuild_key,
-                        format!("Smart pool {} rebuild finished", assessment.name),
+                        format!("Smart Pool {} rebuild finished", assessment.name),
                         format!("Redundancy rebuild on {} has completed.", assessment.name),
                     )
                     .await?;

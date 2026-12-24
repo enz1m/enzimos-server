@@ -623,7 +623,7 @@ pub(crate) fn gather_with(
                                 "was part of {pool} on another server and {}",
                                 super::smart_pools::LEFT_BEFORE
                             ),
-                            None => "Smart pool member or recovery disk".into(),
+                            None => "Smart Pool member or recovery disk".into(),
                         },
                     }
                 } else {

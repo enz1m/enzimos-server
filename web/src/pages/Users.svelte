@@ -666,7 +666,7 @@
     gap: var(--enz-space-5);
     border-bottom: 1px solid var(--enz-border);
   }
-  .list-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-4); }
+  .list-title-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--enz-space-4); }
   .filters { display: flex; gap: var(--enz-space-2); flex-wrap: wrap; }
   .pill {
     border: 1px solid transparent;
@@ -805,8 +805,10 @@
 
   .share-quick {
     display: inline-flex;
+    flex-wrap: wrap;
     padding: 3px;
-    border-radius: var(--enz-radius-full);
+    /* Half the height of one row, so that two rows keep the same corners. */
+    border-radius: 17px;
     background: var(--enz-surface-alt);
     gap: 2px;
   }

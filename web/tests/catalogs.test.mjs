@@ -8,7 +8,7 @@ const read = (file) => readFileSync(new URL(file, root), "utf8");
 const source = read("en.ftl");
 const lines = (text) => new Map(Array.from(text.matchAll(/^([\w-]+) = (.*)$/gm), (m) => [m[1], m[2]]));
 const brands =
-  /Time Machine|WireGuard|Tailscale|NetBird|Docker|Coral|enzimOS|Btrfs|btrfs|Cloudflare|Let’s Encrypt|FastMirror|SMB Multichannel/g;
+  /Time Machine|WireGuard|Tailscale|NetBird|Docker|Coral|enzimOS|Btrfs|btrfs|Cloudflare|Let’s Encrypt|SMB Multichannel/g;
 for (const file of readdirSync(root).filter((name) => name.endsWith(".ftl"))) {
   test(file + " covers the English catalog and preserves product names", () => {
     const text = read(file);

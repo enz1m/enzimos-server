@@ -146,7 +146,7 @@ struct Generation {
 }
 
 fn ids(pool: &str) -> Result<(String, String)> {
-    require(crate::operation::valid_id(pool), "invalid Smart pool ID")?;
+    require(crate::operation::valid_id(pool), "invalid Smart Pool ID")?;
     let (a, b) = pool.split_at(16);
     Ok((
         u64::from_str_radix(a, 16).map_err(invalid)?.to_string(),
@@ -188,7 +188,7 @@ impl Generation {
         let blob = self
             .sealed
             .as_ref()
-            .ok_or_else(|| invalid("Smart pool locked. Supply its recovery key"))?;
+            .ok_or_else(|| invalid("Smart Pool locked. Supply its recovery key"))?;
         b18::unseal_zfs_key_tpm(&credential_name(pool, self.number()), blob)
     }
     fn token(&self) -> Value {
@@ -265,7 +265,7 @@ impl Keys {
             g.envelope.validate()?;
             require(
                 g.envelope.source_pool_guid == a && g.envelope.encryption_root_guid == b,
-                "wrong Smart pool envelope",
+                "wrong Smart Pool envelope",
             )?;
         }
         require(
@@ -475,7 +475,7 @@ fn prepared(params: &Value) -> Result<b18::PendingSecret> {
     )?;
     require(
         p.passphrase.is_none(),
-        "Smart pools use recovery keys and optional TPM unlock only",
+        "Smart Pools use recovery keys and optional TPM unlock only",
     )?;
     Ok(p)
 }

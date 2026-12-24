@@ -207,7 +207,7 @@ export function smartRebuildInfo(pool: SmartPool): RebuildInfo | null {
   }
   const fm = inv?.fastMirrorStatus?.find((m) => m.rebuilding);
   if (fm) {
-    const raw = fm.rebuildProgress ?? fm.warning ?? "Rebuilding FastMirror";
+    const raw = fm.rebuildProgress ?? fm.warning ?? "Rebuilding Fast mirror";
     const percent = parseProgressPercent(raw);
     const speed = formatBytesPerSecond(fm.rebuildBytesPerSecond) ?? parseRate(raw);
     const eta = formatDurationSeconds(fm.rebuildEtaSeconds) ?? parseEta(raw);
@@ -216,7 +216,7 @@ export function smartRebuildInfo(pool: SmartPool): RebuildInfo | null {
       active: true,
       percent,
       kind: "rebuild",
-      title: "Rebuilding FastMirror",
+      title: "Rebuilding Fast mirror",
       reassurance: fm.mounted
         ? "Your files remain online and readable while the mirror catches up."
         : "Mirror recovery is in progress.",

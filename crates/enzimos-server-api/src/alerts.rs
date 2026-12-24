@@ -1513,7 +1513,7 @@ fn summarize_smart_pools(status: &Value) -> Option<String> {
         })
         .count();
     let mut summary = format!(
-        "Smart pools: {total} enrolled, {attention} degraded/quarantined, {fenced_or_pending} with pending jobs or recovery"
+        "Smart Pools: {total} enrolled, {attention} degraded/quarantined, {fenced_or_pending} with pending jobs or recovery"
     );
     if fm_degraded > 0 || fm_rebuilding > 0 || fm_replace_needed > 0 {
         summary.push_str(&format!(

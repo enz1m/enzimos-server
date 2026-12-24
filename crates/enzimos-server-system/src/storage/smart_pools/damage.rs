@@ -558,7 +558,7 @@ pub(super) fn read_clean(
             "can't tell whether both copies are the same"
         };
         return Err(invalid(format!(
-            "a disk missed a write, and these files have no checksums, so the check {unknown}: {names}. Look at them, then start a check to save here again"
+            "one disk didn't save a change, and these files have no checksums, so the check {unknown}: {names}. Look at them, then start a check to save here again"
         )));
     }
     accept_new(j, home, counts, member)

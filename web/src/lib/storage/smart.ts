@@ -701,7 +701,7 @@ export function protect(disks: StorageDisk[], s: Status | null) {
       const reason = !m
         ? "Retired from " + i.name + " · data may remain"
         : holdsFiles(i, m.records_guid)
-          ? "Smart pool · " + i.name
+          ? "Smart Pool · " + i.name
           : "Unused in " + i.name;
       return { ...d, role: { kind: "inUse" as const, reason } };
     }
@@ -714,7 +714,7 @@ export function protect(disks: StorageDisk[], s: Status | null) {
           reason: unknown
             ? "Checking pool ownership"
             : owned.has(d.disk.id)
-              ? "Smart pool recovery disk"
+              ? "Smart Pool recovery disk"
               : "Disk identity is unavailable or shared",
         },
       };
@@ -987,7 +987,7 @@ export function review(
 }
 
 export const labels: Record<string, string> = {
-  create: "Create Smart pool",
+  create: "Create Smart Pool",
   add: "Add disk",
   area: "Set up protection",
   folder: "New folder",
@@ -1003,7 +1003,7 @@ export const labels: Record<string, string> = {
   "finish-provision": "Finish setup",
   "abandon-provision": "Abandon setup",
   "finish-import": "Finish adoption",
-  import: "Import Smart pool",
+  import: "Import Smart Pool",
   "discard-fast": "Discard Fast data",
   snapshot: "Take snapshot",
   share: "Manage sharing",

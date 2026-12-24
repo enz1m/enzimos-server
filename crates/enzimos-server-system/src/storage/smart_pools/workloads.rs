@@ -260,7 +260,7 @@ fn homes(store: &Store, pool: &str, l: &Layout) -> Vec<Home> {
             continue;
         }
         let kind = if l.fast_mirrors.iter().any(|m| m.fs_uuid == *area) {
-            "FastMirror"
+            "Fast mirror"
         } else if writers::home_has_attached_cache(l, area) {
             "SSD cache"
         } else if l.areas.iter().any(|a| {
@@ -285,7 +285,7 @@ fn homes(store: &Store, pool: &str, l: &Layout) -> Vec<Home> {
             withdrawal: None,
             active: false,
             available: true,
-            copies: kind == "FastMirror"
+            copies: kind == "Fast mirror"
                 || l.areas.iter().any(|a| {
                     a.fs_uuid == *area
                         && matches!(a.preset, SmartPreset::Safe | SmartPreset::SuperSafe)
