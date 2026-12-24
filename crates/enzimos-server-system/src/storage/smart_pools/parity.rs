@@ -2502,6 +2502,7 @@ fn mount_held(pool: &str, set: &ParitySet) -> Result<()> {
 }
 
 pub(super) fn mount_unreplayed(dev: &str, dir: &str) -> Result<()> {
+    super::activation::mount_point(dir)?;
     let opts = "ro,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5";
     command("mount", &["-t", "btrfs", "-o", opts, dev, dir])?;
     require(
