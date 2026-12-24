@@ -3513,6 +3513,7 @@ smart-parity-paused-checkInterrupted = 上次磁盘检查未完成。
 smart-parity-paused-fault = 服务器发现存放这些文件夹的磁盘有问题。
 smart-parity-paused-unknown = 服务器无法确认这些文件夹是否完好。
 smart-parity-paused-next = 您可以打开文件，但在完整的磁盘检查通过之前，保存会暂停。大容量磁盘可能需要数小时。
+smart-parity-paused-held = 此服务器上的某个程序仍打开着 { $folders } 中的文件。请关闭该程序或重启服务器，之后磁盘检查会自动开始。
 smart-parity-stopped = 检查后已停止保存
 smart-parity-stopped-body = 上次检查发现了问题。您可以打开文件，但暂时无法保存到此文件夹。请在其他位置保留一份副本。您不必删除存储池。
 smart-parity-check-start = 开始磁盘检查

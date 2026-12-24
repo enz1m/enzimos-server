@@ -148,7 +148,7 @@
   let panelSession = $state(0);
   let maintOpen = $state(false);
   let maintSet = $state<ParitySetStatus | null>(null);
-  const repairFirst = $derived(["add", "replace", "rejoin", "repairing", "continue-repair", "changing", "resume-reshape"].includes(r?.action ?? ""));
+  const beingChanged = $derived(["repairing", "continue-repair", "changing", "resume-reshape"].includes(r?.action ?? ""));
   const firstOf = (names: string[]) => names.slice(0, 5).join(", ") + (names.length > 5 ? ` (+${names.length - 5})` : "");
   const diskErrors = $derived.by(() => {
     const { repaired = [], failed = [], unchecked = [] } = pool.checkFindings ?? {};
@@ -167,9 +167,9 @@
       t,
       quarantinedReason: i?.quarantinedReason ?? null,
       parityQuarantinedReason: i?.parityQuarantinedReason ?? null,
-      // A missing disk has to be repaired before a disk check can help.
+      // A set has to have all of its disks before a disk check can help.
       paritySets: (i?.paritySetStatus ?? [])
-        .filter((s) => s.state !== "ready" || !(repairFirst || disksOut.has(s.homeId)))
+        .filter((s) => s.state !== "ready" || s.heldOpen || !(beingChanged || disksOut.has(s.homeId)))
         .map((s) => ({ ...s, checkTimeLeft: formatDurationSeconds(s.checkEtaSeconds) })),
     }),
   );

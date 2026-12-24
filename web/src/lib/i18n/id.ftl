@@ -3513,6 +3513,7 @@ smart-parity-paused-checkInterrupted = Pemeriksaan disk terakhir tidak selesai.
 smart-parity-paused-fault = Server menemukan masalah pada disk yang menyimpan folder ini.
 smart-parity-paused-unknown = Server tidak bisa memastikan bahwa folder ini utuh.
 smart-parity-paused-next = Anda bisa membuka berkas, tetapi penyimpanan dijeda sampai pemeriksaan disk lengkap berhasil. Disk besar bisa memakan waktu beberapa jam.
+smart-parity-paused-held = Sebuah program di server ini masih membuka berkas di { $folders }. Tutup program itu atau mulai ulang server. Setelah itu pemeriksaan disk dimulai dengan sendirinya.
 smart-parity-stopped = Penyimpanan dihentikan setelah pemeriksaan
 smart-parity-stopped-body = Pemeriksaan terakhir menemukan masalah. Anda bisa membuka berkasnya, tetapi untuk sementara tidak bisa menyimpan ke folder ini. Simpan salinannya di tempat lain. Anda tidak perlu menghapus pool.
 smart-parity-check-start = Mulai pemeriksaan disk

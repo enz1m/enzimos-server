@@ -6350,6 +6350,11 @@ fn inventory(
             "nextAction": next_action,
             "folders": parity_folders,
         });
+        status["heldOpen"] = json!(
+            super::parity::session::interrupted(id, &ps.home_id)
+                && !layout.home_stored_on(&ps.fs_uuid, |m| layout.lost(m))
+                && super::readiness::held_open(id, layout, &ps.fs_uuid).unwrap_or(false)
+        );
         let md = telemetry::md_dir(&super::parity::md_device_path(id, &ps.home_id));
         let rebuild = telemetry::sample(md.as_deref(), &ps.md_uuid);
         if let (Some(fields), Value::Object(extra)) = (status.as_object_mut(), json!(rebuild)) {

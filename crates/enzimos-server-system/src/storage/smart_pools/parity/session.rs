@@ -274,13 +274,82 @@ impl State {
     }
 
     fn incident(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+        self.stop_saving(j, pool, set, false)
+    }
+
+    /// `fault` if something is known to be wrong.
+    fn stop_saving(&mut self, j: &Journal, pool: &str, set: &ParitySet, fault: bool) -> Result<()> {
         super::super::writers::cohort::fence_home(pool, &set.fs_uuid);
         let root = mount_path(pool, &set.home_id);
         if let Err(e) = super::super::damage::note_stopped(j, pool, &root, &set.fs_uuid) {
             tracing::error!(pool, %e, "file system error not recorded");
         }
+        if self.admitted.is_some() {
+            let why = if fault {
+                Some("reported as a fault".into())
+            } else {
+                self.beyond_the_cache(j, pool, set)
+            };
+            match why {
+                None => self.leave_unproven(),
+                Some(why) => {
+                    tracing::warn!(pool, home = %set.home_id, why, "saving ends with a fault")
+                }
+            }
+        }
         let saved = self.invalidate(j, pool, set);
         self.withdraw(pool, set, saved)
+    }
+
+    /// Why saving ends for more than a lost SSD of the cache. That one says
+    /// nothing about the disks of the set, whatever noticed it first and
+    /// however far the home is closed already. Everything asked here has to be
+    /// answered, or it counts as a fault.
+    fn beyond_the_cache(&self, j: &Journal, pool: &str, set: &ParitySet) -> Option<String> {
+        let checked: Result<()> = (|| {
+            require(self.admitted(j, pool, set), "no proof")?;
+            require(
+                super::super::absence::only_cache_lost(j, pool, &set.home_id)?,
+                "no lost cache SSD that nothing depends on",
+            )?;
+            require(!lost_member(pool, set), "a disk of the set is gone")?;
+            self.healthy(pool, set)?;
+            if !self.in_use() {
+                match undisturbed(pool, set, &self.events, &self.tier_events) {
+                    Err(e) if pending(&e) => (),
+                    same => require(same?, "parity events changed")?,
+                }
+            }
+            require(
+                !super::super::damage::recorded(j, pool)?.contains(&set.fs_uuid),
+                "errors on record",
+            )?;
+            let root = mount_path(pool, &set.home_id);
+            if mounted(&root, &set.fs_uuid, 5)? {
+                let root = std::fs::File::open(&root).map_err(unavailable)?;
+                require(
+                    !super::super::writers::recent::new_errors(&root)?,
+                    "the file system reported errors",
+                )?;
+            }
+            Ok(())
+        })();
+        checked.err().map(|e| e.1)
+    }
+
+    fn fail(&mut self) {
+        self.paused = Some(Pause::Fault);
+        self.faulted = Some(Instant::now());
+        self.intact = false;
+    }
+
+    /// Nothing is known to be wrong, so the check starts by itself.
+    fn leave_unproven(&mut self) {
+        self.admitted = None;
+        self.paused = Some(Pause::UncleanStop);
+        self.intact = false;
+        // An earlier check says nothing about this.
+        self.began = false;
     }
 
     fn withdraw(&mut self, pool: &str, set: &ParitySet, saved: Result<()>) -> Result<()> {
@@ -1170,12 +1239,24 @@ pub(in super::super) fn finish<T>(
         Ok(value)
     })();
     if result.is_err() {
-        s.incident(j, pool, set)?;
+        // Another check would end the same way, so it must not start by itself,
+        // not even after a restart. A newer change has its own reason.
+        if s.generation == generation && s.admitted.is_none() {
+            s.fail();
+        }
+        s.stop_saving(j, pool, set, true)?;
     }
     result
 }
 
-pub(in super::super) fn fault_by_fs(j: &Journal, pool: &str, area: &str) -> Result<()> {
+/// Ends saving after a problem below this home. `fault` if a disk or the file
+/// system reported it, otherwise the state of the set tells.
+pub(in super::super) fn fault_by_fs(
+    j: &Journal,
+    pool: &str,
+    area: &str,
+    fault: bool,
+) -> Result<()> {
     for ((p, _), h) in snapshot() {
         if p != pool {
             continue;
@@ -1185,7 +1266,7 @@ pub(in super::super) fn fault_by_fs(j: &Journal, pool: &str, area: &str) -> Resu
             && set.fs_uuid == area
             && s.monitoring
         {
-            s.incident(j, pool, &set)?;
+            s.stop_saving(j, pool, &set, fault)?;
         }
     }
     Ok(())
@@ -1572,6 +1653,32 @@ mod tests {
             let mut next = State::default();
             assert!(!next.open(&j, "p", &set).unwrap());
             assert!(next.paused == Some(paused));
+        }
+    }
+
+    #[test]
+    fn only_a_close_cut_short_is_checked_by_itself_after_a_restart() {
+        let (_dir, j, set) = fixture();
+        for (closing, paused) in [(true, Pause::UncleanStop), (false, Pause::Fault)] {
+            let mut s = State {
+                set: Some(set.clone()),
+                generation: 1,
+                ..State::default()
+            };
+            s.write(&j, "p", &set, true, true).unwrap();
+            s.began = true;
+            if closing {
+                s.leave_unproven();
+            } else {
+                s.admitted = None;
+                s.paused = Some(Pause::CheckInterrupted);
+                s.fail();
+            }
+            assert_eq!(s.began, !closing);
+            s.invalidate(&j, "p", &set).unwrap();
+            let mut next = State::default();
+            assert!(!next.open(&j, "p", &set).unwrap());
+            assert!(next.paused == Some(paused) && !next.intact);
         }
     }
 

@@ -126,6 +126,34 @@ pub(super) fn incident(j: &Journal, pool: &str) -> Result<BTreeSet<String>> {
     Ok(members.into_iter().collect())
 }
 
+/// Whether the cache of this home lost an SSD and every save is still there
+/// without it.
+pub(super) fn only_cache_lost(j: &Journal, pool: &str, home_id: &str) -> Result<bool> {
+    let Some(layout) = known_layout(j, pool)? else {
+        return Ok(false);
+    };
+    let mut caches = layout.cache_attachments.iter();
+    let Some(ca) = caches.find(|c| c.home_id == home_id) else {
+        return Ok(false);
+    };
+    if layout.local.cache_waiting.get(home_id) == Some(&false) {
+        return Ok(false);
+    }
+    let lost = incident(j, pool)?;
+    let gone = |g: &str| {
+        lost.contains(g) || !(layout.members.iter()).any(|m| m.records_guid == g && attached(m))
+    };
+    // The kernel can take a moment to let go of a pulled disk.
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        let complete = super::ssd_tier::complete_without(pool, ca, &layout.members, gone, j)?;
+        if complete || Instant::now() > until || !ca.cache_members.iter().any(|m| gone(m)) {
+            return Ok(complete);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// Whether disks went missing or came back since the last call.
 pub(super) fn changed(j: &Journal, pool: &str) -> Result<bool> {
     static SEEN: std::sync::Mutex<BTreeMap<String, BTreeSet<(String, bool)>>> =
@@ -582,20 +610,24 @@ fn isolate_home(pool: &str, layout: &Layout, area: &str) -> Result<()> {
     withdrawn
 }
 
-/// Runs in the loss watcher. Homes that lost a disk stop accepting writes at
-/// once. A layout that can't be read gives no way to tell them apart.
-pub(super) fn isolate(j: &Journal, pool: &str, lost: &BTreeSet<String>) -> Result<()> {
+/// The current layout without asking the disks.
+fn known_layout(j: &Journal, pool: &str) -> Result<Option<Layout>> {
     let head: Option<super::store::Decision> = j.single(&super::store::head(pool))?;
     let current = |s: &super::store::CachedLayoutSnapshot| {
         head.as_ref().is_some_and(|h| h.revision == s.revision)
     };
     // A service that just started has nothing in memory yet.
-    let layout = super::store::get_cached_layout_snapshot(pool)
+    Ok(super::store::get_cached_layout_snapshot(pool)
         .filter(current)
         .or_else(|| j.single(&format!("pools/{pool}/layout-cache")).ok())
         .filter(current)
-        .map(|s| s.layout);
-    let Some(layout) = layout else {
+        .map(|s| s.layout))
+}
+
+/// Runs in the loss watcher. Homes that lost a disk stop accepting writes at
+/// once. A layout that can't be read gives no way to tell them apart.
+pub(super) fn isolate(j: &Journal, pool: &str, lost: &BTreeSet<String>) -> Result<()> {
+    let Some(layout) = known_layout(j, pool)? else {
         return activation::isolate_pool(pool);
     };
     let mut result = super::damage::record(j, pool, &layout);

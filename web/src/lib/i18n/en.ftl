@@ -3591,6 +3591,7 @@ smart-parity-paused-checkInterrupted = The last disk check did not finish.
 smart-parity-paused-fault = The server noticed a problem with the disks behind these folders.
 smart-parity-paused-unknown = The server can't confirm that these folders are intact.
 smart-parity-paused-next = You can open your files, but saving is paused until a full disk check passes. Large disks can take several hours.
+smart-parity-paused-held = A program on this server still has a file open in { $folders }. Close it or restart the server. The disk check then starts by itself.
 smart-parity-stopped = Saving is stopped after a check
 smart-parity-stopped-body = The last check found a problem. You can open the files, but this folder can’t be saved to for now. Keep a copy of them in another place. You don’t have to delete the pool.
 smart-parity-check-start = Start disk check

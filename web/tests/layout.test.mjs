@@ -193,9 +193,13 @@ test("recovery banners lead with file access, include affected folders, and map 
       { homeId: "h2", state: "dirtyDegraded", mounted: false, writable: false, nextAction: null, folders: ["backups"] },
       { homeId: "h3", state: "ready", mounted: true, writable: false, unresolvedScrub: true, paused: "uncleanStop", nextAction: null },
       { homeId: "h4", state: "ready", mounted: false, writable: false, unresolvedScrub: true, paused: "fault", nextAction: null },
+      { homeId: "h5", state: "ready", mounted: true, writable: false, unresolvedScrub: true, paused: "uncleanStop", heldOpen: true, nextAction: null, folders: ["photos"] },
     ],
   });
-  assert.equal(banners.length, 4);
+  assert.equal(banners.length, 5);
+  const held = banners.find((b) => b.homeId === "h5");
+  assert.equal(held.body, "smart-parity-paused-held");
+  assert.equal(held.actionKind, undefined);
   assert.ok(banners.some((b) => b.title.includes("Pool paused") && b.detail === "forced test fault"));
   assert.ok(banners.some((b) => b.title === "smart-parity-stopped" && b.affectedFolders?.includes("archives")));
   assert.ok(banners.some((b) => b.title.includes("offline pending recovery") && b.body.includes("cannot be opened")));

@@ -152,6 +152,8 @@ export interface ParitySetStatus {
   unresolvedScrub?: boolean;
   /** Why saving waits for a full check. */
   paused?: "uncleanStop" | "checkInterrupted" | "fault" | "checking" | null;
+  /** Whether a program on the server keeps the check from starting. */
+  heldOpen?: boolean;
   /** Seconds until a running check has compared the disks. */
   checkEtaSeconds?: number | null;
   checkTimeLeft?: string | null;
@@ -766,6 +768,15 @@ export function buildRecoveryBanners(opts: {
   // A check can't start while the folders are closed for this reason.
   const sets = opts.parityQuarantinedReason ? [] : (opts.paritySets ?? []);
   for (const ps of sets) {
+    if (ps.state === "ready" && ps.heldOpen) {
+      banners.push({
+        tone: "warning",
+        title: t("smart-parity-paused"),
+        body: t("smart-parity-paused-held", { folders: (ps.folders ?? []).join(", ") }),
+        homeId: ps.homeId,
+      });
+      continue;
+    }
     // The page names closed folders on its own. A check needs an open one.
     if (ps.state === "ready" && !ps.mounted) continue;
     const folders = ps.folders ?? [];

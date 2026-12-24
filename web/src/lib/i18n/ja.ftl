@@ -3513,6 +3513,7 @@ smart-parity-paused-checkInterrupted = 前回のディスクのチェックは�
 smart-parity-paused-fault = これらのフォルダーを保存しているディスクに問題が見つかりました。
 smart-parity-paused-unknown = これらのフォルダーが正常であることをサーバーで確認できません。
 smart-parity-paused-next = ファイルは開けますが、ディスク全体のチェックに合格するまで保存は一時停止されます。大容量のディスクでは数時間かかることがあります。
+smart-parity-paused-held = このサーバーのプログラムが { $folders } のファイルをまだ開いています。プログラムを閉じるか、サーバーを再起動してください。その後、ディスクのチェックが自動で始まります。
 smart-parity-stopped = チェック後に保存が停止されました
 smart-parity-stopped-body = 前回のチェックで問題が見つかりました。ファイルは開けますが、今のところこのフォルダーには保存できません。ファイルのコピーを別の場所に保管してください。プールを削除する必要はありません。
 smart-parity-check-start = ディスクのチェックを開始

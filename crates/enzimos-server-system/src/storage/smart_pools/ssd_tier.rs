@@ -3288,6 +3288,79 @@ pub(super) fn broken_cache_ssd<'a>(pool: &str, ca: &'a CacheAttachmentRecord) ->
     (members.len() == 2).then(|| members.nth(1 - works).map(String::as_str))?
 }
 
+/// Whether a cache lost an SSD, by `gone` or by its mirror, and what is left
+/// has every save. Anything unclear counts as no.
+pub(super) fn complete_without(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    members: &[super::Member],
+    gone: impl Fn(&str) -> bool,
+    journal: &super::journal::Journal,
+) -> Result<bool> {
+    let lost: Vec<bool> = ca.cache_members.iter().map(|m| gone(m)).collect();
+    let mut current = lone_cache_leg(pool, ca)?;
+    if ca.exclusively_write_through() {
+        return Ok(saves_complete(false, &lost, current));
+    }
+    if !mirrored_write_back(ca) {
+        return Ok(false);
+    }
+    if current.is_none() {
+        if Path::new(&cache_md_path(pool, &ca.home_id)).exists() {
+            for (out, lost) in lost.iter().enumerate() {
+                if *lost && only_one_pulled(pool, ca, members, out)? {
+                    current = Some(1 - out);
+                }
+            }
+        } else if let Some(auth) = recorded_authority(pool, ca, journal)? {
+            let mut sides = ca.cache_members.iter();
+            current = sides.position(|m| *m == auth.authoritative_member);
+        }
+    }
+    if Path::new(&format!("/dev/mapper/{}", cache_dm_name(pool, &ca.home_id))).exists()
+        && stopped_working(pool, ca)
+    {
+        return Ok(false);
+    }
+    let left = current.and_then(|i| ca.cache_members.iter().nth(i));
+    let left = left.and_then(|id| members.iter().find(|m| m.records_guid == *id));
+    Ok(saves_complete(true, &lost, current) && left.is_some_and(super::cache_ssd::reads_now))
+}
+
+/// `current` is the side that is proven to have everything the mirror had when
+/// it lost the other one.
+fn saves_complete(write_back: bool, lost: &[bool], current: Option<usize>) -> bool {
+    if write_back {
+        lost.len() == 2 && current.is_some_and(|i| !lost[i])
+    } else {
+        current.is_some() || lost.contains(&true)
+    }
+}
+
+#[test]
+fn a_lost_cache_ssd_is_harmless_only_if_nothing_is_lost_with_it() {
+    for (write_back, lost, current, harmless) in [
+        (false, vec![true], None, true),
+        (false, vec![true, true], None, true),
+        (false, vec![false, false], Some(1), true),
+        (false, vec![false, false], None, false),
+        (true, vec![true, false], Some(1), true),
+        // The mirror noticed it before the disk is on record.
+        (true, vec![false, false], Some(0), true),
+        (true, vec![true, false], None, false),
+        (true, vec![true, true], Some(1), false),
+        (true, vec![false, true], Some(1), false),
+        (true, vec![false, false], None, false),
+        (true, vec![true], Some(0), false),
+    ] {
+        assert_eq!(
+            saves_complete(write_back, &lost, current),
+            harmless,
+            "{write_back} {lost:?} {current:?}"
+        );
+    }
+}
+
 /// Whether the disk below a mapping was removed from the kernel. One that is
 /// connected again is a new device there, even if it is the same disk.
 fn lost_its_disk(map: &str) -> Result<bool> {

@@ -10,6 +10,9 @@ use super::request::Request;
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
+/// The disks didn't confirm what was written.
+const NOT_WRITTEN: &str = "smart-write-failed";
+
 #[derive(Default)]
 struct Registry {
     /// Active cohorts keyed by `(pool_id, area_fs_uuid)` so multiple qualified homes
@@ -634,7 +637,8 @@ impl Cohort {
             if edited {
                 let known = self.recent().as_ref().and_then(|r| r.layout(&head));
                 let layout = known.map_or_else(|| store.verified_layout(pool), Ok)?;
-                recent::sync(&super::home_mount_path(pool, &layout, &self.area)?)?;
+                recent::sync(&super::home_mount_path(pool, &layout, &self.area)?)
+                    .map_err(|e| crate::operation::Refusal(NOT_WRITTEN, e.1))?;
             }
             // Read the device errors after the sync that could have caused them.
             let (layout, looked) = self.check(store)?;
@@ -1087,7 +1091,12 @@ impl Cohort {
                 }
             }
             if !pending {
-                super::super::parity::session::fault_by_fs(&store.journal, pool, &self.area)?;
+                super::super::parity::session::fault_by_fs(
+                    &store.journal,
+                    pool,
+                    &self.area,
+                    e.0 == NOT_WRITTEN,
+                )?;
             }
         }
         outcome

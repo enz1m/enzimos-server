@@ -616,8 +616,10 @@ impl Cohort {
                     // A failed sync counts even while the home is being closed.
                     if calm {
                         self.check_again();
-                    } else if !(synced && permits.inner().withdrawn) {
-                        self.trouble();
+                    } else if !synced {
+                        self.trouble(true);
+                    } else if !permits.inner().withdrawn {
+                        self.trouble(false);
                     }
                     group.iter().for_each(|p| p.answer(b'E'));
                 }
@@ -640,27 +642,28 @@ impl Cohort {
     }
 
     /// Stop every edit at once. The next owner of the home checks it fully.
-    fn trouble(&self) {
-        self.stop(true);
+    /// `fault` if writing failed.
+    fn trouble(&self, fault: bool) {
+        self.stop(Some(fault));
     }
 
     /// The same for a mirror that lost or regained a side. The data is safe,
     /// and it says nothing about the parity of the hard disks.
     fn check_again(&self) {
         if !self.permits.inner().withdrawn {
-            self.stop(false);
+            self.stop(None);
         }
     }
 
-    fn stop(&self, fault: bool) {
+    fn stop(&self, trouble: Option<bool>) {
         super::cohort::fence_home(&self.revision.pool, &self.area);
         let pool = self.revision.pool.clone();
         let area = self.area.clone();
         let check = move || {
             let mount = super::cohort::mount()?;
             let journal = super::super::journal::Journal::pin(mount.clone(), false)?;
-            if fault {
-                super::super::parity::session::fault_by_fs(&journal, &pool, &area)?;
+            if let Some(fault) = trouble {
+                super::super::parity::session::fault_by_fs(&journal, &pool, &area, fault)?;
             } else {
                 super::super::readiness::refresh_soon(&mount);
             }
@@ -799,7 +802,7 @@ impl Cohort {
                 return;
             }
             tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart edits stopped");
-            return self.trouble();
+            return self.trouble(false);
         }
         if let Err(e) = home.mirrors.unchanged() {
             tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart edits stopped");
@@ -831,7 +834,7 @@ impl Cohort {
             Ok(()) => self.permits.inner().returned.clear(),
             Err(e) => {
                 tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart edits stopped");
-                self.trouble();
+                self.trouble(true);
             }
         }
     }
@@ -967,7 +970,7 @@ impl Cohort {
                         // Whoever closed the home during the check looks at
                         // the disks again.
                         if !super::super::parity::pending(e) && !permits.inner().withdrawn {
-                            self.trouble();
+                            self.trouble(false);
                         }
                     })?;
                 for p in &list {

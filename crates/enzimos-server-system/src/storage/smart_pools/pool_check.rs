@@ -152,7 +152,7 @@ fn interrupted(s: &Store, pool: &str) -> Result<bool> {
             && layout
                 .parity_sets
                 .iter()
-                .any(|set| waits(pool, &layout, set)),
+                .any(|set| waits(pool, &layout, set) && !held(pool, &layout, set)),
     )
 }
 
@@ -162,6 +162,10 @@ fn waits(pool: &str, layout: &Layout, set: &super::records::ParitySet) -> bool {
         && super::parity::session::interrupted(pool, &set.home_id)
         // Nothing can be checked until its disks agree again.
         && super::parity::session::left_behind(pool, &set.home_id).is_ok_and(|b| b.is_empty())
+}
+
+fn held(pool: &str, layout: &Layout, set: &super::records::ParitySet) -> bool {
+    super::readiness::held_open(pool, layout, &set.fs_uuid).unwrap_or(true)
 }
 
 /// Checks the parity sets that can't be saved to since the server stopped.
@@ -180,7 +184,7 @@ fn check_interrupted(mount: &IntentMount, pool: &str, now: i64) -> Result<()> {
     for set in layout
         .parity_sets
         .iter()
-        .filter(|set| waits(pool, &layout, set))
+        .filter(|set| waits(pool, &layout, set) && !held(pool, &layout, set))
     {
         let checked = check_parity_set(mount, pool, &set.home_id, &review).map(drop);
         if checked.is_err()
@@ -1159,6 +1163,12 @@ pub(super) fn check_parity_set(
         if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &set.fs_uuid) {
             require(c.close_admission()?, "parity writer still executing")?;
             c.retire(&mut s)?;
+        }
+        // The check fails when a program goes on saving meanwhile.
+        let root = super::parity::mount_path(id, home_id);
+        if let Err(e) = super::linux::command("mount", &["-o", "remount,ro", &root]) {
+            super::readiness::require_closed(id, &layout, Some(&set.fs_uuid))?;
+            return Err(e);
         }
         remount_for_check(&mut s, id, &layout, &set)?;
         // Persist unresolved scrub marker BEFORE starting so any crash/interruption

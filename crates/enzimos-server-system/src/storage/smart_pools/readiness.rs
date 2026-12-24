@@ -895,6 +895,21 @@ fn program_inside(pool: &str, layout: &Layout, of: Option<&str>) -> Result<Optio
     Ok(super::linux::open_in(&paths))
 }
 
+/// Whether a program on the server keeps this home from being closed for
+/// saving. Its file system stays writable until the last such file is closed.
+pub(super) fn held_open(pool: &str, layout: &Layout, area: &str) -> Result<bool> {
+    let root = super::writers::home_mount_path(pool, layout, area)?;
+    let closed = mounted(&root, area, 5)?
+        && command(
+            "findmnt",
+            &["-rn", "-o", "FS-OPTIONS", "--mountpoint", &root],
+        )?
+        .trim()
+        .split(',')
+        .any(|v| v == "ro");
+    Ok(!closed && program_inside(pool, layout, Some(area))?.is_some())
+}
+
 /// Refuse while a program has something of a home or folder open, before
 /// anything is closed. Without one, the whole pool counts.
 pub(super) fn require_closed(pool: &str, layout: &Layout, of: Option<&str>) -> Result<()> {
