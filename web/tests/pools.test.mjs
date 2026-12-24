@@ -20,10 +20,10 @@ test("ZFS capacity includes root usage and counts nested datasets once", () => {
     ],
   };
   assert.deepEqual(
-    classicCapacitySegments(pool).map((s) => [s.label, s.bytes, s.percent]),
+    classicCapacitySegments(pool, "Other").map((s) => [s.label, s.bytes, s.percent]),
     [["media", 400, 40], ["Other", 200, 20]],
   );
-  assert.equal(classicCapacitySegments({ ...pool, datasets: [] })[0].bytes, 600);
+  assert.equal(classicCapacitySegments({ ...pool, datasets: [] }, "Other")[0].bytes, 600);
 });
 
 test("missing members take precedence over a stale online reading", () => {

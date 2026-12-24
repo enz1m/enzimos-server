@@ -4,6 +4,8 @@ import type { StorageDisk } from "../api/generated/StorageDisk";
 import type { BurnIn } from "../api/client";
 import type { Pool as SmartPool } from "./smart";
 
+type Text = (key: string, args?: Record<string, string | number>) => string;
+
 export function diskTemperature(disk: Disk, reading?: number | null): number | undefined {
   const valid = (value?: number | null) => disk.health === "unknown" && value === 0 ? undefined : value;
   return valid(reading) ?? valid(disk.temperatureCelsius) ?? undefined;
@@ -22,9 +24,9 @@ export function diskSlot(disk: DiskWithSlot | null | undefined): number | null {
   return typeof disk?.slot === "number" && Number.isFinite(disk.slot) ? disk.slot : null;
 }
 
-export function formatDiskSlot(disk: DiskWithSlot | null | undefined): string {
+export function formatDiskSlot(disk: DiskWithSlot | null | undefined, t: Text): string {
   const slot = diskSlot(disk);
-  return slot != null ? `Bay ${slot}` : "";
+  return slot != null ? t("disk-bay", { slot }) : "";
 }
 
 const isDiskEligible = (d: StorageDisk) => d.role.kind === "empty" && !!d.byId && !d.identityShared;
@@ -103,18 +105,18 @@ export function formatBytesPerSecond(bps?: number | null): string | null {
   return `${value >= 100 || idx === 0 ? Math.round(value) : value.toFixed(1)} ${units[idx]}`;
 }
 
-export function formatDurationSeconds(seconds?: number | null): string | null {
+export function formatDurationSeconds(seconds: number | null | undefined, t: Text): string | null {
   if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return null;
   const total = Math.round(seconds);
-  if (total < 60) return "< 1m";
+  if (total < 60) return t("duration-short-minute");
   const days = Math.floor(total / 86400);
   const hours = Math.floor((total % 86400) / 3600);
   const mins = Math.floor((total % 3600) / 60);
   const parts: string[] = [];
-  if (days > 0) parts.push(`${days}d`);
-  if (hours > 0) parts.push(`${hours}h`);
-  if (mins > 0 && days === 0) parts.push(`${mins}m`);
-  return parts.join(" ") || "< 1m";
+  if (days > 0) parts.push(t("duration-short-days", { count: days }));
+  if (hours > 0) parts.push(t("duration-short-hours", { count: hours }));
+  if (mins > 0 && days === 0) parts.push(t("duration-short-minutes", { count: mins }));
+  return parts.join(" ") || t("duration-short-minute");
 }
 
 /** Extracts an ETA phrase from a ZFS/md progress string if present. */
@@ -143,7 +145,7 @@ export function isPoolClosed(pool: Pool): boolean {
   return !isPoolLocked(pool) && pool.sizeBytes === 0;
 }
 
-export function classicRebuildInfo(pool: Pool): RebuildInfo | null {
+export function classicRebuildInfo(pool: Pool, t: Text): RebuildInfo | null {
   const activity = pool.activity?.trim();
   if (activity) {
     const percent = parseProgressPercent(activity);
@@ -152,11 +154,11 @@ export function classicRebuildInfo(pool: Pool): RebuildInfo | null {
       active: true,
       percent,
       kind: isRebuild ? "rebuild" : "activity",
-      title: isRebuild ? "Rebuilding pool" : "Pool activity in progress",
+      title: t(isRebuild ? "pool-rebuild-title" : "pool-activity-title"),
       reassurance:
         !pool.lockReason && (pool.health === "degraded" || pool.health === "online")
-          ? "Your files remain online and readable while redundancy is restored."
-          : "Background storage work is running on this pool.",
+          ? t("pool-rebuild-body")
+          : t("pool-activity-body"),
       detail: activity,
       eta: parseEta(activity),
       speed: parseRate(activity),
@@ -170,9 +172,9 @@ export function classicRebuildInfo(pool: Pool): RebuildInfo | null {
       active: true,
       percent,
       kind: "scrub",
-      title: runningCheck.kind === "sync" ? "Parity update in progress" : "Scrub in progress",
-      reassurance: "Your files remain online and readable while data integrity is checked.",
-      detail: runningCheck.detail || "Checking pool data in the background.",
+      title: t(runningCheck.kind === "sync" ? "pool-parity-update-title" : "pool-scrub-title"),
+      reassurance: t("pool-scrub-body"),
+      detail: runningCheck.detail || t("pool-scrub-detail"),
       eta: parseEta(runningCheck.detail),
       speed: parseRate(runningCheck.detail),
       tone: "accent",
@@ -181,23 +183,23 @@ export function classicRebuildInfo(pool: Pool): RebuildInfo | null {
   return null;
 }
 
-export function smartRebuildInfo(pool: SmartPool): RebuildInfo | null {
+export function smartRebuildInfo(pool: SmartPool, t: Text): RebuildInfo | null {
   const inv = pool.inventory;
   const ps = inv?.paritySetStatus?.find((s) => s.rebuilding);
   if (ps) {
-    const raw = ps.rebuildProgress ?? ps.nextAction ?? "Rebuilding parity set";
+    const raw = ps.rebuildProgress ?? ps.nextAction ?? t("smart-rebuild-parity-title");
     const percent = parseProgressPercent(raw);
     const speed = formatBytesPerSecond(ps.rebuildBytesPerSecond) ?? parseRate(raw);
-    const eta = formatDurationSeconds(ps.rebuildEtaSeconds) ?? parseEta(raw);
+    const eta = formatDurationSeconds(ps.rebuildEtaSeconds, t) ?? parseEta(raw);
     const history = (ps.rebuildHistory ?? []).map((h) => h.bytesPerSecond);
     return {
       active: true,
       percent,
       kind: "rebuild",
-      title: "Rebuilding parity set",
+      title: t("smart-rebuild-parity-title"),
       reassurance: ps.mounted
-        ? "Your files remain online and readable while parity is restored."
-        : "Parity rebuild is in progress.",
+        ? t("smart-rebuild-parity-body")
+        : t("smart-rebuild-parity-closed"),
       detail: raw,
       eta,
       speed,
@@ -207,19 +209,19 @@ export function smartRebuildInfo(pool: SmartPool): RebuildInfo | null {
   }
   const fm = inv?.fastMirrorStatus?.find((m) => m.rebuilding);
   if (fm) {
-    const raw = fm.rebuildProgress ?? fm.warning ?? "Rebuilding Fast mirror";
+    const raw = fm.rebuildProgress ?? fm.warning ?? t("smart-rebuild-mirror-title");
     const percent = parseProgressPercent(raw);
     const speed = formatBytesPerSecond(fm.rebuildBytesPerSecond) ?? parseRate(raw);
-    const eta = formatDurationSeconds(fm.rebuildEtaSeconds) ?? parseEta(raw);
+    const eta = formatDurationSeconds(fm.rebuildEtaSeconds, t) ?? parseEta(raw);
     const history = (fm.rebuildHistory ?? []).map((h) => h.bytesPerSecond);
     return {
       active: true,
       percent,
       kind: "rebuild",
-      title: "Rebuilding Fast mirror",
+      title: t("smart-rebuild-mirror-title"),
       reassurance: fm.mounted
-        ? "Your files remain online and readable while the mirror catches up."
-        : "Mirror recovery is in progress.",
+        ? t("smart-rebuild-mirror-body")
+        : t("smart-rebuild-mirror-closed"),
       detail: raw,
       eta,
       speed,
@@ -234,8 +236,8 @@ export function smartRebuildInfo(pool: SmartPool): RebuildInfo | null {
       active: true,
       percent,
       kind: "activity",
-      title: "Storage task in progress",
-      reassurance: "Background Smart Pool work is running.",
+      title: t("smart-task-title"),
+      reassurance: t("smart-task-body"),
       detail: raw,
       eta: parseEta(raw),
       speed: parseRate(raw),
@@ -274,7 +276,7 @@ export function smartNeedsAttention(pool: SmartPool): boolean {
   );
 }
 
-export function classicCapacitySegments(pool: Pool): CapacitySegment[] {
+export function classicCapacitySegments(pool: Pool, other: string): CapacitySegment[] {
   const total = Math.max(pool.sizeBytes, 1);
   if (!pool.usedBytes) return [];
   // ZFS used includes every descendant of the dataset.
@@ -295,7 +297,7 @@ export function classicCapacitySegments(pool: Pool): CapacitySegment[] {
   if (restBytes > 0) {
     segments.push({
       id: "__other__",
-      label: "Other",
+      label: other,
       bytes: restBytes,
       percent: Math.min(100, (restBytes / total) * 100),
       color: SEGMENT_COLORS[4],
@@ -369,11 +371,11 @@ export function filterDisks(
   });
 }
 
-export function formatPowerOnHours(hours?: number | null): string {
+export function formatPowerOnHours(hours: number | null | undefined, t: Text): string {
   if (hours == null || !Number.isFinite(hours)) return "—";
-  if (hours < 48) return `${hours} h`;
-  if (hours < 24 * 365) return `${Math.round(hours / 24)} d`;
-  return `${(hours / 8766).toFixed(1)} yr`;
+  if (hours < 48) return t("disk-hours-short", { count: hours });
+  if (hours < 24 * 365) return t("disk-days-short", { count: Math.round(hours / 24) });
+  return t("disk-years-short", { count: Math.round((hours / 8766) * 10) / 10 });
 }
 
 /**

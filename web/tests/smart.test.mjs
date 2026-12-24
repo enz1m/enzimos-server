@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { distinctId, closedFolders, holdMessage, growFolder, parityOutlook, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
+const t = (key) => key;
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
   disk: { id, byId: "/dev/disk/by-id/" + id, serial: "duplicate", sizeBytes: 2 ** 40, model: "Disk" },
@@ -48,8 +49,8 @@ test("require v2, exact recovery binding and a healthy whole pool", () => {
   );
 });
 test("exclude returning and ambiguous disks but keep unrelated identities", () => {
-  assert.deepEqual(protect(disks, { ...data, pools: [] }).map(eligible), [true, true, false]);
-  assert.ok(protect(disks, null).every((d) => !eligible(d)));
+  assert.deepEqual(protect(disks, { ...data, pools: [] }, t).map(eligible), [true, true, false]);
+  assert.ok(protect(disks, null, t).every((d) => !eligible(d)));
   assert.ok(!eligible({ ...disks[0], identityShared: true }));
 });
 test("hide an ID that only repeats the serial", () => {
@@ -184,7 +185,7 @@ test("historical physical IDs may recur, GUIDs cannot, and a bad pool does not h
     const s = status({ ...data, pools: [{ ...recovering, inventory: { ...recovering.inventory, retired: [member] } }, other] });
     assert.equal(s.pools[0].recovery.action, expected);
     assert.ok(writable(s.pools[1]));
-    assert.ok(!eligible(protect(disks, s)[2]));
+    assert.ok(!eligible(protect(disks, s, t)[2]));
   }
 });
 test("a planned read is not an expiry result", () => {
@@ -194,12 +195,12 @@ test("a planned read is not an expiry result", () => {
 });
 
 test("a spare cannot replace itself, and the last member and minimum copies cannot be removed", () => {
-  assert.match(sourceRefusal("replace", pool, "c"), /spare/);
-  assert.equal(sourceRefusal("remove", pool, "c"), "");
-  assert.match(sourceRefusal("remove", pool, "a"), /protection/);
+  assert.equal(sourceRefusal("replace", pool, "c", t), "smart-refusal-spare");
+  assert.equal(sourceRefusal("remove", pool, "c", t), "");
+  assert.equal(sourceRefusal("remove", pool, "a", t), "smart-refusal-needed");
   const paritySets = [{ fs_uuid: "f", members: [], extra_tiers: [{ members: [{ member_guid: "c" }] }] }];
-  assert.match(sourceRefusal("remove", { ...pool, inventory: { ...pool.inventory, paritySets } }, "c"), /Parity folder/);
-  assert.match(sourceRefusal("remove", { ...pool, inventory: { ...pool.inventory, members: [members[0]] } }, "a"), /last/);
+  assert.equal(sourceRefusal("remove", { ...pool, inventory: { ...pool.inventory, paritySets } }, "c", t), "smart-refusal-parity");
+  assert.match(sourceRefusal("remove", { ...pool, inventory: { ...pool.inventory, members: [members[0]] } }, "a", t), /last-disk/);
 });
 
 test("FastMirror history belongs to its recorded filesystem", () => {
@@ -318,7 +319,7 @@ test("only folders that can save without a disk promise it", () => {
     paritySets: [{ fs_uuid: "one", home_id: "1", policy: { recipe: { p: 1 } } }, { fs_uuid: "two", home_id: "2", policy: { recipe: { p: 2 } } }],
     paritySetStatus: [{ homeId: "1", mounted: true }, { homeId: "2", mounted: true }],
   };
-  const says = (area) => holdMessage({ area, editingHold: "diskMissing" }, i, (key) => key).includes("or continue without it");
+  const says = (area) => holdMessage({ area, editingHold: "diskMissing" }, i, t).includes("smart-hold-missing");
   assert.deepEqual(["m", "one", "two", "plain"].map(says), [false, true, false, true]);
   // A closed folder always says why, whatever else is known.
   i.paritySetStatus[0].mounted = false;

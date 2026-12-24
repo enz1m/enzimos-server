@@ -74,7 +74,7 @@
   const healthTone = { good: "success", attention: "warning", failing: "error", unknown: "neutral" } as const;
   const role = $derived(roleLabel(disk.role));
   const note = $derived(roleNote(disk.role));
-  const bay = $derived(formatDiskSlot(disk.disk));
+  const bay = $derived(formatDiskSlot(disk.disk, t));
 
   function ago(testHours?: number) {
     if (testHours == null || smart?.powerOnHours == null) return "";
@@ -99,7 +99,7 @@
     </div>
     <div class="insp-actions">
       {#if empty && !running && onAddToPool && addTargetName}
-        <Button size="md" onclick={() => onAddToPool(disk.disk.id)}>Add to {addTargetName}</Button>
+        <Button size="md" onclick={() => onAddToPool(disk.disk.id)}>{t("pools-add-to", { name: addTargetName })}</Button>
       {/if}
       {#if empty && !running && onCreatePool}
         <Button variant="primary" size="md" icon="plus" onclick={() => onCreatePool(disk.disk.id)}>{t("pools-new")}</Button>
@@ -120,15 +120,15 @@
   <div class="card">
     <div class="facts-grid">
       <div class="fact">
-        <span class="fact-label">Device</span>
+        <span class="fact-label">{t("disk-fact-device")}</span>
         <strong class="mono">{disk.disk.name}{bay ? ` · ${bay}` : ""}</strong>
       </div>
       <div class="fact">
-        <span class="fact-label">Capacity</span>
+        <span class="fact-label">{t("disk-fact-capacity")}</span>
         <strong>{bytes(disk.disk.sizeBytes)}</strong>
       </div>
       <div class="fact">
-        <span class="fact-label">Interface</span>
+        <span class="fact-label">{t("disk-fact-interface")}</span>
         <strong>{transportName(disk.disk.transport) || (disk.disk.rotational ? "HDD" : "SSD")}</strong>
       </div>
       <div class="fact">
@@ -137,10 +137,10 @@
       </div>
       <div class="fact">
         <span class="fact-label">{t("disk-hours")}</span>
-        <strong>{formatPowerOnHours(smart?.powerOnHours ?? disk.disk.powerOnHours)}</strong>
+        <strong>{formatPowerOnHours(smart?.powerOnHours ?? disk.disk.powerOnHours, t)}</strong>
       </div>
       <div class="fact">
-        <span class="fact-label">Serial</span>
+        <span class="fact-label">{t("disk-fact-serial")}</span>
         <strong class="mono">{disk.disk.serial || "—"}</strong>
       </div>
     </div>
@@ -186,7 +186,7 @@
 
   <div class="card">
     <div class="card-head-row">
-      <h3>SMART Diagnostics</h3>
+      <h3>{t("disk-smart-diagnostics")}</h3>
       {#if smart?.available}
         <div class="btn-group">
           <Button icon="scan-search" disabled={!smart.canTest || !!smart.testRemainingPercent} onclick={() => runSelfTest("short")}>{t("disk-test-short")}</Button>

@@ -4,7 +4,7 @@ import {
   buildLayoutPolicy,
   buildRecoveryBanners,
   computeLocalPreview,
-  formatJobKind,
+  jobKindKey,
   formatParityShare,
   policiesEqual,
   presetFromPolicy,
@@ -184,7 +184,7 @@ test("Design #1: unchanged folder proposes no change and presetFromPolicy round-
 });
 
 test("recovery banners lead with file access, include affected folders, and map internal job kinds", () => {
-  assert.equal(formatJobKind("smart-folder-device-change"), "Moving folder files");
+  assert.equal(jobKindKey("smart-folder-device-change"), "smart-job-folder-device-change");
   const banners = buildRecoveryBanners({
     t: (key) => key,
     quarantinedReason: "forced test fault",
@@ -200,9 +200,9 @@ test("recovery banners lead with file access, include affected folders, and map 
   const held = banners.find((b) => b.homeId === "h5");
   assert.equal(held.body, "smart-parity-paused-held");
   assert.equal(held.actionKind, undefined);
-  assert.ok(banners.some((b) => b.title.includes("Pool paused") && b.detail === "forced test fault"));
+  assert.ok(banners.some((b) => b.title === "smart-paused-title" && b.detail === "forced test fault"));
   assert.ok(banners.some((b) => b.title === "smart-parity-stopped" && b.affectedFolders?.includes("archives")));
-  assert.ok(banners.some((b) => b.title.includes("offline pending recovery") && b.body.includes("cannot be opened")));
+  assert.ok(banners.some((b) => b.title === "smart-parity-offline-title" && b.body === "smart-parity-offline-body"));
   const check = banners.find((b) => b.homeId === "h3");
   assert.equal(check.actionKind, "parity-check");
   assert.match(check.body, /paused-uncleanStop/);

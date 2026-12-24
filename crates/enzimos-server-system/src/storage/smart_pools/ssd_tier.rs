@@ -7261,9 +7261,11 @@ pub(super) fn probe_cache_status(
             .iter()
             .find(|m| &m.records_guid == *g)
             .is_some_and(|m| {
-                Path::new(&format!("/dev/{}/{lv_name}", super::provision::vg(pool, m)))
-                    .try_exists()
-                    .unwrap_or(false)
+                // The volume of a disk that was pulled can stay behind.
+                super::absence::attached(m)
+                    && Path::new(&format!("/dev/{}/{lv_name}", super::provision::vg(pool, m)))
+                        .try_exists()
+                        .unwrap_or(false)
             })
     });
     // Fail CLOSED on probe/parse errors when a live target exists!
@@ -7329,10 +7331,10 @@ pub(super) fn probe_cache_status(
         CacheOwnership::Attached { .. } | CacheOwnership::Draining { .. }
     );
     let all = ca.cache_members.iter().collect();
-    let blamed = match (failed, gone.is_empty()) {
-        (true, _) => &all,
-        (_, true) => &present,
-        _ => &gone,
+    let blamed = match (gone.is_empty(), failed) {
+        (false, _) => &gone,
+        (_, true) => &all,
+        _ => &present,
     };
     let ssds = layout.disk_names(blamed.iter().map(|g| g.as_str()));
     let folders = layout.folder_names(&ca.origin_uuid);
@@ -7360,10 +7362,12 @@ pub(super) fn probe_cache_status(
                 )
             } else if !failed && present.len() == 1 && gone.len() == 1 {
                 let missing = layout.disk_names(gone.iter().map(|g| g.as_str()));
-                let next = if layout.local.cache_waiting.get(&ca.home_id) == Some(&true) {
-                    "The other one has all files, and the server goes on with it by itself in a few minutes."
-                } else {
+                let next = if layout.local.cache_waiting.get(&ca.home_id) != Some(&true) {
                     "The newest files may be only on that one. Connect it again, and don't erase any of the two."
+                } else if super::readiness::program_holds(pool, layout, &ca.origin_uuid) {
+                    "The other one has all files. A program on the server still has a file open here. The server goes on with the other one once the file is closed."
+                } else {
+                    "The other one has all files, and the server goes on with it by itself in a few minutes."
                 };
                 format!(
                     "{folders} is closed, because one of the two SSDs of its cache is missing ({missing}). {next}"

@@ -6645,8 +6645,15 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
             }
         }
     }
+    let mut held = false;
+    if let (Some(Waits::Pause), Some((_, layout))) = (&waiting, s.without_missing(id)?) {
+        held = layout.homes().any(|home| {
+            layout.home_uses(home, |m| set_aside.contains(m))
+                && super::readiness::program_holds(id, &layout, home)
+        });
+    }
     let waiting = waiting.map(|w| match w {
-        Waits::Pause => json!({"for":"pause"}),
+        Waits::Pause => json!({"for":"pause","held":held}),
         Waits::OnlyCopy(folders) => json!({"for":"onlyCopy","folders":folders}),
         Waits::Older(folders) => json!({"for":"older","folders":folders}),
         Waits::OneSsd(folders) => json!({"for":"oneSsd","folders":folders}),
@@ -7519,6 +7526,12 @@ fn guidance(v: &Value) -> Value {
                     only_copy.as_str(),
                     "Check its cable and power first.",
                     "If you continue without it, those files are lost for good. Until then, folders that use the disk can only be opened.",
+                )
+            } else if waiting["held"] == true {
+                (
+                    "A disk of this pool is missing.",
+                    "Reconnect it if you can. A program on the server still has a file open here. The pool goes on without this disk once the file is closed. Other folders that use the disk wait for that too.",
+                    "Continue without it now. It is then never used again as it is.",
                 )
             } else if waiting["for"] == "pause" {
                 (

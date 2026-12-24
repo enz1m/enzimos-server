@@ -18,7 +18,7 @@
   import { transportName } from "../../lib/storage/roles";
   import {
     buildRecoveryBanners,
-    formatJobKind,
+    jobKindKey,
     parityFolderAllocation,
     type DiskInfo,
     type HostBudgetSummary,
@@ -91,7 +91,7 @@
   $effect(() => {
     if (previewRebuildPopup) rebuildOpen = true;
   });
-  const rebuildInfo = $derived(smartRebuildInfo(pool));
+  const rebuildInfo = $derived(smartRebuildInfo(pool, t));
   const totalRawBytes = $derived(pool.space?.sizeBytes ?? 0);
   const selectedMember = $derived(
     (pool.inventory?.members ?? []).find((m) => m.records_guid === selectedMemberGuid) ??
@@ -170,7 +170,7 @@
       // A set has to have all of its disks before a disk check can help.
       paritySets: (i?.paritySetStatus ?? [])
         .filter((s) => s.state !== "ready" || s.heldOpen || !(beingChanged || disksOut.has(s.homeId)))
-        .map((s) => ({ ...s, checkTimeLeft: formatDurationSeconds(s.checkEtaSeconds) })),
+        .map((s) => ({ ...s, checkTimeLeft: formatDurationSeconds(s.checkEtaSeconds, t) })),
     }),
   );
   const diskInfos = $derived<DiskInfo[]>(
@@ -558,7 +558,7 @@
           // Reuse the reviewed area intent. A retry after interruption finds
           // this same area and never spends the remaining extents twice.
           if (i?.folders.some(f => f.name === folderLabel && !f.retainedUntil)) {
-            throw new Error("Choose a different folder name. This name is already in use.");
+            throw new Error(t("smart-folder-name-taken"));
           }
           const preset =
             policy.recipe.kind === "stripe"
@@ -570,7 +570,7 @@
             pool: pool.pool, preset,
             members: previewRes.participatingMembers, bytes: 2 ** 30,
           }, (msg) => (message = msg));
-          if (!created?.area || created.pool !== pool.pool) throw new Error("Check the new area before retrying.");
+          if (!created?.area || created.pool !== pool.pool) throw new Error(t("smart-area-check"));
           await runReviewedOp("smart-folder-create", {
             pool: pool.pool, area: created.area, name: folderLabel,
           }, (msg) => (message = msg));
@@ -640,14 +640,14 @@
     if (["replace", "remove"].includes(kind) && i.members.length === 1) return t("ui-smart-pool-this-is-the-last-disk");
     const used = (guid: string) => holdsFiles(i!, guid);
     if (kind === "remove") {
-      const reasons = new Set(i.members.filter((m) => m.disk.serial).map((m) => sourceRefusal(kind, pool, m.records_guid)));
+      const reasons = new Set(i.members.filter((m) => m.disk.serial).map((m) => sourceRefusal(kind, pool, m.records_guid, t)));
       if (!reasons.has(""))
         return reasons.size === 1 ? [...reasons][0] : t("ui-smart-pool-no-disk-can-be-removed-while-maintaining");
     }
     if (kind === "replace" && !i.members.some((m) => !used(m.records_guid))) return t("ui-smart-pool-add-a-spare-disk-first");
     if (
       ["replace", "remove"].includes(kind) &&
-      !i.members.some((m) => m.disk.serial && (kind === "remove" || !sourceRefusal(kind, pool, m.records_guid)))
+      !i.members.some((m) => m.disk.serial && (kind === "remove" || !sourceRefusal(kind, pool, m.records_guid, t)))
     )
       return t("ui-smart-pool-a-source-disk-with-a-serial-number");
     if (kind === "snapshot" && (folder?.snapshots ?? 0) >= 256) return t("ui-smart-pool-the-limit-is-256-snapshots");
@@ -948,7 +948,7 @@
       ? t("ui-smart-pool-no-protection")
       : !i?.scrubVerified || a.salvage === "unknown"
         ? t("ui-smart-pool-protection-hasn-t-been-checked")
-        : a.redundancy + " more disk failure" + (a.redundancy === 1 ? "" : "s") + " tolerated";
+        : t("smart-tolerates", { count: a.redundancy });
   const estimate = (a: SmartArea) => {
     const entry = capacity.find((x) => x.capacity.preset === a.preset);
     const available = entry?.estimates?.[a.id];
@@ -998,11 +998,11 @@
           type="button"
           class="status-pill-btn {rebuildInfo.tone}"
           onclick={() => (rebuildOpen = true)}
-          title="View progress details"
+          title={t("pool-view-progress")}
         >
           <span class="pill-dot"></span>
           <span>
-            {blocked ? "Degraded · " : ""}{rebuildInfo.kind === "rebuild" ? "Rebuilding" : "Working"}{rebuildInfo.percent != null ? ` ${rebuildInfo.percent}%` : "…"}
+            {blocked ? `${t("health-pool-degraded")} · ` : ""}{t(rebuildInfo.kind === "rebuild" ? "pool-state-rebuilding" : "pool-state-working")}{rebuildInfo.percent != null ? ` ${rebuildInfo.percent}%` : "…"}
           </span>
           <Icon name="chevron-right" size={12} />
         </button>
@@ -1015,13 +1015,13 @@
       {:else if unsure}
         <Badge tone="neutral">{unsure}</Badge>
       {:else}
-        <Badge tone="success">Healthy</Badge>
+        <Badge tone="success">{t("health-pool-online")}</Badge>
       {/if}
     </div>
     {#if !blocked}
       <div class="insp-actions">
-        <Button size="md" icon="refresh-cw" disabled={!can} onclick={() => begin("scrub")}>Scrub</Button>
-        <Button variant="primary" size="md" icon="plus" disabled={!can || !!reason("add")} onclick={() => begin("add")}>Add disk</Button>
+        <Button size="md" icon="refresh-cw" disabled={!can} onclick={() => begin("scrub")}>{t("check-scrub")}</Button>
+        <Button variant="primary" size="md" icon="plus" disabled={!can || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>
         <Button variant="ghost" size="md" icon="sliders-horizontal" disabled={!can} onclick={() => show("change")}>{t("ui-smart-pool-change-pool")}</Button>
       </div>
     {/if}
@@ -1029,16 +1029,16 @@
 
   <div class="tabs" role="tablist" aria-label={name}>
     <button type="button" role="tab" aria-selected={activeTab === "overview"} class:active={activeTab === "overview"} onclick={() => (activeTab = "overview")}>
-      Overview
+      {t("nav-overview")}
     </button>
     <button type="button" role="tab" aria-selected={activeTab === "disks"} class:active={activeTab === "disks"} onclick={() => (activeTab = "disks")}>
-      Disks &amp; SMART {#if i}<span class="tab-count">{i.members.length + missing.length}</span>{/if}
+      {t("pool-tab-disks")} {#if i}<span class="tab-count">{i.members.length + missing.length}</span>{/if}
     </button>
     <button type="button" role="tab" aria-selected={activeTab === "folders"} class:active={activeTab === "folders"} onclick={() => (activeTab = "folders")}>
-      Folders <span class="tab-count">{i ? folders.length : recorded?.length ?? "—"}</span>
+      {t("pool-datasets")} <span class="tab-count">{i ? folders.length : recorded?.length ?? "—"}</span>
     </button>
     <button type="button" role="tab" aria-selected={activeTab === "details"} class:active={activeTab === "details"} onclick={() => (activeTab = "details")}>
-      Details &amp; Checks
+      {t("pool-tab-details")}
     </button>
   </div>
 
@@ -1097,7 +1097,7 @@
         {#if !fm.refusing?.length && fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
           {@const side = fm.missingSide}
           {#if blocked && mirrorWaits(pool)}
-            <Button size="md" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>Add disk</Button>
+            <Button size="md" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>
           {/if}
           {@render oneSideAction(fm)}
           <Button size="md" disabled={layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
@@ -1130,7 +1130,7 @@
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">
-          <strong>{t("ui-smart-pool-ssd-cache")} {ca.fenced ? t("ui-smart-pool-fenced-offline") : ca.bypassed ? t("ui-smart-pool-bypassed-write-through") : "degraded"}.</strong>
+          <strong>{t("ui-smart-pool-ssd-cache")} {ca.fenced ? t("ui-smart-pool-fenced-offline") : ca.bypassed ? t("ui-smart-pool-bypassed-write-through") : t("smart-cache-degraded")}.</strong>
           {#if ca.warning}<span>{ca.warning}</span>{/if}
           {#if ca.failed}<span>{t("smart-cache-restart")}</span>{/if}
         </div>
@@ -1278,7 +1278,7 @@
           {#if closed.length}<span class="banner-meta">{t("smart-folders-closed", { folders: closed.join(", ") })}</span>{/if}
           {#if readable.length && !partlyAffected(pool)}<span class="banner-meta">{t("ui-smart-pool-can-open-locally")} {readable.join(", ")}</span>{/if}
           {#if needsRestart}
-            <span class="banner-meta">Reconnect the missing disk if possible. Otherwise, stop workloads and restart the server from Settings. Return here to review surviving disks before resuming access.</span>
+            <span class="banner-meta">{t("smart-restart-review")}</span>
           {:else if pool.decision && !ready(pool) && pool.decision.waiting?.for !== "oneSsd"}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
         </div>
         {#if action !== "repairing" && action !== "changing"}<div class="callout-actions">
@@ -1286,18 +1286,18 @@
             <Button size="md" variant="primary" disabled={!enabled} onclick={() => (unlockOpen = true)}>{t("pool-unlock")}</Button>
           {/if}
           <Button size="md" variant={locked(pool) ? undefined : "primary"} disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" || action === "resume-reshape" ? controlJob(action) : begin(action)}>
-            {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(pool.job?.goBack ? "smart-go-back" : allMembersCurrent(pool) ? "smart-reconnected-review" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks") : actionLabel(action, pool)}
+            {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(pool.job?.goBack ? "smart-go-back" : allMembersCurrent(pool) ? "smart-reconnected-review" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks") : actionLabel(action, pool, t)}
           </Button>
           {#if action === "resume-reshape" && pool.reshape?.canCancel}
             <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => controlJob("cancel-reshape")}>{t("smart-change-cancel")}</Button>
           {:else if destroyable(pool) && action !== "destroy"}
-            <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => begin("destroy")}>{labels.destroy}</Button>
+            <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => begin("destroy")}>{t(labels.destroy)}</Button>
           {/if}
           {#if action === "resume-cache-replace" && pool.canAbortCacheReplacement}
             <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => replaceCache(undefined, undefined, true)}>{t("ui-smart-pool-cancel-replacement-and-restore-original-cache")}</Button>
           {/if}
         </div>{:else if destroyable(pool)}<div class="callout-actions">
-          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => begin("destroy")}>{labels.destroy}</Button>
+          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => begin("destroy")}>{t(labels.destroy)}</Button>
         </div>{/if}
       </div>
     {/if}
@@ -1305,13 +1305,13 @@
     {#if i}
       <div class="card">
         <div class="card-head-row">
-          <span class="card-kicker">STORAGE CAPACITY &amp; PROTECTION</span>
+          <span class="card-kicker">{t("smart-capacity")}</span>
           <div class="kicker-badges">
             {#if (i.cacheStatus ?? []).some((c) => !c.degraded && !c.bypassed && !c.fenced)}
-              <Badge tone="accent">SSD cache active</Badge>
+              <Badge tone="accent">{t("smart-cache-active")}</Badge>
             {/if}
             {#if i.usedBytes != null && totalRawBytes > 0}
-              <span class="kicker-meta">{Math.min(100, Math.round((i.usedBytes / totalRawBytes) * 100))}% of raw</span>
+              <span class="kicker-meta">{t("smart-raw-percent", { percent: Math.min(100, Math.round((i.usedBytes / totalRawBytes) * 100)) })}</span>
             {:else}
               <span class="kicker-meta">{t("plan-disks", { count: i.members.length })}</span>
             {/if}
@@ -1320,7 +1320,7 @@
         {#if i.usedBytes != null}
           <div class="cap-headline">
             <strong>{bytes(i.usedBytes)}</strong>
-            <span>used of {bytes(totalRawBytes)} raw ({i.members.length} {i.members.length === 1 ? "disk" : "disks"})</span>
+            <span>{t("smart-used-of-raw", { size: bytes(totalRawBytes), count: i.members.length })}</span>
           </div>
           <Meter label={name} value={i.usedBytes} max={Math.max(totalRawBytes, 1)} />
           {#if totalRawBytes > 0 && i.usedBytes >= totalRawBytes * 0.85}
@@ -1335,7 +1335,7 @@
         {:else}
           <div class="cap-headline">
             <strong>{bytes(totalRawBytes)}</strong>
-            <span>raw across {i.members.length} {i.members.length === 1 ? "disk" : "disks"}</span>
+            <span>{t("smart-raw-across", { count: i.members.length })}</span>
           </div>
         {/if}
         {#if i.paritySets?.length}
@@ -1354,29 +1354,29 @@
                 <summary class="tier-row">
                   <span class="tier-icon"><Icon name="shield" size={15} /></span>
                   <span class="tier-body">
-                    <strong>{parityDisks === 2 ? "Double parity" : "Protected parity"} · {bytes(totalProtected)}{tierCount > 1 ? ` across ${tierCount} groups` : ""}</strong>
+                    <strong>{t(parityDisks === 2 ? "smart-parity-double" : "smart-parity-single")} · {tierCount > 1 ? t("smart-parity-groups", { size: bytes(totalProtected), count: tierCount }) : bytes(totalProtected)}</strong>
                     <small>
                       {#if parityDisks === 2}
-                        Fixed double-parity set (no automatic spanning)
+                        {t("smart-parity-fixed-double")}
                       {:else if autoGrowEligible}
-                        One shared space across the pool — grows automatically when you add disks
+                        {t("smart-parity-grows")}
                       {:else}
-                        Fixed single-parity set{hasCache ? " (detach SSD cache before expanding)" : " (pinned disks)"}
+                        {t(hasCache ? "smart-parity-fixed-cache" : "smart-parity-fixed-pinned")}
                       {/if}
                     </small>
                   </span>
-                  <Badge tone={ps.state === "ready" ? "neutral" : "warning"}>{ps.state}</Badge>
+                  <Badge tone={ps.state === "ready" ? "neutral" : "warning"}>{t(`smart-parity-state-${ps.state}`)}</Badge>
                 </summary>
                 <div class="parity-tiers-body">
                   <div class="parity-tier-item">
-                    <strong>Group 1 ({ps.members.length}-disk {parityDisks === 2 ? "double parity" : "parity"})</strong>
-                    <span>{bytes(tier0Usable)} · {ps.state}</span>
+                    <strong>{t(parityDisks === 2 ? "smart-parity-group-double" : "smart-parity-group", { number: 1, count: ps.members.length })}</strong>
+                    <span>{bytes(tier0Usable)} · {t(`smart-parity-state-${ps.state}`)}</span>
                   </div>
                   {#each ps.extra_tiers ?? [] as tier (tier.tier_index)}
                     {@const tUsable = tier.member_bytes * (tier.kind === "raid1Mirror" ? 1 : Math.max(1, tier.members.length - 1))}
                     <div class="parity-tier-item">
-                      <strong>Group {tier.tier_index + 1} ({tier.kind === "raid1Mirror" ? "2-disk mirror" : `${tier.members.length}-disk parity`})</strong>
-                      <span>{bytes(tUsable)} · {tier.state}</span>
+                      <strong>{t(tier.kind === "raid1Mirror" ? "smart-parity-group-mirror" : "smart-parity-group", { number: tier.tier_index + 1, count: tier.members.length })}</strong>
+                      <span>{bytes(tUsable)} · {t(`smart-parity-state-${tier.state}`)}</span>
                     </div>
                   {/each}
                   {#if outlook}<p class="parity-failure-note">{t(outlook)}</p>{/if}
@@ -1402,7 +1402,7 @@
                   <strong>{t("smart-" + a.preset)}</strong>
                   <small>{tolerance(a)} · {i.members.filter(m => i.bindings.find(b => b.fs_uuid === a.id)?.legs.includes(m.records_guid)).map(m => m.disk.serial || m.disk.id).join(", ")}</small>
                 </span>
-                <Badge tone={a.preset === "fast" || blocked ? "warning" : "neutral"}>{count} {count === 1 ? "folder" : "folders"}</Badge>
+                <Badge tone={a.preset === "fast" || blocked ? "warning" : "neutral"}>{t("pool-folder-count", { count })}</Badge>
               </button>
             {/each}
           </div>
@@ -1412,16 +1412,16 @@
       {#if i.members.length}
         <div class="card">
           <div class="card-head-row">
-            <span class="card-kicker">MEMBER DISKS ({i.members.length})</span>
+            <span class="card-kicker">{t("pool-member-disks-count", { count: i.members.length })}</span>
             <span class="kicker-meta">{t("pools-select-drive-smart")}</span>
           </div>
           <div class="disk-strip">
             {#each i.members as m (m.records_guid)}
               {@const phys = memberStorageDisk(m.disk.id, m.disk.byId)}
               {@const isSel = selectedMember?.records_guid === m.records_guid}
-              {@const isSsd = phys ? phys.disk.rotational === false : false}
-              {@const bay = formatDiskSlot(phys?.disk)}
-              {@const tone = phys?.disk.health === "failing" ? "err" : phys?.disk.health === "attention" ? "warn" : "ok"}
+              {@const isSsd = phys ? phys.disk.rotational === false : cacheDisks.has(m.records_guid) || !!i.fastMirrors?.some((fm) => fm.ssdSide?.includes(m.records_guid))}
+              {@const bay = formatDiskSlot(phys?.disk, t)}
+              {@const tone = !phys || phys.disk.health === "failing" ? "err" : phys.disk.health === "attention" ? "warn" : "ok"}
               <button type="button" class="disk-tile" class:selected={isSel} onclick={() => (selectedMemberGuid = m.records_guid)}>
                 <div class="tile-top">
                   <span class="tile-name">{phys?.disk.name ?? m.disk.serial.slice(0, 8)}</span>
@@ -1431,15 +1431,15 @@
                     <span class="dot {tone}"></span>
                   {/if}
                 </div>
-                <span class="tile-role">{[bay, isSsd ? "SSD" : "HDD", cacheDisks.has(m.records_guid) ? "Cache" : ""].filter(Boolean).join(" · ")}</span>
-                <span class="tile-meta">{bytes(m.disk.sizeBytes)}{phys?.disk.temperatureCelsius != null ? ` · ${phys.disk.temperatureCelsius} °C` : ""}</span>
+                <span class="tile-role">{[bay, isSsd ? "SSD" : "HDD", cacheDisks.has(m.records_guid) ? t("pool-role-cache") : ""].filter(Boolean).join(" · ")}</span>
+                <span class="tile-meta">{phys ? `${bytes(m.disk.sizeBytes)}${phys.disk.temperatureCelsius != null ? ` · ${phys.disk.temperatureCelsius} °C` : ""}` : t("import-not-connected")}</span>
               </button>
             {/each}
           </div>
 
           {#if selectedMember}
             {@const phys = memberStorageDisk(selectedMember.disk.id, selectedMember.disk.byId)}
-            {@const bay = formatDiskSlot(phys?.disk)}
+            {@const bay = formatDiskSlot(phys?.disk, t)}
             <div class="inline-smart">
               <div class="inline-smart-id">
                 <strong>{phys?.disk.name ? `${phys.disk.name} · ` : ""}{selectedMember.disk.model}</strong>
@@ -1447,18 +1447,18 @@
               </div>
               <div class="inline-smart-metrics">
                 <div>
-                  <span class="metric-label">Temperature</span>
+                  <span class="metric-label">{t("disk-temperature")}</span>
                   <strong>{phys?.disk.temperatureCelsius != null ? `${phys.disk.temperatureCelsius} °C` : "—"}</strong>
                 </div>
                 <div>
-                  <span class="metric-label">SMART Health</span>
+                  <span class="metric-label">{t("disk-smart-health")}</span>
                   <strong class:ok-text={phys?.disk.health === "good"} class:warn-text={phys?.disk.health === "attention"} class:err-text={phys?.disk.health === "failing"}>
                     {phys ? t(`health-${phys.disk.health}`) : "—"}
                   </strong>
                 </div>
                 <div>
-                  <span class="metric-label">Power-on</span>
-                  <strong>{formatPowerOnHours(phys?.disk.powerOnHours)}</strong>
+                  <span class="metric-label">{t("disk-power-on")}</span>
+                  <strong>{formatPowerOnHours(phys?.disk.powerOnHours, t)}</strong>
                 </div>
               </div>
               <div class="inline-smart-actions">
@@ -1466,7 +1466,7 @@
                   <Button size="md" onclick={() => onInspectDisk(phys.disk.id)}>SMART</Button>
                 {/if}
                 {#if can && !reason("replace")}
-                  <Button size="md" onclick={() => begin("replace")}>Replace…</Button>
+                  <Button size="md" onclick={() => begin("replace")}>{t("pool-replace")}</Button>
                 {/if}
               </div>
             </div>
@@ -1476,10 +1476,10 @@
 
       <div class="card">
         <div class="card-head-row">
-          <span class="card-kicker">FOLDERS ({folders.length})</span>
+          <span class="card-kicker">{t("pool-folders-count", { count: folders.length })}</span>
           <div class="btn-group">
             {#if folders.length > 4}
-              <Button variant="ghost" size="md" onclick={() => (activeTab = "folders")}>View all</Button>
+              <Button variant="ghost" size="md" onclick={() => (activeTab = "folders")}>{t("pool-view-all")}</Button>
             {/if}
             {#if !blocked}
               <Button variant="ghost" size="md" icon="plus" disabled={!can} onclick={() => show("newFolder")}>{t("ui-smart-pool-new-folder")}</Button>
@@ -1487,7 +1487,7 @@
           </div>
         </div>
         {#if folders.length === 0}
-          <p class="muted">No folders in this Smart Pool yet.</p>
+          <p class="muted">{t("smart-no-folders")}</p>
         {:else}
           <div class="rows-flush">
             {#each folders.slice(0, 4) as f (f.id)}
@@ -1500,12 +1500,12 @@
   {:else if activeTab === "disks" && !i && pool.decision}
     <div class="card">
       {#each pool.decision.expected as row}
-        <Row title={row.expected.disk.serial || row.expected.disk.id} subtitle={row.state} />
+        <Row title={row.expected.disk.serial || row.expected.disk.id} subtitle={t(`smart-disk-state-${row.state}`)} />
       {/each}
     </div>
   {:else if activeTab === "folders" && !i}
     <div class="card">
-      <h3>Recorded folders</h3>
+      <h3>{t("smart-recorded-folders")}</h3>
       <p>{t("ui-smart-pool-access-paused")}</p>
       {#each recorded ?? [] as entry}
         <Row title={entry.name} subtitle={entry.affected ? t("health-attention") : undefined} />
@@ -1514,13 +1514,13 @@
   {:else if activeTab === "disks" && i}
     <div class="card">
       <div class="card-head-row">
-        <h3>Member disks</h3>
+        <h3>{t("pool-member-disks")}</h3>
         <div class="btn-group">
           {#if canCalibrate}
-            <Button size="md" onclick={calibratePoolDisks}>Calibrate</Button>
+            <Button size="md" onclick={calibratePoolDisks}>{t("smart-calibrate")}</Button>
           {/if}
           {#if !blocked}
-            <Button variant="primary" size="md" icon="plus" disabled={!can || !!reason("add")} onclick={() => begin("add")}>Add disk</Button>
+            <Button variant="primary" size="md" icon="plus" disabled={!can || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>
           {/if}
         </div>
       </div>
@@ -1544,7 +1544,7 @@
             {#snippet trailing()}
               {#if phys?.disk.temperatureCelsius != null}<span class="muted">{phys.disk.temperatureCelsius} °C</span>{/if}
               {#if i.retired.includes(m)}
-                <Badge tone="warning">{missing.includes(m) ? "Missing" : "Retired"}</Badge>
+                <Badge tone="warning">{t(missing.includes(m) ? "import-missing" : "smart-retired")}</Badge>
               {:else if phys}
                 <Badge tone={phys.disk.health === "good" ? "success" : phys.disk.health === "attention" ? "warning" : phys.disk.health === "failing" ? "error" : "neutral"}>{t(`health-${phys.disk.health}`)}</Badge>
               {/if}
@@ -1556,13 +1556,13 @@
   {:else if activeTab === "folders" && i}
     <div class="card">
       <div class="card-head-row">
-        <h3>Folders</h3>
+        <h3>{t("pool-datasets")}</h3>
         {#if !blocked}
           <Button variant="primary" size="md" icon="plus" disabled={!can} onclick={() => show("newFolder")}>{t("ui-smart-pool-new-folder")}</Button>
         {/if}
       </div>
       {#if folders.length === 0}
-        <p class="muted">No folders in this Smart Pool yet.</p>
+        <p class="muted">{t("smart-no-folders")}</p>
       {:else}
         <div class="rows-flush">
           {#each folders as f (f.id)}<SmartFolder {pool} folder={f} select={() => show("folder", f.id)} />{/each}
@@ -1577,21 +1577,21 @@
     </div>
   {:else if activeTab === "details"}
     <div class="card">
-      <h3>Technical details</h3>
+      <h3>{t("ui-smart-pool-technical-details")}</h3>
       <div class="kv-grid">
-        <div class="kv"><span>Type</span><strong>Smart Pool</strong></div>
-        <div class="kv"><span>Pool ID</span><strong class="mono">{pool.pool.slice(0, 12)}…</strong></div>
+        <div class="kv"><span>{t("smart-fact-type")}</span><strong>Smart Pool</strong></div>
+        <div class="kv"><span>{t("smart-fact-id")}</span><strong class="mono">{pool.pool.slice(0, 12)}…</strong></div>
         {#if i}
-          <div class="kv"><span>Connected disks</span><strong>{i.members.length}{missing.length ? ` (${missing.length} missing)` : ""}</strong></div>
-          <div class="kv"><span>Protection levels</span><strong>{i.areas.map((a) => t("smart-" + a.preset)).join(", ") || "None"}</strong></div>
-          <div class="kv"><span>Scrub verified</span><strong>{i.scrubVerified ? "Yes" : "Pending"}</strong></div>
+          <div class="kv"><span>{t("smart-fact-connected")}</span><strong>{missing.length ? t("smart-fact-connected-missing", { count: i.members.length, missing: missing.length }) : i.members.length}</strong></div>
+          <div class="kv"><span>{t("smart-fact-protection")}</span><strong>{i.areas.map((a) => t("smart-" + a.preset)).join(", ") || t("smart-fact-none")}</strong></div>
+          <div class="kv"><span>{t("smart-fact-scrub")}</span><strong>{t(i.scrubVerified ? "smart-fact-scrub-yes" : "smart-fact-scrub-pending")}</strong></div>
         {/if}
       </div>
     </div>
 
     {#if i?.cacheStatus?.length}
       <div class="card">
-        <h3>SSD Cache</h3>
+        <h3>{t("ui-smart-pool-ssd-cache")}</h3>
         {#each i.cacheStatus as ca (ca.homeId)}
           <div class="cache-item">
             <div class="cache-item-top">
@@ -1600,7 +1600,7 @@
                 <Button size="md" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>{t("ui-smart-pool-detach-ssd-cache")}</Button>
               {/if}
             </div>
-            <p class="muted">{ca.warning || `${t("ui-smart-pool-mounted-and-healthy")}${ca.nrDirty != null ? ` · ${ca.nrDirty} dirty blocks` : ""}.`}</p>
+            <p class="muted">{ca.warning || `${t("ui-smart-pool-mounted-and-healthy")}${ca.nrDirty != null ? ` · ${t("smart-dirty-blocks", { count: ca.nrDirty })}` : ""}.`}</p>
             {@render cacheControls(ca.homeId)}
           </div>
         {/each}
@@ -1609,11 +1609,11 @@
 
     <div class="card">
       <div class="card-head-row">
-        <h3>Checks &amp; Recovery</h3>
+        <h3>{t("smart-checks-recovery")}</h3>
         {#if can}
           <div class="btn-group">
-            <Button size="md" onclick={() => begin("scrub")}>Run scrub</Button>
-            <Button size="md" onclick={() => begin("schedule")}>Schedule…</Button>
+            <Button size="md" onclick={() => begin("scrub")}>{t("smart-run-scrub")}</Button>
+            <Button size="md" onclick={() => begin("schedule")}>{t("smart-schedule-open")}</Button>
           </div>
         {/if}
       </div>
@@ -1635,7 +1635,7 @@
           <Row
             icon="sliders-horizontal"
             title={t("ui-smart-pool-change-pool")}
-            subtitle="Add, grow, replace, remove disks, or destroy pool"
+            subtitle={t("smart-change-hint")}
             onclick={() => show("change")}
           />
         {/if}
@@ -1651,9 +1651,9 @@
       {#if rebuildInfo.percent != null}
         <div class="rebuild-meter">
           <div class="rebuild-meter-head">
-            <strong>{rebuildInfo.percent}% complete</strong>
+            <strong>{t("pool-progress-complete", { percent: rebuildInfo.percent })}</strong>
             {#if rebuildInfo.eta || rebuildInfo.speed}
-              <span class="muted">{[rebuildInfo.eta ? `${rebuildInfo.eta} remaining` : "", rebuildInfo.speed ?? ""].filter(Boolean).join(" · ")}</span>
+              <span class="muted">{[rebuildInfo.eta ? t("pool-progress-left", { time: rebuildInfo.eta }) : "", rebuildInfo.speed ?? ""].filter(Boolean).join(" · ")}</span>
             {/if}
           </div>
           <Meter label={rebuildInfo.title} value={rebuildInfo.percent} max={100} />
@@ -1662,14 +1662,14 @@
       {#if rebuildInfo.history && rebuildInfo.history.length > 1}
         <div class="rebuild-spark-box">
           <div class="rebuild-meter-head">
-            <span class="metric-label">Rebuild throughput</span>
+            <span class="metric-label">{t("pool-progress-speed")}</span>
             {#if rebuildInfo.speed}<strong>{rebuildInfo.speed}</strong>{/if}
           </div>
-          <Sparkline values={rebuildInfo.history} max={Math.max(...rebuildInfo.history, 1)} label="Rebuild throughput" />
+          <Sparkline values={rebuildInfo.history} max={Math.max(...rebuildInfo.history, 1)} label={t("pool-progress-speed")} />
         </div>
       {/if}
       <div class="rebuild-detail-box">
-        <span class="metric-label">Status</span>
+        <span class="metric-label">{t("pool-progress-status")}</span>
         <p>{rebuildInfo.detail}</p>
       </div>
     </div>
@@ -1744,7 +1744,7 @@
     <strong>{t(`smart-one-${onlyCopy(fm).kind}-title`, onlyCopy(fm))}</strong>
     <div>{t(`smart-one-${onlyCopy(fm).kind}-body`, onlyCopy(fm))}</div>
   {:else}
-    <strong>{t("ui-smart-pool-fast-mirror")} {fm.mounted ? "degraded" : "offline"} {t("ui-smart-pool-0-failures-tolerated")}</strong>
+    <strong>{t("ui-smart-pool-fast-mirror")} {t(fm.mounted ? "smart-mirror-degraded" : "smart-mirror-offline")} {t("ui-smart-pool-0-failures-tolerated")}</strong>
   {/if}
   {#if fm.warning && !fm.olderCopy && !fm.savesOn && !fm.refusing?.length}<div>{fm.warning}</div>{/if}
 {/snippet}
@@ -1856,7 +1856,7 @@
       <div class="intent-progress" role="status">
         <Icon name="info" size={16} />
         <div>
-          <strong>{formatJobKind(i.activeIntentJob.kind)}</strong>
+          <strong>{t(jobKindKey(i.activeIntentJob.kind))}</strong>
           <span>{i.activeIntentJob.progress}</span>
         </div>
       </div>
@@ -1938,7 +1938,7 @@
           <Icon name="triangle-alert" size={18} />
           <div>
             <strong>
-              {t("ui-smart-pool-ssd-cache")} {ca.fenced ? t("ui-smart-pool-fenced-offline") : ca.bypassed ? t("ui-smart-pool-bypassed-write-through") : "degraded"}.
+              {t("ui-smart-pool-ssd-cache")} {ca.fenced ? t("ui-smart-pool-fenced-offline") : ca.bypassed ? t("ui-smart-pool-bypassed-write-through") : t("smart-cache-degraded")}.
             </strong>
             {#if ca.warning}<div>{ca.warning}</div>{/if}
             {#if ca.failed}<div>{t("smart-cache-restart")}</div>{/if}
@@ -1961,7 +1961,7 @@
               {t("ui-smart-pool-ssd-cache-active")}{ca.mode === "writeBack" ? t("ui-smart-pool-write-back") : t("ui-smart-pool-write-through")}).
             </strong>
             {@render cacheControls(ca.homeId)}
-            <div>{t("ui-smart-pool-mounted-and-healthy")}{ca.nrDirty != null ? ` · ${ca.nrDirty} dirty blocks` : ""}.</div>
+            <div>{t("ui-smart-pool-mounted-and-healthy")}{ca.nrDirty != null ? ` · ${t("smart-dirty-blocks", { count: ca.nrDirty })}` : ""}.</div>
           </div>
           <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
             {t("ui-smart-pool-detach-ssd-cache")}
@@ -2031,7 +2031,7 @@
       {#each ["add", ...(i?.paritySets?.some((s) => (s.policy?.recipe?.p ?? 1) === 1) ? ["expand"] : []), "area", "grow", "replace", "remove", "scrub", "schedule", "audit", "destroy"] as kind}
         {#if i}
           {@const why = reason(kind)}<Row
-            title={kind === "expand" ? t("smart-expand") : labels[kind]}
+            title={kind === "expand" ? t("smart-expand") : t(labels[kind])}
             subtitle={why || hints[kind]}
             icon={kind === "destroy" ? "trash-2" : "chevron-right"}
             onclick={why ? undefined : () => begin(kind)}
@@ -2044,7 +2044,7 @@
         {#if pool.schedule?.failedAt}
           {t("ui-smart-pool-failed")} {new Date(pool.schedule.failedAt * 1000).toLocaleString(dateLocale())}{/if}
         {#if pool.schedule?.next}
-          {t("ui-smart-pool-next-due")} {new Date(pool.schedule.next * 1000).toLocaleString(dateLocale())}{/if}
+          · {t("ui-smart-pool-next-due")} {new Date(pool.schedule.next * 1000).toLocaleString(dateLocale())}{/if}
       </p>
     {:else if panel === "space" && level}
       <strong>{t("smart-" + level.preset)}</strong>
@@ -2063,7 +2063,7 @@
         {/each}
         <p>{t("ui-smart-pool-levels-share-the-same-disks-their")}</p>
       {/each}
-      {#if can}<Row title={labels.grow} onclick={() => begin("grow")} />{/if}
+      {#if can}<Row title={t(labels.grow)} onclick={() => begin("grow")} />{/if}
     {:else if panel === "folder" && folder}
       {@const layout = folderLayout(i, folder.area)}
       {@const folderLayoutLabel = t(layout.label)}
@@ -2109,7 +2109,7 @@
         {#each folder.retainedUntil ? (folder.retainedFrom ? ["retained", "accept"] : ["restore", "purge"]) : ["snapshot", "share", "move", "owners", "delete"] as kind}
           {#if (can || folderWritable(pool, kind, folder.area)) && (!["owners", "share"].includes(kind) || Array.isArray(folder.grants))}
             {@const why = reason(kind)}<Row
-              title={labels[kind]}
+              title={t(labels[kind])}
               subtitle={why || hints[kind]}
               onclick={why ? undefined : () => begin(kind)}
             />
@@ -2141,7 +2141,7 @@
         </p>{/if}
       {#if pool.decision}
         {#each pool.decision.expected as d}<Row
-            title={d.expected.disk.model + " · " + d.state}
+            title={d.expected.disk.model + " · " + t(`smart-disk-state-${d.state}`)}
             subtitle={d.expected.disk.serial + " · " + d.expected.disk.id}
           />{/each}
         <p>
@@ -2350,6 +2350,7 @@
     flex-wrap: wrap;
   }
   .card-kicker {
+    text-transform: uppercase;
     font-size: 11px;
     font-weight: var(--enz-weight-bold);
     letter-spacing: 0.04em;

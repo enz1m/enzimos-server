@@ -85,7 +85,7 @@
   const goBack = kind === "adjudicate" && !!p?.job?.goBack;
   const reconnected = kind === "adjudicate" && p && allMembersCurrent(p);
   const closedAfter = (d?.folders ?? []).filter((x) => x.affected && !x.olderCopy && (x.layout === "fastMirror" || x.parityP === 2)).map((x) => x.name);
-  const title = (goBack ? t("smart-go-back") : reconnected ? t("smart-reconnected-review") : kind === "expand" ? t("smart-expand") : labels[kind]) + (p ? " · " + (f?.name ?? nameOf(p)) : "");
+  const title = (goBack ? t("smart-go-back") : reconnected ? t("smart-reconnected-review") : kind === "expand" ? t("smart-expand") : t(labels[kind])) + (p ? " · " + (f?.name ?? nameOf(p)) : "");
   const validName = /^[a-z][a-z0-9_-]{0,31}$/;
   let open = $state(true),
     error = $state(""),
@@ -206,7 +206,7 @@
   const sourceMember = $derived([...(i?.members ?? []), ...(i?.retired ?? [])].find((m) => m.records_guid === source));
   const sources = $derived(recover ? (sourceMember ? [sourceMember] : []) : (i?.members ?? []));
   const resumingErase = kind === "resume" && p?.job?.kind === "smart-pool-destroy";
-  const sourceReason = (guid: string) => (recover || !p ? "" : sourceRefusal(kind, p, guid));
+  const sourceReason = (guid: string) => (recover || !p ? "" : sourceRefusal(kind, p, guid, t));
   const spare = $derived(
     i?.members.filter(
       (m) =>
@@ -433,7 +433,7 @@
           ? t("smart-expand")
           : goBack
             ? t("smart-go-back")
-            : actionLabel(kind, p),
+            : actionLabel(kind, p, t),
   );
   $effect(() => {
     if (!open && !busy) close();

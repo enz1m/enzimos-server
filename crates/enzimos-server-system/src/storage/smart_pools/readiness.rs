@@ -884,6 +884,11 @@ pub(super) fn users_of_home(pool: &str, layout: &Layout, home: &str) -> Result<B
     Ok(names)
 }
 
+/// Whether a program on the server has a file open in this home.
+pub(super) fn program_holds(pool: &str, layout: &Layout, home: &str) -> bool {
+    program_inside(pool, layout, Some(home)).is_ok_and(|program| program.is_some())
+}
+
 fn program_inside(pool: &str, layout: &Layout, of: Option<&str>) -> Result<Option<String>> {
     let is = |id: &str| of.is_none_or(|of| of == id);
     let mut paths = Vec::new();

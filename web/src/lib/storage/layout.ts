@@ -243,24 +243,16 @@ export function formatEta(seconds: number | null): string {
   return rem ? `~${hrs} hr ${rem} min` : `~${hrs} hr`;
 }
 
-export function formatJobKind(kind: string): string {
-  switch (kind) {
-    case "smart-folder-device-change":
-      return "Moving folder files";
-    case "smart-parity-set-create":
-      return "Setting up distributed parity";
-    case "smart-parity-set-scrub":
-      return "Checking parity integrity";
-    case "smart-parity-set-maintenance":
-      return "Running guided parity maintenance";
-    case "smart-pool-calibrate-disks":
-      return "Calibrating pool disks";
-    case "smart-pool-grow":
-      return "Expanding folder space";
-    default:
-      return "Storage job in progress";
-  }
-}
+const JOB_KINDS = [
+  "smart-folder-device-change",
+  "smart-parity-set-create",
+  "smart-parity-set-scrub",
+  "smart-parity-set-maintenance",
+  "smart-pool-calibrate-disks",
+  "smart-pool-grow",
+];
+/** The text key for a kind of job. */
+export const jobKindKey = (kind: string): string => `smart-job-${JOB_KINDS.includes(kind) ? kind.replace("smart-", "") : "other"}`;
 
 /** Infer initial UI state from an existing folder's policy. */
 export function presetFromPolicy(policy: LayoutPolicySpec): { preset: PresetKey; useParity: boolean } {
@@ -744,27 +736,27 @@ export function buildRecoveryBanners(opts: {
   parityQuarantinedReason?: string | null;
   paritySets?: ParitySetStatus[];
 }): RecoveryBanner[] {
+  const t = opts.t;
   const banners: RecoveryBanner[] = [];
   if (opts.quarantinedReason) {
     banners.push({
       tone: "danger",
-      title: "Pool paused to protect your files",
-      body: "The server paused this pool to protect your files. Other healthy pools are available.",
+      title: t("smart-paused-title"),
+      body: t("smart-paused-body"),
       detail: opts.quarantinedReason,
-      actionLabel: "Check recovery",
+      actionLabel: t("smart-action-inspect"),
       actionKind: "inspect",
     });
   }
   if (opts.parityQuarantinedReason) {
     banners.push({
       tone: "warning",
-      title: "Some folders are closed",
-      body: `${opts.parityQuarantinedReason} Folders without parity, a Fast mirror or an SSD cache stay available.`,
-      actionLabel: "Check recovery",
+      title: t("smart-parity-closed-title"),
+      body: `${opts.parityQuarantinedReason} ${t("smart-parity-closed-body")}`,
+      actionLabel: t("smart-action-inspect"),
       actionKind: "inspect",
     });
   }
-  const t = opts.t;
   // A check can't start while the folders are closed for this reason.
   const sets = opts.parityQuarantinedReason ? [] : (opts.paritySets ?? []);
   for (const ps of sets) {
@@ -786,17 +778,17 @@ export function buildRecoveryBanners(opts: {
         title: t("smart-parity-stopped"),
         body: t("smart-parity-stopped-body"),
         affectedFolders: folders,
-        actionLabel: "Guided maintenance",
+        actionLabel: t("smart-maintenance"),
         actionKind: "maintenance",
         homeId: ps.homeId,
       });
     } else if (ps.state === "dirtyDegraded") {
       banners.push({
         tone: "danger",
-        title: "Parity set offline pending recovery",
-        body: "Files in this parity set cannot be opened until recovery finishes. Capture diagnostic evidence and replace the failed disk or recreate offline.",
+        title: t("smart-parity-offline-title"),
+        body: t("smart-parity-offline-body"),
         affectedFolders: folders,
-        actionLabel: "Guided maintenance",
+        actionLabel: t("smart-maintenance"),
         actionKind: "maintenance",
         homeId: ps.homeId,
       });

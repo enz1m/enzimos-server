@@ -496,6 +496,91 @@ pool-unavailable-missing = Missing { $count ->
 } connected.
 pool-unavailable-reconnecting = All recorded disks are connected, but the pool is not online yet. Wait a moment for it to reconnect, or check the server console.
 pool-unavailable-folders = Folders cannot be viewed or created while the pool is unavailable.
+health-pool-suspended = Stopped
+pool-suspended-title = The pool has stopped
+pool-suspended = The pool stopped because its disks were gone while files were being saved. Files saved before are still on the disks. Connect the disks and restart the server. If the restart hangs, hold the power button.
+pool-key-or-passphrase = Recovery key or passphrase
+pool-recovery-file = enzimOS Server Pool Recovery Key ({ $name })
+pools-filter = Filter pools…
+disks-filter = Filter disks…
+pools-filter-all = All · { $count }
+pools-filter-attention = Attention · { $count }
+pools-filter-free = Free · { $count }
+pools-free-count = { $count } Free
+pools-free-size = { $size } Free
+pools-no-match = No matching pools.
+disks-no-match = No matching disks.
+pools-unassigned = { $count ->
+    [one] Unassigned disk
+   *[other] Unassigned disks ({ $count })
+}
+pools-add-to = Add to { $name }
+pools-create = Create pool
+disks-unassigned = Unassigned ({ $count })
+disks-in-use = In use ({ $count })
+disks-other = Other disks ({ $count })
+disks-pick-hint = Select a disk from the list to inspect SMART health, run tests, or manage burn-in.
+disk-free = Free
+disk-bay = Bay { $slot }
+disk-fact-device = Device
+disk-fact-capacity = Capacity
+disk-fact-interface = Interface
+disk-smart-diagnostics = SMART Diagnostics
+disk-smart-health = SMART Health
+disk-power-on = Power-on
+disk-hours-short = { $count } h
+disk-days-short = { $count } d
+disk-years-short = { $count } yr
+duration-short-days = { $count }d
+duration-short-hours = { $count }h
+duration-short-minutes = { $count }m
+duration-short-minute = < 1m
+pool-role-cache = Cache
+pool-role-special = Special
+pool-parity = Parity
+pool-state-rebuilding = Rebuilding
+pool-state-scrubbing = Scrubbing
+pool-state-working = Working
+pool-view-progress = View progress details
+pool-progress-complete = { $percent }% complete
+pool-progress-left = { $time } remaining
+pool-progress-speed = Rebuild throughput
+pool-progress-status = Status
+pool-raw = { $size } raw
+pool-folder-count = { $count ->
+    [one] { $count } folder
+   *[other] { $count } folders
+}
+pool-folders-count = Folders ({ $count })
+pool-encrypted-tpm = Encrypted · TPM2
+pool-add-disk = Add disk
+pool-tab-disks = Disks & SMART
+pool-tab-details = Details & Checks
+pool-capacity = Storage capacity
+pool-used-percent = { $percent }% used
+pool-of-usable = of { $size } usable
+pool-member-disks = Member disks
+pool-member-disks-count = Member disks ({ $count })
+pool-view-all = View all
+pool-topology = Topology (vdevs)
+pool-fact-filesystem = Filesystem
+pool-fact-data-disks = Data disks
+pool-fact-path = Mount path
+pool-fact-encryption = Encryption
+pool-encryption-tpm = Encrypted · TPM2
+pool-encryption-manual = Encrypted (manual unlock)
+pool-encryption-off = Off
+pool-management = Pool management
+pool-management-hint = Add space, attach cache or special SSDs, upgrade layout, or delete pool
+dataset-quota-invalid = Enter a whole number from 1 to { $max }.
+pool-rebuild-title = Rebuilding pool
+pool-rebuild-body = Your files remain online and readable while redundancy is restored.
+pool-activity-title = Pool activity in progress
+pool-activity-body = Background storage work is running on this pool.
+pool-parity-update-title = Parity update in progress
+pool-scrub-title = Scrub in progress
+pool-scrub-body = Your files remain online and readable while data integrity is checked.
+pool-scrub-detail = Checking pool data in the background.
 check-scrub = Scrub
 check-sync = Parity update
 check-schedule = { $check } schedule
@@ -3290,7 +3375,7 @@ ui-smart-pool-off = Off
 ui-smart-pool-last-completed = Last completed
 ui-smart-pool-unknown = Unknown
 ui-smart-pool-failed = · Failed
-ui-smart-pool-next-due = · Next due
+ui-smart-pool-next-due = Next due
 ui-smart-pool-estimated-available = Estimated available ·
 ui-smart-pool-physical-disks = Physical disks ·
 ui-smart-pool-before-reserves = Before reserves ·
@@ -3653,6 +3738,156 @@ smart-cache-left-out-closed = The other disks can’t be opened without the SSD.
 smart-cache-left-out-unknown = The other disks couldn’t be checked without the SSD.
 smart-cache-left-out-last = After this, the SSD can’t be used for this cache any more. If it may still work, cancel and connect it again first.
 smart-cache-discard-backup = If you have a backup, restoring it is the safe way.
+smart-paused-title = Pool paused to protect your files
+smart-paused-body = The server paused this pool to protect your files. Other healthy pools are available.
+smart-parity-closed-title = Some folders are closed
+smart-parity-closed-body = Folders without parity, a Fast mirror or an SSD cache stay available.
+smart-parity-offline-title = Parity set offline pending recovery
+smart-parity-offline-body = Files in this parity set cannot be opened until recovery finishes. Capture diagnostic evidence and replace the failed disk or recreate offline.
+smart-maintenance = Guided maintenance
+smart-hold-missing = Read-only while a disk is missing. Reconnect it, or continue without it in Pools.
+smart-hold-changed = Read-only because a disk came back with files that may be older. Continue without it in Pools.
+smart-hold-unreliable = Read-only because a disk keeps disconnecting. Check its cable and power. Editing returns after an hour without a break.
+smart-hold-unreadable = Can’t be opened because too many of its disks are missing. Reconnect them.
+smart-hold-check-failed = Read-only because of a problem with its disks. Check the disks in Pools.
+smart-hold-checking = Read-only while the disks are checked. Editing returns by itself.
+smart-task-title = Storage task in progress
+smart-task-body = Background Smart Pool work is running.
+smart-rebuild-parity-title = Rebuilding parity set
+smart-rebuild-parity-body = Your files remain online and readable while parity is restored.
+smart-rebuild-parity-closed = Parity rebuild is in progress.
+smart-rebuild-mirror-title = Rebuilding Fast mirror
+smart-rebuild-mirror-body = Your files remain online and readable while the mirror catches up.
+smart-rebuild-mirror-closed = Mirror recovery is in progress.
+smart-restart-review = Reconnect the missing disk if possible. Otherwise, stop workloads and restart the server from Settings. Return here to review surviving disks before resuming access.
+smart-tolerates = { $count ->
+    [one] { $count } more disk failure tolerated
+   *[other] { $count } more disk failures tolerated
+}
+smart-cache-degraded = degraded
+smart-mirror-degraded = degraded
+smart-mirror-offline = offline
+smart-capacity = Storage capacity & protection
+smart-cache-active = SSD cache active
+smart-raw-percent = { $percent }% of raw
+smart-used-of-raw = { $count ->
+    [one] used of { $size } raw ({ $count } disk)
+   *[other] used of { $size } raw ({ $count } disks)
+}
+smart-raw-across = { $count ->
+    [one] raw across { $count } disk
+   *[other] raw across { $count } disks
+}
+smart-parity-double = Double parity
+smart-parity-single = Protected parity
+smart-parity-groups = { $count ->
+    [one] { $size } across { $count } group
+   *[other] { $size } across { $count } groups
+}
+smart-parity-grows = One shared space across the pool — grows automatically when you add disks
+smart-parity-fixed-double = Fixed double-parity set (no automatic spanning)
+smart-parity-fixed-cache = Fixed single-parity set (detach SSD cache before expanding)
+smart-parity-fixed-pinned = Fixed single-parity set (pinned disks)
+smart-parity-state-initialising = Setting up
+smart-parity-state-ready = Ready
+smart-parity-state-dirtyDegraded = Degraded, needs a check
+smart-parity-state-frozen = Stopped
+smart-parity-group = Group { $number } ({ $count }-disk parity)
+smart-parity-group-double = Group { $number } ({ $count }-disk double parity)
+smart-parity-group-mirror = Group { $number } ({ $count }-disk mirror)
+smart-no-folders = No folders in this Smart Pool yet.
+smart-recorded-folders = Recorded folders
+smart-calibrate = Calibrate disks
+smart-retired = Retired
+smart-fact-type = Pool type
+smart-fact-id = Pool ID
+smart-fact-connected = Connected disks
+smart-fact-connected-missing = { $count } ({ $missing } missing)
+smart-fact-protection = Protection levels
+smart-fact-none = None
+smart-fact-scrub = Scrub verified
+smart-fact-scrub-yes = Yes
+smart-fact-scrub-pending = Pending
+smart-dirty-blocks = { $count ->
+    [one] { $count } dirty block
+   *[other] { $count } dirty blocks
+}
+smart-checks-recovery = Checks & Recovery
+smart-run-scrub = Run scrub
+smart-schedule-open = Schedule…
+smart-change-hint = Add, grow, replace, remove disks, or destroy pool
+smart-folder-name-taken = Choose a different folder name. This name is already in use.
+smart-area-check = Check the new area before retrying.
+smart-disk-state-current = Current
+smart-disk-state-missing = Not connected
+smart-disk-state-returned = Came back
+smart-disk-state-ambiguous = Found twice
+smart-disk-state-conflict = Conflicting data
+smart-disk-state-prepared = Prepared
+smart-disk-state-stale = Out of date
+smart-disk-state-corrupt = Damaged
+smart-disk-state-retired = Retired
+smart-disk-state-foreign = From another pool
+smart-disk-retired = Retired from { $name } · data may remain
+smart-disk-unused = Unused in { $name }
+smart-disk-checking = Checking pool ownership
+smart-disk-recovery = Smart Pool recovery disk
+smart-disk-no-identity = Disk identity is unavailable or shared
+smart-refusal-parity = This disk holds part of the Parity folder { $folders }. It can’t be taken out of the pool. Keep it connected.
+smart-refusal-ssd = This disk belongs to a Fast mirror or an SSD cache. Change that first.
+smart-refusal-spare = This disk is a spare.
+smart-refusal-needed = This disk is needed to maintain protection. Replace it first.
+smart-action-create = Create Smart Pool
+smart-action-import = Import Smart Pool
+smart-action-add = Add disk
+smart-action-area = Set up protection
+smart-action-folder = New folder
+smart-action-grow = Grow shared space
+smart-action-remove = Move files off this disk
+smart-action-replace = Replace disk
+smart-action-rejoin = Rejoin disk
+smart-action-destroy = Destroy pool
+smart-action-adjudicate = Review surviving disks
+smart-action-resume = Resume change
+smart-action-cancel = Roll back change
+smart-action-stop-remove = Stop moving files
+smart-action-cancel-move = Cancel the move
+smart-action-destroy-release = Erase and release disks
+smart-action-keep-pool = Keep the pool
+smart-action-resume-destroy = Resume erasing
+smart-action-use = { $count ->
+    [one] Use { $count } verified disk
+   *[other] Use { $count } verified disks
+}
+smart-action-use-and-leave = { $count ->
+    [one] Use { $count } verified disk and leave { $left } out
+   *[other] Use { $count } verified disks and leave { $left } out
+}
+smart-action-discard-provision = Erase incomplete pool
+smart-action-finish-provision = Finish setup
+smart-action-abandon-provision = Abandon setup
+smart-action-finish-import = Finish adoption
+smart-action-discard-fast = Discard Fast data
+smart-action-snapshot = Take snapshot
+smart-action-share = Manage sharing
+smart-action-move = Change protection
+smart-action-delete = Delete folder
+smart-action-restore = Restore folder
+smart-action-retained = Restore as separate folder
+smart-action-accept = Accept change and delete old copy
+smart-action-purge = Delete permanently
+smart-action-owners = Reassign owner
+smart-action-scrub = Check files
+smart-action-audit = Check file ownership
+smart-action-schedule = Schedule checks
+smart-action-inspect = Check recovery
+smart-job-folder-device-change = Moving folder files
+smart-job-parity-set-create = Setting up distributed parity
+smart-job-parity-set-scrub = Checking parity integrity
+smart-job-parity-set-maintenance = Running guided parity maintenance
+smart-job-pool-calibrate-disks = Calibrating pool disks
+smart-job-pool-grow = Expanding folder space
+smart-job-other = Storage job in progress
 smart-write-back-risk = Write-back needs 2 SSDs. If both fail, files in this folder can be lost, including older ones. Keep a backup.
 smart-space-held = Deleted files keep taking up space while a snapshot or Recently deleted still holds them.
 smart-full = Full
@@ -4930,6 +5165,20 @@ ui-smart-pool-queued = Queued…
 ui-smart-pool-working = Working…
 step-checking-smart-pool = Checking Smart Pool…
 step-smart-folder-create = Creating folder…
+step-smart-pool-scrub = Checking all files and disks. Large disks can take several hours.
+step-smart-parity-set-scrub = Checking all files and disks. Large disks can take several hours.
+step-smart-pool-create = Creating Smart Pool…
+step-smart-pool-area-create = Setting up protection type…
+step-smart-folder-delete = Deleting folder…
+step-smart-pool-disk-add = Adding disk to pool…
+step-smart-pool-disk-replace = Replacing disk…
+step-smart-pool-disk-remove = Removing disk…
+step-smart-pool-disk-rejoin = Rejoining disk…
+step-smart-pool-grow = Growing storage area…
+step-smart-parity-expand = Growing storage area…
+step-smart-pool-destroy = Deleting Smart Pool…
+step-smart-pool-adjudicate = Resuming pool access…
+step-smart-pool-import = Importing Smart Pool…
 step-smart-unsafe-folder-create = Creating folder…
 step-smart-parity-folder-create = Creating parity folder…
 step-smart-fast-mirror-folder-create = Creating Fast mirror folder…

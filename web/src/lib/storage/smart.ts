@@ -4,6 +4,8 @@ import type { SmartPreset } from "../api/generated/SmartPreset";
 import type { StorageDisk } from "../api/generated/StorageDisk";
 import type { Operation } from "../api/generated/Operation";
 
+export type Text = (key: string, args?: Record<string, string | number>) => string;
+
 export type Disk = { id: string; byId: string; model: string; serial: string; sizeBytes: number };
 export type Member = { disk: Disk; records_guid: string };
 export type Revision = { installation: string; pool: string; digest: string; txid: string; generation: number };
@@ -21,28 +23,28 @@ export type EditingHold =
  * once the pool goes on without the missing one. */
 export const needsNewDisk = (i: Inventory | null | undefined, area: string) =>
   Boolean(i?.fastMirrors?.some((m) => m.fsUuid === area) || i?.paritySets?.some((p) => p.fs_uuid === area && p.policy?.recipe?.p === 2));
-export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: (key: string) => string): string | null => {
+export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: Text): string | null => {
   const readable = !i || folderLayout(i, folder.area).readable;
   const copy = i && readable ? [t("smart-hold-copy")] : [];
   if (!readable && folder.editingHold !== "unreadable" && folder.editingHold !== "moving") return t("smart-hold-closed");
   switch (folder.editingHold) {
     case "diskMissing":
       return [
-        ...(needsNewDisk(i, folder.area) ? [t("smart-hold-new-disk"), ...copy] : ["Read-only while a disk is missing. Reconnect it, or continue without it in Pools."]),
+        ...(needsNewDisk(i, folder.area) ? [t("smart-hold-new-disk"), ...copy] : [t("smart-hold-missing")]),
         t("smart-newest-hidden"),
       ].join(" ");
     case "diskChanged":
-      return needsNewDisk(i, folder.area) ? [t("smart-hold-old-disk"), ...copy].join(" ") : "Read-only because a disk came back with files that may be older. Continue without it in Pools.";
+      return needsNewDisk(i, folder.area) ? [t("smart-hold-old-disk"), ...copy].join(" ") : t("smart-hold-changed");
     case "diskUnreliable":
-      return "Read-only because a disk keeps disconnecting. Check its cable and power. Editing returns after an hour without a break.";
+      return t("smart-hold-unreliable");
     case "unreadable":
-      return "Can’t be opened because too many of its disks are missing. Reconnect them.";
+      return t("smart-hold-unreadable");
     case "needsRepair":
       return [t("smart-hold-repair"), ...copy].join(" ");
     case "checkFailed":
-      return "Read-only because of a problem with its disks. Check the disks in Pools.";
+      return t("smart-hold-check-failed");
     case "checking":
-      return "Read-only while the disks are checked. Editing returns by itself.";
+      return t("smart-hold-checking");
     case "moving":
       return t("smart-move-hold");
     case "opening":
@@ -456,20 +458,20 @@ export const partlyAffected = (p: Pool) =>
 /** Disks this pool goes on without, unless somebody still has to decide. */
 export const disksGivenUp = (p: Pool): string[] =>
   p.recordState === "enrolled" && !p.job && !p.decision ? (p.inventory?.disksMissing ?? []) : [];
-export function sourceRefusal(kind: string, pool: Pool, guid: string) {
+export function sourceRefusal(kind: string, pool: Pool, guid: string, t: Text) {
   const i = pool.inventory;
-  if (!i) return "Inventory unavailable.";
-  if (i.members.length === 1) return "This is the last disk.";
+  if (!i) return t("ui-smart-pool-inventory-unavailable");
+  if (i.members.length === 1) return t("ui-smart-pool-this-is-the-last-disk");
   const parity = parityFolders(i, guid);
   // A lost disk can still be replaced: its part is rebuilt from the others.
   const lost = kind === "replace" && i.retired?.some((m) => m.records_guid === guid);
   if (parity.length && !lost)
-    return `This disk holds part of the Parity folder ${parity.join(", ")}. It can’t be taken out of the pool. Keep it connected.`;
+    return t("smart-refusal-parity", { folders: parity.join(", ") });
   const levels = i.bindings.filter((a) => a.legs.includes(guid));
-  if (!levels.length && !parity.length && holdsFiles(i, guid)) return "This disk belongs to a Fast mirror or an SSD cache. Change that first.";
-  if (kind === "replace" && !levels.length && !parity.length) return "This disk is a spare.";
+  if (!levels.length && !parity.length && holdsFiles(i, guid)) return t("smart-refusal-ssd");
+  if (kind === "replace" && !levels.length && !parity.length) return t("smart-refusal-spare");
   if (kind === "remove" && levels.some((a) => a.legs.length <= minimum[a.preset]))
-    return "This disk is needed to maintain protection. Replace it first.";
+    return t("smart-refusal-needed");
   return "";
 }
 export const eligible = (d: StorageDisk) => d.role.kind === "empty" && !!d.byId && !d.identityShared;
@@ -694,7 +696,7 @@ export function status(raw: unknown): Status {
   }
   return s;
 }
-export function protect(disks: StorageDisk[], s: Status | null) {
+export function protect(disks: StorageDisk[], s: Status | null, t: Text) {
   const owned = new Set(s?.protected);
   const unknown = !s || !!s.activity || (s.supported && !Array.isArray(s.protected));
   return disks.map((d) => {
@@ -707,10 +709,10 @@ export function protect(disks: StorageDisk[], s: Status | null) {
       const i = owner.inventory,
         m = i.members.find((m) => m.disk.id === d.disk.id);
       const reason = !m
-        ? "Retired from " + i.name + " · data may remain"
+        ? t("smart-disk-retired", { name: i.name })
         : holdsFiles(i, m.records_guid)
-          ? "Smart Pool · " + i.name
-          : "Unused in " + i.name;
+          ? `Smart Pool · ${i.name}`
+          : t("smart-disk-unused", { name: i.name });
       return { ...d, role: { kind: "inUse" as const, reason } };
     }
     if (d.role.kind === "inUse") return d;
@@ -720,10 +722,10 @@ export function protect(disks: StorageDisk[], s: Status | null) {
         role: {
           kind: "inUse" as const,
           reason: unknown
-            ? "Checking pool ownership"
+            ? t("smart-disk-checking")
             : owned.has(d.disk.id)
-              ? "Smart Pool recovery disk"
-              : "Disk identity is unavailable or shared",
+              ? t("smart-disk-recovery")
+              : t("smart-disk-no-identity"),
         },
       };
     return d;
@@ -994,52 +996,55 @@ export function review(
   return result;
 }
 
-export const labels: Record<string, string> = {
-  create: "Create Smart Pool",
-  add: "Add disk",
-  area: "Set up protection",
-  folder: "New folder",
-  grow: "Grow shared space",
-  remove: "Move files off this disk",
-  replace: "Replace disk",
-  rejoin: "Rejoin disk",
-  destroy: "Destroy pool",
-  adjudicate: "Review surviving disks",
-  resume: "Resume change",
-  cancel: "Roll back change",
-  "discard-provision": "Erase incomplete pool",
-  "finish-provision": "Finish setup",
-  "abandon-provision": "Abandon setup",
-  "finish-import": "Finish adoption",
-  import: "Import Smart Pool",
-  "discard-fast": "Discard Fast data",
-  snapshot: "Take snapshot",
-  share: "Manage sharing",
-  move: "Change protection",
-  delete: "Delete folder",
-  restore: "Restore folder",
-  retained: "Restore as separate folder",
-  accept: "Accept change and delete old copy",
-  purge: "Delete permanently",
-  owners: "Reassign owner",
-  scrub: "Check files",
-  audit: "Check file ownership",
-  schedule: "Schedule checks",
-  inspect: "Check recovery",
-};
-export function actionLabel(kind: string, p?: Pool) {
-  if (kind === "cancel" && p?.job?.kind === "smart-pool-disk-remove") return "Stop moving files";
-  if (kind === "cancel" && p?.job?.kind === "smart-folder-preset-set") return "Cancel the move";
-  if (kind === "destroy" && p?.recovery.action === "destroy") return "Erase and release disks";
-  if (kind === "cancel" && p?.job?.kind === "smart-pool-destroy") return "Keep the pool";
-  if (kind === "resume" && p?.job?.kind === "smart-pool-destroy") return "Resume erasing";
-  if (kind === "adjudicate" && !ready(p!)) return "Check recovery";
+/** Text keys of the actions. */
+export const labels: Record<string, string> = Object.fromEntries(
+  [
+    "create",
+    "add",
+    "area",
+    "folder",
+    "grow",
+    "remove",
+    "replace",
+    "rejoin",
+    "destroy",
+    "adjudicate",
+    "resume",
+    "cancel",
+    "discard-provision",
+    "finish-provision",
+    "abandon-provision",
+    "finish-import",
+    "import",
+    "discard-fast",
+    "snapshot",
+    "share",
+    "move",
+    "delete",
+    "restore",
+    "retained",
+    "accept",
+    "purge",
+    "owners",
+    "scrub",
+    "audit",
+    "schedule",
+    "inspect",
+  ].map((kind) => [kind, `smart-action-${kind}`]),
+);
+export function actionLabel(kind: string, p: Pool | undefined, t: Text) {
+  if (kind === "cancel" && p?.job?.kind === "smart-pool-disk-remove") return t("smart-action-stop-remove");
+  if (kind === "cancel" && p?.job?.kind === "smart-folder-preset-set") return t("smart-action-cancel-move");
+  if (kind === "destroy" && p?.recovery.action === "destroy") return t("smart-action-destroy-release");
+  if (kind === "cancel" && p?.job?.kind === "smart-pool-destroy") return t("smart-action-keep-pool");
+  if (kind === "resume" && p?.job?.kind === "smart-pool-destroy") return t("smart-action-resume-destroy");
+  if (kind === "adjudicate" && !ready(p!)) return t(labels.inspect);
   if (kind === "adjudicate" && p?.decision) {
-    const n = p.decision.verified.length,
-      m = p.decision.expected.length - n;
-    return "Use " + n + " verified disk" + (n === 1 ? "" : "s") + (m ? " and leave " + m + " out" : "");
+    const count = p.decision.verified.length,
+      left = p.decision.expected.length - count;
+    return left ? t("smart-action-use-and-leave", { count, left }) : t("smart-action-use", { count });
   }
-  return labels[kind] ?? "Check recovery";
+  return t(labels[kind] ?? labels.inspect);
 }
 
 // Raw layout ceilings before reserves and filesystem overhead. Folder creation
