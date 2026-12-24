@@ -599,7 +599,17 @@ pub(crate) fn gather_with(
                 );
                 let role = match role {
                     DiskRole::Pool { pool } if replaced(managed, &pool, &disk) => {
-                        DiskRole::Replaced { pool }
+                        DiskRole::Replaced {
+                            pool,
+                            changed: false,
+                        }
+                    }
+                    DiskRole::ZfsMember { pool, guid, .. } if left_zfs(&context, &pool, &guid) => {
+                        let changed = managed
+                            .away
+                            .values()
+                            .any(|a| a.pool == pool && a.changed.as_ref() == Some(&disk.id));
+                        DiskRole::Replaced { pool, changed }
                     }
                     DiskRole::Empty | DiskRole::System | DiskRole::InUse { .. } => role,
                     role => unfinished(managed, &disk)
@@ -650,6 +660,13 @@ pub fn recorded_owner<'a>(managed: &'a Durable, id: &str) -> Option<&'a String> 
         .iter()
         .find(|p| p.disks.iter().any(|d| d == id))
         .map(|p| &p.name)
+}
+
+/// Whether a disk carries the ZFS pool `pool`, which is open without it.
+fn left_zfs(context: &Context, pool: &str, guid: &str) -> bool {
+    context.managed.pools.iter().any(|p| {
+        p.kind == PoolKind::Zfs && p.name == pool && !guid.is_empty() && p.pool_guid == guid
+    }) && context.zfs_devices.values().any(|p| p == pool)
 }
 
 /// Whether a disk was replaced in this pool and is out of use since: it

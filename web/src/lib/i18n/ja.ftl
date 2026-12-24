@@ -293,14 +293,14 @@ disk-erase = ディスクを消去…
 disk-fact-disk = ディスク
 disk-fact-serial = シリアル番号
 disk-erase-why = このディスクを消去します
-disk-erase-hint = まだ古いデータが残っています。消去するとパーティション テーブルとファイル システムの署名が削除されるため、ディスクを再利用できるようになります。
+disk-erase-hint = まだファイルが入っている可能性があります。不要な場合にのみ消去してください。消去するとパーティション テーブルとファイル システムの署名が削除されるため、ディスクを再利用できるようになります。
 disk-erase-title = { $disk }を消去しますか?
 disk-erase-confirm = ディスクの消去
 disk-erase-done = { $disk } が消去されました
 role-empty = 未使用
 role-system = システム
 role-pool = プール{ $pool }
-role-replaced = { $pool } の以前のディスク
+role-replaced = 以前 { $pool } にあったディスク
 role-unfinished = { $pool } の未完了のコピー
 role-zfs = ZFS プール { $pool }
 role-unraid-data = アンレイドデータ · { $filesystem }
@@ -314,7 +314,8 @@ role-plain-labelled = { $filesystem }「{ $label }」
 role-unknown = 不明
 role-in-use = 使用中
 role-note-zfs-host = 最後に使用したのは { $host } です
-role-note-replaced = このディスクは { $pool } で交換されたもので、古いデータが入っています。もう使われていません。消去できます。
+role-note-replaced = このディスクは以前 { $pool } に属していました。プールにないファイルが入っている可能性があります。不要な場合にのみ消去してください。
+role-note-replaced-changed = このディスクは以前 { $pool } に属していました。プールのもう一方のディスクなしで使われ、プールにない変更が入っています。不要な場合にのみ消去してください。
 role-note-unfinished = { $pool } のこのディスクへのコピーが中断されました。プールはこのディスクを使っていません。このディスクで「交換する」をもう一度始めるか、消去してください。
 
 ## Pools

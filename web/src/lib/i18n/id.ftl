@@ -293,14 +293,14 @@ disk-erase = Hapus diska…
 disk-fact-disk = Disk
 disk-fact-serial = Nomor seri
 disk-erase-why = Hapus disk ini
-disk-erase-hint = Itu masih menyimpan data lama. Menghapus menghapus tabel partisi dan tanda tangan sistem file sehingga disk dapat digunakan kembali.
+disk-erase-hint = Mungkin masih ada file di dalamnya. Hapus isinya hanya jika Anda tidak memerlukan file itu. Penghapusan menghilangkan tabel partisi dan tanda tangan sistem file sehingga disk dapat digunakan kembali.
 disk-erase-title = Hapus { $disk }?
 disk-erase-confirm = Hapus disk
 disk-erase-done = { $disk } terhapus
 role-empty = Tidak digunakan
 role-system = Sistem
 role-pool = Pool { $pool }
-role-replaced = Disk lama { $pool }
+role-replaced = Pernah menjadi disk { $pool }
 role-unfinished = Salinan { $pool } yang belum selesai
 role-zfs = Kumpulan ZFS { $pool }
 role-unraid-data = Data yang belum diserbu · { $filesystem }
@@ -314,7 +314,8 @@ role-plain-labelled = { $filesystem } “{ $label }”
 role-unknown = Tidak Diketahui
 role-in-use = Sedang digunakan
 role-note-zfs-host = Terakhir digunakan oleh { $host }
-role-note-replaced = Disk ini sudah diganti di { $pool } dan berisi data lama. Disk ini tidak dipakai lagi. Anda bisa menghapus isinya.
+role-note-replaced = Disk ini pernah menjadi bagian dari { $pool }. Mungkin ada file di dalamnya yang tidak ada di kumpulan. Hapus isinya hanya jika Anda tidak memerlukan file itu.
+role-note-replaced-changed = Disk ini pernah menjadi bagian dari { $pool }. Disk ini dipakai tanpa disk lainnya dan punya perubahan yang tidak ada di kumpulan. Hapus isinya hanya jika Anda tidak memerlukannya.
 role-note-unfinished = Penyalinan { $pool } ke disk ini terputus. Pool tidak memakainya. Mulai lagi “Ganti” dengan disk ini, atau hapus isinya.
 
 ## Pools

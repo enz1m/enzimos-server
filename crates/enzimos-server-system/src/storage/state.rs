@@ -183,6 +183,7 @@ impl Durable {
         self.replaced_disks.remove(id);
         self.replacements.remove(id);
         self.unproven.remove(id);
+        self.away.retain(|_, a| a.changed.as_deref() != Some(id));
     }
 
     /// The disk of a pool that may lack a good copy of something.

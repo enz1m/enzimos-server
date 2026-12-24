@@ -3,6 +3,8 @@
   // returned. Every operation's plan uses some of these fields.
   import { bytes, day, relativeTime } from "../format";
   import { t } from "../i18n";
+  import type { DiskRole } from "../api/generated/DiskRole";
+  import { roleNote } from "./roles";
   import type { AccessLevel } from "../api/generated/AccessLevel";
   import type { AppExpansion } from "../api/generated/AppExpansion";
   import type { EffectiveAccess } from "../api/generated/EffectiveAccess";
@@ -242,6 +244,10 @@
     {/if}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-replace", { serial: disks[0]?.serial ?? "" })}</span></p>
   {:else if plan.erases === "disk"}
+    {@const role = plan.role as DiskRole | undefined}
+    {#if role?.kind === "replaced"}
+      <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{roleNote(role)}</span></p>
+    {/if}
     <p class="note danger"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-disk", { disk: [disks[0]?.model, identifier(disks[0]), typeof plan.device === "string" && plan.device ? `(${plan.device})` : ""].filter(Boolean).join(" ") })}</span></p>
   {:else if plan.erases === "parity"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-parity", { serial: disks[0]?.serial ?? "" })}</span></p>

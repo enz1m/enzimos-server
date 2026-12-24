@@ -295,14 +295,14 @@ disk-erase = Erase disk…
 disk-fact-disk = Disk
 disk-fact-serial = Serial number
 disk-erase-why = Erase this disk
-disk-erase-hint = It still holds old data. Erasing removes the partition table and file system signatures so the disk can be reused.
+disk-erase-hint = It may still hold files. Erase it only if you don't need them. Erasing removes the partition table and file system signatures so the disk can be reused.
 disk-erase-title = Erase { $disk }?
 disk-erase-confirm = Erase disk
 disk-erase-done = { $disk } is erased
 role-empty = Unused
 role-system = System
 role-pool = Pool { $pool }
-role-replaced = Old disk of { $pool }
+role-replaced = Former disk of { $pool }
 role-unfinished = Unfinished copy of { $pool }
 role-zfs = ZFS pool { $pool }
 role-unraid-data = Unraid data · { $filesystem }
@@ -316,7 +316,8 @@ role-plain-labelled = { $filesystem } “{ $label }”
 role-unknown = Unknown
 role-in-use = In use
 role-note-zfs-host = Last used by { $host }
-role-note-replaced = This disk was replaced in { $pool } and holds old data. It is no longer used. You can erase it.
+role-note-replaced = This disk used to belong to { $pool }. It may hold files that aren't in the pool. Erase it only if you don't need them.
+role-note-replaced-changed = This disk used to belong to { $pool }. It was used without the pool's other disk and has changes that aren't in the pool. Erase it only if you don't need them.
 role-note-unfinished = Copying { $pool } to this disk was interrupted. The pool doesn't use it. Start Replace again with this disk, or erase it.
 
 ## Pools

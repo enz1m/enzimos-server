@@ -9,7 +9,7 @@
   import { t } from "../i18n";
   import { Badge, Button, Dialog, Meter, Row, showToast } from "../ui";
   import DiskChanges from "./DiskChanges.svelte";
-  import { transportName } from "./roles";
+  import { roleNote, transportName } from "./roles";
 
   let {
     open = $bindable(false),
@@ -100,7 +100,7 @@
       {/if}
     {/if}
     {#if erasable && !running}
-      <Row icon="trash-2" title={t("disk-erase-why")} subtitle={t("disk-erase-hint")}>
+      <Row icon="trash-2" title={t("disk-erase-why")} subtitle={disk.role.kind === "replaced" ? roleNote(disk.role) : t("disk-erase-hint")}>
         {#snippet trailing()}<Button variant="destructive" onclick={() => (eraseOpen = true)}>{t("disk-erase")}</Button>{/snippet}
       </Row>
     {/if}

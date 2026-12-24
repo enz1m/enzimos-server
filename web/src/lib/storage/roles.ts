@@ -43,7 +43,7 @@ export function roleNote(role: DiskRole): string {
     case "zfsMember":
       return role.lastHost ? t("role-note-zfs-host", { host: role.lastHost }) : "";
     case "replaced":
-      return t("role-note-replaced", { pool: role.pool });
+      return t(role.changed ? "role-note-replaced-changed" : "role-note-replaced", { pool: role.pool });
     case "unfinished":
       return t("role-note-unfinished", { pool: role.pool });
     case "inUse":

@@ -17,9 +17,15 @@ pub enum DiskRole {
     System,
     /// A member of a pool this server manages.
     Pool { pool: String },
-    /// Was a member of this pool until it was replaced, and still holds its
-    /// old data.
-    Replaced { pool: String },
+    /// Was a member of this pool until it was replaced. It may hold files the
+    /// pool doesn't have.
+    Replaced {
+        pool: String,
+        /// It was used without the pool's other disk, and has changes the
+        /// pool doesn't have.
+        #[serde(default)]
+        changed: bool,
+    },
     /// Was being copied to for a replacement in this pool that stopped. It
     /// can be used for another try, or erased.
     Unfinished { pool: String },

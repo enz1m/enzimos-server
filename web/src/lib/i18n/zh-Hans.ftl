@@ -293,14 +293,14 @@ disk-erase = 擦除磁盘…
 disk-fact-disk = 磁盘
 disk-fact-serial = 序列号
 disk-erase-why = 擦除该磁盘
-disk-erase-hint = 它仍然保留旧数据。擦除会删除分区表和文件系统签名，以便可以重新使用磁盘。
+disk-erase-hint = 其中可能仍有文件。只有在不需要这些文件时才擦除它。擦除会删除分区表和文件系统签名，以便可以重新使用磁盘。
 disk-erase-title = 删除{ $disk }？
 disk-erase-confirm = 擦除磁盘
 disk-erase-done = { $disk } 被删除
 role-empty = 未使用
 role-system = 系统
 role-pool = 池 { $pool }
-role-replaced = { $pool } 的旧磁盘
+role-replaced = 曾属于 { $pool } 的磁盘
 role-unfinished = { $pool } 的未完成副本
 role-zfs = ZFS 池 { $pool }
 role-unraid-data = 恢复数据·{ $filesystem }
@@ -314,7 +314,8 @@ role-plain-labelled = { $filesystem }“{ $label }”
 role-unknown = 未知
 role-in-use = 使用中
 role-note-zfs-host = 最后由 { $host } 使用
-role-note-replaced = 此磁盘已在 { $pool } 中被更换，存有旧数据。它已不再使用。您可以将其擦除。
+role-note-replaced = 此磁盘曾属于 { $pool }。其中可能有存储池里没有的文件。只有在不需要这些文件时才擦除它。
+role-note-replaced-changed = 此磁盘曾属于 { $pool }。它曾在没有存储池另一个磁盘的情况下使用过，其中有存储池里没有的更改。只有在不需要这些更改时才擦除它。
 role-note-unfinished = 将 { $pool } 复制到此磁盘的过程被中断。存储池没有使用它。请用此磁盘重新开始“更换”，或将其擦除。
 
 ## Pools
