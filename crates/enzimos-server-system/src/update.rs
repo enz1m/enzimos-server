@@ -1649,6 +1649,16 @@ impl Provider for SystemUpdate {
     }
 }
 
+/// Their disks are on the system's own file system, so they would be cut off
+/// in the restore point. The service stops them all when it ends, and starts
+/// none by itself.
+fn stop_sandboxes() {
+    const SERVICE: &str = "enzimos-sandboxes.service";
+    if let Err(e) = run("systemctl", &["stop", SERVICE]) {
+        tracing::warn!(%e, "sandboxes did not stop");
+    }
+}
+
 fn apply(
     plan: &Value,
     apps: &dyn AppControl,
@@ -1806,6 +1816,7 @@ fn apply(
             tracing::warn!(id, "app did not stop cleanly");
         }
     }
+    stop_sandboxes();
     let _ = std::fs::remove_file(state("journal.json"));
     let _ = std::fs::remove_file(state("outcome.json"));
     let _ = std::fs::remove_file(STAGED_IMAGE);
@@ -1967,6 +1978,7 @@ impl Provider for SystemRollback {
                 for id in &running {
                     apps.stop(id);
                 }
+                stop_sandboxes();
                 write_json(
                     &state("journal.json"),
                     &Journal {
