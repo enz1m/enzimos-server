@@ -1928,9 +1928,12 @@ impl Store {
             std::thread::sleep(std::time::Duration::from_secs(1));
             result = self.publish_pool(pool, enabled, &mut keep, &mut live);
         }
+        // One that can't be closed leaves none of the others open.
+        let mut stopped = Ok(());
         for id in current.difference(&keep) {
-            stop(id)?;
+            stopped = stop(id).and(stopped);
         }
+        stopped?;
         if let Some(live) = live {
             super::names::release(pool, &live)?;
         }
@@ -1981,9 +1984,17 @@ impl Store {
         if unmoved.is_none() && !super::pool_busy(pool) && !self.all_served(pool, &layout)? {
             let key = (pool.to_owned(), "without".to_owned());
             if super::writers::due(&key) {
-                self.activate(pool, false)?;
-                let left = !self.all_served(pool, &layout)?;
+                // A home that can't be opened again keeps no other folder from
+                // being shared. Each one is verified before it is published.
+                let opened = self.activate(pool, false).map(drop);
+                // A program can close its files at any time.
+                let busy = matches!(&opened, Err(e) if e.1.contains("target is busy")
+                    || super::ssd_tier::is_mount_withdrawal_error(e));
+                let left = !busy && (opened.is_err() || !self.all_served(pool, &layout)?);
                 super::writers::settled(key, left);
+                if let Some(e) = super::news(pool, "open", &opened) {
+                    tracing::warn!(%pool, %e, "not every folder can be opened again");
+                }
             }
         }
         let fenced = unmoved.is_some();

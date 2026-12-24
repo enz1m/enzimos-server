@@ -1321,9 +1321,10 @@ impl Store {
                 super::parity::rebuild::pending(&self.journal, pool),
                 Ok(None)
             )
-            && self
-                .verified_layout(pool)
-                .is_ok_and(|l| !l.homes().any(|home| l.home_closed(home)))
+            && self.verified_layout(pool).is_ok_and(|l| {
+                !l.homes().any(|home| l.home_closed(home))
+                    && self.all_served(pool, &l).unwrap_or(false)
+            })
     }
 
     /// A disk repair keeps this home closed and opens it by itself at its end.

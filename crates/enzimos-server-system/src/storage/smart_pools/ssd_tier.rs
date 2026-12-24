@@ -6750,14 +6750,29 @@ pub fn classify_mount_withdrawal(
 /// it can't be told which home that is.
 fn close_folders_at(pool: &str, mount_dir: &str) {
     let args = ["-rn", "-o", "UUID", "--mountpoint", mount_dir];
-    let closed = super::linux::command("findmnt", &args).and_then(|out| {
-        let area = out.lines().next().unwrap_or_default().trim();
-        require(super::records::guid(area), "unknown home")?;
-        super::readiness::withdraw_home(pool, area)
+    let mounted = super::linux::command("findmnt", &args)
+        .ok()
+        .and_then(|out| Some(out.lines().next()?.trim().to_owned()))
+        .filter(|area| super::records::guid(area));
+    let home = mounted.or_else(|| {
+        // A mount that just went away has no answer.
+        let layout = super::store::get_cached_layout_snapshot(pool)?.layout;
+        let here = |home: &&str| {
+            super::writers::home_mount_path(pool, &layout, home).is_ok_and(|p| p == mount_dir)
+        };
+        layout.homes().find(here).map(str::to_owned)
     });
+    let closed = match home {
+        // One without a readable export record is still found by its share.
+        Some(area) => super::readiness::withdraw_home(pool, &area)
+            .or_else(|e| super::readiness::stop_area_folders(pool, &area).and(Err(e))),
+        None => {
+            tracing::warn!(pool, mount_dir, "closing every folder of the pool");
+            super::readiness::stop_pool(pool)
+        }
+    };
     if let Err(e) = closed {
-        tracing::warn!(pool, mount_dir, %e, "closing every folder of the pool");
-        let _ = super::readiness::stop_pool(pool);
+        tracing::warn!(pool, mount_dir, %e, "folders not closed");
     }
 }
 
