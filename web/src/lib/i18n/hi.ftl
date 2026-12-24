@@ -2931,6 +2931,16 @@ pool-lock-reason-old-data = { $name } बंद है: डिस्क { $names
 pool-lock-reason-older-copy = { $name } बंद है, क्योंकि इसकी कनेक्टेड प्रति पुरानी हो सकती है। नई फ़ाइलें डिस्क { $names } पर हो सकती हैं, जो गायब है या पढ़ी नहीं जा सकती। उस डिस्क को फिर से जोड़ें, तो पूल अपने आप खुल जाएगा।
 pool-older-copy-lost = अगर वह डिस्क खो गई है या खराब है, तो पूल को केवल पढ़ने के लिए खोलें और अपनी फ़ाइलें कॉपी करें। एक अपडेट के बाद आप कनेक्टेड डिस्क के साथ आगे बढ़ सकेंगे। तब तक खराब डिस्क संभालकर रखें।
 pool-older-copy-date = कनेक्टेड प्रति { $date } की है।
+pool-lock-reason-split = { $name } is closed, because its disks were changed separately and may each have files saved that the others don't have: { $disks }. Nothing is overwritten.
+pool-lock-reason-split-unsure = { $name } is closed, because the server can't tell which of its disks has the newest files: { $disks }. Nothing is overwritten.
+pool-split-disk = { $disk } (last used { $date })
+pool-split-see = To see the files on disk { $disk }, open the pool read-only.
+pool-split-next = To go on using the pool, disconnect { $count ->
+    [one] disk { $others }. The pool then opens by itself without it, and that disk keeps its files.
+   *[other] the disks { $others }. The pool then opens by itself without them, and those disks keep their files.
+}
+pool-read-only-split = { $name } is open read-only and shows the files on disk { $disk }. Its other disks may have different ones. You can copy files from the pool. Apps and VMs on it stay stopped. Close the pool here before you disconnect a disk.
+pool-open-read-only-split = Enter the recovery key or passphrase to see the files on disk { $disk }. Nothing is changed on the disks.
 pool-read-only-older = { $name } केवल पढ़ने के लिए खुला है, क्योंकि इसकी कनेक्टेड प्रति पुरानी हो सकती है। आप इससे फ़ाइलें कॉपी कर सकते हैं। इस पर मौजूद ऐप और VM रुके रहेंगे। अगर आप गायब डिस्क जोड़ते हैं, तो पहले यहाँ पूल बंद करें। फिर वह सामान्य रूप से खुलेगा।
 pool-use-disks = इन डिस्क का इस्तेमाल करें…
 pool-use-disks-title = इन डिस्क के साथ { $name } खोलें?

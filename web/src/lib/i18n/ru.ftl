@@ -2968,6 +2968,16 @@ pool-lock-reason-old-data = Пул { $name } закрыт: на диске { $na
 pool-lock-reason-older-copy = Пул { $name } закрыт, потому что его подключённая копия может быть более старой. Более новые файлы могут находиться на диске { $names }, который отсутствует или не читается. Подключите этот диск снова, и пул откроется сам.
 pool-older-copy-lost = Если этот диск утрачен или сломан, откройте пул только для чтения и скопируйте файлы. С одним из обновлений можно будет продолжить работу с подключённым диском. До этого сохраните сломанный диск.
 pool-older-copy-date = Дата подключённой копии: { $date }.
+pool-lock-reason-split = { $name } is closed, because its disks were changed separately and may each have files saved that the others don't have: { $disks }. Nothing is overwritten.
+pool-lock-reason-split-unsure = { $name } is closed, because the server can't tell which of its disks has the newest files: { $disks }. Nothing is overwritten.
+pool-split-disk = { $disk } (last used { $date })
+pool-split-see = To see the files on disk { $disk }, open the pool read-only.
+pool-split-next = To go on using the pool, disconnect { $count ->
+    [one] disk { $others }. The pool then opens by itself without it, and that disk keeps its files.
+   *[other] the disks { $others }. The pool then opens by itself without them, and those disks keep their files.
+}
+pool-read-only-split = { $name } is open read-only and shows the files on disk { $disk }. Its other disks may have different ones. You can copy files from the pool. Apps and VMs on it stay stopped. Close the pool here before you disconnect a disk.
+pool-open-read-only-split = Enter the recovery key or passphrase to see the files on disk { $disk }. Nothing is changed on the disks.
 pool-read-only-older = Пул { $name } открыт только для чтения, потому что его подключённая копия может быть более старой. Из него можно копировать файлы. Приложения и ВМ на нём остаются остановлены. Если вы подключите отсутствующий диск, сначала закройте пул здесь. После этого он откроется в обычном режиме.
 pool-use-disks = Использовать эти диски…
 pool-use-disks-title = Открыть { $name } с этими дисками?

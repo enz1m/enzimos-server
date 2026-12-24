@@ -2955,7 +2955,10 @@ mod tests {
         let mut older = pool("degraded", &["d", "old"]);
         older.kind = PoolKind::Btrfs;
         older.unproven_disk = Some("old".into());
-        older.older = Some(enzimos_server_protocol::OlderState { last_change: None });
+        older.older = Some(enzimos_server_protocol::OlderState {
+            last_change: None,
+            split: None,
+        });
         let (_, _, body) = pool_health_message(Some("online"), &older, 1).unwrap();
         assert!(body.starts_with("1 disk is missing, and newer files may be on it."));
         let mut unchecked = pool("degraded", &["old"]);

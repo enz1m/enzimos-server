@@ -463,19 +463,28 @@ fn zfs_label(disk: &str, device: &Block) -> Option<ZfsLabel> {
 /// Disks from `lsblk` alone, reading nothing from them: for the work that
 /// runs on a timer and must not wake a disk that is resting.
 pub fn passive() -> Vec<enzimos_server_protocol::Disk> {
-    let Some(listing) = super::silent::run(
-        "lsblk",
-        &[
-            "--json",
-            "--bytes",
-            "--nodeps",
-            "--output",
-            "NAME,TYPE,SIZE,MODEL,SERIAL,WWN,ROTA,TRAN",
-        ],
-    ) else {
-        return Vec::new();
-    };
-    let listing: Value = serde_json::from_str(&listing).unwrap_or(Value::Null);
+    let args = [&LISTED[..], &["--nodeps"]].concat();
+    super::silent::run("lsblk", &args)
+        .map(|listing| listed(&listing))
+        .unwrap_or_default()
+}
+
+/// The same for one disk, so that one that doesn't answer holds up no other.
+pub fn passive_one(name: &str) -> Option<enzimos_server_protocol::Disk> {
+    let path = format!("/dev/{name}");
+    let args = [&LISTED[..], &["--nodeps", &path]].concat();
+    listed(&super::try_run("lsblk", &args)?).pop()
+}
+
+const LISTED: [&str; 4] = [
+    "--json",
+    "--bytes",
+    "--output",
+    "NAME,TYPE,SIZE,MODEL,SERIAL,WWN,ROTA,TRAN",
+];
+
+fn listed(listing: &str) -> Vec<enzimos_server_protocol::Disk> {
+    let listing: Value = serde_json::from_str(listing).unwrap_or(Value::Null);
     listing["blockdevices"]
         .as_array()
         .into_iter()

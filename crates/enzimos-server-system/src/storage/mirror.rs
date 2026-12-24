@@ -1218,15 +1218,17 @@ fn release(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Ref
     })
 }
 
-/// Has udev look at a disk again that it knows nothing about. It gives up on a
-/// disk that doesn't answer for minutes, and systemd then waits for that disk
-/// for ever, also once it answers.
-fn announce(disk: &str) {
-    let known = std::fs::read_to_string(format!("/sys/class/block/{disk}/dev"))
-        .is_ok_and(|n| Path::new(&format!("/run/udev/data/b{}", n.trim())).exists());
-    if !known {
-        let device = format!("/dev/{disk}");
-        let _ = try_run("udevadm", &["trigger", "--action=change", &device]);
+/// Has udev look again at a disk or partition that it knows nothing about. It
+/// gives up on a disk that doesn't answer for minutes, and systemd then waits
+/// for that disk for ever, also once it answers.
+pub fn announce(disk: &str) {
+    for name in super::silent::parts(disk) {
+        let known = std::fs::read_to_string(format!("/sys/class/block/{name}/dev"))
+            .is_ok_and(|n| Path::new(&format!("/run/udev/data/b{}", n.trim())).exists());
+        if !known {
+            let device = format!("/dev/{name}");
+            let _ = try_run("udevadm", &["trigger", "--action=change", &device]);
+        }
     }
 }
 

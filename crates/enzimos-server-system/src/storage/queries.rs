@@ -42,6 +42,7 @@ impl Query for Storage {
                 if held || pool.kind == PoolKind::Zfs && reason == super::mirror::READ_ONLY {
                     pool.older = Some(OlderState {
                         last_change: runtime.last_change.get(&pool.name).copied(),
+                        split: runtime.split.get(&pool.name).cloned(),
                     });
                 }
             }
@@ -68,6 +69,7 @@ impl Query for Storage {
                         .get(&pool.name)
                         .copied()
                         .filter(|_| read_only),
+                    split: None,
                 });
             }
             pool.second_copy = super::mirror::second_copy(

@@ -244,7 +244,7 @@ fn scan(program: &str, args: impl Fn(&BTreeSet<String>) -> Vec<String>) -> Optio
 }
 
 /// A disk, its partitions and everything that is built on them.
-fn parts(disk: &str) -> BTreeSet<String> {
+pub fn parts(disk: &str) -> BTreeSet<String> {
     fn add(dir: &Path, name: &str, out: &mut BTreeSet<String>) {
         if !out.insert(name.to_owned()) {
             return;

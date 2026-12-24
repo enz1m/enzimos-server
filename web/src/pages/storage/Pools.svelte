@@ -1,6 +1,6 @@
 <script lang="ts">
   import { displayedPoolHealth, eligibleReplacementDisks } from "../../lib/storage/pools";
-  import { olderCopy, olderState } from "../../lib/storage/older";
+  import { lastUsed, olderCopy, olderState } from "../../lib/storage/older";
   import DatasetActions from "../../lib/storage/DatasetActions.svelte";
   import MemberDisks from "../../lib/storage/MemberDisks.svelte";
   import { standingOf, type DiskEntry } from "../../lib/storage/standing";
@@ -645,6 +645,12 @@
   const isLocked = isPoolLocked;
   function lockReasonText(p: Pool): string {
     if (p.kind === "array") return t("pool-locked-hint", { name: p.name });
+    const split = p.older?.split;
+    if (split) {
+      if (p.lockReason === "read-only") return t("pool-read-only-split", { name: p.name, disk: shortId(split.shown) });
+      const disks = split.disks.map((d) => lastUsed(shortId(d.disk), d.lastUsed)).join(", ");
+      return t(split.certain ? "pool-lock-reason-split" : "pool-lock-reason-split-unsure", { name: p.name, disks });
+    }
     if (p.kind === "zfs" && p.lockReason === "read-only") return t("pool-read-only-older", { name: p.name });
     const [, reason, names] = /^([^:]*)(?::(.*))?$/.exec(p.lockReason ?? "default") ?? [];
     const key = `pool-lock-reason-${reason}${names === "" ? "-unknown" : ""}`;
@@ -675,7 +681,8 @@
     else readOnlyOpen = true;
   }
   // Closing it also opens it normally, or lets it be unlocked, once all disks are back.
-  const readOnlyEnding = $derived(readOnlyPool && !readOnlyPool.encrypted && allConnected(readOnlyPool) ? "pool-open-normally" : "pool-close-read-only");
+  const opensAgain = (p: Pool) => !p.older?.split && allConnected(p);
+  const readOnlyEnding = $derived(readOnlyPool && !readOnlyPool.encrypted && opensAgain(readOnlyPool) ? "pool-open-normally" : "pool-close-read-only");
 
   // Replacing a missing or failing disk.
   let replacePool = $state<Pool | null>(null);
@@ -1455,9 +1462,9 @@
           {@const readOnly = pool.lockReason === "read-only"}
           <div class="callout {readOnly || pool.lockReason === "rebuilding" ? "warning" : "danger"}">
             <Icon name="triangle-alert" size={16} />
-            <div class="callout-body"><span>{readOnly && allConnected(pool) ? t(pool.encrypted ? "pool-read-only-returned-encrypted" : "pool-read-only-returned", { name: pool.name }) : lockReasonText(pool)}{readOnly && pool.older && pool.kind === "btrfs" ? ` ${olderState(pool.older.lastChange)}` : ""}</span>{#if hasOlderCopy(pool)}<span>{t("pool-older-copy-lost")}</span>{/if}{#if pool.kind === "zfs" && pool.older?.lastChange}<span>{olderCopy(pool.older.lastChange)}</span>{/if}</div>
+            <div class="callout-body"><span>{readOnly && opensAgain(pool) ? t(pool.encrypted ? "pool-read-only-returned-encrypted" : "pool-read-only-returned", { name: pool.name }) : lockReasonText(pool)}{readOnly && pool.older && pool.kind === "btrfs" ? ` ${olderState(pool.older.lastChange)}` : ""}</span>{#if pool.older?.split}{#if !readOnly}<span>{t("pool-split-see", { disk: shortId(pool.older.split.shown) })}{pool.older.split.disconnect.length ? ` ${t("pool-split-next", { others: pool.older.split.disconnect.map(shortId).join(", "), count: pool.older.split.disconnect.length })}` : ""}</span>{/if}{:else if hasOlderCopy(pool)}<span>{t("pool-older-copy-lost")}</span>{/if}{#if pool.kind === "zfs" && !pool.older?.split && pool.older?.lastChange}<span>{olderCopy(pool.older.lastChange)}</span>{/if}</div>
             {#if readOnly}
-              <Button size="md" onclick={() => { readOnlyPool = pool; readOnlyEnd = true; }}>{t(!pool.encrypted && allConnected(pool) ? "pool-open-normally" : "pool-close-read-only")}</Button>
+              <Button size="md" onclick={() => { readOnlyPool = pool; readOnlyEnd = true; }}>{t(!pool.encrypted && opensAgain(pool) ? "pool-open-normally" : "pool-close-read-only")}</Button>
             {/if}
             {#if canOpenReadOnly(pool)}
               <Button size="md" onclick={() => openReadOnly(pool)}>{t("pool-open-read-only")}</Button>
@@ -2065,7 +2072,9 @@
 <UnlockDialog
   bind:open={readOnlyKeyOpen}
   title={t("pool-open-read-only-title", { name: readOnlyPool?.name ?? "" })}
-  body={`${t("pool-open-read-only-body", { name: readOnlyPool?.name ?? "" })}${readOnlyPool?.older ? ` ${olderState(null)}` : ""}`}
+  body={readOnlyPool?.older?.split
+    ? t("pool-open-read-only-split", { disk: shortId(readOnlyPool.older.split.shown) })
+    : `${t("pool-open-read-only-body", { name: readOnlyPool?.name ?? "" })}${readOnlyPool?.older ? ` ${olderState(null)}` : ""}`}
   confirm={t("pool-open-read-only-confirm")}
   hint=""
   unlock={(secret) => api.unlockEncryptedPool(readOnlyPool?.name ?? "", secret, true)}

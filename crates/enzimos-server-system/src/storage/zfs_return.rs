@@ -327,6 +327,16 @@ fn devices(pool: &ManagedPool) -> Option<(Vec<Device>, bool)> {
     (!devices.is_empty()).then(|| (devices, idle(&by_path)))
 }
 
+/// The devices an open pool uses.
+pub(super) fn used(pool: &ManagedPool) -> BTreeSet<String> {
+    devices(pool)
+        .into_iter()
+        .flat_map(|(all, _)| all)
+        .filter(|d| d.used)
+        .map(|d| d.guid)
+        .collect()
+}
+
 fn idle(status: &str) -> bool {
     status.lines().map(str::trim).all(|l| {
         !l.ends_with("resilvering)")
@@ -579,15 +589,13 @@ fn bring_back(
     };
     // Saved first: once it is used, its label no longer shows that it lacks
     // something.
-    let returned = |at: Option<u64>| {
-        state.update_durable(|s| {
-            if let Some(away) = s.away.get_mut(&device.guid) {
-                away.returned = at;
-            }
-            Ok(())
-        })
-    };
-    if let Err(e) = returned(Some(now)) {
+    let noted = state.update_durable(|s| {
+        if let Some(away) = s.away.get_mut(&device.guid) {
+            away.returned = Some(now);
+        }
+        Ok(())
+    });
+    if let Err(e) = noted {
         keep(Err(e));
         return;
     }
@@ -612,7 +620,15 @@ fn bring_back(
     }
     let unused = |all: &[Device]| all.iter().any(|d| d.guid == device.guid && !d.used);
     if !back && devices(pool).is_some_and(|(all, _)| unused(&all)) {
-        keep(returned(None));
+        // ZFS may have written to it for a moment.
+        let now = transaction(pool).unwrap_or(now);
+        keep(state.update_durable(|s| {
+            if let Some(away) = s.away.get_mut(&device.guid) {
+                away.returned = None;
+                away.since = away.since.max(now);
+            }
+            Ok(())
+        }));
     }
     starting(false);
     match result {

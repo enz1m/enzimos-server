@@ -100,16 +100,19 @@ async fn main() -> ExitCode {
                 enzimos_server_system::apps::runtime::clean_after_crash();
                 return ExitCode::SUCCESS;
             }
-            // Before ZFS opens its pools: prints the ids of those that stay
-            // closed.
-            "--older-pools" => {
-                return match enzimos_server_system::storage::zfs_older::held_at_boot(
-                    &StateFiles::system(),
-                ) {
-                    Ok(held) => {
-                        held.iter().for_each(|guid| println!("{guid}"));
-                        ExitCode::SUCCESS
-                    }
+            // At boot: prints the ids of the pools that ZFS must not open, and
+            // opens those of them whose newest copy is there.
+            "--older-pools" | "--open-older-pools" => {
+                use enzimos_server_system::storage::zfs_older;
+                let state = StateFiles::system();
+                let done = if arg == "--older-pools" {
+                    zfs_older::known_at_boot(&state)
+                        .map(|ids| ids.iter().for_each(|guid| println!("{guid}")))
+                } else {
+                    zfs_older::open_at_boot(&state)
+                };
+                return match done {
+                    Ok(()) => ExitCode::SUCCESS,
                     Err(e) => {
                         eprintln!("{}: {}", e.0, e.1);
                         ExitCode::FAILURE

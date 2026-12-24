@@ -39,8 +39,9 @@ of the same OpenZFS release provides. The preset enables
 `zfs-import-cache.service` and disables `zfs-import-scan.service`: at boot ZFS
 imports only the pools this server created (they are in its cache file),
 never a pool from another system that happens to be connected. `import-pools`
-runs in that unit and leaves out a pool of which only an older copy is
-connected. The units in `systemd/local` replace `zfs-import-cache.service` and
+runs in that unit. A pool with a disk that missed something is opened only
+from the disks that show its newest copy, and stays closed while they don't.
+The units in `systemd/local` replace `zfs-import-cache.service` and
 `zfs-mount.service`, so that a disk that doesn't answer keeps only the pools
 waiting, not the network and the dashboard.
 

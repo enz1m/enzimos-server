@@ -168,6 +168,33 @@ pub struct OlderState {
     /// When its files last changed, once it is open.
     #[ts(type = "number | null")]
     pub last_change: Option<i64>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<SplitCopies>,
+}
+
+/// The disks of a closed pool that may each have files the others lack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct SplitCopies {
+    pub disks: Vec<SplitCopy>,
+    /// The disk whose files are shown when the pool is open read-only.
+    pub shown: String,
+    /// Without these disks the pool opens with the others. Empty if none will
+    /// do.
+    pub disconnect: Vec<String>,
+    /// Whether they were changed separately. Otherwise it can't be told.
+    pub certain: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct SplitCopy {
+    pub disk: String,
+    #[ts(type = "number | null")]
+    pub last_used: Option<i64>,
 }
 
 /// A pool this server manages.

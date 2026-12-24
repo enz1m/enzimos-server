@@ -2908,6 +2908,16 @@ pool-lock-reason-old-data = { $name } 已关闭：磁盘 { $names } 上的数据
 pool-lock-reason-older-copy = { $name } 已关闭，因为已连接的副本可能较旧。较新的文件可能在磁盘 { $names } 上，该磁盘缺失或无法读取。重新连接该磁盘后，存储池会自动打开。
 pool-older-copy-lost = 如果该磁盘已丢失或损坏，请以只读方式打开存储池并复制您的文件。以后的更新将允许您使用已连接的磁盘继续工作。在此之前，请保留损坏的磁盘。
 pool-older-copy-date = 已连接的副本保存于 { $date }。
+pool-lock-reason-split = { $name } is closed, because its disks were changed separately and may each have files saved that the others don't have: { $disks }. Nothing is overwritten.
+pool-lock-reason-split-unsure = { $name } is closed, because the server can't tell which of its disks has the newest files: { $disks }. Nothing is overwritten.
+pool-split-disk = { $disk } (last used { $date })
+pool-split-see = To see the files on disk { $disk }, open the pool read-only.
+pool-split-next = To go on using the pool, disconnect { $count ->
+    [one] disk { $others }. The pool then opens by itself without it, and that disk keeps its files.
+   *[other] the disks { $others }. The pool then opens by itself without them, and those disks keep their files.
+}
+pool-read-only-split = { $name } is open read-only and shows the files on disk { $disk }. Its other disks may have different ones. You can copy files from the pool. Apps and VMs on it stay stopped. Close the pool here before you disconnect a disk.
+pool-open-read-only-split = Enter the recovery key or passphrase to see the files on disk { $disk }. Nothing is changed on the disks.
 pool-read-only-older = { $name } 以只读方式打开，因为已连接的副本可能较旧。您可以从中复制文件。其上的应用和虚拟机会保持停止。连接缺失的磁盘后，请先在此关闭存储池，然后它会正常打开。
 pool-use-disks = 使用这些磁盘…
 pool-use-disks-title = 使用这些磁盘打开 { $name }？

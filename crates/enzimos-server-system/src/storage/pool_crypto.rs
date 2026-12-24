@@ -365,7 +365,7 @@ pub fn create_encrypted_zfs(
 }
 
 /// Unlocks an encrypted ZFS pool at boot using its TPM2-sealed credential.
-pub fn unlock_zfs_pool_tpm(pool: &ManagedPool) -> Result<(), Refusal> {
+pub fn unlock_zfs_pool_tpm(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
     check_secret_environment()?;
     if !pool.tpm_auto_unlock {
         return Err(Refusal(
@@ -382,7 +382,9 @@ pub fn unlock_zfs_pool_tpm(pool: &ManagedPool) -> Result<(), Refusal> {
         } else {
             pool.pool_guid.as_str()
         };
-        run("missing-member", "zpool", &["import", "-N", target])?;
+        super::zfs_older::open_or(state, pool, || {
+            run("missing-member", "zpool", &["import", "-N", target]).map(drop)
+        })?;
     }
     let local = load_local_zfs_state(&pool.pool_guid)?;
     let cred = local.tpm_cred_b64.as_deref().ok_or_else(|| {
@@ -432,13 +434,14 @@ pub fn unlock_zfs_pool_secret(
         ));
     }
     if !imported {
-        super::zfs_older::guard(&state.durable_checked()?, pool)?;
         let target = if pool.pool_guid.is_empty() {
             pool.name.as_str()
         } else {
             pool.pool_guid.as_str()
         };
-        run("missing-member", "zpool", &["import", "-N", target])?;
+        super::zfs_older::open_or(state, pool, || {
+            run("missing-member", "zpool", &["import", "-N", target]).map(drop)
+        })?;
     }
     let pool_guid = zfs_pool_guid(&pool.name)?;
     let root_guid = zfs_dataset_guid(&pool.name)?;
@@ -1101,10 +1104,11 @@ pub fn recover_zfs_pool_with_key_only(
     let imported = try_run("zpool", &["list", "-H", "-o", "name"])
         .is_some_and(|l| l.lines().any(|n| n.trim() == pool_name));
     if !imported {
-        if let Some(pool) = durable.pools.iter().find(|p| p.name == pool_name) {
-            super::zfs_older::guard(&durable, pool)?;
+        let import = || run("import-failed", "zpool", &["import", "-N", "-f", pool_name]).map(drop);
+        match durable.pools.iter().find(|p| p.name == pool_name) {
+            Some(pool) => super::zfs_older::open_or(state, pool, import)?,
+            None => import()?,
         }
-        run("import-failed", "zpool", &["import", "-N", "-f", pool_name])?;
     }
     let pool_guid = zfs_pool_guid(pool_name)?;
     let root_guid = zfs_dataset_guid(pool_name)?;
@@ -2194,8 +2198,8 @@ pub fn unlock_all_at_boot(state: &StateFiles) -> Result<(), Refusal> {
         if super::mirror::is_read_only(state, pool) {
             continue;
         }
-        if let Some(found) = super::zfs_older::check(&durable, pool)
-            && !super::zfs_older::is_open(&pool.name)
+        if !super::zfs_older::is_open(&pool.name)
+            && let Some(found) = super::zfs_older::check(&durable, pool)
         {
             older.push((pool, found));
             continue;
@@ -2204,7 +2208,7 @@ pub fn unlock_all_at_boot(state: &StateFiles) -> Result<(), Refusal> {
             continue;
         }
         let res = match pool.kind {
-            PoolKind::Zfs => unlock_zfs_pool_tpm(pool),
+            PoolKind::Zfs => unlock_zfs_pool_tpm(state, pool),
             PoolKind::Btrfs => unlock_btrfs_pool_tpm(state, pool),
             PoolKind::Array => continue,
         };

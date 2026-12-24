@@ -2911,6 +2911,16 @@ pool-lock-reason-old-data = { $name } ditutup: disk { $names } berisi data yang 
 pool-lock-reason-older-copy = { $name } ditutup karena salinannya yang terhubung mungkin salinan lama. Berkas yang lebih baru mungkin ada di disk { $names }, yang hilang atau tidak bisa dibaca. Hubungkan lagi disk itu, dan pool akan terbuka sendiri.
 pool-older-copy-lost = Jika disk itu hilang atau rusak, buka pool hanya baca dan salin berkas Anda. Sebuah pembaruan nanti memungkinkan Anda melanjutkan dengan disk yang terhubung. Sampai saat itu, simpan disk yang rusak.
 pool-older-copy-date = Salinan yang terhubung berasal dari { $date }.
+pool-lock-reason-split = { $name } is closed, because its disks were changed separately and may each have files saved that the others don't have: { $disks }. Nothing is overwritten.
+pool-lock-reason-split-unsure = { $name } is closed, because the server can't tell which of its disks has the newest files: { $disks }. Nothing is overwritten.
+pool-split-disk = { $disk } (last used { $date })
+pool-split-see = To see the files on disk { $disk }, open the pool read-only.
+pool-split-next = To go on using the pool, disconnect { $count ->
+    [one] disk { $others }. The pool then opens by itself without it, and that disk keeps its files.
+   *[other] the disks { $others }. The pool then opens by itself without them, and those disks keep their files.
+}
+pool-read-only-split = { $name } is open read-only and shows the files on disk { $disk }. Its other disks may have different ones. You can copy files from the pool. Apps and VMs on it stay stopped. Close the pool here before you disconnect a disk.
+pool-open-read-only-split = Enter the recovery key or passphrase to see the files on disk { $disk }. Nothing is changed on the disks.
 pool-read-only-older = { $name } dibuka hanya baca karena salinannya yang terhubung mungkin salinan lama. Anda bisa menyalin berkas darinya. Aplikasi dan VM di dalamnya tetap berhenti. Jika Anda menghubungkan disk yang hilang, tutup dulu pool ini di sini. Setelah itu pool terbuka secara normal.
 pool-use-disks = Gunakan disk ini…
 pool-use-disks-title = Buka { $name } dengan disk ini?

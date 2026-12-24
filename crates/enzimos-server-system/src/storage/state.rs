@@ -312,6 +312,9 @@ pub struct Runtime {
     /// When files on a pool that is open read-only last changed.
     #[serde(default)]
     pub last_change: BTreeMap<String, i64>,
+    /// Pools whose disks may each have files the others lack.
+    #[serde(default)]
+    pub split: BTreeMap<String, enzimos_server_protocol::SplitCopies>,
     #[serde(default)]
     pub not_started: Option<enzimos_server_protocol::NotStarted>,
 }

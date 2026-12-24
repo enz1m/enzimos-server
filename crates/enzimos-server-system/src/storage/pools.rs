@@ -1171,6 +1171,29 @@ fn plan_reconnect(
     ready
 }
 
+/// Mounts what `zpool import` would have.
+fn mount_all(pool: &str) {
+    let args = [
+        "list",
+        "-H",
+        "-r",
+        "-t",
+        "filesystem",
+        "-o",
+        "canmount,mountpoint,name",
+        pool,
+    ];
+    for line in try_run("zfs", &args).unwrap_or_default().lines() {
+        let mut fields = line.split('\t');
+        if let (Some("on"), Some(path), Some(name)) = (fields.next(), fields.next(), fields.next())
+            && path.starts_with('/')
+            && let Err(e) = run("mount-failed", "zfs", &["mount", name])
+        {
+            tracing::warn!(name, e = %e.1, "a folder of a reconnected pool can't be mounted");
+        }
+    }
+}
+
 /// Imports known ZFS pools whose disks are present again, and backfills
 /// missing pool GUIDs for already-imported managed ZFS pools.
 pub fn reconnect(state: &StateFiles) {
@@ -1227,6 +1250,11 @@ pub fn reconnect(state: &StateFiles) {
         return;
     }
     let disks = inventory::passive();
+    // A disk that doesn't answer can keep the list away: that says nothing
+    // about which disks are there.
+    if disks.is_empty() {
+        return;
+    }
     let present_disks: std::collections::BTreeSet<String> =
         disks.iter().map(|d| d.id.clone()).collect();
     for pool in &offline {
@@ -1234,6 +1262,17 @@ pub fn reconnect(state: &StateFiles) {
             super::zfs_older::release(state, &pool.name);
         }
     }
+    // ZFS looks for lasting names, which can come long after the disk. Then
+    // the pool is tried at once.
+    for disk in disks.iter().filter(|d| !super::silent::is(&d.name)) {
+        super::mirror::announce(&disk.name);
+    }
+    let named = inventory::by_id_links(std::path::Path::new("/dev/disk/by-id"));
+    let named_disks = disks
+        .iter()
+        .filter(|d| named.contains_key(&d.name))
+        .map(|d| d.id.clone())
+        .collect();
     // A pool with a silent disk waits for it, and is tried at once when it is
     // back.
     let waits = |pool: &ManagedPool, silent: &std::collections::BTreeSet<String>| {
@@ -1247,7 +1286,7 @@ pub fn reconnect(state: &StateFiles) {
         Ok(mut guard) => plan_reconnect(
             &mut guard,
             &offline,
-            &present_disks,
+            &named_disks,
             std::time::Instant::now(),
         )
         .into_iter()
@@ -1309,10 +1348,18 @@ pub fn reconnect(state: &StateFiles) {
         if !still_known || super::health::pool_busy(&pool.name) {
             continue;
         }
-        if let Some(older) = super::zfs_older::check(&state.durable(), pool) {
-            super::zfs_older::hold(state, pool, &older);
-            continue;
-        }
+        let opened = match super::zfs_older::open(state, pool) {
+            Ok(super::zfs_older::Opening::Unknown) => false,
+            Ok(super::zfs_older::Opening::Open) => true,
+            Ok(super::zfs_older::Opening::Closed(older)) => {
+                super::zfs_older::hold(state, pool, &older);
+                continue;
+            }
+            Err(e) => {
+                tracing::error!(pool = pool.name, e = %e.1, "a pool stays closed");
+                continue;
+            }
+        };
         let from = super::silent::import_from(&silent);
         let import = |options: &[&str]| {
             let mut args = vec!["import"];
@@ -1322,14 +1369,17 @@ pub fn reconnect(state: &StateFiles) {
             try_run("zpool", &args).is_some()
         };
         let ok = if pool.encrypted {
-            let imported = import(&["-N"]);
+            let imported = opened || import(&["-N"]);
             if imported
                 && pool.tpm_auto_unlock
-                && let Err(e) = super::pool_crypto::unlock_zfs_pool_tpm(pool)
+                && let Err(e) = super::pool_crypto::unlock_zfs_pool_tpm(state, pool)
             {
                 tracing::warn!(pool = %pool.name, error = %e.1, "TPM unlock failed after pool reconnect");
             }
             imported
+        } else if opened {
+            mount_all(&pool.name);
+            true
         } else {
             import(&["-o", "cachefile=/etc/zfs/zpool.cache"])
         };
