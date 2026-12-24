@@ -12,7 +12,9 @@ The VFS interface is versioned and requires matching source headers.
 `build-in-container` sets `SAMBA_SRC` to the configured source tree and
 `SAMBA_ROOT` to the extracted Arch packages. The PKGBUILD checks the
 header and library hashes, links against the stock exports and runs the
-permissions test. Its only payload is `/usr/lib/samba/vfs/enzim_smart.so`.
+permissions test. It installs `enzim_smart.so`, and `enzim_list.so`
+for every share: Samba shows a folder it cannot read as an empty one, and
+this module refuses to open it instead.
 Stock Samba 4.25.4 needs talloc 2.6.0 without saying so in its package, so
 the module package asks for it.
 

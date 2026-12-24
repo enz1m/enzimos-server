@@ -17,9 +17,9 @@ for p in /pkgs/enzimos-*.pkg.tar.zst; do namcap "$p" | grep -E " E: " | grep -v 
 echo "namcap: no errors"
 check "install packages" pacman -U --noconfirm /pkgs/*.pkg.tar.zst /zfs/*.pkg.tar.zst
 check "Pinned Samba pair installed" bash -c "pacman -Q samba | grep -Fx \"samba 2:4.25.4-1\" && pacman -Q smbclient | grep -Fx \"smbclient 2:4.25.4-1\""
-check "Smart VFS package owns the module" bash -c "pacman -Qqo /usr/lib/samba/vfs/enzim_smart.so | grep -Fx enzimos-smart-vfs"
+check "Smart VFS package owns the modules" bash -c "for m in smart list; do pacman -Qqo /usr/lib/samba/vfs/enzim_\$m.so | grep -Fx enzimos-smart-vfs || exit 1; done"
 check "Smart VFS stock Samba ABI" bash -c "echo \"45dedbc151a7fbe053eb2d193d078b2ec189d5051a5fa30def3ce7a7012e9ce2  /usr/lib/samba/libsmbd-base-private-samba.so\" | sha256sum -c -"
-check "Smart VFS resolves against stock exports" bash -c "ldd -r /usr/lib/samba/vfs/enzim_smart.so >/tmp/vfs-ldd 2>&1 && ! grep -E \"not found|undefined symbol\" /tmp/vfs-ldd"
+check "Smart VFS resolves against stock exports" bash -c "ldd -r /usr/lib/samba/vfs/enzim_{smart,list}.so >/tmp/vfs-ldd 2>&1 && ! grep -E \"not found|undefined symbol\" /tmp/vfs-ldd"
 check "Smart pool partitioning and volume tools" bash -c "for tool in sgdisk lvmdevices pvcreate vgcreate lvcreate mkfs.btrfs dmsetup; do command -v \$tool || exit 1; done; sgdisk --version"
 check "Smart pools own RAID assembly and keep md naming" bash -c "test -f /etc/udev/rules.d/64-md-raid-assembly.rules && ! grep -Eq \"^[[:space:]]*[^#[:space:]]\" /etc/udev/rules.d/64-md-raid-assembly.rules && test -s /usr/lib/udev/rules.d/63-md-raid-arrays.rules && test ! -e /etc/udev/rules.d/63-md-raid-arrays.rules"
 # Exercise the installed generator in the disposable container.

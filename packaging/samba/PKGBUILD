@@ -1,8 +1,8 @@
 pkgname=enzimos-smart-vfs
 pkgver=4.25.4
-pkgrel=1
+pkgrel=2
 arch=(x86_64)
-pkgdesc='Smart pool admission filter for stock Samba'
+pkgdesc='Smart pool admission filter and folder check for stock Samba'
 license=('GPL-3.0-or-later')
 depends=(glibc tevent 'talloc>=2.6.0' 'samba=2:4.25.4-1' 'smbclient=2:4.25.4-1')
 options=(!debug !lto)
@@ -17,11 +17,12 @@ build() {
     -Ibin/default/source3 -Isource3 -Ibin/default/source3/include -Isource3/include
     -Ibin/default/include -Iinclude -Ibin/default -I. -Ilib/replace -Ilib/talloc -Ilib/tevent
     -Ilib/tdb/include -Ilib -Ibin/default/source4 -Isource4 -Isource4/include)
-  cc $CFLAGS -fPIC -shared "${flags[@]}" \
-    "$startdir/enzim_smart.c" $LDFLAGS -Wl,-z,defs,-rpath,/usr/lib/samba \
+  local module
+  for module in enzim_smart enzim_list; do cc $CFLAGS -fPIC -shared "${flags[@]}" \
+    "$startdir/$module.c" $LDFLAGS -Wl,-z,defs,-rpath,/usr/lib/samba \
     -L"$lib/samba" -L"$lib" -l:libsmbd-base-private-samba.so -l:libsmbconf.so.0 \
     -l:libsamba-util.so.0 -l:libsamba-security-private-samba.so -l:libsmbd-shim-private-samba.so -l:libtevent-util.so.0 -ltevent -ltalloc \
-    -o "$srcdir/enzim_smart.so"
+    -o "$srcdir/$module.so"; done
   cc $CFLAGS "${flags[@]}" -fvisibility=hidden -ffunction-sections -fdata-sections -Wl,--gc-sections \
     "$startdir/permissions.c" -o "$srcdir/permissions"
 }
@@ -29,5 +30,5 @@ check() {
   "$srcdir/permissions"
 }
 package() {
-  install -Dm755 "$srcdir/enzim_smart.so" "$pkgdir/usr/lib/samba/vfs/enzim_smart.so"
+  install -Dm755 -t "$pkgdir/usr/lib/samba/vfs" "$srcdir"/enzim_{smart,list}.so
 }

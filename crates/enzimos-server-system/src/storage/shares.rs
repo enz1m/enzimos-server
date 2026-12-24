@@ -266,7 +266,7 @@ fn configured(shares: &[ShareConfig], groups: &[ShareGroup], multichannel: bool)
     // with a Time Machine share they are on for every share.
     if shares.iter().any(|s| s.time_machine.is_some()) {
         out.push_str(
-            "\tvfs objects = catia fruit streams_xattr\n\
+            "\tvfs objects = catia fruit streams_xattr enzim_list\n\
              \tfruit:metadata = stream\n\
              \tfruit:model = MacSamba\n\
              \tfruit:posix_rename = yes\n\
@@ -275,6 +275,8 @@ fn configured(shares: &[ShareConfig], groups: &[ShareGroup], multichannel: bool)
              \tfruit:wipe_intentionally_left_blank_rfork = yes\n\
              \tfruit:delete_empty_adfiles = yes\n",
         );
+    } else {
+        out.push_str("\tvfs objects = enzim_list\n");
     }
     for share in shares {
         if !valid_share_name(&share.name) {
@@ -337,7 +339,7 @@ fn configured(shares: &[ShareConfig], groups: &[ShareGroup], multichannel: bool)
                     (true, false) => "shadow_copy2",
                     _ => "recycle",
                 };
-                out.push_str(&format!("\tvfs objects = {apple}{modules}\n"));
+                out.push_str(&format!("\tvfs objects = {apple}{modules} enzim_list\n"));
                 if recycle {
                     out.push_str("\trecycle:repository = .recycle/%U\n\trecycle:keeptree = yes\n\trecycle:versions = yes\n\trecycle:touch = yes\n\trecycle:directory_mode = 0700\n\trecycle:subdir_mode = 0700\n\trecycle:exclude_dir = .recycle\n");
                 }
@@ -1688,7 +1690,7 @@ mod tests {
     #[test]
     fn previous_versions_are_optional_and_keep_apple_extensions() {
         let mut s = share("docs", false, &[("reader", AccessLevel::Read)]);
-        assert!(render(&[s.clone()], &[]).contains("vfs objects = shadow_copy2"));
+        assert!(render(&[s.clone()], &[]).contains("vfs objects = shadow_copy2 enzim_list\n"));
         s.time_machine = Some(enzimos_server_protocol::TimeMachine { max_bytes: None });
         assert!(render(&[s.clone()], &[]).contains("catia fruit streams_xattr shadow_copy2"));
         s.previous_versions = Some(false);
@@ -1699,7 +1701,7 @@ mod tests {
     #[test]
     fn time_machine_turns_on_apple_extensions_and_advertises_the_share() {
         let plain = vec![share("media", false, &[("anna", AccessLevel::Write)])];
-        assert!(!render(&plain, &[]).contains("fruit"));
+        assert!(render(&plain, &[]).contains("\tvfs objects = enzim_list\n"));
         let avahi_plain = avahi(&plain, false).unwrap();
         assert!(avahi_plain.contains("<type>_smb._tcp</type><port>445</port>"));
         assert!(!avahi_plain.contains("_adisk"));
@@ -1712,7 +1714,7 @@ mod tests {
         });
         let shares = vec![plain[0].clone(), backups];
         let conf = render(&shares, &[]);
-        assert!(conf.contains("\tvfs objects = catia fruit streams_xattr\n"));
+        assert!(conf.contains("\tvfs objects = catia fruit streams_xattr enzim_list\n"));
         assert!(conf.contains("\tmulticast dns register = no\n"));
         let macs = conf.split("[macs]").nth(1).unwrap();
         assert!(macs.contains("\tfruit:time machine = yes\n"));
