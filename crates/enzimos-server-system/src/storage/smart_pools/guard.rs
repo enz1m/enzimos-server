@@ -456,9 +456,27 @@ pub fn verify_md_for_teardown(
     if !Path::new(md_dev).try_exists().map_err(unavailable)? {
         return Ok(false);
     }
-    let detail = command("mdadm", &["--detail", md_dev])?;
+    let mut detail = command("mdadm", &["--detail", md_dev])?;
+    if !detail.lines().any(|l| l.trim().starts_with("UUID :")) {
+        // mdadm takes it from the disks. Once all of them have failed, only the
+        // kernel still knows it.
+        let real = std::fs::canonicalize(md_dev).map_err(unavailable)?;
+        let name = real
+            .file_name()
+            .ok_or_else(|| invalid("unparseable md device"))?;
+        let uuid = std::fs::read_to_string(Path::new("/sys/block").join(name).join("md/uuid"))
+            .map_err(unavailable)?;
+        detail.insert_str(0, &format!("UUID : {}\n", mdadm_uuid(&uuid)));
+    }
     validate_md_components(md_dev, &detail, expected_md_uuid, allowed_dm_names)?;
     Ok(true)
+}
+
+/// The kernel's text of an array's UUID, written the way mdadm does it.
+fn mdadm_uuid(kernel: &str) -> String {
+    let digits: Vec<char> = kernel.trim().chars().filter(|c| *c != '-').collect();
+    let parts: Vec<String> = digits.chunks(8).map(|part| part.iter().collect()).collect();
+    parts.join(":")
 }
 
 /// Execute a validated LV removal batch strictly through `linux::mutate_pv` (PV flush barrier).
@@ -831,6 +849,14 @@ mod tests {
                 None,
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn the_kernels_uuid_of_an_array_is_the_one_on_record() {
+        assert_eq!(
+            mdadm_uuid("45b1f64d-b1e5-8753-87e7-e45aaa7f586d\n"),
+            "45b1f64d:b1e58753:87e7e45a:aa7f586d"
         );
     }
 
