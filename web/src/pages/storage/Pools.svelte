@@ -777,7 +777,7 @@
   }
 
   function changes(pool: Pool): { mode: ChangeMode; icon: string; advanced?: boolean }[] {
-    if (pool.kind === "array") return [];
+    if (pool.kind === "array" || isSuspended(pool)) return [];
     const locked = isLocked(pool) && pool.kind === "btrfs";
     if (pool.lockReason && !isPoolClosed(pool) && !locked) return [];
     if (isPoolClosed(pool) || locked) return [{ mode: "delete", icon: "trash-2", advanced: true }];
@@ -1652,7 +1652,7 @@
                 {#if pool.datasets.length > 4}
                   <Button variant="ghost" size="md" onclick={() => (activeTab = "folders")}>{t("pool-view-all")}</Button>
                 {/if}
-                {#if !closed && !pool.lockReason}
+                {#if !closed && !isSuspended(pool) && !pool.lockReason}
                   <Button variant="ghost" size="md" icon="plus" onclick={() => startDataset(pool)}>{t("dataset-new")}</Button>
                 {/if}
               </div>
@@ -1745,7 +1745,7 @@
                 {#if openShares && pool.health === "online" && pool.datasets.length}
                   <Button variant="ghost" size="md" icon="share-2" onclick={openShares}>{t("pool-open-shares")}</Button>
                 {/if}
-                {#if !closed && !pool.lockReason}
+                {#if !closed && !isSuspended(pool) && !pool.lockReason}
                   <Button variant="primary" size="md" icon="plus" onclick={() => startDataset(pool)}>{t("dataset-new")}</Button>
                 {/if}
               </div>
