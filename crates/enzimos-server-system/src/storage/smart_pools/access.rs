@@ -156,6 +156,7 @@ impl Store {
     /// The record stays until access is back as it was. A share that then
     /// fails to publish is left to the periodic refresh.
     pub(super) fn settle_access_change(&mut self, change: &AccessChange) -> Result<()> {
+        self.journal.still()?;
         let pool = &change.pool;
         if let Some(earlier) = &change.earlier {
             self.revert_access(pool, earlier)?;

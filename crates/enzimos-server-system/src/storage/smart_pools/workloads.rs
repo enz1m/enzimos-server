@@ -498,16 +498,20 @@ fn headroom(
 /// Extend the home ahead of its applications. They write without asking, so
 /// keep the same distance from a full volume as SMB writers do.
 fn keep_ahead(store: &mut Store, home: &Home, cohort: &Cohort) -> Result<()> {
-    let layout = cohort.validate(store)?;
-    if cohort.covers(RESERVE) {
+    if cohort.validate(store).is_ok() && cohort.covers(RESERVE) {
         return Ok(());
     }
+    if store.journal.still().is_err() {
+        // Long writes are no fault of this home. The next round looks again.
+        return Ok(());
+    }
+    let layout = cohort.validate(store)?;
     let target = writers::budget::Load::default().target()?;
     let ahead = writers::recent::Recent::ahead(RESERVE);
     if headroom(home, &layout, ahead, target)? == writers::Capacity::Ready {
         return cohort.assessed();
     }
-    // Holding Store means no SMB write is in flight, so nothing is held.
+    // Edits are paused, so no SMB write is in flight and nothing is held.
     if let Ok(writers::Capacity::Grow(delta)) = headroom(home, &layout, RESERVE, target)
         && let Err(e) = cohort.extend(store, &layout, delta, &BTreeMap::new())
     {
@@ -554,7 +558,7 @@ pub fn watch(mount: super::IntentMount) {
     for home in active() {
         // Avoid racing a maintenance transaction. Its own admission gate handles
         // withdrawal, and the loss watcher runs independently of the Store lock.
-        let Ok(mut store) = Store::open(mount.clone()) else {
+        let Ok(mut store) = Store::until_change(mount.clone()) else {
             return;
         };
         let result = (|| {

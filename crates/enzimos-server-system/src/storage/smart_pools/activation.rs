@@ -515,6 +515,7 @@ impl Store {
     ) -> Result<Vec<SmartArea>> {
         require(!recovered || rescue, "overlay requires rescue mode")?;
         require(self.journal.rescue == rescue, "wrong journal access mode")?;
+        self.journal.still()?;
         if !rescue {
             // Blocker A & R6: block OTHER threads while allowing the pool lease holder itself
             // to run writer retirement (`Cohort::retire -> activate_at_start`).

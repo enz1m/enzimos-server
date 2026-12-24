@@ -637,7 +637,10 @@ static bool begin_as(vfs_handle_struct *h, struct edit *e, const char *kind,
         uint64_t now = state(p), allowance = atomic_load(&p->control->allowance);
         /* The writes that run end on this thread, so never wait for them. */
         uint64_t flying = MIN(p->flying, ahead(allowance));
-        if (now == OPEN && valid(p) &&
+        /* Only this thread can count them as over, so a pause cannot have
+         * begun before it is done here, and would wait for it in vain. */
+        bool open = now == OPEN || (now == PAUSED && p->flying);
+        if (open && valid(p) &&
             flying + p->sent.steps + p->next.steps + need <= allowance) {
             if (!p->next.steps) p->next.since = monotonic();
             p->next.steps += need;
@@ -645,7 +648,7 @@ static bool begin_as(vfs_handle_struct *h, struct edit *e, const char *kind,
         }
         atomic_fetch_sub(&p->usage->running, 1);
         if (monotonic() > until) { errno = EBUSY; return false; }
-        if (now != OPEN) {
+        if (!open) {
             await(p, 2);
         } else if (p->sent.steps || p->next.steps) {
             confirm(p);

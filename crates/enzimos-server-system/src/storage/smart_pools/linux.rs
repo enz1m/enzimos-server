@@ -975,6 +975,7 @@ impl Store {
 
     /// Resume only an enrolled job. No caller-supplied steps are accepted.
     pub fn resume_linux(&mut self, pool: &str) -> Result<()> {
+        self.journal.still()?;
         self.follow_decision(pool)?;
         let j = self
             .pending_job(pool)?

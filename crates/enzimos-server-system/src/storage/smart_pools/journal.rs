@@ -106,7 +106,9 @@ pub(super) struct Journal {
     away: bool,
     // Released after the lock on `root`.
     turn: Option<super::writers::priority::Turn<'static>>,
-    quiet: Option<super::writers::permits::Quiet>,
+    quiet: std::sync::OnceLock<super::writers::permits::Quiet>,
+    /// Edits go on until the first change.
+    late: bool,
 }
 
 #[cfg(test)]
@@ -136,7 +138,7 @@ impl Journal {
 
     /// Edits wait until this journal is closed. They do not take its lock.
     pub(super) fn hush(&mut self, limit: std::time::Duration) -> Result<()> {
-        self.quiet = Some(super::writers::permits::quiet(limit)?);
+        self.quiet = super::writers::permits::quiet(limit)?.into();
         Ok(())
     }
 
@@ -145,12 +147,36 @@ impl Journal {
         Self::take(mount, false, std::time::Duration::from_secs(20))
     }
 
+    /// For work that seldom changes anything. Reading can take long while people
+    /// save, so edits wait only from the first change on. Nobody else can change
+    /// the records meanwhile.
+    #[track_caller]
+    pub(super) fn until_change(mount: IntentMount) -> Result<Self> {
+        let mut journal = Self::take(mount, false, std::time::Duration::from_secs(20))?;
+        journal.late = true;
+        Ok(journal)
+    }
+
+    /// Has to run before a change of anything that edits depend on. Writing a
+    /// record does it too.
+    pub(super) fn still(&self) -> Result<()> {
+        if self.late && self.quiet.get().is_none() {
+            let quiet = super::writers::permits::quiet(std::time::Duration::from_secs(10))?;
+            let _ = self.quiet.set(quiet);
+        }
+        Ok(())
+    }
+
+    pub(super) fn edits_go_on(&self) -> bool {
+        self.late && self.quiet.get().is_none()
+    }
+
     /// For a write of one record that says nothing about who may edit what.
     /// The waiting edits go on at once, and the full check follows.
     pub(super) fn quietly(&self, write: impl FnOnce(&Self) -> Result<()>) -> Result<()> {
         let before = changes();
         write(self)?;
-        if let Some(quiet) = &self.quiet {
+        if let Some(quiet) = self.quiet.get() {
             quiet.accept(before);
         }
         Ok(())
@@ -246,7 +272,8 @@ impl Journal {
             rescue,
             away: false,
             turn: None,
-            quiet: None,
+            quiet: Default::default(),
+            late: false,
         };
         journal.check()?;
         Ok(journal)
@@ -264,13 +291,14 @@ impl Journal {
             rescue: false,
             away: false,
             turn: None,
-            quiet: None,
+            quiet: Default::default(),
+            late: false,
         }
     }
 
     /// Gives up the lock. Nothing can be read or written until `enter`.
     pub(super) fn leave(&mut self) -> Result<()> {
-        self.quiet = None;
+        self.quiet.take();
         self.away = true;
         self.root.unlock().map_err(unavailable)?;
         self.turn = None;
@@ -328,6 +356,7 @@ impl Journal {
     }
 
     pub(super) fn consume(&self, name: &str) -> Result<bool> {
+        self.still()?;
         let _change = Change;
         self.check()?;
         let path = self.path(name);
@@ -380,13 +409,15 @@ impl Journal {
             rescue: false,
             away: false,
             turn: None,
-            quiet: None,
+            quiet: Default::default(),
+            late: false,
         };
         staged.mkdir("pools")?;
         staged.mkdir(&format!("pools/{pool}"))?;
         Ok(staged)
     }
     pub(super) fn quarantine(&self, pool: &str) -> Result<()> {
+        self.still()?;
         let _change = Change;
         self.check()?;
         let from = self.path(&format!("pools/{pool}"));
@@ -404,6 +435,7 @@ impl Journal {
     }
 
     pub(super) fn publish(&self, staged: &Self, pool: &str) -> Result<()> {
+        self.still()?;
         let _change = Change;
         self.check()?;
         let name = format!("pools/{pool}");
@@ -611,6 +643,7 @@ impl Journal {
     }
 
     pub fn replace<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+        self.still()?;
         let _change = Change;
         self.check()?;
         let bytes = frame(value)?;
@@ -664,6 +697,7 @@ impl Journal {
     }
 
     pub fn append<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+        self.still()?;
         let _change = Change;
         self.check()?;
         let bytes = frame(value)?;
@@ -883,4 +917,16 @@ fn dispatcher_only_retries_transient_contention_within_budget() {
     lock_journal(&pending, Duration::from_secs(1)).unwrap();
     release.join().unwrap();
     assert!(File::open(dir.path()).unwrap().try_lock().is_err());
+}
+
+#[test]
+fn edits_wait_only_once_something_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut journal = Journal::fixture(dir.path());
+    journal.initialize().unwrap();
+    journal.late = true;
+    journal.single::<String>("installation").unwrap();
+    assert!(journal.edits_go_on());
+    journal.replace("installation", &nonce().unwrap()).unwrap();
+    assert!(!journal.edits_go_on());
 }

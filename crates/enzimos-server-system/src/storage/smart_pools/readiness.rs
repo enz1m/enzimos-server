@@ -1288,6 +1288,7 @@ impl Store {
             let current = if current.generation == revision.generation {
                 current
             } else {
+                self.journal.still()?;
                 {
                     let _lock = runtime()?;
                     require(active()?.contains(id), "withdrawal in progress")?;
@@ -1300,6 +1301,7 @@ impl Store {
             if same && (!markers(".people")?.contains(id) || Settling::list().contains(id)) {
                 return Ok(());
             }
+            self.journal.still()?;
             if editors.is_empty() && !same {
                 super::audit::check_readers(&revision.pool, layout, f, &users)?;
             }
@@ -1314,6 +1316,7 @@ impl Store {
                 Err(e) => tracing::warn!(folder = id, %e, "Share closed to change its people"),
             }
         }
+        self.journal.still()?;
         stop(id)?;
         if users.is_empty() {
             return Ok(());
@@ -1857,7 +1860,7 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
         let changes = super::journal::changes();
         let mut round = Round::new(std::time::Duration::from_secs(1));
         let (store, refreshed) = loop {
-            let mut store = Store::open(mount.clone())?;
+            let mut store = Store::until_change(mount.clone())?;
             require(
                 !super::writers::cohort::stopping(),
                 "the server is stopping",
@@ -1991,6 +1994,14 @@ impl Store {
         let mut left = self.member_left(pool)?;
         let tried = round.tried.clone();
         let mut result = self.publish_pool(pool, enabled, &mut keep, &mut live, round);
+        // A disk that is busy with saves can answer too late. No folder may
+        // close for that.
+        if result.is_err() && self.journal.edits_go_on() {
+            self.journal.still()?;
+            round.tried.clone_from(&tried);
+            round.left = false;
+            result = self.publish_pool(pool, enabled, &mut keep, &mut live, round);
+        }
         // Reads fail while a disk is being pulled out. Its loss is on record a
         // moment later, and folders without a part on it must not close for that.
         for _ in 0..3 {
@@ -2013,6 +2024,7 @@ impl Store {
         // One that can't be closed leaves none of the others open.
         let mut stopped = Ok(());
         for id in current.difference(&keep) {
+            self.journal.still()?;
             stopped = stop(id).and(stopped);
         }
         stopped?;

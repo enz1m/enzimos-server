@@ -630,6 +630,21 @@ pub(in super::super) struct Quiet {
 }
 
 pub(in super::super) fn quiet(limit: Duration) -> Result<Quiet> {
+    let end = Instant::now() + limit;
+    let mut patience = Duration::from_millis(1500);
+    loop {
+        let rest = end.saturating_duration_since(Instant::now());
+        match quiet_once(patience.min(rest)) {
+            // A client with several folders can wait in one of them for the
+            // pause to end, and cannot finish its writes in the others before
+            // that. So let the edits go on for a moment.
+            Err(_) if patience < rest => patience *= 2,
+            result => return result,
+        }
+    }
+}
+
+fn quiet_once(limit: Duration) -> Result<Quiet> {
     let mut quiet = Quiet {
         homes: Vec::new(),
         changes: super::super::journal::changes().into(),

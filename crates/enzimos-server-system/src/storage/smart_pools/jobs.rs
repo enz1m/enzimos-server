@@ -1130,6 +1130,7 @@ impl Store {
         }
         super::activation::writable(id, &layout)?;
         if super::folders::waiting(&self.journal, id)? && !self.has_active_job(id)? {
+            self.journal.still()?;
             super::folders::put_back(&self.journal, id, &layout)?;
         }
         let base = h.tip().ok_or_else(|| invalid("missing head"))?;

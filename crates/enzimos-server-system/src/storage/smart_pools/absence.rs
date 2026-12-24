@@ -1100,6 +1100,7 @@ impl Store {
 
     /// Homes the owner is about to continue without these members.
     pub(super) fn release_homes(&mut self, pool: &str, lost: &BTreeSet<String>) -> Result<()> {
+        self.journal.still()?;
         let layout = self.verified_layout(pool)?;
         let mut layout = super::disk_move::spread(self, pool, &layout)?;
         layout.local.missing.extend(lost.iter().cloned());
@@ -1620,6 +1621,7 @@ impl Store {
         asked: &BTreeSet<String>,
         verdicts: &mut BTreeMap<String, Returned>,
     ) -> Result<BTreeSet<String>> {
+        self.journal.still()?;
         let layout = &super::disk_move::spread(self, pool, layout)?;
         let absent: BTreeSet<String> = layout.local.missing.difference(back).cloned().collect();
         let homes: Vec<&str> = layout

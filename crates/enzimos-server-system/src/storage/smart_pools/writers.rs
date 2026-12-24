@@ -1140,6 +1140,7 @@ impl Store {
     /// At service start an open epoch is not a clean boot, even if the
     /// watcher never got to record the incident. Verify before remounting.
     pub fn activate_at_start(&mut self, pool: &str) -> Result<()> {
+        self.journal.still()?;
         // Starting over would withdraw storage from under its owner.
         require(!super::pool_busy_for_others(pool), super::POOL_BUSY)?;
         let result = self.recover_writers(pool);
@@ -1467,6 +1468,7 @@ impl Store {
 
     /// Mount a home again that a failed start left read-only.
     fn open_left(&mut self, pool: &str, layout: &Layout, area: &str) -> Result<()> {
+        self.journal.still()?;
         let dir = activation::path(pool, area);
         super::damage::refuse(&self.journal, pool, &dir, area)?;
         super::readiness::stop_area_folders(pool, area)?;
@@ -1479,6 +1481,7 @@ impl Store {
     /// Verify one home that nobody has written to since its epoch was left open,
     /// while the others stay in use.
     pub(super) fn verify_returned(&mut self, pool: &str, area: &str) -> Result<()> {
+        self.journal.still()?;
         let (revision, layout) = self.ready(pool)?;
         super::readiness::stop_area_folders(pool, area)?;
         super::readiness::detach_area_folders(&layout, area)?;
@@ -1518,6 +1521,7 @@ impl Store {
         let cohort = match live.filter(|c| c.admitting()) {
             Some(c) => c,
             None => {
+                self.journal.still()?;
                 let (revision, layout) = self.ready(pool)?;
                 require(
                     home_eligible(self, pool, &layout, area),
@@ -1548,6 +1552,7 @@ impl Store {
             if cohort.permits_folder(&folder.id) {
                 continue;
             }
+            self.journal.still()?;
             super::readiness::stop(&folder.id)?;
             if let Err(e) = cohort.prepare_folder(self, folder) {
                 tracing::warn!(pool, folder = %folder.id, %e, "folder stays read-only");

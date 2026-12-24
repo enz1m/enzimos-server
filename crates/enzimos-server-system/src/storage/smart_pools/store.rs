@@ -536,6 +536,11 @@ impl Store {
         Self::load(Journal::open(mount)?)
     }
 
+    #[track_caller]
+    pub(super) fn until_change(mount: IntentMount) -> Result<Self> {
+        Self::load(Journal::until_change(mount)?)
+    }
+
     /// The caller mounts @storage-intents read-only with log replay disabled.
     /// No transaction, checkpoint or orphan cleanup is allowed in this view.
     #[track_caller]

@@ -34,7 +34,7 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
         tracing::warn!(%e, "interrupted disk changes deferred");
     }
     let (due, unseen, stopped, reported, held, full, result) = {
-        let mut s = Store::open(mount.clone())?;
+        let mut s = Store::until_change(mount.clone())?;
         require(
             !super::writers::cohort::stopping(),
             "the server is stopping",

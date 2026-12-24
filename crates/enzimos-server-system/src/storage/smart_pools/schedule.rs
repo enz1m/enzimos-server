@@ -551,7 +551,7 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
     let tz = crate::timezone::current();
     let mut take = Vec::new();
     {
-        let mut s = Store::open(mount.clone())?;
+        let mut s = Store::until_change(mount.clone())?;
         let mut plans = s.snapshot_plans(pool)?;
         let mut policies = policies(state, pool)?;
         if policies.is_empty()
