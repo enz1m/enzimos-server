@@ -155,8 +155,11 @@
   let terminal = $state("");
   let live = $state("");
   const raw = $derived(latest ?? initialStorage);
+  // The next list can take a while to arrive, so a deleted pool leaves the page at once.
+  let deleted = $state("");
   const storage = $derived({
     ...raw,
+    pools: raw.pools.filter((p) => p.name !== deleted),
     disks: protect(raw.disks.map((d) => ({ ...d, disk: diskReadings(d.disk) })), smart, t).map((d) =>
       d.role.kind === "empty" && (!burns || burns.includes(d.disk.id))
         ? {
@@ -341,6 +344,9 @@
   $effect(() => {
     initialStorage;
     latest = undefined;
+  });
+  $effect(() => {
+    if (deleted && !raw.pools.some((p) => p.name === deleted)) deleted = "";
   });
   onMount(() => {
     let timer: ReturnType<typeof setTimeout>;
@@ -1946,7 +1952,10 @@
           },
         }
       : null}
-  ondone={onchanged}
+  ondone={() => {
+    deleted = "";
+    onchanged();
+  }}
 >
   {#snippet form()}
     <div class="form">
@@ -2194,7 +2203,10 @@
 </Dialog>
 
 {#if changePool}
-  <PoolChange bind:open={changeOpen} mode={changeMode} pool={changePool} {storage} target={changeTarget} {onchanged} />
+  <PoolChange bind:open={changeOpen} mode={changeMode} pool={changePool} {storage} target={changeTarget} onchanged={() => {
+    if (changeMode === "delete") deleted = changePool?.name ?? "";
+    onchanged();
+  }} />
 {/if}
 
 <style>
