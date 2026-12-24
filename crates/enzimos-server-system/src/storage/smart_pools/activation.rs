@@ -2774,6 +2774,7 @@ pub(super) fn resume_later() {
 /// Goes on with Fast mirror jobs and new homes that were interrupted, if there
 /// are any. Called again and again.
 pub fn resume_fast_mirrors(mount: super::IntentMount) {
+    super::first_pass::finish(&mount);
     if !RESUME_FAST_MIRRORS.swap(false, std::sync::atomic::Ordering::AcqRel) {
         return;
     }

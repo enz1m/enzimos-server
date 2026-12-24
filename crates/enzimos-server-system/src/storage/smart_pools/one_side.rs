@@ -276,6 +276,7 @@ mod tests {
                 exported_sectors: 1000,
                 degraded_writer_epoch: false,
                 saves_on: None,
+                first_pass: None,
             }],
             cache_attachments: vec![],
             folders: vec![],

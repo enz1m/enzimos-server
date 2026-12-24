@@ -20,6 +20,7 @@ mod damage;
 mod discard;
 mod disk_move;
 mod expand;
+mod first_pass;
 mod folders;
 mod found;
 mod go_back;

@@ -590,10 +590,14 @@ fn check_everything(
         };
         note(problems, &layout, &set.fs_uuid, checked);
     }
+    let too_early: BTreeSet<_> = (layout.fast_mirrors.iter())
+        .filter(|m| !done.contains(&m.fs_uuid) && super::first_pass::running(pool, m))
+        .map(|m| m.fs_uuid.clone())
+        .collect();
     for mirror in layout
         .fast_mirrors
         .iter()
-        .filter(|m| !done.contains(&m.fs_uuid))
+        .filter(|m| !done.contains(&m.fs_uuid) && !too_early.contains(&m.fs_uuid))
     {
         let checked = check_fast_mirror(mount, pool, &layout, mirror);
         note(problems, &layout, &mirror.fs_uuid, checked);
@@ -633,7 +637,7 @@ fn check_everything(
     Ok(layout
         .folders
         .iter()
-        .filter(|f| f.retained_until.is_none())
+        .filter(|f| f.retained_until.is_none() && !too_early.contains(&f.area))
         .map(|f| f.name.clone())
         .collect())
 }

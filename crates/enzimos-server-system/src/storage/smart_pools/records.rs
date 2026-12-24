@@ -949,6 +949,7 @@ impl Layout {
                     && areas.insert(&fm.fs_uuid)
                     && fm.exported_sectors > 0
                     && fm.saves_on.as_ref().is_none_or(|on| on.valid())
+                    && fm.first_pass.as_ref().is_none_or(|pass| pass.valid())
                     && !fm.ssd_side.is_empty()
                     && !fm.hdd_side.is_empty()
                     && fm.ssd_side.is_disjoint(&fm.hdd_side)

@@ -417,6 +417,8 @@ pub struct FastMirrorRecord {
     pub degraded_writer_epoch: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saves_on: Option<super::one_side::OneSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_pass: Option<super::first_pass::FirstPass>,
 }
 
 /// Parsed dm-cache `dmsetup status` line (strictly tokenized, Recheck2 §4c & Follow-up #2).
@@ -1310,20 +1312,21 @@ pub fn provision_fast_mirror_home(
             )?;
             super::linux::command("blockdev", &["--flushbufs", backing])?;
         }
+        // The first pass reads all of the SSD side and writes all of the HDD
+        // side, so only the SSD side needs checksums for its old content.
+        let hdd = map_path == hdd_map;
         if !Path::new(map_path).try_exists().map_err(unavailable)? {
-            super::linux::command(
-                "integritysetup",
-                &[
-                    "open",
-                    "--integrity-recalculate",
-                    "--buffer-sectors",
-                    "128",
-                    backing,
-                    name,
-                ],
-            )?;
+            open_integrity(backing, name, !hdd)?;
         }
         if !already_formatted {
+            if hdd {
+                super::first_pass::erase_ends(map_path)?;
+                // Anything that looked at the disk before that got an error, and
+                // the device counts them until it is closed.
+                let _ = super::linux::command("udevadm", &["settle", "--timeout=10"]);
+                super::linux::command("integritysetup", &["close", name])?;
+                open_integrity(backing, name, false)?;
+            }
             let size_bytes: u64 = super::linux::command("blockdev", &["--getsize64", map_path])?
                 .trim()
                 .parse()
@@ -1518,6 +1521,7 @@ pub fn provision_fast_mirror_home(
             exported_sectors: ssd_sectors,
             degraded_writer_epoch: false,
             saves_on: None,
+            first_pass: Some(super::first_pass::FirstPass::new()),
         },
         subvolume_id,
         subvolume_uuid,
@@ -2089,6 +2093,10 @@ pub fn verify_degraded_fast_mirror_for_replace(
         Path::new(&md_path).try_exists().unwrap_or(false),
         "FastMirror md array must be assembled degraded before side replacement",
     )?;
+    require(
+        side != "ssd" || !restart_first(pool, fm),
+        "Restart the server first. Then replace the SSD side.",
+    )?;
     let real_md = std::fs::canonicalize(&md_path).map_err(unavailable)?;
     let md_kname = real_md
         .file_name()
@@ -2241,7 +2249,9 @@ pub fn probe_fast_mirror_status(
         } else {
             "Files are read-only until a new disk is in"
         };
-        let what = if ssd_ok && hdd_ok {
+        let what = if missing_side.as_deref() == Some("ssd") && restart_first(pool, fm) {
+            "the SSD side is missing. You can open and copy the files, but not save new ones. Losing the remaining side will lose this folder. Restart the server first, then replace the SSD side.".to_owned()
+        } else if ssd_ok && hdd_ok {
             format!(
                 "the {side_label} side is out of date and not in use. {rw_note}, but losing the other side will lose this folder. Rebuild the {side_label} side."
             )
@@ -2353,6 +2363,7 @@ impl FastMirrorReplaceJob {
         }
         fm.degraded_writer_epoch = false;
         fm.saves_on = None;
+        fm.first_pass = None;
         fm
     }
 
@@ -2415,18 +2426,54 @@ fn open_side(backing: &str, name: &str) -> Result<()> {
     {
         return Ok(());
     }
-    super::linux::command(
-        "integritysetup",
-        &[
-            "open",
-            "--integrity-recalculate",
-            "--buffer-sectors",
-            "128",
-            backing,
-            name,
-        ],
-    )
-    .map(drop)
+    open_integrity(backing, name, false)
+}
+
+/// `accept` calculates missing checksums in the background, and lets blocks
+/// without one be read until then. The device remembers that when it is closed.
+fn open_integrity(backing: &str, name: &str, accept: bool) -> Result<()> {
+    let mut args = vec!["open", "--buffer-sectors", "128"];
+    if accept {
+        args.push("--integrity-recalculate");
+    }
+    args.extend([backing, name]);
+    super::linux::command("integritysetup", &args).map(drop)
+}
+
+/// Opens the only side in use. An HDD side whose first pass didn't end has
+/// blocks without a checksum, and a new SSD side is filled by reading them all.
+fn open_side_alone(fm: &FastMirrorRecord, side: &str, backing: &str, name: &str) -> Result<()> {
+    if side == "hdd" && fm.first_pass.is_some() && !accepts_missing_checksums(name) {
+        if Path::new(&format!("/dev/mapper/{name}"))
+            .try_exists()
+            .unwrap_or(false)
+        {
+            super::linux::command("integritysetup", &["close", name])?;
+        }
+        return open_integrity(backing, name, true);
+    }
+    open_side(backing, name)
+}
+
+fn accepts_missing_checksums(name: &str) -> bool {
+    super::linux::command("dmsetup", &["status", "--noflush", name])
+        .is_ok_and(|out| recalculates(&out))
+}
+
+/// The status of dm-integrity ends with how far it calculated checksums, or
+/// with "-" if it never did.
+fn recalculates(status: &str) -> bool {
+    let mut fields = status.split_whitespace().skip(2);
+    fields.next() == Some("integrity") && fields.nth(2).is_some_and(|at| at.parse::<u64>().is_ok())
+}
+
+/// Whether a new SSD side can't be filled before the server restarted, because
+/// the HDD side is open without the checksums that its first pass still owed.
+fn restart_first(pool: &str, fm: &FastMirrorRecord) -> bool {
+    let name = fast_mirror_integrity_name(pool, &fm.home_id, "hdd");
+    fm.first_pass.is_some()
+        && Path::new(&format!("/dev/mapper/{name}")).exists()
+        && !accepts_missing_checksums(&name)
 }
 
 /// Opens a side, which replays its integrity journal, and reads its md
@@ -3006,6 +3053,13 @@ fn a_side_that_is_only_shown_was_not_written() {
 
 fn shown_from_one_side(pool: &str, home_id: &str) -> bool {
     super::telemetry::md_dir(&fast_mirror_md_path(pool, home_id)).is_some_and(|md| only_shown(&md))
+}
+
+pub(super) fn live_mirrors() -> Vec<(String, FastMirrorRecord)> {
+    let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    live.iter()
+        .map(|((pool, _), fm)| (pool.clone(), fm.clone()))
+        .collect()
 }
 
 /// Records the remaining side of every mirror that lost its other one as the
@@ -4153,6 +4207,10 @@ pub(super) fn check_fast_mirror(
     journal: &super::journal::Journal,
 ) -> Result<()> {
     const MISSING: &str = "not checked, one side of the Fast mirror is missing";
+    require(
+        !super::first_pass::running(pool, fm),
+        "not checked, the first full pass over its disks is still running. Check again when it is done",
+    )?;
     let alone = layout
         .side_left(fm)
         .filter(|_| !layout.home_uses(&fm.fs_uuid, |m| layout.local.missing.contains(m)));
@@ -4400,7 +4458,7 @@ fn show_fast_mirror(
     let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
     let info = examine_side_readonly(&backing, &format!("{name}-ro"))?;
     require(!info.rebuilding, "this side is only partly rebuilt")?;
-    open_side(&backing, &name)?;
+    open_side_alone(fm, side, &backing, &name)?;
     let md = fast_mirror_md_path(pool, &fm.home_id);
     let (uuid, map) = (
         format!("--uuid={}", fm.md_uuid),
@@ -4716,7 +4774,12 @@ fn assemble_sides(
     let mut assembled_maps = Vec::new();
     for (backing_opt, name) in selected_sides {
         if let Some(backing) = backing_opt {
-            open_side(backing, name)?;
+            if degraded {
+                let side = if name == &ssd_int { "ssd" } else { "hdd" };
+                open_side_alone(fm, side, backing, name)?;
+            } else {
+                open_side(backing, name)?;
+            }
             sides.0.retain(|n| n != name);
             assembled_maps.push(format!("/dev/mapper/{name}"));
         }
@@ -4960,17 +5023,7 @@ pub(super) fn join_fast_mirror_replacement(
     let surv_int_name = fast_mirror_integrity_name(pool, &fm.home_id, &surv_side);
     let surv_map = format!("/dev/mapper/{surv_int_name}");
     if !Path::new(&surv_map).try_exists().unwrap_or(false) {
-        super::linux::command(
-            "integritysetup",
-            &[
-                "open",
-                "--integrity-recalculate",
-                "--buffer-sectors",
-                "128",
-                &surv_backing,
-                &surv_int_name,
-            ],
-        )?;
+        open_side_alone(fm, &surv_side, &surv_backing, &surv_int_name)?;
     }
 
     // 2. Open the replacement side dm-integrity mapping.
@@ -5008,17 +5061,7 @@ pub(super) fn join_fast_mirror_replacement(
     let int_name = fast_mirror_integrity_name(pool, &fm.home_id, &job.side);
     let map = format!("/dev/mapper/{int_name}");
     if !Path::new(&map).try_exists().unwrap_or(false) {
-        super::linux::command(
-            "integritysetup",
-            &[
-                "open",
-                "--integrity-recalculate",
-                "--buffer-sectors",
-                "128",
-                &backing,
-                &int_name,
-            ],
-        )?;
+        open_integrity(&backing, &int_name, false)?;
     }
 
     if !job.in_place && !job.decided && mapping_sectors(&map)? < fm.exported_sectors {
@@ -8061,6 +8104,7 @@ mod tests {
             exported_sectors: 1000,
             degraded_writer_epoch: false,
             saves_on: None,
+            first_pass: None,
         };
         assert!(authority_superseded_by_layout(&auth, &replaced_fm));
         let unreplaced_fm = FastMirrorRecord {
@@ -8567,6 +8611,7 @@ mod tests {
             exported_sectors: 1000,
             degraded_writer_epoch: false,
             saves_on: None,
+            first_pass: None,
         };
         let mirrors = std::slice::from_ref(&fm);
         let newest = |guid| {
