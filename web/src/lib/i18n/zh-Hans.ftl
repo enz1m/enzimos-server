@@ -4777,6 +4777,7 @@ backups-restore-from = 备份位置
 backups-restore-point = 备份时间
 backups-private-folder = { $pool } 上的私有文件夹
 backups-shared-folder = { $folder } · 已共享
+backups-damaged-files = The last check found damaged files. Backups of { $folders } may contain damaged files.
 backups-shared-warning = 对此共享拥有编辑权限的用户可以删除这些备份。
 backups-shared-title = 应用备份保存在已共享的 { $folder } 中。
 backups-shared-change = 更改备份目标

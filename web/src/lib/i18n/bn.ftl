@@ -4780,6 +4780,7 @@ backups-restore-from = ব্যাকআপের জায়গা
 backups-restore-point = ব্যাকআপের সময়
 backups-private-folder = { $pool }-এ ব্যক্তিগত ফোল্ডার
 backups-shared-folder = { $folder } · শেয়ার করা
+backups-damaged-files = The last check found damaged files. Backups of { $folders } may contain damaged files.
 backups-shared-warning = এই শেয়ারে সম্পাদনার অনুমতি আছে এমন ব্যক্তিরা এই ব্যাকআপগুলি মুছে ফেলতে পারেন।
 backups-shared-title = অ্যাপ ব্যাকআপ { $folder }-এ যায়, যা শেয়ার করা।
 backups-shared-change = গন্তব্য পরিবর্তন করুন

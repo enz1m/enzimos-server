@@ -7702,6 +7702,9 @@ impl Query for Status {
                     if let Some(found) = super::pool_check::findings(&s.journal, &id, &layout)? {
                         value["checkFindings"] = found;
                     }
+                    value["damagedFolders"] = json!(super::pool_check::damaged_folders(
+                        &s.journal, &id, &layout
+                    )?);
                     if let Some(found) = super::parity::rebuild::findings(&s.journal, &id)? {
                         value["findings"] = found.summary();
                     }

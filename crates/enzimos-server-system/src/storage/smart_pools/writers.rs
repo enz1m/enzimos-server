@@ -9,6 +9,7 @@ pub(super) mod permits;
 pub(super) mod priority;
 pub(super) mod recent;
 pub mod request;
+pub(super) mod stripes;
 use super::absence::Returned;
 use super::{Area, Folder, Layout, Result, Revision, Store, activation, growth, invalid, require};
 use enzimos_server_protocol::{SmartGrant, SmartOperation};

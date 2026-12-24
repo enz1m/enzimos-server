@@ -2,9 +2,10 @@
 //! disks reported errors. The kernel forgets a file system error with the next
 //! mount, so the home is remembered here until a check of it is clean.
 use super::journal::Journal;
-use super::writers::recent::{ErrorCounts, errors_of, settle};
-use super::{Layout, Result, invalid, require, unavailable, writers};
+use super::writers::recent::{ErrorCounts, errors_of, new_errors, settle};
+use super::{Folder, Layout, Result, invalid, require, unavailable, writers};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Mutex;
@@ -506,7 +507,7 @@ fn read_all(home: &Home, paths: &[String]) -> Result<ErrorCounts> {
             let status = scrub_status(path, false)?;
             if !clean_scrub(&status) {
                 if !every_block_has_a_copy(&status) {
-                    return Err(invalid(unreadable_files(root, layout)));
+                    return Err(invalid(unreadable_files(root, layout, area, &status)));
                 }
                 clean = false;
             }
@@ -596,21 +597,56 @@ fn listed(mut names: Vec<String>) -> Option<String> {
     }
 }
 
+const UNREADABLE: &str = "these files can't be read correctly any more: ";
+const UNPLACED: &str = "the check found damaged data, but could not tell which files it is in";
+const OTHERS: &str = "All others can be opened";
+const INCOMPLETE: &str = "This list is incomplete, because the check found more damage than that";
+
 /// Names files that have no good copy left, after a check found damage.
-pub(super) fn unreadable_files(root: &str, layout: &Layout) -> String {
-    let (names, more) = super::parity::rebuild::unreadable_files(root, layout);
+pub(super) fn unreadable_files(root: &str, layout: &Layout, area: &str, status: &str) -> String {
+    let blocks = super::linux::uncorrectable(status);
+    let (names, more, complete) =
+        super::parity::rebuild::unreadable_files(root, layout, area, blocks);
     if names.is_empty() {
-        return "the check found damaged data, but could not tell which files it is in".into();
+        return UNPLACED.into();
     }
     let more = match more {
         0 => String::new(),
         n => format!(" and {n} more"),
     };
+    let others = match complete {
+        true => format!("{OTHERS}. Copy those"),
+        false => format!("{INCOMPLETE}. Copy the files that can be opened"),
+    };
+    // Nothing can be saved here any more until a check is clean.
+    let closed = File::open(root).is_ok_and(|dir| new_errors(&dir).unwrap_or(true));
+    let where_to = match closed {
+        true => "to a new folder and restore the damaged ones there",
+        false => "to another folder and restore the damaged ones",
+    };
     format!(
-        "these files can't be read correctly any more: {}{more}. All others can be opened. \
-         Copy those to another folder and restore the damaged ones from a backup",
+        "{UNREADABLE}{}{more}. {others} {where_to} from a backup",
         names.join(", ")
     )
+}
+
+/// The folders that this problem of their home is about, or all of them if it
+/// doesn't name every damaged file.
+pub(super) fn damaged_folders<'a>(problem: &str, folders: &[&'a Folder]) -> Vec<&'a Folder> {
+    let all = || folders.to_vec();
+    let Some((_, files)) = problem.split_once(UNREADABLE) else {
+        return if problem.contains(UNPLACED) {
+            all()
+        } else {
+            vec![]
+        };
+    };
+    let Some((files, _)) = files.split_once(OTHERS) else {
+        return all();
+    };
+    let named = |f: &&&Folder| files.contains(&format!("{}/", f.name));
+    let some: Vec<_> = folders.iter().filter(named).copied().collect();
+    if some.is_empty() { all() } else { some }
 }
 
 /// A read-only remount changes the mount and its file system. After an error
@@ -737,4 +773,31 @@ fn only_reads_that_failed_since_the_change_count() {
         "BTRFS error (device dm-4): bdev /dev/dm-4 errs: wr 1, rd 0, flush 0, corrupt 0, gen 0"
     ));
     assert!(!read("btrfs_printk: 7 callbacks suppressed"));
+}
+
+#[test]
+fn a_backup_is_doubted_only_for_folders_with_damaged_files() {
+    let folder = |name: &str| Folder {
+        previous_versions: None,
+        snapshots: vec![],
+        retained_from: None,
+        id: name.into(),
+        name: name.into(),
+        area: String::new(),
+        subvolume_id: 257,
+        subvolume_uuid: String::new(),
+        grants: vec![],
+        retained_until: None,
+    };
+    let (media, photos) = (folder("Media"), folder("Photos"));
+    let doubted = |why: &str| {
+        let all = damaged_folders(&format!("Media, Photos: {why}"), &[&media, &photos]);
+        all.into_iter().map(|f| f.name.clone()).collect::<Vec<_>>()
+    };
+    let one = format!("{UNREADABLE}Media/a.mkv");
+    assert_eq!(doubted(&format!("{one} and 2 more. {OTHERS}")), ["Media"]);
+    let both = ["Media", "Photos"];
+    assert_eq!(doubted(&format!("{one}. {INCOMPLETE}")), both);
+    assert_eq!(doubted(UNPLACED), both);
+    assert!(doubted("the check could not finish. Check again").is_empty());
 }

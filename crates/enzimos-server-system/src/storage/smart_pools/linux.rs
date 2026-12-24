@@ -895,17 +895,24 @@ fn only_a_running_check_has_a_percentage() {
     assert_eq!(percent_of(&status("finished")), None);
 }
 
+fn scrubbed<'a>(status: &'a str, key: &str) -> Option<&'a str> {
+    status
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(k, _)| k.trim() == key)
+        .map(|(_, v)| v.trim())
+}
+
 pub(super) fn every_block_has_a_copy(status: &str) -> bool {
-    let value = |key: &str| {
-        status
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .find(|(k, _)| k.trim() == key)
-            .map(|(_, v)| v.trim())
-    };
-    value("Status") == Some("finished")
-        && value("Uncorrectable") == Some("0")
-        && value("Unverified") == Some("0")
+    scrubbed(status, "Status") == Some("finished")
+        && scrubbed(status, "Uncorrectable") == Some("0")
+        && scrubbed(status, "Unverified") == Some("0")
+}
+
+/// How many damaged blocks no copy could repair. Counts every copy.
+pub(super) fn uncorrectable(status: &str) -> u64 {
+    let n = scrubbed(status, "Uncorrectable").and_then(|n| n.parse().ok());
+    n.unwrap_or(u64::MAX)
 }
 
 pub(super) fn clean_scrub(text: &str) -> bool {

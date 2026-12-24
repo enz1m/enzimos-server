@@ -4777,6 +4777,7 @@ backups-restore-from = バックアップの保存先
 backups-restore-point = バックアップの日時
 backups-private-folder = { $pool } の非公開フォルダー
 backups-shared-folder = { $folder } · 共有中
+backups-damaged-files = The last check found damaged files. Backups of { $folders } may contain damaged files.
 backups-shared-warning = この共有の編集権限を持つユーザーは、これらのバックアップを削除できます。
 backups-shared-title = アプリのバックアップ先 { $folder } は共有されています。
 backups-shared-change = バックアップ先を変更

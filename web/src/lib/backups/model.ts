@@ -212,6 +212,7 @@ export type SmartFolderSnapshots = {
   folder: Folder;
   share: string;
   label: string;
+  damaged?: boolean;
   accessible: boolean;
 };
 

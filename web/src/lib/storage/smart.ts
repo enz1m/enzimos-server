@@ -337,6 +337,8 @@ export type Pool = {
     /** Files without checksums, whose copies may differ after a failed write. */
     unchecked: string[];
   };
+  /** Folders with files that the last check could not read. */
+  damagedFolders?: string[];
   findings?: { damaged: number; unchecked: number; unlisted: number; unsaved: boolean };
   recordState: string;
   /** Set while an encrypted pool is locked. */

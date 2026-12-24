@@ -4851,6 +4851,7 @@ backups-restore-from = Backup place
 backups-restore-point = Backup from
 backups-private-folder = Private folder on { $pool }
 backups-shared-folder = { $folder } · Shared
+backups-damaged-files = The last check found damaged files. Backups of { $folders } may contain damaged files.
 backups-shared-warning = People with Edit on this share can delete these backups.
 backups-shared-title = App backups go to { $folder }, which is shared.
 backups-shared-change = Change destination

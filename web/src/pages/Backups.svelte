@@ -185,6 +185,7 @@
                   folder,
                   share,
                   label: `${p.inventory?.name ?? p.pool} / ${folder.name}`,
+                  damaged: p.damagedFolders?.includes(folder.id),
                   accessible: grants.some((s) => s.name === share),
                 };
               }),
@@ -299,6 +300,9 @@
   const bringing = $derived(all.find((p) => p.dest.bring)?.dest);
   const placeTried = $derived(all.find((p) => p.dest.id === triedPlace)?.dest.tried);
   const asleep = $derived(list.filter((i) => i.state === "locked").map((i) => i.name));
+  const damaged = $derived(
+    smartFolders.filter((s) => s.damaged && list.some((i) => i.id === "smart:" + s.folder.id && i.state !== "out")).map((s) => s.folder.name),
+  );
   const running = $derived(all.find((p) => p.running) ?? null);
   const first = $derived(!!running && !running.last);
   const newest = $derived(Math.max(0, ...all.map((p) => p.last ?? 0)));
@@ -560,6 +564,9 @@
 {/if}
 {#if appInventory && !appInventory.keySaved && (apps.planned.length || appPoints.length)}
   <p class="note"><Icon name="key-round" size={16} /><span><b>{t("app-key-missing")}</b> {t("app-key-body")}</span><Button onclick={() => (manageOpen = "apps")}>{t("app-key-save")}</Button></p>
+{/if}
+{#if damaged.length}
+  <p class="note" role="alert"><Icon name="triangle-alert" size={16} /><span>{t("backups-damaged-files", { folders: damaged.join(", ") })}</span></p>
 {/if}
 {#if sharedBackups.length}
   <p class="note"><Icon name="triangle-alert" size={16} /><span><b>{t("backups-shared-title", { folder: [...new Set(sharedBackups.map((b) => b.target))].join(", ") })}</b> {t("backups-shared-warning")}</span><Button onclick={() => { manageApp = sharedBackups[0].item; manageOpen = "apps"; }}>{t("backups-shared-change")}</Button></p>

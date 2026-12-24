@@ -4819,6 +4819,7 @@ backups-restore-from = Место копии
 backups-restore-point = Копия от
 backups-private-folder = Личная папка на { $pool }
 backups-shared-folder = { $folder } · Общая
+backups-damaged-files = The last check found damaged files. Backups of { $folders } may contain damaged files.
 backups-shared-warning = Пользователи с правом изменения в этой общей папке могут удалить эти резервные копии.
 backups-shared-title = Резервные копии приложений сохраняются в { $folder }, а это общая папка.
 backups-shared-change = Изменить место назначения

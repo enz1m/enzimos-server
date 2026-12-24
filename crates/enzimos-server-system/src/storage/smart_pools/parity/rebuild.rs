@@ -3,11 +3,13 @@
 //! member, so md can never trust old blocks on it.
 use super::super::journal::{IntentMount, Journal};
 use super::super::records::TierKind;
+use super::super::writers::stripes::Stripes;
 use super::super::{Layout, RecordDisk, Store, guard, policy::DiskScope};
 use super::*;
-use enzimos_server_protocol::SmartOperation;
+use enzimos_server_protocol::{SmartOperation, SmartPreset};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::os::unix::fs::MetadataExt;
 use std::sync::Mutex;
 
 const STORE_WAIT: Duration = Duration::from_secs(15 * 60);
@@ -1108,6 +1110,9 @@ impl Repair<'_> {
                 ..Default::default()
             },
             room: MAX_LIST,
+            striped: false,
+            wanted: 0,
+            blocks: BTreeSet::new(),
         };
         if !clean || forced {
             found.walk(Path::new(&dir))?;
@@ -1297,6 +1302,12 @@ struct Damage<'a> {
     broken: bool,
     list: Findings,
     room: usize,
+    /// Its files lie across several disks.
+    striped: bool,
+    /// How many damaged blocks to look for, and those that were found.
+    /// Snapshots and hard links share them.
+    wanted: u64,
+    blocks: BTreeSet<(u64, u64)>,
 }
 
 impl Damage<'_> {
@@ -1342,7 +1353,13 @@ impl Damage<'_> {
                 }
                 Ok(m) if m.is_dir() => self.walk(&path)?,
                 Ok(m) if m.is_file() => {
-                    if self.read && unreadable(&path) {
+                    let left = self.wanted.saturating_sub(self.blocks.len() as u64);
+                    let bad = match self.read {
+                        true => unreadable(&path, self.striped, left.max(1)),
+                        false => vec![],
+                    };
+                    if !bad.is_empty() {
+                        self.blocks.extend(bad.into_iter().map(|at| (m.ino(), at)));
                         self.add(&path, true);
                     } else if self.unchecked && m.len() > 0 && !has_checksums(&path) {
                         self.add(&path, false);
@@ -1355,9 +1372,21 @@ impl Damage<'_> {
     }
 }
 
-/// Reads every file. Returns the names of the first damaged ones, and how many
-/// more there are.
-pub(in super::super) fn unreadable_files(root: &str, layout: &Layout) -> (Vec<String>, usize) {
+/// Reads every file. Returns the names of the first damaged ones, how many more
+/// there are, and whether they hold all the blocks that a check could not
+/// correct.
+pub(in super::super) fn unreadable_files(
+    root: &str,
+    layout: &Layout,
+    area: &str,
+    uncorrectable: u64,
+) -> (Vec<String>, usize, bool) {
+    let area = layout.areas.iter().find(|a| a.fs_uuid == area);
+    let copies = area.map_or(1, |a| match a.preset {
+        SmartPreset::Fast => 1,
+        SmartPreset::Safe => a.legs.len().min(2),
+        SmartPreset::SuperSafe => a.legs.len().min(3),
+    });
     let mut damage = Damage {
         root: format!("{root}/"),
         layout,
@@ -1366,14 +1395,27 @@ pub(in super::super) fn unreadable_files(root: &str, layout: &Layout) -> (Vec<St
         broken: false,
         list: Findings::default(),
         room: 1 << 16,
+        striped: area.is_some_and(|a| a.preset == SmartPreset::Fast && a.legs.len() > 1),
+        wanted: uncorrectable.div_ceil(copies.max(1) as u64),
+        blocks: BTreeSet::new(),
     };
     if damage.walk(Path::new(root)).is_err() {
         return Default::default();
     }
     let mut names = damage.list.damaged;
-    let more = names.len().saturating_sub(5) + damage.list.unlisted as usize;
-    names.truncate(5);
-    (names, more)
+    // One of each folder first, so that all of these are on the list.
+    let mut folders = BTreeSet::new();
+    let (mut first, rest): (Vec<_>, Vec<_>) = names
+        .into_iter()
+        .partition(|name| folders.insert(name.split('/').next().map(str::to_owned)));
+    let shown = first.len().max(5);
+    first.extend(rest);
+    names = first;
+    let more = names.len().saturating_sub(shown) + damage.list.unlisted as usize;
+    names.truncate(shown);
+    let complete =
+        !damage.broken && damage.list.unlisted == 0 && damage.blocks.len() as u64 >= damage.wanted;
+    (names, more, complete)
 }
 
 /// The files whose copies can't be proven equal by reading them.
@@ -1386,6 +1428,9 @@ pub(in super::super) fn unchecked_files(root: &str, layout: &Layout) -> Result<V
         broken: false,
         list: Findings::default(),
         room: 1 << 12,
+        striped: false,
+        wanted: 0,
+        blocks: BTreeSet::new(),
     };
     damage.walk(Path::new(root))?;
     let list = damage.list;
@@ -1403,18 +1448,32 @@ fn has_checksums(path: &Path) -> bool {
         .is_ok_and(|flags| !flags.contains(rustix::fs::IFlags::NOCOW))
 }
 
-fn unreadable(path: &Path) -> bool {
-    let mut buf = vec![0u8; 1 << 20];
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return true;
+/// Where a file has blocks that can't be read. Looks for at least `limit` of
+/// them. `striped` says whether it lies across several disks.
+fn unreadable(path: &Path, striped: bool, limit: u64) -> Vec<u64> {
+    const BLOCK: u64 = 4096;
+    let Ok(file) = std::fs::File::open(path) else {
+        return vec![0];
     };
-    loop {
-        match file.read(&mut buf) {
-            Ok(0) => return false,
-            Ok(_) => {}
-            Err(_) => return true,
+    let mut stripes = striped.then(|| Stripes::new(&file));
+    let mut buf = vec![0u8; 1 << 20];
+    let (mut at, mut bad) = (0, vec![]);
+    while (bad.len() as u64) < limit {
+        let read = match &mut stripes {
+            Some(stripes) => stripes.read_at(&mut buf, at),
+            None => file.read_at(&mut buf, at),
+        };
+        match read {
+            Ok(0) => break,
+            Ok(n) => at += n as u64,
+            // A read ends early before a damaged block, so this is one.
+            Err(_) => {
+                bad.push(at);
+                at = (at / BLOCK + 1) * BLOCK;
+            }
         }
     }
+    bad
 }
 
 /// Waits until md has nothing left to rebuild. `lost` members stay missing.

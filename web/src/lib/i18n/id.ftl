@@ -4777,6 +4777,7 @@ backups-restore-from = Tempat cadangan
 backups-restore-point = Cadangan dari
 backups-private-folder = Folder pribadi di { $pool }
 backups-shared-folder = { $folder } · Dibagikan
+backups-damaged-files = The last check found damaged files. Backups of { $folders } may contain damaged files.
 backups-shared-warning = Orang dengan izin Edit pada berbagi ini dapat menghapus cadangan ini.
 backups-shared-title = Cadangan aplikasi disimpan di { $folder }, yang dibagikan.
 backups-shared-change = Ubah tujuan

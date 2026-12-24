@@ -477,6 +477,23 @@ pub(super) fn findings(j: &Journal, pool: &str, layout: &Layout) -> Result<Optio
     })))
 }
 
+/// The folders in which the last check found damaged files that a copy can hold
+/// without an error, because they lie across several disks.
+pub(super) fn damaged_folders(j: &Journal, pool: &str, layout: &Layout) -> Result<Vec<String>> {
+    let found = Findings::read(j, pool)?;
+    let mut damaged = Vec::new();
+    for area in &layout.areas {
+        let striped =
+            area.preset == enzimos_server_protocol::SmartPreset::Fast && area.legs.len() > 1;
+        if let Some(problem) = found.problems.get(&area.fs_uuid).filter(|_| striped) {
+            let mut folders = layout.folders.iter().collect::<Vec<_>>();
+            folders.retain(|f| f.area == area.fs_uuid && f.retained_until.is_none());
+            damaged.extend(super::damage::damaged_folders(problem, &folders));
+        }
+    }
+    Ok(damaged.into_iter().map(|f| f.id.clone()).collect())
+}
+
 /// Returns the names of the folders it checked. Fails when anything was
 /// left out or damaged, and names it.
 pub(super) fn check_pool(

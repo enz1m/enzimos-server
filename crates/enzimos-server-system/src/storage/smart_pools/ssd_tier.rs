@@ -3319,7 +3319,12 @@ pub(super) fn check_fast_mirror(
     let before = super::writers::recent::errors_of(&dir)?;
     let status = super::linux::scrub_status(&dir, true)?;
     if !super::linux::clean_scrub(&status) {
-        return Err(invalid(super::damage::unreadable_files(&dir, layout)));
+        return Err(invalid(super::damage::unreadable_files(
+            &dir,
+            layout,
+            &fm.fs_uuid,
+            &status,
+        )));
     }
     require(
         super::writers::recent::errors_of(&dir)? == before,
