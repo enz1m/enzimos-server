@@ -70,12 +70,14 @@ pub(crate) trait Sandboxes {
 
 static BUS: tokio::sync::OnceCell<zbus::Connection> = tokio::sync::OnceCell::const_new();
 
-pub(crate) async fn service() -> Result<SandboxesProxy<'static>> {
-    let connection = BUS
-        .get_or_try_init(zbus::Connection::system)
+pub(crate) async fn bus() -> Result<&'static zbus::Connection> {
+    BUS.get_or_try_init(zbus::Connection::system)
         .await
-        .map_err(|e| Error::internal(format_args!("system bus: {e}")))?;
-    SandboxesProxy::new(connection)
+        .map_err(|e| Error::internal(format_args!("system bus: {e}")))
+}
+
+pub(crate) async fn service() -> Result<SandboxesProxy<'static>> {
+    SandboxesProxy::new(bus().await?)
         .await
         .map_err(|e| Error::internal(format_args!("sandboxes: {e}")))
 }
@@ -111,21 +113,30 @@ const CODES: &[&str] = &[
     "terminals-limit",
 ];
 
-pub(crate) fn failure(e: zbus::Error) -> Error {
-    match &e {
+/// The code and the text, when it was the service that refused.
+pub(crate) fn refusal(e: &zbus::Error) -> Option<(&str, &str)> {
+    match e {
         zbus::Error::MethodError(name, Some(message), _) if name.as_str().ends_with(".Refused") => {
-            let (code, detail) = message.split_once(": ").unwrap_or((message, ""));
-            match CODES.iter().find(|c| **c == code) {
-                Some(code) => {
-                    let status = match *code {
-                        "not-found" => StatusCode::NOT_FOUND,
-                        _ => StatusCode::CONFLICT,
-                    };
-                    Error::new(status, code, detail)
-                }
-                None => Error::internal(format_args!("sandboxes: {message}")),
-            }
+            Some(message.split_once(": ").unwrap_or((message, "")))
         }
+        _ => None,
+    }
+}
+
+pub(crate) fn failure(e: zbus::Error) -> Error {
+    if let Some((code, detail)) = refusal(&e) {
+        return match CODES.iter().find(|c| **c == code) {
+            Some(code) => {
+                let status = match *code {
+                    "not-found" => StatusCode::NOT_FOUND,
+                    _ => StatusCode::CONFLICT,
+                };
+                Error::new(status, code, detail)
+            }
+            None => Error::internal(format_args!("sandboxes: {code}: {detail}")),
+        };
+    }
+    match &e {
         zbus::Error::MethodError(name, ..)
             if matches!(
                 name.as_str().rsplit('.').next(),
@@ -142,7 +153,7 @@ pub(crate) fn failure(e: zbus::Error) -> Error {
     }
 }
 
-fn read<T: for<'a> Deserialize<'a>>(json: &str) -> Result<T> {
+pub(crate) fn read<T: for<'a> Deserialize<'a>>(json: &str) -> Result<T> {
     serde_json::from_str(json).map_err(|e| Error::internal(format_args!("sandboxes: {e}")))
 }
 
@@ -166,8 +177,15 @@ impl Asker {
     }
 }
 
-async fn overview(_admin: Admin) -> Result<Json<SandboxesOverview>> {
-    read(&service().await?.overview().await.map_err(failure)?).map(Json)
+async fn overview(State(state): State<AppState>, _admin: Admin) -> Result<Json<SandboxesOverview>> {
+    let mut all: SandboxesOverview = read(&service().await?.overview().await.map_err(failure)?)?;
+    if all.sandboxes.iter().any(|s| s.owner.is_some()) {
+        let names = state.store.run(|conn| crate::agents::names(conn)).await?;
+        for s in &mut all.sandboxes {
+            s.agent = s.owner.as_ref().and_then(|id| names.get(id).cloned());
+        }
+    }
+    Ok(Json(all))
 }
 
 async fn loads(_admin: Admin, UrlPath(id): UrlPath<String>) -> Result<Json<SandboxLoads>> {

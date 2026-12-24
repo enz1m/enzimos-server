@@ -7,7 +7,11 @@ export type Sandbox = { id: string, name: string, phase: SandboxPhase,
 /**
  * The agent that made it, or `None` for a person.
  */
-owner: string | null, cpus: number, memoryMib: number, diskGib: number, reach: SandboxReach, 
+owner: string | null, 
+/**
+ * The name of that agent, while it is connected. The API adds it.
+ */
+agent: string | null, cpus: number, memoryMib: number, diskGib: number, reach: SandboxReach, 
 /**
  * The version it was made with, which begins with its day.
  */

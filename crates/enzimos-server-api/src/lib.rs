@@ -409,6 +409,7 @@ impl Drop for SetupReservation {
 
 /// Goes on with the changes agents had under way when this service stopped.
 pub async fn resume_agent_changes(state: AppState) {
+    tokio::spawn(agents::follow_sandboxes(state.clone()));
     agents::resume(state).await;
 }
 

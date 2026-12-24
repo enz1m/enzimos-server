@@ -11,7 +11,7 @@
   import OpenSandbox from "../lib/sandboxes/OpenSandbox.svelte";
   import SandboxSettings from "../lib/sandboxes/SandboxSettings.svelte";
   import { source } from "../lib/sandboxes/source";
-  import { doing, explain, inGb, oneDecimal } from "../lib/sandboxes/texts";
+  import { doing, explain, inGb, maker, oneDecimal } from "../lib/sandboxes/texts";
   import { Button, Icon, IconButton, Meter, PageHeader, Question, Row, Section, showToast } from "../lib/ui";
 
   let { open, onnavigate }: { open?: string; onnavigate?: (page: string) => void } = $props();
@@ -104,7 +104,7 @@
   }
 
   const line = (s: Sandbox) =>
-    [doing(s), s.load ? t("sandbox-of", { used: inGb(s.load.memoryMib), total: inGb(s.memoryMib) }) : ""].filter(Boolean).join(" · ");
+    [maker(s), doing(s), s.load ? t("sandbox-of", { used: inGb(s.load.memoryMib), total: inGb(s.memoryMib) }) : ""].filter(Boolean).join(" · ");
   const end = (s: Sandbox) =>
     s.phase === "damaged" ? t("sandbox-damaged-hint")
     : s.stopsAt ? t("sandbox-stops", { when: untilTime(s.stopsAt) })

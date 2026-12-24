@@ -6,9 +6,12 @@ mod decide;
 mod look;
 mod mcp;
 mod oauth;
+mod sandboxes;
 mod work;
 
 pub(crate) use work::Jobs;
+
+use std::collections::HashMap;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -89,6 +92,7 @@ const DAY: i64 = 24 * 60 * 60;
 const LIFETIMES: [u16; 4] = [7, 30, 90, 365];
 const CONNECTIONS_PER_ACCOUNT: i64 = 32;
 
+pub(crate) use sandboxes::follow as follow_sandboxes;
 pub(crate) use work::resume;
 
 pub(crate) fn routes() -> Router<AppState> {
@@ -120,7 +124,15 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 pub(crate) fn end_access(conn: &Connection, owner: i64) -> Result<()> {
     conn.execute("DELETE FROM agent_codes WHERE owner = ?1", [owner])?;
     conn.execute("DELETE FROM agent_connections WHERE owner = ?1", [owner])?;
+    sandboxes::ended();
     Ok(())
+}
+
+/// What the connected agents are called, by the IDs of their connections.
+pub(crate) fn names(conn: &Connection) -> Result<HashMap<String, String>> {
+    let mut stmt = conn.prepare("SELECT id, name FROM agent_connections")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 fn enabled(conn: &Connection) -> Result<bool> {
@@ -246,6 +258,7 @@ async fn switch(
             store::set_setting(conn, ENABLED, req.enabled.then_some("1"))
         })
         .await?;
+    sandboxes::ended();
     let action = if req.enabled {
         "agents-turn-on"
     } else {
@@ -326,6 +339,7 @@ async fn change(
             store::audit_agent(conn, now, &actor, &name, "agent-change", &client)
         })
         .await?;
+    sandboxes::ended();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -351,5 +365,6 @@ async fn disconnect(
             store::audit_agent(conn, now, &actor, &name, "agent-disconnect", &client)
         })
         .await?;
+    sandboxes::ended();
     Ok(StatusCode::NO_CONTENT)
 }

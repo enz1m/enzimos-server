@@ -11,7 +11,7 @@
   import { imageDay } from "./choices";
   import { source } from "./source";
   import Terminals from "./Terminals.svelte";
-  import { days, doing, inGb, sizeName } from "./texts";
+  import { days, doing, inGb, maker, sizeName } from "./texts";
 
   type Action = "start" | "stop" | "restart";
   let {
@@ -82,7 +82,7 @@
 
 <div class="page">
   <button type="button" class="back" onclick={onback}><Icon name="chevron-left" size={16} />{t("nav-developer")}</button>
-  <PageHeader title={s.name} description={[doing(s), s.startedAt ? t("sandbox-started", { when: relativeTime(s.startedAt) }) : s.createdAt ? t("sandbox-made", { when: relativeTime(s.createdAt) }) : ""].filter(Boolean).join(" · ")}>
+  <PageHeader title={s.name} description={[maker(s), doing(s), s.startedAt ? t("sandbox-started", { when: relativeTime(s.startedAt) }) : s.createdAt ? t("sandbox-made", { when: relativeTime(s.createdAt) }) : ""].filter(Boolean).join(" · ")}>
     {#snippet actions()}
       {#if s.phase === "running"}
         <Button size="lg" icon="circle-stop" disabled={busy} onclick={() => onact("stop")}>{t("sandbox-stop")}</Button>

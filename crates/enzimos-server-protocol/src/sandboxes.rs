@@ -128,6 +128,8 @@ sandbox_type! {
         pub phase: SandboxPhase,
         /// The agent that made it, or `None` for a person.
         pub owner: Option<String>,
+        /// The name of that agent, while it is connected. The API adds it.
+        pub agent: Option<String>,
         pub cpus: u32,
         #[ts(type = "number")]
         pub memory_mib: u64,

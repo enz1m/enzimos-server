@@ -676,6 +676,7 @@ fn redeem(
         "DELETE FROM agent_connections WHERE owner = ?1 AND client = ?2",
         params![owner, &client[..]],
     )?;
+    super::sandboxes::ended();
     let count: i64 = tx.query_row(
         "SELECT count(*) FROM agent_connections WHERE owner = ?1",
         [owner],
@@ -738,6 +739,7 @@ fn renew(conn: &mut Connection, now: i64, client: [u8; 32], refresh: &str) -> Re
     let end = |tx: rusqlite::Transaction<'_>, grant: Grant| {
         tx.execute("DELETE FROM agent_connections WHERE id = ?1", [&id])?;
         tx.commit()?;
+        super::sandboxes::ended();
         Ok(grant)
     };
     let account = store::account_by_id(&tx, owner)?;
@@ -803,5 +805,6 @@ async fn revoke(
             Ok(())
         })
         .await?;
+    super::sandboxes::ended();
     Ok(StatusCode::OK)
 }

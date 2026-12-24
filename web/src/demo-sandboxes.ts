@@ -7,17 +7,17 @@ const MINUTE = 60;
 const DAY = 86400;
 
 const base: Sandbox = {
-  id: "aaaaaaaa", name: "photo-site", phase: "running", owner: null, cpus: 2, memoryMib: 4096, diskGib: 20, reach: "internet",
+  id: "aaaaaaaa", name: "photo-site", phase: "running", owner: null, agent: null, cpus: 2, memoryMib: 4096, diskGib: 20, reach: "internet",
   image: "20261222-6e636e5b", idleMinutes: 30, keepDays: 3, createdAt: now - 40 * MINUTE, startedAt: now - 40 * MINUTE,
   stopsAt: now + 30 * MINUTE, deletedAt: null, waitsForInternet: false, storageMib: 5120,
   load: { cpuPercent: 71, memoryMib: 1640, storageMib: 5120, networkBytesPerSecond: 2_400_000 },
 };
 const stopped = { phase: "stopped", startedAt: null, stopsAt: null, load: null } as const;
 const sandboxes: Sandbox[] = [
-  base,
-  { ...base, id: "bbbbbbbb", name: "parser-tests", memoryMib: 2048, stopsAt: now + 12 * MINUTE, storageMib: 2048, load: { cpuPercent: 1, memoryMib: 610, storageMib: 2048, networkBytesPerSecond: 0 } },
+  { ...base, owner: "a1", agent: "Claude Code" },
+  { ...base, id: "bbbbbbbb", owner: "b2", agent: "Codex", name: "parser-tests", memoryMib: 2048, stopsAt: now + 12 * MINUTE, storageMib: 2048, load: { cpuPercent: 1, memoryMib: 610, storageMib: 2048, networkBytesPerSecond: 0 } },
   { ...base, ...stopped, id: "cccccccc", name: "old-branch", createdAt: now - 2 * DAY, deletedAt: now + 2 * DAY, storageMib: 4300 },
-  { ...base, ...stopped, id: "dddddddd", name: "try-things", createdAt: now - DAY, deletedAt: now + 3 * DAY, storageMib: 2900 },
+  { ...base, ...stopped, id: "dddddddd", owner: "c3", name: "try-things", createdAt: now - DAY, deletedAt: now + 3 * DAY, storageMib: 2900 },
 ];
 const all: SandboxesOverview = {
   on: true,

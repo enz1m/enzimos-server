@@ -20,6 +20,9 @@ export function explain(error: unknown): string {
   return error instanceof ApiFailure && EXPLAINED.has(error.code) ? t(`sandbox-error-${error.code}`) : describe(error);
 }
 
+/** The agent that made it. Nothing for a person. */
+export const maker = (s: Sandbox) => (s.owner === null ? "" : (s.agent ?? t("sandbox-agent-gone")));
+
 /** More than a twentieth of one processor counts as work, as it does for stopping. */
 export function doing(s: Sandbox): string {
   if (s.phase !== "running") return t(`sandbox-state-${s.phase}`);

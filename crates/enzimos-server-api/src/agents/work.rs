@@ -6,11 +6,14 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use enzimos_server_protocol::{AgentLevel, AppUpdatePolicy, InstalledApp, OperationState};
+use enzimos_server_protocol::{
+    AgentAccess, AgentLevel, AppUpdatePolicy, InstalledApp, OperationState,
+};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
 use super::decide::{Decision, decide, needed};
+use super::mcp::{allows, server};
 use super::{access_from, in_good_standing, level_name, level_named, look, not_connected};
 use crate::error::{Error, Result};
 use crate::store::AgentChange;
@@ -419,7 +422,7 @@ pub(super) async fn snapshot_vm(state: &AppState, asker: &Asker, vm: &str) -> Re
         .count();
     room_for_snapshot(state, &now.config.pool, by_agents).await?;
     // Never words of the agent's choice: another one could take them for facts.
-    let agent: String = holder(state, &asker.connection, AgentLevel::Everyday)
+    let agent: String = holder(state, &asker.connection, server(AgentLevel::Everyday))
         .await?
         .agent
         .chars()
@@ -466,7 +469,7 @@ pub(super) async fn start(
         // On its own, so that a dropped call can't leave it half done.
         let (state, asker, job) = (state.clone(), asker.clone(), id.clone());
         let work = tokio::spawn(async move {
-            let who = match holder(&state, &asker.connection, AgentLevel::Everyday).await {
+            let who = match holder(&state, &asker.connection, server(AgentLevel::Everyday)).await {
                 Ok(who) => who,
                 Err(e) => {
                     let note = Some(told(e));
@@ -505,14 +508,18 @@ pub(super) async fn start(
     state.agent_jobs.show(&asker.connection, &id)
 }
 
-/// Who a connection belongs to, while it still has the level that is needed.
-struct Holder {
+/// Who a connection belongs to, while it still has the access that is needed.
+pub(super) struct Holder {
     level: AgentLevel,
-    account: String,
-    agent: String,
+    pub(super) account: String,
+    pub(super) agent: String,
 }
 
-async fn holder(state: &AppState, connection: &str, needs: AgentLevel) -> Result<Holder> {
+pub(super) async fn holder(
+    state: &AppState,
+    connection: &str,
+    needs: AgentAccess,
+) -> Result<Holder> {
     let (now, connection) = (state.now(), connection.to_owned());
     state
         .store
@@ -523,7 +530,7 @@ async fn holder(state: &AppState, connection: &str, needs: AgentLevel) -> Result
                     rusqlite::params![connection, now],
                     |r| {
                         Ok((
-                            access_from(r)?.level,
+                            access_from(r)?,
                             r.get::<_, i64>("owner")?,
                             r.get::<_, Vec<u8>>("password")?,
                             r.get::<_, String>("name")?,
@@ -531,15 +538,15 @@ async fn holder(state: &AppState, connection: &str, needs: AgentLevel) -> Result
                     },
                 )
                 .optional()?;
-            let Some((level, owner, password, agent)) = found else {
+            let Some((access, owner, password, agent)) = found else {
                 return Err(not_connected());
             };
             let account = store::account_by_id(conn, owner)?
                 .filter(|account| in_good_standing(account, &password))
-                .filter(|_| level >= needs)
+                .filter(|_| allows(access, needs))
                 .ok_or_else(not_connected)?;
             Ok(Holder {
-                level,
+                level: access.level,
                 account: account.name,
                 agent,
             })
@@ -547,7 +554,7 @@ async fn holder(state: &AppState, connection: &str, needs: AgentLevel) -> Result
         .await
 }
 
-async fn record(state: &AppState, change: AgentChange) {
+pub(super) async fn record(state: &AppState, change: AgentChange) {
     let now = state.now();
     let kept = state
         .store
@@ -583,7 +590,7 @@ async fn submit(
     };
     let planned = operations::operation(state.system.call(plan).await?)?;
     // Access can have ended while the server was planning.
-    let decision = match holder(state, connection, AgentLevel::Everyday).await {
+    let decision = match holder(state, connection, server(AgentLevel::Everyday)).await {
         Ok(who) => decide(who.level, operation, params, &planned.plan),
         Err(e) => {
             cancel(state, &id).await;
@@ -742,7 +749,7 @@ async fn follow(
                     }
                     OperationState::Running => Step::Running,
                     OperationState::Planned | OperationState::Queued => {
-                        let gone = holder(state, connection, needs).await;
+                        let gone = holder(state, connection, server(needs)).await;
                         if gone.is_err_and(|e| e.code == "not-found") && cancel(state, &id).await {
                             return (Step::Cancelled, None, true);
                         }
