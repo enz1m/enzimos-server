@@ -24,7 +24,7 @@ use status::refusal;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, String>;
 type Work = MutexGuard<'static, ()>;
@@ -711,6 +711,33 @@ fn retry_allowed(desired: bool, in_flight: bool, attempts: u8) -> bool {
 }
 const TRIES: u8 = 3;
 
+/// Seconds to wait each time an image registry refuses more requests.
+const REGISTRY_PAUSES: [u64; 5] = [15, 30, 60, 120, 240];
+
+/// How often the registry of an app asked to wait, and until when.
+static REGISTRY_PAUSED: Mutex<BTreeMap<String, (usize, Instant)>> = Mutex::new(BTreeMap::new());
+
+fn registry_paused(id: &str) -> bool {
+    REGISTRY_PAUSED
+        .lock()
+        .is_ok_and(|p| p.get(id).is_some_and(|(_, until)| Instant::now() < *until))
+}
+
+/// Puts off the next try. False when the registry has asked too often.
+fn pause_for_registry(id: &str) -> bool {
+    let Ok(mut paused) = REGISTRY_PAUSED.lock() else {
+        return false;
+    };
+    let times = paused.get(id).map_or(0, |(times, _)| *times);
+    let Some(pause) = REGISTRY_PAUSES.get(times) else {
+        paused.remove(id);
+        return false;
+    };
+    let until = Instant::now() + Duration::from_secs(*pause);
+    paused.insert(id.to_owned(), (times + 1, until));
+    true
+}
+
 #[test]
 fn cold_boot_retry_preserves_only_unambiguous_requests() {
     assert!(retry_allowed(true, false, 1));
@@ -780,10 +807,25 @@ pub fn supervise() {
         } else if !r.desired {
             continue;
         }
-        if r.desired && !away {
+        if r.desired && !away && !registry_paused(&id) {
             match runtime::reconcile(&mut r, &db) {
-                Ok(()) => r.waits = false,
+                Ok(()) => {
+                    r.waits = false;
+                    if let Ok(mut paused) = REGISTRY_PAUSED.lock() {
+                        paused.remove(&id);
+                    }
+                }
+                Err(e) if e == refusal::REGISTRY_WAITS && pause_for_registry(&id) => {
+                    r.cleanup_pending = runtime::stop(&r).is_err();
+                    r.status = e;
+                }
                 Err(e) => {
+                    // This one says that the server goes on trying.
+                    let e = if e == refusal::REGISTRY_WAITS {
+                        refusal::DOWNLOAD.to_owned()
+                    } else {
+                        e
+                    };
                     let captured = runtime::capture_logs(&r);
                     if !captured.trim().is_empty() {
                         r.last_logs = Some(captured);

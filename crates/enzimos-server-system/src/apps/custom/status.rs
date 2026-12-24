@@ -15,6 +15,7 @@ pub(super) mod refusal {
     pub const NO_PLATFORM: &str = "No linux/amd64 image";
     pub const WRONG_PLATFORM: &str = "Only linux/amd64 images are supported";
     pub const REGISTRY: &str = "Registry unavailable";
+    pub const REGISTRY_WAITS: &str = "Registry asks to wait";
     pub const DOWNLOAD: &str = "Registry download failed or exceeded its limit";
     pub const REQUEST: &str = "Request failed";
     pub const READ: &str = "Registry read failed";
@@ -108,6 +109,7 @@ fn reason(text: &str) -> Option<Value> {
         | refusal::TOKEN
         | refusal::REDIRECTS
         | refusal::DIGEST => "download",
+        refusal::REGISTRY_WAITS => "registry-waits",
         refusal::TOO_BIG => "too-big",
         shape::BASICS => "basics",
         shape::TOO_MANY => "too-many",
@@ -185,6 +187,7 @@ pub(super) fn state(text: &str, cleaning_up: bool) -> Value {
         "Docker unavailable" | "Docker storage unavailable" => "docker",
         refusal::IMAGE_UNAVAILABLE => "not-found",
         refusal::REGISTRY | refusal::DOWNLOAD => "download",
+        refusal::REGISTRY_WAITS => "registry-waits",
         _ => return failure(text),
     };
     json!({"code":code})
@@ -219,6 +222,7 @@ fn every_kept_status_has_a_code() {
     assert_eq!(code("running · readiness unknown"), "running");
     assert_eq!(code("loading images"), "downloading");
     assert_eq!(code(TOO_LARGE), "too-large");
+    assert_eq!(code(refusal::REGISTRY_WAITS), "registry-waits");
     assert_eq!(state("healthy", true)["code"], "stopping");
     let exited = super::runtime::format_exit_error("web", &json!({"Running":false,"ExitCode":100}));
     assert_eq!(

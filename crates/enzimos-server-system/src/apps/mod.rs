@@ -1044,9 +1044,12 @@ impl Query for AppsQuery {
                     name: installed.name.clone(),
                     version: installed.version.clone(),
                     status: status_name.into(),
-                    waiting: (status_name == "stopped")
-                        .then(|| resume::waiting(&installed.id))
-                        .flatten(),
+                    waiting: match status_name {
+                        "stopped" => resume::waiting(&installed.id),
+                        "installing" => runtime::waits_for_registry(&installed.id)
+                            .then(|| "app-registry".to_owned()),
+                        _ => None,
+                    },
                     web_url: web_url(&app, installed.web_port),
                     web_port: installed.web_port,
                     plain_url: if apps.plain_web_ports() {
@@ -2189,7 +2192,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         docker_storage(apps, pool)?;
         runtime::ensure_docker()?;
         progress("app-pull");
-        runtime::compose(&id, &apps.compose_file(&id), &["pull", "--quiet"])?;
+        runtime::pull(&id, &apps.compose_file(&id), progress)?;
         progress("app-start");
         runtime::compose(
             &id,
@@ -2385,7 +2388,8 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
         apps.save(&installed, &template, &compose)?;
         docker_storage(apps, &installed.pool)?;
         runtime::ensure_docker()?;
-        runtime::compose(&id, &apps.compose_file(&id), &["pull", "--quiet"])?;
+        let quiet: ProgressFn = std::sync::Arc::new(|_| {});
+        runtime::pull(&id, &apps.compose_file(&id), &quiet)?;
         runtime::compose(
             &id,
             &apps.compose_file(&id),
@@ -2721,7 +2725,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
         progress("app-pull");
         // Pull with the new file before stopping anything.
         apps.save(&next, &template, &compose)?;
-        runtime::compose(&id, &file, &["pull", "--quiet"])?;
+        runtime::pull(&id, &file, progress)?;
         progress("app-start");
         runtime::compose(&id, &file, &["up", "--detach", "--remove-orphans"])?;
         progress("app-health");

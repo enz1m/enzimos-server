@@ -1565,7 +1565,7 @@
   reviewTitle={t("apps-install-review", { name: chosen?.name ?? "" })}
   confirm={t("apps-install")}
   done={t("apps-installed-toast", { name: chosen?.name ?? "" })}
-  backgroundOnSteps={["app-pull", "app-start", "app-health"]}
+  backgroundOnSteps={["app-pull", "app-pull-wait", "app-start", "app-health"]}
   backgroundNotice={t("apps-install-started", { name: chosen?.name ?? "" })}
   request={installRequest}
   ondone={(op) => {

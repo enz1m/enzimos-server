@@ -31,7 +31,7 @@ export const keptDetails = (kept: Kept) =>
 
 export function stateTone({ code }: AppState): "success" | "accent" | "neutral" | "error" {
   if (code === "running") return "success";
-  if (["starting", "downloading", "stopping"].includes(code)) return "accent";
+  if (["starting", "downloading", "registry-waits", "stopping"].includes(code)) return "accent";
   return code === "stopped" || code === "paused" ? "neutral" : "error";
 }
 

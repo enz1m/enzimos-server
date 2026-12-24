@@ -1,12 +1,14 @@
 //! Running apps with Docker Engine and the compose plugin.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use crate::operation::Refusal;
+use crate::provider::ProgressFn;
 use crate::storage::{run, try_run};
 
 pub fn project(id: &str) -> String {
@@ -48,6 +50,50 @@ pub fn compose(id: &str, file: &Path, args: &[&str]) -> Result<String, Refusal> 
     let mut all = vec!["compose", "--project-name", &project, "--file", &file];
     all.extend_from_slice(args);
     run("app-runtime-failed", "docker", &all)
+}
+
+/// Seconds to wait each time an image registry refuses more requests. Short
+/// altogether, because other changes wait for this one.
+const REGISTRY_PAUSES: [u64; 4] = [10, 20, 40, 60];
+
+static REGISTRY_WAITS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Whether the download of this app waits because its registry asked for it.
+pub fn waits_for_registry(id: &str) -> bool {
+    REGISTRY_WAITS.lock().is_ok_and(|apps| apps.contains(id))
+}
+
+/// Downloads an app's images. What was already downloaded is kept over the
+/// pauses.
+pub fn pull(id: &str, file: &Path, progress: &ProgressFn) -> Result<(), Refusal> {
+    let wait = |waits: bool| {
+        if let Ok(mut apps) = REGISTRY_WAITS.lock() {
+            if waits {
+                apps.insert(id.to_owned());
+            } else {
+                apps.remove(id);
+            }
+        }
+    };
+    for pause in REGISTRY_PAUSES {
+        match compose(id, file, &["pull", "--quiet"]) {
+            Err(e) if asks_to_wait(&e.1) => {
+                tracing::info!(app = id, pause, "the image registry asked to wait");
+                progress("app-pull-wait");
+                wait(true);
+                std::thread::sleep(Duration::from_secs(pause));
+                wait(false);
+                progress("app-pull");
+            }
+            done => return done.map(drop),
+        }
+    }
+    compose(id, file, &["pull", "--quiet"]).map(drop)
+}
+
+fn asks_to_wait(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    error.contains("toomanyrequests") || error.contains("too many requests")
 }
 
 /// From `docker.service`: clears up after a Docker that was killed.

@@ -173,6 +173,7 @@ impl Client {
                         .ok_or(refusal::TOKEN)?;
                     self.token = Some((host, bearer.into()));
                 }
+                Some("429") => return Err(refusal::REGISTRY_WAITS.into()),
                 _ => return Err(refusal::IMAGE_UNAVAILABLE.into()),
             }
         }
