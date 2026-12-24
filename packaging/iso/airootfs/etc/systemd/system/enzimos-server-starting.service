@@ -1,0 +1,9 @@
+[Unit]
+Description=Say that enzimOS Server is starting
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/printf '\\033c\\n  enzimOS Server is starting. This takes up to a minute.\\n'
+StandardOutput=tty
+TTYPath=/dev/tty1

@@ -25,6 +25,6 @@ signed "$stage/systemd-bootx64.efi" "$efi/EFI/BOOT/grubx64.efi"
 cp "$shim/shimx64.efi.signed" "$efi/EFI/BOOT/BOOTX64.EFI"
 cp "$shim/mmx64.efi.signed" "$efi/EFI/BOOT/mmx64.efi"
 openssl x509 -in "$certificate" -outform DER -out "$efi/ENROLL_THIS_KEY.cer"
-printf 'timeout 3\neditor no\n' >"$efi/loader/loader.conf"
+printf 'timeout 10\neditor no\n' >"$efi/loader/loader.conf"
 (cd "$efi" && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs sha256sum) >"$stage/efi.sha256"
 openssl x509 -in "$certificate" -noout -fingerprint -sha1

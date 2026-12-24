@@ -107,7 +107,7 @@ packaging/iso/build repo PACKAGE_DIR REPO_DIR                  # resolve and dow
 packaging/iso/sign repo REPO_DIR GNUPG_HOME KEY_ID SB_KEY SB_CERT [PASSPHRASE_FILE]
 packaging/iso/build image REPO_DIR PUBLIC_KEY SHIM_DIR STAGE_DIR   # live system, unsigned boot files
 packaging/iso/sign boot STAGE_DIR SHIM_DIR SB_KEY SB_CERT
-packaging/iso/build assemble STAGE_DIR OUTPUT_DIR              # the UEFI-only ISO
+packaging/iso/build assemble STAGE_DIR OUTPUT_DIR              # the ISO
 ```
 
 - `PACKAGE_DIR` holds the packages from `arch/build`, `enzimos-sandboxes` and
@@ -129,6 +129,19 @@ packaging/iso/build assemble STAGE_DIR OUTPUT_DIR              # the UEFI-only I
 
 The installed system trusts the pacman media key only while it installs: the
 installer removes it from the new system's keyring.
+
+The medium starts with UEFI only; a BIOS shows a message that says so. Its boot
+menu holds one signed kernel image with three profiles, and starts the first
+one after ten seconds:
+
+- **Install** shows the installer's pages on the server's own screen, or its
+  text version when the graphics don't start.
+- **Install from another computer** shows an address and a six-digit code. The
+  pages open with that code in a browser on the same private network. The
+  recovery key is only ever shown on the server's own screen.
+- **Text installer** needs 80 × 25 letters. A serial line always gets it.
+
+`enzimos-server-installer --answers FILE` installs without questions.
 
 ## Secure Boot
 

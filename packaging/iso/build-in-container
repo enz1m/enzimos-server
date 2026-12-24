@@ -6,7 +6,7 @@
 # medium's file tree (isofs/) and its unsigned boot files (uki.efi,
 # systemd-bootx64.efi) for sign-boot.
 # STAGE=assemble: /stage with the signed EFI tree from sign-boot → the
-# UEFI-only ISO in /out.
+# ISO, which starts with UEFI only, in /out.
 set -euo pipefail
 
 # What the installer puts on the boot disk.
@@ -194,13 +194,19 @@ CONF
     cp -r /iso/airootfs/. "$profile/airootfs/"
     # The installer puts shim on the server's own disk.
     install -Dm644 -t "$profile/airootfs/opt/enzimos-server/shim" /shim/shimx64.efi.signed /shim/mmx64.efi.signed
-    ln -sf ../enzimos-server-installer.service \
-        "$profile/airootfs/etc/systemd/system/multi-user.target.wants/enzimos-server-installer.service"
+    local units=$profile/airootfs/etc/systemd/system
+    ln -sf ../enzimos-server-installer.service "$units/multi-user.target.wants/"
+    ln -sf /usr/lib/systemd/system/enzimos-server-setup.service "$units/multi-user.target.wants/"
+    mkdir -p "$units/sysinit.target.wants"
+    ln -sf ../enzimos-server-starting.service "$units/sysinit.target.wants/"
+    # The installer has the first screen. A serial line gets its text version.
+    rm -rf "$units/getty@tty1.service.d"
+    mkdir -p "$units/serial-getty@ttyS0.service.d"
+    printf '[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin root --keep-baud 115200,57600,38400,9600 - ${TERM}\n' \
+        >"$units/serial-getty@ttyS0.service.d/autologin.conf"
     cat >>"$profile/airootfs/root/.zlogin" <<'ZLOGIN'
 
-# The installer starts on the first console unless a test supplies answers.
-modprobe -q qemu_fw_cfg 2>/dev/null
-if [[ $(tty) == /dev/tty1 && ! -e /sys/firmware/qemu_fw_cfg/by_name/opt/enzimos/server-answers ]]; then
+if [[ $(tty) == /dev/ttyS0 && ! -e /sys/firmware/qemu_fw_cfg/by_name/opt/enzimos/server-answers ]]; then
     enzimos-server-installer
 fi
 ZLOGIN
@@ -218,13 +224,21 @@ ZLOGIN
     for ucode in "$boot/intel-ucode.img" "$boot/amd-ucode.img"; do
         [[ -e $ucode ]] && initrds+=(--initrd "$ucode")
     done
-    # The boot menu shows this name. The live system keeps its own os-release.
-    printf '%s\n' 'NAME="enzimOS Server installer"' 'PRETTY_NAME="enzimOS Server installer"' \
+    # The boot menu shows this name with each way to install, which are
+    # profiles of the same signed image. The live system keeps its own
+    # os-release.
+    printf '%s\n' 'NAME="enzimOS Server"' 'PRETTY_NAME="enzimOS Server"' \
         'ID=enzimos-server-installer' 'ID_LIKE=arch' >"$work/uki-os-release"
-    /usr/lib/systemd/ukify build --linux "$boot/x86_64/vmlinuz-linux" "${initrds[@]}" \
-        --initrd "$boot/x86_64/initramfs-linux.img" \
-        --cmdline "archisobasedir=arch archisolabel=ENZIMOS_SRV console=tty0 console=ttyS0,115200 lockdown=integrity" \
-        --os-release "@$work/uki-os-release" --output /out/uki.efi >/dev/null
+    local ukify=/usr/lib/systemd/ukify
+    local line="archisobasedir=arch archisolabel=ENZIMOS_SRV console=tty0 console=ttyS0,115200 lockdown=integrity quiet"
+    "$ukify" build --profile=$'ID=web\nTITLE=Install from another computer' \
+        --cmdline "$line enzimos.install=web" --output "$work/web.efi" >/dev/null
+    "$ukify" build --profile=$'ID=text\nTITLE=Text installer' \
+        --cmdline "$line enzimos.install=text" --output "$work/text.efi" >/dev/null
+    "$ukify" build --linux "$boot/x86_64/vmlinuz-linux" "${initrds[@]}" \
+        --initrd "$boot/x86_64/initramfs-linux.img" --os-release "@$work/uki-os-release" \
+        --profile=$'ID=screen\nTITLE=Install' --cmdline "$line enzimos.install=screen" \
+        --join-profile "$work/web.efi" --join-profile "$work/text.efi" --output /out/uki.efi >/dev/null
     cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi /out/
     mkdir -p /out/isofs/arch
     cp -a "$tree/arch/x86_64" /out/isofs/arch/
@@ -232,7 +246,7 @@ ZLOGIN
 }
 
 stage_assemble() {
-    pacman -Syu --noconfirm --needed libisoburn mtools >/dev/null
+    pacman -Syu --noconfirm --needed binutils libisoburn mtools >/dev/null
     local work=/work
     (cd /stage/efi && sha256sum --quiet -c /stage/efi.sha256)
     mkdir -p "$work/isofs"
@@ -247,9 +261,14 @@ stage_assemble() {
     mformat -i "$image" -v ENZIMOS_EFI -F ::
     mcopy -i "$image" /stage/efi/ENROLL_THIS_KEY.cer ::/
     mcopy -s -i "$image" /stage/efi/EFI /stage/efi/loader ::/
+    # Without UEFI, a message says what to turn on.
+    as --32 -mx86-used-note=no -o "$work/bios.o" /iso/bios.S
+    ld -m elf_i386 -Ttext=0x7c00 --oformat binary -o "$work/isofs/bios.bin" "$work/bios.o"
+    truncate -s 2048 "$work/isofs/bios.bin"
     xorriso -as mkisofs -iso-level 3 -full-iso9660-filenames -joliet -joliet-long -rational-rock \
         -volid ENZIMOS_SRV -appid "enzimOS Server installer" -publisher "enzimOS <https://enzim.dev>" \
         -preparer "enzimOS Server packaging/iso" \
+        -G "$work/isofs/bios.bin" -b bios.bin -no-emul-boot -boot-load-size 4 -eltorito-alt-boot \
         -partition_offset 16 -append_partition 2 C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$image" \
         -appended_part_as_gpt -e --interval:appended_partition_2:all:: -no-emul-boot \
         -output "/out/enzimos-server-$VERSION-x86_64.iso" "$work/isofs" 2>&1 | tail -2
