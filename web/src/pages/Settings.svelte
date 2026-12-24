@@ -27,6 +27,7 @@
   import Agents from "../lib/settings/Agents.svelte";
   import AutomationAccess from "../lib/settings/AutomationAccess.svelte";
   import BootSecurity from "../lib/settings/BootSecurity.svelte";
+  import BrowserCertificates from "../lib/settings/BrowserCertificates.svelte";
   import Certificate from "../lib/settings/Certificate.svelte";
   import ConfigBackup from "../lib/settings/ConfigBackup.svelte";
   import ContextRail from "../lib/settings/ContextRail.svelte";
@@ -839,6 +840,8 @@
                   </form>
                 {/snippet}
               </Row>
+
+              <BrowserCertificates />
 
               {#if settings}
                 <Row

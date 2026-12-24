@@ -33,6 +33,7 @@ export interface SettingSearchEntry {
  */
 export const SETTINGS_SEARCH_INDEX: readonly SettingSearchEntry[] = [
   { id: "server-name", tab: "system", anchor: "setting-identity", titleKey: "settings-server-name", keywords: ["hostname", "name", "rename", "mdns", "local", "identity"] },
+  { id: "certificates", tab: "system", anchor: "setting-identity", titleKey: "settings-certificates", keywords: ["certificate", "https", "browser", "warning", "trust", "ca", "secure"] },
   { id: "time-zone", tab: "system", anchor: "setting-identity", titleKey: "settings-time-zone", keywords: ["timezone", "clock", "time", "schedule", "utc"] },
   { id: "language", tab: "system", anchor: "setting-identity", titleKey: "settings-language", keywords: ["locale", "translation", "english", "language", "i18n"] },
   { id: "updates", tab: "system", anchor: "setting-updates", titleKey: "updates-title", keywords: ["update", "upgrade", "release", "signed", "restart", "rollback", "restore point", "mirror", "overnight", "automatic", "tonight"] },

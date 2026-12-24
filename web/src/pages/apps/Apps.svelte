@@ -1263,6 +1263,13 @@
             <p class="hint-line" role="status">{t(`apps-waiting-${selected.waiting}`)}</p>
           {/if}
 
+          {#if selected.needsHttps && selected.webUrl}
+            <p class="hint-line">
+              {t("apps-needs-https", { app: selected.name })}
+              {#if onnavigate}<button type="button" class="link" onclick={() => onnavigate("settings")}>{t("apps-needs-https-link")}</button>{/if}
+            </p>
+          {/if}
+
           {#if selected.withdrawn}
             <p class="hint-line" role="status">{t("apps-withdrawn")}</p>
           {:else if selected.needsNewerServer}
@@ -2490,6 +2497,8 @@
   .hint { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); font-weight: 400; }
   .error { margin: 0; color: var(--enz-error); }
   .hint-line { margin: var(--enz-space-3) 0 0; color: var(--enz-text-muted); }
+  .link { padding: 0; border: 0; background: none; color: var(--enz-accent); font: inherit; cursor: pointer; }
+  .link:hover { text-decoration: underline; }
   .technical { margin-top: var(--enz-space-5); color: var(--enz-text-muted); }
   .technical summary { cursor: pointer; }
   .technical p { margin: var(--enz-space-3) 0 0; font-family: var(--enz-font-mono); font-size: var(--enz-text-label); overflow-wrap: anywhere; white-space: pre-wrap; }

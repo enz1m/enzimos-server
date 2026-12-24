@@ -21,6 +21,12 @@ pub use overrides::{
 pub use render::{Install, render};
 pub use schema::App;
 
+/// Apps whose pages refuse to work over plain HTTP. Kept here because servers
+/// reject templates with fields they don't know.
+pub fn needs_https(id: &str) -> bool {
+    matches!(id, "actual-budget" | "vaultwarden")
+}
+
 /// Parses an `app.toml`.
 pub fn parse(text: &str) -> Result<App, String> {
     toml::from_str(text).map_err(|e| e.to_string())

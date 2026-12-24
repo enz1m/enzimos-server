@@ -184,6 +184,10 @@ pub struct InstalledApp {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_url: Option<String>,
+    /// Its pages only work over HTTPS.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_https: Option<bool>,
     /// The dataset that holds its data.
     pub dataset: String,
     pub gpu: bool,

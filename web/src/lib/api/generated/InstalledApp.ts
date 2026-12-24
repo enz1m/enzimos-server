@@ -29,6 +29,10 @@ webPort?: number,
  */
 plainUrl?: string, 
 /**
+ * Its pages only work over HTTPS.
+ */
+needsHttps?: boolean, 
+/**
  * The dataset that holds its data.
  */
 dataset: string, gpu: boolean, coral?: boolean, lanAddress?: string, 

@@ -402,6 +402,9 @@ fn web_url(app: &App, port: Option<u16>) -> Option<String> {
 }
 
 fn plain_url(app: &App, port: Option<u16>) -> Option<String> {
+    if enzimos_server_apps::needs_https(&app.id) {
+        return None;
+    }
     let web = app.web.as_ref()?;
     Some(plain_url_for(&hostname(), port?, &web.path))
 }
@@ -1061,6 +1064,7 @@ impl Query for AppsQuery {
                     } else {
                         None
                     },
+                    needs_https: enzimos_server_apps::needs_https(&app.id).then_some(true),
                     dataset: installed.dataset.clone(),
                     gpu: installed.gpu,
                     coral: installed.coral.then_some(true),
@@ -4091,6 +4095,12 @@ mod tests {
             "https://tower-jellyfin.local/web/"
         );
         assert_eq!(plain_url_for("tower", 8000, "/"), "http://tower.local:8000");
+        let app = |id: &str| {
+            let path = format!("{}/../../catalogue/{id}/app.toml", env!("CARGO_MANIFEST_DIR"));
+            enzimos_server_apps::parse(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        assert!(plain_url(&app("gitea"), Some(3000)).is_some());
+        assert_eq!(plain_url(&app("vaultwarden"), Some(8080)), None);
     }
 
     #[test]
