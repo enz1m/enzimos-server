@@ -362,6 +362,25 @@ impl Store {
         self.extend_home(base, area, delta, held_extents, &l)
     }
 
+    /// Grows storage of a pool in which people or apps keep files open. Their
+    /// saves wait for the moment it takes.
+    pub(super) fn grow_open(
+        &mut self,
+        base: &Revision,
+        layout: &Layout,
+        area: &str,
+        delta: u64,
+    ) -> Result<()> {
+        let held = BTreeMap::new();
+        if let Some(home) = cohort::Cohort::lookup_home(&base.pool, area) {
+            home.extend(self, layout, delta, &held)?;
+        } else {
+            self.grow_for_writers(base, area, delta, &held)?;
+            self.advance_live(base)?;
+        }
+        Ok(())
+    }
+
     fn extend_home(
         &mut self,
         base: &Revision,
@@ -379,7 +398,7 @@ impl Store {
             .find(|a| a.fs_uuid == area)
             .ok_or_else(|| invalid("missing writer home"))?;
         require(
-            eligible(l, a) && is_growable_area(a),
+            eligible(l, a) && cache_attachment_for_home(l, area).is_none(),
             "unsupported writer geometry",
         )?;
         self.check_loss(pool)?;
@@ -1170,7 +1189,12 @@ impl Store {
             && job.operation == SmartOperation::SmartPoolGrow
             && !job.layout.active_writer_home_ids().is_empty()
         {
-            self.replay_writer_growth(job, observed)?;
+            let edited = |area: String| job.layout.writer_epoch_for(&area).is_some();
+            if growth_target_area(&job).is_none_or(edited) {
+                self.replay_writer_growth(job, observed)?;
+            } else {
+                self.resume_linux(pool)?;
+            }
         }
         let mut unfinished = None;
         if let Some(job) = self.pending_job(pool)? {

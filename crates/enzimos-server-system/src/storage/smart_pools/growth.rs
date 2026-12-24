@@ -189,12 +189,20 @@ pub(super) fn plan(pool: &str, l: &Layout, p: &serde_json::Value) -> Result<Vec<
         .iter()
         .find(|a| p["area"] == a.fs_uuid)
         .ok_or_else(|| invalid("missing area"))?;
-    let delta = charge(
+    require(
+        !super::writers::home_has_attached_cache(l, &a.fs_uuid),
+        "These folders have an SSD cache. Remove the cache first, then add the space.",
+    )?;
+    exact_steps(pool, l, a, requested(p)?, &BTreeMap::new())
+}
+
+/// What each disk of the storage gives for the space a person asked for.
+pub(super) fn requested(p: &serde_json::Value) -> Result<u64> {
+    charge(
         p["bytes"]
             .as_u64()
             .ok_or_else(|| invalid("missing budget"))?,
-    )?;
-    exact_steps(pool, l, a, delta, &BTreeMap::new())
+    )
 }
 
 // The automatic path already charged CoW, metadata and protected slack.

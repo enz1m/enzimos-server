@@ -2335,6 +2335,7 @@ impl Operation {
                 | "smart-fast-mirror-one-side"
                 | "smart-parity-set-scrub"
                 | "smart-pool-scrub"
+                | "smart-pool-grow"
                 | "smart-pool-destroy"
         )
     }
@@ -2495,7 +2496,9 @@ impl Operation {
         }
         require(
             current == reviewed
-                || ((self.everyday() || self.moves_folder()) && same_folder(plan, &current)),
+                || ((self.everyday() || self.moves_folder()) && same_folder(plan, &current))
+                || (self.kind == "smart-pool-grow"
+                    && ["params", "steps"].iter().all(|k| plan[k] == current[k])),
             "reviewed plan changed",
         )?;
         if self.kind == "smart-pool-job-control" && params["action"] == "stop-growing" {
@@ -2901,6 +2904,12 @@ impl Operation {
             "smart-pool-grow" => {
                 // Blocker 2: invalidate free-extent witness and mark pending job BEFORE spending extents.
                 pending_guard.arm(id);
+                if layout.writers_active.is_some() {
+                    let area = params["area"].as_str().unwrap_or_default();
+                    s.grow_open(&base, &layout, area, super::growth::requested(params)?)?;
+                    pending_guard.refresh_with(&s);
+                    return Ok(json!({"pool":id}));
+                }
                 let steps = serde_json::from_value(plan["steps"].clone()).map_err(invalid)?;
                 s.begin_job(
                     &base,
