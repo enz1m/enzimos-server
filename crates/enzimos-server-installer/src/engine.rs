@@ -359,6 +359,7 @@ fn write_system(
         &[
             "0700",
             &format!("{TARGET}/var/lib/enzimos-server-automation"),
+            &format!("{TARGET}{}", plan::SANDBOXES),
         ],
     )?;
     std::fs::create_dir_all(format!("{TARGET}/boot")).map_err(|e| e.to_string())?;

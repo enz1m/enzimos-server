@@ -179,6 +179,7 @@ pub(crate) fn request(
         "erased": [
             "accounts, sessions, alerts and dashboard history",
             "SSH and VPN keys, TLS certificates and device pairings",
+            "sandboxes with everything in them",
             "app configuration, active VM definitions and autostart, automation scripts and credentials",
             "network profiles, time zone, UPS, power and maintenance settings",
             "share permissions, Smart Pool account grants, network exports and remote mount credentials",
@@ -299,6 +300,12 @@ pub fn finish(mount: Option<IntentMount>) -> Result<(), Refusal> {
             &["audit.jsonl", "audit.previous"],
         )
         .map_err(failed)?;
+        // They can be on a subvolume of their own, which no snapshot of @ holds.
+        super::stop_sandboxes();
+        let sandboxes = Path::new("/var/lib/enzimos-sandboxes");
+        if sandboxes.try_exists().map_err(failed)? {
+            retain(sandboxes, &[]).map_err(failed)?;
+        }
         run("sync", &[])?;
         fs::rename(&marker, marker.with_extension("retired")).map_err(failed)?;
     }

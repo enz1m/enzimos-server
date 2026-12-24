@@ -328,16 +328,19 @@ pub fn kernel_options(luks_uuid: &str) -> String {
 /// The btrfs subvolumes of the system partition, with where they are
 /// mounted. `@` is the operating system and the only one a restore point
 /// copies; a rollback must never revive revoked automation grants or
-/// storage intents, and logs and caches keep their own history.
-pub const SUBVOLUMES: [(&str, &str); 5] = [
+/// storage intents, logs and caches keep their own history, and old disks of
+/// sandboxes would fill the system disk.
+pub const SUBVOLUMES: [(&str, &str); 6] = [
     ("@", "/"),
     ("@var-log", "/var/log"),
     ("@var-cache", "/var/cache"),
     ("@automation", "/var/lib/enzimos-server-automation"),
     ("@storage-intents", INTENTS),
+    ("@sandboxes", SANDBOXES),
 ];
 
 pub const INTENTS: &str = "/var/lib/enzimos-server-storage";
+pub const SANDBOXES: &str = "/var/lib/enzimos-sandboxes";
 
 /// Only fresh installations receive a pinned identity and service drop-in.
 /// The system service independently verifies UUID, mount ID and root path.

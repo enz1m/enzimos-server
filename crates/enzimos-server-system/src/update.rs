@@ -2,8 +2,8 @@
 //! one restore point and a boot that falls back to it.
 //!
 //! The system partition holds a btrfs file system whose subvolume `@` is the
-//! operating system: `/usr`, `/etc` and `/var` except logs, caches and automation authority,
-//! which have subvolumes of their own. Data pools are on other disks and are
+//! operating system: `/usr`, `/etc` and `/var` except logs, caches, sandboxes and automation
+//! authority, which have subvolumes of their own. Data pools are on other disks and are
 //! never part of a restore point.
 //!
 //! An update:
@@ -1649,9 +1649,9 @@ impl Provider for SystemUpdate {
     }
 }
 
-/// Their disks are on the system's own file system, so they would be cut off
-/// in the restore point. The service stops them all when it ends, and starts
-/// none by itself.
+/// Their disks are on the system disk, where older installations keep them in
+/// `@`, so they would be cut off in the restore point. The service stops them
+/// all when it ends, and starts none by itself.
 fn stop_sandboxes() {
     const SERVICE: &str = "enzimos-sandboxes.service";
     if let Err(e) = run("systemctl", &["stop", SERVICE]) {
