@@ -72,7 +72,7 @@ struct Super {
     generation: u64,
 }
 
-fn field(text: &str, key: &str) -> Result<u64> {
+pub(super) fn field(text: &str, key: &str) -> Result<u64> {
     text.lines()
         .find_map(|line| line.strip_prefix(key)?.trim().parse().ok())
         .ok_or_else(|| invalid(format!("missing {key}")))

@@ -357,24 +357,34 @@ pub(super) fn restore_signature(
         return Ok(false);
     }
     let disk = std::fs::OpenOptions::new()
+        .read(true)
         .write(true)
         .open(path)
         .map_err(unavailable)?;
-    let put = |magic: &[u8]| -> Result<()> {
-        disk.write_all_at(magic, SUPER + MAGIC.start as u64)
-            .and_then(|_| disk.sync_all())
-            .map_err(unavailable)
-    };
-    put(b"_BHRfS_M")?;
-    let whole = command("btrfs", &["inspect-internal", "dump-super", path]).is_ok_and(|text| {
-        text.lines()
-            .any(|l| l.starts_with("csum") && l.contains("[match]"))
-    });
-    if !whole {
-        put(&[0; 8])?;
+    let mut block = [0u8; 4096];
+    disk.read_exact_at(&mut block, SUPER).map_err(unavailable)?;
+    block[MAGIC].copy_from_slice(SIGNATURE);
+    if !sound(&block) {
+        return Ok(false);
     }
-    Ok(whole)
+    disk.write_all_at(SIGNATURE, SUPER + MAGIC.start as u64)
+        .and_then(|_| disk.sync_all())
+        .map_err(unavailable)?;
+    Ok(true)
 }
+/// Whether the checksum of this superblock is right. The filesystems of the
+/// pools use crc32c, which is type 0.
+fn sound(block: &[u8; 4096]) -> bool {
+    block[0xc4..0xc6] == [0; 2] && block[..4] == crc32c(&block[0x20..]).to_le_bytes()
+}
+fn crc32c(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0u32, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |c, _| {
+            (c >> 1) ^ (0x82f6_3b78 & (c & 1).wrapping_neg())
+        })
+    })
+}
+const SIGNATURE: &[u8; 8] = b"_BHRfS_M";
 const SUPER: u64 = 64 << 10;
 const MAGIC: std::ops::Range<usize> = 0x40..0x48;
 pub(super) fn lacks_only_signature(
@@ -1075,6 +1085,92 @@ fn relocation_recovery_requires_an_unambiguous_device_map() {
     assert!(!relocation_complete(true, false, false, false).unwrap());
 }
 
+/// btrfs clears the signature of a removed disk just before it commits the
+/// removal. A power cut can keep only one of the two.
+#[derive(Debug, PartialEq)]
+enum CutRemoval {
+    Agrees,
+    /// The disk lost its signature, but the others still need it.
+    Listed,
+    /// The others go on without the disk, but it kept its signature.
+    Released,
+}
+fn cut_removal(source: Option<u64>, newest: (u64, u64), staying: usize) -> CutRemoval {
+    let (generation, devices) = newest;
+    let staying = staying as u64;
+    match source {
+        None if devices == staying + 1 => CutRemoval::Listed,
+        Some(old) if devices == staying && generation > old => CutRemoval::Released,
+        _ => CutRemoval::Agrees,
+    }
+}
+#[test]
+fn a_removed_disk_is_let_go_only_when_the_others_list_one_less() {
+    assert_eq!(cut_removal(Some(51), (53, 1), 1), CutRemoval::Released);
+    assert_eq!(cut_removal(None, (40, 2), 1), CutRemoval::Listed);
+    for (source, newest) in [
+        (Some(51), (53, 2)),
+        (Some(53), (53, 1)),
+        (Some(54), (53, 1)),
+        (Some(51), (53, 3)),
+        (None, (53, 1)),
+        (None, (53, 3)),
+    ] {
+        assert_eq!(cut_removal(source, newest, 1), CutRemoval::Agrees);
+    }
+}
+/// The newest generation on the legs of this area and the number of devices
+/// it lists.
+fn newest_of(j: &Job, a: &Area) -> Result<(u64, u64)> {
+    let mut newest = None;
+    for id in &a.legs {
+        let lv = activation::lv_path(&j.pool, member(j, id)?, &a.fs_uuid);
+        let text = command("btrfs", &["inspect-internal", "dump-super", &lv])?;
+        let found = activation::read_super(&text, &a.fs_uuid)?;
+        let recorded = &a.devices[id];
+        require(
+            found.devid == recorded.devid && found.uuid == recorded.uuid,
+            "unexpected filesystem leg",
+        )?;
+        let devices = super::go_back::field(&text, "num_devices\t")?;
+        newest = newest.max(Some((found.generation, devices)));
+    }
+    newest.ok_or_else(|| invalid("empty area"))
+}
+/// The generation of a superblock that may lack its signature.
+fn last_generation(lv: &str) -> Result<u64> {
+    let text = command("btrfs", &["inspect-internal", "dump-super", "--force", lv])?;
+    super::go_back::field(&text, "generation\t")
+}
+/// Whether the remaining disks still list this one, with nothing left on it.
+fn listed_empty(j: &Job, a: &Area, disk: &super::records::Device) -> Result<bool> {
+    let lvs = (a.legs.iter())
+        .map(|id| Ok(activation::lv_path(&j.pool, member(j, id)?, &a.fs_uuid)))
+        .collect::<Result<Vec<_>>>()?;
+    // One disk alone need not hold a copy of the whole tree.
+    let mut args = vec!["inspect-internal", "dump-tree", "--noscan", "-t", "chunk"];
+    args.extend(lvs.iter().map(String::as_str));
+    Ok(lists_empty(&command("btrfs", &args)?, disk))
+}
+fn lists_empty(tree: &str, disk: &super::records::Device) -> bool {
+    let item = format!("devid {} total_bytes 0 bytes_used 0", disk.devid);
+    let mut lines = tree.lines().map(str::trim);
+    lines.any(|l| l == item)
+        && lines.find_map(|l| l.strip_prefix("uuid ")) == Some(disk.uuid.as_str())
+}
+/// Proves that an area is complete without a disk it had before.
+fn opens_without(j: &Job, a: &Area, lv: &str, root: &str) -> Result<()> {
+    command("udevadm", &["settle", "--timeout=15"])?;
+    command("btrfs", &["device", "scan", lv])?;
+    command("btrfs", &["device", "scan", "--forget", lv])?;
+    let v = activation::probe(&j.pool, &j.layout, a)?;
+    activation::mount_point(root)?;
+    v.mount("ro,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5", root)?;
+    let whole = matching(j, a, root);
+    command("umount", &[root])?;
+    require(whole?, "the remaining disks are not complete")
+}
+
 /// With `recovery`, areas that can be read come online read-only and the rest
 /// stay closed for the repair.
 pub(super) fn mount_maps(j: &Job, recovery: bool) -> Result<()> {
@@ -1148,6 +1244,27 @@ fn mount_map(j: &Job, id: &str, source: &str, target: Option<&str>, recovery: bo
         {
             command("wipefs", &["--all", &lv])?;
             old = None;
+        }
+    }
+    if target.is_none() && !missing && !recovery && !held {
+        let lv = activation::lv_path(&j.pool, member(j, source)?, id);
+        let left = old.as_ref().map(|s| s.generation);
+        let newest = newest_of(j, &done)?;
+        match cut_removal(left, newest, done.legs.len()) {
+            CutRemoval::Listed => {
+                if last_generation(&lv)? <= newest.0
+                    && listed_empty(j, &done, recorded)?
+                    && restore_signature(&lv, id, recorded)?
+                {
+                    old = present(&lv, id, recorded.devid)?;
+                }
+            }
+            CutRemoval::Released => {
+                opens_without(j, &done, &lv, &root)?;
+                command("wipefs", &["--all", &lv])?;
+                old = None;
+            }
+            CutRemoval::Agrees => {}
         }
     }
     let copying = matches!(state, Target::Copying);
