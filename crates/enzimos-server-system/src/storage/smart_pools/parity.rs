@@ -810,8 +810,33 @@ pub fn provision_and_prove_member(
             &format!("refusing to overwrite unexplained pre-existing parity LV '{lv_path}'"),
         )?,
     }
+    prepare_volume(
+        member,
+        &lv_path,
+        &name,
+        lv_uuid,
+        journal_bytes,
+        front,
+        existing_progress,
+        &mut on_range,
+    )
+}
+
+/// Formats a volume, erases it up to `front` and reads that back.
+#[allow(clippy::too_many_arguments)]
+fn prepare_volume(
+    member: &Member,
+    lv_path: &str,
+    name: &str,
+    lv_uuid: String,
+    journal_bytes: u64,
+    front: Option<u64>,
+    existing_progress: Option<ZeroProofProgress>,
+    mut on_range: impl FnMut(&ZeroProofProgress) -> Result<()>,
+) -> Result<ParityMember> {
+    let mapper = format!("/dev/mapper/{name}");
     let close =
-        |dm_uuid: Option<&str>| super::guard::verified_dm_close(&name, dm_uuid, Some(&lv_path));
+        |dm_uuid: Option<&str>| super::guard::verified_dm_close(name, dm_uuid, Some(lv_path));
     close(existing_progress.as_ref().map(|p| p.dm_uuid.as_str()))?;
 
     if existing_progress.is_none() {
@@ -828,25 +853,25 @@ pub fn provision_and_prove_member(
                 "--journal-size",
                 &journal_bytes.to_string(),
                 "--interleave-sectors",
-                &interleave_sectors(&lv_path),
-                &lv_path,
+                &interleave_sectors(lv_path),
+                lv_path,
             ],
         )?;
         // The saved progress of the check must not outlive the format.
-        std::fs::File::open(&lv_path)
+        std::fs::File::open(lv_path)
             .and_then(|f| f.sync_all())
             .map_err(unavailable)?;
     }
     let open = |options: &[&str]| -> Result<(String, u64)> {
         // Reading back must not be answered from memory.
-        command("blockdev", &["--flushbufs", &lv_path])?;
+        command("blockdev", &["--flushbufs", lv_path])?;
         let mut args = vec!["open", "--buffer-sectors", "128"];
         args.extend(options);
-        args.extend([lv_path.as_str(), name.as_str()]);
+        args.extend([lv_path, name]);
         command("integritysetup", &args)?;
         let dm_uuid = command(
             "dmsetup",
-            &["info", "-c", "--noheadings", "-o", "uuid", &name],
+            &["info", "-c", "--noheadings", "-o", "uuid", name],
         )?;
         let sectors = command("blockdev", &["--getsz", &mapper])?;
         Ok((

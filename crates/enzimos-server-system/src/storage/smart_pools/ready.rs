@@ -61,6 +61,15 @@ pub(super) fn front(member_bytes: u64) -> Option<u64> {
     (member_bytes > 2 * FRONT).then_some(FRONT)
 }
 
+/// The part of the volume of a new disk that is erased before the array fills
+/// the rest. The disk only counts once that is done.
+pub(super) fn replacement_front(set: &ParitySet, member_bytes: u64) -> Option<u64> {
+    match &set.ready {
+        Some(ready) => Some(ready.bytes),
+        None => (member_bytes > 2 * HEADER).then_some(HEADER),
+    }
+}
+
 fn whole(set: &ParitySet) -> u64 {
     let sectors = set.members.iter().map(|m| m.provided_data_sectors).min();
     sectors.unwrap_or(0) * 512
@@ -211,7 +220,7 @@ fn advance(mount: &IntentMount, pool: &str, home: &str) -> Result<bool> {
             parity::grow_array(pool, &set, wanted)
         });
         super::pause("ready-grown");
-        if parity::unprotected(pool, &set)? {
+        if parity::unprotected(pool, &set).unwrap_or(false) {
             // The check of the closed set puts the bitmap back.
             session::fence_for_check(&journal, pool, &set)?;
             return grown.map(|()| false);

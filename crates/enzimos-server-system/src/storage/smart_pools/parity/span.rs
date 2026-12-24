@@ -728,6 +728,7 @@ pub fn provision_and_prove_tier_member(
     tier_index: u32,
     member_bytes: u64,
     journal_bytes: u64,
+    front: Option<u64>,
     existing_progress: Option<ZeroProofProgress>,
     on_wipe: impl FnMut(u64) -> Result<()>,
     mut on_range: impl FnMut(&ZeroProofProgress) -> Result<()>,
@@ -799,6 +800,18 @@ pub fn provision_and_prove_tier_member(
     let lv_uuid = lvm_on(member, "lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
         .trim()
         .to_owned();
+    if front.is_some() {
+        return super::prepare_volume(
+            member,
+            &lv_path,
+            &name,
+            lv_uuid,
+            journal_bytes,
+            front,
+            None,
+            |_| Ok(()),
+        );
+    }
     if !already_formatted {
         if Path::new(&mapper).try_exists().map_err(unavailable)? {
             command("integritysetup", &["close", &name])?;

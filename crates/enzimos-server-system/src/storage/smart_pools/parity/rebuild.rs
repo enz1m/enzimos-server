@@ -1033,10 +1033,10 @@ impl Repair<'_> {
                 super::super::failpoint("parity-rebuild-before-add")?;
                 command("mdadm", &["--manage", &tier.md, "--add", &dev])?;
             }
+            let name = std::fs::canonicalize(&dev).map_err(unavailable)?;
+            let name = name.file_name().and_then(|n| n.to_str());
+            let name = name.ok_or_else(|| invalid("invalid md member"))?;
             if choose {
-                let name = std::fs::canonicalize(&dev).map_err(unavailable)?;
-                let name = name.file_name().and_then(|n| n.to_str());
-                let name = name.ok_or_else(|| invalid("invalid md member"))?;
                 std::fs::write(
                     sysfs(&tier.md, &format!("dev-{name}/slot"))?,
                     slot.to_string(),
@@ -1046,7 +1046,7 @@ impl Repair<'_> {
             if reshape::sys(&tier.md, "sync_action")? == "frozen" {
                 std::fs::write(sysfs(&tier.md, "sync_action")?, "idle").map_err(unavailable)?;
             }
-            settle(&tier.md, away)?;
+            settle(&tier.md, away, Some(name))?;
             require(
                 self.places(set, &tier, Some(&new))?.get(&new.member_guid) == Some(&Some(slot)),
                 "the new disk is not in the expected place",
@@ -1066,7 +1066,7 @@ impl Repair<'_> {
             .filter(|t| t.kind != Some(TierKind::Raid1Mirror))
         {
             std::fs::write(sysfs(&tier.md, "sync_action")?, "repair").map_err(unavailable)?;
-            settle(&tier.md, lost)?;
+            settle(&tier.md, lost, None)?;
         }
         self.journal
             .replace(&forced_path(self.pool, &set.home_id), &false)
@@ -1137,6 +1137,14 @@ impl Repair<'_> {
         if let Some(new) = slice.added {
             return Ok(new);
         }
+        let front = |bytes| {
+            let front = super::super::ready::replacement_front(set, bytes);
+            require(
+                front.is_none_or(|n| tier.offset * 512 < n),
+                "the header of the parity array is too large",
+            )?;
+            Ok::<_, crate::operation::Refusal>(front)
+        };
         let mut job_copy = job.clone();
         let mut save = |p: Option<&ZeroProofProgress>| {
             self.home(&mut job_copy)?
@@ -1153,7 +1161,7 @@ impl Repair<'_> {
                 layout,
                 target,
                 set,
-                journal_bytes,
+                front(set.member_bytes)?,
                 slice.progress,
                 &mut save,
             )?
@@ -1164,6 +1172,7 @@ impl Repair<'_> {
                 .find(|t| t.tier_index == tier.index)
                 .ok_or_else(|| invalid("missing parity tier"))?
                 .member_bytes;
+            let front = front(bytes)?;
             let mut prove = |progress: Option<ZeroProofProgress>| {
                 span::provision_and_prove_tier_member(
                     self.pool,
@@ -1172,6 +1181,7 @@ impl Repair<'_> {
                     tier.index,
                     bytes,
                     journal_bytes,
+                    front,
                     progress,
                     |_| Ok(()),
                     |p| save(Some(p)),
@@ -1808,13 +1818,21 @@ fn unreadable(path: &Path, striped: bool, limit: u64) -> Vec<u64> {
 }
 
 /// Waits until md has nothing left to rebuild. `lost` members stay missing.
-fn settle(md: &str, lost: usize) -> Result<()> {
+/// Waits until md has finished. `new` is the disk that it fills.
+fn settle(md: &str, lost: usize, new: Option<&str>) -> Result<()> {
     let mut previous = String::new();
     let mut updated = Instant::now();
     loop {
         let action = reshape::sys(md, "sync_action")?;
         if action == "idle" && reshape::sys(md, "degraded")? == lost.to_string() {
             return Ok(());
+        }
+        if let Some(new) = new {
+            let state = reshape::sys(md, &format!("dev-{new}/state"));
+            require(
+                state.is_ok_and(|s| !s.split(',').any(|s| s == "faulty")),
+                "The new disk failed while it was being filled. Shut the server down, check its connection and start again. If it fails again, use another disk.",
+            )?;
         }
         let progress = progress(md)?;
         if progress != previous {
@@ -1882,8 +1900,8 @@ pub(in super::super) fn status(pool: &str, layout: &Layout, job: &Job) -> Value 
                     .progress
                     .as_ref()
             })
-            .filter(|p| p.size_bytes > 0)
-            .map(|p| p.next_offset * 100 / p.size_bytes);
+            .filter(|p| p.end() > 0)
+            .map(|p| p.next_offset * 100 / p.end());
         "prepare"
     };
     serde_json::json!({

@@ -414,6 +414,7 @@ fn prepare(s: &mut Store, layout: &Layout, job: &mut ParityExpandJob) -> Result<
                 bytes,
                 journal_bytes,
                 None,
+                None,
                 go_on,
                 |progress| {
                     go_on(0)?;

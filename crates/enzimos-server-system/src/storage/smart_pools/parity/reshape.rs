@@ -1125,15 +1125,15 @@ pub(super) fn remove_incoming_slice(
     )
 }
 
-/// Formats the slice on the new disk and reads all of it. Saved progress of
-/// the read is only a hint: an interrupted format can report success, so a
+/// Formats the slice on the new disk and reads back what was erased. Saved
+/// progress is only a hint: an interrupted format can report success, so a
 /// resumed read that fails starts again with a new format.
 pub(super) fn prepare_slice(
     pool: &str,
     layout: &Layout,
     disk: &Member,
     set: &ParitySet,
-    journal_bytes: u64,
+    front: Option<u64>,
     progress: Option<ZeroProofProgress>,
     save: &mut dyn FnMut(Option<&ZeroProofProgress>) -> Result<()>,
 ) -> Result<ParityMember> {
@@ -1144,8 +1144,8 @@ pub(super) fn prepare_slice(
             disk,
             &set.home_id,
             set.member_bytes,
-            journal_bytes,
-            set.ready.as_ref().map(|r| r.bytes),
+            set.members[0].journal_size,
+            front,
             progress,
             |p| save(Some(p)),
         )
@@ -1271,7 +1271,7 @@ fn offline(
                 layout,
                 disk,
                 &before,
-                before.members[0].journal_size,
+                before.ready.as_ref().map(|r| r.bytes),
                 job.progress.clone(),
                 &mut |progress| {
                     job.progress = progress.cloned();
