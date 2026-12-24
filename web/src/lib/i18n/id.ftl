@@ -3556,6 +3556,7 @@ smart-repair-started = Perbaikan sudah dimulai. Halaman pool menunjukkan sejauh 
 smart-repair-accept-damage = Listrik padam saat berkas sedang disimpan. Saya memahami bahwa berkas ini mungkin rusak. Berkas yang rusak didaftar sebelum disk baru diisi.
 smart-repair-offline = Offline sampai perbaikan dan pemeriksaan lengkap selesai: { $folders }. Pada disk besar ini bisa memakan waktu berjam-jam.
 smart-cache-off = Cache SSD mati. Periksa berkas Anda setelah disk diperbaiki.
+smart-cache-restart = Mulai ulang server saat SSD tersambung. Jika setelah itu file bisa dibuka, salin ke tempat lain, karena folder ini mungkin tetap hanya baca.
 smart-cache-discard = Lanjutkan tanpa SSD
 smart-cache-discard-title = Lanjutkan tanpa cache SSD?
 smart-cache-discard-loss = { $folders } berjalan tanpa cache SSD. File baru yang hanya ada di SSD akan hilang, dan file yang sudah ada sebelumnya juga bisa rusak. Setelah itu server memeriksa folder ini, dan tidak ada yang bisa menyimpan di sana sampai hasilnya bersih.

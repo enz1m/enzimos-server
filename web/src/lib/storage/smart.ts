@@ -172,6 +172,8 @@ export type CacheRuntimeStatus = {
   degraded: boolean;
   bypassed: boolean;
   fenced: boolean;
+  /** No SSD of a write-back cache works. */
+  failed?: boolean;
   nrDirty?: number | null;
   warning?: string | null;
   nextAction?: string | null;

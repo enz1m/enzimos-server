@@ -3634,6 +3634,7 @@ smart-repair-started = The repair has started. The pool page shows how far it is
 smart-repair-accept-damage = Power was lost while files were being saved. I understand that these files may be damaged. The damaged files are listed before the new disk is filled.
 smart-repair-offline = Offline until the repair and a full check are finished: { $folders }. This can take many hours on large disks.
 smart-cache-off = The SSD cache is off. Check your files after the disk is repaired.
+smart-cache-restart = Restart the server while the SSD is connected. If the files open after that, copy them to another place, because this folder may stay read-only.
 smart-cache-discard = Continue without it
 smart-cache-discard-title = Continue without the SSD cache?
 smart-cache-discard-loss = { $folders } goes on without its SSD cache. New files that are only on the SSD are lost, and files that were already there can be damaged too. The server then checks the folder, and nobody can save there until the check is clean.

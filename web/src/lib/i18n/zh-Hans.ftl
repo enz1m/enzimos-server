@@ -3556,6 +3556,7 @@ smart-repair-started = 修复已开始。存储池页面会显示进度。
 smart-repair-accept-damage = 在保存文件时断电了。我了解这些文件可能已损坏。在向新磁盘写入数据之前，会列出已损坏的文件。
 smart-repair-offline = 在修复和完整检查完成之前处于离线状态：{ $folders }。大容量磁盘可能需要很多个小时。
 smart-cache-off = SSD 缓存已关闭。磁盘修复后，请检查您的文件。
+smart-cache-restart = 请在 SSD 保持连接的情况下重新启动服务器。如果之后可以打开文件，请将它们复制到其他位置，因为此文件夹可能会一直只读。
 smart-cache-discard = 不使用 SSD 继续
 smart-cache-discard-title = 不使用 SSD 缓存继续？
 smart-cache-discard-loss = { $folders } 将不再使用 SSD 缓存。仅存于 SSD 上的新文件会丢失，原有的文件也可能损坏。之后服务器会检查该文件夹，检查无误之前无法向其中保存文件。

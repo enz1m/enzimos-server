@@ -1132,6 +1132,7 @@
         <div class="callout-body">
           <strong>{t("ui-smart-pool-ssd-cache")} {ca.fenced ? t("ui-smart-pool-fenced-offline") : ca.bypassed ? t("ui-smart-pool-bypassed-write-through") : "degraded"}.</strong>
           {#if ca.warning}<span>{ca.warning}</span>{/if}
+          {#if ca.failed}<span>{t("smart-cache-restart")}</span>{/if}
         </div>
         {#if !ca.fenced}
           <Button size="md" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>{t("ui-smart-pool-detach-ssd-cache")}</Button>
@@ -1940,6 +1941,7 @@
               {t("ui-smart-pool-ssd-cache")} {ca.fenced ? t("ui-smart-pool-fenced-offline") : ca.bypassed ? t("ui-smart-pool-bypassed-write-through") : "degraded"}.
             </strong>
             {#if ca.warning}<div>{ca.warning}</div>{/if}
+            {#if ca.failed}<div>{t("smart-cache-restart")}</div>{/if}
           </div>
           {#if !ca.fenced}
             <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
