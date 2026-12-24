@@ -138,7 +138,8 @@
     return null;
   });
   // Whether Protected folders would grow onto the chosen disk.
-  let newDiskGrowth = $state<Record<"hdd" | "ssd", "grows" | "waits" | null>>();
+  let newDiskGrowth = $state<Record<"hdd" | "ssd", "grows" | "waits" | "full" | null>>();
+  let parityDisks = $state<{ max: number; used: number }>();
   $effect(() => {
     if (addChoice === "autogrow" && growth !== "grows") addChoice = "spare";
   });
@@ -288,7 +289,7 @@
     return i?.members.filter(m => legs?.includes(m.records_guid)).map(m => m.disk.serial || m.disk.id).join(", ");
   }
   $effect(() => {
-    if (!p || !["folder", "area", "grow", "add"].includes(kind) || !available) return;
+    if (!p || !["folder", "area", "grow", "add", "expand"].includes(kind) || !available) return;
     let active = true;
     void api
       .smartForecast("space", { pool: p.pool })
@@ -296,11 +297,13 @@
         const result = raw as {
           revision: Revision;
           newDiskGrowth: typeof newDiskGrowth;
+          parityDisks: { max: number; used: number };
           available: Record<string, number>; presets: { estimates: Record<string, number | null> }[];
         };
         if (!active || !same(result.revision, p.revision)) return;
         free = result.available ?? {};
         newDiskGrowth = result.newDiskGrowth;
+        parityDisks = result.parityDisks;
         for (const row of result.presets)
           for (const [id, value] of Object.entries(row.estimates ?? {}))
             if (value != null && Number.isSafeInteger(value)) estimates[id] = bytes(value);
@@ -470,6 +473,8 @@
         error = t(workloads && editing ? "smart-writers-both" : workloads ? "smart-writers-workloads" : "smart-writers-editors");
       } else if (e instanceof ApiFailure && e.code === "smart-expand-no-room") {
         error = t("smart-expand-no-room");
+      } else if (e instanceof ApiFailure && e.code === "smart-parity-full" && kind === "expand" && parityDisks) {
+        error = `${t("smart-expand-full")} ${t("smart-parity-disks", { ...parityDisks, needed: 2 })}`;
       } else {
         error = msg;
       }
@@ -518,6 +523,7 @@
       if (grows && !refused) {
         const added = (await finished(op).catch(() => undefined))?.result as { notGrown?: string; folderNotGrown?: string } | null | undefined;
         if (added?.notGrown === "one-disk") showToast("info", t("smart-add-waits"), undefined, 0);
+        if (added?.notGrown === "smart-parity-full" && parityDisks) showToast("info", t("smart-add-full"), t("smart-parity-disks", { ...parityDisks, needed: 2 }), 0);
         if (added?.folderNotGrown)
           showToast("error", t("smart-grow-folder-failed", { folder: extended }), describeOperationError(added.folderNotGrown) + " " + t("smart-grow-folder-retry"), 0);
         await refresh(true);
@@ -663,6 +669,7 @@
             </fieldset>
           {/if}
           {#if !poolDegradedOrRecovering && growth === "waits"}<p>{t("smart-add-waits")}</p>{/if}
+          {#if !poolDegradedOrRecovering && growth === "full" && parityDisks}<p>{t("smart-add-full")} {t("smart-parity-disks", { ...parityDisks, needed: 2 })}</p>{/if}
         {/if}
       {/if}
       {#if (kind === "create" || (kind === "add" && disk) || (kind === "replace" && source && target)) && slices.tiers.length}

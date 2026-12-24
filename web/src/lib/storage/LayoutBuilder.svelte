@@ -10,7 +10,6 @@
     buildLayoutPolicy,
     computeLocalPreview,
     formatEta,
-    formatMappingCap,
     formatSampleAge,
     policiesEqual,
     presetFromPolicy,
@@ -22,6 +21,7 @@
     type LayoutPreviewResult,
     type PresetKey,
     isDiskLowSpace,
+    parityDisks,
     warningKey,
   } from "./layout";
 
@@ -40,6 +40,7 @@
     initialUseParity = false,
     prereqError,
     needsNewAllocation,
+    hasParity = false,
     submitting = false,
     message = "",
     takenNames = [],
@@ -69,6 +70,8 @@
     initialPreset?: PresetKey;
     initialUseParity?: boolean;
     prereqError?: (policy: LayoutPolicySpec, participatingMembers: string[], preview: LayoutPreviewResult) => string | null;
+    /** Whether this pool has a Parity folder whose disks a new one can share. */
+    hasParity?: boolean;
     needsNewAllocation?: (policy: LayoutPolicySpec, participatingMembers: string[]) => boolean;
     submitting?: boolean;
     /** Progress, or why a change failed. Stands with the buttons, which stay in view. */
@@ -375,6 +378,10 @@
         ? t("folder-needs-disks", { count: NEEDS[key] })
         : null;
 
+  const placesNeeded = $derived(
+    (policy.recipe.kind === "parity" ? preview.participatingMembers.length : policy.recipe.kind === "fastMirror" ? 2 : 0) +
+      ((policy.cache?.members.length ?? 0) >= 2 ? 2 : 0),
+  );
   const refusalTexts = $derived(
     preview.refusals
       // The size field already says so.
@@ -386,6 +393,12 @@
           const r = policy.recipe;
           return t("folder-refuse-disks", { count: r.kind === "copies" ? r.n : r.kind === "parity" ? 3 : r.kind === "single" ? 1 : 2 });
         }
+        if (ref.code === "smart-parity-full" && preview.hostBudget)
+          return [
+            t(policy.recipe.kind === "parity" ? "folder-refuse-full" : "folder-refuse-full-other"),
+            t("smart-parity-disks", { ...parityDisks(preview.hostBudget), needed: placesNeeded }),
+            ...(policy.recipe.kind === "parity" && hasParity ? [t("folder-refuse-full-share")] : []),
+          ].join(" ");
         return ref.message;
       }),
   );
@@ -858,12 +871,6 @@
           </div>
         {/if}
 
-        {#if preview.hostBudget}
-          <details class="tech-details" open={preview.refusals.some((r) => r.code === "mapping-cap")}>
-            <summary>Server slice limits</summary>
-            <p class="muted">{formatMappingCap(preview.hostBudget)}</p>
-          </details>
-        {/if}
       </div>
     </div>
 
@@ -1159,16 +1166,6 @@
     font-size: var(--enz-text-footnote);
     color: var(--enz-text-muted);
     overflow-wrap: anywhere;
-  }
-  .tech-details {
-    border-top: 1px solid var(--enz-border);
-    padding-top: var(--enz-space-3);
-    font-size: var(--enz-text-footnote);
-  }
-  .tech-details summary {
-    cursor: pointer;
-    color: var(--enz-text-muted);
-    font-weight: var(--enz-weight-medium);
   }
   .link-btn {
     border: none;

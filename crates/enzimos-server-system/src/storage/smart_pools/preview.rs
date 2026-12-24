@@ -165,6 +165,8 @@ pub struct PoolSnapshot {
     pub healthy: bool,
     pub active_members: Vec<DiskSnapshot>,
     pub retired_members: BTreeSet<String>,
+    /// The disks of each parity storage that uses no others. New folders on the same disks can share it.
+    pub parity_storages: Vec<BTreeSet<String>>,
     pub folders: Vec<FolderSnapshot>,
     pub physical_units_used: usize,
     pub physical_units_cap: usize,
@@ -449,7 +451,13 @@ pub fn preview(
 
     // Check host-wide slice cap for parity, FastMirror, and width-derived SSD cache.
     let mut extra_slices: usize = 0;
-    if let Recipe::Parity { .. } = policy.recipe {
+    let parity = matches!(policy.recipe, Recipe::Parity { .. });
+    let shares_storage = parity
+        && chosen.len() > host.slices_available
+        && snapshot
+            .parity_storages
+            .contains(&chosen.iter().map(|d| d.member_guid.clone()).collect());
+    if parity && !shares_storage {
         extra_slices = extra_slices.saturating_add(chosen.len());
     }
     if matches!(policy.recipe, Recipe::FastMirror { .. }) {
@@ -504,11 +512,17 @@ pub fn preview(
     }
     if extra_slices > host.slices_available {
         refusals.push(PolicyRefusal {
-            code: "host-slice-cap".into(),
-            message: format!(
-                "This server supports up to {} protected integrity slices ({} available, {} needed)",
-                host.sellable_slices, host.slices_available, extra_slices
-            ),
+            code: super::ledger::FULL.into(),
+            message: super::ledger::no_place(
+                if parity {
+                    super::ledger::NO_PARITY
+                } else {
+                    "This server can't create this folder."
+                },
+                extra_slices,
+                host,
+            )
+            .1,
         });
     }
     if (matches!(policy.scope, DiskScope::Exact { .. })
@@ -570,6 +584,7 @@ pub fn preview(
     // Per-1-TB (decimal 10^12 B) modeled allocation & usable capacity
     let k = chosen.len() as u64;
     let automatic_member_bytes = match policy.recipe {
+        Recipe::Parity { .. } if shares_storage => Some(0),
         Recipe::Parity { .. } => Some(super::parity_capacity::equal_member_bytes(
             chosen.iter().map(|d| d.allocatable_bytes),
         )),
@@ -1160,6 +1175,10 @@ pub enum AutoGrowPlan {
         unmatched_bytes: u64,
         reason: String,
     },
+    /// This server has no disk places left for parity storage.
+    Full {
+        usable_gain_bytes: u64,
+    },
     NoEligibleHome,
 }
 
@@ -1230,7 +1249,7 @@ pub fn plan_autogrow_for_new_disk(
         (tier0.saturating_add(extra), ps.home_id.clone())
     });
 
-    let rem_slices = host.sellable_slices.saturating_sub(host.slices_in_use);
+    let mut full = None;
     let min_tier_member: u64 = 256 << 20;
 
     for ps in candidates {
@@ -1260,33 +1279,38 @@ pub fn plan_autogrow_for_new_disk(
             continue;
         }
 
-        // Choose the highest-capacity valid tier width (2..=6) that fits within host slice budget.
-        let max_width = eligible.len().min(6).min(rem_slices);
-        if max_width < 2 {
+        // The width from 2 to 6 disks that adds the most space.
+        let best = |max_width: usize| {
+            let mut best: Option<(super::records::TierKind, Vec<String>, u64, u64)> = None;
+            for w in 2..=max_width.min(6) {
+                let slice = &eligible[..w];
+                let mbytes =
+                    super::parity_capacity::equal_member_bytes(slice.iter().map(|(_, b)| *b));
+                if mbytes < min_tier_member {
+                    continue;
+                }
+                let kind = if w == 2 {
+                    super::records::TierKind::Raid1Mirror
+                } else {
+                    super::records::TierKind::Raid5Ppl
+                };
+                let usable = mbytes.saturating_mul((w - 1) as u64);
+                let better = best
+                    .as_ref()
+                    .is_none_or(|(_, _, _, best_usable)| usable > *best_usable);
+                if better {
+                    let mut guids: Vec<String> = slice.iter().map(|(g, _)| g.clone()).collect();
+                    guids.sort();
+                    best = Some((kind, guids, mbytes, usable));
+                }
+            }
+            best
+        };
+        if host.slices_available < 2 {
+            full = full.max(best(eligible.len()).map(|(_, _, _, usable)| usable));
             continue;
         }
-        let mut best: Option<(super::records::TierKind, Vec<String>, u64, u64)> = None;
-        for w in 2..=max_width {
-            let slice = &eligible[..w];
-            let mbytes = super::parity_capacity::equal_member_bytes(slice.iter().map(|(_, b)| *b));
-            if mbytes < min_tier_member {
-                continue;
-            }
-            let kind = if w == 2 {
-                super::records::TierKind::Raid1Mirror
-            } else {
-                super::records::TierKind::Raid5Ppl
-            };
-            let usable = mbytes.saturating_mul((w - 1) as u64);
-            let better = best
-                .as_ref()
-                .is_none_or(|(_, _, _, best_usable)| usable > *best_usable);
-            if better {
-                let mut guids: Vec<String> = slice.iter().map(|(g, _)| g.clone()).collect();
-                guids.sort();
-                best = Some((kind, guids, mbytes, usable));
-            }
-        }
+        let best = best(eligible.len().min(host.slices_available));
         if let Some((kind, members, member_bytes, usable_gain_bytes)) = best {
             return AutoGrowPlan::ExpandParity {
                 home_id: ps.home_id.clone(),
@@ -1299,7 +1323,9 @@ pub fn plan_autogrow_for_new_disk(
         }
     }
 
-    AutoGrowPlan::NoEligibleHome
+    full.map_or(AutoGrowPlan::NoEligibleHome, |usable_gain_bytes| {
+        AutoGrowPlan::Full { usable_gain_bytes }
+    })
 }
 
 #[cfg(test)]
@@ -1337,6 +1363,7 @@ mod tests {
                     free_extents: Some(750_000),
                 })
                 .collect(),
+            parity_storages: Vec::new(),
             retired_members: BTreeSet::new(),
             folders: vec![FolderSnapshot {
                 id: "f1".into(),
@@ -1353,6 +1380,21 @@ mod tests {
             physical_units_cap: 512,
             has_pending_allocations: false,
         }
+    }
+
+    #[test]
+    fn a_folder_shares_parity_storage_on_the_same_disks_when_there_is_no_room_for_more() {
+        let mut host = AdmissionLedger::default().budget();
+        host.slices_available = 3;
+        let mut policy = LayoutPolicy::from_template(PresetTemplate::Safe);
+        policy.recipe = Recipe::Parity { p: 1 };
+        let mut s = snap();
+        let refused = preview(&s, &host, &PreviewOp::CreateFolder, &policy, 0);
+        assert_eq!(refused.refusals[0].code, "smart-parity-full");
+        s.parity_storages = vec![(1..=4).map(g).collect()];
+        let shared = preview(&s, &host, &PreviewOp::CreateFolder, &policy, 0);
+        assert!(shared.valid);
+        assert_eq!(shared.automatic_member_bytes, Some(0));
     }
 
     #[test]
@@ -1800,6 +1842,15 @@ mod tests {
             }
             other => panic!("unexpected autogrow plan: {other:?}"),
         }
+
+        let mut full = host.clone();
+        full.slices_available = 1;
+        assert_eq!(
+            plan_autogrow_for_new_disk(&layout, &free, &full, false, false),
+            AutoGrowPlan::Full {
+                usable_gain_bytes: 7u64 << 40
+            }
+        );
 
         // 4. Only 1 disk with free space (e.g. 4,4,8,8 + single 12 TB) -> UnmatchedTail.
         free.insert(g(5), (MediaKind::Hdd, 0));

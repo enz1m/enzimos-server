@@ -188,8 +188,10 @@ export function formatParityShare(p: number, diskCount: number): string {
   return `${unit} of distributed parity spread across ${diskCount} disks`;
 }
 
-export function formatMappingCap(budget: HostBudgetSummary): string {
-  return `Up to ${budget.sellableSlices} protected slices on this server (${budget.slicesInUse + budget.slicesPreparing} in use, ${budget.slicesAvailable} available; ${budget.reservedForRecovery} reserved for recovery).`;
+/** How many disk places protected storage has on this server, and how many it uses. */
+export function parityDisks(budget: HostBudgetSummary) {
+  const used = budget.slicesInUse + budget.slicesPreparing;
+  return { max: Math.max(budget.sellableSlices, used), used };
 }
 
 export function formatSampleAge(seconds: number | null | undefined): string {
@@ -392,11 +394,6 @@ export function computeLocalPreview(input: {
         code: "parity-width-cap",
         message: "Distributed parity supports at most 6 disks per group.",
       });
-    } else if (budget && k > budget.slicesAvailable) {
-      refusals.push({
-        code: "mapping-cap",
-        message: `Needs ${k} protected slices, but only ${budget.slicesAvailable} of ${budget.sellableSlices} are available on this server.`,
-      });
     }
   } else if (recipe.kind === "fastMirror") {
     const ssds = chosen.filter((d) => d.media === "ssd").length;
@@ -405,11 +402,6 @@ export function computeLocalPreview(input: {
       refusals.push({
         code: "super-fast-requires-mixed-media",
         message: "Super fast (Fast mirror) requires at least 1 SSD and 1 HDD. On an all-SSD pool, choose Safe for 2 SSD copies or Fast for unprotected SSD striping.",
-      });
-    } else if (budget && 2 > budget.slicesAvailable) {
-      refusals.push({
-        code: "mapping-cap",
-        message: `Fast mirror needs 2 protected slices, but only ${budget.slicesAvailable} of ${budget.sellableSlices} are available on this server.`,
       });
     }
   }
@@ -439,14 +431,6 @@ export function computeLocalPreview(input: {
       refusals.push({
         code: "too-many-cache-disks",
         message: `Write-through SSD cache supports at most 2 SSDs (${c.members.length} selected).`,
-      });
-    }
-    const cacheIntSlices = c.members.length >= 2 ? 2 : 0;
-    const baseSlices = recipe.kind === "parity" ? k : 0;
-    if (budget && baseSlices + cacheIntSlices > budget.slicesAvailable) {
-      refusals.push({
-        code: "mapping-cap",
-        message: `Needs ${baseSlices + cacheIntSlices} protected slices, but only ${budget.slicesAvailable} of ${budget.sellableSlices} are available on this server.`,
       });
     }
     if (budget && (budget.activeCachesUsed ?? 0) >= (budget.activeCachesMax ?? 1)) {

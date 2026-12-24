@@ -248,13 +248,21 @@ fn plan_growth(
 
 /// The disks and the size for growing when the person didn't choose any.
 fn automatic_growth(s: &Store, id: &str, layout: &super::Layout) -> Result<Value> {
+    let plan = plan_growth(s, id, layout, false, None)?;
+    if matches!(plan, super::preview::AutoGrowPlan::Full { .. }) {
+        return Err(super::ledger::no_place(
+            "This server can't give Protected folders more space.",
+            2,
+            &s.host_budget()?,
+        ));
+    }
     let super::preview::AutoGrowPlan::ExpandParity {
         home_id,
         members,
         member_bytes,
         usable_gain_bytes,
         ..
-    } = plan_growth(s, id, layout, false, None)?
+    } = plan
     else {
         return Err(crate::operation::Refusal(
             "smart-expand-no-room",
@@ -951,15 +959,7 @@ impl Operation {
                 ));
             }
             let budget = s.host_budget()?;
-            require(
-                members.len() <= budget.slices_available,
-                &format!(
-                    "this server supports up to {} protected parity slices ({} available, {} needed)",
-                    budget.sellable_slices,
-                    budget.slices_available,
-                    members.len()
-                ),
-            )?;
+            budget.require_room(members.len(), super::ledger::NO_PARITY)?;
             // Project the resulting layout including the new parity set and enforce
             // both physical-unit recovery reserve and serialized byte cap BEFORE allocating.
             let mut projected = layout.clone();
@@ -1585,15 +1585,7 @@ impl Operation {
                     "not enough free space on one of the selected disks (after recovery reserve)",
                 )?;
                 let budget = s.host_budget()?;
-                require(
-                    members.len() <= budget.slices_available,
-                    &format!(
-                        "this server supports up to {} protected parity slices ({} available, {} needed)",
-                        budget.sellable_slices,
-                        budget.slices_available,
-                        members.len()
-                    ),
-                )?;
+                budget.require_room(members.len(), super::ledger::NO_PARITY)?;
                 let mut probe_ledger = s.admission_ledger()?;
                 let live_rescue = super::ledger::reconcile_host_rescue_ledger()?;
                 for (rk, rv) in live_rescue {
@@ -1721,14 +1713,9 @@ impl Operation {
                 "not enough free space on one of the selected disks (after recovery reserve)",
             )?;
             let budget = s.host_budget()?;
-            let rem_slices = budget.sellable_slices.saturating_sub(budget.slices_in_use);
-            require(
-                rem_slices >= selected.len(),
-                &format!(
-                    "adding this tier requires {} integrity slices, but only {} remain within host cap",
-                    selected.len(),
-                    rem_slices
-                ),
+            budget.require_room(
+                selected.len(),
+                "This server can't give Protected folders more space.",
             )?;
             let dir = super::parity::mount_path(id, home_id);
             require(
@@ -2864,12 +2851,11 @@ impl Operation {
                             }
                         }));
                     }
-                    let why =
-                        if matches!(ag_plan, super::preview::AutoGrowPlan::UnmatchedTail { .. }) {
-                            "one-disk"
-                        } else {
-                            "no-protected-folder"
-                        };
+                    let why = match ag_plan {
+                        super::preview::AutoGrowPlan::UnmatchedTail { .. } => "one-disk",
+                        super::preview::AutoGrowPlan::Full { .. } => super::ledger::FULL,
+                        _ => "no-protected-folder",
+                    };
                     return Ok(json!({"pool":id,"notGrown":why}));
                 }
                 return Ok(json!({"pool":id}));
@@ -5853,11 +5839,17 @@ impl Query for Forecast {
             let growth = |media| match plan_growth(&s, id, &layout, false, Some(media)) {
                 Ok(AutoGrowPlan::ExpandParity { .. }) => Some("grows"),
                 Ok(AutoGrowPlan::UnmatchedTail { .. }) => Some("waits"),
+                Ok(AutoGrowPlan::Full { .. }) => Some("full"),
                 _ => None,
             };
+            let unusable = match plan_growth(&s, id, &layout, false, None) {
+                Ok(AutoGrowPlan::Full { usable_gain_bytes }) => usable_gain_bytes,
+                _ => 0,
+            };
+            let (max, used) = s.host_budget()?.places();
             let growth = json!({"hdd":growth(MediaKind::Hdd),"ssd":growth(MediaKind::Ssd)});
             return Ok(
-                json!({"revision":revision,"presets":presets,"available":available,"newDiskGrowth":growth}),
+                json!({"revision":revision,"presets":presets,"available":available,"newDiskGrowth":growth,"unusableBytes":unusable,"parityDisks":{"max":max,"used":used}}),
             );
         }
         let scrubbed =
@@ -8016,6 +8008,22 @@ impl Query for LayoutPreviewQuery {
                     .parity_sets
                     .iter()
                     .all(|ps| ps.state == super::records::ParitySetState::Ready),
+            parity_storages: layout
+                .parity_sets
+                .iter()
+                .filter(|ps| ps.state == super::records::ParitySetState::Ready)
+                .map(|ps| {
+                    (
+                        ps,
+                        ps.members.iter().map(|m| m.member_guid.clone()).collect(),
+                    )
+                })
+                .filter(|(ps, disks): &(_, BTreeSet<String>)| {
+                    let mut later = ps.extra_tiers.iter().flat_map(|t| &t.members);
+                    later.all(|m| disks.contains(&m.member_guid))
+                })
+                .map(|(_, disks)| disks)
+                .collect(),
             active_members,
             retired_members,
             folders,
@@ -8169,6 +8177,7 @@ fn preview_enforces_parity_and_unsafe_requested_size_limits() {
                 perf: None,
             })
             .collect(),
+        parity_storages: Vec::new(),
         retired_members: BTreeSet::new(),
         folders: vec![],
         physical_units_used: 0,

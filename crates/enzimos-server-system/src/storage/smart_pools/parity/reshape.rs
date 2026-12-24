@@ -305,6 +305,13 @@ pub(in super::super) fn plan(
         !Path::new(&backup).try_exists().map_err(unavailable)?,
         "unresolved md reshape backup already exists",
     )?;
+    if matches!(job.change, Change::Grow | Change::Dual) {
+        s.admission_ledger()?.require_room_to_change(
+            &format!("{pool}:{}:steady", set.home_id),
+            job.reservation(set),
+            "This server can't add a disk to this Parity folder.",
+        )?;
+    }
     let dir = mount_path(pool, &set.home_id);
     if job.change == Change::Shrink && super::super::linux::mounted(&dir, &set.fs_uuid, 5)? {
         super::super::keep::require_room_to_move(&dir)?;

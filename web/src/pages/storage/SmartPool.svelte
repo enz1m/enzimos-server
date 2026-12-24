@@ -23,6 +23,7 @@
   import {
     buildRecoveryBanners,
     jobKindKey,
+    parityDisks,
     parityFolderAllocation,
     type DiskInfo,
     type HostBudgetSummary,
@@ -735,6 +736,22 @@
     await tick();
     if (deleted) retainedHeading?.focus();
   }
+  let unusable = $state(0);
+  const growthLimit = $derived(
+    i?.paritySets?.length && !i.activeExpandJob && hostBudget && hostBudget.slicesAvailable < 2 ? `${pool.pool} ${pool.revision?.generation}` : "",
+  );
+  $effect(() => {
+    unusable = 0;
+    if (!growthLimit) return;
+    let active = true;
+    void api
+      .smartForecast("space", { pool: growthLimit.split(" ")[0] })
+      .then((r) => active && (unusable = (r as { unusableBytes: number }).unusableBytes))
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  });
   async function inspect(kind: "space" | "failure-preview" | "recovery-kit") {
     const seq = ++request,
       selection = [...lost],
@@ -1235,6 +1252,15 @@
         {#if ["provisioning", "arrayCreating"].includes(i.activeExpandJob.phase)}
           <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => (stopGrowOpen = true)}>{t("smart-expand-stop")}</Button>
         {/if}
+      </div>
+    {/if}
+    {#if unusable && hostBudget}
+      <div class="callout info">
+        <Icon name="info" size={16} />
+        <div class="callout-body">
+          <strong>{t("smart-growth-full", { size: bytes(unusable) })}</strong>
+          <span>{t("smart-parity-disks", { ...parityDisks(hostBudget), needed: 2 })}</span>
+        </div>
       </div>
     {/if}
     {#each recoveryBanners as b}
@@ -2161,6 +2187,7 @@
         p.recipe.kind === "single" ||
         p.recipe.kind === "fastMirror" ||
         (p.recipe.kind === "parity" && !matchingReadyParitySet(members))}
+      hasParity={i.paritySets?.some((s) => s.state === "ready")}
       submitting={layoutSubmitting}
       {message}
       {canCalibrate}

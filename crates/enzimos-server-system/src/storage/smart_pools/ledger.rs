@@ -448,6 +448,21 @@ pub struct HostBudget {
     pub active_caches_max: usize,
 }
 
+impl HostBudget {
+    /// How many disk places protected storage has, and how many it uses.
+    pub(super) fn places(&self) -> (usize, usize) {
+        let used = self.slices_in_use + self.slices_preparing;
+        (self.sellable_slices.max(used), used)
+    }
+
+    pub(super) fn require_room(&self, count: usize, what: &str) -> Result<()> {
+        if count > self.slices_available {
+            return Err(no_place(what, count, self));
+        }
+        Ok(())
+    }
+}
+
 fn default_active_caches_max() -> usize {
     super::policy::MAX_ACTIVE_CACHES_PER_HOST
 }
@@ -485,6 +500,21 @@ pub(super) fn host_memory_mib() -> u64 {
 pub(super) fn stripe_cache_mib() -> u64 {
     // Servers report a little less memory than they are sold with.
     if host_memory_mib() < 7 * 1024 { 4 } else { 16 }
+}
+
+pub(super) const FULL: &str = "smart-parity-full";
+
+pub(super) const NO_PARITY: &str = "This server can't set up Parity on these disks.";
+
+/// `what` says what this server can't do, and `more` how many places it needs.
+pub(super) fn no_place(what: &str, more: usize, host: &HostBudget) -> crate::operation::Refusal {
+    let (max, used) = host.places();
+    crate::operation::Refusal(
+        FULL,
+        format!(
+            "{what} Parity folders, Fast mirrors and SSD caches can use {max} disk places together. {used} are in use, and this needs {more} more. A disk can take more than one place."
+        ),
+    )
 }
 
 pub(super) fn too_little_memory(needed: u64, limit: u64) -> String {
@@ -792,26 +822,30 @@ impl AdmissionLedger {
     }
 
     /// Checks that `count` more disks fit into new or larger parity storage.
-    pub(super) fn require_room(&self, count: usize) -> Result<()> {
+    /// `what` says what this server can't do otherwise.
+    pub(super) fn require_room(&self, count: usize, what: &str) -> Result<()> {
         require(
             !self.accounting_incomplete,
             "host storage accounting incomplete; refusing new parity allocation until surviving mappings are reconciled",
         )?;
-        let sellable = self
-            .max_total_mappings()
-            .saturating_sub(self.effective_recovery_reserve());
-        let next_steady = self.steady_mappings() + count;
+        self.budget().require_room(count, what)?;
         require(
-            next_steady <= sellable,
-            &format!(
-                "this server supports up to {sellable} protected parity slices ({} already in use or preparing)",
-                self.steady_mappings()
-            ),
-        )?;
-        require(
-            next_steady + self.temporary_mappings() <= self.max_total_mappings(),
+            self.steady_mappings() + count + self.temporary_mappings() <= self.max_total_mappings(),
             "host mapping ceiling reached with active rescue sessions",
         )
+    }
+
+    /// Checks that parity storage can have `count` places instead of the ones it
+    /// has. Its own places don't count against it.
+    pub(super) fn require_room_to_change(&self, key: &str, count: usize, what: &str) -> Result<()> {
+        let mut others = self.clone();
+        let held = others.mappings.remove(key).map_or(0, |e| e.count);
+        others.require_room(count, what).map_err(|e| {
+            if e.0 != FULL {
+                return e;
+            }
+            no_place(what, count.saturating_sub(held), &self.budget())
+        })
     }
 
     /// Admit steady-state or recovery parity slices (always preserving RECOVERY_MAPPING_RESERVE
@@ -827,7 +861,7 @@ impl AdmissionLedger {
             "duplicate slice reservation",
         )?;
         if entry.role != MappingRole::TemporaryRecovery && !self.existing {
-            self.require_room(entry.count)?;
+            self.require_room(entry.count, "This server can't set up more Parity storage.")?;
         }
         let mut trial = self.clone();
         trial.mappings.insert(key.clone(), entry.clone());
@@ -2619,5 +2653,34 @@ mod tests {
             )
             .unwrap();
         assert_eq!(ledger.effective_recovery_reserve(), 7);
+    }
+
+    #[test]
+    fn grown_parity_storage_does_not_count_against_its_own_next_disk() {
+        let mut ledger = AdmissionLedger {
+            default_journal_mib: 8,
+            ..Default::default()
+        };
+        let mut entry = MappingEntry {
+            pool: "p1".into(),
+            home_id: "h1".into(),
+            role: MappingRole::Open,
+            journal_mib: 8,
+            count: 10,
+        };
+        ledger.mappings.insert("p1:h1:steady".into(), entry.clone());
+        assert!(ledger.require_room(1, "").is_err());
+        assert!(
+            ledger
+                .require_room_to_change("p1:h1:steady", 11, "")
+                .is_ok()
+        );
+        entry.home_id = "h2".into();
+        ledger.mappings.insert("p1:h2:steady".into(), entry);
+        assert!(
+            ledger
+                .require_room_to_change("p1:h1:steady", 11, "")
+                .is_err()
+        );
     }
 }
