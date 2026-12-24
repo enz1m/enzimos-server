@@ -12,7 +12,8 @@ docker run --rm -v "$packages:/pkgs:ro" -v "$zfs:/zfs:ro" "$image" bash -euo pip
 pacman -Syu --noconfirm --needed namcap curl dbus systemd firewalld networkmanager >/dev/null 2>&1
 check() { printf "%-58s" "$1"; shift; if "$@" >/tmp/out 2>&1; then echo ok; else echo FAILED; cat /tmp/out; exit 1; fi; }
 
-for p in /pkgs/enzimos-*.pkg.tar.zst; do namcap "$p" | grep -E " E: " && { echo "namcap error in $p"; exit 1; } || true; done
+# A link to /dev/null turns a unit off.
+for p in /pkgs/enzimos-*.pkg.tar.zst; do namcap "$p" | grep -E " E: " | grep -v "/systemd/system/[^ /]*) points to non-existing /dev/null$" && { echo "namcap error in $p"; exit 1; } || true; done
 echo "namcap: no errors"
 check "install packages" pacman -U --noconfirm /pkgs/*.pkg.tar.zst /zfs/*.pkg.tar.zst
 check "Pinned Samba pair installed" bash -c "pacman -Q samba | grep -Fx \"samba 2:4.25.3-1\" && pacman -Q smbclient | grep -Fx \"smbclient 2:4.25.3-1\""
