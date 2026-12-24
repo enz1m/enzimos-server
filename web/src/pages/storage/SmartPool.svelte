@@ -967,6 +967,15 @@
       : !i?.scrubVerified || a.salvage === "unknown"
         ? t("ui-smart-pool-protection-hasn-t-been-checked")
         : t("smart-tolerates", { count: a.redundancy });
+  const usedAreas = $derived(i?.areas.filter((a) => folders.some((f) => f.area === a.id)) ?? []);
+  const mirrors = $derived(i?.fastMirrors?.filter((fm) => folders.some((f) => f.area === fm.fsUuid)) ?? []);
+  const mirrorFolders = $derived(folders.filter((f) => mirrors.some((fm) => fm.fsUuid === f.area)));
+  const mirrorTolerance = $derived.by(() => {
+    const known = mirrors.map((fm) => i?.fastMirrorStatus?.find((s) => s.homeId === fm.homeId)?.failuresTolerated);
+    return known.some((n) => n == null)
+      ? t("ui-smart-pool-protection-hasn-t-been-checked")
+      : t("smart-tolerates", { count: Math.min(...(known as number[])) });
+  });
   const estimate = (a: SmartArea) => {
     const entry = capacity.find((x) => x.capacity.preset === a.preset);
     const available = entry?.estimates?.[a.id];
@@ -1430,9 +1439,19 @@
             {/each}
           </div>
         {/if}
-        {#if i.areas.length}
+        {#if usedAreas.length || mirrorFolders.length}
           <div class="tier-list">
-            {#each i.areas as a (a.id)}
+            {#if mirrorFolders.length}
+              <button type="button" class="tier-row" onclick={() => showFolders()}>
+                <span class="tier-icon"><Icon name="shield" size={15} /></span>
+                <span class="tier-body">
+                  <strong>{t("ui-smart-pool-fast-mirror")}</strong>
+                  <small>{mirrorTolerance} · {i.members.filter((m) => mirrors.some((fm) => fm.ssdSide?.includes(m.records_guid) || fm.hddSide?.includes(m.records_guid))).map((m) => m.disk.serial || m.disk.id).join(", ")}</small>
+                </span>
+                <Badge tone={blocked ? "warning" : "neutral"}>{t("pool-folder-count", { count: mirrorFolders.length })}</Badge>
+              </button>
+            {/if}
+            {#each usedAreas as a (a.id)}
               {@const count = folders.filter((f) => f.area === a.id).length}
               <button
                 type="button"
@@ -1630,7 +1649,7 @@
         <div class="kv"><span>{t("smart-fact-id")}</span><strong class="mono">{pool.pool.slice(0, 12)}…</strong></div>
         {#if i}
           <div class="kv"><span>{t("smart-fact-connected")}</span><strong>{missing.length ? t("smart-fact-connected-missing", { count: i.members.length, missing: missing.length }) : i.members.length}</strong></div>
-          <div class="kv"><span>{t("smart-fact-protection")}</span><strong>{i.areas.map((a) => t("smart-" + a.preset)).join(", ") || t("smart-fact-none")}</strong></div>
+          <div class="kv"><span>{t("smart-fact-protection")}</span><strong>{[...new Set(folders.map((f) => t(folderLayout(i, f.area).label)))].join(", ") || t("smart-fact-none")}</strong></div>
           <div class="kv"><span>{t("smart-fact-scrub")}</span><strong>{t(i.scrubVerified ? "smart-fact-scrub-yes" : "smart-fact-scrub-pending")}</strong></div>
         {/if}
       </div>
