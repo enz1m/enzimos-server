@@ -419,6 +419,12 @@ fn in_use_at_stop(headers: &[(usize, MemberExamine)], spare: usize) -> Option<BT
     .then_some(slots)
 }
 
+/// Whether too many disks were gone at once and all of them are back.
+fn all_stopped(headers: &[(usize, MemberExamine)], spare: usize) -> bool {
+    in_use_at_stop(headers, spare)
+        .is_some_and(|slots| headers.iter().all(|(_, m)| m.active.len() == slots.len()))
+}
+
 /// Strict per-slot examine classification against recorded ParitySet identity.
 /// Rejects duplicate roles, stale members, wrong UUID, wrong data offset, wrong
 /// width, or unfamiliar states as AmbiguousOffline.
@@ -2332,8 +2338,11 @@ fn assemble_parity_set_ex(
                 .zip(&refs)
                 .map(|(path, out)| Some((slot_of(path)?, parse_member_header(out).ok()?)))
                 .collect();
+            let spare = 1 + usize::from(dual(set));
+            if headers.as_ref().is_some_and(|h| all_stopped(h, spare)) {
+                session::note_stopped_together(pool, &set.home_id);
+            }
             if let Some(slots) = headers.and_then(|headers| {
-                let spare = 1 + usize::from(dual(set));
                 left_behind(
                     &set.members,
                     &set.md_uuid,
@@ -3789,6 +3798,9 @@ Consistency Policy : ppl
             (3, 92, "..AA"),
         ];
         assert_eq!(at_stop(&two_at_once), Some(BTreeSet::from([0, 1, 2, 3])));
+        assert!(super::all_stopped(&headers(&two_at_once), 1));
+        assert!(!super::all_stopped(&headers(&first_older), 1));
+        assert!(!super::all_stopped(&headers(&two_at_once[1..]), 1));
         // The one that was lost last is not back.
         assert_eq!(
             at_stop(&[first_older[0], first_older[2], first_older[3]]),

@@ -488,6 +488,9 @@ pub fn assemble_extra_tier(
                     ))
                 })
                 .collect();
+            if headers.as_ref().is_some_and(|h| super::all_stopped(h, 1)) {
+                super::session::note_stopped_together(pool, home_id);
+            }
             if let Some(slots) = headers.and_then(|headers| {
                 super::left_behind(
                     &tier.members,

@@ -1466,6 +1466,17 @@ impl Store {
                 )? {
                     parity_ro_homes.insert(set.home_id.clone(), ro);
                 }
+                if super::parity::session::take_stopped_together(pool, &set.home_id)
+                    && layout.local.missing.is_empty()
+                    && !self.has_other_job(pool)?
+                {
+                    match super::absence::bring_together(&self.journal, pool, &layout, set) {
+                        Ok(()) => return self.activate_view(pool, rescue, recovered),
+                        Err(e) => {
+                            tracing::warn!(pool, home = %set.home_id, %e, "disks not brought together");
+                        }
+                    }
+                }
             }
             // M-C1a Blocker #2: reconcile ALREADY-COMMITTED FastMirrorReplaceJob BEFORE
             // assembling FastMirrors, retiring FastMirrorAuthority FIRST and the job SECOND

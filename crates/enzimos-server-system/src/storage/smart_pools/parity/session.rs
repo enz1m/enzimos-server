@@ -973,6 +973,20 @@ fn take_behind(pool: &str, home: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+static STOPPED_TOGETHER: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
+
+/// The last try to open this set found that it lost too many disks at once,
+/// and that all of them are back.
+pub(super) fn note_stopped_together(pool: &str, home: &str) {
+    let mut sets = STOPPED_TOGETHER.lock().unwrap_or_else(|e| e.into_inner());
+    sets.insert((pool.to_owned(), home.to_owned()));
+}
+
+pub(in super::super) fn take_stopped_together(pool: &str, home: &str) -> bool {
+    let mut sets = STOPPED_TOGETHER.lock().unwrap_or_else(|e| e.into_inner());
+    sets.remove(&(pool.to_owned(), home.to_owned()))
+}
+
 /// Members that kept the last try to open this home from working, because they
 /// stopped before the others. The one that stopped first comes first.
 pub(in super::super) fn left_behind(pool: &str, id: &str) -> Result<Vec<String>> {
@@ -1007,7 +1021,10 @@ pub(in super::super) fn activate(
 ) -> Result<Option<bool>> {
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
-    s.behind.clear();
+    // An open set is not looked at again.
+    if !s.behind.is_empty() && !opened(pool, set)? {
+        s.behind.clear();
+    }
     s.apart = None;
     let known = newest().contains_key(&(pool.into(), set.home_id.clone()));
     if unproven(j, pool, &set.home_id) && (!known || !opened(pool, set)?) {
@@ -1090,14 +1107,18 @@ pub(in super::super) fn activate(
         ro => Ok(ro),
     });
     if matches!(result, Ok(false)) {
+        s.behind.clear();
         protection::cache_stripes(pool, set);
         return Ok(Some(false));
     }
     if live && result.as_ref().is_err_and(pending) {
         return result.map(Some);
     }
-    let behind = take_behind(pool, &set.home_id);
-    let left_behind = result.is_err() && !live && !behind.is_empty();
+    let mut behind = take_behind(pool, &set.home_id);
+    if behind.is_empty() {
+        behind = std::mem::take(&mut s.behind);
+    }
+    let left_behind = !live && !behind.is_empty();
     if left_behind {
         // The parity may not match what was saved last. Only a person can
         // decide to go on with that.

@@ -410,7 +410,7 @@ pub(super) fn to_seal(j: &Journal, pool: &str, layout: &Layout) -> Result<Vec<St
     let out = incident(j, pool)?;
     let mut homes = Vec::new();
     for (area, members) in &behind {
-        if members.is_subset(&out) {
+        if members.is_subset(&out) || !writers::due(&seal_key(pool, area)) {
             continue;
         }
         let (_, asked) = next_out(j, pool, layout, &behind, area, &out)?;
@@ -446,7 +446,18 @@ pub(super) fn record_behind(j: &Journal, pool: &str, layout: &Layout) -> Result<
         }
         let (members, asked) = next_out(j, pool, layout, &behind, area, &out)?;
         let ready = independent(&asked);
-        if ready && seal(j, pool, layout, &asked, &mut again) {
+        // A set can still be readable without the group that needs the disk.
+        let shut = || {
+            let shut = close(pool, layout, area);
+            writers::settled(seal_key(pool, area), shut.is_err());
+            shut.inspect_err(|e| tracing::warn!(pool, area, %e, "folders not closed"))
+                .is_ok()
+        };
+        if ready
+            && writers::due(&seal_key(pool, area))
+            && seal(j, pool, layout, &asked, &mut again)
+            && shut()
+        {
             record(j, pool, &members)?;
             out.extend(members);
             if !all.is_subset(&out) {
@@ -760,6 +771,30 @@ pub(super) fn release(pool: &str, layout: &Layout, area: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Brings a set together whose disks were gone at once, if the server went down
+/// before that loss was on record.
+pub(super) fn bring_together(
+    j: &Journal,
+    pool: &str,
+    layout: &Layout,
+    set: &super::records::ParitySet,
+) -> Result<()> {
+    j.still()?;
+    close(pool, layout, &set.fs_uuid)?;
+    let changing = parity::rebuild::pending(j, pool)?.is_some();
+    let out = parity::dropped_out(j, pool, set, &layout.members, changing)?;
+    tracing::info!(pool, home = %set.home_id, ?out, "disks that were gone together are brought together");
+    Ok(())
+}
+
+fn close(pool: &str, layout: &Layout, area: &str) -> Result<()> {
+    if let Some(c) = writers::cohort::Cohort::lookup_home(pool, area) {
+        require(c.close_admission()?, "writer still executing")?;
+        c.forget();
+    }
+    release(pool, layout, area)
 }
 
 /// Checksummed header fields that change with every commit.
