@@ -624,10 +624,8 @@ fn look(pool: &str, layout: &Layout, job: &DeviceChangeJob) -> Result<Found> {
     if mounted(&dir, &area.fs_uuid, 5)? {
         command("btrfs", &["filesystem", "sync", &dir])?;
     }
-    let tree = command(
-        "btrfs",
-        &["inspect-internal", "dump-tree", "-t", "chunk", &source],
-    )?;
+    let others = (seen.values().map(|(_, _, lv)| lv)).filter(|lv| **lv != source);
+    let tree = activation::chunk_tree([&source].into_iter().chain(others).map(String::as_str))?;
     let chunks = health::parse(&tree)?;
     let listed = parse_chunk_tree_dev_items(&tree)?;
     require(

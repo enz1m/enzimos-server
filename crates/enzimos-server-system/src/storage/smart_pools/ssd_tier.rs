@@ -7001,7 +7001,7 @@ fn opens_alone(
     origin_dev: &str,
     mount_dir: &str,
     layout: &super::Layout,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = format!("{mount_dir}-alone");
@@ -7009,6 +7009,7 @@ fn opens_alone(
     let opts = "ro,rescue=nologreplay,nodev,nosuid,noexec";
     let opened = super::linux::command("mount", &["-t", "btrfs", "-o", opts, origin_dev, &dir])
         .and_then(|_| {
+            let parts = crate::storage::mirror::mounted_devices(&ca.origin_uuid);
             let found = layout
                 .folders
                 .iter()
@@ -7018,7 +7019,8 @@ fn opens_alone(
                 })
                 .map_err(unavailable);
             super::linux::command("umount", &[&dir])?;
-            found
+            found?;
+            Ok(parts.iter().map(|name| format!("/dev/{name}")).collect())
         });
     super::activation::remove_mount_point(Path::new(&dir));
     opened.map_err(|e| {
@@ -7063,9 +7065,11 @@ pub(super) fn damaged_alone(
         !loaded(pool, ca),
         "The server still uses the SSD cache of this folder, so the other disks couldn't be checked and nothing was changed. Restart the server, then try again.",
     )?;
-    opens_alone(ca, origin_dev, mount_dir, layout)?;
+    let parts = opens_alone(ca, origin_dev, mount_dir, layout)?;
+    // Only these: btrfs would look at every disk of the server.
     let read = std::process::Command::new("timeout")
-        .args(["20", "btrfs", "inspect-internal", "dump-tree", origin_dev])
+        .args(["20", "btrfs", "inspect-internal", "dump-tree", "--noscan"])
+        .args(parts)
         .env("LC_ALL", "C")
         .stdout(std::process::Stdio::null())
         .output()

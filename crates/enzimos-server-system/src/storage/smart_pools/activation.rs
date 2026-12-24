@@ -331,10 +331,7 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
     let source = paths.first().ok_or_else(|| invalid("empty area"))?.clone();
     let tree = match mounted_area(pool, a) {
         Some(root) => super::writers::extents::chunks(&root)?,
-        None => command(
-            "btrfs",
-            &["inspect-internal", "dump-tree", "-t", "chunk", &source],
-        )?,
+        None => chunk_tree(paths.iter().map(String::as_str))?,
     };
     let present = layout
         .members
@@ -351,6 +348,15 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
         status,
         devices,
     })
+}
+
+/// The chunk tree of a file system, read from these parts of it. Left to look
+/// for the parts itself, btrfs reads every disk of the server, and one that
+/// doesn't answer would keep it waiting.
+pub(super) fn chunk_tree<'a>(parts: impl Iterator<Item = &'a str>) -> Result<String> {
+    let mut args = vec!["inspect-internal", "dump-tree", "--noscan", "-t", "chunk"];
+    args.extend(parts);
+    command("btrfs", &args)
 }
 
 /// With two of three disks left, btrfs would write new files only once unless

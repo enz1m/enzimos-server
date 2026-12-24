@@ -566,7 +566,7 @@ pub fn verify_complete_btrfs_inventory(
 ) -> Result<()> {
     use super::linux::{command, mounted};
     let mut want_paths = BTreeSet::new();
-    let mut first_lv = None;
+    let mut lvs = Vec::new();
     for guid in &area.legs {
         let m = layout
             .members
@@ -577,13 +577,11 @@ pub fn verify_complete_btrfs_inventory(
             .get(guid)
             .ok_or_else(|| invalid("missing device binding for btrfs inventory check"))?;
         let lv = super::activation::lv_path(pool, m, &area.fs_uuid);
-        if first_lv.is_none() {
-            first_lv = Some(lv.clone());
-        }
         want_paths.insert((
             d.devid,
             std::fs::canonicalize(&lv).map_err(super::unavailable)?,
         ));
+        lvs.push(lv);
     }
     let dir = super::activation::path(pool, &area.fs_uuid);
     if mounted(&dir, &area.fs_uuid, 5)? {
@@ -642,11 +640,8 @@ pub fn verify_complete_btrfs_inventory(
         command("btrfs", &["filesystem", "sync", &dir])?;
     }
     // Cold or mounted: verify on-disk chunk tree DEV_ITEMs match exact (devid -> dev_uuid) set!
-    let probe_lv = first_lv.ok_or_else(|| invalid("no leg LV for chunk tree inspection"))?;
-    let tree = command(
-        "btrfs",
-        &["inspect-internal", "dump-tree", "-t", "chunk", &probe_lv],
-    )?;
+    require(!lvs.is_empty(), "no leg LV for chunk tree inspection")?;
+    let tree = super::activation::chunk_tree(lvs.iter().map(String::as_str))?;
     let on_disk = parse_chunk_tree_dev_items(&tree)?;
     require(
         dev_inventory_matches(&on_disk, expected_bindings),

@@ -1551,12 +1551,10 @@ pub fn may_be_older(
 }
 
 /// When files on a closed pool's disk last changed.
-fn last_change(device: &str) -> Option<i64> {
-    let trees = try_run(
-        "btrfs",
-        &["inspect-internal", "dump-tree", "-t", "root", device],
-    )?;
-    latest_change(&trees)
+fn last_change(devices: &[String]) -> Option<i64> {
+    let mut args = vec!["inspect-internal", "dump-tree", "--noscan", "-t", "root"];
+    args.extend(devices.iter().map(String::as_str));
+    latest_change(&try_run("btrfs", &args)?)
 }
 
 fn latest_change(trees: &str) -> Option<i64> {
@@ -1675,7 +1673,7 @@ fn mount_read_only(
     };
     let path = format!("{POOL_ROOT}/{}", pool.name);
     std::fs::create_dir_all(&path).map_err(|e| Refusal("mount-failed", e.to_string()))?;
-    let changed = devices.first().and_then(|device| last_change(device));
+    let changed = last_change(&devices);
     state.update_runtime(|r| {
         r.last_change.remove(&pool.name);
         r.last_change
@@ -1725,10 +1723,10 @@ impl Provider for OpenReadOnly {
         }
         let left = left(&self.state, &pool)?;
         let older = may_be_older(&self.state.durable_checked()?, &pool, |id| left.contains(id));
-        let changed = named(&self.state, &left)?
-            .first()
-            .filter(|_| older && !pool.encrypted)
-            .and_then(|device| last_change(device));
+        let devices = named(&self.state, &left)?;
+        let changed = (older && !pool.encrypted)
+            .then(|| last_change(&devices))
+            .flatten();
         Ok(json!({
             "pool": pool.name,
             "readOnly": "open",

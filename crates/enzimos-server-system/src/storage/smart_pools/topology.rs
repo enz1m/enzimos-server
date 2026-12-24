@@ -1148,9 +1148,8 @@ fn listed_empty(j: &Job, a: &Area, disk: &super::records::Device) -> Result<bool
         .map(|id| Ok(activation::lv_path(&j.pool, member(j, id)?, &a.fs_uuid)))
         .collect::<Result<Vec<_>>>()?;
     // One disk alone need not hold a copy of the whole tree.
-    let mut args = vec!["inspect-internal", "dump-tree", "--noscan", "-t", "chunk"];
-    args.extend(lvs.iter().map(String::as_str));
-    Ok(lists_empty(&command("btrfs", &args)?, disk))
+    let tree = activation::chunk_tree(lvs.iter().map(String::as_str))?;
+    Ok(lists_empty(&tree, disk))
 }
 fn lists_empty(tree: &str, disk: &super::records::Device) -> bool {
     let item = format!("devid {} total_bytes 0 bytes_used 0", disk.devid);
