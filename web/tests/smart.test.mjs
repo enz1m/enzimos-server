@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { affected, distinctId, closedFolders, holdMessage, parityOutlook, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
+import { affected, distinctId, closedFolders, holdMessage, missingDisks, parityOutlook, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
 const t = (key) => key;
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
@@ -328,4 +328,11 @@ test("only folders that can save without a disk promise it", () => {
   i.paritySetStatus[0].mounted = false;
   assert.equal(holdMessage({ area: "one", editingHold: null }, i, (key) => key), "smart-hold-closed");
   assert.deepEqual(closedFolders({ recordState: "enrolled", inventory: { ...i, folders: [{ name: "a", area: "one" }, { name: "b", area: "two" }] } }), ["a"]);
+});
+test("a problem box names every missing disk once", () => {
+  const inventory = { ...pool.inventory, members: members.slice(0, 2), retired: [members[2]], disksMissing: ["Disk (duplicate)", "Gone (1)"] };
+  const expected = [["a", "missing"], ["b", "returned"], ["c", "missing"]].map(([id, state]) => ({ expected: members.find((m) => m.records_guid === id), state }));
+  assert.deepEqual(missingDisks({ ...pool, inventory, decision: { expected } }), { disks: [members[0].disk, members[2].disk], rest: ["Gone (1)"] });
+  assert.deepEqual(missingDisks({ ...pool, inventory: { ...inventory, members: [], disksMissing: ["Disk (duplicate)"] } }), { disks: [members[2].disk], rest: [] });
+  assert.deepEqual(missingDisks({ ...pool, job: {}, inventory }), { disks: [], rest: [] });
 });

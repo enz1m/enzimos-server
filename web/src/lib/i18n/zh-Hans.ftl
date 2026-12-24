@@ -160,6 +160,7 @@ disk-role-data = 数据
 disk-role-fast = 快速副本
 disk-running-for = 已运行
 other-options = 其他选项
+problem-details = 详细信息
 disk-subtitle = { $device } · { $size } { $transport } { $kind }{ $temperature ->
     [none] {""}
    *[other]{" "}· { $temperature } °C
@@ -3392,7 +3393,6 @@ ui-smart-pool-write-back = 回写
 ui-smart-pool-write-through = 直写
 ui-smart-pool-mounted-and-healthy = 已挂载，状态正常
 ui-smart-pool-changes-are-blocked-for = 更改被阻止
-ui-smart-pool-can-open-locally = 可以在本地打开 ·
 ui-smart-pool-reconnect-missing-disks-and-check-the = 重新连接丢失的磁盘并检查控制台上的池。
 ui-smart-pool-resume-cache-replacement = 恢复缓存替换
 smart-reconnected-hint = 所有预期的磁盘都是最新的。请检查并确认这组磁盘，以恢复访问。
@@ -5605,9 +5605,24 @@ settings-backups-hint = 备份所在位置及其内容
 backups-sentence = { $text }。
 error-starting = 您的存储池仍在打开中。请稍后重试。
 storage-starting = 正在打开您的存储池…
-smart-disk-missing-title = 缺少一块磁盘，因此部分文件夹仅可读取。
+smart-disk-missing-title =
+    { $count ->
+        [0] 缺少一块磁盘，因此部分文件夹仅可读取。
+        [1] 缺少 { $disks }，因此部分文件夹仅可读取。
+       *[other] 缺少 { $count } 块磁盘，因此部分文件夹仅可读取：{ $disks }
+    }
+smart-missing-title =
+    { $count ->
+        [1] 缺少 { $disks }
+       *[other] 缺少 { $count } 块磁盘：{ $disks }
+    }
+smart-reconnect-now = 如果可以，请重新连接。
+smart-reconnect-now-more = 文件没有变化的磁盘会自动重新使用。
+smart-reconnect-pause = 如果可以，请重新连接。否则存储池会在几分钟后不使用缺少的磁盘继续运行。
+smart-reconnect-held = 如果可以，请重新连接。否则，等服务器上的某个程序关闭它打开的文件后，存储池会不使用缺少的磁盘继续运行。
+smart-reconnect-held-more = 使用缺少磁盘的其他文件夹也要等待。
 smart-partly-read-only = 部分仅可读取
-smart-other-folders-work = 在此磁盘上没有数据的文件夹照常工作。
+smart-other-folders-work = 其他文件夹照常工作。
 smart-disk-behind-title = 有一块磁盘比其他磁盘更早停止，因此部分文件夹已关闭。
 smart-closed-title = 目前无法打开：{ $folders }
 smart-closed-files = 您的文件仍在磁盘上。请勿擦除这些磁盘。
@@ -5619,11 +5634,20 @@ smart-closed-cache = 要继续，请先移除 { $folders } 的 SSD 缓存。
 smart-closed-apps = 要继续，请暂停使用 { $folders } 的应用和虚拟机，或重启服务器。
 smart-hold-closed = 目前无法打开。您的文件仍在磁盘上。请勿擦除这些磁盘。
 smart-folders-closed = 没有缺失的磁盘就无法打开：{ $folders }
-smart-continue-without = 不使用该磁盘继续
+smart-continue-without =
+    { $count ->
+        [1] 不使用该磁盘继续
+       *[other] 不使用这些磁盘继续
+    }
 smart-go-back = 换回旧磁盘
 smart-go-back-agree = 我要换回旧磁盘。之后新磁盘将不再属于此存储池。
 smart-disk-missing = 缺少磁盘
-smart-goes-on-title = 缺少一块磁盘。保存会在没有它的情况下继续。
+smart-goes-on-title =
+    { $count ->
+        [0] 缺少一块磁盘。保存会在没有它的情况下继续。
+        [1] 缺少 { $disks }。保存会在没有它的情况下继续。
+       *[other] 缺少 { $count } 块磁盘：{ $disks }。保存会在没有它们的情况下继续。
+    }
 smart-missing-disks = 缺少：{ $disks }
 smart-exposed-folders = 如果再有一块磁盘出现故障，文件会丢失：{ $folders }
 smart-nothing-saved = 暂时无法保存新内容：{ $folders }

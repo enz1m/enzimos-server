@@ -135,8 +135,9 @@
 
   <Section title="Problems" description="One box for one problem, with one next step.">
     <ProblemBox>
-      <strong>A disk of this pool is missing.</strong>
+      <strong>Samsung 990 PRO is missing</strong>
       <span>Reconnect it if you can.</span>
+      {#snippet details()}<span>If its files are still the same, it is used again by itself.</span>{/snippet}
       {#snippet action()}<Button variant="primary">Continue without the disk</Button>{/snippet}
       {#snippet others()}<Button>Replace SSD side</Button>{/snippet}
     </ProblemBox>

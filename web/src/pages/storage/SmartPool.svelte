@@ -55,6 +55,7 @@
     folderWritable,
     partlyAffected,
     disksGivenUp,
+    missingDisks,
     review,
     same,
     writable,
@@ -838,6 +839,36 @@
           .filter((n) => !held.includes(n) && !closed.includes(n))
       : [],
   );
+  const gone = $derived(missingDisks(pool));
+  const goneCount = $derived(gone.disks.length + gone.rest.length);
+  /** What the server says when disks are missing. Any more it knows follows this sentence. */
+  const MISSING = "A disk of this pool is missing.";
+  const plainlyMissing = $derived(gone.disks.length > 0 && r.reason === MISSING);
+  /** The title of the box about a blocked pool. `names` says that it names every missing disk or counts them. */
+  const blockTitle = $derived.by((): { text: string; names?: boolean; reason?: boolean } => {
+    const everyone = [...(i?.members ?? []).map((m) => m.disk), ...gone.disks];
+    const label = (d: (typeof gone.disks)[number]) => [driveName(d, t), driveTag(d, everyone, t)].filter(Boolean).join(" ");
+    const disks = { count: goneCount, disks: firstOf([...gone.disks.map(label), ...gone.rest]) };
+    const names = goneCount > 0;
+    if (action === "scrub") return { text: `${t("smart-partly-read-only")}.` };
+    if (givenUp.length && !held.length && !closed.length) return { text: t("smart-goes-on-title", disks), names };
+    if (disksBehind(pool)) return { text: t("smart-disk-behind-title") };
+    if (action === "changing" && checked.length) return { text: t("smart-parity-checking") };
+    if (partlyAffected(pool)) return { text: t("smart-disk-missing-title", disks), names };
+    if (gone.disks.length && r.reason.startsWith(MISSING)) return { text: t("smart-missing-title", disks), names };
+    if (diskAway && r.reason) return { text: r.reason, reason: true };
+    return { text: `${t("ui-smart-pool-changes-are-blocked-for")} ${name}.` };
+  });
+  /** The reason without what the title already says. */
+  const blockReason = $derived(
+    blockTitle.reason || (blockTitle.names && plainlyMissing)
+      ? ""
+      : blockTitle.names && goneCount === 1 && r.reason.startsWith(MISSING)
+        ? r.reason.slice(MISSING.length).trim()
+        : r.reason,
+  );
+  const othersWork = $derived(partlyAffected(pool) && Boolean(pool.decision || held.length));
+  const reconnect = $derived(pool.decision?.waiting?.held ? "held" : pool.decision?.waiting?.for === "pause" ? "pause" : "now");
   const exposed = $derived([...new Set([...(i?.exposed ?? []), ...joined.filter((fm) => !fm.savesOn).map((fm) => onlyCopy(fm).folder)])].filter(Boolean));
   /** What the texts about the only copy of a folder need to name. */
   function onlyCopy(fm: FastMirrorStatus) {
@@ -1361,13 +1392,12 @@
       </div>
     {:else if blocked}
       {@const usual = action !== "repairing" && action !== "changing"}
-      {@const titled = action === "scrub" || (givenUp.length > 0 && !held.length && !closed.length) || !!disksBehind(pool) || (action === "changing" && checked.length > 0) || partlyAffected(pool)}
       {@const cancels = action === "resume-reshape" && pool.reshape?.canCancel}
       {@const destroys = destroyable(pool) && action !== "destroy" && !cancels}
       {@const aborts = action === "resume-cache-replace" && pool.canAbortCacheReplacement}
       {#snippet usualAction(primary: boolean)}
         <Button size="md" variant={primary ? "primary" : undefined} disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" || action === "resume-reshape" ? controlJob(action) : begin(action)}>
-          {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(pool.job?.goBack ? "smart-go-back" : allMembersCurrent(pool) ? "smart-reconnected-review" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks") : actionLabel(action, pool, t)}
+          {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(pool.job?.goBack ? "smart-go-back" : allMembersCurrent(pool) ? "smart-reconnected-review" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks", { count: goneCount || 1 }) : actionLabel(action, pool, t)}
         </Button>
       {/snippet}
       {#snippet giveUp()}
@@ -1402,36 +1432,39 @@
           <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => replaceCache(undefined, undefined, true)}>{t("ui-smart-pool-cancel-replacement-and-restore-original-cache")}</Button>
         {/if}
       {/snippet}
+      {#snippet missingDetails()}
+        <span>{t("smart-missing-disks", { disks: [...gone.disks.map((d) => `${d.model} (${d.serial})`), ...gone.rest].join(", ") })}</span>
+        {#if plainlyMissing && reconnect !== "pause"}<span>{t(`smart-reconnect-${reconnect}-more`)}</span>{/if}
+        {#if othersWork}<span>{t("smart-other-folders-work")}</span>{/if}
+      {/snippet}
       <ProblemBox
         textId={id + "-warning"}
+        details={blockTitle.names ? missingDetails : undefined}
         action={usual ? nextStep : destroys ? giveUp : undefined}
         others={(usual && locked(pool)) || joined.length || cancels || (usual && destroys) || aborts ? otherOptions : undefined}
       >
-          <strong>
-            {#if action === "scrub"}{t("smart-partly-read-only")}.{:else if givenUp.length && !held.length && !closed.length}{t("smart-goes-on-title")}{:else if disksBehind(pool)}{t("smart-disk-behind-title")}{:else if action === "changing" && checked.length}{t("smart-parity-checking")}{:else if partlyAffected(pool)}{t("smart-disk-missing-title")}{:else if diskAway && r.reason}{r.reason}{:else}{t("ui-smart-pool-changes-are-blocked-for")} {name}.{/if}
-          </strong>
+          <strong>{blockTitle.text}</strong>
           <span>
             {#if action === "adjudicate" && allMembersCurrent(pool) && !keepsOnlyCopy(pool)}
               {t("smart-reconnected-hint")}
             {:else if action === "discard-fast" && i}
               {t("smart-fast-lost", lostFast(i, pool.repair?.area))}
             {:else}
-              {diskAway && !titled ? "" : r.reason} {r.prerequisite}
+              {blockReason} {plainlyMissing ? t(`smart-reconnect-${reconnect}`, { count: goneCount }) : r.prerequisite}
             {/if}
           </span>
           {#if pool.repair?.mayBeDamaged && !pool.checkFindings?.mayBeDamaged}<span class="banner-meta">{t("smart-may-be-damaged")}</span>{/if}
-          {#if newestWaiting(pool)}{#if readable.length}<span class="banner-meta">{t("smart-newest-waiting")}</span>{/if}{:else if pool.decision && !allMembersCurrent(pool) && !disksBehind(pool)}<span class="banner-meta">{t("smart-newest-hidden")}</span>{/if}
-          {#if givenUp.length || (pool.decision && !disksBehind(pool) && !keepsOnlyCopy(pool) && i?.disksMissing?.length)}<span class="banner-meta">{t("smart-missing-disks", { disks: (i?.disksMissing ?? []).join(", ") })}</span>{/if}
+          {#if !blockTitle.names && !keepsOnlyCopy(pool) && !disksBehind(pool) && i?.disksMissing?.length && (givenUp.length || pool.decision)}<span class="banner-meta">{t("smart-missing-disks", { disks: i.disksMissing.join(", ") })}</span>{/if}
           {#if i?.deviceChange}<span class="banner-meta">{t("smart-move-waits", { folder: i.deviceChange.folder ?? t("smart-move-folder") })}</span>{/if}
           {#if unsaved.length}<span class="banner-meta">{t("smart-nothing-saved", { folders: firstOf(unsaved) })}</span>{/if}
+          {#if held.length}<span class="banner-meta">{t("smart-held-folders", { count: goneCount || 1, folders: held.join(", ") })}</span>{/if}
+          {#if closed.length}<span class="banner-meta">{t("smart-folders-closed", { count: goneCount || 1, folders: closed.join(", ") })}</span>{/if}
           {#each joined.filter((fm) => fm.savesOn) as fm (fm.homeId)}<span class="banner-meta">{t(`smart-one-${onlyCopy(fm).kind}-title`, onlyCopy(fm))}. {t(`smart-one-${onlyCopy(fm).kind}-body`, onlyCopy(fm))}</span>{/each}
           {#if exposed.length}<span class="banner-meta">{t("smart-exposed-folders", { folders: exposed.join(", ") })}</span>{/if}
           {#if i?.unguardedSaves?.length}<span class="banner-meta">{t("smart-unguarded-saves", { folders: i.unguardedSaves.join(", ") })}</span>{/if}
           {#if pool.keepDisks && !namedFiles}<span class="banner-meta">{t("smart-keep-disks", { disks: pool.keepDisks.join(", ") })}</span>{/if}
-          {#if held.length}<span class="banner-meta">{t("smart-held-folders", { folders: held.join(", ") })}</span>{/if}
-          {#if partlyAffected(pool) && (pool.decision || held.length)}<span class="banner-meta">{t("smart-other-folders-work")}</span>{/if}
-          {#if closed.length}<span class="banner-meta">{t("smart-folders-closed", { folders: closed.join(", ") })}</span>{/if}
-          {#if readable.length && !partlyAffected(pool)}<span class="banner-meta">{t("ui-smart-pool-can-open-locally")} {readable.join(", ")}</span>{/if}
+          {#if newestWaiting(pool)}{#if readable.length}<span class="banner-meta">{t("smart-newest-waiting")}</span>{/if}{:else if pool.decision && !allMembersCurrent(pool) && !disksBehind(pool)}<span class="banner-meta">{t("smart-newest-hidden", { count: goneCount || 1 })}</span>{/if}
+          {#if !blockTitle.names && othersWork}<span class="banner-meta">{t("smart-other-folders-work")}</span>{/if}
           {#if needsRestart}
             <span class="banner-meta">{t("smart-restart-review")}</span>
           {:else if pool.decision && !ready(pool) && pool.decision.waiting?.for !== "oneSsd"}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}

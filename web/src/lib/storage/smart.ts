@@ -31,7 +31,7 @@ export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: 
     case "diskMissing":
       return [
         ...(needsNewDisk(i, folder.area) ? [t("smart-hold-new-disk"), ...copy] : [t("smart-hold-missing")]),
-        t("smart-newest-hidden"),
+        t("smart-newest-hidden", { count: i?.disksMissing?.length || 1 }),
       ].join(" ");
     case "diskChanged":
       return needsNewDisk(i, folder.area) ? [t("smart-hold-old-disk"), ...copy].join(" ") : t("smart-hold-changed");
@@ -327,7 +327,7 @@ export type Decision = {
   offlineReady: boolean;
   affected: string[] | null;
   poolName?: string | null;
-  waiting?: { for: string; folders?: string[] } | null;
+  waiting?: { for: string; folders?: string[]; held?: boolean } | null;
   revision: Revision;
   review: null | { pool: string; kind: string; keep: string[]; confirm: string; requiresOffline: boolean };
 };
@@ -467,6 +467,16 @@ export const partlyAffected = (p: Pool) =>
 /** Disks this pool goes on without, unless somebody still has to decide. */
 export const disksGivenUp = (p: Pool): string[] =>
   p.recordState === "enrolled" && !p.job && !p.decision ? (p.inventory?.disksMissing ?? []) : [];
+/** The disks a problem box has to name as missing, and those only the server's own list names. */
+export function missingDisks(p: Pool): { disks: Member["disk"][]; rest: string[] } {
+  const away = p.decision?.expected.filter((e) => e.state === "missing").map((e) => e.expected) ?? [];
+  const listed = p.decision || disksGivenUp(p).length ? (p.inventory?.disksMissing ?? []) : [];
+  const label = (m: Member) => `${m.disk.model.trim()} (${m.disk.serial})`;
+  if (!p.decision)
+    for (const m of [...(p.inventory?.members ?? []), ...(p.inventory?.retired ?? [])])
+      if (listed.includes(label(m)) && !away.some((a) => a.records_guid === m.records_guid)) away.push(m);
+  return { disks: away.map((m) => m.disk), rest: listed.filter((name) => !away.some((m) => label(m) === name)) };
+}
 /** How many disks can still fail before files on this disk are lost, for the least protected of them. */
 function sparesOn(i: Inventory, guid: string) {
   return Math.min(

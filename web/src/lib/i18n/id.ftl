@@ -160,6 +160,7 @@ disk-role-data = Data
 disk-role-fast = Salinan cepat
 disk-running-for = Menyala selama
 other-options = Opsi lain
+problem-details = Detail
 disk-subtitle = { $device } · { $size } { $transport } { $kind }{ $temperature ->
     [none] {""}
    *[other]{" "}· { $temperature } °C
@@ -3395,7 +3396,6 @@ ui-smart-pool-write-back = Write-back
 ui-smart-pool-write-through = Write-through
 ui-smart-pool-mounted-and-healthy = Terpasang dan sehat
 ui-smart-pool-changes-are-blocked-for = Perubahan terblokir untuk
-ui-smart-pool-can-open-locally = Bisa dibuka secara lokal ·
 ui-smart-pool-reconnect-missing-disks-and-check-the = Sambungkan kembali disk yang hilang dan periksa pool di konsol.
 ui-smart-pool-resume-cache-replacement = Lanjutkan penggantian cache
 smart-reconnected-hint = Semua disk yang diharapkan sudah mutakhir. Tinjau dan konfirmasi kumpulan disk untuk membuka akses kembali.
@@ -5608,9 +5608,24 @@ settings-backups-hint = Tempat cadangan dan isinya
 backups-sentence = { $text }.
 error-starting = Pool Anda masih dibuka. Coba lagi sebentar lagi.
 storage-starting = Membuka pool Anda…
-smart-disk-missing-title = Satu disk hilang, jadi beberapa folder hanya bisa dibaca.
+smart-disk-missing-title =
+    { $count ->
+        [0] Satu disk hilang, jadi beberapa folder hanya bisa dibaca.
+        [1] { $disks } hilang, jadi beberapa folder hanya bisa dibaca.
+       *[other] { $count } disk hilang, jadi beberapa folder hanya bisa dibaca: { $disks }
+    }
+smart-missing-title =
+    { $count ->
+        [1] { $disks } hilang
+       *[other] { $count } disk hilang: { $disks }
+    }
+smart-reconnect-now = Sambungkan kembali jika bisa.
+smart-reconnect-now-more = Disk yang berkasnya masih sama dipakai lagi secara otomatis.
+smart-reconnect-pause = Sambungkan kembali jika bisa. Jika tidak, dalam beberapa menit pool berlanjut tanpa disk itu.
+smart-reconnect-held = Sambungkan kembali jika bisa. Jika tidak, pool berlanjut tanpa disk itu setelah sebuah program di server menutup berkas yang dibukanya.
+smart-reconnect-held-more = Folder lain yang memakai disk yang hilang juga menunggu hal itu.
 smart-partly-read-only = Sebagian hanya baca
-smart-other-folders-work = Folder yang tidak punya bagian di disk ini tetap berfungsi seperti biasa.
+smart-other-folders-work = Folder lainnya tetap berfungsi seperti biasa.
 smart-disk-behind-title = Satu disk berhenti sebelum yang lain, jadi beberapa folder ditutup.
 smart-closed-title = Saat ini tidak dapat dibuka: { $folders }
 smart-closed-files = File Anda masih ada di disk. Jangan hapus isi disk.
@@ -5622,11 +5637,20 @@ smart-closed-cache = Untuk melanjutkan, hapus dulu cache SSD { $folders }.
 smart-closed-apps = Untuk melanjutkan, jeda aplikasi dan VM yang memakai { $folders }, atau mulai ulang server.
 smart-hold-closed = Saat ini tidak dapat dibuka. File Anda masih ada di disk. Jangan hapus isi disk.
 smart-folders-closed = Tidak bisa dibuka tanpa disk yang hilang: { $folders }
-smart-continue-without = Lanjutkan tanpa disk ini
+smart-continue-without =
+    { $count ->
+        [1] Lanjutkan tanpa disk ini
+       *[other] Lanjutkan tanpa disk-disk ini
+    }
 smart-go-back = Kembali ke disk lama
 smart-go-back-agree = Saya ingin kembali ke disk lama. Setelah itu disk baru tidak lagi menjadi bagian dari pool ini.
 smart-disk-missing = Disk hilang
-smart-goes-on-title = Satu disk hilang. Penyimpanan tetap berjalan tanpanya.
+smart-goes-on-title =
+    { $count ->
+        [0] Satu disk hilang. Penyimpanan tetap berjalan tanpanya.
+        [1] { $disks } hilang. Penyimpanan tetap berjalan tanpanya.
+       *[other] { $count } disk hilang: { $disks }. Penyimpanan tetap berjalan tanpa disk itu.
+    }
 smart-missing-disks = Hilang: { $disks }
 smart-exposed-folders = Berkas akan hilang jika satu disk lagi rusak: { $folders }
 smart-nothing-saved = Untuk saat ini tidak ada yang bisa disimpan: { $folders }

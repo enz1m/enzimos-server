@@ -160,6 +160,7 @@ disk-role-data = データ
 disk-role-fast = 高速コピー
 disk-running-for = 稼働時間
 other-options = ほかの方法
+problem-details = 詳細
 disk-subtitle = { $device } · { $size } { $transport } { $kind }{ $temperature ->
     [none] {""}
    *[other]{" "}· { $temperature } °C
@@ -3395,7 +3396,6 @@ ui-smart-pool-write-back = ライトバック
 ui-smart-pool-write-through = ライトスルー
 ui-smart-pool-mounted-and-healthy = マウント済み・正常
 ui-smart-pool-changes-are-blocked-for = 変更はブロックされました
-ui-smart-pool-can-open-locally = ローカルで開ける
 ui-smart-pool-reconnect-missing-disks-and-check-the = 欠けているディスクを再接続し、コンソールでプールをチェックしてください。
 ui-smart-pool-resume-cache-replacement = キャッシュの交換を再開
 smart-reconnected-hint = 必要なディスクはすべて最新の状態です。アクセスを再開するには、ディスクの組み合わせを確認して確定してください。
@@ -5608,9 +5608,24 @@ settings-backups-hint = バックアップの保存先と内容
 backups-sentence = { $text }。
 error-starting = プールをまだ開いています。しばらくしてからもう一度お試しください。
 storage-starting = プールを開いています…
-smart-disk-missing-title = ディスクが1台見つからないため、一部のフォルダーは読み取り専用です。
+smart-disk-missing-title =
+    { $count ->
+        [0] ディスクが1台見つからないため、一部のフォルダーは読み取り専用です。
+        [1] { $disks } が見つからないため、一部のフォルダーは読み取り専用です。
+       *[other] ディスクが{ $count }台見つからないため、一部のフォルダーは読み取り専用です: { $disks }
+    }
+smart-missing-title =
+    { $count ->
+        [1] { $disks } が見つかりません
+       *[other] ディスクが{ $count }台見つかりません: { $disks }
+    }
+smart-reconnect-now = できれば接続し直してください。
+smart-reconnect-now-more = ファイルが変わっていないディスクは、自動的に再び使われます。
+smart-reconnect-pause = できれば接続し直してください。接続しない場合、プールは数分後にそのディスクなしで続行します。
+smart-reconnect-held = できれば接続し直してください。接続しない場合、サーバー上のプログラムが開いているファイルを閉じると、プールはそのディスクなしで続行します。
+smart-reconnect-held-more = 見つからないディスクを使うほかのフォルダーも、それを待ちます。
 smart-partly-read-only = 一部が読み取り専用
-smart-other-folders-work = このディスクを使っていないフォルダーは、いつもどおり使えます。
+smart-other-folders-work = ほかのフォルダーは、いつもどおり使えます。
 smart-disk-behind-title = 1 台のディスクがほかより先に停止したため、一部のフォルダーは閉じています。
 smart-closed-title = 現在開けません: { $folders }
 smart-closed-files = ファイルはまだディスクに残っています。ディスクを消去しないでください。
@@ -5622,11 +5637,20 @@ smart-closed-cache = 続けるには、先に { $folders } の SSD キャッシ�
 smart-closed-apps = 続けるには、{ $folders } を使っているアプリと VM を一時停止するか、サーバーを再起動してください。
 smart-hold-closed = 現在開けません。ファイルはまだディスクに残っています。ディスクを消去しないでください。
 smart-folders-closed = 見つからないディスクがないと開けません: { $folders }
-smart-continue-without = このディスクなしで続行
+smart-continue-without =
+    { $count ->
+        [1] このディスクなしで続行
+       *[other] これらのディスクなしで続行
+    }
 smart-go-back = 元のディスクに戻す
 smart-go-back-agree = 元のディスクに戻します。その後、新しいディスクはこのプールに含まれなくなります。
 smart-disk-missing = ディスクが見つかりません
-smart-goes-on-title = ディスクが1台見つかりません。保存はそのディスクなしで続いています。
+smart-goes-on-title =
+    { $count ->
+        [0] ディスクが1台見つかりません。保存はそのディスクなしで続いています。
+        [1] { $disks } が見つかりません。保存はそのディスクなしで続いています。
+       *[other] ディスクが{ $count }台見つかりません: { $disks }。保存はそれらのディスクなしで続いています。
+    }
 smart-missing-disks = 見つからないディスク: { $disks }
 smart-exposed-folders = もう1台ディスクが故障すると、ファイルが失われます: { $folders }
 smart-nothing-saved = 今は新しく保存できません: { $folders }

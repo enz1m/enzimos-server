@@ -38,7 +38,7 @@ let foundLocked = true;
 export function fixtureStorage() {
   const mode = new URLSearchParams(location.search).get("smart");
   const isMb2 = mode === "mb2" || mode === "mb2-recovery" || mode === "mb2-rebuild" || mode === "mb2-first-pass";
-  const physical = mode === "missing-disk" ? [member(1), member(2), member(3)] : isMb2 ? mb2All : mode === "mixed" ? all.slice(0, 2) : mode === "repair" ? [all[0], member(4)] : all;
+  const physical = mode === "missing-disk" ? [member(1), member(2), member(3)] : mode === "missing-disks" ? [member(1), member(3)] : isMb2 ? mb2All : mode === "mixed" ? all.slice(0, 2) : mode === "repair" ? [all[0], member(4)] : all;
   const worn = isMb2 && state !== "fine" ? 2 : -1;
   const disks = physical.map(({ disk: d }, n): StorageDisk => {
     const isSsd = d.id.startsWith("nvme-");
@@ -73,10 +73,10 @@ export function fixtureStorage() {
     ],
   };
 }
-/** A Fast mirror whose SSD is gone. Somebody has to decide about it. */
-function missingDisk(): Pool {
+/** A Fast mirror whose SSD is gone, and with `two` also a hard disk. Somebody has to decide about it. */
+function missingDisk(two = false): Pool {
   const members = [member(5), member(1), member(2), member(3)];
-  const left = members.slice(1).map((m) => m.records_guid);
+  const left = members.filter((_, n) => n !== 0 && !(two && n === 2)).map((m) => m.records_guid);
   const mirror = { homeId: "b7e7c1686d7fe2f57c6f60585edefbf0", fsUuid: fast, mdUuid: "55555555:66666666:77777777:88888888" };
   const reason = {
     pool, revision, lifecycle: "enrolled", action: "adjudicate", job: null,
@@ -88,13 +88,13 @@ function missingDisk(): Pool {
   return {
     pool, revision, recordState: "enrolled", recovery: reason,
     decision: {
-      revision, offlineReady: true, affected: ["movies"], verified: left, retired: [],
+      revision, offlineReady: true, affected: two ? ["movies", "originals"] : ["movies"], verified: left, retired: [],
       expected: members.map((m) => ({ expected: m, state: left.includes(m.records_guid) ? "current" : "missing" })),
       review: { kind: "smart-pool-adjudicate", keep: left, pool, requiresOffline: false, confirm: "media" },
     },
     inventory: {
       name: "media", health: "degraded", usedBytes: 3_100_000_000_000, members, retired: [], scrubVerified: true,
-      disksMissing: ["Samsung SSD 990 PRO 2TB (S64GNX0T1001)"], exposed: ["movies"],
+      disksMissing: members.filter((m) => !left.includes(m.records_guid)).map((m) => `${m.disk.model} (${m.disk.serial})`), exposed: two ? ["movies", "originals"] : ["movies"],
       fastMirrors: [{ ...mirror, ssdSide: [slot(5)], hddSide: [slot(1)] }],
       fastMirrorHealth: "degraded",
       fastMirrorStatus: [{
@@ -111,7 +111,7 @@ function missingDisk(): Pool {
   } as unknown as Pool;
 }
 function fixture(mode: string): Pool {
-  if (mode === "missing-disk") return missingDisk();
+  if (mode === "missing-disk" || mode === "missing-disks") return missingDisk(mode === "missing-disks");
   const mixed = mode === "mixed",
     repair = mode === "repair",
     decision = ["excluded", "unknown"].includes(mode),

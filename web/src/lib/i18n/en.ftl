@@ -170,6 +170,7 @@ disk-role-data = Data
 disk-role-fast = Fast copy
 disk-running-for = Running for
 other-options = Other options
+problem-details = Details
 disk-subtitle = { $device } · { $size } { $transport } { $kind }{ $temperature ->
     [none] {""}
    *[other] {" "}· { $temperature } °C
@@ -3477,14 +3478,40 @@ ui-smart-pool-write-back = Write-back
 ui-smart-pool-write-through = Write-through
 ui-smart-pool-mounted-and-healthy = Mounted and healthy
 ui-smart-pool-changes-are-blocked-for = Changes are blocked for
-ui-smart-pool-can-open-locally = Can open locally ·
 ui-smart-pool-reconnect-missing-disks-and-check-the = Reconnect missing disks and check the pool at the console.
 ui-smart-pool-resume-cache-replacement = Resume cache replacement
 smart-reconnected-hint = All expected disks are current. Review and confirm the disk set to resume access.
 smart-reconnected-review = Review to resume access
-smart-disk-missing-title = A disk is missing, so some folders are read-only.
+smart-disk-missing-title =
+    { $count ->
+        [0] A disk is missing, so some folders are read-only.
+        [one] { $disks } is missing, so some folders are read-only.
+       *[other] { $count } disks are missing, so some folders are read-only: { $disks }
+    }
+smart-missing-title =
+    { $count ->
+        [one] { $disks } is missing
+       *[other] { $count } disks are missing: { $disks }
+    }
+smart-reconnect-now =
+    { $count ->
+        [one] Reconnect it if you can.
+       *[other] Reconnect them if you can.
+    }
+smart-reconnect-now-more = A disk whose files are still the same is used again by itself.
+smart-reconnect-pause =
+    { $count ->
+        [one] Reconnect it if you can. Otherwise the pool goes on without it in a few minutes.
+       *[other] Reconnect them if you can. Otherwise the pool goes on without them in a few minutes.
+    }
+smart-reconnect-held =
+    { $count ->
+        [one] Reconnect it if you can. Otherwise the pool goes on without it once a program on the server closes its open file.
+       *[other] Reconnect them if you can. Otherwise the pool goes on without them once a program on the server closes its open file.
+    }
+smart-reconnect-held-more = Other folders that use the missing disks wait for that too.
 smart-partly-read-only = Partly read-only
-smart-other-folders-work = Folders without a part on this disk work as usual.
+smart-other-folders-work = The other folders work as usual.
 smart-disk-behind-title = A disk stopped before the others, so some folders are closed.
 smart-closed-title = Can’t be opened right now: { $folders }
 smart-closed-files = Your files are still on the disks. Don’t erase them.
@@ -3495,16 +3522,33 @@ smart-closed-compared = { $percent }% read so far. If bad blocks are repaired, e
 smart-closed-cache = To continue, remove the SSD cache of { $folders } first.
 smart-closed-apps = To continue, pause the apps and VMs that use { $folders }, or restart the server.
 smart-hold-closed = Can’t be opened right now. Your files are still on the disks. Don’t erase them.
-smart-folders-closed = Can’t be opened without the missing disk: { $folders }
-smart-continue-without = Continue without the disk
+smart-folders-closed =
+    { $count ->
+        [one] Can’t be opened without the missing disk: { $folders }
+       *[other] Can’t be opened without the missing disks: { $folders }
+    }
+smart-continue-without =
+    { $count ->
+        [1] Continue without the disk
+       *[other] Continue without the disks
+    }
 smart-go-back = Go back to the old disk
 smart-go-back-agree = I want to go back to the old disk. The new disk is then no longer part of this pool.
 smart-disk-missing = Disk missing
-smart-goes-on-title = A disk is missing. Saving goes on without it.
+smart-goes-on-title =
+    { $count ->
+        [0] A disk is missing. Saving goes on without it.
+        [one] { $disks } is missing. Saving goes on without it.
+       *[other] { $count } disks are missing: { $disks }. Saving goes on without them.
+    }
 smart-missing-disks = Missing: { $disks }
 smart-exposed-folders = Files are lost if another disk fails: { $folders }
 smart-nothing-saved = Nothing new can be saved for now: { $folders }
-smart-held-folders = Read-only until the disk is replaced, so that a power cut can’t damage files: { $folders }
+smart-held-folders =
+    { $count ->
+        [one] Read-only until the disk is replaced, so that a power cut can’t damage files: { $folders }
+       *[other] Read-only until the disks are replaced, so that a power cut can’t damage files: { $folders }
+    }
 smart-left-out = Disks left out won’t rejoin when plugged back in. Some folders may be unavailable. This won’t rebuild files.
 smart-left-out-live = The disk you leave out is never used again as it is. If it comes back, you can erase it and add it back. Folders that need it stay read-only until a replacement holds their files again.
 smart-old-disk = This pool’s old disk. Its files no longer match. Choosing it erases it.
@@ -3863,7 +3907,11 @@ smart-opening-hold = Closed until the pool is open. The server tries again by it
 smart-hold-new-disk = Read-only until the missing disk is back or a new disk holds its files again.
 smart-hold-old-disk = Read-only because a disk came back with files that may be older. In Pools, continue without it, then erase it and add it back, or add a new disk.
 smart-hold-repair = Read-only until its missing disk is replaced in Pools, so that a power cut can’t damage files.
-smart-newest-hidden = After a power cut, the newest files may not show until the disk is back or the pool continues without it.
+smart-newest-hidden =
+    { $count ->
+        [one] After a power cut, the newest files may not show until the disk is back or the pool continues without it.
+       *[other] After a power cut, the newest files may not show until the disks are back or the pool continues without them.
+    }
 smart-newest-waiting = Until you answer, folders that are open may look as they did before the power cut. Their newest files are safe and appear after you continue.
 smart-may-be-damaged = Some files may be damaged, also app data and VM disks. Replace the disk first; the server then names the files.
 smart-keep-disks = Keep { $disks }. It may hold good copies of damaged files. Erasing it needs your server password.
