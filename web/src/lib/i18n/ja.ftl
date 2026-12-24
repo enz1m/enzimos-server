@@ -1937,6 +1937,7 @@ power-save = 電源設定を保存する
 power-saved = 電源設定が保存されました
 power-not-saved = 電源設定が保存されませんでした
 disk-asleep = 休憩中
+disk-silent = 応答なし
 
 ## Settings backup
 config-backup = 設定のバックアップ

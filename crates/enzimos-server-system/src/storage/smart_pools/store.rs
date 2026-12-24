@@ -567,7 +567,7 @@ impl Store {
     }
 
     #[track_caller]
-    pub(super) fn review_within(mount: IntentMount, budget: std::time::Duration) -> Result<Self> {
+    pub(crate) fn review_within(mount: IntentMount, budget: std::time::Duration) -> Result<Self> {
         Self::load(Journal::for_review(mount, budget)?)
     }
 

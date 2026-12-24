@@ -338,6 +338,7 @@ export function filterSmartPools(pools: SmartPool[], query: string, filter: Pool
 
 export function diskNeedsAttention(disk: StorageDisk, burnIn?: BurnIn): boolean {
   return (
+    disk.silent ||
     disk.disk.health === "attention" ||
     disk.disk.health === "failing" ||
     burnIn?.result === "failed" ||

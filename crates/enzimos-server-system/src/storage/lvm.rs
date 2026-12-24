@@ -37,7 +37,8 @@ pub fn shared_names(inventory: &[StorageDisk]) -> BTreeSet<String> {
     {
         return BTreeSet::new();
     }
-    let listing = try_run("vgs", &["--noheadings", "-o", "vg_name,vg_uuid"]).unwrap_or_default();
+    let listing =
+        super::silent::lvm("vgs", &["--noheadings", "-o", "vg_name,vg_uuid"]).unwrap_or_default();
     let mut seen = BTreeSet::new();
     listing
         .lines()

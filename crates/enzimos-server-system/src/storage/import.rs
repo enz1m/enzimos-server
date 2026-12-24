@@ -138,7 +138,7 @@ pub fn scan(durable: &Durable, inventory: &[StorageDisk]) -> Scan {
         .any(|d| matches!(d.role, DiskRole::ZfsMember { .. }));
     Scan {
         pools: other_pools
-            .then(|| try_run("zpool", &["import", "-d", "/dev/disk/by-id"]))
+            .then(super::silent::zpool_import_scan)
             .flatten()
             .map(|o| parse_zpool_scan(&o))
             .unwrap_or_default(),
@@ -982,6 +982,7 @@ mod tests {
             role,
             by_id: format!("/dev/disk/by-id/ata-M_{}", id.to_uppercase()),
             identity_shared: false,
+            silent: false,
         }
     }
 

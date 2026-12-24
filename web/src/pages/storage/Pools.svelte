@@ -56,7 +56,7 @@
   import { bytes, relativeTime } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
-  import { roleLabel, transportName } from "../../lib/storage/roles";
+  import { diskState, roleLabel, transportName } from "../../lib/storage/roles";
   import PoolChange, { type Mode as ChangeMode } from "../../lib/storage/PoolChange.svelte";
   import {
     Badge,
@@ -634,7 +634,6 @@
   let parityPool = $state<Pool | null>(null);
   let parityOpen = $state(false);
   const healthTone = (h: string) => (h === "online" ? "success" : h === "degraded" || h === "locked" ? "warning" : "error");
-  const diskHealthTone = { good: "success", attention: "warning", failing: "error", unknown: "neutral" } as const;
 
   // Unlocking an encrypted array or pool.
   let unlockPool = $state<Pool | null>(null);
@@ -1241,7 +1240,7 @@
                 {#if burn && !burn.finished}
                   <Badge tone="accent">{burn.percent}%</Badge>
                 {:else}
-                  <Badge tone={diskHealthTone[d.disk.health]}>{t(`health-${d.disk.health}`)}</Badge>
+                  <Badge tone={diskState(d).tone}>{diskState(d).label}</Badge>
                 {/if}
               </div>
               <div class="disk-row-sub">
@@ -1259,7 +1258,7 @@
             <button type="button" class="disk-row-item" class:selected={selectedDiskId === d.disk.id} onclick={() => selectDisk(d.disk.id)}>
               <div class="disk-row-top">
                 <span class="disk-row-name"><DriveIcon disk={d.disk} size={24} named /><span>{driveName(d.disk, t)}</span></span>
-                <Badge tone={diskHealthTone[d.disk.health]}>{t(`health-${d.disk.health}`)}</Badge>
+                <Badge tone={diskState(d).tone}>{diskState(d).label}</Badge>
               </div>
               <div class="disk-row-sub">
                 <span>{[bytes(d.disk.sizeBytes), driveTag(d.disk, allDisks, t), role.label].filter(Boolean).join(" · ")}</span>
@@ -1585,7 +1584,7 @@
                 {@const d = entry.disk}
                 {@const bay = formatDiskSlot(d?.disk, t)}
                 {@const isSel = selectedMember?.id === entry.id}
-                {@const tone = !d || entry.replaceable || pool.unprovenDisk === entry.id || d.disk.health === "failing" ? "err" : d.disk.health === "attention" ? "warn" : "ok"}
+                {@const tone = !d || entry.replaceable || pool.unprovenDisk === entry.id || d.silent || d.disk.health === "failing" ? "err" : d.disk.health === "attention" ? "warn" : "ok"}
                 <button
                   type="button"
                   class="disk-tile"
@@ -1602,7 +1601,7 @@
                     {/if}
                   </div>
                   <span class="tile-name">{d ? driveName(d.disk, t) : shortId(entry.id)}</span>
-                  <span class="tile-role">{d ? [bay || driveTag(d.disk, allDisks, t), diskRoleInClassicPool(pool, d)].filter(Boolean).join(" · ") : t("import-missing")}</span>
+                  <span class="tile-role">{d ? [bay || driveTag(d.disk, allDisks, t), d.silent ? t("disk-silent") : diskRoleInClassicPool(pool, d)].filter(Boolean).join(" · ") : t("import-missing")}</span>
                   <span class="tile-meta">
                     {#if d}
                       {bytes(d.disk.sizeBytes)}{d.disk.temperatureCelsius != null ? ` · ${d.disk.temperatureCelsius} °C` : ""}
@@ -1632,8 +1631,8 @@
                     </div>
                     <div>
                       <span class="metric-label">{t("disk-smart-health")}</span>
-                      <strong class:ok-text={d.disk.health === "good"} class:warn-text={d.disk.health === "attention"} class:err-text={d.disk.health === "failing"}>
-                        {t(`health-${d.disk.health}`)}
+                      <strong class:ok-text={d.disk.health === "good"} class:warn-text={d.disk.health === "attention"} class:err-text={d.silent || d.disk.health === "failing"}>
+                        {diskState(d).label}
                       </strong>
                     </div>
                     <div>
@@ -1715,7 +1714,7 @@
                   {#if d?.disk.temperatureCelsius != null}<span class="muted tabular">{d.disk.temperatureCelsius} °C</span>{/if}
                   {#if d?.disk.asleep}<Badge>{t("disk-asleep")}</Badge>{/if}
                   {#if d}
-                    <Badge tone={diskHealthTone[d.disk.health]}>{t(`health-${d.disk.health}`)}</Badge>
+                    <Badge tone={diskState(d).tone}>{diskState(d).label}</Badge>
                   {:else}
                     <Badge tone="error">{t("import-missing")}</Badge>
                   {/if}

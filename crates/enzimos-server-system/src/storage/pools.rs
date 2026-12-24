@@ -1245,6 +1245,14 @@ pub fn reconnect(state: &StateFiles) {
         .collect(),
         Err(_) => return,
     };
+    let waits_for_disk = |name: &str| {
+        offline.iter().filter(|p| p.name == name).any(|p| {
+            disks
+                .iter()
+                .any(|d| p.disks.contains(&d.id) && super::silent::is(&d.name))
+        })
+    };
+    ready.retain(|name| !waits_for_disk(name));
     // Before the scan, which takes seconds for each pool with a missing disk.
     for pool in &offline {
         if ready.contains(&pool.name)
@@ -1257,9 +1265,11 @@ pub fn reconnect(state: &StateFiles) {
     if ready.is_empty() {
         return;
     }
-    let Some(scan_out) = try_run("zpool", &["import", "-d", "/dev/disk/by-id"]) else {
+    let Some(scan_out) = super::silent::zpool_import_scan() else {
         return;
     };
+    // The search left silent disks out. Their pools wait for them.
+    ready.retain(|name| !waits_for_disk(name));
     let scanned = super::import::parse_zpool_scan(&scan_out);
     if scanned.is_empty() {
         return;
@@ -1375,6 +1385,7 @@ mod tests {
             role,
             by_id: format!("/dev/disk/by-id/virtio-{serial}"),
             identity_shared: false,
+            silent: false,
         }
     }
 
@@ -1395,6 +1406,7 @@ mod tests {
             StorageDisk {
                 by_id: String::new(),
                 identity_shared: false,
+                silent: false,
                 ..storage_disk("c", "C1", 10, DiskRole::Empty)
             },
         ];

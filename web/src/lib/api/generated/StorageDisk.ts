@@ -15,4 +15,8 @@ byId: string,
  * without its own id, or a second path to the same disk): the disk is
  * never erased or put in a pool.
  */
-identityShared: boolean, };
+identityShared: boolean, 
+/**
+ * It doesn't answer requests, so what is on it is not known.
+ */
+silent: boolean, };

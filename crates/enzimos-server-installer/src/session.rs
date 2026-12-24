@@ -397,6 +397,7 @@ mod tests {
                     role: DiskRole::Empty,
                     by_id: "/dev/disk/by-id/a".into(),
                     identity_shared: false,
+                    silent: false,
                 },
                 false,
             )])

@@ -17,7 +17,7 @@
   import DriveIcon from "../../lib/storage/DriveIcon.svelte";
   import { driveName, driveTag } from "../../lib/storage/drives";
   import { formatDurationSeconds, formatDiskSlot, formatPowerOnHours, smartNeedsAttention, smartRebuildInfo } from "../../lib/storage/pools";
-  import { transportName } from "../../lib/storage/roles";
+  import { diskState, transportName } from "../../lib/storage/roles";
   import {
     buildRecoveryBanners,
     jobKindKey,
@@ -1454,7 +1454,7 @@
               {@const tag = driveTag(m.disk, i.members.map((other) => other.disk), t)}
               {@const isSsd = phys ? phys.disk.rotational === false : cacheDisks.has(m.records_guid) || !!i.fastMirrors?.some((fm) => fm.ssdSide?.includes(m.records_guid))}
               {@const bay = formatDiskSlot(phys?.disk, t)}
-              {@const tone = !phys || phys.disk.health === "failing" ? "err" : phys.disk.health === "attention" ? "warn" : "ok"}
+              {@const tone = !phys || phys.silent || phys.disk.health === "failing" ? "err" : phys.disk.health === "attention" ? "warn" : "ok"}
               <button type="button" class="disk-tile" class:selected={isSel} onclick={() => (selectedMemberGuid = m.records_guid)}>
                 <div class="tile-top">
                   <DriveIcon disk={{ rotational: !isSsd, transport: phys?.disk.transport ?? "" }} size={28} named />
@@ -1465,7 +1465,7 @@
                   {/if}
                 </div>
                 <span class="tile-name">{driveName(m.disk, t)}</span>
-                <span class="tile-role">{[bay || tag, cacheDisks.has(m.records_guid) ? t("pool-role-cache") : ""].filter(Boolean).join(" · ")}</span>
+                <span class="tile-role">{[bay || tag, phys?.silent ? t("disk-silent") : "", cacheDisks.has(m.records_guid) ? t("pool-role-cache") : ""].filter(Boolean).join(" · ")}</span>
                 <span class="tile-meta">{phys ? `${bytes(m.disk.sizeBytes)}${phys.disk.temperatureCelsius != null ? ` · ${phys.disk.temperatureCelsius} °C` : ""}` : t("import-not-connected")}</span>
               </button>
             {/each}
@@ -1486,8 +1486,8 @@
                 </div>
                 <div>
                   <span class="metric-label">{t("disk-smart-health")}</span>
-                  <strong class:ok-text={phys?.disk.health === "good"} class:warn-text={phys?.disk.health === "attention"} class:err-text={phys?.disk.health === "failing"}>
-                    {phys ? t(`health-${phys.disk.health}`) : "—"}
+                  <strong class:ok-text={phys?.disk.health === "good"} class:warn-text={phys?.disk.health === "attention"} class:err-text={phys?.silent || phys?.disk.health === "failing"}>
+                    {phys ? diskState(phys).label : "—"}
                   </strong>
                 </div>
                 <div>
@@ -1580,7 +1580,7 @@
               {#if i.retired.includes(m)}
                 <Badge tone="warning">{t(missing.includes(m) ? "import-missing" : "smart-retired")}</Badge>
               {:else if phys}
-                <Badge tone={phys.disk.health === "good" ? "success" : phys.disk.health === "attention" ? "warning" : phys.disk.health === "failing" ? "error" : "neutral"}>{t(`health-${phys.disk.health}`)}</Badge>
+                <Badge tone={diskState(phys).tone}>{diskState(phys).label}</Badge>
               {/if}
             {/snippet}
           </Row>

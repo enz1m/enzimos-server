@@ -20,10 +20,8 @@ const RETRY: i64 = 6 * HOUR;
 
 /// The smartctl report for a kernel disk name.
 fn report(name: &str) -> Value {
-    Command::new("smartctl")
-        .args(["--json=c", "-x", &format!("/dev/{name}")])
-        .output()
-        .ok()
+    let path = format!("/dev/{name}");
+    super::silent::output(Some(name), "smartctl", &["--json=c", "-x", &path])
         .and_then(|o| serde_json::from_slice(&o.stdout).ok())
         .unwrap_or(Value::Null)
 }

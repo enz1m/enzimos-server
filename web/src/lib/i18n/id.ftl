@@ -1937,6 +1937,7 @@ power-save = Simpan pengaturan daya
 power-saved = Pengaturan daya disimpan
 power-not-saved = Setelan daya tidak disimpan
 disk-asleep = Beristirahat
+disk-silent = Tidak merespons
 
 ## Settings backup
 config-backup = Cadangan pengaturan

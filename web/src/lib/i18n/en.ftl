@@ -2071,6 +2071,7 @@ power-save = Save power settings
 power-saved = Power settings saved
 power-not-saved = Power settings weren't saved
 disk-asleep = Resting
+disk-silent = Doesn't answer
 
 ## Settings backup
 config-backup = Settings backup

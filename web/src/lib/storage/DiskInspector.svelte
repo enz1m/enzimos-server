@@ -7,7 +7,7 @@
   import { Badge, Button, Icon, Meter, Row, showToast } from "../ui";
   import DiskChanges from "./DiskChanges.svelte";
   import { diskTemperature, formatDiskSlot, formatPowerOnHours } from "./pools";
-  import { roleLabel, roleNote, transportName } from "./roles";
+  import { diskState, roleLabel, roleNote, transportName } from "./roles";
   import { driveName } from "./drives";
 
   let {
@@ -72,9 +72,8 @@
   const counters = ["reallocated", "pending", "uncorrectable", "crcErrors", "mediaErrors"] as const;
   const testName = (kind: string) => (/short/i.test(kind) ? t("disk-test-quick") : /extended|long/i.test(kind) ? t("disk-test-full") : kind);
   const temperature = $derived(diskTemperature(disk.disk, smart?.temperature));
-  const healthTone = { good: "success", attention: "warning", failing: "error", unknown: "neutral" } as const;
   const role = $derived(roleLabel(disk.role));
-  const note = $derived(roleNote(disk.role));
+  const note = $derived(disk.silent ? "" : roleNote(disk.role));
   const bay = $derived(formatDiskSlot(disk.disk, t));
 
   function ago(testHours?: number) {
@@ -88,8 +87,8 @@
   <div class="insp-head">
     <div class="insp-title-row">
       <h2>{driveName(disk.disk, t)}</h2>
-      {#if !(disk.disk.asleep && disk.disk.health === "unknown")}
-        <Badge tone={healthTone[disk.disk.health]}>{t(`health-${disk.disk.health}`)}</Badge>
+      {#if disk.silent || !(disk.disk.asleep && disk.disk.health === "unknown")}
+        <Badge tone={diskState(disk).tone}>{diskState(disk).label}</Badge>
       {/if}
       {#if disk.disk.asleep && !running}
         <Badge>{t("disk-asleep")}</Badge>

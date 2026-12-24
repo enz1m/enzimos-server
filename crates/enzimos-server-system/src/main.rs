@@ -258,6 +258,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    std::thread::spawn(enzimos_server_system::storage::silent::watch);
     if let Some(mount) = smart_mount.clone() {
         use enzimos_server_system::storage::smart_pools;
         enzimos_server_system::storage::inventory::protect_smart(mount.clone());

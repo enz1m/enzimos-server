@@ -1934,6 +1934,7 @@ power-save = 保存电源设置
 power-saved = 已保存电源设置
 power-not-saved = 电源设置未保存
 disk-asleep = 休息
+disk-silent = 无响应
 
 ## Settings backup
 config-backup = 设置备份

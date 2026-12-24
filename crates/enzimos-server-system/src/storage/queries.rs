@@ -23,7 +23,7 @@ impl Query for Storage {
     fn run(&self, _params: &Value) -> Result<Value, Refusal> {
         let durable = self.state.durable();
         let runtime = self.state.runtime();
-        let disks = inventory::gather(&durable)?;
+        let disks = inventory::gather_for_page(&durable)?;
         let scan = import::scan(&durable, &disks);
         let mut listed = pools::list(&durable);
         for pool in &mut listed {

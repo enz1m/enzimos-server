@@ -394,6 +394,14 @@ fn devices_in(by_path: &str, by_guid: &str) -> Vec<Device> {
     out
 }
 
+/// What `zdb` reads from a device, unless its disk doesn't answer.
+fn zdb(what: &str, path: &str) -> Option<String> {
+    let disk = super::layout::kernel_disk(path);
+    super::silent::output(disk.as_deref(), "zdb", &[what, path])
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// The id of the connected disk that carries exactly this device.
 fn connected(pool: &ManagedPool, pool_guid: &str, device: &Device) -> Option<String> {
     let known = || {
@@ -406,7 +414,7 @@ fn connected(pool: &ManagedPool, pool_guid: &str, device: &Device) -> Option<Str
         .exists()
         .then(known)
         .flatten()?;
-    let label = try_run("zdb", &["-l", &device.path]).unwrap_or_default();
+    let label = zdb("-l", &device.path)?;
     (label_ids(&label) == Some((pool_guid, &device.guid))).then_some(disk)
 }
 
@@ -525,7 +533,7 @@ fn bring_back(
     if tries > TRIES {
         return;
     }
-    let blocks = try_run("zdb", &["-lu", &device.path]).unwrap_or_default();
+    let blocks = zdb("-lu", &device.path).unwrap_or_default();
     let Some(last) = last_write(&blocks) else {
         tracing::warn!(pool = pool.name, disk, "a returned disk can't be read");
         return;

@@ -93,6 +93,9 @@ pub struct StorageDisk {
     /// never erased or put in a pool.
     #[serde(default)]
     pub identity_shared: bool,
+    /// It doesn't answer requests, so what is on it is not known.
+    #[serde(default)]
+    pub silent: bool,
 }
 
 /// The file system a pool uses.

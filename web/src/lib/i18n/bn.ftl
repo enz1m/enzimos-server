@@ -1948,6 +1948,7 @@ power-save = পাওয়ার সেটিংস সংরক্ষণ ক�
 power-saved = পাওয়ার সেটিংস সংরক্ষিত
 power-not-saved = পাওয়ার সেটিংস সংরক্ষণ করা হয়নি
 disk-asleep = বিশ্রাম
+disk-silent = সাড়া দিচ্ছে না
 
 ## Settings backup
 config-backup = সেটিংস ব্যাকআপ

@@ -1252,6 +1252,7 @@ errors: No known data errors
             role: DiskRole::Pool { pool: "arr".into() },
             by_id: String::new(),
             identity_shared: false,
+            silent: false,
         };
 
         let array_disk = |id: &str, size_bytes: u64| ArrayDisk {

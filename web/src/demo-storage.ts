@@ -19,6 +19,7 @@ function disk(name: string, model: string, serial: string, size: number, transpo
     role,
     byId: `/dev/disk/by-id/ata-${model.replace(/ /g, "_")}_${serial}`,
     identityShared: false,
+    silent: serial === new URLSearchParams(location.search).get("silent"),
   };
 }
 

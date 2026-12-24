@@ -1970,6 +1970,7 @@ power-save = Сохранить настройки питания
 power-saved = Настройки электропитания сохранены.
 power-not-saved = Настройки электропитания не сохранились
 disk-asleep = Отдых
+disk-silent = Не отвечает
 
 ## Settings backup
 config-backup = Резервное копирование настроек

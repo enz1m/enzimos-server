@@ -2,7 +2,6 @@
 //! such as SMART data, which needs raw disk access. Queries change nothing.
 
 use std::collections::BTreeMap;
-use std::process::Command;
 use std::sync::Arc;
 
 use enzimos_server_protocol::{Disk, DiskHealth};
@@ -46,24 +45,19 @@ impl Query for Disks {
     }
 
     fn run(&self, _params: &Value) -> Result<Value, Refusal> {
-        let output = Command::new("lsblk")
-            .args([
+        let listing = crate::storage::silent::run(
+            "lsblk",
+            &[
                 "--json",
                 "--bytes",
                 "--nodeps",
                 "--output",
                 "NAME,TYPE,MODEL,SERIAL,WWN,SIZE,ROTA,TRAN",
-            ])
-            .output()
-            .map_err(|e| Refusal("lsblk-failed", e.to_string()))?;
-        if !output.status.success() {
-            return Err(Refusal(
-                "lsblk-failed",
-                String::from_utf8_lossy(&output.stderr).into_owned(),
-            ));
-        }
-        let listing: Value = serde_json::from_slice(&output.stdout)
-            .map_err(|e| Refusal("lsblk-failed", e.to_string()))?;
+            ],
+        )
+        .ok_or_else(|| Refusal("lsblk-failed", "the disks can't be listed right now".into()))?;
+        let listing: Value =
+            serde_json::from_str(&listing).map_err(|e| Refusal("lsblk-failed", e.to_string()))?;
         let mut disks = Vec::new();
         for device in listing["blockdevices"].as_array().into_iter().flatten() {
             if device["type"] != "disk" {
@@ -102,12 +96,12 @@ static REPORTS: std::sync::Mutex<std::collections::BTreeMap<String, Value>> =
 pub fn smart_report(name: &str, rotational: bool) -> Value {
     const SKIPPED: i32 = 9;
     let path = format!("/dev/{name}");
-    let mut command = Command::new("smartctl");
-    command.args(["--json=c", "--all"]);
+    let mut args = vec!["--json=c", "--all"];
     if rotational {
-        command.args(["-n", "standby,9"]);
+        args.extend(["-n", "standby,9"]);
     }
-    let Ok(out) = command.arg(&path).output() else {
+    args.push(&path);
+    let Some(out) = crate::storage::silent::output(Some(name), "smartctl", &args) else {
         return Value::Null;
     };
     let mut reports = REPORTS.lock().expect("smart report lock");

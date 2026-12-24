@@ -494,6 +494,7 @@ mod tests {
             role,
             by_id: format!("/dev/disk/by-id/ata-{serial}"),
             identity_shared: false,
+            silent: false,
         }
     }
 

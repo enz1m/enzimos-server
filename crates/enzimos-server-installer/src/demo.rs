@@ -80,6 +80,7 @@ fn disk(
             role,
             by_id: format!("/dev/disk/by-id/{name}"),
             identity_shared: false,
+            silent: false,
         },
         mounted,
     )

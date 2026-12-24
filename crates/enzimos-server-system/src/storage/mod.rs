@@ -24,6 +24,7 @@ pub mod queries;
 pub mod replace;
 mod shadow;
 pub mod shares;
+pub mod silent;
 pub mod smart;
 pub mod smart_pools;
 pub mod snapshots;

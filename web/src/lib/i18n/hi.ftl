@@ -1948,6 +1948,7 @@ power-save = पावर सेटिंग्स सहेजें
 power-saved = पावर सेटिंग्स सहेजी गईं
 power-not-saved = पावर सेटिंग्स सहेजी नहीं गईं
 disk-asleep = आराम
+disk-silent = जवाब नहीं दे रही
 
 ## Settings backup
 config-backup = सेटिंग्स बैकअप

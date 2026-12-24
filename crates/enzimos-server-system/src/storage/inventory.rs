@@ -438,17 +438,22 @@ fn read_unraid_flash(device: &str) -> Option<UnraidFlash> {
 static LABELS: std::sync::Mutex<BTreeMap<String, (String, u64, ZfsLabel)>> =
     std::sync::Mutex::new(BTreeMap::new());
 
-fn zfs_label(device: &Block) -> Option<ZfsLabel> {
-    let mut cache = LABELS.lock().expect("label cache");
+fn zfs_label(disk: &str, device: &Block) -> Option<ZfsLabel> {
+    let cache = LABELS.lock().expect("label cache");
     if let Some((uuid, size, label)) = cache.get(&device.name)
         && *uuid == device.uuid
         && *size == device.size
     {
         return Some(label.clone());
     }
-    let out = try_run("zdb", &["-l", &format!("/dev/{}", device.name)])?;
-    let label = parse_zdb_label(&out);
-    cache.insert(
+    drop(cache);
+    let path = format!("/dev/{}", device.name);
+    let out = super::silent::output(Some(disk), "zdb", &["-l", &path])?;
+    if !out.status.success() {
+        return None;
+    }
+    let label = parse_zdb_label(&String::from_utf8_lossy(&out.stdout));
+    LABELS.lock().expect("label cache").insert(
         device.name.clone(),
         (device.uuid.clone(), device.size, label.clone()),
     );
@@ -458,7 +463,7 @@ fn zfs_label(device: &Block) -> Option<ZfsLabel> {
 /// Disks from `lsblk` alone, reading nothing from them: for the work that
 /// runs on a timer and must not wake a disk that is resting.
 pub fn passive() -> Vec<enzimos_server_protocol::Disk> {
-    let Some(listing) = try_run(
+    let Some(listing) = super::silent::run(
         "lsblk",
         &[
             "--json",
@@ -494,12 +499,17 @@ pub fn protect_smart(mount: super::smart_pools::IntentMount) {
 }
 
 /// What the Smart Pool records say about disks.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct SmartDisks {
     protected: BTreeSet<String>,
     released: BTreeSet<String>,
     before: BTreeMap<String, String>,
+    /// They couldn't be read, so a disk that looks empty may not be free.
+    unknown: bool,
 }
+
+/// What the records said last, for [`gather_for_page`].
+static LAST: std::sync::Mutex<Option<SmartDisks>> = std::sync::Mutex::new(None);
 
 impl SmartDisks {
     fn read(store: &super::smart_pools::Store) -> Result<Self, Refusal> {
@@ -507,6 +517,7 @@ impl SmartDisks {
             protected: store.protected_disks()?,
             released: store.released_records()?,
             before: store.left_before()?,
+            unknown: false,
         })
     }
 }
@@ -543,6 +554,37 @@ pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
     })
 }
 
+/// [`gather`] for showing the disks only. While a disk doesn't answer, a check
+/// of its Smart Pool can hold the records for minutes. The page then opens
+/// with what they said last.
+pub fn gather_for_page(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
+    let last = || {
+        LAST.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    gather_by(managed, || {
+        let Some(mount) = SMART.get().cloned() else {
+            return Ok(SmartDisks::default());
+        };
+        let silent = !super::silent::disks().is_empty();
+        let wait = std::time::Duration::from_secs(if silent { 2 } else { 20 });
+        match super::smart_pools::Store::review_within(mount, wait) {
+            Ok(store) => {
+                let read = SmartDisks::read(&store)?;
+                *last() = Some(read.clone());
+                Ok(read)
+            }
+            Err(e) if silent && e.1 == super::smart_pools::BUSY => {
+                Ok(last().clone().unwrap_or(SmartDisks {
+                    unknown: true,
+                    ..SmartDisks::default()
+                }))
+            }
+            Err(e) => Err(e),
+        }
+    })
+}
+
 pub(crate) fn gather_with(
     managed: &Durable,
     store: Option<&super::smart_pools::Store>,
@@ -562,8 +604,7 @@ fn gather_by(
     managed: &Durable,
     records: impl FnOnce() -> Result<SmartDisks, Refusal>,
 ) -> Result<Vec<StorageDisk>, Refusal> {
-    let listing = super::run(
-        "lsblk-failed",
+    let listing = super::silent::run(
         "lsblk",
         &[
             "--json",
@@ -572,7 +613,8 @@ fn gather_by(
             "--output",
             "NAME,TYPE,SIZE,MODEL,SERIAL,WWN,ROTA,TRAN,FSTYPE,LABEL,UUID,PTTYPE,PARTTYPE,PARTUUID,START,RO,MOUNTPOINTS",
         ],
-    )?;
+    )
+    .ok_or_else(|| Refusal("lsblk-failed", "the disks can't be listed right now".into()))?;
     let listing: Value =
         serde_json::from_str(&listing).map_err(|e| Refusal("lsblk-failed", e.to_string()))?;
     let disks: Vec<Block> = listing["blockdevices"]
@@ -587,22 +629,27 @@ fn gather_by(
         managed: managed.clone(),
         ..Context::default()
     };
-    for device in disks.iter().flat_map(|d| d.all()) {
+    for (disk, device) in disks
+        .iter()
+        .flat_map(|disk| disk.all().into_iter().map(move |d| (disk, d)))
+    {
         if device.fstype == "zfs_member"
-            && let Some(label) = zfs_label(device)
+            && let Some(label) = zfs_label(&disk.name, device)
         {
             context.zfs_labels.insert(device.name.clone(), label);
         }
         if device.fstype == "vfat"
             && device.label == "UNRAID"
             && device.mountpoints.is_empty()
+            && !super::silent::is(&disk.name)
             && let Some(flash) = read_unraid_flash(&device.name)
         {
             context.unraid_flash.insert(device.name.clone(), flash);
         }
     }
-    if let Some(out) = try_run("zpool", &["list", "-v", "-H", "-P", "-L"]) {
-        context.zfs_devices = parse_zpool_devices(&out);
+    let open = super::silent::run("zpool", &["list", "-v", "-H", "-P", "-L"]);
+    if let Some(out) = &open {
+        context.zfs_devices = parse_zpool_devices(out);
     }
     // Every member the pool's status names, cache and special disks
     // included, by its kernel name.
@@ -610,7 +657,7 @@ fn gather_by(
         .managed
         .pools
         .iter()
-        .filter(|p| p.kind == PoolKind::Zfs)
+        .filter(|p| p.kind == PoolKind::Zfs && open.is_some())
     {
         for vdev in super::layout::vdevs(&pool.name).0 {
             for path in vdev.disks {
@@ -635,10 +682,12 @@ fn gather_by(
             crate::query::smart_report(&block.name, block.raw["rota"].as_bool().unwrap_or(false))
         })
         .collect();
+    let silent = super::silent::disks();
     let SmartDisks {
         protected,
         released,
         before,
+        unknown,
     } = records()?;
     Ok(mark_shared(
         disks
@@ -693,11 +742,13 @@ fn gather_by(
                 } else {
                     role
                 };
+                let silent = silent.contains(&block.name);
                 StorageDisk {
                     disk,
-                    role,
+                    role: known_role(role, silent, unknown),
                     by_id: links.get(&block.name).cloned().unwrap_or_default(),
                     identity_shared: false,
+                    silent,
                 }
             })
             .collect::<Vec<_>>(),
@@ -752,6 +803,19 @@ pub fn owned_role(role: DiskRole, owner: Option<&String>) -> DiskRole {
     }
 }
 
+/// What is on a disk that doesn't answer is not known, so nothing may use it.
+fn known_role(role: DiskRole, silent: bool, unknown: bool) -> DiskRole {
+    let reason = match role {
+        DiskRole::System | DiskRole::Pool { .. } | DiskRole::InUse { .. } => return role,
+        _ if silent => "it doesn't answer",
+        _ if unknown => "Smart storage is busy",
+        _ => return role,
+    };
+    DiskRole::InUse {
+        reason: reason.into(),
+    }
+}
+
 /// Marks disks whose id another listed disk also has.
 pub fn mark_shared(mut disks: Vec<StorageDisk>) -> Vec<StorageDisk> {
     let ids: Vec<String> = disks.iter().map(|d| d.disk.id.clone()).collect();
@@ -765,11 +829,12 @@ pub fn mark_shared(mut disks: Vec<StorageDisk>) -> Vec<StorageDisk> {
 /// Reading the metadata activates nothing.
 fn lvm_volumes() -> BTreeMap<String, (String, bool)> {
     let mut out = BTreeMap::new();
-    let Some(pvs) = try_run("pvs", &["--reportformat", "json", "-o", "pv_name,vg_name"]) else {
+    let Some(pvs) = super::silent::lvm("pvs", &["--reportformat", "json", "-o", "pv_name,vg_name"])
+    else {
         return out;
     };
-    let lvs =
-        try_run("lvs", &["--reportformat", "json", "-o", "vg_name,segtype"]).unwrap_or_default();
+    let lvs = super::silent::lvm("lvs", &["--reportformat", "json", "-o", "vg_name,segtype"])
+        .unwrap_or_default();
     let lvs: Value = serde_json::from_str(&lvs).unwrap_or(Value::Null);
     let thin_groups: Vec<String> = lvs["report"][0]["lv"]
         .as_array()
@@ -854,6 +919,7 @@ mod tests {
             role: DiskRole::Empty,
             by_id: String::new(),
             identity_shared: false,
+            silent: false,
         };
         let marked = mark_shared(vec![
             one("nvme0n1", "S1"),

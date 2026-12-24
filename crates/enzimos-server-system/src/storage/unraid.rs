@@ -322,6 +322,7 @@ mod tests {
             role,
             by_id: by_id.into(),
             identity_shared: false,
+            silent: false,
         }
     }
 

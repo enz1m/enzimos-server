@@ -41,6 +41,7 @@ export function fixtureStorage() {
     return {
       byId: d.byId,
       identityShared: false,
+      silent: false,
       role: { kind: "inUse", reason: "Smart Pool · photos" },
       disk: {
         ...d,
