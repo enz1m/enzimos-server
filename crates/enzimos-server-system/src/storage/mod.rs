@@ -32,6 +32,7 @@ pub mod smart_pools;
 pub mod snapshots;
 pub mod state;
 pub mod unraid;
+pub mod unreadable;
 pub mod zfs_keys;
 pub mod zfs_older;
 pub mod zfs_return;

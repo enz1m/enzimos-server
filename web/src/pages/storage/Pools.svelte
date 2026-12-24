@@ -1537,7 +1537,15 @@
           </div>
         {/if}
 
-        {#if pool.health === "degraded" && pool.replaceable.length === 0 && !pool.lockReason && !pool.secondCopy && !classicRebuild}
+        {#if pool.health === "degraded" && pool.kind === "array"}
+          <div class="callout danger">
+            <Icon name="triangle-alert" size={16} />
+            <div class="callout-body">
+              <strong>{t("pool-degraded-unprotected")}</strong>
+              <span>{t("array-disk-missing-hint")}</span>
+            </div>
+          </div>
+        {:else if pool.health === "degraded" && pool.replaceable.length === 0 && !pool.lockReason && !pool.secondCopy && !classicRebuild}
           {@const unused = pool.kind === "zfs" && pool.layout !== "single" && allConnected(pool)}
           <div class="callout danger">
             <Icon name="triangle-alert" size={16} />

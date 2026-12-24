@@ -121,10 +121,13 @@ pub(super) fn claim(pool: &str, pool_name: &str, folder: &str) -> Result<String>
 }
 
 /// Lets go of the names of the pool's deleted folders. Their shares must be
-/// closed, because another share can have the names right after this.
-pub(super) fn release(pool: &str, live: &BTreeSet<String>) -> Result<()> {
+/// closed, because another share can have the names right after this. Returns
+/// whether there were any.
+pub(super) fn release(pool: &str, live: &BTreeSet<String>) -> Result<bool> {
     change(&StateFiles::system(), &hold()?, |names| {
-        names.retain(|_, o| o.pool != pool || live.contains(&o.folder))
+        let before = names.len();
+        names.retain(|_, o| o.pool != pool || live.contains(&o.folder));
+        names.len() != before
     })
 }
 

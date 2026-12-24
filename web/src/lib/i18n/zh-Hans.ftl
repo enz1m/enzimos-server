@@ -390,6 +390,7 @@ kind-btrfs = btrfs
 kind-array = 采用阵列
 layout-independent = 无奇偶校验
 layout-snapraid = SnapRAID 奇偶校验
+array-disk-missing-hint = 已打开的共享文件夹只显示其他磁盘上的文件。请停止同步程序，否则它们可能会删除其余文件的副本。请重新连接磁盘并重启服务器。
 array-no-parity = 无奇偶校验
 array-no-parity-hint = 如果磁盘发生故障，其上的文件就会丢失。不使用旧的奇偶校验磁盘。
 array-unprotected = 无保护

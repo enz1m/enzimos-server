@@ -390,6 +390,7 @@ kind-btrfs = btrfs
 kind-array = 採用アレイ
 layout-independent = パリティなし
 layout-snapraid = SnapRAIDパリティ
+array-disk-missing-hint = 開いている共有フォルダーには、ほかのディスクのファイルだけが表示されます。同期プログラムを止めてください。残りのファイルのコピーが削除されるおそれがあります。ディスクを接続し直して、サーバーを再起動してください。
 array-no-parity = パリティなし
 array-no-parity-hint = ディスクに障害が発生すると、その上のファイルが失われます。古いパリティディスクは使用されません。
 array-unprotected = 保護されていない

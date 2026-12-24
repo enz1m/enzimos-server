@@ -390,6 +390,7 @@ kind-btrfs = btrfs
 kind-array = Array yang diadopsi
 layout-independent = Tidak ada paritas
 layout-snapraid = paritas SnapRAID
+array-disk-missing-hint = Folder berbagi yang terbuka hanya menampilkan file di disk lain. Hentikan program sinkronisasi, atau program itu dapat menghapus salinan file lainnya. Hubungkan kembali disk dan mulai ulang server.
 array-no-parity = Tidak ada paritas
 array-no-parity-hint = Jika disk rusak, file di dalamnya akan hilang. Disk paritas lama tidak digunakan.
 array-unprotected = Tak terlindung

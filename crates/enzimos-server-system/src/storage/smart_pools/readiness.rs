@@ -2040,8 +2040,12 @@ impl Store {
             stopped = stop(id).and(stopped);
         }
         stopped?;
-        if let Some(live) = live {
-            super::names::release(pool, &live)?;
+        // Samba refuses clients at a name until it is let go.
+        if let Some(live) = live
+            && super::names::release(pool, &live)?
+            && let Err(e) = reload()
+        {
+            tracing::warn!(%pool, %e, "shares not applied");
         }
         result
     }

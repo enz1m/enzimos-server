@@ -2353,6 +2353,11 @@ pub fn pool_health_message(
             ))
         }
         "degraded" if pool.second_copy.is_some() => pool.second_copy.map(second_copy_message(name)),
+        "degraded" if pool.kind == PoolKind::Array => Some((
+            NotificationLevel::Error,
+            format!("A disk of pool {name} is missing"),
+            "Open shared folders show only the files on the other disks. Stop sync programs, or they may delete their copies of the others. Connect the disk again and restart the server.".into(),
+        )),
         // Without a disk, a btrfs mirror doesn't open by itself.
         "degraded"
             if pool.kind == PoolKind::Btrfs && pool.size_bytes == 0 && pool.older.is_none() => Some((

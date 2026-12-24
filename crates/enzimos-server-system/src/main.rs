@@ -672,6 +672,10 @@ async fn main() -> ExitCode {
             enzimos_server_system::config_backup::on_start(&storage, &apps);
         });
     }
+    {
+        let storage = storage.clone();
+        std::thread::spawn(move || enzimos_server_system::storage::unreadable::watch(&storage));
+    }
     // After an update or a return to the restore point, start the apps that
     // were running before it. Guard apps' web ports again (nftables rules do
     // not survive a restart).

@@ -118,9 +118,14 @@ pub fn mounted_devices(uuid: &str) -> Vec<String> {
     names
 }
 
+/// Whether a mounted btrfs file system still has a disk that is connected.
+pub(super) fn has_disk(uuid: &str) -> bool {
+    mounted_devices(uuid).iter().any(|d| is_connected(d))
+}
+
 /// Whether a device is still there. An encrypted one stays open when the disk
 /// under it is gone.
-fn is_connected(device: &str) -> bool {
+pub(super) fn is_connected(device: &str) -> bool {
     let there = |name: &str| Path::new("/sys/class/block").join(name).exists();
     let below = disks_under(device);
     there(device) && below.iter().all(|disk| there(disk))

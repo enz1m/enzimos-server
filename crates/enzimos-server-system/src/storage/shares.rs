@@ -463,6 +463,9 @@ pub fn eligible_shares(state: &StateFiles) -> Result<Vec<ShareConfig>, Refusal> 
     let mut out = Vec::new();
     for mut share in durable.shares {
         let pool_name = share.source.split('/').next().unwrap_or("");
+        if super::unreadable::is(pool_name) {
+            continue;
+        }
         match runtime.locked_pools.get(pool_name).map(String::as_str) {
             None => {}
             Some(super::mirror::READ_ONLY) => {
@@ -684,8 +687,8 @@ fn configure(state: &StateFiles) -> Result<Applied, Refusal> {
 
     // Unreadable names are reported and must not stop the other shares.
     let smart_names = super::smart_pools::names::taken(state).unwrap_or_default();
-    let mounted = super::mounts::names(state)
-        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+    let mounted =
+        super::mounts::names(state).map_err(|e| Refusal("share-config-failed", e.to_string()))?;
     let known = durable.shares.iter().filter(|s| smb_enabled(s));
     let known = known.map(|s| &s.name).chain(&smart_names).chain(&mounted);
     let refusals = refusals(known.map(String::as_str));

@@ -538,6 +538,10 @@ fn change(state: &StateFiles, raw: &str) -> Result<Value> {
         }
         list.remove(i);
         save(state, &list)?;
+        // Samba refuses clients at the name as long as the mount is listed.
+        if let Err(e) = update_exports(state) {
+            tracing::warn!(name = p.name, %e, "shares not applied");
+        }
         seal(&p.path(), false);
         let _ = fs::remove_dir(p.path());
         return Ok(json!({}));
@@ -624,9 +628,10 @@ pub fn reconnect(state: &StateFiles) {
     let Ok(mut list) = load(state) else { return };
     let before = list.len();
     let boot = boot();
-    list.retain(|p| !p.local() || p.boot == boot);
+    let gone = |p: &Profile| p.local() && p.boot != boot;
+    let mut refresh = list.iter().any(|p| gone(p) && p.shared());
+    list.retain(|p| !gone(p));
     let mut changed = list.len() != before;
-    let mut refresh = false;
     for p in &mut list {
         if !p.retry_due(now()) {
             continue;

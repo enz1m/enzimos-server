@@ -934,7 +934,11 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
             } else {
                 (Vec::new(), None)
             };
-            let health = if health == "online"
+            let health = if ["online", "degraded"].contains(&health.as_str())
+                && super::unreadable::is(&pool.name)
+            {
+                "suspended".to_owned()
+            } else if health == "online"
                 && pool.kind == PoolKind::Zfs
                 && super::zfs_return::catching_up(durable, pool, activity.as_deref())
             {

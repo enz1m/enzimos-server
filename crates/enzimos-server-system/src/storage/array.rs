@@ -87,21 +87,32 @@ fn mounted(path: &str) -> bool {
     try_run("findmnt", &["-n", "-o", "TARGET", "--mountpoint", path]).is_some()
 }
 
+/// Whether an array disk is mounted and still connected. One that is pulled
+/// out stays mounted.
+fn works(disk: &ArrayDisk) -> bool {
+    try_run(
+        "findmnt",
+        &["-n", "-o", "SOURCE", "--mountpoint", &disk.mount],
+    )
+    .and_then(|source| std::fs::canonicalize(source.trim()).ok())
+    .and_then(|device| Some(device.file_name()?.to_str()?.to_owned()))
+    .is_some_and(|name| super::mirror::is_connected(&name))
+}
+
 /// `online` with every disk and the merged view mounted; `locked` while
 /// encrypted disks wait for the passphrase; `degraded` when a data disk is
-/// missing (the merged view stays down until it is replaced, so nothing is
-/// written in its place); otherwise `unavailable`.
+/// missing (its files are gone from the merged view, which doesn't open again
+/// until the disk is back or replaced); otherwise `unavailable`.
 pub fn health(pool: &ManagedPool) -> String {
     let Some(array) = &pool.array else {
         return "unavailable".into();
     };
-    if mounted(&format!("{POOL_ROOT}/{}", pool.name))
-        && array.disks.iter().all(|d| mounted(&d.mount))
-    {
+    let open = mounted(&format!("{POOL_ROOT}/{}", pool.name));
+    if open && array.disks.iter().all(works) {
         return "online".into();
     }
     let present = |d: &ArrayDisk| Path::new(&d.by_id).exists();
-    if array.disks.iter().any(|d| !present(d)) {
+    if open || array.disks.iter().any(|d| !present(d)) {
         return "degraded".into();
     }
     if array
