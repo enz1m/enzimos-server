@@ -110,6 +110,7 @@ const CODES: &[&str] = &[
     "home-not-allowed",
     "not-found",
     "record-unreadable",
+    "record-newer",
     "too-many",
     "storage-limit",
     "storage-short",

@@ -13,7 +13,7 @@
   import { source } from "./source";
   import SshDialog from "./SshDialog.svelte";
   import Terminals from "./Terminals.svelte";
-  import { days, doing, explain, inGb, maker, sizeName } from "./texts";
+  import { damage, days, doing, explain, inGb, maker, sizeName } from "./texts";
 
   type Action = "start" | "stop" | "restart";
   let {
@@ -138,7 +138,7 @@
   </PageHeader>
 
   {#if s.phase === "damaged"}
-    <div class="note warn"><Icon name="triangle-alert" size={18} /><span><b>{t("sandbox-state-damaged")}</b><small>{t("sandbox-damaged-hint")}</small></span></div>
+    <div class="note warn"><Icon name="triangle-alert" size={18} /><span><b>{doing(s)}</b><small>{damage(s)}</small></span></div>
   {:else}
     {#if s.stopsAt}
       <div class="note"><Icon name="clock" size={18} /><span><b>{t("sandbox-stops", { when: untilTime(s.stopsAt) })}</b><small>{t("sandbox-stops-hint", { time: days(s.keepDays) })}</small></span><Button onclick={() => (changing = true)}>{t("sandbox-keep-longer")}</Button></div>

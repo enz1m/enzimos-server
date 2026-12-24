@@ -24,8 +24,14 @@ export function explain(error: unknown): string {
 /** The agent that made it. Nothing for a person. */
 export const maker = (s: Sandbox) => (s.owner === null ? "" : (s.agent ?? t("sandbox-agent-gone")));
 
+/** Set up by a newer version of the server, before going back to this one. */
+const newer = (s: Sandbox) => s.problem === "record-newer";
+/** Why a sandbox can only be deleted. */
+export const damage = (s: Sandbox) => t(newer(s) ? "sandbox-newer-hint" : "sandbox-damaged-hint");
+
 /** More than a twentieth of one processor counts as work, as it does for stopping. */
 export function doing(s: Sandbox): string {
+  if (newer(s)) return t("sandbox-state-newer");
   if (s.phase !== "running") return t(`sandbox-state-${s.phase}`);
   return t(s.load && s.load.cpuPercent * s.cpus > 5 ? "sandbox-state-working" : "sandbox-state-idle");
 }

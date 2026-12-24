@@ -175,6 +175,9 @@ sandbox_type! {
         pub id: String,
         pub name: String,
         pub phase: SandboxPhase,
+        /// The code of why it can only be deleted: `record-unreadable`, or
+        /// `record-newer` when a newer version of the server can start it.
+        pub problem: Option<String>,
         /// The agent that made it, or `None` for a person.
         pub owner: Option<String>,
         /// The name of that agent, while it is connected. The API adds it.

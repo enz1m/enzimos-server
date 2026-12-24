@@ -6,6 +6,11 @@ import type { SandboxReach } from "./SandboxReach";
 
 export type Sandbox = { id: string, name: string, phase: SandboxPhase, 
 /**
+ * The code of why it can only be deleted: `record-unreadable`, or
+ * `record-newer` when a newer version of the server can start it.
+ */
+problem: string | null, 
+/**
  * The agent that made it, or `None` for a person.
  */
 owner: string | null, 

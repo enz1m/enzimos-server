@@ -7,7 +7,7 @@ const MINUTE = 60;
 const DAY = 86400;
 
 const base: Sandbox = {
-  id: "aaaaaaaa", name: "photo-site", phase: "running", owner: null, agent: null, cpus: 2, memoryMib: 4096, diskGib: 20, reach: "internet",
+  id: "aaaaaaaa", name: "photo-site", phase: "running", problem: null, owner: null, agent: null, cpus: 2, memoryMib: 4096, diskGib: 20, reach: "internet",
   image: "20261222-6e636e5b", idleMinutes: 30, keepDays: 3, createdAt: now - 40 * MINUTE, startedAt: now - 40 * MINUTE,
   stopsAt: now + 30 * MINUTE, deletedAt: null, waitsForInternet: false, storageMib: 5120,
   load: { cpuPercent: 71, memoryMib: 1640, storageMib: 5120, networkBytesPerSecond: 2_400_000 },
