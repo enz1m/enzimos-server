@@ -6761,6 +6761,8 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
     for set in &parity {
         may_be_damaged |= rebuild::may_be_damaged(&s.journal, pool, set)?;
     }
+    // Copying files to the new disk closes the whole pool.
+    let copies = l.areas.iter().any(|a| a.legs.contains(&m.records_guid));
     let single = l.areas.iter().any(|a| {
         a.legs.contains(&m.records_guid)
             && a.legs
@@ -6783,7 +6785,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
             .folders
             .iter()
             .filter(|f| f.retained_until.is_none())
-            .filter(|f| parity.iter().any(|set| set.fs_uuid == f.area))
+            .filter(|f| copies || parity.iter().any(|set| set.fs_uuid == f.area))
             .map(|f| &f.name)
             .collect::<Vec<_>>(),
     }))

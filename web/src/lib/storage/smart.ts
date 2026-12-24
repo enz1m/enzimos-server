@@ -734,12 +734,15 @@ export function protect(disks: StorageDisk[], s: Status | null, t: Text) {
 }
 export function affected(p: Pool, params: Params) {
   const i = p.inventory;
+  const member = String(params.member);
+  // Copying files to or from a disk closes the whole pool.
+  const copies = i?.bindings.some((a) => a.legs.includes(member));
   return (
     i?.folders.filter((f) =>
       params.folder
         ? f.id === params.folder
         : params.member
-          ? i.bindings.some((a) => a.fs_uuid === f.area && a.legs.includes(String(params.member)))
+          ? copies || parityFolders(i, member).includes(f.name)
           : !params.area || f.area === params.area,
     ) ?? []
   );

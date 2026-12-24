@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { distinctId, closedFolders, holdMessage, parityOutlook, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
+import { affected, distinctId, closedFolders, holdMessage, parityOutlook, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
 const t = (key) => key;
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
@@ -251,6 +251,16 @@ test("folder creation binds the reviewed area and name to the pool revision", ()
   op.plan.params = params;
   op.plan.revision = { ...revision, generation: 9 };
   assert.throws(check);
+});
+
+test("a disk change names every folder that goes offline", () => {
+  const folders = ["s", "other", "parity"].map((area) => ({ id: area, name: area, area }));
+  const paritySets = [{ fs_uuid: "parity", members: [{ member_guid: "a" }, { member_guid: "c" }] }];
+  const p = { ...pool, inventory: { ...pool.inventory, folders, paritySets } };
+  const names = (member) => affected(p, { member }).map((f) => f.name);
+  assert.deepEqual(names("a"), ["s", "other", "parity"]);
+  assert.deepEqual(names("c"), ["parity"]);
+  assert.deepEqual(names("unused"), []);
 });
 
 test("paused pools expose only the folder history for the selected revision", () => {
