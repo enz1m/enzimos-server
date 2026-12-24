@@ -15,6 +15,7 @@
   import type { CatalogueApp } from "../../lib/api/generated/CatalogueApp";
   import type { InstalledApp } from "../../lib/api/generated/InstalledApp";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
+  import AppPicture from "../../lib/apps/AppPicture.svelte";
   import AppTile from "../../lib/apps/AppTile.svelte";
   import {
     advancedConfigToDraft,
@@ -528,11 +529,6 @@
   const spotlight = $derived(
     !query.trim() && category === "all" ? featuredApp(apps.catalogue, installedIds) : null,
   );
-  let brokenShots = $state<Record<string, boolean>>({});
-  function markShotBroken(id: string) {
-    if (!brokenShots[id]) brokenShots = { ...brokenShots, [id]: true };
-  }
-
   // App details (Step 1) + Install with tidy Advanced settings (Step 2)
   let chosen = $state<CatalogueApp | null>(null);
   let details = $state<AppDetails | null>(null);
@@ -934,8 +930,7 @@
     </div>
 
     {#if spotlight}
-      {@const shot = (spotlight.screenshots ?? 0) > 0 && !brokenShots[spotlight.id]}
-      <div class="spotlight" class:plain={!shot}>
+      <div class="spotlight">
         <div class="spotlight-copy">
           <span class="spotlight-eyebrow">{t("apps-featured")}</span>
           <div class="spotlight-title">
@@ -958,37 +953,30 @@
             </Button>
           </div>
         </div>
-        {#if shot}
-          <button type="button" class="spotlight-media" onclick={() => openApp(spotlight)} aria-label={spotlight.name}>
-            <img src={screenshotUrl(spotlight.id, 0)} alt="" onerror={() => markShotBroken(spotlight.id)} />
-          </button>
-        {/if}
+        <button type="button" class="spotlight-media" onclick={() => openApp(spotlight)} aria-label={spotlight.name}>
+          {#key spotlight.id}<AppPicture app={spotlight} />{/key}
+        </button>
       </div>
     {/if}
 
     <div class="store-grid">
       {#each shown as app (app.id)}
-        {@const shot = (app.screenshots ?? 0) > 0 && !brokenShots[app.id]}
         <button type="button" class="store-card" onclick={() => openApp(app)}>
-          <div class="store-thumb">
-            {#if shot}
-              <img src={screenshotUrl(app.id, 0)} alt="" loading="lazy" onerror={() => markShotBroken(app.id)} />
-            {/if}
-            <div class="thumb-icon" class:covered={shot}>
-              <AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={shot ? 36 : 44} />
-            </div>
-          </div>
+          <AppPicture {app} lazy />
           <div class="store-body">
-            <div class="store-head">
-              <span class="name">{app.name}</span>
-              {#if installedIds.has(app.id)}<Badge tone="success">{t("apps-badge-installed")}</Badge>{/if}
+            <AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={40} />
+            <div class="store-text">
+              <div class="store-head">
+                <span class="name">{app.name}</span>
+                {#if installedIds.has(app.id)}<Badge tone="success">{t("apps-badge-installed")}</Badge>{/if}
+              </div>
+              <span class="summary">{app.summary}</span>
+              <span class="badges">
+                {#if app.permissions.ai}<Badge>{t("apps-badge-ai")}</Badge>{/if}
+                {#if app.permissions.gpu === "required"}<Badge>{t("apps-badge-gpu-required")}</Badge>{/if}
+                {#each app.categories as c (c)}<span class="category">{categoryLabel(c)}</span>{/each}
+              </span>
             </div>
-            <span class="summary">{app.summary}</span>
-            <span class="badges">
-              {#if app.permissions.ai}<Badge>{t("apps-badge-ai")}</Badge>{/if}
-              {#if app.permissions.gpu === "required"}<Badge>{t("apps-badge-gpu-required")}</Badge>{/if}
-              {#each app.categories as c (c)}<span class="category">{categoryLabel(c)}</span>{/each}
-            </span>
           </div>
         </button>
       {/each}
@@ -2277,7 +2265,6 @@
     background: var(--enz-surface);
     border: var(--enz-stroke-hairline) solid var(--enz-border);
   }
-  .spotlight.plain { grid-template-columns: 1fr; }
   .spotlight-copy {
     display: flex;
     flex-direction: column;
@@ -2311,20 +2298,15 @@
     margin-top: var(--enz-space-2);
   }
   .spotlight-media {
+    display: block;
     padding: 0;
-    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    border: 0;
     border-radius: var(--enz-shape-card);
     overflow: hidden;
-    aspect-ratio: 16 / 9;
-    background: var(--enz-surface-alt, var(--enz-surface));
+    background: none;
     cursor: pointer;
   }
-  .spotlight-media img {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
+  .spotlight-media:focus-visible { outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring); }
   .store-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -2350,46 +2332,20 @@
   .store-card:focus-visible {
     outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring);
   }
-  .store-thumb {
-    position: relative;
-    aspect-ratio: 16 / 9;
-    width: 100%;
-    background: linear-gradient(135deg, var(--enz-surface-alt, var(--enz-overlay-hover)), var(--enz-sidebar-selected-bg));
-    overflow: hidden;
-  }
-  .store-thumb img {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-  .thumb-icon {
-    display: grid;
-    place-items: center;
-    height: 100%;
-  }
-  .thumb-icon.covered {
-    position: absolute;
-    left: var(--enz-space-4);
-    bottom: var(--enz-space-3);
-    height: auto;
-    border-radius: 10px;
-    box-shadow: var(--enz-elevation-2);
-  }
-  /* A list on narrow screens: the icon beside the text, without pictures. */
   @media (max-width: 720px) {
-    .store-grid { grid-template-columns: 1fr; gap: var(--enz-space-4); }
-    .store-card { flex-direction: row; }
-    .store-thumb { flex: none; width: auto; aspect-ratio: auto; padding: var(--enz-space-5); padding-inline-end: 0; background: none; }
-    .store-thumb img { display: none; }
-    .thumb-icon, .thumb-icon.covered { position: static; display: block; box-shadow: none; }
+    .store-grid { grid-template-columns: 1fr; }
   }
   .store-body {
+    display: flex;
+    gap: var(--enz-space-5);
+    padding: var(--enz-space-5);
+    flex: 1;
+  }
+  .store-text {
     min-width: 0;
     display: flex;
     flex-direction: column;
     gap: var(--enz-space-2);
-    padding: var(--enz-space-5);
     flex: 1;
   }
   .store-head {
