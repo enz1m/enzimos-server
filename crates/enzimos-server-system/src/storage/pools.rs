@@ -1227,18 +1227,29 @@ pub fn reconnect(state: &StateFiles) {
     for disk in disks.iter().filter(|d| !super::silent::is(&d.name)) {
         super::mirror::announce(&disk.name);
     }
-    let named = inventory::by_id_links(std::path::Path::new("/dev/disk/by-id"));
+    // Its partitions can get theirs later than the disk.
+    let named: std::collections::BTreeSet<String> = std::fs::read_dir("/dev/disk/by-id")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| std::fs::canonicalize(e.path()).ok())
+        .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+        .collect();
     let named_disks = disks
         .iter()
-        .filter(|d| named.contains_key(&d.name))
+        .filter(|d| {
+            super::silent::parts(&d.name)
+                .iter()
+                .filter(|name| name.starts_with(&d.name))
+                .all(|name| named.contains(name))
+        })
         .map(|d| d.id.clone())
         .collect();
     // A pool with a silent disk waits for it, and is tried at once when it is
-    // back.
+    // back. After a while it is opened without it.
     let waits = |pool: &ManagedPool, silent: &std::collections::BTreeSet<String>| {
-        disks
-            .iter()
-            .any(|d| pool.disks.contains(&d.id) && silent.contains(&d.name))
+        let answering = disks.iter().filter(|d| !silent.contains(&d.name));
+        super::silent::holds(pool, &answering.map(|d| d.id.clone()).collect())
     };
     let silent = super::silent::disks();
     let offline: Vec<ManagedPool> = offline.into_iter().filter(|p| !waits(p, &silent)).collect();
@@ -1320,6 +1331,7 @@ pub fn reconnect(state: &StateFiles) {
                 continue;
             }
         };
+        super::silent::hide();
         let from = super::silent::import_from(&silent);
         let import = |options: &[&str]| {
             let mut args = vec!["import"];

@@ -452,6 +452,8 @@ pool-unavailable-missing = गुम डिस्क: { $disks }। { $count ->
     [one] इसे
    *[other] इन्हें
 } फिर से जोड़ें और केबल जांचें। डिस्क जुड़ते ही पूल अपने आप वापस आ जाएगा।
+pool-unavailable-silent = Disk { $disks } is missing or doesn't answer. The pool opens by itself once the disk answers.
+pool-unavailable-silent-later = If the pool can do without this disk, it opens without it after 10 minutes. You can then replace the disk.
 pool-unavailable-reconnecting = सभी दर्ज डिस्क जुड़ी हैं, लेकिन पूल अभी ऑनलाइन नहीं है। इसके फिर से जुड़ने के लिए थोड़ा इंतज़ार करें या सर्वर कंसोल देखें।
 pool-unavailable-folders = पूल उपलब्ध न होने पर फ़ोल्डर देखे या बनाए नहीं जा सकते।
 health-pool-suspended = रुका हुआ

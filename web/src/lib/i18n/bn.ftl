@@ -443,6 +443,8 @@ pool-unavailable-missing = অনুপস্থিত ডিস্ক: { $disks
     [one] এটি
    *[other] এগুলো
 } পুনরায় সংযোগ করুন এবং কেবল পরীক্ষা করুন। ডিস্ক সংযুক্ত হলে পুলটি নিজেই ফিরে আসবে।
+pool-unavailable-silent = Disk { $disks } is missing or doesn't answer. The pool opens by itself once the disk answers.
+pool-unavailable-silent-later = If the pool can do without this disk, it opens without it after 10 minutes. You can then replace the disk.
 pool-unavailable-reconnecting = সব নথিভুক্ত ডিস্ক সংযুক্ত আছে, কিন্তু পুলটি এখনো অনলাইন হয়নি। পুনরায় সংযোগের জন্য একটু অপেক্ষা করুন বা সার্ভার কনসোল দেখুন।
 pool-unavailable-folders = পুল অনুপলব্ধ থাকা অবস্থায় ফোল্ডার দেখা বা তৈরি করা যাবে না।
 health-pool-suspended = থেমে গেছে

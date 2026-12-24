@@ -1264,14 +1264,17 @@ fn release(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Ref
     })
 }
 
-/// Has udev look again at a disk or partition that it knows nothing about. It
-/// gives up on a disk that doesn't answer for minutes, and systemd then waits
-/// for that disk for ever, also once it answers.
+/// Has udev look again at a disk or partition that has lost a lasting name, or
+/// that it knows nothing about. It gives up on a disk that doesn't answer for
+/// minutes, and systemd then waits for that disk for ever, also once it answers.
 pub fn announce(disk: &str) {
     for name in super::silent::parts(disk) {
-        let known = std::fs::read_to_string(format!("/sys/class/block/{name}/dev"))
-            .is_ok_and(|n| Path::new(&format!("/run/udev/data/b{}", n.trim())).exists());
-        if !known {
+        let record = super::silent::udev_record(&name);
+        let mut names = record
+            .lines()
+            .filter_map(|l| l.strip_prefix("S:disk/by-id/"));
+        let lost = names.any(|n| !Path::new("/dev/disk/by-id").join(n).exists());
+        if record.is_empty() || lost {
             let device = format!("/dev/{name}");
             let _ = try_run("udevadm", &["trigger", "--action=change", &device]);
         }

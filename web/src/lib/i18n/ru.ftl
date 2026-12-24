@@ -461,6 +461,8 @@ pool-unavailable-missing = { $count ->
     [one] диск будет подключен
    *[other] диски будут подключены
 }.
+pool-unavailable-silent = Disk { $disks } is missing or doesn't answer. The pool opens by itself once the disk answers.
+pool-unavailable-silent-later = If the pool can do without this disk, it opens without it after 10 minutes. You can then replace the disk.
 pool-unavailable-reconnecting = Все записанные диски подключены, но пул еще не в сети. Подождите немного или проверьте консоль сервера.
 pool-unavailable-folders = Нельзя просматривать или создавать папки, пока пул недоступен.
 health-pool-suspended = Остановлен

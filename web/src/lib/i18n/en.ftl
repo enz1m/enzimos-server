@@ -552,6 +552,8 @@ pool-unavailable-missing = Missing { $count ->
     [one] disk is
    *[other] disks are
 } connected.
+pool-unavailable-silent = Disk { $disks } is missing or doesn't answer. The pool opens by itself once the disk answers.
+pool-unavailable-silent-later = If the pool can do without this disk, it opens without it after 10 minutes. You can then replace the disk.
 pool-unavailable-reconnecting = All recorded disks are connected, but the pool is not online yet. Wait a moment for it to reconnect, or check the server console.
 pool-unavailable-folders = Folders cannot be viewed or created while the pool is unavailable.
 health-pool-suspended = Stopped

@@ -402,6 +402,13 @@ fn open_found(
     if let Some(older) = judge(durable, pool, found.clone()) {
         return Ok(Opening::Closed(older));
     }
+    // Without a disk to look at, ZFS would look at all of them.
+    if found.is_empty() {
+        return Err(Refusal(
+            "missing-member",
+            "none of its disks answers".into(),
+        ));
+    }
     note_returned(state, durable, &found)?;
     // Without one of these ZFS would go on with an older one.
     let newest: Vec<&(String, Label)> = found
@@ -423,6 +430,7 @@ fn open_found(
             split: None,
         }))
     };
+    super::silent::hide();
     let mut args = vec!["import"];
     for (_, label) in &found {
         args.extend(["-d", &label.path]);
@@ -488,14 +496,28 @@ fn note_returned(
 }
 
 /// Opens a pool without mounting anything, but never from an older copy.
-/// `import` is for a pool of which nothing is known.
+/// `import` is for a pool of which nothing is known, and gets where to look
+/// for its disks if not everywhere.
 pub fn open_or(
     state: &StateFiles,
     pool: &ManagedPool,
-    import: impl FnOnce() -> Result<(), Refusal>,
+    import: impl FnOnce(&[String]) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     match open(state, pool)? {
-        Opening::Unknown => import(),
+        Opening::Unknown => {
+            let silent = super::silent::disks();
+            if silent.is_empty() {
+                return import(&[]);
+            }
+            if super::silent::holds(pool, &super::silent::answering()) {
+                return Err(Refusal(
+                    "missing-member",
+                    format!("{} waits for a disk that doesn't answer", pool.name),
+                ));
+            }
+            super::silent::hide();
+            import(&super::silent::import_from(&silent))
+        }
         Opening::Open => Ok(()),
         Opening::Closed(_) => Err(Refusal(
             "pool-fenced",
@@ -507,12 +529,24 @@ pub fn open_or(
     }
 }
 
-/// The ids of the pools of which something is known, without reading a disk.
-/// At boot only [`open_at_boot`] opens them.
-pub fn known_at_boot(state: &StateFiles) -> Result<Vec<String>, Refusal> {
+/// The ids of the pools that ZFS must not open at boot: those of which
+/// something is known, which only [`open_at_boot`] opens, and those with a
+/// disk that doesn't answer, which the service opens later.
+pub fn not_at_boot(state: &StateFiles) -> Result<Vec<String>, Refusal> {
     let durable = state.durable_checked()?;
-    let known = durable.pools.iter().filter(|pool| is_known(&durable, pool));
-    Ok(known.map(|pool| pool.pool_guid.clone()).collect())
+    super::silent::look_at_boot();
+    let answering = super::silent::answering();
+    let mut ids = Vec::new();
+    for pool in durable.pools.iter().filter(|p| p.kind == PoolKind::Zfs) {
+        let silent = super::silent::holds(pool, &answering);
+        if silent {
+            eprintln!("{} waits for a disk that doesn't answer", pool.name);
+        }
+        if silent || is_known(&durable, pool) {
+            ids.push(pool.pool_guid.clone());
+        }
+    }
+    Ok(ids)
 }
 
 /// Opens those pools whose newest copy is connected. The others are tried again
@@ -639,21 +673,12 @@ fn import_read_only(
     let older = check(&state.durable_checked()?, pool)
         .filter(|_| !is_open(&pool.name))
         .ok_or_else(|| not_older(pool))?;
-    run(
-        "mount-failed",
-        "zpool",
-        &[
-            "import",
-            "-N",
-            "-o",
-            "readonly=on",
-            "-o",
-            "cachefile=none",
-            "-d",
-            "/dev/disk/by-id",
-            &pool.pool_guid,
-        ],
-    )?;
+    super::silent::hide();
+    let from = super::silent::import_from(&super::silent::disks());
+    let mut args = vec!["import", "-N", "-o", "readonly=on", "-o", "cachefile=none"];
+    args.extend(from.iter().map(String::as_str));
+    args.push(&pool.pool_guid);
+    run("mount-failed", "zpool", &args)?;
     let opened = state
         .update_runtime(|r| {
             r.locked_pools

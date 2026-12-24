@@ -2,11 +2,12 @@
 # Opens the pools in ZFS' cache file. One with a disk that missed something is
 # left to the server, which opens it only from the disks that show its newest
 # copy. Without an answer from them it stays closed, and is tried again later.
+# So is one with a disk that doesn't answer: ZFS would wait for that disk, and
+# all other pools with it.
 set -u
 cache=/etc/zfs/zpool.cache
 server=/usr/lib/enzimos-server/enzimos-server-system
-# From the server's own list, without reading a disk of a pool.
-held=$("$server" --older-pools) ||
+held=$("$server" --pools-to-leave) ||
     echo "What the pools' disks missed can't be read; opening all pools"
 held=$(grep -xE '[0-9]+' <<<"$held")
 # shellcheck disable=SC2086

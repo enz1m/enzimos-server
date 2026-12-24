@@ -102,13 +102,14 @@ async fn main() -> ExitCode {
             }
             // At boot: prints the ids of the pools that ZFS must not open, and
             // opens those of them whose newest copy is there.
-            "--older-pools" | "--open-older-pools" => {
-                use enzimos_server_system::storage::zfs_older;
+            "--pools-to-leave" | "--open-older-pools" => {
+                use enzimos_server_system::storage::{silent, zfs_older};
                 let state = StateFiles::system();
-                let done = if arg == "--older-pools" {
-                    zfs_older::known_at_boot(&state)
+                let done = if arg == "--pools-to-leave" {
+                    zfs_older::not_at_boot(&state)
                         .map(|ids| ids.iter().for_each(|guid| println!("{guid}")))
                 } else {
+                    silent::recall();
                     zfs_older::open_at_boot(&state)
                 };
                 return match done {

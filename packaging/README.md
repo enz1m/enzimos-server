@@ -41,6 +41,9 @@ imports only the pools this server created (they are in its cache file),
 never a pool from another system that happens to be connected. `import-pools`
 runs in that unit. A pool with a disk that missed something is opened only
 from the disks that show its newest copy, and stays closed while they don't.
+Before that, a little is read from every disk for up to a minute. A pool with a
+disk that gives no answer is left closed. The server opens it once the disk
+answers, or after 10 minutes without it if the pool has enough other disks.
 The units in `systemd/local` replace `zfs-import-cache.service` and
 `zfs-mount.service`, so that a disk that doesn't answer keeps only the pools
 waiting, not the network and the dashboard.

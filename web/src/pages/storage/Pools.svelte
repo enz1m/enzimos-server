@@ -1516,6 +1516,7 @@
 
         {#if (closed || isSuspended(pool)) && !pool.lockReason}
           {@const missingIds = classicMemberDisks.filter((e) => !e.disk).map((e) => shortId(e.id))}
+          {@const silentIds = !isSuspended(pool) && storage.disks.some((d) => d.silent) ? classicMemberDisks.filter((e) => !e.disk || e.disk.silent).map((e) => shortId(e.id)) : []}
           <div class="callout danger">
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
@@ -1523,6 +1524,8 @@
               <span>
                 {isSuspended(pool)
                   ? t("pool-suspended")
+                  : silentIds.length > 0
+                  ? `${t("pool-unavailable-silent", { disks: silentIds.join(", ") })}${pool.kind === "zfs" ? ` ${t("pool-unavailable-silent-later")}` : ""}`
                   : missingIds.length > 0
                   ? t("pool-unavailable-missing", { count: missingIds.length, disks: missingIds.join(", ") })
                   : t("pool-unavailable-reconnecting")}

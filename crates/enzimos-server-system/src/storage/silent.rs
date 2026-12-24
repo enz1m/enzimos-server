@@ -7,12 +7,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+
+use super::state::ManagedPool;
 
 /// How long a command may wait for a disk. One that was resting needs up to
 /// 20 seconds.
@@ -27,11 +29,18 @@ const PROMPT: Duration = Duration::from_secs(10);
 const PROBE_EVERY: Duration = Duration::from_secs(30);
 /// How long the start-up waits for the disks. Some need most of this to turn.
 const FIRST_READ: Duration = Duration::from_secs(60);
-/// The disks that were silent at boot, once they were looked at.
+/// How long a pool stays closed for a silent disk before it is opened without
+/// it, if it can be.
+const GIVE_UP: Duration = Duration::from_secs(600);
+/// The disks that were silent at boot, once they were looked at, and those
+/// without their names.
 const AT_BOOT: &str = "/run/enzimos-server-silent-disks";
 const ASK_AFTER: Duration = Duration::from_secs(10);
 /// How long after a timeout the kernel may finish requests with an error.
 const GIVES_UP_WITHIN: Duration = Duration::from_secs(6);
+const BY_ID: &str = "/dev/disk/by-id";
+/// How the types of both partitions end that ZFS makes on a disk.
+const ZFS_PARTITION: &str = "-1dd2-11b2-99a6-080020736631";
 
 static SILENT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static UNANSWERED: Mutex<BTreeMap<String, Unanswered>> = Mutex::new(BTreeMap::new());
@@ -39,6 +48,8 @@ static UNANSWERED: Mutex<BTreeMap<String, Unanswered>> = Mutex::new(BTreeMap::ne
 static ASKED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// Commands that ran out of time and still wait for their disk.
 static STUCK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Since when a closed pool waits for a silent disk.
+static HELD: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
 static PROBED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// Held by the one command that may be waiting for a disk.
 static TURN: Mutex<()> = Mutex::new(());
@@ -65,6 +76,15 @@ fn found(disk: &str) {
 fn back(disk: &str) {
     if lock(&SILENT).remove(disk) {
         tracing::info!(disk, "the disk answers again");
+        name_again(disk);
+    }
+}
+
+/// Gives a disk back the names that `hide` took away.
+fn name_again(disk: &str) {
+    for name in parts(disk) {
+        let device = format!("/dev/{name}");
+        let _ = super::try_run("udevadm", &["trigger", "--action=change", &device]);
     }
 }
 
@@ -140,6 +160,40 @@ pub fn recall() {
     for disk in noted.lines().filter(|d| present.contains(*d)) {
         found(disk);
     }
+}
+
+/// The ids of the disks that answer, if not all do.
+pub fn answering() -> BTreeSet<String> {
+    if disks().is_empty() {
+        return BTreeSet::new();
+    }
+    let disks = super::inventory::answering();
+    disks.into_iter().map(|d| d.id).collect()
+}
+
+/// Whether a closed pool waits for a disk that isn't in `answering`. A silent
+/// disk may not even show which one it is, so any may be the one.
+pub fn holds(pool: &ManagedPool, answering: &BTreeSet<String>) -> bool {
+    waits(
+        &mut lock(&HELD),
+        pool,
+        !disks().is_empty() && pool.disks.iter().any(|d| !answering.contains(d)),
+        Instant::now(),
+    )
+}
+
+fn waits(
+    held: &mut BTreeMap<String, Instant>,
+    pool: &ManagedPool,
+    incomplete: bool,
+    now: Instant,
+) -> bool {
+    if !incomplete {
+        held.remove(&pool.name);
+        return false;
+    }
+    let since = *held.entry(pool.name.clone()).or_insert(now);
+    now.duration_since(since) < GIVE_UP
 }
 
 /// Since when a disk has had requests waiting without a break, and how many
@@ -497,6 +551,29 @@ pub fn lsblk(args: &[&str]) -> Option<Vec<Value>> {
     Some(devices)
 }
 
+/// What udev knows about a disk or partition, without asking it.
+pub(super) fn udev_record(name: &str) -> String {
+    std::fs::read_to_string(format!("/sys/class/block/{name}/dev"))
+        .and_then(|n| std::fs::read_to_string(format!("/run/udev/data/b{}", n.trim())))
+        .unwrap_or_default()
+}
+
+fn udev_value(record: &str, key: &str) -> Option<String> {
+    record
+        .lines()
+        .find_map(|l| l.strip_prefix("E:")?.strip_prefix(key)?.strip_prefix('='))
+        .map(|v| v.trim().to_owned())
+}
+
+/// Whether something on this disk is known, and nothing of it is ZFS.
+fn without_zfs(records: &[String]) -> bool {
+    let values = |key| records.iter().filter_map(move |r| udev_value(r, key));
+    let mut kinds = values("ID_FS_TYPE")
+        .chain(values("ID_PART_ENTRY_TYPE"))
+        .peekable();
+    kinds.peek().is_some() && kinds.all(|k| k != "zfs_member" && !k.ends_with(ZFS_PARTITION))
+}
+
 /// What `lsblk` would say about a silent disk, from udev's record of it and
 /// what the kernel read as it was connected.
 fn entry(disk: &str) -> Value {
@@ -508,17 +585,8 @@ fn entry(disk: &str) -> Value {
             .filter(|s| !s.is_empty())
     };
     let page = |file: &str| std::fs::read(dir.join("device").join(file)).unwrap_or_default();
-    let record = text("dev")
-        .and_then(|n| std::fs::read_to_string(format!("/run/udev/data/b{n}")).ok())
-        .unwrap_or_default();
-    let udev = |keys: &[&str]| {
-        keys.iter().find_map(|key| {
-            record
-                .lines()
-                .find_map(|l| l.strip_prefix("E:")?.strip_prefix(key)?.strip_prefix('='))
-                .map(|v| v.trim().to_owned())
-        })
-    };
+    let record = udev_record(disk);
+    let udev = |keys: &[&str]| keys.iter().find_map(|key| udev_value(&record, key));
     let wwn = udev(&["ID_WWN_WITH_EXTENSION", "ID_WWN"])
         .or_else(|| Some(format!("0x{}", text("device/wwid")?.strip_prefix("naa.")?)))
         // An NVMe disk's.
@@ -614,6 +682,7 @@ pub fn lvm(program: &str, args: &[&str]) -> Option<String> {
 /// The pools ZFS finds on the disks, without the silent ones.
 pub fn zpool_import_scan() -> Option<String> {
     scan("zpool", |silent| {
+        hide();
         let mut args = vec!["import".to_owned()];
         args.extend(import_from(silent));
         args
@@ -622,10 +691,48 @@ pub fn zpool_import_scan() -> Option<String> {
 
 /// Where `zpool import` looks for disks, without the silent ones.
 pub fn import_from(silent: &BTreeSet<String>) -> Vec<String> {
-    const BY_ID: &str = "/dev/disk/by-id";
     if silent.is_empty() {
         return vec!["-d".into(), BY_ID.into()];
     }
+    names(silent)
+        .1
+        .into_iter()
+        .flat_map(|link| ["-d".to_owned(), link.to_string_lossy().into_owned()])
+        .collect()
+}
+
+/// Takes away the lasting names of the silent disks. ZFS also opens the disks
+/// that it wasn't given, by the names it knows, even to list what it could
+/// import. It would wait for them in the kernel, with every other pool behind.
+/// Disks of other pools keep theirs, which is how those pools find them.
+pub fn hide() {
+    let mut silent = disks();
+    silent.retain(|disk| {
+        let records: Vec<String> = parts(disk).iter().map(|p| udev_record(p)).collect();
+        !without_zfs(&records)
+    });
+    if silent.is_empty() {
+        return;
+    }
+    // After a restart of the service they must get their names back as well.
+    let noted = std::fs::read_to_string(AT_BOOT).unwrap_or_default();
+    let mut all: BTreeSet<&str> = noted.lines().collect();
+    all.extend(silent.iter().map(String::as_str));
+    let all: Vec<&str> = all.into_iter().collect();
+    if let Err(e) = std::fs::write(AT_BOOT, all.join("\n")) {
+        tracing::warn!(%e, "the disks that don't answer can't be noted");
+    }
+    for link in names(&silent).0 {
+        let _ = std::fs::remove_file(link);
+    }
+    // One of them may have answered meanwhile.
+    for disk in silent.iter().filter(|d| !is(d)) {
+        name_again(disk);
+    }
+}
+
+/// The lasting names of the silent disks, and of all others.
+fn names(silent: &BTreeSet<String>) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let out: BTreeSet<String> = silent.iter().flat_map(|d| parts(d)).collect();
     let mut links: Vec<_> = std::fs::read_dir(BY_ID)
         .into_iter()
@@ -634,21 +741,53 @@ pub fn import_from(silent: &BTreeSet<String>) -> Vec<String> {
         .map(|e| e.path())
         .collect();
     links.sort();
-    links
-        .into_iter()
-        .filter(|link| {
-            std::fs::canonicalize(link)
-                .ok()
-                .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
-                .is_some_and(|name| !out.contains(&name))
-        })
-        .flat_map(|link| ["-d".to_owned(), link.to_string_lossy().into_owned()])
-        .collect()
+    links.retain(|link| link.exists());
+    links.into_iter().partition(|link| {
+        std::fs::canonicalize(link)
+            .ok()
+            .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+            .is_some_and(|name| out.contains(&name))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pool_waits_a_while_for_a_silent_disk() {
+        let mut held = BTreeMap::new();
+        let pool = ManagedPool {
+            name: "tank".into(),
+            kind: enzimos_server_protocol::PoolKind::Zfs,
+            layout: enzimos_server_protocol::PoolLayout::Mirror,
+            disks: Vec::new(),
+            uuid: String::new(),
+            datasets: Vec::new(),
+            array: None,
+            encrypted: false,
+            tpm_auto_unlock: false,
+            pool_guid: "1".into(),
+            luks_members: Vec::new(),
+        };
+        let start = Instant::now();
+        let mut at =
+            |s, incomplete| waits(&mut held, &pool, incomplete, start + Duration::from_secs(s));
+        assert!(at(0, true));
+        assert!(at(599, true));
+        assert!(!at(600, true));
+        // It answered, and is silent again.
+        assert!(!at(700, false));
+        assert!(at(710, true));
+        // Only the disks of ZFS lose their names.
+        let records = |kinds: &[&str]| kinds.iter().map(|k| format!("E:{k}\n")).collect::<Vec<_>>();
+        assert!(!without_zfs(&records(&["ID_PART_TABLE_TYPE=gpt"])));
+        assert!(!without_zfs(&records(&[
+            "ID_PART_TABLE_TYPE=gpt",
+            "ID_PART_ENTRY_TYPE=6a945a3b-1dd2-11b2-99a6-080020736631",
+        ])));
+        assert!(without_zfs(&records(&["ID_FS_TYPE=btrfs"])));
+    }
 
     #[test]
     fn only_a_disk_that_finishes_almost_nothing_is_silent() {

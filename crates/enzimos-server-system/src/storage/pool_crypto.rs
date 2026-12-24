@@ -364,6 +364,14 @@ pub fn create_encrypted_zfs(
     setup
 }
 
+fn import_args<'a>(from: &'a [String], rest: &[&'a str]) -> Vec<&'a str> {
+    let from = from.iter().map(String::as_str);
+    std::iter::once("import")
+        .chain(from)
+        .chain(rest.iter().copied())
+        .collect()
+}
+
 /// Unlocks an encrypted ZFS pool at boot using its TPM2-sealed credential.
 pub fn unlock_zfs_pool_tpm(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
     check_secret_environment()?;
@@ -382,8 +390,13 @@ pub fn unlock_zfs_pool_tpm(state: &StateFiles, pool: &ManagedPool) -> Result<(),
         } else {
             pool.pool_guid.as_str()
         };
-        super::zfs_older::open_or(state, pool, || {
-            run("missing-member", "zpool", &["import", "-N", target]).map(drop)
+        super::zfs_older::open_or(state, pool, |from| {
+            run(
+                "missing-member",
+                "zpool",
+                &import_args(from, &["-N", target]),
+            )
+            .map(drop)
         })?;
     }
     let local = load_local_zfs_state(&pool.pool_guid)?;
@@ -439,8 +452,13 @@ pub fn unlock_zfs_pool_secret(
         } else {
             pool.pool_guid.as_str()
         };
-        super::zfs_older::open_or(state, pool, || {
-            run("missing-member", "zpool", &["import", "-N", target]).map(drop)
+        super::zfs_older::open_or(state, pool, |from| {
+            run(
+                "missing-member",
+                "zpool",
+                &import_args(from, &["-N", target]),
+            )
+            .map(drop)
         })?;
     }
     let pool_guid = zfs_pool_guid(&pool.name)?;
@@ -1104,10 +1122,21 @@ pub fn recover_zfs_pool_with_key_only(
     let imported = try_run("zpool", &["list", "-H", "-o", "name"])
         .is_some_and(|l| l.lines().any(|n| n.trim() == pool_name));
     if !imported {
-        let import = || run("import-failed", "zpool", &["import", "-N", "-f", pool_name]).map(drop);
+        let import = |from: &[String]| {
+            let args = import_args(from, &["-N", "-f", pool_name]);
+            run("import-failed", "zpool", &args).map(drop)
+        };
         match durable.pools.iter().find(|p| p.name == pool_name) {
             Some(pool) => super::zfs_older::open_or(state, pool, import)?,
-            None => import()?,
+            None => {
+                super::silent::hide();
+                let silent = super::silent::disks();
+                if silent.is_empty() {
+                    import(&[])?;
+                } else {
+                    import(&super::silent::import_from(&silent))?;
+                }
+            }
         }
     }
     let pool_guid = zfs_pool_guid(pool_name)?;
