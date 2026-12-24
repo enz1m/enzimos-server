@@ -24,6 +24,26 @@ struct Session {
     /// The set was proven until it lost a member, and closed for writing then.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     intact: bool,
+    /// The last save was cut off, and only what the arrays marked can be out of
+    /// step. md itself forgets this if a disk drops out before that is repaired.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    marked: bool,
+    /// Nothing else happened since, so that repair is all the set needs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    brief: bool,
+    /// The arrays have the protection that is meant for their disks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fits: bool,
+}
+
+/// A change of the protection of a set that was closed with a proof. It lasts
+/// until the arrays are closed again with a new one.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Switch {
+    fs_uuid: String,
+    md_uuid: String,
+    generation: u64,
 }
 
 /// Why saving needs a full check first.
@@ -78,6 +98,9 @@ struct State {
     began: bool,
     faulted: Option<Instant>,
     intact: bool,
+    marked: bool,
+    brief: bool,
+    fits: bool,
 }
 
 type Homes = BTreeMap<(String, String), Arc<Mutex<State>>>;
@@ -103,6 +126,24 @@ fn seal(pool: &str, id: &str) -> String {
     format!("pools/{pool}/parity-closed-{id}")
 }
 
+fn switch(pool: &str, id: &str) -> String {
+    format!("pools/{pool}/parity-switch-{id}")
+}
+
+/// Whether a switch that began after this record isn't finished. Every later
+/// record ends that, because the set was in use again.
+fn switching(j: &Journal, pool: &str, set: &ParitySet, record: &Session) -> bool {
+    let of = |s: Switch| (s.fs_uuid, s.md_uuid, s.generation);
+    let same = (set.fs_uuid.clone(), set.md_uuid.clone(), record.generation);
+    j.single::<Switch>(&switch(pool, &set.home_id))
+        .is_ok_and(|s| of(s) == same)
+}
+
+/// Whether a save was cut off and its areas are not repaired yet.
+pub(super) fn marked(j: &Journal, pool: &str, set: &ParitySet) -> bool {
+    read(j, pool, &set.home_id).is_ok_and(|record| record.marked)
+}
+
 fn read(j: &Journal, pool: &str, id: &str) -> Result<Session> {
     j.single(&path(pool, id))
 }
@@ -110,6 +151,7 @@ fn read(j: &Journal, pool: &str, id: &str) -> Result<Session> {
 /// A set from another server. Whether that one closed it is not known here, so
 /// it counts as an unclean stop.
 pub(in super::super) fn adopt(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    j.consume(&switch(pool, &set.home_id))?;
     j.replace(
         &path(pool, &set.home_id),
         &Session {
@@ -124,6 +166,9 @@ pub(in super::super) fn adopt(j: &Journal, pool: &str, set: &ParitySet) -> Resul
             paused: Some(Pause::UncleanStop),
             without: BTreeSet::new(),
             intact: false,
+            marked: false,
+            brief: false,
+            fits: false,
         },
     )
 }
@@ -133,6 +178,12 @@ impl State {
         self.admitted.as_ref().is_some_and(|s| {
             s.open && s.proves(set) && read(j, pool, &set.home_id).is_ok_and(|record| record == *s)
         })
+    }
+
+    /// Whether the set is closed in the middle of a switch. An incident would
+    /// end that, and nothing is open that it could stop.
+    fn halfway(&self, j: &Journal, pool: &str, set: &ParitySet) -> bool {
+        self.set.is_none() && read(j, pool, &set.home_id).is_ok_and(|r| switching(j, pool, set, &r))
     }
 
     /// Only for a while, so that a set that doesn't come back is a fault.
@@ -201,6 +252,7 @@ impl State {
         self.set = Some(set.clone());
         if let Ok(s) = read(j, pool, &set.home_id) {
             self.generation = self.generation.max(s.generation);
+            self.marked |= s.marked;
         }
     }
 
@@ -213,6 +265,8 @@ impl State {
         open: bool,
     ) -> Result<()> {
         self.admitted = None;
+        self.marked &= !verified;
+        self.brief &= !verified;
         let record = Session {
             fs_uuid: set.fs_uuid.clone(),
             md_uuid: set.md_uuid.clone(),
@@ -225,6 +279,9 @@ impl State {
             paused: self.paused.filter(|_| !verified),
             without: set.absent(),
             intact: self.intact && !verified,
+            marked: self.marked,
+            brief: self.brief,
+            fits: self.fits,
         };
         j.replace(&path(pool, &set.home_id), &record)?;
         if verified && !open {
@@ -245,6 +302,7 @@ impl State {
             self.intact =
                 lost_member(pool, set) && (!self.checking || no_mismatches(pool, set).is_ok());
         }
+        self.brief = self.brief && !lost_member(pool, set);
         self.admitted = None;
         self.monitoring = false;
         self.apart = None;
@@ -419,7 +477,14 @@ impl State {
             return Ok(false);
         };
         self.generation = record.generation;
-        self.intact = record.intact;
+        self.fits = record.fits;
+        // Double parity goes on checking everything.
+        let whole = complete(&set.members) && !set.dual();
+        let whole = whole && set.extra_tiers.iter().all(|t| complete(&t.members));
+        let cut = record.open && record.proves(set) && whole;
+        self.marked = cut || record.marked;
+        self.brief = cut || (record.brief && whole);
+        self.intact = record.intact && !self.marked;
         // A set closed while it grew has no proof for its new tier.
         let grown = record.tier_events.len() != set.extra_tiers.len();
         self.paused = if record.verified.is_some() && (record.open || grown) {
@@ -438,7 +503,7 @@ impl State {
 }
 
 /// Whether a member of this set disappeared or dropped out of its array.
-fn lost_member(pool: &str, set: &ParitySet) -> bool {
+pub(super) fn lost_member(pool: &str, set: &ParitySet) -> bool {
     set.groups().any(|(tier, members)| {
         let gone = members
             .iter()
@@ -466,7 +531,8 @@ impl Session {
     fn goes_on(&self, j: &Journal, pool: &str, set: &ParitySet) -> bool {
         self.fs_uuid == set.fs_uuid
             && self.md_uuid == set.md_uuid
-            && (self.intact || self.sealed(j, pool, &set.home_id))
+            && !super::rebuild::is_dirty(pool, &set.home_id)
+            && (self.intact || self.sealed(j, pool, &set.home_id) || switching(j, pool, set, self))
     }
 
     fn sealed(&self, j: &Journal, pool: &str, id: &str) -> bool {
@@ -504,59 +570,95 @@ pub(in super::super) fn record_loss(
         paused: None,
         without: BTreeSet::new(),
         intact,
+        marked: false,
+        brief: false,
+        fits: false,
     };
     j.replace(&path(pool, &set.home_id), &record)
 }
 
 impl State {
-    /// Carry the proof of this set over the loss of a member.
-    fn go_on(
+    /// Gives a closed set the protection it needs for the disks it has now, and
+    /// carries its proof over that and over the loss of a member. Only the
+    /// record that says so allows to go on after an interruption, because the
+    /// arrays have no protection in between.
+    fn fit(
         &mut self,
         j: &Journal,
         pool: &str,
         set: &ParitySet,
         members: &[Member],
-        cached: bool,
         record: &Session,
     ) -> Result<()> {
-        let sealed = record.sealed(j, pool, &set.home_id);
+        let key = switch(pool, &set.home_id);
+        if !switching(j, pool, set, record) {
+            let found = examine_closed(pool, set, members)?;
+            if record.sealed(j, pool, &set.home_id) {
+                let recorded = std::iter::once(Some(&record.events)).chain(
+                    set.extra_tiers
+                        .iter()
+                        .map(|t| record.tier_events.get(&t.md_uuid)),
+                );
+                for (((_, group), now), before) in set.groups().zip(&found).zip(recorded) {
+                    let kept = group
+                        .iter()
+                        .filter(|m| !record.without.contains(&m.member_guid))
+                        .zip(before.into_iter().flatten())
+                        .filter(|(m, _)| !m.absent.0)
+                        .map(|(_, n)| *n);
+                    require(
+                        kept.eq(now.iter().copied()),
+                        "parity set changed while it was closed",
+                    )?;
+                }
+            }
+            let begun = Switch {
+                fs_uuid: set.fs_uuid.clone(),
+                md_uuid: set.md_uuid.clone(),
+                generation: record.generation,
+            };
+            j.replace(&key, &begun)?;
+        }
+        super::super::pause("parity-switch-recorded");
         j.consume(&seal(pool, &set.home_id))?;
-        let found = examine_closed(pool, set, members)?;
-        if sealed {
-            let recorded = std::iter::once(Some(&record.events)).chain(
-                set.extra_tiers
-                    .iter()
-                    .map(|t| record.tier_events.get(&t.md_uuid)),
-            );
-            for (((_, group), now), before) in set.groups().zip(&found).zip(recorded) {
-                let kept = group
-                    .iter()
-                    .filter(|m| !record.without.contains(&m.member_guid))
-                    .zip(before.into_iter().flatten())
-                    .filter(|(m, _)| !m.absent.0)
-                    .map(|(_, n)| *n);
-                require(
-                    kept.eq(now.iter().copied()),
-                    "parity set changed while it was closed",
-                )?;
+        for (tier, group) in set.groups() {
+            let extra = set.extra_tiers.iter().find(|t| t.tier_index == tier);
+            for m in there(group) {
+                open_member(pool, set, members, extra, m)?;
             }
         }
-        self.set = Some(set.clone());
+        for group in protection::groups(j, pool, members, set) {
+            let headers = group.headers()?;
+            // Nothing was saved since the proof, so nothing can be unfinished.
+            require(
+                headers.iter().all(|m| !m.state_dirty)
+                    && current(headers.iter()).is_some_and(|slots| slots.len() == headers.len()),
+                "parity set changed while its protection was switched",
+            )?;
+            // The list of unreadable blocks can't be taken away. It keeps the log.
+            if !group.fits(&headers) && !headers.iter().any(|m| m.bad) {
+                group.switch()?;
+                super::super::pause("parity-switched-group");
+            }
+            group.stop()?;
+        }
+        close_members(pool, set)?;
+        let mut counts = examine_closed(pool, set, members)?.into_iter();
+        self.events = counts.next().unwrap_or_default();
+        self.tier_events = (set.extra_tiers.iter().map(|t| t.md_uuid.clone()))
+            .zip(counts)
+            .collect();
         self.generation = record
             .generation
             .checked_add(1)
             .ok_or_else(|| invalid("parity generation exhausted"))?;
-        assemble_parity_set_ex(pool, set, members, None, cached, false, false)?;
-        healthy(pool, set, false, false)?;
-        self.events = events(pool, set)?;
-        self.tier_events = span::all_extra_tier_events(pool, set)?;
         self.paused = None;
         self.intact = false;
-        self.write(j, pool, set, true, true)?;
-        if !cached {
-            restore(pool, set)?;
-        }
-        tracing::info!(pool, home = %set.home_id, "parity set goes on without a member");
+        self.marked = false;
+        self.fits = true;
+        self.write(j, pool, set, true, false)?;
+        super::super::pause("parity-switch-closed");
+        j.consume(&key)?;
         Ok(())
     }
 }
@@ -590,6 +692,9 @@ pub(in super::super) fn unresolved(j: &Journal, pool: &str, id: &str) -> bool {
 pub(in super::super) fn fence(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
+    if s.halfway(j, pool, set) {
+        return Ok(());
+    }
     s.running = false;
     s.intact = false;
     if s.admitted.take().is_some() {
@@ -718,15 +823,24 @@ pub(in super::super) fn activate(
             .ok());
     }
     if s.set.is_none()
-        && let Ok(record) = read(j, pool, &set.home_id)
         && !set.dual()
-        && record.without != set.absent()
+        && let Ok(record) = read(j, pool, &set.home_id)
         && record.goes_on(j, pool, set)
+        && (switching(j, pool, set, &record)
+            || (record.without != set.absent() || !record.fits) && !opened(pool, set)?)
     {
-        match s.go_on(j, pool, set, members, cached, &record) {
-            Ok(()) => return Ok(Some(false)),
+        let lost = record.without != set.absent();
+        match s.fit(j, pool, set, members, &record) {
+            Ok(()) if lost => {
+                tracing::info!(pool, home = %set.home_id, "parity set goes on without a member");
+            }
+            Ok(()) => {}
             Err(e) => {
-                tracing::warn!(pool, home = %set.home_id, %e, "parity set not opened without its disk");
+                tracing::warn!(pool, home = %set.home_id, %e, "protection of the parity set not changed");
+                if switching(j, pool, set, &record) {
+                    // Its arrays may have no protection now. The next try goes on.
+                    return Ok(None);
+                }
             }
         }
     }
@@ -736,7 +850,13 @@ pub(in super::super) fn activate(
         if s.in_use() {
             return s.healthy(pool, set).map(|()| false);
         }
+        let first = s.set.is_none();
         let eligible = s.open(j, pool, set)? && set.state == ParitySetState::Ready;
+        if first && s.marked {
+            // Opening the arrays can start the repair, and md forgets that it
+            // was needed if a disk drops out meanwhile.
+            s.write(j, pool, set, false, true)?;
+        }
         let ro = assemble_parity_set_ex(
             pool,
             set,
@@ -759,6 +879,7 @@ pub(in super::super) fn activate(
         Ok(false)
     })();
     if matches!(result, Ok(false)) {
+        protection::cache_stripes(pool, set);
         return Ok(Some(false));
     }
     if live && result.as_ref().is_err_and(pending) {
@@ -825,7 +946,7 @@ pub(in super::super) fn validate<T>(
     let mut s = h.lock().map_err(unavailable)?;
     // Asking for writes is no reason to give up a running check.
     require(!s.running, "parity home is being checked")?;
-    if s.is_apart() {
+    if s.is_apart() || s.halfway(j, pool, set) {
         return Err(unavailable("parity set is being opened again"));
     }
     let result = (|| {
@@ -926,6 +1047,7 @@ pub(in super::super) fn begin(j: &Journal, pool: &str, set: &ParitySet) -> Resul
     let mut s = h.lock().map_err(unavailable)?;
     s.admitted = None;
     s.intact = false;
+    s.fits = false;
     s.paused = Some(Pause::CheckInterrupted);
     s.incident(j, pool, set)?;
     s.monitoring = true;
@@ -1111,6 +1233,56 @@ fn still_until(path: String, end: Instant) -> Result<Option<Option<Still>>> {
     }
 }
 
+/// Lets md repair what it marked before the last save was cut off. Returns false
+/// if the set needs a full check instead.
+pub(in super::super) fn repair_marked(j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
+    let h = home(pool, &set.home_id);
+    if !h.lock().is_ok_and(|s| s.brief) {
+        return Ok(false);
+    }
+    let arrays = span::all_tier_md_paths(pool, set);
+    let repaired = (|| {
+        for md in &arrays {
+            if reshape::sys(md, "consistency_policy")? != "bitmap" {
+                return Ok(false);
+            }
+        }
+        allow_writes(pool, set)?;
+        for md in &arrays {
+            // An array that nobody may write to also calls itself idle.
+            while reshape::sys(md, "resync_start")? != "none"
+                || reshape::sys(md, "sync_action")? != "idle"
+                || reshape::sys(md, "array_state")?.starts_with("read")
+            {
+                require(
+                    !super::super::writers::cohort::stopping(),
+                    "the server is stopping",
+                )?;
+                if reshape::sys(md, "degraded")? != "0" {
+                    return Ok(false);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        Ok(healthy(pool, set, false, false).is_ok())
+    })();
+    if super::super::writers::cohort::stopping() {
+        return repaired;
+    }
+    let mut s = h.lock().map_err(unavailable)?;
+    if matches!(repaired, Ok(true)) {
+        s.count(pool, set)?;
+        return Ok(true);
+    }
+    // What follows has to look at everything, also after a restart.
+    s.brief = false;
+    s.write(j, pool, set, false, true)?;
+    if let Err(e) = repaired {
+        tracing::warn!(pool, home = %set.home_id, %e, "a full check follows");
+    }
+    Ok(false)
+}
+
 /// After the check of a set in use, `settle` has to follow.
 pub(in super::super) fn check(
     pool: &str,
@@ -1121,6 +1293,7 @@ pub(in super::super) fn check(
     let in_use = {
         let mut s = h.lock().map_err(unavailable)?;
         s.checking = true;
+        s.brief = false;
         s.admitted.is_some()
     };
     let result = if in_use {
@@ -1219,6 +1392,7 @@ pub(in super::super) fn finish<T>(
     let mut s = h.lock().map_err(unavailable)?;
     let result = (|| {
         unchanged(&s, j, pool, set, generation)?;
+        let brief = s.brief;
         check_source(pool, set, cache)?;
         healthy(pool, set, false, false)?;
         require(
@@ -1226,6 +1400,7 @@ pub(in super::super) fn finish<T>(
             "md events changed during filesystem scrub",
         )?;
         s.running = false;
+        protection::cache_stripes(pool, set);
         s.write(j, pool, set, true, true)?;
         super::super::pause("parity-before-restore");
         let value = restore()?;
@@ -1233,7 +1408,7 @@ pub(in super::super) fn finish<T>(
         check_source(pool, set, cache)?;
         healthy(pool, set, false, false)?;
         require(s.kept_count(pool, set)?, "md events changed during restore")?;
-        if let Err(e) = super::super::pool_check::passed(j, pool, &set.fs_uuid) {
+        if !brief && let Err(e) = super::super::pool_check::passed(j, pool, &set.fs_uuid) {
             tracing::warn!(pool, %e, "an old check result stays");
         }
         Ok(value)

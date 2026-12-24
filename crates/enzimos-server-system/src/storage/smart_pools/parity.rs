@@ -26,6 +26,9 @@ use std::time::{Duration, Instant};
 
 /// Default journal size (8 MiB, ≤ 16 sellable slices + 4 recovery reserve per B-07).
 pub const DEFAULT_JOURNAL_BYTES: u64 = 8 << 20;
+/// The data between two groups of checksums, 64 MiB. A disk moves its head less
+/// often than with integritysetup's own choice.
+pub(super) const INTERLEAVE_SECTORS: u64 = 128 << 10;
 /// Smaller journal size qualified in B-07 for higher slice counts (≤ 20 sellable + 4 reserve).
 pub const COMPACT_JOURNAL_BYTES: u64 = 4 << 20;
 /// Default resumable zero-proof range size (1 GiB).
@@ -212,6 +215,10 @@ pub struct MemberExamine {
     pub dual: bool,
     /// Not so after a change of the disks was given up.
     pub protected: bool,
+    /// Holds a list of bad blocks, which can take the room of the log.
+    pub listed: bool,
+    /// Some blocks are on that list.
+    pub bad: bool,
 }
 
 /// Parse one single member's `mdadm --examine` output strictly.
@@ -229,6 +236,15 @@ pub fn parse_member_examine(out: &str) -> Result<MemberExamine> {
 /// Also accepts a header without any write protection, which is enough to read
 /// the files and to replace a disk.
 fn parse_member_header(out: &str) -> Result<MemberExamine> {
+    let (level, m) = parse_header(out)?;
+    require(
+        matches!(level.as_str(), "raid5" | "raid6"),
+        "incomplete md header or wrong parity protection",
+    )?;
+    Ok(m)
+}
+
+fn parse_header(out: &str) -> Result<(String, MemberExamine)> {
     let mut array_uuid = None;
     let mut raid_devices = None;
     let mut data_offset_sectors = None;
@@ -241,7 +257,7 @@ fn parse_member_header(out: &str) -> Result<MemberExamine> {
     let mut has_ppl = false;
     let mut internal_bitmap = false;
     let mut level = None;
-    let mut plain = false;
+    let (mut plain, mut listed, mut bad) = (false, false, false);
 
     for line in out.lines() {
         let t = line.trim();
@@ -250,6 +266,11 @@ fn parse_member_header(out: &str) -> Result<MemberExamine> {
         } else if let Some(v) = t.strip_prefix("Feature Map :") {
             // 0x8 is set while a list of bad blocks is recorded.
             plain = matches!(v.trim(), "0x0" | "0x8");
+            let features = v.trim().strip_prefix("0x");
+            let features = features.and_then(|v| u32::from_str_radix(v, 16).ok());
+            bad = features.is_none_or(|f| f & 8 != 0);
+        } else if t.starts_with("Bad Block Log :") {
+            listed = true;
         } else if t.starts_with("Internal Bitmap :") {
             internal_bitmap = true;
         } else if let Some(v) = t.strip_prefix("Array UUID :") {
@@ -295,11 +316,10 @@ fn parse_member_header(out: &str) -> Result<MemberExamine> {
     )?;
     let array_degraded = array_state.contains('.');
 
-    let (dual, protected) = match (level, has_ppl, internal_bitmap) {
-        (Some("raid5"), true, false) => (false, true),
-        (Some("raid6"), false, true) => (true, true),
-        (Some("raid5"), false, false) if plain => (false, false),
-        (Some("raid6"), false, false) if plain => (true, false),
+    let level = level.unwrap_or_default();
+    let protected = match (level, has_ppl, internal_bitmap) {
+        ("raid5", true, false) | ("raid5" | "raid6" | "raid1", false, true) => true,
+        ("raid5" | "raid6", false, false) if plain => false,
         _ => {
             return Err(invalid("incomplete md header or wrong parity protection"));
         }
@@ -308,7 +328,7 @@ fn parse_member_header(out: &str) -> Result<MemberExamine> {
         state_seen && (state_clean ^ state_dirty),
         "incomplete md header or wrong parity protection",
     )?;
-    Ok(MemberExamine {
+    let member = MemberExamine {
         array_uuid: array_uuid.ok_or_else(|| invalid("missing Array UUID"))?,
         raid_devices,
         data_offset_sectors: data_offset_sectors.ok_or_else(|| invalid("missing Data Offset"))?,
@@ -319,9 +339,12 @@ fn parse_member_header(out: &str) -> Result<MemberExamine> {
         array_degraded,
         active: array_state.chars().map(|c| c == 'A').collect(),
         has_ppl,
-        dual,
+        dual: level == "raid6",
         protected,
-    })
+        listed,
+        bad,
+    };
+    Ok((level.to_owned(), member))
 }
 
 /// The slots that are up to date. md writes its header to one disk after another
@@ -375,7 +398,7 @@ pub fn classify_per_member_examine(
             || m.raid_devices != expected_width
             || m.device_role >= expected_width
             || !roles.insert(m.device_role)
-            || *protected.get_or_insert(m.protected) != m.protected
+            || *protected.get_or_insert((m.protected, m.has_ppl)) != (m.protected, m.has_ppl)
         {
             return ExamineDecision::AmbiguousOffline;
         }
@@ -520,6 +543,21 @@ pub fn verify_scrub_completion(proof: &ScrubProof) -> Result<()> {
 
 pub fn parity_lv_name(home_id: &str) -> String {
     format!("p{home_id}")
+}
+
+/// The spacing of the checksums on a new volume. Another one can leave a little
+/// less space, so the volume of a disk that joins a set takes that of the set.
+fn interleave_sectors(lv_path: &str) -> String {
+    let own = Path::new(lv_path);
+    let of_set = (std::fs::read_dir("/dev").into_iter().flatten().flatten())
+        .filter_map(|group| Some(group.path().join(own.file_name()?)))
+        .filter(|lv| lv != own && lv.exists())
+        .find_map(|lv| {
+            let header = command("integritysetup", &["dump", lv.to_str()?]).ok()?;
+            let log2 = (header.lines()).find_map(|l| l.strip_prefix("log2 interleave sectors:"))?;
+            1u64.checked_shl(log2.trim().parse().ok()?)
+        });
+    of_set.unwrap_or(INTERLEAVE_SECTORS).to_string()
 }
 
 pub fn parity_lv_path(pool: &str, m: &Member, home_id: &str) -> String {
@@ -757,6 +795,8 @@ pub fn provision_and_prove_member(
                 "4096",
                 "--journal-size",
                 &journal_bytes.to_string(),
+                "--interleave-sectors",
+                &interleave_sectors(&lv_path),
                 &lv_path,
             ],
         )?;
@@ -897,7 +937,7 @@ pub(super) fn create_parity_set_on_linux(
     let mut parsed_first = None;
     for (idx, p) in dm_paths.iter().enumerate() {
         let ex = command("mdadm", &["--examine", p])?;
-        let parsed = parse_member_examine(&ex)?;
+        let parsed = parse_member_header(&ex)?;
         require(
             parsed.raid_devices == members.len() as u32 && parsed.device_role == idx as u32,
             "created md member header geometry or role mismatch",
@@ -965,6 +1005,10 @@ pub(super) fn create_parity_set_on_linux(
         extra_tiers: vec![],
     };
 
+    // Created with the log, every disk has room for it when it is needed.
+    for group in protection::groups(journal, pool, &[], &set) {
+        group.switch()?;
+    }
     let generation = session::begin(journal, pool, &set)?;
     healthy(pool, &set, true, false)?;
     let dir = mount_path(pool, home_id);
@@ -1188,8 +1232,7 @@ fn verify_running_md_geometry(
             // A change that was given up lost the protection. The next check or
             // repair restores it. Reading doesn't need it, and nothing mounts
             // the set writable without it, also after a restart.
-            policy_ok =
-                v.trim() == protection(set) || (!require_full_healthy && v.trim() == "resync");
+            policy_ok = protects(set, v.trim()) || !require_full_healthy;
         } else if let Some(v) = t.strip_prefix("UUID :") {
             uuid_ok = v.trim() == set.md_uuid;
         } else if let Some(v) = t.strip_prefix("Active Devices :") {
@@ -1248,6 +1291,7 @@ fn verify_running_md_geometry(
 }
 
 mod damaged;
+mod protection;
 pub(super) mod rebuild;
 pub(super) mod reshape;
 pub(super) mod session;
@@ -1268,13 +1312,24 @@ pub(super) fn clean(members: &[ParityMember]) -> ExamineDecision {
         ExamineDecision::CleanDegraded
     }
 }
-fn protection(set: &ParitySet) -> &'static str {
-    if dual(set) { "bitmap" } else { "ppl" }
+/// Whether the array survives a power cut with this protection. A bitmap is
+/// enough while all disks are there, or while two of them may be missing. After
+/// that only the log keeps older files right.
+fn protects(set: &ParitySet, policy: &str) -> bool {
+    match policy {
+        "bitmap" => dual(set) || complete(&set.members),
+        "ppl" => !dual(set),
+        _ => false,
+    }
 }
 
-fn check_sync(policy: &str, read: impl Fn(&str) -> Result<String>, checking: bool) -> Result<()> {
+fn check_sync(
+    protects: impl FnOnce(&str) -> bool,
+    read: impl Fn(&str) -> Result<String>,
+    checking: bool,
+) -> Result<()> {
     require(
-        read("consistency_policy")? == policy,
+        protects(&read("consistency_policy")?),
         "wrong parity consistency policy",
     )?;
     let action = read("sync_action")?;
@@ -1327,7 +1382,8 @@ fn running_events(
     for slot in (0..width).filter(|slot| !absent.contains(slot)) {
         let m = parse_member_examine(&examine(slot)?)?;
         require(
-            m.has_ppl != dual
+            m.dual == dual
+                && (dual || m.has_ppl || absent.is_empty())
                 && m.array_uuid == uuid
                 && m.data_offset_sectors == offset
                 && m.raid_devices as usize == width
@@ -1775,7 +1831,7 @@ fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result
         field("chunk_size")? == set.chunk_bytes.to_string(),
         "unexpected parity chunk size",
     )?;
-    check_sync(protection(set), field, checking)?;
+    check_sync(|policy| protects(set, policy), field, checking)?;
     // A check finds errors and repairs them, and judges them at its end.
     if !checking {
         for pm in set.members.iter().filter(|m| !m.absent.0) {
@@ -1791,11 +1847,13 @@ fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result
     Ok(())
 }
 
-/// A check that runs while the set is in use found no wrong parity so far.
+/// A check that runs while the set is in use found no wrong parity so far. What
+/// a resync after a power cut counted, it made consistent.
 fn no_mismatches(pool: &str, set: &ParitySet) -> Result<()> {
     for md in span::all_tier_md_paths(pool, set) {
         require(
-            reshape::sys(&md, "mismatch_cnt")? == "0",
+            reshape::sys(&md, "mismatch_cnt")? == "0"
+                || reshape::sys(&md, "last_sync_action")? == "resync",
             "parity mismatch count is nonzero",
         )?;
     }
@@ -2087,7 +2145,9 @@ fn assemble_parity_set_ex(
     );
     let absent = absent_slots(&set.members);
     // The partial parity log repairs what a power cut interrupted.
-    let logged = !absent.is_empty() && !dual(set) && !hold;
+    let logged = !absent.is_empty()
+        && !hold
+        && (refs.iter()).all(|out| parse_member_header(out).is_ok_and(|m| m.has_ppl));
     match decision {
         ExamineDecision::DirtyDegradedOffline if logged => {}
         ExamineDecision::AmbiguousOffline | ExamineDecision::DirtyDegradedOffline => {
@@ -2203,6 +2263,8 @@ fn assemble_parity_set_ex(
         close_opened(&opened_names);
         return Err(invalid("assembled parity filesystem UUID mismatch"));
     }
+
+    rebuild::note_dirty(pool, &set.home_id, false);
 
     // Assemble extra tiers (if spanned) before mounting Btrfs so all devids are present.
     // If >= 1 tier fails to assemble while >= 1 other tier is online, mount ro,degraded salvage!
@@ -2634,7 +2696,8 @@ pub fn withdraw_and_close_parity_set(pool: &str, set: &ParitySet) -> Result<()> 
 }
 
 /// Counters of a closed set as its attached members recorded them. Fails unless
-/// they agree and nothing was in flight.
+/// they agree and nothing was in flight. An interrupted switch can have left all
+/// of them without a protection.
 pub(super) fn examine_closed(
     pool: &str,
     set: &ParitySet,
@@ -2666,7 +2729,7 @@ pub(super) fn examine_closed(
                         &refs,
                     ),
                     refs.iter()
-                        .map(|out| Ok(parse_member_examine(out)?.events))
+                        .map(|out| Ok(parse_member_header(out)?.events))
                         .collect(),
                 ),
                 Some(t) => (
@@ -2822,6 +2885,43 @@ fn open_closed(
     Ok(name)
 }
 
+/// Whether an array of this set runs.
+fn opened(pool: &str, set: &ParitySet) -> Result<bool> {
+    let running = |md: String| Path::new(&md).try_exists().map_err(unavailable);
+    for md in span::all_tier_md_paths(pool, set) {
+        if running(md)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn close_members(pool: &str, set: &ParitySet) -> Result<()> {
+    for (tier, group) in set.groups() {
+        for m in there(group) {
+            let name = span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier);
+            super::guard::verified_dm_close(&name, Some(&m.dm_uuid), None)?;
+        }
+    }
+    Ok(())
+}
+
+/// The mapping of a member, which may be open already.
+fn open_member(
+    pool: &str,
+    set: &ParitySet,
+    members: &[Member],
+    tier: Option<&super::records::ParityTier>,
+    pm: &ParityMember,
+) -> Result<String> {
+    let index = tier.map_or(0, |t| t.tier_index);
+    let name = span::tier_dm_name(pool, &pm.member_guid, &set.home_id, index);
+    if !super::guard::verify_dm_identity(&name, Some(&pm.dm_uuid), None)? {
+        open_closed(pool, set, members, tier, pm)?;
+    }
+    Ok(name)
+}
+
 /// Scoped rescue teardown guard that unwinds all rescue resources in strict reverse order
 /// strictly through `guard.rs`, releasing the host-visible rescue reservation ONLY when
 /// every cleanup step succeeds (Blocker D, R9).
@@ -2926,6 +3026,76 @@ impl Drop for RescueGuard {
             self.unwind();
         }
     }
+}
+
+/// Opens a set whose parity may be wrong on throwaway copies of what its disks
+/// would get written. Until that works nothing changes on them, because a
+/// forced start makes a missing disk outdated that could still complete them.
+/// Every group comes with the mappings of its disks. Returns whether that took
+/// one of the spare copies of the superblock.
+pub(super) fn try_forced(
+    pool: &str,
+    set: &ParitySet,
+    groups: &[(u32, Vec<String>)],
+) -> Result<bool> {
+    let nonce = super::nonce()?;
+    let base = format!("ezr-{}-{}", &pool[..pool.len().min(8)], &nonce[..8]);
+    let scratch = format!("/run/enzimos-server/rescue/{pool}/{}/{nonce}", set.home_id);
+    super::activation::private_dir(&scratch)?;
+    let mut guard = RescueGuard::new(String::new(), set.fs_uuid.clone());
+    guard.reserved = false;
+    let mut first = None;
+    for (tier, devices) in groups {
+        let mut copies = Vec::new();
+        for (slot, dev) in devices.iter().enumerate() {
+            let sectors = command("blockdev", &["--getsz", dev])?;
+            let file = format!("{scratch}/{tier}-{slot}");
+            command("truncate", &["-s", "64M", &file])?;
+            guard.scratch_files.push(file.clone());
+            let store = command("losetup", &["--find", "--show", &file])?;
+            let store = store.trim().to_owned();
+            guard.loop_devs.push(store.clone());
+            let name = format!("{base}-{tier}-{slot}");
+            let table = format!("0 {} snapshot {dev} {store} N 8", sectors.trim());
+            command("dmsetup", &["create", &name, "--table", &table])?;
+            guard.dm_snapshots_top.push(name.clone());
+            guard.allowed_md_components.insert(name.clone());
+            copies.push(format!("/dev/mapper/{name}"));
+        }
+        let md = format!("/dev/md/{base}-{tier}");
+        let mut args = vec!["--assemble", "--run", "--force", &md];
+        args.extend(copies.iter().map(String::as_str));
+        command("mdadm", &args)?;
+        guard.extra_md_devs.push(md.clone());
+        command("btrfs", &["device", "scan", &md])?;
+        first.get_or_insert(md);
+    }
+    let md = first.ok_or_else(|| invalid("no disks to try"))?;
+    let dir = mount_path(pool, &set.home_id);
+    let opened = mount_older(&md, &dir).map(|()| false).or_else(|e| {
+        recover_superblock(&md)
+            .and_then(|()| mount_older(&md, &dir))
+            .map_err(|_| e)
+            .map(|()| true)
+    });
+    if opened.is_ok() {
+        guard.mount_dir = Some(dir);
+    }
+    opened
+}
+
+/// Mounts for reading without the newest saves, if needed from an older state.
+fn mount_older(md: &str, dir: &str) -> Result<()> {
+    mount_root(md, dir, "ro,rescue=nologreplay").or_else(|e| {
+        mount_root(md, dir, "ro,rescue=nologreplay,rescue=usebackuproot").map_err(|_| e)
+    })
+}
+
+/// Replaces the first superblock with one of its copies.
+fn recover_superblock(md: &str) -> Result<()> {
+    let recover = || command("btrfs", &["rescue", "super-recover", "-y", md]).map(drop);
+    // It only reports success when there is nothing left to repair.
+    recover().or_else(|_| recover())
 }
 
 /// B-08 stacked overlay rescue for a parity set (zero writes to originals).
@@ -3370,7 +3540,7 @@ Consistency Policy : ppl
     }
 
     #[test]
-    fn dual_parity_needs_an_internal_bitmap_and_matching_level() {
+    fn single_parity_has_a_log_or_a_bitmap_and_dual_parity_a_bitmap() {
         let header = hdr("md", 0, 8, "clean", "AAAA")
             .replace("Raid Devices : 3", "Raid Devices : 4")
             .replace("raid5", "raid6");
@@ -3386,7 +3556,10 @@ Consistency Policy : ppl
         assert!(parse_member_header(&bare.replace("0x0", "0x8")).is_ok());
         assert!(parse_member_header(&bare.replace("0x0", "0x4")).is_err());
         assert!(!parse_member_examine(&dual).unwrap().has_ppl);
-        assert!(parse_member_examine(&dual.replace("raid6", "raid5")).is_err());
+        let single = parse_member_examine(&dual.replace("raid6", "raid5")).unwrap();
+        assert!(!single.dual && !single.has_ppl);
+        let both = header.replace("raid6", "raid5") + "\nInternal Bitmap : 8 sectors";
+        assert!(parse_member_examine(&both).is_err());
         assert!(parse_member_examine(&dual.replace("Internal Bitmap", "External Bitmap")).is_err());
         assert!(check_running_events(false, "md", 4096, 4, &[], |_| Ok(dual.clone())).is_err());
     }
@@ -3601,7 +3774,7 @@ Consistency Policy : ppl
     fn unknown_sync_and_unreadable_counters_fence_writes() {
         let probe = |action: &str, count: &str, checking: bool| {
             check_sync(
-                "ppl",
+                |policy| policy == "ppl",
                 |field| {
                     Ok(match field {
                         "consistency_policy" => "ppl",
@@ -3629,6 +3802,6 @@ Consistency Policy : ppl
         ] {
             assert!(probe(action, count, false).is_err());
         }
-        assert!(check_sync("ppl", |_| Err(invalid("unreadable")), false).is_err());
+        assert!(check_sync(|_| true, |_| Err(invalid("unreadable")), false).is_err());
     }
 }

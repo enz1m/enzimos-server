@@ -1413,6 +1413,17 @@ impl Store {
                 super::go_back::try_out(&self.journal, &job)?;
             }
         }
+        if let Some(head) = self.history(pool)?.head {
+            let gone = head.required.iter().filter(|m| !layout.members.contains(m));
+            let gone: Vec<&str> = gone.map(|m| m.records_guid.as_str()).collect();
+            for set in &layout.parity_sets {
+                if gone.iter().any(|m| set.has_member(m))
+                    && !parity::session::goes_on(&self.journal, pool, set)
+                {
+                    parity::rebuild::admit_loss(pool, layout, set)?;
+                }
+            }
+        }
         // The disks that know the name can all be missing later.
         self.journal.replace(&name_path(pool), &layout.name)?;
         self.note_unproven(pool, layout)?;

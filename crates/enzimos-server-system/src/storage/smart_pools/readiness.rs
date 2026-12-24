@@ -1156,6 +1156,14 @@ impl Store {
         let saving = super::activation::home_writable(&revision.pool, layout, &f.area).is_ok();
         let publish = || self.publish_home(revision, layout, f, users, areas, saving);
         let parity = layout.parity_sets.iter().find(|p| p.fs_uuid == f.area);
+        if let Some(ps) = parity {
+            // A repair mounts it to read the files, and stops the arrays later.
+            let job = super::parity::rebuild::current(&self.journal, &revision.pool, layout)?;
+            require(
+                !job.is_some_and(|job| job.unattended() && job.holds(&ps.home_id)),
+                "the disks of this folder are being changed",
+            )?;
+        }
         if !saving {
             // A change of the disks closes these shares and takes the set offline.
             require(

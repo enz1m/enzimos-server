@@ -480,6 +480,13 @@ pub(super) fn host_memory_mib() -> u64 {
         / 1024
 }
 
+/// Memory that each member of a parity array may use for parts of rows, so that
+/// saves on slow disks wait less for the old contents.
+pub(super) fn stripe_cache_mib() -> u64 {
+    // Servers report a little less memory than they are sold with.
+    if host_memory_mib() < 7 * 1024 { 4 } else { 16 }
+}
+
 pub(super) fn too_little_memory(needed: u64, limit: u64) -> String {
     format!(
         "This server has too little memory for this. Its storage would need {needed} MiB, and at most {limit} MiB can be used for it."
@@ -595,12 +602,15 @@ impl AdmissionLedger {
         extra_homes: usize,
     ) -> u64 {
         let mut base: u64 = 0;
+        // The figures below cover the small stripe cache of small servers.
+        let large_cache = stripe_cache_mib() - 4;
         for m in self.mappings.values() {
             let per = if m.journal_mib <= 4 {
                 RAM_PER_4M_MAPPING_MIB
             } else {
                 RAM_PER_8M_MAPPING_MIB
             };
+            let per = per + large_cache;
             base = base.saturating_add(per * m.count as u64);
         }
         let extra_per = if extra_journal_mib <= 4 {
@@ -608,6 +618,7 @@ impl AdmissionLedger {
         } else {
             RAM_PER_8M_MAPPING_MIB
         };
+        let extra_per = extra_per + large_cache;
         base = base.saturating_add(extra_per * extra_slices as u64);
         // Always include the dynamic reserved recovery overlay slots if not already active.
         let active_recovery = self.temporary_mappings();

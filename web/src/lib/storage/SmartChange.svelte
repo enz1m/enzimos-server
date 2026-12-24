@@ -244,7 +244,8 @@
   );
   const discard = kind === "discard-fast" ? (repair?.empty ? "Finish the repair" : "Discard Fast data") : kind === "discard-provision" ? "Erase incomplete pool" : "";
   const single = ["replace", "rejoin"].includes(kind) && repair?.single;
-  const damaged = kind === "replace" && repair?.mayBeDamaged;
+  const damaged =
+    (kind === "replace" && repair?.mayBeDamaged) || (kind === "adjudicate" && !goBack && d?.waiting?.for === "cutOff");
   const fast = $derived(
     preset === "fast" || ((kind === "move" || kind === "folder") && i?.areas.find((a) => a.id === area)?.preset === "fast"),
   );
@@ -371,7 +372,7 @@
       case "destroy":
         return make("pool-destroy", { pool, confirm });
       case "adjudicate":
-        return p && ready(p) ? make("pool-adjudicate", { pool, confirm, keep: d!.verified }) : undefined;
+        return p && ready(p) ? make("pool-adjudicate", { pool, confirm, keep: d!.verified, ...(damaged ? { acceptDamage: true } : {}) }) : undefined;
       case "discard-fast":
         return make("fast-discard", { pool, area: repair?.area, discard, confirm });
       case "resume":

@@ -121,98 +121,28 @@ pub fn all_tier_md_paths(pool: &str, set: &ParitySet) -> Vec<String> {
     paths
 }
 
-pub fn tier_protection(kind: TierKind) -> &'static str {
-    match kind {
-        TierKind::Raid5Ppl => "ppl",
-        TierKind::Raid1Mirror => "bitmap",
+/// Whether the array survives a power cut with this protection.
+pub fn tier_protects(tier: &ParityTier, policy: &str) -> bool {
+    match tier.kind {
+        TierKind::Raid5Ppl => {
+            policy == "ppl" || (policy == "bitmap" && super::complete(&tier.members))
+        }
+        TierKind::Raid1Mirror => policy == "bitmap",
     }
 }
 
-/// Strict `mdadm --examine` parser that also accepts `raid1` + `Internal Bitmap` for 2-disk mirror tiers.
+/// Like the header of the first group, but also of a mirror of two disks.
 pub fn parse_tier_member_examine(out: &str, kind: TierKind) -> Result<super::MemberExamine> {
-    let mut array_uuid = None;
-    let mut raid_devices = None;
-    let mut data_offset_sectors = None;
-    let mut device_role = None;
-    let mut events = None;
-    let mut state_clean = false;
-    let mut state_dirty = false;
-    let mut state_seen = false;
-    let mut array_state_raw: Option<String> = None;
-    let mut has_ppl = false;
-    let mut internal_bitmap = false;
-    let mut level = None;
-
-    for line in out.lines() {
-        let t = line.trim();
-        if let Some(v) = t.strip_prefix("Raid Level :") {
-            level = Some(v.trim());
-        } else if t.starts_with("Internal Bitmap :") {
-            internal_bitmap = true;
-        } else if let Some(v) = t.strip_prefix("Array UUID :") {
-            array_uuid = Some(v.trim().to_owned());
-        } else if let Some(v) = t.strip_prefix("Raid Devices :") {
-            raid_devices = v.trim().parse::<u32>().ok();
-        } else if let Some(v) = t.strip_prefix("Data Offset :") {
-            data_offset_sectors = v
-                .split_whitespace()
-                .next()
-                .and_then(|n| n.parse::<u64>().ok());
-        } else if let Some(v) = t.strip_prefix("Device Role :") {
-            device_role = v
-                .split_whitespace()
-                .last()
-                .and_then(|n| n.parse::<u32>().ok());
-        } else if let Some(v) = t.strip_prefix("Events :") {
-            events = v.trim().parse::<u64>().ok();
-        } else if let Some(v) = t.strip_prefix("State :") {
-            state_seen = true;
-            match v.trim() {
-                "clean" => state_clean = true,
-                "active" => state_dirty = true,
-                _ => return Err(invalid("unrecognized md member state")),
-            }
-        } else if let Some(v) = t.strip_prefix("Array State :") {
-            let s = v.split_whitespace().next().unwrap_or("");
-            array_state_raw = Some(s.to_owned());
-        } else if t.starts_with("PPL :")
-            || (t.starts_with("Consistency Policy :") && t.contains("ppl"))
-        {
-            has_ppl = true;
-        }
-    }
-
-    let raid_devices = raid_devices.ok_or_else(|| invalid("missing Raid Devices"))?;
-    let array_state = array_state_raw.ok_or_else(|| invalid("missing Array State"))?;
-    require(
-        array_state.len() == raid_devices as usize
-            && array_state.chars().all(|c| c == 'A' || c == '.'),
-        "malformed Array State in md examine header",
-    )?;
-    let array_degraded = array_state.contains('.');
-
-    let level_ok = match kind {
-        TierKind::Raid5Ppl => level == Some("raid5") && has_ppl && !internal_bitmap,
-        TierKind::Raid1Mirror => level == Some("raid1") && !has_ppl && internal_bitmap,
+    let (level, m) = super::parse_header(out)?;
+    let expected = match kind {
+        TierKind::Raid5Ppl => "raid5",
+        TierKind::Raid1Mirror => "raid1",
     };
     require(
-        state_seen && (state_clean ^ state_dirty) && level_ok,
-        "incomplete md header or wrong tier protection",
+        level == expected,
+        "incomplete md header or wrong tier level",
     )?;
-    Ok(super::MemberExamine {
-        array_uuid: array_uuid.ok_or_else(|| invalid("missing Array UUID"))?,
-        raid_devices,
-        data_offset_sectors: data_offset_sectors.ok_or_else(|| invalid("missing Data Offset"))?,
-        device_role: device_role.ok_or_else(|| invalid("missing Device Role"))?,
-        events: events.ok_or_else(|| invalid("missing Events"))?,
-        state_clean,
-        state_dirty,
-        array_degraded,
-        active: array_state.chars().map(|c| c == 'A').collect(),
-        has_ppl,
-        dual: false,
-        protected: true,
-    })
+    Ok(m)
 }
 
 pub fn classify_tier_examine(
@@ -233,6 +163,7 @@ pub fn classify_tier_examine(
     let mut headers = Vec::new();
     let mut any_dirty = false;
     let mut any_degraded = member_outputs.len() < expected_width as usize;
+    let mut protected = None;
 
     for raw in member_outputs {
         let Ok(m) = parse_tier_member_examine(raw, kind) else {
@@ -243,6 +174,7 @@ pub fn classify_tier_examine(
             || m.raid_devices != expected_width
             || m.device_role >= expected_width
             || !roles.insert(m.device_role)
+            || *protected.get_or_insert((m.protected, m.has_ppl)) != (m.protected, m.has_ppl)
         {
             return ExamineDecision::AmbiguousOffline;
         }
@@ -311,7 +243,9 @@ pub(super) fn running_tier_events(
     for slot in (0..width).filter(|slot| !absent.contains(slot)) {
         let m = parse_tier_member_examine(&examine(slot)?, tier.kind)?;
         require(
-            m.array_uuid == tier.md_uuid
+            m.protected
+                && (tier.kind == TierKind::Raid1Mirror || m.has_ppl || absent.is_empty())
+                && m.array_uuid == tier.md_uuid
                 && m.data_offset_sectors == tier.data_offset_sectors
                 && m.raid_devices as usize == width
                 && m.device_role as usize == slot
@@ -380,7 +314,7 @@ pub fn verify_tier_healthy(
         TierKind::Raid1Mirror => "raid1",
     };
     super::all_in_place(&md, level, &tier.md_uuid, slots)?;
-    check_sync(tier_protection(tier.kind), field, checking)?;
+    check_sync(|policy| tier_protects(tier, policy), field, checking)?;
     if !checking {
         for pm in tier.members.iter().filter(|m| !m.absent.0) {
             let dm = tier_dm_name(pool, &pm.member_guid, home_id, tier.tier_index);
@@ -391,6 +325,15 @@ pub fn verify_tier_healthy(
         tier_events(pool, home_id, tier)?;
     }
     Ok(())
+}
+
+/// Whether a write that was cut off may have left older files wrong. A mirror
+/// has no parity that could be.
+fn torn_without_log(tier: &ParityTier, headers: &[&str]) -> bool {
+    tier.kind == TierKind::Raid5Ppl
+        && headers
+            .iter()
+            .any(|out| !parse_tier_member_examine(out, tier.kind).is_ok_and(|m| m.has_ppl))
 }
 
 /// Assemble a single extra tier (`tier_index >= 1`) without mounting Btrfs.
@@ -488,7 +431,8 @@ pub fn assemble_extra_tier(
             }
             command("mdadm", &args)?;
             let _ = command("btrfs", &["device", "scan", &md_dev]);
-            Ok(want_ro)
+            let md = super::md_dir(&md_dev)?;
+            Ok(want_ro || !tier_protects(tier, &super::md_field(&md, "consistency_policy")?))
         }
         ExamineDecision::CleanDegraded => {
             let mut args: Vec<&str> = vec!["--assemble", "--run", &md_dev, "--uuid", &tier.md_uuid];
@@ -499,7 +443,9 @@ pub fn assemble_extra_tier(
             let _ = command("btrfs", &["device", "scan", &md_dev]);
             Ok(want_ro || clean(&tier.members) != ExamineDecision::CleanDegraded)
         }
-        ExamineDecision::DirtyDegradedOffline if present(&tier.members) < tier.members.len() => {
+        ExamineDecision::DirtyDegradedOffline
+            if present(&tier.members) < tier.members.len() && !torn_without_log(tier, &refs) =>
+        {
             let mut args: Vec<&str> = vec!["--assemble", "--run", &md_dev, "--uuid", &tier.md_uuid];
             args.extend(dm_paths.iter().map(String::as_str));
             command("mdadm", &args)?;
@@ -517,6 +463,9 @@ pub fn assemble_extra_tier(
         }
         ExamineDecision::DirtyDegradedOffline | ExamineDecision::AmbiguousOffline => {
             close_opened(&opened_names);
+            if decision == ExamineDecision::DirtyDegradedOffline && torn_without_log(tier, &refs) {
+                super::rebuild::note_dirty(pool, home_id, true);
+            }
             let slot_of = |path: &String| {
                 tier.members.iter().position(|pm| {
                     let name = tier_dm_name(pool, &pm.member_guid, home_id, tier.tier_index);
@@ -692,7 +641,8 @@ fn format_tier_member(
         .args(["format", "--batch-mode", "--progress-json"])
         .args(["--progress-frequency", "1", "--integrity", "crc32c"])
         .args(["--sector-size", "4096", "--journal-size"])
-        .args([&journal_bytes.to_string(), lv_path])
+        .args([&journal_bytes.to_string(), "--interleave-sectors"])
+        .args([&super::interleave_sectors(lv_path), lv_path])
         .env("LC_ALL", "C")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -963,7 +913,6 @@ pub fn create_extra_tier_array(pool: &str, job: &ParityExpandJob) -> Result<(Str
         }
     }
     let detail = command("mdadm", &["--detail", "--export", &md_dev])?;
-    let _ = command("btrfs", &["device", "scan", &md_dev]);
     let md_uuid = detail
         .lines()
         .find_map(|l| l.strip_prefix("MD_UUID="))
@@ -971,6 +920,26 @@ pub fn create_extra_tier_array(pool: &str, job: &ParityExpandJob) -> Result<(Str
         .filter(|s| !s.is_empty())
         .ok_or_else(|| unavailable("missing MD_UUID on extra parity tier"))?
         .to_owned();
+    if job.kind == TierKind::Raid5Ppl {
+        let disks = job.proved_members.iter().map(|m| m.member_guid.as_str());
+        // Created with the log, every disk has room for it when it is needed.
+        super::protection::Group {
+            journal: None,
+            pool,
+            home: &job.home_id,
+            layout: &[],
+            md: md_dev.clone(),
+            uuid: &md_uuid,
+            devices: mappers.iter().cloned().zip(disks).collect(),
+            lost: 0,
+            spare: 1,
+            chunk_bytes: super::RAID5_CHUNK_BYTES,
+            want: "bitmap",
+        }
+        .switch()?;
+    }
+    // A new array has no file system yet.
+    let _ = command("btrfs", &["device", "scan", &md_dev]);
     let examine = command("mdadm", &["--examine", &mappers[0]])?;
     let parsed = parse_tier_member_examine(&examine, job.kind)?;
     Ok((md_uuid, parsed.data_offset_sectors))

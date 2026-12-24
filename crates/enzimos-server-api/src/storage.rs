@@ -76,6 +76,10 @@ fn deletes_the_folder(plan: &serde_json::Value) -> bool {
     plan["action"] == "delete"
 }
 
+fn may_damage_files(plan: &serde_json::Value) -> bool {
+    plan["params"]["acceptDamage"] == true
+}
+
 fn may_erase_good_copies(plan: &serde_json::Value) -> bool {
     plan["reservation"]["mayHoldCopies"] == true
 }
@@ -121,7 +125,7 @@ pub const OPERATIONS: &[(&str, Confirm)] = &[
     ("smart-pool-audit", Session),
     ("smart-pool-reassign-owners", Session),
     ("smart-pool-disk-remove", Session),
-    ("smart-pool-disk-replace", Session),
+    ("smart-pool-disk-replace", PasswordIf(may_damage_files)),
     ("smart-pool-disk-rejoin", Session),
     ("smart-pool-grow", Session),
     ("smart-pool-import", Session),

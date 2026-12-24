@@ -515,6 +515,7 @@
 {#snippet parityChoice()}
   {#if preset === "safe" || preset === "custom"}
     {@render option(t("pool-parity"), t(hasFastMirrorRole ? "folder-parity-no-mirror" : "folder-parity-help"), paritySwitch)}
+    {#if useParity}<p class="muted">{t("smart-parity-one-disk")}</p>{/if}
   {/if}
 {/snippet}
 

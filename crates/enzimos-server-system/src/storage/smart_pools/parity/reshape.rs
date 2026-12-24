@@ -513,7 +513,7 @@ fn open_member(
     Ok(())
 }
 
-fn wait(md: &str, lost: usize) -> Result<()> {
+pub(super) fn wait(md: &str, lost: usize) -> Result<()> {
     let mut previous = String::new();
     let mut updated = Instant::now();
     loop {
@@ -576,13 +576,13 @@ fn resize_fs(pool: &str, set: &ParitySet, size: Option<u64>) -> Result<()> {
 
 /// The disks with blocks on record that they failed to write. They may still
 /// return older data.
-fn with_bad_blocks(devices: &[String]) -> Result<Vec<&String>> {
+pub(super) fn with_bad_blocks<'a>(devices: &[(String, &'a str)]) -> Result<Vec<&'a str>> {
     let mut found = Vec::new();
-    for d in devices {
-        let header = command("mdadm", &["--examine", d])?;
+    for (dev, disk) in devices {
+        let header = command("mdadm", &["--examine", dev])?;
         match field(&header, "Feature Map")? {
             "0x0" => (),
-            "0x8" => found.push(d),
+            "0x8" => found.push(*disk),
             _ => return Err(invalid("unexpected superblock features")),
         }
     }
@@ -617,7 +617,7 @@ fn bad_chunks(md: &str, chunk: u64) -> Result<BTreeSet<(u64, u64)>> {
 
 /// Lets md compute the blocks on record from the other disks and write them
 /// again. A repair would also derive parity from files nobody has checked yet.
-fn rewrite_bad_blocks(md: &str, set: &ParitySet) -> Result<()> {
+pub(super) fn rewrite_bad_blocks(md: &str, chunk_bytes: u64) -> Result<()> {
     if sys(md, "array_state")?.starts_with("read") {
         command("mdadm", &["--readwrite", md])?;
     }
@@ -637,7 +637,7 @@ fn rewrite_bad_blocks(md: &str, set: &ParitySet) -> Result<()> {
     let mut before = BTreeSet::new();
     loop {
         // The kernel lists only as many blocks as fit into one page.
-        let chunks = bad_chunks(md, set.chunk_bytes / 512)?;
+        let chunks = bad_chunks(md, chunk_bytes / 512)?;
         if chunks.is_empty() || chunks == before {
             return Ok(());
         }
@@ -672,99 +672,57 @@ fn rewrite_bad_blocks(md: &str, set: &ParitySet) -> Result<()> {
     }
 }
 
-/// Switches the write protection of an array on. `restart` stops it and starts
-/// it again, with an update of the headers.
-fn protect(
-    journal: &Journal,
-    pool: &str,
-    layout: &Layout,
-    md: &str,
-    set: &ParitySet,
-    devices: &[String],
-    restart: &dyn Fn(Option<&str>) -> Result<()>,
-) -> Result<()> {
-    // The bad-block logs can take the room that the protection needs.
-    let mut update = "--update=no-bbl";
-    if !with_bad_blocks(devices)?.is_empty() {
-        // md tries a block again only after a new start.
-        restart(None)?;
-        rewrite_bad_blocks(md, set)?;
-        restart(None)?;
-        let left = with_bad_blocks(devices)?;
-        if left.len() > if dual(set) { 2 } else { 1 } {
-            // Nothing can compute these blocks anymore. The check that follows
-            // names the files that may be damaged.
-            super::rebuild::note_forced(journal, pool, &set.home_id)?;
-            update = "--update=force-no-bbl";
-        } else if !left.is_empty() {
-            // Without the record, older data would replace what the other disks
-            // still know.
-            let names: Vec<_> = left
-                .iter()
-                .filter_map(|d| set.members.iter().find(|m| mapper(pool, set, m) == **d))
-                .filter_map(|p| {
-                    layout
-                        .members
-                        .iter()
-                        .find(|m| m.records_guid == p.member_guid)
-                })
-                .map(|m| format!("{} ({})", m.disk.model.trim(), m.disk.serial))
-                .collect();
-            return Err(invalid(format!(
-                "Some blocks can’t be stored anymore on {}. The other disks still have their contents. Shut the server down, take out what is named here and start again",
-                names.join(" and ")
-            )));
-        }
-    }
-    restart(Some(update))?;
-    if dual(set) {
-        command("mdadm", &["--grow", md, "--bitmap=internal"])?;
-    } else {
-        command("mdadm", &["--grow", md, "--consistency-policy=ppl"])?;
-    }
-    // Reopen from disk to verify durable policy on all members.
-    restart(None)
+pub(super) fn note_unreadable(disks: &[Member], bad: &[&str]) -> crate::operation::Refusal {
+    let names: Vec<_> = disks
+        .iter()
+        .filter(|m| bad.contains(&m.records_guid.as_str()))
+        .map(|m| format!("{} ({})", m.disk.model.trim(), m.disk.serial))
+        .collect();
+    invalid(format!(
+        "Some blocks can’t be stored anymore on {}. The other disks still have their contents. Shut the server down, take out what is named here and start again",
+        names.join(" and ")
+    ))
 }
 
-/// A change that was given up leaves the array without its write protection,
-/// and every check would refuse it. The caller has made sure that no disk of
-/// the set is lost.
+/// A change that was given up leaves an array without its write protection,
+/// and every check would refuse it. After a repair it still has the slow one.
+/// The caller has made sure that no disk of the set is lost.
 pub(super) fn restore_protection(
     journal: &Journal,
     pool: &str,
     layout: &Layout,
     set: &ParitySet,
 ) -> Result<()> {
-    let md = md_device_path(pool, &set.home_id);
-    let allowed = set
-        .members
-        .iter()
-        .map(|m| dm_name(pool, &m.member_guid, &set.home_id))
-        .collect();
-    let devices: Vec<_> = set.members.iter().map(|m| mapper(pool, set, m)).collect();
-    let uuid = format!("--uuid={}", set.md_uuid);
-    let assemble = |update: Option<&str>| {
-        let mut args = vec!["--assemble", &md, &uuid];
-        args.extend(update);
-        args.extend(devices.iter().map(String::as_str));
-        command("mdadm", &args).map(drop)
-    };
-    if !Path::new(&md).try_exists().map_err(unavailable)? {
-        for m in &set.members {
-            open_member(pool, layout, set, m, false)?;
+    let groups = super::protection::groups(journal, pool, &layout.members, set);
+    for (tier, members) in set.groups() {
+        let extra = set.extra_tiers.iter().find(|t| t.tier_index == tier);
+        for m in members {
+            super::open_member(pool, set, &layout.members, extra, m)?;
         }
-        assemble(None)?;
     }
-    if sys(&md, "consistency_policy")? != "resync" {
+    let mut unfit = Vec::new();
+    let mut safe = true;
+    for group in &groups {
+        let headers = group.headers()?;
+        if !group.fits(&headers) {
+            safe &= headers.iter().all(|m| m.protected);
+            unfit.push(group);
+        }
+    }
+    if unfit.is_empty() {
         return Ok(());
     }
-    wait(&md, 0)?;
     let dir = mount_path(pool, &set.home_id);
-    guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), Some(&md))?;
-    protect(journal, pool, layout, &md, set, &devices, &|update| {
-        guard::verified_md_stop(&md, Some(&set.md_uuid), &allowed)?;
-        assemble(update)
-    })
+    if let Err(e) = guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None) {
+        require(safe, &e.1)?;
+        tracing::warn!(pool, home = %set.home_id, %e, "saving stays slow until the next start");
+        return Ok(());
+    }
+    for group in unfit {
+        group.switch()?;
+        command("btrfs", &["device", "scan", &group.md])?;
+    }
+    Ok(())
 }
 
 struct Array<'a> {
@@ -847,11 +805,12 @@ impl Array<'_> {
             lost == 0,
         )?;
         let policy = sys(&self.md, "consistency_policy")?;
-        let expected = match policy.as_str() {
-            "resync" if lost > 0 => "resync",
-            _ => protection(set),
-        };
-        check_sync(expected, |key| sys(&self.md, key), false)?;
+        let given_up = lost > 0 && policy == "resync";
+        check_sync(
+            |policy| given_up || protects(set, policy),
+            |key| sys(&self.md, key),
+            false,
+        )?;
         if lost == 0 {
             events(self.pool, set)?;
         }
@@ -942,21 +901,10 @@ impl Array<'_> {
                 "cannot change degraded parity home",
             )?;
             if !replacing {
-                match sys(md, "consistency_policy")?.as_str() {
-                    "ppl" => {
-                        // The kernel frees the log even while its last flush
-                        // still runs on a disk, and the array then hangs for
-                        // good. Only a stop waits for that flush.
-                        guard::verified_md_stop(md, Some(&before.md_uuid), &self.allowed)?;
-                        self.reopen()?;
-                        command("mdadm", &["--grow", md, "--consistency-policy=resync"])?;
-                    }
-                    "bitmap" => {
-                        command("mdadm", &["--grow", md, "--bitmap=none"])?;
-                    }
-                    "resync" => (),
-                    _ => return Err(invalid("unexpected reshape policy")),
-                }
+                super::protection::unprotect(md, || {
+                    guard::verified_md_stop(md, Some(&before.md_uuid), &self.allowed)?;
+                    self.reopen()
+                })?;
             }
             if let Some(new) = &self.job.added {
                 let dev = mapper(self.pool, before, new);
@@ -1028,31 +976,43 @@ impl Array<'_> {
         if self.job.change == Change::Shrink && sys(md, "consistency_policy")? == "resync" {
             command("mdadm", &["--grow", md, "--array-size=max"])?;
         }
-        if sys(md, "consistency_policy")? == "resync" {
-            let devices: Vec<_> = self
-                .target
-                .members
-                .iter()
-                .filter(|m| present(self.layout, m))
-                .map(|m| mapper(self.pool, &self.target, m))
-                .collect();
-            // While a disk is missing, a block on record must keep failing, or
-            // older data would stand in for the missing part. The files stay
-            // readable, and replacing the disk restores the protection.
-            if lost == 0 || with_bad_blocks(&devices)?.is_empty() {
-                protect(
-                    self.journal,
-                    self.pool,
-                    self.layout,
-                    md,
-                    &self.target,
-                    &devices,
-                    &|update| {
-                        guard::verified_md_stop(md, Some(&before.md_uuid), &self.allowed)?;
-                        self.assemble(&devices, update)
-                    },
-                )?;
-            }
+        let devices: Vec<_> = self
+            .target
+            .members
+            .iter()
+            .filter(|m| present(self.layout, m))
+            .map(|m| (mapper(self.pool, &self.target, m), m.member_guid.as_str()))
+            .collect();
+        let group = super::protection::Group {
+            journal: Some(self.journal),
+            pool: self.pool,
+            home: &self.target.home_id,
+            layout: &self.layout.members,
+            md: md.clone(),
+            uuid: &self.target.md_uuid,
+            devices,
+            lost,
+            spare: 1 + usize::from(dual(&self.target)),
+            chunk_bytes: self.target.chunk_bytes,
+            want: if lost == 0 || dual(&self.target) {
+                "bitmap"
+            } else {
+                "ppl"
+            },
+        };
+        // While a disk is missing, a block on record must keep failing, or
+        // older data would stand in for the missing part. The files stay
+        // readable, and replacing the disk restores the protection.
+        let bare = sys(md, "consistency_policy")? == "resync"
+            && (lost == 0 || with_bad_blocks(&group.devices)?.is_empty());
+        if bare || (lost == 0 && !group.fits(&group.headers()?)) {
+            let restart = |update: Option<&str>| {
+                guard::verified_md_stop(md, Some(&before.md_uuid), &self.allowed)?;
+                let devices: Vec<_> = group.devices.iter().map(|(dev, _)| dev.clone()).collect();
+                self.assemble(&devices, update)
+            };
+            super::protection::unprotect(md, || restart(None))?;
+            group.protect(&restart)?;
         }
         wait(md, lost)?;
         self.complete()?;

@@ -1307,6 +1307,8 @@ pub fn provision_fast_mirror_home(
                     "4096",
                     "--journal-size",
                     &j_bytes,
+                    "--interleave-sectors",
+                    &super::parity::INTERLEAVE_SECTORS.to_string(),
                     backing,
                 ],
             )?;
@@ -5418,6 +5420,8 @@ fn make_replacement_side(
             "4096",
             "--journal-size",
             &j_bytes,
+            "--interleave-sectors",
+            &super::parity::INTERLEAVE_SECTORS.to_string(),
             &backing,
         ],
     )?;

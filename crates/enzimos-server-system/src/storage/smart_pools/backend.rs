@@ -585,6 +585,10 @@ impl Operation {
                 decision["review"]["keep"] == params["keep"] && decision["offlineReady"] == true,
                 "verified survivors or offline prerequisites changed",
             )?;
+            require(
+                params["acceptDamage"] == true || decision["waiting"]["for"] != "cutOff",
+                "Power was lost while files were being saved. Confirm that files may be damaged.",
+            )?;
             for (guid, folders) in s.needed(id)? {
                 require(
                     chosen.contains(&guid),
@@ -4786,7 +4790,7 @@ impl Operation {
                 drop(s);
                 drop(priority);
                 let mismatch_cnt =
-                    super::pool_check::check_parity_set(&self.mount, id, home_id, &digest)?;
+                    super::pool_check::check_parity_set(&self.mount, id, home_id, &digest, false)?;
                 let journal = super::journal::Journal::pin(self.mount.clone(), false)?;
                 let damaged = match layout.parity_sets.iter().find(|p| p.home_id == home_id) {
                     Some(set) => super::parity::rebuild::has_named_damage(&journal, id, set)?,
@@ -7186,7 +7190,7 @@ fn guidance(v: &Value) -> Value {
     });
     let mut leave_out = if waiting["for"] == "cutOff" {
         format!(
-            "If you continue without the older {them}, files that were being saved when the server stopped may be damaged. The repair then names them. Keep the older {them} until those files are restored, because it may hold good copies."
+            "If you continue without the older {them}, these folders stay closed until a new disk is in and the repair has finished, so connect the new disk first. Files that were being saved when the server stopped may be damaged. The repair names them. Keep the older {them} until those files are restored, because it may hold good copies."
         )
     } else {
         format!(
@@ -7274,8 +7278,8 @@ fn guidance(v: &Value) -> Value {
             } else if waiting["for"] == "cutOff" {
                 (
                     cut_off.as_str(),
-                    "The server stopped while files were being saved. Reconnect the disk, so that all files can be checked.",
-                    "Continue without it only if the disk is broken. Files that were being saved when the server stopped may then be damaged. Keep the disk, because it may hold good copies of them.",
+                    "The server stopped while files were being saved. Reconnect the disk if you can: then nothing is lost.",
+                    "Continue without it only if the disk is broken. These folders then stay closed until a new disk is in and the repair has finished, so connect the new disk first. Some files may be damaged, also older ones. The repair names them.",
                 )
             } else if back.clone().any(|why| why == "unreliable") {
                 (

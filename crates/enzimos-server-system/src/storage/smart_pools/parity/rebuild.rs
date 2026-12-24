@@ -38,9 +38,16 @@ struct Home {
     accepted: bool,
     /// Which disk holds the slice is recorded in the pool. Only checks remain.
     committed: bool,
+    /// The arrays have their protection back, so the folder can be opened.
+    #[serde(default)]
+    protected: bool,
     /// Members that are still connected but stopped too early to be used.
     #[serde(default)]
     outdated: usize,
+    /// It only opened with a spare copy of its superblock, which still has to
+    /// replace the damaged one.
+    #[serde(default)]
+    spare_superblock: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -104,7 +111,9 @@ pub(super) fn check_all(
             broken: false,
             accepted: false,
             committed: true,
+            protected: true,
             outdated: 0,
+            spare_superblock: false,
         }),
         failed: None,
     }
@@ -443,11 +452,12 @@ impl Job {
         };
         Ok(self.failed.is_none() && !mounted(&mount_path(pool, &home.id), &set.fs_uuid, 5)?)
     }
-    /// A half-built home stays closed, or its members would drift apart.
+    /// A half-built home stays closed, or its members would drift apart. So does
+    /// one whose arrays have to be stopped once more.
     pub(in super::super) fn holds(&self, home: &str) -> bool {
         self.home
             .as_ref()
-            .is_some_and(|h| h.id == home && !h.committed && !self.needs_review())
+            .is_some_and(|h| h.id == home && !h.protected && !self.needs_review())
     }
     /// The owner went on without a lost disk, so a failed repair can go on.
     pub(in super::super) fn retry(&mut self, j: &Journal, pool: &str) -> Result<()> {
@@ -483,14 +493,18 @@ pub(super) fn note_dirty(pool: &str, home: &str, dirty: bool) {
     }
 }
 
-/// Two-parity storage has no write journal, and neither has storage whose
-/// change was given up. After a power loss a rebuild can return wrong contents
-/// for the files that were being saved.
+/// Without a log, the parity of a row that was being written can be wrong after
+/// a power loss. A rebuild then returns wrong contents, also of older files
+/// that share the row.
 pub(in super::super) fn may_be_damaged(j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
-    let dirty = DIRTY
-        .lock()
-        .is_ok_and(|h| h.contains(&(pool.to_owned(), set.home_id.clone())));
-    Ok(dirty || forced(j, pool, &set.home_id)?)
+    let dirty = is_dirty(pool, &set.home_id);
+    let marked = session::marked(j, pool, set)
+        && (!set.absent().is_empty() || session::lost_member(pool, set));
+    Ok(dirty || marked || forced(j, pool, &set.home_id)?)
+}
+
+pub(super) fn is_dirty(pool: &str, home: &str) -> bool {
+    (DIRTY.lock()).is_ok_and(|h| h.contains(&(pool.to_owned(), home.to_owned())))
 }
 
 /// The slices a disk holds, as (tier, bytes).
@@ -570,7 +584,7 @@ pub(in super::super) fn admit(
         )?;
         require(
             accept_damage || !may_be_damaged(j, pool, set)?,
-            "Power was lost while files were being saved. Confirm that these files may be damaged.",
+            "Power was lost while files were being saved. Confirm that files may be damaged.",
         )?;
     }
     Ok(())
@@ -645,6 +659,7 @@ pub(in super::super) fn resume_all(mount: &IntentMount) -> Result<()> {
             }
             && !s.history(pool)?.destroyed
             && s.pending_job(pool)?.is_none()
+            && s.check_loss(pool).is_ok()
             && reshape::pending_job(&s.journal, pool)?.is_none()
             && current(&s.journal, pool, s.verified_layout(pool)?.as_ref())?.is_some())
     };
@@ -703,6 +718,96 @@ fn tiers<'a>(pool: &str, set: &'a ParitySet) -> Vec<Tier<'a>> {
         kind: Some(t.kind),
     }))
     .collect()
+}
+
+fn open(
+    pool: &str,
+    layout: &Layout,
+    set: &ParitySet,
+    tier: u32,
+    pm: &ParityMember,
+) -> Result<String> {
+    let disk = layout
+        .members
+        .iter()
+        .find(|d| d.records_guid == pm.member_guid)
+        .ok_or_else(|| invalid("missing parity disk"))?;
+    let lv = span::tier_lv_path(pool, disk, &set.home_id, tier);
+    require(
+        lvm_on(disk, "lvs", &["--noheadings", "-o", "lv_uuid", &lv])?.trim() == pm.lv_uuid,
+        "parity volume identity changed",
+    )?;
+    let name = span::tier_dm_name(pool, &pm.member_guid, &set.home_id, tier);
+    if !guard::verify_dm_identity(&name, Some(&pm.dm_uuid), Some(&lv))? {
+        command(
+            "integritysetup",
+            &["open", "--buffer-sectors", "128", &lv, &name],
+        )?;
+        require(
+            guard::verify_dm_identity(&name, Some(&pm.dm_uuid), Some(&lv))?,
+            "missing integrity mapping",
+        )?;
+    }
+    Ok(format!("/dev/mapper/{name}"))
+}
+
+fn present<'a>(layout: &Layout, members: &'a [ParityMember]) -> Vec<&'a ParityMember> {
+    let here = |m: &&ParityMember| {
+        let mut disks = layout.members.iter();
+        disks.any(|d| d.records_guid == m.member_guid)
+    };
+    members.iter().filter(here).collect()
+}
+
+/// Whether the set opens at all when it is started without the disk that could
+/// complete its last saves. Nothing is changed until it did.
+fn try_out(pool: &str, layout: &Layout, set: &ParitySet) -> Result<bool> {
+    let mut groups = Vec::new();
+    for tier in tiers(pool, set) {
+        let devices = present(layout, tier.members)
+            .into_iter()
+            .map(|pm| open(pool, layout, set, tier.index, pm))
+            .collect::<Result<Vec<_>>>()?;
+        groups.push((tier.index, devices));
+    }
+    super::try_forced(pool, set, &groups).map_err(|e| {
+        tracing::warn!(pool, home = %set.home_id, %e, "forced start tried in vain");
+        invalid("This storage can’t be opened without the missing disk. Nothing was changed on the other disks. Connect the missing disk again: it can still bring everything back.")
+    })
+}
+
+/// Giving up a disk is final. If its set then only starts by force, that has to
+/// work on throwaway copies first.
+pub(in super::super) fn admit_loss(pool: &str, next: &Layout, set: &ParitySet) -> Result<()> {
+    if dual(set) || set.state != ParitySetState::Ready {
+        return Ok(());
+    }
+    for tier in tiers(pool, set) {
+        if tier.kind == Some(TierKind::Raid1Mirror) {
+            continue;
+        }
+        for pm in present(next, tier.members) {
+            let dev = open(pool, next, set, tier.index, pm)?;
+            let out = command("mdadm", &["--examine", &dev])?;
+            let head = match tier.kind {
+                Some(kind) => span::parse_tier_member_examine(&out, kind)?,
+                None => parse_member_header(&out)?,
+            };
+            if head.state_dirty && !head.has_ppl {
+                return try_out(pool, next, set).map(drop);
+            }
+        }
+    }
+    Ok(())
+}
+
+const CUT_OFF: &str =
+    "Power was lost while files were being saved. Confirm that files may be damaged.";
+
+struct Start {
+    devices: Vec<String>,
+    striped: bool,
+    force: bool,
 }
 
 struct Repair<'a> {
@@ -768,7 +873,9 @@ impl Repair<'_> {
                     broken: false,
                     accepted: false,
                     committed: false,
+                    protected: false,
                     outdated: 0,
+                    spare_superblock: false,
                 });
                 job.save(&s.journal, self.pool)?;
             }
@@ -840,9 +947,7 @@ impl Repair<'_> {
                 return Ok(());
             }
         } else {
-            for tier in tiers(self.pool, set) {
-                self.assemble(job, layout, set, &tier)?;
-            }
+            self.assemble(job, layout, set)?;
         }
         let dir = mount_path(self.pool, &set.home_id);
         self.mount(set, &dir).map(drop)
@@ -855,7 +960,7 @@ impl Repair<'_> {
             let md = md_device_path(self.pool, &set.home_id);
             if let Err(e) = mount_root(&md, dir, "ro") {
                 tracing::warn!(pool = self.pool, %e, "mounting without the newest saves");
-                mount_root(&md, dir, "ro,rescue=nologreplay").map_err(|_| e)?;
+                mount_older(&md, dir).map_err(|_| e)?;
             }
         }
         let options = command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", dir])?;
@@ -872,9 +977,7 @@ impl Repair<'_> {
             .find(|m| m.records_guid == job.target)
             .ok_or_else(|| invalid("the new disk is missing"))?
             .clone();
-        for tier in tiers(self.pool, set) {
-            self.assemble(job, layout, set, &tier)?;
-        }
+        self.assemble(job, layout, set)?;
         let forced = forced(&self.journal, self.pool, &set.home_id)?;
         if forced && !self.home(job)?.checked {
             let (mut found, broken) = self.inspect(layout, set, true)?;
@@ -958,7 +1061,10 @@ impl Repair<'_> {
     }
 
     fn derive_parity(&self, set: &ParitySet, lost: usize) -> Result<()> {
-        for tier in tiers(self.pool, set).iter().filter(|t| t.kind.is_none()) {
+        for tier in tiers(self.pool, set)
+            .iter()
+            .filter(|t| t.kind != Some(TierKind::Raid1Mirror))
+        {
             std::fs::write(sysfs(&tier.md, "sync_action")?, "repair").map_err(unavailable)?;
             settle(&tier.md, lost)?;
         }
@@ -978,8 +1084,8 @@ impl Repair<'_> {
         Ok(most)
     }
 
-    /// Stops what the repair runs before its commit. Until the new disk has a
-    /// slice, the folder can still be open.
+    /// Stops what the repair runs as long as the home is held. Until the new disk
+    /// has a slice, the folder can still be open.
     fn close(&self, s: &Store, job: &Job) -> Result<()> {
         let begun = |h: &&Home| job.holds(&h.id) && h.slices.values().any(|s| s.added.is_some());
         let Some(home) = job.home.as_ref().filter(begun) else {
@@ -1123,53 +1229,74 @@ impl Repair<'_> {
         Ok(places)
     }
 
-    fn open(
-        &self,
-        layout: &Layout,
-        set: &ParitySet,
-        tier: u32,
-        pm: &ParityMember,
-    ) -> Result<String> {
-        let disk = layout
-            .members
-            .iter()
-            .find(|d| d.records_guid == pm.member_guid)
-            .ok_or_else(|| invalid("missing parity disk"))?;
-        let lv = span::tier_lv_path(self.pool, disk, &set.home_id, tier);
-        require(
-            lvm_on(disk, "lvs", &["--noheadings", "-o", "lv_uuid", &lv])?.trim() == pm.lv_uuid,
-            "parity volume identity changed",
-        )?;
-        let name = span::tier_dm_name(self.pool, &pm.member_guid, &set.home_id, tier);
-        if !guard::verify_dm_identity(&name, Some(&pm.dm_uuid), Some(&lv))? {
-            command(
-                "integritysetup",
-                &["open", "--buffer-sectors", "128", &lv, &name],
-            )?;
-            require(
-                guard::verify_dm_identity(&name, Some(&pm.dm_uuid), Some(&lv))?,
-                "missing integrity mapping",
-            )?;
+    /// Starts all arrays of a set. If one only starts by force, that is tried on
+    /// copies first, which needs all of them closed.
+    fn assemble(&self, job: &mut Job, layout: &Layout, set: &ParitySet) -> Result<()> {
+        let tiers = tiers(self.pool, set);
+        let find = |job: &Job| -> Result<Vec<Option<Start>>> {
+            let one = |tier| self.closed_array(job, layout, set, tier);
+            tiers.iter().map(one).collect()
+        };
+        let mut found = find(job)?;
+        if found.iter().flatten().any(|s| s.force) {
+            if found.iter().any(Option::is_none) {
+                self.stop(set, &job.target)?;
+                found = find(job)?;
+            }
+            require(job.accept_damage, CUT_OFF)?;
+            if !dual(set) && try_out(self.pool, layout, set)? {
+                self.home(job)?.spare_superblock = true;
+                job.save(&self.journal, self.pool)?;
+            }
         }
-        Ok(format!("/dev/mapper/{name}"))
+        // md calls the parity clean even if a disk dropped out before the
+        // marked areas were repaired.
+        let striped = found.iter().flatten().any(|s| s.striped);
+        if found.iter().flatten().any(|s| s.force)
+            || striped && session::marked(&self.journal, self.pool, set)
+        {
+            require(job.accept_damage, CUT_OFF)?;
+            note_forced(&self.journal, self.pool, &set.home_id)?;
+        }
+        for (tier, start) in tiers.iter().zip(&found) {
+            let Some(start) = start else { continue };
+            let uuid = format!("--uuid={}", tier.uuid);
+            let mut args = vec!["--assemble", "--run", &tier.md, &uuid];
+            if start.force {
+                args.push("--force");
+            }
+            args.extend(start.devices.iter().map(String::as_str));
+            command("mdadm", &args)?;
+            if tier.index > 0 {
+                command("btrfs", &["device", "scan", &tier.md])?;
+            }
+        }
+        if self.home(job)?.spare_superblock {
+            recover_superblock(&md_device_path(self.pool, &set.home_id))?;
+            self.home(job)?.spare_superblock = false;
+            job.save(&self.journal, self.pool)?;
+        }
+        note_dirty(self.pool, &set.home_id, false);
+        Ok(())
     }
 
-    /// Starts one array from the surviving members and a new one that md
-    /// already knows.
-    fn assemble(&self, job: &mut Job, layout: &Layout, set: &ParitySet, tier: &Tier) -> Result<()> {
+    /// How to start an array from the surviving members and a new one that md
+    /// already knows. None if it runs.
+    fn closed_array(
+        &self,
+        job: &Job,
+        layout: &Layout,
+        set: &ParitySet,
+        tier: &Tier,
+    ) -> Result<Option<Start>> {
         if Path::new(&tier.md).try_exists().map_err(unavailable)? {
-            return Ok(());
+            return Ok(None);
         }
         let mut devices = vec![];
         let mut roles = BTreeSet::new();
-        let (mut dirty, mut protected) = (false, true);
-        for pm in tier.members.iter().filter(|pm| {
-            layout
-                .members
-                .iter()
-                .any(|m| m.records_guid == pm.member_guid)
-        }) {
-            let dev = self.open(layout, set, tier.index, pm)?;
+        let (mut dirty, mut logged) = (false, true);
+        for pm in present(layout, tier.members) {
+            let dev = open(self.pool, layout, set, tier.index, pm)?;
             let out = command("mdadm", &["--examine", &dev])?;
             let head = match tier.kind {
                 Some(kind) => span::parse_tier_member_examine(&out, kind)?,
@@ -1188,16 +1315,14 @@ impl Repair<'_> {
                 "a surviving parity disk doesn't match the pool's records",
             )?;
             dirty |= head.state_dirty;
-            protected &= head.protected;
+            logged &= head.has_ppl;
             devices.push(dev);
         }
-        let added = self
-            .home(job)?
-            .slices
-            .get(&tier.index)
+        let added = (job.home.as_ref())
+            .and_then(|home| home.slices.get(&tier.index))
             .and_then(|s| s.added.clone());
         if let Some(new) = &added {
-            let dev = self.open(layout, set, tier.index, new)?;
+            let dev = open(self.pool, layout, set, tier.index, new)?;
             // As a spare it has no place yet, and md would choose one.
             if !blank_header(&dev)?
                 && command("mdadm", &["--examine", &dev]).is_ok_and(|out| {
@@ -1207,27 +1332,12 @@ impl Repair<'_> {
                 devices.push(dev);
             }
         }
-        let force = dirty && tier.kind.is_none() && (dual(set) || !protected);
-        require(
-            !force || job.accept_damage,
-            "Power was lost while files were being saved. Confirm that these files may be damaged.",
-        )?;
-        if force {
-            self.journal
-                .replace(&forced_path(self.pool, &set.home_id), &true)?;
-        }
-        let uuid = format!("--uuid={}", tier.uuid);
-        let mut args = vec!["--assemble", "--run", &tier.md, &uuid];
-        if force {
-            args.push("--force");
-        }
-        args.extend(devices.iter().map(String::as_str));
-        command("mdadm", &args)?;
-        if tier.index > 0 {
-            command("btrfs", &["device", "scan", &tier.md])?;
-        }
-        note_dirty(self.pool, &set.home_id, false);
-        Ok(())
+        let striped = tier.kind != Some(TierKind::Raid1Mirror);
+        Ok(Some(Start {
+            devices,
+            striped,
+            force: striped && dirty && !logged,
+        }))
     }
 
     /// Reads everything through the file system checksums. Returns what the
@@ -1364,6 +1474,8 @@ impl Repair<'_> {
     fn verify(&self, job: &mut Job, layout: &Layout, set: &ParitySet) -> Result<bool> {
         self.home(job)?.committed = true;
         reshape::restore_protection(&self.journal, self.pool, layout, set)?;
+        self.home(job)?.protected = true;
+        job.save(&self.journal, self.pool)?;
         let mut generation = session::begin(&self.journal, self.pool, set)?;
         if let Err(e) = assemble_readonly(self.pool, set, &layout.members) {
             // Without the newest saves the files can at least be copied.
@@ -1807,7 +1919,9 @@ mod tests {
                 broken: false,
                 accepted: false,
                 committed: false,
+                protected: false,
                 outdated: 0,
+                spare_superblock: false,
             }),
             failed: None,
         };

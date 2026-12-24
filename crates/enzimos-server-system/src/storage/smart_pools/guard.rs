@@ -551,7 +551,14 @@ pub fn verified_md_stop(
     if !verify_md_for_teardown(md_dev, expected_md_uuid, allowed_dm_names)? {
         return Ok(());
     }
-    command("mdadm", &["--stop", md_dev])?;
+    let started = std::time::Instant::now();
+    // Programs that watch for new disks open an array for a moment.
+    while let Err(e) = command("mdadm", &["--stop", md_dev]) {
+        if started.elapsed().as_secs() >= 3 {
+            return Err(e);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
     require(
         !Path::new(md_dev).try_exists().map_err(unavailable)?,
         &format!("md device {md_dev} still present after verified mdadm --stop"),

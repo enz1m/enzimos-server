@@ -186,7 +186,7 @@ fn check_interrupted(mount: &IntentMount, pool: &str, now: i64) -> Result<()> {
         .iter()
         .filter(|set| waits(pool, &layout, set) && !held(pool, &layout, set))
     {
-        let checked = check_parity_set(mount, pool, &set.home_id, &review).map(drop);
+        let checked = check_parity_set(mount, pool, &set.home_id, &review, true).map(drop);
         if checked.is_err()
             && (waits(pool, &layout, set) || super::writers::cohort::ended_by_stop())
         {
@@ -258,7 +258,7 @@ fn check_reported(mount: &IntentMount, pool: &str, now: i64) -> Result<()> {
     for area in &homes {
         let set = layout.parity_sets.iter().find(|set| set.fs_uuid == *area);
         let checked = check_damaged(mount, pool, area, false).and_then(|_| match set {
-            Some(set) => check_parity_set(mount, pool, &set.home_id, &review).map(drop),
+            Some(set) => check_parity_set(mount, pool, &set.home_id, &review, false).map(drop),
             None => Ok(()),
         });
         if checked.is_err() && super::writers::cohort::ended_by_stop() {
@@ -584,7 +584,7 @@ fn check_everything(
     {
         let checked = match set.state {
             ParitySetState::Ready if set.absent().is_empty() => {
-                check_parity_set(mount, pool, &set.home_id, review).map(drop)
+                check_parity_set(mount, pool, &set.home_id, review, false).map(drop)
             }
             _ => Err(invalid("not checked, this storage needs repair first")),
         };
@@ -1129,14 +1129,16 @@ fn begin_in_use(mount: &IntentMount, id: &str, home_id: &str) -> Result<Option<B
     Ok(ready.then_some(layout))
 }
 
-/// Checks one parity set. A healthy one stays in use, any other can be saved
-/// to again afterwards. The caller holds the pool's lease. Returns md's
-/// mismatch count.
+/// Checks one parity set. `after_stop` lets one that was cut off while it was
+/// saved to do with the areas that its arrays marked. A healthy one stays in
+/// use, any other can be saved to again afterwards. The caller holds the pool's
+/// lease. Returns md's mismatch count.
 pub(super) fn check_parity_set(
     mount: &IntentMount,
     id: &str,
     home_id: &str,
     digest: &str,
+    after_stop: bool,
 ) -> Result<u64> {
     let in_use = begin_in_use(mount, id, home_id)?;
     let (s, layout) = match in_use {
@@ -1183,7 +1185,12 @@ pub(super) fn check_parity_set(
         None
     };
 
-    let md_res = super::parity::session::check(id, &set, cache);
+    let repaired = after_stop && super::parity::session::repair_marked(&journal, id, &set)?;
+    let md_res = if repaired {
+        Ok(None)
+    } else {
+        super::parity::session::check(id, &set, cache).map(Some)
+    };
     // What the check itself found counts first.
     let settled = match generation {
         None => super::parity::session::settle(mount, id, &set),
@@ -1197,7 +1204,9 @@ pub(super) fn check_parity_set(
     let mut incomplete_reason: Option<String> = None;
     let mismatch_cnt: u64;
     match md_res {
-        Ok(proof) => {
+        // Nothing but the marked areas was in doubt.
+        Ok(None) => mismatch_cnt = 0,
+        Ok(Some(proof)) => {
             mismatch_cnt = proof.mismatch_cnt;
             if !proof.repaired.is_empty() {
                 let repaired = proof.repaired.iter();
@@ -1233,7 +1242,7 @@ pub(super) fn check_parity_set(
     if damage_reason.is_none() {
         settled?;
     }
-    if damage_reason.is_none() && incomplete_reason.is_none() {
+    if !repaired && damage_reason.is_none() && incomplete_reason.is_none() {
         super::pause("parity-after-md-proof");
         let dir = super::parity::mount_path(id, home_id);
         match super::parity::check_source(id, &set, cache)
@@ -1246,7 +1255,7 @@ pub(super) fn check_parity_set(
             }
             Ok(_) if generation.is_none() => {
                 super::parity::session::fence_for_check(&journal, id, &set)?;
-                return check_parity_set(mount, id, home_id, digest);
+                return check_parity_set(mount, id, home_id, digest, false);
             }
             Ok(status) => {
                 match super::parity::rebuild::name_damage(&journal, id, &layout, &set, &status) {

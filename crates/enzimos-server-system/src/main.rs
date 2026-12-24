@@ -623,8 +623,11 @@ async fn main() -> ExitCode {
     let scheduled = storage.clone();
     let maintenance_task = smart_mount.map(|mount| {
         tokio::spawn(async move {
+            // Folders that a power cut closed wait for the first round.
+            let mut pause = 10;
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
+                pause = 60;
                 let (mount, state) = (mount.clone(), scheduled.clone());
                 let result = tokio::task::spawn_blocking(move || {
                     use enzimos_server_system::storage::{now, smart_pools};
