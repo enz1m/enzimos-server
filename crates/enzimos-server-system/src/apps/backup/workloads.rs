@@ -219,10 +219,11 @@ pub(super) fn capture(
             if path != installed.data_path || installed.pool != job.workload_pool {
                 return Err("App data location changed".into());
             }
+            let template = fs::read_to_string(apps.dir(id).join("app.toml"))?;
             let (running, _note) = pause(apps, id, job)?;
             let result = write(
                 json!({"installed":installed,
-                    "template":fs::read_to_string(apps.dir(id).join("app.toml"))?,
+                    "template":template,
                     "uid":apps::ids(apps::APPS_USER,false),"gid":apps::ids(apps::SHARE_GROUP,true)
                 }),
                 Path::new(&path),
