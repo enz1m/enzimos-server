@@ -197,7 +197,7 @@ pub fn guard(durable: &Durable, pool: &ManagedPool) -> Result<(), Refusal> {
         Some(_) => Err(Refusal(
             "pool-fenced",
             format!(
-                "{} is closed because only an older copy is connected; Pools says what to do",
+                "{} is closed because the connected copy may be an older one; Pools says what to do",
                 pool.name
             ),
         )),

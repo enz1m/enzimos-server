@@ -2314,7 +2314,7 @@ pub fn pool_health_message(
         return (pool.health == "unavailable").then(|| (
             NotificationLevel::Error,
             format!("Pool {name} is closed"),
-            "Only an older copy is connected. Newer files are on a disk that is missing or can't be read. Open Pools to see what to do.".into(),
+            "The connected copy may be an older one. Newer files may be on a disk that is missing or can't be read. Open Pools to see what to do.".into(),
         ));
     }
     match pool.health.as_str() {
