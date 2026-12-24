@@ -41,8 +41,8 @@
   }
   const add = () =>
     run(async () => {
-      await source.addKey(sandbox.id, key.trim());
-      onchanged();
+      // It can be kept although the sandbox didn't answer.
+      await source.addKey(sandbox.id, key.trim()).finally(onchanged);
       await tell();
     });
   async function copy(text: string) {
