@@ -164,6 +164,8 @@ fn pool(params: &Value) -> Result<&str> {
 /// Declared before `Store` in `Operation::perform` so Rust's LIFO drop order guarantees
 /// any open `Store` lock is released before `Drop` reopens `Store` to reconcile
 /// `set_cached_pool_pending_job(pool, store.has_active_job(pool).unwrap_or(true))`.
+const CREATING: &str = "A new Protected folder is being prepared in this pool. Wait until that has finished, or choose Stop on the page of this pool first.";
+
 pub(super) struct PendingJobCacheGuard {
     pool: Option<String>,
     mount: IntentMount,
@@ -663,6 +665,7 @@ impl Operation {
                 "a lost disk is being replaced. Finish that repair first",
             )?;
         }
+        require(self.everyday() || !super::expand::creating(id), CREATING)?;
         require(
             self.everyday() || !super::expand::running(id),
             "The Protected folders of this pool are getting more space. Wait until that has finished, or choose Stop growing on the page of this pool first.",
@@ -684,15 +687,10 @@ impl Operation {
                     .is_none_or(|job| self.kind == "smart-pool-destroy" && !job.unattended()),
             "resume the offline parity change before further mutations",
         )?;
-        let pjob_path = format!("pools/{id}/parity-create-job");
-        if s.journal.exists(&pjob_path)? {
-            let active_pjob: Option<super::parity::ParityCreateJob> =
-                s.journal.single(&pjob_path)?;
-            require(
-                active_pjob.is_none(),
-                "another parity create job is already in flight or needs recovery",
-            )?;
-        }
+        require(
+            self.everyday() || super::create::pending(s, id)?.is_none(),
+            CREATING,
+        )?;
         let djob_path = format!("pools/{id}/device-change-job");
         if s.journal.exists(&djob_path)? {
             let active_djob: Option<super::live_change::DeviceChangeJob> =
@@ -890,15 +888,6 @@ impl Operation {
         if self.kind == "smart-folder-share" {
             super::readiness::validate(&layout, params)?;
         } else if self.kind == "smart-parity-set-create" {
-            let pjob_path = format!("pools/{id}/parity-create-job");
-            if s.journal.exists(&pjob_path)? {
-                let active_job: Option<super::parity::ParityCreateJob> =
-                    s.journal.single(&pjob_path)?;
-                require(
-                    active_job.is_none(),
-                    "another parity create job is already in flight",
-                )?;
-            }
             let raw_members: Vec<String> =
                 serde_json::from_value(params["members"].clone()).map_err(invalid)?;
             let members = super::policy::validate_raw_members(&raw_members)?;
@@ -3040,188 +3029,23 @@ impl Operation {
                     j_u64 == 4 || j_u64 == 8,
                     "unsupported integrity journal size (only 4 MiB and 8 MiB are qualified)",
                 )?;
-                let journal_mib = j_u64 as u32;
-                let journal_bytes = u64::from(journal_mib) << 20;
-                let home_id = super::nonce()?;
-                let policy = super::policy::LayoutPolicy {
-                    recipe: super::policy::Recipe::Parity { p: 1 },
-                    scope: super::policy::DiskScope::Exact {
-                        members: selected.clone(),
-                    },
-                    media: super::policy::MediaFilter::Any,
-                    cache: None,
-                };
-                let pjob_path = format!("pools/{id}/parity-create-job");
-                let mut job = super::parity::ParityCreateJob {
-                    pool: id.to_owned(),
-                    home_id: home_id.clone(),
-                    members: selected.iter().cloned().collect(),
-                    member_bytes,
-                    journal_mib,
-                    phase: super::parity::ParityCreatePhase::Provisioning,
-                    progress: std::collections::BTreeMap::new(),
-                    proved_members: Vec::new(),
-                    md_uuid: None,
-                    fs_uuid: None,
-                };
-                // Admit slices in host-wide ledger (reconciling live host rescue sessions first
-                // so surviving rescue mappings count against steady admission, Blocker D)
-                // and persist durable intent job under Store lock.
-                let mut ledger = s.admission_ledger()?;
-                let live_rescue = super::ledger::reconcile_host_rescue_ledger()?;
-                let mut combined = ledger.clone();
-                for (rk, rv) in &live_rescue {
-                    combined
-                        .mappings
-                        .entry(rk.clone())
-                        .or_insert_with(|| rv.clone());
-                }
-                let ledger_key = format!("{id}:{home_id}:steady");
-                let new_entry = super::ledger::MappingEntry {
-                    pool: id.to_owned(),
-                    home_id: home_id.clone(),
-                    role: super::ledger::MappingRole::Initialising,
-                    journal_mib,
-                    count: selected.len(),
-                };
-                combined.admit_slices(ledger_key.clone(), new_entry.clone())?;
-                ledger.admit_slices(ledger_key.clone(), new_entry)?;
-                s.save_admission_ledger(&ledger)?;
-                s.journal.replace(&pjob_path, &Some(&job))?;
-                pending_guard.arm(id);
-
-                // Release Store lock before long wipe / zero-proof / mdadm / mkfs work
-                // while holding per-pool RAII lease `_lease` (R6, #11).
-                let members_snapshot = layout.members.clone();
-                let mount_clone = self.mount.clone();
-                let wait_dur = std::time::Duration::from_secs(20);
-                drop(s);
                 drop(priority);
-
-                let build_res: Result<super::records::ParitySet> = (|| {
-                    let mut proved = Vec::new();
-                    for guid in &selected {
-                        let m = members_snapshot
-                            .iter()
-                            .find(|m| m.records_guid == *guid)
-                            .ok_or_else(|| invalid("missing pool member"))?;
-                        let existing_prog = job.progress.get(guid).cloned();
-                        let mut persist_progress =
-                            |prog: &super::parity::ZeroProofProgress| -> Result<()> {
-                                job.progress.insert(guid.clone(), prog.clone());
-                                let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
-                                st.journal.replace(&pjob_path, &Some(&job))?;
-                                Ok(())
-                            };
-                        let pm = super::parity::provision_and_prove_member(
-                            id,
-                            m,
-                            &home_id,
-                            member_bytes,
-                            journal_bytes,
-                            existing_prog,
-                            &mut persist_progress,
-                        )?;
-                        job.proved_members.push(pm.clone());
-                        proved.push(pm);
-                        let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
-                        st.journal.replace(&pjob_path, &Some(&job))?;
-                    }
-                    super::failpoint("parity-create-after-lv")?;
-                    job.phase = super::parity::ParityCreatePhase::ArrayCreating;
-                    {
-                        let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
-                        st.journal.replace(&pjob_path, &Some(&job))?;
-                    }
-                    let mut persist_stack = |md_uuid: &str, fs_uuid: &str| -> Result<()> {
-                        job.md_uuid = Some(md_uuid.to_owned());
-                        job.fs_uuid = Some(fs_uuid.to_owned());
-                        job.phase = super::parity::ParityCreatePhase::Committing;
-                        let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
-                        st.journal.replace(&pjob_path, &Some(&job))?;
-                        Ok(())
-                    };
-                    let set = super::parity::create_parity_set_on_linux(
-                        id,
-                        &home_id,
-                        policy,
-                        member_bytes,
-                        proved,
-                        &super::journal::Journal::pin(mount_clone.clone(), false)?,
-                        &mut persist_stack,
-                    )?;
-                    super::failpoint("parity-create-before-commit")?;
-                    Ok(set)
-                })();
-
-                let set = match build_res {
-                    Ok(set) => set,
-                    Err(e) => {
-                        let cleaned =
-                            super::parity::teardown_aborted_parity_set(id, &job, &members_snapshot);
-                        if cleaned.is_ok()
-                            && let Ok(mut st) = Store::open_wait(mount_clone, wait_dur)
-                        {
-                            let _ = st
-                                .journal
-                                .replace(&pjob_path, &None::<super::parity::ParityCreateJob>);
-                            if let Ok(mut l) = st.admission_ledger()
-                                && l.release_slices(&ledger_key)
-                            {
-                                let _ = st.save_admission_ledger(&l);
-                            }
-                            pending_guard.refresh_with(&st);
-                        }
-                        return Err(e);
-                    }
-                };
-
-                // Reacquire Store lock via bounded wait, revalidate head, enforce record budget, and commit.
-                let mut s = Store::open_wait(self.mount.clone(), wait_dur)?;
-                let live_h = s.history(id)?;
-                if live_h.tip() != Some(&base) {
-                    // R6: only release charges if teardown actually succeeded.
-                    super::parity::teardown_aborted_parity_set(id, &job, &members_snapshot)?;
-                    s.journal
-                        .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)?;
-                    let mut l = s.admission_ledger()?;
-                    if l.release_slices(&ledger_key) {
-                        s.save_admission_ledger(&l)?;
-                    }
-                    pending_guard.refresh_with(&s);
-                    return Err(invalid("pool layout changed during parity set creation"));
-                }
-                let mut next = layout.clone();
-                next.parity_sets.push(set.clone());
-                super::policy::check_record_budget(&next, true)?;
-                let disks = next
-                    .members
-                    .iter()
-                    .cloned()
-                    .map(RecordDisk::open)
-                    .collect::<Result<Vec<_>>>()?;
-                let r = s.commit(
+                let made = super::create::start(
+                    &mut s,
+                    &self.mount,
                     id,
-                    Some(&base),
-                    enzimos_server_protocol::SmartOperation::SmartPoolAreaCreate,
+                    super::create::New {
+                        members: selected.into_iter().collect(),
+                        member_bytes,
+                        journal_mib: j_u64 as u32,
+                        folder: None,
+                    },
                     &digest,
-                    &next,
-                    &disks,
+                    &mut pending_guard,
                 )?;
-                // R1 failpoint: crash AFTER durable records commit and BEFORE clearing parity-create-job.
-                drop(disks);
-                s.advance_live(&base)?;
-                super::failpoint("parity-create-after-commit")?;
-                s.journal
-                    .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)?;
-                pending_guard.refresh_with(&s);
-                let mut ledger = s.admission_ledger()?;
-                if let Some(entry) = ledger.mappings.get_mut(&ledger_key) {
-                    entry.role = super::ledger::MappingRole::Open;
-                }
-                s.save_admission_ledger(&ledger)?;
+                let set = made.set;
                 return Ok(
-                    json!({"pool": id, "homeId": set.home_id, "fsUuid": set.fs_uuid, "mdUuid": set.md_uuid, "generation": r.generation}),
+                    json!({"pool": id, "homeId": set.home_id, "fsUuid": set.fs_uuid, "mdUuid": set.md_uuid, "generation": made.revision.generation}),
                 );
             }
             "smart-unsafe-folder-create" => {
@@ -3606,7 +3430,7 @@ impl Operation {
                 // and maintenance remain responsive while holding the pool lease.
                 let members_snapshot = layout.members.clone();
                 let mount_clone = self.mount.clone();
-                let wait_dur = std::time::Duration::from_secs(20);
+                let wait_dur = super::pool_check::STORE_WAIT;
 
                 let prov_res: Result<super::ssd_tier::ProvisionedFastMirror> =
                     super::activation::run_unlocked_fast_mirror_provision(
@@ -3880,7 +3704,7 @@ impl Operation {
                         });
                     super::readiness::refresh_soon(&self.mount);
                     if let Err(e) = opened {
-                        super::activation::resume_fast_mirrors_later();
+                        super::activation::resume_later();
                         s.activate(id, false)?;
                         return Err(e);
                     }
@@ -3917,12 +3741,12 @@ impl Operation {
                     {
                         let _ = s.end_fast_mirror_replacement(id, &fmrjob.home_id);
                     }
-                    super::activation::resume_fast_mirrors_later();
+                    super::activation::resume_later();
                     pending_guard.refresh_with(&s);
                     return Err(e);
                 }
                 let r = cut_over_fast_mirror(&mut s, id, &mut fmrjob, &digest)
-                    .inspect_err(|_| super::activation::resume_fast_mirrors_later())?;
+                    .inspect_err(|_| super::activation::resume_later())?;
                 return Ok(json!({
                     "pool": id,
                     "homeId": home_id,
@@ -4667,210 +4491,33 @@ impl Operation {
                     .as_u64()
                     .or_else(|| params["memberBytes"].as_u64())
                     .ok_or_else(|| invalid("missing memberBytes"))?;
-                let journal_mib = parse_journal_mib(params)?;
-                let journal_bytes = u64::from(journal_mib) << 20;
-                let home_id = super::nonce()?;
-                let folder_id = super::nonce()?;
-                let policy = super::policy::LayoutPolicy {
-                    recipe: super::policy::Recipe::Parity { p: 1 },
-                    scope: super::policy::DiskScope::Exact {
-                        members: selected.clone(),
-                    },
-                    media: super::policy::MediaFilter::Any,
-                    cache: None,
-                };
-                let pjob_path = format!("pools/{id}/parity-create-job");
-                let mut job = super::parity::ParityCreateJob {
-                    pool: id.to_owned(),
-                    home_id: home_id.clone(),
-                    members: selected.iter().cloned().collect(),
-                    member_bytes,
-                    journal_mib,
-                    phase: super::parity::ParityCreatePhase::Provisioning,
-                    progress: std::collections::BTreeMap::new(),
-                    proved_members: Vec::new(),
-                    md_uuid: None,
-                    fs_uuid: None,
-                };
-                let mut ledger = s.admission_ledger()?;
-                let live_rescue = super::ledger::reconcile_host_rescue_ledger()?;
-                let mut combined = ledger.clone();
-                for (rk, rv) in &live_rescue {
-                    combined
-                        .mappings
-                        .entry(rk.clone())
-                        .or_insert_with(|| rv.clone());
-                }
-                let ledger_key = format!("{id}:{home_id}:steady");
-                let new_entry = super::ledger::MappingEntry {
-                    pool: id.to_owned(),
-                    home_id: home_id.clone(),
-                    role: super::ledger::MappingRole::Initialising,
-                    journal_mib,
-                    count: selected.len(),
-                };
-                combined.admit_slices(ledger_key.clone(), new_entry.clone())?;
-                ledger.admit_slices(ledger_key.clone(), new_entry)?;
-                s.save_admission_ledger(&ledger)?;
-                s.journal.replace(&pjob_path, &Some(&job))?;
-                pending_guard.arm(id);
-
-                let members_snapshot = layout.members.clone();
-                let mount_clone = self.mount.clone();
-                let wait_dur = std::time::Duration::from_secs(20);
-                drop(s);
                 drop(priority);
-
-                let build_res: Result<(super::records::ParitySet, super::records::Folder)> =
-                    (|| {
-                        let mut proved = Vec::new();
-                        for guid in &selected {
-                            let m = members_snapshot
-                                .iter()
-                                .find(|m| m.records_guid == *guid)
-                                .ok_or_else(|| invalid("missing pool member"))?;
-                            let existing_prog = job.progress.get(guid).cloned();
-                            let mut persist_progress =
-                                |prog: &super::parity::ZeroProofProgress| -> Result<()> {
-                                    job.progress.insert(guid.clone(), prog.clone());
-                                    let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
-                                    st.journal.replace(&pjob_path, &Some(&job))?;
-                                    Ok(())
-                                };
-                            let pm = super::parity::provision_and_prove_member(
-                                id,
-                                m,
-                                &home_id,
-                                member_bytes,
-                                journal_bytes,
-                                existing_prog,
-                                &mut persist_progress,
-                            )?;
-                            job.proved_members.push(pm.clone());
-                            proved.push(pm);
-                            let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
-                            st.journal.replace(&pjob_path, &Some(&job))?;
-                        }
-                        super::failpoint("parity-create-after-lv")?;
-                        job.phase = super::parity::ParityCreatePhase::ArrayCreating;
-                        {
-                            let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
-                            st.journal.replace(&pjob_path, &Some(&job))?;
-                        }
-                        let mut persist_stack = |md_uuid: &str, fs_uuid: &str| -> Result<()> {
-                            job.md_uuid = Some(md_uuid.to_owned());
-                            job.fs_uuid = Some(fs_uuid.to_owned());
-                            job.phase = super::parity::ParityCreatePhase::Committing;
-                            let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
-                            st.journal.replace(&pjob_path, &Some(&job))?;
-                            Ok(())
-                        };
-                        let set = super::parity::create_parity_set_on_linux(
-                            id,
-                            &home_id,
-                            policy,
-                            member_bytes,
-                            proved,
-                            &super::journal::Journal::pin(mount_clone.clone(), false)?,
-                            &mut persist_stack,
-                        )?;
-                        let dir = super::parity::mount_path(id, &home_id);
-                        let subvol_path = format!("{dir}/f{folder_id}");
-                        super::linux::command("btrfs", &["subvolume", "create", &subvol_path])?;
-                        super::linux::command("btrfs", &["filesystem", "sync", &dir])?;
-                        let (subvolume_id, subvolume_uuid) =
-                            super::folders::identity(&subvol_path)?
-                                .ok_or_else(|| invalid("unreadable new parity folder subvolume"))?;
-                        super::failpoint("parity-create-before-commit")?;
-                        let folder = super::records::Folder {
-                            id: folder_id.clone(),
-                            name: fname.clone(),
-                            area: set.fs_uuid.clone(),
-                            subvolume_id,
-                            subvolume_uuid,
-                            retained_until: None,
-                            retained_from: None,
-                            previous_versions: None,
-                            snapshots: Vec::new(),
-                            grants: Vec::new(),
-                        };
-                        Ok((set, folder))
-                    })();
-
-                let (set, folder) = match build_res {
-                    Ok(pair) => pair,
-                    Err(e) => {
-                        let cleaned =
-                            super::parity::teardown_aborted_parity_set(id, &job, &members_snapshot);
-                        if cleaned.is_ok()
-                            && let Ok(mut st) = Store::open_wait(mount_clone, wait_dur)
-                        {
-                            let _ = st
-                                .journal
-                                .replace(&pjob_path, &None::<super::parity::ParityCreateJob>);
-                            if let Ok(mut l) = st.admission_ledger()
-                                && l.release_slices(&ledger_key)
-                            {
-                                let _ = st.save_admission_ledger(&l);
-                            }
-                            pending_guard.refresh_with(&st);
-                        }
-                        return Err(e);
-                    }
-                };
-
-                let mut s = Store::open_wait(self.mount.clone(), wait_dur)?;
-                let live_h = s.history(id)?;
-                if live_h.tip() != Some(&base) {
-                    super::parity::teardown_aborted_parity_set(id, &job, &members_snapshot)?;
-                    s.journal
-                        .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)?;
-                    let mut l = s.admission_ledger()?;
-                    if l.release_slices(&ledger_key) {
-                        s.save_admission_ledger(&l)?;
-                    }
-                    pending_guard.refresh_with(&s);
-                    return Err(invalid("pool layout changed during parity folder creation"));
-                }
-                let mut next = layout.clone();
-                next.parity_sets.push(set.clone());
-                next.folders.push(folder.clone());
-                super::policy::check_record_budget(&next, true)?;
-                let disks = next
-                    .members
-                    .iter()
-                    .cloned()
-                    .map(RecordDisk::open)
-                    .collect::<Result<Vec<_>>>()?;
-                let r = s.commit(
+                let made = super::create::start(
+                    &mut s,
+                    &self.mount,
                     id,
-                    Some(&base),
-                    enzimos_server_protocol::SmartOperation::SmartPoolAreaCreate,
+                    super::create::New {
+                        members: selected.iter().cloned().collect(),
+                        member_bytes,
+                        journal_mib: parse_journal_mib(params)?,
+                        folder: Some(fname),
+                    },
                     &digest,
-                    &next,
-                    &disks,
+                    &mut pending_guard,
                 )?;
-                drop(disks);
-                s.advance_live(&base)?;
-                super::failpoint("parity-create-after-commit")?;
-                s.journal
-                    .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)?;
-                pending_guard.refresh_with(&s);
-                let mut ledger = s.admission_ledger()?;
-                if let Some(entry) = ledger.mappings.get_mut(&ledger_key) {
-                    entry.role = super::ledger::MappingRole::Open;
-                }
-                s.save_admission_ledger(&ledger)?;
+                let folder = made
+                    .folder
+                    .ok_or_else(|| invalid("missing new parity folder"))?;
                 return Ok(json!({
                     "pool": id,
                     "folder": folder.id,
                     "name": folder.name,
-                    "homeId": set.home_id,
-                    "area": set.fs_uuid,
-                    "mdUuid": set.md_uuid,
+                    "homeId": made.set.home_id,
+                    "area": made.set.fs_uuid,
+                    "mdUuid": made.set.md_uuid,
                     "members": selected,
                     "createdNewSet": true,
-                    "generation": r.generation,
+                    "generation": made.revision.generation,
                 }));
             }
             "smart-parity-expand" => {
@@ -6602,6 +6249,17 @@ fn inventory(
     } else {
         "ok"
     };
+    let creating = super::create::pending(s, id)
+        .ok()
+        .flatten()
+        .filter(|job| job.phase != super::parity::ParityCreatePhase::Removing)
+        .map(|job| {
+            json!({
+                "name": job.folder.as_ref().map(|f| &f.name),
+                "percent": super::create::percent(&job),
+                "canStop": super::create::can_stop(&job),
+            })
+        });
     let active_expand_job = {
         let ejob_path = format!("pools/{id}/parity-expand-job");
         if s.journal.exists(&ejob_path).unwrap_or(false) {
@@ -6683,7 +6341,7 @@ fn inventory(
     let ledger = s.admission_ledger()?;
     let parity_closed = ledger.parity_quarantined_pools.get(id);
     Ok(
-        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"parityQuarantinedReason":parity_closed,"health":health,"opening":super::writers::opening(id, None),"exposed":exposed,"unguardedSaves":unguarded,"disksBehind":super::absence::held_names(&s.journal, id, layout),"disksMissing":disks_missing,"sparesMissing":spares_missing,"degradedHomes":layout.homes().filter(|h| layout.home_degraded(h)).collect::<Vec<_>>(),"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"creating":creating,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"parityQuarantinedReason":parity_closed,"health":health,"opening":super::writers::opening(id, None),"exposed":exposed,"unguardedSaves":unguarded,"disksBehind":super::absence::held_names(&s.journal, id, layout),"disksMissing":disks_missing,"sparesMissing":spares_missing,"degradedHomes":layout.homes().filter(|h| layout.home_degraded(h)).collect::<Vec<_>>(),"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 
@@ -8657,6 +8315,7 @@ fn pending_job_cache_guard_refreshes_on_cleanup_and_retains_when_job_remains() {
         proved_members: vec![],
         md_uuid: None,
         fs_uuid: None,
+        folder: None,
     };
     // 1. Uncleared durable intent: guard refresh MUST retain has_pending_job = true (fail closed).
     store.journal.replace(&pjob_path, &Some(&job)).unwrap();

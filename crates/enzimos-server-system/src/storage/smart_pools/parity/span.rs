@@ -1155,6 +1155,7 @@ pub(crate) fn resolve_zero_proof_progress(
             lv_uuid: lv_uuid.to_owned(),
             dm_uuid: dm_uuid.to_owned(),
             size_bytes,
+            wiped: size_bytes,
             next_offset: 0,
             verified: false,
         })
@@ -1378,6 +1379,7 @@ mod tests {
             lv_uuid: "lv-old".into(),
             dm_uuid: "dm-old".into(),
             size_bytes: 1 << 30,
+            wiped: 1 << 30,
             next_offset: 1 << 30,
             verified: true,
         };

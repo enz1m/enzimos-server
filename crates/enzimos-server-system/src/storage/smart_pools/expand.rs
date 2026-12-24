@@ -15,7 +15,7 @@ use std::time::Duration;
 static RUNNING: Mutex<BTreeMap<String, State>> = Mutex::new(BTreeMap::new());
 
 #[derive(Default)]
-struct State {
+pub(super) struct State {
     /// The name of the new volume, and the disks that get one.
     volume: String,
     members: Vec<String>,
@@ -26,6 +26,10 @@ struct State {
     waits_for: Option<String>,
     /// The folders were closed when somebody opened one again.
     closed: bool,
+    /// This is the first room of a new home.
+    creates: bool,
+    /// Too late to stop it.
+    finishing: bool,
 }
 
 impl State {
@@ -36,14 +40,23 @@ impl State {
             ..Self::default()
         }
     }
+
+    pub(super) fn creating(job: &parity::ParityCreateJob) -> Self {
+        Self {
+            volume: parity::parity_lv_name(&job.home_id),
+            members: job.members.clone(),
+            creates: true,
+            ..Self::default()
+        }
+    }
 }
 
 pub(super) const STOPPED: &str = "smart-growing-stopped";
 
-struct Running<'a>(&'a str);
+pub(super) struct Running<'a>(&'a str);
 
 impl<'a> Running<'a> {
-    fn begin(pool: &'a str, state: State) -> Self {
+    pub(super) fn begin(pool: &'a str, state: State) -> Self {
         RUNNING
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -69,6 +82,28 @@ pub(super) fn running(pool: &str) -> bool {
         .contains_key(pool)
 }
 
+/// A new home is being prepared, instead of more room for an old one.
+pub(super) fn creating(pool: &str) -> bool {
+    RUNNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(pool)
+        .is_some_and(|s| s.creates)
+}
+
+/// From here on a new home can't be stopped, but its pool stays usable.
+pub(super) fn finishing(pool: &str) -> Result<()> {
+    wanted(pool, 0)?;
+    if let Some(state) = RUNNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(pool)
+    {
+        state.finishing = true;
+    }
+    Ok(())
+}
+
 /// Whether this volume is new room that isn't part of the pool yet.
 pub(super) fn prepares(pool: &str, member: &str, volume: &str) -> bool {
     let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
@@ -84,6 +119,7 @@ pub(super) fn stop(pool: &str) -> bool {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_mut(pool)
+        .filter(|state| !state.finishing)
         .map(|state| state.asked_to_stop = true)
         .is_some()
 }
@@ -333,7 +369,7 @@ pub(super) fn run(
     Ok((tier, revision))
 }
 
-fn go_on(pool: &str, layout: &Layout, wiped: u64) -> Result<()> {
+pub(super) fn go_on(pool: &str, layout: &Layout, wiped: u64) -> Result<()> {
     require(!stopping(), "the server is stopping")?;
     wanted(pool, wiped)?;
     // Whoever lost a disk must not have to wait hours to replace it.

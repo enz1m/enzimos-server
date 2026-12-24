@@ -795,19 +795,8 @@ impl Store {
                     self.journal
                         .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)?;
                 } else {
-                    tracing::warn!(
-                        pool,
-                        home = %pjob.home_id,
-                        "cleaning up uncommitted interrupted parity create job"
-                    );
-                    super::parity::teardown_aborted_parity_set(pool, &pjob, &layout.members)?;
-                    self.journal
-                        .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)?;
-                    let mut ledger = self.admission_ledger()?;
-                    let key = format!("{pool}:{}:steady", pjob.home_id);
-                    if ledger.release_slices(&key) {
-                        self.save_admission_ledger(&ledger)?;
-                    }
+                    // `create::resume` goes on with it.
+                    resume_later();
                 }
                 super::store::set_cached_pool_pending_job(
                     pool,
@@ -2768,23 +2757,24 @@ where
     provision(job, &mut persist)
 }
 
-/// Set when a Fast mirror has a job that nobody is working on.
+/// Set when a Fast mirror or a new home has a job that nobody is working on.
 static RESUME_FAST_MIRRORS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 
-pub(super) fn resume_fast_mirrors_later() {
+pub(super) fn resume_later() {
     RESUME_FAST_MIRRORS.store(true, std::sync::atomic::Ordering::Release);
 }
 
-/// Goes on with Fast mirror jobs that were interrupted, if there are any.
-/// Called again and again.
+/// Goes on with Fast mirror jobs and new homes that were interrupted, if there
+/// are any. Called again and again.
 pub fn resume_fast_mirrors(mount: super::IntentMount) {
     if !RESUME_FAST_MIRRORS.swap(false, std::sync::atomic::Ordering::AcqRel) {
         return;
     }
     let creating = resume_pending_fast_mirror_jobs(mount.clone());
-    if resume_fast_mirror_replacements(&mount) | creating {
-        resume_fast_mirrors_later();
+    let homes = super::create::resume(&mount);
+    if resume_fast_mirror_replacements(&mount) | creating | homes {
+        resume_later();
     }
 }
 

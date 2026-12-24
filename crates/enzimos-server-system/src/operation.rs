@@ -148,7 +148,10 @@ impl Record {
     pub(crate) fn is_growing(&self) -> bool {
         matches!(
             self.operation.as_str(),
-            "smart-parity-expand" | "smart-pool-disk-add"
+            "smart-parity-expand"
+                | "smart-pool-disk-add"
+                | "smart-parity-folder-create"
+                | "smart-parity-set-create"
         ) && self.plan["params"]["pool"]
             .as_str()
             .is_some_and(crate::storage::smart_pools::growing)

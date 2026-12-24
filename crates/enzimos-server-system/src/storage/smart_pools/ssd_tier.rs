@@ -1332,6 +1332,7 @@ pub fn provision_fast_mirror_home(
                 lv_uuid: backing.to_owned(),
                 dm_uuid: name.to_owned(),
                 size_bytes,
+                wiped: 0,
                 next_offset: 0,
                 verified: false,
             });
@@ -8587,6 +8588,7 @@ mod tests {
                 lv_uuid: "/dev/md/ezfm-p1-h1-s0".into(),
                 dm_uuid: "ezfm-p1-h1-ssd".into(),
                 size_bytes: 2u64 << 40,
+                wiped: 0,
                 next_offset: 512u64 << 30,
                 verified: false,
             }),

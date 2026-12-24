@@ -60,6 +60,15 @@ pub enum ParityCreatePhase {
     Provisioning,
     ArrayCreating,
     Committing,
+    /// Given up. What was prepared is being removed.
+    Removing,
+}
+
+/// The folder that a new parity set is made for.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NewFolder {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -75,6 +84,7 @@ pub struct ParityCreateJob {
     pub proved_members: Vec<ParityMember>,
     pub md_uuid: Option<String>,
     pub fs_uuid: Option<String>,
+    pub folder: Option<NewFolder>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -153,11 +163,19 @@ pub struct ZeroProofProgress {
     pub lv_uuid: String,
     pub dm_uuid: String,
     pub size_bytes: u64,
+    /// Bytes erased so far, where that can go on after an interruption.
+    #[serde(default)]
+    pub wiped: u64,
+    /// Bytes read back so far. Reading starts when everything is erased.
     pub next_offset: u64,
     pub verified: bool,
 }
 
 impl ZeroProofProgress {
+    fn erased(&self) -> bool {
+        self.next_offset > 0 || self.verified || self.wiped == self.size_bytes
+    }
+
     pub fn advance(&mut self, next_offset: u64) -> Result<()> {
         require(
             next_offset >= self.next_offset && next_offset <= self.size_bytes,
@@ -597,8 +615,85 @@ pub fn verify_zero_odirect_ranged(
     require(progress.verified, "zero-proof did not reach end of device")
 }
 
-/// Provision or resume zero-proof for a single per-disk parity LV with durable
-/// per-range progress callback (Blocker #1).
+/// Erases the mapping, starting where an interrupted run was.
+fn wipe(
+    mapper: &str,
+    progress: &mut ZeroProofProgress,
+    range_bytes: u64,
+    on_range: &mut impl FnMut(&ZeroProofProgress) -> Result<()>,
+) -> Result<()> {
+    const WRITE_SZ: usize = 1 << 20;
+    let file = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(mapper)
+        .map_err(unavailable)?;
+    let backing = vec![0u8; WRITE_SZ + 4096];
+    let start = backing.as_ptr().align_offset(4096);
+    let zeros = &backing[start..start + WRITE_SZ];
+    while progress.wiped < progress.size_bytes {
+        let end = progress
+            .wiped
+            .saturating_add(range_bytes)
+            .min(progress.size_bytes);
+        while progress.wiped < end {
+            let n = (end - progress.wiped).min(WRITE_SZ as u64);
+            file.write_all_at(&zeros[..n as usize], progress.wiped)
+                .map_err(unavailable)?;
+            progress.wiped += n;
+        }
+        file.sync_data().map_err(unavailable)?;
+        on_range(progress)?;
+    }
+    Ok(())
+}
+
+/// How much of a new set its running check has read, in percent.
+pub(super) fn checked(pool: &str, home_id: &str) -> Option<u64> {
+    let done = reshape::sys(&md_device_path(pool, home_id), "sync_completed").ok()?;
+    let (done, all) = done.split_once('/')?;
+    let (done, all) = (
+        done.trim().parse::<u64>().ok()?,
+        all.trim().parse::<u64>().ok()?,
+    );
+    done.saturating_mul(100).checked_div(all)
+}
+
+fn job_tag(home_id: &str) -> String {
+    format!("enz_pc_{home_id}")
+}
+
+/// Takes the space for a member of a new parity set.
+pub(super) fn create_volume(
+    pool: &str,
+    member: &Member,
+    home_id: &str,
+    member_bytes: u64,
+) -> Result<()> {
+    super::linux::mutate_pv(
+        member,
+        "lvcreate",
+        &[
+            "-y",
+            "-W",
+            "y",
+            "-Z",
+            "n",
+            "--addtag",
+            "enz_lv",
+            "--addtag",
+            &job_tag(home_id),
+            "-L",
+            &format!("{member_bytes}b"),
+            "-n",
+            &parity_lv_name(home_id),
+            &vg(pool, member),
+        ],
+    )
+}
+
+/// Erases a single per-disk parity LV and reads all of it back. `on_range`
+/// saves how far that is, and this goes on from what was saved.
 pub fn provision_and_prove_member(
     pool: &str,
     member: &Member,
@@ -612,69 +707,56 @@ pub fn provision_and_prove_member(
         journal_bytes == DEFAULT_JOURNAL_BYTES || journal_bytes == COMPACT_JOURNAL_BYTES,
         "unsupported dm-integrity journal size",
     )?;
-    let vg_name = vg(pool, member);
-    let lv_name = parity_lv_name(home_id);
     let lv_path = parity_lv_path(pool, member, home_id);
     let name = dm_name(pool, &member.records_guid, home_id);
     let mapper = format!("/dev/mapper/{name}");
-
-    let lv_exists = Path::new(&lv_path).try_exists().map_err(unavailable)?;
-    let resuming = if let Some(ref p) = existing_progress
-        && lv_exists
-    {
-        let cur_uuid = lvm_on(member, "lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
-            .trim()
-            .to_owned();
-        require(
-            cur_uuid == p.lv_uuid,
-            "resumed parity LV UUID does not match recorded progress",
-        )?;
-        p.next_offset > 0
-    } else {
-        false
+    let field = |field: &str| {
+        lvm_on(member, "lvs", &["--noheadings", "-o", field, &lv_path])
+            .map(|value| value.trim().to_owned())
     };
-    // Audit table: refuse unexplained pre-existing non-resuming LV or dm-integrity mapper!
-    require(
-        !lv_exists || resuming,
-        &format!("refusing to overwrite unexplained pre-existing parity LV '{lv_path}'"),
-    )?;
-    if !resuming {
+
+    if !Path::new(&lv_path).try_exists().map_err(unavailable)? {
+        require(
+            existing_progress.is_none(),
+            "the volume of an interrupted change is missing",
+        )?;
         require(
             !Path::new(&mapper).try_exists().map_err(unavailable)?,
             &format!("refusing to close unexplained pre-existing mapper '{mapper}'"),
         )?;
+        create_volume(pool, member, home_id, member_bytes)?;
     }
-
-    if !lv_exists {
-        let size_arg = format!("{member_bytes}b");
-        let job_tag = format!("enz_pc_{home_id}");
-        super::linux::mutate_pv(
-            member,
-            "lvcreate",
-            &[
-                "-y", "-W", "y", "-Z", "n", "--addtag", "enz_lv", "--addtag", &job_tag, "-L",
-                &size_arg, "-n", &lv_name, &vg_name,
-            ],
-        )?;
-    }
-    let lv_uuid = lvm_on(member, "lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
-        .trim()
-        .to_owned();
+    let lv_uuid = field("lv_uuid")?;
     require(!lv_uuid.is_empty(), "missing parity LV UUID")?;
+    match &existing_progress {
+        Some(p) => require(
+            lv_uuid == p.lv_uuid,
+            "resumed parity LV UUID does not match recorded progress",
+        )?,
+        None => require(
+            field("lv_tags")?
+                .split(',')
+                .any(|tag| tag == job_tag(home_id)),
+            &format!("refusing to overwrite unexplained pre-existing parity LV '{lv_path}'"),
+        )?,
+    }
+    let close =
+        |dm_uuid: Option<&str>| super::guard::verified_dm_close(&name, dm_uuid, Some(&lv_path));
+    close(existing_progress.as_ref().map(|p| p.dm_uuid.as_str()))?;
 
-    if !resuming {
-        let j_str = journal_bytes.to_string();
+    if existing_progress.is_none() {
         command(
             "integritysetup",
             &[
                 "format",
                 "--batch-mode",
+                "--no-wipe",
                 "--integrity",
                 "crc32c",
                 "--sector-size",
                 "4096",
                 "--journal-size",
-                &j_str,
+                &journal_bytes.to_string(),
                 &lv_path,
             ],
         )?;
@@ -683,59 +765,76 @@ pub fn provision_and_prove_member(
             .and_then(|f| f.sync_all())
             .map_err(unavailable)?;
     }
-    // Mandatory flush + reopen before O_DIRECT zero-proof (§3 rule 2, B-01/B-02).
-    command("blockdev", &["--flushbufs", &lv_path])?;
-    if Path::new(&mapper).try_exists().map_err(unavailable)? {
-        let exp_dm = existing_progress.as_ref().map(|p| p.dm_uuid.as_str());
-        super::guard::verified_dm_close(&name, exp_dm, Some(&lv_path))?;
-    }
-    command(
-        "integritysetup",
-        &["open", "--buffer-sectors", "128", &lv_path, &name],
-    )?;
-
-    let dm_uuid = command(
-        "dmsetup",
-        &["info", "-c", "--noheadings", "-o", "uuid", &name],
-    )?
-    .trim()
-    .to_owned();
-    let sectors = command("blockdev", &["--getsz", &mapper])?
-        .trim()
-        .parse::<u64>()
-        .map_err(invalid)?;
-
-    let actual_bytes = sectors
-        .checked_mul(512)
-        .ok_or_else(|| invalid("dm-integrity size overflow"))?;
-    let mut progress = if resuming {
-        let p = existing_progress.unwrap();
-        require(p.dm_uuid == dm_uuid, "resumed dm-integrity UUID changed")?;
-        require(
-            p.size_bytes == actual_bytes,
-            "resumed dm-integrity proved size changed; refusing to overwrite proved size",
+    let open = |options: &[&str]| -> Result<(String, u64)> {
+        // Reading back must not be answered from memory.
+        command("blockdev", &["--flushbufs", &lv_path])?;
+        let mut args = vec!["open", "--buffer-sectors", "128"];
+        args.extend(options);
+        args.extend([lv_path.as_str(), name.as_str()]);
+        command("integritysetup", &args)?;
+        let dm_uuid = command(
+            "dmsetup",
+            &["info", "-c", "--noheadings", "-o", "uuid", &name],
         )?;
-        p
+        let sectors = command("blockdev", &["--getsz", &mapper])?;
+        Ok((
+            dm_uuid.trim().to_owned(),
+            sectors.trim().parse().map_err(invalid)?,
+        ))
+    };
+    // Erasing is twice as fast without the journal. What a power cut damages
+    // then is after the saved progress, and is erased again.
+    let to_wipe = existing_progress.as_ref().is_none_or(|p| !p.erased());
+    let (dm_uuid, sectors) = open(if to_wipe {
+        &["--integrity-no-journal"]
     } else {
-        ZeroProofProgress {
+        &[]
+    })?;
+    let proven = (|| {
+        let size_bytes = sectors
+            .checked_mul(512)
+            .ok_or_else(|| invalid("dm-integrity size overflow"))?;
+        let resuming = existing_progress.is_some();
+        let mut progress = existing_progress.unwrap_or(ZeroProofProgress {
             lv_uuid: lv_uuid.clone(),
             dm_uuid: dm_uuid.clone(),
-            size_bytes: actual_bytes,
+            size_bytes,
+            wiped: 0,
             next_offset: 0,
             verified: false,
-        }
-    };
-
-    if !progress.verified {
+        });
+        require(
+            progress.dm_uuid == dm_uuid,
+            "resumed dm-integrity UUID changed",
+        )?;
+        require(
+            progress.size_bytes == size_bytes,
+            "resumed dm-integrity proved size changed; refusing to overwrite proved size",
+        )?;
         let range = if cfg!(feature = "m0-guest") {
             64 << 20
         } else {
             ZERO_PROOF_RANGE_BYTES
         };
-        if let Err(e) = verify_zero_odirect_ranged(&mapper, &mut progress, range, &mut on_range) {
-            let _ = super::guard::verified_dm_close(&name, Some(&dm_uuid), Some(&lv_path));
-            return Err(e);
+        if to_wipe {
+            if !resuming {
+                on_range(&progress)?;
+            }
+            wipe(&mapper, &mut progress, range, &mut on_range)?;
+            close(Some(&dm_uuid))?;
+            require(
+                open(&[])? == (dm_uuid.clone(), sectors),
+                "the erased volume opened differently",
+            )?;
         }
+        if !progress.verified {
+            verify_zero_odirect_ranged(&mapper, &mut progress, range, &mut on_range)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = proven {
+        let _ = close(Some(&dm_uuid));
+        return Err(e);
     }
 
     Ok(ParityMember {
@@ -751,16 +850,16 @@ pub fn provision_and_prove_member(
     })
 }
 
-/// Create a RAID5 + PPL array over already-opened, zero-proven dm-integrity
+/// Create, or go on with, a RAID5 + PPL array over already-opened, zero-proven dm-integrity
 /// members, verify ALL member headers and running md geometry, format with btrfs
 /// (d=single, m=dup), persist `md_uuid` and `fs_uuid` via `on_stack_created` BEFORE
 /// mounting `rw`, and then mount `rw` (Blocker B, Row 2).
 pub(super) fn create_parity_set_on_linux(
     pool: &str,
     home_id: &str,
-    policy: super::policy::LayoutPolicy,
     member_bytes: u64,
     members: Vec<ParityMember>,
+    made: Option<(String, String)>,
     journal: &super::journal::Journal,
     on_stack_created: &mut impl FnMut(&str, &str) -> Result<()>,
 ) -> Result<ParitySet> {
@@ -788,9 +887,10 @@ pub(super) fn create_parity_set_on_linux(
         "--consistency-policy=ppl",
         "--assume-clean",
     ];
-    for p in &dm_paths {
-        args.push(p);
+    if let Some((md_uuid, _)) = &made {
+        args = vec!["--assemble", &md_dev, "--uuid", md_uuid];
     }
+    args.extend(dm_paths.iter().map(String::as_str));
     command("mdadm", &args)?;
 
     // Row 2: examine EVERY member header, not only the first!
@@ -815,30 +915,35 @@ pub(super) fn create_parity_set_on_linux(
     }
     let parsed = parsed_first.ok_or_else(|| invalid("missing examined md member"))?;
 
-    let device = command("blockdev", &["--getsize64", &md_dev])?;
-    let size = super::keep::without_tail(device.trim().parse().map_err(invalid)?);
-    command(
-        "mkfs.btrfs",
-        &[
-            "-q",
-            "--byte-count",
-            &size.to_string(),
-            "-O",
-            "block-group-tree,squota",
-            "-d",
-            "single",
-            "-m",
-            "dup",
-            &md_dev,
-        ],
-    )?;
-    let fs_uuid = command("blkid", &["-s", "UUID", "-o", "value", &md_dev])?
-        .trim()
-        .to_owned();
-    require(super::records::guid(&fs_uuid), "invalid parity btrfs UUID")?;
+    let fs_uuid = if let Some((_, fs_uuid)) = made {
+        fs_uuid
+    } else {
+        let device = command("blockdev", &["--getsize64", &md_dev])?;
+        let size = super::keep::without_tail(device.trim().parse().map_err(invalid)?);
+        command(
+            "mkfs.btrfs",
+            &[
+                "-q",
+                "--byte-count",
+                &size.to_string(),
+                "-O",
+                "block-group-tree,squota",
+                "-d",
+                "single",
+                "-m",
+                "dup",
+                &md_dev,
+            ],
+        )?;
+        let fs_uuid = command("blkid", &["-s", "UUID", "-o", "value", &md_dev])?
+            .trim()
+            .to_owned();
+        require(super::records::guid(&fs_uuid), "invalid parity btrfs UUID")?;
 
-    // Blocker B: persist md_uuid and fs_uuid durably BEFORE mounting rw!
-    on_stack_created(&parsed.array_uuid, &fs_uuid)?;
+        // Blocker B: persist md_uuid and fs_uuid durably BEFORE mounting rw!
+        on_stack_created(&parsed.array_uuid, &fs_uuid)?;
+        fs_uuid
+    };
 
     let set = ParitySet {
         home_id: home_id.to_owned(),
@@ -848,7 +953,14 @@ pub(super) fn create_parity_set_on_linux(
         chunk_bytes: RAID5_CHUNK_BYTES,
         member_bytes,
         state: ParitySetState::Ready,
-        policy,
+        policy: super::policy::LayoutPolicy {
+            recipe: super::policy::Recipe::Parity { p: 1 },
+            scope: super::policy::DiskScope::Exact {
+                members: members.iter().map(|m| m.member_guid.clone()).collect(),
+            },
+            media: super::policy::MediaFilter::Any,
+            cache: None,
+        },
         members,
         extra_tiers: vec![],
     };
@@ -929,57 +1041,31 @@ pub fn merge_job_expected_uuids(
     Ok((lv_uuids, dm_uuids))
 }
 
-/// Tear down and verify complete cleanup of a half-built or aborted parity set
-/// strictly through the central destructive-action guard (`guard.rs`, Blocker B, R1).
-/// Validates ALL stack dependencies (merged proved+progress UUIDs, independent LV inventory
-/// by tag + VG/name + UUID, mount ownership, md UUID + all components, and every mapper's
-/// UUID + backing device) BEFORE executing the first destructive step.
-pub fn teardown_aborted_parity_set(
+/// Closes an unfinished parity set and keeps its volumes. Everything open is
+/// identified before the first of it is closed.
+pub(super) fn close_unfinished_set(
     pool: &str,
     job: &ParityCreateJob,
     members: &[Member],
 ) -> Result<()> {
     let home_id = &job.home_id;
     let allowed_job_members: BTreeSet<String> = job.members.iter().cloned().collect();
-    let expected_lv_name = parity_lv_name(home_id);
-    let (recorded_uuids, expected_dm_uuids) = merge_job_expected_uuids(job)?;
+    let (_, expected_dm_uuids) = merge_job_expected_uuids(job)?;
     let allowed_dm_names: BTreeSet<String> = allowed_job_members
         .iter()
         .map(|g| dm_name(pool, g, home_id))
         .collect();
-    let job_tag = format!("enz_pc_{home_id}");
     let dir = mount_path(pool, home_id);
     let md_dev = md_device_path(pool, home_id);
 
-    // PRE-FLIGHT 1: Independently inventory LVs by tag + VG/name + recorded UUIDs and validate ALL!
-    let discovered = super::guard::inventory_job_lvs(
-        pool,
-        members,
-        &allowed_job_members,
-        &expected_lv_name,
-        Some(&job_tag),
-        &recorded_uuids,
-    )?;
-    let removals = super::guard::validate_lv_removal_batch(
-        pool,
-        members,
-        &allowed_job_members,
-        &expected_lv_name,
-        Some(&job_tag),
-        &recorded_uuids,
-        &discovered,
-        None,
-        None,
-    )?;
-
-    // PRE-FLIGHT 2: Validate mount ownership (handles mounted array even if fs_uuid wasn't persisted yet).
+    // PRE-FLIGHT 1: Validate mount ownership (handles mounted array even if fs_uuid wasn't persisted yet).
     let _ = super::guard::verify_mount_for_teardown(&dir, job.fs_uuid.as_deref(), Some(&md_dev))?;
 
-    // PRE-FLIGHT 3: Validate md array UUID AND every component device before stopping anything.
+    // PRE-FLIGHT 2: Validate md array UUID AND every component device before stopping anything.
     let _ =
         super::guard::verify_md_for_teardown(&md_dev, job.md_uuid.as_deref(), &allowed_dm_names)?;
 
-    // PRE-FLIGHT 4: Validate EVERY present dm-integrity mapper's UUID AND backing LV device before touching anything!
+    // PRE-FLIGHT 3: Validate EVERY present dm-integrity mapper's UUID AND backing LV device before touching anything!
     let mut backing_paths = std::collections::BTreeMap::new();
     for guid in &allowed_job_members {
         let name = dm_name(pool, guid, home_id);
@@ -1012,8 +1098,50 @@ pub fn teardown_aborted_parity_set(
             backing_paths.get(guid).map(String::as_str),
         )?;
     }
+    session::retire(pool, home_id);
+    Ok(())
+}
 
-    // EXECUTE 4: Execute validated LV removals strictly via `linux::mutate_pv` + independent absence proof!
+/// Tear down and verify complete cleanup of a half-built or aborted parity set
+/// strictly through the central destructive-action guard (`guard.rs`, Blocker B, R1).
+/// Validates ALL stack dependencies (merged proved+progress UUIDs, independent LV inventory
+/// by tag + VG/name + UUID, mount ownership, md UUID + all components, and every mapper's
+/// UUID + backing device) BEFORE executing the first destructive step.
+pub fn teardown_aborted_parity_set(
+    pool: &str,
+    job: &ParityCreateJob,
+    members: &[Member],
+) -> Result<()> {
+    let home_id = &job.home_id;
+    let allowed_job_members: BTreeSet<String> = job.members.iter().cloned().collect();
+    let expected_lv_name = parity_lv_name(home_id);
+    let (recorded_uuids, _) = merge_job_expected_uuids(job)?;
+    let job_tag = job_tag(home_id);
+
+    // PRE-FLIGHT 1: Independently inventory LVs by tag + VG/name + recorded UUIDs and validate ALL!
+    let discovered = super::guard::inventory_job_lvs(
+        pool,
+        members,
+        &allowed_job_members,
+        &expected_lv_name,
+        Some(&job_tag),
+        &recorded_uuids,
+    )?;
+    let removals = super::guard::validate_lv_removal_batch(
+        pool,
+        members,
+        &allowed_job_members,
+        &expected_lv_name,
+        Some(&job_tag),
+        &recorded_uuids,
+        &discovered,
+        None,
+        None,
+    )?;
+
+    close_unfinished_set(pool, job, members)?;
+
+    // Execute validated LV removals strictly via `linux::mutate_pv` + independent absence proof!
     super::guard::execute_validated_lv_removals(members, &removals)?;
     let remaining = super::guard::inventory_job_lvs(
         pool,
@@ -1026,9 +1154,7 @@ pub fn teardown_aborted_parity_set(
     require(
         remaining.is_empty(),
         "aborted parity LV still present in LVM metadata after guarded teardown",
-    )?;
-    session::retire(pool, home_id);
-    Ok(())
+    )
 }
 
 /// Verify the live running md array geometry, width, roles, slot-to-mapper bindings,
@@ -3108,6 +3234,7 @@ mod tests {
                     lv_uuid: "lv-1".into(),
                     dm_uuid: "CRYPT-INTEGRITY-1".into(),
                     size_bytes: 1 << 30,
+                    wiped: 1 << 30,
                     next_offset: 64 << 20,
                     verified: false,
                 },
@@ -3115,6 +3242,7 @@ mod tests {
             proved_members: vec![],
             md_uuid: None,
             fs_uuid: None,
+            folder: None,
         };
         // Crash between persisting job.progress and appending proved_members: UUIDs MUST be preserved!
         let (lvs, dms) = merge_job_expected_uuids(&job).unwrap();
@@ -3134,6 +3262,30 @@ mod tests {
             verified: true,
         });
         assert!(merge_job_expected_uuids(&job).is_err());
+    }
+
+    #[test]
+    fn erasing_goes_on_where_it_was_interrupted() {
+        let disk = tempfile::NamedTempFile::new().unwrap();
+        disk.as_file().write_all_at(&[7; 4 << 20], 0).unwrap();
+        let mut progress = ZeroProofProgress {
+            lv_uuid: "lv".into(),
+            dm_uuid: "dm".into(),
+            size_bytes: 4 << 20,
+            wiped: 1 << 20,
+            next_offset: 0,
+            verified: false,
+        };
+        let path = disk.path().to_str().unwrap();
+        let stopped = wipe(path, &mut progress, 1 << 20, &mut |p| {
+            require(p.wiped < 3 << 20, "stopped")
+        });
+        assert!(stopped.is_err() && !progress.erased());
+        wipe(path, &mut progress, 1 << 20, &mut |_| Ok(())).unwrap();
+        assert!(progress.erased());
+        let content = std::fs::read(path).unwrap();
+        assert!(content[..1 << 20].iter().all(|b| *b == 7));
+        assert!(content[1 << 20..].iter().all(|b| *b == 0));
     }
 
     fn hdr(uuid: &str, role: u32, events: u64, state: &str, arr: &str) -> String {

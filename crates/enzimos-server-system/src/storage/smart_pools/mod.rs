@@ -14,6 +14,7 @@ mod cache_replace;
 mod cache_ssd;
 mod compact;
 mod conversion;
+mod create;
 mod crypto;
 mod damage;
 mod discard;

@@ -229,6 +229,11 @@
       );
       await new Promise((res) => setTimeout(res, 450));
       op = await api.operation(opId);
+      if (operation === "smart-parity-folder-create" && op?.state === "running") {
+        await refresh(true);
+        // Takes hours. The page shows how far it is.
+        if (pool.inventory?.creating) return null;
+      }
     }
     await refresh(true);
     if (!op) {
@@ -488,6 +493,11 @@
             },
             (msg) => (message = msg),
           );
+          if (!res && i?.creating) {
+            if (wantCache) poolNotice = t("smart-creating-cache-later");
+            open = false;
+            return;
+          }
           if (!res || !res.folder || res.name !== folderLabel || !res.area) {
             poolNotice = "";
             throw new Error(t("ui-smart-pool-server-did-not-confirm-the-new-distributed"));
@@ -1050,6 +1060,20 @@
   {/if}
 
   {#if activeTab === "overview"}
+    {#if i?.creating}
+      <div class="callout info">
+        <Icon name="hard-drive" size={16} />
+        <div class="callout-body">
+          <strong>
+            {t("smart-creating", { folder: i.creating.name ?? pool.name ?? "", percent: i.creating.percent })}
+          </strong>
+          <span>{t("smart-creating-help")}</span>
+        </div>
+        {#if i.creating.canStop}
+          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => (stopGrowOpen = true)}>{t("smart-create-stop")}</Button>
+        {/if}
+      </div>
+    {/if}
     {#if i?.activeExpandJob}
       <div class="callout info">
         <Icon name="hard-drive" size={16} />
@@ -1809,9 +1833,9 @@
 <Question
   bind:open={stopGrowOpen}
   icon="hard-drive"
-  title={t("smart-expand-stop-title")}
-  text={t("smart-expand-stop-text")}
-  confirm={t("smart-expand-stop")}
+  title={t(i?.creating ? "smart-create-stop-title" : "smart-expand-stop-title")}
+  text={t(i?.creating ? "smart-create-stop-text" : "smart-expand-stop-text")}
+  confirm={t(i?.creating ? "smart-create-stop" : "smart-expand-stop")}
   onconfirm={() => {
     stopGrowOpen = false;
     void controlJob("stop-growing");
@@ -1859,6 +1883,20 @@
           <strong>{t(jobKindKey(i.activeIntentJob.kind))}</strong>
           <span>{i.activeIntentJob.progress}</span>
         </div>
+      </div>
+    {/if}
+    {#if i?.creating}
+      <div class="callout info">
+        <Icon name="hard-drive" size={16} />
+        <div class="callout-body">
+          <strong>
+            {t("smart-creating", { folder: i.creating.name ?? pool.name ?? "", percent: i.creating.percent })}
+          </strong>
+          <span>{t("smart-creating-help")}</span>
+        </div>
+        {#if i.creating.canStop}
+          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => (stopGrowOpen = true)}>{t("smart-create-stop")}</Button>
+        {/if}
       </div>
     {/if}
     {#if i?.activeExpandJob}

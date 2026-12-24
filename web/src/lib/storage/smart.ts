@@ -203,6 +203,8 @@ type Inventory = {
   writersActive?: boolean;
   paritySets?: ParitySetRecord[];
   activeExpandJob?: ActiveExpandJob | null;
+  /** A new Protected folder that isn't ready yet. */
+  creating?: { name: string | null; percent: number; canStop: boolean } | null;
   deviceChange?: DeviceChange | null;
   parityHealth?: string;
   paritySetStatus?: ParitySetStatus[];

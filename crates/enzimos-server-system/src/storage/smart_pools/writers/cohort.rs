@@ -87,15 +87,12 @@ pub(in super::super) fn check_no_blocking_intent_jobs(
             "disk repair in progress",
         )?;
     }
-    let pjob_path = format!("pools/{pool}/parity-create-job");
-    if store.journal.exists(&pjob_path)? {
-        let pjob: Option<super::super::parity::ParityCreateJob> =
-            store.journal.single(&pjob_path)?;
-        require(
-            pjob.is_none(),
-            "cannot admit writers while a parity create job is unsettled",
-        )?;
-    }
+    // The other homes don't change while a new one is made.
+    require(
+        super::super::create::pending(store, pool)?
+            .is_none_or(|job| job.fs_uuid.as_deref() != Some(area)),
+        "cannot admit writers while a parity create job is unsettled",
+    )?;
     let pejob_path = format!("pools/{pool}/parity-expand-job");
     if store.journal.exists(&pejob_path)? {
         use super::super::parity::{ParityExpandJob, ParityExpandPhase};

@@ -463,7 +463,7 @@ impl Away<'_> {
             {
                 Ok(()) => return Ok(()),
                 Err(e)
-                    if start.elapsed() > std::time::Duration::from_secs(600)
+                    if start.elapsed() > super::pool_check::STORE_WAIT
                         || super::writers::cohort::stopping() =>
                 {
                     return Err(e);
