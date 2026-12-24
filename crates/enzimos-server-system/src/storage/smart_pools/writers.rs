@@ -183,30 +183,19 @@ pub fn is_growable_area(area: &Area) -> bool {
     area.legs.len() >= 2
 }
 
-pub fn is_unsafe_single_area(area: &Area) -> bool {
-    area.legs.len() == 1
-        && area
-            .policy
-            .as_ref()
-            .is_some_and(|p| matches!(p.recipe, super::policy::Recipe::Single))
-}
-
 pub fn eligible(layout: &Layout, area: &Area) -> bool {
     let cache = cache_attachment_for_home(layout, &area.fs_uuid);
     let n = area.legs.len();
-    if n == 1 {
-        if !is_unsafe_single_area(area)
-            || cache.is_some_and(|ca| {
-                !matches!(
+    if super::health::profiles(area.preset, n).is_err()
+        || cache.is_some_and(|ca| {
+            n > 1
+                || !matches!(
                     ca.ownership,
                     super::ssd_tier::CacheOwnership::Attached { .. }
                         | super::ssd_tier::CacheOwnership::Bypassed { .. }
                 )
-            })
-        {
-            return false;
-        }
-    } else if cache.is_some() || super::health::profiles(area.preset, n).is_err() {
+        })
+    {
         return false;
     }
     let distinct_legs: BTreeSet<&str> = area.legs.iter().map(String::as_str).collect();

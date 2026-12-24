@@ -81,8 +81,14 @@ fn slot(d: &RecordDisk, i: usize) -> Box<media::Header> {
     h
 }
 #[test]
-fn wider_writer_homes_require_all_distinct_equal_bindings() {
+fn writer_homes_require_all_distinct_equal_bindings() {
     let (_, _, _, mut l, _, _) = setup();
+    let mut one = l.areas[0].clone();
+    let second = one.legs.pop().unwrap();
+    one.devices.remove(&second);
+    assert!(!writers::eligible(&l, &one));
+    one.preset = SmartPreset::Fast;
+    assert!(writers::eligible(&l, &one));
     for n in 3..=4 {
         let disk = member(n);
         let id = disk.records_guid.clone();
