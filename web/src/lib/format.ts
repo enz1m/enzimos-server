@@ -46,6 +46,20 @@ export function relativeTime(unixSeconds: number, now = Date.now() / 1000): stri
   return format.format(-Math.floor(age / 86400), "day");
 }
 
+/** When something is about to happen: in 30 minutes, in 2 days. */
+export function untilTime(unixSeconds: number, now = Date.now() / 1000): string {
+  const left = Math.max(60, unixSeconds - now);
+  const format = new Intl.RelativeTimeFormat(dateLocale());
+  if (left < 3600) return format.format(Math.round(left / 60), "minute");
+  if (left < 86400) return format.format(Math.round(left / 3600), "hour");
+  return format.format(Math.round(left / 86400), "day");
+}
+
+/** An amount of time in words: 30 minutes, 3 days. */
+export function amount(count: number, unit: "minute" | "hour" | "day"): string {
+  return new Intl.NumberFormat(dateLocale(), { style: "unit", unit, unitDisplay: "long" }).format(count);
+}
+
 /** A `YYYY-MM-DD` date as the reader writes dates: 16 Dec 2026. */
 export function day(iso: string): string {
   const date = new Date(`${iso}T12:00:00Z`);

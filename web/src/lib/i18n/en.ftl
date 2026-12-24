@@ -2325,6 +2325,7 @@ nav-automation = Automation
 ## Virtual machines
 
 nav-vms = Virtual machines
+nav-developer = Developer
 nav-system-devices = System devices
 vms-title = Virtual machines
 vms-description = { $count ->
@@ -4030,6 +4031,7 @@ overview-activity-did-snapshot = Took a snapshot of { $name }
 overview-activity-action-ai = Local AI changed
 overview-activity-action-app = App changed
 overview-activity-action-vm = Virtual machine changed
+overview-activity-action-sandbox = Sandbox changed
 overview-activity-action-account = Accounts changed
 overview-activity-action-device = Paired devices changed
 overview-activity-action-server = Linked servers changed
@@ -5689,3 +5691,140 @@ bring-done-kept = { $count ->
 }
 bring-done-kept-help = { $names }: there was something here already, and it was kept. The backup still has its copy. Everything else is back, and new backups run again.
 bring-settings = Accounts and settings are not part of this. If the backup has them, they are in the file settings.enzimos-backup. Get it with “{ $action }” and choose it when you set up a server.
+
+sandbox-intro = Make small throwaway computers here to build and test in. They can’t see your files, apps or home network, and they stop by themselves.
+sandbox-turn-on = Turn on
+sandbox-download = Downloads { $gb } GB. Uses no memory or processor while no sandbox runs.
+sandbox-kept =
+    { $count ->
+        [one] One sandbox is kept
+       *[other] { $count } sandboxes are kept
+    }
+sandbox-kept-hint = { $gb } GB. Turn this on to use them again.
+sandbox-list = Sandboxes
+sandbox-new = New sandbox
+sandbox-settings = Settings
+sandbox-none = No sandboxes yet
+sandbox-none-hint = Make one to build or try something without touching anything else.
+sandbox-gone = This sandbox was deleted.
+sandbox-unavailable = Sandboxes can’t be shown right now
+sandbox-problem = Sandboxes can’t be used right now
+sandbox-problem-hint = The server can’t read their folder or their settings.
+sandbox-fetching = Downloading Ubuntu
+sandbox-fetching-hint = You can make sandboxes once it is here.
+sandbox-fetch-failed = Ubuntu couldn’t be downloaded
+sandbox-fetch-failed-hint = The server keeps trying.
+sandbox-fetch-no-space = The server’s storage is almost full. It tries again once there is space.
+sandbox-memory-used = Memory in use
+sandbox-storage-used = Storage in use
+sandbox-of = { $used } of { $total } GB
+sandbox-gb = { $gb } GB
+sandbox-gb-of = of { $gb } GB
+sandbox-count =
+    { $count ->
+        [one] One sandbox
+       *[other] { $count } sandboxes
+    }
+sandbox-state-starting = Starting
+sandbox-state-working = Working
+sandbox-state-idle = Not in use
+sandbox-state-stopping = Stopping
+sandbox-state-stopped = Stopped
+sandbox-state-damaged = Damaged
+sandbox-damaged-hint = Its details can’t be read. You can only delete it.
+sandbox-stops = Stops { $when }
+sandbox-stops-hint = The time starts again whenever it is used. It is deleted { $time } after it stops.
+sandbox-deleted = Deleted { $when }
+sandbox-deleted-on = Will be deleted on { $date }
+sandbox-deleted-hint = Its files are kept until then. There is no backup.
+sandbox-started = started { $when }
+sandbox-made = made { $when }
+sandbox-start = Start
+sandbox-stop = Stop
+sandbox-restart = Restart
+sandbox-delete = Delete
+sandbox-stop-all = Stop all
+sandbox-delete-all = Delete all
+sandbox-delete-title = Delete { $name }?
+sandbox-delete-text = Everything in it is lost.
+sandbox-delete-all-title = Delete all sandboxes?
+sandbox-delete-all-text = Everything in them is lost.
+sandbox-keep-longer = Keep longer
+sandbox-offline = No internet right now
+sandbox-offline-hint = The server can’t find out your home’s public address, so sandboxes stay offline to protect your home. It keeps trying.
+sandbox-cpu = Processor
+sandbox-cpu-of =
+    { $count ->
+        [one] of one
+       *[other] of { $count }
+    }
+sandbox-memory = Memory
+sandbox-storage = Storage
+sandbox-network = Network
+sandbox-network-total = { $amount } so far
+sandbox-last-minutes = { $what }, last 10 minutes
+sandbox-reach-nothing = No network
+sandbox-reach-nothing-hint = Can’t connect to anything
+sandbox-reach-internet = Internet only
+sandbox-reach-internet-hint = Can’t reach this server or your home
+sandbox-reach-internetAndHome = Internet and home network
+sandbox-reach-internetAndHome-hint = Can’t reach this server
+sandbox-size = Size
+sandbox-size-small = Small
+sandbox-size-medium = Medium
+sandbox-size-large = Large
+sandbox-size-own = Own size
+sandbox-size-text =
+    { $cpus ->
+        [one] One processor, { $gb } GB memory
+       *[other] { $cpus } processors, { $gb } GB memory
+    }
+sandbox-size-full =
+    { $cpus ->
+        [one] One processor, { $gb } GB memory, { $disk } GB storage
+       *[other] { $cpus } processors, { $gb } GB memory, { $disk } GB storage
+    }
+sandbox-image-from = Image of { $date }
+sandbox-change = Change
+sandbox-change-title = Change { $name }
+sandbox-after-restart = A new size counts after a restart.
+sandbox-name = Name
+sandbox-name-hint = Small letters, digits and hyphens
+sandbox-name-invalid = Use only small letters, digits and hyphens. Begin and end with a letter or digit.
+sandbox-up-to = Up to { $gb } GB
+sandbox-idle = Stop when not used for
+sandbox-keep = Then delete after
+sandbox-gets = Gets
+sandbox-reaches = Can reach
+sandbox-stops-label = Stops
+sandbox-stops-after = After { $time } without use
+sandbox-deleted-label = Is deleted
+sandbox-deleted-later = { $time } later
+sandbox-make = Make sandbox
+sandbox-settings-title = Sandbox settings
+sandbox-allow = Allow sandboxes
+sandbox-allow-hint = Off stops all of them. Their files are kept.
+sandbox-all-memory = Memory for all
+sandbox-all-cpus = Processors for all
+sandbox-all-storage = Storage for all
+sandbox-at-once = Running at once
+sandbox-of-cpus = { $count } of { $total }
+sandbox-home = May use the home network
+sandbox-home-hint = Then a sandbox can reach other devices, but not this server.
+sandbox-running-now = Running now
+sandbox-error-sandboxes-off = Sandboxes are turned off.
+sandbox-error-sandboxes-unavailable = The service for sandboxes isn’t running. Try again in a moment.
+sandbox-error-too-many = There are already as many as the settings allow.
+sandbox-error-storage-limit = The storage for sandboxes is used up. Delete one, or allow more in the settings.
+sandbox-error-storage-short = The server’s storage is almost full.
+sandbox-error-memory-limit = The memory for sandboxes is used up. Stop one, or allow more in the settings.
+sandbox-error-memory-short = The server doesn’t have enough free memory right now.
+sandbox-error-cpus-limit = That is more processors than the settings allow.
+sandbox-error-disk-limit = That is more storage than the settings allow.
+sandbox-error-home-not-allowed = The settings don’t allow the home network.
+sandbox-error-busy = It is just starting or stopping. Try again in a moment.
+sandbox-error-no-virtualization = This needs virtualization. Turn on Intel VT-x or AMD-V in the computer’s BIOS.
+sandbox-error-image-missing = Ubuntu isn’t downloaded yet.
+sandbox-error-image-damaged = Its Ubuntu image is damaged, so it can’t start.
+sandbox-error-network-changed = The server’s network changed. Stop all sandboxes, then start them again.
+sandbox-error-start-failed = It didn’t start. Try again.

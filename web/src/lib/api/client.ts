@@ -524,6 +524,24 @@ const vm = (name: string) => `/vms/${encodeURIComponent(name)}`;
 
 export type VmStatsRange = "live" | "1h" | "24h" | "7d";
 
+const sandbox = (id: string) => `/sandboxes/${encodeURIComponent(id)}`;
+
+/** Sandboxes for coding agents, for administrators. */
+export const sandboxApi = {
+  overview: () => request<SandboxesOverview>("GET", "/sandboxes"),
+  configure: (limits: SandboxLimits) => request<void>("PUT", "/sandboxes/settings", limits),
+  turnOff: () => request<void>("POST", "/sandboxes/off"),
+  stopAll: () => request<void>("POST", "/sandboxes/stop"),
+  deleteAll: () => request<void>("POST", "/sandboxes/delete"),
+  fetchImage: () => request<void>("POST", "/sandboxes/image"),
+  create: (wish: SandboxCreate) => request<SandboxCreated>("POST", "/sandboxes", wish),
+  change: (id: string, change: SandboxChange) => request<void>("PUT", sandbox(id), change),
+  start: (id: string) => request<void>("POST", `${sandbox(id)}/start`),
+  stop: (id: string) => request<void>("POST", `${sandbox(id)}/stop`),
+  remove: (id: string) => request<void>("DELETE", sandbox(id)),
+  loads: (id: string) => request<SandboxLoads>("GET", `${sandbox(id)}/loads`),
+};
+
 export const vmApi = {
   overview: () => request<VmsOverview>("GET", "/vms"),
   host: () => request<VmHost>("GET", "/vms/host"),
@@ -591,6 +609,12 @@ import type { AiBenchmarkResult } from "./generated/AiBenchmarkResult";
 import type { AiLanKeyCreated } from "./generated/AiLanKeyCreated";
 import type { AiOverview } from "./generated/AiOverview";
 import type { AiSettingsUpdate } from "./generated/AiSettingsUpdate";
+import type { SandboxChange } from "./generated/SandboxChange";
+import type { SandboxCreate } from "./generated/SandboxCreate";
+import type { SandboxCreated } from "./generated/SandboxCreated";
+import type { SandboxLimits } from "./generated/SandboxLimits";
+import type { SandboxLoads } from "./generated/SandboxLoads";
+import type { SandboxesOverview } from "./generated/SandboxesOverview";
 
 export const agentsApi = {
   overview: () => request<AgentOverview>("GET", "/agents"),

@@ -1,3 +1,5 @@
+import { AVAILABLE as SANDBOXES } from "../lib/sandboxes/source";
+
 export const pages = {
   setup: () => import("./Setup.svelte"),
   login: () => import("./Login.svelte"),
@@ -13,6 +15,7 @@ export const pages = {
   users: () => import("./Users.svelte"),
   settings: () => import("./Settings.svelte"),
   vms: () => import("./vms/Vms.svelte"),
+  developer: () => import("./Developer.svelte"),
   "system-devices": () => import("./vms/SystemDevices.svelte"),
   apps: () => import("./apps/Apps.svelte"),
   pools: () => import("./storage/Pools.svelte"),
@@ -41,6 +44,7 @@ const KNOWN_PAGES = new Set([
   "users",
   "system-devices",
   "settings",
+  ...(SANDBOXES ? ["developer"] : []),
 ]);
 
 export function parseLocation(pathname: string, hash = ""): { page: string; poolTab: string } {
@@ -61,6 +65,8 @@ export function parseLocation(pathname: string, hash = ""): { page: string; pool
     }
     return { page: "not-found", poolTab: "pools" };
   }
+  const opened = SANDBOXES && clean.match(/^\/developer\/([a-z0-9]{8})$/);
+  if (opened) return { page: `sandbox:${opened[1]}`, poolTab: "pools" };
   const slug = clean.slice(1);
   if (KNOWN_PAGES.has(slug)) return { page: slug, poolTab: "pools" };
   return { page: "not-found", poolTab: "pools" };
@@ -71,11 +77,13 @@ export function routePath(page: string, poolTab = "pools"): string {
   if (page === "pools") return poolTab === "disks" ? "/disks" : "/pools";
   if (page === "snapshots" || page === "backups") return "/backups";
   if (page.startsWith("vm:")) return `/vms/${encodeURIComponent(page.slice(3))}`;
+  if (page.startsWith("sandbox:")) return `/developer/${page.slice(8)}`;
   return `/${page}`;
 }
 
 export function preload(page: string) {
   const key = page.startsWith("vm:") ? "vms"
+    : page.startsWith("sandbox:") ? "developer"
     : page === "app-store" ? "apps"
     : page === "backups" ? "snapshots"
     : page === "activity" ? "notifications"

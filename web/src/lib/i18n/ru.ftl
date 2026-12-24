@@ -2228,6 +2228,7 @@ nav-automation = Автоматизация
 ## Virtual machines
 
 nav-vms = Виртуальные машины
+nav-developer = Разработка
 nav-system-devices = Системные устройства
 vms-title = Виртуальные машины
 vms-description = { $count ->
@@ -3994,6 +3995,7 @@ overview-activity-did-snapshot = Снимок: { $name }
 overview-activity-action-ai = Изменён локальный ИИ
 overview-activity-action-app = Изменено приложение
 overview-activity-action-vm = Изменена виртуальная машина
+overview-activity-action-sandbox = Песочница изменена
 overview-activity-action-account = Изменены учётные записи
 overview-activity-action-device = Изменены сопряжённые устройства
 overview-activity-action-server = Изменены связанные серверы
@@ -5720,3 +5722,134 @@ bring-done-kept = { $count ->
 }
 bring-done-kept-help = { $names }: здесь уже что-то было, и это оставлено. В резервной копии всё сохранилось. Остальное вернулось, новые копии снова создаются.
 bring-settings = Учётные записи и настройки сюда не входят. Если они есть в копии, то лежат в файле settings.enzimos-backup. Получите его через «{ $action }» и выберите при настройке сервера.
+
+sandbox-intro = Создавайте здесь небольшие временные компьютеры, чтобы собирать и проверять программы. Они не видят ваши файлы, приложения и домашнюю сеть и останавливаются сами.
+sandbox-turn-on = Включить
+sandbox-download = Будет загружено { $gb } ГБ. Пока песочницы не работают, память и процессор не расходуются.
+sandbox-kept =
+    { $count ->
+        [one] Сохранена { $count } песочница
+        [few] Сохранены { $count } песочницы
+       *[other] Сохранено { $count } песочниц
+    }
+sandbox-kept-hint = { $gb } ГБ. Включите функцию, чтобы снова ими пользоваться.
+sandbox-list = Песочницы
+sandbox-new = Новая песочница
+sandbox-settings = Настройки
+sandbox-none = Песочниц пока нет
+sandbox-none-hint = Создайте песочницу, чтобы собрать или попробовать что-нибудь, не затрагивая остальное.
+sandbox-gone = Эта песочница удалена.
+sandbox-unavailable = Сейчас не удаётся показать песочницы
+sandbox-problem = Сейчас песочницами нельзя пользоваться
+sandbox-problem-hint = Серверу не удаётся прочитать их папку или настройки.
+sandbox-fetching = Загружается Ubuntu
+sandbox-fetching-hint = Когда загрузка закончится, можно будет создавать песочницы.
+sandbox-fetch-failed = Не удалось загрузить Ubuntu
+sandbox-fetch-failed-hint = Сервер продолжает попытки.
+sandbox-fetch-no-space = Хранилище сервера почти заполнено. Сервер повторит попытку, когда появится место.
+sandbox-memory-used = Занято памяти
+sandbox-storage-used = Занято места
+sandbox-of = { $used } из { $total } ГБ
+sandbox-gb = { $gb } ГБ
+sandbox-gb-of = из { $gb } ГБ
+sandbox-count =
+    { $count ->
+        [one] { $count } песочница
+        [few] { $count } песочницы
+       *[other] { $count } песочниц
+    }
+sandbox-state-starting = Запускается
+sandbox-state-working = Работает
+sandbox-state-idle = Не используется
+sandbox-state-stopping = Останавливается
+sandbox-state-stopped = Остановлена
+sandbox-state-damaged = Повреждена
+sandbox-damaged-hint = Не удаётся прочитать сведения о ней. Её можно только удалить.
+sandbox-stops = Остановится { $when }
+sandbox-stops-hint = При каждом использовании отсчёт начинается заново. После остановки она будет удалена через { $time }.
+sandbox-deleted = Будет удалена { $when }
+sandbox-deleted-on = Будет удалена: { $date }
+sandbox-deleted-hint = До этого её файлы сохраняются. Резервной копии нет.
+sandbox-started = запущена { $when }
+sandbox-made = создана { $when }
+sandbox-start = Запустить
+sandbox-stop = Остановить
+sandbox-restart = Перезапустить
+sandbox-delete = Удалить
+sandbox-stop-all = Остановить все
+sandbox-delete-all = Удалить все
+sandbox-delete-title = Удалить { $name }?
+sandbox-delete-text = Всё содержимое будет потеряно.
+sandbox-delete-all-title = Удалить все песочницы?
+sandbox-delete-all-text = Всё их содержимое будет потеряно.
+sandbox-keep-longer = Хранить дольше
+sandbox-offline = Сейчас нет интернета
+sandbox-offline-hint = Серверу не удаётся узнать внешний адрес вашей домашней сети. Чтобы защитить её, песочницы остаются без интернета. Сервер продолжает попытки.
+sandbox-cpu = Процессор
+sandbox-cpu-of =
+    { $count ->
+        [one] от { $count } ядра
+       *[other] от { $count } ядер
+    }
+sandbox-memory = Память
+sandbox-storage = Хранилище
+sandbox-network = Сеть
+sandbox-network-total = всего { $amount }
+sandbox-last-minutes = { $what }, последние 10 минут
+sandbox-reach-nothing = Без сети
+sandbox-reach-nothing-hint = Ни к чему не может подключиться
+sandbox-reach-internet = Только интернет
+sandbox-reach-internet-hint = Нет доступа к этому серверу и домашней сети
+sandbox-reach-internetAndHome = Интернет и домашняя сеть
+sandbox-reach-internetAndHome-hint = Нет доступа к этому серверу
+sandbox-size = Размер
+sandbox-size-small = Маленькая
+sandbox-size-medium = Средняя
+sandbox-size-large = Большая
+sandbox-size-own = Свой размер
+sandbox-size-text = Ядер процессора: { $cpus }, памяти: { $gb } ГБ
+sandbox-size-full = Ядер процессора: { $cpus }, памяти: { $gb } ГБ, хранилище: { $disk } ГБ
+sandbox-image-from = Образ от { $date }
+sandbox-change = Изменить
+sandbox-change-title = Изменить { $name }
+sandbox-after-restart = Новый размер действует после перезапуска.
+sandbox-name = Имя
+sandbox-name-hint = Строчные латинские буквы, цифры и дефисы
+sandbox-name-invalid = Используйте только строчные латинские буквы, цифры и дефисы. Имя должно начинаться и заканчиваться буквой или цифрой.
+sandbox-up-to = До { $gb } ГБ
+sandbox-idle = Остановить, если не используется
+sandbox-keep = Затем удалить через
+sandbox-gets = Получит
+sandbox-reaches = Доступ
+sandbox-stops-label = Остановка
+sandbox-stops-after = Без использования: { $time }
+sandbox-deleted-label = Удаление
+sandbox-deleted-later = Через { $time }
+sandbox-make = Создать песочницу
+sandbox-settings-title = Настройки песочниц
+sandbox-allow = Разрешить песочницы
+sandbox-allow-hint = При выключении все они останавливаются. Их файлы сохраняются.
+sandbox-all-memory = Память для всех
+sandbox-all-cpus = Ядра процессора для всех
+sandbox-all-storage = Хранилище для всех
+sandbox-at-once = Работают одновременно
+sandbox-of-cpus = { $count } из { $total }
+sandbox-home = Доступ к домашней сети
+sandbox-home-hint = Тогда песочнице доступны другие устройства, но не этот сервер.
+sandbox-running-now = Сейчас работает
+sandbox-error-sandboxes-off = Песочницы выключены.
+sandbox-error-sandboxes-unavailable = Служба песочниц не работает. Повторите попытку чуть позже.
+sandbox-error-too-many = Уже достигнуто число, разрешённое настройками.
+sandbox-error-storage-limit = Место для песочниц закончилось. Удалите одну из них или разрешите больше в настройках.
+sandbox-error-storage-short = Хранилище сервера почти заполнено.
+sandbox-error-memory-limit = Память для песочниц закончилась. Остановите одну из них или разрешите больше в настройках.
+sandbox-error-memory-short = Сейчас на сервере недостаточно свободной памяти.
+sandbox-error-cpus-limit = Это больше ядер, чем разрешено настройками.
+sandbox-error-disk-limit = Это больше места, чем разрешено настройками.
+sandbox-error-home-not-allowed = Настройки не разрешают доступ к домашней сети.
+sandbox-error-busy = Она как раз запускается или останавливается. Повторите попытку чуть позже.
+sandbox-error-no-virtualization = Для этого нужна виртуализация. Включите Intel VT-x или AMD-V в BIOS компьютера.
+sandbox-error-image-missing = Ubuntu ещё не загружена.
+sandbox-error-image-damaged = Её образ Ubuntu повреждён, поэтому она не может запуститься.
+sandbox-error-network-changed = Сеть сервера изменилась. Остановите все песочницы и запустите их снова.
+sandbox-error-start-failed = Не удалось запустить. Повторите попытку.

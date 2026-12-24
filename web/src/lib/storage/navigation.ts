@@ -1,4 +1,5 @@
 import { t } from "../i18n";
+import { AVAILABLE as SANDBOXES } from "../sandboxes/source";
 import type { SidebarGroup } from "../ui";
 
 /**
@@ -44,6 +45,7 @@ export function navigation(admin: boolean): SidebarGroup[] {
       label: t("nav-group-system"),
       items: [
         { id: "vms", label: t("nav-vms"), icon: "monitor" },
+        ...(SANDBOXES ? [{ id: "developer", label: t("nav-developer"), icon: "box" }] : []),
         { id: "network", label: t("nav-network"), icon: "network" },
         { id: "automation", label: t("nav-automation"), icon: "calendar-clock" },
         { id: "servers", label: t("nav-servers"), icon: "server" },

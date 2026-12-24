@@ -40,6 +40,8 @@
   import { power as demoPower, restoreReport, restoreSummary, ups as demoUps, upsOnBattery } from "./demo-power";
   import PairingCode from "./lib/devices/PairingCode.svelte";
   import { demoSource } from "./demo-vms";
+  import { demoSandboxes } from "./demo-sandboxes";
+  import { useSandboxes } from "./lib/sandboxes/source";
   import { makeBackupsDemo } from "./demo-backups";
   import AccountMenu from "./lib/account/AccountMenu.svelte";
   import StatusIndicators from "./lib/StatusIndicators.svelte";
@@ -342,6 +344,10 @@
   const vmScreen = initial === "vms" || initial === "vms-nokvm" || initial.startsWith("vm-") || initial === "vm" || initial.startsWith("library");
   if (vmScreen) page = "vms";
   if (initial === "system-devices") page = "system-devices";
+  // Sandboxes: `developer[-off|-kept|-novirt|-empty|-fetching]`, `sandbox[-stopped|-offline]`.
+  useSandboxes(demoSandboxes(initial));
+  if (initial.startsWith("developer")) page = "developer";
+  if (initial.startsWith("sandbox")) page = initial === "sandbox-stopped" ? "sandbox:cccccccc" : "sandbox:aaaaaaaa";
   const vmOpen = initial === "vm" || (initial.startsWith("vm-") && !initial.startsWith("vm-create")) ? "win11" : undefined;
   const vmTab = initial.startsWith("vm-create") ? initial.slice(3) : initial.startsWith("library") ? "library" : initial.startsWith("vm-") ? initial.slice(3) : undefined;
 </script>
@@ -392,9 +398,9 @@
     <LoadError />
   {/await}
 {:else}
-  <AppShell route={page} flush={page === "shares" || (page === "users" && !member) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications" || page === "activity"}>
+  <AppShell route={page} flush={page === "shares" || (page === "users" && !member) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications" || page === "activity" || page === "developer" || page.startsWith("sandbox:")}>
     {#snippet sidebar()}
-      <Sidebar {preload} groups={navigation(!member)} bind:selected={page} />
+      <Sidebar {preload} groups={navigation(!member)} bind:selected={() => (page.startsWith("sandbox:") ? "developer" : page), (next) => (page = next)} />
     {/snippet}
     {#snippet status()}
       <StatusIndicators stats={barTrouble ? { ...stats, cpuPercent: 38, memoryAvailableBytes: 2_405_181_685 } : stats} pools={member ? [] : barTrouble ? poolGlances.map((p) => (p.name === "tank" ? { ...p, state: "problem" } : p)) : poolGlances} onnavigate={(next) => { page = next; }} />

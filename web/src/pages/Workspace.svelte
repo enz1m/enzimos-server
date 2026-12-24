@@ -79,6 +79,7 @@
     backupsDemo?: BackupsDemoData;
   } = $props();
   const me = $derived(account.name);
+  const developer = $derived(page === "developer" || page.startsWith("sandbox:"));
 
   let storage = $state<StorageOverview | null>(null);
   let accounts = $state<Account[]>([]);
@@ -137,7 +138,7 @@
     }
   }
   $effect(() => {
-    if (page === "settings" || page === "system-devices" || page === "vms" || page.startsWith("vm:")) return;
+    if (page === "settings" || page === "system-devices" || page === "vms" || page.startsWith("vm:") || developer) return;
     preload(page);
     refresh();
     return cancelRefresh;
@@ -162,6 +163,14 @@
     <p class="loading" role="status">{t("loading")}</p>
   {:then { default: Vms }}
     <Vms open={page.startsWith("vm:") ? page.slice(3) : undefined} {onnavigate} />
+  {:catch}
+    <LoadError />
+  {/await}
+{:else if developer}
+  {#await pages.developer()}
+    <p class="loading" role="status">{t("loading")}</p>
+  {:then { default: Developer }}
+    <Developer open={page.startsWith("sandbox:") ? page.slice(8) : undefined} {onnavigate} />
   {:catch}
     <LoadError />
   {/await}

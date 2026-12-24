@@ -1,0 +1,126 @@
+<script lang="ts">
+  import type { Sandbox } from "../api/generated/Sandbox";
+  import type { SandboxLimits } from "../api/generated/SandboxLimits";
+  import type { SandboxLoads } from "../api/generated/SandboxLoads";
+  import { bytes, day, relativeTime, untilTime } from "../format";
+  import { dateLocale, t } from "../i18n";
+  import { pollVisible } from "../poll";
+  import { Button, Icon, PageHeader, Row, Section, Sparkline } from "../ui";
+  import ChangeSandbox from "./ChangeSandbox.svelte";
+  import { imageDay } from "./choices";
+  import { source } from "./source";
+  import { days, doing, inGb, sizeName } from "./texts";
+
+  type Action = "start" | "stop" | "restart";
+  let {
+    sandbox: s,
+    limits,
+    busy,
+    onback,
+    onact,
+    ondelete,
+    onchanged,
+  }: {
+    sandbox: Sandbox;
+    limits: SandboxLimits;
+    busy: boolean;
+    onback: () => void;
+    onact: (action: Action) => void;
+    ondelete: () => void;
+    onchanged: () => void;
+  } = $props();
+
+  let changing = $state(false);
+  let loads = $state<SandboxLoads | null>(null);
+  const id = $derived(s.id);
+  const on = $derived(s.startedAt !== null);
+  $effect(() => {
+    const asked = id;
+    loads = null;
+    if (!on) return;
+    const read = async () => {
+      const now = await source.loads(asked).catch(() => null);
+      if (now && asked === id) loads = now;
+    };
+    void read();
+    return pollVisible(read, 5000);
+  });
+
+  const samples = $derived(loads?.samples ?? []);
+  const last = $derived(samples.at(-1));
+  const graphs = $derived.by(() => {
+    const network = samples.map((l) => l.networkBytesPerSecond);
+    return [
+      { name: t("sandbox-cpu"), value: `${Math.round(last?.cpuPercent ?? 0)}%`, detail: t("sandbox-cpu-of", { count: s.cpus }), values: samples.map((l) => l.cpuPercent), max: 100 },
+      { name: t("sandbox-memory"), value: t("sandbox-gb", { gb: inGb(last?.memoryMib ?? 0) }), detail: t("sandbox-gb-of", { gb: inGb(s.memoryMib) }), values: samples.map((l) => l.memoryMib), max: s.memoryMib },
+      { name: t("sandbox-storage"), value: t("sandbox-gb", { gb: inGb(s.storageMib) }), detail: t("sandbox-gb-of", { gb: s.diskGib }), values: samples.map((l) => l.storageMib), max: s.diskGib * 1024 },
+      { name: t("sandbox-network"), value: `${bytes(last?.networkBytesPerSecond ?? 0)}/s`, detail: t("sandbox-network-total", { amount: bytes(loads?.networkBytes ?? 0) }), values: network, max: Math.max(1_000_000, ...network) },
+    ];
+  });
+  // The first lookup takes a moment, so a sandbox that just started says nothing.
+  const offline = $derived(s.waitsForInternet && s.startedAt !== null && Date.now() / 1000 - s.startedAt > 60);
+  const made = $derived(imageDay(s.image));
+  const date = (at: number) => new Intl.DateTimeFormat(dateLocale(), { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" }).format(at * 1000);
+</script>
+
+<div class="page">
+  <button type="button" class="back" onclick={onback}><Icon name="chevron-left" size={16} />{t("nav-developer")}</button>
+  <PageHeader title={s.name} description={[doing(s), s.startedAt ? t("sandbox-started", { when: relativeTime(s.startedAt) }) : s.createdAt ? t("sandbox-made", { when: relativeTime(s.createdAt) }) : ""].filter(Boolean).join(" · ")}>
+    {#snippet actions()}
+      {#if s.phase === "running"}
+        <Button size="lg" icon="circle-stop" disabled={busy} onclick={() => onact("stop")}>{t("sandbox-stop")}</Button>
+        <Button size="lg" icon="refresh-cw" disabled={busy} onclick={() => onact("restart")}>{t("sandbox-restart")}</Button>
+      {:else if s.phase === "stopped"}
+        <Button size="lg" variant="primary" icon="play" disabled={busy} onclick={() => onact("start")}>{t("sandbox-start")}</Button>
+      {/if}
+      <Button size="lg" variant="destructive" icon="trash-2" disabled={busy} onclick={ondelete}>{t("sandbox-delete")}</Button>
+    {/snippet}
+  </PageHeader>
+
+  {#if s.phase === "damaged"}
+    <div class="note warn"><Icon name="triangle-alert" size={18} /><span><b>{t("sandbox-state-damaged")}</b><small>{t("sandbox-damaged-hint")}</small></span></div>
+  {:else}
+    {#if s.stopsAt}
+      <div class="note"><Icon name="clock" size={18} /><span><b>{t("sandbox-stops", { when: untilTime(s.stopsAt) })}</b><small>{t("sandbox-stops-hint", { time: days(s.keepDays) })}</small></span><Button onclick={() => (changing = true)}>{t("sandbox-keep-longer")}</Button></div>
+    {:else if s.deletedAt}
+      <div class="note"><Icon name="clock" size={18} /><span><b>{t("sandbox-deleted-on", { date: date(s.deletedAt) })}</b><small>{t("sandbox-deleted-hint")}</small></span><Button onclick={() => (changing = true)}>{t("sandbox-keep-longer")}</Button></div>
+    {/if}
+    {#if offline}
+      <div class="note warn" role="status"><Icon name="triangle-alert" size={18} /><span><b>{t("sandbox-offline")}</b><small>{t("sandbox-offline-hint")}</small></span></div>
+    {/if}
+    {#if on}
+      <div class="loads">
+        {#each graphs as g (g.name)}
+          <div class="load"><span>{g.name}</span><p><b>{g.value}</b> <small>{g.detail}</small></p><Sparkline values={g.values} max={g.max} label={t("sandbox-last-minutes", { what: g.name })} /></div>
+        {/each}
+      </div>
+    {/if}
+    <Section title={t("sandbox-settings")}>
+      {#snippet actions()}<Button onclick={() => (changing = true)}>{t("sandbox-change")}</Button>{/snippet}
+      <Row icon="network" title={t(`sandbox-reach-${s.reach}`)} subtitle={t(`sandbox-reach-${s.reach}-hint`)} />
+      <Row icon="cpu" title={sizeName(s)} subtitle={t("sandbox-size-full", { cpus: s.cpus, gb: inGb(s.memoryMib), disk: s.diskGib })} />
+      <Row icon="box" title="Ubuntu 26.04" subtitle={made ? t("sandbox-image-from", { date: day(made) }) : undefined} />
+    </Section>
+  {/if}
+</div>
+
+<ChangeSandbox bind:open={changing} sandbox={s} {limits} {onchanged} />
+
+<style>
+  .page { display: flex; flex-direction: column; gap: var(--enz-space-10); width: 100%; max-width: 1120px; margin-inline: auto; }
+  .back { display: inline-flex; align-items: center; align-self: flex-start; gap: 4px; margin: 0 0 calc(-1 * var(--enz-space-6)) -4px; padding: 0; border: 0; background: none; color: var(--enz-text-muted); font: inherit; cursor: pointer; }
+  .back:hover { color: var(--enz-text); }
+  .note { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 12px; background: var(--enz-accent-soft); }
+  .note > :global(svg) { flex: none; color: var(--enz-accent); }
+  .note > span { flex: 1; min-width: 180px; }
+  .note b { display: block; font-weight: var(--enz-weight-semibold); }
+  .note.warn { background: var(--enz-warning-soft); }
+  .note.warn > :global(svg) { color: var(--enz-tone-warning-fg); }
+  small, .load > span { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
+  .loads { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .load { padding: 12px 14px; border: 1px solid var(--enz-border); border-radius: 12px; background: var(--enz-surface); }
+  .load p { margin: 0 0 6px; }
+  .load b { font-size: var(--enz-text-title3); font-weight: var(--enz-weight-semibold); }
+  .load small { white-space: nowrap; }
+  @media (max-width: 720px) { .loads { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+</style>

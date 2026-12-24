@@ -1,0 +1,66 @@
+import type { Sandbox } from "./lib/api/generated/Sandbox";
+import type { SandboxesOverview } from "./lib/api/generated/SandboxesOverview";
+import type { SandboxSource } from "./lib/sandboxes/source";
+
+const now = Math.floor(Date.now() / 1000);
+const MINUTE = 60;
+const DAY = 86400;
+
+const base: Sandbox = {
+  id: "aaaaaaaa", name: "photo-site", phase: "running", owner: null, cpus: 2, memoryMib: 4096, diskGib: 20, reach: "internet",
+  image: "20261222-6e636e5b", idleMinutes: 30, keepDays: 3, createdAt: now - 40 * MINUTE, startedAt: now - 40 * MINUTE,
+  stopsAt: now + 30 * MINUTE, deletedAt: null, waitsForInternet: false, storageMib: 5120,
+  load: { cpuPercent: 71, memoryMib: 1640, storageMib: 5120, networkBytesPerSecond: 2_400_000 },
+};
+const stopped = { phase: "stopped", startedAt: null, stopsAt: null, load: null } as const;
+const sandboxes: Sandbox[] = [
+  base,
+  { ...base, id: "bbbbbbbb", name: "parser-tests", memoryMib: 2048, stopsAt: now + 12 * MINUTE, storageMib: 2048, load: { cpuPercent: 1, memoryMib: 610, storageMib: 2048, networkBytesPerSecond: 0 } },
+  { ...base, ...stopped, id: "cccccccc", name: "old-branch", createdAt: now - 2 * DAY, deletedAt: now + 2 * DAY, storageMib: 4300 },
+  { ...base, ...stopped, id: "dddddddd", name: "try-things", createdAt: now - DAY, deletedAt: now + 3 * DAY, storageMib: 2900 },
+];
+const all: SandboxesOverview = {
+  on: true,
+  problem: null,
+  host: { virtualization: true, cpus: 8, memoryMib: 32_000, storageGib: 931, freeStorageGib: 640 },
+  limits: { maxRunning: 4, maxExisting: 12, maxRunningPerAgent: 3, maxExistingPerAgent: 6, maxKeepDays: 14, maxMemoryMib: 8192, maxCpus: 4, maxStorageGib: 100, homeAllowed: false },
+  image: { phase: "ready", fetchedBytes: 824_286_216, bytes: 824_286_216, problem: null },
+  sandboxes,
+};
+
+const wave = (from: number, to: number, swing: number) =>
+  Array.from({ length: 120 }, (_, i) => Math.max(0, i < 42 ? from + 0.2 * swing * Math.sin(i / 3) : to + swing * Math.sin(i * 0.57) + swing * 0.6 * Math.cos(i * 0.2)));
+
+/** The Developer page's screens, by the demo page's `?screen=`. */
+export function demoSandboxes(screen: string): SandboxSource {
+  const overview: SandboxesOverview = {
+    ...all,
+    on: !["developer-off", "developer-kept", "developer-novirt"].includes(screen),
+    host: { ...all.host, virtualization: screen !== "developer-novirt" },
+    image: screen === "developer-fetching" ? { ...all.image, phase: "fetching", fetchedBytes: 291_000_000 } : all.image,
+    sandboxes:
+      screen === "developer-kept" ? sandboxes.map((s) => ({ ...s, ...stopped, deletedAt: null }))
+      : ["developer-off", "developer-novirt", "developer-empty", "developer-fetching"].includes(screen) ? []
+      : screen === "sandbox-offline" ? sandboxes.map((s) => ({ ...s, waitsForInternet: s.startedAt !== null }))
+      : sandboxes,
+  };
+  const done = async () => {};
+  const cpu = wave(3, 70, 12), memory = wave(500, 1640, 90), storage = wave(4100, 5120, 20), network = wave(40_000, 2_000_000, 1_500_000);
+  return {
+    overview: async () => overview,
+    configure: done,
+    turnOff: done,
+    stopAll: done,
+    deleteAll: done,
+    fetchImage: done,
+    create: async () => ({ id: base.id }),
+    change: done,
+    start: done,
+    stop: done,
+    remove: done,
+    loads: async () => ({
+      samples: cpu.map((cpuPercent, i) => ({ cpuPercent, memoryMib: memory[i], storageMib: storage[i], networkBytesPerSecond: network[i] })),
+      networkBytes: 3_100_000_000,
+    }),
+  };
+}

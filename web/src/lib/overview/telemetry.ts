@@ -335,6 +335,7 @@ const ACTIVITY: [RegExp, string][] = [
   [/^two-factor-disable$/, "totp-off"],
   [/^ai-/, "ai"],
   [/^vm-/, "vm"],
+  [/^sandbox(es)?-/, "sandbox"],
   [/^account-/, "account"],
   [/^(pairing|device)-/, "device"],
   [/^peer-/, "server"],
