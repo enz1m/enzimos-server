@@ -371,6 +371,9 @@ impl Cohort {
             .lock()
             .map_or(true, |gate| gate.workload.is_some())
     }
+    pub(in super::super) fn has_editors(&self) -> bool {
+        self.gate.lock().map_or(true, |gate| gate.has_editors())
+    }
     pub fn lookup(pool: &str) -> Option<Arc<Self>> {
         let pools = POOLS.lock().ok()?;
         pools

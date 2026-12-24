@@ -1043,7 +1043,7 @@ impl Store {
                         j.operation,
                         SmartOperation::SmartPoolScrub | SmartOperation::SmartFolderPurgeDeleted
                     ),
-                "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.",
+                super::backend::writers_refusal(pool),
             )?;
             self.activate(pool, false)?;
             if matches!(

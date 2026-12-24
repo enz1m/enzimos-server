@@ -462,9 +462,11 @@
     } catch (e) {
       const msg = describe(e);
       if (users.length && e instanceof ApiFailure && e.code === "smart-folder-people") mismatch = people;
-      if (msg.includes("App or VM storage is currently writable")) {
-        writersBlocked = true;
-        error = t("smart-writers-active-error");
+      const workloads = msg.includes("App or VM storage is currently writable"),
+        editing = /someone can edit files/i.test(msg);
+      if (workloads || editing) {
+        writersBlocked = workloads;
+        error = t(workloads && editing ? "smart-writers-both" : workloads ? "smart-writers-workloads" : "smart-writers-editors");
       } else if (e instanceof ApiFailure && e.code === "smart-expand-no-room") {
         error = t("smart-expand-no-room");
       } else {
@@ -517,7 +519,7 @@
       await refresh(true);
       if (autoGrow && !refused) {
         const added = await finished(op).catch(() => undefined);
-        if ((added?.result as { notGrown?: boolean } | null)?.notGrown) showToast("info", t("smart-add-waits"), undefined, 0);
+        if ((added?.result as { notGrown?: string } | null)?.notGrown === "one-disk") showToast("info", t("smart-add-waits"), undefined, 0);
       }
       if (extended && !refused) {
         const failed = await growFolder(extended, op, { ...api, finished }).then(
@@ -652,18 +654,18 @@
               {#if growth === "grows"}
                 <label class="choice">
                   <input type="radio" name="addChoice" value="autogrow" bind:group={addChoice} />
-                  <span><strong>Grow Protected folders automatically</strong> · {t("smart-add-protected")}</span>
+                  <span><strong>Grow Protected folders automatically</strong>{t("smart-add-protected")}</span>
                 </label>
               {/if}
               {#if attachableFolder}
                 <label class="choice">
                   <input type="radio" name="addChoice" value="attach" bind:group={addChoice} />
-                  <span><strong>Grow {attachableFolder.folder.name} onto the new disk</strong> · Enrolls the disk so you can extend {attachableFolder.folder.name} onto it.</span>
+                  <span><strong>Grow {attachableFolder.folder.name} onto the new disk</strong>{t("smart-add-grow", { folder: attachableFolder.folder.name })}</span>
                 </label>
               {/if}
               <label class="choice">
                 <input type="radio" name="addChoice" value="spare" bind:group={addChoice} />
-                <span><strong>Keep as spare</strong> · Reserve this disk for replacing a failed drive without allocating it yet.</span>
+                <span><strong>Keep as spare</strong>Reserve this disk for replacing a failed drive without allocating it yet.</span>
               </label>
             </fieldset>
           {/if}
@@ -971,6 +973,7 @@
           {addChoice === "attach" && attachableFolder
             ? t("smart-add-grow", { folder: attachableFolder.folder.name })
             : t(addChoice === "autogrow" ? "smart-add-protected" : "smart-add-spare")}
+          {#if addChoice === "spare" && !poolDegradedOrRecovering && attachableFolder}{t("smart-add-later", { folder: attachableFolder.folder.name })}{/if}
         </p>{/if}
       {#if p && i && (topology || f || ["destroy", "discard-fast"].includes(kind))}
         <strong>Affected folders and shares</strong>

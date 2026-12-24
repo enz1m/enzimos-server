@@ -76,7 +76,11 @@ impl Gate {
     }
 
     pub(super) fn idle(&self) -> bool {
-        self.verified_folders.is_empty() && self.workload.is_none()
+        !self.has_editors() && self.workload.is_none()
+    }
+
+    pub(super) fn has_editors(&self) -> bool {
+        !self.verified_folders.is_empty()
     }
 
     pub(super) fn permits_folder(&self, folder: &str) -> bool {

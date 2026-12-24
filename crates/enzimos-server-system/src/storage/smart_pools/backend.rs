@@ -1,6 +1,22 @@
 //! Optional system-service providers. Configuration comes only from the
 //! service's argument vector. Pool requests cannot select an intent mount.
 pub const WRITERS_ACTIVE_REFUSAL: &str = "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.";
+const EDITORS_ACTIVE_REFUSAL: &str =
+    "Someone can edit files in this pool. Share its folders as view only, then try again.";
+const BOTH_ACTIVE_REFUSAL: &str = "App or VM storage is currently writable on this pool, and someone can edit files in it. Pause app or VM storage and share its folders as view only, then try again.";
+
+/// Names everything that keeps the pool open for writing.
+pub(super) fn writers_refusal(pool: &str) -> &'static str {
+    let open = super::writers::cohort::Cohort::lookup_all(pool);
+    match (
+        open.iter().any(|c| c.hosts_workloads()),
+        open.iter().any(|c| c.has_editors()),
+    ) {
+        (true, true) => BOTH_ACTIVE_REFUSAL,
+        (true, false) => WRITERS_ACTIVE_REFUSAL,
+        _ => EDITORS_ACTIVE_REFUSAL,
+    }
+}
 use super::{
     IntentMount, MemberState, RecordDisk, Result, Store, invalid, provision::Create, require,
 };
@@ -701,15 +717,7 @@ impl Operation {
             let idle = !degraded && homes_idle(id, &layout);
             require(
                 layout.writers_active.is_none() || degraded || self.beside_writers() || idle,
-                if self.kind == "smart-pool-grow"
-                    && !super::writers::cohort::Cohort::lookup_all(id)
-                        .iter()
-                        .any(|c| c.hosts_workloads())
-                {
-                    "Someone can edit files in this pool. Share its folders as view only, then grow it."
-                } else {
-                    WRITERS_ACTIVE_REFUSAL
-                },
+                writers_refusal(id),
             )?;
             if self.kind == "smart-pool-destroy" {
                 s.check_erasable(&revision, &layout)?;
@@ -2788,9 +2796,6 @@ impl Operation {
                     let post_layout = *s.verified_layout(id)?;
                     check_autogrow_safety(&s, &post_layout)?;
                     let ag_plan = plan_growth(&s, id, &post_layout, keep_as_spare, None)?;
-                    if matches!(ag_plan, super::preview::AutoGrowPlan::UnmatchedTail { .. }) {
-                        return Ok(json!({"pool":id,"notGrown":true}));
-                    }
                     if let super::preview::AutoGrowPlan::ExpandParity {
                         home_id,
                         tier_index,
@@ -2824,7 +2829,7 @@ impl Operation {
                                     .contains(&e.0) =>
                             {
                                 tracing::warn!(pool = id, %e, "folder not grown onto the new disk");
-                                return Ok(json!({"pool": id}));
+                                return Ok(json!({"pool": id, "notGrown": e.0}));
                             }
                             Err(e) => return Err(e),
                         };
@@ -2840,6 +2845,13 @@ impl Operation {
                             }
                         }));
                     }
+                    let why =
+                        if matches!(ag_plan, super::preview::AutoGrowPlan::UnmatchedTail { .. }) {
+                            "one-disk"
+                        } else {
+                            "no-protected-folder"
+                        };
+                    return Ok(json!({"pool":id,"notGrown":why}));
                 }
                 return Ok(json!({"pool":id}));
             }

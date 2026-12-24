@@ -629,7 +629,7 @@
   }
   let request = 0;
   const hints: Record<string, string> = {
-    add: t("ui-smart-pool-enroll-a-spare-disk-without-increasing-usable"),
+    add: t("smart-add-hint"),
     expand: t("smart-expand-hint"),
     grow: t("ui-smart-pool-increase-space-on-an-existing-protection-level"),
     replace: t("ui-smart-pool-move-data-from-a-member-to-an"),
