@@ -3,16 +3,18 @@
 `packaging/arch/build` calls `packaging/samba/build OUTPUT_DIR` automatically.
 Run the latter directly to rebuild only the Smart VFS module and its two
 stock dependencies. It uses a fresh Arch container, verifies the upstream
-package signatures and versions, and checks the Samba 4.25.3 source digest
+package signatures and versions, and checks the Samba 4.25.4 source digest
 before generating headers with the Arch configuration. Only the module
 is built for installation. The Samba binaries and libraries come from the
-unmodified **samba and smbclient 2:4.25.3-1** packages.
+unmodified **samba and smbclient 2:4.25.4-1** packages.
 
 The VFS interface is versioned and requires matching source headers.
 `build-in-container` sets `SAMBA_SRC` to the configured source tree and
 `SAMBA_ROOT` to the extracted Arch packages. The PKGBUILD checks the
 header and library hashes, links against the stock exports and runs the
 permissions test. Its only payload is `/usr/lib/samba/vfs/enzim_smart.so`.
+Stock Samba 4.25.4 needs talloc 2.6.0 without saying so in its package, so
+the module package asks for it.
 
 For every package update, including a pkgrel change, check the exact Samba
 and smbclient dependencies, vfs.h digest, interface number, smbd base

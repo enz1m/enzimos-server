@@ -3,14 +3,14 @@ fx_init
 test "$(cat /sys/class/dmi/id/product_uuid)" = "$(jq -r .uuid /run/spf-manifest.json)"
 cd /root/spf
 smbd --version
-test "$(smbd --version)" = "Version 4.25.3"
+test "$(smbd --version)" = "Version 4.25.4"
 test -f /usr/lib/samba/libsmbd-base-private-samba.so
 test ! -d /work
 lib=/usr/lib/samba/libsmbd-base-private-samba.so
 pacman -Qo "$lib"
-pacman -Q samba smbclient | grep -Fx 'samba 2:4.25.3-1'
-pacman -Q smbclient | grep -Fx 'smbclient 2:4.25.3-1'
-echo "6576e63b8b207251c8bb47a7c254dc24a69567f77ff9a6a9647760f6e1d61571  $lib" | sha256sum -c -
+pacman -Q samba smbclient | grep -Fx 'samba 2:4.25.4-1'
+pacman -Q smbclient | grep -Fx 'smbclient 2:4.25.4-1'
+echo "45dedbc151a7fbe053eb2d193d078b2ec189d5051a5fa30def3ce7a7012e9ce2  $lib" | sha256sum -c -
 if [[ ${STOCK:-} != 1 ]]; then
  pacman -U --noconfirm ./enzimos-smart-vfs.pkg.tar.zst
  pacman -Qo /usr/lib/samba/vfs/enzim_smart.so

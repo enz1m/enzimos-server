@@ -56,7 +56,7 @@ with the Arch builder image described in `arch/build` and Docker access to
 packaging/arch/build . out/
 ```
 
-The build pins **samba and smbclient to 2:4.25.3-1**. It downloads both
+The build pins **samba and smbclient to 2:4.25.4-1**. It downloads both
 packages and their Arch signatures from the Arch Linux Archive, verifies
 them and builds the matching VFS module in a disposable container. No
 preconfigured Samba tree or local package cache is required. Keep the two

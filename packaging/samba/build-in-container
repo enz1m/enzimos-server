@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-version=4.25.3
+version=4.25.4
 release=2:$version-1
 pacman -Syu --needed --noconfirm base-devel acl dateutils dbus docbook-xsl glusterfs gnutls \
     jansson krb5 libbsd libcap libcups libldap libnsl libtirpc liburing pam perl-json \
@@ -20,7 +20,7 @@ for name in samba smbclient; do
     bsdtar -xf "$file" -C "$SAMBA_ROOT"
 done
 curl -fsSL --retry 3 "https://download.samba.org/pub/samba/stable/samba-$version.tar.gz" -o samba.tar.gz
-echo 'c16093f019b82c36b18e261d7719e6ccb3a9cbe4c86da3c94f2474f7629f0f34  samba.tar.gz' | sha256sum -c -
+echo '1a9e4545100e412e5404879689e07be8d9ded2b9675745984dbe115ec3e61355  samba.tar.gz' | sha256sum -c -
 mkdir module
 cp /recipe/{PKGBUILD,*.c} module/
 useradd -m builder

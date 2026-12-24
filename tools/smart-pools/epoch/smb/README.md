@@ -1,7 +1,7 @@
 # Samba writer cut regression
 
 Run only through the locked M0 Dell runner on fresh guests. Use the same
-base as the parent fixture, with Samba 4.25.3 and the dev service built
+base as the parent fixture, with Samba 4.25.4 and the dev service built
 with m0-guest. Stage three files under the runner's m3/wire area.
 
 * enzimos-server-system from that build

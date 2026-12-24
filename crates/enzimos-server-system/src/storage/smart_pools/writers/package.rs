@@ -8,8 +8,8 @@ use std::sync::OnceLock;
 const SMB: &str = "/usr/bin/smbd";
 const BASE: &str = "/usr/lib/samba/libsmbd-base-private-samba.so";
 const FILTER: &str = "/usr/lib/samba/vfs/enzim_smart.so";
-const DIGEST: &str = "6576e63b8b207251c8bb47a7c254dc24a69567f77ff9a6a9647760f6e1d61571";
-const PIN: &str = "samba 2:4.25.3-1\nsmbclient 2:4.25.3-1\nenzimos-smart-vfs 4.25.3-8\n";
+const DIGEST: &str = "45dedbc151a7fbe053eb2d193d078b2ec189d5051a5fa30def3ce7a7012e9ce2";
+const PIN: &str = "samba 2:4.25.4-1\nsmbclient 2:4.25.4-1\nenzimos-smart-vfs 4.25.4-1\n";
 
 #[derive(PartialEq, Eq)]
 struct FileId(u64, u64, i64, i64);

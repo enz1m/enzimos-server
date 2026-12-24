@@ -1,17 +1,17 @@
 pkgname=enzimos-smart-vfs
-pkgver=4.25.3
-pkgrel=8
+pkgver=4.25.4
+pkgrel=1
 arch=(x86_64)
 pkgdesc='Smart pool admission filter for stock Samba'
 license=('GPL-3.0-or-later')
-depends=(glibc tevent talloc 'samba=2:4.25.3-1' 'smbclient=2:4.25.3-1')
+depends=(glibc tevent 'talloc>=2.6.0' 'samba=2:4.25.4-1' 'smbclient=2:4.25.4-1')
 options=(!debug !lto)
 build() {
   local src=${SAMBA_SRC:?Supply the pristine Samba source directory with generated headers}
   local lib=${SAMBA_ROOT:-}/usr/lib
   cd "$src"
   echo '4c919524c6b3b0aa746b5068f7698782a881318d6bfda563630efe5cda612366  source3/include/vfs.h' | sha256sum -c -
-  echo "6576e63b8b207251c8bb47a7c254dc24a69567f77ff9a6a9647760f6e1d61571  $lib/samba/libsmbd-base-private-samba.so" | sha256sum -c -
+  echo "45dedbc151a7fbe053eb2d193d078b2ec189d5051a5fa30def3ce7a7012e9ce2  $lib/samba/libsmbd-base-private-samba.so" | sha256sum -c -
   local flags=(-Werror=implicit-function-declaration -Werror=incompatible-pointer-types
     -D__STDC_WANT_LIB_EXT1__=1 -D_SAMBA_BUILD_=4 -DHAVE_CONFIG_H=1 -D_GNU_SOURCE=1 -D_XOPEN_SOURCE_EXTENDED=1
     -Ibin/default/source3 -Isource3 -Ibin/default/source3/include -Isource3/include
