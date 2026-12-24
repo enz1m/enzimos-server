@@ -1268,6 +1268,78 @@ fn delete_subvolume(top: &Top, name: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The subvolumes to delete, by ID, for the replaced system `name`: the empty
+/// ones systemd makes inside it, then itself. An error says why it is kept: a
+/// program can have made subvolumes there, which a restore point never holds.
+fn replaced_system(
+    name: &str,
+    listing: &str,
+    mountinfo: &str,
+    is_empty: impl Fn(&str) -> bool,
+) -> Result<Vec<u64>, String> {
+    let inside = format!("{name}/");
+    let mounted = mountinfo
+        .lines()
+        .filter_map(|line| line.split(' ').nth(3)?.strip_prefix('/'))
+        .any(|root| root == name || root.starts_with(&inside));
+    if mounted {
+        return Err("it is mounted".into());
+    }
+    let (mut own, mut ids) = (None, Vec::new());
+    for line in listing.lines() {
+        let (head, path) = line
+            .split_once(" path ")
+            .ok_or("the subvolume list is unreadable")?;
+        if path != name && !path.starts_with(&inside) {
+            continue;
+        }
+        let id = head
+            .strip_prefix("ID ")
+            .and_then(|rest| rest.split(' ').next()?.parse().ok())
+            .ok_or("the subvolume list is unreadable")?;
+        match path.strip_prefix(&inside) {
+            None => own = Some(id),
+            Some("var/lib/machines" | "var/lib/portables") if is_empty(path) => ids.push(id),
+            Some(other) => return Err(format!("it holds the subvolume {other}")),
+        }
+    }
+    ids.push(own.ok_or("it is not a subvolume")?);
+    Ok(ids)
+}
+
+/// Frees the space of systems that a restore point replaced.
+fn delete_replaced_systems(top: &Top) {
+    let Ok(entries) = std::fs::read_dir(TOP) else {
+        return;
+    };
+    for entry in entries.filter_map(|e| e.ok()) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("@old-") {
+            continue;
+        }
+        let deleted = (|| {
+            let listing = run("btrfs", &["subvolume", "list", TOP]).map_err(|e| e.to_string())?;
+            let mountinfo =
+                std::fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
+            let is_empty = |path: &str| {
+                std::fs::read_dir(top.path(path)).is_ok_and(|mut files| files.next().is_none())
+            };
+            for id in replaced_system(&name, &listing, &mountinfo, is_empty)? {
+                run(
+                    "btrfs",
+                    &["subvolume", "delete", "--subvolid", &id.to_string(), TOP],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            Ok::<_, String>(())
+        })();
+        match deleted {
+            Ok(()) => tracing::info!(name, "deleted the replaced system"),
+            Err(reason) => tracing::warn!(name, reason, "kept the replaced system"),
+        }
+    }
+}
+
 /// What the restore point is.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1391,6 +1463,9 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
         if !subvolume_exists(&top, RESTORE) {
             let _ = std::fs::remove_file(Path::new(ESP_LINUX).join(RESTORE_IMAGE));
         }
+        if current == ROOT {
+            delete_replaced_systems(&top);
+        }
         return Ok(None);
     }
     // The updated system's journal says why we are here.
@@ -1428,14 +1503,7 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
         }
     }
     run("sync", &[])?;
-    if let Ok(entries) = std::fs::read_dir(TOP) {
-        for entry in entries.filter_map(|e| e.ok()) {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("@old-") {
-                let _ = delete_subvolume(&top, &name);
-            }
-        }
-    }
+    delete_replaced_systems(&top);
     let before = installed();
     write_json(
         &state("outcome.json"),
@@ -2760,6 +2828,34 @@ mod tests {
         assert!(is_failed_image("enzimos-server+0.efi"));
         assert!(!is_failed_image("enzimos-server+1-2.efi"));
         assert!(!is_failed_image("enzimos-server.efi"));
+    }
+
+    #[test]
+    fn a_replaced_system_goes_only_with_empty_systemd_subvolumes() {
+        let listing = "ID 256 gen 34 top level 5 path @old-7\n\
+            ID 261 gen 40 top level 5 path @sandboxes\n\
+            ID 262 gen 16 top level 256 path @old-7/var/lib/portables\n\
+            ID 270 gen 41 top level 5 path @\n\
+            ID 271 gen 41 top level 5 path @old-70\n";
+        let mounts = "30 1 0:27 /@ / rw shared:1 - btrfs /dev/mapper/root rw\n\
+            31 30 0:27 /@old-70 /mnt rw shared:2 - btrfs /dev/mapper/root rw\n";
+        let check = |listing: &str, mounts: &str, empty: bool| {
+            replaced_system("@old-7", listing, mounts, |_| empty)
+        };
+        assert_eq!(check(listing, mounts, true), Ok(vec![262, 256]));
+        assert!(check(listing, mounts, false).is_err());
+        let own = format!("{listing}ID 280 gen 41 top level 256 path @old-7/srv/my data\n");
+        assert!(
+            check(&own, mounts, true)
+                .unwrap_err()
+                .ends_with("srv/my data")
+        );
+        for mounted in ["/@old-7", "/@old-7/var/lib/portables"] {
+            let mounts =
+                format!("{mounts}32 30 0:27 {mounted} /x rw - btrfs /dev/mapper/root rw\n");
+            assert!(check(listing, &mounts, true).is_err());
+        }
+        assert!(check("", mounts, true).is_err());
     }
 
     #[test]
