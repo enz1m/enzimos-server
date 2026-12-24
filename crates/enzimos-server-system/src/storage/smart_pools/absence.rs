@@ -630,7 +630,7 @@ pub(super) fn isolate(j: &Journal, pool: &str, lost: &BTreeSet<String>) -> Resul
     let Some(layout) = known_layout(j, pool)? else {
         return activation::isolate_pool(pool);
     };
-    let mut result = super::damage::record(j, pool, &layout);
+    let mut result = super::damage::record(j, pool, &layout).map(drop);
     for area in layout.homes() {
         if !layout.home_uses(area, |m| lost.contains(m)) {
             continue;

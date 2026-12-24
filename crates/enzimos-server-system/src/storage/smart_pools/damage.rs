@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard};
 
 static CHECKED: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 
@@ -682,10 +682,10 @@ pub(super) fn any_stopped(pool: &str) -> Result<bool> {
     Ok(stopped_in(&mounts, |at| at.starts_with(&homes)))
 }
 
-fn add(j: &Journal, pool: &str, found: BTreeSet<String>) -> Result<()> {
+fn add(j: &Journal, pool: &str, found: BTreeSet<String>) -> Result<bool> {
     let mut homes = file_system_errors(j, pool)?;
     if found.is_subset(&homes) {
-        return Ok(());
+        return Ok(false);
     }
     tracing::error!(
         pool,
@@ -696,20 +696,64 @@ fn add(j: &Journal, pool: &str, found: BTreeSet<String>) -> Result<()> {
         writers::cohort::fence_home(pool, area);
     }
     homes.extend(found);
-    j.replace(&path(pool), &homes)
+    j.replace(&path(pool), &homes)?;
+    Ok(true)
+}
+
+/// Held for reading while a home is made read-only on purpose. Until that is
+/// done, it looks like one that has stopped.
+static CLOSING: RwLock<()> = RwLock::new(());
+
+pub(super) fn closing() -> RwLockReadGuard<'static, ()> {
+    CLOSING.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The mounts, unless a home is being closed at the moment.
+fn settled_mounts() -> Result<Option<String>> {
+    let Ok(_settled) = CLOSING.try_write() else {
+        return Ok(None);
+    };
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?;
+    Ok(Some(mounts))
+}
+
+#[test]
+fn a_home_that_is_being_closed_is_not_looked_at() {
+    let closing = closing();
+    assert!(settled_mounts().unwrap().is_none());
+    drop(closing);
+}
+
+/// Records a stopped home for a caller that doesn't hold the store.
+pub(super) fn notice(j: &Journal, pool: &str) -> Result<bool> {
+    let Some(mounts) = settled_mounts()? else {
+        return Ok(false);
+    };
+    let homes = format!("/run/enzimos-server/pools/{pool}/");
+    if !stopped_in(&mounts, |at| at.starts_with(&homes)) {
+        return Ok(false);
+    }
+    super::store::get_cached_layout_snapshot(pool).map_or(Ok(false), |known| {
+        record_in(&mounts, j, pool, &known.layout)
+    })
 }
 
 /// Has a home checked before anybody saves there again.
 pub(super) fn suspect(j: &Journal, pool: &str, area: &str) -> Result<()> {
-    add(j, pool, BTreeSet::from([area.to_owned()]))
+    add(j, pool, BTreeSet::from([area.to_owned()])).map(drop)
 }
 
-pub(super) fn record(j: &Journal, pool: &str, layout: &Layout) -> Result<()> {
+/// Whether there was anything new to record.
+pub(super) fn record(j: &Journal, pool: &str, layout: &Layout) -> Result<bool> {
     let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?;
+    record_in(&mounts, j, pool, layout)
+}
+
+fn record_in(mounts: &str, j: &Journal, pool: &str, layout: &Layout) -> Result<bool> {
     let mut found = BTreeSet::new();
     for area in layout.homes() {
         let root = writers::home_mount_path(pool, layout, area)?;
-        if stopped_in(&mounts, |at| at == root) {
+        if stopped_in(mounts, |at| at == root) {
             found.insert(area.to_owned());
         }
     }

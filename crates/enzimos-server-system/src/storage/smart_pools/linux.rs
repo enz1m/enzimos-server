@@ -18,10 +18,14 @@ pub(super) fn command(program: &str, args: &[&str]) -> Result<String> {
     }
     // The free space is looked at every second, which keeps a folder open for
     // a moment.
-    let leaves = program == "umount" || program == "mount" && args.contains(&"remount,ro");
+    let closes = program == "mount" && args.contains(&"remount,ro");
+    let leaves = program == "umount" || closes;
     let until = Instant::now() + Duration::from_secs(2);
     loop {
-        match run("smart-provider-failed", program, args) {
+        let closing = closes.then(super::damage::closing);
+        let done = run("smart-provider-failed", program, args);
+        drop(closing);
+        match done {
             Err(e) if leaves && e.1.contains("busy") && Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(100));
             }

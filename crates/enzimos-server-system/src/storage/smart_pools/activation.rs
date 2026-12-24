@@ -2726,6 +2726,11 @@ pub fn watch(mount: super::IntentMount) -> Result<()> {
             result = Err(e);
         }
         super::cache_ssd::watch(&j, &pool);
+        // A power cut before the next refresh would hide the error.
+        match super::damage::notice(&j, &pool) {
+            Ok(new) => changed |= new,
+            Err(e) => tracing::warn!(%pool, %e, "file system error not recorded"),
+        }
         changed |= super::absence::changed(&j, &pool)? || super::absence::pause_over(&pool);
     }
     if changed {
