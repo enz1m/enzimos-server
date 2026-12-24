@@ -1076,6 +1076,8 @@ fn replace_array(
         .to_owned())
     };
     array::check_key_home(array_config, old_id)?;
+    // Before the array is closed: a refusal later would leave it closed.
+    super::inventory::refuse_smart([new.id.as_str()])?;
     progress("replace-format");
     // Nothing may write to the old disk's place until it is rebuilt.
     let _ = try_run("systemctl", &["stop", &unit(&merged)?]);

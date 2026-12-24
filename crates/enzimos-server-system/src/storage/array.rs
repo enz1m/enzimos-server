@@ -299,8 +299,9 @@ fn largest(disks: &[ArrayDisk]) -> u64 {
 
 /// Erases a disk and gives it one partition with XFS for an array: plain, or
 /// in an encrypted array LUKS with a new random key that is kept on every
-/// unlocked passphrase disk. The mapping is left open.
-pub fn prepare_disk(
+/// unlocked passphrase disk. The mapping is left open. The caller has made
+/// sure that no Smart Pool has the disk.
+pub(super) fn prepare_disk(
     array: &ArrayConfig,
     disk: &super::pools::PlannedDisk,
     reviewed: &super::erase::Contents,
@@ -308,7 +309,7 @@ pub fn prepare_disk(
     label: &str,
 ) -> Result<ArrayDisk, Refusal> {
     check_key_home(array, &disk.id)?;
-    let prepared = super::erase::erase(disk, reviewed)?;
+    let prepared = super::erase::erase_held(disk, reviewed)?;
     let mut changes = super::erase::Changes::default();
     changes.done(format!("{} {} was erased", disk.model, disk.serial));
     super::erase::handoff(&[prepared], || format_disk(array, disk, mount, label))
@@ -947,6 +948,7 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
     std::fs::create_dir_all(&mount).map_err(|e| Refusal("command-failed", e.to_string()))?;
     let target: super::pools::PlannedDisk = (&planned[0]).into();
     let reviewed = super::erase::reviewed(plan, &target)?;
+    inventory::refuse_smart([target.id.as_str()])?;
     disk = prepare_disk(&array, &target, &reviewed, &mount, "snapraid")?;
     progress("formatting");
     let unit = unit_name(&mount)?;
