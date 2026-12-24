@@ -643,7 +643,8 @@
           <div><dt>{t("disks-title")}</dt>{#each combinedBars as b (b.memberGuid)}<dd>{b.label}</dd>{/each}</div>
           {#if takesNow}<div><dt>{t("folder-takes-now")}</dt><dd>{takesNow}</dd></div>{/if}
         </dl>
-        {#if parity}{@render note("info", t("folder-parity-wait"))}{/if}
+        {#if parity && (needsNewAllocation?.(policy, preview.participatingMembers) ?? true)}{@render note("info", t("folder-parity-wait"))}{/if}
+        {#if policy.cache?.members.length && cacheMode === "writeBack"}{@render note("warning", t("smart-write-back-risk"))}{/if}
         {@render problems()}
         {@render warnings()}
         {#if losesProtectionOrEdit}
@@ -996,7 +997,7 @@
   .preset:hover { border-color: var(--enz-border-strong); }
   .preset.active { border-color: var(--enz-accent); background: var(--enz-accent-soft); }
   .preset:has(input:focus-visible) { outline: 2px solid var(--enz-accent); outline-offset: 2px; }
-  .preset-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .preset-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
   .preset-note, small { font-size: 12px; color: var(--enz-text-muted); }
   .preset-note.lacks { color: var(--enz-tone-warning-fg); }
   .shields { display: inline-flex; flex: none; color: var(--enz-tone-success-fg); }
@@ -1011,6 +1012,8 @@
   .disks { border: 1px solid var(--enz-border); border-radius: 10px; background: var(--enz-surface); }
   .disk { display: flex; align-items: center; gap: 10px; padding: 8px 12px; }
   .disk + .disk { border-top: 1px solid var(--enz-border); }
+  .disk > :global(.select) { min-width: 0; max-width: 50%; }
+  .disk > :global(.select select) { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
   .disk input { flex: none; margin: 0; }
   .review { display: flex; flex-direction: column; gap: 10px; margin: 0; }
   .review dt { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
