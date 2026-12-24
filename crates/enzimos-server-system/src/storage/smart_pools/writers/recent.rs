@@ -372,6 +372,11 @@ pub(in super::super) fn errors_of(root: &str) -> Result<ErrorCounts> {
     error_counts(&dir, &fs_info(&dir)?)
 }
 
+pub(in super::super) fn disks_of(root: &str) -> Result<u64> {
+    let dir = File::open(root).map_err(unavailable)?;
+    Ok(fs_info(&dir)?.num_devices)
+}
+
 /// Whether a device reported errors since the last clean check that may have
 /// left a bad copy. A failed read does not. A count that went down belongs to
 /// another device or to a check that was never saved.
