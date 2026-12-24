@@ -2003,8 +2003,9 @@ impl Store {
         let tried = round.tried.clone();
         let mut result = self.publish_pool(pool, enabled, &mut keep, &mut live, round);
         // A disk that is busy with saves can answer too late. No folder may
-        // close for that.
-        if result.is_err() && self.journal.edits_go_on() {
+        // close for that. One that is closed already, such as during the
+        // rebuild of its disks, is no reason to pause the others.
+        if result.is_err() && !current.is_subset(&keep) && self.journal.edits_go_on() {
             self.journal.still()?;
             round.tried.clone_from(&tried);
             round.left = false;
