@@ -40,6 +40,7 @@
     prereqError,
     needsNewAllocation,
     submitting = false,
+    message = "",
     takenNames = [],
     canCalibrate = true,
     onSubmit,
@@ -65,6 +66,8 @@
     prereqError?: (policy: LayoutPolicySpec, participatingMembers: string[], preview: LayoutPreviewResult) => string | null;
     needsNewAllocation?: (policy: LayoutPolicySpec, participatingMembers: string[]) => boolean;
     submitting?: boolean;
+    /** Progress, or why a change failed. Stands with the buttons, which stay in view. */
+    message?: string;
     /** Names of the folders already in this pool. */
     takenNames?: string[];
     canCalibrate?: boolean;
@@ -404,7 +407,7 @@
             label="Folder name"
             bind:value={folderName}
             placeholder="media"
-            hint="Start with a lowercase letter (a–z), then lowercase letters, numbers, hyphens, or underscores (1–32 characters)."
+            hint={t("folder-name-rule")}
             error={nameError || undefined}
           />
         </div>
@@ -436,7 +439,7 @@
                 <strong>{item.label}</strong>
                 {#if preset === item.key}<Icon name="check" size={14} />{/if}
               </span>
-              <span class="preset-tag">{item.tagline}</span>
+              <span class="preset-tag">{t(`folder-preset-${item.key}`)}</span>
               {#if unavailNote}
                 <span class="preset-unavail">{unavailNote}</span>
               {/if}
@@ -818,6 +821,7 @@
     </div>
 
     <div class="footer-actions">
+      {#if message}<p class="message" role="status">{message}</p>{/if}
       {#if onCancel}
         <Button onclick={onCancel}>Cancel</Button>
       {/if}
@@ -901,6 +905,7 @@
     </div>
 
     <div class="footer-actions">
+      {#if message}<p class="message" role="status">{message}</p>{/if}
       <Button disabled={submitting} onclick={() => (step = "edit")}>Back</Button>
       {#if onSubmit && serverPreview}
         <Button
@@ -934,15 +939,12 @@
     display: flex;
     flex-direction: column;
     gap: var(--enz-space-4);
-    max-height: 74vh;
     min-width: 0;
   }
   .scroll-body {
     display: flex;
     flex-direction: column;
     gap: var(--enz-space-5);
-    overflow-y: auto;
-    padding-right: 2px;
     min-width: 0;
   }
   .group {
@@ -962,6 +964,7 @@
   .presets {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-rows: 1fr;
     gap: var(--enz-space-3);
   }
   .preset-card {
@@ -1252,14 +1255,21 @@
     font-size: var(--enz-text-footnote);
     cursor: pointer;
   }
+  /* The dialog's body scrolls; the buttons stay in view over its padding. */
   .footer-actions {
+    position: sticky;
+    bottom: calc(-1 * var(--enz-space-10));
+    z-index: 1;
     display: flex;
     justify-content: flex-end;
     gap: var(--enz-space-3);
-    padding-top: var(--enz-space-3);
+    margin: 0 calc(-1 * var(--enz-space-10)) calc(-1 * var(--enz-space-10));
+    padding: var(--enz-space-6) var(--enz-space-10) var(--enz-space-10);
+    background: var(--enz-surface-elevated);
     border-top: 1px solid var(--enz-border);
     flex-wrap: wrap;
   }
+  .message { flex: 1 0 100%; max-height: 30vh; margin: 0; overflow-y: auto; overflow-wrap: anywhere; }
   @media (max-width: 600px) {
     .presets {
       grid-template-columns: repeat(2, minmax(0, 1fr));

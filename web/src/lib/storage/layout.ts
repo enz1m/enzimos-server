@@ -10,7 +10,6 @@ export type DiskRole = "data" | "cache" | "fastMirror" | "excluded";
 export interface PresetMeta {
   key: PresetKey;
   label: string;
-  tagline: string;
 }
 
 /**
@@ -18,12 +17,12 @@ export interface PresetMeta {
  * distributed parity is an option inside Safe or Custom.
  */
 export const LAYOUT_PRESETS: readonly PresetMeta[] = [
-  { key: "unsafe", label: "Unsafe", tagline: "One disk. If it fails, you lose this folder." },
-  { key: "safe", label: "Safe", tagline: "Survives 1 disk failure (2 copies, or distributed parity)." },
-  { key: "superSafe", label: "Super safe", tagline: "Survives 2 disk failures (3 copies across disks)." },
-  { key: "fast", label: "Fast", tagline: "Splits files across disks for speed. One failed disk can lose the whole folder." },
-  { key: "superFast", label: "Super fast", tagline: "Keeps an SSD copy for faster reads. Survives one disk failure." },
-  { key: "custom", label: "Custom", tagline: "Choose exact disks, distributed parity, and per-disk roles." },
+  { key: "unsafe", label: "Unsafe" },
+  { key: "safe", label: "Safe" },
+  { key: "superSafe", label: "Super safe" },
+  { key: "fast", label: "Fast" },
+  { key: "superFast", label: "Super fast" },
+  { key: "custom", label: "Custom" },
 ] as const;
 
 export type DiskScopeSpec =

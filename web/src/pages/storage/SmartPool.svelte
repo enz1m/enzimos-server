@@ -1879,6 +1879,7 @@
 <Dialog
   bind:open
   wide
+  actions={panel === "newFolder" || panel === "changeLayout" ? undefined : closeAction}
   title={(panel === "folder" ? folder?.name : panel === "changeLayout" && folder ? t("ui-smart-pool-change-layout-arg1", {arg1: String(folder.name)}) : titles[panel] ?? "") + (panel ? " · " : "") + name}
 >
   <div class="stack">
@@ -1997,7 +1998,7 @@
             </button>
           {/if}
         </div>
-      {:else}
+      {:else if panel !== "newFolder" && panel !== "changeLayout"}
         <div class="info">
           <Icon name="zap" size={18} />
           <div>
@@ -2029,6 +2030,7 @@
           p.recipe.kind === "fastMirror" ||
           (p.recipe.kind === "parity" && !matchingReadyParitySet(members))}
         submitting={layoutSubmitting}
+        {message}
         {canCalibrate}
         onSubmit={submitLayout}
         onCancel={() => (open = false)}
@@ -2048,6 +2050,7 @@
         budget={hostBudget}
         prereqError={changePrereqError}
         submitting={layoutSubmitting}
+        {message}
         {canCalibrate}
         currentFolder={{
           policy: {
@@ -2227,14 +2230,12 @@
         {t("ui-smart-pool-check-again")}
       </Button>
     {/if}
-    {#if message}<p role="status">{message}</p>{/if}
+    {#if message && !(i && (panel === "newFolder" || (panel === "changeLayout" && folder)))}<p role="status">{message}</p>{/if}
   </div>
-  {#snippet actions()}
-    {#if panel !== "newFolder" && panel !== "changeLayout"}
-      <Button autofocus onclick={() => (open = false)}>{t("ui-smart-pool-close")}</Button>
-    {/if}
-  {/snippet}
 </Dialog>
+{#snippet closeAction()}
+  <Button autofocus onclick={() => (open = false)}>{t("ui-smart-pool-close")}</Button>
+{/snippet}
 
 <UnlockDialog
   bind:open={unlockOpen}
