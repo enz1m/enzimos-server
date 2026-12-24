@@ -220,7 +220,12 @@ pub fn collect_with_smart_pools(
         ("storage/zpool-status.txt".into(), out("zpool", &["status", "-v", "-P"])),
         ("storage/zpool-list.txt".into(), out("zpool", &["list", "-v"])),
         ("storage/zfs-list.txt".into(), out("zfs", &["list", "-o", "name,used,avail,refer,mountpoint,compression"])),
-        ("storage/btrfs.txt".into(), out("btrfs", &["filesystem", "show"])),
+        ("storage/btrfs.txt".into(), if crate::storage::silent::disks().is_empty() {
+            out("btrfs", &["filesystem", "show"])
+        } else {
+            // Without reading the disks.
+            out("btrfs", &["filesystem", "show", "--mounted"])
+        }),
         ("storage/mounts.txt".into(), std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default()),
         ("storage/state.json".into(), serde_json::to_string_pretty(&durable).unwrap_or_default()),
         ("storage/runtime.json".into(), serde_json::to_string_pretty(&state.runtime()).unwrap_or_default()),

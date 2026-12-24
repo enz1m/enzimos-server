@@ -708,6 +708,19 @@ pub fn mount_disks(name: &str, base: &str, devices: &[String]) -> Result<(), Ref
     run("mount-failed", "mount", &args).map(|_| ())
 }
 
+fn by_uuid(pool: &ManagedPool) -> String {
+    format!("/dev/disk/by-uuid/{}", pool.uuid)
+}
+
+/// What `btrfs filesystem show` says about a pool. For a closed one it reads
+/// every disk, so not while one of them doesn't answer.
+pub fn show(pool: &ManagedPool) -> Option<String> {
+    if mounted_devices(&pool.uuid).is_empty() && !super::silent::disks().is_empty() {
+        return None;
+    }
+    super::try_run("btrfs", &["filesystem", "show", "--raw", &pool.uuid])
+}
+
 /// Mount options that name the devices to use, after `base`.
 pub fn options(base: &str, devices: &[String]) -> String {
     devices
@@ -721,15 +734,17 @@ pub fn forget() -> Result<(), Refusal> {
     run("command-failed", "btrfs", &["device", "scan", "--forget"]).map(|_| ())
 }
 
-/// Mounts a pool when it isn't, with all disks of a mirror named. A mirror
-/// gets no mount unit: at start-up it would open the pool before its disks
-/// are compared.
+/// Mounts a pool when it isn't, with all disks of a mirror named. A pool gets
+/// no mount unit: at start-up it would open a mirror before its disks are
+/// compared, and wait for a disk that doesn't answer, which keeps every other
+/// btrfs file system from being mounted, also the system's own.
 pub fn mount(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
-    if !is_mirror(pool) || pool.encrypted {
-        return super::pools::mount_btrfs(&pool.name, &pool.uuid);
-    }
     if !super::mounted_at(&format!("{POOL_ROOT}/{}", pool.name)) {
-        open_from(pool, &named(state, &pool.disks)?)?;
+        if is_mirror(pool) {
+            open_from(pool, &named(state, &pool.disks)?)?;
+        } else {
+            mount_directly(pool, OPTIONS, &[by_uuid(pool)])?;
+        }
     }
     super::pools::remove_unit(&pool.name)
 }
@@ -1027,10 +1042,19 @@ pub fn check_at_boot(state: &StateFiles) {
     let pools = state.durable().pools;
     // Some disks take a moment to appear.
     let started = Instant::now();
-    let appeared = |pool: &ManagedPool| pool.disks.iter().all(|id| by_id(id).is_some());
+    let mut silent = inventory::passive();
+    silent.retain(|d| super::silent::is(&d.name));
+    let appeared = |pool: &ManagedPool| {
+        silent.iter().any(|d| pool.disks.contains(&d.id))
+            || if is_mirror(pool) {
+                pool.disks.iter().all(|id| by_id(id).is_some())
+            } else {
+                Path::new(&by_uuid(pool)).exists()
+            }
+    };
     while !pools
         .iter()
-        .filter(|p| is_mirror(p) && !p.encrypted)
+        .filter(|p| p.kind == PoolKind::Btrfs && !p.encrypted)
         .all(appeared)
         && started.elapsed() < Duration::from_secs(30)
     {
@@ -1257,10 +1281,14 @@ pub fn announce(disk: &str) {
 /// Opens a closed pool once its disks are connected and answer, trying again
 /// when other disks do.
 fn reopen(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refusal> {
-    let by_uuid = format!("/dev/disk/by-uuid/{}", pool.uuid);
     // A disk's lasting name appears a moment after the disk.
     let links = inventory::by_id_links(Path::new("/dev/disk/by-id"));
     let present = inventory::passive();
+    // A disk that doesn't answer can keep the list away. It could be this
+    // pool's, and mounting would wait for it.
+    if present.is_empty() {
+        return Ok(());
+    }
     let silent = super::silent::disks();
     for disk in present.iter().filter(|d| !silent.contains(&d.name)) {
         announce(&disk.name);
@@ -1284,7 +1312,7 @@ fn reopen(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refu
     let ready = if is_mirror(pool) {
         disks.iter().all(|d| connected.contains(d))
     } else {
-        Path::new(&by_uuid).exists()
+        Path::new(&by_uuid(pool)).exists()
     };
     let waits = present
         .iter()
@@ -2433,16 +2461,16 @@ fn close(state: &StateFiles, pool: &ManagedPool, reason: &str, boot: bool) -> Re
 }
 
 fn unmount(place: &str) {
-    if let Err(e) = mount_unit("stop", place) {
+    if let Err(e) = stop_mount(place) {
         tracing::warn!(%e, "unmounting");
     }
 }
 
 /// Also stops what was mounted without a unit file.
-fn mount_unit(action: &str, place: &str) -> Result<(), Refusal> {
+fn stop_mount(place: &str) -> Result<(), Refusal> {
     let args = ["--path", "--suffix=mount", place];
     let unit = run("command-failed", "systemd-escape", &args)?;
-    run("command-failed", "systemctl", &[action, unit.trim()]).map(drop)
+    run("command-failed", "systemctl", &["stop", unit.trim()]).map(drop)
 }
 
 /// Where a file system is mounted, for the whole system.
@@ -2664,26 +2692,24 @@ pub fn guard_binds(pool: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Removes the mount units that mirrors had before the server compared their
-/// disks at every opening.
+/// Removes the mount units that pools had before the server opened them all
+/// itself.
 pub fn remove_units() -> Result<(), Refusal> {
     const DIR: &str = "/etc/systemd/system";
     for entry in std::fs::read_dir(DIR).into_iter().flatten().flatten() {
         let unit = std::fs::read_to_string(entry.path()).unwrap_or_default();
-        if let Some(pool) = mirror_of_unit(&unit) {
+        if let Some(pool) = pool_of_unit(&unit) {
             super::pools::remove_unit(pool)?;
         }
     }
     Ok(())
 }
 
-/// The pool of a mount unit that names several disks.
-fn mirror_of_unit(unit: &str) -> Option<&str> {
-    let pool = unit
+fn pool_of_unit(unit: &str) -> Option<&str> {
+    let (pool, _) = unit
         .strip_prefix("# Written by enzimOS Server for the pool ")?
-        .split_once(".\n")?
-        .0;
-    (unit.matches(",device=").count() > 1).then_some(pool)
+        .split_once(".\n")?;
+    Some(pool)
 }
 
 fn start_binds(pool: &str) {
@@ -2742,7 +2768,7 @@ pub fn close_to_delete(pool: &ManagedPool) -> Result<(), Refusal> {
             let opened = if pool.encrypted {
                 mount_directly(pool, OPTIONS, &unlocked)
             } else {
-                mount_unit("start", &path)
+                mount_directly(pool, OPTIONS, &[by_uuid(pool)])
             };
             if let Err(e) = opened {
                 tracing::error!(pool = pool.name, %e, "not deleted, and not open any more");
@@ -2904,15 +2930,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_mount_unit_that_names_several_disks_is_a_mirrors() {
-        let unit = |options: &str| {
-            format!(
-                "# Written by enzimOS Server for the pool tank.\n[Mount]\nOptions=noatime{options}\n"
-            )
-        };
-        let mirror = unit(",device=/dev/disk/by-id/a,device=/dev/disk/by-id/b");
-        assert_eq!(mirror_of_unit(&mirror), Some("tank"));
-        assert_eq!(mirror_of_unit(&unit("")), None);
+    fn only_the_mount_unit_of_a_pool_is_removed() {
+        let unit = "# Written by enzimOS Server for the pool tank.\n[Mount]\n";
+        assert_eq!(pool_of_unit(unit), Some("tank"));
+        assert_eq!(pool_of_unit("# Written by enzimOS Server.\n"), None);
         assert_eq!(
             only_when_open("/srv/pools/tank/vm-library"),
             "ConditionPathIsMountPoint=/srv/pools/tank\n"

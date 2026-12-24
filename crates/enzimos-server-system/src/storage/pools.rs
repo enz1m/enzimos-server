@@ -501,12 +501,8 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
                 )?
                 .trim()
                 .to_owned();
-                if layout == PoolLayout::Mirror {
-                    let devices: Vec<String> = disks.iter().map(|d| d.by_id.clone()).collect();
-                    super::mirror::mount_disks(&name, super::mirror::OPTIONS, &devices)?;
-                } else {
-                    mount_btrfs(&name, &uuid)?;
-                }
+                let devices: Vec<String> = disks.iter().map(|d| d.by_id.clone()).collect();
+                super::mirror::mount_disks(&name, super::mirror::OPTIONS, &devices)?;
             }
             PoolKind::Array => {}
         }
@@ -531,15 +527,6 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
         Ok(())
     })?;
     Ok(json!({ "pool": name, "path": format!("{POOL_ROOT}/{name}"), "encrypted": encrypted }))
-}
-
-/// The mount unit of a btrfs pool. Mirrors have none, see
-/// [`super::mirror::mount`].
-fn btrfs_unit(name: &str, uuid: &str, path: &str) -> String {
-    let options = super::mirror::OPTIONS;
-    format!(
-        "# Written by enzimOS Server for the pool {name}.\n[Unit]\nDescription=enzimOS Server pool {name}\n\n[Mount]\nWhat=/dev/disk/by-uuid/{uuid}\nWhere={path}\nType=btrfs\nOptions={options}\n\n[Install]\nWantedBy=local-fs.target\n"
-    )
 }
 
 /// Writes a unit so that a power cut leaves the old one or the new one.
@@ -627,34 +614,8 @@ fn try_leave_gaps(name: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Mounts a btrfs pool now and at every boot through a systemd mount unit.
-pub fn mount_btrfs(name: &str, uuid: &str) -> Result<(), Refusal> {
-    let path = format!("{POOL_ROOT}/{name}");
-    let unit = run(
-        "command-failed",
-        "systemd-escape",
-        &["--path", "--suffix=mount", &path],
-    )?
-    .trim()
-    .to_owned();
-    let contents = btrfs_unit(name, uuid, &path);
-    std::fs::create_dir_all(&path).map_err(|e| Refusal("command-failed", e.to_string()))?;
-    let file = format!("/etc/systemd/system/{unit}");
-    if std::fs::read_to_string(&file).is_ok_and(|now| now == contents) && super::mounted_at(&path) {
-        return Ok(());
-    }
-    write_unit(&file, &contents)?;
-    run("command-failed", "systemctl", &["daemon-reload"])?;
-    if super::mounted_at(&path) {
-        // Starting it would wait for the disks' units, which can lag behind.
-        return run("command-failed", "systemctl", &["enable", &unit]).map(|_| ());
-    }
-    run("command-failed", "systemctl", &["enable", "--now", &unit])?;
-    Ok(())
-}
-
 /// Removes a pool's mount unit, so that only the server opens the pool. An
-/// open pool stays open. `mount_btrfs` writes the unit again.
+/// open pool stays open.
 pub fn remove_unit(name: &str) -> Result<(), Refusal> {
     super::mirror::guard_binds(name)?;
     let path = format!("{POOL_ROOT}/{name}");
@@ -921,8 +882,7 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                     let mounted = try_run("findmnt", &["-n", "-o", "TARGET", &path]).is_some();
                     // A mirror with a disk gone does not mount by itself.
                     let missing = !mounted
-                        && try_run("btrfs", &["filesystem", "show", &pool.uuid])
-                            .is_some_and(|o| o.contains("missing"));
+                        && super::mirror::show(pool).is_some_and(|o| o.contains("missing"));
                     // Unmounted, the path is a folder on the system disk.
                     let (size, used) = if mounted { usage(&path) } else { (0, 0) };
                     let datasets = pool

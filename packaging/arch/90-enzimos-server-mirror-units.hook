@@ -4,6 +4,6 @@ Operation = Upgrade
 Target = usr/lib/enzimos-server/enzimos-server-system
 
 [Action]
-Description = Leaving the opening of mirrored pools to the server...
+Description = Leaving the opening of pools to the server...
 When = PostTransaction
 Exec = /usr/lib/enzimos-server/enzimos-server-system --remove-mirror-units

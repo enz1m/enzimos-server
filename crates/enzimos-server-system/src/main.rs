@@ -119,7 +119,7 @@ async fn main() -> ExitCode {
                     }
                 };
             }
-            // From pacman, after an update: mirrors had mount units before.
+            // From pacman, after an update: pools had mount units before.
             "--remove-mirror-units" => {
                 return match enzimos_server_system::storage::mirror::remove_units() {
                     Ok(()) => ExitCode::SUCCESS,
@@ -140,6 +140,7 @@ async fn main() -> ExitCode {
                 };
             }
             "--unlock-pools" => {
+                enzimos_server_system::storage::silent::recall_or_look();
                 return match enzimos_server_system::storage::pool_crypto::unlock_all_at_boot(
                     &StateFiles::system(),
                 ) {
@@ -261,6 +262,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    enzimos_server_system::storage::silent::recall();
     std::thread::spawn(enzimos_server_system::storage::silent::watch);
     if let Some(mount) = smart_mount.clone() {
         use enzimos_server_system::storage::smart_pools;

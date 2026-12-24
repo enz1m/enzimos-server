@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,10 @@ const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// A silent disk that has answered a read this fast is back.
 const PROMPT: Duration = Duration::from_secs(10);
 const PROBE_EVERY: Duration = Duration::from_secs(30);
+/// How long the start-up waits for the disks. Some need most of this to turn.
+const FIRST_READ: Duration = Duration::from_secs(60);
+/// The disks that were silent at boot, once they were looked at.
+const AT_BOOT: &str = "/run/enzimos-server-silent-disks";
 
 static SILENT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// Commands that ran out of time and still wait for their disk.
@@ -55,6 +59,80 @@ fn found(disk: &str) {
 fn back(disk: &str) {
     if lock(&SILENT).remove(disk) {
         tracing::info!(disk, "the disk answers again");
+    }
+}
+
+/// The real disks, by their kernel names.
+fn physical() -> BTreeSet<String> {
+    std::fs::read_dir("/sys/block")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| {
+            !crate::query::is_virtual_block_device(name)
+                && !["dm-", "md", "nbd"].iter().any(|p| name.starts_with(p))
+        })
+        .collect()
+}
+
+/// Reads a little from all disks at once, and notes the silent ones: whatever
+/// opens the pools would wait for them, and keep every other pool waiting too.
+pub fn look_at_boot() {
+    let start = Instant::now();
+    // A program that waits for a disk can't be ended. Then it is left behind.
+    let mut asked: BTreeMap<String, Child> = physical()
+        .into_iter()
+        .filter_map(|disk| {
+            let input = format!("if=/dev/{disk}");
+            let child = Command::new("dd")
+                .args([&input, "of=/dev/null", "bs=4096", "count=1", "iflag=direct"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+            Some((disk, child))
+        })
+        .collect();
+    while !asked.is_empty() && start.elapsed() < FIRST_READ {
+        asked.retain(|disk, child| {
+            let Ok(Some(status)) = child.try_wait() else {
+                return true;
+            };
+            // The kernel gave up on it.
+            if !status.success() && start.elapsed() >= PROMPT {
+                found(disk);
+            }
+            false
+        });
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for (disk, mut child) in asked {
+        found(&disk);
+        let _ = child.kill();
+    }
+    let silent: Vec<String> = disks().into_iter().collect();
+    if let Err(e) = std::fs::write(AT_BOOT, silent.join("\n")) {
+        tracing::warn!(%e, "the disks that don't answer can't be noted");
+    }
+}
+
+/// Starts from what [`look_at_boot`] found, or looks if nothing has yet.
+/// [`watch`] notices when one of these disks answers.
+pub fn recall_or_look() {
+    if !Path::new(AT_BOOT).exists() {
+        look_at_boot();
+    }
+    recall();
+}
+
+/// Starts from what [`look_at_boot`] found.
+pub fn recall() {
+    let present = physical();
+    let noted = std::fs::read_to_string(AT_BOOT).unwrap_or_default();
+    for disk in noted.lines().filter(|d| present.contains(*d)) {
+        found(disk);
     }
 }
 
@@ -95,20 +173,8 @@ pub fn watch() {
     loop {
         let now = Instant::now();
         let mut present = BTreeSet::new();
-        for entry in std::fs::read_dir("/sys/block")
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            if crate::query::is_virtual_block_device(&name)
-                || ["dm-", "md", "nbd"].iter().any(|p| name.starts_with(p))
-            {
-                continue;
-            }
-            let Some((done, waiting)) = std::fs::read_to_string(entry.path().join("stat"))
+        for name in physical() {
+            let Some((done, waiting)) = std::fs::read_to_string(format!("/sys/block/{name}/stat"))
                 .ok()
                 .and_then(|s| counters(&s))
             else {

@@ -437,7 +437,7 @@ pub(super) fn needed_size(
         }
     }
     if pool.kind == PoolKind::Btrfs
-        && let Some(show) = try_run("btrfs", &["filesystem", "show", "--raw", &pool.uuid])
+        && let Some(show) = super::mirror::show(pool)
         && let Some(needed) = btrfs_needed(&show, old.map(|d| d.by_id.as_str()))
     {
         return needed;

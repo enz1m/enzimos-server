@@ -775,7 +775,7 @@ pub fn member_devices(pool: &ManagedPool) -> Vec<String> {
                 .map(|(_, path)| path)
                 .collect()
         }
-        PoolKind::Btrfs => try_run("btrfs", &["filesystem", "show", &pool.uuid])
+        PoolKind::Btrfs => super::mirror::show(pool)
             .unwrap_or_default()
             .lines()
             .filter_map(|l| l.split(" path ").nth(1))
@@ -837,8 +837,7 @@ pub fn live_pool(
             (pool.uuid.clone(), own.map(|m| m.by_id.clone()).collect())
         }
         PoolKind::Btrfs => {
-            let shown = try_run("btrfs", &["filesystem", "show", &pool.uuid])
-                .ok_or_else(|| gone("not found"))?;
+            let shown = super::mirror::show(pool).ok_or_else(|| gone("not found"))?;
             let paths = shown
                 .lines()
                 .filter(|l| !l.contains("MISSING"))
