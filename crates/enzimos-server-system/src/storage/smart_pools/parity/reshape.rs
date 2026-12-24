@@ -944,6 +944,11 @@ impl Array<'_> {
             if !replacing {
                 match sys(md, "consistency_policy")?.as_str() {
                     "ppl" => {
+                        // The kernel frees the log even while its last flush
+                        // still runs on a disk, and the array then hangs for
+                        // good. Only a stop waits for that flush.
+                        guard::verified_md_stop(md, Some(&before.md_uuid), &self.allowed)?;
+                        self.reopen()?;
                         command("mdadm", &["--grow", md, "--consistency-policy=resync"])?;
                     }
                     "bitmap" => {
