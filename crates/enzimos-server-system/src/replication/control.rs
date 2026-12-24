@@ -1,7 +1,7 @@
 //! Server-local control plane. Consent at both ends is required. A linked
 //! server can query only an exact incoming grant on its own identity.
 use super::{
-    budget::{GIB, Limits},
+    budget::{DAY, GIB, Limits, WEEK},
     journal::{Binding, Ledger, Receiver, Transfer, transaction},
     native::{Destination, Source, opaque},
 };
@@ -96,6 +96,12 @@ pub struct Job {
     pub missed: Option<i64>,
     pub last_occurrence: Option<String>,
     pub last_success: Option<i64>,
+    /// When an interrupted copy goes on.
+    #[serde(default)]
+    pub(super) retry_at: Option<i64>,
+    /// When a copy last got a good deal further, or finished.
+    #[serde(default)]
+    pub(super) progress: i64,
     #[serde(default)]
     pub(super) history: Vec<Run>,
     pub status: String,
@@ -174,12 +180,22 @@ fn approve_source(link: Link, v: &Value) -> Result<Value> {
     } else {
         parse(&v["limits"])?
     };
-    source.check(&limits, &[], true)?;
+    source.check(&limits, &[], 0, true)?;
     let cron = field(v, "cron")?.to_owned();
     let zone = field(v, "zone")?.to_owned();
-    let (next_run, _) = Schedule::parse(&cron, &zone)
-        .and_then(|s| s.next_instant(crate::storage::now(), None))
+    let schedule = Schedule::parse(&cron, &zone).ok_or_else(deny)?;
+    let (next_run, _) = schedule
+        .next_instant(crate::storage::now(), None)
         .ok_or_else(deny)?;
+    // The last snapshot has to be there for the next copy.
+    if schedule
+        .next_instant(next_run, None)
+        .is_none_or(|(after, _)| after - next_run >= (WEEK + DAY) as i64)
+    {
+        return Err(io::Error::other(
+            "Choose a schedule that runs at least once a week",
+        ));
+    }
     let key = id()?;
     let generation = id()?;
     let job = Job {
@@ -201,6 +217,8 @@ fn approve_source(link: Link, v: &Value) -> Result<Value> {
         missed: None,
         last_occurrence: None,
         last_success: None,
+        retry_at: None,
+        progress: 0,
         history: vec![],
         status: "Awaiting receiver approval".into(),
         pins: vec![],

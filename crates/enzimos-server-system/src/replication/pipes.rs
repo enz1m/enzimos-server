@@ -13,7 +13,10 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
-const FRAME: usize = 256 * 1024;
+pub const FRAME: usize = 256 * 1024;
+/// Longer than the 60 s and 5 s between two heartbeats while a disk on the
+/// other server wakes up.
+const LEASE: Duration = Duration::from_secs(90);
 static LIVE: LazyLock<Mutex<BTreeMap<String, Lease>>> = LazyLock::new(Default::default);
 struct Lease {
     pool: String,
@@ -56,7 +59,7 @@ pub fn cancel(device: Option<&str>, grant: Option<&str>) {
         let ids = map
             .iter()
             .filter(|(_, l)| {
-                l.touched.elapsed() >= Duration::from_secs(15)
+                l.touched.elapsed() >= LEASE
                     || device == Some(l.device.as_str())
                     || grant == Some(l.grant.as_str())
             })
@@ -145,7 +148,7 @@ pub fn touch(key: &str, grant: &str) -> Result<()> {
     let mut live = LIVE.lock().map_err(|_| deny())?;
     let lease = live
         .get_mut(key)
-        .filter(|l| l.grant == grant && l.touched.elapsed() < Duration::from_secs(15))
+        .filter(|l| l.grant == grant && l.touched.elapsed() < LEASE)
         .ok_or_else(deny)?;
     lease.touched = Instant::now();
     Ok(())
@@ -167,7 +170,7 @@ pub fn frame(key: &str, grant: &str, seq: u64, data: Option<&str>) -> Result<Str
     let io = {
         let live = LIVE.lock().map_err(|_| deny())?;
         live.get(key)
-            .filter(|l| l.grant == grant && l.touched.elapsed() < Duration::from_secs(15))
+            .filter(|l| l.grant == grant && l.touched.elapsed() < LEASE)
             .ok_or_else(deny)?
             .io
             .clone()

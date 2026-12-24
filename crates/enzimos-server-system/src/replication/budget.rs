@@ -2,12 +2,15 @@
 use serde::{Deserialize, Serialize};
 pub const GIB: u64 = 1 << 30;
 pub const WEEK: u64 = 7 * 86400;
+/// A weekly plan needs the last snapshot a little longer than a week.
+pub const DAY: u64 = 86400;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Limits {
     pub max_age_seconds: u64,
     pub max_used_percent: u8,
     pub min_free_bytes: u64,
+    /// Not a limit any more. Jobs that are already saved still have it.
     pub snapshot_bytes: u64,
 }
 impl Default for Limits {
@@ -27,7 +30,6 @@ pub struct Space {
     pub available: u64,
     pub quota: u64,
     pub used: u64,
-    pub snapshots: u64,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stop {
@@ -36,17 +38,15 @@ pub enum Stop {
     Count,
     Pool,
     Quota,
-    SnapshotBudget,
 }
 impl Limits {
-    /// Include non-replication snapshots when measuring actual usage.
+    /// A held snapshot may keep as much as it needs while the pool has room.
     /// Always keep at least 1 GiB or 5% of the filesystem quota available.
     pub fn check(&self, s: Space, now: u64, created: &[u64], creating: bool) -> Result<(), Stop> {
         if self.max_age_seconds == 0
             || self.max_age_seconds > WEEK
             || !(1..=85).contains(&self.max_used_percent)
             || self.min_free_bytes < 10 * GIB
-            || self.snapshot_bytes == 0
             || s.quota == 0
             || s.size == 0
             || s.free > s.size
@@ -59,7 +59,7 @@ impl Limits {
         }
         if created
             .iter()
-            .any(|&t| t == 0 || t > now || now - t >= self.max_age_seconds)
+            .any(|&t| t == 0 || t > now || now - t >= self.max_age_seconds + DAY)
         {
             return Err(Stop::Expired);
         }
@@ -71,9 +71,6 @@ impl Limits {
         }
         if s.available.min(s.quota.saturating_sub(s.used)) <= GIB.max(s.quota / 20) {
             return Err(Stop::Quota);
-        }
-        if s.snapshots >= self.snapshot_bytes {
-            return Err(Stop::SnapshotBudget);
         }
         Ok(())
     }

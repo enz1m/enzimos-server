@@ -1,4 +1,5 @@
 use super::{
+    budget::GIB,
     control::{INTERRUPTED, Job, Link, Outcome, Run, deny, field, parse, retire},
     journal::{Binding, Ledger, Transfer, transaction},
     native::{Destination, opaque, receive_args, snapshot_guid, zfs},
@@ -11,6 +12,13 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::io::Result;
+const RETRY: i64 = 120;
+/// Frames in a GiB. Only this much counts as getting further, so that a copy
+/// that fails at the same place every time does not go on for ever.
+const FAR: u64 = GIB / pipes::FRAME as u64;
+fn far(v: &Value) -> bool {
+    v["seq"].as_u64().is_some_and(|n| n > 0 && n % FAR == 0)
+}
 fn job<'a>(db: &'a mut Ledger, l: &Link, k: &str) -> Result<&'a mut Job> {
     l.checked(db)?;
     db.jobs
@@ -52,13 +60,38 @@ fn due(l: &Link) -> Result<Value> {
                     .ok_or_else(deny)?
                     .0;
             }
+            if resumes(j, time) {
+                j.pending = true;
+            }
             if j.pending && j.intent.is_none() && j.retiring.is_empty() {
                 j.pending = false;
+                j.retry_at = None;
                 jobs.push(json!({"id":key,"generation":j.generation}));
             }
         }
         Ok(json!(jobs))
     })
+}
+/// An interrupted copy goes on by itself. Without a time to wait for, the
+/// server stopped in the middle of it.
+fn resumes(j: &Job, time: i64) -> bool {
+    j.sending.is_some() && j.retry_at.is_none_or(|at| at <= time)
+}
+fn interrupted(j: &mut Job, at: i64, bytes: Option<u64>) {
+    j.status = INTERRUPTED.into();
+    if j.sending.is_some() {
+        j.retry_at = Some(at + RETRY);
+        let started = j.pins.last().map_or(at, |t| t.created as i64);
+        // One line for all the tries of a copy, however long the other server is away.
+        if let Some(Run(when, sent, Outcome::Failed)) = j.history.first_mut()
+            && *when >= started
+        {
+            *when = at;
+            *sent = Some(sent.unwrap_or(0).saturating_add(bytes.unwrap_or(0)));
+            return;
+        }
+    }
+    record_run(j, at, bytes, Outcome::Failed);
 }
 // The durable intent precedes the locked envelope read. The send keeps this
 // generation fenced across process restarts and resumable stream boundaries.
@@ -101,9 +134,13 @@ fn prepare(l: &Link, k: &str, v: &Value) -> Result<Value> {
             )
             .map_err(|_| deny())?;
         }
+        transaction(|db| {
+            job(db, l, k)?.status = "Sending".into();
+            Ok(())
+        })?;
         return Ok(json!(tx));
     }
-    j.source.check(&j.limits, &j.pins, true)?;
+    j.source.check(&j.limits, &j.pins, j.progress, true)?;
     let key = id()?;
     transaction(|db| {
         let live = job(db, l, k)?;
@@ -155,6 +192,7 @@ fn prepare(l: &Link, k: &str, v: &Value) -> Result<Value> {
         }
         live.sending = Some(key);
         live.pins.push(t.clone());
+        live.progress = t.created as i64;
         live.status = "Sending".into();
         Ok(true)
     })?;
@@ -178,7 +216,7 @@ fn sender(l: &Link, k: &str, v: &Value, a: &str) -> Result<Value> {
     })?;
     match a {
         "start" => {
-            j.source.check(&j.limits, &j.pins, false)?;
+            j.source.check(&j.limits, &j.pins, j.progress, false)?;
             if j.source.raw {
                 let expected = tx.recovery_envelope.as_deref().ok_or_else(deny)?;
                 crate::storage::pool_crypto::verify_encryption_root_envelope_for_send(
@@ -225,12 +263,19 @@ fn sender(l: &Link, k: &str, v: &Value, a: &str) -> Result<Value> {
             })?;
         }
         "read" => {
-            return Ok(json!(pipes::frame(
+            let frame = pipes::frame(
                 &tx.id,
                 &j.generation,
                 v["seq"].as_u64().ok_or_else(deny)?,
-                None
-            )?));
+                None,
+            )?;
+            if far(v) {
+                transaction(|db| {
+                    job(db, l, k)?.progress = now();
+                    Ok(())
+                })?;
+            }
+            return Ok(json!(frame));
         }
         "heartbeat" => pipes::touch(&tx.id, &j.generation)?,
         "permit" => {
@@ -262,6 +307,7 @@ fn sender(l: &Link, k: &str, v: &Value, a: &str) -> Result<Value> {
             }
             let at = now();
             j.last_success = Some(at);
+            j.progress = at;
             record_run(j, at, v["bytes"].as_u64(), Outcome::Success);
             j.status = "Verified".into();
             j.sending = None;
@@ -476,6 +522,15 @@ fn receive(l: &Link, v: &Value, a: &str) -> Result<Value> {
                 Some(data),
             )?;
             if !data.is_empty() {
+                if far(v) {
+                    transaction(|db| {
+                        let r = db.receivers.get_mut(key).ok_or_else(deny)?;
+                        if let Some(c) = r.candidate.as_mut().filter(|c| c.transfer == tx) {
+                            c.received_at = now();
+                        }
+                        Ok(())
+                    })?;
+                }
                 return Ok(Value::Null);
             }
             finish_received(&dest, b, key, &tx, &snap)
@@ -552,8 +607,7 @@ pub fn dispatch(scope: &str, l: &Link, a: &str, v: &Value) -> Result<Value> {
         ("worker", "prepare") => prepare(l, field(v, "id")?, v),
         ("worker", "failure") => transaction(|db| {
             let j = job(db, l, field(v, "id")?)?;
-            j.status = INTERRUPTED.into();
-            record_run(j, now(), v["bytes"].as_u64(), Outcome::Failed);
+            interrupted(j, now(), v["bytes"].as_u64());
             Ok(Value::Null)
         }),
         ("worker", _) => sender(l, field(v, "id")?, v, a),
@@ -594,7 +648,12 @@ pub fn watch() {
                 Ok(())
             });
         }
-        if j.enabled && !j.pins.is_empty() && j.source.check(&j.limits, &j.pins, false).is_err() {
+        if j.enabled
+            && !j.pins.is_empty()
+            && j.source
+                .check(&j.limits, &j.pins, j.progress, false)
+                .is_err()
+        {
             let _ = transaction(|db| {
                 let live = db.jobs.get_mut(&key).ok_or_else(deny)?;
                 if live.generation == j.generation {
@@ -740,6 +799,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_interrupted_copy_goes_on_after_two_minutes() {
+        let (mut j, tx) = fence_job(false);
+        j.pins.push(tx);
+        assert!(resumes(&j, 600), "the server stopped in the middle");
+        interrupted(&mut j, 600, Some(5));
+        assert!(!resumes(&j, 719));
+        assert!(resumes(&j, 720));
+        interrupted(&mut j, 730, Some(7));
+        assert_eq!(j.history.len(), 1);
+        assert_eq!(j.history[0].view()["bytes"], 12);
+        j.sending = None;
+        assert!(!resumes(&j, 9999));
+    }
+
+    #[test]
     fn begin_revalidates_snapshot_received_before_crash() {
         assert_eq!(begin_plan(true, false, None, true), BeginPlan::Revalidate);
         assert_eq!(begin_plan(true, true, None, false), BeginPlan::Revalidate);
@@ -800,6 +874,8 @@ mod tests {
             missed: None,
             last_occurrence: None,
             last_success: None,
+            retry_at: None,
+            progress: 0,
             history: vec![],
             status: "Cancellation pending".into(),
             pins: vec![],

@@ -110,7 +110,7 @@ impl Source {
             "-t",
             "filesystem,volume",
             "-o",
-            "name,type,guid,origin,encryption,quota,used,available,usedbysnapshots",
+            "name,type,guid,origin,encryption,quota,used,available",
             dataset,
         ])?;
         let fields = row.split_whitespace().collect::<Vec<_>>();
@@ -123,7 +123,6 @@ impl Source {
             quota,
             used,
             avail,
-            snapshots,
         ] = fields.as_slice()
         else {
             return Err(invalid());
@@ -153,16 +152,27 @@ impl Source {
                 quota,
                 used: number(used)?,
                 available: number(avail)?,
-                snapshots: number(snapshots)?,
             },
         ))
     }
-    pub fn check(&self, limits: &Limits, pins: &[Transfer], creating: bool) -> Result<()> {
+    /// `progress` is when a copy last got further: a large one may take longer
+    /// than its snapshot may otherwise be kept.
+    pub fn check(
+        &self,
+        limits: &Limits,
+        pins: &[Transfer],
+        progress: i64,
+        creating: bool,
+    ) -> Result<()> {
         let (live, space) = Self::inspect(&self.dataset)?;
         if live != *self {
             return Err(invalid());
         }
-        let dates = pins.iter().map(|t| t.created).collect::<Vec<_>>();
+        let progress = u64::try_from(progress).unwrap_or(0);
+        let dates = pins
+            .iter()
+            .map(|t| t.created.max(progress))
+            .collect::<Vec<_>>();
         limits
             .check(
                 space,

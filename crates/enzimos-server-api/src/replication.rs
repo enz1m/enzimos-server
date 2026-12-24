@@ -106,7 +106,12 @@ use std::time::Duration;
 use tokio::time::timeout;
 async fn remote(paired: &Paired, body: Value) -> Result<Value> {
     use http_body_util::{BodyExt, Limited};
-    timeout(Duration::from_secs(12), async {
+    // A disk that sleeps or is busy can keep a step of a copy waiting.
+    let limit = match body["action"].as_str() {
+        Some("offers" | "grant" | "withdraw") => 12,
+        _ => 60,
+    };
+    timeout(Duration::from_secs(limit), async {
         let response = paired
             .client()
             .map_err(|_| denied())?
