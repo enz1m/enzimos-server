@@ -31,6 +31,7 @@
     holdsFiles,
     lostFast,
     olderFolder,
+    paritySetsOn,
     sourceRefusal,
     actionLabel,
     allMembersCurrent,
@@ -653,6 +654,11 @@
       const reasons = new Set(i.members.filter((m) => m.disk.serial).map((m) => sourceRefusal(kind, pool, m.records_guid, t)));
       if (!reasons.has(""))
         return reasons.size === 1 ? [...reasons][0] : t("ui-smart-pool-no-disk-can-be-removed-while-maintaining");
+    }
+    if (kind === "replace") {
+      const refused = i.members.filter((m) => m.disk.serial && used(m.records_guid));
+      const refusal = (m: (typeof refused)[number]) => sourceRefusal(kind, pool, m.records_guid, t);
+      if (refused.length && refused.every(refusal)) return refusal(refused.find((m) => paritySetsOn(i!, m.records_guid).length) ?? refused[0]);
     }
     if (kind === "replace" && !i.members.some((m) => !used(m.records_guid))) return t("ui-smart-pool-add-a-spare-disk-first");
     if (

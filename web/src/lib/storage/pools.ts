@@ -146,6 +146,8 @@ export function isPoolClosed(pool: Pool): boolean {
 }
 
 export function classicRebuildInfo(pool: Pool, t: Text): RebuildInfo | null {
+  // ZFS can still report a running job on a stopped pool.
+  if (pool.health === "suspended") return null;
   const activity = pool.activity?.trim();
   if (activity) {
     const percent = parseProgressPercent(activity);

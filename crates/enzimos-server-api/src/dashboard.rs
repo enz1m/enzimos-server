@@ -2388,6 +2388,11 @@ pub fn pool_health_message(
                 ),
             ))
         }
+        "suspended" => Some((
+            NotificationLevel::Error,
+            format!("Pool {name} has stopped"),
+            "Its disks were gone while files were being saved. Files saved before are still on the disks. Connect the disks and restart the server. If the restart hangs, hold the power button.".into(),
+        )),
         other => Some((
             NotificationLevel::Error,
             format!("Pool {name} is {other}"),

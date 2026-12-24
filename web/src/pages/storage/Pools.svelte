@@ -1737,7 +1737,7 @@
                   {#snippet trailing()}
                     {#if vdev.role === "cache"}
                       {@const disk = storage.disks.find((d) => d.byId === vdev.disks[0])}
-                      {#if disk}
+                      {#if disk && !isSuspended(pool)}
                         <Button size="md" onclick={() => startChange(pool, "remove-cache", disk.disk.id)}>{t("pool-cache-remove")}</Button>
                       {/if}
                     {/if}
@@ -1770,7 +1770,7 @@
                 <Row icon="folder" title={dataset.name.split("/").slice(1).join("/")} subtitle={dataset.path}>
                   {#snippet trailing()}
                     {#if dataset.usedBytes}<span class="muted tabular">{bytes(dataset.usedBytes)}</span>{/if}
-                    {#if pool.kind !== "array" && !locked && dataset.name.split("/").length === 2}
+                    {#if pool.kind !== "array" && !locked && !isSuspended(pool) && dataset.name.split("/").length === 2}
                       <DatasetActions dataset={dataset.name} zfs={pool.kind === "zfs"} {onchanged} />
                     {/if}
                   {/snippet}
@@ -1798,7 +1798,7 @@
               </div>
             {/if}
           </div>
-          {#if pool.encrypted && pool.kind !== "array"}
+          {#if pool.encrypted && pool.kind !== "array" && !isSuspended(pool)}
             <div class="detail-actions">
               <Button size="md" onclick={() => { resealPool = pool; resealOpen = true; }}>{t("pool-reseal-tpm")}</Button>
             </div>
@@ -1814,12 +1814,14 @@
                 <Row title={t(`check-${check.kind}`)} subtitle={checkStatus(check)}>
                   {#snippet leading()}<span class={tone}><Icon name={check.kind === "sync" ? "refresh-cw" : "scan-search"} size={18} /></span>{/snippet}
                   {#snippet trailing()}
-                    <Select
-                      label={t("check-schedule", { check: t(`check-${check.kind}`) })}
-                      value={check.schedule}
-                      options={schedules}
-                      onchange={(schedule) => quietly("pool-check-set", { pool: pool.name, kind: check.kind, schedule }, t("check-schedule-saved"))}
-                    />
+                    {#if !isSuspended(pool)}
+                      <Select
+                        label={t("check-schedule", { check: t(`check-${check.kind}`) })}
+                        value={check.schedule}
+                        options={schedules}
+                        onchange={(schedule) => quietly("pool-check-set", { pool: pool.name, kind: check.kind, schedule }, t("check-schedule-saved"))}
+                      />
+                    {/if}
                     {#if pool.health === "online"}
                       <Button size="md" disabled={check.running} onclick={() => quietly("pool-check-run", { pool: pool.name, kind: check.kind }, t("check-started"))}>{t("check-now")}</Button>
                     {/if}

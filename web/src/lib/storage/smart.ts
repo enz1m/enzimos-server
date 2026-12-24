@@ -236,17 +236,22 @@ export function folderLayout(inventory: Inventory | null | undefined, id: string
   };
 }
 
-/** What the next failed disk means for a Parity folder, by the group that has lost the most. Null when the server can't tell. */
-export function parityOutlook(inventory: Inventory | null | undefined, set: ParitySetRecord): string | null {
+function parityGroups(inventory: Inventory | null | undefined, set: ParitySetRecord) {
   const parity = set.policy?.recipe?.p ?? 1;
   const status = inventory?.paritySetStatus?.find((s) => s.homeId === set.home_id);
   const retired = new Set(inventory?.retired?.map((m) => m.records_guid));
-  const groups = [set, ...(set.extra_tiers ?? [])].map((group, n) => {
+  return [set, ...(set.extra_tiers ?? [])].map((group, n) => {
     const lost = group.members.filter((m) => retired.has(m.member_guid)).length;
     const now = status?.groups?.[n];
     const missing = Math.max(lost, now?.missing ?? 0);
     return { known: typeof now?.missing === "number", missing, spare: (n ? 1 : parity) - missing, filling: now?.missing === 1 && now.filling };
   });
+}
+/** What the next failed disk means for a Parity folder, by the group that has lost the most. Null when the server can't tell. */
+export function parityOutlook(inventory: Inventory | null | undefined, set: ParitySetRecord): string | null {
+  const parity = set.policy?.recipe?.p ?? 1;
+  const status = inventory?.paritySetStatus?.find((s) => s.homeId === set.home_id);
+  const groups = parityGroups(inventory, set);
   const known = groups.every((g) => g.known);
   const spare = Math.min(...groups.map((g) => g.spare));
   if (spare < 0) return "smart-outlook-lost";
@@ -423,10 +428,11 @@ export const locked = (p: Pool) => p.recordState === "locked" || Object.values(p
 const stuck = (p: Pool) => p.recovery.action === "changing" && p.inventory?.deviceChange?.problem === "disk";
 export const destroyable = (p: Pool) =>
   p.recordState === "enrolled" && !p.job && !p.decision && !!p.inventory && (["none", "destroy", "add", "replace", "rejoin", "discard-fast", "scrub", "inspect"].includes(p.recovery.action) || stuck(p));
+export const paritySetsOn = (i: Inventory, guid: string) =>
+  (i.paritySets ?? []).filter((p) => [p, ...(p.extra_tiers ?? [])].some((g) => g.members?.some((m) => m.member_guid === guid)));
 /** Names of the Parity folders that keep a part on this disk, in any of their groups. */
 const parityFolders = (i: Inventory, guid: string) =>
-  (i.paritySets ?? [])
-    .filter((p) => [p, ...(p.extra_tiers ?? [])].some((g) => g.members?.some((m) => m.member_guid === guid)))
+  paritySetsOn(i, guid)
     .map((p) => i.folders.find((f) => f.area === p.fs_uuid && !f.retainedUntil)?.name ?? "deleted folder");
 /** Whether anything in the pool is stored on this disk. */
 export const holdsFiles = (i: Inventory, guid: string) =>
@@ -459,6 +465,19 @@ export const partlyAffected = (p: Pool) =>
 /** Disks this pool goes on without, unless somebody still has to decide. */
 export const disksGivenUp = (p: Pool): string[] =>
   p.recordState === "enrolled" && !p.job && !p.decision ? (p.inventory?.disksMissing ?? []) : [];
+/** How many disks can still fail before files on this disk are lost, for the least protected of them. */
+function sparesOn(i: Inventory, guid: string) {
+  return Math.min(
+    ...i.bindings.filter((a) => a.legs.includes(guid)).map((a) => minimum[a.preset] - 1),
+    ...paritySetsOn(i, guid).flatMap((p) => parityGroups(i, p).map((g) => g.spare)),
+    ...(i.fastMirrors ?? [])
+      .filter((m) => m.ssdSide?.includes(guid) || m.hddSide?.includes(guid))
+      .map((m) => i.fastMirrorStatus?.find((s) => s.homeId === m.homeId)?.failuresTolerated ?? 0),
+    ...(i.cacheAttachments ?? [])
+      .filter((c) => c.cacheMembers.includes(guid))
+      .map((c) => (i.cacheStatus?.find((s) => s.homeId === c.homeId)?.degraded === false ? 1 : 0)),
+  );
+}
 export function sourceRefusal(kind: string, pool: Pool, guid: string, t: Text) {
   const i = pool.inventory;
   if (!i) return t("ui-smart-pool-inventory-unavailable");
@@ -466,9 +485,14 @@ export function sourceRefusal(kind: string, pool: Pool, guid: string, t: Text) {
   const parity = parityFolders(i, guid);
   // A lost disk can still be replaced: its part is rebuilt from the others.
   const lost = kind === "replace" && i.retired?.some((m) => m.records_guid === guid);
-  if (parity.length && !lost)
-    return t("smart-refusal-parity", { folders: parity.join(", ") });
   const levels = i.bindings.filter((a) => a.legs.includes(guid));
+  if (parity.length && !lost) {
+    const folders = { folders: parity.join(", ") };
+    const spares = sparesOn(i, guid);
+    // Taking the disk out would lose files.
+    if (kind !== "replace" || spares < 1) return t("smart-refusal-parity", folders);
+    return [t("smart-refusal-parity-replace", folders), ...(spares < 2 ? [t("smart-refusal-parity-one-spare")] : [])].join(" ");
+  }
   if (!levels.length && !parity.length && holdsFiles(i, guid)) return t("smart-refusal-ssd");
   if (kind === "replace" && !levels.length && !parity.length) return t("smart-refusal-spare");
   if (kind === "remove" && levels.some((a) => a.legs.length <= minimum[a.preset]))

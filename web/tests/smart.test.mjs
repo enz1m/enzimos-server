@@ -200,6 +200,17 @@ test("a spare cannot replace itself, and the last member and minimum copies cann
   assert.equal(sourceRefusal("remove", pool, "a", t), "smart-refusal-needed");
   const paritySets = [{ fs_uuid: "f", members: [], extra_tiers: [{ members: [{ member_guid: "c" }] }] }];
   assert.equal(sourceRefusal("remove", { ...pool, inventory: { ...pool.inventory, paritySets } }, "c", t), "smart-refusal-parity");
+  const two = [{ fs_uuid: "f", home_id: "h", members: [{ member_guid: "c" }], policy: { recipe: { p: 2 } } }];
+  const missing = (missing) => [{ homeId: "h", groups: [{ missing }] }];
+  const mirror = (failuresTolerated) => ({ fastMirrors: [{ homeId: "m", hddSide: ["c"] }], fastMirrorStatus: [{ homeId: "m", failuresTolerated }] });
+  const replace = (inventory) => sourceRefusal("replace", { ...pool, inventory: { ...pool.inventory, ...inventory } }, "c", t);
+  assert.equal(replace({ paritySets }), "smart-refusal-parity-replace smart-refusal-parity-one-spare");
+  assert.equal(replace({ paritySets: two }), "smart-refusal-parity-replace");
+  assert.equal(replace({ paritySets, bindings: [{ fs_uuid: "f", preset: "fast", legs: ["c"] }] }), "smart-refusal-parity");
+  assert.equal(replace({ paritySets: two, ...mirror(0) }), "smart-refusal-parity");
+  assert.equal(replace({ paritySets: two, paritySetStatus: missing(2) }), "smart-refusal-parity");
+  for (const risk of [mirror(1), { paritySetStatus: missing(1) }, { bindings: [{ fs_uuid: "f", preset: "safe", legs: ["b", "c"] }] }])
+    assert.equal(replace({ paritySets: two, ...risk }), "smart-refusal-parity-replace smart-refusal-parity-one-spare");
   assert.match(sourceRefusal("remove", { ...pool, inventory: { ...pool.inventory, members: [members[0]] } }, "a", t), /last-disk/);
 });
 
