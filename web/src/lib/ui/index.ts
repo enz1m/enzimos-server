@@ -10,6 +10,7 @@ export { default as Menu } from "./Menu.svelte";
 export { default as Meter } from "./Meter.svelte";
 export { default as PageHeader } from "./PageHeader.svelte";
 export { default as Question } from "./Question.svelte";
+export { default as ProblemBox } from "./ProblemBox.svelte";
 export { default as Row } from "./Row.svelte";
 export { default as SearchField } from "./SearchField.svelte";
 export { default as Section } from "./Section.svelte";

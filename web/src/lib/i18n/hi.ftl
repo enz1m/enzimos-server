@@ -134,6 +134,41 @@ disks-title = डिस्क
 disks-description = इस सर्वर की प्रत्येक डिस्क और SMART इसके बारे में क्या रिपोर्ट करता है।
 disks-empty = कोई डिस्क नहीं मिली.
 disks-unavailable = डिस्क विवरण अभी उपलब्ध नहीं है.
+disks-fine = { $count ->
+    [one] { $count } डिस्क ठीक है
+   *[other] { $count } डिस्क ठीक हैं
+}
+disks-fine-others = { $count ->
+    [one] { $count } अन्य डिस्क ठीक है
+   *[other] { $count } अन्य डिस्क ठीक हैं
+}
+disks-unread = { $count ->
+    [one] { $count } डिस्क अपनी स्थिति नहीं बताती:
+   *[other] { $count } डिस्क अपनी स्थिति नहीं बतातीं:
+}
+disks-unfold = डिस्क दिखाएँ
+disks-fold = डिस्क छिपाएँ
+disk-show = डिस्क दिखाएँ
+disk-show-pool = पूल दिखाएँ
+disk-look-missing = { $pool } की एक डिस्क गायब है
+disk-look-silent = { $name } जवाब नहीं दे रही
+disk-look-failing = { $name } खराब हो रही है
+disk-look-hot = { $name } बहुत गर्म है
+disk-look-attention = { $name } को देखने की ज़रूरत है
+disk-too-hot = बहुत गर्म। पंखा और हवा का रास्ता जाँचें।
+disk-badge-missing = गायब
+smart-disk-added-back = नई डिस्क के रूप में फिर जोड़ी गई
+disk-badge-silent = जवाब नहीं
+disk-badge-failing = खराब हो रही
+disk-badge-hot = बहुत गर्म
+disk-badge-attention = जाँचें
+disk-badge-unknown = अज्ञात
+disk-badge-good = स्वस्थ
+disk-role = भूमिका
+disk-role-data = डेटा
+disk-role-fast = तेज़ कॉपी
+disk-running-for = चल रही है
+other-options = अन्य विकल्प
 disk-subtitle = { $device } · { $size } { $transport } { $kind }{ $temperature ->
     [none] {""}
    *[other]{" "}· { $temperature } डिग्री सेल्सियस
@@ -448,8 +483,6 @@ disk-fact-device = डिवाइस
 disk-fact-capacity = क्षमता
 disk-fact-interface = इंटरफ़ेस
 disk-smart-diagnostics = SMART जाँच
-disk-smart-health = SMART स्थिति
-disk-power-on = चालू रहने का समय
 disk-hours-short = { $count } घं.
 disk-days-short = { $count } दिन
 disk-years-short = { $count } वर्ष
@@ -482,7 +515,6 @@ pool-capacity = स्टोरेज क्षमता
 pool-used-percent = { $percent }% उपयोग में
 pool-of-usable = उपयोग में, कुल उपयोग योग्य { $size }
 pool-member-disks = पूल की डिस्क
-pool-member-disks-count = पूल की डिस्क ({ $count })
 pool-view-all = सभी देखें
 pool-topology = संरचना (vdev)
 pool-fact-filesystem = फ़ाइल सिस्टम
@@ -3929,8 +3961,6 @@ overview-tab-disk = डिस्क I/O
 overview-kpi-cpu-cores = CPU ({ $count } कोर)
 overview-kpi-network = नेटवर्क पर प्राप्त / भेजा गया
 overview-kpi-storage = इस्तेमाल की गई जगह
-overview-bays-title = ड्राइव स्लॉट और तापमान
-overview-bays-subtitle = SMART के अनुसार ड्राइव की स्थिति और हर स्लॉट का मौजूदा तापमान
 overview-bays-count = { $count } डिस्क
 overview-bay-sleep = स्लीप
 overview-thermal-cpu = CPU पैकेज
@@ -4960,7 +4990,6 @@ custom-refusal-pool-kind = ZFS या Btrfs पूल चुनें।
 custom-refusal-share = कोई शेयर उपलब्ध नहीं है, या उसे केवल पढ़ा जा सकता है। उसे शेयर पेज में जाँचें।
 custom-refusal-server-folder = सर्वर का कोई फ़ोल्डर मौजूद नहीं है। उसका पथ जाँचें।
 pools-free-disks-ready = { $count } खाली डिस्क तैयार हैं
-pools-select-drive-smart = SMART के लिए ड्राइव चुनें
 backups-overdue = देर हो गई
 backups-apps-failed = पिछला बैकअप विफल: { $names }
 backups-apps-overdue = 2 दिन से ज़्यादा समय से बैकअप नहीं: { $names }
@@ -5558,6 +5587,7 @@ smart-disk-missing = डिस्क गायब है
 smart-goes-on-title = एक डिस्क गायब है। उसके बिना भी सहेजना जारी है।
 smart-missing-disks = गायब: { $disks }
 smart-exposed-folders = एक और डिस्क खराब हुई तो फ़ाइलें खो जाएँगी: { $folders }
+smart-nothing-saved = अभी कुछ नया सहेजा नहीं जा सकता: { $folders }
 smart-held-folders = डिस्क बदले जाने तक केवल पढ़ा जा सकता है, ताकि बिजली जाने से फ़ाइलें खराब न हों: { $folders }
 smart-left-out = छोड़ी गई डिस्क दोबारा जोड़ने पर भी पूल में वापस नहीं आएँगी। कुछ फ़ोल्डर उपलब्ध नहीं हो सकते हैं। इससे फ़ाइलें फिर से नहीं बनेंगी।
 smart-left-out-live = जिस डिस्क को आप छोड़ते हैं, वह मौजूदा रूप में फिर कभी इस्तेमाल नहीं होगी। वह वापस आए, तो आप उसे मिटाकर फिर से जोड़ सकते हैं। जिन फ़ोल्डरों को उसकी ज़रूरत है, वे तब तक केवल पढ़े जा सकते हैं जब तक बदली गई डिस्क पर उनकी फ़ाइलें फिर से न आ जाएँ।

@@ -14,7 +14,8 @@
   import type { UpdateStatus } from "../lib/api/generated/UpdateStatus";
   import type { VmsOverview } from "../lib/api/generated/VmsOverview";
   import AppTile from "../lib/apps/AppTile.svelte";
-  import DriveIcon from "../lib/storage/DriveIcon.svelte";
+  import DiskSummary from "../lib/storage/DiskSummary.svelte";
+  import { disksAway, standingOf, type DiskEntry } from "../lib/storage/standing";
   import { driveName, driveTag } from "../lib/storage/drives";
   import { diskReadings } from "../lib/storage/pools";
   import { binaryBytes, bytes, duration, relativeTime } from "../lib/format";
@@ -336,6 +337,32 @@
     (disks ?? []).reduce((m, d) => (d.temperatureCelsius != null && d.temperatureCelsius > m ? d.temperatureCelsius : m), 0),
   );
 
+  const diskEntries = $derived<DiskEntry[]>([
+    ...disksAway(disks ?? [], storage?.disks ?? [], storage?.pools ?? [], smartPools ?? []).map((d): DiskEntry => ({
+      key: `${d.pool}/${d.id}`,
+      standing: "missing",
+      name: d.model ? driveName({ model: d.model, sizeBytes: d.sizeBytes ?? 0 }, t) : "",
+      tag: d.serial || d.id.replace(/^(serial|wwn)-/, ""),
+      sizeBytes: d.sizeBytes,
+      look: { rotational: !d.id.startsWith("nvme-"), transport: d.id.startsWith("nvme-") ? "nvme" : "" },
+      pool: d.pool,
+    })),
+    ...(disks ?? []).map((disk): DiskEntry => {
+      const standing = standingOf(disk, storage?.disks.some((d) => d.silent && d.disk.id === disk.id));
+      return {
+        key: disk.id,
+        standing,
+        name: driveName(disk, t),
+        tag: driveTag(disk, disks ?? [], t) || (standing === "good" || standing === "unknown" ? "" : disk.serial),
+        sizeBytes: disk.sizeBytes,
+        look: disk,
+        notes: disk.healthNotes,
+        temperatureCelsius: disk.temperatureCelsius,
+        asleep: disk.asleep,
+      };
+    }),
+  ]);
+
   const SEGMENT_COLORS = ["#1565ef", "#6366f1", "#10b981", "#f59e0b", "#8490a3"];
 
   function scrubSummary(pool: Pool): string {
@@ -621,10 +648,7 @@
     {#if admin}
       <section class="card bays-card">
         <div class="card-head">
-          <div>
-            <h2>{t("overview-bays-title")}</h2>
-            <p class="card-sub">{t("overview-bays-subtitle")}</p>
-          </div>
+          <h2>{t("disks-title")}</h2>
           {#if disks}
             <button type="button" class="link-btn" onclick={() => onnavigate?.("disks")}>
               {t("overview-bays-count", { count: disks.length })}
@@ -636,41 +660,8 @@
           <p role="alert" class="tone-warning">{t("overview-disks-failed")}</p>
         {:else if disks === null}
           <p class="empty-inline">{t("loading")}</p>
-        {:else if disks.length > 0}
-          <div class="bay-grid">
-            {#each disks as disk (disk.id)}
-              <button
-                type="button"
-                class="bay-tile"
-                class:attention={disk.health === "attention"}
-                class:failing={disk.health === "failing"}
-                onclick={() => onnavigate?.("disks")}
-                title={disk.healthNotes.join(" · ") || undefined}
-              >
-                <DriveIcon {disk} size={32} named />
-                <span class="bay-text">
-                  <span class="bay-name">{driveName(disk, t)}</span>
-                  <span class="bay-line">
-                    <span class="bay-size">{[bytes(disk.sizeBytes, 0), driveTag(disk, disks, t)].filter(Boolean).join(" · ")}</span>
-                    <span
-                      class="bay-temp"
-                      class:good={disk.health === "good" && disk.temperatureCelsius != null}
-                      class:attention={disk.health === "attention"}
-                      class:failing={disk.health === "failing"}
-                    >
-                      {#if disk.temperatureCelsius != null}
-                        {disk.temperatureCelsius}°{#if disk.health === "attention" || disk.health === "failing"} !{/if}
-                      {:else if disk.asleep}
-                        {t("overview-bay-sleep")}
-                      {:else}
-                        {disk.transport.toUpperCase() || "—"}
-                      {/if}
-                    </span>
-                  </span>
-                </span>
-              </button>
-            {/each}
-          </div>
+        {:else if diskEntries.length > 0}
+          <DiskSummary disks={diskEntries} onshow={(d) => onnavigate?.(d.standing === "missing" ? "pools" : `disk:${d.key}`)} />
         {:else}
           <p class="empty-inline">{t("disks-empty")}</p>
         {/if}
@@ -1177,59 +1168,7 @@
   .tone-warning { color: var(--enz-tone-warning-fg); }
   .muted { color: var(--enz-text-muted); }
 
-  /* Drive Bays & Thermals */
-  .bay-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-    gap: var(--enz-space-3);
-  }
-  .bay-tile {
-    display: flex;
-    align-items: center;
-    gap: var(--enz-space-3);
-    padding: var(--enz-space-3) var(--enz-space-4) var(--enz-space-3) var(--enz-space-3);
-    border-radius: var(--enz-radius-lg);
-    border: var(--enz-stroke-hairline) solid var(--enz-border);
-    background: var(--enz-background);
-    color: var(--enz-text);
-    font: inherit;
-    text-align: start;
-    cursor: pointer;
-    transition: border-color var(--enz-motion-fast) ease, background var(--enz-motion-fast) ease;
-  }
-  .bay-tile:hover {
-    border-color: var(--enz-border-strong);
-    background: var(--enz-surface-hover);
-  }
-  .bay-tile.attention {
-    background: var(--enz-warning-soft);
-    border-color: var(--enz-warning);
-  }
-  .bay-tile.failing {
-    background: var(--enz-danger-soft);
-    border-color: var(--enz-danger);
-  }
-  .bay-text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
-  .bay-name {
-    font-size: var(--enz-text-footnote);
-    font-weight: var(--enz-weight-semibold);
-    line-height: 1.25;
-    overflow-wrap: anywhere;
-  }
-  .bay-line { display: flex; align-items: baseline; justify-content: space-between; gap: var(--enz-space-2); }
-  .bay-size {
-    font-size: var(--enz-text-label);
-    color: var(--enz-text-muted);
-  }
-  .bay-temp {
-    font-size: var(--enz-text-footnote);
-    font-weight: var(--enz-weight-semibold);
-    color: var(--enz-text-muted);
-  }
-  .bay-temp.good { color: var(--enz-tone-success-fg); }
-  .bay-temp.attention { color: var(--enz-tone-warning-fg); }
-  .bay-temp.failing { color: var(--enz-tone-error-fg); }
-
+  /* Disks & temperatures */
   .thermal-rows {
     display: flex;
     flex-direction: column;

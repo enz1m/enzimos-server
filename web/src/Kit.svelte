@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    AppShell, Badge, Button, Dialog, IconButton, Indicator, Menu, Meter, PageHeader, Question, Row, SearchField, Section, Segmented, Select, Sidebar,
+    AppShell, Badge, Button, Dialog, IconButton, Indicator, Menu, Meter, PageHeader, ProblemBox, Question, Row, SearchField, Section, Segmented, Select, Sidebar,
     SplitView, Switch, TextField, Toasts, showToast, type SidebarGroup,
   } from "./lib/ui";
 
@@ -131,6 +131,15 @@
     <Row icon="shield" title="Remote access" subtitle="Reach this server from outside your home network.">
       {#snippet trailing()}<Switch size="row" label="Remote access" bind:checked={remote} />{/snippet}
     </Row>
+  </Section>
+
+  <Section title="Problems" description="One box for one problem, with one next step.">
+    <ProblemBox>
+      <strong>A disk of this pool is missing.</strong>
+      <span>Reconnect it if you can.</span>
+      {#snippet action()}<Button variant="primary">Continue without the disk</Button>{/snippet}
+      {#snippet others()}<Button>Replace SSD side</Button>{/snippet}
+    </ProblemBox>
   </Section>
 
   <Section title="Usage">

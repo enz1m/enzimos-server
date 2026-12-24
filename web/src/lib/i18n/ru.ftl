@@ -134,6 +134,44 @@ disks-title = Диски
 disks-description = Каждый диск на этом сервере и что о нем сообщает SMART.
 disks-empty = Диски не найдены.
 disks-unavailable = Подробности о диске на данный момент недоступны.
+disks-fine = { $count ->
+    [one] { $count } диск в порядке
+    [few] { $count } диска в порядке
+   *[other] { $count } дисков в порядке
+}
+disks-fine-others = { $count ->
+    [one] Ещё { $count } диск в порядке
+    [few] Ещё { $count } диска в порядке
+   *[other] Ещё { $count } дисков в порядке
+}
+disks-unread = { $count ->
+    [one] { $count } диск не сообщает о своём состоянии:
+    [few] { $count } диска не сообщают о своём состоянии:
+   *[other] { $count } дисков не сообщают о своём состоянии:
+}
+disks-unfold = Показать диски
+disks-fold = Скрыть диски
+disk-show = Показать диск
+disk-show-pool = Показать пул
+disk-look-missing = Не хватает диска пула { $pool }
+disk-look-silent = { $name } не отвечает
+disk-look-failing = { $name } выходит из строя
+disk-look-hot = { $name } перегрелся
+disk-look-attention = { $name } нужно проверить
+disk-too-hot = Перегрев. Проверьте вентилятор и обдув.
+disk-badge-missing = Нет диска
+smart-disk-added-back = Снова добавлен как новый диск
+disk-badge-silent = Не отвечает
+disk-badge-failing = Сбоит
+disk-badge-hot = Перегрев
+disk-badge-attention = Проверить
+disk-badge-unknown = Неизвестно
+disk-badge-good = Исправен
+disk-role = Роль
+disk-role-data = Данные
+disk-role-fast = Быстрая копия
+disk-running-for = Работает
+other-options = Другие варианты
 disk-subtitle = { $device } · { $size } { $transport } { $kind }{ $temperature ->
     [none] {""}
    *[other]{" "}· { $temperature } °C
@@ -451,8 +489,6 @@ disk-fact-device = Устройство
 disk-fact-capacity = Ёмкость
 disk-fact-interface = Интерфейс
 disk-smart-diagnostics = Диагностика SMART
-disk-smart-health = Состояние SMART
-disk-power-on = Время работы
 disk-hours-short = { $count } ч
 disk-days-short = { $count } дн.
 disk-years-short = { $count } г.
@@ -487,7 +523,6 @@ pool-capacity = Ёмкость хранилища
 pool-used-percent = Занято { $percent }%
 pool-of-usable = из { $size } доступных
 pool-member-disks = Диски пула
-pool-member-disks-count = Диски пула ({ $count })
 pool-view-all = Показать все
 pool-topology = Устройство пула (vdev)
 pool-fact-filesystem = Файловая система
@@ -3970,8 +4005,6 @@ overview-kpi-cpu-cores = { $count ->
 }
 overview-kpi-network = Сеть, приём / передача
 overview-kpi-storage = Занято на дисках
-overview-bays-title = Дисковые отсеки и температура
-overview-bays-subtitle = Состояние по SMART и текущая температура дисков
 overview-bays-count = { $count ->
     [one] { $count } диск
     [few] { $count } диска
@@ -5017,7 +5050,6 @@ custom-refusal-pool-kind = Выберите пул ZFS или Btrfs.
 custom-refusal-share = Общая папка недоступна или доступна только для чтения. Проверьте её в разделе общих папок.
 custom-refusal-server-folder = Папка сервера не найдена. Проверьте путь.
 pools-free-disks-ready = Готовых дисков: { $count }
-pools-select-drive-smart = Выберите диск для SMART
 backups-overdue = Просрочено
 backups-apps-failed = Последнее копирование не удалось: { $names }
 backups-apps-overdue = Нет копии более 2 дней: { $names }
@@ -5636,6 +5668,7 @@ smart-disk-missing = Диск отсутствует
 smart-goes-on-title = Одного диска не хватает. Сохранение продолжается без него.
 smart-missing-disks = Отсутствуют: { $disks }
 smart-exposed-folders = Если откажет ещё один диск, файлы будут потеряны: { $folders }
+smart-nothing-saved = Пока нельзя сохранить ничего нового: { $folders }
 smart-held-folders = Только чтение, пока диск не заменён, чтобы отключение питания не повредило файлы: { $folders }
 smart-left-out = Исключённые диски не вернутся в пул при повторном подключении. Некоторые папки могут стать недоступны. Файлы при этом не восстанавливаются.
 smart-left-out-live = Исключённый диск больше никогда не будет использоваться в нынешнем виде. Если он вернётся, его можно стереть и добавить снова. Папки, которым он нужен, остаются доступны только для чтения, пока их файлы снова не окажутся на новом диске.

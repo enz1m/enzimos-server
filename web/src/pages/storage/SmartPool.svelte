@@ -5,7 +5,7 @@
   import type { SmartArea } from "../../lib/api/generated/SmartArea";
   import type { StorageDisk } from "../../lib/api/generated/StorageDisk";
   import { describeOperationError } from "../../lib/errors";
-  import { Badge, Button, Dialog, Meter, Question, Row, Icon, Sparkline, TextField } from "../../lib/ui";
+  import { Badge, Button, Dialog, Meter, ProblemBox, Question, Row, Icon, Sparkline, TextField } from "../../lib/ui";
   import { bytes } from "../../lib/format";
   import { dateLocale, t } from "../../lib/i18n";
   import SmartFolder from "./SmartFolder.svelte";
@@ -15,8 +15,10 @@
   import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
   import ParityMaintenanceDialog from "../../lib/storage/ParityMaintenanceDialog.svelte";
   import DriveIcon from "../../lib/storage/DriveIcon.svelte";
+  import MemberDisks from "../../lib/storage/MemberDisks.svelte";
+  import { standingOf, type DiskEntry } from "../../lib/storage/standing";
   import { driveName, driveTag } from "../../lib/storage/drives";
-  import { formatDurationSeconds, formatDiskSlot, formatPowerOnHours, smartNeedsAttention, smartRebuildInfo } from "../../lib/storage/pools";
+  import { formatDurationSeconds, formatDiskSlot, smartNeedsAttention, smartRebuildInfo } from "../../lib/storage/pools";
   import { diskState, transportName } from "../../lib/storage/roles";
   import {
     buildRecoveryBanners,
@@ -89,18 +91,12 @@
     previewRebuildPopup?: boolean;
   } = $props();
   let activeTab = $state<"overview" | "disks" | "folders" | "details">("overview");
-  let selectedMemberGuid = $state<string>("");
   let rebuildOpen = $state(false);
   $effect(() => {
     if (previewRebuildPopup) rebuildOpen = true;
   });
   const rebuildInfo = $derived(smartRebuildInfo(pool, t));
   const totalRawBytes = $derived(pool.space?.sizeBytes ?? 0);
-  const selectedMember = $derived(
-    (pool.inventory?.members ?? []).find((m) => m.records_guid === selectedMemberGuid) ??
-      pool.inventory?.members[0] ??
-      null,
-  );
   const memberStorageDisk = (diskId: string, byId: string) =>
     storageDisks.find((d) => d.disk.id === diskId || d.byId === byId) ?? null;
   const id = $props.id();
@@ -121,7 +117,34 @@
   const givenUp = $derived(disksGivenUp(pool));
   const live = $derived(pool.decision?.review?.requiresOffline === false);
   const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable || i?.fastMirrorStatus?.some(m => m.fsUuid === f.area && m.mounted) || i?.paritySetStatus?.some((s) => s.mounted && s.folders?.includes(f.name))).map((f) => f.name));
+  const cacheDisks = $derived(new Set(i?.cacheAttachments?.flatMap((a) => a.cacheMembers)));
   const missing = $derived(i?.retired.filter((m) => holdsFiles(i, m.records_guid)) ?? []);
+  const memberDisks = $derived<DiskEntry[]>(
+    i
+      ? [...i.members, ...missing.filter((m) => !i.members.includes(m))].map((m) => {
+          const gone = missing.includes(m);
+          // Left out, erased and added back: the disk itself is the new member, this is only its old record.
+          const again = gone && i.members.some((o) => o !== m && (o.disk.id === m.disk.id || o.disk.byId === m.disk.byId));
+          const phys = again ? null : memberStorageDisk(m.disk.id, m.disk.byId);
+          const flash = cacheDisks.has(m.records_guid) || !!i.fastMirrors?.some((fm) => fm.ssdSide?.includes(m.records_guid));
+          const standing = gone ? "missing" : standingOf(phys?.disk, phys?.silent);
+          return {
+            key: m.records_guid,
+            diskId: phys?.disk.id,
+            standing,
+            name: driveName(m.disk, t),
+            tag: formatDiskSlot(phys?.disk, t) || (standing === "good" ? driveTag(m.disk, i.members.map((other) => other.disk), t) : m.disk.serial),
+            sizeBytes: m.disk.sizeBytes,
+            look: phys?.disk ?? { rotational: !flash, transport: "" },
+            notes: again ? [t("smart-disk-added-back")] : gone && phys ? [t("ui-smart-pool-retired-data-may-remain")] : phys?.disk.healthNotes,
+            temperatureCelsius: gone ? undefined : phys?.disk.temperatureCelsius,
+            powerOnHours: phys?.disk.powerOnHours,
+            asleep: phys?.disk.asleep,
+            role: cacheDisks.has(m.records_guid) ? t("pool-role-cache") : flash ? t("disk-role-fast") : holdsFiles(i, m.records_guid) ? t("disk-role-data") : t("role-empty"),
+          };
+        })
+      : [],
+  );
   let unlockOpen = $state(false);
   let panel = $state(""),
     open = $state(false),
@@ -783,6 +806,37 @@
       layoutSubmitting = false;
     }
   }
+  const mirrorsOut = $derived((i?.fastMirrorStatus ?? []).filter((fm) => (fm.degraded || !fm.mounted) && !fm.rebuilding));
+  const spareFor = (fm: FastMirrorStatus) => {
+    const mirror = i?.fastMirrors?.find((m) => m.homeId === fm.homeId);
+    const used = [...(mirror?.ssdSide ?? []), ...(mirror?.hddSide ?? [])];
+    return diskInfos.some((d) => d.media === fm.missingSide && !used.includes(d.memberGuid));
+  };
+  const losesSide = (fm: FastMirrorStatus) =>
+    !fm.refusing?.length && fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd");
+  /** A mirror that lost a disk is part of the box about that disk. */
+  const joined = $derived(
+    blocked && !(i?.deviceChange && action !== "adjudicate")
+      ? mirrorsOut.filter((fm) => fm.mounted && losesSide(fm) && !fm.rebuildInPlace && !fm.olderCopy)
+      : [],
+  );
+  /** With nothing else to decide or repair first, the mirror's own next step leads. */
+  const mirrorLeads = $derived(joined.length > 0 && mirrorWaits(pool) && ["none", "inspect"].includes(action));
+  const mirrorReady = $derived(mirrorLeads ? joined.find(spareFor) : undefined);
+  const diskAway = $derived(joined.length > 0 || Boolean(pool.decision?.expected.some((e) => e.state === "missing")));
+  /** Folders that take no new files because of the missing disk and aren't named by another line. */
+  const unsaved = $derived(
+    diskAway
+      ? folders
+          .filter((f) =>
+            i?.areas.some((a) => a.id === f.area && !a.writable) ||
+            i?.fastMirrorStatus?.some((fm) => fm.fsUuid === f.area && !fm.writable) ||
+            i?.paritySetStatus?.some((p) => !p.writable && p.folders?.includes(f.name)))
+          .map((f) => f.name)
+          .filter((n) => !held.includes(n) && !closed.includes(n))
+      : [],
+  );
+  const exposed = $derived([...new Set([...(i?.exposed ?? []), ...joined.filter((fm) => !fm.savesOn).map((fm) => onlyCopy(fm).folder)])].filter(Boolean));
   /** What the texts about the only copy of a folder need to name. */
   function onlyCopy(fm: FastMirrorStatus) {
     const mirror = i?.fastMirrors?.find((m) => m.homeId === fm.homeId);
@@ -825,7 +879,6 @@
       layoutSubmitting = false;
     }
   }
-  const cacheDisks = $derived(new Set(i?.cacheAttachments?.flatMap((a) => a.cacheMembers)));
   let spares = $state<Record<string, string>>({});
   let findings = $state<{ damaged: string[]; unchecked: string[]; unlisted: number }>();
   let findingsOpen = $state(false);
@@ -1142,21 +1195,15 @@
         {@render returnedActions(fm)}
       </div>
     {/each}
-    {#each (i?.fastMirrorStatus ?? []).filter((fm) => (fm.degraded || !fm.mounted) && !fm.rebuilding) as fm (fm.homeId)}
-      <div class="callout warning">
-        <Icon name="triangle-alert" size={16} />
-        <div class="callout-body">
-          {@render mirrorText(fm)}
-        </div>
-        {#if !fm.refusing?.length && fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
-          {@const side = fm.missingSide}
-          {#if blocked && mirrorWaits(pool)}
-            <Button size="md" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>
-          {/if}
-          {@render oneSideAction(fm)}
-          <Button size="md" disabled={layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
-            {t(fm.rebuildInPlace ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}
-          </Button>
+    {#each mirrorsOut.filter((fm) => !joined.includes(fm)) as fm (fm.homeId)}
+      {@const adds = blocked && mirrorWaits(pool)}
+      {#snippet others()}
+        {#if adds}<Button size="md" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>{/if}
+        {@render oneSideAction(fm)}
+      {/snippet}
+      {#snippet action()}
+        {#if losesSide(fm)}
+          {@render replaceSide(fm)}
         {:else if fm.nextAction === "open-older"}
           <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => { olderMirror = fm; olderOpen = true; }}>
             {t("smart-older-open")}
@@ -1168,7 +1215,13 @@
             </Button>
           {/each}
         {/if}
-      </div>
+      {/snippet}
+      <ProblemBox
+        {action}
+        others={losesSide(fm) && (adds || fm.savesOn || (fm.mounted && !fm.olderCopy && !fm.newerCopy)) ? others : undefined}
+      >
+        {@render mirrorText(fm)}
+      </ProblemBox>
     {/each}
     {#each (i?.fastMirrorStatus ?? []).filter((fm) => fm.unchecked && !fm.degraded && !fm.rebuilding) as fm (fm.homeId)}
       <div class="callout warning">
@@ -1305,11 +1358,55 @@
         </div>
       </div>
     {:else if blocked}
-      <div class="callout warning">
-        <Icon name="triangle-alert" size={16} />
-        <div class="callout-body" id={id + "-warning"}>
+      {@const usual = action !== "repairing" && action !== "changing"}
+      {@const titled = action === "scrub" || (givenUp.length > 0 && !held.length && !closed.length) || !!disksBehind(pool) || (action === "changing" && checked.length > 0) || partlyAffected(pool)}
+      {@const cancels = action === "resume-reshape" && pool.reshape?.canCancel}
+      {@const destroys = destroyable(pool) && action !== "destroy" && !cancels}
+      {@const aborts = action === "resume-cache-replace" && pool.canAbortCacheReplacement}
+      {#snippet usualAction(primary: boolean)}
+        <Button size="md" variant={primary ? "primary" : undefined} disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" || action === "resume-reshape" ? controlJob(action) : begin(action)}>
+          {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(pool.job?.goBack ? "smart-go-back" : allMembersCurrent(pool) ? "smart-reconnected-review" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks") : actionLabel(action, pool, t)}
+        </Button>
+      {/snippet}
+      {#snippet giveUp()}
+        <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => begin("destroy")}>{t(labels.destroy)}</Button>
+      {/snippet}
+      {#snippet nextStep()}
+        {#if locked(pool)}
+          <Button size="md" variant="primary" disabled={!enabled} onclick={() => (unlockOpen = true)}>{t("pool-unlock")}</Button>
+        {:else if mirrorReady}
+          {@render replaceSide(mirrorReady, true)}
+        {:else if mirrorLeads}
+          <Button size="md" variant="primary" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>
+        {:else}
+          {@render usualAction(true)}
+        {/if}
+      {/snippet}
+      {#snippet otherOptions()}
+        {#if usual && (locked(pool) || mirrorLeads) && action !== "none"}{@render usualAction(false)}{/if}
+        {#if mirrorReady || (locked(pool) && mirrorLeads)}
+          <Button size="md" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>
+        {/if}
+        {#each joined as fm (fm.homeId)}
+          {@render oneSideAction(fm)}
+          {#if locked(pool) || fm !== mirrorReady}{@render replaceSide(fm)}{/if}
+        {/each}
+        {#if cancels}
+          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => controlJob("cancel-reshape")}>{t("smart-change-cancel")}</Button>
+        {:else if destroys && usual}
+          {@render giveUp()}
+        {/if}
+        {#if aborts}
+          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => replaceCache(undefined, undefined, true)}>{t("ui-smart-pool-cancel-replacement-and-restore-original-cache")}</Button>
+        {/if}
+      {/snippet}
+      <ProblemBox
+        textId={id + "-warning"}
+        action={usual ? nextStep : destroys ? giveUp : undefined}
+        others={(usual && locked(pool)) || joined.length || cancels || (usual && destroys) || aborts ? otherOptions : undefined}
+      >
           <strong>
-            {#if action === "scrub"}{t("smart-partly-read-only")}.{:else if givenUp.length && !held.length && !closed.length}{t("smart-goes-on-title")}{:else if disksBehind(pool)}{t("smart-disk-behind-title")}{:else if action === "changing" && checked.length}{t("smart-parity-checking")}{:else if partlyAffected(pool)}{t("smart-disk-missing-title")}{:else}{t("ui-smart-pool-changes-are-blocked-for")} {name}.{/if}
+            {#if action === "scrub"}{t("smart-partly-read-only")}.{:else if givenUp.length && !held.length && !closed.length}{t("smart-goes-on-title")}{:else if disksBehind(pool)}{t("smart-disk-behind-title")}{:else if action === "changing" && checked.length}{t("smart-parity-checking")}{:else if partlyAffected(pool)}{t("smart-disk-missing-title")}{:else if diskAway && r.reason}{r.reason}{:else}{t("ui-smart-pool-changes-are-blocked-for")} {name}.{/if}
           </strong>
           <span>
             {#if action === "adjudicate" && allMembersCurrent(pool) && !keepsOnlyCopy(pool)}
@@ -1317,14 +1414,16 @@
             {:else if action === "discard-fast" && i}
               {t("smart-fast-lost", lostFast(i, pool.repair?.area))}
             {:else}
-              {r.reason} {r.prerequisite}
+              {diskAway && !titled ? "" : r.reason} {r.prerequisite}
             {/if}
           </span>
           {#if pool.repair?.mayBeDamaged && !pool.checkFindings?.mayBeDamaged}<span class="banner-meta">{t("smart-may-be-damaged")}</span>{/if}
           {#if newestWaiting(pool)}{#if readable.length}<span class="banner-meta">{t("smart-newest-waiting")}</span>{/if}{:else if pool.decision && !allMembersCurrent(pool) && !disksBehind(pool)}<span class="banner-meta">{t("smart-newest-hidden")}</span>{/if}
           {#if givenUp.length || (pool.decision && !disksBehind(pool) && !keepsOnlyCopy(pool) && i?.disksMissing?.length)}<span class="banner-meta">{t("smart-missing-disks", { disks: (i?.disksMissing ?? []).join(", ") })}</span>{/if}
           {#if i?.deviceChange}<span class="banner-meta">{t("smart-move-waits", { folder: i.deviceChange.folder ?? t("smart-move-folder") })}</span>{/if}
-          {#if i?.exposed?.length}<span class="banner-meta">{t("smart-exposed-folders", { folders: i.exposed.join(", ") })}</span>{/if}
+          {#if unsaved.length}<span class="banner-meta">{t("smart-nothing-saved", { folders: firstOf(unsaved) })}</span>{/if}
+          {#each joined.filter((fm) => fm.savesOn) as fm (fm.homeId)}<span class="banner-meta">{t(`smart-one-${onlyCopy(fm).kind}-title`, onlyCopy(fm))}. {t(`smart-one-${onlyCopy(fm).kind}-body`, onlyCopy(fm))}</span>{/each}
+          {#if exposed.length}<span class="banner-meta">{t("smart-exposed-folders", { folders: exposed.join(", ") })}</span>{/if}
           {#if i?.unguardedSaves?.length}<span class="banner-meta">{t("smart-unguarded-saves", { folders: i.unguardedSaves.join(", ") })}</span>{/if}
           {#if pool.keepDisks && !namedFiles}<span class="banner-meta">{t("smart-keep-disks", { disks: pool.keepDisks.join(", ") })}</span>{/if}
           {#if held.length}<span class="banner-meta">{t("smart-held-folders", { folders: held.join(", ") })}</span>{/if}
@@ -1334,26 +1433,7 @@
           {#if needsRestart}
             <span class="banner-meta">{t("smart-restart-review")}</span>
           {:else if pool.decision && !ready(pool) && pool.decision.waiting?.for !== "oneSsd"}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
-        </div>
-        {#if action !== "repairing" && action !== "changing"}<div class="callout-actions">
-          {#if locked(pool)}
-            <Button size="md" variant="primary" disabled={!enabled} onclick={() => (unlockOpen = true)}>{t("pool-unlock")}</Button>
-          {/if}
-          <Button size="md" variant={locked(pool) ? undefined : "primary"} disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" || action === "resume-reshape" ? controlJob(action) : begin(action)}>
-            {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(pool.job?.goBack ? "smart-go-back" : allMembersCurrent(pool) ? "smart-reconnected-review" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks") : actionLabel(action, pool, t)}
-          </Button>
-          {#if action === "resume-reshape" && pool.reshape?.canCancel}
-            <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => controlJob("cancel-reshape")}>{t("smart-change-cancel")}</Button>
-          {:else if destroyable(pool) && action !== "destroy"}
-            <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => begin("destroy")}>{t(labels.destroy)}</Button>
-          {/if}
-          {#if action === "resume-cache-replace" && pool.canAbortCacheReplacement}
-            <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => replaceCache(undefined, undefined, true)}>{t("ui-smart-pool-cancel-replacement-and-restore-original-cache")}</Button>
-          {/if}
-        </div>{:else if destroyable(pool)}<div class="callout-actions">
-          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => begin("destroy")}>{t(labels.destroy)}</Button>
-        </div>{/if}
-      </div>
+      </ProblemBox>
     {/if}
 
     {#if i}
@@ -1473,70 +1553,13 @@
         {/if}
       </div>
 
-      {#if i.members.length}
+      {#if memberDisks.length}
         <div class="card">
           <div class="card-head-row">
-            <span class="card-kicker">{t("pool-member-disks-count", { count: i.members.length })}</span>
-            <span class="kicker-meta">{t("pools-select-drive-smart")}</span>
+            <span class="card-kicker">{t("pool-member-disks")}</span>
+            <span class="kicker-meta">{t("overview-bays-count", { count: memberDisks.length })} · {bytes(memberDisks.reduce((sum, d) => sum + (d.sizeBytes ?? 0), 0))}</span>
           </div>
-          <div class="disk-strip">
-            {#each i.members as m (m.records_guid)}
-              {@const phys = memberStorageDisk(m.disk.id, m.disk.byId)}
-              {@const isSel = selectedMember?.records_guid === m.records_guid}
-              {@const tag = driveTag(m.disk, i.members.map((other) => other.disk), t)}
-              {@const isSsd = phys ? phys.disk.rotational === false : cacheDisks.has(m.records_guid) || !!i.fastMirrors?.some((fm) => fm.ssdSide?.includes(m.records_guid))}
-              {@const bay = formatDiskSlot(phys?.disk, t)}
-              {@const tone = !phys || phys.silent || phys.disk.health === "failing" ? "err" : phys.disk.health === "attention" ? "warn" : "ok"}
-              <button type="button" class="disk-tile" class:selected={isSel} onclick={() => (selectedMemberGuid = m.records_guid)}>
-                <div class="tile-top">
-                  <DriveIcon disk={{ rotational: !isSsd, transport: phys?.disk.transport ?? "" }} size={28} named />
-                  {#if phys?.disk.asleep}
-                    <Icon name="moon" size={12} />
-                  {:else}
-                    <span class="dot {tone}"></span>
-                  {/if}
-                </div>
-                <span class="tile-name">{driveName(m.disk, t)}</span>
-                <span class="tile-role">{[bay || tag, phys?.silent ? t("disk-silent") : "", cacheDisks.has(m.records_guid) ? t("pool-role-cache") : ""].filter(Boolean).join(" · ")}</span>
-                <span class="tile-meta">{phys ? `${bytes(m.disk.sizeBytes)}${phys.disk.temperatureCelsius != null ? ` · ${phys.disk.temperatureCelsius} °C` : ""}` : t("import-not-connected")}</span>
-              </button>
-            {/each}
-          </div>
-
-          {#if selectedMember}
-            {@const phys = memberStorageDisk(selectedMember.disk.id, selectedMember.disk.byId)}
-            {@const bay = formatDiskSlot(phys?.disk, t)}
-            <div class="inline-smart">
-              <div class="inline-smart-id">
-                <strong>{driveName(selectedMember.disk, t)}</strong>
-                <span class="muted mono">{[selectedMember.disk.serial, bay, bytes(selectedMember.disk.sizeBytes)].filter(Boolean).join(" · ")}</span>
-              </div>
-              <div class="inline-smart-metrics">
-                <div>
-                  <span class="metric-label">{t("disk-temperature")}</span>
-                  <strong>{phys?.disk.temperatureCelsius != null ? `${phys.disk.temperatureCelsius} °C` : "—"}</strong>
-                </div>
-                <div>
-                  <span class="metric-label">{t("disk-smart-health")}</span>
-                  <strong class:ok-text={phys?.disk.health === "good"} class:warn-text={phys?.disk.health === "attention"} class:err-text={phys?.silent || phys?.disk.health === "failing"}>
-                    {phys ? diskState(phys).label : "—"}
-                  </strong>
-                </div>
-                <div>
-                  <span class="metric-label">{t("disk-power-on")}</span>
-                  <strong>{formatPowerOnHours(phys?.disk.powerOnHours, t)}</strong>
-                </div>
-              </div>
-              <div class="inline-smart-actions">
-                {#if phys && onInspectDisk}
-                  <Button size="md" onclick={() => onInspectDisk(phys.disk.id)}>SMART</Button>
-                {/if}
-                {#if can && !reason("replace")}
-                  <Button size="md" onclick={() => begin("replace")}>{t("pool-replace")}</Button>
-                {/if}
-              </div>
-            </div>
-          {/if}
+          <MemberDisks disks={memberDisks} onshow={onInspectDisk ? (d) => d.diskId && onInspectDisk(d.diskId) : undefined} />
         </div>
       {/if}
 
@@ -1814,11 +1837,17 @@
   {/if}
   {#if fm.warning && !fm.olderCopy && !fm.savesOn && !fm.refusing?.length}<div>{fm.warning}</div>{/if}
 {/snippet}
+{#snippet replaceSide(fm: FastMirrorStatus, primary = false)}
+  {@const side = fm.missingSide as MirrorSide}
+  <Button size="md" variant={primary ? "primary" : undefined} disabled={layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
+    {t(fm.rebuildInPlace ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}{joined.length > 1 ? ` · ${onlyCopy(fm).folder}` : ""}
+  </Button>
+{/snippet}
 {#snippet oneSideAction(fm: FastMirrorStatus)}
   {#if fm.savesOn}
-    <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => void saveOnOneSide(fm, false)}>{t("smart-one-stop")}</Button>
+    <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => void saveOnOneSide(fm, false)}>{t("smart-one-stop")}{joined.length > 1 ? ` · ${onlyCopy(fm).folder}` : ""}</Button>
   {:else if fm.mounted && !fm.olderCopy && !fm.newerCopy}
-    <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => askOneSide(fm)}>{t(`smart-one-${onlyCopy(fm).kind}`)}</Button>
+    <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => askOneSide(fm)}>{t(`smart-one-${onlyCopy(fm).kind}`)}{joined.length > 1 ? ` · ${onlyCopy(fm).folder}` : ""}</Button>
   {/if}
 {/snippet}
 {#if oneSide}
@@ -2468,62 +2497,7 @@
   .tier-body strong { font-size: var(--enz-text-body); font-weight: var(--enz-weight-semibold); }
   .tier-body small { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
 
-  .disk-strip {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(122px, 1fr));
-    gap: var(--enz-space-3);
-  }
-  .disk-tile {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    padding: 9px 11px;
-    border: 1px solid var(--enz-border);
-    border-radius: 10px;
-    background: var(--enz-background);
-    color: inherit;
-    font: inherit;
-    text-align: start;
-    cursor: pointer;
-    min-width: 0;
-  }
-  .disk-tile:hover { background: var(--enz-surface-hover); }
-  .disk-tile.selected {
-    background: var(--enz-sidebar-selected-bg);
-    border-color: color-mix(in srgb, var(--enz-accent) 45%, transparent);
-  }
-  .tile-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .tile-top :global(img) { margin-inline-start: -3px; }
-  .tile-name { font-size: 13px; font-weight: var(--enz-weight-semibold); line-height: 1.25; overflow-wrap: anywhere; }
-  .tile-role { font-size: 11.5px; color: var(--enz-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tile-meta { font-size: 11.5px; color: var(--enz-text-muted); font-variant-numeric: tabular-nums; }
-
-  .dot { width: 7px; height: 7px; border-radius: var(--enz-radius-full); flex: none; }
-  .dot.ok { background: var(--enz-success); }
-  .dot.warn { background: var(--enz-warning); }
-  .dot.err { background: var(--enz-danger); }
-
-  .inline-smart {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--enz-space-6);
-    flex-wrap: wrap;
-    padding: var(--enz-space-5) var(--enz-space-6);
-    border-radius: 10px;
-    background: var(--enz-background);
-    border: 1px solid color-mix(in srgb, var(--enz-border) 75%, transparent);
-  }
-  .inline-smart-id { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 180px; }
-  .inline-smart-id strong { font-size: var(--enz-text-body); font-weight: var(--enz-weight-semibold); }
-  .inline-smart-metrics { display: flex; align-items: center; gap: var(--enz-space-7); flex-wrap: wrap; }
-  .inline-smart-metrics > div { display: flex; flex-direction: column; gap: 2px; }
-  .inline-smart-metrics strong { font-size: var(--enz-text-body); font-weight: var(--enz-weight-semibold); font-variant-numeric: tabular-nums; }
   .metric-label { font-size: 11px; color: var(--enz-text-muted); }
-  .inline-smart-actions { display: flex; align-items: center; gap: var(--enz-space-3); }
-  .ok-text { color: var(--enz-tone-success-fg); }
-  .warn-text { color: var(--enz-tone-warning-fg); }
-  .err-text { color: var(--enz-tone-error-fg); }
 
   .rows-flush { display: flex; flex-direction: column; }
   .rows-flush :global(.row) { padding-inline: 0; }
@@ -2618,7 +2592,6 @@
   @media (max-width: 640px) {
     .kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .card { padding: var(--enz-space-6); }
-    .disk-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   .findings {
     max-height: 40vh;

@@ -405,6 +405,14 @@ export function troubled(): StorageOverview {
   };
 }
 
+/** The tank while all its files are checked. */
+export function checking(): StorageOverview {
+  return {
+    ...storage,
+    pools: storage.pools.map((p) => ({ ...p, checks: p.checks.map((c) => ({ ...c, running: true, detail: "42.6% done, 02:14:00 to go" })) })),
+  };
+}
+
 export const replacePlan = {
   pool: "tank",
   kind: "zfs",

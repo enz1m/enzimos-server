@@ -21,7 +21,7 @@
   import { navigation } from "./lib/storage/navigation";
   import PlanReview from "./lib/storage/PlanReview.svelte";
   import { Button, Dialog, TextField } from "./lib/ui";
-  import { withAccess, storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, lockedEncrypted, rebuilding, replacePlan, arrayReplacePlan, realImports, cachePlan, destroyPlan, erasePlan } from "./demo-storage";
+  import { withAccess, storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, checking, lockedEncrypted, rebuilding, replacePlan, arrayReplacePlan, realImports, cachePlan, destroyPlan, erasePlan } from "./demo-storage";
   import { apps as demoApps, immichDetails, installPlan } from "./demo-apps";
   import { devices as demoDevices, linkPairing as demoLinkPairing, pairing as demoPairing } from "./demo-devices";
   import { rollbackPlan, unsupported, upToDate, updatePlan, updates as demoUpdates } from "./demo-updates";
@@ -80,6 +80,14 @@
     { name: "sde", id: "6", model: "Samsung SSD 870 EVO 2TB", serial: "S6P1NS0T512044", sizeBytes: 2_000_398_934_016, rotational: false, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 31, asleep: false },
     { name: "nvme1n1", id: "7", model: "WD_BLACK SN850X 2000GB", serial: "23114Z800917", sizeBytes: 2_000_398_934_016, rotational: false, transport: "nvme", health: "good", healthNotes: [], temperatureCelsius: 41, asleep: false },
   ];
+  // ?disks=fine|failing|missing|many shows the overview with other disks.
+  const diskState = new URLSearchParams(location.search).get("disks") ?? "";
+  const shownDisks: Disk[] = [
+    ...overviewDisks.map((d) =>
+      d.id !== "4" ? d : diskState === "failing" ? { ...d, health: "failing" as const, healthNotes: ["SMART reports the disk is failing", "48 unreadable sectors"] } : ["fine", "missing"].includes(diskState) ? { ...d, health: "good" as const, healthNotes: [], temperatureCelsius: 37 } : d,
+    ),
+    ...(diskState === "many" ? Array.from({ length: 13 }, (_, n) => ({ ...overviewDisks[2], id: `m${n}`, name: `sd${n}`, serial: `WSD9${1000 + n}`, temperatureCelsius: 33 + (n % 5) })) : []),
+  ];
   const demoNotificationsClient = createDemoNotificationsClient();
   let notifRefresh = $state(0);
 
@@ -120,6 +128,8 @@
     pools: [
       {
         ...plainStorage.pools[0],
+        disks: ["3", "4", ...(diskState === "missing" ? ["wwn-WSD8P2TC"] : [])],
+        ...(diskState === "missing" && { health: "degraded" }),
         sizeBytes: 8_000_000_000_000,
         usedBytes: 4_800_000_000_000,
         datasets: [
@@ -175,7 +185,7 @@
   const diskScreens = ["disks", "disk-details", "disk-burn-in", "disk-erase", "erase-review"];
   let poolTab = $state(diskScreens.includes(initial) ? "disks" : "pools");
   if (diskScreens.includes(initial)) page = "pools";
-  const diskPreview = initial === "disk-details" ? "wwn-5QG4ABCD" : initial === "disk-burn-in" ? "wwn-ZGY9T1U2" : initial === "disk-erase" ? "wwn-ZGY9X5Y6" : undefined;
+  let diskPreview = $state(initial === "disk-details" ? "wwn-5QG4ABCD" : initial === "disk-burn-in" ? "wwn-ZGY9T1U2" : initial === "disk-erase" ? "wwn-ZGY9X5Y6" : undefined);
   if (initial.startsWith("files")) page = "files";
   // "pool-chooser", "pool-cache", "pool-special", "pool-delete", "pools-rebuild-popup": the pools page with that dialog open.
   const poolPreview =
@@ -205,11 +215,13 @@
   if (review) page = review.page;
   // Pools after adopting the Unraid array: "pools-array" without parity, "pools-snapraid" with it.
   // Trouble: "pools-troubled" (a lost disk, a locked array, a failed parity update), "import-incomplete" (a missing, encrypted array).
-  if (initial === "pools-array" || initial === "pools-snapraid" || initial === "pools-troubled" || initial === "pools-locked" || initial === "pools-rebuilding" || initial === "pools-rebuild-popup") page = "pools";
+  if (initial === "pools-array" || initial === "pools-snapraid" || initial === "pools-troubled" || initial === "pools-locked" || initial === "pools-rebuilding" || initial === "pools-checking" || initial === "pools-rebuild-popup") page = "pools";
   if (initial === "import-incomplete" || initial === "import-real") page = "import";
   const storage =
     new URLSearchParams(location.search).has("smart")
       ? fixtureStorage()
+      : initial === "pools-checking"
+      ? checking()
       : initial === "pools-rebuilding" || initial === "pools-rebuild-popup"
       ? rebuilding()
       : initial === "pools-locked"
@@ -574,7 +586,7 @@
           {cpuHistory}
           {networkHistory}
           admin={!member}
-          loadDisks={async () => overviewDisks}
+          loadDisks={async () => shownDisks}
           loadStorage={async () => overviewStorage}
           loadApps={async () => demoApps.installed.map((a) => ({ id: a.id, name: a.name, status: a.status, webUrl: a.webUrl, hasIcon: a.hasIcon }))}
           loadAppUsage={async () => demoAppUsage}
@@ -583,7 +595,7 @@
           loadHistory={async (w) => makeDemoHistory(w)}
           appUpdates={demoAppUpdates}
           activityOverride={demoActivity}
-          onnavigate={(next) => { poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }}
+          onnavigate={(next) => { if (next.startsWith("disk:")) { diskPreview = next.slice(5); next = "disks"; } poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }}
         />
       {:catch}
         <LoadError />

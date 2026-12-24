@@ -42,7 +42,11 @@
   });
   let appsReset = $state(0);
   // Links between pages; "disks" is the pools page's disks, "backups" opens the unified backups page.
+  // "disk:ID" is that disk.
+  let shownDisk = $state("");
   function go(next: string, push = true) {
+    shownDisk = next.startsWith("disk:") ? next.slice(5) : "";
+    if (shownDisk) next = "disks";
     const nextPoolTab = next === "disks" ? "disks" : "pools";
     const nextPage = next === "disks" ? "pools" : next === "backups" ? "snapshots" : next;
     poolTab = nextPoolTab;
@@ -347,7 +351,7 @@
         <LoadError />
       {/await}
     {:else if admin}
-      <Workspace appsReset={appsReset} browse={(share,snapshot)=>{fileTarget={share,snapshot};go("files")}} {page} account={session.account} {server} {stats} onnavigate={go} onaccount={refreshSession} bind:poolTab />
+      <Workspace appsReset={appsReset} browse={(share,snapshot)=>{fileTarget={share,snapshot};go("files")}} {page} account={session.account} {server} {stats} onnavigate={go} onaccount={refreshSession} bind:poolTab diskPreview={shownDisk} />
     {:else}
       <section class="not-found">
         <h1>{t("not-found-title")}</h1>

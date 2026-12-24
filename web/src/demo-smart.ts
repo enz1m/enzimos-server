@@ -8,9 +8,12 @@ const pool = "a".repeat(32);
 const revision = { pool, installation: "b".repeat(32), digest: "74ea".repeat(16), generation: 12, txid: "1".repeat(32) };
 const area = "ec51c347-4878-4417-8150-266a91819fe7";
 const fast = "87a9f82b-dbcf-4e8d-aafb-ffd707347d0c";
-const slot = (n: number) => "00000000-0000-4000-8000-00000000000" + n;
+const slot = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+const params = new URLSearchParams(location.search);
+/** The state of the disks: "fine", "failing" or "many". */
+const state = params.get("disks");
 function member(n: number): Member {
-  const serial = ["", "WCP18T72", "WCP18T83", "WCP18T94", "WCP18T95", "S64GNX0T1001"][n];
+  const serial = ["", "WCP18T72", "WCP18T83", "WCP18T94", "WCP18T95", "S64GNX0T1001"][n] ?? "WCP18U" + (10 + n);
   const isSsd = n === 5;
   const larger = n === 4 && new URLSearchParams(location.search).get("smart")?.startsWith("mb2");
   return {
@@ -25,7 +28,7 @@ function member(n: number): Member {
   };
 }
 const all = [member(1), member(2), member(3)];
-const mb2All = [member(1), member(2), member(3), member(4), member(5)];
+const mb2All = [member(1), member(2), member(3), member(4), member(5), ...(state === "many" ? Array.from({ length: 15 }, (_, n) => member(n + 6)) : [])];
 const sample = (d: StorageDisk, n: number) => ({
   records_guid: slot(n),
   disk: { id: d.disk.id, model: d.disk.model, serial: d.disk.serial, sizeBytes: d.disk.sizeBytes, byId: d.byId },
@@ -35,7 +38,8 @@ let foundLocked = true;
 export function fixtureStorage() {
   const mode = new URLSearchParams(location.search).get("smart");
   const isMb2 = mode === "mb2" || mode === "mb2-recovery" || mode === "mb2-rebuild" || mode === "mb2-first-pass";
-  const physical = isMb2 ? mb2All : mode === "mixed" ? all.slice(0, 2) : mode === "repair" ? [all[0], member(4)] : all;
+  const physical = mode === "missing-disk" ? [member(1), member(2), member(3)] : isMb2 ? mb2All : mode === "mixed" ? all.slice(0, 2) : mode === "repair" ? [all[0], member(4)] : all;
+  const worn = isMb2 && state !== "fine" ? 2 : -1;
   const disks = physical.map(({ disk: d }, n): StorageDisk => {
     const isSsd = d.id.startsWith("nvme-");
     return {
@@ -48,9 +52,9 @@ export function fixtureStorage() {
         rotational: !isSsd,
         transport: isSsd ? "nvme" : "sata",
         name: isSsd ? "nvme1n1" : "sdk" + n,
-        health: isMb2 && n === 2 ? "attention" : "good",
-        healthNotes: isMb2 && n === 2 ? ["12 bad sectors replaced"] : [],
-        temperatureCelsius: isSsd ? 41 : isMb2 && n === 2 ? 44 : 35 + n,
+        health: n !== worn ? "good" : state === "failing" ? "failing" : "attention",
+        healthNotes: n !== worn ? [] : state === "failing" ? ["SMART reports the disk is failing", "48 unreadable sectors"] : ["12 bad sectors replaced"],
+        temperatureCelsius: isSsd ? 41 : n === worn ? 44 : 35 + (n % 5),
         powerOnHours: isSsd ? 4120 : 12400,
         asleep: false,
         ...(isSsd ? {} : { slot: n + 1 }),
@@ -69,7 +73,45 @@ export function fixtureStorage() {
     ],
   };
 }
+/** A Fast mirror whose SSD is gone. Somebody has to decide about it. */
+function missingDisk(): Pool {
+  const members = [member(5), member(1), member(2), member(3)];
+  const left = members.slice(1).map((m) => m.records_guid);
+  const mirror = { homeId: "b7e7c1686d7fe2f57c6f60585edefbf0", fsUuid: fast, mdUuid: "55555555:66666666:77777777:88888888" };
+  const reason = {
+    pool, revision, lifecycle: "enrolled", action: "adjudicate", job: null,
+    reason: "A disk of this pool is missing.",
+    prerequisite: "Reconnect it if you can. If its files are still the same, it is used again by itself.",
+    effect: "Or continue without it. It is then never used again as it is.",
+  };
+  const kept = { retainedFrom: null, retainedUntil: null, grants: [], publication: [], snapshots: 4 };
+  return {
+    pool, revision, recordState: "enrolled", recovery: reason,
+    decision: {
+      revision, offlineReady: true, affected: ["movies"], verified: left, retired: [],
+      expected: members.map((m) => ({ expected: m, state: left.includes(m.records_guid) ? "current" : "missing" })),
+      review: { kind: "smart-pool-adjudicate", keep: left, pool, requiresOffline: false, confirm: "media" },
+    },
+    inventory: {
+      name: "media", health: "degraded", usedBytes: 3_100_000_000_000, members, retired: [], scrubVerified: true,
+      disksMissing: ["Samsung SSD 990 PRO 2TB (S64GNX0T1001)"], exposed: ["movies"],
+      fastMirrors: [{ ...mirror, ssdSide: [slot(5)], hddSide: [slot(1)] }],
+      fastMirrorHealth: "degraded",
+      fastMirrorStatus: [{
+        ...mirror, mounted: true, writable: false, degraded: true, failuresTolerated: 0, missingSide: "ssd", nextAction: "replace-side",
+        warning: "Fast mirror is degraded (0 failures tolerated): the SSD side is missing. You can open and copy the files, but not save new ones. Losing the remaining side will lose this folder. Replace the SSD side.",
+      }],
+      areas: [{ id: area, preset: "safe", readable: true, writable: false, redundancy: 1, salvage: "known" }],
+      bindings: [{ fs_uuid: area, preset: "safe", legs: [slot(2), slot(3)] }],
+      folders: [
+        { ...kept, id: "4".repeat(32), area: fast, name: "movies" },
+        { ...kept, id: "3".repeat(32), area, name: "originals" },
+      ],
+    },
+  } as unknown as Pool;
+}
 function fixture(mode: string): Pool {
+  if (mode === "missing-disk") return missingDisk();
   const mixed = mode === "mixed",
     repair = mode === "repair",
     decision = ["excluded", "unknown"].includes(mode),

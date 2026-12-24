@@ -2,6 +2,8 @@
   import { displayedPoolHealth, eligibleReplacementDisks } from "../../lib/storage/pools";
   import { olderCopy, olderState } from "../../lib/storage/older";
   import DatasetActions from "../../lib/storage/DatasetActions.svelte";
+  import MemberDisks from "../../lib/storage/MemberDisks.svelte";
+  import { standingOf, type DiskEntry } from "../../lib/storage/standing";
   import DriveIcon from "../../lib/storage/DriveIcon.svelte";
   import { driveName, driveTag } from "../../lib/storage/drives";
   import { diskReadings } from "../../lib/storage/pools";
@@ -36,7 +38,6 @@
     filterDisks,
     filterSmartPools,
     formatDiskSlot,
-    formatPowerOnHours,
     isPoolClosed,
     isPoolLocked,
     smartNeedsAttention,
@@ -64,6 +65,7 @@
     Dialog,
     Icon,
     Meter,
+    ProblemBox,
     Row,
     SearchField,
     Segmented,
@@ -126,7 +128,6 @@
   let selectedDiskId = $state<string>("");
   let mobileDiskDetail = $state(false);
   let activeTab = $state<"overview" | "disks" | "folders" | "details">("overview");
-  let selectedMemberId = $state<string>("");
   let rebuildOpen = $state(false);
   let smartDiskModal = $state<StorageDisk | null>(null);
   let smartDiskModalOpen = $state(false);
@@ -469,8 +470,10 @@
   );
 
   // Active disk selection in Disks mode.
+  let openedDisk = "";
   $effect(() => {
-    if (openDisk && storage.disks.some((d) => d.disk.id === openDisk)) {
+    if (openDisk && openDisk !== openedDisk && storage.disks.some((d) => d.disk.id === openDisk)) {
+      openedDisk = openDisk;
       selectedDiskId = openDisk;
       mobileDiskDetail = true;
     } else if (!selectedDiskId || !storage.disks.some((d) => d.disk.id === selectedDiskId)) {
@@ -479,11 +482,10 @@
   });
   const selectedDisk = $derived(storage.disks.find((d) => d.disk.id === selectedDiskId) ?? null);
 
-  // Reset detail tab & member selection when switching pools.
+  // Reset detail tab when switching pools.
   $effect(() => {
     selectedKey;
     activeTab = "overview";
-    selectedMemberId = "";
   });
 
   function selectPool(key: string) {
@@ -884,8 +886,25 @@
       replaceable: selectedClassic.replaceable.includes(id),
     }));
   });
-  const selectedMember = $derived(
-    classicMemberDisks.find((m) => m.id === selectedMemberId) ?? classicMemberDisks[0] ?? null,
+  const memberDisks = $derived<DiskEntry[]>(
+    classicMemberDisks.map(({ id, disk: d, replaceable }) => {
+      const standing = standingOf(d?.disk, d?.silent);
+      const doubted = !!selectedClassic && (replaceable || selectedClassic.unprovenDisk === id) && (standing === "good" || standing === "unknown");
+      return {
+        key: id,
+        diskId: d?.disk.id,
+        standing: doubted ? "attention" : standing,
+        name: d ? driveName(d.disk, t) : memberTitle(id),
+        tag: d ? formatDiskSlot(d.disk, t) || (standing === "good" && !doubted ? driveTag(d.disk, allDisks, t) : d.disk.serial) : "",
+        sizeBytes: d?.disk.sizeBytes,
+        look: d?.disk ?? { rotational: true, transport: "" },
+        notes: doubted && selectedClassic ? [memberProblem(selectedClassic, id)] : d?.disk.healthNotes,
+        temperatureCelsius: d?.disk.temperatureCelsius,
+        powerOnHours: d?.disk.powerOnHours,
+        asleep: d?.disk.asleep,
+        role: d && selectedClassic ? diskRoleInClassicPool(selectedClassic, d) : undefined,
+      };
+    }),
   );
   const classicScrubCheck = $derived(selectedClassic?.checks.find((c) => c.kind === "scrub") ?? null);
   const addTarget = $derived.by(() => {
@@ -1424,17 +1443,12 @@
 
       {#if activeTab === "overview"}
         {#if locked}
-          <div class="callout warning">
-            <Icon name="lock" size={16} />
-            <div class="callout-body">
-              <strong>{t("pool-locked")}</strong>
-              <span>{lockReasonText(pool)}</span>
-            </div>
-            {#if canOpenReadOnly(pool)}
-              <Button size="md" onclick={() => openReadOnly(pool)}>{t("pool-open-read-only")}</Button>
-            {/if}
-            <Button variant="primary" size="md" onclick={() => { unlockPool = pool; unlockOpen = true; }}>{t("pool-unlock")}</Button>
-          </div>
+          {#snippet unlock()}<Button variant="primary" size="md" onclick={() => { unlockPool = pool; unlockOpen = true; }}>{t("pool-unlock")}</Button>{/snippet}
+          {#snippet readOnlyInstead()}<Button size="md" onclick={() => openReadOnly(pool)}>{t("pool-open-read-only")}</Button>{/snippet}
+          <ProblemBox icon="lock" action={unlock} others={canOpenReadOnly(pool) ? readOnlyInstead : undefined}>
+            <strong>{t("pool-locked")}</strong>
+            <span>{lockReasonText(pool)}</span>
+          </ProblemBox>
         {/if}
 
         {#if !locked && pool.lockReason}
@@ -1576,81 +1590,10 @@
         {#if classicMemberDisks.length > 0}
           <div class="card">
             <div class="card-head-row">
-              <span class="card-kicker">{t("pool-member-disks-count", { count: classicMemberDisks.length })}</span>
-              <span class="kicker-meta">{t("pools-select-drive-smart")}</span>
+              <span class="card-kicker">{t("pool-member-disks")}</span>
+              <span class="kicker-meta">{t("overview-bays-count", { count: memberDisks.length })} · {bytes(memberDisks.reduce((sum, d) => sum + (d.sizeBytes ?? 0), 0))}</span>
             </div>
-            <div class="disk-strip">
-              {#each classicMemberDisks as entry, i (`${entry.id}-${i}`)}
-                {@const d = entry.disk}
-                {@const bay = formatDiskSlot(d?.disk, t)}
-                {@const isSel = selectedMember?.id === entry.id}
-                {@const tone = !d || entry.replaceable || pool.unprovenDisk === entry.id || d.silent || d.disk.health === "failing" ? "err" : d.disk.health === "attention" ? "warn" : "ok"}
-                <button
-                  type="button"
-                  class="disk-tile"
-                  class:selected={isSel}
-                  class:warn-tile={entry.replaceable}
-                  onclick={() => (selectedMemberId = entry.id)}
-                >
-                  <div class="tile-top">
-                    {#if d}<DriveIcon disk={d.disk} size={28} named />{:else}<Icon name="hard-drive" size={24} />{/if}
-                    {#if d?.disk.asleep}
-                      <Icon name="moon" size={12} />
-                    {:else}
-                      <span class="dot {tone}"></span>
-                    {/if}
-                  </div>
-                  <span class="tile-name">{d ? driveName(d.disk, t) : shortId(entry.id)}</span>
-                  <span class="tile-role">{d ? [bay || driveTag(d.disk, allDisks, t), d.silent ? t("disk-silent") : diskRoleInClassicPool(pool, d)].filter(Boolean).join(" · ") : t("import-missing")}</span>
-                  <span class="tile-meta">
-                    {#if d}
-                      {bytes(d.disk.sizeBytes)}{d.disk.temperatureCelsius != null ? ` · ${d.disk.temperatureCelsius} °C` : ""}
-                    {:else}
-                      {t("import-not-connected")}
-                    {/if}
-                  </span>
-                </button>
-              {/each}
-            </div>
-
-            {#if selectedMember}
-              {@const d = selectedMember.disk}
-              {@const bay = formatDiskSlot(d?.disk, t)}
-              <div class="inline-smart">
-                <div class="inline-smart-id">
-                  <strong>{d ? driveName(d.disk, t) : memberTitle(selectedMember.id)}</strong>
-                  <span class="muted mono">
-                    {d ? [d.disk.serial || d.disk.id, bay, bytes(d.disk.sizeBytes)].filter(Boolean).join(" · ") : shortId(selectedMember.id)}
-                  </span>
-                </div>
-                {#if d}
-                  <div class="inline-smart-metrics">
-                    <div>
-                      <span class="metric-label">{t("disk-temperature")}</span>
-                      <strong>{d.disk.temperatureCelsius != null ? `${d.disk.temperatureCelsius} °C` : "—"}</strong>
-                    </div>
-                    <div>
-                      <span class="metric-label">{t("disk-smart-health")}</span>
-                      <strong class:ok-text={d.disk.health === "good"} class:warn-text={d.disk.health === "attention"} class:err-text={d.silent || d.disk.health === "failing"}>
-                        {diskState(d).label}
-                      </strong>
-                    </div>
-                    <div>
-                      <span class="metric-label">{t("disk-power-on")}</span>
-                      <strong>{formatPowerOnHours(d.disk.powerOnHours, t)}</strong>
-                    </div>
-                  </div>
-                {/if}
-                <div class="inline-smart-actions">
-                  {#if d}
-                    <Button size="md" onclick={() => openDiskSmart(d.disk.id)}>SMART</Button>
-                  {/if}
-                  {#if canReplace(pool, selectedMember.id)}
-                    <Button variant="primary" size="md" onclick={() => startReplace(pool, selectedMember.id)}>{t("pool-replace")}</Button>
-                  {/if}
-                </div>
-              </div>
-            {/if}
+            <MemberDisks disks={memberDisks} onshow={(d) => d.diskId && openDiskSmart(d.diskId)} />
           </div>
         {/if}
 
@@ -2613,65 +2556,7 @@
   .seg-item { display: inline-flex; align-items: center; gap: 6px; }
   .seg-dot { width: 8px; height: 8px; border-radius: var(--enz-radius-full); flex: none; }
 
-  .disk-strip {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
-    gap: var(--enz-space-3);
-  }
-  .disk-tile {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    padding: 9px 11px;
-    border: 1px solid var(--enz-border);
-    border-radius: 10px;
-    background: var(--enz-background);
-    color: inherit;
-    font: inherit;
-    text-align: start;
-    cursor: pointer;
-    min-width: 0;
-  }
-  .disk-tile:hover { background: var(--enz-surface-hover); }
-  .disk-tile.selected {
-    background: var(--enz-sidebar-selected-bg);
-    border-color: color-mix(in srgb, var(--enz-accent) 45%, transparent);
-  }
-  .disk-tile.warn-tile {
-    border-color: color-mix(in srgb, var(--enz-warning) 55%, var(--enz-border));
-  }
-  .tile-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .tile-top :global(img) { margin-inline-start: -3px; }
-  .tile-name { font-size: 13px; font-weight: var(--enz-weight-semibold); line-height: 1.25; overflow-wrap: anywhere; }
-  .tile-role { font-size: 11.5px; color: var(--enz-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tile-meta { font-size: 11.5px; color: var(--enz-text-muted); font-variant-numeric: tabular-nums; }
-
-  .dot { width: 7px; height: 7px; border-radius: var(--enz-radius-full); flex: none; }
-  .dot.ok { background: var(--enz-success); }
-  .dot.warn { background: var(--enz-warning); }
-  .dot.err { background: var(--enz-danger); }
-
-  .inline-smart {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--enz-space-6);
-    flex-wrap: wrap;
-    padding: var(--enz-space-5) var(--enz-space-6);
-    border-radius: 10px;
-    background: var(--enz-background);
-    border: 1px solid color-mix(in srgb, var(--enz-border) 75%, transparent);
-  }
-  .inline-smart-id { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 180px; }
-  .inline-smart-id strong { font-size: var(--enz-text-body); font-weight: var(--enz-weight-semibold); }
-  .inline-smart-metrics { display: flex; align-items: center; gap: var(--enz-space-7); flex-wrap: wrap; }
-  .inline-smart-metrics > div { display: flex; flex-direction: column; gap: 2px; }
-  .inline-smart-metrics strong { font-size: var(--enz-text-body); font-weight: var(--enz-weight-semibold); font-variant-numeric: tabular-nums; }
   .metric-label { font-size: 11px; color: var(--enz-text-muted); }
-  .inline-smart-actions { display: flex; align-items: center; gap: var(--enz-space-3); }
-  .ok-text { color: var(--enz-tone-success-fg); }
-  .warn-text { color: var(--enz-tone-warning-fg); }
-  .err-text { color: var(--enz-tone-error-fg); }
 
   .rows-flush { display: flex; flex-direction: column; }
   .rows-flush :global(.row) { padding-inline: 0; }
@@ -2768,6 +2653,5 @@
     .inspector { padding: var(--enz-space-6) var(--enz-space-6) var(--enz-space-12); gap: var(--enz-space-6); }
     .card { padding: var(--enz-space-6); }
     .kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .disk-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>

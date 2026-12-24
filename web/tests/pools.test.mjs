@@ -9,6 +9,7 @@ import {
   eligibleReplacementDisks,
 } from "../src/lib/storage/pools.ts";
 import { driveName, driveTag } from "../src/lib/storage/drives.ts";
+import { disksAway, standingOf } from "../src/lib/storage/standing.ts";
 
 test("ZFS capacity includes root usage and counts nested datasets once", () => {
   const pool = {
@@ -103,4 +104,18 @@ test("drives are named by maker and model, and equal ones by serial number", () 
   assert.equal(driveTag({ ...all[0], slot: 0 }, all, t), "disk-bay 0");
   const cloned = [disk("d", "Case", "0123", { name: "sdd" }), disk("e", "Case", "0123", { name: "sde" })];
   assert.deepEqual(cloned.map((d) => driveTag(d, cloned, t)), ["sdd", "sde"]);
+});
+
+test("only a connected, answering disk with a good reading is fine", () => {
+  const disk = { id: "wwn-1", health: "good", rotational: true, temperatureCelsius: 38 };
+  assert.equal(standingOf(disk), "good");
+  assert.equal(standingOf(null), "missing");
+  assert.equal(standingOf(disk, true), "silent");
+  assert.equal(standingOf({ ...disk, health: "unknown" }), "unknown");
+  assert.equal(standingOf({ ...disk, temperatureCelsius: 61 }), "hot");
+  const pools = [{ name: "tank", disks: ["wwn-1", "wwn-2"] }];
+  assert.deepEqual(disksAway([disk], [], pools, []), [{ id: "wwn-2", pool: "tank" }]);
+  const member = (id) => ({ records_guid: id, disk: { id, byId: `/dev/${id}`, model: "", serial: id, sizeBytes: 1 } });
+  const inventory = { name: "media", members: [member("wwn-1"), member("wwn-3")], retired: [{ ...member("old"), disk: member("wwn-3").disk }], bindings: [{ legs: ["old"] }] };
+  assert.deepEqual(disksAway([disk], [], [], [{ pool: "a", inventory }]).map((d) => [d.id, d.pool]), [["wwn-3", "media"]]);
 });

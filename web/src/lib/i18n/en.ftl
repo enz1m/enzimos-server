@@ -135,6 +135,41 @@ disks-title = Disks
 disks-description = Every disk in this server and what SMART reports about it.
 disks-empty = No disks found.
 disks-unavailable = Disk details are not available right now.
+disks-fine = { $count ->
+    [one] 1 disk is fine
+   *[other] { $count } disks are fine
+}
+disks-fine-others = { $count ->
+    [one] 1 other disk is fine
+   *[other] { $count } other disks are fine
+}
+disks-unread = { $count ->
+    [one] 1 disk doesn't report its health:
+   *[other] { $count } disks don't report their health:
+}
+disks-unfold = Show disks
+disks-fold = Hide disks
+disk-show = Show disk
+disk-show-pool = Show pool
+disk-look-missing = A disk of { $pool } is missing
+disk-look-silent = { $name } doesn't answer
+disk-look-failing = { $name } is failing
+disk-look-hot = { $name } is too hot
+disk-look-attention = { $name } needs a look
+disk-too-hot = Too hot. Check the fan and the air flow.
+disk-badge-missing = Missing
+smart-disk-added-back = Added back as a new disk
+disk-badge-silent = No answer
+disk-badge-failing = Failing
+disk-badge-hot = Too hot
+disk-badge-attention = Check
+disk-badge-unknown = Unknown
+disk-badge-good = Healthy
+disk-role = Role
+disk-role-data = Data
+disk-role-fast = Fast copy
+disk-running-for = Running for
+other-options = Other options
 disk-subtitle = { $device } · { $size } { $transport } { $kind }{ $temperature ->
     [none] {""}
    *[other] {" "}· { $temperature } °C
@@ -538,8 +573,6 @@ disk-fact-device = Device
 disk-fact-capacity = Capacity
 disk-fact-interface = Interface
 disk-smart-diagnostics = SMART Diagnostics
-disk-smart-health = SMART Health
-disk-power-on = Power-on
 disk-hours-short = { $count } h
 disk-days-short = { $count } d
 disk-years-short = { $count } yr
@@ -572,7 +605,6 @@ pool-capacity = Storage capacity
 pool-used-percent = { $percent }% used
 pool-of-usable = of { $size } usable
 pool-member-disks = Member disks
-pool-member-disks-count = Member disks ({ $count })
 pool-view-all = View all
 pool-topology = Topology (vdevs)
 pool-fact-filesystem = Filesystem
@@ -3377,6 +3409,7 @@ smart-disk-missing = Disk missing
 smart-goes-on-title = A disk is missing. Saving goes on without it.
 smart-missing-disks = Missing: { $disks }
 smart-exposed-folders = Files are lost if another disk fails: { $folders }
+smart-nothing-saved = Nothing new can be saved for now: { $folders }
 smart-held-folders = Read-only until the disk is replaced, so that a power cut can’t damage files: { $folders }
 smart-left-out = Disks left out won’t rejoin when plugged back in. Some folders may be unavailable. This won’t rebuild files.
 smart-left-out-live = The disk you leave out is never used again as it is. If it comes back, you can erase it and add it back. Folders that need it stay read-only until a replacement holds their files again.
@@ -4008,8 +4041,6 @@ overview-kpi-cpu-cores = CPU ({ $count ->
 })
 overview-kpi-network = Network RX / TX
 overview-kpi-storage = Storage used
-overview-bays-title = Drive bays & thermals
-overview-bays-subtitle = SMART health & live bay temperatures
 overview-bays-count = { $count ->
     [one] 1 disk
    *[other] { $count } disks
@@ -5034,7 +5065,6 @@ custom-refusal-pool-kind = Choose a ZFS or Btrfs pool.
 custom-refusal-share = A share isn't available, or this app may only read it. Check it in Shares.
 custom-refusal-server-folder = A server folder isn't there. Check its path.
 pools-free-disks-ready = { $count } free disks ready
-pools-select-drive-smart = Select a drive for SMART
 backups-overdue = Overdue
 backups-apps-failed = Last backup failed: { $names }
 backups-apps-overdue = No backup for more than 2 days: { $names }
