@@ -9,7 +9,10 @@ use crate::{
     system::Call,
 };
 use axum::{Json, Router, extract::State, http::header, response::IntoResponse, routing::post};
-use enzimos_server_client::{Paired, client::fingerprint};
+use enzimos_server_client::{
+    Paired,
+    client::{Line, fingerprint},
+};
 use enzimos_server_protocol::Role;
 use serde_json::{Value, json};
 // One 256 KiB binary frame becomes 349,528 bytes in base64. Reserve 4 KiB
@@ -105,6 +108,10 @@ async fn admin(
 use std::time::Duration;
 use tokio::time::timeout;
 async fn remote(paired: &Paired, body: Value) -> Result<Value> {
+    ask(paired, &mut None, body).await
+}
+/// Opens `line` for the first request and keeps it for the next ones.
+async fn ask(paired: &Paired, line: &mut Option<Line>, body: Value) -> Result<Value> {
     use http_body_util::{BodyExt, Limited};
     // A disk that sleeps or is busy can keep a step of a copy waiting.
     let limit = match body["action"].as_str() {
@@ -112,9 +119,14 @@ async fn remote(paired: &Paired, body: Value) -> Result<Value> {
         _ => 60,
     };
     timeout(Duration::from_secs(limit), async {
-        let response = paired
-            .client()
-            .map_err(|_| denied())?
+        let line = match line {
+            Some(line) => line,
+            None => {
+                let client = paired.client().map_err(|_| denied())?;
+                line.insert(client.open().await.map_err(|_| denied())?)
+            }
+        };
+        let response = line
             .send(
                 "POST",
                 "/api/v1/peer/replication",
@@ -168,41 +180,63 @@ impl Sender<'_> {
         }
         self.call(json!({"action":"start","tx":tx,"token":ready["token"]}))
             .await?;
-        let copy = async {
+        // Whether there is more to read. The last read gives up the source.
+        let open = tokio::sync::Mutex::new(true);
+        // Reads the next pieces while one is on its way.
+        let (ahead, mut pieces) = tokio::sync::mpsc::channel(2);
+        let read = async {
             for seq in 0..u64::MAX {
+                let mut open = open.lock().await;
                 let data = self
                     .call(json!({"action":"read","seq":seq,"tx":tx}))
                     .await?;
-                let frame = data.as_str().ok_or_else(denied)?;
-                if frame.is_empty() {
+                *open = !data.as_str().ok_or_else(denied)?.is_empty();
+                if !*open {
+                    drop(ahead);
                     return Ok(seq);
                 }
+                drop(open);
+                ahead.send((seq, data)).await.map_err(|_| denied())?;
+            }
+            Err(denied())
+        };
+        let write = async {
+            let mut line = None;
+            while let Some((seq, data)) = pieces.recv().await {
+                let frame = data.as_str().unwrap_or_default();
                 let bytes = frame.trim_end_matches('=').len() * 3 / 4;
-                remote(
+                ask(
                     self.paired,
+                    &mut line,
                     json!({"action":"write","seq":seq,"target":target,"tx":tx,"data":data}),
                 )
                 .await?;
                 self.bytes
                     .fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
             }
-            Err(denied())
+            Ok(())
         };
+        let copy = async { tokio::try_join!(read, write).map(|(seq, ())| seq) };
         let beat = async {
+            let mut line = None;
             loop {
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 self.current().await?;
-                self.call(json!({"action":"heartbeat","tx":tx})).await?;
-                remote(
+                let beat = self.call(json!({"action":"heartbeat","tx":tx})).await;
+                // It is refused once the last read has given up the source.
+                if beat.is_err() && *open.lock().await {
+                    return Err(denied());
+                }
+                ask(
                     self.paired,
+                    &mut line,
                     json!({"action":"heartbeat","target":target,"tx":tx}),
                 )
                 .await?;
             }
         };
-        // EOF consumes the source lease. A heartbeat during final receive
-        // would now reject a healthy transfer. The receiver still enforces
-        // its own deadline and final grant check.
+        // A heartbeat during final receive would reject a healthy transfer.
+        // The receiver still enforces its own deadline and final grant check.
         let seq = tokio::select! {result=copy=>result?,result=beat=>return result};
         self.current().await?;
         remote(

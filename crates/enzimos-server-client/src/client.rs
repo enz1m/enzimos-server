@@ -240,7 +240,10 @@ impl Client {
             match tokio::time::timeout(left.min(ATTEMPT), tokio::net::TcpStream::connect(address))
                 .await
             {
-                Ok(Ok(tcp)) => return Ok(tcp),
+                Ok(Ok(tcp)) => {
+                    let _ = tcp.set_nodelay(true);
+                    return Ok(tcp);
+                }
                 Ok(Err(e)) => failed.push(format!("{address}: {e}")),
                 Err(_) => failed.push(format!("{address}: timed out")),
             }
@@ -269,26 +272,20 @@ impl Client {
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<hyper::Response<Incoming>, Error> {
+        self.open().await?.send(method, path, body).await
+    }
+
+    /// A connection that carries one request after another.
+    pub async fn open(&self) -> Result<Line, Error> {
         let tls = self.connect().await?;
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
             .await
             .map_err(|e| Error::Unreachable(e.to_string()))?;
         tokio::spawn(connection);
-        let mut request = hyper::Request::builder()
-            .method(method)
-            .uri(path)
-            .header("host", self.authority())
-            .header(LINK_VERSION_HEADER, LINK_VERSION);
-        if body.is_some() {
-            request = request.header("content-type", "application/json");
-        }
-        let request = request
-            .body(Full::new(Bytes::from(body.unwrap_or_default())))
-            .map_err(|e| Error::Protocol(e.to_string()))?;
-        tokio::time::timeout(REQUEST, sender.send_request(request))
-            .await
-            .map_err(|_| Error::Unreachable("no answer".into()))?
-            .map_err(|e| Error::Unreachable(e.to_string()))
+        Ok(Line {
+            host: self.authority(),
+            sender,
+        })
     }
 
     /// A JSON request; an error status becomes [`Error::Refused`].
@@ -322,5 +319,41 @@ impl Client {
             bytes
         };
         serde_json::from_slice(&bytes).map_err(|e| Error::Protocol(e.to_string()))
+    }
+}
+
+/// An open connection to the server. Read each answer to its end before the
+/// next request.
+pub struct Line {
+    host: String,
+    sender: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
+}
+
+impl Line {
+    pub async fn send(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<hyper::Response<Incoming>, Error> {
+        let mut request = hyper::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", &self.host)
+            .header(LINK_VERSION_HEADER, LINK_VERSION);
+        if body.is_some() {
+            request = request.header("content-type", "application/json");
+        }
+        let request = request
+            .body(Full::new(Bytes::from(body.unwrap_or_default())))
+            .map_err(|e| Error::Protocol(e.to_string()))?;
+        let answer = async {
+            self.sender.ready().await?;
+            self.sender.send_request(request).await
+        };
+        tokio::time::timeout(REQUEST, answer)
+            .await
+            .map_err(|_| Error::Unreachable("no answer".into()))?
+            .map_err(|e| Error::Unreachable(e.to_string()))
     }
 }
