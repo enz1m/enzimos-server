@@ -722,8 +722,17 @@
     const d = member(id);
     return d ? `${d.disk.model || d.disk.name} · ${d.disk.serial}` : t("pool-disk-missing-title", { serial: shortId(id) });
   }
+  // A mirror that is left with a disk that was away or failed before.
+  const mayBeOlder = (pool: Pool | null) => pool?.kind === "btrfs" && !!pool.older;
+  const canReplace = (pool: Pool, id: string) => pool.replaceable.includes(id) && !(mayBeOlder(pool) && member(id));
   function memberProblem(pool: Pool, id: string) {
     const d = member(id);
+    if (mayBeOlder(pool)) {
+      if (!d) return t("pool-newer-on-missing", { disks: shortId(id) });
+      const trouble = d.disk.health === "attention" || d.disk.health === "failing";
+      const notes = trouble ? `${[t(`health-${d.disk.health}`), ...d.disk.healthNotes].join(" · ")}. ` : "";
+      return notes + t("pool-disk-older", { name: pool.name });
+    }
     const risk = t(pool.kind === "array" ? "pool-disk-risk-array" : "pool-disk-risk", { name: pool.name });
     if (!d) return `${t("pool-disk-missing")} ${risk}`;
     if (pool.unprovenDisk === id) return t("pool-disk-unproven", { name: pool.name });
@@ -1442,14 +1451,16 @@
           </div>
         {/if}
 
-        {#each pool.lockReason === "rebuilding" || hasOtherDisks(pool) || (pool.kind === "btrfs" && classicRebuild?.kind === "rebuild") ? [] : [...new Set(pool.replaceable)].filter((id) => pool.secondCopy !== "damaged" || id !== pool.unprovenDisk) as id, i (`${id}-${i}`)}
+        {#each pool.lockReason === "rebuilding" || hasOtherDisks(pool) || (pool.kind === "btrfs" && classicRebuild?.kind === "rebuild") ? [] : [...new Set(pool.replaceable)].filter((id) => pool.secondCopy !== "damaged" || id !== pool.unprovenDisk).sort((a, b) => Number(!!member(a)) - Number(!!member(b))) as id, i (`${id}-${i}`)}
           <div class="callout danger">
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
               <strong>{memberTitle(id)}</strong>
               <span>{memberProblem(pool, id)}</span>
             </div>
-            <Button variant="primary" size="md" icon="arrow-right-left" onclick={() => startReplace(pool, id)}>{t("pool-replace")}</Button>
+            {#if canReplace(pool, id)}
+              <Button variant="primary" size="md" icon="arrow-right-left" onclick={() => startReplace(pool, id)}>{t("pool-replace")}</Button>
+            {/if}
           </div>
         {/each}
 
@@ -1625,7 +1636,7 @@
                   {#if d}
                     <Button size="md" onclick={() => openDiskSmart(d.disk.id)}>SMART</Button>
                   {/if}
-                  {#if selectedMember.replaceable}
+                  {#if canReplace(pool, selectedMember.id)}
                     <Button variant="primary" size="md" onclick={() => startReplace(pool, selectedMember.id)}>{t("pool-replace")}</Button>
                   {/if}
                 </div>
@@ -1698,7 +1709,7 @@
                   {:else}
                     <Badge tone="error">Missing</Badge>
                   {/if}
-                  {#if entry.replaceable}
+                  {#if canReplace(pool, entry.id)}
                     <Button variant="primary" size="md" onclick={() => startReplace(pool, entry.id)}>{t("pool-replace")}</Button>
                   {/if}
                 {/snippet}
@@ -2134,6 +2145,12 @@
         <div class="callout danger">
           <Icon name="triangle-alert" size={16} />
           <div class="callout-body"><span>{t("pool-replace-older-copies")}</span></div>
+        </div>
+      {/if}
+      {#if replacePool && mayBeOlder(replacePool)}
+        <div class="callout danger">
+          <Icon name="triangle-alert" size={16} />
+          <div class="callout-body"><span>{t("pool-newer-on-missing", { disks: replacePool.disks.filter((id) => !member(id)).map(shortId).join(", ") })}</span></div>
         </div>
       {/if}
       <fieldset>

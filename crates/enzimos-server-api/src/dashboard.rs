@@ -12,8 +12,8 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use enzimos_server_protocol::{
-    Disk, DiskHealth, Notification, NotificationLevel, Pool, PoolCheck, PoolGlance, PoolState,
-    SecondCopy, StorageOverview, SystemStats, VmBackupHealth,
+    Disk, DiskHealth, Notification, NotificationLevel, Pool, PoolCheck, PoolGlance, PoolKind,
+    PoolState, SecondCopy, StorageOverview, SystemStats, VmBackupHealth,
 };
 
 use tokio_stream::Stream;
@@ -2262,10 +2262,11 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
 }
 
 /// What to say when a pool's health changes from `previous` (`None` the
-/// first time it is seen).
+/// first time it is seen). `missing` of its disks are not connected.
 pub fn pool_health_message(
     previous: Option<&str>,
     pool: &Pool,
+    missing: usize,
 ) -> Option<(NotificationLevel, String, String)> {
     let name = &pool.name;
     let was_bad = previous.is_some_and(|p| p != "online");
@@ -2287,6 +2288,20 @@ pub fn pool_health_message(
             format!("Pool {name} is degraded"),
             "A disk is missing or failing. Check the Pools page and inspect the disks.".into(),
         )),
+        "degraded" if pool.kind == PoolKind::Btrfs && pool.older.is_some() => {
+            let (which, any, them) = if missing == 1 {
+                ("1 disk is missing".to_owned(), "it", "it")
+            } else {
+                (format!("{missing} disks are missing"), "one of them", "them")
+            };
+            Some((
+                NotificationLevel::Error,
+                format!("Pool {name} is degraded"),
+                format!(
+                    "{which}, and newer files may be on {any}. Connect {them} if you still have {them}. Replace a disk only if it is lost or broken: everything saved only on it is then given up."
+                ),
+            ))
+        }
         "degraded" => {
             let count = pool.replaceable.len();
             let which = if count == 1 {
@@ -2410,6 +2425,8 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
             .run(move |conn| store::disk_health(conn, &lookup))
             .await?;
         let previous_health = previous.as_ref().map(|(h, _)| h.as_str());
+        let connected = |id: &String| overview.disks.iter().any(|d| d.disk.id == *id);
+        let missing = pool.disks.iter().filter(|id| !connected(id)).count();
         // ZFS calls a pool online while a disk is still being brought up to
         // date.
         let resilvering = pool.health == "online"
@@ -2430,11 +2447,14 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
             .await?;
             if !resolved
                 && previous_health.is_some_and(|p| p != "online")
-                && let Some((level, title, body)) = pool_health_message(previous_health, pool)
+                && let Some((level, title, body)) =
+                    pool_health_message(previous_health, pool, missing)
             {
                 condition(state, "pools", &key, level, title, body).await?;
             }
-        } else if let Some((level, title, body)) = pool_health_message(previous_health, pool) {
+        } else if let Some((level, title, body)) =
+            pool_health_message(previous_health, pool, missing)
+        {
             reconcile_condition(state, "pools", &key, level, title, body).await?;
         }
         if !resilvering && previous_health != Some(pool.health.as_str()) {
@@ -2640,7 +2660,7 @@ pub fn spawn_background(state: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use enzimos_server_protocol::{PoolKind, PoolLayout};
+    use enzimos_server_protocol::PoolLayout;
 
     #[tokio::test]
     async fn missing_workloads_resolve_only_after_their_inventory_succeeds() {
@@ -2799,31 +2819,39 @@ mod tests {
 
     #[test]
     fn pool_health_changes_worth_telling() {
-        assert_eq!(pool_health_message(None, &pool("online", &[])), None);
+        assert_eq!(pool_health_message(None, &pool("online", &[]), 0), None);
         let (level, title, body) =
-            pool_health_message(Some("online"), &pool("degraded", &["d"])).unwrap();
+            pool_health_message(Some("online"), &pool("degraded", &["d"]), 0).unwrap();
         assert_eq!(level, NotificationLevel::Error);
         assert_eq!(title, "Pool tank is degraded");
         assert!(body.contains("Replace it"));
+        let mut older = pool("degraded", &["d", "old"]);
+        older.kind = PoolKind::Btrfs;
+        older.unproven_disk = Some("old".into());
+        older.older = Some(enzimos_server_protocol::OlderState { last_change: None });
+        let (_, _, body) = pool_health_message(Some("online"), &older, 1).unwrap();
+        assert!(body.starts_with("1 disk is missing, and newer files may be on it."));
         assert_eq!(
-            pool_health_message(Some("degraded"), &pool("online", &[]))
+            pool_health_message(Some("degraded"), &pool("online", &[]), 0)
                 .unwrap()
                 .0,
             NotificationLevel::Success
         );
         // Unavailable/faulted pools alert even on first check (e.g. failed import after reboot).
         assert_eq!(
-            pool_health_message(None, &pool("unavailable", &[]))
+            pool_health_message(None, &pool("unavailable", &[]), 0)
                 .unwrap()
                 .0,
             NotificationLevel::Error
         );
         assert_eq!(
-            pool_health_message(None, &pool("faulted", &[])).unwrap().0,
+            pool_health_message(None, &pool("faulted", &[]), 0)
+                .unwrap()
+                .0,
             NotificationLevel::Error
         );
         assert_eq!(
-            pool_health_message(Some("online"), &pool("locked", &[]))
+            pool_health_message(Some("online"), &pool("locked", &[]), 0)
                 .unwrap()
                 .0,
             NotificationLevel::Warning

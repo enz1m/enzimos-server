@@ -180,6 +180,25 @@ impl Provider for DiskReplace {
             ));
         }
         let connected = |id: &str| inventory.iter().find(|d| d.disk.id == id);
+        let is_connected = |id: &String| connected(id).is_some();
+        let older = !upgrade
+            && pool.kind == PoolKind::Btrfs
+            && super::mirror::may_be_older(&durable, pool, is_connected);
+        let newer_on: Vec<&str> = pool
+            .disks
+            .iter()
+            .filter(|id| older && !is_connected(id))
+            .map(|id| id_needle(id))
+            .collect();
+        if older && connected(old_id).is_some() {
+            return Err(Refusal(
+                "request-invalid",
+                format!(
+                    "newer files of {pool_name} may be on {}. Connect that disk, or replace it first, and leave this one in",
+                    newer_on.join(", ")
+                ),
+            ));
+        }
         // When none is known to be good, any of them can go.
         if !durable.unproven_disks(pool).any(|d| d == old_id)
             && let Some(bad) = durable.unproven_disk(pool)
@@ -263,6 +282,8 @@ impl Provider for DiskReplace {
             "disks": [import_disk(new)],
             "contents": contents,
             "upgrade": upgrade,
+            "older": older,
+            "newerOn": newer_on,
             "leaf": leaf,
             "erases": "replace",
             "fromParity": pool.kind == PoolKind::Array,
