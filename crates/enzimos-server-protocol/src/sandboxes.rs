@@ -127,8 +127,11 @@ sandbox_type! {
         pub fingerprint: String,
         /// Its comment, as whoever added it wrote it.
         pub name: String,
-        /// Whether the agent added it. Then it goes with the agent.
-        pub agent: bool,
+        /// The ID of the account that added it. Without one the agent did, and
+        /// the key goes with the agent.
+        pub account: Option<String>,
+        /// The name of that account. The API adds it.
+        pub person: Option<String>,
     }
 }
 

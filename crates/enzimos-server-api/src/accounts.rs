@@ -236,12 +236,17 @@ fn may_manage(signed_in: &SignedIn, name: &str) -> Result<()> {
 }
 
 async fn account_id(state: &AppState, name: &str) -> Result<i64> {
+    Ok(account_ids(state, name).await?.0)
+}
+
+/// Its number in the database, and the ID others know it by.
+async fn account_ids(state: &AppState, name: &str) -> Result<(i64, String)> {
     let target = name.to_owned();
     state
         .store
         .run(move |conn| store::account_by_name(conn, &target))
         .await?
-        .map(|row| row.id)
+        .map(|row| (row.id, row.uid128))
         .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not-found", "no such account"))
 }
 
@@ -377,13 +382,14 @@ async fn insert(
         })
 }
 
-/// What keeps working after a password reset: paired devices and API keys.
+/// What keeps working after a password reset: paired devices, API keys and SSH
+/// keys in sandboxes.
 async fn lasting_access(
     State(state): State<AppState>,
     _admin: Admin,
     Path(name): Path<String>,
 ) -> Result<Json<serde_json::Value>> {
-    let id = account_id(&state, &name).await?;
+    let (id, uid) = account_ids(&state, &name).await?;
     let devices: Vec<String> = crate::devices::account_devices(&state, id)
         .await?
         .into_iter()
@@ -400,8 +406,9 @@ async fn lasting_access(
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .await?;
+    let sandbox_keys = crate::sandboxes::account_keys(&uid).await?;
     Ok(Json(
-        serde_json::json!({ "devices": devices, "keys": keys }),
+        serde_json::json!({ "devices": devices, "keys": keys, "sandboxKeys": sandbox_keys }),
     ))
 }
 
@@ -431,10 +438,10 @@ async fn set_password(
                 tx.execute("DELETE FROM api_keys WHERE owner = ?1", [row.id])?;
             }
             tx.commit()?;
-            Ok(Some((row.id, deleted)))
+            Ok(Some((row.id, row.uid128, deleted)))
         })
         .await?;
-    let Some((id, deleted)) = reset else {
+    let Some((id, uid, deleted)) = reset else {
         return Err(Error::new(
             StatusCode::NOT_FOUND,
             "not-found",
@@ -452,13 +459,18 @@ async fn set_password(
     )
     .await;
     if end_access {
+        let keys = crate::sandboxes::forget_account(&uid).await;
         let devices = crate::devices::forget_account_devices(&state, id, &actor, &client).await;
         audit(
             &state,
             Some(actor),
             "account-access-end",
             client,
-            if devices.is_ok() { "ok" } else { "failed" },
+            if devices.is_ok() && keys.is_ok() {
+                "ok"
+            } else {
+                "failed"
+            },
         )
         .await;
         devices.map_err(|e| {
@@ -467,6 +479,14 @@ async fn set_password(
                 StatusCode::CONFLICT,
                 "devices-not-removed",
                 "The password was changed and the API keys were removed, but not every device could be. Remove the remaining devices on the Devices page.",
+            )
+        })?;
+        keys.map_err(|e| {
+            tracing::warn!(code = e.code, message = e.message, "SSH keys not removed");
+            Error::new(
+                StatusCode::CONFLICT,
+                "sandbox-keys-not-removed",
+                "The password was changed, but the SSH keys in sandboxes could not be removed. Remove them on the Developer page.",
             )
         })?;
     }
@@ -514,6 +534,7 @@ async fn remove(
         .system
         .call(Call::RevokeSmartAccount { uid: uid.clone() })
         .await?;
+    let account = uid.clone();
     let fenced = devices.clone();
     let target = name.clone();
     let removed = state
@@ -563,6 +584,7 @@ async fn remove(
         ));
     };
     crate::auth::end_sessions(&state, &deleted_sessions).await;
+    forget_sandbox_keys(&account).await;
     for id in devices {
         let _ = state
             .updates
@@ -594,6 +616,14 @@ fn account_missing() -> Error {
     )
 }
 
+/// For an account that is no longer an administrator's. What fails here is
+/// tried again by `agents::sandboxes::follow`.
+async fn forget_sandbox_keys(account: &str) {
+    if let Err(e) = crate::sandboxes::forget_account(account).await {
+        tracing::warn!(code = e.code, message = e.message, "SSH keys not removed");
+    }
+}
+
 async fn change_role(
     State(state): State<AppState>,
     Admin(actor): Admin,
@@ -602,6 +632,7 @@ async fn change_role(
     Json(change): Json<ChangeRole>,
 ) -> Result<StatusCode> {
     let actor_uid = actor.account.uid128;
+    let demoted = (change.role == Role::Member).then(|| change.uid128.clone());
     let deleted = state
         .store
         .run(move |conn| {
@@ -656,6 +687,9 @@ async fn change_role(
         })
         .await?;
     crate::auth::end_sessions(&state, &deleted).await;
+    if let Some(account) = demoted {
+        forget_sandbox_keys(&account).await;
+    }
     audit(
         &state,
         Some(actor.account.name),

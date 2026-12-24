@@ -808,7 +808,8 @@ pub struct SharePasswordReply {
 #[serde(rename_all = "camelCase")]
 pub struct AccountPassword {
     pub password: String,
-    /// Also removes the account's paired devices and API keys.
+    /// Also removes the account's paired devices, API keys and SSH keys in
+    /// sandboxes.
     #[serde(default)]
     pub end_access: bool,
 }

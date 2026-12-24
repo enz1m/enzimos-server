@@ -14,9 +14,9 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::AppState;
-use crate::auth::{Admin, Client, audit};
+use crate::auth::{Admin, Client, LocalAdmin, audit};
 use crate::error::{Error, Result};
-use crate::{sandbox_pages, sandbox_ssh, sandbox_terminal as terminal};
+use crate::{sandbox_pages, sandbox_ssh, sandbox_terminal as terminal, store};
 
 /// Whether this server has sandboxes to give.
 pub(crate) const AVAILABLE: bool = false;
@@ -73,7 +73,8 @@ pub(crate) trait Sandboxes {
     fn ports(&self, id: &str) -> zbus::Result<String>;
     fn open_terminal(&self, id: &str, rows: u16, columns: u16) -> zbus::Result<zbus::OwnedFd>;
     fn connect(&self, id: &str, port: u16) -> zbus::Result<zbus::OwnedFd>;
-    fn add_key(&self, id: &str, key: &str) -> zbus::Result<()>;
+    fn add_key(&self, id: &str, key: &str, account: &str) -> zbus::Result<()>;
+    fn forget_accounts(&self, accounts: &[&str]) -> zbus::Result<()>;
     fn remove_key(&self, id: &str, fingerprint: &str) -> zbus::Result<()>;
     fn touch(&self, id: &str) -> zbus::Result<()>;
 }
@@ -199,7 +200,45 @@ async fn overview(State(state): State<AppState>, _admin: Admin) -> Result<Json<S
             s.agent = s.owner.as_ref().and_then(|id| names.get(id).cloned());
         }
     }
+    if all.sandboxes.iter().any(|s| !s.keys.is_empty()) {
+        let accounts = state.store.run(|conn| store::accounts(conn)).await?;
+        for key in all.sandboxes.iter_mut().flat_map(|s| &mut s.keys) {
+            let account = accounts
+                .iter()
+                .find(|a| Some(&a.uid128) == key.account.as_ref());
+            key.person = account.map(|a| a.name.clone());
+        }
+    }
     Ok(Json(all))
+}
+
+/// The SSH keys that an account added, as a person would name them.
+pub(crate) async fn account_keys(account: &str) -> Result<Vec<String>> {
+    if !AVAILABLE {
+        return Ok(Vec::new());
+    }
+    let all: SandboxesOverview = read(&service().await?.overview().await.map_err(failure)?)?;
+    let mut names = Vec::new();
+    for s in all.sandboxes {
+        for key in s.keys {
+            if key.account.as_deref() == Some(account) {
+                let name = [key.name, key.fingerprint]
+                    .into_iter()
+                    .find(|n| !n.is_empty());
+                names.push(format!("{} ({})", name.unwrap_or_default(), s.name));
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// Takes back the SSH keys that an account added and ends their connections.
+pub(crate) async fn forget_account(account: &str) -> Result<()> {
+    if !AVAILABLE {
+        return Ok(());
+    }
+    let done = service().await?.forget_accounts(&[account]).await;
+    done.map_err(failure)
 }
 
 async fn loads(_admin: Admin, UrlPath(id): UrlPath<String>) -> Result<Json<SandboxLoads>> {
@@ -352,13 +391,14 @@ async fn ssh(
 
 async fn add_key(
     State(state): State<AppState>,
-    admin: Admin,
+    LocalAdmin(admin): LocalAdmin,
     client: Client,
     UrlPath(id): UrlPath<String>,
     Json(new): Json<SandboxKeyAdd>,
 ) -> Result<()> {
-    let done = service().await?.add_key(&id, &new.key).await;
-    let asker = Asker::new(admin, client);
+    let service = service().await?;
+    let done = service.add_key(&id, &new.key, &admin.account.uid128).await;
+    let asker = Asker::new(Admin(admin), client);
     asker.noted(&state, "sandbox-key-add", done).await
 }
 

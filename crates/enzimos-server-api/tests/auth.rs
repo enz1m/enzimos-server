@@ -1100,11 +1100,11 @@ async fn password_reset_keeps_devices_and_keys_unless_asked() {
     for (request, left) in [
         (
             json!({"password": PASSWORD}),
-            json!({"devices":["Laptop"],"keys":["ci"]}),
+            json!({"devices":["Laptop"],"keys":["ci"],"sandboxKeys":[]}),
         ),
         (
             json!({"password": PASSWORD, "endAccess": true}),
-            json!({"devices":[],"keys":[]}),
+            json!({"devices":[],"keys":[],"sandboxKeys":[]}),
         ),
     ] {
         let reset = s.post("/accounts/bob/password", request, &admin).await;

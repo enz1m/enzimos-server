@@ -9,6 +9,11 @@ export type SandboxKey = { fingerprint: string,
  */
 name: string, 
 /**
- * Whether the agent added it. Then it goes with the agent.
+ * The ID of the account that added it. Without one the agent did, and
+ * the key goes with the agent.
  */
-agent: boolean, };
+account: string | null, 
+/**
+ * The name of that account. The API adds it.
+ */
+person: string | null, };

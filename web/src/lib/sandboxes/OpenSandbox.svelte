@@ -179,7 +179,7 @@
           {#if door.closed && s.keys.length}<Row icon="triangle-alert" title={t("sandbox-ssh-closed", { port: door.port })} subtitle={t("sandbox-ssh-closed-hint")} />{/if}
           {#each s.keys as key (key.fingerprint)}
             {@const name = key.name || t("sandbox-ssh-key")}
-            <Row icon="key-round" title={name} subtitle={key.agent ? t("sandbox-ssh-agent") : key.fingerprint} onclick={() => connect(false)}>{#snippet aside()}<IconButton icon="trash-2" label={t("sandbox-ssh-remove", { name })} onclick={() => removeKey(key.fingerprint)} />{/snippet}</Row>
+            <Row icon="key-round" title={name} subtitle={key.account === null ? t("sandbox-ssh-agent") : key.person ? t("sandbox-ssh-person", { name: key.person }) : key.fingerprint} onclick={() => connect(false)}>{#snippet aside()}<IconButton icon="trash-2" label={t("sandbox-ssh-remove", { name })} onclick={() => removeKey(key.fingerprint)} />{/snippet}</Row>
           {:else}
             <Row icon="key-round" title={t("sandbox-ssh-none")} subtitle={t("sandbox-ssh-none-hint")} />
           {/each}

@@ -9,7 +9,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use data_encoding::BASE64;
 use enzimos_server_protocol::{
-    AgentAccess, AgentLevel, Sandbox, SandboxDoor, SandboxPhase, SandboxReach,
+    AgentAccess, AgentLevel, Role, Sandbox, SandboxDoor, SandboxPhase, SandboxReach,
 };
 use rusqlite::params;
 use serde::Deserialize;
@@ -67,6 +67,8 @@ trait Ending {
     fn list(&self) -> zbus::Result<String>;
     #[zbus(no_autostart)]
     fn stop_owned(&self, owner: &str) -> zbus::Result<()>;
+    #[zbus(no_autostart)]
+    fn forget_accounts(&self, accounts: &[String]) -> zbus::Result<()>;
 }
 
 async fn service() -> Result<AgentsProxy<'static>> {
@@ -513,11 +515,12 @@ pub(super) fn ended() {
 }
 
 /// Stops the sandboxes of agents that are no longer connected or may no
-/// longer use them. Never returns.
+/// longer use them, and takes back the SSH keys of whoever may no longer
+/// administer the server. Never returns.
 pub(crate) async fn follow(state: AppState) {
     loop {
         if let Err(e) = stop_left_over(&state).await {
-            tracing::warn!(error = %e.message, "cannot stop the sandboxes of an agent that left");
+            tracing::warn!(error = %e.message, "cannot end the access to sandboxes of somebody who left");
         }
         let _ = tokio::time::timeout(CHECK, ENDED.notified()).await;
     }
@@ -530,19 +533,27 @@ async fn stop_left_over(state: &AppState) -> Result<()> {
     let Ok(all) = service.list().await else {
         return Ok(());
     };
-    let mut owners: Vec<String> = read::<Vec<Sandbox>>(&all)?
+    let all: Vec<Sandbox> = read(&all)?;
+    let mut accounts: Vec<String> = all
+        .iter()
+        .flat_map(|s| &s.keys)
+        .filter_map(|key| key.account.clone())
+        .collect();
+    accounts.sort();
+    accounts.dedup();
+    let mut owners: Vec<String> = all
         .into_iter()
         .filter(|s| {
             // A stopped one may be started again by a person.
             !matches!(s.phase, SandboxPhase::Stopped | SandboxPhase::Damaged)
-                || s.keys.iter().any(|key| key.agent)
+                || s.keys.iter().any(|key| key.account.is_none())
         })
         .filter_map(|s| s.owner)
         .collect();
     owners.sort();
     owners.dedup();
     let now = state.now();
-    let left: Vec<String> = state
+    let (left, former) = state
         .store
         .run(move |conn| {
             let mut left = Vec::new();
@@ -551,9 +562,19 @@ async fn stop_left_over(state: &AppState) -> Result<()> {
                     left.push(id);
                 }
             }
-            Ok(left)
+            for account in store::accounts(conn)? {
+                if account.role == Role::Admin && !account.disabled {
+                    accounts.retain(|id| *id != account.uid128);
+                }
+            }
+            Ok((left, accounts))
         })
         .await?;
+    let forgotten = if former.is_empty() {
+        Ok(())
+    } else {
+        service.forget_accounts(&former).await
+    };
     let mut stops = tokio::task::JoinSet::new();
     for owner in left {
         let service = service.clone();
@@ -562,7 +583,7 @@ async fn stop_left_over(state: &AppState) -> Result<()> {
     while let Some(done) = stops.join_next().await {
         done.map_err(Error::internal)?.map_err(failure)?;
     }
-    Ok(())
+    forgotten.map_err(failure)
 }
 
 fn still_allowed(conn: &rusqlite::Connection, id: &str, now: i64) -> Result<bool> {

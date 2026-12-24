@@ -16,8 +16,8 @@ const base: Sandbox = {
 const stopped = { phase: "stopped", startedAt: null, stopsAt: null, load: null } as const;
 const sandboxes: Sandbox[] = [
   { ...base, owner: "a1", agent: "Claude Code", keys: [
-    { fingerprint: "SHA256:lcJ1Kb2wqX0mYt5vR8sZpN4dGfHu7eAiQoTx3Wn6BkE", name: "anna@laptop", agent: false },
-    { fingerprint: "SHA256:b0Vd9hTzMj4cLrXe7uYkWq2nPs5gAfEoKi8xNv3RtJw", name: "photo-site", agent: true },
+    { fingerprint: "SHA256:lcJ1Kb2wqX0mYt5vR8sZpN4dGfHu7eAiQoTx3Wn6BkE", name: "anna@laptop", account: "u1", person: "anna" },
+    { fingerprint: "SHA256:b0Vd9hTzMj4cLrXe7uYkWq2nPs5gAfEoKi8xNv3RtJw", name: "photo-site", account: null, person: null },
   ] },
   { ...base, id: "bbbbbbbb", owner: "b2", agent: "Codex", name: "parser-tests", memoryMib: 2048, stopsAt: now + 12 * MINUTE, storageMib: 2048, load: { cpuPercent: 1, memoryMib: 610, storageMib: 2048, networkBytesPerSecond: 0 } },
   { ...base, ...stopped, id: "cccccccc", name: "old-branch", createdAt: now - 2 * DAY, deletedAt: now + 2 * DAY, storageMib: 4300 },
