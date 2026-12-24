@@ -625,10 +625,7 @@ impl Operation {
             }
         }
         for m in head.kept() {
-            if Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid))
-                .try_exists()
-                .map_err(super::unavailable)?
-            {
+            if !crate::storage::silent::gone(format!("/dev/disk/by-partuuid/{}", m.records_guid)) {
                 let disk = RecordDisk::preview(m.clone())?;
                 require(
                     super::assembly::inspect(&h, &disk)?.state == MemberState::Stale,
@@ -6003,7 +6000,7 @@ fn inventory(
     let unplugged: Vec<&str> = layout
         .members
         .iter()
-        .filter(|m| !std::path::Path::new(&m.disk.by_id).exists())
+        .filter(|m| crate::storage::silent::gone(&m.disk.by_id))
         .map(|m| m.records_guid.as_str())
         .collect();
     let mut parity_statuses = Vec::new();
@@ -6429,10 +6426,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     for m in &head.required {
         let state = if !unique {
             "ambiguous".into()
-        } else if !Path::new(&m.disk.by_id)
-            .try_exists()
-            .map_err(super::unavailable)?
-        {
+        } else if crate::storage::silent::gone(&m.disk.by_id) {
             "missing".into()
         } else if set_aside.contains(&m.records_guid) {
             "returned".into()
@@ -6769,6 +6763,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
                 && !entry.identity_shared
             {
                 if super::provision::needed_from(s, pool, l, m)?.is_none()
+                    && !crate::storage::silent::gone(&entry.by_id)
                     && !super::returned::still_holds(entry, m, &s.left_before()?)
                 {
                     candidates.push(entry.disk.id.clone());

@@ -421,7 +421,7 @@ pub(super) fn pv(m: &Member) -> String {
 }
 /// A disk that no longer answers can't hold up an erase that has begun.
 fn gone(m: &Member) -> bool {
-    !std::path::Path::new(&m.disk.by_id).exists()
+    crate::storage::silent::gone(&m.disk.by_id)
 }
 
 /// Whether an encrypted disk was not opened again. Erasing it needs no key.

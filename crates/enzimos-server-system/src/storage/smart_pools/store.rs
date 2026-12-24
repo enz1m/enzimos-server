@@ -29,7 +29,7 @@ impl Decision {
     pub(super) fn absent(&self) -> impl Iterator<Item = &Member> {
         self.required
             .iter()
-            .filter(|m| !std::path::Path::new(&m.disk.by_id).exists())
+            .filter(|m| crate::storage::silent::gone(&m.disk.by_id))
     }
 
     /// Retired members this pool still depends on. The disks of the others may

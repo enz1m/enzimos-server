@@ -4,6 +4,7 @@
 use super::{
     Member, Result, Store, invalid, journal::Journal, linux::command, require, unavailable,
 };
+use crate::storage::silent::gone;
 use crate::storage::{
     encryption::{self as b18, LockedKey32, RecoveryEnvelope},
     erase,
@@ -123,7 +124,7 @@ fn close_mapper(m: &Member, same_disk: bool) -> Result<()> {
     if let Some(c) = &m.luks
         && Path::new(&c.path()).try_exists().map_err(unavailable)?
     {
-        if same_disk && Path::new(&m.disk.by_id).try_exists().map_err(unavailable)? {
+        if same_disk && !gone(&m.disk.by_id) {
             verify_mapper(m)?;
         } else {
             // Nothing can be read from a disk that was pulled.
@@ -866,7 +867,7 @@ impl crate::query::Query for Control {
                 super::activation::check_inventory(&head.required)?;
                 let mut present = Vec::new();
                 for m in &head.required {
-                    if Path::new(&m.disk.by_id).try_exists().map_err(unavailable)? {
+                    if !gone(&m.disk.by_id) {
                         present.push(super::RecordDisk::preview(m.clone())?);
                     }
                 }

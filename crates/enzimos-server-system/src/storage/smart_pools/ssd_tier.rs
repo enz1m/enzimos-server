@@ -3481,7 +3481,7 @@ fn lost_its_disk(map: &str) -> Result<bool> {
                 .and_then(|(numbers, _)| numbers.split_once(", "))
                 .ok_or_else(|| invalid("unknown device below a mapping"))?;
             let sys = format!("/sys/dev/block/{major}:{minor}");
-            if !Path::new(&sys).exists() {
+            if !Path::new(&sys).exists() || crate::storage::silent::given_up(Path::new(&sys)) {
                 return Ok(true);
             }
             if Path::new(&sys).join("dm").exists() {

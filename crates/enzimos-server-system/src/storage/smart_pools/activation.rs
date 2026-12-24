@@ -5,6 +5,7 @@ use super::provision::{report, vg};
 use super::{
     Area, Assembly, Layout, Member, RecordDisk, Result, Store, invalid, require, unavailable,
 };
+use crate::storage::silent::gone;
 use enzimos_server_protocol::SmartArea;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
@@ -399,10 +400,7 @@ impl Store {
             check_inventory(&head.required)?;
             check_inventory(&head.retired)?;
             for m in head.required.iter().chain(head.kept()) {
-                if Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid))
-                    .try_exists()
-                    .map_err(unavailable)?
-                {
+                if !gone(format!("/dev/disk/by-partuuid/{}", m.records_guid)) {
                     devices.push(RecordDisk::open(m.clone())?);
                 }
             }
@@ -458,10 +456,7 @@ impl Store {
             members.push(disk);
         }
         for m in head.kept() {
-            if Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid))
-                .try_exists()
-                .map_err(unavailable)?
-            {
+            if !gone(format!("/dev/disk/by-partuuid/{}", m.records_guid)) {
                 let disk = RecordDisk::preview(m.clone())?;
                 require(
                     super::assembly::inspect(&h, &disk)?.state == super::MemberState::Stale,

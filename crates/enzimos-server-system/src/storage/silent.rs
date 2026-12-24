@@ -328,15 +328,24 @@ pub(crate) fn remove(disk: &str) -> std::io::Result<()> {
     }
 }
 
-/// Whether the disk of this partition is gone or the kernel has given up on it.
-pub(crate) fn gone(partuuid: &str) -> bool {
-    let sys = std::fs::canonicalize(format!("/dev/disk/by-partuuid/{partuuid}"))
-        .ok()
-        .and_then(|dev| {
-            std::fs::canonicalize(Path::new("/sys/class/block").join(dev.file_name()?)).ok()
-        });
-    sys.is_none_or(|part| {
-        std::fs::read_to_string(part.join("../device/state")).is_ok_and(|s| s.trim() == "offline")
+/// Whether this disk or partition is gone, or the kernel has given up on it.
+pub(crate) fn gone(dev: impl AsRef<Path>) -> bool {
+    let Ok(dev) = std::fs::canonicalize(dev) else {
+        return true;
+    };
+    dev.file_name()
+        .is_some_and(|name| given_up(&Path::new("/sys/class/block").join(name)))
+}
+
+/// Such a disk stays listed but fails every request. One that is `blocked` is
+/// only being reset. The state of a disk without one is not known.
+pub(crate) fn given_up(block: &Path) -> bool {
+    let Ok(block) = std::fs::canonicalize(block) else {
+        return false;
+    };
+    ["device/state", "../device/state"].iter().any(|state| {
+        std::fs::read_to_string(block.join(state))
+            .is_ok_and(|s| matches!(s.trim(), "offline" | "transport-offline" | "dead"))
     })
 }
 
@@ -439,9 +448,7 @@ fn probe(disk: &str) {
     read_once(disk);
     lock(&PROBED).remove(disk);
     // The kernel answers for a disk it has given up on.
-    let given_up = std::fs::read_to_string(format!("/sys/block/{disk}/device/state"))
-        .is_ok_and(|s| s.trim() == "offline");
-    if start.elapsed() < PROMPT && !given_up {
+    if start.elapsed() < PROMPT && !given_up(&Path::new("/sys/block").join(disk)) {
         back(disk);
     }
 }
@@ -787,6 +794,28 @@ mod tests {
             "ID_PART_ENTRY_TYPE=6a945a3b-1dd2-11b2-99a6-080020736631",
         ])));
         assert!(without_zfs(&records(&["ID_FS_TYPE=btrfs"])));
+    }
+
+    #[test]
+    fn a_disk_the_kernel_gave_up_on_is_gone() {
+        let sys = tempfile::tempdir().unwrap();
+        let disk = sys.path().join("sda");
+        let part = disk.join("sda1");
+        std::fs::create_dir_all(&part).unwrap();
+        assert!(!given_up(&disk) && !given_up(&part));
+        std::fs::create_dir(disk.join("device")).unwrap();
+        for (state, gone) in [
+            ("running", false),
+            ("blocked", false),
+            ("offline", true),
+            ("transport-offline", true),
+            ("live", false),
+            ("resetting", false),
+            ("dead", true),
+        ] {
+            std::fs::write(disk.join("device/state"), format!("{state}\n")).unwrap();
+            assert_eq!((given_up(&disk), given_up(&part)), (gone, gone), "{state}");
+        }
     }
 
     #[test]

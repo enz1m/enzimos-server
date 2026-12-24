@@ -6,6 +6,7 @@ use super::{
     Layout, Member, RecordDisk, Result, Revision, Store, activation, crypto, growth,
     journal::Journal, parity, provision, readiness, require, unavailable, writers,
 };
+use crate::storage::silent::gone;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -114,9 +115,9 @@ fn returns_path(pool: &str) -> String {
 }
 
 pub(super) fn attached(m: &Member) -> bool {
-    Path::new(&m.disk.by_id).exists()
-        && Path::new(&crypto::raw(m)).exists()
-        && Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid)).exists()
+    !gone(&m.disk.by_id)
+        && !gone(crypto::raw(m))
+        && !gone(format!("/dev/disk/by-partuuid/{}", m.records_guid))
 }
 
 /// Members of the loss nobody has settled yet.
@@ -163,7 +164,7 @@ pub(super) fn changed(j: &Journal, pool: &str) -> Result<bool> {
     let now = incident(j, pool)?
         .into_iter()
         .map(|g| {
-            let there = Path::new(&format!("/dev/disk/by-partuuid/{g}")).exists();
+            let there = !gone(format!("/dev/disk/by-partuuid/{g}"));
             (g, there)
         })
         .collect();
@@ -904,7 +905,7 @@ pub(super) fn spares_gone(j: &Journal, pool: &str) -> Result<Vec<String>> {
     let now = crate::storage::now();
     Ok(gone
         .into_iter()
-        .filter(|d| now - d.at < SPARES_SHOWN && !Path::new(&d.by_id).exists())
+        .filter(|d| now - d.at < SPARES_SHOWN && crate::storage::silent::gone(&d.by_id))
         .map(|d| d.name)
         .collect())
 }

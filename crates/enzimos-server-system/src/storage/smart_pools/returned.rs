@@ -4,6 +4,7 @@ use super::journal::Journal;
 use super::linux::{command, lvm};
 use super::ssd_tier::{FastMirrorRecord, NewerCopy, newer_copy, newer_copy_path};
 use super::{Layout, Member, RecordDisk, Result, Store, invalid, require, unavailable};
+use crate::storage::silent::gone;
 use enzimos_server_protocol::{DiskRole, StorageDisk};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
@@ -21,7 +22,7 @@ const RESERVE: u64 = 512 << 20;
 const TEMP: &str = ".enzimos-recovering";
 
 fn connected(m: &Member) -> bool {
-    Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid)).exists()
+    !gone(format!("/dev/disk/by-partuuid/{}", m.records_guid))
 }
 
 /// Every disk that holds the newer files is there again.

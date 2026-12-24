@@ -505,10 +505,9 @@ impl State {
 /// Whether a member of this set disappeared or dropped out of its array.
 pub(super) fn lost_member(pool: &str, set: &ParitySet) -> bool {
     set.groups().any(|(tier, members)| {
-        let gone = members
-            .iter()
-            .filter(|m| !m.absent.0)
-            .any(|m| crate::storage::silent::gone(&m.member_guid));
+        let gone = members.iter().filter(|m| !m.absent.0).any(|m| {
+            crate::storage::silent::gone(format!("/dev/disk/by-partuuid/{}", m.member_guid))
+        });
         let degraded = std::fs::canonicalize(span::tier_md_path(pool, &set.home_id, tier))
             .ok()
             .and_then(|dev| {
@@ -1575,11 +1574,7 @@ pub(in super::super) fn observe_loss(
     };
     let lost = members
         .iter()
-        .filter(|m| {
-            !Path::new(&m.disk.by_id).exists()
-                || !Path::new(&super::super::crypto::raw(m)).exists()
-                || !Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid)).exists()
-        })
+        .filter(|m| !super::super::absence::attached(m))
         .map(|m| m.records_guid.clone())
         .collect::<Vec<_>>();
     let mut result = Ok(());
