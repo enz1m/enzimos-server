@@ -76,7 +76,7 @@ fn forced_path(pool: &str, home: &str) -> String {
 
 fn forced(j: &Journal, pool: &str, home: &str) -> Result<bool> {
     let key = forced_path(pool, home);
-    Ok(j.exists(&key)? && j.single(&key)?)
+    Ok(session::unproven(j, pool, home) || j.exists(&key)? && j.single(&key)?)
 }
 
 /// Remembers that contents computed for a missing disk can be wrong.
@@ -219,9 +219,58 @@ pub(in super::super) fn name_damage(
     scrub: &str,
 ) -> Result<Option<String>> {
     let dir = mount_path(pool, &set.home_id);
+    let found = match list_damage(pool, layout, set, Some(scrub))? {
+        Ok(found) => found,
+        Err(why) => return Ok(Some(why)),
+    };
+    if found.damaged.is_empty() {
+        clear_damage(j, pool, set, Some(set.fs_uuid.clone()))?;
+        return Ok(None);
+    }
+    let mut all = all_findings(j, pool)?;
+    let known = all.entry(set.home_id.clone()).or_default();
+    known.damaged = found.damaged;
+    known.unlisted = found.unlisted;
+    known.tied = Some(set.fs_uuid.clone());
+    known.without.extend(gone(layout, set));
+    save_findings(j, pool, &all)?;
+    super::super::damage::settle_checksums(j, pool, &set.fs_uuid, &dir)?;
+    Ok(None)
+}
+
+/// Whether nothing is damaged but what the owner knows about.
+pub(super) fn nothing_new(
+    j: &Journal,
+    pool: &str,
+    layout: &Layout,
+    set: &ParitySet,
+    scrub: Option<&str>,
+) -> Result<bool> {
+    let all = all_findings(j, pool)?;
+    let known = all.get(&set.home_id).filter(|f| f.tied.is_some());
+    if scrub.is_some() && known.is_none() {
+        return Ok(false);
+    }
+    Ok(list_damage(pool, layout, set, scrub)?.is_ok_and(|found| {
+        found.damaged.is_empty() && found.unlisted == 0
+            || known.is_some_and(|known| {
+                found.unlisted <= known.unlisted
+                    && found.damaged.iter().all(|f| known.damaged.contains(f))
+            })
+    }))
+}
+
+/// The files that are damaged, or why the damage can't be tied to files.
+fn list_damage(
+    pool: &str,
+    layout: &Layout,
+    set: &ParitySet,
+    scrub: Option<&str>,
+) -> Result<std::result::Result<Findings, String>> {
+    let dir = mount_path(pool, &set.home_id);
     let bad = match damaged::find(&dir, scrub)? {
         damaged::Damage::Files(files) => files,
-        damaged::Damage::Untied(why) => return Ok(Some(why)),
+        damaged::Damage::Untied(why) => return Ok(Err(why)),
     };
     let mut found = Damage {
         root: format!("{dir}/"),
@@ -239,25 +288,14 @@ pub(in super::super) fn name_damage(
     };
     found.walk(Path::new(&dir), 0)?;
     if !found.accounted() {
-        return Ok(Some("not all damaged files could be named".into()));
+        return Ok(Err("not all damaged files could be named".into()));
     }
-    if found.list.damaged.is_empty() {
-        clear_damage(j, pool, set, Some(set.fs_uuid.clone()))?;
-        return Ok(None);
-    }
-    let mut all = all_findings(j, pool)?;
-    let known = all.entry(set.home_id.clone()).or_default();
-    known.damaged = found.list.damaged;
-    known.unlisted = found.list.unlisted;
-    known.tied = Some(set.fs_uuid.clone());
-    known.without.extend(gone(layout, set));
-    save_findings(j, pool, &all)?;
-    super::super::damage::settle_checksums(j, pool, &set.fs_uuid, &dir)?;
-    Ok(None)
+    Ok(Ok(found.list))
 }
 
 /// A clean check has read every file that was damaged.
 pub(in super::super) fn forget_damage(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    session::prove(j, pool, &set.home_id)?;
     let known = all_findings(j, pool)?;
     let known = known.get(&set.home_id);
     if known.is_none_or(|f| f.damaged.is_empty() && f.tied.is_none()) {
@@ -1091,13 +1129,8 @@ impl Repair<'_> {
     }
 
     fn derive_parity(&self, set: &ParitySet, lost: usize) -> Result<()> {
-        for tier in tiers(self.pool, set)
-            .iter()
-            .filter(|t| t.kind != Some(TierKind::Raid1Mirror))
-        {
-            std::fs::write(sysfs(&tier.md, "sync_action")?, "repair").map_err(unavailable)?;
-            settle(&tier.md, lost, None)?;
-        }
+        derive(self.pool, set, lost)?;
+        session::prove(&self.journal, self.pool, &set.home_id)?;
         self.journal
             .replace(&forced_path(self.pool, &set.home_id), &false)
     }
@@ -1392,7 +1425,7 @@ impl Repair<'_> {
         let bad = if clean {
             None
         } else {
-            match damaged::find(&dir, &status) {
+            match damaged::find(&dir, Some(&status)) {
                 Ok(damaged::Damage::Files(files)) => Some(files),
                 Ok(damaged::Damage::Untied(why)) => {
                     tracing::warn!(pool = self.pool, why, "damage not tied to files");
@@ -1540,7 +1573,7 @@ impl Repair<'_> {
             return Ok(false);
         }
         check_source(self.pool, set, None)?;
-        let proof = session::check(self.pool, set, None)?;
+        let proof = session::check(&self.journal, self.pool, set, None)?;
         // Which files a wrong stripe belongs to is only known for those with
         // checksums, so the others are named as well.
         let wrong = proof.mismatch_cnt > 0 || forced(&self.journal, self.pool, &set.home_id)?;
@@ -1588,7 +1621,7 @@ impl Repair<'_> {
             // The files are what the owner saw. Derive the parity from them,
             // and prove it with another check.
             self.derive_parity(set, 0)?;
-            let proof = session::check(self.pool, set, None)?;
+            let proof = session::check(&self.journal, self.pool, set, None)?;
             require(
                 proof.mismatch_cnt == 0,
                 "The disks keep returning different data. Shut the server down, disconnect the disk that reports errors, and start again. Then go on without it and repair the pool with a new disk.",
@@ -1849,6 +1882,18 @@ fn unreadable(path: &Path, striped: bool, limit: u64) -> Vec<u64> {
 
 /// Waits until md has nothing left to rebuild. `lost` members stay missing.
 /// `new` is the disk that it fills.
+/// Computes the parity of the whole set again from its data.
+pub(super) fn derive(pool: &str, set: &ParitySet, lost: usize) -> Result<()> {
+    for tier in tiers(pool, set)
+        .iter()
+        .filter(|t| t.kind != Some(TierKind::Raid1Mirror))
+    {
+        std::fs::write(sysfs(&tier.md, "sync_action")?, "repair").map_err(unavailable)?;
+        settle(&tier.md, lost, None)?;
+    }
+    Ok(())
+}
+
 fn settle(md: &str, lost: usize, new: Option<&str>) -> Result<()> {
     let mut previous = String::new();
     let mut updated = Instant::now();
@@ -1885,7 +1930,7 @@ fn blank_header(dev: &str) -> Result<bool> {
     Ok(header.iter().all(|b| *b == 0))
 }
 
-pub(super) fn sysfs(md: &str, key: &str) -> Result<std::path::PathBuf> {
+pub(in super::super) fn sysfs(md: &str, key: &str) -> Result<std::path::PathBuf> {
     let real = std::fs::canonicalize(md).map_err(unavailable)?;
     let name = real
         .file_name()

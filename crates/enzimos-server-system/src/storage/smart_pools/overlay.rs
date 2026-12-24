@@ -57,6 +57,28 @@ pub(super) fn snapshot_as(path: &str, name: &str) -> Result<String> {
     std::fs::remove_file(file).map_err(unavailable)?;
     result
 }
+/// Opens a copy of a closed file system once. What Btrfs writes to it is
+/// thrown away.
+pub(super) fn try_out(paths: &[String], uuid: &str, more: &str) -> Result<()> {
+    let mut writable = Vec::new();
+    for path in paths {
+        if command("blockdev", &["--getro", path])?.trim() == "0" {
+            writable.push(path);
+        }
+    }
+    let dir = format!("/run/enzimos-server/try-{}", nonce()?);
+    std::fs::create_dir(&dir).map_err(unavailable)?;
+    let opened =
+        mount(paths, &dir, uuid, more).and_then(|()| super::guard::verified_unmount(&dir, uuid));
+    let _ = std::fs::remove_dir(&dir);
+    for path in writable {
+        command("blockdev", &["--setrw", path])?;
+    }
+    for path in paths {
+        command("btrfs", &["device", "scan", path])?;
+    }
+    opened
+}
 pub(super) fn mount(paths: &[String], dir: &str, uuid: &str, more: &str) -> Result<()> {
     require(
         command("stat", &["-f", "-c", "%T", "/run"])?.trim() == "tmpfs",
@@ -66,7 +88,10 @@ pub(super) fn mount(paths: &[String], dir: &str, uuid: &str, more: &str) -> Resu
     let mut opts = format!("ro,nodev,nosuid,noexec,subvolid=5{more}");
     let mut devices = BTreeSet::new();
     for path in paths {
-        command("blockdev", &["--setro", path])?;
+        // An array that is closed for writing would keep this mark when it opens.
+        if command("blockdev", &["--getro", path])?.trim() != "1" {
+            command("blockdev", &["--setro", path])?;
+        }
         require(
             command("blockdev", &["--getro", path])?.trim() == "1",
             "writable rescue origin",

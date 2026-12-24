@@ -390,6 +390,35 @@ fn outdated(headers: &[MemberExamine], spare: usize) -> bool {
     ran && current(headers.iter()).is_none_or(|slots| slots.len() != headers.len())
 }
 
+/// The slots in use when the array lost more disks than it can miss. It saves
+/// nothing after that, so none of them missed anything, although the ones that
+/// stayed count further. None if that is not how it stopped.
+fn in_use_at_stop(headers: &[(usize, MemberExamine)], spare: usize) -> Option<BTreeSet<usize>> {
+    let used = |m: &MemberExamine| m.active.iter().filter(|a| **a).count();
+    let enough = |m: &MemberExamine| used(m) + spare >= m.active.len();
+    let newest = headers.iter().map(|(_, m)| m.events).max()?;
+    let top = headers.iter().filter(|(_, m)| m.events == newest);
+    let left = top.map(|(_, m)| m).min_by_key(|m| used(m))?;
+    let lost = headers
+        .iter()
+        .filter(|(slot, _)| left.active.get(*slot) != Some(&true));
+    let last = lost
+        .map(|(_, m)| m)
+        .max_by_key(|m| (m.events, std::cmp::Reverse(used(m))))?;
+    let slots: BTreeSet<usize> = (0..last.active.len()).filter(|s| last.active[*s]).collect();
+    let current = |slot: &usize| {
+        let mut own = headers.iter().filter(|(s, _)| s == slot);
+        let on = left.active.get(*slot) == Some(&true);
+        own.any(|(_, m)| m.events == last.events || on && m.events > last.events)
+    };
+    let stayed = left.active.iter().zip(&last.active);
+    (!enough(left)
+        && enough(last)
+        && stayed.into_iter().all(|(left, last)| *last || !left)
+        && slots.iter().all(current))
+    .then_some(slots)
+}
+
 /// Strict per-slot examine classification against recorded ParitySet identity.
 /// Rejects duplicate roles, stale members, wrong UUID, wrong data offset, wrong
 /// width, or unfamiliar states as AmbiguousOffline.
@@ -1095,7 +1124,7 @@ pub(super) fn create_parity_set_on_linux(
             &dir,
         ],
     )?;
-    verify_scrub_completion(&session::check(pool, &set, None)?)?;
+    verify_scrub_completion(&session::check(journal, pool, &set, None)?)?;
     command("btrfs", &["scrub", "start", "-B", "-r", &dir])?;
     require(
         super::linux::clean_scrub(&command("btrfs", &["scrub", "status", &dir])?),
@@ -1408,6 +1437,7 @@ pub(super) fn restore_bitmap(pool: &str, set: &ParitySet) -> Result<bool> {
 }
 
 mod damaged;
+mod flush;
 mod protection;
 pub(super) mod rebuild;
 pub(super) mod reshape;
@@ -1451,7 +1481,7 @@ fn check_sync(
     )?;
     let action = read("sync_action")?;
     require(
-        action == "idle" || (checking && matches!(action.as_str(), "check" | "resync")),
+        action == "idle" || (checking && matches!(action.as_str(), "check" | "resync" | "repair")),
         "unexpected parity sync action",
     )?;
     let mismatches = read("mismatch_cnt")?.parse::<u64>().map_err(invalid)?;
@@ -1996,6 +2026,7 @@ pub(super) fn protected_now(pool: &str, set: &ParitySet) -> Result<()> {
                 ),
             "parity set lost a disk",
         )?;
+        flush::flushed(&Path::new("/sys/block").join(name))?;
     }
     Ok(())
 }
@@ -2145,7 +2176,11 @@ fn assemble_parity_set_ex(
                         == set.fs_uuid,
                     "unexpected assembled parity filesystem",
                 )?;
-                mount_root(&md_dev, &dir, if ro { "ro" } else { "rw" })?;
+                if hold && ro {
+                    mount_held(pool, set)?;
+                } else {
+                    mount_root(&md_dev, &dir, if ro { "ro" } else { "rw" })?;
+                }
             }
             require(
                 super::guard::verify_mount_for_teardown(&dir, Some(&set.fs_uuid), Some(&md_dev))?,
@@ -2396,7 +2431,14 @@ fn assemble_parity_set_ex(
     // If >= 1 tier fails to assemble while >= 1 other tier is online, mount ro,degraded salvage!
     let mut missing_tier = false;
     for tier in &set.extra_tiers {
-        match span::assemble_extra_tier(pool, &set.home_id, tier, present_members, effective_ro) {
+        match span::assemble_extra_tier(
+            pool,
+            &set.home_id,
+            tier,
+            present_members,
+            effective_ro,
+            hold,
+        ) {
             Ok(tier_ro) => {
                 effective_ro |= tier_ro;
             }
@@ -2427,9 +2469,10 @@ fn assemble_parity_set_ex(
             span::mount_spanned_salvage(pool, set, &md_dev)?;
             return Ok(true);
         }
-        if let Err(e) = mount_root(&md_dev, &dir, if effective_ro { "ro" } else { "rw" }) {
-            require(hold, &e.1)?;
-            mount_unreplayed(&md_dev, &dir)?;
+        if hold {
+            mount_held(pool, set)?;
+        } else {
+            mount_root(&md_dev, &dir, if effective_ro { "ro" } else { "rw" })?;
         }
         // Re-check running degraded state immediately after writable mount (Row 2):
         // if a member dropped between examine and mount, withdraw rw immediately and propagate any withdrawal failure!
@@ -2448,7 +2491,17 @@ fn assemble_parity_set_ex(
     Ok(effective_ro)
 }
 
-fn mount_unreplayed(dev: &str, dir: &str) -> Result<()> {
+/// Opens a set for reading without writing the newest saves to their place.
+fn mount_held(pool: &str, set: &ParitySet) -> Result<()> {
+    let dev = md_device_path(pool, &set.home_id);
+    let dir = mount_path(pool, &set.home_id);
+    if !super::activation::unreplayed(&span::all_tier_md_paths(pool, set)) {
+        return mount_root(&dev, &dir, "ro");
+    }
+    mount_unreplayed(&dev, &dir)
+}
+
+pub(super) fn mount_unreplayed(dev: &str, dir: &str) -> Result<()> {
     let opts = "ro,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5";
     command("mount", &["-t", "btrfs", "-o", opts, dev, dir])?;
     require(
@@ -2888,11 +2941,14 @@ pub(super) fn same_age(pool: &str, set: &ParitySet, members: &[Member]) -> Resul
 }
 
 /// The members of a closed set that dropped out while the others went on. Fails
-/// unless the others prove that they are enough without them.
+/// unless the others prove that they are enough without them. A set that lost
+/// too many to go on is brought together again, unless its disks are `changing`.
 pub(super) fn dropped_out(
+    j: &super::journal::Journal,
     pool: &str,
     set: &ParitySet,
     members: &[Member],
+    changing: bool,
 ) -> Result<BTreeSet<String>> {
     let spare =
         |tier: Option<&super::records::ParityTier>| 1 + usize::from(tier.is_none() && dual(set));
@@ -2900,12 +2956,16 @@ pub(super) fn dropped_out(
     for (tier, group) in set.groups() {
         let extra = set.extra_tiers.iter().find(|t| t.tier_index == tier);
         let mut opened = Vec::new();
+        let state = extra.map_or(set.state, |t| t.state);
+        let mut settled =
+            !changing && matches!(state, ParitySetState::Ready | ParitySetState::Frozen);
         let result = (|| {
             let mut headers = Vec::new();
             for (slot, pm) in group.iter().enumerate().filter(|(_, m)| !m.absent.0) {
                 let name = open_closed(pool, set, members, extra, pm)?;
                 opened.push(name.clone());
                 let text = command("mdadm", &["--examine", &format!("/dev/mapper/{name}")])?;
+                settled &= !text.contains("Recovery Offset") && !text.contains("Reshape");
                 headers.push((
                     slot,
                     match extra {
@@ -2920,12 +2980,40 @@ pub(super) fn dropped_out(
             if let Some(slots) = left_behind(group, md, offset, spare(extra), &headers) {
                 return Ok(slots);
             }
-            let whole = headers.iter().all(|(slot, m)| {
+            let known = headers.iter().all(|(slot, m)| {
                 m.array_uuid == *md
                     && m.data_offset_sectors == offset
                     && m.raid_devices as usize == group.len()
                     && m.device_role as usize == *slot
-            }) && current(headers.iter().map(|(_, m)| m))
+            });
+            require(known, "a different parity member came back")?;
+            // A row that was only written in part spoils what the others
+            // compute for a disk that is not there.
+            let intact = |slots: &BTreeSet<usize>| {
+                slots.len() == group.len() || headers.iter().all(|(_, m)| !m.state_dirty)
+            };
+            let stopped = in_use_at_stop(&headers, spare(extra)).filter(intact);
+            if let Some(slots) = stopped.filter(|_| settled) {
+                let md_dev = span::tier_md_path(pool, &set.home_id, tier);
+                let names: Vec<String> = slots
+                    .iter()
+                    .map(|slot| &group[*slot].member_guid)
+                    .map(|guid| span::tier_dm_name(pool, guid, &set.home_id, tier))
+                    .collect();
+                let unfinished = headers.iter().any(|(_, m)| m.state_dirty);
+                if slots.len() == group.len() {
+                    session::note_rejoined(j, pool, &set.home_id)?;
+                }
+                bring_together(
+                    &md_dev,
+                    &names,
+                    &opened.iter().cloned().collect(),
+                    unfinished,
+                )?;
+                let older = headers.iter().map(|(slot, _)| *slot);
+                return Ok(older.filter(|slot| !slots.contains(slot)).collect());
+            }
+            let whole = current(headers.iter().map(|(_, m)| m))
                 .is_some_and(|slots| slots.len() == headers.len());
             require(whole, "parity members of different age")?;
             Ok(Vec::new())
@@ -2949,93 +3037,29 @@ pub(super) fn dropped_out(
     Ok(out)
 }
 
-/// Bring a closed set together again after more members were gone than it can
-/// miss. Those that stayed only counted the losses, so whatever came back with
-/// one common count missed no write. A full check follows before saving.
-pub(super) fn reunite(
-    pool: &str,
-    set: &ParitySet,
-    members: &[Member],
-    back: &BTreeSet<String>,
+/// Give the disks of a stopped array one common state. Starting it read-only
+/// leaves headers that contradict each other, so md has to write them, but
+/// nothing may be repaired yet. `unfinished` keeps md's list of the rows that
+/// were being written, which it would otherwise empty.
+fn bring_together(
+    md_dev: &str,
+    names: &[String],
+    opened: &BTreeSet<String>,
+    unfinished: bool,
 ) -> Result<()> {
-    for (tier, group) in set.groups() {
-        let extra = set.extra_tiers.iter().find(|t| t.tier_index == tier);
-        let mut opened = Vec::new();
-        let result = (|| {
-            require(present(group) == group.len(), "a member was given up")?;
-            let mut counts = Vec::new();
-            let mut roles = BTreeSet::new();
-            let mut headers = Vec::new();
-            for pm in group {
-                let name = open_closed(pool, set, members, extra, pm)?;
-                opened.push(name.clone());
-                let out = command("mdadm", &["--examine", &format!("/dev/mapper/{name}")])?;
-                let (found, md, offset) = match extra {
-                    None => (
-                        parse_member_examine(&out)?,
-                        &set.md_uuid,
-                        set.data_offset_sectors,
-                    ),
-                    Some(t) => (
-                        span::parse_tier_member_examine(&out, t.kind)?,
-                        &t.md_uuid,
-                        t.data_offset_sectors,
-                    ),
-                };
-                require(
-                    found.array_uuid == *md
-                        && found.data_offset_sectors == offset
-                        && found.raid_devices as usize == group.len()
-                        && (found.device_role as usize) < group.len()
-                        && roles.insert(found.device_role),
-                    "a different parity member came back",
-                )?;
-                counts.push((back.contains(&pm.member_guid), found.events));
-                headers.push(found);
-            }
-            if torn(&headers) {
-                return Ok(());
-            }
-            let spare = match extra.map(|t| t.kind) {
-                Some(super::records::TierKind::Raid1Mirror) => group.len() - 1,
-                _ => 1 + usize::from(dual(set)),
-            };
-            if !stopped_together(&counts, spare)? {
-                return Ok(());
-            }
-            let md_dev = span::tier_md_path(pool, &set.home_id, tier);
-            let devs: Vec<String> = opened.iter().map(|n| format!("/dev/mapper/{n}")).collect();
-            let mut args = vec!["--assemble", "--force", "--readonly", &md_dev];
-            args.extend(devs.iter().map(String::as_str));
-            let assembled = command("mdadm", &args);
-            super::guard::verified_md_stop(&md_dev, None, &opened.iter().cloned().collect())?;
-            assembled.map(drop)
-        })();
-        for name in &opened {
-            super::guard::verified_dm_close(name, None, None)?;
-        }
-        result?;
+    let devs: Vec<String> = names.iter().map(|n| format!("/dev/mapper/{n}")).collect();
+    let mut args = vec!["--assemble", "--force", "--readonly"];
+    if unfinished {
+        args.push("--update=resync");
     }
-    Ok(())
-}
-
-/// Whether the counters differ only because the array stopped. `counts` says
-/// for each member whether it was gone.
-fn stopped_together(counts: &[(bool, u64)], spare: usize) -> Result<bool> {
-    let of = |gone: bool| counts.iter().filter(move |c| c.0 == gone).map(|c| c.1);
-    let returned: BTreeSet<u64> = of(true).collect();
-    let stayed: BTreeSet<u64> = of(false).collect();
-    let common = returned.first().copied().unwrap_or_default();
-    if returned.len() == 1 && stayed.iter().all(|n| *n == common) {
-        return Ok(false);
-    }
-    require(
-        returned.len() == 1
-            && of(true).count() > spare
-            && stayed.first().is_some_and(|n| *n >= common),
-        "parity members of different age",
-    )?;
-    Ok(true)
+    args.push(md_dev);
+    args.extend(devs.iter().map(String::as_str));
+    let written = command("mdadm", &args).and_then(|_| {
+        std::fs::write(rebuild::sysfs(md_dev, "sync_action")?, "frozen").map_err(unavailable)?;
+        command("mdadm", &["--readwrite", md_dev])
+    });
+    super::guard::verified_md_stop(md_dev, None, opened)?;
+    written.map(drop)
 }
 
 fn open_closed(
@@ -3720,15 +3744,16 @@ Consistency Policy : ppl
 
     #[test]
     fn a_member_is_outdated_only_if_the_others_ran_on_without_it() {
+        let headers = |states: &[(u32, u64, &str)]| -> Vec<(usize, MemberExamine)> {
+            let header = |(role, events, active): &(u32, u64, &str)| {
+                let out = hdr("u", *role, *events, "active", active)
+                    .replace("Raid Devices : 3", "Raid Devices : 4");
+                (*role as usize, parse_member_header(&out).unwrap())
+            };
+            states.iter().map(header).collect()
+        };
         let outdated = |states: &[(u32, u64, &str)]| {
-            let headers: Vec<_> = states
-                .iter()
-                .map(|(role, events, active)| {
-                    let out = hdr("u", *role, *events, "active", active)
-                        .replace("Raid Devices : 3", "Raid Devices : 4");
-                    parse_member_header(&out).unwrap()
-                })
-                .collect();
+            let headers: Vec<_> = headers(states).into_iter().map(|(_, m)| m).collect();
             super::outdated(&headers, 1)
         };
         // The third one is away, and the first one missed what was saved.
@@ -3748,17 +3773,26 @@ Consistency Policy : ppl
             (2, 90, ".AAA"),
             (3, 90, ".AAA")
         ]));
-    }
-
-    #[test]
-    fn only_members_that_stopped_an_array_together_are_reunited() {
-        let together = [(false, 900), (true, 896), (true, 896)];
-        assert!(stopped_together(&together, 1).unwrap());
-        assert!(!stopped_together(&[(false, 9), (true, 9), (true, 9)], 1).unwrap());
-        // One of them missed what was saved without it.
-        assert!(stopped_together(&[(false, 900), (true, 898), (true, 896)], 1).is_err());
-        // The others could still save.
-        assert!(stopped_together(&together, 2).is_err());
+        let at_stop = |states| super::in_use_at_stop(&headers(states), 1);
+        let first_older = [
+            (0, 5, "AAAA"),
+            (1, 90, ".AAA"),
+            (2, 92, "..AA"),
+            (3, 92, "..AA"),
+        ];
+        assert_eq!(at_stop(&first_older), Some(BTreeSet::from([1, 2, 3])));
+        let two_at_once = [
+            (0, 90, "AAAA"),
+            (1, 90, "AAAA"),
+            (2, 92, "..AA"),
+            (3, 92, "..AA"),
+        ];
+        assert_eq!(at_stop(&two_at_once), Some(BTreeSet::from([0, 1, 2, 3])));
+        // The one that was lost last is not back.
+        assert_eq!(
+            at_stop(&[first_older[0], first_older[2], first_older[3]]),
+            None
+        );
     }
 
     #[test]

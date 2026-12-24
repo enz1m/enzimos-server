@@ -239,6 +239,10 @@ fn to_read(s: &Store, pool: &str, now: i64) -> Result<Vec<String>> {
         .filter(|(area, tried)| {
             now - tried >= RETRY
                 && !closed.contains(area)
+                && !layout.parity_sets.iter().any(|set| {
+                    set.fs_uuid == *area
+                        && super::parity::session::unproven(&s.journal, pool, &set.home_id)
+                })
                 && layout.homes().any(|home| home == area)
                 && !layout.home_uses(area, |m| layout.local.missing.contains(m))
                 // A Fast mirror can be read on the side that is left.
@@ -654,6 +658,10 @@ fn check_damaged(mount: &IntentMount, pool: &str, area: &str, by_owner: bool) ->
     let mirror = {
         let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
         let layout = s.verified_layout(pool)?;
+        let mut sets = layout.parity_sets.iter().filter(|p| p.fs_uuid == area);
+        if sets.any(|p| super::parity::session::unread(pool, &p.home_id)) {
+            return Ok(false);
+        }
         let mut mirrors = layout.fast_mirrors.iter();
         let mirror = mirrors.find(|f| f.fs_uuid == area).cloned();
         require(
@@ -882,22 +890,28 @@ fn unmount(s: &Store, pool: &str, area: &str) -> Result<()> {
 
 /// Btrfs refuses to save to a disk that was read-only when it was mounted. So a
 /// home whose array was opened that way is mounted again before its check, still
-/// for reading only. The device of an SSD cache is never read-only.
+/// for reading only. The device of an SSD cache is never read-only. The same
+/// goes for a home whose newest saves were left where they are until now.
 pub(super) fn remount_for_check(
     s: &mut Store,
     pool: &str,
     layout: &Layout,
     set: &super::records::ParitySet,
 ) -> Result<()> {
-    if super::writers::home_has_attached_cache(layout, &set.fs_uuid)
-        || !super::parity::session::opened_readonly(pool, set)?
-    {
+    let root = super::parity::mount_path(pool, &set.home_id);
+    let cached = super::writers::home_has_attached_cache(layout, &set.fs_uuid);
+    let unreplayed = super::activation::option(&root, "rescue=nologreplay").unwrap_or(false);
+    if !unreplayed && (cached || !super::parity::session::opened_readonly(pool, set)?) {
         return Ok(());
     }
+    let devices = super::linux::btrfs_devices(&set.fs_uuid)?;
     unmount(s, pool, &set.fs_uuid)?;
+    if unreplayed && let Err(e) = super::parity::session::try_log(&s.journal, pool, set, &devices) {
+        s.activate(pool, false)?;
+        return Err(e);
+    }
     super::parity::session::allow_writes(pool, set)?;
     s.activate(pool, false)?;
-    let root = super::parity::mount_path(pool, &set.home_id);
     require(
         super::linux::mounted(&root, &set.fs_uuid, 5)?,
         "this storage went offline as the check started. Check again",
@@ -1143,6 +1157,20 @@ pub(super) fn check_parity_set(
     digest: &str,
     after_stop: bool,
 ) -> Result<u64> {
+    if super::parity::session::unread(id, home_id) {
+        let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+        let layout = s.verified_layout(id)?;
+        drop(s);
+        let mut sets = layout.parity_sets.iter();
+        let set = sets.find(|ps| ps.home_id == home_id);
+        let set = set.ok_or_else(|| invalid("unknown parity set"))?;
+        super::parity::session::read_newest(
+            &Journal::pin(mount.clone(), false)?,
+            id,
+            &layout,
+            set,
+        )?;
+    }
     let in_use = begin_in_use(mount, id, home_id)?;
     let (s, layout) = match in_use {
         Some(layout) => (None, layout),
@@ -1203,7 +1231,7 @@ pub(super) fn check_parity_set(
     let md_res = if repaired {
         Ok(None)
     } else {
-        super::parity::session::check(id, &set, cache).map(Some)
+        super::parity::session::check(&journal, id, &set, cache).map(Some)
     };
     // What the check itself found counts first.
     let settled = match generation {

@@ -126,6 +126,146 @@ fn seal(pool: &str, id: &str) -> String {
     format!("pools/{pool}/parity-closed-{id}")
 }
 
+fn rejoined(pool: &str, id: &str) -> String {
+    format!("pools/{pool}/parity-rejoined-{id}")
+}
+
+fn stopped_path(pool: &str, id: &str) -> String {
+    format!("pools/{pool}/parity-rejoined-stopped-{id}")
+}
+
+/// Asks for a check of everything before the parity of this set counts again.
+pub(super) fn note_rejoined(j: &Journal, pool: &str, id: &str) -> Result<()> {
+    j.replace(&rejoined(pool, id), &true)?;
+    newest().insert((pool.into(), id.into()), Newest::Unread);
+    home(pool, id).lock().map_err(unavailable)?.leave_unproven();
+    Ok(())
+}
+
+/// Whether this set was brought together after it lost too many disks, and its
+/// parity and files weren't found right since.
+pub(in super::super) fn unproven(j: &Journal, pool: &str, id: &str) -> bool {
+    let key = rejoined(pool, id);
+    !matches!(j.exists(&key), Ok(false)) && !matches!(j.single(&key), Ok(false))
+}
+
+/// Whether the file system of an unproven set had stopped as well, which puts
+/// its structure in doubt.
+fn stopped(j: &Journal, pool: &str, id: &str) -> Result<bool> {
+    let key = stopped_path(pool, id);
+    Ok(j.exists(&key)? && j.single(&key)?)
+}
+
+/// Leaves the errors from before the loss to the check of an unproven set,
+/// which reads everything before anything is written.
+pub(in super::super) fn take_reports(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    use super::super::damage;
+    if damage::file_system_errors(j, pool)?.contains(&set.fs_uuid) {
+        j.replace(&stopped_path(pool, &set.home_id), &true)?;
+    }
+    damage::clear_reports(j, pool, &set.fs_uuid)
+}
+
+pub(super) fn prove(j: &Journal, pool: &str, id: &str) -> Result<()> {
+    if unproven(j, pool, id) {
+        if stopped(j, pool, id)? {
+            j.replace(&stopped_path(pool, id), &false)?;
+        }
+        j.replace(&rejoined(pool, id), &false)?;
+        newest().remove(&(pool.into(), id.into()));
+    }
+    Ok(())
+}
+
+/// What is known of the last commit of an unproven set. Nothing may be written
+/// to the set before all of it was read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Newest {
+    Unread,
+    /// Parts of it were lost with the disks.
+    CutOff,
+    Read,
+}
+
+static NEWEST: Mutex<BTreeMap<(String, String), Newest>> = Mutex::new(BTreeMap::new());
+
+fn newest() -> std::sync::MutexGuard<'static, BTreeMap<(String, String), Newest>> {
+    NEWEST.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(in super::super) fn unread(pool: &str, id: &str) -> bool {
+    let known = newest().get(&(pool.into(), id.into())).copied();
+    known.is_some_and(|n| n != Newest::Read)
+}
+
+pub(in super::super) fn cut_off(pool: &str, id: &str) -> bool {
+    newest().get(&(pool.into(), id.into())) == Some(&Newest::CutOff)
+}
+
+/// Reads the last commit of an unproven set, which is open for reading only.
+pub(in super::super) fn read_newest(
+    j: &Journal,
+    pool: &str,
+    layout: &super::super::Layout,
+    set: &ParitySet,
+) -> Result<()> {
+    require(opened(pool, set)?, "not checked, this storage is offline")?;
+    let dir = mount_path(pool, &set.home_id);
+    let whole = mounted(&dir, &set.fs_uuid, 5)?
+        && if super::super::activation::option(&dir, "rescue=nologreplay")? {
+            // Btrfs refuses to scrub it like this.
+            rebuild::nothing_new(j, pool, layout, set, None)?
+        } else {
+            let status = super::super::linux::scrub_status(&dir, true)?;
+            super::super::linux::clean_scrub(&status)
+                || rebuild::nothing_new(j, pool, layout, set, Some(&status))?
+        };
+    require(
+        !super::super::writers::cohort::stopping(),
+        "the server is stopping",
+    )?;
+    for md in span::all_tier_md_paths(pool, set) {
+        require(
+            reshape::sys(&md, "degraded")? == "0",
+            "a disk went missing during the check",
+        )?;
+    }
+    let found = if whole {
+        require(
+            !stopped(j, pool, &set.home_id)? || super::damaged::sound(&dir)?,
+            "its file system is damaged",
+        )?;
+        super::super::damage::clear_reports(j, pool, &set.fs_uuid)?;
+        Newest::Read
+    } else {
+        Newest::CutOff
+    };
+    newest().insert((pool.into(), set.home_id.clone()), found);
+    require(whole, HALFWAY)
+}
+
+const HALFWAY: &str = "the last save stopped halfway when too many disks were gone at once. The disks stay as they are until an update can open it";
+
+/// Btrfs finishes flushed saves when it opens a set for writing, and refuses
+/// to open it if a part of them was lost. Tries that on a copy of a closed set.
+pub(in super::super) fn try_log(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+    devices: &[String],
+) -> Result<()> {
+    use super::super::overlay::try_out;
+    let Err(e) = try_out(devices, &set.fs_uuid, "") else {
+        return Ok(());
+    };
+    try_out(devices, &set.fs_uuid, ",rescue=nologreplay")?;
+    if unproven(j, pool, &set.home_id) {
+        newest().insert((pool.into(), set.home_id.clone()), Newest::CutOff);
+        return Err(invalid(HALFWAY));
+    }
+    Err(e)
+}
+
 fn switch(pool: &str, id: &str) -> String {
     format!("pools/{pool}/parity-switch-{id}")
 }
@@ -479,20 +619,26 @@ impl State {
         self.generation = record.generation;
         self.fits = record.fits;
         // Double parity goes on checking everything.
-        let whole = complete(&set.members) && !set.dual();
+        let unproven = unproven(j, pool, &set.home_id);
+        let whole = complete(&set.members) && !set.dual() && !unproven;
         let whole = whole && set.extra_tiers.iter().all(|t| complete(&t.members));
         let cut = record.open && record.proves(set) && whole;
         self.marked = cut || record.marked;
         self.brief = cut || (record.brief && whole);
-        self.intact = record.intact && !self.marked;
+        self.intact = record.intact && !self.marked && !unproven;
         // A set closed while it grew has no proof for its new tier.
         let grown = record.tier_events.len() != set.extra_tiers.len();
-        self.paused = if record.verified.is_some() && (record.open || grown) {
+        self.paused = if unproven || (record.verified.is_some() && (record.open || grown)) {
             Some(Pause::UncleanStop)
         } else {
             record.paused
         };
-        if consumed && closed.as_ref() == Some(&record) && !record.open && record.proves(set) {
+        if !unproven
+            && consumed
+            && closed.as_ref() == Some(&record)
+            && !record.open
+            && record.proves(set)
+        {
             self.events.clone_from(&record.events);
             self.tier_events.clone_from(&record.tier_events);
             self.write(j, pool, set, true, true)?;
@@ -531,6 +677,7 @@ impl Session {
         self.fs_uuid == set.fs_uuid
             && self.md_uuid == set.md_uuid
             && !super::rebuild::is_dirty(pool, &set.home_id)
+            && !unproven(j, pool, &set.home_id)
             && (self.intact || self.sealed(j, pool, &set.home_id) || switching(j, pool, set, self))
     }
 
@@ -774,6 +921,7 @@ pub(in super::super) fn interrupted(pool: &str, id: &str) -> bool {
     let h = home(pool, id);
     h.lock().is_ok_and(|s| {
         !s.began
+            && !cut_off(pool, id)
             && s.admitted.is_none()
             && match s.paused {
                 Some(Pause::UncleanStop | Pause::CheckInterrupted) => true,
@@ -852,6 +1000,17 @@ pub(in super::super) fn activate(
     let mut s = h.lock().map_err(unavailable)?;
     s.behind.clear();
     s.apart = None;
+    let known = newest().contains_key(&(pool.into(), set.home_id.clone()));
+    if unproven(j, pool, &set.home_id) && (!known || !opened(pool, set)?) {
+        newest().insert((pool.into(), set.home_id.clone()), Newest::Unread);
+        take_reports(j, pool, set)?;
+    }
+    let present = |m: &super::ParityMember| {
+        m.absent.0 || members.iter().any(|d| d.records_guid == m.member_guid)
+    };
+    let all_there = || set.groups().all(|(_, group)| group.iter().all(present));
+    let unread = unread(pool, &set.home_id);
+    let hold = hold && !(unread && all_there());
     if hold && s.set.is_none() {
         // The proof of the last clean stop stays unused until the disk is back.
         let result = assemble_parity_set_ex(pool, set, members, None, cached, false, true);
@@ -905,7 +1064,7 @@ pub(in super::super) fn activate(
                 .as_ref(),
             cached,
             live,
-            hold,
+            hold || unread,
         )?;
         if ro {
             return Ok(true);
@@ -917,6 +1076,10 @@ pub(in super::super) fn activate(
         )?;
         Ok(false)
     })();
+    let result = result.and_then(|ro| match ro {
+        false if !live => super::flush::opened(pool, set).map(|()| false),
+        ro => Ok(ro),
+    });
     if matches!(result, Ok(false)) {
         protection::cache_stripes(pool, set);
         return Ok(Some(false));
@@ -1134,6 +1297,10 @@ pub(in super::super) fn require_in_use(j: &Journal, pool: &str, set: &ParitySet)
 /// can't be written to. A check needs one that can.
 pub(in super::super) fn allow_writes(pool: &str, set: &ParitySet) -> Result<()> {
     require(
+        !unread(pool, &set.home_id),
+        "the last save has to be read first",
+    )?;
+    require(
         set.ready.is_none()
             || super::super::ready::covers(set, Some(super::super::ready::array(pool, set)? * 2)),
         "the array is larger than what is prepared",
@@ -1296,7 +1463,7 @@ fn still_until(path: String, end: Instant) -> Result<Option<Option<Still>>> {
 /// if the set needs a full check instead.
 pub(in super::super) fn repair_marked(j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
     let h = home(pool, &set.home_id);
-    if !h.lock().is_ok_and(|s| s.brief) {
+    if unproven(j, pool, &set.home_id) || !h.lock().is_ok_and(|s| s.brief) {
         return Ok(false);
     }
     let arrays = span::all_tier_md_paths(pool, set);
@@ -1352,6 +1519,7 @@ pub(super) fn resynced(md: &str) -> Result<bool> {
 
 /// After the check of a set in use, `settle` has to follow.
 pub(in super::super) fn check(
+    j: &Journal,
     pool: &str,
     set: &ParitySet,
     cache: Option<&Cache>,
@@ -1368,7 +1536,18 @@ pub(in super::super) fn check(
     } else {
         allow_writes(pool, set).and_then(|()| stop_leftover(pool, set))
     }
-    .and_then(|()| check_twice(pool, set, cache));
+    .and_then(|()| check_twice(pool, set, cache))
+    .and_then(|proof| {
+        if !unproven(j, pool, &set.home_id) || proof.degraded_during_check {
+            return Ok(proof);
+        }
+        // A row that was being written when the disks went has no right parity.
+        if proof.mismatch_cnt == 0 {
+            return Ok(proof);
+        }
+        super::rebuild::derive(pool, set, 0)?;
+        check_twice(pool, set, cache)
+    });
     if in_use {
         return result;
     }
@@ -1468,6 +1647,7 @@ pub(in super::super) fn finish<T>(
         )?;
         s.running = false;
         protection::cache_stripes(pool, set);
+        super::flush::opened(pool, set)?;
         s.write(j, pool, set, true, true)?;
         super::super::pause("parity-before-restore");
         let value = restore()?;
@@ -1803,6 +1983,24 @@ mod tests {
         assert!(live.open(&j, "p", &set).unwrap());
         assert!(live.admitted(&j, "p", &set));
         assert!(!State::default().open(&j, "p", &set).unwrap());
+    }
+
+    #[test]
+    fn a_set_brought_together_needs_a_full_check() {
+        let (_dir, j, mut set) = fixture();
+        set.home_id = "rejoined".into();
+        let close = || {
+            let mut s = State::default();
+            s.invalidate(&j, "p", &set).unwrap();
+            s.write(&j, "p", &set, true, false).unwrap();
+        };
+        let opens = || State::default().open(&j, "p", &set).unwrap();
+        note_rejoined(&j, "p", &set.home_id).unwrap();
+        close();
+        assert!(!opens());
+        prove(&j, "p", &set.home_id).unwrap();
+        close();
+        assert!(opens());
     }
 
     #[test]

@@ -97,14 +97,14 @@ fn cache_faults_path(pool: &str) -> String {
     format!("pools/{pool}/cache-faults")
 }
 
-/// Homes that lost a cache which only held copies. Their file systems stopped
-/// because of it, not because of a disk that holds their files.
+/// Homes that lost a cache which only held copies, or too many disks at once.
+/// Their file systems stopped because of that, so the server checks them.
 pub(super) fn cache_faults(j: &Journal, pool: &str) -> Result<BTreeSet<String>> {
     saved(j, &cache_faults_path(pool))
 }
 
-/// Has the server check a home by itself whose file system stopped because of
-/// its cache.
+/// Has the server check a home by itself whose file system stopped because its
+/// cache or too many of its disks were gone.
 pub(super) fn blame_cache(j: &Journal, pool: &str, area: &str) -> Result<()> {
     if !file_system_errors(j, pool)?.contains(area) {
         return Ok(());
@@ -186,6 +186,13 @@ pub(super) fn report_unproven(j: &Journal, pool: &str, area: &str) -> Result<()>
     report(j, pool, area)?;
     writers::cohort::fence_home(pool, area);
     Ok(())
+}
+
+/// This home stopped because too many of its disks were gone at once. They are
+/// all back, so the server checks it by itself.
+pub(super) fn blame_loss(j: &Journal, pool: &str, area: &str) -> Result<()> {
+    report_unproven(j, pool, area)?;
+    blame_cache(j, pool, area)
 }
 
 pub(super) fn report(j: &Journal, pool: &str, area: &str) -> Result<()> {

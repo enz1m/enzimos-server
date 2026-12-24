@@ -339,12 +339,14 @@ fn torn_without_log(tier: &ParityTier, headers: &[&str]) -> bool {
 /// Assemble a single extra tier (`tier_index >= 1`) without mounting Btrfs.
 /// Returns `Ok(true)` if degraded (RO required), `Ok(false)` if clean full-width,
 /// or `Err` if the tier cannot assemble (e.g., 2+ disks missing in this tier).
+/// A `closed` one is not written to, not even by md itself.
 pub fn assemble_extra_tier(
     pool: &str,
     home_id: &str,
     tier: &ParityTier,
     present_members: &[Member],
     want_ro: bool,
+    closed: bool,
 ) -> Result<bool> {
     let md_dev = tier_md_path(pool, home_id, tier.tier_index);
     if Path::new(&md_dev).try_exists().map_err(unavailable)? {
@@ -426,6 +428,7 @@ pub fn assemble_extra_tier(
     match decision {
         ExamineDecision::CleanFullWidth => {
             let mut args: Vec<&str> = vec!["--assemble", &md_dev, "--uuid", &tier.md_uuid];
+            args.extend(closed.then_some("--readonly"));
             for p in &dm_paths {
                 args.push(p);
             }
@@ -436,6 +439,7 @@ pub fn assemble_extra_tier(
         }
         ExamineDecision::CleanDegraded => {
             let mut args: Vec<&str> = vec!["--assemble", "--run", &md_dev, "--uuid", &tier.md_uuid];
+            args.extend(closed.then_some("--readonly"));
             for p in &dm_paths {
                 args.push(p);
             }
@@ -447,6 +451,7 @@ pub fn assemble_extra_tier(
             if present(&tier.members) < tier.members.len() && !torn_without_log(tier, &refs) =>
         {
             let mut args: Vec<&str> = vec!["--assemble", "--run", &md_dev, "--uuid", &tier.md_uuid];
+            args.extend(closed.then_some("--readonly"));
             args.extend(dm_paths.iter().map(String::as_str));
             command("mdadm", &args)?;
             let _ = command("btrfs", &["device", "scan", &md_dev]);
@@ -454,6 +459,7 @@ pub fn assemble_extra_tier(
         }
         ExamineDecision::DirtyFullWidth => {
             let mut args: Vec<&str> = vec!["--assemble", &md_dev, "--uuid", &tier.md_uuid];
+            args.extend(closed.then_some("--readonly"));
             for p in &dm_paths {
                 args.push(p);
             }
@@ -533,8 +539,9 @@ pub fn try_salvage_extra_tiers(
         return Ok(false);
     }
     let mut online_dev = None;
+    let closed = super::session::unread(pool, &set.home_id);
     for tier in &set.extra_tiers {
-        if assemble_extra_tier(pool, &set.home_id, tier, present_members, true).is_ok() {
+        if assemble_extra_tier(pool, &set.home_id, tier, present_members, true, closed).is_ok() {
             let md = tier_md_path(pool, &set.home_id, tier.tier_index);
             let _ = command("btrfs", &["device", "scan", &md]);
             online_dev.get_or_insert(md);

@@ -4897,6 +4897,18 @@ impl Operation {
                     .ok_or_else(|| invalid("unknown parity set"))?
                     .clone();
                 let ev_path = format!("pools/{id}/parity-maintenance-evidence-{home_id}");
+                if action == "rebuild-and-verify" && super::parity::session::unread(id, &home_id) {
+                    // Reading everything takes long, so other work goes on.
+                    let journal = super::journal::Journal::pin(self.mount.clone(), false)?;
+                    drop(s);
+                    drop(priority.take());
+                    super::parity::session::read_newest(&journal, id, &layout, &set)?;
+                    s = Store::open_wait(self.mount.clone(), std::time::Duration::from_secs(20))?;
+                    require(
+                        s.verified_layout(id)?.parity_sets.contains(&set),
+                        "this storage changed during the check. Check again",
+                    )?;
+                }
                 if action == "evidence" {
                     let mut member_evidence = Vec::new();
                     let mut complete = true;
@@ -5011,7 +5023,7 @@ impl Operation {
 
                 let mut damage_reason: Option<String> = None;
                 let mut incomplete_reason: Option<String> = None;
-                match super::parity::session::check(id, &set, cache) {
+                match super::parity::session::check(&journal, id, &set, cache) {
                     Ok(proof) => {
                         if proof.mismatch_cnt > 0 {
                             damage_reason = Some(format!(
@@ -6069,6 +6081,7 @@ fn inventory(
             "writable": is_rw && !unresolved_scrub && ps.state == super::records::ParitySetState::Ready,
             "nextAction": next_action,
             "folders": parity_folders,
+            "cutOff": super::parity::session::cut_off(id, &ps.home_id),
         });
         status["heldOpen"] = json!(
             super::parity::session::interrupted(id, &ps.home_id)
@@ -7091,6 +7104,26 @@ fn guidance(v: &Value) -> Value {
         .filter_map(|f| f["name"].as_str())
         .collect::<Vec<_>>()
         .join(", ");
+    let cut_off = v["inventory"]["paritySetStatus"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|set| set["cutOff"] == true)
+        .flat_map(|set| set["folders"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if matches!(action, "none" | "inspect" | "scrub")
+        && state == "enrolled"
+        && !cut_off.is_empty()
+        && v["job"].is_null()
+        && (v["repair"].is_null() || action == "scrub")
+    {
+        return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":"inspect",
+            "reason":format!("Too many disks were gone at once, and the last save to {cut_off} stopped halfway."),
+            "prerequisite":"Nothing can be saved there, and some or all of its files can't be opened. A later update will be able to open it. Keep all disks connected and don't erase any of them.",
+            "effect":"The disks stay as they are until then."});
+    }
     if action == "inspect"
         && state == "enrolled"
         && !checking.is_empty()

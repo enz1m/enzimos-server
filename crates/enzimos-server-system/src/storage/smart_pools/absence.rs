@@ -790,13 +790,16 @@ fn undecided(layout: &Layout, known: &BTreeMap<String, Returned>, home: &str) ->
 }
 
 /// Compare the disks that came back with those that stayed.
+#[allow(clippy::too_many_arguments)]
 fn unchanged(
+    j: &Journal,
     pool: &str,
     layout: &Layout,
     area: &str,
     guid: &str,
     back: &BTreeSet<String>,
     absent: &BTreeSet<String>,
+    changing: bool,
 ) -> Result<()> {
     if let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == area) {
         // The disks of a cache are compared whenever it is assembled.
@@ -804,6 +807,7 @@ fn unchanged(
             return Ok(());
         }
         let mut stayed = BTreeSet::new();
+        let mut returned = BTreeSet::new();
         let mut newest = 0;
         let mut own = None;
         for m in layout
@@ -827,7 +831,10 @@ fn unchanged(
             newest = newest.max(commit[0]);
             if m.records_guid == guid {
                 own = Some(commit);
-            } else if !back.contains(&m.records_guid) {
+            }
+            if back.contains(&m.records_guid) {
+                returned.insert(commit);
+            } else {
                 stayed.insert(commit);
             }
         }
@@ -839,6 +846,18 @@ fn unchanged(
             // All of them were gone together. That is no different from a
             // power cut, and their open epoch is verified before any write.
             return require(newest - own[0] <= 1, "an older copy came back");
+        }
+        // With more disks gone than it can miss, Btrfs still finishes the commit
+        // it was writing. Those that stayed hold all of it, and a check gives
+        // the others their copies.
+        if !changing
+            && !a.legs.iter().any(|leg| absent.contains(leg))
+            && !layout.home_readable(area, |m| back.contains(m))
+            && returned.len() == 1
+            && stayed.len() == 1
+            && stayed.iter().all(|commit| commit[0] == own[0] + 1)
+        {
+            return super::damage::report_unproven(j, pool, area);
         }
         stayed.insert(own);
         return require(stayed.len() == 1 && own[3] == 0, "copies of different age");
@@ -868,13 +887,8 @@ fn unchanged(
             if e.0 == "storage-state-unavailable" || !absent.is_empty() {
                 return Err(e);
             }
-            parity::reunite(pool, whole, &layout.members, back).or_else(|e| {
-                if stayed || e.0 == "storage-state-unavailable" {
-                    return Err(e);
-                }
-                let out = parity::dropped_out(pool, whole, &layout.members)?;
-                require(!out.contains(guid), "it dropped out before the others")
-            })
+            let out = parity::dropped_out(j, pool, whole, &layout.members, changing)?;
+            require(!out.contains(guid), "it dropped out before the others")
         });
     }
     // The two sides of a Fast mirror are compared whenever it is assembled.
@@ -1721,6 +1735,7 @@ impl Store {
             open_volumes(&self.journal, pool, m)?;
         }
         let mut moving = super::disk_move::open_job(self, pool)?;
+        let changing = parity::rebuild::pending(&self.journal, pool)?.is_some();
         for guid in asked {
             if let Some(job) = &mut moving
                 && layout.home_uses(&job.area_uuid, |m| m == guid)
@@ -1731,7 +1746,18 @@ impl Store {
             let result = homes
                 .iter()
                 .filter(|a| layout.home_uses(a, |m| m == guid) && Some(**a) != moves)
-                .try_for_each(|area| unchanged(pool, layout, area, guid, back, &absent));
+                .try_for_each(|area| {
+                    unchanged(
+                        &self.journal,
+                        pool,
+                        layout,
+                        area,
+                        guid,
+                        back,
+                        &absent,
+                        changing,
+                    )
+                });
             match result {
                 Ok(()) => {
                     same.insert(guid.clone());
@@ -1749,6 +1775,18 @@ impl Store {
             let mut rest = layout.clone();
             rest.local.missing.retain(|g| !same.contains(g));
             release(pool, &rest, area)?;
+            let missing = &layout.local.missing;
+            if !layout.home_readable(area, |m| missing.contains(m))
+                && !rest.home_uses(area, |m| rest.local.missing.contains(m))
+            {
+                let j = &self.journal;
+                let mut sets = layout.parity_sets.iter().filter(|s| s.fs_uuid == *area);
+                if let Some(set) = sets.find(|s| parity::session::unproven(j, pool, &s.home_id)) {
+                    parity::session::take_reports(j, pool, set)?;
+                } else if super::damage::file_system_errors(j, pool)?.contains(*area) {
+                    super::damage::blame_loss(j, pool, area)?;
+                }
+            }
         }
         Ok(same)
     }

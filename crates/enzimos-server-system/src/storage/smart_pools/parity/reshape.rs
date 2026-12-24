@@ -863,6 +863,7 @@ impl Array<'_> {
                 tier,
                 &self.layout.members,
                 false,
+                false,
             )?;
         }
         if self.any_lost() {

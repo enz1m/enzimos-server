@@ -824,6 +824,18 @@ pub(super) fn scrub_status(path: &str, readonly: bool) -> Result<String> {
     command("btrfs", &["scrub", "status", path])
 }
 
+/// The devices of a mounted Btrfs file system.
+pub(super) fn btrfs_devices(uuid: &str) -> Result<Vec<String>> {
+    let found = std::fs::read_dir(format!("/sys/fs/btrfs/{uuid}/devices"));
+    found
+        .map_err(super::unavailable)?
+        .map(|d| {
+            let name = d.map_err(super::unavailable)?.file_name();
+            Ok(format!("/dev/{}", name.to_string_lossy()))
+        })
+        .collect()
+}
+
 /// How much of a running check is done.
 pub(super) fn scrub_percent(path: &str) -> Option<u8> {
     percent_of(&command("btrfs", &["scrub", "status", path]).ok()?)

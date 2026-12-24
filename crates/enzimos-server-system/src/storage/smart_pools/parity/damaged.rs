@@ -18,14 +18,23 @@ pub(super) enum Damage {
 /// More blocks than this take too long to look up one by one.
 const MAX_BLOCKS: u64 = 100_000;
 
-/// `scrub` is what a finished scrub of this read-only mount said.
-pub(super) fn find(dir: &str, scrub: &str) -> Result<Damage> {
-    let Some(blocks) = checksum_errors(scrub) else {
+/// Whether the structure of the file system on this mount is right.
+pub(super) fn sound(dir: &str) -> Result<bool> {
+    let dev = command("findmnt", &["-rn", "-o", "SOURCE", "--mountpoint", dir])?;
+    Ok(check(dev.trim(), &[])?.0)
+}
+
+/// `scrub` is what a finished scrub of this read-only mount said, if Btrfs can
+/// scrub it.
+pub(super) fn find(dir: &str, scrub: Option<&str>) -> Result<Damage> {
+    let blocks = scrub.map(checksum_errors);
+    if blocks == Some(None) {
         return Ok(Damage::Untied(
             "the disks returned errors that can't be tied to files".into(),
         ));
-    };
-    if blocks > MAX_BLOCKS {
+    }
+    let blocks = blocks.flatten();
+    if blocks > Some(MAX_BLOCKS) {
         return Ok(Damage::Untied("too much of it is damaged".into()));
     }
     require(
@@ -43,10 +52,13 @@ pub(super) fn find(dir: &str, scrub: &str) -> Result<Damage> {
     }
     let (_, list) = check(dev, &["--check-data-csum"])?;
     let bad = bad_blocks(&list);
-    if bad.len() as u64 != blocks {
+    if blocks.is_some_and(|n| n != bad.len() as u64) {
         return Ok(Damage::Untied(
             "some of the damage isn't in the content of files".into(),
         ));
+    }
+    if bad.len() as u64 > MAX_BLOCKS {
+        return Ok(Damage::Untied("too much of it is damaged".into()));
     }
     let mut files = BTreeSet::new();
     for block in bad {

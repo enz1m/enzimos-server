@@ -14,6 +14,7 @@ export type EditingHold =
   | "diskChanged"
   | "diskUnreliable"
   | "unreadable"
+  | "cutOff"
   | "needsRepair"
   | "checkFailed"
   | "checking"
@@ -54,9 +55,11 @@ const closedText = (known: boolean | null) => (known ? "" : known === false ? "-
 export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: Text): string | null => {
   const readable = !i || folderLayout(i, folder.area).readable;
   const copy = i && readable ? [t("smart-hold-copy")] : [];
-  if (!readable && folder.editingHold !== "unreadable" && folder.editingHold !== "moving")
+  if (!readable && !["unreadable", "cutOff", "moving"].includes(folder.editingHold ?? ""))
     return t("smart-hold-closed" + closedText(filesOnDisks(i, folder.area)));
   switch (folder.editingHold) {
+    case "cutOff":
+      return t("smart-hold-cut-off");
     case "diskMissing":
       return [
         ...(needsNewDisk(i, folder.area) ? [t("smart-hold-new-disk"), ...copy] : [t("smart-hold-missing")]),

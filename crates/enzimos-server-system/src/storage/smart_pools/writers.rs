@@ -29,6 +29,8 @@ pub enum EditingHold {
     DiskUnreliable,
     /// Some of its files are only on the missing disk.
     Unreadable,
+    /// Too many disks were gone at once, and the last save is incomplete.
+    CutOff,
     /// The pool goes on without the disk, but this folder has no full
     /// protection until it is replaced.
     NeedsRepair,
@@ -1282,6 +1284,13 @@ impl Store {
             && !layout.home_readable(&folder.area, |m| layout.lost(m))
         {
             return Some(EditingHold::Unreadable);
+        }
+        if folder.retained_until.is_none()
+            && layout.parity_sets.iter().any(|set| {
+                set.fs_uuid == folder.area && super::parity::session::cut_off(pool, &set.home_id)
+            })
+        {
+            return Some(EditingHold::CutOff);
         }
         if folder.retained_until.is_some()
             || editors > 0

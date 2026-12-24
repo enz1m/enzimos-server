@@ -3915,9 +3915,9 @@ pub(super) fn new_side_complete(
     fm: &FastMirrorRecord,
     journal: &super::journal::Journal,
 ) -> Result<bool> {
-    let Some(job) = replacement_job(pool, journal)?.filter(|job| {
-        job.home_id == fm.home_id && job.phase == FastMirrorReplacePhase::Rebuilding
-    }) else {
+    let Some(job) = replacement_job(pool, journal)?
+        .filter(|job| job.home_id == fm.home_id && job.phase == FastMirrorReplacePhase::Rebuilding)
+    else {
         return Ok(false);
     };
     if !fast_mirror_rebuilt(pool, &fm.home_id) {
@@ -6179,7 +6179,14 @@ pub fn mount_cache_home(
     let parsed = parse_dm_cache_status(&status_out)?;
     parsed.verify_active_mode(ca.mode)?;
     super::activation::mount_point(mount_dir)?;
-    mount_home(&dm_path, mount_dir, read_only)?;
+    if super::parity::session::unread(pool, &ca.home_id)
+        && super::activation::unreplayed(std::slice::from_ref(&dm_path))
+    {
+        require(read_only, "the last save has to be read first")?;
+        super::parity::mount_unreplayed(&dm_path, mount_dir)?;
+    } else {
+        mount_home(&dm_path, mount_dir, read_only)?;
+    }
     require(
         verify_mount_source(mount_dir, &dm_path)?,
         &format!("mount verification failed: {mount_dir} is not backed by {dm_path}"),
