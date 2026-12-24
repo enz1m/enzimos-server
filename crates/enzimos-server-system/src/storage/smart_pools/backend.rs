@@ -6474,6 +6474,13 @@ fn inventory(
             {
                 status.refusing = fm.side(old).iter().cloned().collect();
             }
+            if status.rebuild_in_place
+                && !status.writable
+                && led.is_none()
+                && super::ssd_tier::held_whole(id, fm, &s.journal)
+            {
+                status.waits_for_check();
+            }
             status.newer_copy =
                 super::ssd_tier::newer_copy(id, &fm.home_id, &layout.members, &s.journal)
                     .unwrap_or_else(|e| {

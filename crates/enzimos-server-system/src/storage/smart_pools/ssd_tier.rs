@@ -2273,6 +2273,19 @@ pub fn probe_fast_mirror_status(
     }
 }
 
+impl FastMirrorRuntimeStatus {
+    /// Nothing is missing or out of date, so there is nothing to replace.
+    pub(super) fn waits_for_check(&mut self) {
+        self.missing_side = None;
+        self.rebuild_in_place = false;
+        self.next_action = Some("inspect".into());
+        self.warning = Some(
+            "An error stopped saving. You can open the files, but not save new ones until a check of the pool finds no more errors. No disk has to be replaced."
+                .into(),
+        );
+    }
+}
+
 /// Phase of a durable `FastMirrorReplaceJob` for crash-resumable rebuilds (Blocker #3).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -4211,6 +4224,19 @@ pub(super) fn hold_fast_mirror(
 /// to be opened again before a new side can join.
 pub(super) fn held_for_check(pool: &str, fm: &FastMirrorRecord, layout: &super::Layout) -> bool {
     layout.home_held(&fm.fs_uuid) && undecided(pool, &fm.home_id).is_none()
+}
+
+/// Whether a home shows only one side because it waits for a check, while both
+/// sides hold the same.
+pub(super) fn held_whole(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    journal: &super::journal::Journal,
+) -> bool {
+    super::damage::recorded(journal, pool).is_ok_and(|homes| homes.contains(&fm.fs_uuid))
+        && fm.saves_on.is_none()
+        && shown_from_one_side(pool, &fm.home_id)
+        && matches!(newest_side(pool, fm, journal), Ok(None))
 }
 
 /// Opens a closed home on the side that is left, so that md accepts a new one.
