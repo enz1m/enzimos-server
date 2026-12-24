@@ -243,7 +243,7 @@
                   ? nameOf(p)
                   : undefined,
   );
-  const discard = kind === "discard-fast" ? (repair?.empty ? "Finish the repair" : "Discard Fast data") : kind === "discard-provision" ? "Erase incomplete pool" : "";
+  const discard = kind === "discard-fast" ? (repair?.unreadable ? "Remove the unreadable part" : repair?.empty ? "Finish the repair" : "Discard Fast data") : kind === "discard-provision" ? "Erase incomplete pool" : "";
   const single = ["replace", "rejoin"].includes(kind) && repair?.single;
   const damaged =
     (kind === "replace" && repair?.mayBeDamaged) || (kind === "adjudicate" && !goBack && d?.waiting?.for === "cutOff");
@@ -581,6 +581,7 @@
       <p>Folders affected · {d.affected?.join(", ") || (d.affected ? "None identified" : "Unknown")}</p>
     {/if}
     {#if kind === "discard-fast" && repair?.empty}<p>Access may pause during this change.</p>
+      {#if repair.unreadable}<p class="warning">{t("smart-unreadable-confirm")}</p>{/if}
     {:else if kind === "discard-fast"}<p class="danger">
         Try read-only rescue at the server console first. Copy recoverable files elsewhere before permanently discarding these
         folders.

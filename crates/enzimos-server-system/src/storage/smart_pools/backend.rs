@@ -6674,12 +6674,15 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
     }
     let mut empty = None;
     for a in l.areas.iter().filter(|a| super::discard::is_lost(l, a)) {
-        if !super::discard::holds_nothing(pool, l, a).unwrap_or(false) {
-            return Ok(json!({"action":"discard-fast","area":a.fs_uuid}));
+        match super::discard::empty(s, pool, l, a) {
+            Some(why) => empty = empty.or(Some((a, why))),
+            None if a.preset == enzimos_server_protocol::SmartPreset::Fast => {
+                return Ok(json!({"action":"discard-fast","area":a.fs_uuid}));
+            }
+            None => {}
         }
-        empty = empty.or(Some(a));
     }
-    if let Some(a) = empty {
+    if let Some((a, why)) = empty {
         // Removing it closes the folders, so a mirror gets its new disk first.
         let mirror = (l.fast_mirrors.iter()).any(|f| {
             a.legs
@@ -6691,7 +6694,10 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
                 json!({"action":"inspect","reason":"Repair the Fast mirror first, then the other folders on the lost disk."}),
             );
         }
-        return Ok(json!({"action":"discard-fast","area":a.fs_uuid,"empty":true}));
+        let unreadable = why == super::discard::Empty::Recorded;
+        return Ok(
+            json!({"action":"discard-fast","area":a.fs_uuid,"empty":true,"unreadable":unreadable}),
+        );
     }
     let mut lost = l.retired.iter().filter(|m| {
         l.areas.iter().any(|a| a.legs.contains(&m.records_guid))
@@ -7481,6 +7487,11 @@ fn guidance(v: &Value) -> Value {
             "The lost disk is being replaced.",
             "Everything else in this pool can be repaired after that.",
             "Saving is possible again when all files are on the new disk.",
+        ),
+        "discard-fast" if v["repair"]["unreadable"] == true => (
+            "A part of this pool can't be read any more, because its disks are gone.",
+            "The server's records show that nothing was stored there. Remove it to go on with the repair.",
+            "Its old disks can't be used again without erasing them.",
         ),
         "discard-fast" if v["repair"]["empty"] == true => (
             "An empty part of this pool was on the missing disk.",

@@ -1,28 +1,166 @@
-//! Only an explicitly fenced, lost Fast area is eligible. Commit its
-//! removal before releasing any reviewed surviving logical volume.
+//! Only an explicitly fenced, lost Fast area is eligible, or another one that
+//! lost too many disks and stored nothing. Commit its removal before releasing
+//! any reviewed surviving logical volume.
+use super::activation::{lv_path, super_identity, verify_lv};
 use super::jobs::{Job, Provider, Step};
 use super::linux::{command, lvm};
 use super::provision::{report, vg};
-use super::{Area, Assembly, Layout, Member, RecordDisk, Result, Store, invalid, require};
+use super::{Area, Assembly, Layout, Member, RecordDisk, Result, Store};
+use super::{invalid, require, unavailable};
 use enzimos_server_protocol::SmartPreset;
 use serde_json::Value;
+use std::collections::BTreeSet;
+use std::path::Path;
 
 pub(super) fn is_lost(layout: &Layout, a: &Area) -> bool {
-    a.preset == SmartPreset::Fast
-        && a.legs
+    let gone = |leg: &str| layout.retired.iter().any(|m| m.records_guid == leg);
+    if a.preset == SmartPreset::Fast {
+        return a.legs.iter().any(|leg| gone(leg));
+    }
+    !layout.home_readable(&a.fs_uuid, gone) && !layout.folders.iter().any(|f| f.area == a.fs_uuid)
+}
+/// A lost area that nothing was stored in.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Empty {
+    /// The disks that are left show it.
+    Seen,
+    /// Every disk with its directory is gone, and the records list nothing.
+    Recorded,
+}
+impl Empty {
+    fn confirm(self) -> &'static str {
+        match self {
+            Self::Seen => "Finish the repair",
+            Self::Recorded => "Remove the unreadable part",
+        }
+    }
+}
+pub(super) fn empty(store: &Store, pool: &str, l: &Layout, a: &Area) -> Option<Empty> {
+    if holds_nothing(pool, l, a).unwrap_or(false) {
+        return Some(Empty::Seen);
+    }
+    (a.preset != SmartPreset::Fast && nothing_recorded(store, pool, l, a).unwrap_or(false))
+        .then_some(Empty::Recorded)
+}
+fn nothing_recorded(store: &Store, pool: &str, l: &Layout, a: &Area) -> Result<bool> {
+    if l.folders.iter().any(|f| f.area == a.fs_uuid)
+        || l.caches(&a.fs_uuid).next().is_some()
+        || !l.local.missing.is_empty()
+        || store.pending_job(pool)?.is_some()
+        || store.has_other_job(pool)?
+        || super::disk_move::open_job(store, pool)?.is_some()
+        || super::folders::waiting(&store.journal, pool)?
+        || !super::activation::stray(pool).is_empty()
+    {
+        return Ok(false);
+    }
+    offline(&a.fs_uuid)?;
+    let mut gone = BTreeSet::new();
+    let (mut paths, mut supers) = (vec![], vec![]);
+    for (id, known) in &a.devices {
+        if let Some(m) = l.retired.iter().find(|m| m.records_guid == *id) {
+            if unplugged(m)? {
+                gone.insert(known.devid);
+            }
+            continue;
+        }
+        let m = l.members.iter().find(|m| m.records_guid == *id);
+        let m = m.ok_or_else(|| invalid("unknown area disk"))?;
+        report(pool, m)?;
+        let lv = lv_path(pool, m, &a.fs_uuid);
+        verify_lv(m, &lv)?;
+        let text = command("btrfs", &["inspect-internal", "dump-super", "-f", &lv])?;
+        require(
+            super_identity(&text, &a.fs_uuid)? == (known.devid, known.uuid.clone()),
+            "unexpected filesystem leg",
+        )?;
+        paths.push(lv);
+        supers.push(text);
+    }
+    let Some(first) = supers.first() else {
+        return Ok(gone.len() == a.devices.len());
+    };
+    let generation = field(first, "generation");
+    if generation.is_none() || supers.iter().any(|s| field(s, "generation") != generation) {
+        return Ok(false);
+    }
+    let dump = |tree| {
+        let mut args = vec!["inspect-internal", "dump-tree", "--noscan", "-t", tree];
+        args.extend(paths.iter().map(String::as_str));
+        command("btrfs", &args)
+    };
+    directory_gone(first, dump, &gone)
+}
+/// Whether no trace of the disk is left. One that is silent or gives errors can
+/// still have what the others lack.
+fn unplugged(m: &Member) -> Result<bool> {
+    if m.disk.serial.is_empty()
+        || Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid)).exists()
+    {
+        return Ok(false);
+    }
+    for link in std::fs::read_dir("/dev/disk/by-id").map_err(unavailable)? {
+        let name = link.map_err(unavailable)?.file_name();
+        if name.to_string_lossy().contains(&m.disk.serial) {
+            return Ok(false);
+        }
+    }
+    Ok(!Path::new(&m.disk.by_id).exists())
+}
+fn field(text: &str, key: &str) -> Option<u64> {
+    text.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next() == Some(key)).then(|| words.next()?.parse().ok())?
+    })
+}
+/// Follows the way to the top directory. Only a block whose every copy was on
+/// one of these disks proves that it can't be read again.
+fn directory_gone(
+    superblock: &str,
+    dump: impl Fn(&'static str) -> Result<String>,
+    gone: &BTreeSet<u64>,
+) -> Result<bool> {
+    let lost = |chunks: &str, block: Option<u64>| -> Result<bool> {
+        let at = block.ok_or_else(|| invalid("unknown btrfs block"))?;
+        let chunks = super::health::listed(chunks)?;
+        let chunk = chunks
             .iter()
-            .any(|leg| layout.retired.iter().any(|m| m.records_guid == *leg))
+            .find(|c| (c.logical..c.logical + c.length).contains(&at))
+            .ok_or_else(|| invalid("unknown btrfs chunk"))?;
+        Ok(chunk.stripes.iter().all(|(id, _)| gone.contains(id)))
+    };
+    let (_, system) = superblock
+        .split_once("sys_chunk_array")
+        .ok_or_else(|| invalid("no system chunks"))?;
+    let system = system.split("backup_roots").next().unwrap_or_default();
+    if lost(system, field(superblock, "chunk_root"))? {
+        return Ok(true);
+    }
+    let chunks = dump("chunk")?;
+    if lost(&chunks, field(superblock, "root"))? {
+        return Ok(true);
+    }
+    let roots = dump("root")?;
+    let top = roots.split_once("key (FS_TREE ROOT_ITEM 0)");
+    if field(superblock, "root_level") != Some(0) || has_subvolume(&keys(&roots)) {
+        return Ok(false);
+    }
+    let block = top.and_then(|(_, item)| {
+        let mut words = item.split_whitespace().skip_while(|w| *w != "bytenr");
+        words.nth(1)?.parse().ok()
+    });
+    lost(&chunks, block)
 }
 fn lost<'a>(layout: &'a Layout, id: &str) -> Result<&'a Area> {
     layout
         .areas
         .iter()
         .find(|a| a.fs_uuid == id && is_lost(layout, a))
-        .ok_or_else(|| invalid("no adjudicated Fast loss"))
+        .ok_or_else(|| invalid("no adjudicated loss"))
 }
-/// Whether the disks that are left show that nothing was stored in a lost Fast
-/// area. Each of them can have the whole directory, though not whole files.
-pub(super) fn holds_nothing(pool: &str, l: &Layout, a: &Area) -> Result<bool> {
+/// Whether the disks that are left show that nothing was stored in a lost area.
+/// Each of them can have the whole directory, though not whole files.
+fn holds_nothing(pool: &str, l: &Layout, a: &Area) -> Result<bool> {
     if l.folders.iter().any(|f| f.area == a.fs_uuid) {
         return Ok(false);
     }
@@ -36,20 +174,23 @@ pub(super) fn holds_nothing(pool: &str, l: &Layout, a: &Area) -> Result<bool> {
     };
     Ok(nothing_in(&dump("root")?, &dump("5")?))
 }
+fn keys(dump: &str) -> Vec<&str> {
+    dump.lines()
+        .filter(|line| line.trim_start().starts_with("item "))
+        .filter_map(|line| line.split_once("key (")?.1.split_once(')'))
+        .map(|(key, _)| key)
+        .collect()
+}
+fn has_subvolume(roots: &[&str]) -> bool {
+    roots
+        .iter()
+        .any(|key| key.contains(" ROOT_ITEM ") && key.starts_with(|c: char| c.is_ascii_digit()))
+}
 /// No subvolume, and nothing in the top directory.
 fn nothing_in(roots: &str, top: &str) -> bool {
-    let keys = |dump: &str| -> Vec<String> {
-        dump.lines()
-            .filter(|line| line.trim_start().starts_with("item "))
-            .filter_map(|line| line.split_once("key (")?.1.split_once(')'))
-            .map(|(key, _)| key.to_owned())
-            .collect()
-    };
     let (roots, top) = (keys(roots), keys(top));
-    roots.iter().any(|key| key == "FS_TREE ROOT_ITEM 0")
-        && !roots
-            .iter()
-            .any(|key| key.contains(" ROOT_ITEM ") && key.starts_with(|c: char| c.is_ascii_digit()))
+    roots.contains(&"FS_TREE ROOT_ITEM 0")
+        && !has_subvolume(&roots)
         && top == ["256 INODE_ITEM 0", "256 INODE_REF 256"]
 }
 fn offline(id: &str) -> Result<()> {
@@ -99,15 +240,13 @@ pub(super) fn plan(store: &Store, pool: &str, l: &Layout, p: &Value) -> Result<V
         store.fast_mirror_replacement(pool)?.is_none(),
         "The new disk of a Fast mirror is not complete yet. Try again when it is.",
     )?;
-    let empty = holds_nothing(pool, l, a).unwrap_or(false);
+    let empty = empty(store, pool, l, a);
     require(
-        p["confirm"] == l.name
-            && p["discard"]
-                == if empty {
-                    "Finish the repair"
-                } else {
-                    "Discard Fast data"
-                },
+        empty.is_some() || a.preset == SmartPreset::Fast,
+        "This part of the pool may not be empty.",
+    )?;
+    require(
+        p["confirm"] == l.name && p["discard"] == empty.map_or("Discard Fast data", Empty::confirm),
         "confirm permanent Fast data loss",
     )?;
     offline(&a.fs_uuid)?;
@@ -206,7 +345,44 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::nothing_in;
+    use super::{directory_gone, nothing_in};
+    use crate::storage::smart_pools::invalid;
+
+    #[test]
+    fn a_directory_is_gone_only_with_every_disk_that_had_it() {
+        let chunk = |at: u64, kind: &str, on: [u64; 2]| {
+            format!(
+                "\titem 0 key (FIRST_CHUNK_TREE CHUNK_ITEM {at}) itemoff 1 itemsize 112\n\t\tlength 1000 owner 2 stripe_len 65536 type {kind}|RAID1\n\t\tio_align 65536 io_width 65536 sector_size 4096\n\t\tnum_stripes 2 sub_stripes 1\n\t\t\tstripe 0 devid {} offset 1\n\t\t\tdev_uuid a\n\t\t\tstripe 1 devid {} offset 1\n\t\t\tdev_uuid b\n",
+                on[0], on[1]
+            )
+        };
+        let system = chunk(1000, "SYSTEM", [1, 2]);
+        let superblock = format!(
+            "generation\t\t9\nroot\t\t\t3000\nroot_level\t\t0\nchunk_root\t\t1000\nsys_chunk_array[2048]:\n{system}backup_roots[4]:\n"
+        );
+        let chunks = format!(
+            "leaf 1000 items 3 free space 1\n{system}{}{}",
+            chunk(3000, "METADATA", [2, 3]),
+            chunk(5000, "METADATA", [3, 4])
+        );
+        let top = "\titem 3 key (FS_TREE ROOT_ITEM 0) itemoff 1 itemsize 439\n\t\tgeneration 9 root_dirid 256 bytenr 5000 byte_limit 0\n";
+        let folder = "\titem 4 key (256 ROOT_ITEM 0) itemoff 1 itemsize 439\n";
+        let gone = |roots: &str, disks: &[u64]| {
+            let dump = |tree| match tree {
+                "chunk" => Ok(chunks.clone()),
+                "root" => Ok(roots.to_owned()),
+                _ => Err(invalid("unexpected tree")),
+            };
+            directory_gone(&superblock, dump, &disks.iter().copied().collect()).unwrap_or(false)
+        };
+        for disks in [[1, 2], [2, 3], [3, 4]] {
+            assert!(gone(top, &disks));
+        }
+        assert!(!gone(top, &[1, 3]));
+        assert!(!gone(top, &[2, 4]));
+        assert!(!gone(&format!("{top}{folder}"), &[3, 4]));
+        assert!(!gone("", &[3, 4]));
+    }
 
     #[test]
     fn only_an_area_without_folders_and_files_is_empty() {

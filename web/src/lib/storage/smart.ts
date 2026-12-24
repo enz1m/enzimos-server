@@ -425,7 +425,7 @@ export type Pool = {
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string; goBack?: object };
   provision?: { action: string; confirm: string; revision?: Revision };
-  repair?: { action: string; area?: string; empty?: boolean; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
+  repair?: { action: string; area?: string; empty?: boolean; unreadable?: boolean; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
   recovery: {
     action: string;
     pool: string;
@@ -753,7 +753,7 @@ export function status(raw: unknown): Status {
               typeof p.repair.single === "boolean",
           );
         if (p.repair?.action === "discard-fast")
-          ensure(i.areas.some((a) => a.id === p.repair?.area && a.preset === "fast" && !a.readable));
+          ensure(i.areas.some((a) => a.id === p.repair?.area && (a.preset === "fast" || p.repair?.empty) && !a.readable));
       }
     } catch {
       s.pools[index] = {

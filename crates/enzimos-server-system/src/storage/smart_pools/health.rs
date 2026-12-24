@@ -128,9 +128,16 @@ fn items(tree: &str) -> Result<String> {
 }
 
 pub(super) fn parse(tree: &str) -> Result<Vec<Chunk>> {
+    let chunks = listed(tree)?;
+    let kinds: BTreeSet<&str> = chunks.iter().map(|c| c.kind.as_str()).collect();
+    require(kinds.len() == 3, "incomplete chunk tree")?;
+    Ok(chunks)
+}
+
+/// The chunks of a list that need not name all of them.
+pub(super) fn listed(tree: &str) -> Result<Vec<Chunk>> {
     let mut chunks = Vec::new();
     let mut logical = BTreeSet::new();
-    let mut kinds = BTreeSet::new();
     let items = items(tree)?;
     for block in items.split("key (FIRST_CHUNK_TREE CHUNK_ITEM ").skip(1) {
         let (key, body) = block
@@ -196,7 +203,6 @@ pub(super) fn parse(tree: &str) -> Result<Vec<Chunk>> {
             },
             "unsupported or ambiguous profile",
         )?;
-        kinds.insert(kind);
         chunks.push(Chunk {
             kind: kind.into(),
             profile: p.to_ascii_lowercase(),
@@ -206,7 +212,7 @@ pub(super) fn parse(tree: &str) -> Result<Vec<Chunk>> {
         });
     }
     require(
-        kinds.len() == 3 && items.matches("CHUNK_ITEM").count() == chunks.len(),
+        items.matches("CHUNK_ITEM").count() == chunks.len(),
         "incomplete chunk tree",
     )?;
     Ok(chunks)

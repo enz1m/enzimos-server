@@ -1552,12 +1552,14 @@ impl Store {
         let gone = |g: &str| {
             layout.local.missing.contains(g) || layout.retired.iter().any(|r| r.records_guid == g)
         };
+        // Storage without a folder is nothing to keep a disk for.
+        let stored: BTreeSet<&str> = layout.folders.iter().map(|f| f.area.as_str()).collect();
         // Older copies are the first to go.
         back.sort_by_key(|m| known.get(&m.records_guid) != Some(&Returned::Different));
         for m in back {
             // Which one can go is never a guess. A folder that needs none of them
             // doesn't wait for a disk that can't be compared.
-            if layout.homes().any(|home| {
+            if stored.iter().any(|home| {
                 layout.home_stored_on(home, |g| g == m.records_guid)
                     && (undecided(&layout, &known, home)
                         || !known.contains_key(&m.records_guid)
@@ -1568,7 +1570,7 @@ impl Store {
             aside.insert(m.records_guid.clone());
             let lost =
                 |g: &str| aside.contains(g) || layout.retired.iter().any(|r| r.records_guid == g);
-            let needed = layout.homes().any(|home| {
+            let needed = stored.iter().any(|home| {
                 layout.home_uses(home, |g| g == m.records_guid) && !layout.home_readable(home, lost)
             });
             if needed {
