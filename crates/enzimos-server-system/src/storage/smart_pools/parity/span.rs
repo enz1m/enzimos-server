@@ -365,7 +365,8 @@ pub fn verify_tier_healthy(
     examine: bool,
     checking: bool,
 ) -> Result<()> {
-    let field = super::md_fields(&tier_md_path(pool, home_id, tier.tier_index))?;
+    let md = super::md_dir(&tier_md_path(pool, home_id, tier.tier_index))?;
+    let field = |key: &str| super::md_field(&md, key);
     let slots: Vec<Option<(String, &str)>> = tier
         .members
         .iter()
@@ -378,8 +379,8 @@ pub fn verify_tier_healthy(
         TierKind::Raid5Ppl => "raid5",
         TierKind::Raid1Mirror => "raid1",
     };
-    super::all_in_place(&field, level, &tier.md_uuid, slots)?;
-    check_sync(tier_protection(tier.kind), &field, checking)?;
+    super::all_in_place(&md, level, &tier.md_uuid, slots)?;
+    check_sync(tier_protection(tier.kind), field, checking)?;
     if !checking {
         for pm in tier.members.iter().filter(|m| !m.absent.0) {
             let dm = tier_dm_name(pool, &pm.member_guid, home_id, tier.tier_index);

@@ -592,11 +592,13 @@ fn with_bad_blocks(devices: &[String]) -> Result<Vec<&String>> {
 /// The chunks with blocks on record, as sectors of each member.
 fn bad_chunks(md: &str, chunk: u64) -> Result<BTreeSet<(u64, u64)>> {
     let mut chunks = BTreeSet::new();
-    for slot in 0..sys(md, "raid_disks")?.parse::<u32>().map_err(invalid)? {
-        let start: u64 = sys(md, &format!("rd{slot}/offset"))?
+    let dir = super::md_dir(md)?;
+    for slot in 0..sys(md, "raid_disks")?.parse().map_err(invalid)? {
+        let disk = super::md_slot(&dir, slot)?;
+        let start: u64 = sys(md, &format!("{disk}/offset"))?
             .parse()
             .map_err(invalid)?;
-        let listed = super::rebuild::sysfs(md, &format!("rd{slot}/bad_blocks"))?;
+        let listed = dir.join(disk).join("bad_blocks");
         let listed = std::fs::read_to_string(listed).map_err(unavailable)?;
         // A list that is too long for one page ends in the middle of a line.
         for line in listed

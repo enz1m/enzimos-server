@@ -18,9 +18,9 @@ use super::{Result, invalid, require, unavailable};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1541,29 +1541,66 @@ fn mappings(pool: &str, set: &ParitySet) -> Vec<(String, String)> {
     base.chain(extra).map(|(dm, m)| (dm, m.clone())).collect()
 }
 
-/// Reads what the kernel says about an array. Unlike `mdadm --detail` this
-/// touches no disk, so it doesn't wait for one that hangs.
-fn md_fields(dev: &str) -> Result<impl Fn(&str) -> Result<String> + use<>> {
+/// What the kernel says about an array. Unlike `mdadm --detail` this touches
+/// no disk, so it doesn't wait for one that hangs.
+fn md_dir(dev: &str) -> Result<PathBuf> {
     let real = std::fs::canonicalize(dev).map_err(unavailable)?;
     let name = real
         .file_name()
         .ok_or_else(|| invalid("invalid md device name"))?;
-    let md = Path::new("/sys/block").join(name).join("md");
-    Ok(move |key: &str| {
-        std::fs::read_to_string(md.join(key))
-            .map(|s| s.trim().to_owned())
-            .map_err(|e| unavailable(format!("md {key}: {e}")))
-    })
+    Ok(Path::new("/sys/block").join(name).join("md"))
+}
+
+fn md_field(md: &Path, key: &str) -> Result<String> {
+    std::fs::read_to_string(md.join(key))
+        .map(|s| s.trim().to_owned())
+        .map_err(|e| unavailable(format!("md {key}: {e}")))
+}
+
+/// The entry of the disk in a slot. The kernel's own link to it, `rdN`, is
+/// gone once a replacement has taken over from another disk.
+fn md_slot(md: &Path, slot: usize) -> Result<String> {
+    let read = |key: &str| match std::fs::read_to_string(md.join(key)) {
+        Ok(text) => Ok(Some(text.trim().to_owned())),
+        // The disk was removed from the array since it was listed.
+        Err(e) if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(libc::ENODEV) => {
+            Ok(None)
+        }
+        Err(e) => Err(unavailable(format!("md {key}: {e}"))),
+    };
+    let mut found = None;
+    for entry in std::fs::read_dir(md).map_err(unavailable)? {
+        let entry = entry.map_err(unavailable)?.file_name();
+        let Some(entry) = entry.to_str().filter(|e| e.starts_with("dev-")) else {
+            continue;
+        };
+        if read(&format!("{entry}/slot"))? != Some(slot.to_string()) {
+            continue;
+        }
+        // Until a replacement has all data, both disks have the same slot.
+        let Some(state) = read(&format!("{entry}/state"))? else {
+            continue;
+        };
+        if state.split(',').any(|s| s == "replacement") {
+            continue;
+        }
+        require(
+            found.replace(entry.to_owned()).is_none(),
+            "two disks in one place of the array",
+        )?;
+    }
+    found.ok_or_else(|| unavailable(format!("no disk in place {slot} of the array")))
 }
 
 /// Every slot of the array holds its own mapping, given as name and UUID, and
 /// works. A slot given as None has lost its disk.
 fn all_in_place(
-    field: impl Fn(&str) -> Result<String>,
+    md: &Path,
     level: &str,
     uuid: &str,
     slots: Vec<Option<(String, &str)>>,
 ) -> Result<()> {
+    let field = |key: &str| md_field(md, key);
     let hex = |s: &str| s.replace([':', '-'], "");
     require(
         field("level")? == level
@@ -1580,14 +1617,15 @@ fn all_in_place(
         let Some((name, dm_uuid)) = there else {
             continue;
         };
-        let state = field(&format!("rd{slot}/state"))?;
+        let disk = md_slot(md, slot)?;
+        let state = field(&format!("{disk}/state"))?;
         require(
             state.split(',').any(|s| s == "in_sync") && !state.contains("faulty"),
             "parity set lost a disk",
         )?;
         require(
-            field(&format!("rd{slot}/block/dm/name"))? == *name
-                && field(&format!("rd{slot}/block/dm/uuid"))? == *dm_uuid,
+            field(&format!("{disk}/block/dm/name"))? == *name
+                && field(&format!("{disk}/block/dm/uuid"))? == *dm_uuid,
             "md component dm-integrity mapping identity mismatch",
         )?;
     }
@@ -1595,13 +1633,14 @@ fn all_in_place(
 }
 
 fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result<()> {
-    let field = md_fields(&md_device_path(pool, &set.home_id))?;
+    let md = md_dir(&md_device_path(pool, &set.home_id))?;
+    let field = |key: &str| md_field(&md, key);
     let slots = set
         .members
         .iter()
         .map(|m| (!m.absent.0).then(|| (dm_name(pool, &m.member_guid, &set.home_id), &*m.dm_uuid)));
     all_in_place(
-        &field,
+        &md,
         if dual(set) { "raid6" } else { "raid5" },
         &set.md_uuid,
         slots.collect(),
@@ -1610,7 +1649,7 @@ fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result
         field("chunk_size")? == set.chunk_bytes.to_string(),
         "unexpected parity chunk size",
     )?;
-    check_sync(protection(set), &field, checking)?;
+    check_sync(protection(set), field, checking)?;
     // A check finds errors and repairs them, and judges them at its end.
     if !checking {
         for pm in set.members.iter().filter(|m| !m.absent.0) {
@@ -3027,6 +3066,32 @@ pub(super) fn rescue_parity_set(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_disk_in_a_slot_is_found_without_the_kernels_link() {
+        let md = tempfile::tempdir().unwrap();
+        let put = |disk: &str, slot: &str, state: &str| {
+            let dir = md.path().join(disk);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("slot"), slot).unwrap();
+            std::fs::write(dir.join("state"), state).unwrap();
+        };
+        let find = |slot| md_slot(md.path(), slot).ok();
+        put("dev-dm-1", "0\n", "in_sync\n");
+        put("dev-dm-2", "1\n", "in_sync,want_replacement\n");
+        put("dev-dm-3", "1\n", "spare,replacement\n");
+        put("dev-dm-4", "none\n", "spare\n");
+        assert_eq!(find(1).as_deref(), Some("dev-dm-2"));
+        std::fs::remove_dir_all(md.path().join("dev-dm-2")).unwrap();
+        assert_eq!(find(1), None);
+        put("dev-dm-3", "1\n", "in_sync\n");
+        assert_eq!(find(1).as_deref(), Some("dev-dm-3"));
+        put("dev-dm-5", "1\n", "in_sync\n");
+        assert_eq!(find(1), None);
+        std::fs::remove_file(md.path().join("dev-dm-4/slot")).unwrap();
+        std::fs::create_dir(md.path().join("dev-dm-4/slot")).unwrap();
+        assert_eq!(find(0), None);
+    }
 
     #[test]
     fn merge_job_expected_uuids_merges_progress_only_and_rejects_conflicts() {
