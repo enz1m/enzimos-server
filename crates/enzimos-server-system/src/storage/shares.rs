@@ -364,6 +364,22 @@ fn configured(shares: &[ShareConfig], groups: &[ShareGroup], multichannel: bool)
     out
 }
 
+/// Refuses everybody under the name of every share there is. The section of an
+/// open share comes later in the configuration and replaces all of this, so a
+/// new parameter here must be set there too. Without it, the name of a closed
+/// share would be unknown to Samba, and clients report its files as missing.
+pub(super) fn refusals<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    names
+        .into_iter()
+        .filter(|name| !reserved_section(name))
+        .map(|name| {
+            format!(
+                "[{name}]\n\tpath = /var/empty\n\tvalid users = @nobody-has-access\n\tread only = yes\n\tguest ok = no\n\taccess based share enum = yes\n"
+            )
+        })
+        .collect()
+}
+
 const AVAHI_SMB: &str = "/etc/avahi/services/enzimos-server-smb.service";
 
 /// The mDNS services for the shares: SMB while anything is shared, and the
@@ -666,7 +682,15 @@ fn configure(state: &StateFiles) -> Result<Applied, Refusal> {
     std::fs::rename(&tmp_rt, RUNTIME_SHARES_CONF)
         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
 
-    let mut config = format!("{global_part}\tinclude = {RUNTIME_SHARES_CONF}\n");
+    // Unreadable names are reported and must not stop the other shares.
+    let smart_names = super::smart_pools::names::taken(state).unwrap_or_default();
+    let mounted = super::mounts::names(state)
+        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+    let known = durable.shares.iter().filter(|s| smb_enabled(s));
+    let known = known.map(|s| &s.name).chain(&smart_names).chain(&mounted);
+    let refusals = refusals(known.map(String::as_str));
+    let mut config =
+        format!("{global_part}{refusals}[global]\n\tinclude = {RUNTIME_SHARES_CONF}\n");
     let include = super::smart_pools::readiness::INCLUDE;
     let mut smart = smart_include(include);
     let temporary = format!("{SMB_CONF}.new");
@@ -1594,6 +1618,15 @@ mod tests {
                     level: *l,
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn an_open_share_replaces_everything_that_refuses_a_closed_one() {
+        let open = render(&[share("docs", true, &[])], &[]);
+        for line in refusals(["docs"]).lines().skip(1) {
+            let key = line.split_once(" = ").unwrap().0;
+            assert!(open.contains(&format!("{key} = ")), "{key}");
         }
     }
 

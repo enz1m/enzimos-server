@@ -1720,6 +1720,9 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
     assert!(b.render().contains("smb3 unix extensions = no\n"));
     assert!(!b.render().contains("vfs objects"));
     assert!(b.render().contains("veto files = /.enzimos-restore-*/\n"));
+    for line in shares::refusals(["docs"]).lines().skip(1) {
+        assert!(b.render().contains(line.split_once(" = ").unwrap().0));
+    }
     b.editors.push("anna".into());
     assert!(b.validate(&id).is_err());
     let conf = b.render();
