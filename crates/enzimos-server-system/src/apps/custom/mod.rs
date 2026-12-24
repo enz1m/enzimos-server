@@ -809,8 +809,8 @@ pub fn supervise() {
         }
         if r.desired && !away && !registry_paused(&id) {
             match runtime::reconcile(&mut r, &db) {
-                Ok(()) => {
-                    r.waits = false;
+                Ok(up) => {
+                    r.waits &= !up;
                     if let Ok(mut paused) = REGISTRY_PAUSED.lock() {
                         paused.remove(&id);
                     }
@@ -1109,7 +1109,9 @@ pub(super) fn with_backup<T>(
         .ok_or("Review and install this custom stack first")?
         .clone();
     confirm_pool(pool, &r.plan.stack.pool)?;
-    if !r.prepared || r.in_flight.is_some() || r.cleanup_pending {
+    // A backup would stop a database that is still repairing itself.
+    let starting = restore.is_none() && r.desired && r.status == "starting";
+    if !r.prepared || r.in_flight.is_some() || r.cleanup_pending || starting {
         return Err("Wait for the stack change to finish".into());
     }
     let _pins = storage::verify(&r.plan, &r.storage_id)?;
@@ -1128,10 +1130,14 @@ pub(super) fn with_backup<T>(
     }
     let resume = |r: &mut Record| -> Result<()> {
         if r.desired {
-            if fenced.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err("Cancelled because stack storage was withdrawn".into());
+            loop {
+                if fenced.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("Cancelled because stack storage was withdrawn".into());
+                }
+                if runtime::reconcile(r, &db)? {
+                    break;
+                }
             }
-            runtime::reconcile(r, &db)?;
             runtime::check_running(r)?;
             runtime::persist(&lock()?, r)?;
         }

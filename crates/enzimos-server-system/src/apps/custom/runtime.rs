@@ -11,6 +11,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 
 fn docker(seconds: &str) -> Command {
@@ -659,7 +660,49 @@ fn failed(r: &Record) -> Result<Option<(String, Value)>> {
     }
     Ok(None)
 }
-pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
+
+/// The start of each container that was healthy since then.
+static WAS_HEALTHY: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+#[derive(Debug, PartialEq)]
+enum Health {
+    Ready,
+    Starting,
+    Unhealthy,
+    Failed,
+}
+
+/// Databases can repair themselves for minutes before they answer. Docker calls
+/// them unhealthy then, unless their image asks for more time.
+fn health(state: &Value, was_healthy: bool, now: jiff::Timestamp) -> Health {
+    const START_LIMIT: jiff::SignedDuration = jiff::SignedDuration::from_mins(30);
+    if state["Running"] != true {
+        return Health::Failed;
+    }
+    let since = state["StartedAt"].as_str().and_then(|t| t.parse().ok());
+    let new = since.is_some_and(|since| now.duration_since(since) < START_LIMIT);
+    match state["Health"]["Status"].as_str() {
+        Some("healthy") => Health::Ready,
+        Some("starting" | "unhealthy") if new && !was_healthy => Health::Starting,
+        Some("starting") if !new => Health::Failed,
+        _ => Health::Unhealthy,
+    }
+}
+
+fn health_now(id: &str, state: &Value) -> Health {
+    let start = state["StartedAt"].as_str().unwrap_or_default();
+    let mut known = WAS_HEALTHY.lock().unwrap_or_else(|e| e.into_inner());
+    let was_healthy = known.get(id).is_some_and(|s| s == start);
+    let health = health(state, was_healthy, jiff::Timestamp::now());
+    if health == Health::Ready && !was_healthy {
+        known.insert(id.to_owned(), start.to_owned());
+    }
+    health
+}
+
+/// Starts what doesn't run. False while a service is still starting: call it
+/// again later, as the services that depend on it wait for that.
+pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<bool> {
     admit(&lock()?, r)?;
     let _pins = validate(&r.plan, db)?;
     let state = StateFiles::system();
@@ -725,20 +768,25 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
     for key in r.plan.stack.order()? {
         started |= start(r, &key)?;
         if r.plan.images[&key].health {
-            let mut ready = false;
-            for _ in 0..30 {
-                let s = inspect(&r.containers[&key].0)?;
-                if s["State"]["Health"]["Status"] == "healthy" {
-                    ready = true;
-                    break;
+            let mut looks = 0;
+            loop {
+                let id = &r.containers[&key].0;
+                let state = &inspect(id)?["State"];
+                match health_now(id, state) {
+                    Health::Ready => break,
+                    // Other apps and changes wait for this one meanwhile.
+                    Health::Starting if looks >= 5 => {
+                        r.status = "starting".into();
+                        return Ok(false);
+                    }
+                    Health::Unhealthy if looks >= 30 => {
+                        return Err(format_exit_error(&key, state));
+                    }
+                    Health::Failed => return Err(format_exit_error(&key, state)),
+                    Health::Starting | Health::Unhealthy => {}
                 }
-                if s["State"]["Running"] != true {
-                    break;
-                }
+                looks += 1;
                 std::thread::sleep(Duration::from_secs(2));
-            }
-            if !ready {
-                return Err(format!("{key}: health check failed"));
             }
         }
     }
@@ -769,12 +817,31 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
         }
     }
     r.attempts = 0;
-    Ok(())
+    Ok(true)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_slow_start_is_no_failed_health_check() {
+        let at = |minutes: i64| {
+            let start: jiff::Timestamp = "2026-01-02T03:04:05.123456789Z".parse().unwrap();
+            start + jiff::SignedDuration::from_mins(minutes)
+        };
+        let state = |running: bool, status: &str| json!({"Running":running,"StartedAt":"2026-01-02T03:04:05.123456789Z","Health":{"Status":status}});
+        let new = |status, minutes| health(&state(true, status), false, at(minutes));
+        assert_eq!(new("starting", 29), Health::Starting);
+        assert_eq!(new("unhealthy", 29), Health::Starting);
+        assert_eq!(new("starting", 31), Health::Failed);
+        assert_eq!(new("unhealthy", 31), Health::Unhealthy);
+        assert_eq!(new("healthy", 99), Health::Ready);
+        let once_healthy = health(&state(true, "unhealthy"), true, at(5));
+        assert_eq!(once_healthy, Health::Unhealthy);
+        let stopped = health(&state(false, "starting"), false, at(1));
+        assert_eq!(stopped, Health::Failed);
+    }
 
     #[test]
     fn only_reviewed_root_services_have_capabilities() {

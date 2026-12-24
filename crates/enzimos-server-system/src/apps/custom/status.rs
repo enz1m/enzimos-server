@@ -178,7 +178,7 @@ pub(super) fn state(text: &str, cleaning_up: bool) -> Value {
     }
     let code = match text {
         "healthy" | "running · readiness unknown" => "running",
-        "preparing" => "starting",
+        "preparing" | "starting" => "starting",
         "loading images" => "downloading",
         "stopped" => "stopped",
         TOO_LARGE => "too-large",
