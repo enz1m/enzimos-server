@@ -273,6 +273,8 @@ async fn main() -> ExitCode {
         // with an old limit for long.
         let watched = mount.clone();
         std::thread::spawn(move || smart_pools::keep::watch(&watched));
+        let watched = mount.clone();
+        std::thread::spawn(move || smart_pools::silent_disk::watch(&watched));
         if smart_pools::readiness::writer_build()
             && let Err(e) = smart_pools::writers::cohort::start(mount.clone())
         {

@@ -611,7 +611,7 @@ fn isolate_home(pool: &str, layout: &Layout, area: &str) -> Result<()> {
 }
 
 /// The current layout without asking the disks.
-fn known_layout(j: &Journal, pool: &str) -> Result<Option<Layout>> {
+pub(super) fn known_layout(j: &Journal, pool: &str) -> Result<Option<Layout>> {
     let head: Option<super::store::Decision> = j.single(&super::store::head(pool))?;
     let current = |s: &super::store::CachedLayoutSnapshot| {
         head.as_ref().is_some_and(|h| h.revision == s.revision)
@@ -1124,6 +1124,18 @@ impl Store {
         layout: &Layout,
         lost: &BTreeSet<String>,
     ) -> Result<Option<Waits>> {
+        let goes_on = |set: &_| parity::session::goes_on(&self.journal, pool, set);
+        self.would_wait_for(pool, layout, lost, goes_on)
+    }
+
+    /// `goes_on` says whether the parity of a set is known to be right.
+    pub(super) fn would_wait_for(
+        &self,
+        pool: &str,
+        layout: &Layout,
+        lost: &BTreeSet<String>,
+        goes_on: impl Fn(&super::records::ParitySet) -> bool,
+    ) -> Result<Option<Waits>> {
         let mut layout = layout.clone();
         let one_left: Vec<String> = layout.local.cache_waiting.keys().cloned().collect();
         layout.local.cache_complete.extend(one_left);
@@ -1163,7 +1175,7 @@ impl Store {
             .filter(|set| affected.contains(&set.fs_uuid.as_str()) && !checking(set))
             // A lost cache takes nothing from the set itself.
             .filter(|set| layout.home_stored_on(&set.fs_uuid, |m| lost.contains(m)))
-            .filter(|set| !parity::session::goes_on(&self.journal, pool, set))
+            .filter(|set| !goes_on(set))
             .map(|set| set.fs_uuid.as_str())
             .collect();
         let names = folder_names(layout, |area| cut_off.contains(&area));

@@ -2490,6 +2490,8 @@ impl Operation {
         }
         let params = &plan["params"];
         let id = pool(params)?;
+        let _changing = (!self.everyday() && !self.moves_folder())
+            .then(|| super::silent_disk::Changing::begin(id));
         let current = self.review(&s, params)?;
         let mut reviewed = plan.clone();
         if let Some(fields) = reviewed.as_object_mut() {

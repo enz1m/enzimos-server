@@ -3384,6 +3384,16 @@ pub(super) fn broken_cache_ssd<'a>(pool: &str, ca: &'a CacheAttachmentRecord) ->
     (members.len() == 2).then(|| members.nth(1 - works).map(String::as_str))?
 }
 
+/// Whether a mirrored cache goes on without this SSD. Anything unclear counts
+/// as no.
+pub(super) fn other_cache_ssd_works(pool: &str, ca: &CacheAttachmentRecord, ssd: &str) -> bool {
+    let md = super::telemetry::md_dir(&cache_md_path(pool, &ca.home_id));
+    ca.cache_members.len() != 2
+        || !ca.cache_members.contains(ssd)
+        || super::telemetry::disks_missing(md.as_deref()) == Some(0)
+        || broken_cache_ssd(pool, ca) == Some(ssd)
+}
+
 /// Whether a cache lost an SSD, by `gone` or by its mirror, and what is left
 /// has every save. Anything unclear counts as no.
 pub(super) fn complete_without(

@@ -508,7 +508,7 @@ pub(super) fn lost_member(pool: &str, set: &ParitySet) -> bool {
         let gone = members
             .iter()
             .filter(|m| !m.absent.0)
-            .any(|m| !Path::new(&format!("/dev/disk/by-partuuid/{}", m.member_guid)).exists());
+            .any(|m| crate::storage::silent::gone(&m.member_guid));
         let degraded = std::fs::canonicalize(span::tier_md_path(pool, &set.home_id, tier))
             .ok()
             .and_then(|dev| {
@@ -549,6 +549,45 @@ impl Session {
 /// cut off in a write may need every member to be complete again.
 pub(in super::super) fn goes_on(j: &Journal, pool: &str, set: &ParitySet) -> bool {
     read(j, pool, &set.home_id).is_ok_and(|record| record.goes_on(j, pool, set))
+}
+
+/// The same for a member that is still there. Nothing checks the set right now
+/// and md uses all of its other members.
+pub(in super::super) fn would_go_on(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+    member: &str,
+) -> bool {
+    let h = home(pool, &set.home_id);
+    // Whoever has it may be waiting for the disk in question.
+    h.try_lock().is_ok_and(|s| {
+        !s.checking
+            && !s.running
+            && (s.monitoring && s.admitted(j, pool, set) || goes_on(j, pool, set))
+            && others_in_sync(pool, set, member)
+    })
+}
+
+fn others_in_sync(pool: &str, set: &ParitySet, member: &str) -> bool {
+    set.groups().all(|(tier, members)| {
+        let name = |path: String| Some(std::fs::canonicalize(path).ok()?.file_name()?.to_owned());
+        let Some(md) = name(span::tier_md_path(pool, &set.home_id, tier)) else {
+            return false;
+        };
+        let md = Path::new("/sys/block").join(md).join("md");
+        let mut others = members
+            .iter()
+            .filter(|m| !m.absent.0 && m.member_guid != member);
+        others.all(|m| {
+            let dm = span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier);
+            name(format!("/dev/mapper/{dm}")).is_some_and(|dev| {
+                let state = md.join(format!("dev-{}/state", dev.display()));
+                std::fs::read_to_string(state)
+                    .is_ok_and(|s| s.trim().split(',').any(|flag| flag == "in_sync"))
+            })
+        })
+    })
 }
 
 #[cfg(test)]

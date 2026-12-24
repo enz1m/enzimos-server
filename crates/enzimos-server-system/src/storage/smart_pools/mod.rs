@@ -50,6 +50,7 @@ pub mod ready;
 mod records;
 mod returned;
 pub mod schedule;
+pub mod silent_disk;
 mod snapshots;
 pub mod ssd_tier;
 mod store;
@@ -132,9 +133,12 @@ pub(super) fn acquire_pool_lease(pool: &str, owner: &str) -> Result<PoolLease> {
 }
 
 pub(super) fn pool_busy(pool: &str) -> bool {
+    let me = std::thread::current().id();
+    // Letting go of a silent disk asks whether anything else has the pool.
+    let asks = |(owner, thread): &(String, _)| owner == silent_disk::OWNER && *thread == me;
     pool_owners()
         .lock()
-        .map(|map| map.contains_key(pool))
+        .map(|map| map.get(pool).is_some_and(|by| !asks(by)))
         .unwrap_or(true)
 }
 

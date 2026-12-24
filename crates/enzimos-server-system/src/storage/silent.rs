@@ -29,8 +29,14 @@ const PROBE_EVERY: Duration = Duration::from_secs(30);
 const FIRST_READ: Duration = Duration::from_secs(60);
 /// The disks that were silent at boot, once they were looked at.
 const AT_BOOT: &str = "/run/enzimos-server-silent-disks";
+const ASK_AFTER: Duration = Duration::from_secs(10);
+/// How long after a timeout the kernel may finish requests with an error.
+const GIVES_UP_WITHIN: Duration = Duration::from_secs(6);
 
 static SILENT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+static UNANSWERED: Mutex<BTreeMap<String, Unanswered>> = Mutex::new(BTreeMap::new());
+/// Disks that a read of our own waits for, see [`ask`].
+static ASKED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// Commands that ran out of time and still wait for their disk.
 static STUCK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static PROBED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -154,6 +160,132 @@ fn still_busy(before: Option<Busy>, done: u64, waiting: u64, now: Instant) -> Op
     Some(before.filter(slow).unwrap_or(Busy { since: now, done }))
 }
 
+/// Since when a disk has had requests waiting and answered none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Unanswered {
+    since: Instant,
+    done: u64,
+    timeouts: u64,
+    timed_out: Option<Instant>,
+}
+
+/// A request that the kernel gives up on is finished too, but only right after
+/// a timeout. Everything else that is finished has been answered.
+fn still_unanswered(
+    before: Option<Unanswered>,
+    (done, waiting, timeouts): (u64, u64, u64),
+    now: Instant,
+) -> Option<Unanswered> {
+    if waiting == 0 {
+        return None;
+    }
+    let new = Unanswered {
+        since: now,
+        done,
+        timeouts,
+        timed_out: None,
+    };
+    let Some(b) = before else { return Some(new) };
+    let timed_out = (timeouts > b.timeouts).then_some(now).or(b.timed_out);
+    let given_up = timed_out.is_some_and(|t| now.duration_since(t) <= GIVES_UP_WITHIN);
+    if done != b.done && !given_up {
+        return Some(new);
+    }
+    Some(Unanswered {
+        since: b.since,
+        timed_out,
+        ..new
+    })
+}
+
+/// How many requests have timed out on this disk.
+fn timeouts(disk: &str) -> u64 {
+    std::fs::read_to_string(format!("/sys/block/{disk}/device/iotmo_cnt"))
+        .ok()
+        .and_then(|n| u64::from_str_radix(n.trim().trim_start_matches("0x"), 16).ok())
+        .unwrap_or(0)
+}
+
+/// The disks that have had requests waiting for this long and answered none.
+pub(crate) fn unanswered(limit: Duration) -> BTreeMap<String, Duration> {
+    lock(&UNANSWERED)
+        .iter()
+        .map(|(d, b)| (d.clone(), b.since.elapsed()))
+        .filter(|(_, since)| *since >= limit)
+        .collect()
+}
+
+/// Keeps one read waiting for a disk that others wait for. A disk that still
+/// answers anything answers this one as well.
+fn ask(disk: &str) {
+    while lock(&UNANSWERED).contains_key(disk) {
+        if read_once(disk) {
+            lock(&UNANSWERED).remove(disk);
+        } else {
+            std::thread::sleep(LOOK_EVERY);
+        }
+    }
+    lock(&ASKED).remove(disk);
+}
+
+/// Tells the kernel to let go of a disk that has answered nothing for `limit`.
+/// All that waits for it fails at once. `false` if the disk has answered
+/// meanwhile or the kernel is just resetting it.
+pub(crate) fn disconnect(disk: &str, limit: Duration) -> bool {
+    let dir = Path::new("/sys/block").join(disk);
+    let nothing = |b: Unanswered| {
+        let now = std::fs::read_to_string(dir.join("stat")).ok();
+        b.since.elapsed() >= limit
+            && now
+                .and_then(|s| counters(&s))
+                .is_some_and(|(done, waiting)| done == b.done && waiting > 0)
+    };
+    // Drivers of other kinds of disks give up on them by themselves.
+    let asked = lock(&ASKED).contains(disk);
+    let waits = lock(&UNANSWERED).get(disk).copied();
+    if !disk.starts_with("sd") || !asked || !waits.is_some_and(nothing) {
+        return false;
+    }
+    // The kernel only takes the word with a line break.
+    let gone = std::fs::write(dir.join("device/state"), "offline\n");
+    if let Err(e) = &gone {
+        tracing::warn!(disk, %e, "the silent disk can't be disconnected yet");
+    }
+    gone.is_ok()
+}
+
+/// Takes a disconnected disk off the list of disks.
+pub(crate) fn remove(disk: &str) -> std::io::Result<()> {
+    let dir = Path::new("/sys/block").join(disk);
+    // The kernel would first ask it to save its cache and to stop, and wait
+    // minutes for an answer.
+    let entries = std::fs::read_dir(dir.join("device/scsi_disk"));
+    for entry in entries.into_iter().flatten().flatten() {
+        let set = |name, value| std::fs::write(entry.path().join(name), value);
+        if let Err(e) = set("cache_type", "temporary write through")
+            .and_then(|()| set("manage_system_start_stop", "0"))
+        {
+            tracing::warn!(disk, %e, "the disconnected disk may take a while to disappear");
+        }
+    }
+    match std::fs::write(dir.join("device/delete"), "1") {
+        Err(e) if dir.exists() => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the disk of this partition is gone or the kernel has given up on it.
+pub(crate) fn gone(partuuid: &str) -> bool {
+    let sys = std::fs::canonicalize(format!("/dev/disk/by-partuuid/{partuuid}"))
+        .ok()
+        .and_then(|dev| {
+            std::fs::canonicalize(Path::new("/sys/class/block").join(dev.file_name()?)).ok()
+        });
+    sys.is_none_or(|part| {
+        std::fs::read_to_string(part.join("../device/state")).is_ok_and(|s| s.trim() == "offline")
+    })
+}
+
 /// Finished and waiting requests from `/sys/block/DISK/stat`.
 fn counters(stat: &str) -> Option<(u64, u64)> {
     let n: Vec<u64> = stat
@@ -164,6 +296,25 @@ fn counters(stat: &str) -> Option<(u64, u64)> {
     let at = |i: usize| n.get(i).copied().unwrap_or(0);
     // Reads, writes, discards and flushes.
     Some((at(0) + at(4) + at(11) + at(15), *n.get(8)?))
+}
+
+fn look_for_answer(disk: &str, counts: (u64, u64, u64), now: Instant) {
+    let ask_it = {
+        let mut all = lock(&UNANSWERED);
+        let after = still_unanswered(all.get(disk).copied(), counts, now);
+        match after {
+            Some(b) => all.insert(disk.to_owned(), b),
+            None => all.remove(disk),
+        };
+        after.is_some_and(|b| now.duration_since(b.since) >= ASK_AFTER)
+    };
+    if ask_it && lock(&ASKED).insert(disk.to_owned()) {
+        let asked = disk.to_owned();
+        let thread = std::thread::Builder::new().name("ask-disk".into());
+        if thread.spawn(move || ask(&asked)).is_err() {
+            lock(&ASKED).remove(disk);
+        }
+    }
 }
 
 /// Keeps [`disks`] up to date for as long as the service runs.
@@ -181,6 +332,7 @@ pub fn watch() {
                 continue;
             };
             present.insert(name.clone());
+            look_for_answer(&name, (done, waiting, timeouts(&name)), now);
             match still_busy(busy.get(&name).copied(), done, waiting, now) {
                 Some(b) => {
                     if now.duration_since(b.since) >= SILENT_AFTER {
@@ -208,26 +360,34 @@ pub fn watch() {
         }
         busy.retain(|d, _| present.contains(d));
         lock(&SILENT).retain(|d| present.contains(d));
+        lock(&UNANSWERED).retain(|d, _| present.contains(d));
         std::thread::sleep(LOOK_EVERY);
     }
+}
+
+/// Whether the disk itself answers a read.
+fn read_once(disk: &str) -> bool {
+    #[repr(align(4096))]
+    struct Sector([u8; 4096]);
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECT | libc::O_CLOEXEC)
+        .open(format!("/dev/{disk}"))
+        .and_then(|file| file.read_at(&mut Sector([0; 4096]).0, 0))
+        .is_ok()
 }
 
 /// Reads once from a silent disk that nothing else waits for. Also a quick
 /// error is an answer.
 fn probe(disk: &str) {
-    #[repr(align(4096))]
-    struct Sector([u8; 4096]);
     lock(&PROBED).insert(disk.to_owned());
     let start = Instant::now();
-    if let Ok(file) = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECT | libc::O_CLOEXEC)
-        .open(format!("/dev/{disk}"))
-    {
-        let _ = file.read_at(&mut Sector([0; 4096]).0, 0);
-    }
+    read_once(disk);
     lock(&PROBED).remove(disk);
-    if start.elapsed() < PROMPT {
+    // The kernel answers for a disk it has given up on.
+    let given_up = std::fs::read_to_string(format!("/sys/block/{disk}/device/state"))
+        .is_ok_and(|s| s.trim() == "offline");
+    if start.elapsed() < PROMPT && !given_up {
         back(disk);
     }
 }
@@ -514,6 +674,14 @@ mod tests {
         assert!(waits(&|s| s * 50, &|_| 8) < limit);
         assert!(waits(&|s| s.saturating_sub(20) * 50, &|_| 2) < limit);
         assert!(waits(&|s| s / 10, &|s| u64::from(s % 10 == 0)) < limit);
+        // What the kernel gives up on is no answer, everything else is.
+        let at = |s| start + Duration::from_secs(s);
+        let first = still_unanswered(None, (7, 1, 0), at(0));
+        let gave_up = still_unanswered(first, (8, 9, 1), at(31));
+        assert_eq!(gave_up.unwrap().since, at(0));
+        let answered = still_unanswered(gave_up, (9, 9, 1), at(60));
+        assert_eq!(answered.unwrap().since, at(60));
+        assert_eq!(still_unanswered(gave_up, (8, 0, 1), at(60)), None);
         assert_eq!(
             counters("  10 0 80 5 4 0 32 2  3 9 9 1 0 0 0 2 0"),
             Some((17, 3))

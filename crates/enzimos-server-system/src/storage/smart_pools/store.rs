@@ -576,7 +576,7 @@ impl Store {
         Self::load(Journal::for_review(mount, budget)?)
     }
 
-    fn load(journal: Journal) -> Result<Self> {
+    pub(super) fn load(journal: Journal) -> Result<Self> {
         journal.verify_dirs()?;
         let installation: String = journal.single("installation")?;
         require(valid_id(&installation), "invalid installation identity")?;
