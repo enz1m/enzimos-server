@@ -161,6 +161,10 @@ pub(super) fn apply(j: &Job, s: &Step) -> Result<()> {
         return Err(invalid("wrong transfer step"));
     };
     if folders::check(&p.src, p.f)? {
+        // A copy that an earlier move left there would stop this one.
+        if let Err(e) = folders::tidy(&j.pool, &j.layout, target) {
+            tracing::warn!(pool = j.pool, area = %target, %e, "unfinished copies not removed");
+        }
         super::snapshots::history(j, p.f, target, super::snapshots::Mode::Send)?;
         require(
             manifest(&p.src)?.0 == p.hash,

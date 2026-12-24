@@ -3510,6 +3510,7 @@ smart-older-open = Open older copy
 smart-add-spare = The disk waits as a spare, and your folders stay as they are. Use it later for a new folder or to replace a broken disk.
 smart-add-grow = Once the disk is in the pool, “{ $folder }” moves its files so they use this disk too. This can take hours, and nobody can save files in the folder until it is done.
 smart-add-protected = Your Protected folders get the space of this disk. This can take hours. Everyone can keep saving meanwhile.
+smart-add-waits = Protected folders can use this disk’s space once a second disk has free space.
 smart-expand = Give unused space to Protected folders
 smart-expand-hint = Uses the space that is free on at least two disks
 smart-expand-help = The server prepares the space first. This can take hours, and everyone can keep saving meanwhile. At the end, the folder closes for a moment.

@@ -177,8 +177,12 @@ fn plan_growth(
     id: &str,
     layout: &super::Layout,
     keep_as_spare: bool,
+    new_disk: Option<super::preview::MediaKind>,
 ) -> Result<super::preview::AutoGrowPlan> {
     let mut free = BTreeMap::new();
+    if let Some(media) = new_disk {
+        free.insert("new".to_owned(), (media, u64::MAX));
+    }
     for m in &layout.members {
         // Never silently skip unreadable/missing disks: treat any report failure as blocking!
         let (_, extents) = super::provision::report(id, m).map_err(|_| {
@@ -217,7 +221,7 @@ fn automatic_growth(s: &Store, id: &str, layout: &super::Layout) -> Result<Value
         member_bytes,
         usable_gain_bytes,
         ..
-    } = plan_growth(s, id, layout, false)?
+    } = plan_growth(s, id, layout, false, None)?
     else {
         return Err(crate::operation::Refusal(
             "smart-expand-no-room",
@@ -637,10 +641,7 @@ impl Operation {
             "A check is running on this pool. Try again when it has finished.",
         )?;
         require(!super::disk_move::running(id), super::disk_move::BUSY)?;
-        require(
-            !super::pool_held(id),
-            "pool is owned by an active storage operation",
-        )?;
+        require(!super::pool_held(id), super::POOL_BUSY)?;
         if self.kind == "smart-folder-snapshot"
             && let Some(f) = layout.folders.iter().find(|f| params["folder"] == f.id)
         {
@@ -685,7 +686,15 @@ impl Operation {
             let idle = !degraded && homes_idle(id, &layout);
             require(
                 layout.writers_active.is_none() || degraded || self.beside_writers() || idle,
-                WRITERS_ACTIVE_REFUSAL,
+                if self.kind == "smart-pool-grow"
+                    && !super::writers::cohort::Cohort::lookup_all(id)
+                        .iter()
+                        .any(|c| c.hosts_workloads())
+                {
+                    "Someone can edit files in this pool. Share its folders as view only, then grow it."
+                } else {
+                    WRITERS_ACTIVE_REFUSAL
+                },
             )?;
             if self.kind == "smart-pool-destroy" {
                 s.check_erasable(&revision, &layout)?;
@@ -2746,7 +2755,10 @@ impl Operation {
                 if auto_grow && !keep_as_spare {
                     let post_layout = *s.verified_layout(id)?;
                     check_autogrow_safety(&s, &post_layout)?;
-                    let ag_plan = plan_growth(&s, id, &post_layout, keep_as_spare)?;
+                    let ag_plan = plan_growth(&s, id, &post_layout, keep_as_spare, None)?;
+                    if matches!(ag_plan, super::preview::AutoGrowPlan::UnmatchedTail { .. }) {
+                        return Ok(json!({"pool":id,"notGrown":true}));
+                    }
                     if let super::preview::AutoGrowPlan::ExpandParity {
                         home_id,
                         tier_index,
@@ -6011,7 +6023,16 @@ impl Query for Forecast {
                     ))
                 })
                 .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
-            return Ok(json!({"revision":revision,"presets":presets,"available":available}));
+            use super::preview::{AutoGrowPlan, MediaKind};
+            let growth = |media| match plan_growth(&s, id, &layout, false, Some(media)) {
+                Ok(AutoGrowPlan::ExpandParity { .. }) => Some("grows"),
+                Ok(AutoGrowPlan::UnmatchedTail { .. }) => Some("waits"),
+                _ => None,
+            };
+            let growth = json!({"hdd":growth(MediaKind::Hdd),"ssd":growth(MediaKind::Ssd)});
+            return Ok(
+                json!({"revision":revision,"presets":presets,"available":available,"newDiskGrowth":growth}),
+            );
         }
         let scrubbed =
             s.scrub_verified(revision.as_ref().ok_or_else(|| invalid("missing head"))?)?;
@@ -7450,7 +7471,7 @@ fn guidance(v: &Value) -> Value {
         "cancel" if v["job"]["kind"] == "smart-folder-preset-set" => (
             "Moving a folder stopped before it was finished.",
             "Keep the disks of this pool connected.",
-            "The folder stays where it was, with all its files. You can move it again later.",
+            "The folder stays where it was. Nothing in it was changed. You can move it again later.",
         ),
         "cancel" => (
             "A change stopped before commitment.",

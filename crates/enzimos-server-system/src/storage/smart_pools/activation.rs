@@ -514,7 +514,7 @@ impl Store {
             // to run writer retirement (`Cohort::retire -> activate_at_start`).
             require(
                 !super::pool_busy_for_others(pool),
-                "pool is owned by an active storage operation",
+                super::POOL_BUSY,
             )?;
             // Blocker D: consult the central per-pool admission fence at EVERY activation!
             self.check_pool_admitted(pool)?;

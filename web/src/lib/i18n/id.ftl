@@ -3434,6 +3434,7 @@ smart-older-open = Open older copy
 smart-add-spare = Disk ini menjadi cadangan, dan folder Anda tidak berubah. Nanti disk ini bisa dipakai untuk folder baru atau mengganti disk yang rusak.
 smart-add-grow = Setelah disk masuk ke pool, “{ $folder }” memindahkan filenya agar juga memakai disk ini. Ini bisa memakan waktu berjam-jam, dan selama itu tidak ada yang bisa menyimpan file di folder ini.
 smart-add-protected = Folder Terlindungi mendapat ruang dari disk ini. Ini bisa memakan waktu berjam-jam. Selama itu semua orang tetap bisa menyimpan.
+smart-add-waits = Folder Terlindungi bisa memakai ruang disk ini setelah ada disk kedua yang punya ruang kosong.
 smart-expand = Berikan ruang kosong ke folder Terlindungi
 smart-expand-hint = Memakai ruang kosong di sedikitnya dua disk
 smart-expand-help = Server menyiapkan ruangnya dulu. Ini bisa memakan waktu berjam-jam, dan selama itu semua orang tetap bisa menyimpan. Di akhir, folder ditutup sebentar.

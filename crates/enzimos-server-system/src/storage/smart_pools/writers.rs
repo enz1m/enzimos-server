@@ -1101,10 +1101,7 @@ impl Store {
     /// watcher never got to record the incident. Verify before remounting.
     pub fn activate_at_start(&mut self, pool: &str) -> Result<()> {
         // Starting over would withdraw storage from under its owner.
-        require(
-            !super::pool_busy_for_others(pool),
-            "pool is owned by an active storage operation",
-        )?;
+        require(!super::pool_busy_for_others(pool), super::POOL_BUSY)?;
         let result = self.recover_writers(pool);
         note_opened(&(pool.to_owned(), String::new()), &result);
         if result.is_err() {

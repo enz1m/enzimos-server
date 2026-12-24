@@ -138,6 +138,11 @@
     }
     return null;
   });
+  // Whether Protected folders would grow onto the chosen disk.
+  let newDiskGrowth = $state<Record<"hdd" | "ssd", "grows" | "waits" | null>>();
+  $effect(() => {
+    if (addChoice === "autogrow" && growth !== "grows") addChoice = "spare";
+  });
   $effect(() => {
     if (kind === "add") {
       if (poolDegradedOrRecovering) {
@@ -197,6 +202,7 @@
         : eligible(x)),
   );
   const disk = $derived(empty.find((x) => x.disk.id === selected[0]));
+  const growth = $derived(hasParity && disk ? newDiskGrowth?.[disk.disk.rotational ? "hdd" : "ssd"] : undefined);
   const sourceMember = $derived([...(i?.members ?? []), ...(i?.retired ?? [])].find((m) => m.records_guid === source));
   const sources = $derived(recover ? (sourceMember ? [sourceMember] : []) : (i?.members ?? []));
   const resumingErase = kind === "resume" && p?.job?.kind === "smart-pool-destroy";
@@ -282,17 +288,19 @@
     return i?.members.filter(m => legs?.includes(m.records_guid)).map(m => m.disk.serial || m.disk.id).join(", ");
   }
   $effect(() => {
-    if (!p || !["folder", "area", "grow"].includes(kind) || !available) return;
+    if (!p || !["folder", "area", "grow", "add"].includes(kind) || !available) return;
     let active = true;
     void api
       .smartForecast("space", { pool: p.pool })
       .then((raw) => {
         const result = raw as {
           revision: Revision;
+          newDiskGrowth: typeof newDiskGrowth;
           available: Record<string, number>; presets: { estimates: Record<string, number | null> }[];
         };
         if (!active || !same(result.revision, p.revision)) return;
         free = result.available ?? {};
+        newDiskGrowth = result.newDiskGrowth;
         for (const row of result.presets)
           for (const [id, value] of Object.entries(row.estimates ?? {}))
             if (value != null && Number.isSafeInteger(value)) estimates[id] = bytes(value);
@@ -497,7 +505,8 @@
         }
       }
       // Closing the dialog clears what these depend on.
-      const growth =
+      const autoGrow = kind === "add" && req.params.autoGrow;
+      const extended =
         kind === "add" && !poolDegradedOrRecovering && addChoice === "attach" && attachableFolder && p && disk
           ? { pool: p.pool, folder: attachableFolder.folder, preset: attachableFolder.area.preset, legs: attachableFolder.legs, disk: disk.disk }
           : null;
@@ -506,12 +515,16 @@
       // Only the original operation can resolve an interrupted reply.
       await reply;
       await refresh(true);
-      if (growth && !refused) {
-        const failed = await growFolder(growth, op, { ...api, finished }).then(
+      if (autoGrow && !refused) {
+        const added = await finished(op).catch(() => undefined);
+        if ((added?.result as { notGrown?: boolean } | null)?.notGrown) showToast("info", t("smart-add-waits"), undefined, 0);
+      }
+      if (extended && !refused) {
+        const failed = await growFolder(extended, op, { ...api, finished }).then(
           (grown) => (grown && grown.state !== "completed" ? describeOperationError(grown.error, grown.result) : ""),
           describe,
         );
-        if (failed) showToast("error", t("smart-grow-folder-failed", { folder: growth.folder.name }), failed + " " + t("smart-grow-folder-retry"), 0);
+        if (failed) showToast("error", t("smart-grow-folder-failed", { folder: extended.folder.name }), failed + " " + t("smart-grow-folder-retry"), 0);
         await refresh(true);
       }
     } catch {
@@ -633,10 +646,10 @@
             <p class="warning">
               This pool has a degraded or missing disk or pending recovery. Auto-growing folders is blocked — add this disk as a spare and use Replace instead.
             </p>
-          {:else if hasParity || attachableFolder}
+          {:else if growth === "grows" || attachableFolder}
             <fieldset>
               <legend>What should happen with this disk?</legend>
-              {#if hasParity}
+              {#if growth === "grows"}
                 <label class="choice">
                   <input type="radio" name="addChoice" value="autogrow" bind:group={addChoice} />
                   <span><strong>Grow Protected folders automatically</strong> · {t("smart-add-protected")}</span>
@@ -654,6 +667,7 @@
               </label>
             </fieldset>
           {/if}
+          {#if !poolDegradedOrRecovering && growth === "waits"}<p>{t("smart-add-waits")}</p>{/if}
         {/if}
       {/if}
       {#if (kind === "create" || (kind === "add" && disk) || (kind === "replace" && source && target)) && slices.tiers.length}

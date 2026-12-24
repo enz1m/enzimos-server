@@ -3434,6 +3434,7 @@ smart-older-open = Open older copy
 smart-add-spare = 该磁盘作为备用盘，现有文件夹保持不变。以后可用于新文件夹，或替换损坏的磁盘。
 smart-add-grow = 磁盘加入存储池后，“{ $folder }”会移动文件，以便同时使用这个磁盘。这可能需要几个小时，完成之前无法在该文件夹中保存文件。
 smart-add-protected = 受保护的文件夹会获得这个磁盘的空间。这可能需要几个小时，期间大家可以继续保存文件。
+smart-add-waits = 当另一个磁盘也有空闲空间时，受保护的文件夹就能使用这个磁盘的空间。
 smart-expand = 把未使用的空间分给受保护的文件夹
 smart-expand-hint = 使用至少两个磁盘上的空闲空间
 smart-expand-help = 服务器会先准备空间。这可能需要几个小时，期间大家可以继续保存文件。最后，该文件夹会短暂关闭。

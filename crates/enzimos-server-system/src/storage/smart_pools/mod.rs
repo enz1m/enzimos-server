@@ -174,6 +174,8 @@ pub(super) fn pool_shared(pool: &str) -> bool {
     pool_checking(pool) || disk_move::running(pool)
 }
 
+pub(super) const POOL_BUSY: &str = "This pool is busy right now. Try again in a minute.";
+
 /// Owned by an operation that nothing else may run beside.
 pub(super) fn pool_held(pool: &str) -> bool {
     pool_busy(pool) && !pool_shared(pool)

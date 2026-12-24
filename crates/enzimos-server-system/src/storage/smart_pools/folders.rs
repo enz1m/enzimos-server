@@ -266,7 +266,7 @@ fn in_place(pool: &str, f: &Folder) -> Result<bool> {
 
 /// Removes what a move that never reached the records had copied. It takes
 /// space and would stand in the way of the next move.
-fn tidy(pool: &str, layout: &Layout, area: &str) -> Result<()> {
+pub(super) fn tidy(pool: &str, layout: &Layout, area: &str) -> Result<()> {
     let root = super::activation::path(pool, area);
     let list = command("btrfs", &["subvolume", "list", "-quR", &root])?;
     for name in unfinished_copies(layout, area, &list) {

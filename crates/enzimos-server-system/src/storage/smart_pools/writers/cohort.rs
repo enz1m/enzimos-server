@@ -232,7 +232,7 @@ impl Store {
     pub fn begin_writers(&mut self, base: &Revision, area: &str) -> Result<Arc<Cohort>> {
         require(
             !super::super::pool_held(&base.pool),
-            "pool is owned by an active storage operation",
+            super::super::POOL_BUSY,
         )?;
         // Blocker D: consult the central per-pool admission fence at writer admission.
         self.check_pool_admitted(&base.pool)?;
