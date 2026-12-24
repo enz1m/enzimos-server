@@ -1525,7 +1525,7 @@
           {#if !blockTitle.names && othersWork}<span class="banner-meta">{t("smart-other-folders-work")}</span>{/if}
           {#if needsRestart}
             <span class="banner-meta">{t("smart-restart-review")}</span>
-          {:else if pool.decision && !ready(pool) && pool.decision.waiting?.for !== "oneSsd"}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
+          {:else if pool.decision && !ready(pool) && !["oneSsd", "unclear"].includes(pool.decision.waiting?.for ?? "")}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
       </ProblemBox>
     {/if}
 

@@ -801,6 +801,34 @@ pub(in super::super) fn admit_loss(pool: &str, next: &Layout, set: &ParitySet) -
     Ok(())
 }
 
+/// Nobody goes on with a disk that the others saved without. One that was lost
+/// when the set stopped missed nothing.
+pub(in super::super) fn admit_returned(pool: &str, next: &Layout, set: &ParitySet) -> Result<()> {
+    if set.state != ParitySetState::Ready {
+        return Ok(());
+    }
+    for tier in tiers(pool, set) {
+        if tier.kind == Some(TierKind::Raid1Mirror) {
+            continue;
+        }
+        let spare = 1 + usize::from(tier.kind.is_none() && dual(set));
+        let mut headers = Vec::new();
+        for pm in present(next, tier.members) {
+            let dev = open(pool, next, set, tier.index, pm)?;
+            let out = command("mdadm", &["--examine", &dev])?;
+            headers.push(match tier.kind {
+                Some(kind) => span::parse_tier_member_examine(&out, kind)?,
+                None => parse_member_header(&out)?,
+            });
+        }
+        require(
+            !super::outdated(&headers, spare),
+            "One of the connected disks has older files. Connect the missing disk, or shut the server down, take out the disk that failed first and start again.",
+        )?;
+    }
+    Ok(())
+}
+
 const CUT_OFF: &str =
     "Power was lost while files were being saved. Confirm that files may be damaged.";
 

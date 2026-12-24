@@ -6419,6 +6419,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         Waits::Pause => json!({"for":"pause","held":held}),
         Waits::OnlyCopy(folders) => json!({"for":"onlyCopy","folders":folders}),
         Waits::Older(folders) => json!({"for":"older","folders":folders}),
+        Waits::Unclear(folders) => json!({"for":"unclear","folders":folders}),
         Waits::OneSsd(folders) => json!({"for":"oneSsd","folders":folders}),
         Waits::CutOff(folders) => json!({"for":"cutOff","folders":folders}),
         Waits::Unfinished => json!({"for":"unfinished"}),
@@ -6513,7 +6514,10 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     // The folder would stay closed, and the missing SSD would be of no use later.
     let choice = resolved
         .as_ref()
-        .filter(|_| waiting.as_ref().is_none_or(|w| w["for"] != "oneSsd"))
+        .filter(|_| {
+            let blocked = |w: &Value| w["for"] == "oneSsd" || w["for"] == "unclear";
+            !waiting.as_ref().is_some_and(blocked)
+        })
         .map(|l|json!({"kind":"smart-pool-adjudicate","pool":id,"keep":keep,"confirm":l.name,"requiresOffline":!live}));
     let issued = s.issued_filter()?;
     let shares = super::names::of_pool(id);
@@ -7350,6 +7354,11 @@ fn guidance(v: &Value) -> Value {
             new_gone.as_str(),
             to_old.as_str(),
             "If you go back, the new disk is not used any more. If it comes back, you can only erase it and add it again.",
+        ),
+        "inspect" if waiting["for"] == "unclear" => (
+            several.as_str(),
+            "The server can't tell which disk has the newest files. If you know which disk failed or was disconnected first, shut the server down, take out only that disk and start again.",
+            "Nothing on the disks is changed until then. Don't erase any disk of this pool.",
         ),
         "inspect" if waiting["for"] == "oneSsd" => (
             one_ssd.as_str(),

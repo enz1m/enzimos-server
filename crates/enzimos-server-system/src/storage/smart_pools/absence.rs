@@ -32,6 +32,8 @@ pub(super) enum Waits {
     OnlyCopy(Vec<String>),
     /// What is left of these folders may be older than the missing disk.
     Older(Vec<String>),
+    /// All disks of these folders are back, and nothing says which are current.
+    Unclear(Vec<String>),
     /// Folders whose SSD cache lost one of its two SSDs, and nothing says
     /// whether the other one has the newest files.
     OneSsd(Vec<String>),
@@ -775,6 +777,17 @@ fn commit_of(dev: &str, area: &str) -> Result<[u64; 5]> {
     Ok(found)
 }
 
+/// Whether every disk of a home came back and none is known to be current.
+fn undecided(layout: &Layout, known: &BTreeMap<String, Returned>, home: &str) -> bool {
+    let mut members = layout
+        .members
+        .iter()
+        .filter(|m| layout.home_stored_on(home, |g| g == m.records_guid))
+        .peekable();
+    members.peek().is_some()
+        && members.all(|m| known.get(&m.records_guid) == Some(&Returned::Different) && attached(m))
+}
+
 /// Compare the disks that came back with those that stayed.
 fn unchanged(
     pool: &str,
@@ -843,10 +856,9 @@ fn unchanged(
             return Ok(());
         }
         // One that is older must not speak against another that is current.
-        let stayed = set
-            .members
-            .iter()
-            .any(|m| !back.contains(&m.member_guid) && !absent.contains(&m.member_guid));
+        let stayed = set.members.iter().any(|m| {
+            !m.absent.0 && !back.contains(&m.member_guid) && !absent.contains(&m.member_guid)
+        });
         let tiers = set.extra_tiers.iter_mut().flat_map(|t| &mut t.members);
         for m in set.members.iter_mut().chain(tiers) {
             m.absent.0 |= stayed && m.member_guid != guid && back.contains(&m.member_guid);
@@ -855,7 +867,13 @@ fn unchanged(
             if e.0 == "storage-state-unavailable" || !absent.is_empty() {
                 return Err(e);
             }
-            parity::reunite(pool, whole, &layout.members, back)
+            parity::reunite(pool, whole, &layout.members, back).or_else(|e| {
+                if stayed || e.0 == "storage-state-unavailable" {
+                    return Err(e);
+                }
+                let out = parity::dropped_out(pool, whole, &layout.members)?;
+                require(!out.contains(guid), "it dropped out before the others")
+            })
         });
     }
     // The two sides of a Fast mirror are compared whenever it is assembled.
@@ -1245,6 +1263,11 @@ impl Store {
         let Some((_, layout)) = self.without_missing(pool)? else {
             return Ok(None);
         };
+        let known = self.returned(pool)?;
+        let unclear = folder_names(&layout, |home| undecided(&layout, &known, home));
+        if !unclear.is_empty() {
+            return Ok(Some(Waits::Unclear(unclear)));
+        }
         let lost = self.set_aside(pool)?;
         if lost.is_empty() {
             return Ok(None);
@@ -1425,10 +1448,19 @@ impl Store {
                 super::go_back::try_out(&self.journal, &job)?;
             }
         }
+        // Disks that were all gone are not in use yet.
+        for m in &layout.members {
+            open_volumes(&self.journal, pool, m)?;
+        }
         if let Some(head) = self.history(pool)?.head {
             let gone = head.required.iter().filter(|m| !layout.members.contains(m));
             let gone: Vec<&str> = gone.map(|m| m.records_guid.as_str()).collect();
+            let back = incident(&self.journal, pool)?;
+            let back = |m: &Member| back.contains(&m.records_guid);
             for set in &layout.parity_sets {
+                if (layout.members.iter()).any(|m| back(m) && set.has_member(&m.records_guid)) {
+                    parity::rebuild::admit_returned(pool, layout, set)?;
+                }
                 if gone.iter().any(|m| set.has_member(m))
                     && !parity::session::goes_on(&self.journal, pool, set)
                 {
@@ -1502,9 +1534,22 @@ impl Store {
                 }
             }
         }
+        let gone = |g: &str| {
+            layout.local.missing.contains(g) || layout.retired.iter().any(|r| r.records_guid == g)
+        };
         // Older copies are the first to go.
         back.sort_by_key(|m| known.get(&m.records_guid) != Some(&Returned::Different));
         for m in back {
+            // Which one can go is never a guess. A folder that needs none of them
+            // doesn't wait for a disk that can't be compared.
+            if layout.homes().any(|home| {
+                layout.home_stored_on(home, |g| g == m.records_guid)
+                    && (undecided(&layout, &known, home)
+                        || !known.contains_key(&m.records_guid)
+                            && !layout.home_readable(home, gone))
+            }) {
+                continue;
+            }
             aside.insert(m.records_guid.clone());
             let lost =
                 |g: &str| aside.contains(g) || layout.retired.iter().any(|r| r.records_guid == g);
@@ -1573,8 +1618,16 @@ impl Store {
             Vec::new()
         };
         returns.retain(|(_, at)| (now - HOUR..=now).contains(at));
+        // Files that can't be opened without these disks need every one that is
+        // current, however often it came and went.
+        let gone = |g: &str| layout.local.missing.contains(g);
+        let closed = (layout.folders.iter()).any(|f| !layout.home_readable(&f.area, gone));
         for guid in &back {
-            if returns.iter().filter(|(g, _)| g == guid).count() >= RETURNS_PER_HOUR {
+            if verdicts.get(guid) == Some(&Returned::Different) {
+                continue;
+            }
+            let often = returns.iter().filter(|(g, _)| g == guid).count() >= RETURNS_PER_HOUR;
+            if often && !closed {
                 if verdicts.insert(guid.clone(), Returned::Unreliable) != Some(Returned::Unreliable)
                 {
                     tracing::warn!(pool, member = %guid, "a disk keeps disconnecting");

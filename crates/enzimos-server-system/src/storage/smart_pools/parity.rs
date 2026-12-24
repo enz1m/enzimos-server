@@ -380,6 +380,16 @@ fn torn(headers: &[MemberExamine]) -> bool {
         && current(headers.iter()).is_some_and(|slots| slots.len() == headers.len())
 }
 
+/// Whether the array ran on without one of these members.
+fn outdated(headers: &[MemberExamine], spare: usize) -> bool {
+    let newest = headers.iter().map(|m| m.events).max();
+    let used = |m: &MemberExamine| m.active.iter().filter(|a| **a).count();
+    let ran = headers
+        .iter()
+        .any(|m| Some(m.events) == newest && used(m) + spare >= m.active.len());
+    ran && current(headers.iter()).is_none_or(|slots| slots.len() != headers.len())
+}
+
 /// Strict per-slot examine classification against recorded ParitySet identity.
 /// Rejects duplicate roles, stale members, wrong UUID, wrong data offset, wrong
 /// width, or unfamiliar states as AmbiguousOffline.
@@ -2877,6 +2887,68 @@ pub(super) fn same_age(pool: &str, set: &ParitySet, members: &[Member]) -> Resul
     examine_closed(pool, set, members).map(drop)
 }
 
+/// The members of a closed set that dropped out while the others went on. Fails
+/// unless the others prove that they are enough without them.
+pub(super) fn dropped_out(
+    pool: &str,
+    set: &ParitySet,
+    members: &[Member],
+) -> Result<BTreeSet<String>> {
+    let spare =
+        |tier: Option<&super::records::ParityTier>| 1 + usize::from(tier.is_none() && dual(set));
+    let mut out = BTreeSet::new();
+    for (tier, group) in set.groups() {
+        let extra = set.extra_tiers.iter().find(|t| t.tier_index == tier);
+        let mut opened = Vec::new();
+        let result = (|| {
+            let mut headers = Vec::new();
+            for (slot, pm) in group.iter().enumerate().filter(|(_, m)| !m.absent.0) {
+                let name = open_closed(pool, set, members, extra, pm)?;
+                opened.push(name.clone());
+                let text = command("mdadm", &["--examine", &format!("/dev/mapper/{name}")])?;
+                headers.push((
+                    slot,
+                    match extra {
+                        None => parse_member_header(&text)?,
+                        Some(t) => span::parse_tier_member_examine(&text, t.kind)?,
+                    },
+                ));
+            }
+            let (md, offset) = extra.map_or((&set.md_uuid, set.data_offset_sectors), |t| {
+                (&t.md_uuid, t.data_offset_sectors)
+            });
+            if let Some(slots) = left_behind(group, md, offset, spare(extra), &headers) {
+                return Ok(slots);
+            }
+            let whole = headers.iter().all(|(slot, m)| {
+                m.array_uuid == *md
+                    && m.data_offset_sectors == offset
+                    && m.raid_devices as usize == group.len()
+                    && m.device_role as usize == *slot
+            }) && current(headers.iter().map(|(_, m)| m))
+                .is_some_and(|slots| slots.len() == headers.len());
+            require(whole, "parity members of different age")?;
+            Ok(Vec::new())
+        })();
+        for name in &opened {
+            super::guard::verified_dm_close(name, None, None)?;
+        }
+        out.extend(
+            result?
+                .into_iter()
+                .map(|slot| group[slot].member_guid.clone()),
+        );
+    }
+    for (tier, group) in set.groups() {
+        let extra = set.extra_tiers.iter().find(|t| t.tier_index == tier);
+        let gone = group
+            .iter()
+            .filter(|m| m.absent.0 || out.contains(&m.member_guid));
+        require(gone.count() <= spare(extra), "too many disks are behind")?;
+    }
+    Ok(out)
+}
+
 /// Bring a closed set together again after more members were gone than it can
 /// miss. Those that stayed only counted the losses, so whatever came back with
 /// one common count missed no write. A full check follows before saving.
@@ -3644,6 +3716,38 @@ Consistency Policy : ppl
         assert_eq!(behind(&replaced), Some(vec![1]));
         let alone = [(9, "A.AA"), (7, ".AA."), (9, "A.AA"), (9, "A.AA")];
         assert_eq!(behind(&alone), None);
+    }
+
+    #[test]
+    fn a_member_is_outdated_only_if_the_others_ran_on_without_it() {
+        let outdated = |states: &[(u32, u64, &str)]| {
+            let headers: Vec<_> = states
+                .iter()
+                .map(|(role, events, active)| {
+                    let out = hdr("u", *role, *events, "active", active)
+                        .replace("Raid Devices : 3", "Raid Devices : 4");
+                    parse_member_header(&out).unwrap()
+                })
+                .collect();
+            super::outdated(&headers, 1)
+        };
+        // The third one is away, and the first one missed what was saved.
+        assert!(outdated(&[
+            (0, 5, "AAAA"),
+            (1, 90, ".AAA"),
+            (3, 90, ".AAA")
+        ]));
+        // The second one was lost last, and that stopped the array.
+        assert!(!outdated(&[
+            (1, 90, ".AAA"),
+            (2, 92, "..AA"),
+            (3, 92, "..AA")
+        ]));
+        assert!(!outdated(&[
+            (1, 90, ".AAA"),
+            (2, 90, ".AAA"),
+            (3, 90, ".AAA")
+        ]));
     }
 
     #[test]
