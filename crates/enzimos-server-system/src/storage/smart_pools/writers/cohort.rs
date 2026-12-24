@@ -839,10 +839,11 @@ pub fn shutdown(mount: IntentMount) {
             tracing::warn!(%pool, %e, "file system errors not recorded at shutdown");
         }
     }
+    let pools = cohorts.iter().map(|c| c.revision.pool.clone()).collect();
     let start = std::time::Instant::now();
     loop {
         let last = start.elapsed() > std::time::Duration::from_secs(45);
-        match super::super::parity::session::shutdown(mount.clone(), last) {
+        match super::super::parity::session::shutdown(mount.clone(), &pools, last) {
             Err(e) if last => {
                 tracing::warn!(%e, "parity homes not closed, they need a check at the next start");
             }

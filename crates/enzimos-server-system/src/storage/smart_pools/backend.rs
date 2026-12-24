@@ -6637,6 +6637,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         Waits::Pause => json!({"for":"pause"}),
         Waits::OnlyCopy(folders) => json!({"for":"onlyCopy","folders":folders}),
         Waits::Older(folders) => json!({"for":"older","folders":folders}),
+        Waits::OneSsd(folders) => json!({"for":"oneSsd","folders":folders}),
         Waits::CutOff(folders) => json!({"for":"cutOff","folders":folders}),
         Waits::Unfinished => json!({"for":"unfinished"}),
     });
@@ -6728,7 +6729,11 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
             );
         }
     }
-    let choice=resolved.as_ref().map(|l|json!({"kind":"smart-pool-adjudicate","pool":id,"keep":keep,"confirm":l.name,"requiresOffline":!live}));
+    // The folder would stay closed, and the missing SSD would be of no use later.
+    let choice = resolved
+        .as_ref()
+        .filter(|_| waiting.as_ref().is_none_or(|w| w["for"] != "oneSsd"))
+        .map(|l|json!({"kind":"smart-pool-adjudicate","pool":id,"keep":keep,"confirm":l.name,"requiresOffline":!live}));
     let issued = s.issued_filter()?;
     let shares = super::names::of_pool(id);
     let decision_folders = resolved.as_ref().map(|l| {
@@ -7326,6 +7331,9 @@ fn guidance(v: &Value) -> Value {
         |what: &str| format!("A disk of this pool is missing. It {what} {waiting_folders}.");
     let only_copy = missing("has the only copy of");
     let older = missing("may have newer files of");
+    let one_ssd = format!(
+        "One of the two SSDs of the cache of {waiting_folders} is missing. The server can't tell whether the other one has the newest files."
+    );
     let several =
         format!("Disks of this pool came back with different files of {waiting_folders}.");
     let cut_off = missing("may be needed to repair");
@@ -7523,6 +7531,11 @@ fn guidance(v: &Value) -> Value {
             new_gone.as_str(),
             to_old.as_str(),
             "If you go back, the new disk is not used any more. If it comes back, you can only erase it and add it again.",
+        ),
+        "inspect" if waiting["for"] == "oneSsd" => (
+            one_ssd.as_str(),
+            "Connect it again. If that isn't possible, keep both SSDs and wait for an update that can go on with the other one.",
+            "Nothing on the disks is changed until then.",
         ),
         "inspect" if back.is_object() && state != "locked" => (
             new_gone.as_str(),

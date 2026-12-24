@@ -1278,7 +1278,7 @@
           {#if readable.length && !partlyAffected(pool)}<span class="banner-meta">{t("ui-smart-pool-can-open-locally")} {readable.join(", ")}</span>{/if}
           {#if needsRestart}
             <span class="banner-meta">Reconnect the missing disk if possible. Otherwise, stop workloads and restart the server from Settings. Return here to review surviving disks before resuming access.</span>
-          {:else if pool.decision && !ready(pool)}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
+          {:else if pool.decision && !ready(pool) && pool.decision.waiting?.for !== "oneSsd"}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
         </div>
         {#if action !== "repairing" && action !== "changing"}<div class="callout-actions">
           {#if locked(pool)}

@@ -599,6 +599,9 @@ impl Store {
             }
         };
         if !rescue {
+            super::ssd_tier::use_up_loaded_mirrors(pool, &layout, &self.journal)?;
+        }
+        if !rescue {
             for ca in &layout.cache_attachments {
                 super::ssd_tier::resume_held(pool, ca)?;
             }

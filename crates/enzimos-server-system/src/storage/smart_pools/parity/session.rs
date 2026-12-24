@@ -1,7 +1,7 @@
 use super::*;
 use crate::storage::smart_pools::app_folders::Still;
 use crate::storage::smart_pools::journal::{IntentMount, Journal};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -843,6 +843,7 @@ pub(in super::super) fn reopen(j: &Journal, pool: &str, set: &ParitySet) -> Resu
     let dir = mount_path(pool, &set.home_id);
     validate(j, pool, set, || {
         require(mounted(&dir, &set.fs_uuid, 5)?, "missing parity root")?;
+        super::super::ssd_tier::use_up_closed_mirror(pool, &set.home_id, j)?;
         command("mount", &["-o", "remount,rw", &dir])?;
         require(
             super::super::activation::option(&dir, "rw")?,
@@ -1329,7 +1330,11 @@ pub(in super::super) fn watch(j: Option<&Journal>) -> Result<()> {
 /// Closes every home with a proof that nothing wrote to it afterwards, so that
 /// the next start needs no check. An error means that nothing was closed yet
 /// and trying again may help. The last try closes what it can.
-pub(in super::super) fn shutdown(mount: IntentMount, last: bool) -> Result<()> {
+pub(in super::super) fn shutdown(
+    mount: IntentMount,
+    pools: &BTreeSet<String>,
+    last: bool,
+) -> Result<()> {
     // No home mutex is held here. Allow a short status read or withdrawal
     // to finish, then revalidate the pinned mount before closing sessions.
     let j = Journal::for_dispatch(mount)?;
@@ -1366,6 +1371,9 @@ pub(in super::super) fn shutdown(mount: IntentMount, last: bool) -> Result<()> {
                 tracing::warn!(pool, home = %set.home_id, %e, "parity incident not recorded");
             }
         }
+    }
+    for pool in pools {
+        super::super::ssd_tier::close_mirrors(pool, &j);
     }
     // Nothing may open a closed home again before this process has ended.
     std::mem::forget(j);

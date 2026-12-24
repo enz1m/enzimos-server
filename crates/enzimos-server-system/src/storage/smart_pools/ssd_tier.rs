@@ -12,7 +12,7 @@
 use super::policy::{CacheMode, CachePolicy, DEFAULT_CACHE_BLOCK_BYTES, writeback_cache_enabled};
 use super::{Result, invalid, require, unavailable};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Default dm-cache migration threshold in 512 B sectors (1 MiB, locked from M-C0 C05).
@@ -3350,34 +3350,276 @@ fn leave_out_pulled(
     .map(drop)
 }
 
-/// Whether a write-back cache lost only the SSD that its mirror had already
-/// left out. The other one has everything then.
-pub(super) fn complete_without(
+/// Both SSDs of a cache mirror held the same when the server last stopped. The
+/// cache can only be opened once this note is used up.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct ClosedMirror {
+    revision: String,
+    attachment_generation: u64,
+    array_uuid: String,
+    events: BTreeMap<String, u64>,
+}
+
+impl ClosedMirror {
+    /// The shutdown itself counts twice at most: when the cache writes its last
+    /// bookkeeping and when the mirror stops. A bigger step means that something
+    /// else used this SSD since.
+    fn proves(
+        &self,
+        ca: &CacheAttachmentRecord,
+        revision: &str,
+        member: &str,
+        now: &MdExamineInfo,
+    ) -> bool {
+        self.revision == revision
+            && self.attachment_generation == ca.attachment_generation
+            && self.array_uuid == now.array_uuid
+            && self
+                .events
+                .get(member)
+                .is_some_and(|then| (*then..=then.saturating_add(2)).contains(&now.events))
+    }
+}
+
+fn closed_mirror_path(pool: &str, home_id: &str) -> String {
+    format!("pools/{pool}/cache-closed-{home_id}")
+}
+
+/// Has to succeed before anything can write to this cache again.
+pub(super) fn use_up_closed_mirror(
+    pool: &str,
+    home_id: &str,
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    journal
+        .consume(&closed_mirror_path(pool, home_id))
+        .map(drop)
+}
+
+/// After a restart of the service, a cache that is still set up can be opened
+/// for writing without being assembled again.
+pub(super) fn use_up_loaded_mirrors(
+    pool: &str,
+    layout: &super::Layout,
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    for ca in &layout.cache_attachments {
+        if Path::new(&cache_md_path(pool, &ca.home_id)).exists() {
+            use_up_closed_mirror(pool, &ca.home_id, journal)?;
+        }
+    }
+    Ok(())
+}
+
+/// A write-back cache on two SSDs.
+fn mirrored_write_back(ca: &CacheAttachmentRecord) -> bool {
+    ca.cache_members.len() == 2
+        && !ca.exclusively_write_through()
+        && matches!(ca.ownership, CacheOwnership::Attached { .. })
+}
+
+/// Closes the mirrored caches of a pool when the server stops. The next start
+/// can then go on with either SSD.
+pub(super) fn close_mirrors(pool: &str, journal: &super::journal::Journal) {
+    let Some(snapshot) = super::store::get_cached_layout_snapshot(pool) else {
+        return;
+    };
+    let layout = &snapshot.layout;
+    for ca in layout
+        .cache_attachments
+        .iter()
+        .filter(|c| mirrored_write_back(c))
+    {
+        if let Err(e) = close_mirror(pool, ca, layout, &snapshot.revision.digest, journal) {
+            tracing::warn!(pool, home = %ca.home_id, %e, "the next start needs both SSDs of this cache");
+        }
+    }
+}
+
+fn close_mirror(
     pool: &str,
     ca: &CacheAttachmentRecord,
-    members: &[super::Member],
+    layout: &super::Layout,
+    revision: &str,
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    require(
+        recorded_authority(pool, ca, journal)?.is_none(),
+        "one of the SSDs is out of date",
+    )?;
+    let (_, _, dir) = resolve_cache_origin(pool, &ca.home_id, layout)?;
+    if !super::activation::option(&dir, "ro")? {
+        // Parity homes are closed before this, if they can be.
+        require(
+            layout.parity_sets.iter().all(|p| p.home_id != ca.home_id),
+            "home still open",
+        )?;
+        super::linux::command("mount", &["-o", "remount,ro", &dir])?;
+        require(super::activation::option(&dir, "ro")?, "home still open")?;
+    }
+    hold_write_back(pool, &ca.home_id, true)?;
+    let md = std::fs::canonicalize(cache_md_path(pool, &ca.home_id)).map_err(unavailable)?;
+    let sys = Path::new("/sys/block")
+        .join(md.file_name().unwrap_or_default())
+        .join("md");
+    let reads = |name: &str, want: &str| {
+        std::fs::read_to_string(sys.join(name)).is_ok_and(|v| v.trim() == want)
+    };
+    let clean = (0..30).any(|_| {
+        reads("array_state", "clean") || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            false
+        }
+    });
+    require(
+        clean && reads("degraded", "0") && reads("sync_action", "idle"),
+        "cache mirror not in sync",
+    )?;
+    let mut events = BTreeMap::new();
+    for (idx, member) in ca.cache_members.iter().enumerate() {
+        let name = cache_integrity_name(pool, &ca.home_id, idx);
+        verify_dm_integrity_zero_mismatches(&name)?;
+        let map = format!("/dev/mapper/{name}");
+        let side = parse_md_examine(&super::linux::command("mdadm", &["--examine", &map])?)?;
+        require(
+            in_use(&side) && ca.cache_array_uuid.as_ref() == Some(&side.array_uuid),
+            "cache mirror side not in use",
+        )?;
+        events.insert(member.clone(), side.events);
+    }
+    let note = ClosedMirror {
+        revision: revision.to_owned(),
+        attachment_generation: ca.attachment_generation,
+        array_uuid: ca.cache_array_uuid.clone().unwrap_or_default(),
+        events,
+    };
+    journal.replace(&closed_mirror_path(pool, &ca.home_id), &note)
+}
+
+/// Whether a side of a mirror believes that it is up to date.
+fn in_use(side: &MdExamineInfo) -> bool {
+    let role = side.device_role.strip_prefix("Active device ");
+    let role = role.and_then(|r| r.trim().parse::<usize>().ok());
+    let own = role.and_then(|r| side.array_state.as_bytes().get(r));
+    !side.rebuilding && own.is_some_and(|c| c.eq_ignore_ascii_case(&b'a'))
+}
+
+fn recorded_authority(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    journal: &super::journal::Journal,
+) -> Result<Option<CacheMirrorAuthority>> {
+    let path = cache_authority_path(pool, &ca.home_id);
+    if !journal.exists(&path)? {
+        return Ok(None);
+    }
+    let auth: Option<CacheMirrorAuthority> = journal.single(&path)?;
+    Ok(auth.filter(|a| a.attachment_generation == ca.attachment_generation))
+}
+
+/// What the SSD that is left of a mirrored write-back cache holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OneLeft {
+    /// Everything. The mirror had already left the other one out.
+    Recorded,
+    /// Everything, because the server closed both before it stopped.
+    Closed,
+    /// The other one may have newer files.
+    Unproven,
+}
+
+/// None if this cache lost both SSDs or none, or if the missing one is known
+/// to have newer files.
+pub(super) fn one_left(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    layout: &super::Layout,
+    revision: &str,
     missing: &BTreeSet<String>,
     journal: &super::journal::Journal,
-) -> bool {
+) -> Option<OneLeft> {
     let gone: Vec<&String> = ca.cache_members.intersection(missing).collect();
-    if ca.cache_members.len() != 2 || gone.len() != 1 || ca.exclusively_write_through() {
-        return false;
+    if !mirrored_write_back(ca) || gone.len() != 1 {
+        return None;
     }
-    // The running mirror knows it now, and nothing does once it is stopped.
-    if let Err(e) = leave_out_pulled(pool, ca, members, gone[0], journal)
-        .and_then(|()| record_live_cache_mirror_authority(pool, ca, journal))
-    {
-        tracing::warn!(pool, home = %ca.home_id, %e, "cache mirror not recorded");
-        return false;
+    let found = (|| {
+        // The running mirror knows it now, and nothing does once it is stopped.
+        leave_out_pulled(pool, ca, &layout.members, gone[0], journal)?;
+        record_live_cache_mirror_authority(pool, ca, journal)?;
+        if let Some(auth) = recorded_authority(pool, ca, journal)? {
+            return Ok((auth.fenced_peer_member == *gone[0]).then_some(OneLeft::Recorded));
+        }
+        let path = closed_mirror_path(pool, &ca.home_id);
+        if !journal.exists(&path)? || Path::new(&cache_md_path(pool, &ca.home_id)).exists() {
+            return Ok(Some(OneLeft::Unproven));
+        }
+        let note: ClosedMirror = journal.single(&path)?;
+        let (left, side) = examine_other_side(pool, ca, layout, gone[0])?;
+        let closed = in_use(&side) && note.proves(ca, revision, &left, &side);
+        if !closed {
+            tracing::warn!(pool, home = %ca.home_id, ?note, ?side, revision, "SSD left of a cache changed since the last stop");
+        }
+        Ok(Some(if closed {
+            OneLeft::Closed
+        } else {
+            OneLeft::Unproven
+        }))
+    })();
+    found.unwrap_or_else(|e: super::super::super::operation::Refusal| {
+        tracing::warn!(pool, home = %ca.home_id, %e, "SSD left of a cache not recognized");
+        Some(OneLeft::Unproven)
+    })
+}
+
+fn examine_other_side(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    layout: &super::Layout,
+    gone: &str,
+) -> Result<(String, MdExamineInfo)> {
+    let mut sides = ca.cache_members.iter().enumerate();
+    let (idx, m) = sides
+        .find(|(_, id)| *id != gone)
+        .and_then(|(i, id)| Some((i, layout.members.iter().find(|m| m.records_guid == *id)?)))
+        .ok_or_else(|| unavailable("cache SSD not in this pool"))?;
+    let name = cache_integrity_name(pool, &ca.home_id, idx);
+    let map = format!("/dev/mapper/{name}");
+    if !Path::new(&map).exists() {
+        let lv = format!(
+            "/dev/{}/{}",
+            super::provision::vg(pool, m),
+            cache_lv_name(&ca.home_id)
+        );
+        super::linux::command(
+            "integritysetup",
+            &["open", "--buffer-sectors", "128", &lv, &name],
+        )?;
     }
-    journal
-        .single::<Option<CacheMirrorAuthority>>(&cache_authority_path(pool, &ca.home_id))
-        .ok()
-        .flatten()
-        .is_some_and(|auth| {
-            auth.attachment_generation == ca.attachment_generation
-                && auth.fenced_peer_member == *gone[0]
-        })
+    let side = parse_md_examine(&super::linux::command("mdadm", &["--examine", &map])?)?;
+    Ok((m.records_guid.clone(), side))
+}
+
+/// The pool goes on without these members for good. The SSD that is left of a
+/// cache closed at the last stop is then the only one with the newest files.
+pub(super) fn go_on_with_one(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    layout: &super::Layout,
+    revision: &str,
+    gone: &BTreeSet<String>,
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    match one_left(pool, ca, layout, revision, gone, journal) {
+        Some(OneLeft::Closed) => {}
+        Some(OneLeft::Unproven) => {
+            return Err(unavailable("the SSD left of a cache isn't proven current"));
+        }
+        _ => return Ok(()),
+    }
+    let left = ca.cache_members.iter().position(|m| !gone.contains(m));
+    let left = left.ok_or_else(|| unavailable("both cache SSDs are gone"))?;
+    record_cache_survivor(pool, ca, left, journal).map(drop)
 }
 
 pub(super) fn record_live_cache_mirror_authority(
@@ -5931,6 +6173,7 @@ fn reconstruct_cache_offline(
             journal.replace(&auth_path, &Some(&new_auth))?;
         }
     }
+    use_up_closed_mirror(pool, &ca.home_id, journal)?;
     // Verify lower md mirror UUID even when a live dm-cache target already exists (Finding 7).
     if ca.cache_members.len() == 2 {
         let md_path = cache_md_path(pool, &ca.home_id);
@@ -6956,6 +7199,16 @@ pub(super) fn probe_cache_status(
             {
                 format!(
                     "{folders} is closed, because this pool goes on without the SSD of its cache. The newest files were only there. To open it without them, press “Continue without it” here."
+                )
+            } else if !failed && present.len() == 1 && gone.len() == 1 {
+                let missing = layout.disk_names(gone.iter().map(|g| g.as_str()));
+                let next = if layout.local.cache_waiting.get(&ca.home_id) == Some(&true) {
+                    "The other one has all files, and the server goes on with it by itself in a few minutes."
+                } else {
+                    "The newest files may be only on that one. Connect it again, and don't erase any of the two."
+                };
+                format!(
+                    "{folders} is closed, because one of the two SSDs of its cache is missing ({missing}). {next}"
                 )
             } else if !failed && gone.is_empty() {
                 format!(
@@ -8248,5 +8501,43 @@ mod tests {
         // Nothing says which one is newer, so neither may be touched.
         assert_eq!(found(&new("AA", 9), None), None);
         assert_eq!(found(&alone, Some(&old(".A", 12))), None);
+    }
+
+    #[test]
+    fn an_ssd_used_since_the_last_stop_does_not_start_alone() {
+        let ca = sample_record(
+            CacheMode::WriteBack,
+            CacheOwnership::Attached {
+                attachment_generation: 7,
+                mode: CacheMode::WriteBack,
+                exclusively_writethrough: false,
+            },
+        );
+        let note = ClosedMirror {
+            revision: "r1".into(),
+            attachment_generation: ca.attachment_generation,
+            array_uuid: "array".into(),
+            events: BTreeMap::from([("a".to_owned(), 20)]),
+        };
+        let side = |array: &str, events| MdExamineInfo {
+            array_uuid: array.into(),
+            events,
+            state: "clean".into(),
+            array_state: "AA".into(),
+            device_role: "Active device 0".into(),
+            updated: String::new(),
+            rebuilding: false,
+        };
+        assert!(note.proves(&ca, "r1", "a", &side("array", 20)));
+        assert!(note.proves(&ca, "r1", "a", &side("array", 22)));
+        for (revision, member, side) in [
+            ("r1", "a", side("array", 19)),
+            ("r1", "a", side("array", 23)),
+            ("r1", "a", side("other", 20)),
+            ("r1", "b", side("array", 20)),
+            ("r2", "a", side("array", 20)),
+        ] {
+            assert!(!note.proves(&ca, revision, member, &side));
+        }
     }
 }

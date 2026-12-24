@@ -32,6 +32,9 @@ pub(super) enum Waits {
     OnlyCopy(Vec<String>),
     /// What is left of these folders may be older than the missing disk.
     Older(Vec<String>),
+    /// Folders whose SSD cache lost one of its two SSDs, and nothing says
+    /// whether the other one has the newest files.
+    OneSsd(Vec<String>),
     /// These folders were cut off in a write and may need the missing disk.
     CutOff(Vec<String>),
     /// Something else has to be finished or repaired first.
@@ -964,18 +967,22 @@ impl Store {
         layout.retired.clone_from(&head.retired);
         let mirrors = &layout.fast_mirrors;
         let outdated = super::ssd_tier::outdated_without(pool, mirrors, &missing, &self.journal)?;
-        let caches = &layout.cache_attachments;
-        let cache_complete = caches
-            .iter()
-            .filter(|c| {
-                let members = &layout.members;
-                super::ssd_tier::complete_without(pool, c, members, &missing, &self.journal)
-            })
-            .map(|c| c.home_id.clone())
-            .collect();
+        let (mut complete, mut waiting) = (BTreeSet::new(), BTreeMap::new());
+        let tip = h.tip().map_or("", |r| &r.digest);
+        for ca in &layout.cache_attachments {
+            use super::ssd_tier::{OneLeft, one_left};
+            match one_left(pool, ca, &layout, tip, &missing, &self.journal) {
+                Some(OneLeft::Recorded) => drop(complete.insert(ca.home_id.clone())),
+                Some(left) => {
+                    waiting.insert(ca.home_id.clone(), left == OneLeft::Closed);
+                }
+                None => {}
+            }
+        }
         layout.complete(self.local(pool, missing)?);
         layout.local.outdated = outdated;
-        layout.local.cache_complete = cache_complete;
+        layout.local.cache_complete = complete;
+        layout.local.cache_waiting = waiting;
         Ok(Some((revision, Box::new(layout))))
     }
 
@@ -1084,11 +1091,24 @@ impl Store {
         layout: &Layout,
         lost: &BTreeSet<String>,
     ) -> Result<Option<Waits>> {
+        let mut layout = layout.clone();
+        let one_left: Vec<String> = layout.local.cache_waiting.keys().cloned().collect();
+        layout.local.cache_complete.extend(one_left);
+        let layout = &layout;
         let gone = |m: &str| lost.contains(m) || layout.retired.iter().any(|r| r.records_guid == m);
         let affected: Vec<&str> = layout
             .homes()
             .filter(|home| layout.home_uses(home, |m| lost.contains(m)))
             .collect();
+        // Nothing may be given up as long as one of them could be needed.
+        let unsure = folder_names(layout, |area| {
+            layout
+                .caches(area)
+                .any(|c| layout.local.cache_waiting.get(&c.home_id) == Some(&false))
+        });
+        if !unsure.is_empty() {
+            return Ok(Some(Waits::OneSsd(unsure)));
+        }
         let only = folder_names(layout, |area| {
             affected.contains(&area)
                 && !layout.local.outdated.contains(area)
@@ -1319,6 +1339,7 @@ impl Store {
     /// that has no checksum.
     pub(super) fn note_unproven(&self, pool: &str, next: &Layout) -> Result<()> {
         let h = self.history(pool)?;
+        let tip = h.tip().map_or(String::new(), |r| r.digest.clone());
         let head = h.head.ok_or_else(|| super::invalid("missing head"))?;
         for set in &next.parity_sets {
             let loses = head
@@ -1328,6 +1349,15 @@ impl Store {
             if loses && !parity::session::goes_on(&self.journal, pool, set) {
                 parity::rebuild::note_forced(&self.journal, pool, &set.home_id)?;
             }
+        }
+        let gone: BTreeSet<String> = head
+            .required
+            .iter()
+            .filter(|m| !next.members.contains(m))
+            .map(|m| m.records_guid.clone())
+            .collect();
+        for ca in &next.cache_attachments {
+            super::ssd_tier::go_on_with_one(pool, ca, next, &tip, &gone, &self.journal)?;
         }
         Ok(())
     }

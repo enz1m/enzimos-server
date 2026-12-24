@@ -344,6 +344,9 @@ pub(super) struct Local {
     pub(super) rebuilding: BTreeSet<String>,
     /// Homes whose write-back cache is complete on the SSD that is left.
     pub(super) cache_complete: BTreeSet<String>,
+    /// Homes that can go on with one SSD of their cache once the other one is
+    /// given up, and whether it surely has every save.
+    pub(super) cache_waiting: BTreeMap<String, bool>,
     /// Epochs opened while a member was missing.
     pub(super) opened: BTreeMap<String, String>,
     /// Epochs whose disks this process has verified since they were left open.

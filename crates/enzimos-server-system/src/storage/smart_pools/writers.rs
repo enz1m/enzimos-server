@@ -601,6 +601,7 @@ impl Store {
                 .map(|job| job.home_id)
                 .collect(),
             cache_complete: BTreeSet::new(),
+            cache_waiting: BTreeMap::new(),
             opened: self.kept_epochs(pool)?,
             verified: verified_epochs()?.clone(),
         })

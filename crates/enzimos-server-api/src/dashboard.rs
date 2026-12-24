@@ -1666,6 +1666,10 @@ pub fn assess_smart_pool_with_name(
                         "It has the only copy of {}. Check its cable and power first. Folders that use it are read-only until it is back or you continue without it in Pools.",
                         list(&waiting["folders"])
                     ),
+                    Some("oneSsd") => format!(
+                        "It is one of the two SSDs of the cache of {}, and the server can't tell whether the other one has the newest files. Connect it again. If that isn't possible, keep both SSDs and wait for an update that can go on with the other one.",
+                        list(&waiting["folders"])
+                    ),
                     Some("cutOff") => format!(
                         "The server stopped while files were being saved to {}. Check the disk's cable and power, so that all files can be checked. Continue without it in Pools only if it is broken: some files may then be damaged.",
                         list(&waiting["folders"])
