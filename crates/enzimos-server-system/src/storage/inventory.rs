@@ -2,7 +2,7 @@
 //! it. Gathering reads the system; classifying is a pure function of what
 //! was read, so the rules are tested without disks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use enzimos_server_protocol::{DiskRole, PoolKind, StorageDisk};
@@ -492,30 +492,76 @@ pub(super) static SMART: std::sync::OnceLock<super::smart_pools::IntentMount> =
 pub fn protect_smart(mount: super::smart_pools::IntentMount) {
     SMART.set(mount).expect("one intent mount per service");
 }
-pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
-    let store = SMART
+
+/// What the Smart Pool records say about disks.
+#[derive(Default)]
+struct SmartDisks {
+    protected: BTreeSet<String>,
+    released: BTreeSet<String>,
+    before: BTreeMap<String, String>,
+}
+
+impl SmartDisks {
+    fn read(store: &super::smart_pools::Store) -> Result<Self, Refusal> {
+        Ok(Self {
+            protected: store.protected_disks()?,
+            released: store.released_records()?,
+            before: store.left_before()?,
+        })
+    }
+}
+
+fn smart_store() -> Result<Option<super::smart_pools::Store>, Refusal> {
+    SMART
         .get()
         .cloned()
-        .map(|mount| super::smart_pools::Store::review(mount))
-        .transpose()?;
-    gather_with(managed, store.as_ref())
+        .map(super::smart_pools::Store::review)
+        .transpose()
 }
+
+/// Refuses disks that a Smart Pool has taken since they were chosen.
+/// Not for callers that hold the Smart Pool records themselves.
+pub(super) fn refuse_smart<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<(), Refusal> {
+    let Some(protected) = smart_store()?.map(|s| s.protected_disks()).transpose()? else {
+        return Ok(());
+    };
+    match ids.into_iter().find(|id| protected.contains(*id)) {
+        Some(id) => Err(Refusal(
+            "disk-in-use",
+            format!("{id} belongs to a Smart Pool now; nothing was changed"),
+        )),
+        None => Ok(()),
+    }
+}
+
+pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
+    gather_by(managed, || {
+        smart_store()?
+            .map(|s| SmartDisks::read(&s))
+            .transpose()
+            .map(Option::unwrap_or_default)
+    })
+}
+
 pub(crate) fn gather_with(
     managed: &Durable,
     store: Option<&super::smart_pools::Store>,
 ) -> Result<Vec<StorageDisk>, Refusal> {
-    let protected = store
-        .map(|s| s.protected_disks())
-        .transpose()?
-        .unwrap_or_default();
-    let released = store
-        .map(|s| s.released_records())
-        .transpose()?
-        .unwrap_or_default();
-    let before = store
-        .map(|s| s.left_before())
-        .transpose()?
-        .unwrap_or_default();
+    gather_by(managed, || {
+        store
+            .map(SmartDisks::read)
+            .transpose()
+            .map(Option::unwrap_or_default)
+    })
+}
+
+/// `records` is called last: a disk that doesn't answer can hold up the
+/// commands for minutes, and the records must not be kept from others
+/// meanwhile. Read last, they also cover a disk a Smart Pool took since.
+fn gather_by(
+    managed: &Durable,
+    records: impl FnOnce() -> Result<SmartDisks, Refusal>,
+) -> Result<Vec<StorageDisk>, Refusal> {
     let listing = super::run(
         "lsblk-failed",
         "lsblk",
@@ -583,15 +629,23 @@ pub(crate) fn gather_with(
     let links = by_id_links(Path::new("/dev/disk/by-id"));
     // An adopted array's disks, its kept parity disk included, belong to it.
     let arrays = super::array::member_disks(&managed.pools);
+    let reports: Vec<Value> = disks
+        .iter()
+        .map(|block| {
+            crate::query::smart_report(&block.name, block.raw["rota"].as_bool().unwrap_or(false))
+        })
+        .collect();
+    let SmartDisks {
+        protected,
+        released,
+        before,
+    } = records()?;
     Ok(mark_shared(
         disks
             .iter()
             .zip(roles)
-            .map(|(block, role)| {
-                let smart = crate::query::smart_report(
-                    &block.name,
-                    block.raw["rota"].as_bool().unwrap_or(false),
-                );
+            .zip(reports)
+            .map(|((block, role), smart)| {
                 let disk = crate::query::disk(&block.raw, &smart);
                 let role = owned_role(
                     role,

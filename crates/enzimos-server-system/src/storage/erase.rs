@@ -1008,10 +1008,20 @@ pub fn erase_all(
     disks: &[PlannedDisk],
     changes: &mut Changes,
 ) -> Result<Vec<Prepared>, Refusal> {
+    inventory::refuse_smart(disks.iter().map(|d| d.id.as_str())).map_err(|e| changes.fail(e))?;
+    erase_all_held(plan, disks, changes)
+}
+
+/// [`erase_all`] for a caller that holds the Smart Pool records.
+pub(super) fn erase_all_held(
+    plan: &Value,
+    disks: &[PlannedDisk],
+    changes: &mut Changes,
+) -> Result<Vec<Prepared>, Refusal> {
     let mut out = Vec::new();
     for d in disks {
         let prepared = reviewed(plan, d)
-            .and_then(|r| erase(d, &r))
+            .and_then(|r| erase_held(d, &r))
             .map_err(|e| changes.fail(e))?;
         changes.done(format!("{} {} was erased", d.model, d.serial));
         out.push(prepared);
@@ -1073,6 +1083,12 @@ pub fn verify_mapper(path: &str, partition: &str) -> Result<(), Refusal> {
 /// Erases the confirmed disk, which must still hold what was reviewed; see
 /// the module documentation.
 pub fn erase(disk: &PlannedDisk, reviewed: &Contents) -> Result<Prepared, Refusal> {
+    inventory::refuse_smart([disk.id.as_str()])?;
+    erase_held(disk, reviewed)
+}
+
+/// [`erase`] for a caller that holds the Smart Pool records.
+pub(super) fn erase_held(disk: &PlannedDisk, reviewed: &Contents) -> Result<Prepared, Refusal> {
     let held = claim(disk)?;
     let parts = partitions(&held.sys)?;
     refuse_in_use(&held, &parts)?;

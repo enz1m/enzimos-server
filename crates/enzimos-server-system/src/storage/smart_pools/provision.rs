@@ -412,7 +412,7 @@ impl Store {
         }
         super::failpoint("enrolled")?;
         let mut changes = erase::Changes::default();
-        let prepared = erase::erase_all(plan, &disks, &mut changes)?;
+        let prepared = erase::erase_all_held(plan, &disks, &mut changes)?;
         for ((m, held), sector) in members.iter_mut().zip(&prepared).zip(sectors) {
             erase::handoff(std::slice::from_ref(held), || {
                 require(
@@ -1054,7 +1054,7 @@ impl Provider for Allocation<'_> {
                 for old in j.layout.retired.iter().filter(|o| o.disk.id == m.disk.id) {
                     super::absence::close_volumes(&j.pool, old)?;
                 }
-                let held = erase::erase(&m.disk, &erase::reviewed(plan, &m.disk)?)?;
+                let held = erase::erase_held(&m.disk, &erase::reviewed(plan, &m.disk)?)?;
                 erase::handoff(&[held], || {
                     command(
                         "sgdisk",
