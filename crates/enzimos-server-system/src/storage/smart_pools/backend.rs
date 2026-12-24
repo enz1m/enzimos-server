@@ -722,7 +722,8 @@ impl Operation {
             if self.kind == "smart-pool-destroy" {
                 s.check_erasable(&revision, &layout)?;
             } else if degraded {
-                let choice = repair_choice(s, &self.state, id, &layout)?;
+                // A repair that can't be planned must not block the other changes.
+                let choice = repair_choice(s, &self.state, id, &layout).unwrap_or_default();
                 let healthy = |area: &str| !layout.home_closed(area);
                 let mirror = params["autoGrow"] != true
                     && layout
@@ -6950,6 +6951,22 @@ fn disks_needed(pool: &str, l: &super::Layout) -> Result<(usize, usize)> {
     Ok((lost.len(), needed))
 }
 
+/// What has to happen before the copies on this lost disk can be made again.
+pub(super) fn before_repair(l: &super::Layout, lost: &String) -> Option<&'static str> {
+    if l.fast_mirrors
+        .iter()
+        .any(|f| f.ssd_side.contains(lost) || f.hdd_side.contains(lost))
+    {
+        return Some("Repair the Fast mirror first, then the other folders on the lost disk.");
+    }
+    l.cache_attachments
+        .iter()
+        .any(|c| c.cache_members.contains(lost))
+        .then_some(
+            "Turn off the SSD cache first, then the other folders on the lost SSD can be repaired.",
+        )
+}
+
 fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -> Result<Value> {
     use super::parity::rebuild;
     use enzimos_server_protocol::SmartPreset;
@@ -6980,11 +6997,8 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
     if let Some(reason) = rebuild::refusal(l, &m.records_guid) {
         return inspect(reason);
     }
-    if l.fast_mirrors
-        .iter()
-        .any(|f| f.ssd_side.contains(&m.records_guid) || f.hdd_side.contains(&m.records_guid))
-    {
-        return inspect("Repair the Fast mirror first, then the other folders on the lost disk.");
+    if let Some(reason) = before_repair(l, &m.records_guid) {
+        return inspect(reason);
     }
     let Ok(legs) = super::topology::replacement_legs(pool, l, &m.records_guid) else {
         return inspect(

@@ -818,6 +818,16 @@ mod tests {
         assert!(spec.swapped("third").is_err());
     }
     #[test]
+    fn a_lost_cache_ssd_is_repaired_after_the_cache_is_off() {
+        let (_dir, _s, _pool, mut layout, _d, _f) = super::super::tests::setup();
+        let lost = "old".to_owned();
+        layout.cache_attachments = vec![sample(CacheMode::WriteBack).old];
+        let reason = super::super::backend::before_repair(&layout, &lost).unwrap();
+        assert!(reason.starts_with("Turn off the SSD cache first"));
+        layout.cache_attachments.clear();
+        assert!(super::super::backend::before_repair(&layout, &lost).is_none());
+    }
+    #[test]
     fn loss_review_keeps_the_decided_cache_and_rejects_stale_bindings() {
         let spec = sample(CacheMode::WriteBack);
         let mut layout = Layout {
