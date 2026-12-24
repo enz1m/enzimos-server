@@ -36,10 +36,11 @@ fn almost_full(used: u64, free: u64) -> bool {
     u128::from(used) * 100 >= (u128::from(used) + u128::from(free)) * percent
 }
 
-/// On an almost full pool an app may not hold more than what is left.
+/// On an almost full pool an app may not hold more than what is left, but
+/// always the little that every app writes.
 fn allowed(used: u64, free: u64) -> u64 {
     if almost_full(used, free) {
-        LIMIT.min(free)
+        LIMIT.min(free.max(CHANGE))
     } else {
         LIMIT
     }
@@ -187,5 +188,6 @@ fn looks_only_after_writes_and_leaves_room_on_a_full_pool() {
     assert!(due(&last, last.used + BURST, false, EVERY));
     assert_eq!(allowed(94 << 30, 6 << 30), LIMIT);
     assert_eq!(allowed(95 << 30, 5 << 30), 5 << 30);
+    assert_eq!(allowed(95 << 30, 0), CHANGE);
     assert_eq!(allowed(950 << 30, 50 << 30), LIMIT);
 }
