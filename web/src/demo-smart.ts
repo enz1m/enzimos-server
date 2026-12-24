@@ -38,7 +38,7 @@ let foundLocked = true;
 export function fixtureStorage() {
   const mode = new URLSearchParams(location.search).get("smart");
   const isMb2 = mode === "mb2" || mode === "mb2-recovery" || mode === "mb2-rebuild" || mode === "mb2-first-pass";
-  const physical = mode === "missing-disk" ? [member(1), member(2), member(3)] : mode === "disk-back" ? [member(5), member(1), member(2), member(3)] : mode === "missing-disks" ? [member(1), member(3)] : isMb2 ? mb2All : mode === "mixed" ? all.slice(0, 2) : mode === "repair" ? [all[0], member(4)] : all;
+  const physical = mode?.startsWith("new-disk-") ? [member(5), member(2), member(3)] : mode === "missing-disk" ? [member(1), member(2), member(3)] : mode === "disk-back" ? [member(5), member(1), member(2), member(3)] : mode === "missing-disks" ? [member(1), member(3)] : isMb2 ? mb2All : mode === "mixed" ? all.slice(0, 2) : mode === "repair" ? [all[0], member(4)] : all;
   const worn = isMb2 && state !== "fine" ? 2 : -1;
   const disks = physical.map(({ disk: d }, n): StorageDisk => {
     const isSsd = d.id.startsWith("nvme-");
@@ -110,7 +110,44 @@ function missingDisk(two = false): Pool {
     },
   } as unknown as Pool;
 }
+/** The lost hard disk of a Fast mirror is being replaced, or was, and an empty Fast area is left. */
+function newDisk(step: "prepare" | "copy" | "last" | "lost"): Pool {
+  const pool = missingDisk();
+  const i = pool.inventory!;
+  const [ssd, gone, ...rest] = i.members;
+  const lost = step === "lost";
+  pool.decision = undefined;
+  i.members = [ssd, ...rest];
+  i.retired = [gone];
+  i.disksMissing = [`${gone.disk.model} (${gone.disk.serial})`];
+  i.areas.push({ ...i.areas[0], id: fast, preset: "fast", readable: false, writable: false });
+  i.areas[0].writable = true;
+  i.bindings.push({ fs_uuid: fast, preset: "fast", legs: [ssd.records_guid, gone.records_guid] });
+  const copying = step === "prepare" || step === "copy";
+  const mirror = i.fastMirrorStatus![0];
+  const area = "77777777-4878-4417-8150-266a91819fe7";
+  i.folders[0].area = area;
+  Object.assign(i.fastMirrors![0], { fsUuid: area, hddSide: [copying ? gone.records_guid : slot(2)] });
+  Object.assign(mirror, {
+    fsUuid: area, writable: !copying, degraded: copying, failuresTolerated: copying ? 0 : 1, missingSide: null, warning: null, nextAction: copying ? "rebuilding" : null,
+    newDisk: copying, preparing: step === "prepare" ? 34 : undefined, rebuilding: step === "copy", rebuildProgress: step === "copy" ? "128 / 200" : null,
+    rebuildBytesPerSecond: step === "copy" ? 1.9e8 : null, rebuildEtaSeconds: step === "copy" ? 16200 : null,
+  });
+  i.exposed = copying ? ["movies"] : [];
+  i.degradedHomes = copying ? [fast, area] : [fast];
+  if (lost) i.folders.push({ ...i.folders[0], id: "5".repeat(32), area: fast, name: "scratch" });
+  const action = copying ? "repairing" : "discard-fast";
+  pool.repair = copying ? { action } : { action, area: fast, empty: !lost };
+  pool.recovery = {
+    ...pool.recovery, action,
+    reason: copying ? "The lost disk is being replaced." : "An empty part of this pool was on the missing disk.",
+    prerequisite: copying ? "Everything else in this pool can be repaired after that." : "Remove it to go on with the repair.",
+    effect: copying ? "Saving is possible again when all files are on the new disk." : "No folder and no file is affected.",
+  };
+  return pool;
+}
 function fixture(mode: string): Pool {
+  if (mode.startsWith("new-disk-")) return newDisk(mode.slice(9) as "prepare" | "copy" | "last" | "lost");
   if (mode === "disk-back") {
     const pool = missingDisk();
     pool.decision!.expected[0].state = "returned";

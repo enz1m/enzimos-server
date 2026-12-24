@@ -23,10 +23,39 @@ export type EditingHold =
  * once the pool goes on without the missing one. */
 export const needsNewDisk = (i: Inventory | null | undefined, area: string) =>
   Boolean(i?.fastMirrors?.some((m) => m.fsUuid === area) || i?.paritySets?.some((p) => p.fs_uuid === area && p.policy?.recipe?.p === 2));
+/** Whether enough disks of this storage are there to hold all its files. Null when the server can't tell. */
+export function filesOnDisks(i: Inventory | null | undefined, area: string): boolean | null {
+  if (!i) return null;
+  const set = i.paritySets?.find((p) => p.fs_uuid === area);
+  const mirror = i.fastMirrors?.find((m) => m.fsUuid === area);
+  // The newest files may be only in the SSD cache.
+  const cached = i.cacheAttachments?.some((c) => [area, set?.home_id].includes(c.homeId));
+  const behind = i.folders?.some((f) => f.area === area && i.disksBehind?.folders.includes(f.name));
+  const unsure = cached || behind;
+  if (set) {
+    const groups = parityGroups(i, set);
+    if (groups.some((g) => g.spare < 0)) return false;
+    return groups.every((g) => g.known) && !unsure ? true : null;
+  }
+  const retired = i.retired ?? [];
+  const named = [...(i.members ?? []), ...retired].filter((m) => m.disk.serial);
+  const lost = (i.disksMissing ?? []).map((d) => named.find((m) => d.endsWith(`(${m.disk.serial})`))?.records_guid);
+  const gone = (guids: string[] = []) => guids.filter((g) => lost.includes(g) || retired.some((m) => m.records_guid === g)).length;
+  // With one good side the server opens it, so a closed one has some other reason.
+  if (mirror) return gone(mirror.ssdSide) && gone(mirror.hddSide) ? false : null;
+  const level = i.bindings?.find((b) => b.fs_uuid === area);
+  const away = gone(level?.legs);
+  if (level && away > { fast: 0, safe: 1, superSafe: 2 }[level.preset]) return false;
+  // Closed with no disk recorded as lost: one may be unplugged that the server hasn't noticed.
+  return away && lost.every(Boolean) && !unsure ? true : null;
+}
+/** The ending of the text about a folder that can't be opened, by what is known about its files. */
+const closedText = (known: boolean | null) => (known ? "" : known === false ? "-parts" : "-unknown");
 export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: Text): string | null => {
   const readable = !i || folderLayout(i, folder.area).readable;
   const copy = i && readable ? [t("smart-hold-copy")] : [];
-  if (!readable && folder.editingHold !== "unreadable" && folder.editingHold !== "moving") return t("smart-hold-closed");
+  if (!readable && folder.editingHold !== "unreadable" && folder.editingHold !== "moving")
+    return t("smart-hold-closed" + closedText(filesOnDisks(i, folder.area)));
   switch (folder.editingHold) {
     case "diskMissing":
       return [
@@ -148,6 +177,10 @@ export type FastMirrorStatus = {
   rebuildHistory?: RebuildSample[];
   /** Percent of the pass that makes both sides equal. All files are on both meanwhile. */
   firstPass?: number;
+  /** A new disk is being made ready or gets the files. */
+  newDisk?: boolean;
+  /** Percent of making it ready, before any file is copied to it. */
+  preparing?: number;
   failuresTolerated: number;
   missingSide?: string | null;
   rebuildInPlace?: boolean;
@@ -385,7 +418,7 @@ export type Pool = {
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string; goBack?: object };
   provision?: { action: string; confirm: string; revision?: Revision };
-  repair?: { action: string; area?: string; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
+  repair?: { action: string; area?: string; empty?: boolean; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
   recovery: {
     action: string;
     pool: string;
@@ -1086,6 +1119,7 @@ export function actionLabel(kind: string, p: Pool | undefined, t: Text) {
       left = p.decision.expected.length - count;
     return left ? t("smart-action-use-and-leave", { count, left }) : t("smart-action-use", { count });
   }
+  if (kind === "discard-fast" && p?.repair?.empty) return t("smart-action-remove-empty");
   return t(labels[kind] ?? labels.inspect);
 }
 

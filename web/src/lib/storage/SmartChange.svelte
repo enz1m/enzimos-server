@@ -84,7 +84,7 @@
   const goBack = kind === "adjudicate" && !!p?.job?.goBack;
   const reconnected = kind === "adjudicate" && p && allMembersCurrent(p);
   const closedAfter = (d?.folders ?? []).filter((x) => x.affected && !x.olderCopy && (x.layout === "fastMirror" || x.parityP === 2)).map((x) => x.name);
-  const title = (goBack ? t("smart-go-back") : reconnected ? t("smart-reconnected-review") : kind === "expand" ? t("smart-expand") : t(labels[kind])) + (p ? " · " + (f?.name ?? nameOf(p)) : "");
+  const title = (goBack ? t("smart-go-back") : reconnected ? t("smart-reconnected-review") : kind === "expand" ? t("smart-expand") : kind === "discard-fast" ? actionLabel(kind, p, t) : t(labels[kind])) + (p ? " · " + (f?.name ?? nameOf(p)) : "");
   const validName = /^[a-z][a-z0-9_-]{0,31}$/;
   let open = $state(true),
     error = $state(""),
@@ -242,7 +242,7 @@
                   ? nameOf(p)
                   : undefined,
   );
-  const discard = kind === "discard-fast" ? "Discard Fast data" : kind === "discard-provision" ? "Erase incomplete pool" : "";
+  const discard = kind === "discard-fast" ? (repair?.empty ? "Finish the repair" : "Discard Fast data") : kind === "discard-provision" ? "Erase incomplete pool" : "";
   const single = ["replace", "rejoin"].includes(kind) && repair?.single;
   const damaged = kind === "replace" && repair?.mayBeDamaged;
   const fast = $derived(
@@ -573,7 +573,8 @@
       {/each}
       <p>Folders affected · {d.affected?.join(", ") || (d.affected ? "None identified" : "Unknown")}</p>
     {/if}
-    {#if kind === "discard-fast"}<p class="danger">
+    {#if kind === "discard-fast" && repair?.empty}<p>Access may pause during this change.</p>
+    {:else if kind === "discard-fast"}<p class="danger">
         Try read-only rescue at the server console first. Copy recoverable files elsewhere before permanently discarding these
         folders.
       </p>{/if}
@@ -956,7 +957,7 @@
       {#if kind === "delete"}<p>Sharing stops. Keep the folder in Recently deleted for seven days.</p>{/if}
       {#if kind === "restore" || kind === "retained"}<p>Restore separately without sharing or overwriting another folder.</p>{/if}
       {#if kind === "accept" || kind === "purge"}<p class="danger">Permanently remove this copy. This cannot be undone.</p>{/if}
-      {#if kind === "discard-fast"}<p class="danger">
+      {#if kind === "discard-fast" && !repair?.empty}<p class="danger">
           All Fast folders and snapshots listed below will be permanently lost. This cannot be undone.
         </p>{/if}
       {#if summary.mayHoldCopies}<p class="danger">{t("smart-keep-disk-erase")}</p>{/if}
@@ -966,7 +967,7 @@
             : t(addChoice === "autogrow" ? "smart-add-protected" : "smart-add-spare")}
           {#if addChoice === "spare" && !poolDegradedOrRecovering && attachableFolder}{t("smart-add-later", { folder: attachableFolder.folder.name })}{/if}
         </p>{/if}
-      {#if p && i && (topology || f || ["destroy", "discard-fast"].includes(kind))}
+      {#if p && i && (topology || f || kind === "destroy" || (kind === "discard-fast" && !repair?.empty))}
         <strong>Affected folders and shares</strong>
         {#each affected(p, q) as item}<p>
             {item.name} · {item.snapshots} {item.snapshots === 1 ? t("ui-smart-folder-snapshot-one") : t("ui-smart-folder-snapshots")} · {item.publication?.join(", ") ||

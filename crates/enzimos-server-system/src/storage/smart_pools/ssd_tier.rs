@@ -1545,6 +1545,13 @@ pub struct FastMirrorRuntimeStatus {
     /// after a power cut. All files are on both sides meanwhile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pass: Option<u64>,
+    /// A new disk is being made ready or gets the files.
+    #[serde(default)]
+    pub new_disk: bool,
+    /// Percent of erasing and checking the new disk, before any file is
+    /// copied to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparing: Option<u64>,
     pub failures_tolerated: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_side: Option<String>,
@@ -2278,6 +2285,8 @@ pub fn probe_fast_mirror_status(
         degraded,
         rebuild,
         first_pass,
+        new_disk: false,
+        preparing: None,
         failures_tolerated,
         rebuild_in_place: missing_side.is_some() && ssd_ok && hdd_ok,
         keep_sides,
@@ -2294,6 +2303,27 @@ pub fn probe_fast_mirror_status(
 }
 
 impl FastMirrorRuntimeStatus {
+    /// The replacement is running, so nobody has to start it.
+    pub(super) fn gets_new_disk(
+        &mut self,
+        pool: &str,
+        fm: &FastMirrorRecord,
+        job: &FastMirrorReplaceJob,
+        members: &[super::Member],
+    ) {
+        self.new_disk = true;
+        self.next_action = Some("rebuilding".into());
+        if job.phase == FastMirrorReplacePhase::Allocating {
+            let percent = prepared_percent(pool, fm, job, members).unwrap_or(0);
+            self.preparing = Some(percent);
+            self.warning = Some(format!(
+                "The new disk is being prepared ({percent}%). The files are copied to it after that. You can open them, but not save new ones until that is done."
+            ));
+        } else if !self.rebuild.rebuilding {
+            self.warning = Some("The new disk is being added to the Fast mirror.".into());
+        }
+    }
+
     /// Nothing is missing or out of date, so there is nothing to replace.
     pub(super) fn waits_for_check(&mut self) {
         self.missing_side = None;
@@ -5276,6 +5306,31 @@ fn mapping_sectors(map: &str) -> Result<u64> {
         .trim()
         .parse()
         .map_err(|_| invalid(format!("unreadable size of {map}")))
+}
+
+/// How much of the new side is erased and read back. Both go over all of it.
+fn prepared_percent(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    job: &FastMirrorReplaceJob,
+    members: &[super::Member],
+) -> Option<u64> {
+    let device = match job.replacement_members.as_slice() {
+        [one] => {
+            let m = members.iter().find(|m| m.records_guid == *one)?;
+            let vg = super::provision::vg(pool, m);
+            format!("/dev/{vg}/{}", fast_mirror_lv_name(&fm.home_id))
+        }
+        _ => fast_mirror_side_md_path(pool, &fm.home_id, &job.side[..1]),
+    };
+    let device = std::fs::canonicalize(device).ok()?;
+    let dir = Path::new("/sys/block").join(device.file_name()?);
+    let read = |name| std::fs::read_to_string(dir.join(name)).ok();
+    let size: u64 = read("size")?.trim().parse().ok()?;
+    let stat = read("stat")?;
+    let sectors = |column| stat.split_whitespace().nth(column)?.parse::<u64>().ok();
+    let done = sectors(2)?.checked_add(sectors(6)?)?;
+    Some((done.checked_mul(50)?.checked_div(size)?).min(99))
 }
 
 /// Makes the new side on its disks and returns its integrity mapping, which

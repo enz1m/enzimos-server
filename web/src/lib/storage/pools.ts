@@ -2,7 +2,7 @@ import type { Disk } from "../api/generated/Disk";
 import type { Pool } from "../api/generated/Pool";
 import type { StorageDisk } from "../api/generated/StorageDisk";
 import type { BurnIn } from "../api/client";
-import type { Pool as SmartPool } from "./smart";
+import type { FastMirrorStatus, Pool as SmartPool } from "./smart";
 import { driveName } from "./drives.ts";
 
 type Text = (key: string, args?: Record<string, string | number>) => string;
@@ -186,6 +186,12 @@ export function classicRebuildInfo(pool: Pool, t: Text): RebuildInfo | null {
   return null;
 }
 
+export function newDiskTitle(fm: FastMirrorStatus, t: Text): string {
+  const percent = fm.preparing ?? parseProgressPercent(fm.rebuildProgress ?? "");
+  const title = t(fm.preparing != null ? "smart-new-disk-prepare" : "smart-new-disk-copy");
+  return percent == null ? title : `${title} · ${percent}%`;
+}
+
 export function smartRebuildInfo(pool: SmartPool, t: Text): RebuildInfo | null {
   const inv = pool.inventory;
   const ps = inv?.paritySetStatus?.find((s) => s.rebuilding);
@@ -210,6 +216,20 @@ export function smartRebuildInfo(pool: SmartPool, t: Text): RebuildInfo | null {
       tone: ps.state === "ready" ? "accent" : "warning",
     };
   }
+  const preparing = inv?.fastMirrorStatus?.find((m) => m.preparing != null);
+  if (preparing) {
+    return {
+      active: true,
+      percent: preparing.preparing ?? null,
+      kind: "activity",
+      title: t("smart-new-disk-prepare"),
+      reassurance: t("smart-new-disk-body"),
+      detail: "",
+      eta: null,
+      speed: null,
+      tone: "warning",
+    };
+  }
   const fm = inv?.fastMirrorStatus?.find((m) => m.rebuilding);
   if (fm) {
     const raw = fm.rebuildProgress ?? fm.warning ?? t("smart-rebuild-mirror-title");
@@ -221,10 +241,8 @@ export function smartRebuildInfo(pool: SmartPool, t: Text): RebuildInfo | null {
       active: true,
       percent,
       kind: "rebuild",
-      title: t("smart-rebuild-mirror-title"),
-      reassurance: fm.mounted
-        ? t("smart-rebuild-mirror-body")
-        : t("smart-rebuild-mirror-closed"),
+      title: t(fm.newDisk ? "smart-new-disk-copy" : "smart-rebuild-mirror-title"),
+      reassurance: t(fm.newDisk ? "smart-new-disk-body" : fm.mounted ? "smart-rebuild-mirror-body" : "smart-rebuild-mirror-closed"),
       detail: raw,
       eta,
       speed,

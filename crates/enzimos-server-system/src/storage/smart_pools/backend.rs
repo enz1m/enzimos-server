@@ -6176,6 +6176,7 @@ fn inventory(
         .collect::<Vec<_>>();
     s.snapshot_status(id, &mut folders);
     let replacing = s.fast_mirror_replacement(id)?;
+    let moves = super::pool_busy(id) || s.fast_mirror_fills(id)?;
     // Inventory must never grant authority to a surviving side.
     let fm_statuses: Vec<super::ssd_tier::FastMirrorRuntimeStatus> = layout
         .fast_mirrors
@@ -6206,6 +6207,15 @@ fn inventory(
                 && super::ssd_tier::held_whole(id, fm, &s.journal)
             {
                 status.waits_for_check();
+            }
+            if let Some(job) = &replacing
+                && job.home_id == fm.home_id
+                && !job.in_place
+                && !job.leads()
+                && status.mounted
+                && moves
+            {
+                status.gets_new_disk(id, fm, job, &layout.members);
             }
             status.newer_copy =
                 super::ssd_tier::newer_copy(id, &fm.home_id, &layout.members, &s.journal)
@@ -6626,14 +6636,31 @@ pub(super) fn before_repair(l: &super::Layout, lost: &String) -> Option<&'static
 
 fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -> Result<Value> {
     use super::parity::rebuild;
-    use enzimos_server_protocol::SmartPreset;
-    if let Some(a) = l.areas.iter().find(|a| {
-        a.preset == SmartPreset::Fast
-            && a.legs
+    if s.fast_mirror_fills(pool)?
+        || s.fast_mirror_replacement(pool)?.is_some() && super::pool_busy(pool)
+    {
+        return Ok(json!({"action":"repairing"}));
+    }
+    let mut empty = None;
+    for a in l.areas.iter().filter(|a| super::discard::is_lost(l, a)) {
+        if !super::discard::holds_nothing(pool, l, a).unwrap_or(false) {
+            return Ok(json!({"action":"discard-fast","area":a.fs_uuid}));
+        }
+        empty = empty.or(Some(a));
+    }
+    if let Some(a) = empty {
+        // Removing it closes the folders, so a mirror gets its new disk first.
+        let mirror = (l.fast_mirrors.iter()).any(|f| {
+            a.legs
                 .iter()
-                .any(|id| l.retired.iter().any(|m| &m.records_guid == id))
-    }) {
-        return Ok(json!({"action":"discard-fast","area":a.fs_uuid}));
+                .any(|id| l.lost(id) && (f.ssd_side.contains(id) || f.hdd_side.contains(id)))
+        });
+        if mirror {
+            return Ok(
+                json!({"action":"inspect","reason":"Repair the Fast mirror first, then the other folders on the lost disk."}),
+            );
+        }
+        return Ok(json!({"action":"discard-fast","area":a.fs_uuid,"empty":true}));
     }
     let mut lost = l.retired.iter().filter(|m| {
         l.areas.iter().any(|a| a.legs.contains(&m.records_guid))
@@ -7392,6 +7419,16 @@ fn guidance(v: &Value) -> Value {
             "Adoption stopped.",
             "Reconnect all original members.",
             "Complete adoption without restoring old grants.",
+        ),
+        "repairing" => (
+            "The lost disk is being replaced.",
+            "Everything else in this pool can be repaired after that.",
+            "Saving is possible again when all files are on the new disk.",
+        ),
+        "discard-fast" if v["repair"]["empty"] == true => (
+            "An empty part of this pool was on the missing disk.",
+            "Remove it to go on with the repair.",
+            "No folder and no file is affected.",
         ),
         "discard-fast" => (
             "Fast folders have lost a disk.",

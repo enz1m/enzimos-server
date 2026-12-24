@@ -7,18 +7,50 @@ use super::{Area, Assembly, Layout, Member, RecordDisk, Result, Store, invalid, 
 use enzimos_server_protocol::SmartPreset;
 use serde_json::Value;
 
+pub(super) fn is_lost(layout: &Layout, a: &Area) -> bool {
+    a.preset == SmartPreset::Fast
+        && a.legs
+            .iter()
+            .any(|leg| layout.retired.iter().any(|m| m.records_guid == *leg))
+}
 fn lost<'a>(layout: &'a Layout, id: &str) -> Result<&'a Area> {
     layout
         .areas
         .iter()
-        .find(|a| {
-            a.fs_uuid == id
-                && a.preset == SmartPreset::Fast
-                && a.legs
-                    .iter()
-                    .any(|leg| layout.retired.iter().any(|m| m.records_guid == *leg))
-        })
+        .find(|a| a.fs_uuid == id && is_lost(layout, a))
         .ok_or_else(|| invalid("no adjudicated Fast loss"))
+}
+/// Whether the disks that are left show that nothing was stored in a lost Fast
+/// area. Each of them can have the whole directory, though not whole files.
+pub(super) fn holds_nothing(pool: &str, l: &Layout, a: &Area) -> Result<bool> {
+    if l.folders.iter().any(|f| f.area == a.fs_uuid) {
+        return Ok(false);
+    }
+    offline(&a.fs_uuid)?;
+    // Also verifies that these are the disks of this area.
+    let paths = super::activation::probe(pool, l, a)?.paths;
+    let dump = |tree| {
+        let mut args = vec!["inspect-internal", "dump-tree", "--noscan", "-t", tree];
+        args.extend(paths.iter().map(String::as_str));
+        command("btrfs", &args)
+    };
+    Ok(nothing_in(&dump("root")?, &dump("5")?))
+}
+/// No subvolume, and nothing in the top directory.
+fn nothing_in(roots: &str, top: &str) -> bool {
+    let keys = |dump: &str| -> Vec<String> {
+        dump.lines()
+            .filter(|line| line.trim_start().starts_with("item "))
+            .filter_map(|line| line.split_once("key (")?.1.split_once(')'))
+            .map(|(key, _)| key.to_owned())
+            .collect()
+    };
+    let (roots, top) = (keys(roots), keys(top));
+    roots.iter().any(|key| key == "FS_TREE ROOT_ITEM 0")
+        && !roots
+            .iter()
+            .any(|key| key.contains(" ROOT_ITEM ") && key.starts_with(|c: char| c.is_ascii_digit()))
+        && top == ["256 INODE_ITEM 0", "256 INODE_REF 256"]
 }
 fn offline(id: &str) -> Result<()> {
     require(
@@ -69,7 +101,18 @@ fn identity(store: &Store, pool: &str, m: &Member, a: &Area) -> Result<Option<St
 pub(super) fn plan(store: &Store, pool: &str, l: &Layout, p: &Value) -> Result<Vec<Step>> {
     let a = lost(l, p["area"].as_str().unwrap_or_default())?;
     require(
-        p["confirm"] == l.name && p["discard"] == "Discard Fast data",
+        store.fast_mirror_replacement(pool)?.is_none(),
+        "The new disk of a Fast mirror is not complete yet. Try again when it is.",
+    )?;
+    let empty = holds_nothing(pool, l, a).unwrap_or(false);
+    require(
+        p["confirm"] == l.name
+            && p["discard"]
+                == if empty {
+                    "Finish the repair"
+                } else {
+                    "Discard Fast data"
+                },
         "confirm permanent Fast data loss",
     )?;
     offline(&a.fs_uuid)?;
@@ -163,5 +206,22 @@ impl Store {
         self.end_job(j)?;
         drop(disks);
         self.after_repair(pool)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nothing_in;
+
+    #[test]
+    fn only_an_area_without_folders_and_files_is_empty() {
+        let roots = "\titem 3 key (FS_TREE ROOT_ITEM 0) itemoff 14949 itemsize 439\n\t\tlocation key (256 ROOT_ITEM 0) type DIR\n";
+        let folder = "\titem 13 key (256 ROOT_ITEM 0) itemoff 12055 itemsize 439\n";
+        let top = "\titem 0 key (256 INODE_ITEM 0) itemoff 16123 itemsize 160\n\titem 1 key (256 INODE_REF 256) itemoff 16111 itemsize 12\n";
+        let file = "\titem 2 key (256 DIR_ITEM 3997812933) itemoff 16048 itemsize 63\n";
+        assert!(nothing_in(roots, top));
+        assert!(!nothing_in(&format!("{roots}{folder}"), top));
+        assert!(!nothing_in(roots, &format!("{top}{file}")));
+        assert!(!nothing_in("", ""));
     }
 }

@@ -18,7 +18,7 @@
   import MemberDisks from "../../lib/storage/MemberDisks.svelte";
   import { standingOf, type DiskEntry } from "../../lib/storage/standing";
   import { driveName, driveTag } from "../../lib/storage/drives";
-  import { formatDurationSeconds, formatDiskSlot, smartNeedsAttention, smartRebuildInfo } from "../../lib/storage/pools";
+  import { formatDurationSeconds, formatDiskSlot, newDiskTitle, smartNeedsAttention, smartRebuildInfo } from "../../lib/storage/pools";
   import { diskState, transportName } from "../../lib/storage/roles";
   import {
     buildRecoveryBanners,
@@ -34,6 +34,7 @@
     folderLayout,
     holdsFiles,
     lostFast,
+    filesOnDisks,
     olderFolder,
     paritySetsOn,
     sourceRefusal,
@@ -113,6 +114,8 @@
   const retained = $derived(i?.folders.filter((f) => f.retainedUntil) ?? []);
   const closed = $derived(folders.filter((f) => f.editingHold === "unreadable").map((f) => f.name));
   const shut = $derived(closedFolders(pool));
+  const shutFiles = $derived(folders.filter((f) => shut.includes(f.name)).map((f) => ({ name: f.name, there: filesOnDisks(i, f.area) })));
+  const partly = $derived(shutFiles.filter((f) => f.there === false).map((f) => f.name));
   const held = $derived(folders.filter((f) => f.editingHold === "needsRepair").map((f) => f.name));
   const checked = $derived(folders.filter((f) => f.editingHold === "checking").map((f) => f.name));
   const givenUp = $derived(disksGivenUp(pool));
@@ -809,7 +812,7 @@
       layoutSubmitting = false;
     }
   }
-  const mirrorsOut = $derived((i?.fastMirrorStatus ?? []).filter((fm) => (fm.degraded || !fm.mounted) && !fm.rebuilding));
+  const mirrorsOut = $derived((i?.fastMirrorStatus ?? []).filter((fm) => (fm.degraded || !fm.mounted) && !fm.rebuilding && !fm.newDisk));
   const spareFor = (fm: FastMirrorStatus) => {
     const mirror = i?.fastMirrors?.find((m) => m.homeId === fm.homeId);
     const used = [...(mirror?.ssdSide ?? []), ...(mirror?.hddSide ?? [])];
@@ -852,6 +855,7 @@
     const disks = { count: goneCount, disks: firstOf([...gone.disks.map(label), ...gone.rest]) };
     const names = goneCount > 0;
     if (action === "scrub") return { text: `${t("smart-partly-read-only")}.` };
+    if (i?.fastMirrorStatus?.some((fm) => fm.newDisk) && r.reason) return { text: r.reason, reason: true };
     if (givenUp.length && !held.length && !closed.length) return { text: t("smart-goes-on-title", disks), names };
     if (disksBehind(pool)) return { text: t("smart-disk-behind-title") };
     if (action === "changing" && checked.length) return { text: t("smart-parity-checking") };
@@ -1107,6 +1111,18 @@
   {/if}
 {/snippet}
 
+{#snippet newDisks()}
+  {#each (i?.fastMirrorStatus ?? []).filter((fm) => fm.newDisk) as fm (fm.homeId)}
+    <div class="callout info">
+      <Icon name="hard-drive" size={16} />
+      <div class="callout-body">
+        <strong>{newDiskTitle(fm, t)}</strong>
+        <span>{t(fm.preparing != null ? "smart-new-disk-prepare-help" : "smart-new-disk-copy-help", { folder: onlyCopy(fm).folder })}</span>
+      </div>
+    </div>
+  {/each}
+{/snippet}
+
 {#snippet firstPasses()}
   {#each (i?.fastMirrorStatus ?? []).filter((fm) => fm.writable && !fm.unchecked && fm.firstPass != null) as fm (fm.homeId)}
     <div class="callout info">
@@ -1194,6 +1210,7 @@
         {/if}
       </div>
     {/if}
+    {@render newDisks()}
     {@render firstPasses()}
     {#if i?.activeExpandJob}
       <div class="callout info">
@@ -1368,7 +1385,7 @@
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">
           <strong>{t("smart-closed-title", { folders: shut.join(", ") })}</strong>
-          <span>{t("smart-closed-files")}</span>
+          <span>{partly.length ? t("smart-closed-parts", { folders: partly.join(", ") }) : t(shutFiles.every((f) => f.there) ? "smart-closed-files" : "smart-closed-unknown")}</span>
           {#if i?.disksBehind}
             <span>{t("smart-closed-needed", { disks: i.disksBehind.disks.join(", "), folders: i.disksBehind.folders.join(", ") })}</span>
             {#if i.disksBehind.comparing?.length}<span>{t("smart-closed-comparing", { folders: i.disksBehind.comparing.join(", ") })}</span>{/if}
@@ -1416,7 +1433,7 @@
         {:else if mirrorLeads}
           <Button size="md" variant="primary" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>
         {:else}
-          {@render usualAction(true)}
+          {@render usualAction(action !== "discard-fast" || !!pool.repair?.empty)}
         {/if}
       {/snippet}
       {#snippet otherOptions()}
@@ -1453,7 +1470,8 @@
             {#if action === "adjudicate" && allMembersCurrent(pool) && !keepsOnlyCopy(pool)}
               {t("smart-reconnected-hint")}
             {:else if action === "discard-fast" && i}
-              {t("smart-fast-lost", lostFast(i, pool.repair?.area))}
+              {@const lost = lostFast(i, pool.repair?.area)}
+              {t(pool.repair?.empty ? "smart-fast-empty" : lost.folder ? "smart-fast-lost" : "smart-fast-unchecked", lost)}
             {:else}
               {blockReason} {plainlyMissing ? t(`smart-reconnect-${reconnect}`, { count: goneCount }) : r.prerequisite}
             {/if}
@@ -1797,10 +1815,12 @@
           <Sparkline values={rebuildInfo.history} max={Math.max(...rebuildInfo.history, 1)} label={t("pool-progress-speed")} />
         </div>
       {/if}
-      <div class="rebuild-detail-box">
-        <span class="metric-label">{t("pool-progress-status")}</span>
-        <p>{rebuildInfo.detail}</p>
-      </div>
+      {#if rebuildInfo.detail}
+        <div class="rebuild-detail-box">
+          <span class="metric-label">{t("pool-progress-status")}</span>
+          <p>{rebuildInfo.detail}</p>
+        </div>
+      {/if}
     </div>
     {#snippet actions()}
       <Button autofocus onclick={() => (rebuildOpen = false)}>{t("close")}</Button>
@@ -2005,6 +2025,7 @@
         {/if}
       </div>
     {/if}
+    {@render newDisks()}
     {@render firstPasses()}
     {#if i?.activeExpandJob}
       <div class="callout info">
@@ -2052,7 +2073,7 @@
         {@render returnedActions(fm)}
       </div>
     {/each}
-    {#each (i?.fastMirrorStatus ?? []).filter((fm) => fm.degraded || !fm.mounted) as fm (fm.homeId)}
+    {#each (i?.fastMirrorStatus ?? []).filter((fm) => (fm.degraded || !fm.mounted) && !fm.newDisk) as fm (fm.homeId)}
       <div class="warning">
         <Icon name="triangle-alert" size={18} />
         <div>

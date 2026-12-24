@@ -319,14 +319,19 @@ test("only folders that can save without a disk promise it", () => {
     areas: [{ id: "plain", readable: true }],
     fastMirrors: [{ fsUuid: "m", homeId: "m" }],
     fastMirrorStatus: [{ fsUuid: "m", mounted: true }],
-    paritySets: [{ fs_uuid: "one", home_id: "1", policy: { recipe: { p: 1 } } }, { fs_uuid: "two", home_id: "2", policy: { recipe: { p: 2 } } }],
+    paritySets: [{ fs_uuid: "one", home_id: "1", members: [], policy: { recipe: { p: 1 } } }, { fs_uuid: "two", home_id: "2", members: [], policy: { recipe: { p: 2 } } }],
     paritySetStatus: [{ homeId: "1", mounted: true }, { homeId: "2", mounted: true }],
   };
   const says = (area) => holdMessage({ area, editingHold: "diskMissing" }, i, t).includes("smart-hold-missing");
   assert.deepEqual(["m", "one", "two", "plain"].map(says), [false, true, false, true]);
   // A closed folder always says why, whatever else is known.
   i.paritySetStatus[0].mounted = false;
-  assert.equal(holdMessage({ area: "one", editingHold: null }, i, (key) => key), "smart-hold-closed");
+  const closed = () => holdMessage({ area: "one", editingHold: null }, i, (key) => key);
+  assert.equal(closed(), "smart-hold-closed-unknown");
+  for (const [missing, text] of [[1, "smart-hold-closed"], [2, "smart-hold-closed-parts"], [null, "smart-hold-closed-unknown"]]) {
+    i.paritySetStatus[0].groups = [{ missing }];
+    assert.equal(closed(), text);
+  }
   assert.deepEqual(closedFolders({ recordState: "enrolled", inventory: { ...i, folders: [{ name: "a", area: "one" }, { name: "b", area: "two" }] } }), ["a"]);
 });
 test("a problem box names every missing disk once", () => {
