@@ -3868,8 +3868,9 @@ pub(super) fn validate_fast_mirror_for_smb(
             "FastMirror replacement is cutting over; SMB writes blocked",
         )?;
     }
+    // A check only compares the two sides. Both still take every save.
     if degraded == 0
-        && sync_action == "idle"
+        && matches!(sync_action.as_str(), "idle" | "check")
         && active_replace
             .as_ref()
             .is_none_or(|j| j.home_id != fm.home_id)
