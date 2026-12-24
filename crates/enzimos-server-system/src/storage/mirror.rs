@@ -55,6 +55,7 @@ const OLD_DATA: &str = "old-data";
 const LOCKED: &str = "manual-unlock-required";
 /// Encrypted, and closed because a disk is missing.
 const MISSING: &str = "missing-member";
+const NO_ANSWER: &str = "disk-no-answer";
 
 /// Whether a pool is fenced for a reason from here.
 pub fn is_fence(reason: &str) -> bool {
@@ -197,7 +198,7 @@ pub fn contents(pool: &ManagedPool, disk: &str) -> Option<String> {
     if !pool.encrypted {
         return by_id(disk);
     }
-    let name = &inventory::passive()
+    let name = &inventory::answering()
         .into_iter()
         .find(|d| d.id == disk)?
         .name;
@@ -310,11 +311,13 @@ fn verdict(state: &StateFiles, pool: &ManagedPool) -> Result<Verdict, Refusal> {
     }
     let replacements = replacements(state, &pool.name);
     // The copy was complete, and yet the old disk is used.
-    if replacements
-        .iter()
-        .any(|(new, old)| live.contains(old) && !live.contains(new) && has_taken_over(pool, new))
-    {
-        return Ok(Verdict::Old);
+    for (new, old) in &replacements {
+        if live.contains(old) && !live.contains(new) {
+            answers(new)?;
+            if has_taken_over(pool, new) {
+                return Ok(Verdict::Old);
+            }
+        }
     }
     let durable = state.durable();
     let replaced: Vec<String> = durable
@@ -355,6 +358,24 @@ struct Super {
 fn superblock(path: &str, uuid: &str) -> Option<Super> {
     let shown = try_run("btrfs", &["inspect-internal", "dump-super", path])?;
     parse_super(&shown, uuid)
+}
+
+/// Refuses while a disk doesn't answer: what it holds isn't known then, and
+/// nothing may be decided as if it held nothing.
+fn answers(disk: &str) -> Result<(), Refusal> {
+    let silent = super::silent::disks();
+    if silent.is_empty() {
+        return Ok(());
+    }
+    let disks = inventory::passive();
+    if disks.is_empty()
+        || disks
+            .iter()
+            .any(|d| d.id == disk && silent.contains(&d.name))
+    {
+        return Err(Refusal(NO_ANSWER, format!("{disk} doesn't answer")));
+    }
+    Ok(())
 }
 
 fn device_id(pool: &ManagedPool, disk: &str) -> Option<u64> {
@@ -639,7 +660,7 @@ pub fn is_unfinished(pool: &ManagedPool, disk: &str, attempt: &Replacement) -> b
 
 fn by_id(disk: &str) -> Option<String> {
     let links = inventory::by_id_links(Path::new("/dev/disk/by-id"));
-    let disks = inventory::passive();
+    let disks = inventory::answering();
     let name = &disks.iter().find(|d| d.id == disk)?.name;
     links.get(name).cloned()
 }
@@ -659,7 +680,7 @@ pub fn named(state: &StateFiles, ids: &[String]) -> Result<Vec<String>, Refusal>
         .map(|id| {
             disks
                 .iter()
-                .find(|d| d.id == *id)
+                .find(|d| d.id == *id && !super::silent::is(&d.name))
                 .and_then(|d| links.get(&d.name).cloned())
                 .ok_or_else(|| Refusal("missing-member", format!("{id} is not connected")))
         })
@@ -1135,6 +1156,7 @@ fn settle(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refu
         if !live.contains(&new) {
             continue;
         }
+        answers(&new)?;
         if live.contains(&old) || !has_taken_over(pool, &new) {
             // The next check sees the pool without it.
             return cancel(&path);
@@ -1143,12 +1165,12 @@ fn settle(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refu
         return Ok(());
     }
     let durable = state.durable();
-    if live
-        .iter()
-        .any(|id| durable.unproven.contains_key(id) && device_id(pool, id) == Some(0))
-    {
-        // It was being brought up to date, and nothing waits for that now.
-        return cancel(&path);
+    for id in live.iter().filter(|id| durable.unproven.contains_key(*id)) {
+        answers(id)?;
+        if device_id(pool, id) == Some(0) {
+            // It was being brought up to date, and nothing waits for that now.
+            return cancel(&path);
+        }
     }
     let complete = pool.disks.iter().all(|d| live.contains(d));
     let fenced = state.runtime().locked_pools.get(&pool.name).cloned();
@@ -1350,18 +1372,25 @@ fn reopen(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refu
     if let Some((new, old)) = done {
         return finish(state, pool, &old, &new, boot);
     }
-    match verdict(state, pool)? {
-        Verdict::Own | Verdict::Grown(_) => {}
-        Verdict::Old => return close(state, pool, WRONG_DISK, boot),
-        Verdict::Unknown => return close(state, pool, UNKNOWN_DISK, boot),
+    let settled = match verdict(state, pool) {
+        Ok(Verdict::Own | Verdict::Grown(_)) => settle(state, pool, boot),
+        Ok(Verdict::Old) => return close(state, pool, WRONG_DISK, boot),
+        Ok(Verdict::Unknown) => return close(state, pool, UNKNOWN_DISK, boot),
+        Err(e) => Err(e),
+    };
+    // The pool is open, whatever a disk that doesn't answer leaves to do. Only
+    // one that stays locked gets the rest when it is released.
+    if let Err(e) = &settled
+        && (e.0 != NO_ANSWER || state.runtime().locked_pools.contains_key(&pool.name))
+    {
+        return settled;
     }
-    settle(state, pool, boot)?;
     start_binds(&pool.name);
-    if boot {
-        return Ok(());
+    if !boot {
+        restart_containers(&pool.name);
+        super::shares::sync_runtime_exports(state)?;
     }
-    restart_containers(&pool.name);
-    super::shares::sync_runtime_exports(state)
+    settled
 }
 
 /// The reason a pool that stayed locked was closed for, if it is old data.
@@ -1527,7 +1556,7 @@ fn newest_members(
     let durable = state.durable();
     let links = inventory::by_id_links(Path::new("/dev/disk/by-id"));
     let mut members = pool.luks_members.clone();
-    for disk in inventory::passive() {
+    for disk in inventory::answering() {
         if durable.pools.iter().any(|p| p.disks.contains(&disk.id))
             || durable.replaced_disks.get(&disk.id) == Some(&pool.name)
         {
@@ -2066,6 +2095,7 @@ fn copy_again(pool: &str) {
 /// The disks an open mirror writes to: connected and completely copied to.
 fn disks_in_use(pool: &ManagedPool) -> Result<Vec<String>, Refusal> {
     let mut live = live_disks(&pool.uuid)?;
+    live.iter().try_for_each(|id| answers(id))?;
     live.retain(|id| pool.disks.contains(id) && device_id(pool, id).is_some_and(|d| d > 0));
     Ok(live)
 }

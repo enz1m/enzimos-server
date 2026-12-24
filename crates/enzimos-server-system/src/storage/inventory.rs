@@ -464,16 +464,22 @@ fn zfs_label(disk: &str, device: &Block) -> Option<ZfsLabel> {
 /// runs on a timer and must not wake a disk that is resting.
 pub fn passive() -> Vec<enzimos_server_protocol::Disk> {
     let args = [&LISTED[..], &["--nodeps"]].concat();
-    super::silent::run("lsblk", &args)
-        .map(|listing| listed(&listing))
-        .unwrap_or_default()
+    listed(&super::silent::lsblk(&args).unwrap_or_default())
+}
+
+/// Those of them that answer: nothing else may be run on a disk.
+pub fn answering() -> Vec<enzimos_server_protocol::Disk> {
+    let mut disks = passive();
+    disks.retain(|d| !super::silent::is(&d.name));
+    disks
 }
 
 /// The same for one disk, so that one that doesn't answer holds up no other.
 pub fn passive_one(name: &str) -> Option<enzimos_server_protocol::Disk> {
     let path = format!("/dev/{name}");
     let args = [&LISTED[..], &["--nodeps", &path]].concat();
-    listed(&super::try_run("lsblk", &args)?).pop()
+    let listing: Value = serde_json::from_str(&super::try_run("lsblk", &args)?).ok()?;
+    listed(listing["blockdevices"].as_array()?).pop()
 }
 
 const LISTED: [&str; 4] = [
@@ -483,12 +489,9 @@ const LISTED: [&str; 4] = [
     "NAME,TYPE,SIZE,MODEL,SERIAL,WWN,ROTA,TRAN",
 ];
 
-fn listed(listing: &str) -> Vec<enzimos_server_protocol::Disk> {
-    let listing: Value = serde_json::from_str(listing).unwrap_or(Value::Null);
-    listing["blockdevices"]
-        .as_array()
-        .into_iter()
-        .flatten()
+fn listed(devices: &[Value]) -> Vec<enzimos_server_protocol::Disk> {
+    devices
+        .iter()
         .filter(|d| d["type"] == "disk")
         .filter(|d| {
             let name = d["name"].as_str().unwrap_or_default();
@@ -555,7 +558,7 @@ pub(super) fn refuse_smart<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result
 }
 
 pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
-    gather_by(managed, || {
+    gather_by(managed, lsblk_full, || {
         smart_store()?
             .map(|s| SmartDisks::read(&s))
             .transpose()
@@ -571,7 +574,7 @@ pub fn gather_for_page(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
         LAST.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
-    gather_by(managed, || {
+    gather_by(managed, super::silent::lsblk, || {
         let Some(mount) = SMART.get().cloned() else {
             return Ok(SmartDisks::default());
         };
@@ -598,7 +601,7 @@ pub(crate) fn gather_with(
     managed: &Durable,
     store: Option<&super::smart_pools::Store>,
 ) -> Result<Vec<StorageDisk>, Refusal> {
-    gather_by(managed, || {
+    gather_by(managed, lsblk_full, || {
         store
             .map(SmartDisks::read)
             .transpose()
@@ -606,34 +609,34 @@ pub(crate) fn gather_with(
     })
 }
 
+/// For decisions about disks: every disk with what is on it, or nothing.
+fn lsblk_full(args: &[&str]) -> Option<Vec<Value>> {
+    let listing = super::silent::run("lsblk", args)?;
+    let mut listing: Value = serde_json::from_str(&listing).ok()?;
+    Some(std::mem::take(listing["blockdevices"].as_array_mut()?))
+}
+
 /// `records` is called last: a disk that doesn't answer can hold up the
 /// commands for minutes, and the records must not be kept from others
 /// meanwhile. Read last, they also cover a disk a Smart Pool took since.
 fn gather_by(
     managed: &Durable,
+    lsblk: impl FnOnce(&[&str]) -> Option<Vec<Value>>,
     records: impl FnOnce() -> Result<SmartDisks, Refusal>,
 ) -> Result<Vec<StorageDisk>, Refusal> {
-    let listing = super::silent::run(
-        "lsblk",
-        &[
-            "--json",
-            "--bytes",
-            "--tree",
-            "--output",
-            "NAME,TYPE,SIZE,MODEL,SERIAL,WWN,ROTA,TRAN,FSTYPE,LABEL,UUID,PTTYPE,PARTTYPE,PARTUUID,START,RO,MOUNTPOINTS",
-        ],
-    )
-    .ok_or_else(|| Refusal("lsblk-failed", "the disks can't be listed right now".into()))?;
-    let listing: Value =
-        serde_json::from_str(&listing).map_err(|e| Refusal("lsblk-failed", e.to_string()))?;
-    let disks: Vec<Block> = listing["blockdevices"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(Block::from_lsblk)
-        .filter(|b| b.kind == "disk")
-        .filter(|b| !crate::query::is_virtual_block_device(&b.name))
-        .collect();
+    let disks: Vec<Block> = lsblk(&[
+        "--json",
+        "--bytes",
+        "--tree",
+        "--output",
+        "NAME,TYPE,SIZE,MODEL,SERIAL,WWN,ROTA,TRAN,FSTYPE,LABEL,UUID,PTTYPE,PARTTYPE,PARTUUID,START,RO,MOUNTPOINTS",
+    ])
+    .ok_or_else(|| Refusal("lsblk-failed", "the disks can't be listed right now".into()))?
+    .iter()
+    .map(Block::from_lsblk)
+    .filter(|b| b.kind == "disk")
+    .filter(|b| !crate::query::is_virtual_block_device(&b.name))
+    .collect();
     let mut context = Context {
         managed: managed.clone(),
         ..Context::default()
@@ -751,7 +754,7 @@ fn gather_by(
                 } else {
                     role
                 };
-                let silent = silent.contains(&block.name);
+                let silent = silent.contains(&block.name) || block.raw["silent"] == true;
                 StorageDisk {
                     disk,
                     role: known_role(role, silent, unknown),

@@ -12,6 +12,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
+
 /// How long a command may wait for a disk. One that was resting needs up to
 /// 20 seconds.
 const LIMIT: Duration = Duration::from_secs(40);
@@ -168,9 +170,20 @@ fn probe(disk: &str) {
 /// or it can't be started. `disk` is the only one it reads, if it is only one.
 /// One runs at a time, so a silent disk never holds up more than one.
 pub fn output(disk: Option<&str>, program: &str, args: &[&str]) -> Option<Output> {
+    output_if(|| !disk.is_some_and(is), disk, program, args)
+}
+
+/// `ready` is asked when it is this command's turn: which disks are silent
+/// can have changed since its arguments were chosen.
+fn output_if(
+    ready: impl FnOnce() -> bool,
+    disk: Option<&str>,
+    program: &str,
+    args: &[&str],
+) -> Option<Output> {
     let key = format!("{program} {}", args.join(" "));
     let _turn = lock(&TURN);
-    if disk.is_some_and(is) || lock(&STUCK).contains(&key) {
+    if !ready() || lock(&STUCK).contains(&key) {
         return None;
     }
     let mut child = Command::new(program)
@@ -226,6 +239,92 @@ pub fn run(program: &str, args: &[&str]) -> Option<String> {
     scan(program, |_| args.iter().map(|&a| a.to_owned()).collect())
 }
 
+/// The devices `lsblk` lists, for everything that decides nothing about what
+/// is on a disk. Even asking the kernel about a silent disk's queue can hang,
+/// so `lsblk` doesn't get to see those. They come last, with `silent` set and
+/// only what tells which disk it is.
+pub fn lsblk(args: &[&str]) -> Option<Vec<Value>> {
+    let left_out = std::cell::RefCell::new(BTreeSet::new());
+    let listing = scan("lsblk", |silent| {
+        left_out.replace(silent.clone());
+        let mut all: Vec<String> = args.iter().map(|&a| a.to_owned()).collect();
+        if !silent.is_empty() {
+            all.extend(
+                std::fs::read_dir("/sys/block")
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .filter(|d| !silent.contains(d) && !crate::query::is_virtual_block_device(d))
+                    // Listed below their disks.
+                    .filter(|d| !d.starts_with("dm-") && !d.starts_with("md"))
+                    .map(|d| format!("/dev/{d}"))
+                    // The paths behind an NVMe disk have no device.
+                    .filter(|d| Path::new(d).exists()),
+            );
+        }
+        all
+    })?;
+    let mut listing: Value = serde_json::from_str(&listing).ok()?;
+    let mut devices = std::mem::take(listing["blockdevices"].as_array_mut()?);
+    devices.extend(left_out.into_inner().iter().map(|d| entry(d)));
+    Some(devices)
+}
+
+/// What `lsblk` would say about a silent disk, from udev's record of it and
+/// what the kernel read as it was connected.
+fn entry(disk: &str) -> Value {
+    let dir = Path::new("/sys/block").join(disk);
+    let text = |file: &str| {
+        std::fs::read_to_string(dir.join(file))
+            .map(|s| s.trim().to_owned())
+            .ok()
+            .filter(|s| !s.is_empty())
+    };
+    let page = |file: &str| std::fs::read(dir.join("device").join(file)).unwrap_or_default();
+    let record = text("dev")
+        .and_then(|n| std::fs::read_to_string(format!("/run/udev/data/b{n}")).ok())
+        .unwrap_or_default();
+    let udev = |keys: &[&str]| {
+        keys.iter().find_map(|key| {
+            record
+                .lines()
+                .find_map(|l| l.strip_prefix("E:")?.strip_prefix(key)?.strip_prefix('='))
+                .map(|v| v.trim().to_owned())
+        })
+    };
+    let wwn = udev(&["ID_WWN_WITH_EXTENSION", "ID_WWN"])
+        .or_else(|| Some(format!("0x{}", text("device/wwid")?.strip_prefix("naa.")?)))
+        // An NVMe disk's.
+        .or_else(|| text("wwid"));
+    let serial = udev(&[
+        "SCSI_IDENT_SERIAL",
+        "ID_SCSI_SERIAL",
+        "ID_SERIAL_SHORT",
+        "ID_SERIAL",
+    ])
+    .or_else(|| text("device/serial"))
+    .or_else(|| text("serial"))
+    .unwrap_or_else(|| {
+        // A header of four bytes comes first.
+        String::from_utf8_lossy(page("vpd_pg80").get(4..).unwrap_or_default())
+            .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+            .to_owned()
+    });
+    json!({
+        "name": disk,
+        "type": "disk",
+        "size": text("size").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) * 512,
+        "model": text("device/model"),
+        "serial": serial,
+        "wwn": wwn,
+        // A rotation rate of 1 stands for an SSD.
+        "rota": page("vpd_pgb1").get(4..6).is_some_and(|rate| rate != [0, 1]),
+        "tran": udev(&["ID_BUS"]),
+        "silent": true,
+    })
+}
+
 /// The output of a command that looks at all disks but the silent ones.
 /// `args` gets those; the command is tried again when one more turns up.
 fn scan(program: &str, args: impl Fn(&BTreeSet<String>) -> Vec<String>) -> Option<String> {
@@ -233,7 +332,7 @@ fn scan(program: &str, args: impl Fn(&BTreeSet<String>) -> Vec<String>) -> Optio
         let silent = disks();
         let args = args(&silent);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        match output(None, program, &args) {
+        match output_if(|| disks().is_subset(&silent), None, program, &args) {
             Some(out) if out.status.success() => {
                 return Some(String::from_utf8_lossy(&out.stdout).into_owned());
             }

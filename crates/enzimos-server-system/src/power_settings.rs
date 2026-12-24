@@ -103,7 +103,7 @@ fn effective(settings: &PowerSettings, id: &str) -> u32 {
 pub fn apply_spin_down(state: &StateFiles, all: bool) {
     let durable = state.durable();
     // From lsblk alone: this runs on a timer and must not wake a disk.
-    let disks = inventory::passive();
+    let disks = inventory::answering();
     let mut applied = APPLIED.lock().expect("spin-down lock");
     for disk in disks.iter().filter(|d| d.rotational) {
         let minutes = effective(&durable.power, &disk.id);

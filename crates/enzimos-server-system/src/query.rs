@@ -45,21 +45,16 @@ impl Query for Disks {
     }
 
     fn run(&self, _params: &Value) -> Result<Value, Refusal> {
-        let listing = crate::storage::silent::run(
-            "lsblk",
-            &[
-                "--json",
-                "--bytes",
-                "--nodeps",
-                "--output",
-                "NAME,TYPE,MODEL,SERIAL,WWN,SIZE,ROTA,TRAN",
-            ],
-        )
+        let listing = crate::storage::silent::lsblk(&[
+            "--json",
+            "--bytes",
+            "--nodeps",
+            "--output",
+            "NAME,TYPE,MODEL,SERIAL,WWN,SIZE,ROTA,TRAN",
+        ])
         .ok_or_else(|| Refusal("lsblk-failed", "the disks can't be listed right now".into()))?;
-        let listing: Value =
-            serde_json::from_str(&listing).map_err(|e| Refusal("lsblk-failed", e.to_string()))?;
         let mut disks = Vec::new();
-        for device in listing["blockdevices"].as_array().into_iter().flatten() {
+        for device in &listing {
             if device["type"] != "disk" {
                 continue;
             }
