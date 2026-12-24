@@ -110,9 +110,10 @@ packaging/iso/build assemble STAGE_DIR OUTPUT_DIR              # the UEFI-only I
 
 - `PACKAGE_DIR` holds the packages from `arch/build`, `enzimos-sandboxes` and
   `enzimos-firecracker` from
-  [their repository](https://github.com/enz1m/enzimos-sandboxes), and the ZFS packages
-  built for the current `linux`. The repository step checks Arch's own
-  signatures and refuses a ZFS module built for another kernel.
+  [their repository](https://github.com/enz1m/enzimos-sandboxes), the
+  `enzimos-inference-service` and `enzimos-llama-cpu` packages of the desktop for
+  Local AI, and the ZFS packages built for the current `linux`. The repository
+  step checks Arch's own signatures and refuses a ZFS module built for another kernel.
 - `sign repo` signs the ZFS kernel modules with the Secure Boot key (a kernel
   in lockdown loads only signed modules), then the server packages and the
   repository database with the pacman key. The image step refuses a

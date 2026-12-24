@@ -12,11 +12,12 @@
 #                                                    every step, for test keys
 # PACKAGE_DIR holds the server packages (from packaging/arch/build), the ZFS
 # packages for the exact Arch linux kernel they were built for, the storage
-# tools (packaging/storage-tools/build), and enzimos-sandboxes with
-# enzimos-firecracker (from the enzimos-sandboxes repository). CHANNEL_DIR
-# holds the release's signed channel.json(.sig): the Arch packages come from
-# the archive snapshot it names, and installations take updates from it.
-# SHIM_DIR holds the reviewed shimx64.efi.signed and mmx64.efi.signed. Each
+# tools (packaging/storage-tools/build), enzimos-sandboxes with
+# enzimos-firecracker (from the enzimos-sandboxes repository), and for Local AI
+# the enzimos-inference-service and enzimos-llama-cpu that desktops use.
+# CHANNEL_DIR holds the release's signed channel.json(.sig): the Arch packages
+# come from the archive snapshot it names, and installations take updates from
+# it. SHIM_DIR holds the reviewed shimx64.efi.signed and mmx64.efi.signed. Each
 # step runs in a disposable, privileged Arch container.
 set -euo pipefail
 usage=$(sed -n '6,13p' "$0")
