@@ -39,7 +39,7 @@ tough = { version = "=0.24.0", features = ["http"] }
 futures-util = "0.3"
 url = "2"
 nix = { version = "0.30", default-features = false, features = ["user", "fs", "term", "poll", "process", "sched", "mount"] }
-rustix = { version = "1.1", default-features = false, features = ["fs", "mm", "net", "process", "system", "thread", "time", "event", "std"] }
+rustix = { version = "1.1", default-features = false, features = ["fs", "mm", "mount", "net", "process", "system", "thread", "time", "event", "std"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

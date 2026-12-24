@@ -140,9 +140,11 @@ async fn main() -> ExitCode {
                 };
             }
             "--unlock-pools" => {
+                let state = StateFiles::system();
+                enzimos_server_system::storage::closed::protect(&state);
                 enzimos_server_system::storage::silent::recall_or_look();
                 return match enzimos_server_system::storage::pool_crypto::unlock_all_at_boot(
-                    &StateFiles::system(),
+                    &state,
                 ) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(e) => {
@@ -793,6 +795,7 @@ async fn main() -> ExitCode {
             let run_mounts = tick == 0;
             tick = (tick + 1) % 3;
             let _ = tokio::task::spawn_blocking(move || {
+                enzimos_server_system::storage::closed::look(&state);
                 enzimos_server_system::storage::mirror::check(&state);
                 enzimos_server_system::resume::look(&state);
                 enzimos_server_system::storage::pools::reconnect(&state);

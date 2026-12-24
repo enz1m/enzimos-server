@@ -7,6 +7,7 @@ pub mod access;
 pub mod array;
 pub mod backups;
 pub mod burnin;
+pub mod closed;
 pub mod encryption;
 pub mod erase;
 pub mod groups;

@@ -1243,7 +1243,6 @@ fn destroy_claimed(
         let _ = try_run("systemctl", &["stop", "docker.service", "docker.socket"]);
     }
     progress("pool-destroy");
-    let path = format!("{POOL_ROOT}/{name}");
     match pool.kind {
         PoolKind::Zfs => {
             run("destroy-failed", "zpool", &["destroy", "-f", &name]).map_err(undo)?;
@@ -1268,7 +1267,7 @@ fn destroy_claimed(
         }
         Ok(())
     })?;
-    let _ = std::fs::remove_dir(&path);
+    super::closed::remove(&name);
     state.update_durable(|s| {
         s.pools.retain(|p| p.name != name);
         s.snapshot_policies

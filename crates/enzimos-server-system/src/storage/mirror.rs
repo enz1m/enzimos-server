@@ -1356,7 +1356,6 @@ fn reopen(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refu
         return if boot {
             Ok(())
         } else {
-            restart_containers(&pool.name);
             super::shares::sync_runtime_exports(state)
         };
     }
@@ -1415,7 +1414,6 @@ fn reopen(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refu
     }
     start_binds(&pool.name);
     if !boot {
-        restart_containers(&pool.name);
         super::shares::sync_runtime_exports(state)?;
     }
     settled
@@ -2496,7 +2494,7 @@ fn parse_mount_points(table: &str, devices: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn below(path: &str, place: &str) -> bool {
+pub fn below(path: &str, place: &str) -> bool {
     path == place
         || path
             .strip_prefix(place)
@@ -2528,17 +2526,6 @@ fn containers(places: &[String]) -> Vec<String> {
         })
         .filter_map(|c| c["Id"].as_str().map(str::to_owned))
         .collect()
-}
-
-/// Containers that started before their pool was open have the empty folder
-/// under it.
-fn restart_containers(pool: &str) {
-    let ids = containers(&[format!("{POOL_ROOT}/{pool}")]);
-    for id in ids {
-        if let Err(e) = run("command-failed", "docker", &["restart", &id]) {
-            tracing::warn!(%e, "an app did not restart");
-        }
-    }
 }
 
 /// Stops the apps and VMs that use these places, remembering them first.
