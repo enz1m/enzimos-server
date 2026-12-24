@@ -2,7 +2,7 @@
   // Disks in short: what needs a look comes first, the rest stays small.
   import { bytes } from "../format";
   import { t } from "../i18n";
-  import { Button } from "../ui";
+  import { Button, Icon } from "../ui";
   import DisksFine from "./DisksFine.svelte";
   import DriveIcon from "./DriveIcon.svelte";
   import { lost, troubled, worstFirst, type DiskEntry } from "./standing";
@@ -10,11 +10,14 @@
 
   let { disks, onshow }: { disks: DiskEntry[]; onshow: (disk: DiskEntry) => void } = $props();
 
-  // With more disks than this, the good ones are only counted.
+  // Beside a bad disk, more good ones than this are only counted.
   const MINIS = 12;
+  // With nothing bad there is room for up to two short rows of pictures.
+  const PICTURES = 14;
   const bad = $derived(worstFirst(disks.filter(troubled)));
   const unknown = $derived(disks.filter((d) => d.standing === "unknown"));
   const good = $derived(disks.filter((d) => d.standing === "good"));
+  const pictured = $derived(bad.length ? [] : good.length > PICTURES ? good.slice(0, PICTURES - 1) : good);
   const title = (d: DiskEntry) => (d.standing === "missing" ? t("disk-look-missing", { pool: d.pool ?? "" }) : t(`disk-look-${d.standing}`, { name: d.name }));
 </script>
 
@@ -48,6 +51,21 @@
           {/each}
         </div>
       {/if}
+      {#if pictured.length}
+        <div class="pictures">
+          {#each pictured as d (d.key)}
+            <span title={[d.name, d.tag].filter(Boolean).join(" ")}>
+              <DriveIcon disk={d.look} size={28} named />
+              {#if d.asleep}
+                <small><Icon name="moon" size={12} /><span class="sr-only">{t("overview-bay-sleep")}</span></small>
+              {:else}
+                <small>{d.temperatureCelsius != null ? `${d.temperatureCelsius}°` : "–"}</small>
+              {/if}
+            </span>
+          {/each}
+          {#if good.length > pictured.length}<span class="more">+{good.length - pictured.length}</span>{/if}
+        </div>
+      {/if}
       {#if unknown.length}
         <p>{t("disks-unread", { count: unknown.length })} <small>{unknown.map((d) => [d.name, d.tag].filter(Boolean).join(" ")).join(", ")}</small></p>
       {/if}
@@ -71,4 +89,9 @@
   .minis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--enz-space-3) var(--enz-space-2); }
   .minis span { display: flex; flex-direction: column; align-items: center; min-width: 0; }
   .minis small { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .pictures { display: grid; grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); gap: var(--enz-space-3) 4px; }
+  .pictures > span { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .pictures small { display: flex; align-items: center; min-height: 1.4em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .pictures .more { justify-content: center; font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-semibold); color: var(--enz-text-muted); }
 </style>

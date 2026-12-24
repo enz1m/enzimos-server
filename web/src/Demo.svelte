@@ -80,14 +80,14 @@
     { name: "sde", id: "6", model: "Samsung SSD 870 EVO 2TB", serial: "S6P1NS0T512044", sizeBytes: 2_000_398_934_016, rotational: false, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 31, asleep: false },
     { name: "nvme1n1", id: "7", model: "WD_BLACK SN850X 2000GB", serial: "23114Z800917", sizeBytes: 2_000_398_934_016, rotational: false, transport: "nvme", health: "good", healthNotes: [], temperatureCelsius: 41, asleep: false },
   ];
-  // ?disks=fine|failing|missing|many shows the overview with other disks.
+  // ?disks=fine|failing|missing|many|one|all shows the overview with other disks.
   const diskState = new URLSearchParams(location.search).get("disks") ?? "";
-  const shownDisks: Disk[] = [
+  const shownDisks: Disk[] = ([
     ...overviewDisks.map((d) =>
-      d.id !== "4" ? d : diskState === "failing" ? { ...d, health: "failing" as const, healthNotes: ["SMART reports the disk is failing", "48 unreadable sectors"] } : ["fine", "missing"].includes(diskState) ? { ...d, health: "good" as const, healthNotes: [], temperatureCelsius: 37 } : d,
+      d.id !== "4" ? d : diskState === "failing" ? { ...d, health: "failing" as const, healthNotes: ["SMART reports the disk is failing", "48 unreadable sectors"] } : ["fine", "missing", "one", "all"].includes(diskState) ? { ...d, health: "good" as const, healthNotes: [], temperatureCelsius: 37 } : d,
     ),
-    ...(diskState === "many" ? Array.from({ length: 13 }, (_, n) => ({ ...overviewDisks[2], id: `m${n}`, name: `sd${n}`, serial: `WSD9${1000 + n}`, temperatureCelsius: 33 + (n % 5) })) : []),
-  ];
+    ...(diskState === "many" || diskState === "all" ? Array.from({ length: 13 }, (_, n) => ({ ...overviewDisks[2], id: `m${n}`, name: `sd${n}`, serial: `WSD9${1000 + n}`, temperatureCelsius: 33 + (n % 5), asleep: n === 1 })) : []),
+  ] as Disk[]).slice(0, diskState === "one" ? 1 : undefined);
   const demoNotificationsClient = createDemoNotificationsClient();
   let notifRefresh = $state(0);
 
@@ -587,7 +587,7 @@
           {networkHistory}
           admin={!member}
           loadDisks={async () => shownDisks}
-          loadStorage={async () => overviewStorage}
+          loadStorage={async () => (diskState === "one" ? { ...overviewStorage, pools: [] } : overviewStorage)}
           loadApps={async () => demoApps.installed.map((a) => ({ id: a.id, name: a.name, status: a.status, webUrl: a.webUrl, hasIcon: a.hasIcon }))}
           loadAppUsage={async () => demoAppUsage}
           loadSensors={async () => demoSensors}
