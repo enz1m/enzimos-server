@@ -169,6 +169,10 @@ pub fn annotate(pools: &mut [Pool], durable: &Durable, disks: &[StorageDisk], no
             Some(SecondCopy::Checking | SecondCopy::Updating)
         );
         pool.replaceable = replaceable(managed, durable, disks);
+        // What the missing disk has is only there.
+        if pool.kind == PoolKind::Zfs && pool.older.is_some() {
+            pool.replaceable.clear();
+        }
         pool.unproven_disk = durable
             .unproven_disk(managed)
             .filter(|_| !repairing)

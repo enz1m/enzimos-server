@@ -13,7 +13,7 @@
 
 use std::path::Path;
 
-use enzimos_server_protocol::{DiskRole, PoolKind, StorageDisk};
+use enzimos_server_protocol::{DiskRole, PoolKind, SecondCopy, StorageDisk};
 use serde_json::{Value, json};
 
 use super::array;
@@ -139,6 +139,17 @@ impl Provider for DiskReplace {
                 format!("{pool_name} is busy with a check or a replacement"),
             ));
         }
+        if pool.kind == PoolKind::Zfs
+            && let Some(reason) = self.state.runtime().locked_pools.get(pool_name)
+            && super::mirror::is_fence(reason)
+        {
+            return Err(Refusal(
+                "pool-fenced",
+                format!(
+                    "{pool_name} has newer files on a disk that isn't connected; Pools says what to do"
+                ),
+            ));
+        }
         if super::mirror::other_disks(pool, &durable.replaced_disks).is_some() {
             return Err(Refusal(
                 "request-invalid",
@@ -179,9 +190,20 @@ impl Provider for DiskReplace {
         }
         let connected = |id: &str| inventory.iter().find(|d| d.disk.id == id);
         let is_connected = |id: &String| connected(id).is_some();
+        let returned = super::zfs_return::second_copy(&durable, pool);
+        if returned == Some(SecondCopy::Updating) && is_connected(&old_id.to_owned()) {
+            return Err(Refusal(
+                "operation-running",
+                format!(
+                    "a disk of {pool_name} is being brought up to date; wait until that is done"
+                ),
+            ));
+        }
         let older = !upgrade
-            && pool.kind == PoolKind::Btrfs
-            && super::mirror::may_be_older(&durable, pool, is_connected);
+            && match pool.kind {
+                PoolKind::Btrfs => super::mirror::may_be_older(&durable, pool, is_connected),
+                _ => returned.is_some() && connected(old_id).is_none(),
+            };
         let newer_on: Vec<&str> = pool
             .disks
             .iter()

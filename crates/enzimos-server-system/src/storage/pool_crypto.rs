@@ -425,7 +425,14 @@ pub fn unlock_zfs_pool_secret(
         .map_err(|_| Refusal("internal", "rotation lock poisoned".into()))?;
     let imported = try_run("zpool", &["list", "-H", "-o", "name"])
         .is_some_and(|l| l.lines().any(|n| n.trim() == pool.name));
+    if super::mirror::is_read_only(state, pool) {
+        return Err(Refusal(
+            "pool-read-only",
+            format!("{} is open read-only. Close it first", pool.name),
+        ));
+    }
     if !imported {
+        super::zfs_older::guard(&state.durable_checked()?, pool)?;
         let target = if pool.pool_guid.is_empty() {
             pool.name.as_str()
         } else {
@@ -436,13 +443,44 @@ pub fn unlock_zfs_pool_secret(
     let pool_guid = zfs_pool_guid(&pool.name)?;
     let root_guid = zfs_dataset_guid(&pool.name)?;
 
+    let was_available = has_zfs_key(&pool.name);
+    let (raw_key, promoted_env) = load_zfs_key(pool, secret, &pool_guid, &root_guid)?;
+    if let Err(e) = mount_zfs_pool_datasets(&pool.name, &pool.datasets) {
+        if !was_available {
+            let _ = try_run("zfs", &["unload-key", &pool.name]);
+        }
+        return Err(e);
+    }
+    if let Some(pend) = promoted_env
+        && let Some(mut local) = load_local_zfs_state_optional(&pool_guid)?
+    {
+        promote_after_load(
+            state, pool, &pool_guid, &root_guid, pend, &raw_key, &mut local,
+        )?;
+    }
+    Ok(raw_key)
+}
+
+fn has_zfs_key(pool: &str) -> bool {
+    try_run("zfs", &["get", "-H", "-o", "value", "keystatus", pool])
+        .is_some_and(|v| v.trim() == "available")
+}
+
+/// Loads the key of an imported pool with a recovery key or passphrase.
+/// Returns the pending envelope too when that was the one that worked.
+fn load_zfs_key(
+    pool: &ManagedPool,
+    secret: &str,
+    pool_guid: &str,
+    root_guid: &str,
+) -> Result<(LockedKey32, Option<RecoveryEnvelope>), Refusal> {
     // Try recovery key against active & pending on-pool envelopes first.
     let mut candidate_keys: Vec<(LockedKey32, Option<RecoveryEnvelope>)> = Vec::new();
     let mut last_err = Refusal("envelope-missing", "no recovery envelope found".into());
     if try_normalize_recovery_key(secret)?.is_some() {
         for prop in [ZFS_ENVELOPE_PROP, ZFS_PENDING_ENVELOPE_PROP] {
             match read_zfs_envelope_prop_optional(&pool.name, prop) {
-                Ok(Some(env)) => match env.unwrap(secret, Some(&pool_guid), Some(&root_guid)) {
+                Ok(Some(env)) => match env.unwrap(secret, Some(pool_guid), Some(root_guid)) {
                     Ok(k) => {
                         let promoted = (prop == ZFS_PENDING_ENVELOPE_PROP).then_some(env);
                         candidate_keys.push((k, promoted));
@@ -460,10 +498,10 @@ pub fn unlock_zfs_pool_secret(
                 Err(e) => last_err = e,
             }
         }
-    } else if let Some(local) = load_local_zfs_state_optional(&pool_guid)?
+    } else if let Some(local) = load_local_zfs_state_optional(pool_guid)?
         && let Some(slot) = &local.passphrase_slot
     {
-        match slot.unwrap(secret, &pool_guid, &root_guid) {
+        match slot.unwrap(secret, pool_guid, root_guid) {
             Ok(k) => candidate_keys.push((k, None)),
             Err(e) if e.0 == "memory-lock-failed" => return Err(e),
             Err(e) => last_err = e,
@@ -479,13 +517,8 @@ pub fn unlock_zfs_pool_secret(
         return Err(last_err);
     }
 
-    let keystatus = try_run(
-        "zfs",
-        &["get", "-H", "-o", "value", "keystatus", &pool.name],
-    )
-    .unwrap_or_default();
     let mut loaded: Option<(LockedKey32, Option<RecoveryEnvelope>)> = None;
-    let was_available = keystatus.trim() == "available";
+    let was_available = has_zfs_key(&pool.name);
     for (k, promoted_env) in candidate_keys {
         if was_available {
             if run_with_raw_key("zfs", &["load-key", "-n", &pool.name], &k).is_ok() {
@@ -499,26 +532,24 @@ pub fn unlock_zfs_pool_secret(
             break;
         }
     }
-    let (raw_key, promoted_env) = loaded.ok_or_else(|| {
+    loaded.ok_or_else(|| {
         Refusal(
             "authentication-failed",
             "unwrapped key was rejected by ZFS".into(),
         )
-    })?;
-    if let Err(e) = mount_zfs_pool_datasets(&pool.name, &pool.datasets) {
-        if !was_available {
-            let _ = try_run("zfs", &["unload-key", &pool.name]);
-        }
-        return Err(e);
-    }
-    if let Some(pend) = promoted_env
-        && let Some(mut local) = load_local_zfs_state_optional(&pool_guid)?
-    {
-        promote_after_load(
-            state, pool, &pool_guid, &root_guid, pend, &raw_key, &mut local,
-        )?;
-    }
-    Ok(raw_key)
+    })
+}
+
+/// Shows the files of an encrypted pool that was imported read-only.
+pub fn open_zfs_to_read(pool: &ManagedPool, secret: &str) -> Result<(), Refusal> {
+    check_secret_environment()?;
+    let _guard = ROTATION_LOCK
+        .lock()
+        .map_err(|_| Refusal("internal", "rotation lock poisoned".into()))?;
+    let pool_guid = zfs_pool_guid(&pool.name)?;
+    let root_guid = zfs_dataset_guid(&pool.name)?;
+    load_zfs_key(pool, secret, &pool_guid, &root_guid)?;
+    mount_zfs_pool_datasets(&pool.name, &pool.datasets)
 }
 
 fn promote_after_load(
@@ -1070,6 +1101,9 @@ pub fn recover_zfs_pool_with_key_only(
     let imported = try_run("zpool", &["list", "-H", "-o", "name"])
         .is_some_and(|l| l.lines().any(|n| n.trim() == pool_name));
     if !imported {
+        if let Some(pool) = durable.pools.iter().find(|p| p.name == pool_name) {
+            super::zfs_older::guard(&durable, pool)?;
+        }
         run("import-failed", "zpool", &["import", "-N", "-f", pool_name])?;
     }
     let pool_guid = zfs_pool_guid(pool_name)?;
@@ -2155,8 +2189,18 @@ pub fn unlock_all_at_boot(state: &StateFiles) -> Result<(), Refusal> {
     // Still open read-only when only the services restarted.
     let mut locked = state.runtime().locked_pools;
     locked.retain(|_, reason| reason == super::mirror::READ_ONLY);
-    for pool in durable.pools.iter().filter(|p| p.encrypted) {
+    let mut older = Vec::new();
+    for pool in &durable.pools {
         if super::mirror::is_read_only(state, pool) {
+            continue;
+        }
+        if let Some(found) = super::zfs_older::check(&durable, pool)
+            && !super::zfs_older::is_open(&pool.name)
+        {
+            older.push((pool, found));
+            continue;
+        }
+        if !pool.encrypted {
             continue;
         }
         let res = match pool.kind {
@@ -2174,6 +2218,9 @@ pub fn unlock_all_at_boot(state: &StateFiles) -> Result<(), Refusal> {
         r.locked_pools = locked;
         Ok(())
     });
+    for (pool, found) in &older {
+        super::zfs_older::hold(state, pool, found);
+    }
     super::mirror::check_at_boot(state);
     // Publish runtime SMB & NFS exports into tmpfs without calling systemctl
     // (ordered Before=smb.service nfsv4-server.service nfs-server.service).

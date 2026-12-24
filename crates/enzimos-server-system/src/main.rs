@@ -100,6 +100,22 @@ async fn main() -> ExitCode {
                 enzimos_server_system::apps::runtime::clean_after_crash();
                 return ExitCode::SUCCESS;
             }
+            // Before ZFS opens its pools: prints the ids of those that stay
+            // closed.
+            "--older-pools" => {
+                return match enzimos_server_system::storage::zfs_older::held_at_boot(
+                    &StateFiles::system(),
+                ) {
+                    Ok(held) => {
+                        held.iter().for_each(|guid| println!("{guid}"));
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("{}: {}", e.0, e.1);
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             // From pacman, after an update: mirrors had mount units before.
             "--remove-mirror-units" => {
                 return match enzimos_server_system::storage::mirror::remove_units() {

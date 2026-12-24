@@ -96,6 +96,8 @@ package_enzimos-server-system() {
     install -Dm755 packaging/systemd/md-event -t "$pkgdir/usr/lib/enzimos-server"
     install -Dm644 packaging/systemd/10-enzimos-vpn.conf -t "$pkgdir/usr/lib/systemd/system/docker.service.d"
     install -Dm644 packaging/systemd/10-enzimos-pool-stop.conf -t "$pkgdir/usr/lib/systemd/system/run-enzimos\\x2dserver-pools-.mount.d"
+    install -Dm755 packaging/systemd/import-pools -t "$pkgdir/usr/lib/enzimos-server"
+    install -Dm644 packaging/systemd/zfs-import-cache.service.d/10-enzimos-older.conf -t "$pkgdir/usr/lib/systemd/system/zfs-import-cache.service.d"
     install -Dm644 packaging/systemd/10-enzimos-wsdd.conf -t "$pkgdir/usr/lib/systemd/system/wsdd.service.d"
     install -Dm644 packaging/systemd/nfsv4-server.service.d/10-enzimos-pool-unlock.conf -t "$pkgdir/usr/lib/systemd/system/nfsv4-server.service.d"
     install -Dm644 packaging/systemd/docker.service.d/enzimos-server-vms.conf -t "$pkgdir/usr/lib/systemd/system/docker.service.d"

@@ -30,6 +30,7 @@ pub mod snapshots;
 pub mod state;
 pub mod unraid;
 pub mod zfs_keys;
+pub mod zfs_older;
 pub mod zfs_return;
 
 use std::process::Command;

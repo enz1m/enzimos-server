@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use super::encryption::LockedString;
 use super::pool_crypto::{self, PendingMappings};
 use super::state::{LuksMember, ManagedPool, StateFiles};
-use super::{POOL_ROOT, health, inventory, run, try_run};
+use super::{POOL_ROOT, health, inventory, run, try_run, zfs_older};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 
@@ -62,6 +62,7 @@ pub fn is_fence(reason: &str) -> bool {
         || reason.starts_with(IN_USE)
         || reason.starts_with(OTHER_DISKS)
         || reason.starts_with(OLD_DATA)
+        || reason.starts_with(zfs_older::OLDER)
 }
 
 /// A replacement that hasn't finished.
@@ -1619,6 +1620,9 @@ pub fn open_read_only(
     pool: &ManagedPool,
     secret: Option<&LockedString>,
 ) -> Result<(), Refusal> {
+    if pool.kind == PoolKind::Zfs {
+        return zfs_older::open_read_only(state, pool, secret);
+    }
     let key = format!("{}/unlock", pool.name);
     if health::pool_busy(&pool.name) || !health::claim(&key) {
         return Err(Refusal(
@@ -1716,6 +1720,9 @@ impl Provider for OpenReadOnly {
 
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let pool = recorded(&self.state, params)?;
+        if pool.kind == PoolKind::Zfs {
+            return zfs_older::plan_read_only(&self.state, &pool);
+        }
         let left = left(&self.state, &pool)?;
         let older = may_be_older(&self.state.durable_checked()?, &pool, |id| left.contains(id));
         let changed = named(&self.state, &left)?
@@ -1768,6 +1775,10 @@ impl Provider for CloseReadOnly {
         in_background(move || {
             progress("close-read-only");
             let pool = recorded(&state, &plan)?;
+            if pool.kind == PoolKind::Zfs {
+                zfs_older::close_read_only(&state, &pool)?;
+                return Ok(json!({ "pool": pool.name }));
+            }
             let key = format!("{}/unlock", pool.name);
             if health::pool_busy(&pool.name) || !health::claim(&key) {
                 return Err(Refusal(

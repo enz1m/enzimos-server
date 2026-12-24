@@ -34,6 +34,16 @@ impl Query for Storage {
                 if super::mirror::is_fence(reason) && pool.health == "online" {
                     pool.health = "degraded".into();
                 }
+                let held = reason.starts_with(super::zfs_older::OLDER);
+                if held {
+                    // Its key wouldn't open it.
+                    pool.locked = None;
+                }
+                if held || pool.kind == PoolKind::Zfs && reason == super::mirror::READ_ONLY {
+                    pool.older = Some(OlderState {
+                        last_change: runtime.last_change.get(&pool.name).copied(),
+                    });
+                }
             }
             // Btrfs keeps a mirror open on the disks that are left.
             if pool.kind == PoolKind::Btrfs
@@ -73,9 +83,12 @@ impl Query for Storage {
             // only it has.
             if pool.health == "degraded"
                 && let Some(managed) = durable.pools.iter().find(|p| p.name == pool.name)
-                && super::zfs_return::changed_disk(&durable, managed).is_some()
             {
-                pool.second_copy = Some(SecondCopy::Changed);
+                if super::zfs_return::changed_disk(&durable, managed).is_some() {
+                    pool.second_copy = Some(SecondCopy::Changed);
+                } else if pool.kind == PoolKind::Zfs {
+                    pool.second_copy = super::zfs_return::second_copy(&durable, managed);
+                }
             }
             // Not healthy before all of its data has a good second copy again.
             let one_copy = durable.one_copy.contains(&pool.name);

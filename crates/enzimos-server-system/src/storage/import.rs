@@ -131,8 +131,15 @@ pub struct Scan {
 
 /// Reads labels only; it imports nothing.
 pub fn scan(durable: &Durable, inventory: &[StorageDisk]) -> Scan {
+    // It takes seconds for each pool with a missing disk, also for the
+    // server's own.
+    let other_pools = inventory
+        .iter()
+        .any(|d| matches!(d.role, DiskRole::ZfsMember { .. }));
     Scan {
-        pools: try_run("zpool", &["import", "-d", "/dev/disk/by-id"])
+        pools: other_pools
+            .then(|| try_run("zpool", &["import", "-d", "/dev/disk/by-id"]))
+            .flatten()
             .map(|o| parse_zpool_scan(&o))
             .unwrap_or_default(),
         taken: pools::taken_names(durable),

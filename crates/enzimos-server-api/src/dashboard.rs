@@ -2309,6 +2309,14 @@ pub fn pool_health_message(
 ) -> Option<(NotificationLevel, String, String)> {
     let name = &pool.name;
     let was_bad = previous.is_some_and(|p| p != "online");
+    if pool.kind == PoolKind::Zfs && pool.older.is_some() {
+        // Open read-only, somebody has seen it already.
+        return (pool.health == "unavailable").then(|| (
+            NotificationLevel::Error,
+            format!("Pool {name} is closed"),
+            "Only an older copy is connected. Newer files are on a disk that is missing or can't be read. Open Pools to see what to do.".into(),
+        ));
+    }
     match pool.health.as_str() {
         "online" if was_bad => Some((
             NotificationLevel::Success,
@@ -2321,20 +2329,18 @@ pub fn pool_health_message(
             format!("Pool {name} is locked"),
             "Its disks are encrypted. Unlock it on the Pools page with the passphrase.".into(),
         )),
-        "degraded" if pool.second_copy.is_some() => pool.second_copy.map(second_copy_message(name)),
-        // Without a disk, a btrfs mirror doesn't open by itself.
         "degraded"
-            if pool.kind == PoolKind::Btrfs && pool.size_bytes == 0 && pool.older.is_none() => Some((
-            NotificationLevel::Error,
-            format!("Pool {name} is closed"),
-            "A disk is missing, so its files can't be reached. Connect the disk again, or open Pools to see how to go on without it.".into(),
-        )),
-        "degraded" if pool.replaceable.is_empty() => Some((
-            NotificationLevel::Error,
-            format!("Pool {name} is degraded"),
-            "A disk is missing or failing. Check the Pools page and inspect the disks.".into(),
-        )),
-        "degraded" if pool.kind == PoolKind::Btrfs && pool.older.is_some() => {
+            if match pool.kind {
+                PoolKind::Btrfs => pool.older.is_some(),
+                _ => {
+                    missing > 0
+                        && matches!(
+                            pool.second_copy,
+                            Some(SecondCopy::Updating | SecondCopy::Failed)
+                        )
+                }
+            } =>
+        {
             let (which, any, them) = if missing == 1 {
                 ("1 disk is missing".to_owned(), "it", "it")
             } else {
@@ -2348,6 +2354,19 @@ pub fn pool_health_message(
                 ),
             ))
         }
+        "degraded" if pool.second_copy.is_some() => pool.second_copy.map(second_copy_message(name)),
+        // Without a disk, a btrfs mirror doesn't open by itself.
+        "degraded"
+            if pool.kind == PoolKind::Btrfs && pool.size_bytes == 0 && pool.older.is_none() => Some((
+            NotificationLevel::Error,
+            format!("Pool {name} is closed"),
+            "A disk is missing, so its files can't be reached. Connect the disk again, or open Pools to see how to go on without it.".into(),
+        )),
+        "degraded" if pool.replaceable.is_empty() => Some((
+            NotificationLevel::Error,
+            format!("Pool {name} is degraded"),
+            "A disk is missing or failing. Check the Pools page and inspect the disks.".into(),
+        )),
         "degraded" if missing == 0 && check_needed(pool) => Some((
             NotificationLevel::Warning,
             format!("Pool {name} needs a full check"),

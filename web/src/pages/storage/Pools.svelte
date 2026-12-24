@@ -1,6 +1,6 @@
 <script lang="ts">
   import { displayedPoolHealth, eligibleReplacementDisks } from "../../lib/storage/pools";
-  import { olderState } from "../../lib/storage/older";
+  import { olderCopy, olderState } from "../../lib/storage/older";
   import DatasetActions from "../../lib/storage/DatasetActions.svelte";
   import { diskReadings } from "../../lib/storage/pools";
   import SmartPool from "./SmartPool.svelte";
@@ -642,13 +642,16 @@
   const isLocked = isPoolLocked;
   function lockReasonText(p: Pool): string {
     if (p.kind === "array") return t("pool-locked-hint", { name: p.name });
+    if (p.kind === "zfs" && p.lockReason === "read-only") return t("pool-read-only-older", { name: p.name });
     const [, reason, names] = /^([^:]*)(?::(.*))?$/.exec(p.lockReason ?? "default") ?? [];
     const key = `pool-lock-reason-${reason}${names === "" ? "-unknown" : ""}`;
-    const shown = reason === "other-disks" || reason === "old-data" ? (names ?? "").split(",").map((id) => shortId(id)).join(", ") : (names ?? "");
+    const shown = ["other-disks", "old-data", "older-copy"].includes(reason) ? (names ?? "").split(",").map((id) => shortId(id)).join(", ") : (names ?? "");
     const resolvedText = t(key, { name: p.name, names: shown });
     return resolvedText === key ? t("pool-lock-reason-default", { name: p.name }) : resolvedText;
   }
 
+  // A closed ZFS pool whose newer files are on a disk that isn't there.
+  const hasOlderCopy = (p: Pool) => !!p.lockReason?.startsWith("older-copy");
   // A closed mirror whose data is complete, but on other disks than its list says.
   const hasOtherDisks = (p: Pool) => !!p.lockReason?.startsWith("other-disks");
   let useDisksPool = $state<Pool | null>(null);
@@ -661,7 +664,7 @@
   let readOnlyEnd = $state(false);
   const allConnected = (p: Pool) => p.disks.every((id) => member(id));
   const canOpenReadOnly = (p: Pool) =>
-    p.kind === "btrfs" && p.layout === "mirror" && (isPoolClosed(p) || isLocked(p)) && !allConnected(p) && p.disks.some((id) => member(id)) &&
+    hasOlderCopy(p) || p.kind === "btrfs" && p.layout === "mirror" && (isPoolClosed(p) || isLocked(p)) && !allConnected(p) && p.disks.some((id) => member(id)) &&
     !/^(rebuilding|other-disks|wrong-disk-)/.test(p.lockReason ?? "");
   function openReadOnly(pool: Pool) {
     readOnlyPool = pool;
@@ -709,7 +712,9 @@
     return d ? `${d.disk.model || d.disk.name} · ${d.disk.serial}` : t("pool-disk-missing-title", { serial: shortId(id) });
   }
   // A mirror that is left with a disk that was away or failed before.
-  const mayBeOlder = (pool: Pool | null) => pool?.kind === "btrfs" && !!pool.older;
+  const mayBeOlder = (pool: Pool | null) => !!pool && (pool.kind === "btrfs" ? !!pool.older : isReturnedAlone(pool));
+  // Like it, the good disk of a ZFS pool can go before the returned one has everything.
+  const isReturnedAlone = (pool: Pool) => pool.kind === "zfs" && !allConnected(pool) && (pool.secondCopy === "updating" || pool.secondCopy === "failed");
   // ZFS stopped it when it lost its disks. Only a restart opens it again.
   const isSuspended = (pool: Pool) => pool.health === "suspended";
   const canReplace = (pool: Pool, id: string) => !isSuspended(pool) && pool.replaceable.includes(id) && !(mayBeOlder(pool) && member(id));
@@ -1434,7 +1439,7 @@
           {@const readOnly = pool.lockReason === "read-only"}
           <div class="callout {readOnly || pool.lockReason === "rebuilding" ? "warning" : "danger"}">
             <Icon name="triangle-alert" size={16} />
-            <div class="callout-body"><span>{readOnly && allConnected(pool) ? t(pool.encrypted ? "pool-read-only-returned-encrypted" : "pool-read-only-returned", { name: pool.name }) : lockReasonText(pool)}{readOnly && pool.older ? ` ${olderState(pool.older.lastChange)}` : ""}</span></div>
+            <div class="callout-body"><span>{readOnly && allConnected(pool) ? t(pool.encrypted ? "pool-read-only-returned-encrypted" : "pool-read-only-returned", { name: pool.name }) : lockReasonText(pool)}{readOnly && pool.older && pool.kind === "btrfs" ? ` ${olderState(pool.older.lastChange)}` : ""}</span>{#if hasOlderCopy(pool)}<span>{t("pool-older-copy-lost")}</span>{/if}{#if pool.kind === "zfs" && pool.older?.lastChange}<span>{olderCopy(pool.older.lastChange)}</span>{/if}</div>
             {#if readOnly}
               <Button size="md" onclick={() => { readOnlyPool = pool; readOnlyEnd = true; }}>{t(!pool.encrypted && allConnected(pool) ? "pool-open-normally" : "pool-close-read-only")}</Button>
             {/if}
@@ -1462,7 +1467,7 @@
           </div>
         {/each}
 
-        {#if pool.secondCopy}
+        {#if pool.secondCopy && !isReturnedAlone(pool)}
           <div class="callout {pool.secondCopy === "updating" || pool.secondCopy === "checking" ? "warning" : "danger"}">
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
@@ -2114,6 +2119,7 @@
   title={t("pool-open-read-only-title", { name: readOnlyPool?.name ?? "" })}
   body={`${t("pool-open-read-only-body", { name: readOnlyPool?.name ?? "" })}${readOnlyPool?.older ? ` ${olderState(null)}` : ""}`}
   confirm={t("pool-open-read-only-confirm")}
+  hint=""
   unlock={(secret) => api.unlockEncryptedPool(readOnlyPool?.name ?? "", secret, true)}
   ondone={onchanged}
 />

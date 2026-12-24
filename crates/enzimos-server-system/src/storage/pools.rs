@@ -976,7 +976,7 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
             };
             let health = if health == "online"
                 && pool.kind == PoolKind::Zfs
-                && super::zfs_return::catching_up(pool, activity.as_deref())
+                && super::zfs_return::catching_up(durable, pool, activity.as_deref())
             {
                 "degraded".to_owned()
             } else {
@@ -1198,6 +1198,7 @@ pub fn reconnect(state: &StateFiles) {
     let mut offline: Vec<ManagedPool> = Vec::new();
     for pool in zfs_pools {
         if let Some(guid) = live.get(&pool.name) {
+            super::zfs_older::release(state, &pool.name);
             if pool.pool_guid.is_empty() && !guid.is_empty() {
                 backfills.push((pool.name.clone(), guid.clone()));
             }
@@ -1228,7 +1229,12 @@ pub fn reconnect(state: &StateFiles) {
     let disks = inventory::passive();
     let present_disks: std::collections::BTreeSet<String> =
         disks.iter().map(|d| d.id.clone()).collect();
-    let ready: std::collections::BTreeSet<String> = match RECONNECT_STATE.lock() {
+    for pool in &offline {
+        if !pool.disks.iter().any(|id| present_disks.contains(id)) {
+            super::zfs_older::release(state, &pool.name);
+        }
+    }
+    let mut ready: std::collections::BTreeSet<String> = match RECONNECT_STATE.lock() {
         Ok(mut guard) => plan_reconnect(
             &mut guard,
             &offline,
@@ -1239,6 +1245,15 @@ pub fn reconnect(state: &StateFiles) {
         .collect(),
         Err(_) => return,
     };
+    // Before the scan, which takes seconds for each pool with a missing disk.
+    for pool in &offline {
+        if ready.contains(&pool.name)
+            && let Some(older) = super::zfs_older::check(&durable, pool)
+        {
+            super::zfs_older::hold(state, pool, &older);
+            ready.remove(&pool.name);
+        }
+    }
     if ready.is_empty() {
         return;
     }
@@ -1281,6 +1296,10 @@ pub fn reconnect(state: &StateFiles) {
         if !still_known || super::health::pool_busy(&pool.name) {
             continue;
         }
+        if let Some(older) = super::zfs_older::check(&state.durable(), pool) {
+            super::zfs_older::hold(state, pool, &older);
+            continue;
+        }
         let ok = if pool.encrypted {
             let imported = try_run(
                 "zpool",
@@ -1310,6 +1329,7 @@ pub fn reconnect(state: &StateFiles) {
         };
         if ok {
             tracing::info!(pool = %pool.name, guid = %candidate.guid, "reconnected known ZFS pool");
+            super::zfs_older::release(state, &pool.name);
             imported_any = true;
             if pool.pool_guid.is_empty() {
                 let name = pool.name.clone();

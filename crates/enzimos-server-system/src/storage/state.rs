@@ -124,6 +124,16 @@ pub struct Away {
     pub pool: String,
     /// The transaction at which the pool was first open without it.
     pub since: u64,
+    /// The same for the first time since it last had everything.
+    #[serde(default)]
+    pub lacks: u64,
+    /// When that was.
+    #[serde(default)]
+    pub time: Option<i64>,
+    /// The transaction since which it is in use again. What it missed may not
+    /// be complete yet.
+    #[serde(default)]
+    pub returned: Option<u64>,
     /// The disk it is on, once that came back with changes of its own.
     pub changed: Option<String>,
 }
@@ -373,7 +383,7 @@ impl StateFiles {
             Some(reason) if reason == super::mirror::READ_ONLY => Err(Refusal(
                 "pool-read-only",
                 format!(
-                    "{pool} is open read-only because a disk is missing. Replace the disk first"
+                    "{pool} is open read-only because a disk is missing. Connect or replace the disk first"
                 ),
             )),
             Some(reason) if super::mirror::is_fence(reason) => Err(Refusal(

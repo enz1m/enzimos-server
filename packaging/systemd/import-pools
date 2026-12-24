@@ -1,0 +1,23 @@
+#!/bin/bash
+# Opens the pools in ZFS' cache file, except those of which only an older copy
+# is connected. When that can't be found out, all are opened. The time limit is
+# only for finding out: once a pool is held back, nothing here opens it.
+set -u
+cache=/etc/zfs/zpool.cache
+held=$(timeout 30 /usr/lib/enzimos-server/enzimos-server-system --older-pools | grep -xE '[0-9]+')
+# shellcheck disable=SC2086
+[[ $held ]] || exec zpool import -c "$cache" -aN ${ZPOOL_IMPORT_OPTS:-}
+echo "Staying closed, as only an older copy is connected:" $held
+# ZFS writes the cache file again after each import.
+copy=/run/enzimos-server-zpool.cache
+cp "$cache" "$copy" || exit 1
+ids=$(zdb -C -U "$copy" | awk '$1 == "pool_guid:" { print $2 }')
+[[ $ids ]] || exit 1
+status=0
+for id in $ids; do
+    grep -qx "$id" <<<"$held" && continue
+    # shellcheck disable=SC2086
+    zpool import -c "$copy" -N ${ZPOOL_IMPORT_OPTS:-} "$id" || status=1
+done
+rm -f "$copy"
+exit $status
