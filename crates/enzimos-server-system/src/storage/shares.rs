@@ -618,6 +618,27 @@ fn leave_out(
     left_out
 }
 
+/// Lets a service through the server zone, or no longer. Storage is held while
+/// shares are opened, so nothing slow runs for what is saved already.
+pub(super) fn allow_service(name: &str, allow: bool) {
+    let verb = if allow { "add" } else { "remove" };
+    let service = format!("--{verb}-service={name}");
+    if try_run("systemctl", &["is-active", "--quiet", "firewalld.service"]).is_some() {
+        let _ = try_run("firewall-cmd", &["--zone=enzimos-server", &service]);
+        let _ = try_run(
+            "firewall-cmd",
+            &["--permanent", "--zone=enzimos-server", &service],
+        );
+        return;
+    }
+    let entry = format!("<service name=\"{name}\"");
+    if !std::fs::read_to_string("/etc/firewalld/zones/enzimos-server.xml")
+        .is_ok_and(|zone| zone.contains(&entry) == allow)
+    {
+        let _ = try_run("firewall-offline-cmd", &["--zone=enzimos-server", &service]);
+    }
+}
+
 fn configure(state: &StateFiles) -> Result<Applied, Refusal> {
     // An older view of the shares must not replace a newer one.
     static LOCK: Mutex<()> = Mutex::new(());
@@ -676,33 +697,21 @@ fn configure(state: &StateFiles) -> Result<Applied, Refusal> {
     // The server zone opens SMB (and WS-Discovery, which lets Windows list
     // the server under Network) only while something is shared. With
     // firewalld stopped, only its saved configuration changes.
-    let verb = if shares.is_empty() && !smart {
-        "--remove-service"
-    } else {
-        "--add-service"
-    };
     for name in ["samba", "ws-discovery", "ws-discovery-udp"] {
-        let service = format!("{verb}={name}");
-        if try_run("systemctl", &["is-active", "--quiet", "firewalld.service"]).is_some() {
-            let _ = try_run("firewall-cmd", &["--zone=enzimos-server", &service]);
-            let _ = try_run(
-                "firewall-cmd",
-                &["--permanent", "--zone=enzimos-server", &service],
-            );
-        } else {
-            let _ = try_run("firewall-offline-cmd", &["--zone=enzimos-server", &service]);
-        }
+        allow_service(name, !shares.is_empty() || smart);
     }
     let discovery = crate::network::discovery::refresh(!shares.is_empty() || smart);
     if shares.is_empty() && !smart {
         let _ = try_run("systemctl", &["disable", "smb.service"]);
         let _ = drive_samba(false);
     } else {
-        run(
-            "share-config-failed",
-            "systemctl",
-            &["enable", "smb.service"],
-        )?;
+        if try_run("systemctl", &["is-enabled", "--quiet", "smb.service"]).is_none() {
+            run(
+                "share-config-failed",
+                "systemctl",
+                &["enable", "smb.service"],
+            )?;
+        }
         drive_samba(true)?;
         let _ = try_run("smbcontrol", &["smbd", "reload-config"]);
     }

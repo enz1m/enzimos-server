@@ -165,20 +165,7 @@ pub fn write_runtime_exports(shares: &[ShareConfig]) -> Result<(), Refusal> {
 pub fn apply(shares: &[ShareConfig]) -> Result<(), Refusal> {
     let exported = shares.iter().any(|s| s.nfs.is_some());
     write_runtime_exports(shares)?;
-    let service = if exported {
-        "--add-service=nfs"
-    } else {
-        "--remove-service=nfs"
-    };
-    if try_run("systemctl", &["is-active", "--quiet", "firewalld.service"]).is_some() {
-        let _ = try_run("firewall-cmd", &["--zone=enzimos-server", service]);
-        let _ = try_run(
-            "firewall-cmd",
-            &["--permanent", "--zone=enzimos-server", service],
-        );
-    } else {
-        let _ = try_run("firewall-offline-cmd", &["--zone=enzimos-server", service]);
-    }
+    super::shares::allow_service("nfs", exported);
     if exported {
         run(
             "share-config-failed",

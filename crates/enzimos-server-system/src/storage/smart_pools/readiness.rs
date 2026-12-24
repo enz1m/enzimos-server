@@ -1854,13 +1854,25 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
         if Refreshed::current(pool, enabled)? {
             continue;
         }
-        let mut store = Store::open(mount.clone())?;
-        require(
-            !super::writers::cohort::stopping(),
-            "the server is stopping",
-        )?;
         let changes = super::journal::changes();
-        let refreshed = store.refresh_pool_shares(pool, enabled);
+        let mut round = Round::new(std::time::Duration::from_secs(1));
+        let (store, refreshed) = loop {
+            let mut store = Store::open(mount.clone())?;
+            require(
+                !super::writers::cohort::stopping(),
+                "the server is stopping",
+            )?;
+            let refreshed = store.refresh_pool_shares(pool, enabled, &mut round);
+            if !std::mem::take(&mut round.left) {
+                break (store, refreshed.and(round.failure.map_or(Ok(()), Err)));
+            }
+            if let Err(e) = refreshed {
+                round.failure = Some(e);
+            }
+            // The checks that let the waiting saves go on get in line first.
+            drop(store);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        };
         let mut last = REFRESHED.lock().map_err(unavailable)?;
         last.remove(pool);
         match refreshed {
@@ -1902,11 +1914,67 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
     failure.map_or(Ok(()), Err)
 }
 
+/// Opening a folder takes seconds, and saves in every open folder wait while
+/// Store is held. So a refresh lets go of it before it opens more of them.
+struct Round {
+    limit: std::time::Duration,
+    /// The folders looked at so far, and whether they are open.
+    tried: BTreeMap<String, bool>,
+    /// Some folders are left for the next turn.
+    left: bool,
+    failure: Option<crate::operation::Refusal>,
+}
+
+impl Round {
+    fn new(limit: std::time::Duration) -> Self {
+        Self {
+            limit,
+            tried: BTreeMap::new(),
+            left: false,
+            failure: None,
+        }
+    }
+
+    /// New folders come first, so that every turn gets further. One that is
+    /// left stays as it is.
+    fn publish(
+        &mut self,
+        mut folders: Vec<&Folder>,
+        keep: &mut BTreeSet<String>,
+        mut publish: impl FnMut(&Folder) -> Result<()>,
+    ) -> Result<()> {
+        folders.sort_by_key(|f| self.tried.contains_key(&f.id));
+        let start = std::time::Instant::now();
+        let mut result = Ok(());
+        for (i, f) in folders.into_iter().enumerate() {
+            match self.tried.get(&f.id) {
+                Some(false) => continue,
+                None if i > 0 && start.elapsed() >= self.limit => {
+                    self.left = true;
+                    keep.insert(f.id.clone());
+                    continue;
+                }
+                _ => {}
+            }
+            let published = publish(f);
+            self.tried.insert(f.id.clone(), published.is_ok());
+            match published {
+                Ok(()) => {
+                    keep.insert(f.id.clone());
+                }
+                Err(e) => result = Err(e),
+            }
+        }
+        result
+    }
+}
+
 impl Store {
     fn refresh_pool_shares(
         &mut self,
         pool: &str,
         enabled: &BTreeMap<String, String>,
+        round: &mut Round,
     ) -> Result<()> {
         if super::access::Changing::active(pool) {
             return Ok(());
@@ -1921,7 +1989,8 @@ impl Store {
         let mut keep = BTreeSet::new();
         let mut live = None;
         let mut left = self.member_left(pool)?;
-        let mut result = self.publish_pool(pool, enabled, &mut keep, &mut live);
+        let tried = round.tried.clone();
+        let mut result = self.publish_pool(pool, enabled, &mut keep, &mut live, round);
         // Reads fail while a disk is being pulled out. Its loss is on record a
         // moment later, and folders without a part on it must not close for that.
         for _ in 0..3 {
@@ -1930,8 +1999,16 @@ impl Store {
                 break;
             }
             tracing::info!(%pool, "a disk is gone, checking the folders again");
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            result = self.publish_pool(pool, enabled, &mut keep, &mut live);
+            self.unlocked(|_| {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                Ok(())
+            })?;
+            if super::access::Changing::active(pool) {
+                return Ok(());
+            }
+            round.tried.clone_from(&tried);
+            round.left = false;
+            result = self.publish_pool(pool, enabled, &mut keep, &mut live, round);
         }
         // One that can't be closed leaves none of the others open.
         let mut stopped = Ok(());
@@ -1951,6 +2028,7 @@ impl Store {
         enabled: &BTreeMap<String, String>,
         keep: &mut BTreeSet<String>,
         live: &mut Option<BTreeSet<String>>,
+        round: &mut Round,
     ) -> Result<()> {
         if !super::pool_busy(pool)
             && let Some(e) = super::news(pool, "return", &self.take_back(pool))
@@ -2011,35 +2089,62 @@ impl Store {
             }
             self.reopen_writers(pool, enabled)?
         };
-        let mut failure = None;
         let mut areas = BTreeMap::new();
         // A folder whose files move opens only if all its disks are there.
         let closed = super::disk_move::open_job(self, pool)?
             .filter(|job| super::disk_move::devices(pool, &layout, job).is_err())
             .map(|job| job.area_uuid);
-        for f in &layout.folders {
-            if f.retained_until.is_some()
-                || f.grants.is_empty()
-                || moving.contains(&f.area)
-                || closed.as_ref() == Some(&f.area)
-                || !layout.home_readable(&f.area, |id| layout.lost(id))
-            {
-                continue;
-            }
-            let published = if fenced {
+        let folders = layout.folders.iter().filter(|f| {
+            f.retained_until.is_none()
+                && !f.grants.is_empty()
+                && !moving.contains(&f.area)
+                && closed.as_ref() != Some(&f.area)
+                && layout.home_readable(&f.area, |id| layout.lost(id))
+        });
+        round.publish(folders.collect(), keep, |f| {
+            if fenced {
                 self.publish(&revision, &layout, &f.id, enabled)
             } else {
                 self.publish_ready(&revision, &layout, &f.id, enabled, &mut areas)
-            };
-            match published {
-                Ok(()) => {
-                    keep.insert(f.id.clone());
-                }
-                Err(e) => failure = Some(e),
             }
-        }
-        failure.map_or(Ok(()), Err)
+        })
     }
+}
+
+#[test]
+fn a_refresh_opens_slow_folders_in_turns_and_tries_each_once() {
+    let folder = |id: &str| Folder {
+        previous_versions: None,
+        snapshots: vec![],
+        retained_from: None,
+        id: id.into(),
+        name: id.into(),
+        area: "area".into(),
+        subvolume_id: 257,
+        subvolume_uuid: "uuid".into(),
+        grants: vec![],
+        retained_until: None,
+    };
+    let folders = ["a", "b", "c"].map(folder);
+    let mut round = Round::new(std::time::Duration::ZERO);
+    let mut turns = Vec::new();
+    loop {
+        let (mut keep, mut opened) = (BTreeSet::new(), Vec::new());
+        let result = round.publish(folders.iter().collect(), &mut keep, |f| {
+            opened.push(f.id.clone());
+            require(f.id != "b", "no disk")
+        });
+        turns.push((
+            opened.concat(),
+            result.is_ok(),
+            Vec::from_iter(keep).concat(),
+        ));
+        if !std::mem::take(&mut round.left) {
+            break;
+        }
+    }
+    let expected = [("a", true, "abc"), ("ba", false, "ac"), ("ca", true, "ac")];
+    assert_eq!(turns, expected.map(|(o, r, k)| (o.into(), r, k.into())));
 }
 
 /// Resolve a session against the live share, independently issued role and

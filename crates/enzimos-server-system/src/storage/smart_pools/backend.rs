@@ -3958,7 +3958,8 @@ impl Operation {
                         c.close_admission()?,
                         "origin writer still executing before cache attach",
                     )?;
-                    super::readiness::stop_area_folders(id, &origin_uuid)?;
+                    let _changing = super::access::Changing::begin(id)?;
+                    s.close_home_folders(id, &origin_uuid)?;
                     super::readiness::detach_area_folders(&layout, &origin_uuid)?;
                     c.retire(&mut s)?;
                     let super::Assembly::Ready {
@@ -4171,9 +4172,7 @@ impl Operation {
                 let mut layout = layout;
                 super::readiness::require_closed(id, &layout, Some(&origin_uuid))?;
                 if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &origin_uuid) {
-                    let _changing = (self.kind == "smart-cache-replace")
-                        .then(|| super::access::Changing::begin(id))
-                        .transpose()?;
+                    let _changing = super::access::Changing::begin(id)?;
                     require(
                         if let Some(turn) = priority.as_ref() {
                             c.close_for_maintenance(turn)?
@@ -4192,7 +4191,7 @@ impl Operation {
                             "cache decision changed during withdrawal",
                         )?;
                     } else {
-                        super::readiness::stop_area_folders(id, &origin_uuid)?;
+                        s.close_home_folders(id, &origin_uuid)?;
                     }
                     super::readiness::detach_area_folders(&layout, &origin_uuid)?;
                     c.retire(&mut s)?;

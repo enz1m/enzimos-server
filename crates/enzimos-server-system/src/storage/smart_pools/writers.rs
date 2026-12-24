@@ -1495,13 +1495,24 @@ impl Store {
         self.remount_verified(pool, &layout, &homes)
     }
 
+    /// Samba closes a folder only once the saves in it are over, and those can
+    /// be waiting for Store.
+    pub(super) fn close_home_folders(&mut self, pool: &str, area: &str) -> Result<()> {
+        let before = self.history(pool)?.tip().cloned();
+        self.unlocked(|_| super::readiness::stop_area_folders(pool, area))?;
+        require(
+            self.history(pool)?.tip() == before.as_ref() && !super::pool_busy_for_others(pool),
+            "the pool changed while its folders were closed",
+        )
+    }
+
     fn reopen_home(&mut self, pool: &str, area: &str, folders: &[String]) -> Result<()> {
         use cohort::Cohort;
         let live = Cohort::lookup_home(pool, area);
         if let Some(c) = &live
             && !c.admitting()
         {
-            super::readiness::stop_area_folders(pool, area)?;
+            self.close_home_folders(pool, area)?;
             c.retire(self)?;
         }
         let cohort = match live.filter(|c| c.admitting()) {
