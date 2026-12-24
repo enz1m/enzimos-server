@@ -3824,6 +3824,12 @@ pub(super) fn new_side_complete(
     Ok(true)
 }
 
+/// Whether md writes every save to both sides. It also does while it compares
+/// them, and while it copies one to the other after the creation or a power cut.
+fn both_take_saves(degraded: u64, sync_action: &str) -> bool {
+    degraded == 0 && matches!(sync_action, "idle" | "check" | "resync")
+}
+
 pub(super) fn validate_fast_mirror_for_smb(
     pool: &str,
     fm: &FastMirrorRecord,
@@ -3869,9 +3875,7 @@ pub(super) fn validate_fast_mirror_for_smb(
             "FastMirror replacement is cutting over; SMB writes blocked",
         )?;
     }
-    // A check only compares the two sides. Both still take every save.
-    if degraded == 0
-        && matches!(sync_action.as_str(), "idle" | "check")
+    if both_take_saves(degraded, &sync_action)
         && active_replace
             .as_ref()
             .is_none_or(|j| j.home_id != fm.home_id)
@@ -4229,7 +4233,7 @@ pub(super) fn validate_cache_for_smb(
             .trim()
             .to_owned();
         require(
-            degraded <= 1 && sync_action == "idle",
+            both_take_saves(degraded, &sync_action) || degraded == 1 && sync_action == "idle",
             "2-SSD cache mirror is offline or rebuilding; SMB writes fenced",
         )?;
         if degraded == 0 {
@@ -7619,6 +7623,14 @@ mod tests {
             lv_tag: "ezca-00000000-000-g7".into(),
             cache_lv_uuids: std::collections::BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn a_mirror_takes_saves_during_its_first_copy() {
+        assert!(both_take_saves(0, "resync"));
+        // A new side doesn't have all files yet.
+        assert!(!both_take_saves(0, "recover"));
+        assert!(!both_take_saves(1, "resync"));
     }
 
     #[test]
