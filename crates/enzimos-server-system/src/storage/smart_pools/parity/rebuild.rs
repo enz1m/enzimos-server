@@ -862,6 +862,8 @@ impl Repair<'_> {
                     &job.target,
                     job.accept_damage,
                 )?;
+                // A folder in the job stays closed until it is repaired.
+                reshape::reserve(&mut s, self.pool, &set, set.total_slice_count(), true)?;
                 job.home = Some(Home {
                     id: home.clone(),
                     slices: slices(&set, &job.source)
@@ -888,11 +890,11 @@ impl Repair<'_> {
             }
             s.check_parity_admitted(self.pool, &home)?;
             let committed = slices(&set, &job.source).is_empty();
+            // The new part takes the place of the one on the lost disk.
+            reshape::reserve(&mut s, self.pool, &set, set.total_slice_count(), true)?;
             if !committed {
                 s.withdraw_home(self.pool, &layout, &set.fs_uuid)?;
             }
-            // The new part takes the place of the one on the lost disk.
-            reshape::reserve(&mut s, self.pool, &set, set.total_slice_count(), true)?;
             session::fence(&s.journal, self.pool, &set)?;
             let set = if committed {
                 drop(s);

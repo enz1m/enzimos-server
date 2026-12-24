@@ -1046,12 +1046,13 @@ pub(super) fn reserve(
         .mappings
         .remove(&key)
         .ok_or_else(|| invalid("missing parity reservation"))?;
-    entry.count = count;
-    ledger.existing = existing;
     let mut trial = ledger.clone();
     for (k, v) in super::super::ledger::reconcile_host_rescue_ledger()? {
         trial.mappings.entry(k).or_insert(v);
     }
+    entry.count = count;
+    ledger.existing = existing;
+    trial.existing = existing;
     trial.admit_slices(key.clone(), entry.clone())?;
     ledger.admit_slices(key, entry)?;
     ledger.existing = false;
@@ -1236,7 +1237,7 @@ fn begin(s: &mut Store, pool: &str, layout: &Layout, job: &Job) -> Result<Work> 
     s.check_parity_admitted(pool, &before.home_id)?;
 
     let count = job.reservation(&before);
-    let existing = replay || job.change != Change::Grow;
+    let existing = replay || matches!(job.change, Change::Replace | Change::Shrink);
     reserve(s, pool, &before, count, existing)?;
     job.save(&s.journal, pool)?;
     session::fence(&s.journal, pool, &layout.parity_sets[index])?;

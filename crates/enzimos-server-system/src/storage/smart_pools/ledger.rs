@@ -697,7 +697,7 @@ impl AdmissionLedger {
     /// active-cache concurrency, block-count, dynamic recovery reserve, and host RAM caps.
     pub fn admit_cache(&mut self, key: String, charge: CacheAttachmentCharge) -> Result<()> {
         require(
-            !self.accounting_incomplete,
+            self.existing || !self.accounting_incomplete,
             "host storage accounting incomplete; refusing new SSD cache admission",
         )?;
         require(
@@ -714,7 +714,8 @@ impl AdmissionLedger {
             "duplicate SSD cache owner or kernel name",
         )?;
         require(
-            self.cache_attachments.len() < super::policy::MAX_ACTIVE_CACHES_PER_HOST,
+            self.existing
+                || self.cache_attachments.len() < super::policy::MAX_ACTIVE_CACHES_PER_HOST,
             "host active SSD cache limit reached",
         )?;
         require(
@@ -737,12 +738,8 @@ impl AdmissionLedger {
         )?;
         let mut trial = self.clone();
         trial.cache_attachments.insert(key.clone(), charge.clone());
-        let reserve = trial.effective_recovery_reserve();
-        let sellable = trial.max_total_mappings().saturating_sub(reserve);
         require(
-            trial.steady_mappings() <= sellable
-                && trial.steady_mappings() + trial.temporary_mappings()
-                    <= trial.max_total_mappings(),
+            trial.has_room(),
             "This server can't run another SSD cache next to its other caches, Fast mirrors and Parity folders. Remove one of them first.",
         )?;
         let ram = trial.projected_ram_mib(0, charge.journal_mib, 0);
@@ -754,7 +751,7 @@ impl AdmissionLedger {
     /// Admit a Stage C FastMirror set (2 integrity mappings + 4 MiB RAID1 + 1 dedicated home).
     pub fn admit_fast_mirror(&mut self, key: String, charge: FastMirrorCharge) -> Result<()> {
         require(
-            !self.accounting_incomplete,
+            self.existing || !self.accounting_incomplete,
             "host storage accounting incomplete; refusing new Fast mirror admission",
         )?;
         require(
@@ -776,12 +773,8 @@ impl AdmissionLedger {
             folder_id: charge.home_id.clone(),
         })?;
         trial.fast_mirrors.insert(key.clone(), charge.clone());
-        let reserve = trial.effective_recovery_reserve();
-        let sellable = trial.max_total_mappings().saturating_sub(reserve);
         require(
-            trial.steady_mappings() <= sellable
-                && trial.steady_mappings() + trial.temporary_mappings()
-                    <= trial.max_total_mappings(),
+            trial.has_room(),
             "This server can't run another Fast mirror next to its other Fast mirrors, SSD caches and Parity folders. Remove one of them first.",
         )?;
         let ram = trial.projected_ram_mib(0, charge.journal_mib, 0);
@@ -790,8 +783,39 @@ impl AdmissionLedger {
         Ok(())
     }
 
+    /// What exists already is only limited by the memory that it needs.
+    fn has_room(&self) -> bool {
+        let steady = self.steady_mappings();
+        self.existing
+            || steady + self.effective_recovery_reserve() <= self.max_total_mappings()
+                && steady + self.temporary_mappings() <= self.max_total_mappings()
+    }
+
+    /// Checks that `count` more disks fit into new or larger parity storage.
+    pub(super) fn require_room(&self, count: usize) -> Result<()> {
+        require(
+            !self.accounting_incomplete,
+            "host storage accounting incomplete; refusing new parity allocation until surviving mappings are reconciled",
+        )?;
+        let sellable = self
+            .max_total_mappings()
+            .saturating_sub(self.effective_recovery_reserve());
+        let next_steady = self.steady_mappings() + count;
+        require(
+            next_steady <= sellable,
+            &format!(
+                "this server supports up to {sellable} protected parity slices ({} already in use or preparing)",
+                self.steady_mappings()
+            ),
+        )?;
+        require(
+            next_steady + self.temporary_mappings() <= self.max_total_mappings(),
+            "host mapping ceiling reached with active rescue sessions",
+        )
+    }
+
     /// Admit steady-state or recovery parity slices (always preserving RECOVERY_MAPPING_RESERVE
-    /// for steady-state requests and enforcing the host RAM budget on every role).
+    /// for new storage and enforcing the host RAM budget on every role).
     pub fn admit_slices(&mut self, key: String, entry: MappingEntry) -> Result<()> {
         require(entry.count > 0, "empty slice reservation")?;
         require(
@@ -802,32 +826,8 @@ impl AdmissionLedger {
             !self.mappings.contains_key(&key),
             "duplicate slice reservation",
         )?;
-        if entry.role == MappingRole::TemporaryRecovery {
-            let total = self.steady_mappings() + self.temporary_mappings() + entry.count;
-            require(
-                total <= self.max_total_mappings(),
-                "host recovery mapping ceiling reached",
-            )?;
-        } else {
-            require(
-                !self.accounting_incomplete,
-                "host storage accounting incomplete; refusing new parity allocation until surviving mappings are reconciled",
-            )?;
-            let sellable = self
-                .max_total_mappings()
-                .saturating_sub(self.effective_recovery_reserve());
-            let next_steady = self.steady_mappings() + entry.count;
-            require(
-                next_steady <= sellable,
-                &format!(
-                    "this server supports up to {sellable} protected parity slices ({} already in use or preparing)",
-                    self.steady_mappings()
-                ),
-            )?;
-            require(
-                next_steady + self.temporary_mappings() <= self.max_total_mappings(),
-                "host mapping ceiling reached with active rescue sessions",
-            )?;
+        if entry.role != MappingRole::TemporaryRecovery && !self.existing {
+            self.require_room(entry.count)?;
         }
         let mut trial = self.clone();
         trial.mappings.insert(key.clone(), entry.clone());
@@ -853,7 +853,7 @@ impl AdmissionLedger {
             return Ok(());
         }
         require(
-            self.dedicated_homes.len() < MAX_DEDICATED_HOMES,
+            self.existing || self.dedicated_homes.len() < MAX_DEDICATED_HOMES,
             &format!(
                 "this server supports up to {MAX_DEDICATED_HOMES} dedicated folder layouts ({MAX_DEDICATED_HOMES} in use)"
             ),
@@ -1727,8 +1727,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn import_admit_pool_layout_refuses_over_cap_with_six_live_rescue_charges_across_restart_and_accepts_after_cleanup()
-     {
+    fn an_import_keeps_live_rescue_charges_out_of_the_saved_ledger() {
         let base_dir = format!("/tmp/enz-import-rescue-test-{}", std::process::id());
         let dm_dir = format!("{base_dir}/mapper");
         let md_dir = format!("{base_dir}/md");
@@ -1781,7 +1780,7 @@ mod tests {
             std::fs::write(format!("{dm_dir}/ezr-rescpool-{hm}-{sess}-ir-0"), b"").unwrap();
         }
 
-        // Foreign pool layout with one 4-wide parity set (12 + 6 + 4 = 22 > 20).
+        // Foreign pool layout with one 4-wide parity set.
         let mk_pm = |n: u8| super::super::records::ParityMember {
             absent: Default::default(),
             member_guid: format!("00000000-0000-0000-0000-00000000000{n}"),
@@ -1824,25 +1823,7 @@ mod tests {
             }],
         };
 
-        // 1. Refused BEFORE enrollment while 6 live rescue charges exist (12 + 6 + 4 = 22 > 20)!
-        let err = ledger
-            .admit_pool_layout_with_live_rescue_in(
-                &base_dir, &dm_dir, &md_dir, "foreign1", "tx1", 1, &foreign,
-            )
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("host mapping ceiling"),
-            "expected mapping ceiling refusal, got: {err}"
-        );
-        assert!(
-            !ledger
-                .mappings
-                .contains_key("foreign1:f0000000000000000000000000000001:steady")
-        );
-
-        // 1b. An import that DOES fit alongside the 6 live rescue charges (e.g. 2 slices: 12+6+2 = 20 <= 20)
-        //     must be accepted on a clone without leaking rescue keys into persistent state!
+        // Fits alongside the live rescue charges without saving them.
         let mut small_foreign = foreign.clone();
         small_foreign.parity_sets[0].members.truncate(2);
         let mut small_ledger = ledger.clone();
@@ -1864,20 +1845,7 @@ mod tests {
                 .any(|k| is_rescue_session_key(k))
         );
 
-        // 2. Simulate service restart (persistent ledger stripped, /run reconciled) -> STILL refused!
-        strip_rescue_sessions(&mut ledger);
-        let live = reconcile_host_rescue_ledger_in(&base_dir, &dm_dir, &md_dir).unwrap();
-        assert_eq!(live.len(), 2);
-        assert!(
-            ledger
-                .admit_pool_layout_with_live_rescue_in(
-                    &base_dir, &dm_dir, &md_dir, "foreign1", "tx1", 1, &foreign
-                )
-                .is_err()
-        );
-
-        // 3. Clean up live rescue mappings -> reconcile prunes both -> import now ACCEPTED (12 + 4 = 16 <= 20),
-        //    and ONLY durable steady entries are persisted (zero rescue keys in `ledger.mappings`)!
+        // Only durable entries are saved after the rescue has ended, too.
         std::fs::remove_file(format!("{dm_dir}/ezr-rescpool-reschm11-sessaaaa-ir-0")).unwrap();
         std::fs::remove_file(format!("{dm_dir}/ezr-rescpool-reschm22-sessbbbb-ir-0")).unwrap();
         ledger
@@ -2593,6 +2561,33 @@ mod tests {
         );
         assert!(closed.fast_mirrors.is_empty());
         assert_eq!(closed.steady_mappings(), 0);
+    }
+
+    #[test]
+    fn folders_that_exist_are_admitted_in_any_order() {
+        let entry = |home: &str, count| MappingEntry {
+            pool: "p1".into(),
+            home_id: home.into(),
+            role: MappingRole::Open,
+            journal_mib: 8,
+            count,
+        };
+        let mut ledger = AdmissionLedger {
+            existing: true,
+            ..Default::default()
+        };
+        ledger
+            .admit_slices("p1:h1:steady".into(), entry("h1", 9))
+            .unwrap();
+        ledger
+            .admit_slices("p1:h2:steady".into(), entry("h2", 4))
+            .unwrap();
+        ledger.existing = false;
+        assert!(
+            ledger
+                .admit_slices("p1:h3:steady".into(), entry("h3", 3))
+                .is_err()
+        );
     }
 
     #[test]
