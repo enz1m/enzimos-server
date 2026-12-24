@@ -1,0 +1,28 @@
+[Unit]
+Description=enzimOS Server installer on the server's own screen
+Documentation=https://github.com/enz1m/enzimos-server
+# The installer starts it, and shows its text version when this one fails.
+After=systemd-user-sessions.service
+
+[Service]
+User=enzimos-server-setup
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-force
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty1
+UtmpMode=user
+RuntimeDirectory=enzimos-server-setup-screen
+RuntimeDirectoryMode=0700
+Environment=HOME=/run/enzimos-server-setup-screen XDG_CACHE_HOME=/run/enzimos-server-setup-screen/cache XDG_DATA_HOME=/run/enzimos-server-setup-screen/data
+# Its address and the keyboard.
+EnvironmentFile=/run/enzimos-server-setup/environment
+ExecStart=/usr/lib/enzimos-server-installer/screen
+TimeoutStopSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

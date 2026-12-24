@@ -7,6 +7,11 @@ libexec=/usr/lib/enzimos-server
 # logind user directory is mounted after the service namespace is set up and
 # may not be visible inside it.
 export XDG_RUNTIME_DIR=/run/enzimos-console
+# The keyboard chosen at the installation.
+if [ -r /etc/vconsole.conf ]; then
+    . /etc/vconsole.conf
+    export XKB_DEFAULT_LAYOUT="${XKBLAYOUT:-}" XKB_DEFAULT_VARIANT="${XKBVARIANT:-}" XKB_DEFAULT_OPTIONS="${XKBOPTIONS:-}"
+fi
 if ls /dev/dri/card* >/dev/null 2>&1; then
     # The choice and its reason go to the journal; see rendering.rs.
     if [ "$("$libexec/enzimos-server-console-render")" = cpu ]; then

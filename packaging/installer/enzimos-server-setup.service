@@ -1,0 +1,19 @@
+[Unit]
+Description=enzimOS Server installer
+Documentation=https://github.com/enz1m/enzimos-server
+# The installed packages are checked with the medium's key.
+Requires=pacman-init.service
+After=pacman-init.service systemd-user-sessions.service systemd-udev-settle.service NetworkManager.service systemd-networkd.service
+Wants=systemd-udev-settle.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+
+[Service]
+ExecCondition=/bin/sh -c 'modprobe -q qemu_fw_cfg; [ ! -e /sys/firmware/qemu_fw_cfg/by_name/opt/enzimos/server-answers/raw ]'
+ExecStart=/usr/bin/enzimos-server-installer --boot
+Restart=on-failure
+RestartSec=2
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

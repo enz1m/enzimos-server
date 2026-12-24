@@ -1,0 +1,16 @@
+/* The server's own screen is read from further away than a laptop's. */
+:root[data-here] { zoom: 1.2; }
+@media (max-width: 1100px), (max-height: 760px) { :root[data-here] { zoom: 1; } }
+
+/* The medium has no fonts for these scripts. fonts/subset makes these. */
+@font-face { font-family: "Installer ru"; src: url("./fonts/ru.woff2") format("woff2"); font-weight: 100 900; }
+@font-face { font-family: "Installer hi"; src: url("./fonts/hi.woff2") format("woff2"); font-weight: 100 500; }
+@font-face { font-family: "Installer hi"; src: url("./fonts/hi-bold.woff2") format("woff2"); font-weight: 501 900; }
+@font-face { font-family: "Installer bn"; src: url("./fonts/bn.woff2") format("woff2"); font-weight: 100 500; }
+@font-face { font-family: "Installer bn"; src: url("./fonts/bn-bold.woff2") format("woff2"); font-weight: 501 900; }
+@font-face { font-family: "Installer ja"; src: url("./fonts/ja.woff2") format("woff2"); font-weight: 100 500; }
+@font-face { font-family: "Installer ja"; src: url("./fonts/ja-bold.woff2") format("woff2"); font-weight: 501 900; }
+@font-face { font-family: "Installer zh-Hans"; src: url("./fonts/zh-Hans.woff2") format("woff2"); font-weight: 100 500; }
+@font-face { font-family: "Installer zh-Hans"; src: url("./fonts/zh-Hans-bold.woff2") format("woff2"); font-weight: 501 900; }
+:root { --enz-font-ui: "Adwaita Sans", "Installer ru", "Installer hi", "Installer bn", "Installer zh-Hans", "Installer ja", system-ui, sans-serif; }
+:root:lang(ja) { --enz-font-ui: "Adwaita Sans", "Installer ja", "Installer ru", "Installer hi", "Installer bn", "Installer zh-Hans", system-ui, sans-serif; }

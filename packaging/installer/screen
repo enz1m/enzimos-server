@@ -1,0 +1,11 @@
+#!/bin/sh
+# The installer's pages, full screen on the server's own display.
+set -eu
+libexec=/usr/lib/enzimos-server-installer
+export XDG_RUNTIME_DIR=/run/enzimos-server-setup-screen
+ls /dev/dri/card* >/dev/null
+if [ "$("$libexec/console-render")" = cpu ]; then
+    export WLR_RENDERER=pixman LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_SKIA_ENABLE_CPU_RENDERING=1
+fi
+handover=/run/enzimos-server-setup
+exec cage -s -d -- "$libexec/kiosk" --origin "$ORIGIN" --ca "$handover/certificate.pem" --setup-token "$handover/token"

@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Cuts the fonts of the installer to the letters its texts use, because the
+installer medium has no fonts for these scripts. Run it after changing a text.
+usage: subset FONTS_DIR   (with adwaita-fonts, noto-fonts and noto-fonts-cjk)"""
+import subprocess
+import sys
+from pathlib import Path
+
+here = Path(__file__).parent
+root = Path(sys.argv[1])
+CJK = {"ja": 0, "zh-Hans": 2}
+sources = [
+    ("ru", "Adwaita/AdwaitaSans-Regular.ttf", "ru"),
+    ("hi", "noto/NotoSansDevanagari-Regular.ttf", "hi"),
+    ("hi", "noto/NotoSansDevanagari-Bold.ttf", "hi-bold"),
+    ("bn", "noto/NotoSansBengali-Regular.ttf", "bn"),
+    ("bn", "noto/NotoSansBengali-Bold.ttf", "bn-bold"),
+    ("ja", "noto-cjk/NotoSansCJK-Regular.ttc", "ja"),
+    ("ja", "noto-cjk/NotoSansCJK-Bold.ttc", "ja-bold"),
+    ("zh-Hans", "noto-cjk/NotoSansCJK-Regular.ttc", "zh-Hans"),
+    ("zh-Hans", "noto-cjk/NotoSansCJK-Bold.ttc", "zh-Hans-bold"),
+]
+names = (here / "../../../../crates/enzimos-server-installer/src/texts.rs").read_text()
+keyboards = (here / "../../../../crates/enzimos-server-installer/src/keyboards.rs").read_text()
+for language, source, name in sources:
+    text = (here / f"../i18n/{language}.ftl").read_text() + names + keyboards
+    letters = "".join(sorted({c for c in text if ord(c) > 0x2FF}))
+    number = [f"--font-number={CJK[language]}"] if language in CJK else []
+    subprocess.run(
+        ["pyftsubset", str(root / source), *number, f"--text={letters}", "--flavor=woff2",
+         "--layout-features=*", f"--output-file={here / name}.woff2"], check=True)

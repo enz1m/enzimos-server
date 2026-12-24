@@ -27,6 +27,7 @@ build() {
     cd web
     npm ci --no-audit --no-fund
     npm run build
+    npm run build:installer
 }
 
 _licenses() {
@@ -155,12 +156,22 @@ package_enzimos-server-policy() {
 
 package_enzimos-server-installer() {
     pkgdesc='Installs enzimOS Server from its installer medium onto one boot disk'
-    depends=(arch-install-scripts btrfs-progs cryptsetup dosfstools e2fsprogs efibootmgr gcc-libs glibc lvm2 smartmontools systemd tpm2-tss util-linux)
+    depends=(arch-install-scripts btrfs-progs cage cryptsetup dosfstools e2fsprogs efibootmgr gcc-libs glib2 glibc kbd libsoup3 lvm2 sh smartmontools systemd tpm2-tss util-linux wpewebkit)
     optdepends=('enzimos-zfs: name the ZFS pools on disks it leaves untouched')
     cd "enzimos-server-$pkgver"
     # The live environment needs the rescue reader without activating
     # the installed server's API, storage daemon or automatic assembly.
     install -Dm755 "$srcdir/target/release/enzimos-server-system" "$pkgdir/usr/lib/enzimos-server-installer/storage"
     install -Dm755 "$srcdir/target/release/enzimos-server-installer" "$pkgdir/usr/bin/enzimos-server-installer"
+    # The pages on the server's own screen, with their own copies of the
+    # console's programs: the console's package needs the whole server.
+    install -Dm755 "$srcdir/enzimos-server-kiosk" "$pkgdir/usr/lib/enzimos-server-installer/kiosk"
+    install -Dm755 "$srcdir/target/release/enzimos-server-console-render" "$pkgdir/usr/lib/enzimos-server-installer/console-render"
+    install -Dm755 packaging/installer/screen -t "$pkgdir/usr/lib/enzimos-server-installer"
+    install -Dm644 packaging/installer/enzimos-server-setup{,-screen}.service -t "$pkgdir/usr/lib/systemd/system"
+    install -Dm644 packaging/installer/sysusers.conf "$pkgdir/usr/lib/sysusers.d/enzimos-server-installer.conf"
+    install -d "$pkgdir/usr/share/enzimos-server-installer"
+    cp -r --no-preserve=ownership,mode web/dist-installer "$pkgdir/usr/share/enzimos-server-installer/web"
+    install -Dm644 web/src/lib/theme/fonts/AdwaitaSans-LICENSE.txt web/src/installer/fonts/Noto-LICENSE.txt -t "$pkgdir/usr/share/licenses/$pkgname"
     _licenses "$pkgname"
 }
