@@ -375,6 +375,42 @@ async fn classic_pool_degraded_faulted_rebuild_scrub_and_reboot_persistence() {
 }
 
 #[tokio::test]
+async fn a_deleted_pool_takes_its_notice_along() {
+    use enzimos_server_api::dashboard::check_pools;
+
+    let storage = |health: Option<&str>| {
+        let pools = health.map(|health| {
+            json!({
+                "name": "tank", "kind": "zfs", "layout": "mirror", "health": health,
+                "sizeBytes": 1000, "usedBytes": 100, "path": "/data/tank",
+                "disks": [], "datasets": [], "replaceable": [], "checks": []
+            })
+        });
+        json!({"disks": [], "shares": [], "imports": [], "pools": Vec::from_iter(pools)})
+    };
+    let system = FixedSystem::default().with("storage", storage(Some("unavailable")));
+    let (state, _) = AppState::for_tests(None);
+    let state = state.with_system(system.clone() as Arc<_>);
+    let notices = || {
+        state.store.run(|db| {
+            Ok(db.query_row("SELECT count(*) FROM notifications", [], |r| {
+                r.get::<_, i64>(0)
+            })?)
+        })
+    };
+
+    check_pools(&state).await.unwrap();
+    assert_eq!(notices().await.unwrap(), 1);
+    system.set("storage", storage(None));
+    check_pools(&state).await.unwrap();
+    assert_eq!(notices().await.unwrap(), 0);
+    // A new pool of the same name isn't "healthy again".
+    system.set("storage", storage(Some("online")));
+    check_pools(&state).await.unwrap();
+    assert_eq!(notices().await.unwrap(), 0);
+}
+
+#[tokio::test]
 async fn incomplete_pool_inventory_never_retires_missing_pool_disks() {
     let classic = json!({
         "disks": [],

@@ -1345,27 +1345,61 @@ fn unchecked_files(found: &serde_json::Value) -> Option<String> {
     (!files.is_empty()).then(|| files.join(", "))
 }
 
+fn disks_named(
+    found: &serde_json::Value,
+    key: &str,
+    of: &dyn Fn(&serde_json::Value) -> bool,
+) -> Vec<String> {
+    let all = found[key].as_array().into_iter().flatten();
+    all.filter(|d| of(d))
+        .map(|d| {
+            let text = |key: &str| d[key].as_str().unwrap_or_default();
+            disk_label(text("model"), text("serial"), "", "a disk")
+        })
+        .collect()
+}
+
+fn damaged_again(disk: &serde_json::Value) -> bool {
+    let history = disk["history"].as_array().into_iter().flatten();
+    history.filter(|e| e["damaged"].as_u64() > Some(0)).count() > 1
+}
+
+/// Files that stay damaged although the pool itself works again.
+fn damaged_files(
+    pool: &str,
+    found: &serde_json::Value,
+    check: &serde_json::Value,
+) -> Option<(NotificationLevel, String, String)> {
+    let count = |key: &str| found[key].as_u64().unwrap_or(0);
+    let files = match count("damaged") + count("unlisted") {
+        0 => return None,
+        1 => "1 file is damaged".to_owned(),
+        n => format!("{n} files are damaged"),
+    };
+    let mut body =
+        format!("{files}. Open Pools to see which, and restore what you still need from a backup.");
+    let worn = disks_named(check, "repaired", &damaged_again);
+    if !worn.is_empty() {
+        body += &format!(
+            " A disk keeps returning damaged data. Replace it: {}.",
+            worn.join(", ")
+        );
+    }
+    Some((
+        NotificationLevel::Warning,
+        format!("Smart Pool {pool} has damaged files"),
+        body,
+    ))
+}
+
 /// Errors that a clean check of the pool has settled.
 fn disk_errors(
     pool: &str,
     found: &serde_json::Value,
 ) -> Option<(NotificationLevel, String, String)> {
-    let disks = |key: &str, of: &dyn Fn(&serde_json::Value) -> bool| -> Vec<String> {
-        let all = found[key].as_array().into_iter().flatten();
-        all.filter(|d| of(d))
-            .map(|d| {
-                let text = |key: &str| d[key].as_str().unwrap_or_default();
-                disk_label(text("model"), text("serial"), "", "a disk")
-            })
-            .collect()
-    };
-    let again = |d: &serde_json::Value| {
-        let history = d["history"].as_array().into_iter().flatten();
-        history.filter(|e| e["damaged"].as_u64() > Some(0)).count() > 1
-    };
-    let worn = disks("repaired", &again);
-    let repaired = disks("repaired", &|_| true);
-    let failed = disks("failed", &|_| true);
+    let worn = disks_named(found, "repaired", &damaged_again);
+    let repaired = disks_named(found, "repaired", &|_| true);
+    let failed = disks_named(found, "failed", &|_| true);
     let folders: Vec<_> = found["folders"]
         .as_array()
         .into_iter()
@@ -1830,7 +1864,8 @@ pub fn assess_smart_pool_with_name(
                     ),
                 ))
             } else {
-                disk_errors(&name, &pool["checkFindings"])
+                damaged_files(&name, &pool["findings"], &pool["checkFindings"])
+                    .or_else(|| disk_errors(&name, &pool["checkFindings"]))
             }
         }
     };
@@ -1889,9 +1924,9 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
         for pool in pools {
             if pool["recordState"].as_str() == Some("destroyed") {
                 if let Some(id) = pool["pool"].as_str() {
-                    let _ = crate::inbox::clear(state, format!("smart:{id}")).await;
-                    let _ = crate::inbox::clear(state, format!("rebuild:smart:{id}")).await;
-                    let _ = crate::inbox::clear(state, format!("snapshots:{id}")).await;
+                    for of in ["smart", "rebuild:smart", "snapshots"] {
+                        let _ = crate::inbox::forget(state, format!("{of}:{id}")).await;
+                    }
                 }
                 continue;
             }
@@ -2573,6 +2608,43 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
             }
         }
     }
+    forget_deleted_pools(state, &overview).await
+}
+
+/// Takes back what was said about pools that were deleted since, so that a new
+/// pool of the same name starts without it.
+async fn forget_deleted_pools(state: &AppState, overview: &StorageOverview) -> Result<()> {
+    let known = state
+        .store
+        .run(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT substr(disk_id, 6) FROM disk_health WHERE disk_id GLOB 'pool:*'",
+            )?;
+            let names = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            Ok(names.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await?;
+    for name in known {
+        if overview.pools.iter().any(|p| p.name == name) {
+            continue;
+        }
+        let checks = ["scrub", "sync"].map(|kind| format!("check:{name}/{kind}"));
+        let keys = ["pool", "rebuild", "pool-space"].map(|of| format!("{of}:{name}"));
+        for key in keys.into_iter().chain(checks) {
+            crate::inbox::forget(state, key.clone()).await?;
+            state
+                .store
+                .run(
+                    move |conn| Ok(conn.execute("DELETE FROM disk_health WHERE disk_id=?", [key])?),
+                )
+                .await?;
+        }
+        let space = format!("pool_space_level:{name}");
+        state
+            .store
+            .run(move |conn| store::set_setting(conn, &space, None))
+            .await?;
+    }
     Ok(())
 }
 
@@ -2992,6 +3064,16 @@ mod tests {
         let (level, title, _) = a.problem.unwrap();
         assert_eq!(level, NotificationLevel::Error);
         assert!(title.contains("degraded"), "{title}");
+
+        let mut damaged = degraded;
+        damaged["inventory"]["health"] = json!("ok");
+        damaged["findings"] = json!({"damaged": 1, "unlisted": 0});
+        let (level, title, body) = assess_smart_pool(&damaged).unwrap().problem.unwrap();
+        assert_eq!(level, NotificationLevel::Warning);
+        assert!(
+            title.contains("damaged") && body.starts_with("1 file "),
+            "{body}"
+        );
 
         let frozen = json!({
             "pool": "pool-1",

@@ -166,6 +166,18 @@ pub(crate) async fn clear(state: &AppState, key: String) -> Result<()> {
         .await
 }
 
+/// Removes the notice about something that doesn't exist any more.
+pub(crate) async fn forget(state: &AppState, key: String) -> Result<()> {
+    state
+        .store
+        .run(move |db| {
+            db.execute("DELETE FROM notifications WHERE condition=?", [&key])?;
+            store::set_setting(db, &format!("alert_dispatched:{key}"), None)?;
+            Ok(())
+        })
+        .await
+}
+
 pub(crate) async fn migrate_condition(
     state: &AppState,
     old_key: &str,
