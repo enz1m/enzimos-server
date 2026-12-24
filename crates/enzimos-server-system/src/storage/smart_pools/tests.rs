@@ -1032,6 +1032,7 @@ fn adoption_advances_foreign_history_and_permanently_excludes_prior_grants() {
         policy: policy::LayoutPolicy::from_template(policy::PresetTemplate::Safe),
         members: vec![],
         extra_tiers: vec![],
+        ready: None,
     });
     assert!(adoption::unfinished(&local, &p, &frozen).unwrap());
     assert!(!local.permits(&id, &grant, Some((&uid, "anna"))).unwrap());
@@ -1781,6 +1782,7 @@ fn a_parity_folder_counts_as_proven_without_a_disk_only_after_its_check() {
             })
             .collect(),
         extra_tiers: vec![],
+        ready: None,
     };
     next.parity_sets = vec![set("checked"), set("cutoff")];
     for (set, intact) in next.parity_sets.iter().zip([true, false]) {

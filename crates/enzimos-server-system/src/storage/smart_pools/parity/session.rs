@@ -709,6 +709,7 @@ pub(in super::super) fn fence_for_check(j: &Journal, pool: &str, set: &ParitySet
     if let Ok(mut s) = home(pool, &set.home_id).lock() {
         s.paused = Some(Pause::CheckInterrupted);
         s.began = false;
+        s.checking = false;
     }
     fence(j, pool, set)
 }
@@ -1066,6 +1067,25 @@ pub(in super::super) fn begin_in_use(j: &Journal, pool: &str, set: &ParitySet) -
     Ok(ready)
 }
 
+/// Changes the arrays of a set while people save to it. `settle` has to follow.
+pub(in super::super) fn change_in_use(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+    change: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    require(
+        s.admitted(j, pool, set) && !s.running && !s.checking,
+        "the set is not open for saving",
+    )?;
+    s.healthy(pool, set)?;
+    s.set = Some(set.clone());
+    s.checking = true;
+    change()
+}
+
 /// Whether the set was open for saving all through its check.
 pub(in super::super) fn require_in_use(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
     let h = home(pool, &set.home_id);
@@ -1079,6 +1099,11 @@ pub(in super::super) fn require_in_use(j: &Journal, pool: &str, set: &ParitySet)
 /// After a start, a home that waits for a check is opened from an array that
 /// can't be written to. A check needs one that can.
 pub(in super::super) fn allow_writes(pool: &str, set: &ParitySet) -> Result<()> {
+    require(
+        set.ready.is_none()
+            || super::super::ready::covers(set, Some(super::super::ready::array(pool, set)? * 2)),
+        "the array is larger than what is prepared",
+    )?;
     for md in span::all_tier_md_paths(pool, set) {
         if reshape::sys(&md, "array_state")?.starts_with("read") {
             command("mdadm", &["--readwrite", &md])?;
@@ -1249,19 +1274,8 @@ pub(in super::super) fn repair_marked(j: &Journal, pool: &str, set: &ParitySet) 
         }
         allow_writes(pool, set)?;
         for md in &arrays {
-            // An array that nobody may write to also calls itself idle.
-            while reshape::sys(md, "resync_start")? != "none"
-                || reshape::sys(md, "sync_action")? != "idle"
-                || reshape::sys(md, "array_state")?.starts_with("read")
-            {
-                require(
-                    !super::super::writers::cohort::stopping(),
-                    "the server is stopping",
-                )?;
-                if reshape::sys(md, "degraded")? != "0" {
-                    return Ok(false);
-                }
-                std::thread::sleep(Duration::from_millis(100));
+            if !resynced(md)? {
+                return Ok(false);
             }
         }
         Ok(healthy(pool, set, false, false).is_ok())
@@ -1281,6 +1295,25 @@ pub(in super::super) fn repair_marked(j: &Journal, pool: &str, set: &ParitySet) 
         tracing::warn!(pool, home = %set.home_id, %e, "a full check follows");
     }
     Ok(false)
+}
+
+/// Waits until md has made an array consistent. False if a disk is missing.
+pub(super) fn resynced(md: &str) -> Result<bool> {
+    // An array that nobody may write to also calls itself idle.
+    while reshape::sys(md, "resync_start")? != "none"
+        || reshape::sys(md, "sync_action")? != "idle"
+        || reshape::sys(md, "array_state")?.starts_with("read")
+    {
+        require(
+            !super::super::writers::cohort::stopping(),
+            "the server is stopping",
+        )?;
+        if reshape::sys(md, "degraded")? != "0" {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(true)
 }
 
 /// After the check of a set in use, `settle` has to follow.
@@ -1716,6 +1749,7 @@ mod tests {
             policy: LayoutPolicy::from_template(PresetTemplate::Safe),
             members: vec![],
             extra_tiers: vec![],
+            ready: None,
         };
         (dir, journal, set)
     }

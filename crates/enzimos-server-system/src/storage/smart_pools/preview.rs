@@ -1201,6 +1201,7 @@ pub fn plan_autogrow_for_new_disk(
         .iter()
         .filter(|ps| {
             ps.supports_spanning()
+                && ps.ready.is_none()
                 && ps.state == super::records::ParitySetState::Ready
                 && !layout
                     .cache_attachments
@@ -1758,6 +1759,7 @@ mod tests {
             },
             members: vec![mk_pm(1), mk_pm(2), mk_pm(3), mk_pm(4)],
             extra_tiers: vec![],
+            ready: None,
         };
         let layout = Layout {
             local: Default::default(),

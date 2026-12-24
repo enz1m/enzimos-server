@@ -172,20 +172,27 @@ pub struct ZeroProofProgress {
     /// Bytes read back so far. Reading starts when everything is erased.
     pub next_offset: u64,
     pub verified: bool,
+    /// Where this ends, if the rest is erased while the volume is in use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<u64>,
 }
 
 impl ZeroProofProgress {
     fn erased(&self) -> bool {
-        self.next_offset > 0 || self.verified || self.wiped == self.size_bytes
+        self.next_offset > 0 || self.verified || self.wiped == self.end()
+    }
+
+    fn end(&self) -> u64 {
+        self.front.unwrap_or(self.size_bytes)
     }
 
     pub fn advance(&mut self, next_offset: u64) -> Result<()> {
         require(
-            next_offset >= self.next_offset && next_offset <= self.size_bytes,
+            next_offset >= self.next_offset && next_offset <= self.end(),
             "invalid zero-proof progress offset",
         )?;
         self.next_offset = next_offset;
-        self.verified = next_offset == self.size_bytes && self.size_bytes > 0;
+        self.verified = next_offset == self.end() && self.size_bytes > 0;
         Ok(())
     }
 }
@@ -219,6 +226,8 @@ pub struct MemberExamine {
     pub listed: bool,
     /// Some blocks are on that list.
     pub bad: bool,
+    /// What the array takes of this member after the data offset.
+    pub used_sectors: Option<u64>,
 }
 
 /// Parse one single member's `mdadm --examine` output strictly.
@@ -258,6 +267,8 @@ fn parse_header(out: &str) -> Result<(String, MemberExamine)> {
     let mut internal_bitmap = false;
     let mut level = None;
     let (mut plain, mut listed, mut bad) = (false, false, false);
+    let (mut used, mut available) = (None, None);
+    let sectors = |v: &str| v.split_whitespace().next()?.parse::<u64>().ok();
 
     for line in out.lines() {
         let t = line.trim();
@@ -269,6 +280,10 @@ fn parse_header(out: &str) -> Result<(String, MemberExamine)> {
             let features = v.trim().strip_prefix("0x");
             let features = features.and_then(|v| u32::from_str_radix(v, 16).ok());
             bad = features.is_none_or(|f| f & 8 != 0);
+        } else if let Some(v) = t.strip_prefix("Used Dev Size :") {
+            used = sectors(v);
+        } else if let Some(v) = t.strip_prefix("Avail Dev Size :") {
+            available = sectors(v);
         } else if t.starts_with("Bad Block Log :") {
             listed = true;
         } else if t.starts_with("Internal Bitmap :") {
@@ -278,10 +293,7 @@ fn parse_header(out: &str) -> Result<(String, MemberExamine)> {
         } else if let Some(v) = t.strip_prefix("Raid Devices :") {
             raid_devices = v.trim().parse::<u32>().ok();
         } else if let Some(v) = t.strip_prefix("Data Offset :") {
-            data_offset_sectors = v
-                .split_whitespace()
-                .next()
-                .and_then(|n| n.parse::<u64>().ok());
+            data_offset_sectors = sectors(v);
         } else if let Some(v) = t.strip_prefix("Device Role :") {
             // e.g. "Active device 0"
             device_role = v
@@ -343,6 +355,7 @@ fn parse_header(out: &str) -> Result<(String, MemberExamine)> {
         protected,
         listed,
         bad,
+        used_sectors: used.or(available),
     };
     Ok((level.to_owned(), member))
 }
@@ -600,7 +613,6 @@ pub fn verify_zero_odirect_ranged(
     range_bytes: u64,
     mut on_range: impl FnMut(&ZeroProofProgress) -> Result<()>,
 ) -> Result<()> {
-    const READ_SZ: usize = 1 << 20;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECT)
@@ -622,35 +634,57 @@ pub fn verify_zero_odirect_ranged(
             "integrity mapping size changed",
         )?;
     }
-    let mut backing = vec![0u8; READ_SZ + 4096];
-    let misalign = (backing.as_ptr() as usize) % 4096;
-    let start = if misalign == 0 { 0 } else { 4096 - misalign };
-    let buf = &mut backing[start..start + READ_SZ];
-
+    if progress.front.is_some() {
+        read_zeros(&file, dm_dev_path, size - super::ready::TAIL, size)?;
+    }
     let mut off = progress.next_offset;
-    while off < size {
-        let end = off.saturating_add(range_bytes).min(size);
-        let mut cur = off;
-        while cur < end {
-            let n = (end - cur).min(READ_SZ as u64) as usize;
-            let got = file.read_at(&mut buf[..n], cur).map_err(|e| {
-                invalid(format!(
-                    "zero-proof I/O error at offset {cur} on {dm_dev_path}: {e}"
-                ))
-            })?;
-            require(got == n, "short read during zero-proof")?;
-            if buf[..n].iter().any(|&b| b != 0) {
-                return Err(invalid(format!(
-                    "nonzero byte found during zero-proof at offset {cur} on {dm_dev_path}"
-                )));
-            }
-            cur += n as u64;
-        }
+    while off < progress.end() {
+        let end = off.saturating_add(range_bytes).min(progress.end());
+        read_zeros(&file, dm_dev_path, off, end)?;
         off = end;
         progress.advance(off)?;
         on_range(progress)?;
     }
     require(progress.verified, "zero-proof did not reach end of device")
+}
+
+const IO_BYTES: usize = 1 << 20;
+
+/// Reads a range of a device that was opened with O_DIRECT.
+pub(super) fn read_zeros(file: &std::fs::File, dev: &str, mut from: u64, to: u64) -> Result<()> {
+    let mut backing = vec![0u8; IO_BYTES + 4096];
+    let start = backing.as_ptr().align_offset(4096);
+    let buf = &mut backing[start..start + IO_BYTES];
+    while from < to {
+        let n = (to - from).min(IO_BYTES as u64) as usize;
+        let got = file.read_at(&mut buf[..n], from).map_err(|e| {
+            invalid(format!(
+                "zero-proof I/O error at offset {from} on {dev}: {e}"
+            ))
+        })?;
+        require(got == n, "short read during zero-proof")?;
+        if buf[..n].iter().any(|&b| b != 0) {
+            return Err(invalid(format!(
+                "nonzero byte found during zero-proof at offset {from} on {dev}"
+            )));
+        }
+        from += n as u64;
+    }
+    Ok(())
+}
+
+/// Erases a range of a device that was opened with O_DIRECT.
+pub(super) fn write_zeros(file: &std::fs::File, mut from: u64, to: u64) -> Result<()> {
+    let backing = vec![0u8; IO_BYTES + 4096];
+    let start = backing.as_ptr().align_offset(4096);
+    let zeros = &backing[start..start + IO_BYTES];
+    while from < to {
+        let n = (to - from).min(IO_BYTES as u64);
+        file.write_all_at(&zeros[..n as usize], from)
+            .map_err(unavailable)?;
+        from += n;
+    }
+    Ok(())
 }
 
 /// Erases the mapping, starting where an interrupted run was.
@@ -660,26 +694,22 @@ fn wipe(
     range_bytes: u64,
     on_range: &mut impl FnMut(&ZeroProofProgress) -> Result<()>,
 ) -> Result<()> {
-    const WRITE_SZ: usize = 1 << 20;
     let file = OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_DIRECT)
         .open(mapper)
         .map_err(unavailable)?;
-    let backing = vec![0u8; WRITE_SZ + 4096];
-    let start = backing.as_ptr().align_offset(4096);
-    let zeros = &backing[start..start + WRITE_SZ];
-    while progress.wiped < progress.size_bytes {
+    if progress.front.is_some() && progress.wiped == 0 {
+        let size = progress.size_bytes;
+        write_zeros(&file, size - super::ready::TAIL, size)?;
+    }
+    while progress.wiped < progress.end() {
         let end = progress
             .wiped
             .saturating_add(range_bytes)
-            .min(progress.size_bytes);
-        while progress.wiped < end {
-            let n = (end - progress.wiped).min(WRITE_SZ as u64);
-            file.write_all_at(&zeros[..n as usize], progress.wiped)
-                .map_err(unavailable)?;
-            progress.wiped += n;
-        }
+            .min(progress.end());
+        write_zeros(&file, progress.wiped, end)?;
+        progress.wiped = end;
         file.sync_data().map_err(unavailable)?;
         on_range(progress)?;
     }
@@ -730,14 +760,16 @@ pub(super) fn create_volume(
     )
 }
 
-/// Erases a single per-disk parity LV and reads all of it back. `on_range`
-/// saves how far that is, and this goes on from what was saved.
+/// Erases a single per-disk parity LV, or only its `front`, and reads that back.
+/// `on_range` saves how far that is, and this goes on from what was saved.
+#[allow(clippy::too_many_arguments)]
 pub fn provision_and_prove_member(
     pool: &str,
     member: &Member,
     home_id: &str,
     member_bytes: u64,
     journal_bytes: u64,
+    front: Option<u64>,
     existing_progress: Option<ZeroProofProgress>,
     mut on_range: impl FnMut(&ZeroProofProgress) -> Result<()>,
 ) -> Result<ParityMember> {
@@ -835,6 +867,8 @@ pub fn provision_and_prove_member(
             .checked_mul(512)
             .ok_or_else(|| invalid("dm-integrity size overflow"))?;
         let resuming = existing_progress.is_some();
+        // With everything else erased, this is the whole volume.
+        let front = front.filter(|n| *n < size_bytes);
         let mut progress = existing_progress.unwrap_or(ZeroProofProgress {
             lv_uuid: lv_uuid.clone(),
             dm_uuid: dm_uuid.clone(),
@@ -842,6 +876,7 @@ pub fn provision_and_prove_member(
             wiped: 0,
             next_offset: 0,
             verified: false,
+            front,
         });
         require(
             progress.dm_uuid == dm_uuid,
@@ -914,6 +949,8 @@ pub(super) fn create_parity_set_on_linux(
     let md_dev = md_device_path(pool, home_id);
     let n_str = members.len().to_string();
     let chunk_kib = (RAID5_CHUNK_BYTES / 1024).to_string();
+    let front = super::ready::front(member_bytes);
+    let size = front.map(|bytes| format!("--size={}", super::ready::array_kib(bytes)));
     let mut args: Vec<&str> = vec![
         "--create",
         &md_dev,
@@ -927,6 +964,7 @@ pub(super) fn create_parity_set_on_linux(
         "--consistency-policy=ppl",
         "--assume-clean",
     ];
+    args.extend(size.as_deref());
     if let Some((md_uuid, _)) = &made {
         args = vec!["--assemble", &md_dev, "--uuid", md_uuid];
     }
@@ -1003,6 +1041,7 @@ pub(super) fn create_parity_set_on_linux(
         },
         members,
         extra_tiers: vec![],
+        ready: front.map(super::ready::Ready::new),
     };
 
     // Created with the log, every disk has room for it when it is needed.
@@ -1288,6 +1327,52 @@ fn verify_running_md_geometry(
         )?;
     }
     Ok(())
+}
+
+/// Lets an array in use take more of its disks. Without its bitmap md doesn't
+/// want to read the new part first, and the new bitmap gets the right scale.
+pub(super) fn grow_array(pool: &str, set: &ParitySet, kib: u64) -> Result<()> {
+    let md = md_device_path(pool, &set.home_id);
+    protection::unprotect(&md, || Err(invalid("the array keeps a log")))?;
+    let size = format!("--size={kib}");
+    let grown = command("mdadm", &["--grow", &md, &size, "--assume-clean"]);
+    add_bitmap(&md)?;
+    grown?;
+    require(
+        reshape::sys(&md, "component_size")? == kib.to_string()
+            && reshape::sys(&md, "consistency_policy")? == "bitmap"
+            && reshape::sys(&md, "resync_start")? == "none"
+            && reshape::sys(&md, "sync_action")? == "idle",
+        "the array did not grow as expected",
+    )
+}
+
+fn add_bitmap(md: &str) -> Result<()> {
+    let started = Instant::now();
+    while let Err(e) = command("mdadm", &["--grow", md, "--bitmap=internal"]) {
+        require(started.elapsed() < Duration::from_secs(5), &e.1)?;
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
+}
+
+/// Whether an array in use runs without anything that helps after a power cut.
+pub(super) fn unprotected(pool: &str, set: &ParitySet) -> Result<bool> {
+    let policy = reshape::sys(&md_device_path(pool, &set.home_id), "consistency_policy")?;
+    Ok(policy == "resync")
+}
+
+/// Growing can stop before the array has its bitmap again. After a power cut
+/// md then has to make all of it consistent first. Nobody may save meanwhile.
+/// Returns whether that happened.
+pub(super) fn restore_bitmap(pool: &str, set: &ParitySet) -> Result<bool> {
+    if set.ready.is_none() || !unprotected(pool, set)? {
+        return Ok(false);
+    }
+    session::allow_writes(pool, set)?;
+    let md = md_device_path(pool, &set.home_id);
+    require(session::resynced(&md)?, "parity set lost a disk")?;
+    add_bitmap(&md).map(|()| true)
 }
 
 mod damaged;
@@ -2144,6 +2229,15 @@ fn assemble_parity_set_ex(
         &refs,
     );
     let absent = absent_slots(&set.members);
+    // Outside the erased part every read fails, so nothing may write there.
+    let beyond = set.ready.is_some()
+        && !refs.iter().all(|out| {
+            parse_member_header(out).is_ok_and(|m| super::ready::covers(set, m.used_sectors))
+        });
+    if beyond {
+        tracing::error!(pool, home = %set.home_id, "the array is larger than what is prepared");
+    }
+    let hold = hold || beyond;
     // The partial parity log repairs what a power cut interrupted.
     let logged = !absent.is_empty()
         && !hold
@@ -2199,7 +2293,7 @@ fn assemble_parity_set_ex(
     }
 
     // Compare the captured headers before assembly can update any superblock.
-    let mut effective_ro = want_ro || decision != clean(&set.members);
+    let mut effective_ro = want_ro || hold || decision != clean(&set.members);
     if !effective_ro {
         let captured = check_running_events(
             dual(set),
@@ -3407,6 +3501,7 @@ mod tests {
                     wiped: 1 << 30,
                     next_offset: 64 << 20,
                     verified: false,
+                    front: None,
                 },
             )]),
             proved_members: vec![],
@@ -3445,6 +3540,7 @@ mod tests {
             wiped: 1 << 20,
             next_offset: 0,
             verified: false,
+            front: None,
         };
         let path = disk.path().to_str().unwrap();
         let stopped = wipe(path, &mut progress, 1 << 20, &mut |p| {

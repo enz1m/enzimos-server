@@ -1127,6 +1127,7 @@ pub(crate) fn resolve_zero_proof_progress(
             wiped: size_bytes,
             next_offset: 0,
             verified: false,
+            front: None,
         })
 }
 
@@ -1351,6 +1352,7 @@ mod tests {
             wiped: 1 << 30,
             next_offset: 1 << 30,
             verified: true,
+            front: None,
         };
         // Tag-matched LV with different lv_uuid (reformatted) -> MUST start fresh!
         let fresh =

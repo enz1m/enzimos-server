@@ -37,7 +37,8 @@ pub(super) fn percent(job: &ParityCreateJob) -> u64 {
         return 66 + checked * 33 / 100;
     }
     let done: u64 = job.progress.values().map(|p| p.wiped + p.next_offset).sum();
-    let all = (job.member_bytes * job.members.len() as u64 * 3).max(1);
+    let bytes = super::ready::front(job.member_bytes).unwrap_or(job.member_bytes);
+    let all = (bytes * job.members.len() as u64 * 3).max(1);
     (done.saturating_mul(100) / all).min(66)
 }
 
@@ -402,6 +403,7 @@ fn prepare(
                         home,
                         bytes,
                         journal_bytes,
+                        super::ready::front(bytes),
                         saved,
                         |progress| {
                             require(!failed.load(Ordering::Acquire), OTHER_DISK)?;

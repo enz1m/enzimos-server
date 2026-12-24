@@ -46,6 +46,7 @@ pub mod pool_check;
 pub mod preview;
 pub mod provision;
 pub mod readiness;
+pub mod ready;
 mod records;
 mod returned;
 pub mod schedule;
@@ -145,11 +146,12 @@ pub(crate) const BUSY: &str = "Smart storage is busy. Try again shortly.";
 pub(super) const REPAIR: &str = "smart-parity-repair";
 /// Copying newer files from a returned disk.
 pub(super) const COPY: &str = "smart-copy-newer";
-const CHECKS: [&str; 4] = [
+const CHECKS: [&str; 5] = [
     "smart-pool-scrub",
     "smart-parity-set-scrub",
     REPAIR,
     COPY,
+    ready::OWNER,
 ];
 
 /// A check reads a pool for hours, and preparing new room takes as long.

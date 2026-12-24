@@ -149,6 +149,8 @@ export type ParitySetRecord = {
   };
   members: { member_guid: string }[];
   extra_tiers?: ParityTierRecord[];
+  /** How much of each disk can be used while the rest is being prepared. */
+  ready?: { bytes: number };
 };
 export type ActiveExpandJob = {
   homeId: string;
@@ -240,6 +242,8 @@ type Inventory = {
   activeExpandJob?: ActiveExpandJob | null;
   /** A new Protected folder that isn't ready yet. */
   creating?: { name: string | null; percent: number; canStop: boolean } | null;
+  /** Protected folders in use whose disks aren't completely prepared. */
+  preparing?: { homeId: string; name: string | null; percent: number }[];
   deviceChange?: DeviceChange | null;
   parityHealth?: string;
   paritySetStatus?: ParitySetStatus[];

@@ -695,6 +695,15 @@ impl Operation {
             self.everyday() || super::create::pending(s, id)?.is_none(),
             CREATING,
         )?;
+        if matches!(
+            self.kind,
+            "smart-parity-set-reshape"
+                | "smart-parity-expand"
+                | "smart-parity-evacuate"
+                | "smart-cache-attach"
+        ) {
+            super::ready::require_done(&layout)?;
+        }
         let djob_path = format!("pools/{id}/device-change-job");
         if s.journal.exists(&djob_path)? {
             let active_djob: Option<super::live_change::DeviceChangeJob> =
@@ -981,6 +990,7 @@ impl Operation {
                 members: stub_members,
                 state: super::records::ParitySetState::Ready,
                 extra_tiers: vec![],
+                ready: None,
             });
             super::policy::check_record_budget(&projected, true)?;
         } else if self.kind == "smart-unsafe-folder-create" {
@@ -1626,6 +1636,7 @@ impl Operation {
                     members: stub_members,
                     state: super::records::ParitySetState::Ready,
                     extra_tiers: vec![],
+                    ready: None,
                 });
                 projected.folders.push(super::records::Folder {
                     id: "00000000000000000000000000000000".into(),
@@ -6274,6 +6285,20 @@ fn inventory(
                 "canStop": super::create::can_stop(&job),
             })
         });
+    let preparing: Vec<_> = layout
+        .parity_sets
+        .iter()
+        .filter_map(|set| {
+            let percent = super::ready::percent(&s.journal, id, set)?;
+            let live = |f: &&super::records::Folder| f.retained_until.is_none();
+            let mut folders = layout.folders.iter().filter(live);
+            Some(json!({
+                "homeId": set.home_id,
+                "name": folders.find(|f| f.area == set.fs_uuid).map(|f| &f.name),
+                "percent": percent,
+            }))
+        })
+        .collect();
     let active_expand_job = {
         let ejob_path = format!("pools/{id}/parity-expand-job");
         if s.journal.exists(&ejob_path).unwrap_or(false) {
@@ -6355,7 +6380,7 @@ fn inventory(
     let ledger = s.admission_ledger()?;
     let parity_closed = ledger.parity_quarantined_pools.get(id);
     Ok(
-        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"creating":creating,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"parityQuarantinedReason":parity_closed,"health":health,"opening":super::writers::opening(id, None),"exposed":exposed,"unguardedSaves":unguarded,"disksBehind":super::absence::held_names(&s.journal, id, layout),"disksMissing":disks_missing,"sparesMissing":spares_missing,"degradedHomes":layout.homes().filter(|h| layout.home_degraded(h)).collect::<Vec<_>>(),"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"creating":creating,"preparing":preparing,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"parityQuarantinedReason":parity_closed,"health":health,"opening":super::writers::opening(id, None),"exposed":exposed,"unguardedSaves":unguarded,"disksBehind":super::absence::held_names(&s.journal, id, layout),"disksMissing":disks_missing,"sparesMissing":spares_missing,"degradedHomes":layout.homes().filter(|h| layout.home_degraded(h)).collect::<Vec<_>>(),"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 

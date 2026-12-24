@@ -908,6 +908,7 @@ mod tests {
                 chunk_bytes: 131072,
                 member_bytes: 512 << 20,
                 state: ParitySetState::Ready,
+                ready: None,
                 policy: LayoutPolicy {
                     recipe: Recipe::Parity { p: 1 },
                     media: MediaFilter::Any,

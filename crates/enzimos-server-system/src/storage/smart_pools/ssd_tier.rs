@@ -1340,6 +1340,7 @@ pub fn provision_fast_mirror_home(
                 wiped: 0,
                 next_offset: 0,
                 verified: false,
+                front: None,
             });
             return Ok(true);
         }
@@ -8720,6 +8721,7 @@ mod tests {
                 wiped: 0,
                 next_offset: 512u64 << 30,
                 verified: false,
+                front: None,
             }),
             hdd_progress: None,
             decided: false,

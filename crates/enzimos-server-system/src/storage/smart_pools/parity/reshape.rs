@@ -1145,6 +1145,7 @@ pub(super) fn prepare_slice(
             &set.home_id,
             set.member_bytes,
             journal_bytes,
+            set.ready.as_ref().map(|r| r.bytes),
             progress,
             |p| save(Some(p)),
         )
@@ -1657,6 +1658,7 @@ mod tests {
                 })
                 .collect(),
             extra_tiers: vec![],
+            ready: None,
         };
         let mut layout = Layout {
             local: Default::default(),

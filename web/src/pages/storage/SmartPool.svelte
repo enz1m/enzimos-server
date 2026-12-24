@@ -1133,6 +1133,15 @@
       </div>
     </div>
   {/each}
+  {#each i?.preparing ?? [] as set (set.homeId)}
+    <div class="callout info">
+      <Icon name="hard-drive" size={16} />
+      <div class="callout-body">
+        <strong>{t("smart-preparing", { folder: set.name ?? pool.name ?? "" })}</strong>
+        <span>{t("smart-preparing-help", { percent: set.percent })}</span>
+      </div>
+    </div>
+  {/each}
 {/snippet}
 
 <div class="smart" bind:this={region}>
@@ -1538,7 +1547,7 @@
               {@const isAuto = (ps.policy?.scope?.mode ?? "auto") === "auto"}
               {@const hasCache = (i.cacheAttachments ?? []).some((c) => c.homeId === ps.home_id)}
               {@const autoGrowEligible = parityDisks === 1 && isAuto && !hasCache}
-              {@const tier0Usable = ps.member_bytes * Math.max(1, ps.members.length - parityDisks)}
+              {@const tier0Usable = (ps.ready?.bytes ?? ps.member_bytes) * Math.max(1, ps.members.length - parityDisks)}
               {@const extraUsable = (ps.extra_tiers ?? []).reduce((acc, t) => acc + t.member_bytes * (t.kind === "raid1Mirror" ? 1 : Math.max(1, t.members.length - 1)), 0)}
               {@const totalProtected = tier0Usable + extraUsable}
               {@const tierCount = 1 + (ps.extra_tiers?.length ?? 0)}

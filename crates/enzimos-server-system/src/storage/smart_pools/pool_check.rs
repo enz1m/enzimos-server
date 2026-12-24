@@ -30,6 +30,9 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
     if let Err(e) = super::parity::reshape::resume_all(mount) {
         tracing::warn!(%e, "parity changes deferred");
     }
+    if let Err(e) = super::ready::resume(mount) {
+        tracing::warn!(%e, "preparing the rest of the disks deferred");
+    }
     if let Err(e) = super::disk_move::resume_all(mount) {
         tracing::warn!(%e, "interrupted disk changes deferred");
     }
@@ -1159,7 +1162,7 @@ pub(super) fn check_parity_set(
         .iter()
         .find(|ca| ca.home_id == home_id);
     let journal = Journal::pin(mount.clone(), false)?;
-    let generation = if let Some(mut s) = s {
+    let mut generation = if let Some(mut s) = s {
         // Check parity admission BEFORE starting scrub!
         s.check_parity_admitted(id, home_id)?;
         require(
@@ -1185,6 +1188,17 @@ pub(super) fn check_parity_set(
         None
     };
 
+    if generation.is_some() {
+        match super::parity::restore_bitmap(id, &set) {
+            Ok(false) => {}
+            // Until now the set counted as unhealthy.
+            Ok(true) => generation = Some(super::parity::session::begin(&journal, id, &set)?),
+            Err(e) => {
+                super::parity::session::fence_for_check(&journal, id, &set)?;
+                return Err(e);
+            }
+        }
+    }
     let repaired = after_stop && super::parity::session::repair_marked(&journal, id, &set)?;
     let md_res = if repaired {
         Ok(None)

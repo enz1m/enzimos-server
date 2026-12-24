@@ -211,6 +211,9 @@ pub struct ParitySet {
     pub members: Vec<ParityMember>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_tiers: Vec<ParityTier>,
+    /// Only while its volumes are still being erased behind this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<super::ready::Ready>,
 }
 
 impl ParitySet {
@@ -838,7 +841,8 @@ impl Layout {
                     && ((256 << 20)..=super::preview::MAX_PARITY_MEMBER_BYTES)
                         .contains(&ps.member_bytes)
                     && ps.member_bytes.is_multiple_of(super::placement::EXTENT)
-                    && (3..=6).contains(&ps.members.len()),
+                    && (3..=6).contains(&ps.members.len())
+                    && ps.ready.as_ref().is_none_or(|ready| ready.valid(ps)),
                 "invalid parity set geometry",
             )?;
             require(
