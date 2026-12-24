@@ -211,14 +211,20 @@ pub(in super::super) fn read_newest(
 ) -> Result<()> {
     require(opened(pool, set)?, "not checked, this storage is offline")?;
     let dir = mount_path(pool, &set.home_id);
+    // Trying again by itself would end the same way.
+    let ask_owner = |e| {
+        let h = home(pool, &set.home_id);
+        h.lock().unwrap_or_else(|e| e.into_inner()).began = true;
+        e
+    };
     let whole = mounted(&dir, &set.fs_uuid, 5)?
         && if super::super::activation::option(&dir, "rescue=nologreplay")? {
             // Btrfs refuses to scrub it like this.
-            rebuild::nothing_new(j, pool, layout, set, None)?
+            rebuild::nothing_new(j, pool, layout, set, None).map_err(ask_owner)?
         } else {
             let status = super::super::linux::scrub_status(&dir, true)?;
             super::super::linux::clean_scrub(&status)
-                || rebuild::nothing_new(j, pool, layout, set, Some(&status))?
+                || rebuild::nothing_new(j, pool, layout, set, Some(&status)).map_err(ask_owner)?
         };
     require(
         !super::super::writers::cohort::stopping(),
@@ -232,9 +238,10 @@ pub(in super::super) fn read_newest(
     }
     let found = if whole {
         require(
-            !stopped(j, pool, &set.home_id)? || super::damaged::sound(&dir)?,
+            !stopped(j, pool, &set.home_id)? || super::damaged::sound(&dir).map_err(ask_owner)?,
             "its file system is damaged",
-        )?;
+        )
+        .map_err(ask_owner)?;
         super::super::damage::clear_reports(j, pool, &set.fs_uuid)?;
         Newest::Read
     } else {
@@ -255,7 +262,9 @@ pub(in super::super) fn try_log(
     devices: &[String],
 ) -> Result<()> {
     use super::super::overlay::try_out;
-    let Err(e) = try_out(devices, &set.fs_uuid, "") else {
+    // Twice, as making the copy can fail for reasons of its own.
+    let opens = || try_out(devices, &set.fs_uuid, "");
+    let Err(e) = opens().or_else(|_| opens()) else {
         return Ok(());
     };
     try_out(devices, &set.fs_uuid, ",rescue=nologreplay")?;

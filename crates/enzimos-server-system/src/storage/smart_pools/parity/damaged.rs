@@ -4,7 +4,9 @@
 use super::super::linux::command;
 use super::*;
 use std::collections::BTreeSet;
-use std::process::Command;
+use std::io::Read;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, ExitStatus, Stdio};
 
 /// A subvolume, and an inode in it.
 pub(super) type File = (u64, u64);
@@ -43,12 +45,8 @@ pub(super) fn find(dir: &str, scrub: Option<&str>) -> Result<Damage> {
     )?;
     let dev = command("findmnt", &["-rn", "-o", "SOURCE", "--mountpoint", dir])?;
     let dev = dev.trim();
-    let (clean, _) = check(dev, &[])?;
-    if !clean {
-        return Ok(Damage::Untied(
-            "its file system is damaged, or checking it needs more memory than this server can spare"
-                .into(),
-        ));
+    if !check(dev, &[])?.0 {
+        return Ok(Damage::Untied("its file system is damaged".into()));
     }
     let (_, list) = check(dev, &["--check-data-csum"])?;
     let bad = bad_blocks(&list);
@@ -84,29 +82,78 @@ fn checksum_errors(scrub: &str) -> Option<u64> {
 }
 
 /// Runs `btrfs check` to its end. Returns whether it found nothing wrong, and
-/// what it printed. It keeps more in memory the more files there are, and may
-/// use a quarter of what the server has. Beyond that it stops or reports
-/// damage that isn't there.
+/// what it printed. By default it is fast, but keeps more in memory the more
+/// files there are, and reports damage that isn't there when that runs out.
+/// Only then does the other mode decide, which takes many times longer.
 fn check(dev: &str, extra: &[&str]) -> Result<(bool, String)> {
+    let memory = super::super::ledger::host_memory_mib() << 20;
+    // The cache of both modes alone grows to a quarter of the server's memory.
+    for (mode, memory) in [("original", memory / 4), ("lowmem", memory / 2)] {
+        let (status, peak, text) = check_as(dev, mode, memory, extra)?;
+        let done = text
+            .lines()
+            .any(|l| l.starts_with("found ") && l.contains(" bytes used, "));
+        if done && status.success() {
+            return Ok((true, text));
+        }
+        if peak < memory / 4 * 3 && status.signal() != Some(libc::SIGKILL) {
+            require(
+                done,
+                "the check of its file system did not finish. The file system may be too damaged for it",
+            )?;
+            return Ok((false, text));
+        }
+    }
+    Err(unavailable(
+        "the check of its file system needs more memory than this server can spare now. Check again when less is running on it",
+    ))
+}
+
+/// Returns how it ended, the most memory it used, and what it printed.
+#[allow(unsafe_code, reason = "wait4 fills plain data for a child of its own")]
+fn check_as(
+    dev: &str,
+    mode: &str,
+    memory: u64,
+    extra: &[&str],
+) -> Result<(ExitStatus, u64, String)> {
     // The device has its own cache, which misses what the file system wrote.
     command("blockdev", &["--flushbufs", dev])?;
-    let memory = (super::super::ledger::host_memory_mib() << 20) / 4;
-    let out = Command::new("prlimit")
+    let (mut output, end) = std::io::pipe().map_err(unavailable)?;
+    // The command keeps the pipe open until it is dropped.
+    let child = Command::new("prlimit")
         .arg(format!("--data={memory}"))
         .args(["btrfs", "check", "--readonly", "--force"])
+        .arg(format!("--mode={mode}"))
         .args(extra)
         .arg(dev)
         .env("LC_ALL", "C")
-        .output()
+        .stdin(Stdio::null())
+        .stdout(end.try_clone().map_err(unavailable)?)
+        .stderr(end)
+        .spawn()
         .map_err(unavailable)?;
-    let text = [out.stdout, out.stderr].concat();
-    let text = String::from_utf8_lossy(&text).into_owned();
-    require(
-        text.lines()
-            .any(|l| l.starts_with("found ") && l.contains(" bytes used, ")),
-        "the check of its file system did not finish. The server may not have enough free memory for it",
-    )?;
-    Ok((out.status.success(), text))
+    let mut text = Vec::new();
+    let read = output.read_to_end(&mut text);
+    let mut status = 0;
+    // SAFETY: both pointers are to live values of the types that wait4 fills,
+    // and nothing else waits for this child.
+    let used = unsafe {
+        let mut used: libc::rusage = std::mem::zeroed();
+        while libc::wait4(child.id() as libc::pid_t, &mut status, 0, &mut used) < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                return Err(unavailable(e));
+            }
+        }
+        used
+    };
+    read.map_err(unavailable)?;
+    Ok((
+        ExitStatus::from_raw(status),
+        used.ru_maxrss as u64 * 1024,
+        String::from_utf8_lossy(&text).into_owned(),
+    ))
 }
 
 fn bad_blocks(list: &str) -> BTreeSet<u64> {
