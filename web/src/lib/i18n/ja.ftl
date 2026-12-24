@@ -5712,3 +5712,5 @@ sandbox-terminal-leave = 全画面表示を終了
 sandbox-terminal-of = サンドボックスのターミナル
 sandbox-error-not-running = 先にサンドボックスを起動してください。
 sandbox-error-terminals-limit = 開いているターミナルが多すぎます。先に 1 つ閉じてください。
+sandbox-ports = 使用中のポート
+sandbox-ports-hint = 名前はサンドボックスからの情報で、確認されていません。

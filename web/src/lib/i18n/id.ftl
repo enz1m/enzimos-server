@@ -5712,3 +5712,5 @@ sandbox-terminal-leave = Keluar dari layar penuh
 sandbox-terminal-of = Terminal sandbox
 sandbox-error-not-running = Mulai sandbox terlebih dahulu.
 sandbox-error-terminals-limit = Terlalu banyak terminal terbuka. Tutup salah satu dahulu.
+sandbox-ports = Port yang dipakai
+sandbox-ports-hint = Nama berasal dari sandbox dan tidak diperiksa.

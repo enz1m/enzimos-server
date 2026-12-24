@@ -5709,3 +5709,5 @@ sandbox-terminal-leave = 退出全屏
 sandbox-terminal-of = 沙盒终端
 sandbox-error-not-running = 请先启动沙盒。
 sandbox-error-terminals-limit = 打开的终端太多。请先关闭一个。
+sandbox-ports = 使用中的端口
+sandbox-ports-hint = 名称由沙盒提供，未经核实。

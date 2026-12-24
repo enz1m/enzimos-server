@@ -5756,3 +5756,5 @@ sandbox-terminal-leave = পূর্ণ স্ক্রিন থেকে ব�
 sandbox-terminal-of = স্যান্ডবক্সের টার্মিনাল
 sandbox-error-not-running = আগে স্যান্ডবক্স চালু করুন।
 sandbox-error-terminals-limit = অনেক বেশি টার্মিনাল খোলা আছে। আগে একটি বন্ধ করুন।
+sandbox-ports = ব্যবহৃত পোর্ট
+sandbox-ports-hint = নামগুলো স্যান্ডবক্স থেকে আসে এবং যাচাই করা হয় না।

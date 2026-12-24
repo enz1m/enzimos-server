@@ -8,7 +8,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use enzimos_server_protocol::{
     Sandbox, SandboxChange, SandboxCreate, SandboxCreated, SandboxLimits, SandboxLoads,
-    SandboxesOverview,
+    SandboxPort, SandboxesOverview,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -34,6 +34,7 @@ pub fn routes() -> Router<AppState> {
         .route("/sandboxes/image", post(fetch_image))
         .route("/sandboxes/{id}", put(change).delete(delete))
         .route("/sandboxes/{id}/loads", get(loads))
+        .route("/sandboxes/{id}/ports", get(ports))
         .route("/sandboxes/{id}/start", post(start))
         .route("/sandboxes/{id}/stop", post(stop))
         .route(
@@ -62,6 +63,7 @@ pub(crate) trait Sandboxes {
     fn set_reach(&self, id: &str, reach: &str) -> zbus::Result<()>;
     fn set_size(&self, id: &str, size: &str) -> zbus::Result<()>;
     fn loads(&self, id: &str) -> zbus::Result<String>;
+    fn ports(&self, id: &str) -> zbus::Result<String>;
     fn open_terminal(&self, id: &str, rows: u16, columns: u16) -> zbus::Result<zbus::OwnedFd>;
     fn touch(&self, id: &str) -> zbus::Result<()>;
 }
@@ -170,6 +172,10 @@ async fn overview(_admin: Admin) -> Result<Json<SandboxesOverview>> {
 
 async fn loads(_admin: Admin, UrlPath(id): UrlPath<String>) -> Result<Json<SandboxLoads>> {
     read(&service().await?.loads(&id).await.map_err(failure)?).map(Json)
+}
+
+async fn ports(_admin: Admin, UrlPath(id): UrlPath<String>) -> Result<Json<Vec<SandboxPort>>> {
+    read(&service().await?.ports(&id).await.map_err(failure)?).map(Json)
 }
 
 async fn configure(

@@ -5764,3 +5764,5 @@ sandbox-terminal-leave = पूर्ण स्क्रीन से बाह�
 sandbox-terminal-of = सैंडबॉक्स का टर्मिनल
 sandbox-error-not-running = पहले सैंडबॉक्स शुरू करें।
 sandbox-error-terminals-limit = बहुत अधिक टर्मिनल खुले हैं। पहले एक बंद करें।
+sandbox-ports = उपयोग में पोर्ट
+sandbox-ports-hint = ये नाम सैंडबॉक्स से आते हैं और जाँचे नहीं जाते।

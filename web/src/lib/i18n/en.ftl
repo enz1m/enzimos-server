@@ -5838,3 +5838,5 @@ sandbox-terminal-leave = Leave full screen
 sandbox-terminal-of = Sandbox terminal
 sandbox-error-not-running = Start the sandbox first.
 sandbox-error-terminals-limit = Too many terminals are open. Close one first.
+sandbox-ports = Ports in use
+sandbox-ports-hint = The names come from the sandbox and aren’t checked.

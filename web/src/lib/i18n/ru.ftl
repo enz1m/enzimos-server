@@ -5863,3 +5863,5 @@ sandbox-terminal-leave = Выйти из полноэкранного режим
 sandbox-terminal-of = Терминал песочницы
 sandbox-error-not-running = Сначала запустите песочницу.
 sandbox-error-terminals-limit = Открыто слишком много терминалов. Сначала закройте один.
+sandbox-ports = Используемые порты
+sandbox-ports-hint = Названия сообщает сама песочница, они не проверяются.

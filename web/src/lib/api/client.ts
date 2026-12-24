@@ -540,6 +540,7 @@ export const sandboxApi = {
   stop: (id: string) => request<void>("POST", `${sandbox(id)}/stop`),
   remove: (id: string) => request<void>("DELETE", sandbox(id)),
   loads: (id: string) => request<SandboxLoads>("GET", `${sandbox(id)}/loads`),
+  ports: (id: string) => request<SandboxPort[]>("GET", `${sandbox(id)}/ports`),
   async terminal(id: string, rows: number, columns: number): Promise<WebSocket> {
     const { ticket } = await request<ConsoleTicket>("POST", `${sandbox(id)}/terminal`);
     const query = new URLSearchParams({ ticket, rows: String(rows), columns: String(columns) });
@@ -619,6 +620,7 @@ import type { SandboxCreate } from "./generated/SandboxCreate";
 import type { SandboxCreated } from "./generated/SandboxCreated";
 import type { SandboxLimits } from "./generated/SandboxLimits";
 import type { SandboxLoads } from "./generated/SandboxLoads";
+import type { SandboxPort } from "./generated/SandboxPort";
 import type { SandboxesOverview } from "./generated/SandboxesOverview";
 
 export const agentsApi = {

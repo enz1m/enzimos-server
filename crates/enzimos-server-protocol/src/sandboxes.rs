@@ -114,6 +114,14 @@ sandbox_type! {
 }
 
 sandbox_type! {
+    /// A port that something in a sandbox listens on, by its own account.
+    pub struct SandboxPort {
+        pub port: u16,
+        pub program: String,
+    }
+}
+
+sandbox_type! {
     pub struct Sandbox {
         pub id: String,
         pub name: String,

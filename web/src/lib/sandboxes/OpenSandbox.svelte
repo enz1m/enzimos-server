@@ -2,6 +2,7 @@
   import type { Sandbox } from "../api/generated/Sandbox";
   import type { SandboxLimits } from "../api/generated/SandboxLimits";
   import type { SandboxLoads } from "../api/generated/SandboxLoads";
+  import type { SandboxPort } from "../api/generated/SandboxPort";
   import { bytes, day, relativeTime, untilTime } from "../format";
   import { dateLocale, t } from "../i18n";
   import { pollVisible } from "../poll";
@@ -45,6 +46,21 @@
     };
     void read();
     return pollVisible(read, 5000);
+  });
+
+  let ports = $state<SandboxPort[]>([]);
+  const running = $derived(s.phase === "running");
+  $effect(() => {
+    const asked = id;
+    ports = [];
+    if (!running) return;
+    const read = async () => {
+      const now = await source.ports(asked).catch(() => null);
+      if (now && asked === id) ports = now;
+    };
+    void read();
+    // Each time costs the sandbox a sign-in, which mustn't look like work.
+    return pollVisible(read, 15_000);
   });
 
   const samples = $derived(loads?.samples ?? []);
@@ -98,7 +114,14 @@
     {/if}
     <div class="parts" class:two={s.phase === "running"}>
       {#if s.phase === "running"}
-        <Section title={t("sandbox-terminal")}>{#key s.id}<Terminals id={s.id} name={s.name} />{/key}</Section>
+        <div class="inside">
+          <Section title={t("sandbox-terminal")}>{#key s.id}<Terminals id={s.id} name={s.name} />{/key}</Section>
+          {#if ports.length}
+            <Section title={t("sandbox-ports")} description={t("sandbox-ports-hint")}>
+              {#each ports as p (p.port)}<Row icon="network" title={String(p.port)} subtitle={p.program} />{/each}
+            </Section>
+          {/if}
+        </div>
       {/if}
       <Section title={t("sandbox-settings")}>
         {#snippet actions()}<Button onclick={() => (changing = true)}>{t("sandbox-change")}</Button>{/snippet}
@@ -129,6 +152,7 @@
   .load b { font-size: var(--enz-text-title3); font-weight: var(--enz-weight-semibold); }
   .load small { white-space: nowrap; }
   .parts { display: grid; gap: var(--enz-space-10); align-items: start; }
+  .inside { display: flex; flex-direction: column; gap: var(--enz-space-10); min-width: 0; }
   .parts.two { grid-template-columns: minmax(0, 7fr) minmax(0, 4fr); }
   @media (max-width: 1100px) { .parts.two { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 720px) { .loads { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
