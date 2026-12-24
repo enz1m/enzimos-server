@@ -32,8 +32,27 @@ pub const COMPACT_JOURNAL_BYTES: u64 = 4 << 20;
 pub const ZERO_PROOF_RANGE_BYTES: u64 = 1 << 30;
 /// Default RAID5 chunk size (128 KiB).
 pub const RAID5_CHUNK_BYTES: u64 = 128 << 10;
-/// Progress-based scrub stall threshold (120 s with zero sync_completed movement).
-const SCRUB_STALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long an array may show no progress before its work counts as stalled.
+pub(super) const STALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// Changes as long as an array gets on with its check or rebuild. md updates
+/// `sync_completed` only every few minutes on large disks, so what its members
+/// have read and written counts too.
+pub(super) fn progress(md: &str) -> Result<String> {
+    let mut progress = reshape::sys(md, "sync_completed")?;
+    if reshape::sys(md, "sync_action")? != "idle" {
+        for member in std::fs::read_dir(rebuild::sysfs(md, "../slaves")?).map_err(unavailable)? {
+            let stat = member.map_err(unavailable)?.path().join("stat");
+            // One that is pulled out just now has nothing to add.
+            let stat = std::fs::read_to_string(stat).unwrap_or_default();
+            for field in stat.split_whitespace().take(7) {
+                progress += " ";
+                progress += field;
+            }
+        }
+    }
+    Ok(progress)
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -2315,10 +2334,7 @@ pub(super) fn observe_md_check(kname: &str) -> Result<ScrubProof> {
             .map_err(unavailable)?
             .trim()
             .to_owned();
-        let completed = std::fs::read_to_string(format!("{md_sys}/sync_completed"))
-            .map_err(unavailable)?
-            .trim()
-            .to_owned();
+        let completed = progress(&format!("/dev/{kname}"))?;
         let deg = std::fs::read_to_string(format!("{md_sys}/degraded"))
             .map_err(unavailable)?
             .trim()
@@ -2339,7 +2355,7 @@ pub(super) fn observe_md_check(kname: &str) -> Result<ScrubProof> {
         if action == "idle" && last_progress.elapsed() > Duration::from_secs(5) {
             break;
         }
-        if last_progress.elapsed() > SCRUB_STALL_TIMEOUT {
+        if last_progress.elapsed() > STALL_TIMEOUT {
             // Nobody follows this check anymore, and a check that goes on
             // unnoticed looks like a fault.
             std::fs::write(format!("{md_sys}/sync_action"), "idle").map_err(unavailable)?;

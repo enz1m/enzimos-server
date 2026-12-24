@@ -4757,8 +4757,8 @@ fn assemble_sides(
     Ok(degraded)
 }
 
-/// Wait for an active FastMirror md rebuild to finish (making progress without an artificial
-/// 150s cap) and strictly verify exact device, active slot, `in_sync`, `write_mostly`, `degraded == 0`,
+/// Wait for an active FastMirror md rebuild to finish, as long as it makes progress, and strictly
+/// verify exact device, active slot, `in_sync`, `write_mostly`, `degraded == 0`,
 /// `sync_action == "idle"`, and `bitmap/backlog == 0`.
 pub fn wait_and_verify_fast_mirror_rebuild(
     pool: &str,
@@ -4780,39 +4780,33 @@ pub fn wait_and_verify_fast_mirror_rebuild(
         .ok_or_else(|| unavailable("unreadable replacement dm-integrity kname"))?
         .to_owned();
 
-    let mut last_progress = String::new();
-    let mut stalled_ticks: u32 = 0;
+    let mut last = String::new();
+    let mut changed = std::time::Instant::now();
     loop {
-        let deg = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/degraded"))
-            .unwrap_or_default();
-        let sa = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/sync_action"))
-            .unwrap_or_default();
-        let sc = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/sync_completed"))
-            .unwrap_or_default();
-        let sa_t = sa.trim();
-        if deg.trim() == "0" && sa_t == "idle" {
+        let read = |key: &str| {
+            std::fs::read_to_string(format!("/sys/block/{md_kname}/md/{key}")).unwrap_or_default()
+        };
+        let deg = read("degraded");
+        let action = read("sync_action").trim().to_owned();
+        let now = super::parity::progress(&md_path)?;
+        if deg.trim() == "0" && action == "idle" {
             break;
         }
-        if matches!(sa_t, "recover" | "resync") {
-            let cur = sc.trim();
-            if cur != last_progress {
-                last_progress = cur.to_owned();
-                stalled_ticks = 0;
-            } else {
-                stalled_ticks += 1;
-                // 480 * 250ms = 120s of zero progress while recovering -> stall error
-                require(
-                    stalled_ticks < 480,
-                    "FastMirror side replacement rebuild stalled with no progress for 120s",
-                )?;
-            }
+        if now != last {
+            last = now;
+            changed = std::time::Instant::now();
+        }
+        if matches!(action.as_str(), "recover" | "resync") {
+            require(
+                changed.elapsed() < super::parity::STALL_TIMEOUT,
+                "FastMirror side replacement rebuild stalled",
+            )?;
         } else {
             // Brief window right after `mdadm --add` before kernel transitions idle -> recover
-            stalled_ticks += 1;
             require(
-                stalled_ticks < 120,
+                changed.elapsed() < std::time::Duration::from_secs(30),
                 &format!(
-                    "FastMirror side replacement did not enter recovery (degraded='{}', sync_action='{sa_t}')",
+                    "FastMirror side replacement did not enter recovery (degraded='{}', sync_action='{action}')",
                     deg.trim()
                 ),
             )?;

@@ -1704,13 +1704,13 @@ fn settle(md: &str, lost: usize) -> Result<()> {
         if action == "idle" && reshape::sys(md, "degraded")? == lost.to_string() {
             return Ok(());
         }
-        let progress = reshape::sys(md, "sync_completed")?;
+        let progress = progress(md)?;
         if progress != previous {
             previous = progress;
             updated = Instant::now();
         }
         require(
-            updated.elapsed() < SCRUB_STALL_TIMEOUT,
+            updated.elapsed() < STALL_TIMEOUT,
             "The rebuild makes no progress. Check that all disks are connected.",
         )?;
         std::thread::sleep(Duration::from_millis(500));

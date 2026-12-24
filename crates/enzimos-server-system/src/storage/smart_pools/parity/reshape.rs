@@ -532,13 +532,13 @@ fn wait(md: &str, lost: usize) -> Result<()> {
             matches!(action.as_str(), "reshape" | "resync" | "recover" | "idle"),
             "unexpected sync action during reshape",
         )?;
-        let progress = sys(md, "sync_completed")?;
+        let progress = progress(md)?;
         if progress != previous {
             previous = progress;
             updated = Instant::now();
         }
         require(
-            updated.elapsed() < SCRUB_STALL_TIMEOUT,
+            updated.elapsed() < STALL_TIMEOUT,
             "reshape stalled. Retaining job and backup",
         )?;
         std::thread::sleep(Duration::from_millis(250));
@@ -660,7 +660,7 @@ fn rewrite_bad_blocks(md: &str, set: &ParitySet) -> Result<()> {
                     break;
                 }
                 require(
-                    started.elapsed() < SCRUB_STALL_TIMEOUT,
+                    started.elapsed() < Duration::from_secs(120),
                     "the damaged blocks could not be written again",
                 )?;
             }
