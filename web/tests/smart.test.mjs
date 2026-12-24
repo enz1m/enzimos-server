@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { distinctId, closedFolders, holdMessage, growFolder, parityOutlook, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
+import { distinctId, closedFolders, holdMessage, parityOutlook, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
 const t = (key) => key;
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
@@ -259,24 +259,6 @@ test("paused pools expose only the folder history for the selected revision", ()
   assert.deepEqual(recoveryFolders(paused), folders);
   assert.equal(recoveryFolders({ ...paused, revision: { ...revision, generation: 9 } }), null);
   assert.equal(recoveryFolders(pool), null);
-});
-
-test("a folder grows only after its new disk is in the pool", async () => {
-  const added = { ...members[0], records_guid: "new", disk: { ...members[0].disk, id: "new-disk", serial: "NEW" } };
-  let list = members, planned;
-  const server = {
-    finished: async (op) => {
-      if (op.id === "add") list = [...members, added];
-      return { ...op, state: op.id === "add" ? "completed" : "failed" };
-    },
-    smartPools: async () => ({ ...data, pools: [{ ...pool, inventory: { ...pool.inventory, members: list } }] }),
-    plan: async (_, params) => ((planned = params), { id: "grow", planSha256: "x" }),
-    submit: async (id) => ({ id, state: "running" }),
-  };
-  const growth = { pool: "photos", folder: { id: "f", name: "work" }, preset: "safe", legs: ["a", "b"], disk: added.disk };
-  const done = await growFolder(growth, { id: "add", state: "running" }, server);
-  assert.deepEqual(planned, { pool: "photos", folder: "f", members: ["a", "b", "new"], targetCopies: 2 });
-  assert.equal(done.state, "failed");
 });
 
 test("Parity texts follow failed and refilled disks", () => {

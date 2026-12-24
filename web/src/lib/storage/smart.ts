@@ -81,7 +81,6 @@ export type Folder = {
   /** Nothing more can be saved until there is space again. */
   full?: boolean;
 };
-import type { api, finished } from "../api/client";
 import type { SnapshotPolicy } from "../api/generated/SnapshotPolicy";
 import type { HostBudgetSummary, ParitySetStatus, RebuildSample } from "./layout";
 
@@ -1074,27 +1073,4 @@ export function protectedSlices(sizes: number[]) {
     }
   }
   return { paired, parity, unmatched, unusedByParity, tiers };
-}
-
-type Server = Pick<typeof api, "smartPools" | "plan" | "submit"> & { finished: typeof finished };
-export type Growth = { pool: string; folder: { id: string; name: string }; preset: SmartPreset; legs: string[]; disk: { id: string; serial: string } };
-
-/** Lets a folder use the disk that `adding` puts into its pool. Returns that change, if it came to it. */
-export async function growFolder({ pool, folder, preset, legs, disk }: Growth, adding: Operation, server: Server): Promise<Operation | undefined> {
-  // The page itself reports a disk that couldn't be added.
-  if ((await server.finished(adding)).state !== "completed") return;
-  const { pools } = status(await server.smartPools());
-  const added = pools
-    .find((p) => p.pool === pool)
-    ?.inventory?.members.find((m) => m.disk.id === disk.id || (disk.serial && m.disk.serial === disk.serial));
-  ensure(added);
-  if (legs.includes(added.records_guid)) return;
-  const copies = { safe: 2, superSafe: 3, fast: null }[preset];
-  const plan = await server.plan("smart-folder-device-change", {
-    pool,
-    folder: folder.id,
-    members: [...legs, added.records_guid],
-    ...(copies ? { targetCopies: copies } : {}),
-  });
-  return server.finished(await server.submit(plan.id, plan.planSha256));
 }

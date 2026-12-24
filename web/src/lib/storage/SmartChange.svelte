@@ -21,7 +21,6 @@
     distinctId,
     eligible,
     ensure,
-    growFolder,
     labels,
     minimum,
     nameOf,
@@ -347,6 +346,7 @@
               confirm,
               autoGrow: !poolDegradedOrRecovering && addChoice === "autogrow",
               keepAsSpare: poolDegradedOrRecovering || addChoice === "spare",
+              ...(!poolDegradedOrRecovering && addChoice === "attach" && attachableFolder ? { growFolder: attachableFolder.folder.id } : {}),
             })
           : undefined;
       case "expand":
@@ -507,26 +507,18 @@
         }
       }
       // Closing the dialog clears what these depend on.
-      const autoGrow = kind === "add" && req.params.autoGrow;
-      const extended =
-        kind === "add" && !poolDegradedOrRecovering && addChoice === "attach" && attachableFolder && p && disk
-          ? { pool: p.pool, folder: attachableFolder.folder, preset: attachableFolder.area.preset, legs: attachableFolder.legs, disk: disk.disk }
-          : null;
+      const grows = kind === "add" && (req.params.autoGrow || req.params.growFolder);
+      const extended = attachableFolder?.folder.name ?? "";
       submitted = true;
       close();
       // Only the original operation can resolve an interrupted reply.
       await reply;
       await refresh(true);
-      if (autoGrow && !refused) {
-        const added = await finished(op).catch(() => undefined);
-        if ((added?.result as { notGrown?: string } | null)?.notGrown === "one-disk") showToast("info", t("smart-add-waits"), undefined, 0);
-      }
-      if (extended && !refused) {
-        const failed = await growFolder(extended, op, { ...api, finished }).then(
-          (grown) => (grown && grown.state !== "completed" ? describeOperationError(grown.error, grown.result) : ""),
-          describe,
-        );
-        if (failed) showToast("error", t("smart-grow-folder-failed", { folder: extended.folder.name }), failed + " " + t("smart-grow-folder-retry"), 0);
+      if (grows && !refused) {
+        const added = (await finished(op).catch(() => undefined))?.result as { notGrown?: string; folderNotGrown?: string } | null | undefined;
+        if (added?.notGrown === "one-disk") showToast("info", t("smart-add-waits"), undefined, 0);
+        if (added?.folderNotGrown)
+          showToast("error", t("smart-grow-folder-failed", { folder: extended }), describeOperationError(added.folderNotGrown) + " " + t("smart-grow-folder-retry"), 0);
         await refresh(true);
       }
     } catch {

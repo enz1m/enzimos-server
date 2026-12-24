@@ -861,6 +861,13 @@ impl Operation {
             return Ok(json!({"params":params,"removesSnapshot":snapshot}));
         }
         if matches!(self.kind, "smart-pool-area-create" | "smart-pool-disk-add") {
+            if !params["growFolder"].is_null() {
+                let grows = self.kind == "smart-pool-disk-add"
+                    && params["autoGrow"] != true
+                    && params["keepAsSpare"] != true;
+                require(grows, "only a disk that is added can extend a folder")?;
+                folder_growth(&layout, params, None)?;
+            }
             let reservation =
                 super::provision::reserve(s, &self.state, id, &layout, params, self.kind)?;
             return Ok(
@@ -5889,7 +5896,14 @@ impl Provider for Operation {
         let op = self.of(&plan["params"]);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let result = op.perform(&plan, &progress);
+                let mut result = op.perform(&plan, &progress);
+                if let Ok(done) = &mut result
+                    && plan["params"]["growFolder"].is_string()
+                    && let Err(e) = op.grow_onto_new_disk(&plan["params"], &progress)
+                {
+                    tracing::warn!(%e, "folder not grown onto the new disk");
+                    done["folderNotGrown"] = json!(e.to_string());
+                }
                 super::readiness::refresh_soon(&op.mount);
                 result
             })
@@ -5899,7 +5913,48 @@ impl Provider for Operation {
     }
 }
 
+/// The change that lets a folder use one more disk of its pool.
+fn folder_growth(l: &super::Layout, params: &Value, disk: Option<&str>) -> Result<Value> {
+    let folder = l
+        .folders
+        .iter()
+        .find(|f| params["growFolder"] == f.id && f.retained_until.is_none())
+        .ok_or_else(|| invalid("unknown live folder"))?;
+    let area = l
+        .areas
+        .iter()
+        .find(|a| a.fs_uuid == folder.area)
+        .ok_or_else(|| invalid("this folder can't use one more disk by itself"))?;
+    let mut members: BTreeSet<&str> = area.legs.iter().map(String::as_str).collect();
+    if let Some(disk) = disk {
+        let added = l
+            .members
+            .iter()
+            .find(|m| m.disk.id == disk)
+            .ok_or_else(|| invalid("the new disk is not in the pool"))?;
+        members.insert(&added.records_guid);
+    }
+    let mut change = json!({"pool": params["pool"], "folder": folder.id, "members": members});
+    match area.preset {
+        enzimos_server_protocol::SmartPreset::Safe => change["targetCopies"] = json!(2),
+        enzimos_server_protocol::SmartPreset::SuperSafe => change["targetCopies"] = json!(3),
+        _ => {}
+    }
+    Ok(change)
+}
+
 impl Operation {
+    fn grow_onto_new_disk(&self, params: &Value, progress: &ProgressFn) -> Result<()> {
+        let layout = {
+            let _priority = super::writers::priority::policy(self.kind)?;
+            Store::review_policy(self.mount.clone())?.verified_layout(pool(params)?)?
+        };
+        let change = folder_growth(&layout, params, params["disk"].as_str())?;
+        let op = Self::new("smart-folder-device-change", &self.mount, &self.state);
+        let plan = op.plan_as(&change)?;
+        op.perform(&plan, progress).map(drop)
+    }
+
     /// Giving up what only a cache holds needs the password, like everything
     /// else that `smart-fast-discard` gives up. Apart from that it takes the
     /// same way as turning the cache off.
@@ -6472,7 +6527,12 @@ fn inventory(
         .map(|fm| {
             let led = (replacing.as_ref())
                 .filter(|job| job.leads() && job.home_id == fm.home_id)
-                .map(|job| (job.with_new_side(fm), super::ssd_tier::other_side(&job.side)));
+                .map(|job| {
+                    (
+                        job.with_new_side(fm),
+                        super::ssd_tier::other_side(&job.side),
+                    )
+                });
             let fm = led.as_ref().map_or(fm, |(fm, _)| fm);
             let mut status = super::ssd_tier::probe_fast_mirror_status(id, fm, &layout.members);
             let saves = super::writers::cohort::Cohort::lookup_home(id, &fm.fs_uuid)
