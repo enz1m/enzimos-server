@@ -17,7 +17,7 @@ use tokio::sync::Notify;
 use super::in_good_standing;
 use super::work::{Asker, holder, record};
 use crate::error::{Error, Result};
-use crate::sandboxes::{AVAILABLE, bus, failure, read, refusal};
+use crate::sandboxes::{bus, failure, read, refusal};
 use crate::store::AgentChange;
 use crate::{AppState, store};
 
@@ -195,7 +195,8 @@ impl Drop for Place {
     }
 }
 
-fn shown(now: i64, s: &Sandbox) -> Value {
+fn shown(state: &AppState, s: &Sandbox) -> Value {
+    let now = state.now();
     let minutes = |at: Option<i64>| at.map(|at| (at - now).max(0) / 60);
     json!({
         "sandbox": s.id,
@@ -210,6 +211,8 @@ fn shown(now: i64, s: &Sandbox) -> Value {
             SandboxReach::Internet => "internet",
             SandboxReach::InternetAndHome => "home",
         },
+        // For the person: a terminal and what runs on its ports.
+        "page": format!("https://{}/developer/{}", state.reach().0, s.id),
         "waitsForInternet": s.waits_for_internet,
         "stopsInMinutes": minutes(s.stops_at),
         "deletedInMinutes": minutes(s.deleted_at),
@@ -222,9 +225,8 @@ async fn owned(service: &AgentsProxy<'_>, owner: &str) -> Result<Owned> {
 
 pub(super) async fn list(state: &AppState, asker: &Asker) -> Result<Value> {
     let owned = owned(&service().await?, &asker.connection).await?;
-    let now = state.now();
     Ok(json!({
-        "sandboxes": owned.sandboxes.iter().map(|s| shown(now, s)).collect::<Vec<_>>(),
+        "sandboxes": owned.sandboxes.iter().map(|s| shown(state, s)).collect::<Vec<_>>(),
         "limits": {
             "running": owned.max_running,
             "existing": owned.max_existing,
@@ -336,7 +338,7 @@ pub(super) async fn create(state: &AppState, asker: &Asker, said: &Said) -> Resu
         note(&at, &by, "sandbox-create", "make", &name).await;
         let all = owned(&service, owner).await?.sandboxes;
         let made = all.iter().find(|s| s.id == made.id);
-        let mut answer = made.map_or_else(|| json!({}), |s| shown(at.now(), s));
+        let mut answer = made.map_or_else(|| json!({}), |s| shown(&at, s));
         answer["folder"] = "/home/ubuntu".into();
         Ok(answer)
     };
@@ -378,7 +380,7 @@ pub(super) async fn control(state: &AppState, asker: &Asker, said: &Said) -> Res
         }
         let all = owned(&service, owner).await?.sandboxes;
         let after = all.iter().find(|s| s.id == id);
-        Ok(after.map_or_else(|| json!({"sandbox": id}), |s| shown(at.now(), s)))
+        Ok(after.map_or_else(|| json!({"sandbox": id}), |s| shown(&at, s)))
     };
     whole(state, asker, work).await
 }
@@ -483,9 +485,9 @@ pub(super) fn ended() {
 }
 
 /// Stops the sandboxes of agents that are no longer connected or may no
-/// longer use them. Never returns while the server has sandboxes to give.
+/// longer use them. Never returns.
 pub(crate) async fn follow(state: AppState) {
-    while AVAILABLE {
+    loop {
         if let Err(e) = stop_left_over(&state).await {
             tracing::warn!(error = %e.message, "cannot stop the sandboxes of an agent that left");
         }

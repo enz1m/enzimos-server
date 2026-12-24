@@ -547,7 +547,7 @@ const TOOLS: &[Entry] = &[
     Entry {
         name: "create_sandbox",
         title: "Make a sandbox",
-        description: "Makes and starts a throwaway Ubuntu 26.04 computer of your own, and returns when it can be used. You are the user `ubuntu` with sudo. Docker, git, Node, Python and build tools are there. It stops when nothing happens in it, keeps its files, and is deleted some days later: keep nothing there that is needed for longer. Give no secrets to code you don't trust.",
+        description: "Makes and starts a throwaway Ubuntu 26.04 computer of your own, and returns when it can be used. You are the user `ubuntu` with sudo. Docker, git, Node, Python and build tools are there. It stops when nothing happens in it, keeps its files, and is deleted some days later: keep nothing there that is needed for longer. Give no secrets to code you don't trust. It belongs to this connection: when you are connected anew, you can't reach it any more.",
         needs: SANDBOXES,
         looks: false,
         plans: None,

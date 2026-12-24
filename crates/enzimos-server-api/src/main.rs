@@ -236,7 +236,7 @@ async fn main() -> ExitCode {
         .with_pki(pki.clone())
         .with_certificates(certificates.clone())
         .with_device_port(args.device_listen.port());
-    enzimos_server_api::app_names::spawn(state.clone(), certificates.clone());
+    enzimos_server_api::app_names::spawn(state.clone());
 
     // Renews the certificate before expiry or when names or addresses change,
     // and swaps it in without dropping connections.

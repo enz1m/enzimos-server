@@ -11,7 +11,7 @@
   import { imageDay } from "./choices";
   import { source } from "./source";
   import Terminals from "./Terminals.svelte";
-  import { days, doing, inGb, maker, sizeName } from "./texts";
+  import { days, doing, explain, inGb, maker, sizeName } from "./texts";
 
   type Action = "start" | "stop" | "restart";
   let {
@@ -48,6 +48,8 @@
     return pollVisible(read, 5000);
   });
 
+  // Opened by a name that also works elsewhere.
+  const away = !location.hostname.endsWith(".local");
   let ports = $state<SandboxPort[]>([]);
   const running = $derived(s.phase === "running");
   $effect(() => {
@@ -62,6 +64,26 @@
     // Each time costs the sandbox a sign-in, which mustn't look like work.
     return pollVisible(read, 15_000);
   });
+
+  let pageProblem = $state("");
+  async function openPage(port: number) {
+    pageProblem = "";
+    // Later than the click, the browser would block it. It gets no way back
+    // here before anything of the sandbox is in it.
+    const tab = window.open("about:blank", "_blank");
+    if (!tab) {
+      pageProblem = t("sandbox-page-blocked");
+      return;
+    }
+    tab.opener = null;
+    try {
+      const { url } = await source.page(id, port);
+      tab.location.replace(url);
+    } catch (e) {
+      tab.close();
+      pageProblem = explain(e);
+    }
+  }
 
   const samples = $derived(loads?.samples ?? []);
   const last = $derived(samples.at(-1));
@@ -117,8 +139,9 @@
         <div class="inside">
           <Section title={t("sandbox-terminal")}>{#key s.id}<Terminals id={s.id} name={s.name} />{/key}</Section>
           {#if ports.length}
-            <Section title={t("sandbox-ports")} description={t("sandbox-ports-hint")}>
-              {#each ports as p (p.port)}<Row icon="network" title={String(p.port)} subtitle={p.program} />{/each}
+            <Section title={t("sandbox-ports")} description={away ? `${t("sandbox-ports-hint")} ${t("sandbox-ports-home")}` : t("sandbox-ports-hint")}>
+              {#each ports as p (p.port)}<Row icon="network" title={String(p.port)} subtitle={p.program}>{#snippet aside()}<Button icon="external-link" onclick={() => openPage(p.port)}>{t("apps-open")}</Button>{/snippet}</Row>{/each}
+              {#if pageProblem}<p class="problem" role="alert">{pageProblem}</p>{/if}
             </Section>
           {/if}
         </div>
@@ -145,6 +168,7 @@
   .note b { display: block; font-weight: var(--enz-weight-semibold); }
   .note.warn { background: var(--enz-warning-soft); }
   .note.warn > :global(svg) { color: var(--enz-tone-warning-fg); }
+  .problem { margin: 0; padding: var(--enz-space-3) var(--enz-space-4); color: var(--enz-tone-error-fg); }
   small, .load > span { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
   .loads { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
   .load { padding: 12px 14px; border: 1px solid var(--enz-border); border-radius: 12px; background: var(--enz-surface); }

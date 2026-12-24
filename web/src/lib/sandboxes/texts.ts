@@ -12,7 +12,7 @@ export const inGb = (mib: number) => oneDecimal(mib / 1024);
 const EXPLAINED = new Set([
   "sandboxes-off", "sandboxes-unavailable", "too-many", "storage-limit", "storage-short", "memory-limit",
   "memory-short", "cpus-limit", "disk-limit", "home-not-allowed", "busy", "no-virtualization", "image-missing",
-  "image-damaged", "network-changed", "start-failed", "not-running", "terminals-limit",
+  "image-damaged", "network-changed", "start-failed", "not-running", "terminals-limit", "too-many-calls",
 ]);
 
 /** Why the server didn't do something with a sandbox. */

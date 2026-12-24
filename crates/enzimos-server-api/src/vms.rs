@@ -401,6 +401,15 @@ pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
 /// Whether a console's session may still use it: it exists, has not timed
 /// out, and its account is still an enabled administrator.
 pub(crate) async fn session_allows_console(state: &AppState, token_hash: [u8; 32]) -> bool {
+    session_of_admin(state, token_hash, true).await
+}
+
+/// The same, and whether asking counts as activity.
+pub(crate) async fn session_of_admin(
+    state: &AppState,
+    token_hash: [u8; 32],
+    activity: bool,
+) -> bool {
     let now = state.now();
     state
         .store
@@ -411,8 +420,7 @@ pub(crate) async fn session_allows_console(state: &AppState, token_hash: [u8; 32
                     && row.last_seen >= now - crate::auth::IDLE_SECONDS
                     && row.created_at >= now - crate::auth::ABSOLUTE_SECONDS
             });
-            if ok {
-                // Using the console is activity.
+            if ok && activity {
                 crate::store::touch_session(conn, &token_hash, now)?;
             }
             Ok(ok)

@@ -16,7 +16,7 @@ use serde_json::json;
 use crate::AppState;
 use crate::auth::{Admin, Client, audit};
 use crate::error::{Error, Result};
-use crate::sandbox_terminal as terminal;
+use crate::{sandbox_pages, sandbox_terminal as terminal};
 
 /// Whether this server has sandboxes to give.
 pub(crate) const AVAILABLE: bool = false;
@@ -35,6 +35,10 @@ pub fn routes() -> Router<AppState> {
         .route("/sandboxes/{id}", put(change).delete(delete))
         .route("/sandboxes/{id}/loads", get(loads))
         .route("/sandboxes/{id}/ports", get(ports))
+        .route(
+            "/sandboxes/{id}/ports/{port}/open",
+            post(sandbox_pages::open),
+        )
         .route("/sandboxes/{id}/start", post(start))
         .route("/sandboxes/{id}/stop", post(stop))
         .route(
@@ -65,6 +69,7 @@ pub(crate) trait Sandboxes {
     fn loads(&self, id: &str) -> zbus::Result<String>;
     fn ports(&self, id: &str) -> zbus::Result<String>;
     fn open_terminal(&self, id: &str, rows: u16, columns: u16) -> zbus::Result<zbus::OwnedFd>;
+    fn connect(&self, id: &str, port: u16) -> zbus::Result<zbus::OwnedFd>;
     fn touch(&self, id: &str) -> zbus::Result<()>;
 }
 
@@ -111,6 +116,7 @@ const CODES: &[&str] = &[
     "start-failed",
     "not-running",
     "terminals-limit",
+    "too-many-calls",
 ];
 
 /// The code and the text, when it was the service that refused.

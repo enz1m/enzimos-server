@@ -541,6 +541,8 @@ export const sandboxApi = {
   remove: (id: string) => request<void>("DELETE", sandbox(id)),
   loads: (id: string) => request<SandboxLoads>("GET", `${sandbox(id)}/loads`),
   ports: (id: string) => request<SandboxPort[]>("GET", `${sandbox(id)}/ports`),
+  /** An address that lets this browser in once, within a minute. */
+  page: (id: string, port: number) => request<{ url: string }>("POST", `${sandbox(id)}/ports/${port}/open`),
   async terminal(id: string, rows: number, columns: number): Promise<WebSocket> {
     const { ticket } = await request<ConsoleTicket>("POST", `${sandbox(id)}/terminal`);
     const query = new URLSearchParams({ ticket, rows: String(rows), columns: String(columns) });

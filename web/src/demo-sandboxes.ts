@@ -72,6 +72,7 @@ export function demoSandboxes(screen: string): SandboxSource {
     stop: done,
     remove: done,
     terminal: async () => demoTerminal(),
+    page: async () => ({ url: "about:blank" }),
     ports: async () => [{ port: 5173, program: "node" }, { port: 5432, program: "postgres" }, { port: 8080, program: "docker-proxy" }],
     loads: async () => ({
       samples: cpu.map((cpuPercent, i) => ({ cpuPercent, memoryMib: memory[i], storageMib: storage[i], networkBytesPerSecond: network[i] })),

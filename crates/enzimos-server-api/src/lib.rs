@@ -25,6 +25,7 @@ pub mod peers;
 mod random;
 mod replication;
 pub mod restic;
+mod sandbox_pages;
 mod sandbox_terminal;
 pub mod sandboxes;
 pub mod seal;
@@ -409,7 +410,10 @@ impl Drop for SetupReservation {
 
 /// Goes on with the changes agents had under way when this service stopped.
 pub async fn resume_agent_changes(state: AppState) {
-    tokio::spawn(agents::follow_sandboxes(state.clone()));
+    if sandboxes::AVAILABLE {
+        tokio::spawn(agents::follow_sandboxes(state.clone()));
+        tokio::spawn(sandbox_pages::follow(state.clone()));
+    }
     agents::resume(state).await;
 }
 

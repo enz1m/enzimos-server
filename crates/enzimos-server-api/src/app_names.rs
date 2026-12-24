@@ -7,7 +7,7 @@
 //! reaches them, and the dashboard's own security headers are not applied
 //! to their pages.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -22,7 +22,7 @@ use tokio::sync::Mutex;
 use zbus::OwnedObjectPath;
 
 use crate::AppState;
-use crate::serve::{Certificates, certified_key};
+use crate::serve::certified_key;
 
 /// How often the installed apps are checked.
 const REFRESH: Duration = Duration::from_secs(15);
@@ -66,17 +66,17 @@ fn host_of(url: &str) -> Option<String> {
 
 /// Keeps names, certificates and mDNS records in step with the installed
 /// apps.
-pub fn spawn(state: AppState, certificates: Arc<Certificates>) {
+pub fn spawn(state: AppState) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(REFRESH);
         loop {
             interval.tick().await;
-            refresh(&state, &certificates).await;
+            refresh(&state).await;
         }
     });
 }
 
-async fn refresh(state: &AppState, certificates: &Certificates) {
+async fn refresh(state: &AppState) {
     let Ok(apps) = crate::apps::query(state, "apps", serde_json::json!({"routesOnly":true})).await
     else {
         return;
@@ -90,13 +90,23 @@ async fn refresh(state: &AppState, certificates: &Certificates) {
             hosts.insert(host, port);
         }
     }
+    *state.app_names.hosts.write().expect("app names lock") = hosts;
+    publish(state).await;
+}
+
+/// Gives certificates to the names of apps and of pages in sandboxes, and
+/// announces them.
+pub(crate) async fn publish(state: &AppState) {
     let names = &state.app_names;
-    // Certificates for new names; the old ones stay in memory until the app goes.
+    // Held to the end, so that two at once can't undo each other.
     let mut issued = names.issued.lock().await;
-    issued.retain(|name, _| hosts.contains_key(name));
+    let mut hosts = crate::sandbox_pages::names();
+    hosts.extend(names.hosts.read().expect("app names lock").keys().cloned());
+    // Certificates for new names; the old ones stay in memory until the app goes.
+    issued.retain(|name, _| hosts.contains(name));
     if let Some(pki) = state.pki.clone() {
         for name in hosts
-            .keys()
+            .iter()
             .filter(|n| !issued.contains_key(*n))
             .cloned()
             .collect::<Vec<_>>()
@@ -119,23 +129,42 @@ async fn refresh(state: &AppState, certificates: &Certificates) {
             }
         }
     }
-    certificates.set_names(issued.clone());
-    drop(issued);
-    *names.hosts.write().expect("app names lock") = hosts.clone();
+    if let Some(certificates) = &state.certificates {
+        certificates.set_names(issued.clone());
+    }
     if let Err(e) = announce(names, &hosts).await {
         tracing::warn!(%e, "app names not announced");
     }
 }
 
+/// Waits until the home network knows `name`, but not for long.
+pub(crate) async fn settled(state: &AppState, name: &str) {
+    const ESTABLISHED: i32 = 2;
+    let names = &state.app_names;
+    let group = names.groups.lock().await.get(name).map(|g| g.0.clone());
+    let (Some(group), Some(connection)) = (group, names.bus.get()) else {
+        return;
+    };
+    for _ in 0..30 {
+        let interface = Some("org.freedesktop.Avahi.EntryGroup");
+        let asked = connection.call_method(Some(AVAHI), &group, interface, "GetState", &());
+        match asked.await.map(|state| state.body().deserialize::<i32>()) {
+            Ok(Ok(state)) if state != ESTABLISHED => {}
+            _ => return,
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// Publishes each name for the server's addresses and withdraws names of
 /// removed apps.
-async fn announce(names: &AppNames, hosts: &HashMap<String, u16>) -> zbus::Result<()> {
+async fn announce(names: &AppNames, hosts: &HashSet<String>) -> zbus::Result<()> {
     let addresses = crate::tls::Identity::current().addresses;
     let connection = names.bus.get_or_try_init(zbus::Connection::system).await?;
     let mut groups = names.groups.lock().await;
     let stale: Vec<String> = groups
         .iter()
-        .filter(|(name, (_, published))| !hosts.contains_key(*name) || *published != addresses)
+        .filter(|(name, (_, published))| !hosts.contains(*name) || *published != addresses)
         .map(|(name, _)| name.clone())
         .collect();
     for name in stale {
@@ -151,7 +180,7 @@ async fn announce(names: &AppNames, hosts: &HashMap<String, u16>) -> zbus::Resul
                 .await;
         }
     }
-    for name in hosts.keys() {
+    for name in hosts {
         if groups.contains_key(name) || addresses.is_empty() {
             continue;
         }
@@ -236,6 +265,14 @@ fn requested_host(request: &Request) -> Option<String> {
     header.map(|h| h.0)
 }
 
+/// Whether the request came by the name it asks for, from a private address.
+fn at_home(host: &str, sni: Option<&str>, request: &Request) -> bool {
+    let from = request
+        .extensions()
+        .get::<ConnectInfo<std::net::SocketAddr>>();
+    Some(host) == sni && from.is_some_and(|c| crate::tls::is_private(c.0.ip().to_canonical()))
+}
+
 pub async fn route(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let refused = || {
         (
@@ -284,15 +321,20 @@ pub async fn route(State(state): State<AppState>, request: Request, next: Next) 
             };
         }
     }
+    if crate::sandbox_pages::has(&host) {
+        let device = request
+            .extensions()
+            .get::<crate::serve::PeerCertificate>()
+            .is_some_and(|p| p.0.is_some());
+        if device || !at_home(&host, sni, &request) {
+            return refused();
+        }
+        return crate::sandbox_pages::serve(&state, &host, request).await;
+    }
     match state.app_names.port(&host) {
         Some(port) => {
             // A public client must not bypass app grants by requesting a LAN alias.
-            if Some(host.as_str()) != sni
-                || !request
-                    .extensions()
-                    .get::<ConnectInfo<std::net::SocketAddr>>()
-                    .is_some_and(|c| crate::tls::is_private(c.0.ip().to_canonical()))
-            {
+            if !at_home(&host, sni, &request) {
                 return refused();
             }
             proxy(port, &host, request).await
@@ -327,7 +369,7 @@ const HOP_BY_HOP: [HeaderName; 7] = [
     header::TRANSFER_ENCODING,
 ];
 
-fn strip_hop_by_hop(headers: &mut HeaderMap, upgrading: bool) {
+pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap, upgrading: bool) {
     for name in HOP_BY_HOP {
         headers.remove(name);
     }
@@ -347,37 +389,29 @@ fn bad_gateway() -> Response {
         .into_response()
 }
 
-fn strip_dashboard_credentials(headers: &mut HeaderMap) {
+pub(crate) fn strip_dashboard_credentials(headers: &mut HeaderMap) {
     headers.remove(enzimos_server_protocol::CSRF_HEADER);
-    let cookies: Vec<_> = headers
+    without_cookie(headers, crate::auth::COOKIE);
+}
+
+/// Leaves one field with all the others. HTTP/2 may bring each cookie in its
+/// own, and what speaks only HTTP/1.1 doesn't expect that.
+pub(crate) fn without_cookie(headers: &mut HeaderMap, cookie: &str) {
+    let kept: Vec<&[u8]> = headers
         .get_all(header::COOKIE)
         .iter()
-        .filter_map(|field| {
-            let pairs = field
-                .as_bytes()
-                .split(|b| *b == b';')
-                .map(<[u8]>::trim_ascii)
-                .filter(|pair| {
-                    !pair.is_empty()
-                        && pair
-                            .split(|b| *b == b'=')
-                            .next()
-                            .unwrap_or_default()
-                            .trim_ascii()
-                            != crate::auth::COOKIE.as_bytes()
-                })
-                .collect::<Vec<_>>();
-            if pairs.is_empty() {
-                return None;
-            }
-            let mut value = HeaderValue::from_bytes(&pairs.join(&b"; "[..])).ok()?;
-            value.set_sensitive(true);
-            Some(value)
+        .flat_map(|field| field.as_bytes().split(|b| *b == b';'))
+        .map(<[u8]>::trim_ascii)
+        .filter(|pair| {
+            let name = pair.split(|b| *b == b'=').next().unwrap_or_default();
+            !pair.is_empty() && name.trim_ascii() != cookie.as_bytes()
         })
         .collect();
+    let kept = HeaderValue::from_bytes(&kept.join(&b"; "[..]));
     headers.remove(header::COOKIE);
-    for value in cookies {
-        headers.append(header::COOKIE, value);
+    if let Some(mut value) = kept.ok().filter(|kept| !kept.is_empty()) {
+        value.set_sensitive(true);
+        headers.insert(header::COOKIE, value);
     }
 }
 
