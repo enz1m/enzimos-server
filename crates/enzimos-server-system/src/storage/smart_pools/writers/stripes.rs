@@ -112,7 +112,7 @@ fn extents(file: &File, at: u64) -> Vec<(u64, u64, Option<u64>)> {
         })
         .collect();
     if extents.is_empty() {
-        let next = map.extents.iter().take(map.mapped as usize).last();
+        let next = map.extents.iter().take(map.mapped as usize).next_back();
         let next = match next {
             Some(e) if e.flags & FIEMAP_EXTENT_LAST == 0 => e.logical + e.length,
             _ => u64::MAX,
