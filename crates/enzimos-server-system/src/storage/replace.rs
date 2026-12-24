@@ -146,7 +146,7 @@ impl Provider for DiskReplace {
             return Err(Refusal(
                 "pool-fenced",
                 format!(
-                    "{pool_name} has newer files on a disk that isn't connected; Pools says what to do"
+                    "{pool_name} may have newer files on a disk that isn't connected; Pools says what to do"
                 ),
             ));
         }
