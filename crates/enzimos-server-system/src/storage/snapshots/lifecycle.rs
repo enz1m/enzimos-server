@@ -91,7 +91,7 @@ fn review(state: &StateFiles, d: &Durable, p: &Value) -> Result<Value, Refusal> 
     }
     let zfs = kind == PoolKind::Zfs;
     let mut result = json!({"action":action,"dataset":ds,"kind":kind,"identity":identity(kind,if zfs{ds}else{&path})?});
-    if zfs && matches!(action, "delete" | "rollback" | "properties") {
+    if zfs && matches!(action, "delete" | "rollback") {
         crate::replication::check_dataset_change(ds)?;
     }
     if matches!(action, "delete" | "rollback") {

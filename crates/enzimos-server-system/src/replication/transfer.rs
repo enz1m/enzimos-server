@@ -648,18 +648,13 @@ pub fn watch() {
                 Ok(())
             });
         }
-        if j.enabled
-            && !j.pins.is_empty()
-            && j.source
-                .check(&j.limits, &j.pins, j.progress, false)
-                .is_err()
-        {
+        if j.enabled && !j.pins.is_empty() && j.source.is_over(&j.limits, &j.pins, j.progress) {
             let _ = transaction(|db| {
                 let live = db.jobs.get_mut(&key).ok_or_else(deny)?;
                 if live.generation == j.generation {
                     retire(
                         live,
-                        "Replication has fallen behind. The next run will need a full send.",
+                        "This copy plan was switched off: its folder changed, its snapshot got too old, or space ran low. Make a new plan to copy this folder again.",
                     );
                 }
                 Ok(())

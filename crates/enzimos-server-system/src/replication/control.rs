@@ -392,8 +392,13 @@ pub fn request(scope: &str, identity: &str, body: &str) -> Result<Value> {
                     let job = db
                         .jobs
                         .get_mut(key)
-                        .filter(|j| j.link == link && j.enabled)
+                        .filter(|j| j.link == link)
                         .ok_or_else(deny)?;
+                    if !job.enabled {
+                        return Err(io::Error::other(
+                            "This copy plan is switched off. Make a new one to copy this folder again.",
+                        ));
+                    }
                     if action == "retire" {
                         retire(job, "Cancellation pending");
                         return Ok(Some(job.generation.clone()));

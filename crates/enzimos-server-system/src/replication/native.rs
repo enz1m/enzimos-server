@@ -62,6 +62,7 @@ pub struct Source {
     pub pool_guid: u64,
     pub dataset_guid: u64,
     pub raw: bool,
+    /// Its size limit when the plan was made. That can change later.
     pub quota: u64,
 }
 pub(super) fn pool_info(pool: &str) -> Result<(u64, u64, u64)> {
@@ -80,7 +81,7 @@ pub(super) fn pool_info(pool: &str) -> Result<(u64, u64, u64)> {
         &["list", "-Hp", "-o", "guid,size,free,health", pool],
     )?;
     let fields = list.split_whitespace().collect::<Vec<_>>();
-    let [id, size, free, "ONLINE"] = fields.as_slice() else {
+    let [id, size, free, "ONLINE" | "DEGRADED"] = fields.as_slice() else {
         return Err(invalid());
     };
     Ok((guid(id)?, number(size)?, number(free)?))
@@ -164,23 +165,50 @@ impl Source {
         progress: i64,
         creating: bool,
     ) -> Result<()> {
-        let (live, space) = Self::inspect(&self.dataset)?;
-        if live != *self {
-            return Err(invalid());
+        if self.has_room(limits, pins, progress, creating)? {
+            Ok(())
+        } else {
+            Err(io::Error::other(
+                "Source retention or free space limit reached",
+            ))
         }
+    }
+    /// Whether its snapshots can't be kept any longer, or it is another folder
+    /// by now. A pool that is closed or can't be read for a while says nothing
+    /// about that.
+    pub fn is_over(&self, limits: &Limits, pins: &[Transfer], progress: i64) -> bool {
+        matches!(self.has_room(limits, pins, progress, false), Ok(false))
+    }
+    fn has_room(
+        &self,
+        limits: &Limits,
+        pins: &[Transfer],
+        progress: i64,
+        creating: bool,
+    ) -> Result<bool> {
+        let (live, space) = Self::inspect(&self.dataset)?;
+        let Some(space) = self.still(live, space) else {
+            return Ok(false);
+        };
         let progress = u64::try_from(progress).unwrap_or(0);
         let dates = pins
             .iter()
             .map(|t| t.created.max(progress))
             .collect::<Vec<_>>();
-        limits
-            .check(
-                space,
-                storage::now().try_into().unwrap_or_default(),
-                &dates,
-                creating,
-            )
-            .map_err(|_| io::Error::other("Source retention or free space limit reached"))
+        let now = storage::now().try_into().unwrap_or_default();
+        Ok(limits.check(space, now, &dates, creating).is_ok())
+    }
+    /// The space for a plan's folder, unless `live` is another one. Its limit
+    /// may have been changed, or removed: only a new plan needs one.
+    fn still(&self, live: Self, mut space: Space) -> Option<Space> {
+        let quota = self.quota;
+        if (Self { quota, ..live }) != *self {
+            return None;
+        }
+        if space.quota == 0 && quota != 0 {
+            space.quota = space.used.saturating_add(space.available);
+        }
+        Some(space)
     }
     pub fn snapshot(&self, tx: &str) -> Result<String> {
         source_pool(&self.dataset)?;
@@ -1204,6 +1232,46 @@ pub fn restore_encrypted_replica(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_plan_goes_on_when_the_size_limit_changes() {
+        let plan = Source {
+            dataset: "tank/docs".into(),
+            pool_guid: 1,
+            dataset_guid: 2,
+            raw: true,
+            quota: 8 * GIB,
+        };
+        let runs = |live: Source, creating| {
+            let space = Space {
+                size: 100 * GIB,
+                free: 60 * GIB,
+                available: 50 * GIB,
+                quota: live.quota,
+                used: 5 * GIB,
+            };
+            plan.still(live, space)
+                .is_some_and(|s| Limits::default().check(s, 9, &[], creating).is_ok())
+        };
+        let with = |quota| Source {
+            quota,
+            ..plan.clone()
+        };
+        for limit in [8 * GIB, 20 * GIB, 0] {
+            assert!(runs(with(limit), true));
+        }
+        // It is nearly full.
+        assert!(!runs(with(6 * GIB), true));
+        let other = Source {
+            dataset_guid: 3,
+            ..plan.clone()
+        };
+        assert!(!runs(other, false));
+        let plain = Source {
+            raw: false,
+            ..plan.clone()
+        };
+        assert!(!runs(plain, false));
+    }
     #[test]
     fn resume_is_scoped_to_the_pinned_lineage_and_mode() {
         let t = Transfer {
