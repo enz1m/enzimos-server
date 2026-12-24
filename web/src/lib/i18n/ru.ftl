@@ -2823,13 +2823,108 @@ step-importing-vms = Импорт…
 smart-intro = Умные пулы позволяют выбирать защиту для каждой папки. Классические пулы используют одну схему.
 smart-safe = Безопасный
 smart-superSafe = Супер безопасно
-folder-preset-unsafe = Один диск, без копии. При его отказе папка будет потеряна.
-folder-preset-safe = 2 копии или чётность. Выдержит отказ 1 диска.
-folder-preset-superSafe = 3 копии. Выдержит отказ 2 дисков.
-folder-preset-fast = Разделена для скорости. При отказе 1 диска пропадёт всё.
-folder-preset-superFast = 2 копии, 1 на SSD. Выдержит отказ 1 диска.
-folder-preset-custom = Вы выбираете диски и роль каждого.
-folder-name-rule = Строчные латинские буквы, цифры, - и _. Первой идёт буква.
+folder-preset-unsafe = Один диск, без копии
+folder-preset-safe = Каждый файл на 2 дисках
+folder-preset-safe-parity = Чётность, экономит место
+folder-preset-superSafe = Каждый файл на 3 дисках
+folder-preset-fast = Разделена по всем дискам
+folder-preset-superFast = 2 копии, 1 на SSD
+folder-preset-custom = Диски выбираете вы
+folder-level-unsafe = Небезопасно
+folder-level-safe = Безопасно
+folder-level-superSafe = Супербезопасно
+folder-level-fast = Быстро
+folder-level-superFast = Супербыстро
+folder-level-custom = Своё
+folder-protection = Защита
+folder-name-rule = Строчные латинские буквы, цифры, - и _, до 32 знаков. Первой идёт буква.
+folder-name-taken = В этом пуле уже есть папка { $name }.
+folder-fact-fail = Может отказать
+folder-fact-takes = 1 ТБ занимает
+folder-fact-room = Поместится
+folder-room-about = около { $size }
+folder-room-shared = общее место
+folder-room-unknown = неизвестно
+folder-disks-auto = { $count }, автоматически
+folder-disks-chosen = { $count }, выбраны
+folder-needs-mixed = Нужны SSD и HDD
+folder-refuse-mixed = Выберите хотя бы один SSD и один HDD.
+folder-refuse-single = «Небезопасно» использует один диск. Выберите один или возьмите «Быстро» для нескольких.
+folder-options = Другие параметры
+folder-parity-help = Занимает меньше, чем 2 копии. Нужно не меньше 3 дисков.
+folder-parity-no-mirror = Нельзя вместе с Fast mirror.
+folder-disks-any = Все подходящие, в том числе добавленные позже.
+folder-disks-one = Сервер выберет один диск.
+folder-disks-exact = Только выбранные вами.
+folder-disks-choose = Выбрать
+folder-disk-free = свободно { $size }
+folder-role-data = Файлы
+folder-role-cache = Кэш
+folder-role-fastMirror = Fast mirror
+folder-role-excluded = Не используется
+folder-roles-help = Кэш ускоряет чтение, но это не копия. Fast mirror хранит копию на SSD.
+folder-cache-read = Для чтения
+folder-cache-both = Для чтения и записи
+folder-size = Размер, ГиБ
+folder-size-each = Размер на каждом диске, ГиБ
+folder-size-free = До { $size }.
+folder-size-free-each = До { $size } на каждом диске.
+folder-size-none = На каждом диске нужно не меньше 1 ГиБ свободного места.
+folder-size-whole = Введите целое число от 1.
+folder-size-max = Не больше { $max } ГиБ.
+folder-size-over = Свободно только { $size }.
+folder-use-all = Занять всё свободное место
+folder-use-new-set = Занять и оставшееся место
+folder-use-ssd = Занять весь SSD
+folder-space-choose = Размер задаёте вы.
+folder-shares-set = Делит место с папками с чётностью на этих дисках.
+folder-takes-sides = { $size } на SSD и на HDD
+folder-takes-now = Займёт сразу
+folder-speed = Скорость
+folder-speed-value = Чтение около { $read } МБ/с, запись { $write } МБ/с
+folder-speed-unknown = Ещё не измерена.
+folder-speed-later = Не измерена. Пул должен быть исправен и ничем не занят.
+folder-measure = Измерить
+folder-measuring = Измерение…
+folder-checking = Проверка…
+folder-check-failed = Сервер не смог проверить этот выбор, поэтому создать папку сейчас нельзя.
+folder-warn-lost = Если диск откажет, все файлы в этой папке будут потеряны.
+folder-warn-pinned = Диски, добавленные позже, не используются для этой папки.
+folder-warn-cache = Польза кэша зависит от того, какие файлы вы часто открываете.
+folder-warn-busy = Другое изменение занимает место в этом пуле. Пока оно не закончится, показанное место приблизительно.
+folder-warn-low = Мало свободного места: { $disks }.
+folder-warn-group = В большом пуле несколько групп чётности. Если в одной группе откажут 2 диска, файлы этой группы будут потеряны.
+folder-parity-wait = Сохранять по сети можно будет, когда диски подготовятся. Это может занять часы или дни.
+folder-create-title = Создать { $name }?
+folder-create = Создать папку
+folder-ack = Я понимаю: если диск откажет, все файлы в этой папке будут потеряны.
+folder-may-fail = { $count ->
+    [0] Ни один диск не должен отказать
+    [one] Может отказать { $count } диск
+    [few] Могут отказать { $count } диска
+   *[other] Могут отказать { $count } дисков
+}
+folder-fail-count = { $count ->
+    [0] ни один
+    [one] { $count } диск
+    [few] { $count } диска
+   *[other] { $count } дисков
+}
+folder-fail-group = { $count } в каждой группе
+folder-needs-disks = { $count ->
+    [one] Нужен { $count } диск
+    [few] Нужны { $count } диска
+   *[other] Нужно { $count } дисков
+}
+folder-refuse-disks = { $count ->
+    [one] Выберите хотя бы { $count } диск.
+    [few] Выберите хотя бы { $count } диска.
+   *[other] Выберите хотя бы { $count } дисков.
+}
+folder-takes-each = { $count ->
+    [1] { $size } на 1 диске
+   *[other] { $size } на каждом диске (дисков: { $count })
+}
 smart-fast = Быстрый (без защиты)
 smart-safe-help = Хранит две копии на разных дисках. Если обе копии исправны, файлы могут пережить сбой одного диска.
 smart-superSafe-help = Хранит три копии на разных дисках. Если все копии исправны, файлы могут пережить сбой двух дисков.

@@ -451,6 +451,8 @@ export function smartDemo(path: string, init?: RequestInit) {
           }
         : null,
     });
+    const room = res.allocationPerTb.map((a) => a.allocatableBytes);
+    if (["parity", "fastMirror"].includes(policy.recipe.kind) && room.length) res.automaticMemberBytes = Math.min(...room);
     return Response.json(res);
   }
   if (path.startsWith("/api/v1/operations/") && mode) {

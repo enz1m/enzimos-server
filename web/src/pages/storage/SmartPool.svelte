@@ -170,6 +170,8 @@
     rescue: t("ui-smart-pool-check-recovery"),
     disks: t("ui-smart-pool-pool-disks"),
   };
+  // Derived, so that the dialog stays open when only its content changes. A new folder has its own.
+  const panelOpen = $derived(open && panel !== "newFolder");
   let newFolderName = $state("");
   let panelSession = $state(0);
   let maintOpen = $state(false);
@@ -1941,13 +1943,7 @@
   })}
   ondone={() => void refresh(true)}
 />
-<Dialog
-  bind:open
-  wide
-  actions={panel === "newFolder" || panel === "changeLayout" ? undefined : closeAction}
-  title={(panel === "folder" ? folder?.name : panel === "changeLayout" && folder ? t("ui-smart-pool-change-layout-arg1", {arg1: String(folder.name)}) : titles[panel] ?? "") + (panel ? " · " : "") + name}
->
-  <div class="stack">
+{#snippet poolNotices()}
     {#if i?.activeIntentJob}
       <div class="intent-progress" role="status">
         <Icon name="info" size={16} />
@@ -2081,29 +2077,42 @@
       {/if}
     {/each}
     {#if blocked}<p class="notice">{t("ui-smart-pool-changes-are-blocked-for")} {name}. {r.reason}</p>{/if}
-    {#if open && panel === "newFolder" && i}
-      {#key panelSession}
-      <LayoutBuilder
-        mode="create"
-        poolId={pool.pool}
-        bind:folderName={newFolderName}
-        takenNames={folders.map((f) => f.name)}
-        disks={diskInfos}
-        budget={hostBudget}
-        prereqError={createPrereqError}
-        needsNewAllocation={(p, members) =>
-          p.recipe.kind === "single" ||
-          p.recipe.kind === "fastMirror" ||
-          (p.recipe.kind === "parity" && !matchingReadyParitySet(members))}
-        submitting={layoutSubmitting}
-        {message}
-        {canCalibrate}
-        onSubmit={submitLayout}
-        onCancel={() => (open = false)}
-        onCalibrate={calibratePoolDisks}
-      />
-      {/key}
-    {:else if open && panel === "changeLayout" && i && folder}
+{/snippet}
+{#if open && panel === "newFolder" && i}
+  {#key panelSession}
+    <LayoutBuilder
+      mode="create"
+      bind:open={() => true, (to) => to || panel !== "newFolder" || (open = false)}
+      poolId={pool.pool}
+      bind:folderName={newFolderName}
+      takenNames={folders.map((f) => f.name)}
+      disks={diskInfos}
+      budget={hostBudget}
+      prereqError={createPrereqError}
+      needsNewAllocation={(p, members) =>
+        p.recipe.kind === "single" ||
+        p.recipe.kind === "fastMirror" ||
+        (p.recipe.kind === "parity" && !matchingReadyParitySet(members))}
+      submitting={layoutSubmitting}
+      {message}
+      {canCalibrate}
+      onSubmit={submitLayout}
+      onCancel={() => (open = false)}
+      onCalibrate={calibratePoolDisks}
+    >
+      {#snippet notices()}<div class="stack">{@render poolNotices()}</div>{/snippet}
+    </LayoutBuilder>
+  {/key}
+{/if}
+<Dialog
+  bind:open={() => panelOpen, (to) => panel === "newFolder" || (open = to)}
+  wide
+  actions={panel === "changeLayout" ? undefined : closeAction}
+  title={(panel === "folder" ? folder?.name : panel === "changeLayout" && folder ? t("ui-smart-pool-change-layout-arg1", {arg1: String(folder.name)}) : titles[panel] ?? "") + (panel ? " · " : "") + name}
+>
+  <div class="stack">
+    {@render poolNotices()}
+    {#if open && panel === "changeLayout" && i && folder}
       {#key panelSession}
       {@const curArea = i.areas.find((a) => a.id === folder.area)}
       {@const curBinding = i.bindings.find((b) => b.fs_uuid === folder.area)}

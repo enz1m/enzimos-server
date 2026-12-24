@@ -39,7 +39,7 @@
     /** Stands where the icon would, such as an app's tile, at the given size. */
     mark?: Snippet<[size: number]>;
     /** What the change is about, such as the pool and the disk. */
-    facts?: { label: string; value: string }[];
+    facts?: { label: string; value: string; /** Left out where space is short. */ minor?: boolean }[];
     /** The names of the steps, and the index of the current one. */
     steps?: string[];
     step?: number;
@@ -113,7 +113,7 @@
         </ol>
       {/if}
       {#if facts.length}
-        <dl>{#each facts as fact (fact.label)}<div><dt>{fact.label}</dt><dd>{fact.value}</dd></div>{/each}</dl>
+        <dl>{#each facts as fact (fact.label)}<div class:minor={fact.minor}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>{/each}</dl>
       {/if}
     </div>
   {/if}
@@ -201,6 +201,7 @@
     dialog.halves[open] { flex-direction: column; min-height: 0; }
     .about { flex-flow: row wrap; align-items: center; gap: 10px 14px; width: auto; padding: 14px var(--enz-space-10); overflow: hidden; }
     .about dl { flex: 1; flex-flow: row wrap; gap: 2px 16px; min-width: 0; }
+    .about .minor { display: none; }
     .about ol { flex-direction: row; gap: 8px; }
     .about ol + dl { flex-basis: 100%; }
     /* Only the current step keeps its name in view; all of them are still read out. */

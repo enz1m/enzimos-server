@@ -2921,13 +2921,107 @@ step-importing-vms = Importing…
 smart-intro = Smart Pools let you choose protection for each folder. Classic pools use one layout.
 smart-safe = Safe
 smart-superSafe = Super safe
-folder-preset-unsafe = One disk, no copy. If it fails, the folder is lost.
-folder-preset-safe = 2 copies or parity. Survives 1 failed disk.
-folder-preset-superSafe = 3 copies. Survives 2 failed disks.
-folder-preset-fast = Spread for speed. If 1 disk fails, all is lost.
-folder-preset-superFast = 2 copies, 1 on an SSD. Survives 1 failed disk.
-folder-preset-custom = You pick the disks and what each one does.
-folder-name-rule = Lowercase letters, numbers, - and _. Starts with a letter.
+folder-preset-unsafe = One disk, no copy
+folder-preset-safe = Every file on 2 disks
+folder-preset-safe-parity = Parity, saves space
+folder-preset-superSafe = Every file on 3 disks
+folder-preset-fast = Spread over all disks
+folder-preset-superFast = 2 copies, 1 on an SSD
+folder-preset-custom = You pick the disks
+folder-level-unsafe = Unsafe
+folder-level-safe = Safe
+folder-level-superSafe = Super safe
+folder-level-fast = Fast
+folder-level-superFast = Super fast
+folder-level-custom = Custom
+folder-protection = Protection
+folder-name-rule = Lowercase letters, numbers, - and _, up to 32. Starts with a letter.
+folder-name-taken = This pool already has a folder called { $name }.
+folder-fact-fail = May fail
+folder-fact-takes = 1 TB takes
+folder-fact-room = Room for
+folder-room-about = about { $size }
+folder-room-shared = shared
+folder-room-unknown = not known
+folder-disks-auto = { $count }, automatic
+folder-disks-chosen = { $count }, chosen
+folder-needs-mixed = Needs SSD and HDD
+folder-refuse-mixed = Choose at least one SSD and one HDD.
+folder-refuse-single = Unsafe uses one disk. Choose one, or take Fast for more disks.
+folder-options = More options
+folder-parity-help = Needs less space than 2 copies. At least 3 disks.
+folder-parity-no-mirror = Not possible together with Fast mirror.
+folder-disks-any = All that fit, also ones you add later.
+folder-disks-one = The server picks one disk.
+folder-disks-exact = Only the ones you choose.
+folder-disks-choose = Choose
+folder-disk-free = { $size } free
+folder-role-data = Files
+folder-role-cache = Cache
+folder-role-fastMirror = Fast mirror
+folder-role-excluded = Not used
+folder-roles-help = Cache makes reading faster, but is not a copy. Fast mirror keeps a copy on the SSD.
+folder-cache-read = For reading
+folder-cache-both = For reading and saving
+folder-size = Size in GiB
+folder-size-each = Size on each disk in GiB
+folder-size-free = Up to { $size }.
+folder-size-free-each = Up to { $size } on each disk.
+folder-size-none = Each disk needs at least 1 GiB of free space.
+folder-size-whole = Enter a whole number, 1 or more.
+folder-size-max = At most { $max } GiB.
+folder-size-over = Only { $size } is free.
+folder-use-all = Use all free space
+folder-use-new-set = Use the remaining space too
+folder-use-ssd = Use the whole SSD
+folder-space-choose = You set the size.
+folder-shares-set = Shares its space with the parity folders on these disks.
+folder-takes-sides = { $size } on the SSD and on the HDD
+folder-takes-now = Set aside now
+folder-speed = Speed
+folder-speed-value = About { $read } MB/s reading, { $write } MB/s saving
+folder-speed-unknown = Not measured yet.
+folder-speed-later = Not measured. The pool must be healthy and have nothing running.
+folder-measure = Measure
+folder-measuring = Measuring…
+folder-checking = Checking…
+folder-check-failed = The server could not check this choice, so the folder can't be created now.
+folder-warn-lost = If a disk fails, all files in this folder are lost.
+folder-warn-pinned = Disks you add later are not used for this folder.
+folder-warn-cache = How much the cache helps depends on which files you use often.
+folder-warn-busy = Another change is using space in this pool. The room shown is a guess until it ends.
+folder-warn-low = Little free space left on { $disks }.
+folder-warn-group = A large pool gets several parity groups. If 2 disks of one group fail, the files on that group are lost.
+folder-parity-wait = You can save over the network once the disks are prepared. That can take hours or days.
+folder-create-title = Create { $name }?
+folder-create = Create folder
+folder-ack = I understand: if a disk fails, all files in this folder are lost.
+folder-may-fail = { $count ->
+    [0] No disk may fail
+    [one] 1 disk may fail
+   *[other] { $count } disks may fail
+}
+folder-fail-count = { $count ->
+    [0] no disk
+    [one] 1 disk
+   *[other] { $count } disks
+}
+folder-fail-group = { $count ->
+    [one] 1 disk per group
+   *[other] { $count } disks per group
+}
+folder-needs-disks = { $count ->
+    [one] Needs 1 disk
+   *[other] Needs { $count } disks
+}
+folder-refuse-disks = { $count ->
+    [one] Choose at least 1 disk.
+   *[other] Choose at least { $count } disks.
+}
+folder-takes-each = { $count ->
+    [one] { $size } on 1 disk
+   *[other] { $size } on each of { $count } disks
+}
 smart-fast = Fast (unprotected)
 smart-safe-help = Keeps two copies on different disks. With both copies healthy, files can survive one disk failing.
 smart-superSafe-help = Keeps three copies on different disks. With all copies healthy, files can survive two disks failing.

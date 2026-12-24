@@ -7,23 +7,11 @@ export type PresetKey = "unsafe" | "safe" | "superSafe" | "fast" | "superFast" |
 export type MediaKind = "hdd" | "ssd" | "unknown";
 export type DiskRole = "data" | "cache" | "fastMirror" | "excluded";
 
-export interface PresetMeta {
-  key: PresetKey;
-  label: string;
-}
-
 /**
  * Six owner-directed presets. "Space saver" is never a level name;
  * distributed parity is an option inside Safe or Custom.
  */
-export const LAYOUT_PRESETS: readonly PresetMeta[] = [
-  { key: "unsafe", label: "Unsafe" },
-  { key: "safe", label: "Safe" },
-  { key: "superSafe", label: "Super safe" },
-  { key: "fast", label: "Fast" },
-  { key: "superFast", label: "Super fast" },
-  { key: "custom", label: "Custom" },
-] as const;
+export const LAYOUT_PRESETS: readonly PresetKey[] = ["unsafe", "safe", "superSafe", "fast", "superFast", "custom"];
 
 export type DiskScopeSpec =
   | { mode: "auto" }
@@ -186,30 +174,13 @@ export function availableRolesForMedia(media: MediaKind): DiskRole[] {
   return media === "ssd" ? ["data", "cache", "fastMirror", "excluded"] : ["data", "excluded"];
 }
 
-export function roleLabel(role: DiskRole): string {
-  switch (role) {
-    case "data":
-      return "Data";
-    case "cache":
-      return "Cache";
-    case "fastMirror":
-      return "Fast mirror";
-    case "excluded":
-      return "Not used";
-  }
-}
-
-export function roleDescription(role: DiskRole): string {
-  switch (role) {
-    case "data":
-      return "Stores folder files";
-    case "cache":
-      return "Speeds up reads without adding a protected copy (Stage D)";
-    case "fastMirror":
-      return "Keeps a copy on SSD for faster reads (Stage C)";
-    case "excluded":
-      return "Not used by this folder";
-  }
+/** The text key for a warning about a layout, or null for one without a text of its own. */
+export function warningKey(warning: string): string | null {
+  if (/^(Unprotected layout|Only one data disk)/.test(warning)) return "folder-warn-lost";
+  if (/^(Pinned to|Explicit disk selection)/.test(warning)) return "folder-warn-pinned";
+  if (warning.startsWith("Cache acceleration")) return "folder-warn-cache";
+  if (warning.startsWith("An allocation is currently in flight")) return "folder-warn-busy";
+  return null;
 }
 
 export function formatParityShare(p: number, diskCount: number): string {
@@ -819,32 +790,6 @@ export function parityFolderAllocation(existing: boolean, automatic: boolean, av
   if (automatic && available > 0) return { useAvailable: true };
   if (existing) return {};
   return size ? { memberBytes: size } : null;
-}
-
-/** Formats the initial allocation summary for the folder creation review step. */
-function formatGib(value: number): string {
-  if (Number.isInteger(value)) return String(value);
-  return Number(value.toFixed(1)).toString();
-}
-
-export function formatInitialAllocation(
-  recipe: RecipeSpec,
-  sizeGib: number,
-  diskCount: number,
-): string {
-  const count = Math.max(1, diskCount);
-  const gib = formatGib(sizeGib);
-  if (recipe.kind === "parity") {
-    const total = formatGib(sizeGib * Math.max(1, count - 1));
-    return `${gib} GiB per disk · ${total} GiB before filesystem and integrity overhead`;
-  }
-  if (recipe.kind === "single") {
-    return `${gib} GiB on 1 disk`;
-  }
-  if (recipe.kind === "stripe") {
-    return `${gib} GiB across ${count} disk${count === 1 ? "" : "s"}`;
-  }
-  return `${gib} GiB on ${count} disk${count === 1 ? "" : "s"}`;
 }
 
 const LOW_SPACE_FREE_SHARE = 0.15;
