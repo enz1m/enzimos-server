@@ -5,6 +5,7 @@
   import { t } from "../i18n";
   import { Select } from "../ui";
   import ChangeDialog from "./ChangeDialog.svelte";
+  import { driveName } from "./drives";
 
   let {
     disk,
@@ -23,7 +24,7 @@
   } = $props();
 
   let mode = $state("write");
-  const name = $derived(disk.disk.model || disk.disk.name);
+  const name = $derived(driveName(disk.disk, t));
   const hours = $derived(Math.max(1, Math.round(((Number(disk.disk.sizeBytes) / (150 * 1024 * 1024)) * (mode === "write" ? 8 : 1)) / 3600)));
   const facts = $derived([
     { label: t("disk-fact-disk"), value: name },

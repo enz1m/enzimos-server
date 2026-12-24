@@ -11,6 +11,7 @@
   import Hardware from "./Hardware.svelte";
   import UpsDialog from "./UpsDialog.svelte";
   import { pollVisible } from "../poll";
+  import { driveName, driveTag } from "../storage/drives";
 
   let {
     loadUps = api.ups,
@@ -93,7 +94,8 @@
   let perDrive = $state(drives);
   const own = $derived(power ? Object.keys(power.settings.disks).length : 0);
   const resting = $derived(power ? power.disks.filter((d) => d.asleep).length : 0);
-  const driveLine = (d: PowerDisk) => [d.name, bytes(d.sizeBytes), d.pool ? t("power-disk-pool", { pool: d.pool }) : ""].filter(Boolean).join(" · ");
+  const driveTitle = (d: PowerDisk) => driveName({ ...d, rotational: true }, t);
+  const driveLine = (d: PowerDisk) => [bytes(d.sizeBytes), driveTag(d, power?.disks ?? [], t), d.pool ? t("power-disk-pool", { pool: d.pool }) : ""].filter(Boolean).join(" · ");
 
   function setDisk(id: string, value: string) {
     if (!power) return;
@@ -161,11 +163,11 @@
         </button>
         {#if perDrive}
           {#each power.disks as disk (disk.id)}
-            <Row title={disk.model || disk.name} subtitle={disk.refused ? t("power-disk-refused") : driveLine(disk)}>
+            <Row title={driveTitle(disk)} subtitle={disk.refused ? t("power-disk-refused") : driveLine(disk)}>
               {#snippet trailing()}
                 {#if disk.asleep}<Badge tone="neutral">{t("power-disk-asleep")}</Badge>{/if}
                 <Select
-                  label={t("power-disk-spin-down", { disk: disk.model || disk.name })}
+                  label={t("power-disk-spin-down", { disk: driveTitle(disk) })}
                   value={disk.id in power!.settings.disks ? String(power!.settings.disks[disk.id]) : "default"}
                   options={[{ value: "default", label: t("power-disk-default", { time: minutesLabel(power!.settings.spinDownMinutes) }) }, ...minuteOptions]}
                   onchange={(v: string) => setDisk(disk.id, v)}

@@ -169,11 +169,6 @@ export function extractChartSeries(
   };
 }
 
-/** Shortens kernel disk names for bay tiles (`nvme0n1` -> `nvme0`). */
-export function shortDiskName(name: string): string {
-  return name.replace(/n\d+$/, "");
-}
-
 export function formatPoolLayout(kind: string, layout: string): string {
   if (kind === "zfs") {
     if (layout === "mirror") return "ZFS Mirror";

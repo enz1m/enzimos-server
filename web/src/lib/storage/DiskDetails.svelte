@@ -10,6 +10,7 @@
   import { Badge, Button, Dialog, Meter, Row, showToast } from "../ui";
   import DiskChanges from "./DiskChanges.svelte";
   import { roleNote, transportName } from "./roles";
+  import { driveName } from "./drives";
 
   let {
     open = $bindable(false),
@@ -67,7 +68,7 @@
   }
 </script>
 
-<Dialog bind:open title={disk.disk.model || disk.disk.name} wide>
+<Dialog bind:open title={driveName(disk.disk, t)} wide>
   <div class="body">
     <p class="meta">{[disk.disk.name, bytes(disk.disk.sizeBytes), transportName(disk.disk.transport), disk.disk.serial].filter(Boolean).join(" · ")}</p>
     {#if empty || burnIn}

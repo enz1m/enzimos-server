@@ -8,6 +8,7 @@
   import DiskChanges from "./DiskChanges.svelte";
   import { diskTemperature, formatDiskSlot, formatPowerOnHours } from "./pools";
   import { roleLabel, roleNote, transportName } from "./roles";
+  import { driveName } from "./drives";
 
   let {
     disk,
@@ -86,7 +87,7 @@
 <div class="disk-inspector">
   <div class="insp-head">
     <div class="insp-title-row">
-      <h2>{disk.disk.model || disk.disk.name}</h2>
+      <h2>{driveName(disk.disk, t)}</h2>
       {#if !(disk.disk.asleep && disk.disk.health === "unknown")}
         <Badge tone={healthTone[disk.disk.health]}>{t(`health-${disk.disk.health}`)}</Badge>
       {/if}

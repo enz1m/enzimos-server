@@ -14,6 +14,8 @@
   import type { UpdateStatus } from "../lib/api/generated/UpdateStatus";
   import type { VmsOverview } from "../lib/api/generated/VmsOverview";
   import AppTile from "../lib/apps/AppTile.svelte";
+  import DriveIcon from "../lib/storage/DriveIcon.svelte";
+  import { driveName, driveTag } from "../lib/storage/drives";
   import { diskReadings } from "../lib/storage/pools";
   import { binaryBytes, bytes, duration, relativeTime } from "../lib/format";
   import { dateLocale, t } from "../lib/i18n";
@@ -28,7 +30,6 @@
     extractChartSeries,
     hasGpuTelemetry,
     formatPoolLayout,
-    shortDiskName,
     type HistoryRange,
     type HistorySample,
     type TelemetryTab,
@@ -644,23 +645,28 @@
                 class:attention={disk.health === "attention"}
                 class:failing={disk.health === "failing"}
                 onclick={() => onnavigate?.("disks")}
-                title={[disk.model || disk.name, ...disk.healthNotes].join(" · ")}
+                title={disk.healthNotes.join(" · ") || undefined}
               >
-                <span class="bay-name">{shortDiskName(disk.name)}</span>
-                <span class="bay-size">{bytes(disk.sizeBytes, 0)}</span>
-                <span
-                  class="bay-temp"
-                  class:good={disk.health === "good" && disk.temperatureCelsius != null}
-                  class:attention={disk.health === "attention"}
-                  class:failing={disk.health === "failing"}
-                >
-                  {#if disk.temperatureCelsius != null}
-                    {disk.temperatureCelsius}°{#if disk.health === "attention" || disk.health === "failing"} !{/if}
-                  {:else if disk.asleep}
-                    {t("overview-bay-sleep")}
-                  {:else}
-                    {disk.transport.toUpperCase() || "—"}
-                  {/if}
+                <DriveIcon {disk} size={32} named />
+                <span class="bay-text">
+                  <span class="bay-name">{driveName(disk, t)}</span>
+                  <span class="bay-line">
+                    <span class="bay-size">{[bytes(disk.sizeBytes, 0), driveTag(disk, disks, t)].filter(Boolean).join(" · ")}</span>
+                    <span
+                      class="bay-temp"
+                      class:good={disk.health === "good" && disk.temperatureCelsius != null}
+                      class:attention={disk.health === "attention"}
+                      class:failing={disk.health === "failing"}
+                    >
+                      {#if disk.temperatureCelsius != null}
+                        {disk.temperatureCelsius}°{#if disk.health === "attention" || disk.health === "failing"} !{/if}
+                      {:else if disk.asleep}
+                        {t("overview-bay-sleep")}
+                      {:else}
+                        {disk.transport.toUpperCase() || "—"}
+                      {/if}
+                    </span>
+                  </span>
                 </span>
               </button>
             {/each}
@@ -1174,19 +1180,20 @@
   /* Drive Bays & Thermals */
   .bay-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(60px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     gap: var(--enz-space-3);
   }
   .bay-tile {
     display: flex;
-    flex-direction: column;
     align-items: center;
-    gap: 3px;
-    padding: var(--enz-space-4) var(--enz-space-2);
+    gap: var(--enz-space-3);
+    padding: var(--enz-space-3) var(--enz-space-4) var(--enz-space-3) var(--enz-space-3);
     border-radius: var(--enz-radius-lg);
     border: var(--enz-stroke-hairline) solid var(--enz-border);
     background: var(--enz-background);
     color: var(--enz-text);
+    font: inherit;
+    text-align: start;
     cursor: pointer;
     transition: border-color var(--enz-motion-fast) ease, background var(--enz-motion-fast) ease;
   }
@@ -1202,10 +1209,14 @@
     background: var(--enz-danger-soft);
     border-color: var(--enz-danger);
   }
+  .bay-text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
   .bay-name {
     font-size: var(--enz-text-footnote);
     font-weight: var(--enz-weight-semibold);
+    line-height: 1.25;
+    overflow-wrap: anywhere;
   }
+  .bay-line { display: flex; align-items: baseline; justify-content: space-between; gap: var(--enz-space-2); }
   .bay-size {
     font-size: var(--enz-text-label);
     color: var(--enz-text-muted);

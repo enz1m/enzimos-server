@@ -10,6 +10,7 @@
   import { Icon } from "../ui";
   import ChangeDialog from "./ChangeDialog.svelte";
   import { transportName } from "./roles";
+  import { driveName } from "./drives";
 
   export type Mode = "cache" | "space" | "attach" | "upgrade" | "special" | "remove-cache" | "delete";
   let {
@@ -116,7 +117,7 @@
           {#each members as d (d.disk.id)}
             <label class="disk">
               <input type="radio" name="old" checked={old === d.disk.id} onchange={() => (old = d.disk.id)} />
-              <span class="model">{d.disk.model || d.disk.name}</span>
+              <span class="model">{driveName(d.disk, t)}</span>
               <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, d.disk.id].filter(Boolean).join(" · ")}</span>
             </label>
           {/each}
@@ -135,7 +136,7 @@
               {:else}
                 <input type="checkbox" checked={chosen.includes(d.disk.id)} onchange={() => pick(d.disk.id)} />
               {/if}
-              <span class="model">{d.disk.model || d.disk.name}{d.disk.rotational ? "" : ` · ${t("disk-kind-ssd")}`}</span>
+              <span class="model">{driveName(d.disk, t)}{d.disk.rotational ? "" : ` · ${t("disk-kind-ssd")}`}</span>
               <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, d.disk.id].filter(Boolean).join(" · ")}</span>
             </label>
           {/each}

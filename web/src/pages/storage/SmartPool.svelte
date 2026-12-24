@@ -14,6 +14,8 @@
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
   import ParityMaintenanceDialog from "../../lib/storage/ParityMaintenanceDialog.svelte";
+  import DriveIcon from "../../lib/storage/DriveIcon.svelte";
+  import { driveName, driveTag } from "../../lib/storage/drives";
   import { formatDurationSeconds, formatDiskSlot, formatPowerOnHours, smartNeedsAttention, smartRebuildInfo } from "../../lib/storage/pools";
   import { transportName } from "../../lib/storage/roles";
   import {
@@ -1449,19 +1451,21 @@
             {#each i.members as m (m.records_guid)}
               {@const phys = memberStorageDisk(m.disk.id, m.disk.byId)}
               {@const isSel = selectedMember?.records_guid === m.records_guid}
+              {@const tag = driveTag(m.disk, i.members.map((other) => other.disk), t)}
               {@const isSsd = phys ? phys.disk.rotational === false : cacheDisks.has(m.records_guid) || !!i.fastMirrors?.some((fm) => fm.ssdSide?.includes(m.records_guid))}
               {@const bay = formatDiskSlot(phys?.disk, t)}
               {@const tone = !phys || phys.disk.health === "failing" ? "err" : phys.disk.health === "attention" ? "warn" : "ok"}
               <button type="button" class="disk-tile" class:selected={isSel} onclick={() => (selectedMemberGuid = m.records_guid)}>
                 <div class="tile-top">
-                  <span class="tile-name">{phys?.disk.name ?? m.disk.serial.slice(0, 8)}</span>
+                  <DriveIcon disk={{ rotational: !isSsd, transport: phys?.disk.transport ?? "" }} size={28} named />
                   {#if phys?.disk.asleep}
                     <Icon name="moon" size={12} />
                   {:else}
                     <span class="dot {tone}"></span>
                   {/if}
                 </div>
-                <span class="tile-role">{[bay, isSsd ? "SSD" : "HDD", cacheDisks.has(m.records_guid) ? t("pool-role-cache") : ""].filter(Boolean).join(" · ")}</span>
+                <span class="tile-name">{driveName(m.disk, t)}</span>
+                <span class="tile-role">{[bay || tag, cacheDisks.has(m.records_guid) ? t("pool-role-cache") : ""].filter(Boolean).join(" · ")}</span>
                 <span class="tile-meta">{phys ? `${bytes(m.disk.sizeBytes)}${phys.disk.temperatureCelsius != null ? ` · ${phys.disk.temperatureCelsius} °C` : ""}` : t("import-not-connected")}</span>
               </button>
             {/each}
@@ -1472,7 +1476,7 @@
             {@const bay = formatDiskSlot(phys?.disk, t)}
             <div class="inline-smart">
               <div class="inline-smart-id">
-                <strong>{phys?.disk.name ? `${phys.disk.name} · ` : ""}{selectedMember.disk.model}</strong>
+                <strong>{driveName(selectedMember.disk, t)}</strong>
                 <span class="muted mono">{[selectedMember.disk.serial, bay, bytes(selectedMember.disk.sizeBytes)].filter(Boolean).join(" · ")}</span>
               </div>
               <div class="inline-smart-metrics">
@@ -1566,11 +1570,11 @@
                 .map((a) => t("smart-" + a.preset))
                 .join(", ") || (holdsFiles(i, m.records_guid) ? t("ui-smart-pool-in-use") : t("ui-smart-pool-unused-in") + " " + name)}
           <Row
-            icon="hard-drive"
-            title={`${phys?.disk.name ? `${phys.disk.name} · ` : ""}${m.disk.model}`}
+            title={driveName(m.disk, t)}
             subtitle={[bytes(m.disk.sizeBytes), phys ? transportName(phys.disk.transport) : "", m.disk.serial, roleText].filter(Boolean).join(" · ")}
             onclick={phys && onInspectDisk ? () => onInspectDisk(phys.disk.id) : undefined}
           >
+            {#snippet leading()}{#if phys}<DriveIcon disk={phys.disk} size={28} named />{:else}<Icon name="hard-drive" size={18} />{/if}{/snippet}
             {#snippet trailing()}
               {#if phys?.disk.temperatureCelsius != null}<span class="muted">{phys.disk.temperatureCelsius} °C</span>{/if}
               {#if i.retired.includes(m)}
@@ -2456,7 +2460,8 @@
     border-color: color-mix(in srgb, var(--enz-accent) 45%, transparent);
   }
   .tile-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .tile-name { font-size: 13px; font-weight: var(--enz-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile-top :global(img) { margin-inline-start: -3px; }
+  .tile-name { font-size: 13px; font-weight: var(--enz-weight-semibold); line-height: 1.25; overflow-wrap: anywhere; }
   .tile-role { font-size: 11.5px; color: var(--enz-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tile-meta { font-size: 11.5px; color: var(--enz-text-muted); font-variant-numeric: tabular-nums; }
 

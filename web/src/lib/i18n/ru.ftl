@@ -140,6 +140,14 @@ disk-subtitle = { $device } · { $size } { $transport } { $kind }{ $temperature 
 }
 disk-kind-hdd = жесткий диск
 disk-kind-ssd = SSD
+drive-kind-hdd = Жесткий диск
+drive-kind-ssd = SSD
+drive-kind-m2 = M.2 SSD
+drive-kind-usb = USB-накопитель
+drive-unnamed-hdd = Жесткий диск { $size }
+drive-unnamed-ssd = SSD { $size }
+drive-unnamed-m2 = M.2 SSD { $size }
+drive-unnamed-usb = USB-накопитель { $size }
 health-good = Исправен
 health-attention = Требует внимания
 health-failing = Выходит из строя

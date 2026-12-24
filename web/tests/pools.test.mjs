@@ -8,6 +8,7 @@ import {
   classicCapacitySegments,
   eligibleReplacementDisks,
 } from "../src/lib/storage/pools.ts";
+import { driveName, driveTag } from "../src/lib/storage/drives.ts";
 
 test("ZFS capacity includes root usage and counts nested datasets once", () => {
   const pool = {
@@ -87,4 +88,19 @@ test("a Smart Pool with damage a check could not repair is not healthy", () => {
   assert.equal(smartNeedsAttention(pool), false);
   assert.equal(smartNeedsAttention({ ...pool, checkFindings: { problem: "photos: damaged", areas: ["a"], repaired: [] } }), true);
   assert.equal(smartNeedsAttention({ ...pool, findings: { damaged: 1, unchecked: 0, unlisted: 0, unsaved: false } }), true);
+});
+
+test("drives are named by maker and model, and equal ones by serial number", () => {
+  const t = (key, args) => (args ? `${key} ${Object.values(args)}` : key);
+  const disk = (id, model, serial, more) => ({ id, model, serial, sizeBytes: 8e12, rotational: true, transport: "sata", ...more });
+  const named = (model, more) => driveName(disk("x", model, "", more), t);
+  assert.equal(named("WDC WD80EFZZ-68BTXN0"), "WD80EFZZ");
+  assert.equal(named("ST8000VN004-2M2101"), "Seagate ST8000VN004");
+  assert.equal(named("Samsung SSD 980 PRO 1TB"), "Samsung 980 PRO");
+  assert.equal(named("", { rotational: false, transport: "nvme" }), "drive-unnamed-m2 8 TB");
+  const all = [disk("a", "ST8000VN004", "ZA2Q7R8S"), disk("b", "ST8000VN004", "ZB9Q7R8S"), disk("c", "WDC WD80EFZZ", "CA1T5K")];
+  assert.deepEqual(all.map((d) => driveTag(d, all, t)), ["…2Q7R8S", "…9Q7R8S", ""]);
+  assert.equal(driveTag({ ...all[0], slot: 0 }, all, t), "disk-bay 0");
+  const cloned = [disk("d", "Case", "0123", { name: "sdd" }), disk("e", "Case", "0123", { name: "sde" })];
+  assert.deepEqual(cloned.map((d) => driveTag(d, cloned, t)), ["sdd", "sde"]);
 });

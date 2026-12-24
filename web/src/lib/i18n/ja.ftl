@@ -140,6 +140,14 @@ disk-subtitle = { $device } · { $size } { $transport } { $kind }{ $temperature 
 }
 disk-kind-hdd = ハードディスク
 disk-kind-ssd = SSD
+drive-kind-hdd = ハードディスク
+drive-kind-ssd = SSD
+drive-kind-m2 = M.2 SSD
+drive-kind-usb = USB ドライブ
+drive-unnamed-hdd = { $size } ハードディスク
+drive-unnamed-ssd = { $size } SSD
+drive-unnamed-m2 = { $size } M.2 SSD
+drive-unnamed-usb = { $size } USB ドライブ
 health-good = 正常
 health-attention = 注意が必要です
 health-failing = 故障の兆候

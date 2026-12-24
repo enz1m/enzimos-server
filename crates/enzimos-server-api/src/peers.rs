@@ -573,7 +573,9 @@ pub async fn this_summary(state: &AppState) -> PeerSummary {
     {
         for disk in disks {
             if disk.health == enzimos_server_protocol::DiskHealth::Failing {
-                attention.push(format!("Disk {} is failing", disk.name));
+                let label =
+                    crate::dashboard::disk_label(&disk.model, &disk.serial, &disk.name, &disk.id);
+                attention.push(format!("Disk {label} is failing"));
             }
         }
     }

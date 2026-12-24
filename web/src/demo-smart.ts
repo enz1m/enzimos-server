@@ -12,12 +12,13 @@ const slot = (n: number) => "00000000-0000-4000-8000-00000000000" + n;
 function member(n: number): Member {
   const serial = ["", "WCP18T72", "WCP18T83", "WCP18T94", "WCP18T95", "S64GNX0T1001"][n];
   const isSsd = n === 5;
+  const larger = n === 4 && new URLSearchParams(location.search).get("smart")?.startsWith("mb2");
   return {
     records_guid: slot(n),
     disk: {
       id: (isSsd ? "nvme-eui." : "wwn-50014ee2") + serial,
-      model: isSsd ? "Samsung SSD 990 PRO 2TB" : "WDC WD80EFZZ",
-      sizeBytes: isSsd ? 2e12 : 8e12,
+      model: isSsd ? "Samsung SSD 990 PRO 2TB" : larger ? "TOSHIBA MG07ACA12TE" : "WDC WD80EFZZ-68BTXN0",
+      sizeBytes: isSsd ? 2e12 : larger ? 12e12 : 8e12,
       serial,
       byId: "/dev/disk/by-id/" + (isSsd ? "nvme-eui." : "wwn-50014ee2") + serial,
     },
@@ -46,9 +47,9 @@ export function fixtureStorage() {
         rotational: !isSsd,
         transport: isSsd ? "nvme" : "sata",
         name: isSsd ? "nvme1n1" : "sdk" + n,
-        health: "good",
-        healthNotes: [],
-        temperatureCelsius: isSsd ? 41 : 35 + n,
+        health: isMb2 && n === 2 ? "attention" : "good",
+        healthNotes: isMb2 && n === 2 ? ["12 bad sectors replaced"] : [],
+        temperatureCelsius: isSsd ? 41 : isMb2 && n === 2 ? 44 : 35 + n,
         powerOnHours: isSsd ? 4120 : 12400,
         asleep: false,
         ...(isSsd ? {} : { slot: n + 1 }),

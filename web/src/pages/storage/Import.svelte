@@ -10,6 +10,7 @@
   import { roleLabel } from "../../lib/storage/roles";
   import { Badge, Button, Icon, PageHeader, Row, Section, TextField, showToast } from "../../lib/ui";
   import { describe } from "../../lib/errors";
+  import { driveName } from "../../lib/storage/drives";
 
   let { storage, account, onchanged }: { storage: StorageOverview; account: string; onchanged: () => void } = $props();
 
@@ -91,7 +92,7 @@
     (chosen?.disks ?? [])
       .map(disk)
       .filter((d) => d && (d.disk.health === "attention" || d.disk.health === "failing"))
-      .map((d) => d!.disk.serial || d!.disk.name),
+      .map((d) => d!.disk.serial || driveName(d!.disk, t)),
   );
 </script>
 
@@ -120,7 +121,7 @@
         {@const unwell = d.disk.health === "attention" || d.disk.health === "failing"}
         <Row
           icon="hard-drive"
-          title={d.disk.model || d.disk.name}
+          title={driveName(d.disk, t)}
           subtitle={[d.disk.serial, bytes(d.disk.sizeBytes), ...(unwell ? d.disk.healthNotes : [])].filter(Boolean).join(" · ")}
         >
           {#snippet trailing()}
@@ -133,7 +134,7 @@
     {#each candidate.untouchedDisks as id (id)}
       {@const d = disk(id)}
       {#if d}
-        <Row icon="lock" title={d.disk.model || d.disk.name} subtitle={`${d.disk.serial} · ${bytes(d.disk.sizeBytes)}`}>
+        <Row icon="lock" title={driveName(d.disk, t)} subtitle={`${d.disk.serial} · ${bytes(d.disk.sizeBytes)}`}>
           {#snippet trailing()}<Badge>{t("import-untouched")}</Badge>{/snippet}
         </Row>
       {/if}

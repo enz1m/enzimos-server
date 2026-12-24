@@ -140,6 +140,14 @@ disk-subtitle = { $device } · { $size } { $transport } { $kind }{ $temperature 
 }
 disk-kind-hdd = হার্ড ডিস্ক
 disk-kind-ssd = SSD
+drive-kind-hdd = হার্ড ডিস্ক
+drive-kind-ssd = SSD
+drive-kind-m2 = M.2 SSD
+drive-kind-usb = USB ড্রাইভ
+drive-unnamed-hdd = { $size } হার্ড ডিস্ক
+drive-unnamed-ssd = { $size } SSD
+drive-unnamed-m2 = { $size } M.2 SSD
+drive-unnamed-usb = { $size } USB ড্রাইভ
 health-good = সুস্থ
 health-attention = মনোযোগ প্রয়োজন
 health-failing = নষ্ট হচ্ছে

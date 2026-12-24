@@ -141,6 +141,14 @@ disk-subtitle = { $device } · { $size } { $transport } { $kind }{ $temperature 
 }
 disk-kind-hdd = hard disk
 disk-kind-ssd = SSD
+drive-kind-hdd = Hard disk
+drive-kind-ssd = SSD
+drive-kind-m2 = M.2 SSD
+drive-kind-usb = USB drive
+drive-unnamed-hdd = { $size } hard disk
+drive-unnamed-ssd = { $size } SSD
+drive-unnamed-m2 = { $size } M.2 SSD
+drive-unnamed-usb = { $size } USB drive
 health-good = Healthy
 health-attention = Needs attention
 health-failing = Failing

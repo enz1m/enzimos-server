@@ -2,6 +2,8 @@
   import { displayedPoolHealth, eligibleReplacementDisks } from "../../lib/storage/pools";
   import { olderCopy, olderState } from "../../lib/storage/older";
   import DatasetActions from "../../lib/storage/DatasetActions.svelte";
+  import DriveIcon from "../../lib/storage/DriveIcon.svelte";
+  import { driveName, driveTag } from "../../lib/storage/drives";
   import { diskReadings } from "../../lib/storage/pools";
   import SmartPool from "./SmartPool.svelte";
   import SmartChange from "../../lib/storage/SmartChange.svelte";
@@ -421,7 +423,7 @@
   const diskAttentionCount = $derived(
     storage.disks.filter((d) => diskNeedsAttention(d, burnInOf(d.disk.id))).length,
   );
-  const filteredDisks = $derived(filterDisks(storage.disks, query, diskFilter, burnIns ?? []));
+  const filteredDisks = $derived(filterDisks(storage.disks, query, diskFilter, t, burnIns ?? []));
   const ours = (d: StorageDisk) => d.role.kind === "system" || d.role.kind === "pool" || d.role.kind === "inUse";
   const testing = (d: StorageDisk) => Boolean(burns?.includes(d.disk.id));
   const diskGroups = $derived({
@@ -705,11 +707,12 @@
     replaceNew = "";
     replaceOpen = true;
   }
+  const allDisks = $derived(storage.disks.map((d) => d.disk));
   const member = (id: string) => storage.disks.find((d) => d.disk.id === id);
   const shortId = (id: string) => id.replace(/^(serial|wwn)-/, "");
   function memberTitle(id: string) {
     const d = member(id);
-    return d ? `${d.disk.model || d.disk.name} · ${d.disk.serial}` : t("pool-disk-missing-title", { serial: shortId(id) });
+    return d ? `${driveName(d.disk, t)} · ${d.disk.serial}` : t("pool-disk-missing-title", { serial: shortId(id) });
   }
   // A mirror that is left with a disk that was away or failed before.
   const mayBeOlder = (pool: Pool | null) => !!pool && (pool.kind === "btrfs" ? !!pool.older : isReturnedAlone(pool));
@@ -769,7 +772,7 @@
   const vdevDisks = (paths: string[]) =>
     paths
       .map((p) => storage.disks.find((d) => d.byId === p))
-      .map((d, i) => (d ? `${d.disk.model || d.disk.name} (${bytes(d.disk.sizeBytes)})` : paths[i].split("/").pop()))
+      .map((d, i) => (d ? `${driveName(d.disk, t)} (${bytes(d.disk.sizeBytes)})` : paths[i].split("/").pop()))
       .join(", ");
   const vdevTitle = (kind: string, count: number) => t(`vdev-${kind}`, { count });
   const dataDisks = (pool: Pool) =>
@@ -1187,14 +1190,14 @@
           <div class="rail-section-label">{t("pools-unassigned", { count: empty.length })}</div>
           <div class="free-card">
             <div class="free-card-top">
-              <strong>{empty.length === 1 ? (firstFree.disk.model || firstFree.disk.name) : t("pools-free-disks-ready", { count: empty.length })}</strong>
+              <strong>{empty.length === 1 ? driveName(firstFree.disk, t) : t("pools-free-disks-ready", { count: empty.length })}</strong>
               <Badge tone="accent">{t("pools-free-size", { size: bytes(freeTotal) })}</Badge>
             </div>
             <div class="free-card-sub">
               {#if empty.length === 1}
-                {[firstFree.disk.name, formatDiskSlot(firstFree.disk, t), transportName(firstFree.disk.transport), firstFree.disk.temperatureCelsius != null ? `${firstFree.disk.temperatureCelsius} °C` : ""].filter(Boolean).join(" · ")}
+                {[formatDiskSlot(firstFree.disk, t), transportName(firstFree.disk.transport), firstFree.disk.temperatureCelsius != null ? `${firstFree.disk.temperatureCelsius} °C` : ""].filter(Boolean).join(" · ")}
               {:else}
-                {empty.map((d) => d.disk.name).join(", ")}
+                {empty.map((d) => [driveName(d.disk, t), driveTag(d.disk, allDisks, t)].filter(Boolean).join(" ")).join(", ")}
               {/if}
             </div>
             <div class="free-card-actions">
@@ -1216,11 +1219,11 @@
             {@const burn = burnInOf(d.disk.id)}
             <button type="button" class="disk-row-item" class:selected={selectedDiskId === d.disk.id} onclick={() => selectDisk(d.disk.id)}>
               <div class="disk-row-top">
-                <span class="disk-row-name">{d.disk.model || d.disk.name}</span>
+                <span class="disk-row-name"><DriveIcon disk={d.disk} size={24} named /><span>{driveName(d.disk, t)}</span></span>
                 <Badge tone="accent">{t("disk-free")}</Badge>
               </div>
               <div class="disk-row-sub">
-                <span>{d.disk.name} · {bytes(d.disk.sizeBytes)}{d.disk.temperatureCelsius != null ? ` · ${d.disk.temperatureCelsius} °C` : ""}</span>
+                <span>{[bytes(d.disk.sizeBytes), driveTag(d.disk, allDisks, t)].filter(Boolean).join(" · ")}{d.disk.temperatureCelsius != null ? ` · ${d.disk.temperatureCelsius} °C` : ""}</span>
                 {#if burn?.result === "passed"}<span class="ok-dot" title={t("burn-in-result-passed")}></span>{/if}
               </div>
             </button>
@@ -1234,7 +1237,7 @@
             {@const burn = burnInOf(d.disk.id)}
             <button type="button" class="disk-row-item" class:selected={selectedDiskId === d.disk.id} onclick={() => selectDisk(d.disk.id)}>
               <div class="disk-row-top">
-                <span class="disk-row-name">{d.disk.model || d.disk.name}</span>
+                <span class="disk-row-name"><DriveIcon disk={d.disk} size={24} named /><span>{driveName(d.disk, t)}</span></span>
                 {#if burn && !burn.finished}
                   <Badge tone="accent">{burn.percent}%</Badge>
                 {:else}
@@ -1242,7 +1245,7 @@
                 {/if}
               </div>
               <div class="disk-row-sub">
-                <span>{d.disk.name} · {bytes(d.disk.sizeBytes)} · {role.label}</span>
+                <span>{[bytes(d.disk.sizeBytes), driveTag(d.disk, allDisks, t), role.label].filter(Boolean).join(" · ")}</span>
                 {#if d.disk.temperatureCelsius != null}<span>{d.disk.temperatureCelsius} °C</span>{/if}
               </div>
             </button>
@@ -1255,11 +1258,11 @@
             {@const role = roleLabel(d.role)}
             <button type="button" class="disk-row-item" class:selected={selectedDiskId === d.disk.id} onclick={() => selectDisk(d.disk.id)}>
               <div class="disk-row-top">
-                <span class="disk-row-name">{d.disk.model || d.disk.name}</span>
+                <span class="disk-row-name"><DriveIcon disk={d.disk} size={24} named /><span>{driveName(d.disk, t)}</span></span>
                 <Badge tone={diskHealthTone[d.disk.health]}>{t(`health-${d.disk.health}`)}</Badge>
               </div>
               <div class="disk-row-sub">
-                <span>{d.disk.name} · {bytes(d.disk.sizeBytes)} · {role.label}</span>
+                <span>{[bytes(d.disk.sizeBytes), driveTag(d.disk, allDisks, t), role.label].filter(Boolean).join(" · ")}</span>
                 {#if d.disk.temperatureCelsius != null}<span>{d.disk.temperatureCelsius} °C</span>{/if}
               </div>
             </button>
@@ -1591,14 +1594,15 @@
                   onclick={() => (selectedMemberId = entry.id)}
                 >
                   <div class="tile-top">
-                    <span class="tile-name" title={d ? d.disk.name : shortId(entry.id)}>{d ? d.disk.name : shortId(entry.id)}</span>
+                    {#if d}<DriveIcon disk={d.disk} size={28} named />{:else}<Icon name="hard-drive" size={24} />{/if}
                     {#if d?.disk.asleep}
                       <Icon name="moon" size={12} />
                     {:else}
                       <span class="dot {tone}"></span>
                     {/if}
                   </div>
-                  <span class="tile-role">{d ? [bay, diskRoleInClassicPool(pool, d)].filter(Boolean).join(" · ") : t("import-missing")}</span>
+                  <span class="tile-name">{d ? driveName(d.disk, t) : shortId(entry.id)}</span>
+                  <span class="tile-role">{d ? [bay || driveTag(d.disk, allDisks, t), diskRoleInClassicPool(pool, d)].filter(Boolean).join(" · ") : t("import-missing")}</span>
                   <span class="tile-meta">
                     {#if d}
                       {bytes(d.disk.sizeBytes)}{d.disk.temperatureCelsius != null ? ` · ${d.disk.temperatureCelsius} °C` : ""}
@@ -1615,7 +1619,7 @@
               {@const bay = formatDiskSlot(d?.disk, t)}
               <div class="inline-smart">
                 <div class="inline-smart-id">
-                  <strong>{d ? `${d.disk.name} · ${d.disk.model || d.disk.name}` : memberTitle(selectedMember.id)}</strong>
+                  <strong>{d ? driveName(d.disk, t) : memberTitle(selectedMember.id)}</strong>
                   <span class="muted mono">
                     {d ? [d.disk.serial || d.disk.id, bay, bytes(d.disk.sizeBytes)].filter(Boolean).join(" · ") : shortId(selectedMember.id)}
                   </span>
@@ -1700,13 +1704,13 @@
             {#each classicMemberDisks as entry, i (`${entry.id}-${i}`)}
               {@const d = entry.disk}
               <Row
-                icon="hard-drive"
-                title={d ? `${d.disk.name} · ${d.disk.model || d.disk.name}` : memberTitle(entry.id)}
+                title={d ? driveName(d.disk, t) : memberTitle(entry.id)}
                 subtitle={d
                   ? [bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, diskRoleInClassicPool(pool, d)].filter(Boolean).join(" · ")
                   : memberProblem(pool, entry.id)}
                 onclick={d ? () => openDiskSmart(d.disk.id) : undefined}
               >
+                {#snippet leading()}{#if d}<DriveIcon disk={d.disk} size={28} named />{:else}<Icon name="hard-drive" size={18} />{/if}{/snippet}
                 {#snippet trailing()}
                   {#if d?.disk.temperatureCelsius != null}<span class="muted tabular">{d.disk.temperatureCelsius} °C</span>{/if}
                   {#if d?.disk.asleep}<Badge>{t("disk-asleep")}</Badge>{/if}
@@ -2003,7 +2007,7 @@
             {:else}
               <input type="checkbox" checked={chosen.includes(d.disk.id)} onchange={() => toggle(d.disk.id)} />
             {/if}
-            <span class="model">{d.disk.model || d.disk.name}</span>
+            <span class="model">{driveName(d.disk, t)}</span>
             <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, d.disk.id].filter(Boolean).join(" · ")}</span>
           </label>
         {/each}
@@ -2175,7 +2179,7 @@
         {#each replaceCandidates as d (d.disk.id)}
           <label class="disk">
             <input type="radio" name="replace-new" value={d.disk.id} bind:group={replaceNew} />
-            <span class="model">{d.disk.model || d.disk.name}</span>
+            <span class="model">{driveName(d.disk, t)}</span>
             <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, d.disk.id].filter(Boolean).join(" · ")}</span>
           </label>
         {:else}
@@ -2434,7 +2438,8 @@
     border-color: color-mix(in srgb, var(--enz-accent) 32%, transparent);
   }
   .disk-row-top { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-3); }
-  .disk-row-name { font-size: 13px; font-weight: var(--enz-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .disk-row-name { display: flex; align-items: center; gap: var(--enz-space-3); min-width: 0; font-size: 13px; font-weight: var(--enz-weight-semibold); }
+  .disk-row-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .disk-row-sub { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-3); font-size: 11.5px; color: var(--enz-text-muted); font-variant-numeric: tabular-nums; }
   .ok-dot { width: 6px; height: 6px; border-radius: var(--enz-radius-full); background: var(--enz-success); flex: none; }
 
@@ -2637,7 +2642,8 @@
     border-color: color-mix(in srgb, var(--enz-warning) 55%, var(--enz-border));
   }
   .tile-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .tile-name { font-size: 13px; font-weight: var(--enz-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile-top :global(img) { margin-inline-start: -3px; }
+  .tile-name { font-size: 13px; font-weight: var(--enz-weight-semibold); line-height: 1.25; overflow-wrap: anywhere; }
   .tile-role { font-size: 11.5px; color: var(--enz-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tile-meta { font-size: 11.5px; color: var(--enz-text-muted); font-variant-numeric: tabular-nums; }
 

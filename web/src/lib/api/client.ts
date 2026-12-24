@@ -466,7 +466,7 @@ export type FactoryResetPreview = {
 export type FactoryResetResult = { applied: boolean };
 export type UpsOverview = { settings: UpsSettings; status?: UpsStatus; shuttingDown?: string };
 export type PowerSettings = { button: string; spinDownMinutes: number; disks: Record<string, number> };
-export type PowerDisk = { id: string; name: string; model: string; sizeBytes: number; pool: string | null; minutes: number; own: boolean; asleep: boolean; refused: boolean };
+export type PowerDisk = { id: string; name: string; model: string; serial?: string; sizeBytes: number; pool: string | null; minutes: number; own: boolean; asleep: boolean; refused: boolean };
 export type PowerOverview = { settings: PowerSettings; minutes: number[]; buttons: string[]; disks: PowerDisk[] };
 export type RestoreSummary = {
   server: string; createdAt: number; accounts: { name: string; role: string }[]; pools: string[]; shares: string[];

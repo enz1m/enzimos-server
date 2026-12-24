@@ -140,6 +140,14 @@ disk-subtitle = { $device } · { $size } { $transport } { $kind }{ $temperature 
 }
 disk-kind-hdd = 硬盘
 disk-kind-ssd = SSD
+drive-kind-hdd = 机械硬盘
+drive-kind-ssd = 固态硬盘
+drive-kind-m2 = M.2 固态硬盘
+drive-kind-usb = USB 硬盘
+drive-unnamed-hdd = { $size } 机械硬盘
+drive-unnamed-ssd = { $size } 固态硬盘
+drive-unnamed-m2 = { $size } M.2 固态硬盘
+drive-unnamed-usb = { $size } USB 硬盘
 health-good = 正常
 health-attention = 需要注意
 health-failing = 即将故障

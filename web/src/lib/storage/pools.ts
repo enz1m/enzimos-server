@@ -3,6 +3,7 @@ import type { Pool } from "../api/generated/Pool";
 import type { StorageDisk } from "../api/generated/StorageDisk";
 import type { BurnIn } from "../api/client";
 import type { Pool as SmartPool } from "./smart";
+import { driveName } from "./drives.ts";
 
 type Text = (key: string, args?: Record<string, string | number>) => string;
 
@@ -348,6 +349,7 @@ export function filterDisks(
   disks: StorageDisk[],
   query: string,
   filter: DiskFilter,
+  t: Text,
   burnIns: BurnIn[] = [],
 ): StorageDisk[] {
   const q = query.trim().toLowerCase();
@@ -361,6 +363,7 @@ export function filterDisks(
     const hay = [
       d.disk.name,
       d.disk.model,
+      driveName(d.disk, t),
       d.disk.serial,
       d.disk.transport,
       d.role.kind,

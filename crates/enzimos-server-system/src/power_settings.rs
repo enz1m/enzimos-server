@@ -177,6 +177,7 @@ impl Query for SettingsQuery {
                     "id": d.disk.id,
                     "name": d.disk.name,
                     "model": d.disk.model,
+                    "serial": d.disk.serial,
                     "sizeBytes": d.disk.size_bytes,
                     "pool": match &d.role {
                         enzimos_server_protocol::DiskRole::Pool { pool } => Some(pool.as_str()),

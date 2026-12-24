@@ -621,7 +621,6 @@
                     transportName(entry.disk.transport),
                   ].filter(Boolean).join(" · ")}
                 </strong>{[
-                  entry.disk.name,
                   entry.disk.serial || (kind === "add" ? "Serial required to add this disk" : "No serial"),
                   distinctId(entry.disk),
                 ].filter(Boolean).join(" · ")}

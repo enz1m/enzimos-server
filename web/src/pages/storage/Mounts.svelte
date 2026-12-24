@@ -7,6 +7,7 @@
   import { t } from "../../lib/i18n";
   import { Badge, Button, Dialog, Row, Section, SelectField, Switch, TextField } from "../../lib/ui";
   import { pollVisible } from "../../lib/poll";
+  import { driveName } from "../../lib/storage/drives";
 
   type Mount = {
     name: string; kind: string; disk: string; server: string; share: string; path: string;
@@ -33,7 +34,7 @@
   const available = $derived(disks.flatMap(({disk, role, identityShared, byId}) =>
     role.kind === "plainData" && ["ext4","ntfs","exfat","btrfs","xfs"].includes(role.filesystem)
       && identities[disk.id] && !identityShared && byId && !disk.id.startsWith("name-") && !mounts.some(m => m.disk === disk.id)
-      ? [{value:disk.id, label:[role.label || disk.model || disk.name, disk.serial, bytes(disk.sizeBytes), role.filesystem, t("health-"+disk.health)].filter(Boolean).join(" · ")}] : []));
+      ? [{value:disk.id, label:[role.label || driveName(disk, t), disk.serial, bytes(disk.sizeBytes), role.filesystem, t("health-"+disk.health)].filter(Boolean).join(" · ")}] : []));
   const sources = $derived([
     ...(available.length ? [{ value:"local", label:t("mount-local") }] : []),
     { value:"smb", label:"SMB 3.1.1" }, { value:"nfs", label:"NFSv4" },

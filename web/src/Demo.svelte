@@ -72,11 +72,13 @@
   const networkHistory = [12, 18, 30, 41, 38, 22, 15, 9, 14, 26, 44, 41, 39, 36, 41, 33, 20, 12, 9, 7, 16, 28, 35, 40, 41].map((m) => m * 1_000_000);
   const cpuHistory = [5, 6, 4, 9, 12, 8, 7, 6, 18, 24, 15, 9, 7, 6, 5, 8, 11, 7, 6, 7, 5, 4, 6, 9, 7];
   const overviewDisks: Disk[] = [
-    { name: "nvme0n1", id: "1", model: "Samsung SSD 980 PRO 1TB", serial: "S5", sizeBytes: 1_000_204_886_016, rotational: false, transport: "nvme", health: "good", healthNotes: [], temperatureCelsius: 41, asleep: false },
-    { name: "sda", id: "2", model: "WDC WD80EFZZ", serial: "WD", sizeBytes: 8_001_563_222_016, rotational: true, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 33, asleep: false },
-    { name: "sdb", id: "3", model: "ST8000VN004", serial: "ZA", sizeBytes: 8_001_563_222_016, rotational: true, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 35, asleep: false },
-    { name: "sdc", id: "4", model: "WDC WD40EFRX", serial: "WC", sizeBytes: 4_000_787_030_016, rotational: true, transport: "sata", health: "attention", healthNotes: ["12 bad sectors replaced"], temperatureCelsius: 38, asleep: false },
-    { name: "sdd", id: "5", model: "USB disk", serial: "", sizeBytes: 64_023_257_088, rotational: false, transport: "usb", health: "unknown", healthNotes: ["no SMART data"], asleep: false },
+    { name: "nvme0n1", id: "1", model: "Samsung SSD 980 500GB", serial: "S64DNX0R714512", sizeBytes: 500_107_862_016, rotational: false, transport: "nvme", health: "good", healthNotes: [], temperatureCelsius: 38, asleep: false },
+    { name: "sda", id: "2", model: "WDC WD40EFRX-68N32N0", serial: "WD-WCC7K4LA2H9T", sizeBytes: 4_000_787_030_016, rotational: true, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 33, asleep: false },
+    { name: "sdb", id: "3", model: "ST8000VN004-2M2101", serial: "WSD8K31A", sizeBytes: 8_001_563_222_016, rotational: true, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 35, asleep: false },
+    { name: "sdc", id: "4", model: "ST8000VN004-2M2101", serial: "WSD8M7QF", sizeBytes: 8_001_563_222_016, rotational: true, transport: "sata", health: "attention", healthNotes: ["12 bad sectors replaced"], temperatureCelsius: 44, asleep: false },
+    { name: "sdd", id: "5", model: "TOSHIBA MG07ACA12TE", serial: "Y9H0A01BF95G", sizeBytes: 12_000_138_625_024, rotational: true, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 36, asleep: false },
+    { name: "sde", id: "6", model: "Samsung SSD 870 EVO 2TB", serial: "S6P1NS0T512044", sizeBytes: 2_000_398_934_016, rotational: false, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 31, asleep: false },
+    { name: "nvme1n1", id: "7", model: "WD_BLACK SN850X 2000GB", serial: "23114Z800917", sizeBytes: 2_000_398_934_016, rotational: false, transport: "nvme", health: "good", healthNotes: [], temperatureCelsius: 41, asleep: false },
   ];
   const demoNotificationsClient = createDemoNotificationsClient();
   let notifRefresh = $state(0);
@@ -96,7 +98,7 @@
   const demoActivity: OverviewActivityItem[] = [
     { id: "cloud", icon: "upload", tone: "success", title: "Cloud backup completed", detail: "Backblaze B2 · 14.2 GB uploaded · 2 hours ago", route: "snapshots" },
     { id: "update", icon: "circle-check", tone: "success", title: "Update 0.9.4 installed", detail: "System up to date · 2 hours ago", route: "settings" },
-    { id: "drives", icon: "shield", tone: "info", title: "4 of 5 drives healthy", detail: "Peak drive temp 41 °C · UPS 62 W", route: "disks" },
+    { id: "drives", icon: "shield", tone: "info", title: "6 of 7 drives healthy", detail: "Peak drive temp 44 °C · UPS 62 W", route: "disks" },
   ];
   function makeDemoHistory(w: HistoryRange): HistorySample[] {
     const count = 25;

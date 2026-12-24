@@ -1225,7 +1225,7 @@ async fn check_temperatures(state: &AppState, disks: &[Disk]) {
         if previous == level {
             continue;
         }
-        let label = format!("{} ({})", disk.model, disk.name);
+        let label = disk_label(&disk.model, &disk.serial, &disk.name, &disk.id);
         let message = match level {
             "critical" => Some((NotificationLevel::Error, format!("Disk {label} is too hot: {celsius} °C"), "Check the fans and the air flow now; heat this high shortens a disk's life and can make it fail.".to_owned())),
             "warning" => Some((NotificationLevel::Warning, format!("Disk {label} is warm: {celsius} °C"), "Check that the case fans run and nothing blocks the air.".to_owned())),
@@ -1883,21 +1883,19 @@ pub fn assess_smart_pool_with_name(
     })
 }
 
-fn disk_label(model: &str, serial: &str, name: &str, id: &str) -> String {
+/// Names a disk as people know it. The device name only stands in when a disk
+/// reports no serial number, so that equal disks can still be told apart.
+pub fn disk_label(model: &str, serial: &str, name: &str, id: &str) -> String {
     let model = model.trim();
     let serial = serial.trim();
     let name = name.trim();
-    let base = match (model.is_empty(), serial.is_empty()) {
+    match (model.is_empty(), serial.is_empty()) {
         (false, false) => format!("{model} · {serial}"),
-        (false, true) => model.to_owned(),
+        (false, true) if name.is_empty() => model.to_owned(),
+        (false, true) => format!("{model} ({name})"),
         (true, false) => serial.to_owned(),
-        (true, true) => String::new(),
-    };
-    match (base.is_empty(), name.is_empty()) {
-        (false, false) => format!("{base} ({name})"),
-        (false, true) => base,
-        (true, false) => name.to_owned(),
-        (true, true) => id.to_owned(),
+        (true, true) if name.is_empty() => id.to_owned(),
+        (true, true) => name.to_owned(),
     }
 }
 
