@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use data_encoding::BASE64;
-use enzimos_server_protocol::{AgentAccess, AgentLevel, Sandbox, SandboxPhase, SandboxReach};
+use enzimos_server_protocol::{
+    AgentAccess, AgentLevel, Sandbox, SandboxDoor, SandboxPhase, SandboxReach,
+};
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,6 +19,7 @@ use tokio::sync::Notify;
 use super::in_good_standing;
 use super::work::{Asker, holder, record};
 use crate::error::{Error, Result};
+use crate::sandbox_ssh::instructions;
 use crate::sandboxes::{bus, failure, read, refusal};
 use crate::store::AgentChange;
 use crate::{AppState, store};
@@ -42,6 +45,7 @@ const WHOM_TO_ASK: &str = "A person can change the limits in the dashboard, unde
 trait Agents {
     fn list(&self, owner: &str) -> zbus::Result<String>;
     fn create(&self, owner: &str, wish: &str) -> zbus::Result<String>;
+    fn add_key(&self, owner: &str, id: &str, key: &str) -> zbus::Result<()>;
     fn start(&self, owner: &str, id: &str) -> zbus::Result<()>;
     fn stop(&self, owner: &str, id: &str) -> zbus::Result<()>;
     fn delete(&self, owner: &str, id: &str) -> zbus::Result<()>;
@@ -81,6 +85,7 @@ struct Owned {
     max_disk_gib: u64,
     max_keep_days: u32,
     home_allowed: bool,
+    ssh: SandboxDoor,
     sandboxes: Vec<Sandbox>,
 }
 
@@ -139,6 +144,8 @@ fn told(e: zbus::Error) -> Error {
             "request-invalid" => "A command has at most 64 KB, and at most 50 variables with 32 KB.",
             "folder-not-found" => "There is no such folder in the sandbox.",
             "job-not-found" => "This sandbox has no such job. Only the newest are kept.",
+            "key-invalid" => "`sshKey` isn't a public SSH key. Give the one line of the `.pub` file.",
+            "key-weak" => "An RSA key needs at least 2048 bits. Make one with `ssh-keygen -t ed25519`.",
             "file-not-found" => "There is no such file in the sandbox.",
             "not-a-file" => "This is a folder or a device, not a file.",
             "file-denied" => "The user ubuntu has no right to it, or the disk is full. A command with sudo can do more.",
@@ -321,6 +328,7 @@ pub(super) async fn create(state: &AppState, asker: &Asker, said: &Said) -> Resu
     })
     .to_string();
     let (at, by) = (state.clone(), asker.clone());
+    let key = words(said, "sshKey").to_owned();
     let work = async move {
         #[derive(Deserialize)]
         struct Made {
@@ -328,7 +336,14 @@ pub(super) async fn create(state: &AppState, asker: &Asker, said: &Said) -> Resu
         }
         let owner = &by.connection;
         let made: Made = read(&service.create(owner, &wish).await.map_err(told)?)?;
-        if let Err(e) = start_for(&at, &service, owner, &made.id).await {
+        let started = async {
+            if !key.is_empty() {
+                let added = service.add_key(owner, &made.id, &key).await;
+                added.map_err(told)?;
+            }
+            start_for(&at, &service, owner, &made.id).await
+        };
+        if let Err(e) = started.await {
             // An agent doesn't know that it has one it never got.
             if let Err(e) = service.delete(owner, &made.id).await {
                 tracing::warn!(%e, id = made.id, "cannot delete a sandbox that didn't start");
@@ -336,9 +351,22 @@ pub(super) async fn create(state: &AppState, asker: &Asker, said: &Said) -> Resu
             return Err(e);
         }
         note(&at, &by, "sandbox-create", "make", &name).await;
-        let all = owned(&service, owner).await?.sandboxes;
-        let made = all.iter().find(|s| s.id == made.id);
+        let Owned { ssh, sandboxes, .. } = owned(&service, owner).await?;
+        let made = sandboxes.iter().find(|s| s.id == made.id);
         let mut answer = made.map_or_else(|| json!({}), |s| shown(&at, s));
+        if let Some(s) = made.filter(|_| !key.is_empty()) {
+            answer["ssh"] = if ssh.closed {
+                json!("Something else on the server has the port for SSH. Use the tools instead.")
+            } else {
+                let key = format!("~/.ssh/{}", s.name);
+                let told = instructions(&at.reach().0, &ssh, s, Some(&key));
+                json!({
+                    "config": told.config,
+                    "knownHosts": told.known_hosts,
+                    "hint": format!("Add these to ~/.ssh/config and ~/.ssh/known_hosts, and keep the private key as {key} or change its place in the config. Then `ssh {0}`, `scp`, `rsync` and `ssh -L` work, also after a restart of the sandbox. Take them out again when you delete it.", s.name),
+                })
+            };
+        }
         answer["folder"] = "/home/ubuntu".into();
         Ok(answer)
     };
@@ -504,7 +532,11 @@ async fn stop_left_over(state: &AppState) -> Result<()> {
     };
     let mut owners: Vec<String> = read::<Vec<Sandbox>>(&all)?
         .into_iter()
-        .filter(|s| !matches!(s.phase, SandboxPhase::Stopped | SandboxPhase::Damaged))
+        .filter(|s| {
+            // A stopped one may be started again by a person.
+            !matches!(s.phase, SandboxPhase::Stopped | SandboxPhase::Damaged)
+                || s.keys.iter().any(|key| key.agent)
+        })
         .filter_map(|s| s.owner)
         .collect();
     owners.sort();

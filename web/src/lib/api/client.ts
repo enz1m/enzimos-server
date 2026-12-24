@@ -543,6 +543,9 @@ export const sandboxApi = {
   ports: (id: string) => request<SandboxPort[]>("GET", `${sandbox(id)}/ports`),
   /** An address that lets this browser in once, within a minute. */
   page: (id: string, port: number) => request<{ url: string }>("POST", `${sandbox(id)}/ports/${port}/open`),
+  ssh: (id: string) => request<SandboxSsh>("GET", `${sandbox(id)}/ssh`),
+  addKey: (id: string, key: string) => request<void>("POST", `${sandbox(id)}/keys`, { key }),
+  removeKey: (id: string, fingerprint: string) => request<void>("POST", `${sandbox(id)}/keys/remove`, { fingerprint }),
   async terminal(id: string, rows: number, columns: number): Promise<WebSocket> {
     const { ticket } = await request<ConsoleTicket>("POST", `${sandbox(id)}/terminal`);
     const query = new URLSearchParams({ ticket, rows: String(rows), columns: String(columns) });
@@ -623,6 +626,7 @@ import type { SandboxCreated } from "./generated/SandboxCreated";
 import type { SandboxLimits } from "./generated/SandboxLimits";
 import type { SandboxLoads } from "./generated/SandboxLoads";
 import type { SandboxPort } from "./generated/SandboxPort";
+import type { SandboxSsh } from "./generated/SandboxSsh";
 import type { SandboxesOverview } from "./generated/SandboxesOverview";
 
 export const agentsApi = {

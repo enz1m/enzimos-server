@@ -26,6 +26,7 @@ mod random;
 mod replication;
 pub mod restic;
 mod sandbox_pages;
+mod sandbox_ssh;
 mod sandbox_terminal;
 pub mod sandboxes;
 pub mod seal;

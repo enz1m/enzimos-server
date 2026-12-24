@@ -11,10 +11,14 @@ const base: Sandbox = {
   image: "20261222-6e636e5b", idleMinutes: 30, keepDays: 3, createdAt: now - 40 * MINUTE, startedAt: now - 40 * MINUTE,
   stopsAt: now + 30 * MINUTE, deletedAt: null, waitsForInternet: false, storageMib: 5120,
   load: { cpuPercent: 71, memoryMib: 1640, storageMib: 5120, networkBytesPerSecond: 2_400_000 },
+  hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample", keys: [],
 };
 const stopped = { phase: "stopped", startedAt: null, stopsAt: null, load: null } as const;
 const sandboxes: Sandbox[] = [
-  { ...base, owner: "a1", agent: "Claude Code" },
+  { ...base, owner: "a1", agent: "Claude Code", keys: [
+    { fingerprint: "SHA256:lcJ1Kb2wqX0mYt5vR8sZpN4dGfHu7eAiQoTx3Wn6BkE", name: "anna@laptop", agent: false },
+    { fingerprint: "SHA256:b0Vd9hTzMj4cLrXe7uYkWq2nPs5gAfEoKi8xNv3RtJw", name: "photo-site", agent: true },
+  ] },
   { ...base, id: "bbbbbbbb", owner: "b2", agent: "Codex", name: "parser-tests", memoryMib: 2048, stopsAt: now + 12 * MINUTE, storageMib: 2048, load: { cpuPercent: 1, memoryMib: 610, storageMib: 2048, networkBytesPerSecond: 0 } },
   { ...base, ...stopped, id: "cccccccc", name: "old-branch", createdAt: now - 2 * DAY, deletedAt: now + 2 * DAY, storageMib: 4300 },
   { ...base, ...stopped, id: "dddddddd", owner: "c3", name: "try-things", createdAt: now - DAY, deletedAt: now + 3 * DAY, storageMib: 2900 },
@@ -25,6 +29,7 @@ const all: SandboxesOverview = {
   host: { virtualization: true, cpus: 8, memoryMib: 32_000, storageGib: 931, freeStorageGib: 640 },
   limits: { maxRunning: 4, maxExisting: 12, maxRunningPerAgent: 3, maxExistingPerAgent: 6, maxKeepDays: 14, maxMemoryMib: 8192, maxCpus: 4, maxStorageGib: 100, homeAllowed: false },
   image: { phase: "ready", fetchedBytes: 824_286_216, bytes: 824_286_216, problem: null },
+  ssh: { port: 2222, account: "enzimos-sandbox-ssh", hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIServer", closed: false },
   sandboxes,
 };
 
@@ -72,6 +77,12 @@ export function demoSandboxes(screen: string): SandboxSource {
     stop: done,
     remove: done,
     terminal: async () => demoTerminal(),
+    ssh: async () => ({
+      config: "Host photo-site\n  User ubuntu\n  HostKeyAlias sandbox-aaaaaaaa\n  ForwardAgent no\n  ProxyCommand ssh -T -p 2222 enzimos-sandbox-ssh@tower.local aaaaaaaa\n",
+      knownHosts: `[tower.local]:2222 ${all.ssh.hostKey}\nsandbox-aaaaaaaa ${base.hostKey}\n`,
+    }),
+    addKey: done,
+    removeKey: done,
     page: async () => ({ url: "about:blank" }),
     ports: async () => [{ port: 5173, program: "node" }, { port: 5432, program: "postgres" }, { port: 8080, program: "docker-proxy" }],
     loads: async () => ({

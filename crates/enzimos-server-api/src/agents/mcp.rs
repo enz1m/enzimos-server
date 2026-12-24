@@ -594,6 +594,12 @@ const TOOLS: &[Entry] = &[
                 kind: Kind::Number(0, 90, false),
                 required: false,
             },
+            Asks {
+                name: "sshKey",
+                description: "The public half of an SSH key you made on your computer, to use it with `ssh`, `scp` and `rsync` too. Best for many files. Never give the private half",
+                kind: Kind::Text,
+                required: false,
+            },
         ],
     },
     Entry {

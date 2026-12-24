@@ -1,15 +1,17 @@
 <script lang="ts">
   import type { Sandbox } from "../api/generated/Sandbox";
+  import type { SandboxDoor } from "../api/generated/SandboxDoor";
   import type { SandboxLimits } from "../api/generated/SandboxLimits";
   import type { SandboxLoads } from "../api/generated/SandboxLoads";
   import type { SandboxPort } from "../api/generated/SandboxPort";
   import { bytes, day, relativeTime, untilTime } from "../format";
   import { dateLocale, t } from "../i18n";
   import { pollVisible } from "../poll";
-  import { Button, Icon, PageHeader, Row, Section, Sparkline } from "../ui";
+  import { Button, Icon, IconButton, PageHeader, Row, Section, Sparkline } from "../ui";
   import ChangeSandbox from "./ChangeSandbox.svelte";
   import { imageDay } from "./choices";
   import { source } from "./source";
+  import SshDialog from "./SshDialog.svelte";
   import Terminals from "./Terminals.svelte";
   import { days, doing, explain, inGb, maker, sizeName } from "./texts";
 
@@ -17,6 +19,7 @@
   let {
     sandbox: s,
     limits,
+    door,
     busy,
     onback,
     onact,
@@ -25,6 +28,7 @@
   }: {
     sandbox: Sandbox;
     limits: SandboxLimits;
+    door: SandboxDoor;
     busy: boolean;
     onback: () => void;
     onact: (action: Action) => void;
@@ -83,6 +87,23 @@
       tab.close();
       pageProblem = explain(e);
     }
+  }
+
+  let connecting = $state(false);
+  let adding = $state(false);
+  let keyProblem = $state("");
+  function connect(add: boolean) {
+    adding = add;
+    connecting = true;
+  }
+  async function removeKey(fingerprint: string) {
+    keyProblem = "";
+    try {
+      await source.removeKey(id, fingerprint);
+    } catch (e) {
+      keyProblem = explain(e);
+    }
+    onchanged();
   }
 
   const samples = $derived(loads?.samples ?? []);
@@ -146,16 +167,30 @@
           {/if}
         </div>
       {/if}
-      <Section title={t("sandbox-settings")}>
-        {#snippet actions()}<Button onclick={() => (changing = true)}>{t("sandbox-change")}</Button>{/snippet}
-        <Row icon="network" title={t(`sandbox-reach-${s.reach}`)} subtitle={t(`sandbox-reach-${s.reach}-hint`)} />
-        <Row icon="cpu" title={sizeName(s)} subtitle={t("sandbox-size-full", { cpus: s.cpus, gb: inGb(s.memoryMib), disk: s.diskGib })} />
-        <Row icon="box" title="Ubuntu 26.04" subtitle={made ? t("sandbox-image-from", { date: day(made) }) : undefined} />
-      </Section>
+      <div class="inside">
+        <Section title={t("sandbox-settings")}>
+          {#snippet actions()}<Button onclick={() => (changing = true)}>{t("sandbox-change")}</Button>{/snippet}
+          <Row icon="network" title={t(`sandbox-reach-${s.reach}`)} subtitle={t(`sandbox-reach-${s.reach}-hint`)} />
+          <Row icon="cpu" title={sizeName(s)} subtitle={t("sandbox-size-full", { cpus: s.cpus, gb: inGb(s.memoryMib), disk: s.diskGib })} />
+          <Row icon="box" title="Ubuntu 26.04" subtitle={made ? t("sandbox-image-from", { date: day(made) }) : undefined} />
+        </Section>
+        <Section title="SSH">
+          {#snippet actions()}<Button onclick={() => connect(true)}>{t("sandbox-ssh-add")}</Button>{/snippet}
+          {#if door.closed && s.keys.length}<Row icon="triangle-alert" title={t("sandbox-ssh-closed", { port: door.port })} subtitle={t("sandbox-ssh-closed-hint")} />{/if}
+          {#each s.keys as key (key.fingerprint)}
+            {@const name = key.name || t("sandbox-ssh-key")}
+            <Row icon="key-round" title={name} subtitle={key.agent ? t("sandbox-ssh-agent") : key.fingerprint} onclick={() => connect(false)}>{#snippet aside()}<IconButton icon="trash-2" label={t("sandbox-ssh-remove", { name })} onclick={() => removeKey(key.fingerprint)} />{/snippet}</Row>
+          {:else}
+            <Row icon="key-round" title={t("sandbox-ssh-none")} subtitle={t("sandbox-ssh-none-hint")} />
+          {/each}
+          {#if keyProblem}<p class="problem" role="alert">{keyProblem}</p>{/if}
+        </Section>
+      </div>
     </div>
   {/if}
 </div>
 
+<SshDialog bind:open={connecting} sandbox={s} {adding} {onchanged} />
 <ChangeSandbox bind:open={changing} sandbox={s} {limits} {onchanged} />
 
 <style>

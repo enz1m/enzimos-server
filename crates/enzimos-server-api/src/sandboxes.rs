@@ -7,8 +7,8 @@ use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use enzimos_server_protocol::{
-    Sandbox, SandboxChange, SandboxCreate, SandboxCreated, SandboxLimits, SandboxLoads,
-    SandboxPort, SandboxesOverview,
+    Sandbox, SandboxChange, SandboxCreate, SandboxCreated, SandboxKeyAdd, SandboxKeyRemove,
+    SandboxLimits, SandboxLoads, SandboxPort, SandboxSsh, SandboxesOverview,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -16,7 +16,7 @@ use serde_json::json;
 use crate::AppState;
 use crate::auth::{Admin, Client, audit};
 use crate::error::{Error, Result};
-use crate::{sandbox_pages, sandbox_terminal as terminal};
+use crate::{sandbox_pages, sandbox_ssh, sandbox_terminal as terminal};
 
 /// Whether this server has sandboxes to give.
 pub(crate) const AVAILABLE: bool = false;
@@ -39,6 +39,9 @@ pub fn routes() -> Router<AppState> {
             "/sandboxes/{id}/ports/{port}/open",
             post(sandbox_pages::open),
         )
+        .route("/sandboxes/{id}/ssh", get(ssh))
+        .route("/sandboxes/{id}/keys", post(add_key))
+        .route("/sandboxes/{id}/keys/remove", post(remove_key))
         .route("/sandboxes/{id}/start", post(start))
         .route("/sandboxes/{id}/stop", post(stop))
         .route(
@@ -70,6 +73,8 @@ pub(crate) trait Sandboxes {
     fn ports(&self, id: &str) -> zbus::Result<String>;
     fn open_terminal(&self, id: &str, rows: u16, columns: u16) -> zbus::Result<zbus::OwnedFd>;
     fn connect(&self, id: &str, port: u16) -> zbus::Result<zbus::OwnedFd>;
+    fn add_key(&self, id: &str, key: &str) -> zbus::Result<()>;
+    fn remove_key(&self, id: &str, fingerprint: &str) -> zbus::Result<()>;
     fn touch(&self, id: &str) -> zbus::Result<()>;
 }
 
@@ -117,6 +122,9 @@ const CODES: &[&str] = &[
     "not-running",
     "terminals-limit",
     "too-many-calls",
+    "key-invalid",
+    "key-weak",
+    "too-many-keys",
 ];
 
 /// The code and the text, when it was the service that refused.
@@ -320,6 +328,50 @@ async fn apply(
         service.set_reach(id, reach.as_str().unwrap_or("")).await?;
     }
     Ok(())
+}
+
+async fn ssh(
+    State(state): State<AppState>,
+    _admin: Admin,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<SandboxSsh>> {
+    let all: SandboxesOverview = read(&service().await?.overview().await.map_err(failure)?)?;
+    let found = all.sandboxes.iter().find(|s| s.id == id);
+    let sandbox = found.ok_or_else(|| {
+        Error::new(
+            StatusCode::NOT_FOUND,
+            "not-found",
+            "There is no such sandbox.",
+        )
+    })?;
+    let server = state.reach().0;
+    Ok(Json(sandbox_ssh::instructions(
+        &server, &all.ssh, sandbox, None,
+    )))
+}
+
+async fn add_key(
+    State(state): State<AppState>,
+    admin: Admin,
+    client: Client,
+    UrlPath(id): UrlPath<String>,
+    Json(new): Json<SandboxKeyAdd>,
+) -> Result<()> {
+    let done = service().await?.add_key(&id, &new.key).await;
+    let asker = Asker::new(admin, client);
+    asker.noted(&state, "sandbox-key-add", done).await
+}
+
+async fn remove_key(
+    State(state): State<AppState>,
+    admin: Admin,
+    client: Client,
+    UrlPath(id): UrlPath<String>,
+    Json(old): Json<SandboxKeyRemove>,
+) -> Result<()> {
+    let done = service().await?.remove_key(&id, &old.fingerprint).await;
+    let asker = Asker::new(admin, client);
+    asker.noted(&state, "sandbox-key-remove", done).await
 }
 
 #[cfg(test)]

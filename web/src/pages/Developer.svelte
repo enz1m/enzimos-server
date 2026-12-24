@@ -143,7 +143,7 @@
     </Section>
   {/if}
 {:else if open && opened}
-  <OpenSandbox sandbox={opened} limits={overview.limits} busy={busy.includes(opened.id)} onback={() => onnavigate?.("developer")} onact={(action) => act(opened.id, action)} ondelete={() => (deleting = opened)} onchanged={refresh} />
+  <OpenSandbox sandbox={opened} limits={overview.limits} door={overview.ssh} busy={busy.includes(opened.id)} onback={() => onnavigate?.("developer")} onact={(action) => act(opened.id, action)} ondelete={() => (deleting = opened)} onchanged={refresh} />
 {:else}
   <PageHeader title={t("nav-developer")}>
     {#snippet actions()}

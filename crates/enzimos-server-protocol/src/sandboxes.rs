@@ -122,6 +122,52 @@ sandbox_type! {
 }
 
 sandbox_type! {
+    /// A key that may sign in to a sandbox from another computer.
+    pub struct SandboxKey {
+        pub fingerprint: String,
+        /// Its comment, as whoever added it wrote it.
+        pub name: String,
+        /// Whether the agent added it. Then it goes with the agent.
+        pub agent: bool,
+    }
+}
+
+sandbox_type! {
+    /// Where other computers reach sandboxes with SSH.
+    pub struct SandboxDoor {
+        pub port: u16,
+        pub account: String,
+        /// Empty until the first key is added.
+        pub host_key: String,
+        /// Whether something else on the server has the port.
+        pub closed: bool,
+    }
+}
+
+sandbox_type! {
+    #[serde(deny_unknown_fields)]
+    pub struct SandboxKeyAdd {
+        /// The public half.
+        pub key: String,
+    }
+}
+
+sandbox_type! {
+    #[serde(deny_unknown_fields)]
+    pub struct SandboxKeyRemove {
+        pub fingerprint: String,
+    }
+}
+
+sandbox_type! {
+    /// What goes into the two files of SSH on the other computer.
+    pub struct SandboxSsh {
+        pub config: String,
+        pub known_hosts: String,
+    }
+}
+
+sandbox_type! {
     pub struct Sandbox {
         pub id: String,
         pub name: String,
@@ -156,6 +202,9 @@ sandbox_type! {
         pub load: Option<SandboxLoad>,
         #[ts(type = "number")]
         pub storage_mib: u64,
+        /// What its SSH service identifies itself with.
+        pub host_key: String,
+        pub keys: Vec<SandboxKey>,
     }
 }
 
@@ -168,6 +217,7 @@ sandbox_type! {
         /// In use, or what turning them on starts with.
         pub limits: SandboxLimits,
         pub image: SandboxImage,
+        pub ssh: SandboxDoor,
         pub sandboxes: Vec<Sandbox>,
     }
 }
