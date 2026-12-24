@@ -841,12 +841,13 @@
   );
   const gone = $derived(missingDisks(pool));
   const goneCount = $derived(gone.disks.length + gone.rest.length);
+  const goneNames = $derived([...gone.disks.map((d) => `${d.model} (${d.serial})`), ...gone.rest].join(", "));
   /** What the server says when disks are missing. Any more it knows follows this sentence. */
   const MISSING = "A disk of this pool is missing.";
   const plainlyMissing = $derived(gone.disks.length > 0 && r.reason === MISSING);
   /** The title of the box about a blocked pool. `names` says that it names every missing disk or counts them. */
   const blockTitle = $derived.by((): { text: string; names?: boolean; reason?: boolean } => {
-    const everyone = [...(i?.members ?? []).map((m) => m.disk), ...gone.disks];
+    const everyone = [...(i?.members ?? []).map((m) => m.disk), ...gone.disks, ...gone.back];
     const label = (d: (typeof gone.disks)[number]) => [driveName(d, t), driveTag(d, everyone, t)].filter(Boolean).join(" ");
     const disks = { count: goneCount, disks: firstOf([...gone.disks.map(label), ...gone.rest]) };
     const names = goneCount > 0;
@@ -854,6 +855,10 @@
     if (givenUp.length && !held.length && !closed.length) return { text: t("smart-goes-on-title", disks), names };
     if (disksBehind(pool)) return { text: t("smart-disk-behind-title") };
     if (action === "changing" && checked.length) return { text: t("smart-parity-checking") };
+    if (gone.back.length && !goneCount) {
+      const back = { count: gone.back.length, disks: firstOf(gone.back.map(label)) };
+      return { text: t(partlyAffected(pool) ? "smart-disk-back-partly" : "smart-disk-back-title", back) };
+    }
     if (partlyAffected(pool)) return { text: t("smart-disk-missing-title", disks), names };
     if (gone.disks.length && r.reason.startsWith(MISSING)) return { text: t("smart-missing-title", disks), names };
     if (diskAway && r.reason) return { text: r.reason, reason: true };
@@ -1433,7 +1438,7 @@
         {/if}
       {/snippet}
       {#snippet missingDetails()}
-        <span>{t("smart-missing-disks", { disks: [...gone.disks.map((d) => `${d.model} (${d.serial})`), ...gone.rest].join(", ") })}</span>
+        <span>{t("smart-missing-disks", { disks: goneNames })}</span>
         {#if plainlyMissing && reconnect !== "pause"}<span>{t(`smart-reconnect-${reconnect}-more`)}</span>{/if}
         {#if othersWork}<span>{t("smart-other-folders-work")}</span>{/if}
       {/snippet}
@@ -1454,7 +1459,7 @@
             {/if}
           </span>
           {#if pool.repair?.mayBeDamaged && !pool.checkFindings?.mayBeDamaged}<span class="banner-meta">{t("smart-may-be-damaged")}</span>{/if}
-          {#if !blockTitle.names && !keepsOnlyCopy(pool) && !disksBehind(pool) && i?.disksMissing?.length && (givenUp.length || pool.decision)}<span class="banner-meta">{t("smart-missing-disks", { disks: i.disksMissing.join(", ") })}</span>{/if}
+          {#if !blockTitle.names && !keepsOnlyCopy(pool) && !disksBehind(pool) && goneCount}<span class="banner-meta">{t("smart-missing-disks", { disks: goneNames })}</span>{/if}
           {#if i?.deviceChange}<span class="banner-meta">{t("smart-move-waits", { folder: i.deviceChange.folder ?? t("smart-move-folder") })}</span>{/if}
           {#if unsaved.length}<span class="banner-meta">{t("smart-nothing-saved", { folders: firstOf(unsaved) })}</span>{/if}
           {#if held.length}<span class="banner-meta">{t("smart-held-folders", { count: goneCount || 1, folders: held.join(", ") })}</span>{/if}

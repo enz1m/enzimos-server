@@ -3493,6 +3493,16 @@ smart-missing-title =
         [one] { $disks } is missing
        *[other] { $count } disks are missing: { $disks }
     }
+smart-disk-back-title =
+    { $count ->
+        [1] { $disks } is back but not used yet
+       *[other] { $count } disks are back but not used yet: { $disks }
+    }
+smart-disk-back-partly =
+    { $count ->
+        [1] { $disks } is back but not used yet, so some folders are read-only.
+       *[other] { $count } disks are back but not used yet, so some folders are read-only: { $disks }
+    }
 smart-reconnect-now =
     { $count ->
         [one] Reconnect it if you can.

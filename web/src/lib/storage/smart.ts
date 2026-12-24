@@ -467,15 +467,17 @@ export const partlyAffected = (p: Pool) =>
 /** Disks this pool goes on without, unless somebody still has to decide. */
 export const disksGivenUp = (p: Pool): string[] =>
   p.recordState === "enrolled" && !p.job && !p.decision ? (p.inventory?.disksMissing ?? []) : [];
-/** The disks a problem box has to name as missing, and those only the server's own list names. */
-export function missingDisks(p: Pool): { disks: Member["disk"][]; rest: string[] } {
+/** The disks a problem box has to name as missing, and those only the server's own list names. That list also has disks that are back but not used, which are in `back`. */
+export function missingDisks(p: Pool): { disks: Member["disk"][]; back: Member["disk"][]; rest: string[] } {
   const away = p.decision?.expected.filter((e) => e.state === "missing").map((e) => e.expected) ?? [];
   const listed = p.decision || disksGivenUp(p).length ? (p.inventory?.disksMissing ?? []) : [];
   const label = (m: Member) => `${m.disk.model.trim()} (${m.disk.serial})`;
   if (!p.decision)
     for (const m of [...(p.inventory?.members ?? []), ...(p.inventory?.retired ?? [])])
       if (listed.includes(label(m)) && !away.some((a) => a.records_guid === m.records_guid)) away.push(m);
-  return { disks: away.map((m) => m.disk), rest: listed.filter((name) => !away.some((m) => label(m) === name)) };
+  const known = [...away, ...(p.decision?.expected.map((e) => e.expected) ?? [])].map(label);
+  const back = p.decision?.expected.filter((e) => e.state === "returned").map((e) => e.expected.disk) ?? [];
+  return { disks: away.map((m) => m.disk), back, rest: listed.filter((name) => !known.includes(name)) };
 }
 /** How many disks can still fail before files on this disk are lost, for the least protected of them. */
 function sparesOn(i: Inventory, guid: string) {

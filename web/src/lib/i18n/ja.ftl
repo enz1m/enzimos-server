@@ -5619,6 +5619,16 @@ smart-missing-title =
         [1] { $disks } が見つかりません
        *[other] ディスクが{ $count }台見つかりません: { $disks }
     }
+smart-disk-back-title =
+    { $count ->
+        [1] { $disks } は再び接続されましたが、まだ使われていません
+       *[other] ディスク{ $count }台が再び接続されましたが、まだ使われていません: { $disks }
+    }
+smart-disk-back-partly =
+    { $count ->
+        [1] { $disks } は再び接続されましたが、まだ使われていないため、一部のフォルダーは読み取り専用です。
+       *[other] ディスク{ $count }台が再び接続されましたが、まだ使われていないため、一部のフォルダーは読み取り専用です: { $disks }
+    }
 smart-reconnect-now = できれば接続し直してください。
 smart-reconnect-now-more = ファイルが変わっていないディスクは、自動的に再び使われます。
 smart-reconnect-pause = できれば接続し直してください。接続しない場合、プールは数分後にそのディスクなしで続行します。

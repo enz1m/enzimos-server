@@ -5619,6 +5619,16 @@ smart-missing-title =
         [1] { $disks } hilang
        *[other] { $count } disk hilang: { $disks }
     }
+smart-disk-back-title =
+    { $count ->
+        [1] { $disks } sudah kembali tetapi belum dipakai
+       *[other] { $count } disk sudah kembali tetapi belum dipakai: { $disks }
+    }
+smart-disk-back-partly =
+    { $count ->
+        [1] { $disks } sudah kembali tetapi belum dipakai, jadi beberapa folder hanya bisa dibaca.
+       *[other] { $count } disk sudah kembali tetapi belum dipakai, jadi beberapa folder hanya bisa dibaca: { $disks }
+    }
 smart-reconnect-now = Sambungkan kembali jika bisa.
 smart-reconnect-now-more = Disk yang berkasnya masih sama dipakai lagi secara otomatis.
 smart-reconnect-pause = Sambungkan kembali jika bisa. Jika tidak, dalam beberapa menit pool berlanjut tanpa disk itu.

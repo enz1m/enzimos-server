@@ -38,7 +38,7 @@ let foundLocked = true;
 export function fixtureStorage() {
   const mode = new URLSearchParams(location.search).get("smart");
   const isMb2 = mode === "mb2" || mode === "mb2-recovery" || mode === "mb2-rebuild" || mode === "mb2-first-pass";
-  const physical = mode === "missing-disk" ? [member(1), member(2), member(3)] : mode === "missing-disks" ? [member(1), member(3)] : isMb2 ? mb2All : mode === "mixed" ? all.slice(0, 2) : mode === "repair" ? [all[0], member(4)] : all;
+  const physical = mode === "missing-disk" ? [member(1), member(2), member(3)] : mode === "disk-back" ? [member(5), member(1), member(2), member(3)] : mode === "missing-disks" ? [member(1), member(3)] : isMb2 ? mb2All : mode === "mixed" ? all.slice(0, 2) : mode === "repair" ? [all[0], member(4)] : all;
   const worn = isMb2 && state !== "fine" ? 2 : -1;
   const disks = physical.map(({ disk: d }, n): StorageDisk => {
     const isSsd = d.id.startsWith("nvme-");
@@ -111,6 +111,15 @@ function missingDisk(two = false): Pool {
   } as unknown as Pool;
 }
 function fixture(mode: string): Pool {
+  if (mode === "disk-back") {
+    const pool = missingDisk();
+    pool.decision!.expected[0].state = "returned";
+    pool.recovery.reason = "A disk of this pool is back, but its files may be older than those on the other disks, so it is not used.";
+    pool.recovery.prerequisite = "Continue without it.";
+    pool.recovery.effect = "After that you can erase it and add it back. Nothing is erased before that.";
+    pool.inventory!.degradedHomes = [pool.inventory!.folders[0].area];
+    return pool;
+  }
   if (mode === "missing-disk" || mode === "missing-disks") return missingDisk(mode === "missing-disks");
   const mixed = mode === "mixed",
     repair = mode === "repair",

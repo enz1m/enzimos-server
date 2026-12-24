@@ -5616,6 +5616,16 @@ smart-missing-title =
         [1] 缺少 { $disks }
        *[other] 缺少 { $count } 块磁盘：{ $disks }
     }
+smart-disk-back-title =
+    { $count ->
+        [1] { $disks } 已重新连接，但尚未使用
+       *[other] { $count } 块磁盘已重新连接，但尚未使用：{ $disks }
+    }
+smart-disk-back-partly =
+    { $count ->
+        [1] { $disks } 已重新连接，但尚未使用，因此部分文件夹仅可读取。
+       *[other] { $count } 块磁盘已重新连接，但尚未使用，因此部分文件夹仅可读取：{ $disks }
+    }
 smart-reconnect-now = 如果可以，请重新连接。
 smart-reconnect-now-more = 文件没有变化的磁盘会自动重新使用。
 smart-reconnect-pause = 如果可以，请重新连接。否则存储池会在几分钟后不使用缺少的磁盘继续运行。

@@ -330,9 +330,10 @@ test("only folders that can save without a disk promise it", () => {
   assert.deepEqual(closedFolders({ recordState: "enrolled", inventory: { ...i, folders: [{ name: "a", area: "one" }, { name: "b", area: "two" }] } }), ["a"]);
 });
 test("a problem box names every missing disk once", () => {
-  const inventory = { ...pool.inventory, members: members.slice(0, 2), retired: [members[2]], disksMissing: ["Disk (duplicate)", "Gone (1)"] };
-  const expected = [["a", "missing"], ["b", "returned"], ["c", "missing"]].map(([id, state]) => ({ expected: members.find((m) => m.records_guid === id), state }));
-  assert.deepEqual(missingDisks({ ...pool, inventory, decision: { expected } }), { disks: [members[0].disk, members[2].disk], rest: ["Gone (1)"] });
-  assert.deepEqual(missingDisks({ ...pool, inventory: { ...inventory, members: [], disksMissing: ["Disk (duplicate)"] } }), { disks: [members[2].disk], rest: [] });
-  assert.deepEqual(missingDisks({ ...pool, job: {}, inventory }), { disks: [], rest: [] });
+  const inventory = { ...pool.inventory, members: members.slice(0, 2), retired: [members[2]], disksMissing: ["Disk (duplicate)", "Gone (1)", "Back (2)"] };
+  const back = { records_guid: "d", disk: { ...members[0].disk, model: "Back", serial: "2" } };
+  const expected = [["a", "missing"], ["d", "returned"], ["c", "missing"]].map(([id, state]) => ({ expected: [...members, back].find((m) => m.records_guid === id), state }));
+  assert.deepEqual(missingDisks({ ...pool, inventory, decision: { expected } }), { disks: [members[0].disk, members[2].disk], back: [back.disk], rest: ["Gone (1)"] });
+  assert.deepEqual(missingDisks({ ...pool, inventory: { ...inventory, members: [], disksMissing: ["Disk (duplicate)"] } }), { disks: [members[2].disk], back: [], rest: [] });
+  assert.deepEqual(missingDisks({ ...pool, job: {}, inventory }), { disks: [], back: [], rest: [] });
 });
