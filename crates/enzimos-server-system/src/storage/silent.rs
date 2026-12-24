@@ -288,31 +288,37 @@ pub fn lvm(program: &str, args: &[&str]) -> Option<String> {
 
 /// The pools ZFS finds on the disks, without the silent ones.
 pub fn zpool_import_scan() -> Option<String> {
-    const BY_ID: &str = "/dev/disk/by-id";
     scan("zpool", |silent| {
         let mut args = vec!["import".to_owned()];
-        if silent.is_empty() {
-            args.extend(["-d".to_owned(), BY_ID.to_owned()]);
-            return args;
-        }
-        let out: BTreeSet<String> = silent.iter().flat_map(|d| parts(d)).collect();
-        let mut links: Vec<_> = std::fs::read_dir(BY_ID)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .collect();
-        links.sort();
-        for link in links {
-            let name = std::fs::canonicalize(&link)
-                .ok()
-                .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
-            if name.is_some_and(|n| !out.contains(&n)) {
-                args.extend(["-d".to_owned(), link.to_string_lossy().into_owned()]);
-            }
-        }
+        args.extend(import_from(silent));
         args
     })
+}
+
+/// Where `zpool import` looks for disks, without the silent ones.
+pub fn import_from(silent: &BTreeSet<String>) -> Vec<String> {
+    const BY_ID: &str = "/dev/disk/by-id";
+    if silent.is_empty() {
+        return vec!["-d".into(), BY_ID.into()];
+    }
+    let out: BTreeSet<String> = silent.iter().flat_map(|d| parts(d)).collect();
+    let mut links: Vec<_> = std::fs::read_dir(BY_ID)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    links.sort();
+    links
+        .into_iter()
+        .filter(|link| {
+            std::fs::canonicalize(link)
+                .ok()
+                .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+                .is_some_and(|name| !out.contains(&name))
+        })
+        .flat_map(|link| ["-d".to_owned(), link.to_string_lossy().into_owned()])
+        .collect()
 }
 
 #[cfg(test)]

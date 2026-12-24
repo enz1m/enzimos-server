@@ -1234,6 +1234,15 @@ pub fn reconnect(state: &StateFiles) {
             super::zfs_older::release(state, &pool.name);
         }
     }
+    // A pool with a silent disk waits for it, and is tried at once when it is
+    // back.
+    let waits = |pool: &ManagedPool, silent: &std::collections::BTreeSet<String>| {
+        disks
+            .iter()
+            .any(|d| pool.disks.contains(&d.id) && silent.contains(&d.name))
+    };
+    let silent = super::silent::disks();
+    let offline: Vec<ManagedPool> = offline.into_iter().filter(|p| !waits(p, &silent)).collect();
     let mut ready: std::collections::BTreeSet<String> = match RECONNECT_STATE.lock() {
         Ok(mut guard) => plan_reconnect(
             &mut guard,
@@ -1245,14 +1254,6 @@ pub fn reconnect(state: &StateFiles) {
         .collect(),
         Err(_) => return,
     };
-    let waits_for_disk = |name: &str| {
-        offline.iter().filter(|p| p.name == name).any(|p| {
-            disks
-                .iter()
-                .any(|d| p.disks.contains(&d.id) && super::silent::is(&d.name))
-        })
-    };
-    ready.retain(|name| !waits_for_disk(name));
     // Before the scan, which takes seconds for each pool with a missing disk.
     for pool in &offline {
         if ready.contains(&pool.name)
@@ -1268,8 +1269,6 @@ pub fn reconnect(state: &StateFiles) {
     let Some(scan_out) = super::silent::zpool_import_scan() else {
         return;
     };
-    // The search left silent disks out. Their pools wait for them.
-    ready.retain(|name| !waits_for_disk(name));
     let scanned = super::import::parse_zpool_scan(&scan_out);
     if scanned.is_empty() {
         return;
@@ -1297,6 +1296,10 @@ pub fn reconnect(state: &StateFiles) {
         let Some(candidate) = select_known_import(pool, &scanned, &resolve_disk) else {
             continue;
         };
+        let silent = super::silent::disks();
+        if waits(pool, &silent) {
+            continue;
+        }
         // Re-check durable state before importing in case the pool was deleted.
         let still_known = state.durable().pools.iter().any(|p| {
             p.name == pool.name
@@ -1310,12 +1313,16 @@ pub fn reconnect(state: &StateFiles) {
             super::zfs_older::hold(state, pool, &older);
             continue;
         }
+        let from = super::silent::import_from(&silent);
+        let import = |options: &[&str]| {
+            let mut args = vec!["import"];
+            args.extend(from.iter().map(String::as_str));
+            args.extend(options);
+            args.push(&candidate.guid);
+            try_run("zpool", &args).is_some()
+        };
         let ok = if pool.encrypted {
-            let imported = try_run(
-                "zpool",
-                &["import", "-N", "-d", "/dev/disk/by-id", &candidate.guid],
-            )
-            .is_some();
+            let imported = import(&["-N"]);
             if imported
                 && pool.tpm_auto_unlock
                 && let Err(e) = super::pool_crypto::unlock_zfs_pool_tpm(pool)
@@ -1324,18 +1331,7 @@ pub fn reconnect(state: &StateFiles) {
             }
             imported
         } else {
-            try_run(
-                "zpool",
-                &[
-                    "import",
-                    "-d",
-                    "/dev/disk/by-id",
-                    "-o",
-                    "cachefile=/etc/zfs/zpool.cache",
-                    &candidate.guid,
-                ],
-            )
-            .is_some()
+            import(&["-o", "cachefile=/etc/zfs/zpool.cache"])
         };
         if ok {
             tracing::info!(pool = %pool.name, guid = %candidate.guid, "reconnected known ZFS pool");

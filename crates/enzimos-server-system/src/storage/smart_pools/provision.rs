@@ -829,7 +829,7 @@ pub(super) fn reserve(
             let before = store.left_before()?;
             for d in inventory
                 .iter_mut()
-                .filter(|d| d.disk.id == id && d.disk.serial == old.disk.serial)
+                .filter(|d| d.disk.id == id && d.disk.serial == old.disk.serial && !d.silent)
             {
                 if super::returned::still_holds(d, old, &before) {
                     return Err(invalid(format!(
