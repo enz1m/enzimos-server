@@ -725,6 +725,13 @@
   // A mirror that is left with a disk that was away or failed before.
   const mayBeOlder = (pool: Pool | null) => pool?.kind === "btrfs" && !!pool.older;
   const canReplace = (pool: Pool, id: string) => pool.replaceable.includes(id) && !(mayBeOlder(pool) && member(id));
+  // A connected mirror disk that only a clean full check can clear.
+  function scrubNeeded(pool: Pool, id: string) {
+    const scrub = pool.checks.find((c) => c.kind === "scrub");
+    const health = member(id)?.disk.health;
+    const open = pool.kind === "btrfs" && !pool.lockReason && !pool.secondCopy && pool.disks.every((d) => member(d));
+    return open && pool.unprovenDisk === id && health !== "attention" && health !== "failing" && scrub?.lastResult !== "failed" ? scrub : undefined;
+  }
   function memberProblem(pool: Pool, id: string) {
     const d = member(id);
     if (mayBeOlder(pool)) {
@@ -735,6 +742,7 @@
     }
     const risk = t(pool.kind === "array" ? "pool-disk-risk-array" : "pool-disk-risk", { name: pool.name });
     if (!d) return `${t("pool-disk-missing")} ${risk}`;
+    if (scrubNeeded(pool, id)) return t("pool-disk-check-needed", { name: pool.name });
     if (pool.unprovenDisk === id) return t("pool-disk-unproven", { name: pool.name });
     return `${[t(`health-${d.disk.health}`), ...d.disk.healthNotes].join(" · ")}. ${risk}`;
   }
@@ -1458,7 +1466,9 @@
               <strong>{memberTitle(id)}</strong>
               <span>{memberProblem(pool, id)}</span>
             </div>
-            {#if canReplace(pool, id)}
+            {#if scrubNeeded(pool, id)}
+              <Button variant="primary" size="md" disabled={scrubNeeded(pool, id)?.running} onclick={() => quietly("pool-check-run", { pool: pool.name, kind: "scrub" }, t("check-started"))}>{t("check-now")}</Button>
+            {:else if canReplace(pool, id)}
               <Button variant="primary" size="md" icon="arrow-right-left" onclick={() => startReplace(pool, id)}>{t("pool-replace")}</Button>
             {/if}
           </div>

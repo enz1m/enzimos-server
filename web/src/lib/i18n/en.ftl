@@ -456,6 +456,7 @@ pool-disk-risk = { $name } has no second copy until it's replaced.
 pool-newer-on-missing = Newer files may be on disk { $disks }. Connect it if you still have it. Replace it only if it is lost or broken: everything saved only on it is then given up.
 pool-disk-older = This disk was away or failed before, so it may hold an older state of { $name }. Keep it connected.
 pool-disk-unproven = This disk may not hold a good copy of everything in { $name }: it returned errors, or checking it was interrupted. Replace this disk and leave the other one in. Until that's done, keep both connected.
+pool-disk-check-needed = This disk was away or returned errors before, so it may not hold a good copy of everything in { $name }. A full check is needed. Keep all disks connected until it is done.
 pool-disk-risk-array = { $name }'s files are unavailable until it's replaced; its files are rebuilt from parity.
 pool-size-locked = Size shown after unlocking
 pool-size-closed = Not available while the pool is closed

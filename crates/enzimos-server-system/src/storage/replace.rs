@@ -733,8 +733,14 @@ fn copy_and_check(
     let opened = !super::mounted_at(&format!("{POOL_ROOT}/{}", pool.name));
     // At start-up its unit would let btrfs go on with an interrupted copy.
     super::pools::remove_unit(&pool.name)?;
+    let older = super::mirror::may_be_older(&state.durable(), pool, |id| id != r.old_id);
     let copied = if opened {
-        super::mirror::open_for_rebuild(state, pool).and_then(|()| mount_degraded(state, pool, r))
+        super::mirror::open_for_rebuild(state, pool)
+            .and_then(|()| mount_degraded(state, pool, r))
+            .and_then(|()| match older {
+                true => Ok(()),
+                false => super::mirror::goes_on_without(state, pool, r.old_id),
+            })
     } else {
         Ok(())
     }

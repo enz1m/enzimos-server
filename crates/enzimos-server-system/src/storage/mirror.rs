@@ -2071,6 +2071,18 @@ fn note_away(state: &StateFiles, pool: &ManagedPool, away: &[String]) -> Result<
     })
 }
 
+/// Saves that a mirror goes on without `disk`, once it is open. The marks of
+/// its other disks stay.
+pub fn goes_on_without(state: &StateFiles, pool: &ManagedPool, disk: &str) -> Result<(), Refusal> {
+    if disks_in_use(pool)?.iter().any(|id| id == disk) {
+        return Ok(());
+    }
+    state.update_durable(|s| {
+        s.unproven.insert(disk.to_owned(), pool.name.clone());
+        Ok(())
+    })
+}
+
 fn mark_away(durable: &mut super::state::Durable, pool: &ManagedPool, away: &[String]) {
     durable.one_copy.insert(pool.name.clone());
     if away.is_empty() {

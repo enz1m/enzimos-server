@@ -378,6 +378,7 @@ pool-disk-risk = { $name } tidak memiliki salinan kedua sampai diganti.
 pool-newer-on-missing = File yang lebih baru mungkin ada di disk { $disks }. Sambungkan jika Anda masih memilikinya. Ganti hanya jika hilang atau rusak: semua yang tersimpan hanya di disk itu akan hilang.
 pool-disk-older = Disk ini pernah terlepas atau gagal, jadi mungkin berisi keadaan { $name } yang lebih lama. Biarkan tetap tersambung.
 pool-disk-unproven = Disk ini mungkin tidak menyimpan salinan yang baik dari semua isi { $name }: terjadi galat, atau pemeriksaannya terputus. Ganti disk ini dan biarkan disk yang lain terpasang. Sampai selesai, biarkan keduanya terhubung.
+pool-disk-check-needed = Disk ini pernah terlepas atau mengalami galat, jadi mungkin tidak menyimpan salinan yang baik dari semua isi { $name }. Pemeriksaan penuh diperlukan. Biarkan semua disk tersambung sampai selesai.
 pool-disk-risk-array = File { $name } tidak tersedia sampai diganti; file-filenya dibangun kembali dari paritas.
 pool-size-locked = Ukuran ditampilkan setelah membuka kunci
 pool-size-closed = Tidak tersedia selama pool ditutup

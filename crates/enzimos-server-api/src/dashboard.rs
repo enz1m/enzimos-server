@@ -2306,6 +2306,12 @@ pub fn pool_health_message(
                 ),
             ))
         }
+        "degraded" if missing == 0 && check_needed(pool) => Some((
+            NotificationLevel::Warning,
+            format!("Pool {name} needs a full check"),
+            "One of its disks was away or returned errors before, so it may not hold a good copy of everything. Open Pools and choose Check now. Keep all disks connected."
+                .into(),
+        )),
         "degraded" => {
             let count = pool.replaceable.len();
             let which = if count == 1 {
@@ -2328,6 +2334,15 @@ pub fn pool_health_message(
                 .into(),
         )),
     }
+}
+
+/// Whether only a clean full check is left to show that a mirror is healthy.
+fn check_needed(pool: &Pool) -> bool {
+    let failed = |c: &PoolCheck| c.last_result.as_deref() == Some("failed");
+    pool.kind == PoolKind::Btrfs
+        && pool.lock_reason.is_none()
+        && pool.unproven_disk.as_slice() == pool.replaceable
+        && !pool.checks.iter().any(failed)
 }
 
 fn second_copy_message(
@@ -2835,6 +2850,11 @@ mod tests {
         older.older = Some(enzimos_server_protocol::OlderState { last_change: None });
         let (_, _, body) = pool_health_message(Some("online"), &older, 1).unwrap();
         assert!(body.starts_with("1 disk is missing, and newer files may be on it."));
+        let mut unchecked = pool("degraded", &["old"]);
+        unchecked.kind = PoolKind::Btrfs;
+        unchecked.unproven_disk = Some("old".into());
+        let (_, title, _) = pool_health_message(Some("degraded"), &unchecked, 0).unwrap();
+        assert_eq!(title, "Pool tank needs a full check");
         assert_eq!(
             pool_health_message(Some("degraded"), &pool("online", &[]), 0)
                 .unwrap()
