@@ -840,6 +840,7 @@ fn prepare_volume(
     close(existing_progress.as_ref().map(|p| p.dm_uuid.as_str()))?;
 
     if existing_progress.is_none() {
+        super::guard::close_unfinished_format(lv_path)?;
         command(
             "integritysetup",
             &[

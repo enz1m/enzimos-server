@@ -1818,7 +1818,7 @@ fn unreadable(path: &Path, striped: bool, limit: u64) -> Vec<u64> {
 }
 
 /// Waits until md has nothing left to rebuild. `lost` members stay missing.
-/// Waits until md has finished. `new` is the disk that it fills.
+/// `new` is the disk that it fills.
 fn settle(md: &str, lost: usize, new: Option<&str>) -> Result<()> {
     let mut previous = String::new();
     let mut updated = Instant::now();
