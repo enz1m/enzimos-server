@@ -325,6 +325,13 @@ pub(super) fn review_vms(
     }
     Ok(())
 }
+/// Frees the names of the VMs of a pool that was deleted.
+pub(super) fn forget_vms(pool: &str, l: &Layout) {
+    let mirrors = l.fast_mirrors.iter().map(|m| &m.fs_uuid);
+    let areas = mirrors.chain(l.areas.iter().map(|a| &a.fs_uuid));
+    let gone: BTreeSet<String> = areas.map(|area| alias(pool, area)).collect();
+    on_pool::forget(|pool| gone.contains(pool));
+}
 fn directory(path: &str) -> Result<()> {
     if !Path::new(path).try_exists().map_err(unavailable)? {
         fs::create_dir(path).map_err(unavailable)?;

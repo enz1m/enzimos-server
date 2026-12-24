@@ -8,9 +8,11 @@ use enzimos_server_protocol::{PoolKind, VmConfig};
 use enzimos_server_vms::layout::{LIBRARY_MARKER, LIBRARY_PATH, POOL_ROOT, VmPaths};
 use enzimos_server_vms::names::valid_vm_name;
 
-use super::{Vms, effective_config, trust};
+use super::{CONNECT, Vms, effective_config, trust, virsh};
 use crate::operation::Refusal;
-use crate::storage::{mounted_at, pool_mounted, run, state::ManagedPool, state::StateFiles};
+use crate::storage::{
+    mounted_at, pool_mounted, run, state::ManagedPool, state::StateFiles, try_run,
+};
 
 /// The dataset or subvolume with the images, below its pool.
 const LIBRARY: &str = "vm-library";
@@ -65,6 +67,29 @@ fn in_datasets(pool: &str, names: &str) -> OnPool {
             .collect(),
         library: names.lines().any(|n| n == format!("{pool}/{LIBRARY}")),
     }
+}
+
+/// Makes libvirt forget the VMs of deleted pools, so that their names are
+/// free again. VMs that weren't made here stay.
+pub fn forget(deleted: impl Fn(&str) -> bool) {
+    let Some(names) = try_run("virsh", &["-c", CONNECT, "-q", "list", "--all", "--name"]) else {
+        return;
+    };
+    for name in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
+        let xml = try_run("virsh", &["-c", CONNECT, "dumpxml", "--inactive", name]);
+        if xml.as_deref().and_then(pool_in).is_some_and(&deleted)
+            && let Err(e) = virsh("vm-delete-failed", &["undefine", name, "--keep-nvram"])
+        {
+            tracing::warn!(vm = name, %e, "a VM of a deleted pool is still defined");
+        }
+    }
+}
+
+/// The pool that a domain made here keeps its files on.
+fn pool_in(xml: &str) -> Option<&str> {
+    let (_, rest) = xml.split_once("<enzim:vm pool=")?;
+    let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    rest[1..].split_once(quote).map(|(pool, _)| pool)
 }
 
 /// What is on an ordinary pool. Nothing for a btrfs pool that isn't open,
@@ -152,6 +177,14 @@ pub fn library_users(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_vms_made_here_name_their_pool() {
+        let ours = "<metadata>\n <enzim:vm pool='tank' os='linux'/>\n</metadata>";
+        assert_eq!(pool_in(ours), Some("tank"));
+        assert_eq!(pool_in(&ours.replace('\'', "\"")), Some("tank"));
+        assert_eq!(pool_in("<title>tank</title>"), None);
+    }
 
     #[test]
     fn every_vm_on_a_pool_is_listed_or_the_review_is_refused() {

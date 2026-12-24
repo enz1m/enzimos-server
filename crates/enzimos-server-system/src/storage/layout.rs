@@ -1252,8 +1252,9 @@ fn destroy_claimed(
         PoolKind::Btrfs => super::mirror::close_to_delete(&pool).map_err(undo)?,
         PoolKind::Array => {}
     }
-    // The pool is gone: its apps, backups setting and Docker's storage go
+    // The pool is gone: its VMs, apps, backups setting and Docker's storage go
     // with it.
+    crate::vms::on_pool::forget(|pool| pool == name);
     for id in &app_ids {
         if deps.docker || crate::apps::uninstall(apps, id).is_err() {
             apps.forget_app(id);

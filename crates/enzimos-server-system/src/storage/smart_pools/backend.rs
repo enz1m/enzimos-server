@@ -2651,10 +2651,14 @@ impl Operation {
                 // Blocker D: fence job-resume entry point against quarantined pools!
                 s.check_pool_admitted(id)?;
                 let job = s.pending_job(id)?;
+                let before = s.verified_layout(id).ok();
                 s.resume_linux(id)?;
                 if let Some(job) = job
                     && job.operation == enzimos_server_protocol::SmartOperation::SmartPoolDestroy
                 {
+                    if let Some(layout) = before {
+                        super::workloads::forget_vms(id, &layout);
+                    }
                     return Ok(json!({"pool":id,"notErased":s.not_erased(&job)?}));
                 }
             }
@@ -2938,6 +2942,7 @@ impl Operation {
                     }
                     return Err(e);
                 }
+                super::workloads::forget_vms(id, &layout);
                 return Ok(json!({"pool":id,"notErased":s.not_erased(&job)?}));
             }
             "smart-folder-preset-set" => {
