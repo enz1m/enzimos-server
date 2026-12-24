@@ -1012,6 +1012,7 @@ export const labels: Record<string, string> = {
 };
 export function actionLabel(kind: string, p?: Pool) {
   if (kind === "cancel" && p?.job?.kind === "smart-pool-disk-remove") return "Stop moving files";
+  if (kind === "cancel" && p?.job?.kind === "smart-folder-preset-set") return "Cancel the move";
   if (kind === "destroy" && p?.recovery.action === "destroy") return "Erase and release disks";
   if (kind === "cancel" && p?.job?.kind === "smart-pool-destroy") return "Keep the pool";
   if (kind === "resume" && p?.job?.kind === "smart-pool-destroy") return "Resume erasing";

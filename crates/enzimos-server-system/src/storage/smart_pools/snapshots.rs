@@ -205,12 +205,26 @@ pub(super) enum Mode {
 pub(super) fn history(j: &Job, f: &Folder, target: &str, mode: Mode) -> Result<Vec<Snapshot>> {
     let mut result = Vec::new();
     for s in &f.snapshots {
-        let src = checked(&j.pool, &j.layout, f, s)?.ok_or_else(|| invalid("snapshot missing"))?;
-        let content = manifest(&src)?.0;
         let id = digest(format!("{}{}", j.id, s.id).as_bytes())[..32].to_owned();
         let temp = path(&j.pool, &j.layout, &f.area, &id)?;
         let dest = path(&j.pool, &j.layout, target, &id)?;
+        if matches!(mode, Mode::Abort) {
+            // Nothing but this job writes to the target.
+            super::conversion::discard(&dest);
+            super::conversion::discard_of(&temp, &s.subvolume_uuid);
+            continue;
+        }
+        let src = checked(&j.pool, &j.layout, f, s)?.ok_or_else(|| invalid("snapshot missing"))?;
         let root = home_root(&j.pool, &j.layout, target)?;
+        // Everything was compared before the source was set aside.
+        let content = match mode {
+            Mode::Send => Some(manifest(&src)?.0),
+            _ => None,
+        };
+        let same = |path: &str| match &content {
+            Some(content) => manifest(path).map(|(found, _)| found == *content),
+            None => Ok(true),
+        };
         if matches!(mode, Mode::Send)
             && folders::identity(&temp)?.is_none()
             && folders::identity(&dest)?.is_none()
@@ -222,7 +236,7 @@ pub(super) fn history(j: &Job, f: &Folder, target: &str, mode: Mode) -> Result<V
         if clone.is_some() {
             immutable(&temp)?;
             require(
-                field(&temp, "Parent UUID")? == s.subvolume_uuid && manifest(&temp)?.0 == content,
+                field(&temp, "Parent UUID")? == s.subvolume_uuid && same(&temp)?,
                 "source snapshot changed",
             )?;
         }
@@ -248,13 +262,9 @@ pub(super) fn history(j: &Job, f: &Folder, target: &str, mode: Mode) -> Result<V
                 super::records::guid(&received)
                     && (!matches!(mode, Mode::Send) || clone.is_some())
                     && expected.as_ref().is_none_or(|uuid| uuid == &received)
-                    && manifest(&dest)?.0 == content,
+                    && same(&dest)?,
                 "history verification failed",
             )?;
-            if matches!(mode, Mode::Abort) {
-                require(clone.is_some(), "missing source clone")?;
-                remove(&dest)?
-            }
             result.push(Snapshot {
                 id,
                 subvolume_id,
@@ -262,9 +272,9 @@ pub(super) fn history(j: &Job, f: &Folder, target: &str, mode: Mode) -> Result<V
                 ..s.clone()
             });
         } else {
-            require(matches!(mode, Mode::Abort), "history missing")?
+            return Err(invalid("history missing"));
         }
-        if clone.is_some() && matches!(mode, Mode::Abort | Mode::Finish) {
+        if clone.is_some() && matches!(mode, Mode::Finish) {
             remove(&temp)?
         }
     }

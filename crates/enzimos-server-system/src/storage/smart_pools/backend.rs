@@ -7372,6 +7372,11 @@ fn guidance(v: &Value) -> Value {
             "Keep the source connected.",
             "Stop moving files. Completed moves stay in place.",
         ),
+        "cancel" if v["job"]["kind"] == "smart-folder-preset-set" => (
+            "Moving a folder stopped before it was finished.",
+            "Keep the disks of this pool connected.",
+            "The folder stays where it was, with all its files. You can move it again later.",
+        ),
         "cancel" => (
             "A change stopped before commitment.",
             "Keep the existing members connected.",

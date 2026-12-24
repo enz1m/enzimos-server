@@ -670,6 +670,9 @@ impl Store {
                     return Ok("cancel");
                 }
                 SmartOperation::SmartPoolDiskAdd => return Ok("cancel"),
+                SmartOperation::SmartFolderPresetSet if !lost && log.cursor < job.steps.len() => {
+                    return Ok("cancel");
+                }
                 SmartOperation::SmartPoolScrub | SmartOperation::SmartFolderPurgeDeleted
                     if lost =>
                 {

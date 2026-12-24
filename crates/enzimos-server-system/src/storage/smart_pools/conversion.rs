@@ -143,9 +143,7 @@ pub(super) fn observe(j: &Job, s: &Step) -> Result<Observation> {
         (true, false) => Ok(Observation::Before),
         (false, true) => {
             require(
-                folders::identity(&p.dst)?.is_some()
-                    && manifest(&p.dst)?.0 == p.hash
-                    && manifest(&p.old)?.0 == p.hash,
+                folders::identity(&p.dst)?.is_some(),
                 "transfer verification failed",
             )?;
             if folders::identity(&p.snap)?.is_some() || folders::identity(&p.recv)?.is_some() {
@@ -196,14 +194,7 @@ pub(super) fn apply(j: &Job, s: &Step) -> Result<()> {
                 && manifest(&p.dst)?.0 == p.hash,
             "live target differs",
         )?;
-        nix::fcntl::renameat2(
-            nix::fcntl::AT_FDCWD,
-            p.src.as_str(),
-            nix::fcntl::AT_FDCWD,
-            p.old.as_str(),
-            nix::fcntl::RenameFlags::RENAME_NOREPLACE,
-        )
-        .map_err(unavailable)?;
+        rename(&p.src, &p.old)?;
         command("btrfs", &["filesystem", "sync", &p.old])?;
     }
     super::snapshots::history(j, p.f, target, super::snapshots::Mode::Finish)?;
@@ -211,49 +202,56 @@ pub(super) fn apply(j: &Job, s: &Step) -> Result<()> {
     remove(&p.snap)?;
     Ok(())
 }
-/// The source rename is the point of no return. Until then a reset
-/// during cleanup is safe: the source remains authoritative and either
-/// retry starts with the same verified job-specific temporary paths.
+/// Until the records change, they name the source, so it is put back if it was
+/// already set aside. The copies are known by their identity. Their content is
+/// never read, because damage in it may be what stopped the move.
 pub(super) fn abort(j: &Job) -> Result<()> {
     let step = j.steps.last().ok_or_else(|| invalid("missing transfer"))?;
     let p = paths(j, step)?;
-    require(
-        folders::check(&p.src, p.f)? && folders::identity(&p.old)?.is_none(),
-        "source already retained; resume transfer",
-    )?;
-    let snap = folders::identity(&p.snap)?;
-    let recv = folders::identity(&p.recv)?;
-    if snap.is_some() {
-        require(
-            field(&p.snap, "Parent UUID")? == p.f.subvolume_uuid && manifest(&p.snap)?.0 == p.hash,
-            "unverified transfer snapshot",
-        )?;
-    }
-    if recv.is_some() {
-        let received = field(&p.recv, "Received UUID")?;
-        require(
-            snap.as_ref()
-                .is_some_and(|(_, id)| received == "-" || received == *id),
-            "unexpected received snapshot",
-        )?;
-    }
-    if folders::identity(&p.dst)?.is_some() {
-        let parent = field(&p.dst, "Parent UUID")?;
-        require(
-            recv.as_ref().is_some_and(|(_, id)| parent == *id) && manifest(&p.dst)?.0 == p.hash,
-            "unverified transfer target",
-        )?;
-        remove(&p.dst)?;
-    }
     let Step::Transfer { target, .. } = step else {
         return Err(invalid("wrong step"));
     };
-    super::snapshots::history(j, p.f, target, super::snapshots::Mode::Abort)?;
-    remove(&p.recv)?;
-    remove(&p.snap)?;
-    command("btrfs", &["filesystem", "sync", &p.root])?;
+    let aside = !folders::check(&p.src, p.f)?;
+    if aside {
+        require(folders::check(&p.old, p.f)?, "the folder is missing")?;
+        rename(&p.old, &p.src).map_err(|e| {
+            invalid(format!(
+                "The folder could not be put back in its place. Nothing was deleted. \
+                 Its files are in {} and {}. Restart the server and cancel the move again. ({})",
+                p.old, p.dst, e.1
+            ))
+        })?;
+    }
     command("btrfs", &["filesystem", "sync", &p.src])?;
+    let recv = folders::identity(&p.recv)?;
+    if folders::identity(&p.dst)?.is_some() {
+        let parent = field(&p.dst, "Parent UUID")?;
+        if recv.map_or(aside, |(_, id)| parent == id) {
+            discard(&p.dst);
+        }
+    }
+    super::snapshots::history(j, p.f, target, super::snapshots::Mode::Abort)?;
+    discard(&p.recv);
+    discard_of(&p.snap, &p.f.subvolume_uuid);
     Ok(())
+}
+/// Delete `path` only if it is a snapshot of the subvolume `of`.
+pub(super) fn discard_of(path: &str, of: &str) {
+    match folders::identity(path) {
+        Ok(None) => (),
+        Ok(_) if field(path, "Parent UUID").is_ok_and(|parent| parent == of) => discard(path),
+        _ => tracing::warn!(path, "not a copy of this move, so it stays"),
+    }
+}
+/// A copy that can't be deleted only takes space.
+pub(super) fn discard(path: &str) {
+    if let Err(e) = remove(path) {
+        tracing::warn!(path, error = e.1, "a copy of a cancelled move stays");
+    }
+}
+fn rename(from: &str, to: &str) -> Result<()> {
+    use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
+    renameat2(AT_FDCWD, from, AT_FDCWD, to, RenameFlags::RENAME_NOREPLACE).map_err(unavailable)
 }
 pub(super) fn changed(j: &Job) -> Result<Layout> {
     let Some(
