@@ -812,9 +812,9 @@ impl Provider for DatasetCreate {
 
 /// Bytes total and used of a mounted file system.
 fn usage(path: &str) -> (u64, u64) {
-    let Some(out) = try_run("df", &["-B1", "--output=size,used", path]) else {
-        return (0, 0);
-    };
+    // What files can use: the space the file system keeps for itself is
+    // left out, so a pool with nothing left counts as full.
+    let out = try_run("df", &["-B1", "--output=used,avail", path]).unwrap_or_default();
     let numbers: Vec<u64> = out
         .lines()
         .nth(1)
@@ -822,10 +822,10 @@ fn usage(path: &str) -> (u64, u64) {
         .split_whitespace()
         .filter_map(|n| n.parse().ok())
         .collect();
-    (
-        numbers.first().copied().unwrap_or(0),
-        numbers.get(1).copied().unwrap_or(0),
-    )
+    match numbers[..] {
+        [used, free] => (used + free, used),
+        _ => (0, 0),
+    }
 }
 
 /// Bytes used and left on the pool that holds `path`.
