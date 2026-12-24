@@ -7,6 +7,9 @@ use enzimos_server_protocol::{DiskRole, StorageDisk};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::keyboards::{self, Keyboard};
+use crate::texts::Text;
+
 /// A boot disk smaller than this cannot hold the system and its updates.
 pub const MINIMUM_DISK: u64 = 16 * 1024 * 1024 * 1024;
 
@@ -15,63 +18,95 @@ pub const MINIMUM_DISK: u64 = 16 * 1024 * 1024 * 1024;
 pub enum Eligibility {
     /// Nothing on it.
     Empty,
-    /// It holds data, described; erasing it needs its serial number typed.
-    HasData(String),
+    /// It holds data, described; erasing it needs [`erase_word`] typed.
+    HasData(Text),
     /// It cannot be chosen, and why.
-    Refused(String),
+    Refused(Text),
 }
 
 /// What a disk holds, in a few words.
-pub fn describe(role: &DiskRole) -> String {
+pub fn holds(role: &DiskRole) -> Text {
+    let named = |key, name: &str| Text::new(key).with("name", name);
     match role {
-        DiskRole::Empty => "empty".into(),
-        DiskRole::System => "the running installer".into(),
-        DiskRole::Pool { pool } => format!("the enzimOS Server pool “{pool}”"),
-        DiskRole::Unfinished { pool } => format!("an unfinished copy of the pool “{pool}”"),
-        DiskRole::Replaced { pool, .. } => {
-            format!("files of a disk that used to belong to the pool “{pool}”")
-        }
-        DiskRole::ZfsMember { pool, .. } => {
-            format!("the ZFS pool “{pool}” (TrueNAS, Proxmox or similar)")
-        }
+        DiskRole::Empty => Text::new("holds-nothing"),
+        DiskRole::System => Text::new("holds-installer"),
+        DiskRole::Pool { pool } => named("holds-pool", pool),
+        DiskRole::Unfinished { pool } => named("holds-pool-unfinished", pool),
+        DiskRole::Replaced { pool, .. } => named("holds-pool-replaced", pool),
+        DiskRole::ZfsMember { pool, .. } => named("holds-zfs", pool),
         DiskRole::UnraidData {
             encrypted: true, ..
-        } => "an encrypted Unraid data disk".into(),
-        DiskRole::UnraidData { filesystem, .. } => format!("an Unraid data disk ({filesystem})"),
-        DiskRole::UnraidParity => "probably an Unraid parity disk".into(),
-        DiskRole::UnraidFlash { server_name, .. } => {
-            format!("the Unraid flash drive of “{server_name}”")
-        }
-        DiskRole::ProxmoxLvmThin { volume_group } => {
-            format!("the Proxmox volume group “{volume_group}”")
-        }
+        } => Text::new("holds-unraid-encrypted"),
+        DiskRole::UnraidData { filesystem, .. } => named("holds-unraid", filesystem),
+        DiskRole::UnraidParity => Text::new("holds-unraid-parity"),
+        DiskRole::UnraidFlash { server_name, .. } => named("holds-unraid-flash", server_name),
+        DiskRole::ProxmoxLvmThin { volume_group } => named("holds-proxmox", volume_group),
         DiskRole::PlainData { filesystem, label } if label.is_empty() => {
-            format!("a {filesystem} file system")
+            named("holds-files", filesystem)
         }
         DiskRole::PlainData { filesystem, label } => {
-            format!("a {filesystem} file system “{label}”")
+            named("holds-files-named", label).with("kind", filesystem)
         }
-        DiskRole::InUse { reason } => format!("something in use ({reason})"),
-        DiskRole::Unknown { reason } => format!("unknown contents ({reason})"),
+        DiskRole::InUse { reason } if reason.starts_with("mounted ") => Text::new("holds-in-use"),
+        DiskRole::InUse { .. } => Text::new("holds-smart-pool"),
+        DiskRole::Unknown { .. } => Text::new("holds-unknown"),
     }
 }
 
 /// Whether `disk` can be the boot disk; `mounted` is true when anything on it
 /// is mounted, such as the installer medium itself.
 pub fn eligibility(disk: &StorageDisk, mounted: bool) -> Eligibility {
-    if mounted || disk.role == DiskRole::System || matches!(disk.role, DiskRole::InUse { .. }) {
-        return Eligibility::Refused("it is in use by the installer".into());
+    let refused = |key| Eligibility::Refused(Text::new(key));
+    if mounted || disk.role == DiskRole::System {
+        return refused("disk-in-use");
+    }
+    if matches!(disk.role, DiskRole::InUse { .. }) {
+        return refused(match holds(&disk.role).key {
+            "holds-smart-pool" => "disk-in-smart-pool",
+            _ => "disk-in-use",
+        });
+    }
+    if disk.identity_shared {
+        return refused("disk-same-identity");
     }
     if disk.by_id.is_empty() {
-        return Eligibility::Refused("it has no stable identity".into());
+        return refused("disk-no-identity");
     }
     if disk.disk.size_bytes < MINIMUM_DISK {
-        return Eligibility::Refused("it is smaller than 16 GB".into());
+        return refused("disk-too-small");
     }
     match &disk.role {
         DiskRole::Empty => Eligibility::Empty,
-        role => Eligibility::HasData(describe(role)),
+        role => Eligibility::HasData(holds(role)),
     }
+}
+
+/// A disk's size as every page shows it, such as `500 GB` or `4 TB`.
+pub fn size(bytes: u64) -> String {
+    if bytes < 999_500_000_000 {
+        return format!("{:.0} GB", bytes as f64 / 1e9);
+    }
+    let text = format!("{:.1}", bytes as f64 / 1e12);
+    format!("{} TB", text.trim_end_matches(".0"))
+}
+
+/// What a person types to erase a disk that holds data: the end of its serial
+/// number, or its size when it has none.
+pub fn erase_word(disk: &StorageDisk) -> Text {
+    let serial: Vec<char> = disk.disk.serial.chars().collect();
+    if serial.is_empty() {
+        return Text::new("erase-type-size").with("word", &size(disk.disk.size_bytes));
+    }
+    let end: String = serial[serial.len().saturating_sub(4)..].iter().collect();
+    Text::new("erase-type-serial").with("word", &end)
+}
+
+/// Whether `typed` allows erasing `disk`. The whole serial number counts too.
+pub fn erase_confirmed(disk: &StorageDisk, typed: &str) -> bool {
+    let plain = |text: &str| text.split_whitespace().collect::<String>().to_lowercase();
+    let typed = plain(typed);
+    !typed.is_empty()
+        && (typed == plain(erase_word(disk).arg("word")) || typed == plain(&disk.disk.serial))
 }
 
 /// How the server gets its address.
@@ -97,9 +132,12 @@ pub struct Answers {
     pub disk: String,
     pub hostname: String,
     pub network: Network,
-    /// The disk's serial number, typed to erase a disk that holds data.
+    /// Typed to erase a disk that holds data: see [`erase_word`].
     #[serde(default)]
     pub erase: Option<String>,
+    /// The keyboard at the server, such as `de`; US English without it.
+    #[serde(default)]
+    pub keyboard: Option<String>,
     /// After an unattended install: `reboot`, `poweroff` or nothing.
     #[serde(default)]
     pub after: Option<String>,
@@ -128,11 +166,12 @@ pub struct Plan {
     pub erases: Option<String>,
     pub hostname: String,
     pub network: Network,
+    pub keyboard: &'static Keyboard,
     pub untouched: Vec<Untouched>,
 }
 
 /// A host name: one lower-case label of letters, digits and hyphens.
-pub fn hostname(value: &str) -> Result<String, String> {
+pub fn hostname(value: &str) -> Result<String, Text> {
     let value = value.trim().to_ascii_lowercase();
     let ok = (1..=63).contains(&value.len())
         && !value.starts_with('-')
@@ -145,23 +184,35 @@ pub fn hostname(value: &str) -> Result<String, String> {
     if ok {
         Ok(value)
     } else {
-        Err("Use letters, digits and hyphens, such as “tower”.".into())
+        Err(Text::new("problem-name"))
     }
 }
 
-fn ipv4(value: &str) -> Result<Ipv4Addr, String> {
-    let address: Ipv4Addr = value
+fn ipv4(value: &str) -> Result<Ipv4Addr, Text> {
+    value
         .trim()
         .parse()
-        .map_err(|_| format!("“{value}” is not an address such as 192.168.2.20"))?;
-    if address.is_unspecified() || address.is_broadcast() || address.is_multicast() {
-        return Err(format!("“{value}” cannot be used"));
-    }
-    Ok(address)
+        .ok()
+        .filter(|a: &Ipv4Addr| {
+            !(a.is_unspecified() || a.is_broadcast() || a.is_multicast() || a.is_loopback())
+        })
+        .ok_or_else(|| Text::new("problem-address").with("value", value.trim()))
+}
+
+/// The length of the network this computer is in now, or the usual one.
+pub fn network_length() -> u8 {
+    let all = if_addrs::get_if_addrs().unwrap_or_default();
+    all.iter()
+        .find_map(|i| match &i.addr {
+            if_addrs::IfAddr::V4(v4) if v4.ip.is_private() => Some(v4.prefixlen),
+            _ => None,
+        })
+        .filter(|length| (8..=30).contains(length))
+        .unwrap_or(24)
 }
 
 /// Checks a fixed address: `ADDRESS/PREFIX` with a gateway in that network.
-pub fn check_network(network: &Network) -> Result<(), String> {
+pub fn check_network(network: &Network) -> Result<(), Text> {
     let Network::Fixed {
         address,
         gateway,
@@ -170,19 +221,22 @@ pub fn check_network(network: &Network) -> Result<(), String> {
     else {
         return Ok(());
     };
-    let (host, prefix) = address
-        .split_once('/')
-        .ok_or("Give the address with its prefix, such as 192.168.2.20/24.")?;
+    let (host, prefix) = address.split_once('/').ok_or(Text::new("problem-prefix"))?;
     let host = ipv4(host)?;
     let prefix: u32 = prefix
+        .trim()
         .parse()
         .ok()
         .filter(|p| (8..=30).contains(p))
-        .ok_or("The prefix must be between 8 and 30, such as 24.")?;
+        .ok_or(Text::new("problem-prefix"))?;
     let gateway = ipv4(gateway)?;
     let mask = u32::MAX << (32 - prefix);
     if u32::from(host) & mask != u32::from(gateway) & mask || host == gateway {
-        return Err("The gateway must be another address in the same network.".into());
+        return Err(Text::new("problem-gateway"));
+    }
+    let edge = u32::from(host) & !mask;
+    if edge == 0 || edge == !mask {
+        return Err(Text::new("problem-address").with("value", &host.to_string()));
     }
     for server in dns {
         ipv4(server)?;
@@ -192,26 +246,23 @@ pub fn check_network(network: &Network) -> Result<(), String> {
 
 /// Builds the plan from the disks (each with whether it is mounted) and the
 /// answers.
-pub fn plan(disks: &[(StorageDisk, bool)], answers: &Answers) -> Result<Plan, String> {
+pub fn plan(disks: &[(StorageDisk, bool)], answers: &Answers) -> Result<Plan, Text> {
     let (chosen, mounted) = disks
         .iter()
         .find(|(d, _)| !d.by_id.is_empty() && d.by_id == answers.disk)
-        .ok_or_else(|| format!("No disk {} was found.", answers.disk))?;
+        .ok_or_else(|| Text::new("problem-disk-gone"))?;
     let erases = match eligibility(chosen, *mounted) {
-        Eligibility::Refused(why) => {
-            return Err(format!("This disk cannot be used: {why}."));
-        }
+        Eligibility::Refused(why) => return Err(why),
         Eligibility::Empty => None,
         Eligibility::HasData(holds) => {
-            let typed = answers.erase.as_deref().map(str::trim).unwrap_or_default();
-            if chosen.disk.serial.is_empty() || typed != chosen.disk.serial {
-                return Err(format!(
-                    "This disk holds {holds}. Type its serial number to erase it."
-                ));
+            if !erase_confirmed(chosen, answers.erase.as_deref().unwrap_or_default()) {
+                return Err(erase_word(chosen));
             }
-            Some(holds)
+            Some(holds.english())
         }
     };
+    let keyboard = answers.keyboard.as_deref().unwrap_or(keyboards::DEFAULT);
+    let keyboard = keyboards::find(keyboard).ok_or(Text::new("problem-keyboard"))?;
     check_network(&answers.network)?;
     let untouched = disks
         .iter()
@@ -220,7 +271,7 @@ pub fn plan(disks: &[(StorageDisk, bool)], answers: &Answers) -> Result<Plan, St
             by_id: d.by_id.clone(),
             model: d.disk.model.clone(),
             serial: d.disk.serial.clone(),
-            holds: describe(&d.role),
+            holds: holds(&d.role).english(),
         })
         .collect();
     Ok(Plan {
@@ -232,6 +283,7 @@ pub fn plan(disks: &[(StorageDisk, bool)], answers: &Answers) -> Result<Plan, St
         erases,
         hostname: hostname(&answers.hostname)?,
         network: answers.network.clone(),
+        keyboard,
         untouched,
     })
 }
@@ -240,6 +292,15 @@ pub fn plan(disks: &[(StorageDisk, bool)], answers: &Answers) -> Result<Plan, St
 pub const PARTITIONS: &str = "label: gpt\n\
 size=2GiB, type=uefi, name=\"EFI system\"\n\
 type=linux, name=\"enzimOS Server\"\n";
+
+/// `/etc/vconsole.conf`: the keyboard at the server, also for the recovery
+/// key at start.
+pub fn vconsole(keyboard: &Keyboard) -> String {
+    format!(
+        "KEYMAP={}\nXKBLAYOUT={}\nXKBVARIANT={}\nXKBOPTIONS={}\n",
+        keyboard.console, keyboard.layout, keyboard.variant, keyboard.options
+    )
+}
 
 /// The device of partition `number` on `device`.
 pub fn partition(device: &str, number: u32) -> String {
@@ -356,6 +417,16 @@ pub fn channel_files(channel: &serde_json::Value) -> Result<(String, String, Val
     ))
 }
 
+/// Where the installed server's dashboard opens.
+pub fn addresses(hostname: &str, network: &Network) -> Vec<String> {
+    let mut addresses = vec![format!("https://{hostname}.local")];
+    if let Network::Fixed { address, .. } = network {
+        let host = address.split('/').next().unwrap_or(address).trim();
+        addresses.push(format!("https://{host}"));
+    }
+    addresses
+}
+
 /// The NetworkManager profile for a fixed address; `None` for automatic.
 pub fn connection(network: &Network) -> Option<String> {
     let Network::Fixed {
@@ -393,6 +464,7 @@ pub fn receipt(plan: &Plan, media: &Value, finished_unix: u64) -> Value {
         "untouched": plan.untouched,
         "hostname": plan.hostname,
         "network": plan.network,
+        "keyboard": plan.keyboard.id,
         "finishedUnix": finished_unix,
     })
 }
@@ -454,6 +526,7 @@ mod tests {
             hostname: "Tower".into(),
             network: Network::Automatic,
             erase: None,
+            keyboard: None,
             after: None,
         }
     }
@@ -470,35 +543,43 @@ mod tests {
     }
 
     #[test]
-    fn a_disk_with_data_needs_its_serial_typed() {
+    fn a_disk_with_data_needs_its_word_typed() {
         let mut a = answers("DATA1");
-        assert!(plan(&disks(), &a).unwrap_err().contains("serial"));
-        a.erase = Some("DATA2".into());
-        assert!(plan(&disks(), &a).is_err());
-        a.erase = Some(" DATA1 ".into());
-        let plan = plan(&disks(), &a).unwrap();
-        assert!(plan.erases.unwrap().contains("tank"));
+        assert_eq!(plan(&disks(), &a).unwrap_err().key, "erase-type-serial");
+        for wrong in ["", "yes", "DATA2", "TA1"] {
+            a.erase = Some(wrong.into());
+            assert!(plan(&disks(), &a).is_err(), "{wrong}");
+        }
+        for right in [" DATA1 ", "ata1"] {
+            a.erase = Some(right.into());
+            assert!(plan(&disks(), &a).unwrap().erases.unwrap().contains("tank"));
+        }
+        let mut unnamed = disks();
+        unnamed[1].0.disk.serial.clear();
+        a.erase = Some(String::new());
+        assert_eq!(plan(&unnamed, &a).unwrap_err().arg("word"), "4 TB");
+        a.erase = Some("4tb".into());
+        assert!(plan(&unnamed, &a).is_ok());
     }
 
     #[test]
-    fn the_medium_small_and_unknown_disks_are_refused() {
-        assert!(
-            plan(&disks(), &answers("USB1"))
-                .unwrap_err()
-                .contains("in use")
-        );
-        assert!(
-            plan(&disks(), &answers("TINY"))
-                .unwrap_err()
-                .contains("16 GB")
-        );
-        assert!(
-            plan(&disks(), &answers("NONE"))
-                .unwrap_err()
-                .contains("No disk")
-        );
-        let mut system = disks();
-        system[0].0.role = DiskRole::System;
-        assert!(plan(&system, &answers("BOOT1")).is_err());
+    fn disks_that_must_not_be_erased_are_refused() {
+        let refused = |disks: &[(StorageDisk, bool)], disk: &str| {
+            let mut a = answers(disk);
+            a.erase = Some(disk.into());
+            plan(disks, &a).unwrap_err().key
+        };
+        assert_eq!(refused(&disks(), "USB1"), "disk-in-use");
+        assert_eq!(refused(&disks(), "TINY"), "disk-too-small");
+        assert_eq!(refused(&disks(), "NONE"), "problem-disk-gone");
+        let mut changed = disks();
+        changed[0].0.role = DiskRole::System;
+        changed[1].0.identity_shared = true;
+        assert_eq!(refused(&changed, "BOOT1"), "disk-in-use");
+        changed[0].0.role = DiskRole::InUse {
+            reason: "Smart Pool member or recovery disk".into(),
+        };
+        assert_eq!(refused(&changed, "BOOT1"), "disk-in-smart-pool");
+        assert_eq!(refused(&changed, "DATA1"), "disk-same-identity");
     }
 }

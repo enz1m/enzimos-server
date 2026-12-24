@@ -1,0 +1,842 @@
+//! Installs the system: the only code that writes to a disk. It writes to the
+//! plan's boot disk and nothing else, after checking that disk once more, and
+//! it cleans up after itself so that a failed installation can start again.
+
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use enzimos_server_protocol::StorageDisk;
+use enzimos_server_system::recovery_key;
+use serde::Serialize;
+use serde_json::Value;
+use zeroize::Zeroizing;
+
+use crate::plan::{self, Plan};
+use crate::texts::Text;
+
+/// The medium's description, written by the ISO builder.
+const MEDIA: &str = "/opt/enzimos-server/media.json";
+const MEDIA_KIND: &str = "enzimos-server-media";
+const MEDIA_REPO: &str = "/opt/enzimos-server/repo";
+const PACMAN_CONF: &str = "/opt/enzimos-server/pacman.conf";
+const TARGET: &str = "/mnt";
+const CONSOLE: &str = "/dev/tty1";
+pub const LOG: &str = "/run/enzimos-server-installer.log";
+/// Held while a disk is written, so that two installers never do it at once.
+const LOCK: &str = "/run/enzimos-server-installer.lock";
+/// Units the installed server starts.
+const UNITS: [&str; 6] = [
+    "enzimos-server-tpm-seal.service",
+    "NetworkManager.service",
+    "enzimos-server-api.service",
+    "enzimos-server-console.service",
+    "enzimos-server-full-access.service",
+    "systemd-timesyncd.service",
+];
+
+/// What the installation is doing, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Step {
+    Check,
+    Disk,
+    Encrypt,
+    Copy,
+    Settings,
+    Boot,
+    Protect,
+}
+
+impl Step {
+    pub const ALL: [Self; 7] = [
+        Self::Check,
+        Self::Disk,
+        Self::Encrypt,
+        Self::Copy,
+        Self::Settings,
+        Self::Boot,
+        Self::Protect,
+    ];
+
+    pub fn text(self) -> Text {
+        Text::new(match self {
+            Self::Check => "step-check",
+            Self::Disk => "step-disk",
+            Self::Encrypt => "step-encrypt",
+            Self::Copy => "step-copy",
+            Self::Settings => "step-settings",
+            Self::Boot => "step-boot",
+            Self::Protect => "step-protect",
+        })
+    }
+
+    /// How far the whole installation is when this step begins, in percent.
+    fn begins(self) -> u8 {
+        match self {
+            Self::Check => 0,
+            Self::Disk => 1,
+            Self::Encrypt => 3,
+            Self::Copy => 5,
+            Self::Settings => 80,
+            Self::Boot => 85,
+            Self::Protect => 95,
+        }
+    }
+}
+
+/// An installed server, as the last page describes it.
+pub struct Installed {
+    pub recovery_key: Zeroizing<String>,
+    /// The TPM unlocks the disk; without one the recovery key is typed at
+    /// every start.
+    pub tpm: bool,
+    /// What the blue key screen shows at the first start; with Secure Boot
+    /// off there is no such screen.
+    pub fingerprint: Option<String>,
+}
+
+/// Why an installation stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub step: Step,
+    /// The boot disk was already changed.
+    pub changed: bool,
+    /// What a person can do about it, where that is known.
+    pub text: Option<Text>,
+    /// The program's own message, in English.
+    pub detail: String,
+}
+
+pub fn log(line: &str) {
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(LOG)
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// Runs a program, logging its output; fails on a non-zero exit.
+fn run(program: &str, args: &[&str]) -> Result<String, String> {
+    run_input(program, args, None)
+}
+
+fn run_input(program: &str, args: &[&str], input: Option<&str>) -> Result<String, String> {
+    run_lines(program, args, input, &mut |_| {})
+}
+
+/// Like [`run`], and hands every line of the output on as it comes.
+fn run_lines(
+    program: &str,
+    args: &[&str],
+    input: Option<&str>,
+    each: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    log(&format!("$ {program} {}", args.join(" ")));
+    let failed = |e: std::io::Error| format!("{program}: {e}");
+    let mut child = Command::new(program)
+        .args(args)
+        .env("LC_ALL", "C.UTF-8")
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(format!("{program}: no output"));
+    };
+    let errors = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stderr, &mut text);
+        String::from_utf8_lossy(&text).into_owned()
+    });
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        stdin.write_all(text.as_bytes()).map_err(failed)?;
+    }
+    let mut output = String::new();
+    let mut reader = BufReader::new(stdout);
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line).map_err(failed)? > 0 {
+        let text = String::from_utf8_lossy(&line);
+        each(text.trim_end());
+        output.push_str(&text);
+        line.clear();
+    }
+    let status = child.wait().map_err(failed)?;
+    let errors = errors.join().unwrap_or_default();
+    log(&output);
+    log(&errors);
+    if status.success() {
+        Ok(output)
+    } else {
+        Err(format!(
+            "{program} failed: {}",
+            errors.lines().last().unwrap_or("no message")
+        ))
+    }
+}
+
+/// Disk names with anything mounted on them or their partitions.
+fn mounted_disks() -> Result<Vec<String>, String> {
+    let listing = run(
+        "lsblk",
+        &["--json", "--tree", "--output", "NAME,MOUNTPOINTS"],
+    )?;
+    let listing: Value = serde_json::from_str(&listing).map_err(|e| e.to_string())?;
+    fn any_mount(entry: &Value) -> bool {
+        entry["mountpoints"]
+            .as_array()
+            .is_some_and(|m| m.iter().any(|p| p.as_str().is_some_and(|p| !p.is_empty())))
+            || entry["children"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(any_mount))
+    }
+    Ok(listing["blockdevices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| any_mount(d))
+        .filter_map(|d| d["name"].as_str().map(str::to_owned))
+        .collect())
+}
+
+/// Every disk, and whether anything on it is mounted.
+pub fn inventory() -> Result<Vec<(StorageDisk, bool)>, String> {
+    let disks = enzimos_server_system::storage::inventory::gather(&Default::default())
+        .map_err(|e| e.to_string())?;
+    let mounted = mounted_disks()?;
+    Ok(disks
+        .into_iter()
+        .map(|d| {
+            let busy = mounted.contains(&d.disk.name);
+            (d, busy)
+        })
+        .collect())
+}
+
+/// The disk at `plan.by_id` is still the reviewed one, holds what it held then
+/// and nothing on it is mounted.
+fn recheck(plan: &Plan) -> Result<(), String> {
+    let resolved = std::fs::canonicalize(&plan.by_id).map_err(|e| e.to_string())?;
+    let disks = inventory()?;
+    let (disk, mounted) = disks
+        .iter()
+        .find(|(d, _)| d.by_id == plan.by_id)
+        .ok_or("the boot disk is gone")?;
+    let holds = match plan::eligibility(disk, *mounted) {
+        plan::Eligibility::Empty => None,
+        plan::Eligibility::HasData(holds) => Some(holds.english()),
+        plan::Eligibility::Refused(why) => return Err(why.english()),
+    };
+    if resolved != Path::new(&plan.device)
+        || disk.disk.serial != plan.serial
+        || disk.disk.size_bytes != plan.size_bytes
+        || holds != plan.erases
+    {
+        return Err("the boot disk changed since the review".into());
+    }
+    Ok(())
+}
+
+/// Takes apart what an earlier attempt left mounted or open.
+fn release() -> Result<(), String> {
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
+    let on_target = mounts
+        .lines()
+        .filter_map(|line| line.split(' ').nth(4))
+        .any(|point| point == TARGET || point.starts_with(&format!("{TARGET}/")));
+    if on_target {
+        run("umount", &["-R", TARGET])?;
+    }
+    if Path::new("/dev/mapper").join(plan::ROOT_MAPPING).exists() {
+        run("cryptsetup", &["close", plan::ROOT_MAPPING])?;
+    }
+    match std::fs::remove_file(INSTALL_KEY) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{INSTALL_KEY}: {e}")),
+        _ => Ok(()),
+    }
+}
+
+/// Installs onto the plan's disk, telling `report` the step and the percent.
+pub fn install(
+    plan: &Plan,
+    media: &Value,
+    report: &dyn Fn(Step, u8),
+) -> Result<Installed, Failure> {
+    let step = std::cell::Cell::new(Step::Check);
+    let begin = |next: Step| {
+        log(&next.text().english());
+        step.set(next);
+        report(next, next.begins());
+    };
+    begin(Step::Check);
+    let failure = |text: Option<Text>, detail: String| Failure {
+        step: step.get(),
+        changed: step.get() != Step::Check,
+        text,
+        detail,
+    };
+    let lock = File::create(LOCK).map_err(|e| failure(None, format!("{LOCK}: {e}")))?;
+    if lock.try_lock().is_err() {
+        return Err(failure(Some(Text::new("problem-busy")), String::new()));
+    }
+    release().map_err(|e| failure(None, e))?;
+    recheck(plan).map_err(|e| failure(Some(Text::new("problem-disk-changed")), e))?;
+    let result = write_system(plan, media, &begin, report);
+    result.map_err(|detail| {
+        log(&detail);
+        let failed = failure(None, detail);
+        if let Err(e) = release() {
+            log(&format!("cleaning up: {e}"));
+        }
+        failed
+    })
+}
+
+/// The number of packages pacman announces, as in `Packages (345) acl-2.3 …`.
+fn announced(line: &str) -> Option<usize> {
+    let rest = line.strip_prefix("Packages (")?;
+    rest.split_once(')')?.0.parse().ok()
+}
+
+fn write_system(
+    plan: &Plan,
+    media: &Value,
+    begin: &dyn Fn(Step),
+    report: &dyn Fn(Step, u8),
+) -> Result<Installed, String> {
+    let packages: Vec<&str> = media["packages"]
+        .as_array()
+        .ok_or("the medium lists no packages")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let device = plan.device.as_str();
+    begin(Step::Disk);
+    run_input(
+        "sfdisk",
+        &["--wipe", "always", "--wipe-partitions", "always", device],
+        Some(plan::PARTITIONS),
+    )?;
+    run("udevadm", &["settle"])?;
+    let (esp, system) = (plan::partition(device, 1), plan::partition(device, 2));
+    run("mkfs.fat", &["-F", "32", "-n", "ESP", &esp])?;
+    begin(Step::Encrypt);
+    encrypt(&system)?;
+    let root = format!("/dev/mapper/{}", plan::ROOT_MAPPING);
+    // btrfs, so an update can keep the system as it was (a restore point).
+    run("mkfs.btrfs", &["-q", "-f", "-L", "enzimos-server", &root])?;
+    run("mount", &[&root, TARGET])?;
+    for (name, _) in plan::SUBVOLUMES {
+        run(
+            "btrfs",
+            &["subvolume", "create", &format!("{TARGET}/{name}")],
+        )?;
+    }
+    run("umount", &[TARGET])?;
+    for (name, path) in plan::SUBVOLUMES {
+        let point = format!("{TARGET}{path}");
+        std::fs::create_dir_all(&point).map_err(|e| e.to_string())?;
+        run(
+            "mount",
+            &[
+                "-o",
+                &format!("compress=zstd:1,subvol={name}"),
+                &root,
+                &point,
+            ],
+        )?;
+    }
+    run(
+        "chmod",
+        &[
+            "0700",
+            &format!("{TARGET}/var/lib/enzimos-server-automation"),
+        ],
+    )?;
+    std::fs::create_dir_all(format!("{TARGET}/boot")).map_err(|e| e.to_string())?;
+    run(
+        "mount",
+        &["-o", "umask=0077", &esp, &format!("{TARGET}/boot")],
+    )?;
+    // The MOK manager lists files in directory order, and FAT keeps a file's
+    // place when it is replaced: reserve the first one for the certificate.
+    write("/boot/ENROLL_THIS_KEY.cer", "", 0o600)?;
+    begin(Step::Copy);
+    let mut args = vec!["-C", PACMAN_CONF, TARGET];
+    args.extend(&packages);
+    let (mut all, mut done) = (0, 0);
+    run_lines("pacstrap", &args, None, &mut |line| {
+        if let Some(count) = announced(line) {
+            all = count;
+        } else if all > 0 && line.starts_with("installing ") {
+            done = (done + 1).min(all);
+            let (from, to) = (Step::Copy.begins(), Step::Settings.begins());
+            report(
+                Step::Copy,
+                from + (usize::from(to - from) * done / all) as u8,
+            );
+        }
+    })?;
+    // pacstrap copies the medium's keyring; the installed system must not
+    // keep trusting the media key for packages from anywhere.
+    if let Some(signer) = media["signer"].as_str() {
+        run(
+            "pacman-key",
+            &[
+                "--gpgdir",
+                &format!("{TARGET}/etc/pacman.d/gnupg"),
+                "--delete",
+                signer,
+            ],
+        )?;
+    }
+    let uuid = |device: &str| {
+        run("blkid", &["-s", "UUID", "-o", "value", device]).map(|u| u.trim().to_owned())
+    };
+    write(
+        "/etc/fstab",
+        &plan::fstab(&uuid(&root)?, &uuid(&esp)?),
+        0o644,
+    )?;
+    // Initialize exactly once on the new boot disk. No upgrade or
+    // service restart is permitted to recreate a missing decision log.
+    let intents = format!("{TARGET}{}", plan::INTENTS);
+    run("chmod", &["0700", &intents])?;
+    let sub = run("btrfs", &["inspect-internal", "rootid", &intents])?;
+    let (spec, service, lvm) = plan::storage_config(&uuid(&root)?, sub.trim())?;
+    write("/etc/lvm/lvmlocal.conf", &lvm, 0o600)?;
+    run(
+        "arch-chroot",
+        &[
+            TARGET,
+            "/usr/lib/enzimos-server/enzimos-server-system",
+            "--initialize-smart-pools",
+            &spec,
+        ],
+    )?;
+    write(
+        "/etc/systemd/system/enzimos-server-system.service.d/storage.conf",
+        &service,
+        0o644,
+    )?;
+    begin(Step::Settings);
+    set_up_updates()?;
+    write("/etc/hostname", &format!("{}\n", plan.hostname), 0o644)?;
+    write(
+        "/etc/hosts",
+        &format!(
+            "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 {0}.local {0}\n",
+            plan.hostname
+        ),
+        0o644,
+    )?;
+    write("/etc/issue", "enzimOS Server \\r (\\l)\n\n", 0o644)?;
+    write("/etc/vconsole.conf", &plan::vconsole(plan.keyboard), 0o644)?;
+    write("/etc/locale.conf", "LANG=C.UTF-8\n", 0o644)?;
+    let _ = std::fs::remove_file(format!("{TARGET}/etc/localtime"));
+    std::os::unix::fs::symlink("/usr/share/zoneinfo/UTC", format!("{TARGET}/etc/localtime"))
+        .map_err(|e| e.to_string())?;
+    if let Some(profile) = plan::connection(&plan.network) {
+        write(
+            "/etc/NetworkManager/system-connections/enzimos-server.nmconnection",
+            &profile,
+            0o600,
+        )?;
+    }
+    run("systemd-sysusers", &["--root", TARGET])?;
+    run("systemctl", &["--root", TARGET, "preset-all"])?;
+    let mut enable = vec!["--root", TARGET, "enable"];
+    enable.extend(UNITS);
+    run("systemctl", &enable)?;
+    run(
+        "systemctl",
+        &["--root", TARGET, "set-default", "graphical.target"],
+    )?;
+    begin(Step::Boot);
+    make_bootable(plan, &system)?;
+    begin(Step::Protect);
+    let (recovery_key, tpm) = protect(&system)?;
+    let (secure, _) = enzimos_server_system::boot::current();
+    let fingerprint = (secure == Some(true)).then(owner_fingerprint).flatten();
+    let finished = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let receipt = plan::receipt(plan, media, finished);
+    write(
+        "/var/lib/enzimos-server/install.json",
+        &format!(
+            "{}\n",
+            serde_json::to_string_pretty(&receipt).map_err(|e| e.to_string())?
+        ),
+        0o644,
+    )?;
+    let _ = std::fs::copy(
+        LOG,
+        format!("{TARGET}/var/log/enzimos-server-installer.log"),
+    );
+    run("sync", &[])?;
+    release()?;
+    report(Step::Protect, 100);
+    Ok(Installed {
+        recovery_key,
+        tpm,
+        fingerprint,
+    })
+}
+
+fn write(path: &str, text: &str, mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = format!("{TARGET}{path}");
+    if let Some(parent) = Path::new(&path).parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(mode)
+        .open(&path)
+        .map_err(|e| format!("{path}: {e}"))?;
+    file.write_all(text.as_bytes())
+        .map_err(|e| format!("{path}: {e}"))
+}
+
+/// Shim, signed for the Microsoft UEFI CA, and its MOK manager: the medium
+/// carries the reviewed builds the desktop uses.
+const SHIM: [(&str, &str, &str); 2] = [
+    (
+        "shimx64.efi.signed",
+        "shimx64.efi",
+        "637d7916c0b0b9cb505612f39e8c47b47894957f15a1e711b22a2ae5bbec286d",
+    ),
+    (
+        "mmx64.efi.signed",
+        "mmx64.efi",
+        "3480a42892865d356a15759cb2271bfeb009d5687c153896d3983c354cd2d949",
+    ),
+];
+const SHIM_SOURCE: &str = "/opt/enzimos-server/shim";
+const SECURE_BOOT: &str = "/usr/lib/enzimos-server/secure-boot";
+
+/// Shim → systemd-boot → one unified kernel image, all signed: shim by the
+/// Microsoft UEFI CA, the rest by this server's own owner key. With Secure
+/// Boot on, the owner certificate is enrolled in MokList on the first start.
+fn make_bootable(plan: &Plan, system: &str) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let uuid = run("cryptsetup", &["luksUUID", system])?;
+    write(
+        "/etc/kernel/cmdline",
+        &plan::kernel_options(uuid.trim()),
+        0o644,
+    )?;
+    // Only root may replace what gets signed below.
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(format!("{TARGET}/var/lib/enzimos-server-system/boot"))
+        .map_err(|e| e.to_string())?;
+    std::fs::copy(
+        format!("{TARGET}/usr/share/enzimos-server/linux.preset"),
+        format!("{TARGET}/etc/mkinitcpio.d/linux.preset"),
+    )
+    .map_err(|e| format!("kernel preset: {e}"))?;
+    for stale in ["initramfs-linux.img", "initramfs-linux-fallback.img"] {
+        let _ = std::fs::remove_file(format!("{TARGET}/boot/{stale}"));
+    }
+    run(
+        "arch-chroot",
+        &[TARGET, SECURE_BOOT, "setup", &plan.hostname],
+    )?;
+    let media_signer = Path::new("/opt/enzimos-server/module-signer.crt");
+    if media_signer.exists() {
+        use std::os::unix::fs::PermissionsExt;
+        let dest = format!("{TARGET}/etc/enzimos-server/secure-boot/module-signer.crt");
+        std::fs::copy(media_signer, &dest).map_err(|e| format!("module signer cert: {e}"))?;
+        let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o644));
+    }
+    run("arch-chroot", &[TARGET, "mkinitcpio", "-P"])?;
+    for directory in ["EFI/enzimos", "EFI/BOOT"] {
+        std::fs::create_dir_all(format!("{TARGET}/boot/{directory}")).map_err(|e| e.to_string())?;
+    }
+    for (source, name, digest) in SHIM {
+        let source = format!("{SHIM_SOURCE}/{source}");
+        let sum = run("sha256sum", &[&source])?;
+        if sum.split_whitespace().next() != Some(digest) {
+            return Err(format!("{source} is not the reviewed build"));
+        }
+        let bytes = std::fs::read(&source).map_err(|e| format!("{source}: {e}"))?;
+        // The fallback path is what firmware starts when it has no entry.
+        let fallback = if name == "shimx64.efi" {
+            "BOOTX64.EFI"
+        } else {
+            name
+        };
+        for target in [
+            format!("/boot/EFI/enzimos/{name}"),
+            format!("/boot/EFI/BOOT/{fallback}"),
+        ] {
+            write_bytes(&target, &bytes, 0o644)?;
+        }
+    }
+    run("arch-chroot", &[TARGET, SECURE_BOOT, "loader"])?;
+    write("/boot/loader/loader.conf", "timeout 3\neditor no\n", 0o644)?;
+    // Firmware that keeps no entry starts the fallback path instead.
+    // efibootmgr wants the disk's own node, not a /dev/disk/by-id link.
+    let disk = std::fs::canonicalize(&plan.device)
+        .map_or_else(|_| plan.device.clone(), |p| p.display().to_string());
+    match run(
+        "efibootmgr",
+        &[
+            "--create",
+            "--disk",
+            &disk,
+            "--part",
+            "1",
+            "--label",
+            "enzimOS Server",
+            "--loader",
+            "\\EFI\\enzimos\\shimx64.efi",
+        ],
+    ) {
+        Ok(entries) => {
+            let entry = entries
+                .lines()
+                .find(|l| l.contains("enzimOS Server"))
+                .unwrap_or("none listed");
+            log(&format!("Firmware boot entry: {}", entry.trim()));
+        }
+        // The fallback path still starts the server.
+        Err(e) => log(&format!(
+            "No firmware boot entry ({e}); the server starts from the fallback path."
+        )),
+    }
+    Ok(())
+}
+
+/// The system partition's temporary key, used only while installing: the
+/// installer replaces it with a recovery key and the TPM, then wipes it.
+const INSTALL_KEY: &str = "/run/enzimos-server-install.key";
+
+fn encrypt(system: &str) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut key = [0u8; 64];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut key))
+        .map_err(|e| format!("random key: {e}"))?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(INSTALL_KEY)
+        .and_then(|mut f| f.write_all(&key))
+        .map_err(|e| format!("{INSTALL_KEY}: {e}"))?;
+    run(
+        "cryptsetup",
+        &[
+            "luksFormat",
+            "--type",
+            "luks2",
+            "--batch-mode",
+            "--label",
+            "enzimos-server",
+            "--key-file",
+            INSTALL_KEY,
+            system,
+        ],
+    )?;
+    run(
+        "cryptsetup",
+        &[
+            "open",
+            "--key-file",
+            INSTALL_KEY,
+            system,
+            plan::ROOT_MAPPING,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Adds the recovery key and, with a TPM, a key the TPM releases to this
+/// server's own signed kernel images; then wipes the temporary key. The
+/// first start binds the TPM key to the boot chain (PCR 7) as well.
+fn protect(system: &str) -> Result<(Zeroizing<String>, bool), String> {
+    let recovery_key = recovery_key::generate().map_err(|e| e.1)?;
+    let opener = std::fs::read(INSTALL_KEY).map_err(|e| format!("{INSTALL_KEY}: {e}"))?;
+    recovery_key::add(system, &recovery_key::Opener::Key(&opener), &recovery_key)
+        .map_err(|e| format!("the recovery key could not be added: {}", e.1))?;
+    write(recovery_key::DATES, &recovery_key::made_now(), 0o600)?;
+    log("recovery key added");
+    let tpm = Path::new("/dev/tpmrm0").exists();
+    if tpm {
+        let public = format!("{TARGET}/etc/enzimos-server/secure-boot/pcr-public.pem");
+        run(
+            "systemd-cryptenroll",
+            &[
+                "--unlock-key-file",
+                INSTALL_KEY,
+                "--tpm2-device=auto",
+                "--tpm2-pcrs=",
+                "--tpm2-public-key",
+                &public,
+                "--tpm2-public-key-pcrs=11",
+                system,
+            ],
+        )?;
+        write("/var/lib/enzimos-server-system/tpm-seal-pending", "", 0o600)?;
+    }
+    run(
+        "systemd-cryptenroll",
+        &["--unlock-key-file", INSTALL_KEY, "--wipe-slot=0", system],
+    )?;
+    let _ = std::fs::remove_file(INSTALL_KEY);
+    Ok((recovery_key, tpm))
+}
+
+/// The owner certificate's SHA-1 fingerprint, as the MOK manager shows it.
+fn owner_fingerprint() -> Option<String> {
+    let out = run(
+        "openssl",
+        &[
+            "x509",
+            "-noout",
+            "-fingerprint",
+            "-sha1",
+            "-in",
+            &format!("{TARGET}/etc/enzimos-server/secure-boot/owner.crt"),
+        ],
+    )
+    .ok()?;
+    out.trim().split_once('=').map(|(_, f)| f.to_owned())
+}
+
+fn write_bytes(path: &str, bytes: &[u8], mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = format!("{TARGET}{path}");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(mode)
+        .open(&path)
+        .map_err(|e| format!("{path}: {e}"))?;
+    file.write_all(bytes).map_err(|e| format!("{path}: {e}"))?;
+    file.sync_all().map_err(|e| format!("{path}: {e}"))
+}
+
+/// Updates come from the channel the medium was built from, signed with the
+/// archive key; pacman trusts that key for the server's own repository.
+fn set_up_updates() -> Result<(), String> {
+    run(
+        "arch-chroot",
+        &[TARGET, "pacman-key", "--populate", "enzimos-server"],
+    )?;
+    write("/etc/pacman.conf", plan::PACMAN_CONF, 0o644)?;
+    let channel = format!("{MEDIA_REPO}/channel.json");
+    if !Path::new(&channel).exists() {
+        // A development medium: no channel until an administrator sets one.
+        for include in [
+            "/etc/pacman.d/enzimos-server-repository",
+            "/etc/pacman.d/enzimos-server-archive",
+        ] {
+            write(include, "# Set by enzimOS Server updates.\n", 0o644)?;
+        }
+        return Ok(());
+    }
+    run(
+        "gpgv",
+        &[
+            "--keyring",
+            &format!("{TARGET}/usr/share/enzimos-server/update-keyring.gpg"),
+            &format!("{channel}.sig"),
+            &channel,
+        ],
+    )
+    .map_err(|_| "the medium's update channel is not signed by the archive key".to_owned())?;
+    let text = std::fs::read_to_string(&channel).map_err(|e| e.to_string())?;
+    let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let (repository, archive, installed) = plan::channel_files(&value)?;
+    write(
+        "/etc/pacman.d/enzimos-server-repository",
+        &repository,
+        0o644,
+    )?;
+    write("/etc/pacman.d/enzimos-server-archive", &archive, 0o644)?;
+    write(
+        "/var/lib/enzimos-server-system/update/installed.json",
+        &format!(
+            "{}\n",
+            serde_json::to_string_pretty(&installed).map_err(|e| e.to_string())?
+        ),
+        0o644,
+    )
+}
+
+/// What the medium installs; fails when this is not one.
+pub fn media() -> Result<Value, String> {
+    let text = std::fs::read_to_string(MEDIA)
+        .map_err(|_| "This is not an enzimOS Server installer medium.".to_owned())?;
+    let media: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    if media["kind"] != MEDIA_KIND || media["schema"] != 1 {
+        return Err("This medium is not an enzimOS Server installer medium.".into());
+    }
+    Ok(media)
+}
+
+/// Restarts or switches off the computer.
+pub fn power(action: &str) {
+    let _ = Command::new("systemctl").arg(action).status();
+}
+
+/// The installation's log without the recovery key, should a program ever
+/// have printed it.
+pub fn log_text(key: Option<&str>) -> String {
+    let text = std::fs::read_to_string(LOG).unwrap_or_default();
+    match key.filter(|key| !key.is_empty()) {
+        Some(key) => text.replace(key, "[recovery key]"),
+        None => text,
+    }
+}
+
+/// Gives the kernel's own text screen a font with accents and Cyrillic, large
+/// enough to leave about 80 columns.
+pub fn console_font() {
+    let size = std::fs::read_to_string("/sys/class/graphics/fb0/virtual_size").unwrap_or_default();
+    let mut size = size.trim().split(',').map(|n| n.parse().unwrap_or(0));
+    let (wide, high): (u32, u32) = (size.next().unwrap_or(0), size.next().unwrap_or(0));
+    let font: &[&str] = match (wide, high) {
+        (2560.., 1400..) => &["-d", "latarcyrheb-sun32"],
+        (1280.., 720..) => &["latarcyrheb-sun32"],
+        _ => &["latarcyrheb-sun16"],
+    };
+    if let Err(e) = run("setfont", &[&["-C", CONSOLE], font].concat()) {
+        log(&e);
+    }
+}
+
+/// Changes the keyboard of the kernel's own text screen.
+pub fn console_keyboard(name: &str) {
+    if let Err(e) = run("loadkeys", &["-C", CONSOLE, name]) {
+        log(&e);
+    }
+}
+
+pub fn effective_root() -> bool {
+    // The effective user of this process, without a libc dependency.
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("Uid:"))
+                .and_then(|l| l.split_whitespace().nth(2).map(|u| u == "0"))
+        })
+        .unwrap_or(false)
+}
