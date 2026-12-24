@@ -56,6 +56,7 @@ const answers: [RegExp, unknown][] = [
 ];
 
 const automation: Record<string, unknown> = {
+  "custom-list": { apps: [], pools: ["tank"], shares: [], enabled: true },
   list: {
     actor: "anna", enabled: true, zone: "Europe/Dublin",
     scripts: [{
