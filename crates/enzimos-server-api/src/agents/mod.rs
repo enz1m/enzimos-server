@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 
 use crate::auth::{Admin, Client, LocalAdmin, audit, confirm_password};
 use crate::error::{Error, Result};
+use crate::sandboxes::AVAILABLE as SANDBOXES;
 use crate::store::AccountRow;
 use crate::{AppState, store};
 
@@ -81,8 +82,6 @@ CREATE TABLE agent_changes (
 
 /// Left out of settings backups: a restored server starts with agents off.
 const ENABLED: &str = "agents-enabled";
-/// Whether this server has sandboxes to give.
-const SANDBOXES: bool = false;
 
 /// The levels people can choose: those with tools of their own.
 const OFFERED: &[AgentLevel] = &[AgentLevel::Look];

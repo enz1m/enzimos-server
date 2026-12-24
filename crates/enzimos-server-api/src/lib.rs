@@ -25,6 +25,7 @@ pub mod peers;
 mod random;
 mod replication;
 pub mod restic;
+pub mod sandboxes;
 pub mod seal;
 mod sensors;
 pub mod serve;
@@ -494,6 +495,7 @@ pub fn router(state: AppState) -> Router {
         .merge(restic::routes())
         .merge(updates::routes())
         .merge(vms::routes())
+        .merge(sandboxes::routes())
         .fallback(api_not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(SetResponseHeaderLayer::overriding(
