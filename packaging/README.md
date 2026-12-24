@@ -40,7 +40,9 @@ of the same OpenZFS release provides. The preset enables
 imports only the pools this server created (they are in its cache file),
 never a pool from another system that happens to be connected. `import-pools`
 runs in that unit and leaves out a pool of which only an older copy is
-connected.
+connected. The units in `systemd/local` replace `zfs-import-cache.service` and
+`zfs-mount.service`, so that a disk that doesn't answer keeps only the pools
+waiting, not the network and the dashboard.
 
 Build the server packages, including the [Smart VFS module](samba/README.md),
 with the Arch builder image described in `arch/build` and Docker access to

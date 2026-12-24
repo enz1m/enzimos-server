@@ -2736,7 +2736,7 @@ pub fn spawn_background(state: AppState) {
                 next = started;
                 service = now;
             }
-            if tokio::time::Instant::now() < next {
+            if service.is_none() || tokio::time::Instant::now() < next {
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 continue;
             }

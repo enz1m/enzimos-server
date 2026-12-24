@@ -1,0 +1,12 @@
+[Unit]
+Description=Wait until the connected disks are known
+DefaultDependencies=no
+Wants=systemd-udevd.service
+After=systemd-udev-trigger.service local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# A disk that doesn't answer keeps this waiting; the pools are opened anyway.
+ExecStart=-/usr/bin/udevadm settle
+TimeoutStartSec=3min

@@ -2,9 +2,13 @@
 Description=Unlock encrypted enzimOS Server storage pools
 Documentation=https://github.com/enz1m/enzimos-server
 DefaultDependencies=no
-After=systemd-pcrphase-sysinit.service local-fs.target systemd-udev-settle.service zfs-import-cache.service
-Before=systemd-pcrphase.service smb.service nfsv4-server.service nfs-server.service docker.service virtqemud.socket enzimos-server-system.service
-Wants=local-fs.target
+# The network and the dashboard start meanwhile. Everything that uses a pool
+# waits, and the dashboard says that the pools are still being opened.
+After=local-fs.target enzimos-server-disks.service zfs-import-cache.service zfs-mount.service
+Before=smb.service nfsv4-server.service nfs-server.service docker.service virtqemud.service libvirt-guests.service enzimos-server-ai.service enzimos-server-system.service
+# The TPM gives out no key while the start-up phase changes.
+After=systemd-pcrphase.service
+Wants=local-fs.target enzimos-server-disks.service
 
 [Service]
 Type=oneshot

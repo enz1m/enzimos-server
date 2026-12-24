@@ -123,14 +123,14 @@ export { fixtureStorage, smartDemo } from ${from("demo-smart.ts")};`,
       await ask(busy);
       shows(name, "Storage is busy");
       assert.ok(!healthy());
-      hides("Storage is starting");
+      hides("Opening your pools");
       await ask(starting);
-      shows(name, "Storage is starting");
+      shows(name, "Opening your pools");
       assert.ok(!healthy());
       hides("Storage is busy");
       // The wait goes on through both answers, and a start may take longer.
       await askOn(busy, starting);
-      shows("Storage is starting");
+      shows("Opening your pools");
       await ask(busy);
       shows(name, "Storage hasn’t answered for a while", "The last known state is shown");
       assert.ok(!healthy());
@@ -165,7 +165,7 @@ export { fixtureStorage, smartDemo } from ${from("demo-smart.ts")};`,
       await open(busy);
       shows("Storage is busy", "This page updates by itself");
       await askOn(starting, starting);
-      shows("Storage is starting");
+      shows("Opening your pools");
       await askOn(starting, starting);
       await askOn(starting, starting);
       shows("Storage hasn’t answered for a while", "A disk may have a problem");

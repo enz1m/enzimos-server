@@ -1,0 +1,19 @@
+# Used instead of the unit of the ZFS package, see zfs-import-cache.service.
+# Whatever uses the pools waits for enzimos-server-pool-unlock.service.
+[Unit]
+Description=Mount ZFS filesystems
+Documentation=man:zfs(8)
+DefaultDependencies=no
+After=zfs-import.target local-fs.target
+ConditionPathIsDirectory=/sys/module/zfs
+Conflicts=umount.target
+Before=umount.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-/etc/default/zfs
+ExecStart=/usr/bin/zfs mount -a
+
+[Install]
+WantedBy=zfs.target

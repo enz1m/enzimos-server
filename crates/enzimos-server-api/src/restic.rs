@@ -87,10 +87,11 @@ impl Backups {
         if let Some(bytes) = self.usage.lock().expect("usage lock").get(device) {
             return *bytes;
         }
-        let bytes = self
-            .ready_root()
-            .map(|root| folder_size(&root.join(device)))
-            .unwrap_or(0);
+        // The pool with the backups may not be open yet.
+        let Some(root) = self.ready_root() else {
+            return 0;
+        };
+        let bytes = folder_size(&root.join(device));
         self.usage
             .lock()
             .expect("usage lock")
@@ -99,11 +100,10 @@ impl Backups {
     }
 
     fn add(&self, device: &str, delta: i64) {
-        let current = self.used(device);
-        self.usage
-            .lock()
-            .expect("usage lock")
-            .insert(device.to_owned(), current.saturating_add_signed(delta));
+        // What isn't counted yet is counted with this change.
+        if let Some(bytes) = self.usage.lock().expect("usage lock").get_mut(device) {
+            *bytes = bytes.saturating_add_signed(delta);
+        }
     }
 }
 
@@ -581,6 +581,19 @@ async fn store(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backups_are_counted_once_their_pool_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = Backups::new(Some(dir.path().to_owned()));
+        std::fs::create_dir(dir.path().join("laptop")).unwrap();
+        std::fs::write(dir.path().join("laptop/pack"), [0; 40]).unwrap();
+        assert_eq!(backups.used("laptop"), 0);
+        std::fs::write(dir.path().join(MARKER), "").unwrap();
+        assert_eq!(backups.used("laptop"), 40);
+        backups.add("laptop", 2);
+        assert_eq!(backups.used("laptop"), 42);
+    }
 
     #[test]
     fn names() {

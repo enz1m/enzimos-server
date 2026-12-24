@@ -406,6 +406,43 @@ pub struct BusSystem {
     connection: OnceCell<zbus::Connection>,
 }
 
+impl BusSystem {
+    async fn connection(&self) -> Result<&zbus::Connection, Error> {
+        self.connection
+            .get_or_try_init(zbus::Connection::system)
+            .await
+            .map_err(|e| Error::internal(format_args!("system bus: {e}")))
+    }
+
+    /// The system service, once it is there. The bus would keep a call until
+    /// the service has started, and then run it long after the person gave up.
+    async fn service(&self) -> Result<enzimos_server_system::ServerSystemProxy<'_>, Error> {
+        let connection = self.connection().await?;
+        let end = tokio::time::Instant::now() + START_WAIT;
+        while self.started().await.is_none() {
+            if tokio::time::Instant::now() >= end {
+                return Err(starting());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        enzimos_server_system::ServerSystemProxy::new(connection)
+            .await
+            .map_err(|e| Error::internal(format_args!("system service: {e}")))
+    }
+}
+
+/// How long a call waits for a system service that isn't there, such as
+/// during its restart.
+const START_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn starting() -> Error {
+    Error::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "starting",
+        "Your pools are still being opened. Try again in a moment.",
+    )
+}
+
 fn bus_error(e: zbus::Error) -> Error {
     match &e {
         zbus::Error::MethodError(name, Some(message), _) if name.as_str().ends_with(".Refused") => {
@@ -418,11 +455,7 @@ fn bus_error(e: zbus::Error) -> Error {
                 Some("ServiceUnknown" | "NameHasNoOwner" | "NoReply" | "TimedOut" | "Timeout")
             ) =>
         {
-            Error::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "starting",
-                "Storage is starting. Try again in a moment.",
-            )
+            starting()
         }
         _ => Error::internal(format_args!("system service: {e}")),
     }
@@ -431,9 +464,8 @@ fn bus_error(e: zbus::Error) -> Error {
 impl SystemClient for BusSystem {
     fn started(&self) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>> {
         Box::pin(async move {
-            let bus = zbus::fdo::DBusProxy::new(self.connection.get()?)
-                .await
-                .ok()?;
+            let connection = self.connection().await.ok()?;
+            let bus = zbus::fdo::DBusProxy::new(connection).await.ok()?;
             let name =
                 <enzimos_server_system::ServerSystemProxy as zbus::proxy::Defaults>::DESTINATION
                     .clone()?;
@@ -443,14 +475,7 @@ impl SystemClient for BusSystem {
 
     fn call(&self, call: Call) -> QueryFuture<'_> {
         Box::pin(async move {
-            let connection = self
-                .connection
-                .get_or_try_init(zbus::Connection::system)
-                .await
-                .map_err(|e| Error::internal(format_args!("system bus: {e}")))?;
-            let proxy = enzimos_server_system::ServerSystemProxy::new(connection)
-                .await
-                .map_err(|e| Error::internal(format_args!("system service: {e}")))?;
+            let proxy = self.service().await?;
             let answer = match call {
                 Call::Ssh(request) => proxy.ssh(&request.to_string()).await,
                 Call::Mounts(request) => proxy.mounts(&request.0.to_string()).await,
@@ -572,14 +597,7 @@ impl SystemClient for BusSystem {
 
     fn open_file<'a>(&'a self, account: &'a str, mode: &'a str, params: Value) -> OpenedFuture<'a> {
         Box::pin(async move {
-            let connection = self
-                .connection
-                .get_or_try_init(zbus::Connection::system)
-                .await
-                .map_err(|e| Error::internal(format_args!("system bus: {e}")))?;
-            let proxy = enzimos_server_system::ServerSystemProxy::new(connection)
-                .await
-                .map_err(|e| Error::internal(format_args!("system service: {e}")))?;
+            let proxy = self.service().await?;
             let (fd, details) = proxy
                 .open_file(account, mode, &params.to_string())
                 .await

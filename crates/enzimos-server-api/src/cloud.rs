@@ -1007,6 +1007,10 @@ pub fn start(state: &mut AppState, dir: PathBuf) {
         let mut warned = crate::inbox::active(&state, "cloud:scheduler")
             .await
             .unwrap_or(false);
+        // The pools may still be opening.
+        while state.system.started().await.is_none() {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
         loop {
             let seconds = match svc.tick(&state).await {
                 Ok(active) => {

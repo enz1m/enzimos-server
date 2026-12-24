@@ -40,6 +40,7 @@ check "tmpfiles" systemd-tmpfiles --create /usr/lib/tmpfiles.d/enzimos-server.co
 check "account enzimos-server is in enzimos-console" bash -c "id -nG enzimos-server | grep -qw enzimos-console"
 check "share logins have their group" getent group enzimos-shares
 check "ZFS imports only cached pools at boot" bash -c "grep -qx \"disable zfs-import-scan.service\" /usr/lib/systemd/system-preset/50-enzimos-server.preset"
+check "the start-up waits for no disk" bash -c "[ \"\$(systemctl is-enabled lvm2-monitor.service)\" = masked ] && systemctl cat zfs-import-cache.service zfs-mount.service | grep -c \"^# /usr/local/lib/\" | grep -qx 2 && systemd-analyze verify --man=no /usr/local/lib/systemd/system/zfs-mount.service /usr/lib/systemd/system/enzimos-server-pool-unlock.service"
 check "the ZFS module matches the installed kernel" bash -c "k=\$(pacman -Qlq linux | sed -n \"s|^/usr/lib/modules/\\([^/]*\\)/vmlinuz\$|\\1|p\" | head -1); test -n \"\$k\" && test -e \"/usr/lib/modules/\$k/extra/zfs.ko.zst\" && test -e \"/usr/lib/modules/\$k/extra/spl.ko.zst\""
 check "account has no login shell" bash -c "getent passwd enzimos-server | grep -q nologin"
 check "console share is 2750 enzimos-server:enzimos-console" bash -c "[ \"\$(stat -c %a:%U:%G /run/enzimos-server-console)\" = 2750:enzimos-server:enzimos-console ]"

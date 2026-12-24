@@ -1,0 +1,22 @@
+# Used instead of the unit of the ZFS package, which the whole start waits for:
+# a disk that doesn't answer would keep the network and the dashboard away.
+[Unit]
+Description=Import ZFS pools by cache file
+Documentation=man:zpool(8)
+DefaultDependencies=no
+Wants=enzimos-server-disks.service
+After=enzimos-server-disks.service
+After=systemd-modules-load.service cryptsetup.target multipathd.service local-fs.target
+Before=zfs-import.target
+ConditionFileNotEmpty=/etc/zfs/zpool.cache
+ConditionPathIsDirectory=/sys/module/zfs
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-/etc/default/zfs
+# Leaves out pools of which only an older copy is connected.
+ExecStart=/usr/lib/enzimos-server/import-pools
+
+[Install]
+WantedBy=zfs-import.target

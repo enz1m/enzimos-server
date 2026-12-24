@@ -86,7 +86,7 @@ error-backup-newer = This backup was made by a newer version of enzimOS Server. 
 error-backups-changed = The backups have changed since you opened this window. Close it and open it again.
 error-forbidden = That code is not the one on the server's screen.
 error-already-set-up = This server already has an administrator. Sign in instead.
-error-starting = Storage is starting. Try again in a moment.
+error-starting = Your pools are still being opened. Try again in a moment.
 error-unreachable = The server is not answering.
 error-generic = Something went wrong ({ $code }).
 
@@ -196,7 +196,7 @@ nav-import = Import
 nav-files = Files
 nav-users = Users
 storage-unavailable = Storage information is unavailable
-storage-starting = Storage is starting…
+storage-starting = Opening your pools…
 
 ## Reviewing a change
 
