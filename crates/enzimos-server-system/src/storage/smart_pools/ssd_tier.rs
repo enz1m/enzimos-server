@@ -2966,6 +2966,25 @@ pub(super) fn follow_fast_mirror(
     Ok(())
 }
 
+/// Whether md accepts no writes. A home that waits for a check is opened like
+/// this from one of its sides, although both may hold the same.
+fn only_shown(md: &Path) -> bool {
+    std::fs::read_to_string(md.join("array_state")).is_ok_and(|state| state.trim() == "readonly")
+}
+
+#[test]
+fn a_side_that_is_only_shown_was_not_written() {
+    let md = tempfile::tempdir().unwrap();
+    for (state, shown) in [("readonly", true), ("clean", false), ("read-auto", false)] {
+        std::fs::write(md.path().join("array_state"), format!("{state}\n")).unwrap();
+        assert_eq!(only_shown(md.path()), shown, "{state}");
+    }
+}
+
+fn shown_from_one_side(pool: &str, home_id: &str) -> bool {
+    super::telemetry::md_dir(&fast_mirror_md_path(pool, home_id)).is_some_and(|md| only_shown(&md))
+}
+
 /// Records the remaining side of every mirror that lost its other one as the
 /// only one that was written since. An operation on the pool keeps these
 /// records itself.
@@ -2977,7 +2996,7 @@ pub(super) fn record_sole_writers(pool: &str, journal: &super::journal::Journal)
         .lock()
         .map_err(unavailable)?
         .iter()
-        .filter(|((p, _), _)| p == pool)
+        .filter(|((p, home_id), _)| p == pool && !shown_from_one_side(p, home_id))
         .map(|(_, fm)| fm.clone())
         .collect();
     let mut result = Ok(());
@@ -3886,7 +3905,7 @@ pub(super) fn rebuild_stuck(
     let is = |what: &str, wanted: &str| {
         std::fs::read_to_string(dir.join(what)).is_ok_and(|v| v.trim() == wanted)
     };
-    if is("array_state", "readonly") {
+    if only_shown(&dir) {
         return Some(Stuck::ReadOnly);
     }
     if !ask_side(pool, &fm.home_id, other_side(&job.side))? {
