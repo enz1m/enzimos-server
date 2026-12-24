@@ -31,6 +31,19 @@ const all: SandboxesOverview = {
 const wave = (from: number, to: number, swing: number) =>
   Array.from({ length: 120 }, (_, i) => Math.max(0, i < 42 ? from + 0.2 * swing * Math.sin(i / 3) : to + swing * Math.sin(i * 0.57) + swing * 0.6 * Math.cos(i * 0.2)));
 
+/** A terminal with something in it, and nothing behind it. */
+function demoTerminal(): WebSocket {
+  const socket = { readyState: 1, send() {}, close() {} } as unknown as WebSocket;
+  const lines = [
+    "\x1b[1;32mdev@photo-site\x1b[0m:\x1b[1;34m~/site\x1b[0m$ npm run build",
+    "", "> photo-site@1.4.0 build", "> vite build", "", "\x1b[36mvite v7.1.0\x1b[0m building for production...", "\x1b[32m✓\x1b[0m 412 modules transformed.",
+    "dist/index.html        \x1b[2m 0.61 kB\x1b[0m", "dist/assets/index.css  \x1b[2m18.20 kB\x1b[0m", "dist/assets/index.js   \x1b[2m96.40 kB\x1b[0m",
+    "\x1b[32m✓ built in 2.31s\x1b[0m", "\x1b[1;32mdev@photo-site\x1b[0m:\x1b[1;34m~/site\x1b[0m$ ",
+  ];
+  setTimeout(() => socket.onmessage?.(new MessageEvent("message", { data: new TextEncoder().encode(lines.join("\r\n")).buffer })), 0);
+  return socket;
+}
+
 /** The Developer page's screens, by the demo page's `?screen=`. */
 export function demoSandboxes(screen: string): SandboxSource {
   const overview: SandboxesOverview = {
@@ -58,6 +71,7 @@ export function demoSandboxes(screen: string): SandboxSource {
     start: done,
     stop: done,
     remove: done,
+    terminal: async () => demoTerminal(),
     loads: async () => ({
       samples: cpu.map((cpuPercent, i) => ({ cpuPercent, memoryMib: memory[i], storageMib: storage[i], networkBytesPerSecond: network[i] })),
       networkBytes: 3_100_000_000,

@@ -9,6 +9,7 @@
   import ChangeSandbox from "./ChangeSandbox.svelte";
   import { imageDay } from "./choices";
   import { source } from "./source";
+  import Terminals from "./Terminals.svelte";
   import { days, doing, inGb, sizeName } from "./texts";
 
   type Action = "start" | "stop" | "restart";
@@ -95,12 +96,17 @@
         {/each}
       </div>
     {/if}
-    <Section title={t("sandbox-settings")}>
-      {#snippet actions()}<Button onclick={() => (changing = true)}>{t("sandbox-change")}</Button>{/snippet}
-      <Row icon="network" title={t(`sandbox-reach-${s.reach}`)} subtitle={t(`sandbox-reach-${s.reach}-hint`)} />
-      <Row icon="cpu" title={sizeName(s)} subtitle={t("sandbox-size-full", { cpus: s.cpus, gb: inGb(s.memoryMib), disk: s.diskGib })} />
-      <Row icon="box" title="Ubuntu 26.04" subtitle={made ? t("sandbox-image-from", { date: day(made) }) : undefined} />
-    </Section>
+    <div class="parts" class:two={s.phase === "running"}>
+      {#if s.phase === "running"}
+        <Section title={t("sandbox-terminal")}>{#key s.id}<Terminals id={s.id} name={s.name} />{/key}</Section>
+      {/if}
+      <Section title={t("sandbox-settings")}>
+        {#snippet actions()}<Button onclick={() => (changing = true)}>{t("sandbox-change")}</Button>{/snippet}
+        <Row icon="network" title={t(`sandbox-reach-${s.reach}`)} subtitle={t(`sandbox-reach-${s.reach}-hint`)} />
+        <Row icon="cpu" title={sizeName(s)} subtitle={t("sandbox-size-full", { cpus: s.cpus, gb: inGb(s.memoryMib), disk: s.diskGib })} />
+        <Row icon="box" title="Ubuntu 26.04" subtitle={made ? t("sandbox-image-from", { date: day(made) }) : undefined} />
+      </Section>
+    </div>
   {/if}
 </div>
 
@@ -122,5 +128,8 @@
   .load p { margin: 0 0 6px; }
   .load b { font-size: var(--enz-text-title3); font-weight: var(--enz-weight-semibold); }
   .load small { white-space: nowrap; }
+  .parts { display: grid; gap: var(--enz-space-10); align-items: start; }
+  .parts.two { grid-template-columns: minmax(0, 7fr) minmax(0, 4fr); }
+  @media (max-width: 1100px) { .parts.two { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 720px) { .loads { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>

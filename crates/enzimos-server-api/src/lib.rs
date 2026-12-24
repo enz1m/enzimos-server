@@ -25,6 +25,7 @@ pub mod peers;
 mod random;
 mod replication;
 pub mod restic;
+mod sandbox_terminal;
 pub mod sandboxes;
 pub mod seal;
 mod sensors;

@@ -347,20 +347,7 @@ async fn console_ticket(
     UrlPath(name): UrlPath<String>,
 ) -> Result<Json<ConsoleTicket>> {
     name_ok(&name)?;
-    let ticket = random::token();
-    {
-        let mut tickets = TICKETS.lock().expect("tickets");
-        let now = Instant::now();
-        tickets.retain(|_, t| t.expires > now);
-        tickets.insert(
-            ticket.clone(),
-            Ticket {
-                vm: name,
-                session: signed_in.token_hash,
-                expires: now + TICKET_LIFETIME,
-            },
-        );
-    }
+    let ticket = issue(name, signed_in.token_hash);
     audit(
         &state,
         Some(signed_in.account.name),
@@ -372,8 +359,27 @@ async fn console_ticket(
     Ok(Json(ConsoleTicket { ticket }))
 }
 
+/// A ticket for a VM, or for a sandbox as `sandbox:<id>`, which no VM is
+/// called.
+pub(crate) fn issue(vm: String, session: [u8; 32]) -> String {
+    let ticket = random::token();
+    let mut tickets = TICKETS.lock().expect("tickets");
+    let now = Instant::now();
+    tickets.retain(|_, t| t.expires > now);
+    let expires = now + TICKET_LIFETIME;
+    tickets.insert(
+        ticket.clone(),
+        Ticket {
+            vm,
+            session,
+            expires,
+        },
+    );
+    ticket
+}
+
 /// Takes a ticket: it must be this session's, for this VM, and fresh.
-fn redeem(ticket: &str, vm: &str, session: &[u8; 32]) -> bool {
+pub(crate) fn redeem(ticket: &str, vm: &str, session: &[u8; 32]) -> bool {
     let Some(t) = TICKETS.lock().expect("tickets").remove(ticket) else {
         return false;
     };
@@ -383,7 +389,7 @@ fn redeem(ticket: &str, vm: &str, session: &[u8; 32]) -> bool {
 /// The browser sends `Origin` with every WebSocket; another site's page,
 /// or this one over plain HTTP, must not reach the console with the
 /// administrator's cookie. Only `https://` and this very host are accepted.
-fn same_origin(headers: &HeaderMap) -> bool {
+pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
     match (origin, host) {
@@ -394,7 +400,7 @@ fn same_origin(headers: &HeaderMap) -> bool {
 
 /// Whether a console's session may still use it: it exists, has not timed
 /// out, and its account is still an enabled administrator.
-async fn session_allows_console(state: &AppState, token_hash: [u8; 32]) -> bool {
+pub(crate) async fn session_allows_console(state: &AppState, token_hash: [u8; 32]) -> bool {
     let now = state.now();
     state
         .store
@@ -481,13 +487,7 @@ async fn console_socket(
     } else {
         (console_result(proxy.open_console(&name).await)?, upgrade)
     };
-    let fd: std::os::fd::OwnedFd = fd.into();
-    let file = std::fs::File::from(fd);
-    use nix::fcntl::{FcntlArg, OFlag, fcntl};
-    fcntl(&file, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).map_err(Error::internal)?;
-    // SAFETY: File owns the descriptor and relay only borrows it through shared references.
-    #[allow(unsafe_code)]
-    let stream = unsafe { AsyncFd::register(file) }.map_err(Error::internal)?;
+    let stream = console_stream(fd.into())?;
     let token_hash = signed_in.token_hash;
     Ok(upgrade
         .protocols(["binary"])
@@ -495,10 +495,22 @@ async fn console_socket(
         .into_response())
 }
 
-/// How often an open console checks that its session may still use it.
-const CONSOLE_RECHECK: Duration = Duration::from_secs(5);
+pub(crate) fn console_stream(fd: std::os::fd::OwnedFd) -> Result<AsyncFd<std::fs::File>> {
+    let file = std::fs::File::from(fd);
+    use nix::fcntl::{FcntlArg, OFlag, fcntl};
+    fcntl(&file, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).map_err(Error::internal)?;
+    // SAFETY: File owns the descriptor and the relays only borrow it through shared references.
+    #[allow(unsafe_code)]
+    unsafe { AsyncFd::register(file) }.map_err(Error::internal)
+}
 
-async fn write_console(stream: &AsyncFd<std::fs::File>, mut bytes: &[u8]) -> std::io::Result<()> {
+/// How often an open console checks that its session may still use it.
+pub(crate) const CONSOLE_RECHECK: Duration = Duration::from_secs(5);
+
+pub(crate) async fn write_console(
+    stream: &AsyncFd<std::fs::File>,
+    mut bytes: &[u8],
+) -> std::io::Result<()> {
     while !bytes.is_empty() {
         let n = stream
             .async_io(Interest::WRITABLE, |mut file| file.write(bytes))

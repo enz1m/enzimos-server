@@ -671,6 +671,7 @@ dependencies = [
  "rcgen",
  "rmcp",
  "rusqlite",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

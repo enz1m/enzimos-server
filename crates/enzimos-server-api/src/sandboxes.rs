@@ -16,6 +16,7 @@ use serde_json::json;
 use crate::AppState;
 use crate::auth::{Admin, Client, audit};
 use crate::error::{Error, Result};
+use crate::sandbox_terminal as terminal;
 
 /// Whether this server has sandboxes to give.
 pub(crate) const AVAILABLE: bool = false;
@@ -35,6 +36,10 @@ pub fn routes() -> Router<AppState> {
         .route("/sandboxes/{id}/loads", get(loads))
         .route("/sandboxes/{id}/start", post(start))
         .route("/sandboxes/{id}/stop", post(stop))
+        .route(
+            "/sandboxes/{id}/terminal",
+            get(terminal::open).post(terminal::ticket),
+        )
 }
 
 #[zbus::proxy(
@@ -42,7 +47,7 @@ pub fn routes() -> Router<AppState> {
     default_service = "dev.enzim.Sandboxes1",
     default_path = "/dev/enzim/Sandboxes1"
 )]
-trait Sandboxes {
+pub(crate) trait Sandboxes {
     fn overview(&self) -> zbus::Result<String>;
     fn configure(&self, limits: &str) -> zbus::Result<()>;
     fn turn_off(&self) -> zbus::Result<()>;
@@ -57,11 +62,13 @@ trait Sandboxes {
     fn set_reach(&self, id: &str, reach: &str) -> zbus::Result<()>;
     fn set_size(&self, id: &str, size: &str) -> zbus::Result<()>;
     fn loads(&self, id: &str) -> zbus::Result<String>;
+    fn open_terminal(&self, id: &str, rows: u16, columns: u16) -> zbus::Result<zbus::OwnedFd>;
+    fn touch(&self, id: &str) -> zbus::Result<()>;
 }
 
 static BUS: tokio::sync::OnceCell<zbus::Connection> = tokio::sync::OnceCell::const_new();
 
-async fn service() -> Result<SandboxesProxy<'static>> {
+pub(crate) async fn service() -> Result<SandboxesProxy<'static>> {
     let connection = BUS
         .get_or_try_init(zbus::Connection::system)
         .await
@@ -98,9 +105,11 @@ const CODES: &[&str] = &[
     "image-damaged",
     "network-changed",
     "start-failed",
+    "not-running",
+    "terminals-limit",
 ];
 
-fn failure(e: zbus::Error) -> Error {
+pub(crate) fn failure(e: zbus::Error) -> Error {
     match &e {
         zbus::Error::MethodError(name, Some(message), _) if name.as_str().ends_with(".Refused") => {
             let (code, detail) = message.split_once(": ").unwrap_or((message, ""));

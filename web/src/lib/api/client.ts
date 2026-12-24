@@ -540,6 +540,11 @@ export const sandboxApi = {
   stop: (id: string) => request<void>("POST", `${sandbox(id)}/stop`),
   remove: (id: string) => request<void>("DELETE", sandbox(id)),
   loads: (id: string) => request<SandboxLoads>("GET", `${sandbox(id)}/loads`),
+  async terminal(id: string, rows: number, columns: number): Promise<WebSocket> {
+    const { ticket } = await request<ConsoleTicket>("POST", `${sandbox(id)}/terminal`);
+    const query = new URLSearchParams({ ticket, rows: String(rows), columns: String(columns) });
+    return new WebSocket(`${location.origin.replace(/^http/, "ws")}/api/v1${sandbox(id)}/terminal?${query}`, ["binary"]);
+  },
 };
 
 export const vmApi = {
