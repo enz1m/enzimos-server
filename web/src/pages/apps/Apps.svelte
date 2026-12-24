@@ -874,7 +874,7 @@
     <Backups
       {source}
       {homes}
-      catalogue={apps.catalogue}
+      catalogue={[...apps.catalogue, ...apps.installed]}
       {onnavigate}
       {onchanged}
       onreview={(recovered) => startTask({ kind: "add", recovered })}
@@ -1014,7 +1014,7 @@
       <WorkloadHomes onchange={(next) => (homes = next)} />
         <Backups
           {homes}
-          catalogue={apps.catalogue}
+          catalogue={[...apps.catalogue, ...apps.installed]}
           {onnavigate}
           {onchanged}
           onreview={(recovered) => startTask({ kind: "add", recovered })}

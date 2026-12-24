@@ -3,7 +3,8 @@ use super::{
     Apps, File, Job, Relaxed, Result, Value, archive, custom, fs, json, private_dir, reason,
     storage, write_private,
 };
-use crate::apps::{self, Installed, runtime};
+use crate::apps::{self, Definition, Installed, runtime};
+use crate::operation::Refusal;
 use std::cell::Cell;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -221,6 +222,7 @@ pub(super) fn capture(
             let (running, _note) = pause(apps, id, job)?;
             let result = write(
                 json!({"installed":installed,
+                    "template":fs::read_to_string(apps.dir(id).join("app.toml"))?,
                     "uid":apps::ids(apps::APPS_USER,false),"gid":apps::ids(apps::SHARE_GROUP,true)
                 }),
                 Path::new(&path),
@@ -407,12 +409,12 @@ pub(super) fn restore(
         return Err("App identity mismatch".into());
     }
     installed.pool = pool.into();
-    let entry = apps.entry(id).map_err(reason)?;
-    if reader.point.config["installed"]["sha256"] != entry.template.sha256 {
-        return Err(
-            "The catalogue version changed. Review the matching template before restoring".into(),
-        );
-    }
+    let current = apps.read(id);
+    let definition = match Definition::for_backup(apps, &installed, &reader.point.config) {
+        Ok(found) => Some(found),
+        Err(e) if e.0 == "app-withdrawn" && current.is_none() => None,
+        Err(e) => return Err(refused(e).into()),
+    };
     let source_id = |name: &str| {
         reader.point.config[name]
             .as_u64()
@@ -430,9 +432,11 @@ pub(super) fn restore(
             apps::ids(apps::SHARE_GROUP, true).ok_or("Missing share group")?,
         ),
     };
-    let (template, _) = apps::block(apps.client().app(&entry)).map_err(reason)?;
-    let placement = apps::place(apps, &template, pool, &installed.shares, &[]).map_err(reason)?;
-    let current = apps.read(id);
+    if let Some(definition) = &definition {
+        apps::place(apps, &definition.app, pool, &installed.shares, &[]).map_err(reason)?;
+    }
+    let dataset = format!("{pool}/app-{id}");
+    let data_path = format!("{}/{dataset}", storage::POOL_ROOT);
     if current.as_ref().is_some_and(|(i, _)| i.pool != pool) {
         return Err("Use the existing installation’s pool".into());
     }
@@ -441,8 +445,12 @@ pub(super) fn restore(
         if apps.dir(id).exists() {
             return Err("Resolve the existing app definition first".into());
         }
-        apps::create_dataset(apps, pool, &placement.dataset, &placement.data_path)
-            .map_err(reason)?;
+        // Kept when the app was removed. The restore replaces it.
+        if Path::new(&data_path).exists() {
+            apps::adopt_dataset(apps, pool, &dataset).map_err(reason)?;
+        } else {
+            apps::create_dataset(apps, pool, &dataset, &data_path).map_err(reason)?;
+        }
     }
     let path = mounted(apps, pool, id)?;
     let (running, _note) = match fresh {
@@ -452,14 +460,18 @@ pub(super) fn restore(
     let previous = apps.state.join(format!("prior-{}", job.id));
     let mut mark = Mark::new(&apps.state, &job.item, job);
     mark.pool = pool.into();
-    mark.dataset = placement.dataset.clone();
+    mark.dataset = dataset.clone();
     mark.running = running.clone();
     mark.fresh = fresh;
+    let files_only = definition.is_none();
     let result = replace(Path::new(&path), reader, job, &[owners], &mut mark, |_| {
+        let Some(definition) = definition else {
+            return Ok(());
+        };
         if !fresh {
             fs::rename(apps.dir(id), &previous)?;
         }
-        apps::reinstall(apps, &installed)
+        apps::set_up_again(apps, &installed, definition)
             .map_err(|_| "Restore failed. Check catalogue access, storage and required shares")?;
         Ok(())
     });
@@ -469,7 +481,7 @@ pub(super) fn restore(
     if result.is_err() {
         if fresh {
             if fs::read_dir(&path)?.next().is_none() {
-                apps::remove_dataset(apps, pool, &placement.dataset, &path);
+                apps::remove_dataset(apps, pool, &dataset, &path);
             }
         } else {
             earlier_definition(apps, id, &job.id)?;
@@ -484,7 +496,24 @@ pub(super) fn restore(
         fs::remove_dir_all(previous)?;
     }
     mark.clear()?;
+    if files_only && result.is_ok() {
+        return Err(format!(
+            "This app isn't offered any more, and the backup doesn't hold what is needed to start it. Its files are back in {path}"
+        )
+        .into());
+    }
     result
+}
+
+fn refused(e: Refusal) -> String {
+    match e.0 {
+        "app-needs-newer-server" => {
+            "This app needs a newer enzimOS Server. Update the server, then restore again".into()
+        }
+        "app-catalogue-older" => "The app list on this server is older than the backup. Connect the server to the internet, then restore again".into(),
+        "catalogue-unavailable" => "The app list can't be used right now. Connect the server to the internet, then restore again".into(),
+        _ => reason(e),
+    }
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use enzimos_server_apps::catalogue::Entry;
+use enzimos_server_apps::catalogue::{Catalogue, Entry};
 use enzimos_server_apps::policy::{ALLOWED_CAPABILITIES, RESERVED_PORTS};
 use enzimos_server_apps::schema::{Access, GpuUse, Permissions, Protocol, StorageKind};
 use enzimos_server_apps::{
@@ -119,12 +119,16 @@ impl Installed {
 
     /// Whether `entry` is an older version than this app last ran.
     fn ahead_of(&self, entry: &Entry) -> bool {
-        if self.version == entry.version {
+        self.newer_than(&entry.version, entry.sequence)
+    }
+
+    fn newer_than(&self, version: &str, catalogue: u64) -> bool {
+        if self.version == version {
             false
-        } else if self.catalogue > 0 {
-            self.catalogue > entry.sequence
+        } else if self.catalogue > 0 && catalogue > 0 {
+            self.catalogue > catalogue
         } else {
-            higher_version(&self.version, &entry.version)
+            higher_version(&self.version, version)
         }
     }
 
@@ -1804,6 +1808,10 @@ fn create_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) -> Result<
         PoolKind::Btrfs => run("command-failed", "btrfs", &["subvolume", "create", path])?,
         PoolKind::Array => return Err(array_refusal()),
     };
+    adopt_dataset(apps, pool, dataset)
+}
+
+fn adopt_dataset(apps: &Apps, pool: &str, dataset: &str) -> Result<(), Refusal> {
     apps.storage.update_durable(|s| {
         if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool)
             && !p.datasets.iter().any(|d| d == dataset)
@@ -2141,14 +2149,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
     let reused_existing = existing_mode == Some("reuse") && Path::new(&installed.data_path).exists();
     if reused_existing {
         progress("app-reuse-data");
-        let _ = apps.storage.update_durable(|s| {
-            if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool)
-                && !p.datasets.iter().any(|d| d == &installed.dataset)
-            {
-                p.datasets.push(installed.dataset.clone());
-            }
-            Ok(())
-        });
+        let _ = adopt_dataset(apps, pool, &installed.dataset);
     } else {
         if existing_mode == Some("fresh") && Path::new(&installed.data_path).exists() {
             progress("app-reset-data");
@@ -2233,6 +2234,108 @@ fn check_restored_overrides(
     .map_err(|msg| Refusal("backup-invalid", msg))
 }
 
+/// A template to set an app up from, checked like a new install's.
+pub(crate) struct Definition {
+    app: App,
+    template: Vec<u8>,
+    sha256: String,
+    catalogue: u64,
+}
+
+impl Definition {
+    fn checked(id: &str, template: &[u8], sha256: &str, catalogue: u64) -> Result<Self, String> {
+        let (app, entry) = enzimos_server_apps::catalogue::entry(template, None, Vec::new())?;
+        if app.id != id || entry.template.sha256 != sha256 {
+            return Err(format!("not the template of {id}"));
+        }
+        Ok(Self {
+            app,
+            template: template.to_vec(),
+            sha256: entry.template.sha256,
+            catalogue,
+        })
+    }
+
+    fn offered(apps: &Apps, backed: &Installed) -> Result<Self, Refusal> {
+        let mut entry = apps.entry(&backed.id);
+        if !entry.as_ref().is_ok_and(|e| !backed.ahead_of(e)) {
+            // The app's data may be newer than the catalogue at hand.
+            if let Err(e) = block(apps.client().check()) {
+                tracing::warn!(error = %e.1, "the online app catalogue was not updated");
+            }
+            entry = apps.entry(&backed.id);
+        }
+        let entry = entry?;
+        if backed.ahead_of(&entry) {
+            return Err(Refusal(
+                "app-catalogue-older",
+                format!(
+                    "{} {} is newer than {}",
+                    backed.name, backed.version, entry.version
+                ),
+            ));
+        }
+        let (app, template) = block(apps.client().app(&entry))?;
+        Ok(Self {
+            app,
+            template,
+            sha256: entry.template.sha256,
+            catalogue: entry.sequence,
+        })
+    }
+
+    /// The backup's own template, only for an app the catalogue dropped.
+    fn withdrawn(backed: &Installed, saved: &Value, held: &Catalogue) -> Result<Self, Refusal> {
+        if held.lists(&backed.id) {
+            return Err(Refusal(
+                "catalogue-unavailable",
+                format!("the template of {} is missing", backed.name),
+            ));
+        }
+        if backed.catalogue > held.sequence {
+            return Err(Refusal(
+                "app-catalogue-older",
+                format!("the catalogue is older than {}", backed.name),
+            ));
+        }
+        let template = saved["template"].as_str().ok_or_else(|| {
+            Refusal(
+                "app-withdrawn",
+                format!("the backup has no template of {}", backed.name),
+            )
+        })?;
+        let sha256 = saved["installed"]["sha256"].as_str().unwrap_or_default();
+        Self::checked(&backed.id, template.as_bytes(), sha256, backed.catalogue).map_err(|e| {
+            Refusal(
+                "policy",
+                format!("The app definition in this backup can't be used on this server: {e}"),
+            )
+        })
+    }
+
+    /// What a data backup of an app is set up from: the installed version, so
+    /// that a restore never updates an app by the way, unless the backup is
+    /// newer; then the catalogue's.
+    pub(crate) fn for_backup(
+        apps: &Apps,
+        backed: &Installed,
+        saved: &Value,
+    ) -> Result<Self, Refusal> {
+        let id = &backed.id;
+        if let Some((now, _)) = apps.read(id)
+            && !backed.newer_than(&now.version, now.catalogue)
+            && let Ok(template) = std::fs::read(apps.dir(id).join("app.toml"))
+            && let Ok(found) = Self::checked(id, &template, &now.sha256, now.catalogue)
+        {
+            return Ok(found);
+        }
+        match Self::offered(apps, backed) {
+            Err(e) if e.0 == "not-found" => Self::withdrawn(backed, saved, &apps.client().held()?),
+            found => found,
+        }
+    }
+}
+
 /// Installs an app again from a settings backup: only the choices,
 /// overrides and secrets come from the backup. The template is
 /// the catalogue's own, checked against the policy and rendered here like a
@@ -2255,22 +2358,17 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
             return Ok(json!({ "installed": id, "already": true }));
         }
     }
-    let mut entry = apps.entry(&id);
-    if !entry.as_ref().is_ok_and(|e| !backed.ahead_of(e)) {
-        // The app's data may be newer than the catalogue at hand.
-        if let Err(e) = block(apps.client().check()) {
-            tracing::warn!(error = %e.1, "the online app catalogue was not updated");
-        }
-        entry = apps.entry(&id);
-    }
-    let entry = entry?;
-    if backed.ahead_of(&entry) {
-        return Err(Refusal(
-            "app-catalogue-older",
-            format!("{} {} is newer than {}", backed.name, backed.version, entry.version),
-        ));
-    }
-    let (app, template) = block(apps.client().app(&entry))?;
+    set_up_again(apps, backed, Definition::offered(apps, backed)?)
+}
+
+fn set_up_again(apps: &Apps, backed: &Installed, definition: Definition) -> Result<Value, Refusal> {
+    let id = backed.id.clone();
+    let Definition {
+        app,
+        template,
+        sha256,
+        catalogue,
+    } = definition;
     let problems = policy::check(&app);
     if !problems.is_empty() {
         return Err(Refusal("policy", problems.join("; ")));
@@ -2349,8 +2447,8 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
         id: id.clone(),
         name: app.name.clone(),
         version: app.version.clone(),
-        sha256: entry.template.sha256.clone(),
-        catalogue: entry.sequence,
+        sha256,
+        catalogue,
         pool: backed.pool.clone(),
         dataset: placement.dataset.clone(),
         data_path: placement.data_path.clone(),
@@ -3935,6 +4033,51 @@ mod tests {
         assert_eq!(choose_port(8096, &[8096]), 30000);
         assert_eq!(choose_port(443, &[]), 30000);
         assert_eq!(choose_port(8096, &[8096, 30000]), 30001);
+    }
+
+    #[test]
+    fn a_backup_brings_its_own_template_only_for_a_withdrawn_app() {
+        let path = format!(
+            "{}/../../catalogue/gitea/app.toml",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let template = std::fs::read_to_string(path).unwrap();
+        let saved = |template: &str| {
+            json!({"template": template, "installed": {
+                "id":"gitea","name":"Gitea","version":"1","catalogue":5,"pool":"tank",
+                "sha256":enzimos_server_apps::catalogue::sha256_hex(template.as_bytes()),
+                "dataset":"","dataPath":"","storage":{},"shares":{},"gpu":false,"webPort":null,"secrets":{}}})
+        };
+        let good = saved(&template);
+        let backed = crate::config_backup::backed_app(&good).unwrap();
+        let held = |sequence| Catalogue {
+            sequence,
+            ..Catalogue::default()
+        };
+        let refusal = |saved: &Value, held: Catalogue| {
+            let found = Definition::withdrawn(&backed, saved, &held);
+            found.map(|d| d.app.id).map_err(|e| e.0)
+        };
+        assert_eq!(refusal(&good, held(6)), Ok("gitea".into()));
+        assert_eq!(refusal(&good, held(4)), Err("app-catalogue-older"));
+        let listed = Catalogue {
+            unavailable: vec!["gitea".into()],
+            ..held(6)
+        };
+        assert_eq!(refusal(&good, listed), Err("catalogue-unavailable"));
+        let mut old = good.clone();
+        old["template"].take();
+        assert_eq!(refusal(&old, held(6)), Err("app-withdrawn"));
+        let mut changed = good.clone();
+        changed["template"] = json!(format!("{template}\n"));
+        assert_eq!(refusal(&changed, held(6)), Err("policy"));
+        let greedy = template.replace(
+            "[services.server]",
+            "[services.server]\ncapabilities = [\"SYS_ADMIN\"]",
+        );
+        assert_ne!(greedy, template);
+        let greedy = saved(&greedy);
+        assert_eq!(refusal(&greedy, held(6)), Err("policy"));
     }
 
     #[test]
