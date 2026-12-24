@@ -72,7 +72,7 @@ package_enzimos-server-system() {
     pkgdesc='enzimOS Server privileged operations service (dev.enzim.ServerSystem1)'
     backup=(etc/conf.d/libvirt-guests)
     depends=(gcc-libs glibc dbus systemd enzimos-server-api openssh 'restic>=0.18' rclone smartmontools util-linux
-             samba enzimos-smart-vfs=4.25.3-7 e2fsprogs xfsprogs btrfs-progs gptfdisk lvm2 mdadm enzimos-zfs docker docker-compose iproute2 nftables
+             samba enzimos-smart-vfs=4.25.3-8 e2fsprogs xfsprogs btrfs-progs gptfdisk lvm2 mdadm enzimos-zfs docker docker-compose iproute2 nftables
              bubblewrap libisoburn networkmanager ethtool wpa_supplicant libvirt qemu-base qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-pci qemu-hw-display-virtio-vga
              qemu-hw-usb-host edk2-ovmf swtpm virtiofsd dnsmasq virt-firmware hwdata iptables
              enzimos-mergerfs enzimos-snapraid curl cryptsetup nfs-utils nut hdparm wireguard-tools wsdd jq rsync acl iputils tar)

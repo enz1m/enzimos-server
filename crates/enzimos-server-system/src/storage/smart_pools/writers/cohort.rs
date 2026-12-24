@@ -214,6 +214,10 @@ pub(in super::super) fn note_loss(pool: &str, area: &str) {
 /// Keep the in-memory loss observation effective across an offline check,
 /// even if both paths return and the incident journal could not be written.
 pub(super) fn offline_generation(pool: &str) -> Result<u64> {
+    // This can wait for the disks, which must not hold up the other pools.
+    for cohort in Cohort::lookup_all(pool) {
+        require(cohort.close_admission()?, "unconfirmed writer completion")?;
+    }
     let registry = POOLS
         .lock()
         .map_err(|_| unavailable("writer registry unavailable"))?;
@@ -494,7 +498,11 @@ impl Cohort {
     /// Also tells whether every device was looked at again.
     fn check(&self, store: &Store) -> Result<(Box<Layout>, bool)> {
         let head = self.head()?;
-        if let Some(layout) = self.recent().as_ref().and_then(|r| r.layout(&head)) {
+        if let Some(layout) = self
+            .recent()
+            .as_ref()
+            .and_then(|r| r.layout(&head, &self.area))
+        {
             return Ok((layout, false));
         }
         let changes = super::super::journal::changes();
@@ -506,7 +514,7 @@ impl Cohort {
             layout = self.verify(store)?;
         }
         let root = super::home_mount_path(pool, &layout, &self.area)?;
-        let checked = Recent::new(changes, head, layout.clone(), root, mirrors)?;
+        let checked = Recent::new(changes, head, layout.clone(), (&self.area, root), mirrors)?;
         *self.recent() = Some(checked);
         Ok((layout, true))
     }
@@ -632,7 +640,10 @@ impl Cohort {
         let verified = (|| {
             let head = self.head()?;
             if edited {
-                let known = self.recent().as_ref().and_then(|r| r.layout(&head));
+                let known = self
+                    .recent()
+                    .as_ref()
+                    .and_then(|r| r.layout(&head, &self.area));
                 let layout = known.map_or_else(|| store.verified_layout(pool), Ok)?;
                 recent::sync(&super::home_mount_path(pool, &layout, &self.area)?)
                     .map_err(|e| crate::operation::Refusal(NOT_WRITTEN, e.1))?;
@@ -669,16 +680,27 @@ impl Cohort {
     /// Refuses, and lets the edits go on, unless they finish soon.
     fn close(&self, close: impl FnOnce(&mut Gate) -> bool) -> Result<bool> {
         const SOON: std::time::Duration = std::time::Duration::from_secs(3);
-        let still = self.permits.pause(SOON);
-        let closed = still
-            && close(
-                &mut *self
-                    .gate
-                    .lock()
-                    .map_err(|_| unavailable("writer gate unavailable"))?,
-            );
-        self.permits.resume();
-        Ok(closed)
+        // Most of it before the pause, which clients notice.
+        let mut synced = self.permits.sync();
+        if synced.is_ok() {
+            let still = self.permits.pause(SOON);
+            if still {
+                synced = self.permits.sync();
+            }
+            let closed = still && synced.is_ok() && {
+                self.permits.set_clean();
+                close(&mut self.gate.lock().unwrap_or_else(|e| e.into_inner()))
+            };
+            self.permits.resume();
+            if synced.is_ok() {
+                return Ok(closed);
+            }
+        }
+        // Only the open root of the home knows about this error, and nobody
+        // may be left to hear about it. The caller can hold the registry.
+        self.gate.lock().unwrap_or_else(|e| e.into_inner()).fence();
+        self.look_into(Some(true));
+        synced.map(|()| false)
     }
     pub(in super::super) fn recorded_in(&self, layout: &Layout) -> bool {
         layout.writer_epoch_for(&self.area) == Some(self.epoch.as_str())
@@ -1045,6 +1067,7 @@ impl Cohort {
             }
         };
         let mut returned = false;
+        let mut left = false;
         let pool = &self.revision.pool;
         let outcome = (|| {
             let flight = {
@@ -1058,9 +1081,12 @@ impl Cohort {
                     .lock()
                     .map_err(|_| unavailable("worker unavailable"))? =
                     Some(Arc::new(channel.worker()?));
-                channel.permit()?
+                channel.permit().inspect_err(|_| left = true)?
             };
-            let completion = flight.wait()?;
+            let Some(completion) = flight.wait()? else {
+                left = true;
+                return Err(unavailable("Samba left before its turn"));
+            };
             returned = true;
             self.worker
                 .lock()
@@ -1073,16 +1099,27 @@ impl Cohort {
             let same = self.authorize(store, &request).is_ok_and(|b| b == binding);
             let mut receipt = None;
             self.complete(store, ticket, request.edits > 0, || {
-                receipt = Some(if same {
-                    completion.complete()
+                receipt = Some(());
+                if same {
+                    completion.complete();
                 } else {
                     tracing::warn!(%pool, folder = %request.folder, "share withdrawn during a write");
-                    Ok(())
-                });
+                }
             })?;
-            receipt.ok_or_else(|| invalid("missing VFS decision"))?
+            receipt.ok_or_else(|| invalid("missing VFS decision"))
         })();
-        if let Err(e) = &outcome {
+        if left {
+            // Samba did not wait for its turn, so nothing was edited.
+            self.worker
+                .lock()
+                .map_err(|_| unavailable("worker unavailable"))?
+                .take();
+            self.gate
+                .lock()
+                .map_err(|_| unavailable("writer gate unavailable"))?
+                .finish(ticket, &self.epoch, || {})
+                .map_err(|_| invalid("withdrawn writer"))?;
+        } else if let Err(e) = &outcome {
             let pending = returned && super::super::parity::pending(e);
             if !pending {
                 fence_home(pool, &self.area);

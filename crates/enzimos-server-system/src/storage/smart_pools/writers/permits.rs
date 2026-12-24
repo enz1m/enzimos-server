@@ -20,6 +20,7 @@ const PAUSED: u64 = 1;
 const WITHDRAWN: u64 = 2;
 /// A permit ends by itself if the service stops looking after it.
 const VALID: Duration = Duration::from_secs(5);
+const RENEW: Duration = Duration::from_secs(1);
 /// How long Samba may take to leave an edit after its permit ended.
 const LEAVE: Duration = Duration::from_secs(3);
 const FULL_CHECK: Duration = Duration::from_secs(10);
@@ -107,11 +108,50 @@ pub(super) struct Permit {
     control: Page,
     usage: Page,
     seen: Mutex<Seen>,
+    share: Mutex<Option<Share>>,
 }
 
 struct Seen {
     used: Instant,
+    /// Samba waits for an answer about its edits.
+    asked: bool,
     ended: Option<Instant>,
+}
+
+/// Steps held by all connections of this server together.
+static GIVEN: AtomicU64 = AtomicU64::new(0);
+
+/// How many there may be. Unconfirmed edits stay in memory.
+fn total(memory_mib: u64) -> u64 {
+    (memory_mib / 8).clamp(512, 1024) * 8
+}
+
+/// Room for edits that may not be on the disks yet, counted in steps of
+/// 128 KiB of data and `metadata`.
+struct Share {
+    steps: u64,
+    metadata: u64,
+}
+
+impl Share {
+    fn new(steps: u64, metadata: u64, most: u64) -> Option<Self> {
+        GIVEN
+            .try_update(SeqCst, SeqCst, |all| {
+                Some(all + steps).filter(|all| *all <= most)
+            })
+            .ok()?;
+        Some(Self { steps, metadata })
+    }
+    /// What it may take at most, as metadata and data.
+    fn charge(&self) -> (u64, u64) {
+        (self.steps * self.metadata, self.steps * (128 << 10))
+    }
+}
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        GIVEN.fetch_sub(self.steps, SeqCst);
+    }
 }
 
 impl Permit {
@@ -133,15 +173,53 @@ impl Permit {
     fn seen(&self) -> MutexGuard<'_, Seen> {
         self.seen.lock().unwrap_or_else(|e| e.into_inner())
     }
+    fn share(&self) -> MutexGuard<'_, Option<Share>> {
+        self.share.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Its edits may still be in memory only.
+    fn take_back(&self) -> Option<Share> {
+        self.allowance().store(0, SeqCst);
+        self.share().take()
+    }
+    /// The disks were quick, and this connection had to wait for them. Some
+    /// is left for others.
+    fn grow(&self, limit: u64) {
+        let mut share = self.share();
+        let Some(had) = share.as_mut().filter(|_| !self.withdrawn()) else {
+            return;
+        };
+        let more = had.steps.min(limit.saturating_sub(had.steps));
+        let most = total(super::super::ledger::host_memory_mib()) / 4 * 3;
+        if more > 0
+            && let Some(more) = Share::new(more, had.metadata, most)
+        {
+            had.steps += more.steps;
+            std::mem::forget(more);
+            self.allowance().store(had.steps, SeqCst);
+        }
+    }
+    /// Returns what it had above `steps`.
+    fn shrink(&self, steps: u64) -> Option<Share> {
+        let mut share = self.share();
+        let had = share.as_mut().filter(|s| s.steps > steps)?;
+        self.allowance().store(steps, SeqCst);
+        let rest = Share {
+            steps: had.steps - steps,
+            metadata: had.metadata,
+        };
+        had.steps = steps;
+        Some(rest)
+    }
     fn renew(&self) {
         self.expiry().store(monotonic(VALID), SeqCst);
     }
-    /// Never blocks. Samba closes the connection once it noticed.
-    fn withdraw(&self) {
+    /// Never blocks. Samba closes the connection once it noticed. `clean` if
+    /// everything it edited is on the disks.
+    fn withdraw(&self, clean: bool) {
         if self.state().swap(WITHDRAWN, SeqCst) != WITHDRAWN {
             self.allowance().store(0, SeqCst);
             self.seen().ended = Some(Instant::now());
-            self.answer(b'W');
+            self.answer(if clean { b'C' } else { b'W' });
         }
     }
     fn answer(&self, c: u8) {
@@ -154,29 +232,58 @@ impl Permit {
     }
 }
 
-/// Room checked ahead, counted in steps of 4 MiB of metadata and 128 KiB of
-/// data. `budget::reserve` charges an edit three steps and one more for each
-/// 128 KiB. Some of it is set aside for what is written until the next check.
+/// Room checked ahead for `all` steps in this home. A connection starts with
+/// `each` and gets at most `most`. `budget::reserve` charges an edit three
+/// steps and one more for each 128 KiB. Some room is set aside for what is
+/// written until the next check.
 struct Room {
     then: super::recent::Free,
     each: u64,
-    slots: usize,
+    most: u64,
+    all: u64,
+    metadata: u64,
     spare: (u64, u64),
 }
 
-const ROOMS: [(u64, usize, (u64, u64)); 4] = [
-    (128, 8, (4096 * MIB, 512 * MIB)),
-    (128, 4, (1024 * MIB, 512 * MIB)),
-    (32, 4, (1024 * MIB, 512 * MIB)),
-    (32, 1, (256 * MIB, 128 * MIB)),
+/// `each`, `most` and `all`, the metadata of one step, and the data and
+/// metadata set aside.
+/// With plenty of room the kernel's own reservation of each write is enough,
+/// so that a connection can save for a while before it has to wait for the
+/// disks. Every barrier costs them the same time however much it writes, so
+/// few large ones are fast.
+const ROOMS: [[u64; 6]; 5] = [
+    [128, 4096, 8192, MIB / 2, 4096 * MIB, 512 * MIB],
+    [128, 512, 4096, MIB, 4096 * MIB, 512 * MIB],
+    [128, 128, 512, 4 * MIB, 1024 * MIB, 512 * MIB],
+    [32, 32, 128, 4 * MIB, 1024 * MIB, 512 * MIB],
+    [32, 32, 32, 4 * MIB, 256 * MIB, 128 * MIB],
 ];
+/// Batches start small, grow below the first and shrink above the second to
+/// what takes about the first, because a flush waits as long as a barrier.
+const QUICK: Duration = Duration::from_secs(1);
+const SLOW: Duration = Duration::from_secs(2);
+/// Parity writes several times as much in many small pieces, and least of it
+/// in large batches.
+const PARITY_MOST: u64 = 512;
+/// The same two while one connection saves and nobody waits.
+const ALONE_QUICK: Duration = Duration::from_secs(2);
+const ALONE_SLOW: Duration = Duration::from_millis(3500);
+/// How long after someone else edited or waited for a barrier.
+const COMPANY: Duration = Duration::from_secs(10);
+/// A slow barrier also writes what came after it, so the ones that follow are
+/// quick and say nothing about the disks.
+const CALM: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct Inner {
     list: Vec<Arc<Permit>>,
     opening: Vec<Channel>,
     asking: Vec<Arc<Permit>>,
+    /// Those that wait for a barrier, and whether their batch was large.
+    wanted: Vec<(Arc<Permit>, bool)>,
     served: bool,
+    /// Counts how often serving began, so that earlier threads end.
+    run: u64,
     withdrawn: bool,
     /// How many operations keep the edits waiting.
     holders: u32,
@@ -186,9 +293,17 @@ struct Inner {
     /// The records changed while they waited.
     stale: bool,
     suspected: bool,
+    /// The last slow barrier.
+    slow: Option<Instant>,
+    /// When a second connection edited, or someone waited for a barrier.
+    company: Option<Instant>,
     room: Option<Room>,
-    /// Allowances that nobody holds any more but whose edits may not show yet.
-    returned: Vec<u64>,
+    /// Shares that nobody holds any more but whose edits may not show yet.
+    returned: Vec<Share>,
+    /// A connection ended, and its last edits may not be on the disks.
+    left: bool,
+    /// Everything edited is on the disks, and nobody edits until `resume`.
+    clean: bool,
     full: Option<Instant>,
     home: Option<Home>,
     due: Option<Instant>,
@@ -206,6 +321,23 @@ impl Inner {
         };
         for p in &self.list {
             let _ = p.state().compare_exchange(from, to, SeqCst, SeqCst);
+        }
+    }
+    fn alone(&self) -> bool {
+        self.company.is_none_or(|t| t.elapsed() > COMPANY)
+    }
+    fn take_back_all(&mut self) {
+        let all = self.list.iter().filter_map(|p| p.take_back());
+        self.returned.extend(all);
+    }
+    fn shrink_all(&mut self, share: f64) {
+        if let Some(room) = &self.room {
+            let to = |p: &Permit| (p.allowance().load(SeqCst) as f64 * share) as u64;
+            let rest = self
+                .list
+                .iter()
+                .filter_map(|p| p.shrink(to(p).max(room.each)));
+            self.returned.extend(rest);
         }
     }
 }
@@ -234,6 +366,13 @@ impl Root {
     }
 }
 
+impl Home {
+    fn parity(&self, area: &str) -> bool {
+        let mut sets = self.layout.parity_sets.iter();
+        sets.any(|s| s.fs_uuid == area)
+    }
+}
+
 /// The mounted filesystem as last verified.
 #[derive(Clone)]
 struct Home {
@@ -247,7 +386,8 @@ struct Home {
 
 pub(super) struct Permits {
     inner: Mutex<Inner>,
-    commit: OwnedFd,
+    serve: OwnedFd,
+    sync: OwnedFd,
     keep: OwnedFd,
 }
 
@@ -282,7 +422,8 @@ impl Permits {
     pub(super) fn new() -> Arc<Self> {
         let permits = Arc::new(Self {
             inner: Mutex::default(),
-            commit: signal(),
+            serve: signal(),
+            sync: signal(),
             keep: signal(),
         });
         HOMES
@@ -299,7 +440,7 @@ impl Permits {
     pub(super) fn withdraw(&self) {
         let mut inner = self.inner();
         inner.withdrawn = true;
-        inner.list.iter().for_each(|p| p.withdraw());
+        inner.list.iter().for_each(|p| p.withdraw(inner.clean));
         // An open root would keep the home mounted.
         let home = inner.home.take();
         drop(inner);
@@ -313,12 +454,15 @@ impl Permits {
 
     fn withdraw_where(&self, ended: impl Fn(&Permit) -> bool) {
         let mut any = false;
-        for p in &self.inner().list {
-            if ended(p) {
-                p.withdraw();
+        let mut inner = self.inner();
+        for p in inner.list.clone() {
+            if ended(&p) {
+                p.withdraw(false);
+                inner.returned.extend(p.take_back());
                 any = true;
             }
         }
+        drop(inner);
         if any {
             wake(&self.keep);
         }
@@ -359,8 +503,21 @@ impl Permits {
         (inner.holders == 0 && !rest.is_zero()).then_some(rest)
     }
 
+    /// Everything that was saved goes to the disks. Fails if some of it could
+    /// not be written at any time since the home was opened.
+    pub(super) fn sync(&self) -> Result<()> {
+        let root = self.inner().home.as_ref().map(|h| h.root.clone());
+        root.map_or(Ok(()), |r| r.sync())
+    }
+
+    /// Only after a `sync` during a pause.
+    pub(super) fn set_clean(&self) {
+        self.inner().clean = true;
+    }
+
     pub(super) fn resume(&self) {
         let mut inner = self.inner();
+        inner.clean = false;
         inner.holders = inner.holders.saturating_sub(1);
         if inner.holders == 0
             && let Some(since) = inner.paused.take()
@@ -390,12 +547,14 @@ impl Permits {
         }
     }
 
-    /// What the edits in progress may take at most, as metadata and data.
+    /// What the edits that may not be on the disks yet take at most, as
+    /// metadata and data.
     pub(super) fn outstanding(&self) -> (u64, u64) {
         let inner = self.inner();
-        let held = inner.list.iter().map(|p| p.allowance().load(SeqCst));
-        let steps: u64 = held.chain(inner.returned.iter().copied()).sum();
-        (steps * 4 * MIB, steps * (128 << 10))
+        let held = inner.list.iter();
+        held.filter_map(|p| p.share().as_ref().map(Share::charge))
+            .chain(inner.returned.iter().map(Share::charge))
+            .fold((0, 0), |all, one| (all.0 + one.0, all.1 + one.1))
     }
 
     /// Run the full check now.
@@ -524,17 +683,20 @@ impl Cohort {
         let start = {
             let mut inner = permits.inner();
             inner.opening.push(client);
-            !std::mem::replace(&mut inner.served, true)
+            let start = !std::mem::replace(&mut inner.served, true);
+            inner.run += u64::from(start);
+            start.then_some(inner.run)
         };
-        if start {
+        if let Some(n) = start {
             for (name, run) in [
-                ("smart-commit", Self::commit as fn(&Arc<Self>)),
+                ("smart-listen", Self::listen_all as fn(&Arc<Self>, u64)),
+                ("smart-sync", Self::sync_home),
                 ("smart-keep", Self::keep),
             ] {
                 let cohort = self.clone();
                 if let Err(e) = std::thread::Builder::new()
                     .name(name.into())
-                    .spawn(move || run(&cohort))
+                    .spawn(move || run(&cohort, n))
                 {
                     tracing::error!(%e, "Smart writers cannot be served");
                     permits.withdraw();
@@ -544,63 +706,152 @@ impl Cohort {
         wake(&permits.keep);
     }
 
-    /// Answers the connections of this home until the last one is closed.
-    fn commit(self: &Arc<Self>) {
+    /// Hears the connections of this home and renews their permits until the
+    /// last one is closed. Never waits for the disks or for the records.
+    fn listen_all(self: &Arc<Self>, run: u64) {
         let permits = &self.permits;
+        let mut renewed = Instant::now();
         loop {
             let list = {
                 let inner = permits.inner();
-                if !inner.served {
+                if !inner.served || inner.run != run {
                     return;
                 }
                 inner.list.clone()
             };
             let ready: Vec<bool> = {
-                let mut fds = vec![PollFd::new(&permits.commit, PollFlags::IN)];
+                let mut fds = vec![PollFd::new(&permits.serve, PollFlags::IN)];
                 fds.extend(list.iter().map(|p| PollFd::new(&p.stream, PollFlags::IN)));
-                wait(&mut fds, Duration::from_secs(1));
+                wait(&mut fds, RENEW.saturating_sub(renewed.elapsed()));
                 fds[1..].iter().map(|f| !f.revents().is_empty()).collect()
             };
-            drain(&permits.commit);
-            let mut group = Vec::new();
+            drain(&permits.serve);
             for p in list.iter().zip(ready).filter_map(|(p, r)| r.then_some(p)) {
-                let mut buf = [0u8; 16];
-                match rustix::net::recv(&p.stream, &mut buf, rustix::net::RecvFlags::DONTWAIT) {
-                    Err(Errno::AGAIN | Errno::INTR) => {}
-                    Ok((n, _)) if n > 0 && buf[..n].iter().all(|c| b"SM".contains(c)) => {
-                        p.seen().used = Instant::now();
-                        if buf[..n].contains(&b'M') {
-                            self.asked(p);
-                        }
-                        if buf[..n].contains(&b'S') {
-                            group.push(p);
-                        }
-                    }
-                    _ => {
-                        let mut inner = permits.inner();
-                        inner.list.retain(|o| !Arc::ptr_eq(o, p));
-                        wake(&permits.keep);
-                    }
+                self.hear(p);
+            }
+            if renewed.elapsed() >= RENEW {
+                self.renew_all();
+                renewed = Instant::now();
+            }
+        }
+    }
+
+    fn hear(&self, p: &Arc<Permit>) {
+        let mut buf = [0u8; 16];
+        match rustix::net::recv(&p.stream, &mut buf, rustix::net::RecvFlags::DONTWAIT) {
+            Err(Errno::AGAIN | Errno::INTR) => {}
+            Ok((n, _)) if n > 0 && buf[..n].iter().all(|c| b"SLFM".contains(c)) => {
+                p.seen().used = Instant::now();
+                self.meet(p, buf[..n].contains(&b'F'));
+                if buf[..n].contains(&b'M') {
+                    self.asked(p);
+                }
+                // L if there was more to write than fits.
+                let large = buf[..n].contains(&b'L');
+                if large || buf[..n].iter().any(|c| b"SF".contains(c)) {
+                    p.seen().asked = true;
+                    self.permits.inner().wanted.push((p.clone(), large));
+                    wake(&self.permits.sync);
                 }
             }
-            if group.is_empty() {
-                continue;
+            _ => {
+                let mut inner = self.permits.inner();
+                inner.list.retain(|o| !Arc::ptr_eq(o, p));
+                inner.left = true;
+                inner.returned.extend(p.take_back());
+                wake(&self.permits.sync);
             }
-            let home = permits.inner().home.clone();
+        }
+    }
+
+    /// Whoever comes while somebody saves waits for what is in memory then, but
+    /// not for another large batch.
+    fn meet(&self, p: &Arc<Permit>, waits: bool) {
+        let mut inner = self.permits.inner();
+        let mut others = inner.list.iter().filter(|o| !Arc::ptr_eq(o, p));
+        if !waits && !others.any(|o| o.seen().used.elapsed() < COMPANY) {
+            return;
+        }
+        if inner.alone() {
+            inner.shrink_all(0.0);
+        }
+        inner.company = Some(Instant::now());
+    }
+
+    /// Brings to the disks what was edited, for everybody who waits at once.
+    fn sync_home(self: &Arc<Self>, run: u64) {
+        let permits = &self.permits;
+        loop {
+            let (group, home, returned) = {
+                let mut inner = permits.inner();
+                if !inner.served || inner.run != run {
+                    return;
+                }
+                let home = inner.home.clone();
+                if home.is_none() && inner.withdrawn {
+                    // Closing the home wrote it all.
+                    inner.returned.clear();
+                }
+                let unsynced = inner.left || !inner.returned.is_empty();
+                if inner.wanted.is_empty() && (home.is_none() || !unsynced) {
+                    drop(inner);
+                    wait(&mut [PollFd::new(&permits.sync, PollFlags::IN)], RENEW);
+                    drain(&permits.sync);
+                    continue;
+                }
+                inner.left = false;
+                let group = std::mem::take(&mut inner.wanted);
+                (group, home, inner.returned.len())
+            };
+            let started = Instant::now();
+            let mut took = Duration::ZERO;
+            let parity = home.as_ref().is_some_and(|h| h.parity(&self.area));
             let mut synced = home.is_none();
             let mut calm = false;
             let result = home
                 .ok_or_else(|| invalid("writer home not verified"))
                 .and_then(|h| {
                     h.root.sync()?;
+                    took = started.elapsed();
                     synced = true;
                     self.calm(&h)?;
                     calm = true;
                     h.mirrors.unchanged()
                 });
+            for (p, _) in &group {
+                let mut seen = p.seen();
+                seen.used = Instant::now();
+                seen.asked = false;
+            }
             match result {
                 Ok(()) => {
-                    for p in group {
+                    {
+                        // What these took shows now, so others may use it.
+                        let mut inner = permits.inner();
+                        let returned = returned.min(inner.returned.len());
+                        inner.returned.drain(..returned);
+                        let (quick, slow) = if inner.alone() {
+                            (ALONE_QUICK, ALONE_SLOW)
+                        } else {
+                            (QUICK, SLOW)
+                        };
+                        if took > slow {
+                            inner.slow = Some(Instant::now());
+                            inner.shrink_all(quick.div_duration_f64(took));
+                        } else if took < quick
+                            && inner.slow.is_none_or(|t| t.elapsed() > CALM)
+                            && let Some(room) = &inner.room
+                        {
+                            let most = if parity {
+                                room.most.min(PARITY_MOST)
+                            } else {
+                                room.most
+                            };
+                            let large = group.iter().filter(|(_, large)| *large);
+                            large.for_each(|(p, _)| p.grow(most));
+                        }
+                    }
+                    for (p, _) in group {
                         // Looked at a moment ago, however long the disks took.
                         if !p.withdrawn() {
                             p.renew();
@@ -621,7 +872,7 @@ impl Cohort {
                     } else if !permits.inner().withdrawn {
                         self.trouble(false);
                     }
-                    group.iter().for_each(|p| p.answer(b'E'));
+                    group.iter().for_each(|(p, _)| p.answer(b'E'));
                 }
             }
         }
@@ -631,7 +882,7 @@ impl Cohort {
     /// every barrier.
     fn calm(&self, home: &Home) -> Result<()> {
         require(
-            super::recent::intact(&home.root.dir)? == home.dev,
+            super::recent::intact(&home.root.dir, &self.area)? == home.dev,
             "writer home was mounted again",
         )?;
         home.layout
@@ -657,6 +908,11 @@ impl Cohort {
 
     fn stop(&self, trouble: Option<bool>) {
         super::cohort::fence_home(&self.revision.pool, &self.area);
+        self.look_into(trouble);
+    }
+
+    /// Record why saving ended, and look at the disks. Takes no lock itself.
+    pub(super) fn look_into(&self, trouble: Option<bool>) {
         let pool = self.revision.pool.clone();
         let area = self.area.clone();
         let check = move || {
@@ -700,20 +956,28 @@ impl Cohort {
             {
                 return p.answer(b'T');
             }
-            let taken = inner
+            let held = inner
                 .list
                 .iter()
-                .filter(|o| o.allowance().load(SeqCst) != 0)
-                .count()
-                + inner.returned.len();
+                .filter_map(|o| Some(o.share().as_ref()?.steps));
+            let held = held.sum::<u64>() + inner.returned.iter().map(|s| s.steps).sum::<u64>();
             let Some(room) = &inner.room else {
                 inner.asking.push(p.clone());
                 return wake(&permits.keep);
             };
-            if taken >= room.slots {
+            let most = total(super::super::ledger::host_memory_mib());
+            let share = (held + room.each <= room.all)
+                .then(|| Share::new(room.each, room.metadata, most))
+                .flatten();
+            let Some(share) = share else {
+                // Those with more than the others leave room for the next try.
+                inner.shrink_all(0.0);
+                wake(&permits.sync);
                 return p.answer(b'T');
-            }
-            p.allowance().store(room.each, SeqCst);
+            };
+            let steps = share.steps;
+            *p.share() = Some(share);
+            p.allowance().store(steps, SeqCst);
         }
         p.answer(if p.edit { b'A' } else { b'T' });
     }
@@ -730,11 +994,8 @@ impl Cohort {
             (data > d || metadata > m, data > d / 2 || metadata > m / 2)
         });
         if all {
+            inner.take_back_all();
             inner.room = None;
-            inner
-                .list
-                .iter()
-                .for_each(|p| p.allowance().store(0, SeqCst));
         }
         if half {
             drop(inner);
@@ -742,8 +1003,8 @@ impl Cohort {
         }
     }
 
-    /// Looks after the permits of this home: opens, renews and ends them.
-    fn keep(self: &Arc<Self>) {
+    /// Opens the permits of this home, checks it and makes room.
+    fn keep(self: &Arc<Self>, run: u64) {
         let permits = &self.permits;
         let mut idle = Instant::now();
         loop {
@@ -754,6 +1015,9 @@ impl Cohort {
             drain(&permits.keep);
             let (list, opening) = {
                 let mut inner = permits.inner();
+                if inner.run != run {
+                    return;
+                }
                 (inner.list.clone(), std::mem::take(&mut inner.opening))
             };
             for p in &list {
@@ -772,14 +1036,14 @@ impl Cohort {
                     inner.served = false;
                     inner.home = None;
                     inner.stale = false;
-                    wake(&permits.commit);
+                    wake(&permits.serve);
+                    wake(&permits.sync);
                     return;
                 }
             }
             for client in opening {
                 self.admit(client);
             }
-            self.renew_all();
             if let Err(e) = self.look() {
                 tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart home not checked");
             }
@@ -813,29 +1077,24 @@ impl Cohort {
             if !p.withdrawn() {
                 p.renew();
             }
-            let idle = p.seen().used.elapsed() > IDLE;
+            let idle = {
+                let seen = p.seen();
+                !seen.asked && seen.used.elapsed() > IDLE
+            };
             let had = p.allowance().load(SeqCst);
             if idle && had != 0 {
                 p.allowance().store(0, SeqCst);
                 if p.running() {
                     p.allowance().store(had, SeqCst);
                 } else {
-                    inner.returned.push(had);
+                    inner.returned.extend(p.take_back());
                 }
             }
         }
-        if inner.returned.is_empty() {
-            return;
-        }
-        drop(inner);
-        // New files that are still empty can wait for a barrier in Samba. What
-        // they took must show before others may use the rest.
-        match home.root.sync() {
-            Ok(()) => self.permits.inner().returned.clear(),
-            Err(e) => {
-                tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart edits stopped");
-                self.trouble(true);
-            }
+        // What these edits took must show before others may use the rest, and
+        // nobody else may be left to hear that a disk could not write them.
+        if !inner.returned.is_empty() {
+            wake(&self.permits.sync);
         }
     }
 
@@ -867,8 +1126,10 @@ impl Cohort {
                 usage,
                 seen: Mutex::new(Seen {
                     used: Instant::now(),
+                    asked: false,
                     ended: None,
                 }),
+                share: Mutex::default(),
             };
             permit.renew();
             if inner.paused() {
@@ -876,7 +1137,7 @@ impl Cohort {
             }
             client.hand_over(&[a.as_fd(), b.as_fd()])?;
             inner.list.push(Arc::new(permit));
-            wake(&self.permits.commit);
+            wake(&self.permits.serve);
             Ok::<_, crate::operation::Refusal>(())
         })();
         if let Err(e) = opened {
@@ -918,7 +1179,7 @@ impl Cohort {
         };
         inner.home = Some(Home {
             changes,
-            dev: super::recent::intact(&root.dir)?,
+            dev: super::recent::intact(&root.dir, &self.area)?,
             root,
             path,
             mirrors,
@@ -978,13 +1239,15 @@ impl Cohort {
                             self.trouble(false);
                         }
                     })?;
+                let mut ended = Vec::new();
                 for p in &list {
                     let kept = self.authorize(&store, &p.request);
                     if !p.withdrawn() && !kept.is_ok_and(|b| b == p.binding) {
                         tracing::warn!(pool = %self.revision.pool, folder = %p.request.folder, "Smart SMB permit ended");
-                        p.withdraw();
+                        ended.push(p.clone());
                     }
                 }
+                permits.withdraw_where(|p| ended.iter().any(|e| std::ptr::eq(&**e, p)));
             }
             if !asking.is_empty() || room {
                 self.make_room(&mut store)?;
@@ -1032,11 +1295,11 @@ impl Cohort {
         }
         let path = super::home_mount_path(pool, &layout, &self.area)?;
         let then = super::recent::free(&path, &self.area)?;
-        for (each, slots, spare) in ROOMS {
-            let steps = each * slots as u64;
+        for [each, most, all, metadata, data, more] in ROOMS {
+            let spare = (data, more);
             let charge = budget::Charge {
-                data: steps * (128 << 10) + spare.0,
-                metadata: steps * 4 * MIB + spare.1,
+                data: all * (128 << 10) + spare.0,
+                metadata: all * metadata + spare.1,
                 allocate: true,
                 deletes: false,
             };
@@ -1045,29 +1308,27 @@ impl Cohort {
             {
                 let mut inner = self.permits.inner();
                 inner.full = None;
-                let had = inner.room.as_ref().map(|r| (r.each, r.slots));
-                if had.is_some_and(|h| h != (each, slots)) {
-                    inner
-                        .list
-                        .iter()
-                        .for_each(|p| p.allowance().store(0, SeqCst));
+                let had = inner.room.as_ref().map(|r| (r.each, r.all));
+                if had.is_some_and(|h| h != (each, all)) {
+                    inner.take_back_all();
+                    wake(&self.permits.keep);
                 }
                 inner.room = Some(Room {
                     then,
                     each,
-                    slots,
+                    most,
+                    all,
+                    metadata,
                     spare,
                 });
                 return Ok(());
             }
         }
         let mut inner = self.permits.inner();
+        inner.take_back_all();
         inner.room = None;
-        inner
-            .list
-            .iter()
-            .for_each(|p| p.allowance().store(0, SeqCst));
         inner.full = Some(Instant::now());
+        wake(&self.permits.keep);
         Ok(())
     }
 }
@@ -1085,4 +1346,14 @@ fn samba_can_read_its_permit_but_never_write_it() {
     assert!(map(&fd, ProtFlags::READ | ProtFlags::WRITE).is_err());
     let (_usage, fd) = Page::new(false).unwrap();
     assert!(map(&fd, ProtFlags::READ | ProtFlags::WRITE).is_ok());
+}
+
+#[test]
+fn all_connections_together_stay_below_the_limit_of_the_server() {
+    assert_eq!((total(4 << 10), total(64 << 10)), (4096, 8192));
+    let most = GIVEN.load(SeqCst) + 4096;
+    let first = Share::new(4096, MIB, most).unwrap();
+    assert!(Share::new(512, MIB, most).is_none());
+    drop(first);
+    assert!(Share::new(512, MIB, most).is_some());
 }

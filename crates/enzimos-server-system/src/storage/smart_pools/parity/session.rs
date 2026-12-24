@@ -1250,13 +1250,15 @@ pub(in super::super) fn finish<T>(
 }
 
 /// Ends saving after a problem below this home. `fault` if a disk or the file
-/// system reported it, otherwise the state of the set tells.
+/// system reported it, otherwise the state of a parity set tells. Clients don't
+/// wait for the disks, so a fault of any home is kept for the owner.
 pub(in super::super) fn fault_by_fs(
     j: &Journal,
     pool: &str,
     area: &str,
     fault: bool,
 ) -> Result<()> {
+    let mut stopped = false;
     for ((p, _), h) in snapshot() {
         if p != pool {
             continue;
@@ -1267,7 +1269,11 @@ pub(in super::super) fn fault_by_fs(
             && s.monitoring
         {
             s.stop_saving(j, pool, &set, fault)?;
+            stopped = true;
         }
+    }
+    if fault && !stopped {
+        super::super::damage::report(j, pool, area)?;
     }
     Ok(())
 }

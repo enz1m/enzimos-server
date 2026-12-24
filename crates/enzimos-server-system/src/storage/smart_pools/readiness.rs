@@ -144,7 +144,7 @@ impl Binding {
             String::new()
         } else {
             format!(
-                "\tenzimos:folder = {}\n\twrite list = {}\n\tvfs objects = enzim_smart\n\toplocks = yes\n\tkernel oplocks = no\n\tkernel share modes = no\n\tposix locking = no\n\tstrict allocate = no\n\tea support = no\n\taio write size = 1\n\taio read size = 1\n\tuse sendfile = no\n\tstrict sync = yes\n\tsync always = yes\n\tinherit acls = yes\n\tmap archive = no\n\tcreate mask = 0660\n\tforce create mode = 0660\n\tdirectory mask = 0770\n\tforce directory mode = 0770\n\tstore dos attributes = no\n\tnt acl support = no\n\tdurable handles = yes\n",
+                "\tenzimos:folder = {}\n\twrite list = {}\n\tvfs objects = enzim_smart\n\toplocks = yes\n\tkernel oplocks = no\n\tkernel share modes = no\n\tposix locking = no\n\tstrict allocate = no\n\tea support = no\n\taio write size = 1\n\taio read size = 1\n\tuse sendfile = no\n\tstrict sync = yes\n\tsync always = no\n\tinherit acls = yes\n\tmap archive = no\n\tcreate mask = 0660\n\tforce create mode = 0660\n\tdirectory mask = 0770\n\tforce directory mode = 0770\n\tstore dos attributes = no\n\tnt acl support = no\n\tdurable handles = yes\n",
                 self.folder.id,
                 self.editors.join(" ")
             )
@@ -1719,7 +1719,7 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
         "veto files = /.enzimos-restore-*/",
         "durable handles = yes",
         "strict sync = yes",
-        "sync always = yes",
+        "sync always = no",
         "kernel oplocks = no",
         "kernel share modes = no",
         "posix locking = no",

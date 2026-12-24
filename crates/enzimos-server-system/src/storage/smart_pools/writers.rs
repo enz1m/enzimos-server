@@ -903,8 +903,8 @@ impl Store {
         Ok(())
     }
 
-    /// Every acknowledged write was synced to all replicas, so an interrupted
-    /// stop leaves at most one unfinished commit. Check that each replica is the
+    /// Btrfs finishes each commit on all replicas before it starts the next, so
+    /// an interrupted stop leaves at most one unfinished commit. Check that each replica is the
     /// recorded device, holds the last or the previous commit and reports no
     /// errors. Btrfs replays its log at the next writable mount and checks the
     /// content of every block against its checksum when it is read.

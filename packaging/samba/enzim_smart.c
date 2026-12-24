@@ -46,15 +46,27 @@ static int smart_connect(void)
     return fd;
 }
 
-static char smart_exchange(int fd, const char *line)
+static uint64_t monotonic(void)
 {
-    size_t n = strlen(line);
-    char answer;
-    if (send(fd, line, n, MSG_NOSIGNAL) != (ssize_t)n ||
-        recv(fd, &answer, 1, 0) != 1) {
-        return 0;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000U + t.tv_nsec;
+}
+
+/* How long one request may keep the main thread, which reads what all users
+ * of a client send. Clients reconnect after about 15 seconds without that. */
+#define WAIT 8000000000U
+
+/* False if nothing came before `until`. */
+static bool ready(int fd, uint64_t until)
+{
+    struct pollfd f = { .fd = fd, .events = POLLIN };
+    for (;;) {
+        uint64_t now = monotonic();
+        int n = poll(&f, 1, now < until ? (until - now) / 1000000 + 1 : 0);
+        if (n > 0) return true;
+        if (n == 0 || errno != EINTR) return false;
     }
-    return answer;
 }
 
 /* This request's authenticated session, or NULL. */
@@ -103,25 +115,9 @@ static int refused(char response)
     return -1;
 }
 
-/* One edit that the service lets through alone, for when the pool is too
- * full to let anyone write ahead. */
-static int admit(vfs_handle_struct *h, const char *kind, size_t bytes)
+static bool over_now(int fd)
 {
-    char response = 0;
-    int fd = ask(h, kind, true, bytes);
-    if (fd < 0) return -1;
-    if (recv(fd, &response, 1, 0) == 1 && response == 'A') return fd;
-    close(fd);
-    return refused(response);
-}
-
-/* Keep the reservation through the broker's filesystem barrier even on
- * partial or failed I/O. Samba owns reply delivery after this callback. */
-static bool complete(int fd)
-{
-    char result = smart_exchange(fd, "DONE\n");
-    close(fd);
-    return result == 'V';
+    return send(fd, "DONE\n", 5, MSG_NOSIGNAL) == 5;
 }
 
 /* Written by the service and mapped read-only here. */
@@ -134,25 +130,55 @@ struct usage {
     _Atomic uint64_t running;
 };
 
-/* Edits that one barrier confirms together. */
+/* Edits that one barrier confirms together. `waiting` requests are not over
+ * before that. `data` says that the contents of files are among them. */
 struct batch {
-    uint64_t id, edits, steps;
+    uint64_t id, waiting, steps, since;
+    bool data;
+};
+
+/* The first unconfirmed and the last batch that changed an open file. */
+struct changes {
+    uint64_t from, upto;
 };
 
 struct waiter {
     struct waiter *prev, *next;
     struct permit *permit;
     struct tevent_req *req;
-    const files_struct *file;
+    struct changes changed;
     uint64_t group;
+};
+
+/* A write that waits for room, or runs on one of Samba's worker threads. The
+ * main thread answers everybody and must not wait for the disks. */
+struct writing {
+    struct writing *prev, *next;
+    struct permit *permit;
+    vfs_handle_struct *handle;
+    struct tevent_context *ev;
+    struct tevent_req *req;
+    files_struct *f;
+    const void *buf;
+    size_t n;
+    off_t off;
+    uint64_t life, since, told;
+    struct vfs_aio_state aio;
     ssize_t count;
+    /* The connection of a write that goes alone. */
+    struct tevent_fd *turn;
+    int fd;
+    bool running, ended;
 };
 
 /* What this connection may do until the service says otherwise. Everything
  * here runs on Samba's main thread. */
 struct permit {
+    vfs_handle_struct *handle;
+    struct permit *other;
     int fd;
     struct tevent_fd *event;
+    struct tevent_timer *timer;
     const struct control *control;
     struct usage *usage;
     uid_t uid;
@@ -164,16 +190,30 @@ struct permit {
     /* Groups that failed. A later success says nothing about them. */
     struct { uint64_t after, upto; } lost[8];
     unsigned losses;
+    /* Since when saved contents may not be on the disks without any batch
+     * that says so, or 0. */
+    uint64_t loose;
+    /* When `sent` was. */
+    uint64_t asked;
     char answer;
+    /* The question was sent and has no answer yet. */
+    bool asking;
+    /* The permit ends once no write runs. */
+    bool ending;
+    /* Counts the permits, as a write can outlive the one it began with. */
+    uint64_t life;
+    /* Steps of the writes that run. They join a batch when they are over,
+     * because a barrier sent before that need not cover them. */
+    uint64_t flying;
+    struct writing *queue, *running, *alone;
+    struct tevent_timer *retry;
     struct waiter *waiters;
+    /* The filesystem of the share, and the mount it was read from. */
+    uint8_t fsid[16];
+    dev_t dev;
 };
-
-static uint64_t monotonic(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000000000U + t.tv_nsec;
-}
+/* One for each share that this client edits. */
+static struct permit *permits;
 
 static uint64_t state(const struct permit *p)
 {
@@ -185,20 +225,84 @@ static bool valid(const struct permit *p)
     return state(p) != WITHDRAWN && monotonic() < atomic_load(&p->control->expiry);
 }
 
-static void lose(struct permit *p, uint64_t upto)
+static void lose(struct permit *p, uint64_t after, uint64_t upto)
 {
     unsigned i = p->losses;
     /* Without room for another range, count what lies between as lost too. */
-    if (i == ARRAY_SIZE(p->lost) || (i && p->lost[i - 1].upto >= p->safe)) i--;
-    else p->lost[p->losses++].after = p->safe;
+    if (i == ARRAY_SIZE(p->lost) || (i && p->lost[i - 1].upto >= after)) {
+        i--;
+        after = MIN(after, p->lost[i].after);
+        upto = MAX(upto, p->lost[i].upto);
+    } else {
+        p->losses++;
+    }
+    p->lost[i].after = after;
     p->lost[i].upto = upto;
 }
 
-static bool lost(const struct permit *p, uint64_t group)
+static bool lost(const struct permit *p, const struct changes *c)
 {
-    for (unsigned i = 0; i < p->losses; i++)
-        if (group > p->lost[i].after && group <= p->lost[i].upto) return true;
+    for (unsigned i = 0; p && i < p->losses; i++)
+        if (c->upto > p->lost[i].after && c->from <= p->lost[i].upto) return true;
     return false;
+}
+
+/* The service closes the folder for everyone if an edit it let through never
+ * ends. So one that nobody waits for any more still ends, with nothing done if
+ * it had not begun. */
+struct left {
+    struct permit *permit;
+    uint64_t group;
+    int fd;
+};
+static void left_over(struct tevent_context *ev, struct tevent_fd *fde, uint16_t flags, void *data)
+{
+    struct left *l = data;
+    struct permit *p;
+    char response = 0;
+    bool any = recv(l->fd, &response, 1, 0) == 1;
+    if (any && response == 'A' && over_now(l->fd)) return;
+    /* A later flush or close has to tell. */
+    for (p = permits; p && p != l->permit; p = p->other);
+    if (p && l->group && response != 'V') lose(p, l->group - 1, l->group);
+    TALLOC_FREE(l);
+}
+static void leave(vfs_handle_struct *h, int fd, struct permit *p, uint64_t group)
+{
+    struct tevent_context *ev = h->conn->sconn->ev_ctx;
+    struct left *l = talloc(h->conn->sconn, struct left);
+    struct tevent_fd *fde = l ? tevent_add_fd(ev, l, fd, TEVENT_FD_READ, left_over, l) : NULL;
+    if (!fde) {
+        TALLOC_FREE(l);
+        close(fd);
+        return;
+    }
+    *l = (struct left){ .permit = p, .group = group, .fd = fd };
+    tevent_fd_set_auto_close(fde);
+}
+
+/* One edit that the service lets through alone, for when the pool is too
+ * full to let anyone write ahead. */
+static int admit(vfs_handle_struct *h, const char *kind, size_t bytes, uint64_t until)
+{
+    char response = 0;
+    int fd = ask(h, kind, true, bytes);
+    if (fd < 0) return -1;
+    if (!ready(fd, until)) {
+        leave(h, fd, NULL, 0);
+        errno = EBUSY;
+        return -1;
+    }
+    if (recv(fd, &response, 1, 0) == 1 && response == 'A') return fd;
+    close(fd);
+    return refused(response);
+}
+
+/* An answer can be read late, and says nothing about what came after the
+ * question was `asked`. */
+static void tighten(struct permit *p, uint64_t asked)
+{
+    if (p->loose <= asked) p->loose = 0;
 }
 
 static void settle(struct permit *p, uint64_t upto, bool ok)
@@ -206,44 +310,108 @@ static void settle(struct permit *p, uint64_t upto, bool ok)
     struct waiter *w, *after;
     p->done = upto;
     if (ok) p->safe = upto;
-    else lose(p, upto);
+    else lose(p, p->safe, upto);
     for (w = p->waiters; w; w = after) {
         after = w->next;
         if (w->group > upto) continue;
         DLIST_REMOVE(p->waiters, w);
         w->permit = NULL;
-        if (ok) tevent_req_done(w->req);
+        if (ok && !lost(p, &w->changed)) tevent_req_done(w->req);
         else tevent_req_error(w->req, EIO);
     }
 }
 
-/* Nothing that was waiting for an answer may be reported as saved. */
-static void drop(struct permit *p)
+/* Unless everything is `safe`, nothing that was waiting for an answer may be
+ * reported as saved. */
+static void push(struct permit *p);
+static void retry(struct tevent_context *ev, struct tevent_timer *te, struct timeval t, void *data)
+{
+    struct permit *p = talloc_get_type_abort(data, struct permit);
+    p->retry = NULL;
+    push(p);
+}
+
+/* Look at the writes that wait, but not in the middle of another request. */
+static void poke(struct permit *p, unsigned ms)
+{
+    if (p->queue && !p->retry)
+        p->retry = tevent_add_timer(p->handle->conn->sconn->ev_ctx, p,
+            tevent_timeval_current_ofs(0, ms * 1000), retry, p);
+}
+
+static void drop(struct permit *p, bool safe)
 {
     if (p->fd < 0) return;
     TALLOC_FREE(p->event);
+    TALLOC_FREE(p->timer);
+    safe &= !p->flying;
+    p->life++;
     close(p->fd);
     p->fd = -1;
     munmap(discard_const(p->control), sizeof(*p->control));
     munmap(p->usage, sizeof(*p->usage));
     p->answer = 0;
+    p->asking = p->ending = false;
+    if (safe) p->loose = 0;
+    else if (p->sent.data || p->next.data || p->flying) p->loose = monotonic();
+    p->flying = 0;
+    safe |= !p->sent.steps && !p->next.steps;
     p->sent = (struct batch){0};
     p->next = (struct batch){ .id = p->next.id + 1 };
-    settle(p, p->next.id - 1, false);
+    settle(p, p->next.id - 1, safe);
+    poke(p, 0);
 }
 
 static bool tell(struct permit *p, char kind)
 {
     if (send(p->fd, &kind, 1, MSG_NOSIGNAL) == 1) return true;
-    drop(p);
+    drop(p, false);
     return false;
 }
 
+/* The service gives more room to those whose batches are large, and keeps the
+ * batches small while somebody waits for one. */
 static void confirm(struct permit *p)
 {
-    if (p->sent.edits || !p->next.edits || !tell(p, 'S')) return;
+    if (p->fd < 0 || p->sent.steps || !p->next.steps) return;
+    bool large = p->queue || p->next.steps * 2 >= atomic_load(&p->control->allowance);
+    if (!tell(p, p->next.waiting ? 'F' : large ? 'L' : 'S')) return;
+    p->asked = monotonic();
     p->sent = p->next;
     p->next = (struct batch){ .id = p->sent.id + 1 };
+}
+
+/* What nobody waits for is confirmed after this. */
+#define DELAY 2000000000U
+
+/* Early enough that edits seldom have to wait for room. */
+static bool due(const struct permit *p)
+{
+    return p->next.steps &&
+           (p->next.waiting || p->next.steps * 2 >= atomic_load(&p->control->allowance) ||
+            monotonic() - p->next.since >= DELAY);
+}
+
+static void overdue(struct tevent_context *ev, struct tevent_timer *te, struct timeval t, void *data);
+
+static void schedule(struct permit *p)
+{
+    if (due(p)) {
+        confirm(p);
+    } else if (!p->timer && p->next.steps) {
+        uint64_t past = monotonic() - p->next.since;
+        uint64_t left = past < DELAY ? (DELAY - past) / 1000 + 1 : 1;
+        p->timer = tevent_add_timer(p->handle->conn->sconn->ev_ctx, p,
+            tevent_timeval_current_ofs(left / 1000000, left % 1000000), overdue, p);
+        if (!p->timer) confirm(p);
+    }
+}
+
+static void overdue(struct tevent_context *ev, struct tevent_timer *te, struct timeval t, void *data)
+{
+    struct permit *p = talloc_get_type_abort(data, struct permit);
+    p->timer = NULL;
+    if (p->fd >= 0) schedule(p);
 }
 
 /* Take the answers that have arrived. Capitals answer a barrier. */
@@ -255,21 +423,26 @@ static void collect(struct permit *p)
         n = recv(p->fd, &answer, 1, MSG_DONTWAIT);
         if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
         if (n != 1) {
-            drop(p);
-        } else if (answer == 'W') {
-            /* Closing the socket tells the service that nothing runs here. */
-            drop(p);
+            drop(p, false);
+        } else if (answer == 'W' || answer == 'C') {
+            /* Closing the socket tells the service that nothing runs here.
+             * It says C once everything edited so far is on the disks. */
+            if (p->flying) p->ending = true;
+            else drop(p, answer == 'C');
         } else if (answer == 'V' || answer == 'E') {
             struct batch g = p->sent;
             /* The permission may have ended while the disks were busy. */
             bool ok = answer == 'V' && valid(p);
             p->sent = (struct batch){0};
-            atomic_fetch_sub(&p->usage->running, g.edits);
+            if (ok) tighten(p, p->asked);
+            else if (g.data) p->loose = monotonic();
             settle(p, g.id, ok);
-            confirm(p);
+            schedule(p);
         } else {
             p->answer = answer;
+            p->asking = false;
         }
+        poke(p, 0);
     }
 }
 
@@ -281,16 +454,34 @@ static void arrived(struct tevent_context *ev, struct tevent_fd *fde, uint16_t f
 static void await(struct permit *p, int ms)
 {
     struct pollfd f = { .fd = p->fd, .events = POLLIN };
+    if (p->fd < 0) return;
     poll(&f, 1, ms);
     collect(p);
 }
 
 static void closed(void **data)
 {
-    struct permit *p = talloc_get_type_abort(*data, struct permit);
-    drop(p);
-    TALLOC_FREE(p);
+    struct permit **at, *p = talloc_get_type_abort(*data, struct permit);
+    struct writing *w;
+    for (at = &permits; *at != p; at = &(*at)->other);
+    *at = p->other;
     *data = NULL;
+    /* Samba leaves writes behind only when it exits. The service must not see
+     * the socket closed before that. */
+    if (p->flying) {
+        TALLOC_FREE(p->event);
+        TALLOC_FREE(p->timer);
+        TALLOC_FREE(p->retry);
+        return;
+    }
+    drop(p, false);
+    while ((w = p->queue)) {
+        DLIST_REMOVE(p->queue, w);
+        w->permit = NULL;
+        tevent_req_error(w->req, EIO);
+    }
+    if (p->alone) p->alone->permit = NULL;
+    TALLOC_FREE(p);
 }
 
 static bool map_pages(struct permit *p, const int *fds)
@@ -307,7 +498,8 @@ static bool map_pages(struct permit *p, const int *fds)
     return false;
 }
 
-static bool obtain(vfs_handle_struct *h, struct permit *p, const struct auth_session_info *info)
+static bool obtain(vfs_handle_struct *h, struct permit *p,
+                   const struct auth_session_info *info, uint64_t until)
 {
     char response = 0;
     int fds[2] = { -1, -1 };
@@ -319,6 +511,11 @@ static bool obtain(vfs_handle_struct *h, struct permit *p, const struct auth_ses
     int fd = ask(h, "SPL", false, 0);
     bool ok;
     if (fd < 0) return false;
+    if (!ready(fd, until)) {
+        close(fd);
+        errno = EBUSY;
+        return false;
+    }
     if (recvmsg(fd, &msg, MSG_CMSG_CLOEXEC) != 1 || response != 'A' ||
         !(c = CMSG_FIRSTHDR(&msg)) || c->cmsg_type != SCM_RIGHTS ||
         c->cmsg_len != CMSG_LEN(sizeof(fds))) {
@@ -340,51 +537,67 @@ static bool obtain(vfs_handle_struct *h, struct permit *p, const struct auth_ses
     sid_copy(&p->sid, &info->security_token->sids[0]);
     p->event = tevent_add_fd(h->conn->sconn->ev_ctx, p, fd, TEVENT_FD_READ, arrived, p);
     if (!p->event) {
-        drop(p);
+        drop(p, false);
         errno = EIO;
         return false;
     }
     return true;
 }
 
-/* Wait for an answer to a question that only this thread can have asked. */
-static char question(struct permit *p)
+/* Ask for room. Returns 0 without an answer in time. */
+static char question(struct permit *p, uint64_t until)
 {
-    uint64_t limit = monotonic() + 45000000000U;
+    char answer;
     p->answer = 0;
-    if (!tell(p, 'M')) return 0;
-    while (p->fd >= 0 && !p->answer && monotonic() < limit) await(p, 1000);
-    if (p->fd >= 0 && !p->answer) drop(p);
-    return p->answer;
+    if (!p->asking && !tell(p, 'M')) return 0;
+    p->asking = true;
+    while (p->fd >= 0 && !p->answer && monotonic() < until) await(p, 1000);
+    answer = p->answer;
+    p->answer = 0;
+    return answer;
+}
+
+/* What this module keeps for a share, with or without a permit. */
+static struct permit *own(vfs_handle_struct *h)
+{
+    struct permit *p = h->data;
+    if (p) return p;
+    p = talloc_zero(NULL, struct permit);
+    if (!p) { errno = ENOMEM; return NULL; }
+    p->fd = -1;
+    p->next.id = 1;
+    p->handle = h;
+    p->other = permits;
+    permits = p;
+    SMB_VFS_HANDLE_SET_DATA(h, p, closed, struct permit, return NULL);
+    return p;
 }
 
 /* The permit of this session, renewed or replaced if it ended. */
-static struct permit *current(vfs_handle_struct *h)
+static struct permit *current(vfs_handle_struct *h, uint64_t until)
 {
     const char *folder;
     const struct auth_session_info *info = who(h, &folder);
-    struct permit *p = h->data;
-    if (!info) return NULL;
-    if (!p) {
-        p = talloc_zero(NULL, struct permit);
-        if (!p) { errno = ENOMEM; return NULL; }
-        p->fd = -1;
-        p->next.id = 1;
-        SMB_VFS_HANDLE_SET_DATA(h, p, closed, struct permit, return NULL);
-    }
+    struct permit *p = info ? own(h) : NULL;
+    if (!p) return NULL;
+    /* The answer that follows tells whether everything is on the disks. */
+    for (int i = 0; i < 10 && p->fd >= 0 && state(p) == WITHDRAWN; i++) await(p, 100);
     if (p->fd >= 0 && (state(p) == WITHDRAWN || p->uid != info->unix_token->uid ||
-                       !dom_sid_equal(&p->sid, &info->security_token->sids[0])))
-        drop(p);
-    if (p->fd < 0 && !obtain(h, p, info)) return NULL;
+                       !dom_sid_equal(&p->sid, &info->security_token->sids[0]))) {
+        /* The service relies on nothing running once the socket is closed. */
+        if (p->flying) { errno = EBUSY; return NULL; }
+        drop(p, false);
+    }
+    if (p->fd < 0 && !obtain(h, p, info, until)) return NULL;
     if (!valid(p)) {
-        question(p);
-        if (p->fd < 0 || !valid(p)) { errno = EIO; return NULL; }
+        question(p, until);
+        if (p->fd < 0 || !valid(p)) { errno = EBUSY; return NULL; }
     }
     return p;
 }
 
-/* Below the time after which clients give up on a server. */
-#define PAUSE 15000000000U
+/* How long a write may wait in the queue. */
+#define PATIENCE 120000000000U
 
 /* Room that one edit may take: three steps for what every edit changes and
  * one for each 128 KiB. The service counts in the same steps. */
@@ -393,116 +606,194 @@ static uint64_t steps(size_t bytes)
     return 3 + (bytes + (128U << 10) - 1) / (128U << 10);
 }
 
+/* What writes on the worker threads may take. The rest is for the edits that
+ * have to happen on the main thread. */
+static uint64_t ahead(uint64_t allowance)
+{
+    return allowance - allowance / 8;
+}
+
 /* `turn` is the connection of an edit that goes alone, or -1. */
 struct edit {
     struct permit *permit;
+    uint64_t steps, until;
     int turn;
 };
 
-static bool begin_as(vfs_handle_struct *h, struct edit *e, const char *kind, size_t bytes)
+static bool begin_as(vfs_handle_struct *h, struct edit *e, const char *kind,
+                     size_t bytes, uint64_t until)
 {
-    uint64_t need = steps(bytes), limit = monotonic() + PAUSE;
+    uint64_t need = steps(bytes);
     bool asked = false;
     e->turn = -1;
+    e->steps = need;
+    e->until = until;
     for (;;) {
-        struct permit *p = e->permit = current(h);
+        struct permit *p = e->permit = current(h, until);
         if (!p) return false;
         /* Count first and look second. The service sets the state first and
          * looks at the count second, so one of the two always notices. */
         atomic_fetch_add(&p->usage->running, 1);
-        uint64_t now = state(p);
+        uint64_t now = state(p), allowance = atomic_load(&p->control->allowance);
+        /* The writes that run end on this thread, so never wait for them. */
+        uint64_t flying = MIN(p->flying, ahead(allowance));
         if (now == OPEN && valid(p) &&
-            p->sent.steps + p->next.steps + need <= atomic_load(&p->control->allowance)) {
-            p->next.edits++;
+            flying + p->sent.steps + p->next.steps + need <= allowance) {
+            if (!p->next.steps) p->next.since = monotonic();
             p->next.steps += need;
             return true;
         }
         atomic_fetch_sub(&p->usage->running, 1);
+        if (monotonic() > until) { errno = EBUSY; return false; }
         if (now != OPEN) {
-            if (monotonic() > limit) { errno = EBUSY; return false; }
             await(p, 2);
-        } else if (p->sent.edits || p->next.steps) {
-            if (!p->next.edits && p->next.steps) {
-                /* Only new files wait for a barrier. Ask for one. */
-                atomic_fetch_add(&p->usage->running, 1);
-                p->next.edits++;
-            }
+        } else if (p->sent.steps || p->next.steps) {
             confirm(p);
             await(p, 1000);
-        } else if (asked || question(p) == 'T') {
-            e->turn = admit(h, kind, bytes);
-            return e->turn >= 0;
         } else {
-            asked = true;
+            char answer = asked ? 'T' : question(p, until);
+            if (answer == 'T') {
+                e->turn = admit(h, kind, bytes, until);
+                return e->turn >= 0;
+            }
+            asked = answer == 'A';
         }
     }
 }
 
 static bool begin(vfs_handle_struct *h, struct edit *e, size_t bytes)
 {
-    return begin_as(h, e, bytes ? "SPW" : "SP1", bytes);
+    return begin_as(h, e, bytes ? "SPW" : "SP1", bytes, monotonic() + WAIT);
 }
 
-static bool saved(struct permit *p, uint64_t group)
+/* Whether this group is on the disks. EBUSY if that takes too long. */
+static bool saved(struct permit *p, uint64_t group, uint64_t until)
 {
-    uint64_t limit = monotonic() + 45000000000U;
-    confirm(p);
+    const struct changes c = { .from = group, .upto = group };
     while (p->done < group) {
-        if (monotonic() > limit) drop(p);
-        else await(p, 1000);
+        confirm(p);
+        if (p->done >= group) break;
+        if (monotonic() > until) { errno = EBUSY; return false; }
+        await(p, 1000);
     }
-    return !lost(p, group);
+    if (!lost(p, &c)) return true;
+    errno = EIO;
+    return false;
 }
-
-/* Everything edited so far is on the disks and may be reported as saved. */
-static bool finish(struct edit *e)
-{
-    int error = errno;
-    bool ok = e->turn >= 0 ? complete(e->turn) : saved(e->permit, e->permit->next.id);
-    errno = ok ? error : EIO;
-    return ok;
-}
-
-#define GUARDED(size, call) do { \
-    struct edit e; \
-    if (!begin(h, &e, size)) return -1; \
-    ssize_t result = (call); \
-    return finish(&e) ? result : -1; \
-} while (0)
 
 /* The edit is over, but a later barrier confirms what it did, if anything. */
-static void postpone(struct edit *e, bool changed)
+static void postpone(struct edit *e, bool changed, bool data)
 {
     struct permit *p = e->permit;
-    p->next.edits--;
-    if (!changed) p->next.steps -= steps(0);
+    int error = errno;
     atomic_fetch_sub(&p->usage->running, 1);
+    p->next.data |= data;
+    if (!changed) p->next.steps -= e->steps;
+    schedule(p);
+    errno = error;
+}
+
+static struct changes *changes(vfs_handle_struct *h, files_struct *f)
+{
+    return VFS_ADD_FSP_EXTENSION(h, f, struct changes, NULL);
+}
+
+static void changed(const struct permit *p, struct changes *c)
+{
+    if (!c->from || (c->upto <= p->safe && !lost(p, c))) c->from = p->next.id;
+    c->upto = p->next.id;
+}
+
+/* The edit was made. It may be reported as such once it is on the disks, or
+ * once that takes too long. Then a later flush still waits for it. */
+static bool finish(struct edit *e, struct changes *c)
+{
+    struct permit *p = e->permit;
+    int error = errno;
+    if (e->turn < 0) {
+        atomic_fetch_sub(&p->usage->running, 1);
+        p->next.data = true;
+        p->next.waiting++;
+        if (c) changed(p, c);
+        if (!saved(p, p->next.id, e->until) && errno != EBUSY) return false;
+    } else {
+        char response = 0;
+        bool told = over_now(e->turn);
+        if (told && !ready(e->turn, e->until)) {
+            /* An earlier answer must not be read as one about this edit. */
+            collect(p);
+            p->loose = monotonic();
+            if (c) changed(p, c);
+            leave(p->handle, e->turn, p, p->next.id);
+        } else {
+            bool ok = told && recv(e->turn, &response, 1, 0) == 1 && response == 'V';
+            close(e->turn);
+            if (!ok) { errno = EIO; return false; }
+            p->loose = 0;
+        }
+    }
+    errno = error;
+    return true;
+}
+
+static void written(struct tevent_req *next);
+
+/* The end of an edit that changed no contents. */
+static int over(struct edit *e, files_struct *f, int result)
+{
+    int error = errno;
+    struct changes *c = f ? changes(e->permit->handle, f) : NULL;
+    errno = error;
+    if (e->turn >= 0) return finish(e, c) ? result : -1;
+    if (c) changed(e->permit, c);
+    errno = error;
+    postpone(e, true, false);
+    return result;
+}
+
+#define GUARDED(file, size, call) do { \
+    struct edit e; \
+    if (!begin(h, &e, size)) return -1; \
+    return over(&e, file, (call)); \
+} while (0)
+
+/* The last batch that holds anything. A flush edits nothing, so it needs no
+ * room, but without a batch there would be nothing to wait for. */
+static struct batch *last(struct permit *p)
+{
+    if (!p->sent.steps && !p->next.steps) p->next.steps = steps(0);
+    return p->next.steps ? &p->next : &p->sent;
 }
 
 /* Confirm what has not been yet. A new permit starts without knowing what the
  * one before it lost. */
-static bool barrier(vfs_handle_struct *h)
+static bool barrier(vfs_handle_struct *h, uint64_t until)
 {
-    const struct permit *p = h->data;
-    uint64_t sent = p->sent.id, next = p->next.id;
-    struct edit e;
-    if (!begin(h, &e, 0) || !finish(&e)) return false;
-    if (!lost(p, sent) && !lost(p, next)) return true;
+    struct permit *p = h->data;
+    const struct changes c = {
+        .from = p->sent.steps ? p->sent.id : p->next.id, .upto = p->next.id
+    };
+    if (p->fd < 0 && !current(h, until)) return false;
+    struct batch *b = last(p);
+    b->waiting++;
+    if (!saved(p, b->id, until)) return false;
+    if (!lost(p, &c)) return true;
     errno = EIO;
     return false;
 }
 
-/* A file that did not exist has no contents to lose, so its first save
- * confirms it as well. One that stays empty is confirmed here, when it is
- * flushed or closed. */
-static bool exists_safely(vfs_handle_struct *h, files_struct *f)
+/* Whether a power cut could still take contents that were saved. */
+static bool exposed(const struct permit *p)
 {
-    const uint64_t *made = VFS_FETCH_FSP_EXTENSION(h, f);
-    const struct permit *p = h->data;
-    if (!made) return true;
-    if (!lost(p, *made)) return *made <= p->safe || barrier(h);
-    errno = EIO;
-    return false;
+    return p->sent.data || p->next.data || p->loose;
+}
+
+/* A move deletes right after it copied. Later, a share that stays closed must
+ * not keep people from deleting files in the others. */
+#define RECENT 600000000000U
+static bool moved_to(const struct permit *p)
+{
+    return p->sent.data || p->next.data || (p->loose && monotonic() - p->loose < RECENT);
 }
 
 static int smart_openat(vfs_handle_struct *h, const files_struct *dir,
@@ -510,43 +801,212 @@ static int smart_openat(vfs_handle_struct *h, const files_struct *dir,
 {
     if (!(how->flags & (O_CREAT | O_TRUNC | O_WRONLY | O_RDWR)))
         return SMB_VFS_NEXT_OPENAT(h, dir, name, fsp, how);
-    bool made = (how->flags & O_CREAT) && (how->flags & O_EXCL);
     bool same = !(how->flags & (O_CREAT | O_TRUNC));
     struct edit e;
     if (!begin(h, &e, (how->flags & O_TRUNC) ? (128U << 10) : 0)) return -1;
     int fd = SMB_VFS_NEXT_OPENAT(h, dir, name, fsp, how);
     if (e.turn < 0 && (same || fd < 0)) {
-        postpone(&e, false);
+        postpone(&e, false, false);
         return fd;
     }
-    if (e.turn < 0 && made && fd >= 0) {
-        uint64_t *group = VFS_ADD_FSP_EXTENSION(h, fsp, uint64_t, NULL);
-        if (group) {
-            *group = e.permit->next.id;
-            postpone(&e, true);
-            return fd;
-        }
-    }
-    if (finish(&e)) return fd;
+    if (over(&e, fd < 0 ? NULL : fsp, 0) == 0) return fd;
     if (fd >= 0) close(fd);
     errno = EIO;
     return -1;
 }
+/* Closing waits for nothing, but tells what is already known. */
 static int smart_close(vfs_handle_struct *h, files_struct *f)
 {
-    bool ok = exists_safely(h, f);
-    int error = errno, result = SMB_VFS_NEXT_CLOSE(h, f);
+    const struct changes *c = VFS_FETCH_FSP_EXTENSION(h, f);
+    bool ok = !c || !lost(h->data, c);
+    int result = SMB_VFS_NEXT_CLOSE(h, f);
     if (ok) return result;
-    errno = error;
+    errno = EIO;
     return -1;
 }
+/* As on any other share, a power cut can take what was saved in the last
+ * seconds. Only a flush waits for the disks. */
 static ssize_t smart_pwrite(vfs_handle_struct *h, files_struct *f, const void *buf, size_t n, off_t off)
 {
-    GUARDED(n, SMB_VFS_NEXT_PWRITE(h, f, buf, n, off));
+    struct changes *c = changes(h, f);
+    struct edit e;
+    if (c && lost(h->data, c)) {
+        errno = EIO;
+        return -1;
+    }
+    if (!begin(h, &e, n)) return -1;
+    ssize_t count = SMB_VFS_NEXT_PWRITE(h, f, buf, n, off);
+    if (e.turn >= 0 || !c) return finish(&e, c) ? count : -1;
+    changed(e.permit, c);
+    postpone(&e, true, true);
+    return count;
+}
+/* False if there is no room for this write yet. */
+static bool start(struct writing *w)
+{
+    struct permit *p = w->permit;
+    uint64_t need = steps(w->n);
+    struct tevent_req *next;
+    if (p->fd < 0) return false;
+    atomic_fetch_add(&p->usage->running, 1);
+    if (state(p) != OPEN || !valid(p) ||
+        p->flying + p->sent.steps + p->next.steps + need >
+            ahead(atomic_load(&p->control->allowance))) {
+        atomic_fetch_sub(&p->usage->running, 1);
+        return false;
+    }
+    next = SMB_VFS_NEXT_PWRITE_SEND(w, w->ev, w->handle, w->f, w->buf, w->n, w->off);
+    if (!next) {
+        atomic_fetch_sub(&p->usage->running, 1);
+        w->permit = NULL;
+        tevent_req_error(w->req, ENOMEM);
+        return true;
+    }
+    p->flying += need;
+    w->life = p->life;
+    w->running = true;
+    DLIST_ADD_END(p->running, w);
+    tevent_req_set_callback(next, written, w);
+    return true;
+}
+
+static void written(struct tevent_req *next)
+{
+    struct writing *w = tevent_req_callback_data(next, struct writing);
+    struct permit *p = w->permit;
+    struct changes *c = VFS_FETCH_FSP_EXTENSION(w->handle, w->f);
+    w->count = SMB_VFS_PWRITE_RECV(next, &w->aio);
+    TALLOC_FREE(next);
+    if (p) DLIST_REMOVE(p->running, w);
+    w->permit = NULL;
+    if (p && w->life == p->life && c) {
+        uint64_t need = steps(w->n);
+        /* Even a write that failed can have changed something. */
+        p->flying -= need;
+        if (!p->next.steps) p->next.since = monotonic();
+        p->next.steps += need;
+        p->next.data = true;
+        changed(p, c);
+        atomic_fetch_sub(&p->usage->running, 1);
+    } else {
+        /* No barrier covers it any more. */
+        w->count = -1;
+        w->aio.error = EIO;
+        if (p) p->loose = monotonic();
+    }
+    tevent_req_done(w->req);
+    if (!p) return;
+    if (p->ending && !p->flying) drop(p, false);
+    if (p->fd >= 0) schedule(p);
+    push(p);
+}
+
+/* The pool is too full to write ahead, so this write goes alone. Everything
+ * after it waits. */
+static void alone_over(struct writing *w, int error)
+{
+    struct permit *p = w->permit;
+    TALLOC_FREE(w->turn);
+    w->permit = NULL;
+    if (p) p->alone = NULL;
+    if (error == EBUSY && p && !w->ended && monotonic() - w->since < PATIENCE) {
+        w->permit = p;
+        DLIST_ADD(p->queue, w);
+        return poke(p, 500);
+    }
+    if (error) tevent_req_error(w->req, error);
+    else tevent_req_done(w->req);
+    if (p) poke(p, 0);
+}
+static void alone_answer(struct tevent_context *ev, struct tevent_fd *fde, uint16_t flags, void *data)
+{
+    struct writing *w = data;
+    char response = 0;
+    int error = 0;
+    ssize_t n = recv(w->fd, &response, 1, 0);
+    if (w->ended) {
+        if (n != 1 || response != 'V') return alone_over(w, EIO);
+        if (w->permit) tighten(w->permit, w->told);
+        return alone_over(w, 0);
+    }
+    if (n != 1 || response != 'A') {
+        refused(n == 1 ? response : 0);
+        return alone_over(w, errno);
+    }
+    /* Everything else is on the disks, so this only fills memory. In one go,
+     * because Samba could exit between the two answers. */
+    if (!w->permit || !change_to_user_and_service_by_fsp(w->f)) {
+        error = EACCES;
+    } else {
+        w->count = SMB_VFS_NEXT_PWRITE(w->handle, w->f, w->buf, w->n, w->off);
+        if (w->count < 0) w->aio.error = errno;
+    }
+    w->ended = true;
+    w->told = monotonic();
+    if (!over_now(w->fd)) error = EIO;
+    if (error) alone_over(w, error);
+}
+static void write_alone(struct permit *p, struct writing *w)
+{
+    p->alone = w;
+    w->fd = ask(w->handle, "SPW", true, w->n);
+    if (w->fd < 0) return alone_over(w, errno);
+    w->turn = tevent_add_fd(w->ev, w, w->fd, TEVENT_FD_READ, alone_answer, w);
+    if (w->turn) return tevent_fd_set_auto_close(w->turn);
+    leave(w->handle, w->fd, NULL, 0);
+    alone_over(w, ENOMEM);
+}
+
+/* Start the writes that wait, in their order. Whatever they still wait for
+ * calls this again. */
+static void push(struct permit *p)
+{
+    struct writing *w;
+    while (!p->alone && (w = p->queue)) {
+        char answer = p->answer;
+        bool alone = false;
+        if (p->fd < 0) {
+            if (!change_to_user_and_service_by_fsp(w->f)) errno = EACCES;
+            else if (current(w->handle, monotonic() + WAIT / 4)) continue;
+            if (errno == EBUSY && monotonic() - w->since < PATIENCE) return poke(p, 500);
+            DLIST_REMOVE(p->queue, w);
+            w->permit = NULL;
+            tevent_req_error(w->req, errno);
+            continue;
+        }
+        DLIST_REMOVE(p->queue, w);
+        if (start(w)) continue;
+        if (state(p) != OPEN || !valid(p)) {
+            if (monotonic() - w->since > PATIENCE) {
+                w->permit = NULL;
+                tevent_req_error(w->req, EBUSY);
+                continue;
+            }
+            DLIST_ADD(p->queue, w);
+            return poke(p, 5);
+        }
+        if (!p->sent.steps && !p->next.steps && !p->flying) {
+            p->answer = 0;
+            /* A write can need more than everybody gets. */
+            alone = answer == 'T' || answer == 'A';
+        }
+        if (!alone) {
+            DLIST_ADD(p->queue, w);
+            if (p->sent.steps || p->next.steps) confirm(p);
+            else if (!p->flying && !p->asking) p->asking = tell(p, 'M');
+            return;
+        }
+        if (change_to_user_and_service_by_fsp(w->f)) {
+            write_alone(p, w);
+        } else {
+            w->permit = NULL;
+            tevent_req_error(w->req, EACCES);
+        }
+    }
 }
 static ssize_t smart_pread(vfs_handle_struct *h, files_struct *f, void *buf, size_t n, off_t off)
 {
-    return current(h) ? SMB_VFS_NEXT_PREAD(h, f, buf, n, off) : -1;
+    return current(h, monotonic() + WAIT) ? SMB_VFS_NEXT_PREAD(h, f, buf, n, off) : -1;
 }
 /* The share root is a dedicated Btrfs subvolume (inode 256). Count from
  * the actual parent descriptor, after admission, never from a client path.
@@ -615,31 +1075,42 @@ static int checked_rename(vfs_handle_struct *h, files_struct *src, const struct 
 
 static int smart_mkdir(vfs_handle_struct *h, files_struct *dir, const struct smb_filename *name, mode_t mode)
 {
-    GUARDED(0, checked_mkdir(h, dir, name, mode));
+    GUARDED(NULL, 0, checked_mkdir(h, dir, name, mode));
 }
 static int smart_rename(vfs_handle_struct *h, files_struct *src, const struct smb_filename *a,
         files_struct *dst, const struct smb_filename *b, const struct vfs_rename_how *how)
 {
-    const struct permit *p = h->data;
-    /* The new name must never point to a file that is not safe itself. */
-    if (p && (p->sent.edits || p->next.steps) && !barrier(h)) return -1;
-    GUARDED(0, checked_rename(h, src, a, dst, b, how));
+    /* The new name must never point to contents that are not safe. The kernel
+     * itself keeps names and new files in order. If that takes too long,
+     * nothing is renamed, and trying again finds it done. */
+    struct edit e;
+    uint64_t until = monotonic() + WAIT;
+    if (h->data && exposed(h->data) && !barrier(h, until)) return -1;
+    if (!begin_as(h, &e, "SP1", 0, until)) return -1;
+    return over(&e, NULL, checked_rename(h, src, a, dst, b, how));
 }
 static int smart_unlink(vfs_handle_struct *h, files_struct *dir, const struct smb_filename *name, int flags)
 {
     struct edit e;
-    if (!begin_as(h, &e, "SPD", 0)) return -1;
-    int result = SMB_VFS_NEXT_UNLINKAT(h, dir, name, flags);
-    return finish(&e) ? result : -1;
+    uint64_t until = monotonic() + WAIT;
+    /* A move to another share copies the file and then deletes it here. */
+    for (struct permit *p = permits; p; p = p->other) {
+        if (p->handle == h ? !exposed(p) : !moved_to(p)) continue;
+        if (p->loose || p->handle == h
+                ? !barrier(p->handle, until)
+                : !saved(p, p->next.data ? p->next.id : p->sent.id, until)) return -1;
+    }
+    if (!begin_as(h, &e, "SPD", 0, until)) return -1;
+    return over(&e, NULL, SMB_VFS_NEXT_UNLINKAT(h, dir, name, flags));
 }
 static int smart_truncate(vfs_handle_struct *h, files_struct *f, off_t size)
 {
     /* Charge a full compression cluster even for a one-byte tail. */
-    GUARDED(128U << 10, SMB_VFS_NEXT_FTRUNCATE(h, f, size));
+    GUARDED(f, 128U << 10, SMB_VFS_NEXT_FTRUNCATE(h, f, size));
 }
 static int smart_times(vfs_handle_struct *h, files_struct *f, struct smb_file_time *ft)
 {
-    GUARDED(0, SMB_VFS_NEXT_FNTIMES(h, f, ft));
+    GUARDED(f, 0, SMB_VFS_NEXT_FNTIMES(h, f, ft));
 }
 /* Smart shares do not store DOS attributes. Consume archive metadata here
  * so Samba cannot fall back to translating the owning group's permissions
@@ -703,9 +1174,8 @@ static struct waiter *wait_for(TALLOC_CTX *mem, struct tevent_context *ev)
     return w;
 }
 
-static void join(struct waiter *w, struct permit *p, uint64_t group, const files_struct *f)
+static void join(struct waiter *w, struct permit *p, uint64_t group)
 {
-    w->file = f;
     w->permit = p;
     w->group = group;
     DLIST_ADD_END(p->waiters, w);
@@ -719,53 +1189,84 @@ static struct tevent_req *posted(struct waiter *w, struct tevent_context *ev, bo
     return tevent_req_post(w->req, ev);
 }
 
-/* The write is over once it is safe on the disks. While one barrier runs,
- * later writes gather and share the next. */
+/* Samba keeps a request until its answer, except when the client is gone. */
+static int writing_gone(struct writing *w)
+{
+    struct permit *p = w->permit;
+    if (!p) return 0;
+    if (p->alone == w) p->alone = NULL;
+    else if (w->running) DLIST_REMOVE(p->running, w);
+    else DLIST_REMOVE(p->queue, w);
+    return 0;
+}
+
 static struct tevent_req *write_send(vfs_handle_struct *h, TALLOC_CTX *mem,
         struct tevent_context *ev, files_struct *f, const void *buf, size_t n, off_t off)
 {
-    struct edit e;
-    struct waiter *w = wait_for(mem, ev);
-    if (!w) return NULL;
-    if (!begin(h, &e, n)) return posted(w, ev, false);
-    w->count = SMB_VFS_NEXT_PWRITE(h, f, buf, n, off);
-    if (w->count < 0 || e.turn >= 0) return posted(w, ev, finish(&e) && w->count >= 0);
-    join(w, e.permit, e.permit->next.id, f);
-    confirm(e.permit);
-    return w->req;
+    struct writing *w;
+    const struct changes *c = changes(h, f);
+    struct tevent_req *req = tevent_req_create(mem, &w, struct writing);
+    if (!req) return NULL;
+    tevent_req_defer_callback(req, ev);
+    *w = (struct writing){ .handle = h, .ev = ev, .req = req, .f = f, .buf = buf, .n = n,
+                           .off = off, .since = monotonic(), .count = -1 };
+    errno = EIO;
+    if (!c || ev != h->conn->sconn->ev_ctx) {
+        w->count = smart_pwrite(h, f, buf, n, off);
+        if (w->count < 0) tevent_req_error(req, errno);
+        else tevent_req_done(req);
+    } else if (lost(h->data, c) || !(w->permit = current(h, monotonic() + WAIT))) {
+        tevent_req_error(req, errno);
+    } else {
+        struct permit *p = w->permit;
+        bool first = !p->queue;
+        talloc_set_destructor(w, writing_gone);
+        DLIST_ADD_END(p->queue, w);
+        if (first) push(p);
+    }
+    return tevent_req_is_in_progress(req) ? req : tevent_req_post(req, ev);
 }
 static ssize_t write_recv(struct tevent_req *req, struct vfs_aio_state *aio)
 {
-    struct waiter *w = tevent_req_data(req, struct waiter);
+    struct writing *w = tevent_req_data(req, struct writing);
     ssize_t count = w->count;
     if (tevent_req_is_unix_error(req, &aio->error)) count = -1;
+    else *aio = w->aio;
     tevent_req_received(req);
     return count;
 }
 
-/* Every finished edit is already safe, so only wait for this file's running
- * writes. */
+/* Contents may have been saved through another handle, so wait for all that
+ * this connection has edited. */
 static struct tevent_req *sync_send(vfs_handle_struct *h, TALLOC_CTX *mem,
         struct tevent_context *ev, files_struct *f)
 {
     struct permit *p = h->data;
-    struct waiter *running, *w = wait_for(mem, ev);
-    uint64_t group = 0;
+    const struct changes *c = VFS_FETCH_FSP_EXTENSION(h, f);
+    struct waiter *w = wait_for(mem, ev);
+    struct batch *b;
     if (!w) return NULL;
-    for (running = p ? p->waiters : NULL; running; running = running->next)
-        if (running->file == f) group = running->group;
-    if (!group) return posted(w, ev, exists_safely(h, f));
-    if (ev == h->conn->sconn->ev_ctx) {
-        join(w, p, group, f);
-        return w->req;
-    }
-    /* Nobody else would look at the service's socket. */
     errno = EIO;
-    return posted(w, ev, saved(p, group));
+    if (c) w->changed = *c;
+    if (lost(p, &w->changed)) return posted(w, ev, false);
+    if (!p || !(p->sent.steps || p->next.steps || p->loose)) return posted(w, ev, true);
+    /* Nobody else would look at the service's socket. */
+    if (ev != h->conn->sconn->ev_ctx) {
+        bool ok = barrier(h, monotonic() + WAIT);
+        return posted(w, ev, ok && !lost(p, &w->changed));
+    }
+    if (p->fd < 0 && !current(h, monotonic() + WAIT)) return posted(w, ev, false);
+    b = last(p);
+    b->waiting++;
+    join(w, p, b->id);
+    confirm(p);
+    return w->req;
 }
 static int sync_recv(struct tevent_req *req, struct vfs_aio_state *aio)
 {
-    return write_recv(req, aio) < 0 ? -1 : 0;
+    int result = tevent_req_is_unix_error(req, &aio->error) ? -1 : 0;
+    tevent_req_received(req);
+    return result;
 }
 
 /* Reads run on Samba's worker threads. What a permit allowed when the read
@@ -793,7 +1294,7 @@ static struct tevent_req *read_send(vfs_handle_struct *h, TALLOC_CTX *mem,
     struct reading *r;
     struct tevent_req *next, *req = tevent_req_create(mem, &r, struct reading);
     if (!req) return NULL;
-    r->permit = current(h);
+    r->permit = current(h, monotonic() + WAIT);
     if (!r->permit) {
         r->count = -1;
         r->aio.error = errno;
@@ -830,25 +1331,39 @@ static bool quota_value(const uint8_t *u, const char *key, uint64_t *value)
     close(fd);
     return n > 0 && sscanf(text, "%" SCNu64, value) == 1;
 }
+/* Asked once for each mount, because the kernel answers only between two syncs. */
+static const uint8_t *filesystem(vfs_handle_struct *h, files_struct *f)
+{
+    struct btrfs_ioctl_fs_info_args info = {0};
+    struct permit *p = own(h);
+    struct stat st;
+    char path[64];
+    int fd, rc;
+    if (!p || fstat(fsp_get_pathref_fd(f), &st)) return NULL;
+    if (p->dev == st.st_dev) return p->fsid;
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fsp_get_pathref_fd(f));
+    fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    rc = ioctl(fd, BTRFS_IOC_FS_INFO, &info);
+    close(fd);
+    if (rc) return NULL;
+    memcpy(p->fsid, info.fsid, sizeof(p->fsid));
+    p->dev = st.st_dev;
+    return p->fsid;
+}
 static uint64_t smart_disk_free(vfs_handle_struct *h, files_struct *f, uint64_t *bsize,
                                 uint64_t *dfree, uint64_t *dsize)
 {
     uint64_t result = SMB_VFS_NEXT_DISK_FREE(h, f, bsize, dfree, dsize);
     uint64_t limit, used, reserved, left, flags;
-    struct btrfs_ioctl_fs_info_args info = {0};
-    char path[64];
-    int fd, rc;
+    const uint8_t *id;
     if (result == (uint64_t)-1 || *bsize == 0) return result;
-    snprintf(path, sizeof(path), "/proc/self/fd/%d", fsp_get_pathref_fd(f));
-    fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return result;
-    rc = ioctl(fd, BTRFS_IOC_FS_INFO, &info);
-    close(fd);
-    if (rc != 0 || !quota_value(info.fsid, "limit_flags", &flags) ||
+    id = filesystem(h, f);
+    if (!id || !quota_value(id, "limit_flags", &flags) ||
         !(flags & BTRFS_QGROUP_LIMIT_MAX_RFER) ||
-        !quota_value(info.fsid, "max_referenced", &limit) ||
-        !quota_value(info.fsid, "referenced", &used) ||
-        !quota_value(info.fsid, "rsv_data", &reserved)) return result;
+        !quota_value(id, "max_referenced", &limit) ||
+        !quota_value(id, "referenced", &used) ||
+        !quota_value(id, "rsv_data", &reserved)) return result;
     used += reserved;
     left = limit > used ? limit - used : 0;
     *dfree = MIN(*dfree, left / *bsize);

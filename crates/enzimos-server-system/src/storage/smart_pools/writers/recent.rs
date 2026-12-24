@@ -141,10 +141,10 @@ impl Recent {
         changes: u64,
         head: Revision,
         layout: Box<Layout>,
-        root: String,
+        (area, root): (&str, String),
         mirrors: Mirrors,
     ) -> Result<Self> {
-        let dev = intact(&open(&root)?)?;
+        let dev = intact(&open(&root)?, area)?;
         Ok(Self {
             mirrors,
             changes,
@@ -159,13 +159,13 @@ impl Recent {
         })
     }
 
-    pub(super) fn layout(&self, head: &Revision) -> Option<Box<Layout>> {
+    pub(super) fn layout(&self, head: &Revision, area: &str) -> Option<Box<Layout>> {
         (self.at.elapsed() < VALID
             && self.changes == journal::changes()
             && self.head == *head
             && self.mirrors.unchanged().is_ok()
             && open(&self.root)
-                .and_then(|r| intact(&r))
+                .and_then(|r| intact(&r, area))
                 .is_ok_and(|dev| dev == self.dev))
         .then(|| self.layout.clone())
     }
@@ -394,15 +394,58 @@ pub(in super::super) fn disks_of(root: &str) -> Result<u64> {
 /// another device or to a check that was never saved.
 pub(in super::super) fn new_errors(dir: &File) -> Result<bool> {
     let info = fs_info(dir)?;
-    let counts = error_counts(dir, &info)?;
+    unsettled(&info.fsid, &error_counts(dir, &info)?)
+}
+
+fn unsettled(fsid: &[u8; 16], counts: &ErrorCounts) -> Result<bool> {
     let expected = EXPECTED.lock().map_err(unavailable)?;
-    let expected = expected.values().flatten().any(|id| *id == info.fsid);
+    let expected = expected.values().flatten().any(|id| id == fsid);
     let settled = SETTLED.lock().map_err(unavailable)?;
-    let settled = settled.get(&info.fsid);
+    let settled = settled.get(fsid);
     Ok(counts.iter().any(|(devid, n)| {
         let known = settled.and_then(|s| s.get(devid)).unwrap_or(&[0; 5]);
         counted(known, expected) != counted(n, expected)
     }))
+}
+
+/// The same as `error_counts`. The kernel answers those questions only between
+/// two syncs, however long the disks take, but shows this at any time.
+fn shown_errors(area: &str) -> Result<ErrorCounts> {
+    // A device can go while the list is read.
+    read_errors(area).or_else(|_| read_errors(area))
+}
+
+fn read_errors(area: &str) -> Result<ErrorCounts> {
+    let mut counts = ErrorCounts::new();
+    let devices = std::fs::read_dir(format!("/sys/fs/btrfs/{area}/devinfo"));
+    for device in devices.map_err(unavailable)? {
+        let device = device.map_err(unavailable)?;
+        let field = |name| std::fs::read_to_string(device.path().join(name)).map_err(unavailable);
+        if field("missing")?.trim() != "0" {
+            continue;
+        }
+        let id = device.file_name().to_str().and_then(|n| n.parse().ok());
+        let errors = parse_errors(&field("error_stats")?);
+        let (id, errors) = id
+            .zip(errors)
+            .ok_or_else(|| unavailable("invalid error counters"))?;
+        counts.insert(id, errors);
+    }
+    require(!counts.is_empty(), "writer device missing")?;
+    Ok(counts)
+}
+
+fn parse_errors(text: &str) -> Option<[u64; 5]> {
+    let mut lines = text.lines();
+    let mut errors = [0; 5];
+    for (n, name) in errors
+        .iter_mut()
+        .zip(["write", "read", "flush", "corruption", "generation"])
+    {
+        let line = lines.next()?.strip_prefix(name)?;
+        *n = line.strip_prefix("_errs ")?.trim().parse().ok()?;
+    }
+    Some(errors)
 }
 
 /// The errors that matter: failed writes and flushes, damaged blocks unless
@@ -419,11 +462,15 @@ fn known_damage_hides_no_other_error() {
     for other in [[1, 0, 0, 7, 0], [0, 0, 1, 7, 0], [0, 0, 0, 7, 1]] {
         assert!(differs(other, true));
     }
+    let shown = "write_errs 1\nread_errs 2\nflush_errs 3\ncorruption_errs 4\ngeneration_errs 5\n";
+    assert_eq!(parse_errors(shown), Some([1, 2, 3, 4, 5]));
+    assert_eq!(parse_errors("invalid\n"), None);
 }
 
 /// The mounted filesystem accepts writes and none of the devices it was mounted
 /// with is gone or has reported a new error. Returns the identity of the mount.
-pub(super) fn intact(dir: &File) -> Result<u64> {
+/// Never waits for the disks.
+pub(super) fn intact(dir: &File, area: &str) -> Result<u64> {
     require(
         !rustix::fs::fstatvfs(dir)
             .map_err(unavailable)?
@@ -431,7 +478,10 @@ pub(super) fn intact(dir: &File) -> Result<u64> {
             .contains(rustix::fs::StatVfsMountFlags::RDONLY),
         "writer home became read-only",
     )?;
-    require(!new_errors(dir)?, "writer device reported errors")?;
+    require(
+        !unsettled(&journal::uuid_bytes(area)?, &shown_errors(area)?)?,
+        "writer device reported errors",
+    )?;
     Ok(dir.metadata().map_err(unavailable)?.dev())
 }
 

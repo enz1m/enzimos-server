@@ -120,16 +120,21 @@ impl Channel {
 }
 pub(super) struct Flight(UnixStream);
 impl Flight {
-    pub(super) fn wait(mut self) -> Result<Completion> {
+    /// Nothing if Samba went away before it read the permit.
+    pub(super) fn wait(mut self) -> Result<Option<Completion>> {
         self.0.set_nonblocking(false).map_err(unavailable)?;
         self.0
             .set_read_timeout(Some(Duration::from_secs(40)))
             .map_err(unavailable)?;
         let mut message = [0u8; 5];
-        self.0.read_exact(&mut message).map_err(unavailable)?;
+        match self.0.read_exact(&mut message) {
+            // The kernel says so when something unread is thrown away.
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return Ok(None),
+            done => done.map_err(unavailable)?,
+        }
         require(&message == b"DONE\n", "missing Samba completion")?;
         self.0.set_nonblocking(true).map_err(unavailable)?;
-        Ok(Completion(self.0))
+        Ok(Some(Completion(self.0)))
     }
 }
 pub enum Refusal {
@@ -139,9 +144,10 @@ pub enum Refusal {
 }
 pub struct Completion(UnixStream);
 impl Completion {
-    /// Release only the VFS callback. Network delivery belongs to Samba.
-    pub fn complete(mut self) -> Result<()> {
-        self.0.write_all(b"V").map_err(unavailable)
+    /// Release only the VFS callback. Network delivery belongs to Samba. What
+    /// was written is safe, even if nobody waits to hear it.
+    pub fn complete(mut self) {
+        let _ = self.0.write_all(b"V");
     }
 }
 
@@ -204,12 +210,17 @@ mod tests {
         b"SP1 0123456789abcdef0123456789abcdef 11 20000 S-1-5-21-3-4-5-6 3 2 8388608\n";
     #[test]
     fn vfs_release_requires_completion() {
-        for done in [true, false] {
+        for (read, done) in [(true, true), (true, false), (false, false)] {
             let (mut client, server) = UnixStream::pair().unwrap();
             assert!(trusted(&server).is_err());
             let worker = std::thread::spawn(move || {
                 client.write_all(FRAME).unwrap();
                 let mut b = [0; 1];
+                if !read {
+                    let client = rustix::event::PollFd::new(&client, rustix::event::PollFlags::IN);
+                    rustix::event::poll(&mut [client], None).unwrap();
+                    return;
+                }
                 client.read_exact(&mut b).unwrap();
                 assert_eq!(&b, b"A");
                 if done {
@@ -219,7 +230,11 @@ mod tests {
                 }
             });
             let flight = Channel::frame(server).unwrap().permit().unwrap();
-            assert_eq!(flight.wait().and_then(Completion::complete).is_ok(), done);
+            match flight.wait() {
+                Ok(Some(completion)) if done => completion.complete(),
+                Ok(None) => assert!(!read),
+                other => assert!(other.is_err() && read && !done),
+            }
             worker.join().unwrap();
         }
     }
