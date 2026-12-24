@@ -34,7 +34,7 @@ let foundLocked = true;
 
 export function fixtureStorage() {
   const mode = new URLSearchParams(location.search).get("smart");
-  const isMb2 = mode === "mb2" || mode === "mb2-recovery" || mode === "mb2-rebuild";
+  const isMb2 = mode === "mb2" || mode === "mb2-recovery" || mode === "mb2-rebuild" || mode === "mb2-first-pass";
   const physical = isMb2 ? mb2All : mode === "mixed" ? all.slice(0, 2) : mode === "repair" ? [all[0], member(4)] : all;
   const disks = physical.map(({ disk: d }, n): StorageDisk => {
     const isSsd = d.id.startsWith("nvme-");
@@ -161,9 +161,10 @@ function fixture(mode: string): Pool {
       },
     };
   const preset = repair ? "superSafe" : "safe";
-  const isMb2 = mode === "mb2" || mode === "mb2-recovery" || mode === "mb2-rebuild";
+  const isMb2 = mode === "mb2" || mode === "mb2-recovery" || mode === "mb2-rebuild" || mode === "mb2-first-pass";
   const isMb2Recovery = mode === "mb2-recovery";
   const isMb2Rebuild = mode === "mb2-rebuild";
+  const isMb2FirstPass = mode === "mb2-first-pass";
   const folder = { area, retainedFrom: null, retainedUntil: null, grants: [], publication: [], snapshots: 4 };
   return {
     ...base,
@@ -227,6 +228,7 @@ function fixture(mode: string): Pool {
               mounted: true,
               writable: true,
               degraded: isMb2Recovery,
+              firstPass: isMb2FirstPass ? 3 : undefined,
               failuresTolerated: isMb2Recovery ? 0 : 1,
               missingSide: isMb2Recovery ? "ssd" : null,
               warning: isMb2Recovery

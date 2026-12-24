@@ -146,6 +146,8 @@ export type FastMirrorStatus = {
   rebuildBytesPerSecond?: number | null;
   rebuildEtaSeconds?: number | null;
   rebuildHistory?: RebuildSample[];
+  /** Percent of the pass that makes both sides equal. All files are on both meanwhile. */
+  firstPass?: number;
   failuresTolerated: number;
   missingSide?: string | null;
   rebuildInPlace?: boolean;

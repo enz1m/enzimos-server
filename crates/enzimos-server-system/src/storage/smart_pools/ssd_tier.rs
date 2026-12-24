@@ -1537,6 +1537,10 @@ pub struct FastMirrorRuntimeStatus {
     pub degraded: bool,
     #[serde(flatten)]
     rebuild: super::telemetry::Rebuild,
+    /// Percent of the first pass that makes both sides equal, or of the one
+    /// after a power cut. All files are on both sides meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_pass: Option<u64>,
     pub failures_tolerated: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_side: Option<String>,
@@ -2164,7 +2168,11 @@ pub fn probe_fast_mirror_status(
         .and_then(|dir| std::fs::read_to_string(dir.join("degraded")).ok())
         .map(|s| s.trim() != "0")
         .unwrap_or(!ssd_ok || !hdd_ok);
-    let rebuild = super::telemetry::sample(md.as_deref(), &fm.md_uuid);
+    let mut rebuild = super::telemetry::sample(md.as_deref(), &fm.md_uuid);
+    let first_pass = (rebuild.rebuilding
+        && !(md_degraded || !ssd_ok || !hdd_ok)
+        && !super::telemetry::filling(md.as_deref()))
+    .then(|| std::mem::take(&mut rebuild).progress().0.unwrap_or(0));
     let rebuilding = rebuild.rebuilding;
     let degraded = md_degraded || !ssd_ok || !hdd_ok || rebuilding;
     let missing_side = if !ssd_ok && hdd_ok {
@@ -2259,6 +2267,7 @@ pub fn probe_fast_mirror_status(
         writable: mounted_rw,
         degraded,
         rebuild,
+        first_pass,
         failures_tolerated,
         rebuild_in_place: missing_side.is_some() && ssd_ok && hdd_ok,
         keep_sides,
@@ -3113,7 +3122,7 @@ pub(super) fn settled_without(
         return Ok(newest == kept);
     }
     let status = probe_fast_mirror_status(pool, fm, members);
-    Ok(status.mounted && !status.degraded)
+    Ok(status.mounted && !status.degraded && status.first_pass.is_none())
 }
 
 /// Whether going on with only these disks would leave an older copy.

@@ -1007,6 +1007,18 @@
   {/if}
 {/snippet}
 
+{#snippet firstPasses()}
+  {#each (i?.fastMirrorStatus ?? []).filter((fm) => fm.writable && !fm.unchecked && fm.firstPass != null) as fm (fm.homeId)}
+    <div class="callout info">
+      <Icon name="hard-drive" size={16} />
+      <div class="callout-body">
+        <strong>{t("smart-first-pass", onlyCopy(fm))}</strong>
+        <span>{t("smart-first-pass-help", { percent: fm.firstPass ?? 0 })}</span>
+      </div>
+    </div>
+  {/each}
+{/snippet}
+
 <div class="smart" bind:this={region}>
   <div class="insp-head">
     <div class="insp-title-row">
@@ -1082,6 +1094,7 @@
         {/if}
       </div>
     {/if}
+    {@render firstPasses()}
     {#if i?.activeExpandJob}
       <div class="callout info">
         <Icon name="hard-drive" size={16} />
@@ -1910,6 +1923,7 @@
         {/if}
       </div>
     {/if}
+    {@render firstPasses()}
     {#if i?.activeExpandJob}
       <div class="callout info">
         <Icon name="hard-drive" size={16} />
