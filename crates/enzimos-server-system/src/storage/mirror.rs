@@ -432,6 +432,9 @@ fn on_disks(pool: &ManagedPool) -> BTreeMap<String, Super> {
     }
     let links = inventory::by_id_links(Path::new("/dev/disk/by-id"));
     for disk in inventory::passive() {
+        if super::silent::is(&disk.name) {
+            continue;
+        }
         let path = if pool.encrypted {
             mapper_on(pool, &disk.name)
         } else {
@@ -1215,16 +1218,33 @@ fn release(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Ref
     })
 }
 
-/// Opens a closed pool once its disks are connected, trying again when other
-/// disks are.
+/// Has udev look at a disk again that it knows nothing about. It gives up on a
+/// disk that doesn't answer for minutes, and systemd then waits for that disk
+/// for ever, also once it answers.
+fn announce(disk: &str) {
+    let known = std::fs::read_to_string(format!("/sys/class/block/{disk}/dev"))
+        .is_ok_and(|n| Path::new(&format!("/run/udev/data/b{}", n.trim())).exists());
+    if !known {
+        let device = format!("/dev/{disk}");
+        let _ = try_run("udevadm", &["trigger", "--action=change", &device]);
+    }
+}
+
+/// Opens a closed pool once its disks are connected and answer, trying again
+/// when other disks do.
 fn reopen(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refusal> {
     let by_uuid = format!("/dev/disk/by-uuid/{}", pool.uuid);
     // A disk's lasting name appears a moment after the disk.
     let links = inventory::by_id_links(Path::new("/dev/disk/by-id"));
-    let connected: BTreeSet<String> = inventory::passive()
-        .into_iter()
-        .filter(|d| links.contains_key(&d.name))
-        .map(|d| d.id)
+    let present = inventory::passive();
+    let silent = super::silent::disks();
+    for disk in present.iter().filter(|d| !silent.contains(&d.name)) {
+        announce(&disk.name);
+    }
+    let connected: BTreeSet<String> = present
+        .iter()
+        .filter(|d| links.contains_key(&d.name) && !silent.contains(&d.name))
+        .map(|d| d.id.clone())
         .collect();
     let connected_now = connected.clone();
     let mut disks = pool.disks.clone();
@@ -1242,11 +1262,15 @@ fn reopen(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refu
     } else {
         Path::new(&by_uuid).exists()
     };
+    let waits = present
+        .iter()
+        .any(|d| disks.contains(&d.id) && silent.contains(&d.name));
     if TRIED
         .lock()
         .expect("tried pools")
         .insert(pool.name.clone(), connected.clone())
         == Some(connected)
+        || waits
     {
         return Ok(());
     }
@@ -1268,6 +1292,10 @@ fn reopen(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refu
         }
     }
     if !ready {
+        if !is_mirror(pool) {
+            // The name of its file system can appear after those of its disks.
+            TRIED.lock().expect("tried pools").remove(&pool.name);
+        }
         return Ok(());
     }
     if !is_mirror(pool) {
