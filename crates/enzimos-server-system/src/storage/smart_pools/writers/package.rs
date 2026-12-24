@@ -31,7 +31,11 @@ fn files() -> Result<Files> {
 fn verify() -> Result<Files> {
     let before = files()?;
     let installed = command("pacman", &["-Q", "samba", "smbclient", "enzimos-smart-vfs"])?;
-    require(installed == PIN, "unsupported Smart VFS version")?;
+    let list = |packages: &str| packages.trim().replace('\n', ", ");
+    require(
+        installed == PIN,
+        &format!("needs {}, installed {}", list(PIN), list(&installed)),
+    )?;
     for (path, owner) in [
         (SMB, "samba"),
         (BASE, "smbclient"),
@@ -53,7 +57,13 @@ fn verify() -> Result<Files> {
 pub fn available() -> bool {
     static VERIFIED: OnceLock<Option<Files>> = OnceLock::new();
     VERIFIED
-        .get_or_init(|| verify().ok())
+        .get_or_init(|| {
+            verify()
+                .inspect_err(|e| {
+                    tracing::error!(%e, "Smart Pool folders stay read-only: the installed Samba packages were not accepted");
+                })
+                .ok()
+        })
         .as_ref()
         .is_some_and(|expected| files().is_ok_and(|actual| &actual == expected))
 }
