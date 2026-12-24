@@ -3892,6 +3892,7 @@ smart-job-pool-calibrate-disks = Calibrating pool disks
 smart-job-pool-grow = Expanding folder space
 smart-job-other = Storage job in progress
 smart-write-back-risk = Write-back needs 2 SSDs. If both fail, files in this folder can be lost, including older ones. Keep a backup.
+smart-cache-pause = While the SSD cache is set up, saving in this pool’s other Smart folders pauses for a few seconds.
 smart-space-held = Deleted files keep taking up space while a snapshot or Recently deleted still holds them.
 smart-full = Full
 smart-full-title = { $folder } is full

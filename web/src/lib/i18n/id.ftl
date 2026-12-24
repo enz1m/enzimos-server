@@ -3784,6 +3784,7 @@ smart-job-pool-calibrate-disks = Mengalibrasi disk pool
 smart-job-pool-grow = Memperluas ruang folder
 smart-job-other = Tugas penyimpanan berjalan
 smart-write-back-risk = Write-back membutuhkan 2 SSD. Jika keduanya rusak, file di folder ini bisa hilang, termasuk yang lama. Simpan cadangan.
+smart-cache-pause = Saat cache SSD disiapkan, penyimpanan ke folder Smart lain di pool ini berhenti beberapa detik.
 smart-space-held = File yang dihapus tetap memakan ruang selama masih disimpan di snapshot atau Baru dihapus.
 smart-full = Penuh
 smart-full-title = { $folder } penuh

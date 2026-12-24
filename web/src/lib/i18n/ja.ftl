@@ -3784,6 +3784,7 @@ smart-job-pool-calibrate-disks = プールのディスクを調整していま�
 smart-job-pool-grow = フォルダーの容量を拡張しています
 smart-job-other = ストレージの処理を実行しています
 smart-write-back-risk = ライトバックには SSD が 2 台必要です。両方が故障すると、以前のものも含めて、このフォルダーのファイルが失われることがあります。バックアップを用意してください。
+smart-cache-pause = SSD キャッシュの準備中は、このプールのほかの Smart フォルダーへの保存が数秒間止まります。
 smart-space-held = 削除したファイルは、スナップショットまたは「最近削除されたもの」に残っている間、容量を使い続けます。
 smart-full = 満杯
 smart-full-title = { $folder } は満杯です

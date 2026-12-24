@@ -576,6 +576,7 @@
               {t("smart-write-back-risk")}
             </p>
           {/if}
+          <p class="hint">{t("smart-cache-pause")}</p>
         </div>
       {/if}
 
