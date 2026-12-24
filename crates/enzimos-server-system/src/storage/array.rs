@@ -17,7 +17,9 @@
 //! while the array is unlocked.
 
 use std::collections::BTreeMap;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 use enzimos_server_protocol::{ArrayParity, ImportKind, PoolKind, PoolLayout, ShareAccess};
 use serde_json::{Value, json};
@@ -31,6 +33,9 @@ use crate::provider::{ProgressFn, Provider, RunFuture};
 pub const ARRAY_ROOT: &str = "/srv/arrays";
 const UNITS: &str = "/etc/systemd/system";
 const SNAPRAID_CONF: &str = "/etc/snapraid.conf";
+const NO_MEMORY: &str = "This server ran out of memory while working on the parity. Try again when less is running, or add memory.";
+/// What SnapRAID keeps in memory for each block of data, in bytes.
+const BLOCK_MEMORY: u64 = 20;
 const SNAPRAID_STATE: &str = "/var/lib/enzimos-server-system/snapraid";
 /// Where keys for disks this server encrypted are kept on each passphrase
 /// disk.
@@ -200,11 +205,75 @@ pub fn merged_unit(
     )
 }
 
+/// Runs SnapRAID with an array's configuration: whether it worked, and what
+/// it said.
+pub(super) fn snapraid(args: &[&str]) -> (bool, String) {
+    let output = Command::new("snapraid")
+        .args(["--conf", SNAPRAID_CONF])
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|child| {
+            super::stop_first(&child);
+            child.wait_with_output()
+        });
+    let output = match output {
+        Ok(output) => output,
+        Err(e) => return (false, format!("snapraid: {e}")),
+    };
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if output.status.signal() == Some(9) || text.contains("Low Memory") {
+        return (false, NO_MEMORY.into());
+    }
+    (output.status.success(), text)
+}
+
+/// Like [`snapraid`], for a step that has to work.
+pub(super) fn parity(code: &'static str, args: &[&str]) -> Result<(), Refusal> {
+    let (ok, text) = snapraid(args);
+    ok.then_some(())
+        .ok_or_else(|| Refusal(code, super::health::last_lines(&text, 4)))
+}
+
+/// The block size in KiB that lets SnapRAID handle an array of this size in a
+/// third of the memory. It can't be changed later without new parity. Larger
+/// blocks waste more room on small files, so past 2 MiB there is none.
+fn block_size(bytes: u64, memory: u64) -> Option<u64> {
+    [256, 512, 1024, 2048]
+        .into_iter()
+        .find(|kib| bytes / (kib * 1024) * BLOCK_MEMORY <= memory / 3)
+}
+
+fn array_block_size(disks: &[ArrayDisk]) -> Result<u64, Refusal> {
+    let bytes = disks.iter().map(|d| d.size_bytes).sum();
+    let system = rustix::system::sysinfo();
+    let memory = system.totalram as u64 * u64::from(system.mem_unit);
+    block_size(bytes, memory).ok_or_else(|| {
+        Refusal(
+            "request-invalid",
+            "This array is too large for the memory in this server. Add memory, then turn on parity.".into(),
+        )
+    })
+}
+
 /// SnapRAID's configuration for one array: the parity file on the parity
 /// disk, a content file on every data disk and one on the system disk.
-pub fn snapraid_conf(pool: &str, parity_mount: &str, disks: &[ArrayDisk]) -> String {
+pub fn snapraid_conf(
+    pool: &str,
+    parity_mount: &str,
+    disks: &[ArrayDisk],
+    block_size: u64,
+) -> String {
     let mut out = format!(
         "# Written by enzimOS Server for the adopted array {pool}.\n\
+         blocksize {block_size}\n\
          parity {parity_mount}/snapraid.parity\n\
          content {SNAPRAID_STATE}/snapraid.content\n"
     );
@@ -811,6 +880,7 @@ impl Provider for ArrayParitySet {
                 "the parity disk is smaller than the largest data disk".into(),
             ));
         }
+        array_block_size(&array.disks)?;
         let inventory = inventory::gather(&durable)?;
         let present = inventory
             .iter()
@@ -871,6 +941,7 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
         return Err(Refusal("disk-not-found", disk.id.clone()));
     }
     super::burnin::guard([(disk.id.as_str(), disk.by_id.as_str())])?;
+    let block_size = array_block_size(&array.disks)?;
     progress("erasing");
     let mount = format!("{ARRAY_ROOT}/{pool}/parity");
     std::fs::create_dir_all(&mount).map_err(|e| Refusal("command-failed", e.to_string()))?;
@@ -894,7 +965,10 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
     progress("configuring");
     std::fs::create_dir_all(SNAPRAID_STATE)
         .map_err(|e| Refusal("command-failed", e.to_string()))?;
-    write_file(SNAPRAID_CONF, &snapraid_conf(&pool, &mount, &array.disks))?;
+    write_file(
+        SNAPRAID_CONF,
+        &snapraid_conf(&pool, &mount, &array.disks, block_size),
+    )?;
     state.update_durable(|s| {
         if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool)
             && let Some(a) = p.array.as_mut()
@@ -909,11 +983,7 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
         Ok(())
     })?;
     progress("syncing");
-    run(
-        "parity-sync-failed",
-        "snapraid",
-        &["--conf", SNAPRAID_CONF, "sync"],
-    )?;
+    parity("parity-sync-failed", &["sync"])?;
     // The first sync counts as the schedule's first run.
     let now = super::now();
     state.update_durable(|s| {
@@ -960,6 +1030,15 @@ mod tests {
             key: String::new(),
             mapper: String::new(),
         }
+    }
+
+    #[test]
+    fn a_large_array_gets_larger_blocks_or_no_parity() {
+        let (tb, gib) = (1_000_000_000_000, 1 << 30);
+        assert_eq!(block_size(16 * tb, 4 * gib), Some(256));
+        assert_eq!(block_size(80 * tb, 4 * gib), Some(2048));
+        assert_eq!(block_size(80 * tb, 32 * gib), Some(256));
+        assert_eq!(block_size(400 * tb, 4 * gib), None);
     }
 
     #[test]

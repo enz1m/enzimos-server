@@ -29,8 +29,6 @@ use super::{POOL_ROOT, inventory, param_str, run, try_run};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 
-const SNAPRAID_CONF: &str = "/etc/snapraid.conf";
-
 /// The part of a disk id that also appears in its `/dev/disk/by-id` names.
 fn id_needle(id: &str) -> &str {
     id.strip_prefix("serial-").unwrap_or(id)
@@ -1087,26 +1085,14 @@ fn replace_array(
     run("mount-failed", "systemctl", &["start", &unit_name])?;
     progress("replace-rebuild");
     let log = format!("/var/lib/enzimos-server-system/snapraid/fix-{slot}.log");
-    run(
-        "rebuild-failed",
-        "snapraid",
-        &["--conf", SNAPRAID_CONF, "-d", &slot, "-l", &log, "fix"],
-    )?;
+    array::parity("rebuild-failed", &["-d", &slot, "-l", &log, "fix"])?;
     progress("replace-check");
-    run(
-        "rebuild-failed",
-        "snapraid",
-        &["--conf", SNAPRAID_CONF, "-d", &slot, "-a", "check"],
-    )?;
+    array::parity("rebuild-failed", &["-d", &slot, "-a", "check"])?;
     if slot != "parity" {
         share_rebuilt(&disk.mount)?;
     }
     progress("replace-sync");
-    run(
-        "parity-sync-failed",
-        "snapraid",
-        &["--conf", SNAPRAID_CONF, "sync"],
-    )?;
+    array::parity("parity-sync-failed", &["sync"])?;
     let data_mounted = array_config
         .disks
         .iter()

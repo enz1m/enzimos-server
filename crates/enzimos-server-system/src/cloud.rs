@@ -9,7 +9,7 @@ use rustix::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::{fs::PermissionsExt, process::ExitStatusExt};
 use std::{
     collections::HashMap,
     ffi::OsStr,
@@ -48,6 +48,7 @@ const NO_REPOSITORY: &str = "There is no backup repository at this address.";
 const LOCKED: &str = "Another backup is using this repository. Try again later.";
 const IN_USE: &str = "Another computer is using this backup place. Try again later.";
 const NOT_HERE: &str = "Its pool is not here, or it is locked.";
+const NO_MEMORY: &str = "This server ran out of memory during the backup job. Try again when less is running, or add memory.";
 const UNREADABLE: &str = "Some files could not be read, so the backup is not complete.";
 const UNAVAILABLE: &str = "A selected location is unavailable or no longer mounted.";
 const NO_DISK: &str = "The backup disk is not connected, or it is shared or read-only. Connect it under Disks. Nothing was saved.";
@@ -878,6 +879,8 @@ fn reason(code: Option<i32>, output: &str) -> &'static str {
             "couldn't fetch token",
         ]) {
             Some(KEY)
+        } else if any(&["signal: killed", "out of memory", "cannot allocate memory"]) {
+            Some(NO_MEMORY)
         } else if any(&[
             "no space left",
             "disk quota exceeded",
@@ -926,6 +929,7 @@ fn execute(
     job.check()?;
     *job.phase.lock().unwrap() = phase.into();
     let mut child = cmd.spawn().map_err(|_| "Cannot start restic.")?;
+    storage::stop_first(&child);
     let out = child.stdout.take().ok_or(FAILED)?;
     let err = child.stderr.take();
     let start = Instant::now();
@@ -1060,6 +1064,7 @@ fn execute(
             Err(e) if e != FAILED => Err(e),
             // Restic keeps trying a server that does not answer.
             _ if stop.is_some() && timeout == 300 => Err(UNREACHABLE),
+            _ if stop.is_none() && status.signal() == Some(9) => Err(NO_MEMORY),
             _ if !status.success() => Err(reason(status.code(), &errors)),
             result => result,
         }
@@ -1960,6 +1965,11 @@ mod tests {
                 NO_SPACE,
             ),
             (1, "Fatal: open /x/keys: permission denied", NOT_ALLOWED),
+            (
+                1,
+                "rclone: signal: killed\nFatal: unexpected EOF",
+                NO_MEMORY,
+            ),
             (3, "error: open /home/a: permission denied", UNREADABLE),
             (12, "", PASSWORD),
             (1, "Fatal: repository contains errors", DAMAGED),

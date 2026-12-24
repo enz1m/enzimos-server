@@ -16,13 +16,13 @@ use enzimos_server_protocol::{
 };
 use serde_json::{Value, json};
 
+use super::array::snapraid;
 use super::state::{CheckRecord, Durable, ManagedPool, StateFiles};
 use super::{POOL_ROOT, param_str, try_run};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 
 const DAY: i64 = 24 * 60 * 60;
-const SNAPRAID_CONF: &str = "/etc/snapraid.conf";
 
 /// Checks running now, and pools a replacement is working on: `pool/kind`
 /// and `pool/replace`.
@@ -362,7 +362,7 @@ pub(super) fn capture(program: &str, args: &[&str]) -> (bool, String) {
     }
 }
 
-fn last_lines(text: &str, n: usize) -> String {
+pub(super) fn last_lines(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim)
@@ -400,7 +400,7 @@ fn run_check(pool: &ManagedPool, kind: &str) -> (&'static str, String) {
             ),
         ),
         (PoolKind::Array, "sync") => {
-            let (ok, out) = capture("snapraid", &["--conf", SNAPRAID_CONF, "sync"]);
+            let (ok, out) = snapraid(&["sync"]);
             if ok {
                 ("ok", String::new())
             } else {
@@ -408,10 +408,7 @@ fn run_check(pool: &ManagedPool, kind: &str) -> (&'static str, String) {
             }
         }
         (PoolKind::Array, _) => {
-            let (ok, out) = capture(
-                "snapraid",
-                &["--conf", SNAPRAID_CONF, "scrub", "-p", "8", "-o", "10"],
-            );
+            let (ok, out) = snapraid(&["scrub", "-p", "8", "-o", "10"]);
             if ok && !out.contains("DANGER") {
                 ("ok", String::new())
             } else {

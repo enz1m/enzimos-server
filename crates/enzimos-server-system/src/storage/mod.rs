@@ -61,6 +61,11 @@ pub fn run(code: &'static str, program: &str, args: &[&str]) -> Result<String, R
     }
 }
 
+/// When memory runs out, the kernel stops this program first, not the service.
+pub fn stop_first(child: &std::process::Child) {
+    let _ = std::fs::write(format!("/proc/{}/oom_score_adj", child.id()), "900");
+}
+
 /// Seconds since the Unix epoch.
 pub fn now() -> i64 {
     std::time::SystemTime::now()

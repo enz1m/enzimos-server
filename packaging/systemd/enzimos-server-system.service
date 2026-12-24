@@ -7,6 +7,9 @@ After=smb.service
 LimitCORE=0
 CoredumpFilter=0x0
 MemorySwapMax=0
+# A backup or parity program that runs out of memory must not take the service
+# and its open folders with it.
+OOMPolicy=continue
 LimitMEMLOCK=infinity
 MemoryDenyWriteExecute=yes
 Type=dbus
