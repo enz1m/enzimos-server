@@ -44,6 +44,9 @@ const KEY_DIR: &str = ".enzimos/keys";
 const MERGERFS_OPTIONS: &str =
     "allow_other,cache.files=off,dropcacheonclose=true,category.create=mfs,moveonenospc=true";
 
+/// What uses the pools.
+const USERS: &str = "enzimos-server-pool-unlock.service smb.service nfsv4-server.service nfs-server.service docker.service virtqemud.service libvirt-guests.service enzimos-server-ai.service enzimos-server-system.service";
+
 /// The space mergerfs keeps free on each disk: 4 GiB, or a twentieth of the
 /// smallest disk when that is less.
 pub fn min_free(disks: &[ArrayDisk]) -> u64 {
@@ -162,15 +165,17 @@ fn unit_name(path: &str) -> Result<String, Refusal> {
 
 /// A disk's mount unit: its partition by its stable name, or its mapping.
 /// `at_boot` is false for an encrypted array, whose units the unlock starts.
+/// The system's own folders are mounted first and don't wait for it: a disk
+/// that doesn't answer would keep the whole start waiting.
 pub fn disk_unit(device: &str, mount: &str, filesystem: &str, at_boot: bool) -> String {
     // nouuid: Unraid can leave XFS disks with the same file system UUID.
     let options = match filesystem {
-        "xfs" => "nouuid,nodev,nosuid",
-        _ => "nodev,nosuid",
+        "xfs" => "nouuid,nodev,nosuid,nofail",
+        _ => "nodev,nosuid,nofail",
     };
     format!(
         "# Written by enzimOS Server: a disk of an adopted array.\n\
-         [Unit]\nDescription=Array disk {mount}\n\
+         [Unit]\nDescription=Array disk {mount}\nAfter=local-fs.target\n\
          [Mount]\nWhat={device}\nWhere={mount}\nType={filesystem}\nOptions={options}\n{install}",
         install = install(at_boot),
     )
@@ -186,7 +191,8 @@ fn install(at_boot: bool) -> &'static str {
 
 /// The merged view's mount unit: needs every data disk. The type is
 /// `mergerfs`, which runs mergerfs's own mount helper; `fuse.mergerfs` would
-/// need a `mount.fuse` helper the system does not have.
+/// need a `mount.fuse` helper the system does not have. What uses the pools
+/// starts after it and stops before it.
 pub fn merged_unit(
     pool: &str,
     disks: &[String],
@@ -197,9 +203,9 @@ pub fn merged_unit(
     let units = disk_units.join(" ");
     format!(
         "# Written by enzimOS Server: the merged view of an adopted array.\n\
-         [Unit]\nDescription=Array {pool}\nRequires={units}\nAfter={units}\n\
+         [Unit]\nDescription=Array {pool}\nRequires={units}\nAfter={units}\nBefore={USERS}\n\
          [Mount]\nWhat={what}\nWhere={POOL_ROOT}/{pool}\nType=mergerfs\n\
-         Options={MERGERFS_OPTIONS},minfreespace={min_free},fsname={pool}\n{install}",
+         Options={MERGERFS_OPTIONS},minfreespace={min_free},fsname={pool},nofail\n{install}",
         what = disks.join(":"),
         install = install(at_boot),
     )
