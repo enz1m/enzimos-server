@@ -1328,6 +1328,10 @@ pub fn provision_fast_mirror_home(
                 let _ = super::linux::command("udevadm", &["settle", "--timeout=10"]);
                 super::linux::command("integritysetup", &["close", name])?;
                 open_integrity(backing, name, false)?;
+            } else {
+                // md reads this side first, and an SSD can still hold the file
+                // system of an earlier folder.
+                super::first_pass::erase_ends(map_path)?;
             }
             let size_bytes: u64 = super::linux::command("blockdev", &["--getsize64", map_path])?
                 .trim()
