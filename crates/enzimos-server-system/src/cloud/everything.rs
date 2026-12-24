@@ -1,7 +1,7 @@
 //! A plan that saves everything, what is new included, except what somebody
 //! left out.
 use super::{
-    ALL_TAG, Apps, FAILED, Job, Plan, Request, Result, Source, TAG, execute, own_folders,
+    ALL_TAG, Apps, FAILED, Job, Plan, Request, Result, Source, TAG, WHOLE, execute, own_folders,
     repository, storage,
 };
 use enzimos_server_protocol::PoolKind;
@@ -240,6 +240,36 @@ pub(super) fn pin(
     Ok(owed.into_iter().map(|o| o.item.clone()).collect())
 }
 
+/// Everything that is whole in one of the copies.
+pub(super) fn marks(copies: &[Value]) -> BTreeSet<&str> {
+    let tags = copies.iter().flat_map(tags_of);
+    tags.filter(|t| t.starts_with("has-")).collect()
+}
+
+/// The copies that broke off before it was known what is whole in them.
+pub(super) fn broken_off(copies: &[Value]) -> HashSet<&str> {
+    let broken = |copy: &&Value| !tags_of(copy).any(|t| t.starts_with("has-"));
+    let copies = copies.iter().filter(broken);
+    copies.filter_map(|copy| copy["id"].as_str()).collect()
+}
+
+/// The copies of the same things that can go: those older than the last `keep`
+/// whole ones. Others may have broken off, so they neither count nor go before.
+pub(super) fn outdated(copies: &[Value], keep: u16) -> Option<Vec<String>> {
+    let time = |copy: &Value| copy["time"].as_str()?.parse::<jiff::Timestamp>().ok();
+    let times: Vec<_> = copies.iter().map(time).collect::<Option<_>>()?;
+    let whole = |copy: &Value| tags_of(copy).any(|t| t == WHOLE);
+    let mut counted: Vec<_> = copies.iter().zip(&times).collect();
+    counted.retain(|(copy, _)| whole(copy));
+    counted.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
+    let Some((_, oldest)) = counted.get(usize::from(keep).checked_sub(1)?) else {
+        return Some(Vec::new());
+    };
+    let gone = copies.iter().zip(&times).filter(|(_, time)| time < oldest);
+    gone.map(|(copy, _)| Some(copy["id"].as_str()?.to_owned()))
+        .collect()
+}
+
 /// The copies that can go, from what restic would remove: all but the last one
 /// of anything, which stays also when that is long gone from the server.
 pub(super) fn expendable(groups: &Value) -> Option<Vec<String>> {
@@ -275,6 +305,21 @@ pub(super) fn expendable(groups: &Value) -> Option<Vec<String>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_copy_that_broke_off_never_replaces_a_whole_one() {
+        let copy = |id: &str, day: u8, tags: &[&str]| json!({"id":id,"time":format!("2026-01-{day:02}T03:00:00+01:00"),"tags":tags});
+        let mut copies = vec![
+            copy("earlier", 1, &[TAG]),
+            copy("a", 2, &[TAG, WHOLE]),
+            copy("broken", 3, &[TAG]),
+            copy("b", 4, &[TAG, WHOLE]),
+        ];
+        assert_eq!(outdated(&copies, 2).unwrap(), ["earlier"]);
+        assert!(outdated(&copies, 3).unwrap().is_empty());
+        copies.push(copy("c", 5, &[TAG, WHOLE]));
+        assert_eq!(outdated(&copies, 2).unwrap(), ["earlier", "a", "broken"]);
+    }
 
     #[test]
     fn the_last_copy_of_anything_stays() {

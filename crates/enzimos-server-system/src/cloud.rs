@@ -64,6 +64,9 @@ const OCCUPIED: &str =
 const TAG: &str = "enzimos-cloud";
 /// On every copy of a plan that saves everything.
 const ALL_TAG: &str = "everything";
+/// On every other copy that has all it was to hold. Earlier ones, and those that
+/// broke off, don't have it.
+const WHOLE: &str = "whole";
 const CONFIG: &str = "settings.enzimos-backup";
 
 #[derive(Clone, Default, Deserialize)]
@@ -1851,20 +1854,29 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                 "names": p.sources.iter().filter_map(|id| Some((id.as_str(), name(id)?))).collect::<HashMap<_, _>>(),
             });
             let changed = missed.len() > before;
-            if p.all || changed {
-                // Something that went away while it was copied is still in here,
-                // but it must not count as saved.
-                let id = job.snapshot.lock().unwrap().clone().ok_or(FAILED)?;
-                let tags = match p.all {
-                    true => everything::tags(&saved),
-                    false => TAG.into(),
-                };
-                past_locks(job, p, dir, || {
-                    let mut tag = repository(p, dir)?;
-                    tag.args(["tag", "--set", &tags, &id]);
-                    execute(job, tag, "retention", None)
-                })?;
-            }
+            // Something that went away while it was copied is still in here, but
+            // it must not count as saved.
+            let id = job.snapshot.lock().unwrap().clone().ok_or(FAILED)?;
+            let marks = match (p.all, changed) {
+                (true, _) => everything::tags(&saved),
+                (false, true) => TAG.into(),
+                (false, false) => format!("{tags},{WHOLE}"),
+            };
+            let marked = past_locks(job, p, dir, || {
+                let mut tag = repository(p, dir)?;
+                tag.args(["tag", "--set", &marks, &id]);
+                execute(job, tag, "retention", None)
+            });
+            match marked {
+                // It is whole, but doesn't count, so nothing can go for it.
+                Err(e) if !p.all && !changed => {
+                    job.check()?;
+                    tracing::warn!(%e, "off-site backup not marked");
+                    result["uncleaned"] = json!(true);
+                    return Ok(result);
+                }
+                marked => marked?,
+            };
             if changed {
                 return Ok(result);
             }
@@ -1882,17 +1894,39 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
             result["settled"] = json!(settled.as_deref().unwrap_or_default());
             let clean = || -> Result<()> {
                 settled.as_ref().map_err(|e| *e)?;
-                let mut forget = repository(p, dir)?;
-                forget.args(["forget", "--host", &p.series]);
-                if !p.all {
-                    forget.args(["--tag", &tags, "--group-by", "host", "--keep-last"]);
-                    forget.args([&p.keep.to_string(), "--prune"]);
-                    return execute(job, forget, "retention", None).map(drop);
-                }
-                forget.args(["--tag", ALL_TAG]).args(everything::KEEP);
-                let groups = serde_json::from_slice(&execute(job, forget, "thinning", None)?);
-                let gone = groups.ok().and_then(|g| everything::expendable(&g));
-                let gone = gone.ok_or(FAILED)?;
+                let mut list = repository(p, dir)?;
+                let tag = if p.all { ALL_TAG } else { &tags };
+                list.args(["--json", "snapshots", "--host", &p.series, "--tag", tag]);
+                let copies: Vec<Value> =
+                    serde_json::from_slice(&execute(job, list, "thinning", None)?)
+                        .map_err(|_| FAILED)?;
+                let gone = if p.all {
+                    let aged = |tags: &[String]| -> Result<Vec<String>> {
+                        let mut forget = repository(p, dir)?;
+                        forget.args(["forget", "--host", &p.series]);
+                        for tag in tags {
+                            forget.args(["--tag", tag]);
+                        }
+                        forget.args(everything::KEEP);
+                        let groups =
+                            serde_json::from_slice(&execute(job, forget, "thinning", None)?);
+                        let gone = groups.ok().and_then(|g| everything::expendable(&g));
+                        gone.ok_or(FAILED)
+                    };
+                    // One that broke off must not take the place of another.
+                    let marks = everything::marks(&copies);
+                    if marks.is_empty() {
+                        return Ok(());
+                    }
+                    let both = |mark| format!("{ALL_TAG},{mark}");
+                    let mut gone = aged(&marks.into_iter().map(both).collect::<Vec<_>>())?;
+                    let broken = everything::broken_off(&copies);
+                    let old = aged(&[ALL_TAG.into()])?.into_iter();
+                    gone.extend(old.filter(|id| broken.contains(id.as_str())));
+                    gone
+                } else {
+                    everything::outdated(&copies, p.keep).ok_or(FAILED)?
+                };
                 if !gone.is_empty() {
                     let mut forget = repository(p, dir)?;
                     forget.args(["forget", "--prune", "--"]).args(gone);
