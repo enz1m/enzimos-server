@@ -839,7 +839,9 @@ impl Store {
                     "FastMirror home offline verification requires read-only mount",
                 )?;
                 self.no_errors_counted(pool, layout, fs_uuid, &root)?;
-                super::ssd_tier::validate_fast_mirror_for_smb(pool, fm, &self.journal)?;
+                if !super::ssd_tier::new_side_complete(pool, fm, &self.journal)? {
+                    super::ssd_tier::validate_fast_mirror_for_smb(pool, fm, &self.journal)?;
+                }
                 Ok(())
             }
         }

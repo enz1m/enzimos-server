@@ -3801,6 +3801,28 @@ pub(super) fn verify_dm_integrity_zero_mismatches(dm_name: &str) -> Result<()> {
     )
 }
 
+/// Whether the copy to a new side is done and only its record is left. Writers
+/// that opened during the copy have to close before that. Fails unless both
+/// sides pass what the record itself asks for.
+pub(super) fn new_side_complete(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    journal: &super::journal::Journal,
+) -> Result<bool> {
+    let Some(job) = replacement_job(pool, journal)?.filter(|job| {
+        job.home_id == fm.home_id && job.phase == FastMirrorReplacePhase::Rebuilding
+    }) else {
+        return Ok(false);
+    };
+    if !fast_mirror_rebuilt(pool, &fm.home_id) {
+        return Ok(false);
+    }
+    let authority = verify_live_mirror(pool, fm, &job.side, journal)?;
+    agrees(fm, authority.as_ref())?;
+    super::linux::no_device_errors(&fast_mirror_mount_path(pool, &fm.home_id))?;
+    Ok(true)
+}
+
 pub(super) fn validate_fast_mirror_for_smb(
     pool: &str,
     fm: &FastMirrorRecord,
