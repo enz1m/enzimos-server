@@ -929,6 +929,8 @@ pub fn pacman_u_args(closed_conf: &Path, staged: &[PathBuf]) -> Vec<String> {
         closed_conf.to_string_lossy().into_owned(),
         "-U".to_owned(),
         "--noconfirm".to_owned(),
+        // ALPM_QUESTION_CONFLICT_PKG. The removal hook checks the actual targets.
+        "--ask=4".to_owned(),
     ];
     for path in staged {
         args.push(path.to_string_lossy().into_owned());
@@ -947,12 +949,68 @@ fn parse_local_packages(listing: &str) -> std::collections::BTreeMap<&str, &str>
     map
 }
 
+// A conflict can also come from the old package or a virtual dependency.
+// Only the staged packages may authorize removal by name.
+fn guard_removals(tx: &StagedTransaction) -> Result<Vec<String>, Refusal> {
+    let dir = tx.stage_dir.path();
+    let mut allowed = Vec::new();
+    for path in &tx.staged {
+        let info = run("bsdtar", &["-xOqf", &path.to_string_lossy(), ".PKGINFO"])?;
+        for line in info.lines() {
+            let Some((field, value)) = line.split_once(" = ") else {
+                continue;
+            };
+            let name = value.split(['=', '<', '>']).next().unwrap_or_default();
+            let essential = matches!(name, "linux" | "samba" | "smbclient" | "btrfs-progs")
+                || name.starts_with("enzimos-")
+                || name.starts_with("zfs");
+            if field == "replaces" || (field == "conflict" && !essential) {
+                allowed.push(name.to_owned());
+            }
+        }
+    }
+    let fail = |e: std::io::Error| refuse("update-verify-failed", e.to_string());
+    std::fs::write(dir.join("allowed"), allowed.join("\n")).map_err(fail)?;
+    std::fs::write(dir.join("removed"), "").map_err(fail)?;
+    std::fs::write(
+        dir.join("check-removals"),
+        r#"set -eu
+cd "$1"
+while IFS= read -r name; do
+    grep -Fxq -- "$name" allowed || exit 1
+    echo "$name" >> removed
+done
+"#,
+    )
+    .map_err(fail)?;
+    let path = dir.display();
+    std::fs::write(dir.join("00-guard-removals.hook"), format!(
+        "[Trigger]\nOperation = Remove\nType = Package\nTarget = *\n[Action]\nWhen = PreTransaction\nExec = /bin/sh {path}/check-removals {path}\nNeedsTargets\nAbortOnFail\n"
+    )).map_err(fail)?;
+    std::fs::write(
+        &tx.closed_conf,
+        format!("{}HookDir = {path}\n", closed_pacman_conf()),
+    )
+    .map_err(fail)?;
+    Ok(allowed)
+}
+
 pub fn verify_installed_matches_pinned(
     pinned: &PinnedTransaction,
     pre_local: &str,
     post_local: &str,
+    allowed: &[String],
+    removed: &str,
 ) -> Result<(), Refusal> {
     let mut expected = parse_local_packages(pre_local);
+    for name in removed.lines() {
+        if !allowed.iter().any(|a| a == name) || expected.remove(name).is_none() {
+            return Err(refuse(
+                "update-transaction-changed",
+                format!("unexpected removal: {name}"),
+            ));
+        }
+    }
     for pkg in &pinned.packages {
         expected.insert(pkg.name.as_str(), pkg.version.as_str());
     }
@@ -1783,7 +1841,7 @@ fn apply(
     }
     let sync_dir = Path::new(PACMAN_SYNC_DIR);
     let cache_dir = Path::new(PACMAN_CACHE_DIR);
-    let prepared = (|| -> Result<(StagedTransaction, String), Refusal> {
+    let prepared = (|| -> Result<(StagedTransaction, String, Vec<String>), Refusal> {
         let (planned_with_files, local) = resolve_apply_queries(
             run(
                 "pacman",
@@ -1866,9 +1924,10 @@ fn apply(
                 Path::new(MODULE_SIGNER_CERT),
             )?;
         }
-        Ok((staged_tx, local))
+        let allowed = guard_removals(&staged_tx)?;
+        Ok((staged_tx, local, allowed))
     })();
-    let (staged_tx, pre_local) = match prepared {
+    let (staged_tx, pre_local, allowed) = match prepared {
         Ok(p) => p,
         Err(e) => {
             restore_includes();
@@ -1956,7 +2015,15 @@ fn apply(
     // Verify the installed package set matches the pinned transaction before
     // building the new boot image or recording installed.json.
     let post_verify = run("pacman", &["-Q"]).and_then(|post_local| {
-        verify_installed_matches_pinned(&staged_tx.pinned, &pre_local, &post_local)
+        let removed = std::fs::read_to_string(staged_tx.stage_dir.path().join("removed"))
+            .map_err(|e| refuse("update-verify-failed", e.to_string()))?;
+        verify_installed_matches_pinned(
+            &staged_tx.pinned,
+            &pre_local,
+            &post_local,
+            &allowed,
+            &removed,
+        )
     });
     if let Err(e) = post_verify {
         let _ = staged_tx.cleanup();
@@ -2518,9 +2585,10 @@ mod tests {
         assert_eq!(args[2], "-U");
         assert_eq!(args[3], "--noconfirm");
         assert!(!args.iter().any(|a| a == "-d" || a == "--nodeps"));
-        assert_eq!(args.len(), 6);
+        assert_eq!(args[4], "--ask=4");
+        assert_eq!(args.len(), 7);
         assert!(
-            args[4..]
+            args[5..]
                 .iter()
                 .all(|p| p.starts_with(staged_tx.stage_dir.path().to_str().unwrap()))
         );
@@ -2529,10 +2597,12 @@ mod tests {
         // missing dependency or unexpected extra package outside the pinned set.
         let pre_local = "bash 5.3-1\nlinux 7.3.8.arch1-1\nenzimos-driver-zfs 2.4.5-0\n";
         let post_ok = "bash 5.3-1\nlinux 7.3.9.arch1-1\nenzimos-driver-zfs 2.4.5-1\n";
-        assert!(verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_ok).is_ok());
+        assert!(
+            verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_ok, &[], "").is_ok()
+        );
         let post_missing = "bash 5.3-1\nlinux 7.3.9.arch1-1\n";
         assert_eq!(
-            verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_missing)
+            verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_missing, &[], "")
                 .unwrap_err()
                 .0,
             "update-transaction-changed"
@@ -2540,7 +2610,7 @@ mod tests {
         let post_extra =
             "bash 5.3-1\nlinux 7.3.9.arch1-1\nenzimos-driver-zfs 2.4.5-1\nunpinned-dep 1.0-1\n";
         assert_eq!(
-            verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_extra)
+            verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_extra, &[], "")
                 .unwrap_err()
                 .0,
             "update-transaction-changed"
@@ -2549,11 +2619,26 @@ mod tests {
         // must also fail closed.
         let post_unplanned_removal = "linux 7.3.9.arch1-1\nenzimos-driver-zfs 2.4.5-1\n";
         assert_eq!(
-            verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_unplanned_removal)
-                .unwrap_err()
-                .0,
+            verify_installed_matches_pinned(
+                &staged_tx.pinned,
+                pre_local,
+                post_unplanned_removal,
+                &[],
+                ""
+            )
+            .unwrap_err()
+            .0,
             "update-transaction-changed"
         );
+
+        let renamed = format!("{pre_local}old-package 1-1\n");
+        let allowed = ["old-package".to_owned()];
+        let verify = |removed| {
+            verify_installed_matches_pinned(&staged_tx.pinned, &renamed, post_ok, &allowed, removed)
+        };
+        assert!(verify("old-package\n").is_ok());
+        assert!(verify("").is_err());
+        assert!(verify("old-package\nbash\n").is_err());
 
         // Tampering with a staged file is caught before installation.
         std::fs::write(&staged_tx.staged[0], b"tampered").unwrap();
