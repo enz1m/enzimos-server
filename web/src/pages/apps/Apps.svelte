@@ -280,6 +280,7 @@
   });
 
   const selected = $derived(apps.installed.find((a) => a.id === selectedId) ?? null);
+  const selectedInstalledId = $derived(selected?.id);
   const customApp = $derived(inventory?.apps.find((a) => a.id === selectedId) ?? null);
   const customPages = $derived(customApp?.state.code === "running" ? pages(customApp.plan.stack) : []);
 
@@ -397,8 +398,12 @@
   ]);
 
   $effect(() => {
-    if (mode !== "installed" || !selected || activeTab !== "settings") return;
-    const app = selected;
+    if (!moveTargets.some((target) => target.name === movePool)) movePool = moveTargets[0]?.name ?? "";
+  });
+  $effect(() => {
+    // The list is read again every few seconds: only another app resets the form.
+    if (mode !== "installed" || !selectedInstalledId || activeTab !== "settings") return;
+    const app = untrack(() => selected!);
     let active = true;
     configureDetails = null;
     configureError = "";
@@ -409,8 +414,6 @@
     configureDraft = advancedConfigToDraft(app.advanced);
     configureAdvancedOpen = Boolean(app.advanced && Object.keys(app.advanced).length > 0);
     updatePolicy = app.updatePolicy ?? "off";
-    const otherPools = targets.filter((target) => target.name !== (app.dataset.split("/")[0] ?? ""));
-    movePool = otherPools[0]?.name ?? "";
     loadDetails(app.id)
       .then((d) => {
         if (active) configureDetails = d;

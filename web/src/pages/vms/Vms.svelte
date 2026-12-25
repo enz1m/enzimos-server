@@ -99,6 +99,7 @@
   onMount(() => {
     refresh();
     return pollVisible(() => {
+      if (!host) return refresh();
       source
         .overview()
         .then((o) => (overview = o))
