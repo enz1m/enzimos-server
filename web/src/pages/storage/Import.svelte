@@ -6,6 +6,7 @@
   import { bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
+  import PoolChange from "../../lib/storage/PoolChange.svelte";
   import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
   import { roleLabel } from "../../lib/storage/roles";
   import { Badge, Button, Icon, PageHeader, Row, Section, TextField, showToast } from "../../lib/ui";
@@ -20,6 +21,9 @@
   let adoptOpen = $state(false);
   let adoptName = $state("");
   let adoptWithout = $state(false);
+  let adopted = $state("");
+  let filesOpen = $state(false);
+  const adoptedPool = $derived(storage.pools.find((p) => p.name === adopted));
   const adoptMissing = $derived((chosen?.missing ?? []).filter((m) => !m.parity).map((m) => m.name));
   const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
   function startAdopt(candidate: ImportCandidate) {
@@ -100,6 +104,14 @@
 </script>
 
 <PageHeader title={t("import-title")} description={t("import-description")} />
+
+{#if adoptedPool}
+  <Section>
+    <Row icon="users" title={t("import-adopted-title", { name: adoptedPool.name })} subtitle={t("import-adopted-files")}>
+      {#snippet trailing()}<Button onclick={() => (filesOpen = true)}>{t("import-adopted-files-action")}</Button>{/snippet}
+    </Row>
+  </Section>
+{/if}
 
 {#if storage.imports.length === 0}
   <Section>
@@ -204,6 +216,10 @@
   </Section>
 {/each}
 
+{#if adoptedPool}
+  <PoolChange bind:open={filesOpen} mode="files-open" pool={adoptedPool} {storage} {onchanged} />
+{/if}
+
 <ChangeDialog
   bind:open={importOpen}
   icon="eye"
@@ -249,7 +265,10 @@
     chosen && adoptName && !nameError(adoptName) && (!adoptMissing.length || adoptWithout)
       ? { operation: "import-adopt", params: { candidate: chosen.id, name: adoptName, access: [{ user: account, level: "write" }], without: adoptMissing } }
       : null}
-  ondone={onchanged}
+  ondone={() => {
+    adopted = adoptName;
+    onchanged();
+  }}
 >
   {#snippet form()}
     <div class="form">

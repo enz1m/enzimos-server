@@ -1009,6 +1009,7 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                 replaceable: Vec::new(),
                 unproven_disk: None,
                 older: None,
+                files_opened: super::file_rights::is_recorded(&pool.name),
                 replace_interrupted: false,
                 not_restored: None,
                 gone_files: None,

@@ -5,6 +5,7 @@
   import {eligible,stable} from "./smart";
   import type { Pool } from "../api/generated/Pool";
   import type { StorageOverview } from "../api/generated/StorageOverview";
+  import { untrack } from "svelte";
   import { bytes } from "../format";
   import { t } from "../i18n";
   import { Button, Icon } from "../ui";
@@ -12,7 +13,7 @@
   import { transportName } from "./roles";
   import { driveName } from "./drives";
 
-  export type Mode = "cache" | "space" | "attach" | "upgrade" | "special" | "remove-cache" | "delete" | "release";
+  export type Mode = "cache" | "space" | "attach" | "upgrade" | "special" | "remove-cache" | "delete" | "release" | "files-open" | "files-undo";
   let {
     open = $bindable(false),
     mode,
@@ -55,6 +56,21 @@
       giveUp = false;
     }
   });
+  // Data of apps is never opened along with other folders.
+  const APP_FOLDERS = ["appdata", "system"];
+  const shares = $derived(storage.shares.filter((s) => s.path.startsWith(`${pool.path}/`)));
+  const holdsAppData = (path: string) => APP_FOLDERS.includes(path.slice(pool.path.length + 1).split("/")[0].toLowerCase());
+  const appShares = $derived(shares.filter((s) => holdsAppData(s.path)));
+  let opened = $state<string[]>([]);
+  const opensAppData = $derived(appShares.some((s) => opened.includes(s.name)));
+  $effect(() => {
+    if (open && mode === "files-open") opened = untrack(() => shares.filter((s) => !holdsAppData(s.path)).map((s) => s.name));
+  });
+  function toggle(name: string) {
+    const app = appShares.some((s) => s.name === name);
+    if (opened.includes(name)) opened = opened.filter((n) => n !== name);
+    else opened = app ? [name] : [...opened.filter((n) => !appShares.some((s) => s.name === n)), name];
+  }
   const pick = (id: string) => (chosen = chosen.includes(id) ? chosen.filter((c) => c !== id) : [...chosen, id]);
   const pickOne = (id: string) => (chosen = [id]);
   // How many disks each change takes.
@@ -99,10 +115,15 @@
         return { operation: "pool-destroy", params: { name: pool.name, confirm: pool.name } };
       case "release":
         return !lost.length || giveUp ? { operation: "array-release", params: { pool: pool.name, giveUp: lost } } : null;
+      case "files-open":
+        return opened.length ? { operation: "share-files-open", params: { pool: pool.name, shares: opened } } : null;
+      case "files-undo":
+        return { operation: "share-files-undo", params: { pool: pool.name } };
     }
   }
   const title = $derived(t(`pool-change-${mode}-title`, { name: pool.name }));
-  const destructive = $derived(mode !== "remove-cache" && (mode !== "release" || lost.length > 0));
+  const usesDisks = $derived(!["remove-cache", "delete", "release", "files-open", "files-undo"].includes(mode));
+  const destructive = $derived(usesDisks || mode === "delete" || lost.length > 0);
 </script>
 
 <ChangeDialog guard={JSON.stringify(storage.disks.map(stable))}
@@ -132,6 +153,7 @@
           <label class="give-up"><input type="checkbox" bind:checked={giveUp} /><span>{t("pool-change-release-give-up", { disks: lostNames })}</span></label>
         {/if}
         <p class="hint">{t("pool-change-release-permissions")}</p>
+        {#if pool.filesOpened}<p class="warning"><Icon name="info" size={16} /><span>{t("pool-change-release-opened")}</span></p>{/if}
         {#if pool.parity?.mode === "snapraid"}<p class="hint">{t("pool-change-release-parity")}</p>{/if}
       {/if}
       {#if mode === "upgrade"}
@@ -146,7 +168,22 @@
           {/each}
         </fieldset>
       {/if}
-      {#if mode !== "remove-cache" && mode !== "delete" && mode !== "release"}
+      {#if mode === "files-open"}
+        <fieldset>
+          <legend>{t("pool-change-files-open-shares")}</legend>
+          {#each shares as share (share.name)}
+            <label class="disk">
+              <input type="checkbox" checked={opened.includes(share.name)} onchange={() => toggle(share.name)} />
+              <span class="model">{share.name}</span>
+              {#if holdsAppData(share.path)}<span class="detail">{t("pool-change-files-open-app")}</span>{/if}
+            </label>
+          {/each}
+        </fieldset>
+        {#if opensAppData}
+          <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t("pool-change-files-open-app-warning")}</span></p>
+        {/if}
+      {/if}
+      {#if usesDisks}
         <fieldset>
           <legend>{mode === "upgrade" ? t("pool-change-upgrade-new") : mode === "special" ? t("pool-change-special-disks") : mode === "cache" ? t("pool-change-cache-disks") : t("pool-change-disks", { count: need.min })}</legend>
           {#if empty.length === 0}

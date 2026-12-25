@@ -244,6 +244,10 @@ pub struct Pool {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub older: Option<OlderState>,
+    /// Whether everyone with access was let change files on it, which can be
+    /// undone.
+    #[serde(default)]
+    pub files_opened: bool,
     /// Whether a disk's replacement was started and never finished.
     #[serde(default)]
     pub replace_interrupted: bool,

@@ -146,6 +146,8 @@ pub const OPERATIONS: &[(&str, Confirm)] = &[
     ("import-adopt", Session),
     ("array-parity", Session),
     ("array-release", Session),
+    ("share-files-open", Session),
+    ("share-files-undo", Session),
     ("pool-check-set", Session),
     ("pool-check-run", Session),
     ("array-not-restored-dismiss", Session),

@@ -266,6 +266,15 @@
     <p class="note safe"><Icon name="shield-check" size={16} /><span>{t("plan-releases")}</span></p>
     {#if (plan.shares as string[]).length}<p class="hint">{t("plan-removes-shares", { shares: (plan.shares as string[]).join(", ") })}</p>{/if}
   {/if}
+  {#if typeof plan.openFiles === "number"}
+    <p class="hint">{t("plan-opens-files", { files: plan.openFiles, folders: Number(plan.openFolders), shares: (plan.shares as string[]).join(", ") })}</p>
+    <p class="note safe"><Icon name="shield-check" size={16} /><span>{t("plan-opens-files-only-adds")}</span></p>
+    {#if Number(plan.leftFiles) > 0}<p class="hint">{t("plan-opens-files-left", { count: Number(plan.leftFiles) })}</p>{/if}
+    {#if plan.appData === true}<p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("pool-change-files-open-app-warning")}</span></p>{/if}
+  {/if}
+  {#if typeof plan.restoreFiles === "number"}
+    <p class="hint">{t("plan-restores-files", { count: plan.restoreFiles })}</p>
+  {/if}
   {#if plan.destroys === true}
     <p class="note danger"><Icon name="triangle-alert" size={16} /><span>{t("plan-destroys")}</span></p>
     {#if plan.unreadable === true}<p class="hint">{t("plan-unreadable")}</p>{/if}

@@ -44,6 +44,11 @@ unprovenDisk?: string,
  */
 older?: OlderState, 
 /**
+ * Whether everyone with access was let change files on it, which can be
+ * undone.
+ */
+filesOpened: boolean, 
+/**
  * Whether a disk's replacement was started and never finished.
  */
 replaceInterrupted: boolean, 

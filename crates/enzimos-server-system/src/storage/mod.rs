@@ -11,6 +11,7 @@ pub mod burnin;
 pub mod closed;
 pub mod encryption;
 pub mod erase;
+pub mod file_rights;
 pub mod groups;
 pub mod health;
 pub mod import;

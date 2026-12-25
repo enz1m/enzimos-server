@@ -278,6 +278,7 @@ fn forget(pool: &ManagedPool) -> Result<(), Refusal> {
         super::closed::remove_folder(&path);
     }
     let _ = std::fs::remove_dir(format!("{}/{}", array::ARRAY_ROOT, pool.name));
+    super::file_rights::forget(&pool.name);
     if pool
         .array
         .as_ref()

@@ -5,7 +5,7 @@ use enzimos_server_system::apps;
 use enzimos_server_system::query::Disks;
 use enzimos_server_system::storage::state::StateFiles;
 use enzimos_server_system::storage::{
-    array, backups, burnin, groups, health, import, layout, pools, queries, release, replace, shares,
+    array, backups, burnin, file_rights, groups, health, import, layout, pools, queries, release, replace, shares,
     smart, snapshots,
 };
 use enzimos_server_system::vms;
@@ -384,6 +384,12 @@ async fn main() -> ExitCode {
         .with(layout::PoolDestroy {
             state: storage.clone(),
             apps: apps.clone(),
+        })
+        .with(file_rights::Open {
+            state: storage.clone(),
+        })
+        .with(file_rights::Undo {
+            state: storage.clone(),
         })
         .with(release::ArrayRelease {
             state: storage.clone(),

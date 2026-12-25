@@ -1564,6 +1564,28 @@ pool-change-release-lost = { $count ->
 pool-change-release-give-up = I give up the files on { $disks }
 pool-change-release-confirm = Stop using it
 pool-change-release-done = { $name } is no longer used by this server
+pool-change-release-opened = You let everyone with access change files in this array. To get the old permissions back in Unraid, undo that first.
+pool-management-array-hint = Who can change its files, or stop using it
+pool-change-files-open = Let everyone with access change these files
+pool-change-files-open-why = For files that were already in the shares. They kept the permissions they had before.
+pool-change-files-open-title = Let everyone with access change these files?
+pool-change-files-open-hint = Files that were already in { $name } kept the permissions they had. Some of them may not open, or can't be changed, in the shares here. This lets everyone who can open a share also read and change the files in it. People who may only read a share still can't change anything.
+pool-change-files-open-shares = Shares
+pool-change-files-open-app = Data of apps; choose it on its own
+pool-change-files-open-app-warning = Apps keep passwords and databases here, and some of them stop working when others can change their files. Only choose this if you know that you need it.
+pool-change-files-open-confirm = Change permissions
+pool-change-files-open-done = Everyone with access can now change the files
+pool-change-files-undo = Put the old file permissions back
+pool-change-files-undo-why = Undoes “Let everyone with access change these files”.
+pool-change-files-undo-title = Put the old file permissions back?
+pool-change-files-undo-hint = The files and folders in { $name } get back the permissions they had. Files that were changed again since, moved or deleted stay as they are.
+pool-change-files-undo-confirm = Put back
+pool-change-files-undo-done = The old file permissions are back
+import-adopted-title = { $name } is ready
+import-adopted-files = The files kept the permissions they had. If some of them can't be opened or changed in the shares, you can let everyone with access change them.
+import-adopted-files-action = File permissions…
+step-share-files-open = Changing permissions…
+step-share-files-undo = Putting the old permissions back…
 step-array-release-shares = Removing its shares…
 step-array-release-close = Closing the disks…
 step-pool-add = ডিস্ক যোগ করা হচ্ছে...
@@ -1575,6 +1597,8 @@ step-pool-remove-shares = এর শেয়ারগুলি সরানো 
 step-pool-destroy = পুল মুছে ফেলা হচ্ছে...
 step-disk-erase = ডিস্ক মুছে ফেলা হচ্ছে...
 plan-step-checking-disks = আপনি যে ডিস্কগুলি বেছে নিয়েছেন তা পরীক্ষা করুন
+plan-step-share-files-open = Write down the old permissions, then add the new ones
+plan-step-share-files-undo = Put the old permissions back
 plan-step-array-release-shares = Remove its shares from this server
 plan-step-array-release-close = Close the disks without changing them
 plan-step-pool-add = পুলে ডিস্ক যোগ করুন
@@ -1590,6 +1614,22 @@ plan-cache-safe = একটি ক্যাশে শুধুমাত্র �
 plan-special-risk = এই বিশেষ vdev হারিয়ে পুরো পুল হারায়. এটি একটি আয়না, তাই এর একটি ডিস্ক নিরাপদে ব্যর্থ হতে পারে।
 plan-no-redundancy = পুল কোন অনুলিপি রাখে না: এর যেকোনো ডিস্ক হারানো সবকিছু হারায়।
 plan-expands = সম্প্রসারণের আগে লেখা ফাইলগুলি পুনঃলিখন না হওয়া পর্যন্ত তাদের পুরানো সমতা বিন্যাস রাখে।
+plan-opens-files = Changes the permissions of { $files ->
+    [one] 1 file
+   *[other] { $files } files
+} and { $folders ->
+    [one] 1 folder
+   *[other] { $folders } folders
+} in { $shares }.
+plan-opens-files-only-adds = Rights are only added. Owners stay the same, and the old permissions are kept so that you can put them back.
+plan-opens-files-left = { $count ->
+    [one] 1 file is left as it is, because it is also used outside these shares or runs with special rights.
+   *[other] { $count } files are left as they are, because they are also used outside these shares or run with special rights.
+}
+plan-restores-files = Up to { $count ->
+    [one] 1 file or folder gets
+   *[other] { $count } files and folders get
+} the old permissions back.
 plan-releases = The files on the disks stay as they are.
 plan-releases-lost = The files on { $disks } can no longer be brought back from the parity after this.
 plan-destroys = পুলের সবকিছু মুছে ফেলা হয়েছে।

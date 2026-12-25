@@ -853,8 +853,15 @@
     return transportName(disk.disk.transport) || (disk.disk.rotational ? "HDD" : "SSD");
   }
 
+  // Changes that add no disk.
+  const SIDE_CHANGES: ChangeMode[] = ["delete", "release", "files-open", "files-undo"];
   function changes(pool: Pool): { mode: ChangeMode; icon: string; advanced?: boolean }[] {
-    if (pool.kind === "array") return [{ mode: "release", icon: "log-out" }];
+    if (pool.kind === "array")
+      return [
+        { mode: "files-open", icon: "users" },
+        ...(pool.filesOpened ? [{ mode: "files-undo" as const, icon: "history" }] : []),
+        { mode: "release", icon: "log-out" },
+      ];
     if (isSuspended(pool)) return [];
     const locked = isLocked(pool) && pool.kind === "btrfs";
     if (pool.lockReason && !isPoolClosed(pool) && !locked) return [];
@@ -1524,7 +1531,7 @@
               </Button>
             {/if}
             {#if poolChanges.length}
-              {#if poolChanges.some((c) => c.mode !== "delete" && c.mode !== "release")}
+              {#if poolChanges.some((c) => !SIDE_CHANGES.includes(c.mode))}
                 <Button variant="primary" size="md" icon="plus" onclick={() => startAddDisk(pool)}>{t("pool-add-disk")}</Button>
               {/if}
               <Button variant="ghost" size="md" icon="sliders-horizontal" onclick={() => choose(pool)}>{t("apps-manage")}</Button>
@@ -1804,7 +1811,7 @@
         <div class="card">
           <div class="card-head-row">
             <h3>{t("pool-member-disks")}</h3>
-            {#if !locked && !closed && poolChanges.some((c) => c.mode !== "delete" && c.mode !== "release")}
+            {#if !locked && !closed && poolChanges.some((c) => !SIDE_CHANGES.includes(c.mode))}
               <Button variant="primary" size="md" icon="plus" onclick={() => startAddDisk(pool)}>{t("pool-add-disk")}</Button>
             {/if}
           </div>
@@ -1951,7 +1958,7 @@
               <Row
                 icon="sliders-horizontal"
                 title={t("pool-change")}
-                subtitle={t(pool.kind === "array" ? "pool-change-release" : "pool-management-hint")}
+                subtitle={t(pool.kind === "array" ? "pool-management-array-hint" : "pool-management-hint")}
                 onclick={() => choose(pool)}
               />
             </div>

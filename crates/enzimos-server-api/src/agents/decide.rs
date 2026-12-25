@@ -52,6 +52,8 @@ const RULES: &[(&str, Rule)] = &[
     ("app-remove", Never),
     ("vm-delete", Never),
     ("vm-snapshot-delete", Never),
+    ("share-files-open", Never),
+    ("share-files-undo", Never),
     ("share-set", Never),
     ("share-remove", Never),
     ("snapshot-policy-set", Never),
