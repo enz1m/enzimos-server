@@ -1697,7 +1697,7 @@ pub fn assess_smart_pool_with_name(
                         "Folders that use it are read-only for a few minutes. Then the pool goes on without it by itself. If a program on the server still has a file open there, that happens once the file is closed. Fast mirror and double parity folders stay read-only until a new disk is in. Reconnect the disk or replace it in Pools.".to_owned()
                     }
                     Some("onlyCopy") => format!(
-                        "It has the only copy of {}. Check its cable and power first. Folders that use it are read-only until it is back or you continue without it in Pools.",
+                        "It has the only copy of {}. Check its cable and power first. Folders that use it are read-only until it is back or you decide in Pools. The folders named here can stay closed if you continue without it.",
                         list(&waiting["folders"])
                     ),
                     Some("oneSsd") => format!(
@@ -1824,7 +1824,7 @@ pub fn assess_smart_pool_with_name(
                     NotificationLevel::Error,
                     format!("{folder} on {name} is read-only"),
                     format!(
-                        "The disks of {folder} had a problem, so nobody can change files there for now. Some files may not open until the disks are checked. Go to Pools to check them."
+                        "The disks of {folder} had a problem, so nobody can change files there for now. Until the disks are checked, the newest files can look missing or older, and some files may not open. Go to Pools to check them."
                     ),
                 ))
             } else if health.eq_ignore_ascii_case("frozen")

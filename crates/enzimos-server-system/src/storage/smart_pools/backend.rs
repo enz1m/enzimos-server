@@ -7147,7 +7147,7 @@ fn guidance(v: &Value) -> Value {
     {
         return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":"changing",
             "reason":format!("The server is checking the disks of {checking}."),
-            "prerequisite":"You don't need to do anything. Saving works again once the check finds nothing wrong.",
+            "prerequisite":"You don't need to do anything. Saving works again once the check finds nothing wrong. Until then, the newest files can look missing or older.",
             "effect":"The server goes on by itself."});
     }
     if action == "inspect" && state == "enrolled" && v["inventory"]["opening"] == true {
@@ -7189,7 +7189,28 @@ fn guidance(v: &Value) -> Value {
         .join(", ");
     let missing =
         |what: &str| format!("A disk of this pool is missing. It {what} {waiting_folders}.");
-    let only_copy = missing("has the only copy of");
+    let absent_disks = v["decision"]["expected"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["state"] == "missing")
+        .count();
+    let (disks, they, unplugged, them, comes) = match absent_disks {
+        0 | 1 => ("A disk of this pool is", "It", "disk is", "it", "it comes"),
+        _ => (
+            "Disks of this pool are",
+            "They",
+            "disks are",
+            "them",
+            "they come",
+        ),
+    };
+    let only_copy =
+        format!("{disks} missing. {they} may have the only copy of files in {waiting_folders}.");
+    let connect_first = format!("If the {unplugged} only unplugged, connect {them} again first.");
+    let stay_closed = format!(
+        "Until you decide, other folders that use {them} can only be opened. If you continue without {them}, these folders stay closed, even if {comes} back. If only their SSD cache is missing, you can then try to open them here without the newest files."
+    );
     let older = missing("may have newer files of");
     let one_ssd = format!(
         "One of the two SSDs of the cache of {waiting_folders} is missing. The server can't tell whether the other one has the newest files."
@@ -7262,7 +7283,7 @@ fn guidance(v: &Value) -> Value {
     };
     if !complete.is_empty() {
         leave_out += &format!(
-            " These folders also lose their copy on the older {them}, but the other disks have all of their files: {}.",
+            " These folders also lose their copy on the older {them}: {}.",
             complete.join(", ")
         );
     }
@@ -7365,8 +7386,8 @@ fn guidance(v: &Value) -> Value {
             } else if waiting["for"] == "onlyCopy" {
                 (
                     only_copy.as_str(),
-                    "Check its cable and power first.",
-                    "If you continue without it, those files are lost for good. Until then, folders that use the disk can only be opened.",
+                    connect_first.as_str(),
+                    stay_closed.as_str(),
                 )
             } else if waiting["held"] == true {
                 (
@@ -7533,7 +7554,7 @@ fn guidance(v: &Value) -> Value {
             "Prepare a spare without growing a level.",
         ),
         "scrub" => (
-            "Saving to a folder failed, so nobody can change files there for now. Some files may not open until the check.",
+            "Saving to a folder failed, so nobody can change files there for now. Until the check is done, the newest files can look missing or older, and some files may not open.",
             "Check the files. If everything is fine, the folder can be edited again.",
             "The folder can't be opened at the start of the check. Nothing is erased.",
         ),
