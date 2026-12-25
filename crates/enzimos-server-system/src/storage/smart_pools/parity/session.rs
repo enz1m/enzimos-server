@@ -628,9 +628,8 @@ impl State {
         };
         self.generation = record.generation;
         self.fits = record.fits;
-        // Double parity goes on checking everything.
         let unproven = unproven(j, pool, &set.home_id);
-        let whole = complete(&set.members) && !set.dual() && !unproven;
+        let whole = complete(&set.members) && !unproven;
         let whole = whole && set.extra_tiers.iter().all(|t| complete(&t.members));
         let cut = record.open && record.proves(set) && whole;
         self.marked = cut || record.marked;
@@ -1975,8 +1974,8 @@ pub(in super::super) fn sync_tiers(j: &Journal, pool: &str, set: &ParitySet) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::smart_pools::policy::{LayoutPolicy, PresetTemplate};
-    use crate::storage::smart_pools::records::{ParityTier, TierKind};
+    use crate::storage::smart_pools::policy::{LayoutPolicy, PresetTemplate, Recipe};
+    use crate::storage::smart_pools::records::{Absent, ParityTier, TierKind};
 
     fn fixture() -> (tempfile::TempDir, Journal, ParitySet) {
         let dir = tempfile::tempdir().unwrap();
@@ -2035,6 +2034,36 @@ mod tests {
         prove(&j, "p", &set.home_id).unwrap();
         close();
         assert!(opens());
+    }
+
+    #[test]
+    fn a_cut_off_set_with_two_spares_needs_the_full_check_only_without_a_disk() {
+        for missing in [false, true] {
+            let (_dir, j, mut set) = fixture();
+            set.policy.recipe = Recipe::Parity { p: 2 };
+            set.members = (0..4)
+                .map(|slot| ParityMember {
+                    absent: Absent(missing && slot == 0),
+                    member_guid: format!("member-{slot}"),
+                    lv_uuid: String::new(),
+                    dm_uuid: String::new(),
+                    provided_data_sectors: 1,
+                    sector_size: 512,
+                    tag_size: 4,
+                    journal_size: 1,
+                    verified: true,
+                })
+                .collect();
+            let mut s = State {
+                generation: 1,
+                events: vec![7; 4],
+                ..State::default()
+            };
+            s.write(&j, "p", &set, true, true).unwrap();
+            let mut next = State::default();
+            assert!(!next.open(&j, "p", &set).unwrap());
+            assert_eq!(next.brief, !missing);
+        }
     }
 
     #[test]
