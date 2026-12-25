@@ -4541,7 +4541,7 @@ pub(super) fn verify_fast_mirror_cutover(
 fn ask_side(pool: &str, home_id: &str, side: &str) -> Option<bool> {
     let name = fast_mirror_integrity_name(pool, home_id, side);
     let dev = format!("/dev/mapper/{name}");
-    super::media::in_time(&name, move || {
+    super::media::in_time(&name, super::media::AWAKE, move || {
         use std::os::unix::fs::OpenOptionsExt;
         std::fs::OpenOptions::new()
             .read(true)

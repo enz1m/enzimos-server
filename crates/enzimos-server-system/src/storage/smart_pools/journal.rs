@@ -109,6 +109,8 @@ pub(super) struct Journal {
     quiet: std::sync::OnceLock<super::writers::permits::Quiet>,
     /// Edits go on until the first change.
     late: bool,
+    /// The saves of all pools wait, so no disk may keep this waiting for long.
+    pub(super) prompt: bool,
 }
 
 #[cfg(test)]
@@ -194,7 +196,21 @@ impl Journal {
     /// go ahead of everyone else in line.
     #[track_caller]
     pub(super) fn for_permits(mount: IntentMount) -> Result<Self> {
-        Self::take_turn(mount, false, std::time::Duration::from_secs(20), true)
+        let mut journal = Self::take_turn(mount, false, std::time::Duration::from_secs(20), true)?;
+        journal.prompt = true;
+        Ok(journal)
+    }
+
+    /// How long to wait for a disk that others have to wait for as well.
+    pub(super) fn patience(&self) -> std::time::Duration {
+        use super::media::{AWAKE, PROMPT};
+        if self.prompt { PROMPT } else { AWAKE }
+    }
+
+    /// The same for the state of a parity set, which a change that the owner
+    /// started may have itself.
+    pub(super) fn set_patience(&self) -> Option<std::time::Duration> {
+        (self.prompt || self.late).then(|| self.patience())
     }
 
     /// Only for the dispatcher, which already has its turn.
@@ -274,6 +290,7 @@ impl Journal {
             turn: None,
             quiet: Default::default(),
             late: false,
+            prompt: false,
         };
         journal.check()?;
         Ok(journal)
@@ -293,6 +310,7 @@ impl Journal {
             turn: None,
             quiet: Default::default(),
             late: false,
+            prompt: false,
         }
     }
 
@@ -411,6 +429,7 @@ impl Journal {
             turn: None,
             quiet: Default::default(),
             late: false,
+            prompt: false,
         };
         staged.mkdir("pools")?;
         staged.mkdir(&format!("pools/{pool}"))?;

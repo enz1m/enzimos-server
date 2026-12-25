@@ -1062,26 +1062,19 @@ impl Store {
         }
         activation::check_inventory(&head.required)?;
         activation::check_inventory(&head.retired)?;
-        let mut members = Vec::new();
         // If no disk stayed, those that are back still say what they hold.
         let stayed = head
             .required
             .iter()
             .any(|m| !missing.contains(&m.records_guid));
-        for m in head.required.iter().filter(|m| {
+        let there = head.required.iter().filter(|m| {
             if stayed {
                 !missing.contains(&m.records_guid)
             } else {
                 attached(m)
             }
-        }) {
-            let disk = RecordDisk::preview(m.clone())?;
-            require(
-                super::assembly::inspect(&h, &disk)?.state == super::MemberState::Current,
-                "surviving member not current",
-            )?;
-            members.push(disk);
-        }
+        });
+        let members = self.current(&h, there)?;
         let (revision, mut layout) = self.resolution(pool, &members)?;
         layout.members.clone_from(&head.required);
         layout.retired.clone_from(&head.retired);
@@ -1154,6 +1147,10 @@ impl Store {
                 Ok(())
             })();
             if let Err(e) = result {
+                // The rest would wait for the same disk.
+                if parity::pending(&e) {
+                    return Err(e);
+                }
                 tracing::warn!(pool, area, %e, "storage of a missing disk still in use");
             }
         }
@@ -1493,6 +1490,11 @@ impl Store {
             let digest = super::records::digest(&super::records::encode(&next)?);
             self.decide_without(pool, &base, &next, &digest, Some(&epoch))
         })();
+        // A disk that doesn't answer can do so any moment. That is no failure
+        // to try again ever later.
+        if decided.as_ref().is_err_and(parity::pending) {
+            writers::settled(key.clone(), false);
+        }
         writers::settled(key, decided.is_err());
         decided?;
         tracing::warn!(pool, ?lost, "disks missing, saving goes on without them");

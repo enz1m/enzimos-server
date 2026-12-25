@@ -5,11 +5,11 @@ use super::{Result, invalid, require, unavailable};
 use crate::storage::erase;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const BLOCK: usize = 4096;
 const OFFSETS: [u64; 2] = [1 << 20, 17 << 20];
@@ -184,7 +184,7 @@ pub(super) fn claim(file: &File, index: usize) -> Result<Claim> {
 /// before something is closed that only a new record would open again.
 pub(super) fn records_take_writes(layout: &Layout) -> Result<()> {
     for m in layout.members.iter().cloned() {
-        in_time(&m.records_guid.clone(), || {
+        in_time(&m.records_guid.clone(), AWAKE, || {
             RecordDisk::open(m)?.takes_writes()
         })
         .unwrap_or_else(|| Err(unavailable("a disk of the pool does not answer")))?;
@@ -192,18 +192,43 @@ pub(super) fn records_take_writes(layout: &Layout) -> Result<()> {
     Ok(())
 }
 
+/// A disk that sleeps needs a while to start.
+pub(super) const AWAKE: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 20_000 });
+/// While every save of the server waits for the answer.
+pub(super) const PROMPT: Duration = Duration::from_secs(3);
+
+/// What is being asked, and since when.
+static ASKED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+
+fn asked() -> std::sync::MutexGuard<'static, BTreeMap<String, Instant>> {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether something asked with `in_time` has no answer yet.
+pub(super) fn unanswered(key: &str) -> bool {
+    asked().contains_key(key)
+}
+
 /// Asks a disk while others wait for the store. One that hangs gives None, and
-/// it isn't asked again before it has answered.
+/// it isn't asked again before it has answered. Whoever has more patience than
+/// has passed since then waits for the rest of it.
 pub(super) fn in_time<T: Send + 'static>(
     disk: &str,
+    patience: Duration,
     ask: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
-    // A disk that sleeps needs a while to start.
-    const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 20_000 });
-    static ASKED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-    let asked = || ASKED.lock().unwrap_or_else(|e| e.into_inner());
-    if !asked().insert(disk.to_owned()) {
-        return None;
+    loop {
+        let mut all = asked();
+        match all.get(disk) {
+            None => {
+                all.insert(disk.to_owned(), Instant::now());
+                break;
+            }
+            Some(since) if since.elapsed() >= patience => return None,
+            Some(_) => {}
+        }
+        drop(all);
+        std::thread::sleep(Duration::from_millis(20));
     }
     let key = disk.to_owned();
     let (tell, answer) = std::sync::mpsc::channel();
@@ -212,7 +237,7 @@ pub(super) fn in_time<T: Send + 'static>(
         asked().remove(&key);
         let _ = tell.send(found);
     });
-    answer.recv_timeout(PATIENCE).ok()
+    answer.recv_timeout(patience).ok()
 }
 
 /// A held, directly accessed records partition. Only locally selected
@@ -220,6 +245,8 @@ pub(super) fn in_time<T: Send + 'static>(
 pub struct RecordDisk {
     pub(super) member: Member,
     file: File,
+    /// Reads that take longer fail with `slow`.
+    patience: Option<Duration>,
 }
 
 impl RecordDisk {
@@ -231,6 +258,43 @@ impl RecordDisk {
         Self::access(member, false)
     }
 
+    /// For reads that keep the storage of all pools waiting.
+    pub(super) fn in_time(
+        member: Member,
+        patience: Option<Duration>,
+        writable: bool,
+    ) -> Result<Self> {
+        let Some(patience) = patience else {
+            return Self::access(member, writable);
+        };
+        let dev = std::fs::canonicalize(&member.disk.by_id).unwrap_or_default();
+        let name = dev.file_name().unwrap_or_default().to_string_lossy();
+        if crate::storage::silent::is(&name) {
+            return Err(super::parity::slow());
+        }
+        let guid = member.records_guid.clone();
+        let disk = in_time(&guid, patience, move || Self::access(member, writable));
+        Ok(Self {
+            patience: Some(patience),
+            ..disk.unwrap_or_else(|| Err(super::parity::slow()))?
+        })
+    }
+
+    fn ask<T: Send + 'static>(
+        &self,
+        patience: Duration,
+        read: impl FnOnce(Self) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        // The thread is left behind with it if the disk doesn't answer.
+        let disk = Self {
+            member: self.member.clone(),
+            file: self.file.try_clone().map_err(unavailable)?,
+            patience: None,
+        };
+        in_time(&self.member.records_guid, patience, move || read(disk))
+            .unwrap_or_else(|| Err(super::parity::slow()))
+    }
+
     fn access(member: Member, writable: bool) -> Result<Self> {
         member.validate()?;
         let file = erase::records_partition(
@@ -240,12 +304,20 @@ impl RecordDisk {
             member.luks.is_some(),
             writable,
         )?;
-        Ok(Self { member, file })
+        Ok(Self {
+            member,
+            file,
+            patience: None,
+        })
     }
 
     #[cfg(test)]
     pub(super) fn fixture(member: Member, file: File) -> Self {
-        Self { member, file }
+        Self {
+            member,
+            file,
+            patience: None,
+        }
     }
 
     fn read_block(&self, offset: u64) -> Result<Block> {
@@ -253,6 +325,10 @@ impl RecordDisk {
     }
 
     pub(super) fn body(&self, index: usize, h: &Header) -> Result<Vec<u8>> {
+        if let Some(patience) = self.patience {
+            let h = h.clone();
+            return self.ask(patience, move |disk| disk.body(index, &h));
+        }
         read_body(&self.file, index, h)
     }
 
@@ -289,6 +365,9 @@ impl RecordDisk {
     }
 
     pub(super) fn slot(&self, index: usize) -> Result<Slot> {
+        if let Some(patience) = self.patience {
+            return self.ask(patience, move |disk| disk.slot(index));
+        }
         let b = self.read_block(OFFSETS[index])?;
         if b.0.iter().all(|v| *v == 0) {
             // A zeroed prefix is not proof of an empty slot. Look for
@@ -449,9 +528,9 @@ impl RecordDisk {
 #[test]
 fn a_hanging_disk_is_asked_once() {
     let (go, wait) = std::sync::mpsc::channel::<()>();
-    assert_eq!(in_time("hangs", move || wait.recv().is_ok()), None);
-    assert_eq!(in_time("hangs", || true), None);
+    assert_eq!(in_time("hangs", AWAKE, move || wait.recv().is_ok()), None);
+    assert_eq!(in_time("hangs", AWAKE, || true), None);
     go.send(()).unwrap();
-    while in_time("hangs", || true).is_none() {}
-    assert_eq!(in_time("works", || true), Some(true));
+    while in_time("hangs", AWAKE, || true).is_none() {}
+    assert_eq!(in_time("works", AWAKE, || true), Some(true));
 }

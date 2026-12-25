@@ -2,8 +2,9 @@
 //! go on without it, the kernel is told to let go of it. From then on it is a
 //! missing disk like any other.
 use super::linux::mounted;
+use super::records::ParitySet;
 use super::{IntentMount, Member, Result, Store, absence, crypto, disk_move, journal::Journal};
-use super::{parity, ssd_tier, store, unavailable, writers};
+use super::{invalid, parity, require, ssd_tier, store, unavailable, writers};
 use crate::storage::silent;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -49,17 +50,27 @@ impl Drop for Changing {
 
 /// Has a thread of its own: nothing else may stop when a disk keeps it waiting.
 pub fn watch(mount: &IntentMount) {
+    let mut said = None;
     loop {
         std::thread::sleep(LOOK_EVERY);
         let waits = silent::unanswered(OTHERS);
-        // Several at once point to their controller or cable, not to a disk.
-        if waits.len() != 1 || silent::disks().iter().any(|d| !waits.contains_key(d)) {
+        let Some((disk, _)) = waits.iter().find(|(_, since)| **since >= AFTER) else {
+            said = None;
             continue;
-        }
-        for (disk, _) in waits.iter().filter(|(_, since)| **since >= AFTER) {
-            if let Err(e) = look(mount, disk) {
-                tracing::warn!(disk, %e, "the silent disk stays connected");
-            }
+        };
+        // Several at once point to their controller or cable, not to a disk.
+        let alone = waits.len() == 1 && silent::disks().iter().all(|d| d == disk);
+        let looked = require(alone, "it is not the only disk that doesn't answer")
+            .and_then(|()| look(mount, disk));
+        let Err(e) = looked else { continue };
+        let why = Some((disk.clone(), e.1));
+        if said != why {
+            tracing::warn!(
+                disk,
+                why = why.as_ref().map(|w| &w.1),
+                "the silent disk stays connected"
+            );
+            said = why;
         }
     }
 }
@@ -76,14 +87,11 @@ fn look(mount: &IntentMount, disk: &str) -> Result<()> {
         let Some(m) = head.required.iter().find(|m| only_use(disk, m)) else {
             continue;
         };
-        let Ok(lease) = super::acquire_pool_lease(&pool, OWNER) else {
-            return Ok(());
-        };
+        let lease = super::acquire_pool_lease(&pool, OWNER)?;
         let name = Path::new(&m.disk.by_id).file_name().unwrap_or_default();
         let done = Path::new(DONE).join(name);
-        if done.exists() || !can_go(&s, &pool, m)? {
-            return Ok(());
-        }
+        require(!done.exists(), "it was let go of before")?;
+        can_go(&s, &pool, m)?;
         std::fs::create_dir_all(DONE).map_err(unavailable)?;
         std::fs::write(&done, "").map_err(unavailable)?;
         if !silent::disconnect(disk, AFTER) {
@@ -126,54 +134,55 @@ fn only_use(disk: &str, m: &Member) -> bool {
     unused && own.is_some_and(|own| own.len() == 2 && own == parts)
 }
 
-/// Whether every folder of the pool stays open without this disk.
-fn can_go(s: &Store, pool: &str, disk: &Member) -> Result<bool> {
+/// Fails unless every folder of the pool stays open without this disk.
+fn can_go(s: &Store, pool: &str, disk: &Member) -> Result<()> {
     let h = s.history(pool)?;
-    let Some(head) = &h.head else {
-        return Ok(false);
-    };
-    if !s.survivable(pool, &h)?
-        || !head.required.iter().all(absence::attached)
-        || !absence::incident(&s.journal, pool)?.is_empty()
-        || super::pool_shared(pool)
-        || Changing::active(pool)
-        || disk_move::open_job(s, pool)?.is_some()
-        || s.fast_mirror_replacement(pool)?.is_some()
-        || parity::rebuild::pending(&s.journal, pool)?.is_some()
-    {
-        return Ok(false);
-    }
-    let Some(layout) = absence::known_layout(&s.journal, pool)? else {
-        return Ok(false);
-    };
+    let head = h.head.as_ref().ok_or_else(|| invalid("no decision"))?;
+    let alone = s.survivable(pool, &h)?
+        && !super::pool_shared(pool)
+        && !Changing::active(pool)
+        && disk_move::open_job(s, pool)?.is_none()
+        && s.fast_mirror_replacement(pool)?.is_none()
+        && parity::rebuild::pending(&s.journal, pool)?.is_none();
+    require(alone, "a job works on this pool")?;
+    let layout = absence::known_layout(&s.journal, pool)?
+        .ok_or_else(|| invalid("the layout of the pool is not known"))?;
+    let whole = head.required.iter().all(absence::attached)
+        && absence::incident(&s.journal, pool)?.is_empty()
+        && layout.local.missing.is_empty();
+    require(whole, "another disk of the pool is missing")?;
     let preparing = layout.parity_sets.iter().any(|set| set.ready.is_some());
-    if preparing || !layout.local.missing.is_empty() {
-        return Ok(false);
-    }
+    require(!preparing, "a folder is still being prepared")?;
     for home in layout.homes() {
-        if !mounted(&writers::home_mount_path(pool, &layout, home)?, home, 5)? {
-            return Ok(false);
-        }
+        let root = writers::home_mount_path(pool, &layout, home)?;
+        require(mounted(&root, home, 5)?, "a folder is closed")?;
     }
+    let free = |set: &ParitySet| parity::session::free(pool, &set.home_id);
+    require(
+        layout.parity_sets.iter().all(free),
+        "a check of a folder may be waiting for it",
+    )?;
     let lost = BTreeSet::from([disk.records_guid.clone()]);
     let mut stay = layout
         .members
         .iter()
         .filter(|m| m.records_guid != disk.records_guid);
-    if !stay.all(|m| crypto::verify_mapper(m).is_ok()) {
-        return Ok(false);
-    }
+    stay.try_for_each(crypto::verify_mapper)?;
     let proven = |set: &_| parity::session::would_go_on(&s.journal, pool, set, &disk.records_guid);
-    if s.would_wait_for(pool, &layout, &lost, proven)?.is_some() {
-        return Ok(false);
+    if let Some(waits) = s.would_wait_for(pool, &layout, &lost, proven)? {
+        return Err(invalid(format!("the pool would wait for it: {waits:?}")));
     }
     // The records may not know yet that md has just dropped another disk.
     for fm in &layout.fast_mirrors {
         let uses = !fm.ssd_side.is_disjoint(&lost) || !fm.hdd_side.is_disjoint(&lost);
-        if uses && !ssd_tier::settled_without(pool, fm, &layout.members, &lost, &s.journal)? {
-            return Ok(false);
-        }
+        require(
+            !uses || ssd_tier::settled_without(pool, fm, &layout.members, &lost, &s.journal)?,
+            "a Fast mirror needs it",
+        )?;
     }
     let mut caches = layout.cache_attachments.iter();
-    Ok(caches.all(|ca| ssd_tier::other_cache_ssd_works(pool, ca, &disk.records_guid)))
+    require(
+        caches.all(|ca| ssd_tier::other_cache_ssd_works(pool, ca, &disk.records_guid)),
+        "a cache needs it",
+    )
 }

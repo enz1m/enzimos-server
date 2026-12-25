@@ -1446,7 +1446,7 @@ impl Store {
             && let super::Assembly::Ready { layout, .. } = self.reconcile(pool)?
             && (opening(pool, Some(""))
                 || !layout.unverified_homes().is_empty()
-                || self.ready(pool).is_err())
+                || self.ready(pool).is_err_and(|e| !super::parity::pending(&e)))
         {
             let key = (pool.to_owned(), String::new());
             if due(&key) {

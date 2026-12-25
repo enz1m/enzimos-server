@@ -1,8 +1,9 @@
 use super::*;
 use crate::storage::smart_pools::app_folders::Still;
 use crate::storage::smart_pools::journal::{IntentMount, Journal};
+use crate::storage::smart_pools::media;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, TryLockError};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,6 +117,93 @@ fn home(pool: &str, id: &str) -> Arc<Mutex<State>> {
         .entry((pool.into(), id.into()))
         .or_default()
         .clone()
+}
+
+/// The state of a set for someone who keeps the storage of all pools waiting.
+/// Whoever closes a home has it, and may wait for a disk that doesn't answer.
+fn in_time<'a>(
+    j: &Journal,
+    pool: &str,
+    id: &str,
+    h: &'a Mutex<State>,
+) -> Result<MutexGuard<'a, State>> {
+    let Some(patience) = j.set_patience() else {
+        return h.lock().map_err(unavailable);
+    };
+    // Since when it was found taken, and when that was seen last.
+    type Taken = BTreeMap<(String, String), (Instant, Instant)>;
+    static TAKEN: Mutex<Taken> = Mutex::new(BTreeMap::new());
+    let taken = || TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (pool.to_owned(), id.to_owned());
+    loop {
+        match h.try_lock() {
+            Err(TryLockError::WouldBlock) => {}
+            got => {
+                taken().remove(&key);
+                return got.map_err(unavailable);
+            }
+        }
+        let now = Instant::now();
+        let mut all = taken();
+        let (since, seen) = all.entry(key.clone()).or_insert((now, now));
+        if seen.elapsed() > Duration::from_secs(30) {
+            *since = now;
+        }
+        *seen = now;
+        let gives_up = since.elapsed() >= patience;
+        drop(all);
+        if gives_up {
+            return Err(slow());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn closing(id: &str) -> String {
+    format!("close {id}")
+}
+
+/// Writes the last data of a home. A lost disk may never answer that. It then
+/// fails with `slow` and goes on by itself, and `answers` fails meanwhile.
+pub(in super::super) fn write_out(
+    pool: &str,
+    set: &ParitySet,
+    patience: Duration,
+    write: impl FnOnce() -> Result<()> + Send + 'static,
+) -> Result<()> {
+    if !lost_member(pool, set) {
+        return write();
+    }
+    media::in_time(&closing(&set.home_id), patience, write).unwrap_or_else(|| Err(slow()))
+}
+
+fn close_mount(pool: &str, set: &ParitySet) -> Result<()> {
+    let (of, home) = (pool.to_owned(), set.clone());
+    write_out(pool, set, media::AWAKE, move || {
+        freeze_mount_readonly(&of, &home)
+    })
+}
+
+/// Fails with `slow` while the state of a set of this pool can't be had, or
+/// while one of them still writes its last data.
+pub(in super::super) fn answers(j: &Journal, pool: &str) -> Result<()> {
+    if j.set_patience().is_none() {
+        return Ok(());
+    }
+    for ((p, id), h) in snapshot() {
+        if p != pool {
+            continue;
+        }
+        if let Err(e) = in_time(j, pool, &id, &h)
+            && pending(&e)
+        {
+            return Err(e);
+        }
+        if media::unanswered(&closing(&id)) {
+            return Err(slow());
+        }
+    }
+    Ok(())
 }
 
 fn path(pool: &str, id: &str) -> String {
@@ -563,7 +651,7 @@ impl State {
     fn withdraw(&mut self, pool: &str, set: &ParitySet, saved: Result<()>) -> Result<()> {
         let exports = super::super::readiness::withdraw_home(pool, &set.fs_uuid);
         let result = exports
-            .and(freeze_mount_readonly(pool, set))
+            .and(close_mount(pool, set))
             .map_err(super::super::ssd_tier::withdrawal_error);
         self.retry_incident = saved.is_err();
         self.retry_withdrawal = result.is_err();
@@ -749,6 +837,12 @@ pub(in super::super) fn would_go_on(
             && (s.monitoring && s.admitted(j, pool, set) || goes_on(j, pool, set))
             && others_in_sync(pool, set, member)
     })
+}
+
+/// Whether nobody has the state of this set. Whoever has it may be waiting for
+/// a disk.
+pub(in super::super) fn free(pool: &str, id: &str) -> bool {
+    home(pool, id).try_lock().is_ok()
 }
 
 fn others_in_sync(pool: &str, set: &ParitySet, member: &str) -> bool {
@@ -1180,7 +1274,7 @@ pub(in super::super) fn inspect<T>(
     probe: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     let h = home(pool, &set.home_id);
-    let mut s = h.lock().map_err(unavailable)?;
+    let mut s = in_time(j, pool, &set.home_id, &h)?;
     let result = probe();
     // A repair checks a home that it still has to mount. Nothing is saved
     // there, and the check finds out by itself what is missing.
@@ -1202,7 +1296,7 @@ pub(in super::super) fn validate<T>(
     check: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     let h = home(pool, &set.home_id);
-    let mut s = h.lock().map_err(unavailable)?;
+    let mut s = in_time(j, pool, &set.home_id, &h)?;
     // Asking for writes is no reason to give up a running check.
     require(!s.running, "parity home is being checked")?;
     if s.is_apart() || s.halfway(j, pool, set) {

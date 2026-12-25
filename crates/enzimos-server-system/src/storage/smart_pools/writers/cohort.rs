@@ -685,11 +685,12 @@ impl Cohort {
         const SOON: std::time::Duration = std::time::Duration::from_secs(3);
         self.end_abandoned();
         // Most of it before the pause, which clients notice.
-        let mut synced = self.permits.sync();
+        let sync = || self.permits.sync(&self.revision.pool, &self.area);
+        let mut synced = sync();
         if synced.is_ok() {
             let still = self.permits.pause(SOON);
             if still {
-                synced = self.permits.sync();
+                synced = sync();
             }
             let closed = still && synced.is_ok() && {
                 self.permits.set_clean();
@@ -699,6 +700,10 @@ impl Cohort {
             if synced.is_ok() {
                 return Ok(closed);
             }
+        }
+        // Not closed, and no error yet either.
+        if synced.as_ref().is_err_and(super::super::parity::pending) {
+            return synced.map(|()| false);
         }
         // Only the open root of the home knows about this error, and nobody
         // may be left to hear about it. The caller can hold the registry.
@@ -942,6 +947,8 @@ impl Cohort {
     ) -> Result<Box<Layout>> {
         // Edits with a permit do not wait for Store.
         let _quiet = super::permits::quiet(std::time::Duration::from_secs(10))?;
+        // Nothing may stop halfway once the larger home is on record.
+        store.journal.prompt = false;
         let pool = &self.revision.pool;
         let current = self.head()?;
         let head = store.extend_home(&current, &self.area, delta, held, layout)?;

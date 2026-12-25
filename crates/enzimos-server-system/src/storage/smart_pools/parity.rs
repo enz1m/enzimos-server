@@ -1673,7 +1673,7 @@ fn read_headers(mappings: &[String]) -> Result<Vec<String>> {
         )
         .map_err(|e| match e.0 {
             "smart-provider-failed" => e,
-            _ => crate::operation::Refusal(PENDING, "a disk answers too slowly".into()),
+            _ => slow(),
         })
     };
     let mut headers = Vec::with_capacity(mappings.len());
@@ -1694,6 +1694,11 @@ fn read_headers(mappings: &[String]) -> Result<Vec<String>> {
 }
 
 const PENDING: &str = "smart-parity-active";
+
+/// Such a disk proves nothing, neither that all is well nor that it failed.
+pub(super) fn slow() -> crate::operation::Refusal {
+    crate::operation::Refusal(PENDING, "a disk answers too slowly".into())
+}
 
 fn pending_clean() -> crate::operation::Refusal {
     crate::operation::Refusal(PENDING, "waiting for clean md headers".into())

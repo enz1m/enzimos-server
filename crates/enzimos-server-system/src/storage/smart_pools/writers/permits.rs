@@ -1,7 +1,8 @@
 //! What an open connection may do without asking again. Samba looks at a page
 //! that only the service can write, and the service confirms edits in groups,
 //! once everything in them is on the disks.
-use super::super::{Result, Store, invalid, require, unavailable};
+use super::super::parity::session;
+use super::super::{Result, Store, invalid, media, require, unavailable};
 use super::channel::{Channel, Refusal, Worker};
 use super::cohort::Cohort;
 use super::request::Request;
@@ -505,9 +506,16 @@ impl Permits {
 
     /// Everything that was saved goes to the disks. Fails if some of it could
     /// not be written at any time since the home was opened.
-    pub(super) fn sync(&self) -> Result<()> {
-        let root = self.inner().home.as_ref().map(|h| h.root.clone());
-        root.map_or(Ok(()), |r| r.sync())
+    /// `slow` says nothing about them, only that a lost disk still holds it up.
+    pub(super) fn sync(&self, pool: &str, area: &str) -> Result<()> {
+        let Some(home) = self.inner().home.clone() else {
+            return Ok(());
+        };
+        let root = home.root.clone();
+        match home.layout.parity_sets.iter().find(|s| s.fs_uuid == area) {
+            Some(set) => session::write_out(pool, set, media::PROMPT, move || root.sync()),
+            None => root.sync(),
+        }
     }
 
     /// Only after a `sync` during a pause.

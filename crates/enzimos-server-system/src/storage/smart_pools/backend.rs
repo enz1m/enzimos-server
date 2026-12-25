@@ -6070,7 +6070,13 @@ fn inventory(
             let writable = super::activation::option(&dir, "rw")?;
             Ok((mounted, writable))
         })
-        .unwrap_or_default();
+        .or_else(|e| {
+            if super::parity::pending(&e) {
+                Err(e)
+            } else {
+                Ok(Default::default())
+            }
+        })?;
         let unresolved_scrub =
             super::activation::parity_unresolved_scrub(&s.journal, id, &ps.home_id);
         let without_disk = layout.home_uses(&ps.fs_uuid, |m| layout.lost(m));
@@ -7821,7 +7827,10 @@ impl Query for Status {
         // Let waiting writes go first between pools. All waits share one limit.
         let mut review = || {
             let start = std::time::Instant::now();
-            let store = Store::review_within(self.0.clone(), wait);
+            let mut store = Store::review_within(self.0.clone(), wait);
+            if let Ok(s) = &mut store {
+                s.journal.prompt = true;
+            }
             wait = wait.saturating_sub(start.elapsed());
             store
         };
@@ -7997,6 +8006,10 @@ impl Query for Status {
                 }
                 Ok(value)
             })();
+            // A disk that hasn't answered yet doesn't make this pool damaged.
+            if entry.as_ref().is_err_and(super::parity::pending) {
+                return Err(super::unavailable(super::BUSY));
+            }
             let mut item = entry.unwrap_or_else(|e| {
                 let mut status = json!({"pool":id,"recordState":"needsDecision"});
                 if e.0 == "pool-newer" {

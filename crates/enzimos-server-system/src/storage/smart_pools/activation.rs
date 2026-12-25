@@ -384,6 +384,7 @@ impl Store {
     /// A failed probe leaves this pool offline. Never discover a pool by
     /// trying to activate untrusted devices or by guessing a VG name.
     pub fn reconcile(&mut self, pool: &str) -> Result<Assembly> {
+        super::parity::session::answers(&self.journal, pool)?;
         let h = self.history(pool)?;
         if h.destroyed {
             return Ok(Assembly::Destroyed);
@@ -401,10 +402,18 @@ impl Store {
             check_inventory(&head.retired)?;
             for m in head.required.iter().chain(head.kept()) {
                 if !gone(format!("/dev/disk/by-partuuid/{}", m.records_guid)) {
-                    devices.push(RecordDisk::open(m.clone())?);
+                    devices.push(RecordDisk::in_time(m.clone(), self.patience(), true)?);
                 }
             }
         }
+        // Those asleep start together.
+        std::thread::scope(|s| {
+            let reads: Vec<_> = devices.iter().map(|d| s.spawn(|| d.slot(0))).collect();
+            reads.into_iter().try_for_each(|r| {
+                r.join().map_err(|_| unavailable("records not read"))??;
+                Ok(())
+            })
+        })?;
         let mut assembly = self.assemble(pool, &devices)?;
         if let Assembly::Ready { layout, .. } = &mut assembly {
             layout.complete(self.local(pool, BTreeSet::new())?);
@@ -431,7 +440,38 @@ impl Store {
         }
     }
 
+    /// The saves of all pools can wait for this, so a disk that doesn't answer
+    /// ends it with an error that proves nothing.
+    fn patience(&self) -> Option<Duration> {
+        (!self.journal.rescue).then(|| self.journal.patience())
+    }
+
+    /// Asks all disks at once, so that those asleep start together.
+    pub(super) fn current<'a>(
+        &self,
+        h: &super::store::History,
+        members: impl Iterator<Item = &'a super::Member>,
+    ) -> Result<Vec<RecordDisk>> {
+        let patience = self.patience();
+        let read = |m: &super::Member| {
+            let disk = RecordDisk::in_time(m.clone(), patience, false)?;
+            require(
+                super::assembly::inspect(h, &disk)?.state == super::MemberState::Current,
+                "a disk of the pool isn't current",
+            )?;
+            Ok(disk)
+        };
+        std::thread::scope(|s| {
+            let reads: Vec<_> = members.map(|m| s.spawn(move || read(m))).collect();
+            reads
+                .into_iter()
+                .map(|r| r.join().map_err(|_| unavailable("records not read"))?)
+                .collect()
+        })
+    }
+
     fn read_layout(&self, pool: &str) -> Result<Box<Layout>> {
+        super::parity::session::answers(&self.journal, pool)?;
         let h = self.history(pool)?;
         require(
             !h.destroyed && h.settled() && self.pending_job(pool)?.is_none(),
@@ -446,18 +486,10 @@ impl Store {
         let head = h.head.as_ref().ok_or_else(|| invalid("missing head"))?;
         check_inventory(&head.required)?;
         check_inventory(&head.retired)?;
-        let mut members = Vec::new();
-        for m in &head.required {
-            let disk = RecordDisk::preview(m.clone())?;
-            require(
-                super::assembly::inspect(&h, &disk)?.state == super::MemberState::Current,
-                "rescue requires verified members",
-            )?;
-            members.push(disk);
-        }
+        let members = self.current(&h, head.required.iter())?;
         for m in head.kept() {
             if !gone(format!("/dev/disk/by-partuuid/{}", m.records_guid)) {
-                let disk = RecordDisk::preview(m.clone())?;
+                let disk = RecordDisk::in_time(m.clone(), self.patience(), false)?;
                 require(
                     super::assembly::inspect(&h, &disk)?.state == super::MemberState::Stale,
                     "retired member conflict",

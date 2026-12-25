@@ -567,7 +567,10 @@ pub fn watch(mount: super::IntentMount) {
                 .ok_or_else(|| invalid("writer missing"))?;
             keep_ahead(&mut store, &home, &cohort)
         })();
-        if let Err(e) = result {
+        // A disk that hasn't answered yet is no fault of this home.
+        if let Err(e) = result
+            && !super::parity::pending(&e)
+        {
             tracing::error!(name=%home.name,%e,"Smart workload fenced");
             writers::cohort::fence_home(&home.pool, &home.area);
         }

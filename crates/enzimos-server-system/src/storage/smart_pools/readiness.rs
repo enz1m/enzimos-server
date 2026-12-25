@@ -2013,15 +2013,30 @@ impl Round {
                 keep.insert(f.id.clone());
                 continue;
             }
-            self.tried.insert(f.id.clone(), published.is_ok());
+            // One that waits for a disk stays as it is and may try again.
+            let waits = matches!(&published, Err(e) if super::parity::pending(e));
+            if waits {
+                keep.insert(f.id.clone());
+            }
+            self.tried.insert(f.id.clone(), waits || published.is_ok());
             match published {
                 Ok(()) => {
                     keep.insert(f.id.clone());
                 }
-                Err(e) => result = Err(e),
+                Err(e) => result = worst(result, Err(e)),
             }
         }
         result
+    }
+}
+
+/// An error that proves something goes before one of a disk that hasn't
+/// answered yet.
+fn worst(a: Result<()>, b: Result<()>) -> Result<()> {
+    match (&a, &b) {
+        (Err(x), Err(y)) if super::parity::pending(x) || !super::parity::pending(y) => b,
+        (Ok(()), _) => b,
+        _ => a,
     }
 }
 
@@ -2077,7 +2092,8 @@ impl Store {
         }
         // One that can't be closed leaves none of the others open.
         let left: Vec<_> = current.difference(&keep).collect();
-        if !left.is_empty() {
+        let waits = matches!(&result, Err(e) if super::parity::pending(e));
+        if !left.is_empty() && !waits {
             let _changing = super::access::Changing::begin(pool)?;
             self.unlocked(|_| {
                 let mut stopped = Ok(());
@@ -2125,9 +2141,8 @@ impl Store {
             Ok(())
         })?;
         drop(changing);
-        self.publish_pool(pool, enabled, keep, live, round)
-            .and(result)
-            .and(stopped)
+        let published = self.publish_pool(pool, enabled, keep, live, round);
+        worst(worst(stopped, result), published)
     }
 
     fn publish_pool(
