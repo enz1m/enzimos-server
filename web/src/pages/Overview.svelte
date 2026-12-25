@@ -108,6 +108,9 @@
   let usageMap = $state<Record<string, { cpu: number; mem: number }>>({});
   let smartBusy = $state(false);
   let answer = $state<Answer>("fresh");
+  /** The same for ZFS and Btrfs pools, which are asked about separately. */
+  let storageAnswer = $state<Answer>("fresh");
+  const poolsAnswer = $derived(answer === "fresh" ? storageAnswer : answer);
   let smartPools = $state<SmartPool[] | null>(null);
   let storage = $state<StorageOverview | null>(null);
   let sensors = $state<Sensor[]>([]);
@@ -192,7 +195,10 @@
     }
   }
 
+  let askingDisks = false;
   async function refreshDisks() {
+    if (askingDisks) return;
+    askingDisks = true;
     try {
       disks = (await loadDisks()).map(diskReadings);
       diskFailed = false;
@@ -200,18 +206,47 @@
       disks = null;
       diskFailed = true;
     }
+    askingDisks = false;
+  }
+
+  /** Calls `slow` every 20 seconds for as long as an answer takes. */
+  async function patiently<T>(ask: () => Promise<T>, slow: () => void): Promise<T> {
+    const timer = setInterval(slow, 20_000);
+    try {
+      return await ask();
+    } finally {
+      clearInterval(timer);
+    }
+  }
+
+  const storageAnswered = poolAnswers();
+  let askingStorage = false;
+  let nextStorageAsk = 0;
+  /** The last known pools stay until the next answer. */
+  async function refreshStorage() {
+    if (askingStorage) return;
+    askingStorage = true;
+    void refreshDisks();
+    try {
+      storage = await patiently(loadStorage, () => (storageAnswer = storageAnswered(undefined, true)));
+      storageAnswer = storageAnswered();
+      nextStorageAsk = Date.now() + 60_000;
+    } catch (e) {
+      storageAnswer = storageAnswered(e);
+      nextStorageAsk = Date.now() + 5_000;
+    }
+    askingStorage = false;
   }
 
   function loadAll() {
     loadApps().then((a) => (apps = a)).catch(() => (apps = []));
     if (admin) {
-      void refreshDisks();
+      void refreshStorage();
       if (!appUpdates) {
         api.apps().then(({ installed }) => {
           installedUpdates = Object.fromEntries(installed.flatMap((a) => a.update ? [[a.id, a.update]] : []));
         }).catch(() => (installedUpdates = {}));
       }
-      loadStorage().then((s) => (storage = s)).catch(() => (nextStepsFailed = true));
       api.accounts().then((list) => (accounts = list)).catch(() => (nextStepsFailed = true));
       void refreshUsage();
       loadSensors().then((s) => (sensors = s)).catch(() => {});
@@ -246,8 +281,12 @@
     const answered = poolAnswers();
     const load = async () => {
       try {
-        const data = status(await api.smartPools());
-        if (answer !== "fresh" && !storage) void loadStorage().then((s) => (storage = s)).catch(() => {});
+        const data = status(await patiently(api.smartPools, () => (answer = answered(undefined, true))));
+        if (!data.busy && (answer !== "fresh" || Date.now() >= nextStorageAsk)) {
+          // What was known before the wait may no longer be true.
+          if (answer !== "fresh") storageAnswer = answer;
+          void refreshStorage();
+        }
         answer = answered(undefined, data.busy === true);
         return data;
       } catch (e) {
@@ -332,7 +371,6 @@
 
 
   // Disk health & peak temperature.
-  const healthyDiskCount = $derived((disks ?? []).filter((d) => d.health === "good").length);
   const peakDiskTemp = $derived(
     (disks ?? []).reduce((m, d) => (d.temperatureCelsius != null && d.temperatureCelsius > m ? d.temperatureCelsius : m), 0),
   );
@@ -362,6 +400,8 @@
       };
     }),
   ]);
+
+  const healthyDiskCount = $derived(diskEntries.filter((d) => d.standing === "good").length);
 
   const SEGMENT_COLORS = ["#1565ef", "#6366f1", "#10b981", "#f59e0b", "#8490a3"];
 
@@ -420,8 +460,8 @@
       });
     }
     if (disks && disks.length > 0) {
-      const measured = disks.filter((disk) => disk.health !== "unknown").length;
-      const allHealthy = healthyDiskCount === disks.length;
+      const measured = diskEntries.filter((d) => d.standing !== "unknown").length;
+      const allHealthy = healthyDiskCount === diskEntries.length;
       const details = [
         peakDiskTemp > 0 ? t("overview-activity-peak-temp", { temp: peakDiskTemp }) : "",
         ups ? `${ups.model || "UPS"} ${ups.charge != null ? `${ups.charge}%` : ""}`.trim() : "",
@@ -471,6 +511,11 @@
   const poolTone = (health: string) =>
     health === "online" ? "success" : health === "degraded" ? "warning" : health === "locked" ? "neutral" : "error";
 </script>
+
+{#snippet unsure(answer: Answer)}
+  {#if answer === "late"}<Badge tone="warning">{t("health-attention")}</Badge>
+  {:else}<Badge tone="neutral">{t(answer === "busy" ? "ui-pools-busy" : "storage-starting")}</Badge>{/if}
+{/snippet}
 
 {#snippet sensorWarning(sensor: Sensor | undefined)}
   {#if sensor && sensor.level !== "ok"}
@@ -718,14 +763,14 @@
             </button>
           </div>
 
-          {#if answer === "late"}
-            <p class="empty-inline">{t("storage-late")} · {t(smartPools ? "storage-late-known" : "storage-late-hint")}</p>
-          {:else if answer === "starting" || (answer === "busy" && !smartPools)}
-            <p class="empty-inline">{t(answer === "busy" ? "ui-pools-busy" : "storage-starting")} · {t("storage-updates-itself")}</p>
+          {#if poolsAnswer === "late"}
+            <p class="empty-inline">{t("storage-late")} · {t(smartPools || storage?.pools.length ? "storage-late-known" : "storage-late-hint")}</p>
+          {:else if poolsAnswer === "starting" || (poolsAnswer === "busy" && !(smartPools && storage))}
+            <p class="empty-inline">{t(poolsAnswer === "busy" ? "ui-pools-busy" : "storage-starting")} · {t("storage-updates-itself")}</p>
           {/if}
           {#if smartBusy && !smartPools?.length}<p class="empty-inline">{t("loading")}</p>{/if}
           {#if !storage?.pools.length && !smartPools?.length && (!storage || !smartPools)}
-            {#if !smartBusy && (answer === "fresh" || answer === "failed")}<p class="empty-inline">—</p>{/if}
+            {#if !smartBusy && (poolsAnswer === "fresh" || poolsAnswer === "failed")}<p class="empty-inline">—</p>{/if}
           {:else if !storage?.pools.length && !smartPools?.length}
             <p class="empty-inline">{t("pools-none")}</p>
           {:else}
@@ -741,8 +786,7 @@
                     </div>
                     <div class="pool-right">
                       {#if item.inventory?.usedBytes != null}<strong>{bytes(item.inventory.usedBytes)}</strong>{/if}
-                      {#if answer === "late"}<Badge tone="warning">{t("health-attention")}</Badge>
-                      {:else if answer !== "fresh"}<Badge tone="neutral">{t(answer === "busy" ? "ui-pools-busy" : "storage-starting")}</Badge>
+                      {#if answer !== "fresh"}{@render unsure(answer)}
                       {:else}<Badge tone={attention ? "warning" : "success"}>{t(attention ? "health-attention" : "health-pool-online")}</Badge>{/if}
                     </div>
                   </div>
@@ -778,7 +822,8 @@
                             <span class="muted">{t("overview-of-total", { total: bytes(pool.sizeBytes) })}</span>
                           {/if}
                         </span>
-                        <Badge tone={poolTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>
+                        {#if poolsAnswer !== "fresh"}{@render unsure(poolsAnswer)}
+                        {:else}<Badge tone={poolTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>{/if}
                       {:else}
                         <Badge tone="neutral">{t("health-pool-locked")}</Badge>
                         <Button onclick={() => onnavigate?.("pools")}>

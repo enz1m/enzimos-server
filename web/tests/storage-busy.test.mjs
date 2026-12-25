@@ -80,7 +80,7 @@ export { fixtureStorage, smartDemo } from ${from("demo-smart.ts")};`,
   const storage = { ...fixtureStorage(), pools: [], shares: [] };
   let disks;
   const pages = [
-    ["dashboard", Overview, { stats: null, cpuHistory: [], networkHistory: [], admin: true, loadStorage: async () => storage }],
+    ["dashboard", Overview, { stats: null, cpuHistory: [], networkHistory: [], admin: true, loadDisks: async () => [], loadStorage: async () => disks() }],
     ["storage page", Pools, { storage, accounts: [], loadStorage: async () => disks(), onchanged() {} }],
   ];
 
@@ -158,6 +158,34 @@ export { fixtureStorage, smartDemo } from ${from("demo-smart.ts")};`,
         shows("Renamed", "Storage is busy");
         await askOn(renamed, renamed, renamed);
         shows("Storage hasn’t answered for a while");
+        disks = () => storage;
+      } else {
+        const badge = () =>
+          [...target.querySelectorAll(".pool-item")].find((x) => x.textContent.includes("tank"))?.querySelector(".badge")?.textContent.trim();
+        const tank = { ...fixtureStorage().pools[0], name: "tank", health: "online", locked: false };
+        const later = async (answer, wait = 61_000) => {
+          disks = answer;
+          clock += wait;
+          await ask(fresh);
+        };
+        await later(() => ({ ...storage, pools: [tank] }));
+        assert.equal(badge(), "Healthy");
+        await later(() => ({ ...storage, pools: [{ ...tank, health: "degraded" }] }));
+        assert.equal(badge(), "Degraded");
+        await later(() => ({ ...storage, pools: [tank] }));
+        const silent = () => {
+          throw new ApiFailure(409, "storage-state-unavailable", "");
+        };
+        await later(silent);
+        assert.equal(badge(), "Storage is busy");
+        await later(silent);
+        await later(silent);
+        assert.equal(badge(), "Needs attention");
+        await later(() => ({ ...storage, pools: [tank] }));
+        assert.equal(badge(), "Healthy");
+        await ask(busy);
+        await later(() => new Promise(() => {}));
+        assert.equal(badge(), "Storage is busy");
         disks = () => storage;
       }
       unmount(app);
