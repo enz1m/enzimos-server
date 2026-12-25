@@ -3666,6 +3666,7 @@ smart-mirror-rebuild = 再構築
 smart-mirror-keep = { $side } のコピーを残す
 smart-mirror-confirm = { $side } のコピーを再構築しますか？
 smart-mirror-confirm-body = このフォルダーの { $side } のコピーを消去し、{ $keep } のコピーから再構築します。{ $side } のコピーにしかないものは失われます。
+smart-mirror-confirm-wait = コピーが終わるまで、このフォルダーのファイルは開けますが、保存はできません。大容量のディスクでは数時間かかることがあるため、だれも保存する必要がないときに開始してください。
 smart-mirror-confirm-action = 消去して再構築
 smart-one-disk = 1 台のディスクに保存
 smart-one-copy = 2 つ目のコピーなしで保存

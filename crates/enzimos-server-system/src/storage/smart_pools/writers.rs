@@ -60,6 +60,11 @@ pub(super) fn due(key: &(String, String)) -> bool {
     attempts().get(key).is_none_or(|a| a.next <= Instant::now())
 }
 
+/// Whether the last attempt failed. The next one may still be some time away.
+pub(super) fn failed(key: &(String, String)) -> bool {
+    attempts().contains_key(key)
+}
+
 pub(super) fn settled(key: (String, String), failed: bool) {
     let mut map = attempts();
     if !failed {

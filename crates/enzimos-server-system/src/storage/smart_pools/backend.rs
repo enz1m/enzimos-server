@@ -594,6 +594,10 @@ impl Operation {
                 "verified survivors or offline prerequisites changed",
             )?;
             require(
+                decision["waiting"]["comparing"] != true,
+                "The server is still checking the disk that came back. Try again in a minute.",
+            )?;
+            require(
                 params["acceptDamage"] == true || decision["waiting"]["for"] != "cutOff",
                 "Power was lost while files were being saved. Confirm that files may be damaged.",
             )?;
@@ -5767,6 +5771,22 @@ fn a_returned_disk_with_the_only_copy_is_never_offered_for_erasing() {
     assert!(g["effect"].as_str().unwrap().contains("disconnect it"));
 }
 
+#[test]
+fn a_returned_disk_is_only_called_different_after_it_was_compared() {
+    let mut v = json!({"recordState":"enrolled","returned":{},"decision":{
+        "review":{"keep":["a"],"requiresOffline":false},
+        "waiting":{"for":"older","folders":["docs"],"comparing":true},
+        "expected":[{"expected":{"records_guid":"a"},"state":"current"},{"expected":{"records_guid":"b"},"state":"returned"}],
+    }});
+    let g = guidance(&v);
+    assert_eq!(g["action"], "changing");
+    assert_eq!(g["reason"], "The server is checking the disks of docs.");
+    v["decision"]["waiting"]["comparing"] = json!(false);
+    let g = guidance(&v);
+    assert_eq!(g["action"], "adjudicate");
+    assert!(g["reason"].as_str().unwrap().contains("different files"));
+}
+
 struct Forecast {
     mount: IntentMount,
     kind: &'static str,
@@ -6437,7 +6457,9 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     let waiting = waiting.map(|w| match w {
         Waits::Pause => json!({"for":"pause","held":held}),
         Waits::OnlyCopy(folders) => json!({"for":"onlyCopy","folders":folders}),
-        Waits::Older(folders) => json!({"for":"older","folders":folders}),
+        Waits::Older(folders) => {
+            json!({"for":"older","folders":folders,"comparing":s.comparing(id).unwrap_or(false)})
+        }
         Waits::Unclear(folders) => json!({"for":"unclear","folders":folders}),
         Waits::OneSsd(folders) => json!({"for":"oneSsd","folders":folders}),
         Waits::CutOff(folders) => json!({"for":"cutOff","folders":folders}),
@@ -7150,6 +7172,20 @@ fn guidance(v: &Value) -> Value {
             "prerequisite":"You don't need to do anything. Saving works again once the check finds nothing wrong. Until then, the newest files can look missing or older.",
             "effect":"The server goes on by itself."});
     }
+    let waiting = &v["decision"]["waiting"];
+    let waiting_folders = waiting["folders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if action == "adjudicate" && waiting["comparing"] == true && v["job"].is_null() {
+        return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":"changing",
+            "reason":format!("The server is checking the disks of {waiting_folders}."),
+            "prerequisite":"You don't need to do anything. Saving works again once the check finds nothing wrong.",
+            "effect":"The server goes on by itself."});
+    }
     if action == "inspect" && state == "enrolled" && v["inventory"]["opening"] == true {
         return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":"changing",
             "reason":"The pool is being opened. A program on this server still uses its files.",
@@ -7179,14 +7215,6 @@ fn guidance(v: &Value) -> Value {
     let reconnect = format!(
         "Reconnect the disk with serial number {absent}. No files were deleted, and you can resume once it is back."
     );
-    let waiting = &v["decision"]["waiting"];
-    let waiting_folders = waiting["folders"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect::<Vec<_>>()
-        .join(", ");
     let missing =
         |what: &str| format!("A disk of this pool is missing. It {what} {waiting_folders}.");
     let absent_disks = v["decision"]["expected"]

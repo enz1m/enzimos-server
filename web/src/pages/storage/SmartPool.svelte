@@ -1927,6 +1927,7 @@
       side: (mirrorRebuild?.side ?? "").toUpperCase(),
       keep: mirrorRebuild?.side === "ssd" ? "HDD" : "SSD",
     })}</p>
+    {#if !mirrorRebuild.fm.savesOn}<p>{t("smart-mirror-confirm-wait")}</p>{/if}
   {/if}
   {#each i?.fastMirrorStatus?.filter((fm) => fm.savesOn && fm.homeId === mirrorRebuild?.fm.homeId) ?? [] as fm (fm.homeId)}
     <p>{t("smart-one-rebuild-body", onlyCopy(fm))}</p>

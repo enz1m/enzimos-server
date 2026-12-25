@@ -3666,6 +3666,7 @@ smart-mirror-rebuild = Bangun ulang
 smart-mirror-keep = Pertahankan salinan { $side }
 smart-mirror-confirm = Bangun ulang salinan { $side }?
 smart-mirror-confirm-body = Salinan { $side } folder ini dihapus dan dibangun ulang dari salinan { $keep }. Apa pun yang hanya ada di salinan { $side } akan hilang.
+smart-mirror-confirm-wait = Sampai penyalinan selesai, Anda bisa membuka berkas di folder ini, tetapi tidak bisa menyimpan ke dalamnya. Disk besar bisa memakan waktu beberapa jam, jadi mulailah saat tidak ada yang perlu menyimpan di sana.
 smart-mirror-confirm-action = Hapus dan bangun ulang
 smart-one-disk = Simpan di satu disk
 smart-one-copy = Simpan tanpa salinan kedua

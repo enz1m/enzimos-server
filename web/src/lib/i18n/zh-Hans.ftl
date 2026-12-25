@@ -3663,6 +3663,7 @@ smart-mirror-rebuild = 重建
 smart-mirror-keep = 保留 { $side } 副本
 smart-mirror-confirm = 重建 { $side } 副本？
 smart-mirror-confirm-body = 此文件夹的 { $side } 副本将被擦除，并从 { $keep } 副本重建。仅存在于 { $side } 副本上的内容都会丢失。
+smart-mirror-confirm-wait = 在复制完成之前，您可以打开此文件夹中的文件，但不能保存到其中。大容量磁盘可能需要数小时，因此请在没有人需要保存到此处时开始。
 smart-mirror-confirm-action = 擦除并重建
 smart-one-disk = 保存到一块磁盘
 smart-one-copy = 不保留第二个副本保存

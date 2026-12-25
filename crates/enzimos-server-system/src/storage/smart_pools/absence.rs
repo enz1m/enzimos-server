@@ -1577,6 +1577,21 @@ impl Store {
         }
     }
 
+    /// Whether all missing disks are attached again and have yet to be compared
+    /// with the others. A comparison that fails ends this.
+    pub(super) fn comparing(&self, pool: &str) -> Result<bool> {
+        let Some((_, layout)) = self.without_missing(pool)? else {
+            return Ok(false);
+        };
+        let known = self.returned(pool)?;
+        let mut missing = (layout.members.iter())
+            .filter(|m| layout.local.missing.contains(&m.records_guid))
+            .peekable();
+        Ok(missing.peek().is_some()
+            && missing.all(|m| attached(m) && !known.contains_key(&m.records_guid))
+            && !writers::failed(&(pool.to_owned(), "returned".to_owned())))
+    }
+
     /// Attached disks of the open loss that nobody should go on with. One stays
     /// in if a home could not be read without it.
     pub(super) fn set_aside(&self, pool: &str) -> Result<BTreeSet<String>> {

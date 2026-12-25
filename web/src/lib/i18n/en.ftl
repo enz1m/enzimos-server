@@ -3837,6 +3837,7 @@ smart-mirror-rebuild = Rebuild
 smart-mirror-keep = Keep the { $side } copy
 smart-mirror-confirm = Rebuild the { $side } copy?
 smart-mirror-confirm-body = The { $side } copy of this folder is erased and rebuilt from the { $keep } copy. Anything that is only on the { $side } copy is lost.
+smart-mirror-confirm-wait = Until the copy has finished, you can open files in this folder but not save to it. Large disks can take several hours, so start when nobody needs to save there.
 smart-mirror-confirm-action = Erase and rebuild
 smart-one-disk = Save on one disk
 smart-one-copy = Save without a second copy
