@@ -2585,11 +2585,10 @@ fn docker_storage(apps: &Apps, pool: &str) -> Result<(), Refusal> {
     std::fs::create_dir_all("/etc/docker")
         .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
     let config = json!({ "data-root": path, "log-driver": "local", "storage-driver": "overlay2" });
-    std::fs::write(
-        DOCKER_CONFIG,
-        serde_json::to_vec_pretty(&config).expect("json"),
+    write_private(
+        Path::new(DOCKER_CONFIG),
+        &serde_json::to_vec_pretty(&config).expect("json"),
     )
-    .map_err(|e| Refusal("state-write-failed", e.to_string()))
 }
 
 fn remove_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) {
