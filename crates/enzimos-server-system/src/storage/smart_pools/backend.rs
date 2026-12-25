@@ -7131,7 +7131,7 @@ fn guidance(v: &Value) -> Value {
     {
         return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":"inspect",
             "reason":format!("Too many disks were gone at once, and the last save to {cut_off} stopped halfway."),
-            "prerequisite":"Nothing can be saved there, and some or all of its files can't be opened. A later update will be able to open it. Keep all disks connected and don't erase any of them.",
+            "prerequisite":"Nothing can be saved there, and some or all of its files can't be opened. Files saved earlier are still on the disks. A later update will be able to open it. Keep all disks connected and don't erase any of them.",
             "effect":"The disks stay as they are until then."});
     }
     if action == "inspect"
