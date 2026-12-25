@@ -148,6 +148,9 @@ pub fn expire_recycle(state: &StateFiles, now: i64) {
             continue;
         };
         let age = format!("+{}", u32::from(s.recycle_days) * 1440);
+        // Moving a folder changes only its own ctime. Share folders have group
+        // rights, while Samba creates its bin directories with mode 0700.
+        // -delete implies -depth, which would defeat -prune.
         let status = Command::new("find")
             .current_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))
             .args([
@@ -157,23 +160,44 @@ pub fn expire_recycle(state: &StateFiles, now: i64) {
                 "-mindepth",
                 "1",
                 "-ignore_readdir_race",
+                "-type",
+                "d",
+                "-perm",
+                "/070",
+                "!",
+                "-cmin",
+                &age,
+                "-prune",
+                "-o",
                 "!",
                 "-name",
                 ".enzimos-managed",
                 "-cmin",
                 &age,
                 "(",
+                "(",
                 "-type",
                 "f",
                 "-o",
                 "-type",
                 "l",
+                ")",
+                "-execdir",
+                "/usr/bin/rm",
+                "-f",
+                "--",
+                "{}",
+                "+",
                 "-o",
                 "-type",
                 "d",
                 "-empty",
+                "-execdir",
+                "/usr/bin/rmdir",
+                "--",
+                "{}",
+                "+",
                 ")",
-                "-delete",
             ])
             .stderr(Stdio::null())
             .status();
