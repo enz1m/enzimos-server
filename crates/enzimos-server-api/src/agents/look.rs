@@ -192,11 +192,11 @@ pub(super) async fn vms(state: &AppState, one: Option<&str>) -> Result<Value> {
     let config = &vm.config;
     let backups = vm.backup_health.as_ref();
     // The server's own words can name such a device by its serial number.
-    let own_device = !config.usb.is_empty()
-        || config
-            .disks
-            .iter()
-            .any(|disk| matches!(disk.source, VmDiskSource::Physical { .. }));
+    let physical_disks = config
+        .disks
+        .iter()
+        .any(|disk| matches!(disk.source, VmDiskSource::Physical { .. }));
+    let own_device = !config.usb.is_empty() || physical_disks;
     let mut problems: Vec<_> = vm
         .start_problem
         .iter()
@@ -216,6 +216,7 @@ pub(super) async fn vms(state: &AppState, one: Option<&str>) -> Result<Value> {
         "processors": config.cpu.sockets * config.cpu.cores * config.cpu.threads,
         "memoryBytes": config.memory.current_bytes,
         "memoryMostBytes": config.memory.max_bytes,
+        "hasPhysicalDisks": physical_disks,
         "diskUsedBytes": vm.disk_usage.iter().map(|disk| disk.used_bytes).sum::<u64>(),
         "addresses": vm.addresses,
         "startsWithServer": config.autostart.enabled,

@@ -1532,6 +1532,13 @@ impl Provider for VmSnapshot {
         let (config, paths) = vms.find(name)?;
         let id = new_snapshot_id(&paths);
         let mut warnings = Vec::new();
+        if config
+            .disks
+            .iter()
+            .any(|disk| matches!(disk.source, VmDiskSource::Physical { .. }))
+        {
+            warnings.push("Physical disks are excluded. Going back to this snapshot will not restore their contents.".to_owned());
+        }
         if !guard::confirmed_stopped(name).unwrap_or(false) {
             warnings.push("The VM is running: the snapshot is like a sudden power cut, unless the QEMU guest agent can pause its file systems for a moment.".to_owned());
         }

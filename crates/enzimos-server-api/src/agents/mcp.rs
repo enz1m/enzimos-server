@@ -485,7 +485,7 @@ const TOOLS: &[Entry] = &[
     Entry {
         name: "snapshot_vm",
         title: "Take a snapshot of a virtual machine",
-        description: "Keeps how a virtual machine's disks are now, so that a person can go back to it later. For before a risky change; it isn't a backup. While it runs, the snapshot is like after a power cut, so shut it down first if that matters. Only a person can delete it. Returns a job.",
+        description: "Saves the virtual disks so a person can restore them later. Physical disks are excluded. If any are attached, ask the person to take the snapshot in the dashboard. For before a risky change; it isn't a backup. While it runs, the snapshot is like after a power cut, so shut it down first if that matters. Only a person can delete it. Returns a job.",
         needs: server(AgentLevel::Everyday),
         looks: false,
         plans: Some("vm-snapshot"),

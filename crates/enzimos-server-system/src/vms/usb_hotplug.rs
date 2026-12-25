@@ -189,20 +189,19 @@ pub fn attach_live(vms: &Vms, vm: &str, matcher: &UsbMatcher) -> Result<VmUsbAtt
 /// for this run.
 pub fn detach_live(vms: &Vms, vm: &str, matcher: &UsbMatcher) -> Result<(), Refusal> {
     if vms.state(vm) != VmState::Running {
-        vms.usb_sessions.on_vm_stop(vm);
         return Err(Refusal("vm-not-running", format!("{vm} is not running")));
     }
-    let removed = {
-        let mut s = vms.usb_sessions.state.lock().expect("usb session lock");
-        let r = s.record_detach(vm, matcher);
-        UsbHotplug::persist(&s);
-        r
-    };
-    if let Some(att) = removed {
-        if att.connected && att.bus > 0 && att.device > 0 {
-            let _ = run_virsh_device("detach-device", vm, att.bus, att.device);
+    {
+        let mut state = vms.usb_sessions.state.lock().expect("usb session lock");
+        let mut next = state.clone();
+        if let Some(att) = next.record_detach(vm, matcher) {
+            if att.connected {
+                run_virsh_device("detach-device", vm, att.bus, att.device)?;
+            }
+            *state = next;
+            UsbHotplug::persist(&state);
+            return Ok(());
         }
-        return Ok(());
     }
     // Fallback: device wasn't in our session map (e.g. attached before daemon
     // restart), try matching against plugged devices and detaching by bus/dev.
