@@ -5004,7 +5004,7 @@ impl Operation {
                 drop(priority);
 
                 let dir = super::parity::mount_path(id, &home_id);
-                super::parity::session::inspect(&journal, id, &set, || {
+                let mounted = super::parity::session::inspect(&journal, id, &set, || {
                     if super::linux::mounted(&dir, &set.fs_uuid, 5)? {
                         return require(
                             super::activation::option(&dir, "ro")?,
@@ -5019,7 +5019,11 @@ impl Operation {
                     ro_set.state = super::records::ParitySetState::Ready;
                     super::parity::assemble_readonly(id, &ro_set, &members_snap)?;
                     Ok(())
-                })?;
+                });
+                if let Err(e) = mounted {
+                    super::parity::session::fence(&journal, id, &set)?;
+                    return Err(e);
+                }
 
                 let mut damage_reason: Option<String> = None;
                 let mut incomplete_reason: Option<String> = None;
