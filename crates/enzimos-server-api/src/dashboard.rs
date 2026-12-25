@@ -1629,7 +1629,9 @@ pub fn assess_smart_pool_with_name(
                     m["degraded"] == true && !copying(m) || m["nextAction"] == "replace-side"
                 });
             let parity_offline = parity_health.eq_ignore_ascii_case("offline")
-                || parity_sets.clone().any(|p| p["mounted"] == false);
+                || parity_sets
+                    .clone()
+                    .any(|p| p["mounted"] == false && p["rereading"] != true);
             let parity_degraded = parity_health.eq_ignore_ascii_case("degraded")
                 || parity_sets
                     .clone()
@@ -1638,6 +1640,7 @@ pub fn assess_smart_pool_with_name(
                 || parity_sets.clone().any(|p| {
                     matches!(p["state"].as_str(), Some("frozen" | "initialising"))
                         || p["paused"] != "checking"
+                            && p["rereading"] != true
                             && (p["unresolvedScrub"] == true || p["writable"] == false)
                 });
             let cache_bad = !cache_health.eq_ignore_ascii_case("ok")

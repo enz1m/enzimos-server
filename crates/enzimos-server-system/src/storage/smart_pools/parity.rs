@@ -11,6 +11,7 @@
 //!   btrfs scrub failure (Blocker #6).
 //! - Stacked overlay rescue (B-08) and §5.6 controlled maintenance (Major #14).
 
+use super::checksums::{self, Marks, Volume};
 use super::linux::{command, lvm_on, mounted};
 use super::provision::vg;
 use super::records::{Member, ParityMember, ParitySet, ParitySetState, present};
@@ -810,6 +811,7 @@ pub fn provision_and_prove_member(
     home_id: &str,
     member_bytes: u64,
     journal_bytes: u64,
+    marks: Option<&Marks>,
     front: Option<u64>,
     existing_progress: Option<ZeroProofProgress>,
     mut on_range: impl FnMut(&ZeroProofProgress) -> Result<()>,
@@ -857,6 +859,7 @@ pub fn provision_and_prove_member(
         &name,
         lv_uuid,
         journal_bytes,
+        marks,
         front,
         existing_progress,
         &mut on_range,
@@ -871,6 +874,7 @@ fn prepare_volume(
     name: &str,
     lv_uuid: String,
     journal_bytes: u64,
+    marks: Option<&Marks>,
     front: Option<u64>,
     existing_progress: Option<ZeroProofProgress>,
     mut on_range: impl FnMut(&ZeroProofProgress) -> Result<()>,
@@ -904,10 +908,16 @@ fn prepare_volume(
             .and_then(|f| f.sync_all())
             .map_err(unavailable)?;
     }
-    let open = |options: &[&str]| -> Result<(String, u64)> {
+    let open = |to_wipe: bool| -> Result<(String, u64)> {
         // Reading back must not be answered from memory.
         command("blockdev", &["--flushbufs", lv_path])?;
-        super::checksums::open_with(lv_path, name, options)?;
+        // Erasing is twice as fast without the journal. What a power cut damages
+        // then is after the saved progress, and is erased again.
+        if to_wipe {
+            super::checksums::open_with(lv_path, name, &["--integrity-no-journal"])?;
+        } else {
+            super::checksums::open_marked(lv_path, name, marks)?;
+        }
         let dm_uuid = command(
             "dmsetup",
             &["info", "-c", "--noheadings", "-o", "uuid", name],
@@ -918,14 +928,8 @@ fn prepare_volume(
             sectors.trim().parse().map_err(invalid)?,
         ))
     };
-    // Erasing is twice as fast without the journal. What a power cut damages
-    // then is after the saved progress, and is erased again.
     let to_wipe = existing_progress.as_ref().is_none_or(|p| !p.erased());
-    let (dm_uuid, sectors) = open(if to_wipe {
-        &["--integrity-no-journal"]
-    } else {
-        &[]
-    })?;
+    let (dm_uuid, sectors) = open(to_wipe)?;
     let proven = (|| {
         let size_bytes = sectors
             .checked_mul(512)
@@ -962,7 +966,7 @@ fn prepare_volume(
             wipe(&mapper, &mut progress, range, &mut on_range)?;
             close(Some(&dm_uuid))?;
             require(
-                open(&[])? == (dm_uuid.clone(), sectors),
+                open(false)? == (dm_uuid.clone(), sectors),
                 "the erased volume opened differently",
             )?;
         }
@@ -1106,6 +1110,7 @@ pub(super) fn create_parity_set_on_linux(
         members,
         extra_tiers: vec![],
         ready: front.map(super::ready::Ready::new),
+        marks: super::checksums::chosen(),
     };
 
     // Created with the log, every disk has room for it when it is needed.
@@ -2221,6 +2226,7 @@ fn assemble_parity_set_ex(
     }
 
     let mut dm_paths = Vec::new();
+    let mut volumes = Vec::new();
     let mut opened_names = Vec::new();
     let close_opened = |names: &[String]| {
         for n in names {
@@ -2249,9 +2255,12 @@ fn assemble_parity_set_ex(
             return Err(invalid("parity member LV UUID mismatch"));
         }
         let name = dm_name(pool, &pm.member_guid, &set.home_id);
+        if checksums::is_broken(&name) {
+            continue;
+        }
         let mapper = format!("/dev/mapper/{name}");
         if !Path::new(&mapper).try_exists().map_err(unavailable)? {
-            if let Err(e) = super::checksums::open(&lv, &name) {
+            if let Err(e) = checksums::open_marked(&lv, &name, set.marks.as_ref()) {
                 close_opened(&opened_names);
                 return Err(e);
             }
@@ -2268,7 +2277,18 @@ fn assemble_parity_set_ex(
             return Err(invalid("parity member dm-integrity UUID mismatch"));
         }
         dm_paths.push(mapper);
+        volumes.push(Volume {
+            disk: member.clone(),
+            path: lv,
+            name,
+            marks: set.marks.clone(),
+        });
     }
+    if let Err(e) = checksums::settle(&volumes) {
+        close_opened(&opened_names);
+        return Err(e);
+    }
+    dm_paths.retain(|path| !checksums::is_broken(&path["/dev/mapper/".len()..]));
 
     if dm_paths.is_empty() {
         if set.is_spanned()
@@ -2462,6 +2482,7 @@ fn assemble_parity_set_ex(
             pool,
             &set.home_id,
             tier,
+            set.marks.as_ref(),
             present_members,
             effective_ro,
             hold,
@@ -3090,6 +3111,7 @@ fn bring_together(
     written.map(drop)
 }
 
+/// The volume of a member. It may be open already.
 fn open_closed(
     pool: &str,
     set: &ParitySet,
@@ -3118,12 +3140,14 @@ fn open_closed(
         lvm_on(m, "lvs", &["--noheadings", "-o", "lv_uuid", &lv])?.trim() == pm.lv_uuid,
         "a different volume came back",
     )?;
-    super::checksums::open(&lv, &name)?;
+    if !super::guard::verify_dm_identity(&name, Some(&pm.dm_uuid), None)? {
+        checksums::open_marked(&lv, &name, set.marks.as_ref())?;
+    }
     Ok(name)
 }
 
 /// Whether an array of this set runs.
-fn opened(pool: &str, set: &ParitySet) -> Result<bool> {
+pub(super) fn opened(pool: &str, set: &ParitySet) -> Result<bool> {
     let running = |md: String| Path::new(&md).try_exists().map_err(unavailable);
     for md in span::all_tier_md_paths(pool, set) {
         if running(md)? {
@@ -3143,20 +3167,105 @@ fn close_members(pool: &str, set: &ParitySet) -> Result<()> {
     Ok(())
 }
 
-/// The mapping of a member, which may be open already.
-fn open_member(
-    pool: &str,
-    set: &ParitySet,
-    members: &[Member],
-    tier: Option<&super::records::ParityTier>,
-    pm: &ParityMember,
-) -> Result<String> {
-    let index = tier.map_or(0, |t| t.tier_index);
-    let name = span::tier_dm_name(pool, &pm.member_guid, &set.home_id, index);
-    if !super::guard::verify_dm_identity(&name, Some(&pm.dm_uuid), None)? {
-        open_closed(pool, set, members, tier, pm)?;
+/// Lets md read the blocks that a power cut made unreadable and that were
+/// replaced since. It rebuilds them from the other disks, and the kernel counts
+/// each one as a wrong checksum.
+fn rebuild_spoiled(pool: &str, set: &ParitySet, members: &[Member]) -> Result<()> {
+    for v in volumes_to_read(pool, set, members) {
+        let Some(sectors) = v.spoiled()? else {
+            continue;
+        };
+        let tier = (set.groups().map(|(tier, _)| tier))
+            .find(|t| span::tier_dm_name(pool, &v.disk.records_guid, &set.home_id, *t) == v.name)
+            .ok_or_else(|| invalid("unknown volume"))?;
+        let extra = set.extra_tiers.iter().find(|t| t.tier_index == tier);
+        let start = extra.map_or(set.data_offset_sectors, |t| t.data_offset_sectors);
+        let md = span::tier_md_path(pool, &set.home_id, tier);
+        // md uses only a part of the disk, and writes its own records itself.
+        let size = reshape::sys(&md, "component_size")?.parse::<u64>();
+        let used = start..start + size.map_err(invalid)? * 2;
+        for sector in sectors.iter().filter(|s| used.contains(s)) {
+            check_part(&md, sector - start)?;
+        }
+        let left = v.spoiled()?.unwrap_or_default();
+        require(
+            !left.iter().any(|s| used.contains(s)),
+            "an unreadable block was not rebuilt",
+        )?;
+        v.forget_rebuilt()?;
+        let mut known = REPAIRED.lock().map_err(unavailable)?;
+        known.set(
+            v.name.clone(),
+            super::ssd_tier::dm_integrity_mismatches(&v.name)?,
+        )?;
+        known.save()?;
     }
-    Ok(name)
+    Ok(())
+}
+
+/// Checks the chunk of an idle array that holds this sector of a disk.
+fn check_part(md: &str, sector: u64) -> Result<()> {
+    let set = |key: &str, value: &str| {
+        std::fs::write(rebuild::sysfs(md, key)?, value).map_err(unavailable)
+    };
+    let chunk = reshape::sys(md, "chunk_size")?
+        .parse::<u64>()
+        .map_err(invalid)?
+        / 512;
+    let from = sector / chunk * chunk;
+    let to = from + chunk;
+    set("sync_min", "0")?;
+    set("sync_max", &to.to_string())?;
+    set("sync_min", &from.to_string())?;
+    set("sync_action", "check")?;
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    let checked = loop {
+        let at = reshape::sys(md, "sync_completed")?;
+        let at = at.split(' ').next().and_then(|n| n.parse::<u64>().ok());
+        if at.is_some_and(|at| at >= to) || reshape::sys(md, "sync_action")? == "idle" {
+            break Ok(());
+        }
+        if std::time::Instant::now() > end || super::writers::cohort::stopping() {
+            break Err(unavailable("the block was not rebuilt"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    set("sync_action", "idle")?;
+    set("sync_min", "0")?;
+    set("sync_max", "max")?;
+    checked
+}
+
+/// The open volumes of a set, and those that a power cut left with marks.
+fn volumes_to_read(pool: &str, set: &ParitySet, members: &[Member]) -> Vec<Volume> {
+    let mut found = Vec::new();
+    for (tier, group) in set.groups() {
+        let extra = set.extra_tiers.iter().find(|t| t.tier_index == tier);
+        for pm in there(group) {
+            let Some(disk) = members.iter().find(|m| m.records_guid == pm.member_guid) else {
+                continue;
+            };
+            let name = span::tier_dm_name(pool, &pm.member_guid, &set.home_id, tier);
+            let path = match extra {
+                None => parity_lv_path(pool, disk, &set.home_id),
+                Some(_) => span::tier_lv_path(pool, disk, &set.home_id, tier),
+            };
+            let open = Path::new(&format!("/dev/mapper/{name}")).exists();
+            // What can't be opened is reported when the array starts.
+            if (open || checksums::cut_off(&path).unwrap_or(false))
+                && !checksums::is_broken(&name)
+                && open_closed(pool, set, members, extra, pm).is_ok()
+            {
+                found.push(Volume {
+                    disk: disk.clone(),
+                    path,
+                    name,
+                    marks: set.marks.clone(),
+                });
+            }
+        }
+    }
+    found
 }
 
 /// Scoped rescue teardown guard that unwinds all rescue resources in strict reverse order
@@ -3409,8 +3518,9 @@ pub(super) fn rescue_parity_set(
         )?;
         guard.dm_snapshots_base.push(ov.clone());
         let ir = format!("ezr-{p8}-{h8}-{sess}-ir-{idx}");
-        if recovered {
-            super::checksums::open(&format!("/dev/mapper/{ov}"), &ir)?;
+        // Without its marks the volume would give what a power cut left there.
+        if recovered || checksums::cut_off(&format!("/dev/mapper/{ov}"))? {
+            checksums::open(&format!("/dev/mapper/{ov}"), &ir)?;
             guard.integrity_devs.push(ir.clone());
             guard.allowed_md_components.insert(ir.clone());
             md_members.push(format!("/dev/mapper/{ir}"));
@@ -3504,8 +3614,8 @@ pub(super) fn rescue_parity_set(
             )?;
             guard.dm_snapshots_base.push(ov.clone());
             let ir = format!("ezr-{p8}-{h8}-{sess}-t{}-ir-{idx}", tier.tier_index);
-            if recovered {
-                super::checksums::open(&format!("/dev/mapper/{ov}"), &ir)?;
+            if recovered || checksums::cut_off(&format!("/dev/mapper/{ov}"))? {
+                checksums::open(&format!("/dev/mapper/{ov}"), &ir)?;
                 guard.integrity_devs.push(ir.clone());
                 guard.allowed_md_components.insert(ir.clone());
                 tmd_members.push(format!("/dev/mapper/{ir}"));

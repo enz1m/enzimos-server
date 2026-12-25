@@ -1,7 +1,8 @@
 [Unit]
 Description=enzimOS Server system operations
 Documentation=https://github.com/enz1m/enzimos-server
-After=smb.service
+After=smb.service enzimos-server-checksums.service
+Wants=enzimos-server-checksums.service
 
 [Service]
 LimitCORE=0

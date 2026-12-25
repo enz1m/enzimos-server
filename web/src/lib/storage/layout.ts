@@ -141,6 +141,8 @@ export interface ParitySetStatus {
   paused?: "uncleanStop" | "checkInterrupted" | "fault" | "checking" | null;
   /** Whether a program on the server keeps the check from starting. */
   heldOpen?: boolean;
+  /** Whether saving gets faster with the next restart. */
+  fasterAfterRestart?: boolean;
   /** Seconds until a running check has compared the disks. */
   checkEtaSeconds?: number | null;
   checkTimeLeft?: string | null;

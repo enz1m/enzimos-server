@@ -1262,7 +1262,7 @@ pub(super) fn check_parity_set(
         }
     }
     let repaired = after_stop
-        && match super::parity::session::repair_marked(&journal, id, &set) {
+        && match super::parity::session::repair_marked(&journal, id, &set, &layout.members) {
             Ok(repaired) => repaired,
             Err(e) => {
                 super::parity::session::fence_for_check(&journal, id, &set)?;

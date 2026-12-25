@@ -413,6 +413,9 @@ fn prepare(s: &mut Store, layout: &Layout, job: &mut ParityExpandJob) -> Result<
                 index,
                 bytes,
                 journal_bytes,
+                (layout.parity_sets.iter())
+                    .find(|p| p.home_id == home)
+                    .and_then(|p| p.marks.as_ref()),
                 None,
                 None,
                 go_on,

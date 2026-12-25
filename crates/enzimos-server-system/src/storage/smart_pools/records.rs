@@ -214,6 +214,8 @@ pub struct ParitySet {
     /// Only while its volumes are still being erased behind this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready: Option<super::ready::Ready>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks: Option<super::checksums::Marks>,
 }
 
 impl ParitySet {
@@ -854,7 +856,8 @@ impl Layout {
                         .contains(&ps.member_bytes)
                     && ps.member_bytes.is_multiple_of(super::placement::EXTENT)
                     && (3..=6).contains(&ps.members.len())
-                    && ps.ready.as_ref().is_none_or(|ready| ready.valid(ps)),
+                    && ps.ready.as_ref().is_none_or(|ready| ready.valid(ps))
+                    && ps.marks.as_ref().is_none_or(super::checksums::Marks::valid),
                 "invalid parity set geometry",
             )?;
             require(

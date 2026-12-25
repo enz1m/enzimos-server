@@ -1539,6 +1539,7 @@ mod parity_retirement_tests {
                 member_bytes: 512 << 20,
                 state: ParitySetState::Ready,
                 ready: None,
+                marks: None,
                 policy: parity_policy,
                 members: [&m1, &m2, &m3].map(|m| part(&m.records_guid)).to_vec(),
                 extra_tiers: vec![ParityTier {

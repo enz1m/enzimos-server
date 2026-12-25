@@ -409,6 +409,10 @@ impl Journal {
         Ok(format!("{MOUNT}/{name}"))
     }
 
+    pub(super) fn intents(&self) -> Option<&IntentMount> {
+        self.mount.as_ref()
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         let base = PathBuf::from(format!("/proc/self/fd/{}", self.root.as_raw_fd()));
         base.join(self.staging.as_deref().unwrap_or("")).join(name)

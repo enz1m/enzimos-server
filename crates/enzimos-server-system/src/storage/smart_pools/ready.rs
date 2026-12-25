@@ -247,7 +247,7 @@ fn open(mount: &IntentMount) -> Result<Store> {
 }
 
 /// The set, if nothing else has to happen to its pool first.
-fn current(s: &Store, pool: &str, home: &str) -> Result<Option<(Layout, ParitySet)>> {
+pub(super) fn current(s: &Store, pool: &str, home: &str) -> Result<Option<(Layout, ParitySet)>> {
     let h = s.history(pool)?;
     if h.destroyed || !h.settled() || h.tip().is_none() || s.pending_job(pool)?.is_some() {
         return Ok(None);
@@ -469,6 +469,7 @@ fn an_array_grows_to_its_full_size_and_never_past_what_is_erased() {
         members: ["a", "b", "c"].map(member).to_vec(),
         extra_tiers: vec![],
         ready: None,
+        marks: None,
     };
     let mut ready = front(set.member_bytes).unwrap();
     let (mut size, mut steps) = (0, 0);

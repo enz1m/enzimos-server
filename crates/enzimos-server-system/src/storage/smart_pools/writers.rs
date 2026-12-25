@@ -42,6 +42,8 @@ pub enum EditingHold {
     Opening,
     /// Samba still has to let go of the folder. Nothing is wrong with its disks.
     Reopening,
+    /// What was being saved during a power cut is read first.
+    Rereading,
 }
 
 struct Attempt {
@@ -1203,6 +1205,9 @@ impl Store {
     /// watcher never got to record the incident. Verify before remounting.
     pub fn activate_at_start(&mut self, pool: &str) -> Result<()> {
         self.journal.still()?;
+        if let Err(e) = super::checksums::mark_sets(self, pool) {
+            tracing::warn!(pool, %e, "saving doesn't get faster yet");
+        }
         // Starting over would withdraw storage from under its owner.
         require(!super::pool_busy_for_others(pool), super::POOL_BUSY)?;
         let result = self.recover_writers(pool);
@@ -1341,6 +1346,13 @@ impl Store {
         editors: usize,
     ) -> Option<EditingHold> {
         if folder.retained_until.is_none()
+            && layout.parity_sets.iter().any(|set| {
+                set.fs_uuid == folder.area && super::checksums::waits(pool, Some(&set.home_id))
+            })
+        {
+            return Some(EditingHold::Rereading);
+        }
+        if folder.retained_until.is_none()
             && !layout.home_readable(&folder.area, |m| layout.lost(m))
         {
             return Some(EditingHold::Unreadable);
@@ -1443,6 +1455,7 @@ impl Store {
     ) -> Result<(Revision, Box<Layout>)> {
         if cohort::Cohort::lookup_all(pool).is_empty()
             && (!super::pool_busy(pool) || super::disk_move::running(pool))
+            && !super::checksums::waits(pool, None)
             && let super::Assembly::Ready { layout, .. } = self.reconcile(pool)?
             && (opening(pool, Some(""))
                 || !layout.unverified_homes().is_empty()

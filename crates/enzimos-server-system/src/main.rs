@@ -57,6 +57,16 @@ async fn main() -> ExitCode {
                     }
                 };
             }
+            "--leave-unfinished-checksums" => {
+                use enzimos_server_system::storage::smart_pools::checksums;
+                return match checksums::leave_unfinished() {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        tracing::warn!(%e, "the next start reads more than it has to");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             "--vpn-docker" => {
                 return match enzimos_server_system::vpn::docker_started() {
                     Ok(()) => ExitCode::SUCCESS,

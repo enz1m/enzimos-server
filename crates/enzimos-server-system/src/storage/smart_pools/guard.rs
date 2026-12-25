@@ -576,7 +576,11 @@ pub fn verified_dm_close(
     if !verify_dm_identity(name, expected_dm_uuid, expected_backing_dev)? {
         return Ok(());
     }
-    command("integritysetup", &["close", name])?;
+    if !name.starts_with("ezr-") && super::checksums::unfinished(name) {
+        super::checksums::close_unfinished(name)?;
+    } else {
+        command("integritysetup", &["close", name])?;
+    }
     let mapper = format!("/dev/mapper/{name}");
     require(
         !Path::new(&mapper).try_exists().map_err(unavailable)?,

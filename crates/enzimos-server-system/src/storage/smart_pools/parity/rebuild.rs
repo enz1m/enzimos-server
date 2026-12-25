@@ -795,12 +795,18 @@ fn open(
     )?;
     let name = span::tier_dm_name(pool, &pm.member_guid, &set.home_id, tier);
     if !guard::verify_dm_identity(&name, Some(&pm.dm_uuid), Some(&lv))? {
-        super::super::checksums::open(&lv, &name)?;
+        checksums::open_marked(&lv, &name, set.marks.as_ref())?;
         require(
             guard::verify_dm_identity(&name, Some(&pm.dm_uuid), Some(&lv))?,
             "missing integrity mapping",
         )?;
     }
+    checksums::settle(&[Volume {
+        disk: disk.clone(),
+        path: lv,
+        name: name.clone(),
+        marks: set.marks.clone(),
+    }])?;
     Ok(format!("/dev/mapper/{name}"))
 }
 
@@ -1424,6 +1430,7 @@ impl Repair<'_> {
                     tier.index,
                     bytes,
                     journal_bytes,
+                    set.marks.as_ref(),
                     front,
                     progress,
                     |_| Ok(()),

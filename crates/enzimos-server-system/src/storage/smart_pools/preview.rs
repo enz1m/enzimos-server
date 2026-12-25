@@ -1776,6 +1776,7 @@ mod tests {
             members: vec![mk_pm(1), mk_pm(2), mk_pm(3), mk_pm(4)],
             extra_tiers: vec![],
             ready: None,
+            marks: None,
         };
         let layout = Layout {
             local: Default::default(),

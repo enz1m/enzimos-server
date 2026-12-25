@@ -7,6 +7,7 @@
 //! so losing an entire tier leaves all surviving tiers mountable `ro,degraded` for
 //! salvage.
 
+use super::super::checksums::{self, Marks, Volume};
 use super::super::keep;
 use super::super::linux::{command, lvm_on, mounted};
 use super::super::provision::vg;
@@ -344,6 +345,7 @@ pub fn assemble_extra_tier(
     pool: &str,
     home_id: &str,
     tier: &ParityTier,
+    marks: Option<&Marks>,
     present_members: &[Member],
     want_ro: bool,
     closed: bool,
@@ -356,6 +358,7 @@ pub fn assemble_extra_tier(
         return Ok(true);
     }
     let mut dm_paths = Vec::new();
+    let mut volumes = Vec::new();
     let mut opened_names = Vec::new();
     let close_opened = |names: &[String]| {
         for n in names {
@@ -381,9 +384,12 @@ pub fn assemble_extra_tier(
             return Err(invalid("tier member LV UUID mismatch"));
         }
         let name = tier_dm_name(pool, &pm.member_guid, home_id, tier.tier_index);
+        if checksums::is_broken(&name) {
+            continue;
+        }
         let mapper = format!("/dev/mapper/{name}");
         if !Path::new(&mapper).try_exists().map_err(unavailable)? {
-            if let Err(e) = super::super::checksums::open(&lv, &name) {
+            if let Err(e) = checksums::open_marked(&lv, &name, marks) {
                 close_opened(&opened_names);
                 return Err(e);
             }
@@ -400,7 +406,18 @@ pub fn assemble_extra_tier(
             return Err(invalid("tier member dm-integrity UUID mismatch"));
         }
         dm_paths.push(mapper);
+        volumes.push(Volume {
+            disk: member.clone(),
+            path: lv,
+            name,
+            marks: marks.cloned(),
+        });
     }
+    if let Err(e) = checksums::settle(&volumes) {
+        close_opened(&opened_names);
+        return Err(e);
+    }
+    dm_paths.retain(|path| !checksums::is_broken(&path["/dev/mapper/".len()..]));
     if dm_paths.is_empty() {
         return Err(invalid("no present members for extra parity tier"));
     }
@@ -541,7 +558,17 @@ pub fn try_salvage_extra_tiers(
     let mut online_dev = None;
     let closed = super::session::unread(pool, &set.home_id);
     for tier in &set.extra_tiers {
-        if assemble_extra_tier(pool, &set.home_id, tier, present_members, true, closed).is_ok() {
+        if assemble_extra_tier(
+            pool,
+            &set.home_id,
+            tier,
+            set.marks.as_ref(),
+            present_members,
+            true,
+            closed,
+        )
+        .is_ok()
+        {
             let md = tier_md_path(pool, &set.home_id, tier.tier_index);
             let _ = command("btrfs", &["device", "scan", &md]);
             online_dev.get_or_insert(md);
@@ -583,7 +610,7 @@ pub fn assemble_expand_tier_existing(
         let dm = tier_dm_name(pool, &pm.member_guid, &job.home_id, job.tier_index);
         let mapper = format!("/dev/mapper/{dm}");
         if !Path::new(&mapper).try_exists().map_err(unavailable)? {
-            super::super::checksums::open(&lv, &dm)?;
+            checksums::open(&lv, &dm)?;
         }
         let actual_dm_uuid = command(
             "dmsetup",
@@ -595,6 +622,12 @@ pub fn assemble_expand_tier_existing(
             actual_dm_uuid == pm.dm_uuid,
             "expand tier dm-integrity UUID mismatch during pre-mount reconciliation",
         )?;
+        checksums::settle(&[Volume {
+            disk: member.clone(),
+            path: lv,
+            name: dm,
+            marks: None,
+        }])?;
         mappers.push(mapper);
     }
     if !Path::new(&md_dev).try_exists().map_err(unavailable)? {
@@ -732,6 +765,7 @@ pub fn provision_and_prove_tier_member(
     tier_index: u32,
     member_bytes: u64,
     journal_bytes: u64,
+    marks: Option<&Marks>,
     front: Option<u64>,
     existing_progress: Option<ZeroProofProgress>,
     on_wipe: impl FnMut(u64) -> Result<()>,
@@ -811,6 +845,7 @@ pub fn provision_and_prove_tier_member(
             &name,
             lv_uuid,
             journal_bytes,
+            marks,
             front,
             None,
             |_| Ok(()),
@@ -828,7 +863,7 @@ pub fn provision_and_prove_tier_member(
         command("blockdev", &["--flushbufs", &lv_path])?;
     }
     if !Path::new(&mapper).try_exists().map_err(unavailable)? {
-        super::super::checksums::open(&lv_path, &name)?;
+        checksums::open_marked(&lv_path, &name, marks)?;
     }
     let dm_uuid = command(
         "dmsetup",

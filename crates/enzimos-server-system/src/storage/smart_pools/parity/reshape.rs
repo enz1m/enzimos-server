@@ -505,12 +505,18 @@ fn open_member(
     )?;
     let name = dm_name(pool, &m.member_guid, &set.home_id);
     if !guard::verify_dm_identity(&name, Some(&m.dm_uuid), Some(&lv))? {
-        super::super::checksums::open(&lv, &name)?;
+        checksums::open_marked(&lv, &name, set.marks.as_ref())?;
         require(
             guard::verify_dm_identity(&name, Some(&m.dm_uuid), Some(&lv))?,
             "missing integrity mapping",
         )?;
     }
+    checksums::settle(&[Volume {
+        disk: disk.clone(),
+        path: lv,
+        name: name.clone(),
+        marks: set.marks.clone(),
+    }])?;
     if strict {
         super::verify_checksums(&name)?;
     }
@@ -701,7 +707,7 @@ pub(super) fn restore_protection(
     for (tier, members) in set.groups() {
         let extra = set.extra_tiers.iter().find(|t| t.tier_index == tier);
         for m in members {
-            super::open_member(pool, set, &layout.members, extra, m)?;
+            super::open_closed(pool, set, &layout.members, extra, m)?;
         }
     }
     let mut unfit = Vec::new();
@@ -858,6 +864,7 @@ impl Array<'_> {
                 self.pool,
                 &before.home_id,
                 tier,
+                before.marks.as_ref(),
                 &self.layout.members,
                 false,
                 false,
@@ -1151,6 +1158,7 @@ pub(super) fn prepare_slice(
             &set.home_id,
             set.member_bytes,
             set.members[0].journal_size,
+            set.marks.as_ref(),
             front,
             progress,
             |p| save(Some(p)),
@@ -1665,6 +1673,7 @@ pub(super) mod tests {
                 .collect(),
             extra_tiers: vec![],
             ready: None,
+            marks: None,
         };
         let mut layout = Layout {
             local: Default::default(),

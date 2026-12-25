@@ -403,6 +403,7 @@ fn prepare(
                         home,
                         bytes,
                         journal_bytes,
+                        super::checksums::chosen().as_ref(),
                         super::ready::front(bytes),
                         saved,
                         |progress| {

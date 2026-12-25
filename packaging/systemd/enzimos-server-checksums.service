@@ -1,0 +1,15 @@
+[Unit]
+Description=Keep how far the disks were read after a power cut
+DefaultDependencies=no
+After=systemd-udevd.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+# The pools are closed and unmounted. Reading would start from the beginning
+# if the system closed the volumes.
+ExecStop=-/usr/lib/enzimos-server/enzimos-server-system --leave-unfinished-checksums
+TimeoutStopSec=10s

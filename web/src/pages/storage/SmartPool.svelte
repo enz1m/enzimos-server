@@ -1621,6 +1621,9 @@
                       {:else}
                         {t(hasCache ? "smart-parity-fixed-cache" : "smart-parity-fixed-pinned")}
                       {/if}
+                      {#if i.paritySetStatus?.find((s) => s.homeId === ps.home_id)?.fasterAfterRestart}
+                        {t("smart-parity-faster")}
+                      {/if}
                     </small>
                   </span>
                   <Badge tone={ps.state === "ready" ? "neutral" : "warning"}>{t(`smart-parity-state-${ps.state}`)}</Badge>

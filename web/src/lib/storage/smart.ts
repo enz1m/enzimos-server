@@ -20,7 +20,8 @@ export type EditingHold =
   | "checking"
   | "moving"
   | "opening"
-  | "reopening";
+  | "reopening"
+  | "rereading";
 /** A Fast mirror or double parity stays read-only until a new disk is in, even
  * once the pool goes on without the missing one. */
 export const needsNewDisk = (i: Inventory | null | undefined, area: string) =>
@@ -56,7 +57,7 @@ const closedText = (known: boolean | null) => (known ? "" : known === false ? "-
 export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: Text): string | null => {
   const readable = !i || folderLayout(i, folder.area).readable;
   const copy = i && readable ? [t("smart-hold-copy")] : [];
-  if (!readable && !["unreadable", "cutOff", "moving"].includes(folder.editingHold ?? ""))
+  if (!readable && !["unreadable", "cutOff", "moving", "rereading"].includes(folder.editingHold ?? ""))
     return t("smart-hold-closed" + closedText(filesOnDisks(i, folder.area)));
   switch (folder.editingHold) {
     case "cutOff":
@@ -84,6 +85,8 @@ export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: 
       return t("smart-opening-hold");
     case "reopening":
       return t("smart-reopening-hold");
+    case "rereading":
+      return t("smart-hold-rereading");
     default:
       return null;
   }
@@ -337,7 +340,7 @@ export function olderFolder(inventory: Inventory | null | undefined, fm: FastMir
 export const closedFolders = (pool: Pool) =>
   pool.recordState === "enrolled" && !pool.job && pool.inventory && !pool.inventory.deviceChange
     ? pool.inventory.folders
-        .filter((f) => !f.retainedUntil && !folderLayout(pool.inventory, f.area).readable)
+        .filter((f) => !f.retainedUntil && f.editingHold !== "rereading" && !folderLayout(pool.inventory, f.area).readable)
         .map((f) => f.name)
     : [];
 

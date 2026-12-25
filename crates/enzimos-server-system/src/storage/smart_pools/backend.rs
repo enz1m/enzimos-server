@@ -1017,6 +1017,7 @@ impl Operation {
                 state: super::records::ParitySetState::Ready,
                 extra_tiers: vec![],
                 ready: None,
+                marks: super::checksums::chosen(),
             });
             super::policy::check_record_budget(&projected, true)?;
         } else if self.kind == "smart-unsafe-folder-create" {
@@ -1655,6 +1656,7 @@ impl Operation {
                     state: super::records::ParitySetState::Ready,
                     extra_tiers: vec![],
                     ready: None,
+                    marks: super::checksums::chosen(),
                 });
                 projected.folders.push(super::records::Folder {
                     id: "00000000000000000000000000000000".into(),
@@ -6111,6 +6113,11 @@ fn inventory(
                 parity_offline = true;
                 Some("cleanup-incomplete-parity-set")
             }
+            super::records::ParitySetState::Ready
+                if !is_mounted && super::checksums::waits(id, Some(&ps.home_id)) =>
+            {
+                None
+            }
             super::records::ParitySetState::Ready => {
                 if !is_mounted {
                     parity_offline = true;
@@ -6149,6 +6156,8 @@ fn inventory(
             "nextAction": next_action,
             "folders": parity_folders,
             "cutOff": super::parity::session::cut_off(id, &ps.home_id),
+            "rereading": super::checksums::waits(id, Some(&ps.home_id)),
+            "fasterAfterRestart": super::checksums::can_mark(ps) && super::checksums::chosen().is_some(),
         });
         status["heldOpen"] = json!(
             super::parity::session::interrupted(id, &ps.home_id)

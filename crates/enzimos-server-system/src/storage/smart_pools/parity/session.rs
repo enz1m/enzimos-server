@@ -573,8 +573,16 @@ impl State {
         self.stop_saving(j, pool, set, false)
     }
 
+    /// Whether the set is still closed, so that its record says how it was left.
+    fn waits(&self, pool: &str, set: &ParitySet) -> bool {
+        self.set.is_none() && checksums::waits(pool, Some(&set.home_id))
+    }
+
     /// `fault` if something is known to be wrong.
     fn stop_saving(&mut self, j: &Journal, pool: &str, set: &ParitySet, fault: bool) -> Result<()> {
+        if self.waits(pool, set) {
+            return Ok(());
+        }
         super::super::writers::cohort::fence_home(pool, &set.fs_uuid);
         let root = mount_path(pool, &set.home_id);
         if let Err(e) = super::super::damage::note_stopped(j, pool, &root, &set.fs_uuid) {
@@ -939,7 +947,7 @@ impl State {
         for (tier, group) in set.groups() {
             let extra = set.extra_tiers.iter().find(|t| t.tier_index == tier);
             for m in there(group) {
-                open_member(pool, set, members, extra, m)?;
+                open_closed(pool, set, members, extra, m)?;
             }
         }
         for group in protection::groups(j, pool, members, set) {
@@ -1007,7 +1015,7 @@ pub(in super::super) fn unresolved(j: &Journal, pool: &str, id: &str) -> bool {
 pub(in super::super) fn fence(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
-    if s.halfway(j, pool, set) {
+    if s.halfway(j, pool, set) || s.waits(pool, set) {
         return Ok(());
     }
     s.running = false;
@@ -1147,6 +1155,12 @@ pub(in super::super) fn activate(
         s.behind.clear();
     }
     s.apart = None;
+    if s.set.is_none() && !opened(pool, set)? {
+        let volumes = volumes_to_read(pool, set, members);
+        if checksums::wait_for(j.intents(), pool, &set.home_id, volumes)? {
+            return Ok(None);
+        }
+    }
     let known = newest().contains_key(&(pool.into(), set.home_id.clone()));
     if unproven(j, pool, &set.home_id) && (!known || !opened(pool, set)?) {
         newest().insert((pool.into(), set.home_id.clone()), Newest::Unread);
@@ -1299,7 +1313,7 @@ pub(in super::super) fn validate<T>(
     let mut s = in_time(j, pool, &set.home_id, &h)?;
     // Asking for writes is no reason to give up a running check.
     require(!s.running, "parity home is being checked")?;
-    if s.is_apart() || s.halfway(j, pool, set) {
+    if s.is_apart() || s.halfway(j, pool, set) || s.waits(pool, set) {
         return Err(unavailable("parity set is being opened again"));
     }
     let result = (|| {
@@ -1612,7 +1626,12 @@ fn still_until(path: String, end: Instant) -> Result<Option<Option<Still>>> {
 
 /// Lets md repair what it marked before the last save was cut off. Returns false
 /// if the set needs a full check instead.
-pub(in super::super) fn repair_marked(j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
+pub(in super::super) fn repair_marked(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+    members: &[Member],
+) -> Result<bool> {
     let h = home(pool, &set.home_id);
     if unproven(j, pool, &set.home_id) || !h.lock().is_ok_and(|s| s.brief) {
         return Ok(false);
@@ -1630,6 +1649,7 @@ pub(in super::super) fn repair_marked(j: &Journal, pool: &str, set: &ParitySet) 
                 return Ok(false);
             }
         }
+        rebuild_spoiled(pool, set, members)?;
         Ok(healthy(pool, set, false, false).is_ok())
     })();
     if super::super::writers::cohort::stopping() {
@@ -2126,6 +2146,7 @@ mod tests {
             members: vec![],
             extra_tiers: vec![],
             ready: None,
+            marks: None,
         };
         (dir, journal, set)
     }
