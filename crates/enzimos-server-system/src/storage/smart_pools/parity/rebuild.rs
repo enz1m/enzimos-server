@@ -293,8 +293,10 @@ fn list_damage(
     Ok(Ok(found.list))
 }
 
-/// A clean check has read every file that was damaged.
+/// A clean check has read every file that was damaged. What kept the set from
+/// opening before says nothing any more.
 pub(in super::super) fn forget_damage(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    super::super::writers::settled((pool.to_owned(), set.fs_uuid.clone()), false);
     session::prove(j, pool, &set.home_id)?;
     let known = all_findings(j, pool)?;
     let known = known.get(&set.home_id);
@@ -2030,6 +2032,21 @@ mod tests {
         assert!(job.unattended() && job.holds("h"));
         job.home.as_mut().unwrap().broken = true;
         assert!(job.resume(&j, "p").is_err());
+    }
+
+    #[test]
+    fn a_clean_check_opens_the_set_without_a_wait() {
+        use super::super::super::writers;
+        let dir = tempfile::tempdir().unwrap();
+        let j = Journal::fixture(dir.path());
+        j.initialize().unwrap();
+        let set = super::super::reshape::tests::fixture(8).parity_sets.remove(0);
+        let key = ("checked".to_owned(), set.fs_uuid.clone());
+        writers::settled(key.clone(), true);
+        assert!(!writers::due(&key));
+        // The folder isn't mounted here. The wait ends all the same.
+        let _ = forget_damage(&j, "checked", &set);
+        assert!(writers::due(&key));
     }
 
     #[test]

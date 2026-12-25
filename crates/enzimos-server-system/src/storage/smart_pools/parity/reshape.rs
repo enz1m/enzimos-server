@@ -1622,14 +1622,14 @@ pub(in super::super) fn status(pool: &str, layout: &Layout, job: &Job) -> Value 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::storage::smart_pools::{
         self as sp,
         policy::{LayoutPolicy, MediaFilter},
         records::Folder,
     };
-    fn fixture(units: usize) -> Layout {
+    pub(in super::super) fn fixture(units: usize) -> Layout {
         let members: Vec<_> = (1..=4).map(sp::tests::member).collect();
         let fs_uuid = "20000000-0000-0000-0000-000000000001".to_string();
         let set = ParitySet {
