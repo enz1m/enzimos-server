@@ -1290,6 +1290,7 @@ fn restore_folder(
     job: &Job,
     cmd: Command,
     root: &Path,
+    array: Option<&storage::state::ManagedPool>,
     name: &str,
     expected: Inventory,
 ) -> Result<Value> {
@@ -1338,6 +1339,7 @@ fn restore_folder(
             )),
         )?;
         safe_fs::own(&staged, owner.st_uid, owner.st_gid, 0o770).map_err(|_| DEST)?;
+        storage::settle(array, root).map_err(|_| DEST)?;
         job.check()?;
         fs::renameat_with(
             &private,
@@ -1347,7 +1349,7 @@ fn restore_folder(
             fs::RenameFlags::NOREPLACE,
         )
         .map_err(|e| taken_or(e, FOLDER_DEST))?;
-        fs::fsync(&base).map_err(|_| DEST)?;
+        storage::settle(array, root).map_err(|_| DEST)?;
         Ok(json!({"restored":root.join(name)}))
     })();
     let _ = std::fs::remove_dir(outer);
@@ -1423,7 +1425,8 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
             });
             return finish_smart_restore(job, source.path.join(&r.name), result);
         }
-        return restore_folder(job, cmd, &source.path, &r.name, inventory);
+        let array = source.array.as_ref();
+        return restore_folder(job, cmd, &source.path, array, &r.name, inventory);
     }
     let size = item["size"].as_u64().unwrap_or(0);
     job.total.store(size, Relaxed);
@@ -2076,6 +2079,7 @@ mod tests {
                 &job,
                 archive_command(&archive),
                 tmp.path(),
+                None,
                 name,
                 Inventory::from([
                     ("album".into(), Item::Directory),
@@ -2127,6 +2131,7 @@ mod tests {
                 &job,
                 archive_command(&archive),
                 tmp.path(),
+                None,
                 "copy",
                 inventory,
             )
@@ -2148,6 +2153,7 @@ mod tests {
                 &job,
                 archive_command(&archive),
                 tmp.path(),
+                None,
                 "copy",
                 wrong_size
             ),
@@ -2172,6 +2178,7 @@ mod tests {
                 &job,
                 archive_command(&archive),
                 tmp.path(),
+                None,
                 "copy",
                 Inventory::new(),
             )

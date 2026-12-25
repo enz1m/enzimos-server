@@ -1,6 +1,6 @@
 use super::*;
-use crate::storage::{mounted_exactly_in, shadow};
-use std::path::Path;
+use crate::storage::{mounted_exactly_in, pool_mounted, shadow};
+use std::{io::ErrorKind, path::Path};
 
 pub struct DatasetChange {
     pub state: StateFiles,
@@ -83,14 +83,23 @@ fn review(state: &StateFiles, d: &Durable, p: &Value) -> Result<Value, Refusal> 
         && ds
             .split_once('/')
             .is_some_and(|(_, name)| name.starts_with("app-") && !name.contains('/'));
+    // Something else removed the folder, or it never reached the disk.
+    let gone = action == "delete"
+        && kind == PoolKind::Btrfs
+        && pool_mounted(ds.split('/').next().unwrap_or_default())
+        && std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == ErrorKind::NotFound);
     if !(ordinary(ds) || of_app)
-        || !mounted_exactly_in(&d.pools, ds, &path)
+        || !(gone || mounted_exactly_in(&d.pools, ds, &path))
         || d.backups.as_deref() == Some(ds)
     {
         return Err(invalid("Choose a mounted, non-system dataset"));
     }
     let zfs = kind == PoolKind::Zfs;
-    let mut result = json!({"action":action,"dataset":ds,"kind":kind,"identity":identity(kind,if zfs{ds}else{&path})?});
+    let id = match gone {
+        true => None,
+        false => Some(identity(kind, if zfs { ds } else { &path })?),
+    };
+    let mut result = json!({"action":action,"dataset":ds,"kind":kind,"identity":id});
     if zfs && matches!(action, "delete" | "rollback") {
         crate::replication::check_dataset_change(ds)?;
     }
@@ -105,7 +114,7 @@ fn review(state: &StateFiles, d: &Durable, p: &Value) -> Result<Value, Refusal> 
                 "Remove shares on this dataset before replacing or deleting it",
             ));
         }
-        if !zfs
+        if !(zfs || gone)
             && !run(
                 "command-failed",
                 "btrfs",
@@ -207,8 +216,8 @@ fn apply(state: &StateFiles, d: &mut Durable, plan: &Value) -> Result<(), Refusa
         "delete" => {
             if zfs {
                 z(&["destroy", ds])?
-            } else {
-                b(&["subvolume", "delete", &path])?
+            } else if !plan["identity"].is_null() {
+                b(&["subvolume", "delete", "--commit-after", &path])?
             }
             pool.datasets.retain(|v| v != ds);
             d.snapshot_policies.remove(ds);
@@ -262,7 +271,7 @@ fn apply(state: &StateFiles, d: &mut Durable, plan: &Value) -> Result<(), Refusa
                 let _ = b(&["subvolume", "delete", &stage]);
                 return Err(Refusal("command-failed", e.to_string()));
             }
-            b(&["subvolume", "delete", &stage])?;
+            b(&["subvolume", "delete", "--commit-after", &stage])?;
         }
         _ => return Err(invalid("Unknown action")),
     }

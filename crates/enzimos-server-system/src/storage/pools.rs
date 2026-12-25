@@ -748,12 +748,17 @@ impl Provider for DatasetCreate {
                         out
                     }
                     PoolKind::Btrfs => {
-                        run("command-failed", "btrfs", &["subvolume", "create", &path])?
+                        let out = run("command-failed", "btrfs", &["subvolume", "create", &path])?;
+                        super::settle(None, std::path::Path::new(&path))?;
+                        out
                     }
                     // An array's datasets are top-level folders of its merged view.
                     PoolKind::Array => {
                         std::fs::create_dir(&path)
                             .map_err(|e| Refusal("command-failed", e.to_string()))?;
+                        // It can be made while a disk is missing, too.
+                        super::settle(Some(pool), std::path::Path::new(&path))
+                            .or_else(|e| (e.0 == "disk-missing").then_some(()).ok_or(e))?;
                         String::new()
                     }
                 };

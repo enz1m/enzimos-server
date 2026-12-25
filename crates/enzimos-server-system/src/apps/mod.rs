@@ -1808,10 +1808,15 @@ fn create_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) -> Result<
     }
     apps.storage.require_open(pool)?;
     match kind {
-        PoolKind::Zfs => run("command-failed", "zfs", &["create", dataset])?,
-        PoolKind::Btrfs => run("command-failed", "btrfs", &["subvolume", "create", path])?,
+        PoolKind::Zfs => {
+            run("command-failed", "zfs", &["create", dataset])?;
+        }
+        PoolKind::Btrfs => {
+            run("command-failed", "btrfs", &["subvolume", "create", path])?;
+            crate::storage::settle(None, Path::new(path))?;
+        }
         PoolKind::Array => return Err(array_refusal()),
-    };
+    }
     adopt_dataset(apps, pool, dataset)
 }
 

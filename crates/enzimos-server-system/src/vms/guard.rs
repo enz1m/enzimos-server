@@ -21,7 +21,7 @@ use enzimos_server_vms::netpolicy::{self, Forwarding};
 use sha2::{Digest, Sha256};
 
 use crate::operation::Refusal;
-use crate::storage::{run, try_run};
+use crate::storage::{run, settle, try_run};
 
 /// Names reserved by work in progress, and one lock per VM.
 #[derive(Default)]
@@ -109,7 +109,9 @@ pub fn publish(kind: PoolKind, pool: &str, staging: &str, name: &str) -> Result<
         )
         .map(|_| ()),
         PoolKind::Btrfs | PoolKind::Array => {
-            rename_noreplace(Path::new(&from.dir()), Path::new(&to.dir()))
+            let from = from.dir();
+            settle(None, Path::new(&from))?;
+            rename_noreplace(Path::new(&from), Path::new(&to.dir()))
         }
     }
 }

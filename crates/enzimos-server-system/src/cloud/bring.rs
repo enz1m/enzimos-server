@@ -387,21 +387,11 @@ pub(super) fn snapshot_id(id: &str) -> bool {
 
 /// Writes a pool to its disks. A rename can still be lost before that, and with
 /// it the name of a folder that is said to be back.
-pub(super) fn settle(pool: &ManagedPool) -> Result<()> {
-    let sync = |path: &Path| {
-        let folder = safe_fs::open_dir(path).map_err(|_| NOT_MADE)?;
-        fs::syncfs(&folder).map_err(|_| NOT_MADE)
-    };
-    match &pool.array {
-        // Its merged view doesn't pass that on to the disks.
-        Some(array) => {
-            let mut disks = array.disks.iter();
-            disks.try_for_each(|d| sync(Path::new(&d.mount)))?;
-            // One that was pulled out can still seem to take it.
-            storage::array::whole(pool).then_some(()).ok_or(NOT_HERE)
-        }
-        None => sync(&Path::new(POOL_ROOT).join(&pool.name)),
-    }
+pub(super) fn on_disk(pool: &ManagedPool) -> Result<()> {
+    storage::settle(Some(pool), &Path::new(POOL_ROOT).join(&pool.name)).map_err(|e| match e.0 {
+        "disk-missing" => NOT_HERE,
+        _ => NOT_MADE,
+    })
 }
 
 fn delete_subvolume(path: &Path) -> std::result::Result<String, crate::operation::Refusal> {
@@ -594,7 +584,7 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
             done["stage"] = json!(hidden);
             mark(&stage.path, &done)?;
             if pool.kind == PoolKind::Array {
-                settle(&pool)?;
+                on_disk(&pool)?;
             }
             job.check()?;
             if app.is_some() && target.kept() {
@@ -605,7 +595,7 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
             done
         }
     };
-    settle(&pool)?;
+    on_disk(&pool)?;
     let listed = state.update_durable(|s| {
         if let Some(pool) = s.pools.iter_mut().find(|p| p.name == home)
             && !pool.datasets.contains(&target.dataset)

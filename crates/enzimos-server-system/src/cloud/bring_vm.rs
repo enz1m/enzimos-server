@@ -241,12 +241,12 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
     let _reserved = vms.guards.reserve(name).map_err(|_| EXISTS)?;
     let machines = vms.configs();
     let states = vms.try_states().ok_or(NOT_BUILT)?;
-    let settle = || {
+    let on_disk = || {
         let durable = vms.storage.workloads_checked().map_err(|_| NOT_HERE)?;
-        bring::settle(&bring::pool(&durable, home)?)
+        bring::on_disk(&bring::pool(&durable, home)?)
     };
     if let Some(done) = bring::marked(Path::new(&target.dir()), &staging) {
-        settle()?;
+        on_disk()?;
         if !states.contains_key(name) {
             let (config, paths) = built(vms.find(name))?;
             built(vms.define(&config, &paths))?;
@@ -288,7 +288,7 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
             guard::discard(kind, home, &staging);
         }
     })?;
-    settle()?;
+    on_disk()?;
     if let Err(e) = built(vms.define(&config, &target)) {
         // Published a moment ago under a reserved name, so it is ours.
         let _ = run_all(&target.destroy());

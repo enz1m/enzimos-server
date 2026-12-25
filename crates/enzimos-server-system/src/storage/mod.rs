@@ -71,6 +71,37 @@ pub fn stop_first(child: &std::process::Child) {
     let _ = std::fs::write(format!("/proc/{}/oom_score_adj", child.id()), "900");
 }
 
+/// Writes what was just made in `folder` to its disks. Btrfs and arrays return
+/// before that, and a power cut could still undo what is said to be done.
+/// An array needs its `pool`: the merged view doesn't pass this on.
+pub fn settle(pool: Option<&state::ManagedPool>, folder: &std::path::Path) -> Result<(), Refusal> {
+    let sync = |path: &std::path::Path| {
+        crate::safe_fs::open_dir(path)
+            .and_then(|dir| Ok(rustix::fs::syncfs(&dir)?))
+            .map_err(|e| Refusal("command-failed", format!("{}: {e}", path.display())))
+    };
+    let Some((pool, config)) = pool.and_then(|p| Some((p, p.array.as_ref()?))) else {
+        return sync(folder);
+    };
+    let inside = folder
+        .strip_prefix(std::path::Path::new(POOL_ROOT).join(&pool.name))
+        .map_err(|_| Refusal("internal", folder.display().to_string()))?;
+    config
+        .disks
+        .iter()
+        .map(|disk| std::path::Path::new(&disk.mount).join(inside))
+        .filter(|part| part.is_dir())
+        .try_for_each(|part| sync(&part))?;
+    // A disk that was pulled out can still seem to take it.
+    let missing = || {
+        Refusal(
+            "disk-missing",
+            format!("a disk of {} is missing", pool.name),
+        )
+    };
+    array::whole(pool).then_some(()).ok_or_else(missing)
+}
+
 /// Seconds since the Unix epoch.
 pub fn now() -> i64 {
     std::time::SystemTime::now()

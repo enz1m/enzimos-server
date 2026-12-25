@@ -115,6 +115,7 @@ impl Provider for BackupsSetup {
                     }
                 }
                 prepare(BACKUPS_PATH)?;
+                super::settle(None, std::path::Path::new(BACKUPS_PATH))?;
                 state.update_durable(|s| {
                     if let Some(pool) = s.pools.iter_mut().find(|p| p.name == pool_name) {
                         pool.datasets.push(dataset.clone());
@@ -239,10 +240,12 @@ fn bind_mount(source: &str) -> Result<(), Refusal> {
     let contents = format!(
         "# Written by enzimOS Server.\n[Unit]\nDescription=enzimOS Server device backups\nRequiresMountsFor={source}\n{only_when_open}\n[Mount]\nWhat={source}\nWhere={BACKUPS_PATH}\nType=none\nOptions=bind\n\n[Install]\nWantedBy=local-fs.target\n"
     );
-    std::fs::write(format!("/etc/systemd/system/{unit}"), contents)
+    let units = std::path::Path::new("/etc/systemd/system");
+    std::fs::write(units.join(unit), contents)
         .map_err(|e| Refusal("command-failed", e.to_string()))?;
     run("command-failed", "systemctl", &["daemon-reload"])
         .and_then(|_| run("command-failed", "systemctl", &["enable", "--now", unit]))
+        .and_then(|_| super::settle(None, units))
         .inspect_err(|_| unbind())?;
     Ok(())
 }

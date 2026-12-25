@@ -301,7 +301,12 @@ pub fn build_staged(
         return Err(e);
     }
     let paths = VmPaths::new(kind, &config.pool, &config.name);
-    if let Err(e) = vms.define(config, &paths) {
+    // ZFS waits for its disks itself.
+    let on_disk = match kind {
+        PoolKind::Zfs => Ok(()),
+        _ => crate::storage::settle(None, Path::new(&paths.dir())),
+    };
+    if let Err(e) = on_disk.and_then(|()| vms.define(config, &paths)) {
         // Published by this work a moment ago and reserved: still ours.
         for c in paths.destroy() {
             let _ = run_command("internal", &c);
