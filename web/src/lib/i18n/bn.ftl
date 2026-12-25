@@ -4002,6 +4002,7 @@ smart-full-oldest = সবচেয়ে পুরোনো স্ন্যা�
 smart-space-snapshots = স্ন্যাপশট দেখান
 smart-space-deleted = সম্প্রতি মুছে ফেলা দেখান
 smart-check-problem = শেষ পরীক্ষা সফল হয়নি
+smart-check-interrupted = পরীক্ষাটি মাঝপথে থেমে গেছে। আবার শুরু করুন।
 smart-check-repaired = একটি ডিস্ক ক্ষতিগ্রস্ত ডেটা ফেরত দিয়েছে
 smart-check-repaired-body = পরীক্ষাটি অন্য ডিস্কগুলো থেকে তা মেরামত করেছে, কোনো ফাইল হারায়নি। আবার এমন হলে এই ডিস্কটি বদলান: { $disks }।
 smart-check-worn = একটি ডিস্ক বারবার ক্ষতিগ্রস্ত ডেটা ফেরত দিচ্ছে

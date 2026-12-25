@@ -3966,6 +3966,7 @@ smart-full-oldest = 最も古いスナップショットを削除
 smart-space-snapshots = スナップショットを表示
 smart-space-deleted = 最近削除されたものを表示
 smart-check-problem = 前回のチェックは不合格でした
+smart-check-interrupted = チェックが中断されました。もう一度開始してください。
 smart-check-repaired = ディスクが破損したデータを返しました
 smart-check-repaired-body = チェックでほかのディスクから修復され、失われたファイルはありません。再び起きた場合は、このディスクを交換してください: { $disks }。
 smart-check-worn = ディスクが繰り返し破損したデータを返しています

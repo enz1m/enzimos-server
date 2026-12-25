@@ -385,6 +385,7 @@ export type Pool = {
     problem: string | null;
     /** The check of a folder has to wait until its lost disk is replaced. */
     mayBeDamaged?: boolean;
+    interrupted?: boolean;
     /** The storage that did not pass the last check. */
     areas: string[];
     repaired: DiskErrors[];

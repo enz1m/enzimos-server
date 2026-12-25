@@ -4157,6 +4157,7 @@ smart-full-oldest = Remove the oldest snapshot
 smart-space-snapshots = Show snapshots
 smart-space-deleted = Show Recently deleted
 smart-check-problem = The last check did not pass
+smart-check-interrupted = The check was interrupted. Start it again.
 smart-check-repaired = A disk returned damaged data
 smart-check-repaired-body = The check repaired it from the other disks, and no files were lost. If this happens again, replace the disk: { $disks }.
 smart-check-worn = A disk keeps returning damaged data

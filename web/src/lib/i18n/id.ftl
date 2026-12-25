@@ -3966,6 +3966,7 @@ smart-full-oldest = Hapus snapshot terlama
 smart-space-snapshots = Tampilkan snapshot
 smart-space-deleted = Tampilkan Baru dihapus
 smart-check-problem = Pemeriksaan terakhir tidak berhasil
+smart-check-interrupted = Pemeriksaan terputus. Mulai lagi.
 smart-check-repaired = Sebuah disk memberikan data yang rusak
 smart-check-repaired-body = Pemeriksaan memperbaikinya dari disk lain, dan tidak ada berkas yang hilang. Jika terjadi lagi, ganti disk ini: { $disks }.
 smart-check-worn = Sebuah disk terus memberikan data yang rusak

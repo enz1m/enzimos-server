@@ -425,6 +425,23 @@ fn summary(problems: &BTreeMap<String, String>) -> Option<String> {
     }))
 }
 
+/// Whether the last check only has to be started again. Anything it found is
+/// listed separately.
+fn only_interrupted(problems: &BTreeMap<String, String>) -> bool {
+    let mut all = problems.values().flat_map(|p| p.split("; ")).peekable();
+    all.peek().is_some() && all.all(|p| p.ends_with(super::parity::session::INTERRUPTED))
+}
+
+#[test]
+fn an_interrupted_check_does_not_hide_damage() {
+    let interrupted = format!("Media: {}", super::parity::session::INTERRUPTED);
+    let mut problems = BTreeMap::from([("a".to_owned(), interrupted.clone())]);
+    assert!(only_interrupted(&problems));
+    problems.insert("b".into(), format!("Photos: damaged; {interrupted}"));
+    assert!(!only_interrupted(&problems));
+    assert!(!only_interrupted(&BTreeMap::new()));
+}
+
 /// Keeps why an area can't be saved to for the page.
 pub(super) fn set_problem(
     j: &Journal,
@@ -496,6 +513,7 @@ pub(super) fn findings(j: &Journal, pool: &str, layout: &Layout) -> Result<Optio
     }
     Ok(Some(json!({
         "problem": summary(&found.problems),
+        "interrupted": only_interrupted(&found.problems),
         "mayBeDamaged": may_be_damaged,
         "areas": areas,
         "repaired": disks(&found.repaired),

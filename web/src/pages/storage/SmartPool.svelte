@@ -1356,7 +1356,7 @@
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">
           <strong>{t("smart-check-problem")}</strong>
-          {#if pool.checkFindings.problem}<span>{pool.checkFindings.problem}</span>{/if}
+          {#if pool.checkFindings.problem}<span>{pool.checkFindings.interrupted ? t("smart-check-interrupted") : pool.checkFindings.problem}</span>{/if}
           {#if pool.checkFindings.mayBeDamaged}<span>{t("smart-may-be-damaged")}</span>{/if}
         </div>
       </div>

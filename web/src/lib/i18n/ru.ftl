@@ -4063,6 +4063,7 @@ smart-full-oldest = Удалить самый старый снимок
 smart-space-snapshots = Показать снимки
 smart-space-deleted = Показать недавно удалённые
 smart-check-problem = Последняя проверка не пройдена
+smart-check-interrupted = Проверка была прервана. Запустите её снова.
 smart-check-repaired = Диск вернул повреждённые данные
 smart-check-repaired-body = Проверка восстановила их с других дисков, файлы не потеряны. Если это повторится, замените диск: { $disks }.
 smart-check-worn = Диск снова и снова возвращает повреждённые данные

@@ -3963,6 +3963,7 @@ smart-full-oldest = 删除最旧的快照
 smart-space-snapshots = 显示快照
 smart-space-deleted = 显示最近删除
 smart-check-problem = 上次检查未通过
+smart-check-interrupted = 检查被中断。请重新开始检查。
 smart-check-repaired = 有磁盘返回了损坏的数据
 smart-check-repaired-body = 检查已利用其他磁盘将其修复，没有丢失文件。如果再次发生，请更换磁盘：{ $disks }。
 smart-check-worn = 有磁盘反复返回损坏的数据

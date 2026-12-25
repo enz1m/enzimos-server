@@ -1643,6 +1643,9 @@ fn check_twice(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> Result<Scr
     Ok(proof)
 }
 
+/// Why a check ends without a result of its own.
+pub(in super::super) const INTERRUPTED: &str = "The check was interrupted. Start it again.";
+
 fn unchanged(s: &State, j: &Journal, pool: &str, set: &ParitySet, generation: u64) -> Result<()> {
     let record = read(j, pool, &set.home_id)?;
     require(
@@ -1653,7 +1656,7 @@ fn unchanged(s: &State, j: &Journal, pool: &str, set: &ParitySet, generation: u6
             && record.md_uuid == set.md_uuid
             && record.open
             && record.verified.is_none(),
-        "parity incident during scrub",
+        INTERRUPTED,
     )
 }
 
