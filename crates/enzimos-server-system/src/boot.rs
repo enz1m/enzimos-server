@@ -211,6 +211,7 @@ mod tests {
     #[test]
     fn what_root_signs_and_seals_is_kept_where_only_root_writes() {
         let preset = include_str!("../../../packaging/secure-boot/linux.preset");
+        let hook = include_str!("../../../packaging/secure-boot/enzimos-server-sign-uki");
         let script = include_str!("../../../packaging/secure-boot/enzimos-server-secure-boot");
         let unit = include_str!("../../../packaging/secure-boot/enzimos-server-tpm-seal.service");
         let initramfs = crate::update::INITRAMFS;
@@ -218,6 +219,7 @@ mod tests {
             assert!(path.starts_with("/var/lib/enzimos-server-system/"));
         }
         assert!(preset.contains(&format!("default_image=\"{initramfs}\"")));
+        assert!(hook.contains(&format!("${{2:-}} == {initramfs} ]]")));
         assert!(script.contains(&format!("\npending={SEAL_PENDING}\n")));
         assert!(unit.contains(&format!("ConditionPathExists={SEAL_PENDING}\n")));
     }

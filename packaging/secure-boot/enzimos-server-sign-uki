@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
-# mkinitcpio post hook: $1 kernel, $2 initramfs. Builds the signed UKI.
-[[ -n ${1:-} && -n ${2:-} ]] || exit 0
+# mkinitcpio post hook: $1 kernel, $2 initramfs. Builds the signed UKI, only
+# from the initramfs of linux.preset: any other image isn't the server's own.
+[[ -n ${1:-} && ${2:-} == /var/lib/enzimos-server-system/boot/initramfs-linux.img ]] || exit 0
 exec /usr/lib/enzimos-server/secure-boot uki "$1" "$2"
