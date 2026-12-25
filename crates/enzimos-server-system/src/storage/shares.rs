@@ -660,10 +660,23 @@ pub(super) fn allow_service(name: &str, allow: bool) {
     }
 }
 
+/// An older view of the shares must not replace a newer one. A Smart Pool
+/// folder is closed by a process of its own, so a lock in memory is not enough.
+fn turn() -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::create_dir_all("/run/enzimos-server")?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open("/run/enzimos-server/smb.lock")?;
+    file.lock()?;
+    Ok(file)
+}
+
 fn configure(state: &StateFiles) -> Result<Applied, Refusal> {
-    // An older view of the shares must not replace a newer one.
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = turn().map_err(|e| Refusal("share-config-failed", e.to_string()))?;
     let mut shares = eligible_shares(state)?;
     let left_out = leave_out(&mut shares, |path| {
         crate::apps::boundary::check_share(state, path).map(drop)
@@ -680,7 +693,6 @@ fn configure(state: &StateFiles) -> Result<Applied, Refusal> {
         Some(idx) => (&full[..=idx], &full[idx + 1..]),
         None => (full.as_str(), ""),
     };
-    let _ = std::fs::create_dir_all("/run/enzimos-server");
     let tmp_rt = format!("{RUNTIME_SHARES_CONF}.new");
     std::fs::write(&tmp_rt, share_stanzas)
         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
@@ -713,7 +725,8 @@ fn configure(state: &StateFiles) -> Result<Applied, Refusal> {
     if smart {
         let classic = config.len();
         config.push_str(&format!("[global]\n\tinclude = {include}\n"));
-        if validate(&config).is_err() {
+        if let Err(e) = validate(&config) {
+            tracing::error!(error = %e.1, "Smart Pool shares not accepted by Samba");
             config.truncate(classic);
             smart = false;
         }
