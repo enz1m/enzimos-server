@@ -239,6 +239,10 @@ impl VmPaths {
         }
     }
 
+    pub fn rollback_stage(&self) -> Self {
+        Self::new(self.kind, &self.pool, &format!("{}.swap", self.name))
+    }
+
     /// Returns the VM to a snapshot. The VM must be stopped. On ZFS, later
     /// snapshots are destroyed with it (`-r`), which the plan says.
     pub fn snapshot_rollback(&self, id: &str, volumes: &[String]) -> Vec<Vec<String>> {
@@ -261,14 +265,22 @@ impl VmPaths {
                 out
             }
             PoolKind::Btrfs | PoolKind::Array => {
-                let aside = format!("{}.rollback", self.dir());
+                let aside = self.rollback_stage().dir();
                 vec![
-                    s(&["mv", "-T", "--", &self.dir(), &aside]),
                     s(&[
                         "btrfs",
                         "subvolume",
                         "snapshot",
                         &self.snapshot_path(id),
+                        &aside,
+                    ]),
+                    s(&[
+                        "mv",
+                        "--exchange",
+                        "--no-copy",
+                        "-T",
+                        "--",
+                        &aside,
                         &self.dir(),
                     ]),
                     s(&["btrfs", "subvolume", "delete", &aside]),
@@ -521,16 +533,10 @@ mod tests {
             "/srv/pools/fast/vms/.snapshots/debian/vm-1"
         );
         let rollback = p.snapshot_rollback("vm-1", &[]);
-        assert_eq!(
-            rollback[0],
-            [
-                "mv",
-                "-T",
-                "--",
-                "/srv/pools/fast/vms/debian",
-                "/srv/pools/fast/vms/debian.rollback"
-            ]
-        );
+        assert_eq!(rollback[0][4], p.rollback_stage().dir());
+        assert_eq!(rollback[1][..3], ["mv", "--exchange", "--no-copy"]);
+        assert_eq!(rollback[1][5..], [p.rollback_stage().dir(), p.dir()]);
+        assert_eq!(rollback[2][3], p.rollback_stage().dir());
         let resize = p.volume_resize(&volume("disk1", 10, VmImageFormat::Qcow2), 12 * crate::GIB);
         assert_eq!(resize[0][0..3], ["qemu-img", "resize", "-q"]);
     }

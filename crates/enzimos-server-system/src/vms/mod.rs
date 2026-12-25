@@ -205,8 +205,37 @@ impl Vms {
             let Ok(entries) = std::fs::read_dir(trust::root_dir(&pool)) else {
                 continue;
             };
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
+            let mut names: std::collections::BTreeSet<_> = entries
+                .flatten()
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .collect();
+            if kind == PoolKind::Btrfs {
+                // Older rollbacks moved the working subvolume before taking the snapshot.
+                let missing: Vec<_> = names
+                    .iter()
+                    .filter_map(|n| n.strip_suffix(".rollback"))
+                    .filter(|n| enzimos_server_vms::names::valid_vm_name(n) && !names.contains(*n))
+                    .map(str::to_owned)
+                    .collect();
+                for name in missing {
+                    let paths = VmPaths::new(kind, &pool, &name);
+                    if ops::pending_host_side(&guard::rollback_journal(&paths), &name).is_none() {
+                        continue;
+                    }
+                    use rustix::fs::{CWD, RenameFlags, renameat_with};
+                    if let Err(e) = renameat_with(
+                        CWD,
+                        format!("{}.rollback", paths.dir()),
+                        CWD,
+                        paths.dir(),
+                        RenameFlags::NOREPLACE,
+                    ) {
+                        tracing::warn!(%name, %e, "could not restore the working VM directory");
+                    }
+                    names.insert(name);
+                }
+            }
+            for name in names {
                 if !enzimos_server_vms::names::valid_vm_name(&name) {
                     continue;
                 }

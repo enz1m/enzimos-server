@@ -1770,22 +1770,7 @@ impl Provider for VmSnapshotRollback {
                 }
             }
             progress("restoring");
-            // The journal (outside the rolled-back dataset) stays until the
-            // restored configuration carries this server's current host-side
-            // choices; until then the VM does not start.
-            let journal = guard::rollback_journal(&paths);
-            // A retry keeps the first attempt's host-side settings.
-            let host_side = begin_rollback(&journal, &current)?;
-            run_all("vm-rollback-failed", &from_plan(&plan, "commands")?)?;
-            // What a snapshot brings back may belong to another server's
-            // accounts, and name another pool or name.
-            trust::adopt(Path::new(&paths.dir()), trust::tss_ids()?)
-                .map_err(|e| Refusal("vm-rollback-failed", e))?;
-            let restored =
-                trust::read_config_unbound(&paths).map_err(|e| Refusal("vm-rollback-failed", e))?;
-            vms.write_config(&paths, &keep_host_side(&restored, &host_side))?;
-            seal(&paths)?;
-            let _ = std::fs::remove_file(&journal);
+            restore_storage(&vms, &current, &paths, &id, &from_plan(&plan, "commands")?)?;
             let kept: Vec<String> = super::queries::snapshots(&paths)
                 .into_iter()
                 .map(|s| s.id)
@@ -1801,6 +1786,54 @@ impl Provider for VmSnapshotRollback {
             Ok(json!({ "name": name }))
         })
     }
+}
+
+fn restore_storage(
+    vms: &Vms,
+    current: &VmConfig,
+    paths: &VmPaths,
+    id: &str,
+    commands: &Commands,
+) -> Result<(), Refusal> {
+    let journal = guard::rollback_journal(paths);
+    let prepare = |target: &VmPaths, host_side: &VmConfig| {
+        trust::adopt(Path::new(&target.dir()), trust::tss_ids()?)
+            .map_err(|e| Refusal("vm-rollback-failed", e))?;
+        let restored =
+            trust::read_config_unbound(target).map_err(|e| Refusal("vm-rollback-failed", e))?;
+        vms.write_config(target, &keep_host_side(&restored, host_side))?;
+        seal(target)
+    };
+    if paths.kind == PoolKind::Zfs {
+        // Several volumes change in place. Keep the original settings across retries.
+        let host_side = begin_rollback(&journal, current)?;
+        run_all("vm-rollback-failed", commands)?;
+        prepare(paths, &host_side)?;
+    } else {
+        let [snapshot, exchange, delete] = commands.as_slice() else {
+            return Err(Refusal("plan-stale", "Plan the rollback again".into()));
+        };
+        if *commands != paths.snapshot_rollback(id, &[]) {
+            return Err(Refusal("plan-stale", "Plan the rollback again".into()));
+        }
+        // Both sides of the exchange must be ready to start, even after a power cut.
+        let stage = paths.rollback_stage();
+        let discard = || run_command("vm-rollback-failed", delete);
+        if Path::new(&stage.dir())
+            .try_exists()
+            .map_err(|e| Refusal("vm-rollback-failed", e.to_string()))?
+        {
+            discard()?;
+        }
+        run_command("vm-rollback-failed", snapshot)?;
+        let switched =
+            prepare(&stage, current).and_then(|()| run_command("vm-rollback-failed", exchange));
+        let cleanup = discard();
+        switched?;
+        cleanup?;
+    }
+    let _ = std::fs::remove_file(journal);
+    Ok(())
 }
 
 /// The configuration stored in a snapshot, checked for shape only: it may
