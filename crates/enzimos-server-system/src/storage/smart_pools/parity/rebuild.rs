@@ -60,6 +60,9 @@ pub(in super::super) struct Job {
     accept_damage: bool,
     home: Option<Home>,
     failed: Option<String>,
+    /// Homes whose part on the source itself is filled again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    again: Vec<String>,
 }
 
 fn path(pool: &str) -> String {
@@ -116,6 +119,7 @@ pub(super) fn check_all(
             spare_superblock: false,
         }),
         failed: None,
+        again: vec![],
     }
     .save(j, pool)
 }
@@ -456,8 +460,7 @@ pub(in super::super) fn blocks(j: &Journal, pool: &str, l: &Layout, area: &str) 
     };
     Ok(l.parity_sets.iter().any(|set| {
         set.fs_uuid == area
-            && (job.home.as_ref().is_some_and(|h| h.id == set.home_id)
-                || !slices(set, &job.source).is_empty())
+            && (job.home.as_ref().is_some_and(|h| h.id == set.home_id) || job.fills(set))
     }))
 }
 
@@ -470,6 +473,17 @@ pub(in super::super) fn current(j: &Journal, pool: &str, l: &Layout) -> Result<O
 impl Job {
     fn save(&self, j: &Journal, pool: &str) -> Result<()> {
         j.replace(&path(pool), &Some(self))
+    }
+    /// Whether the new part goes where the old one of the same disk was.
+    fn in_place(&self) -> bool {
+        self.source == self.target
+    }
+    fn fills(&self, set: &ParitySet) -> bool {
+        if self.in_place() {
+            self.again.contains(&set.home_id)
+        } else {
+            !slices(set, &self.source).is_empty()
+        }
     }
     fn needs_review(&self) -> bool {
         self.home.as_ref().is_some_and(|h| h.found && !h.accepted)
@@ -495,9 +509,10 @@ impl Job {
     /// A half-built home stays closed, or its members would drift apart. So does
     /// one whose arrays have to be stopped once more.
     pub(in super::super) fn holds(&self, home: &str) -> bool {
-        self.home
-            .as_ref()
-            .is_some_and(|h| h.id == home && !h.protected && !self.needs_review())
+        match self.home.as_ref().filter(|h| h.id == home) {
+            Some(h) => !h.protected && !self.needs_review(),
+            None => self.again.iter().any(|h| h == home),
+        }
     }
     /// The owner went on without a lost disk, so a failed repair can go on.
     pub(in super::super) fn retry(&mut self, j: &Journal, pool: &str) -> Result<()> {
@@ -654,6 +669,7 @@ pub(in super::super) fn start(
         accept_damage: request["acceptDamage"] == true,
         home: None,
         failed: None,
+        again: vec![],
     }
     .save(&s.journal, pool)
 }
@@ -794,7 +810,7 @@ fn open(
 fn present<'a>(layout: &Layout, members: &'a [ParityMember]) -> Vec<&'a ParityMember> {
     let here = |m: &&ParityMember| {
         let mut disks = layout.members.iter();
-        disks.any(|d| d.records_guid == m.member_guid)
+        !m.absent.0 && disks.any(|d| d.records_guid == m.member_guid)
     };
     members.iter().filter(here).collect()
 }
@@ -841,6 +857,121 @@ pub(in super::super) fn admit_loss(pool: &str, next: &Layout, set: &ParitySet) -
     Ok(())
 }
 
+/// The headers of the disks of a tier that are there, with their slots.
+fn headers(
+    pool: &str,
+    next: &Layout,
+    set: &ParitySet,
+    tier: &Tier,
+) -> Result<Vec<(usize, MemberExamine)>> {
+    let mut found = Vec::new();
+    for (slot, pm) in tier.members.iter().enumerate() {
+        let mut disks = next.members.iter();
+        if pm.absent.0 || !disks.any(|d| d.records_guid == pm.member_guid) {
+            continue;
+        }
+        let dev = open(pool, next, set, tier.index, pm)?;
+        let out = command("mdadm", &["--examine", &dev])?;
+        let head = match tier.kind {
+            Some(kind) => span::parse_tier_member_examine(&out, kind)?,
+            None => parse_member_header(&out)?,
+        };
+        found.push((slot, head));
+    }
+    Ok(found)
+}
+
+/// The disk whose part of this set has to be filled again from the others,
+/// because they went on without it for a while. What it missed can't be told
+/// apart: it may have lost writes that it had already confirmed.
+pub(in super::super) fn overdue(
+    pool: &str,
+    next: &Layout,
+    set: &ParitySet,
+) -> Result<Option<String>> {
+    if set.state != ParitySetState::Ready {
+        return Ok(None);
+    }
+    let mut disk = None;
+    for tier in tiers(pool, set) {
+        if tier.kind == Some(TierKind::Raid1Mirror) {
+            continue;
+        }
+        let spare = 1 + usize::from(tier.kind.is_none() && dual(set));
+        let heads = headers(pool, next, set, &tier)?;
+        let all: Vec<_> = heads.iter().map(|(_, head)| head.clone()).collect();
+        if !super::outdated(&all, spare) {
+            continue;
+        }
+        let late = left_behind(tier.members, tier.uuid, tier.offset, spare, &heads);
+        let [slot] = late.unwrap_or_default()[..] else {
+            return Err(invalid(OLDER));
+        };
+        let guid = &tier.members[slot].member_guid;
+        require(disk.get_or_insert_with(|| guid.clone()) == guid, OLDER)?;
+    }
+    if let Some(disk) = &disk {
+        require(refusal(next, disk).is_none(), OLDER)?;
+    }
+    Ok(disk)
+}
+
+/// Fills the part of a disk in these homes again once the pool goes on.
+pub(in super::super) fn fill_again(
+    j: &Journal,
+    pool: &str,
+    disk: &str,
+    homes: Vec<String>,
+    digest: &str,
+) -> Result<()> {
+    let homes: BTreeSet<String> = homes.into_iter().collect();
+    Job {
+        source: disk.into(),
+        target: disk.into(),
+        digest: digest.into(),
+        // Its old part is no choice, so the repair only names such files.
+        accept_damage: true,
+        home: None,
+        failed: None,
+        again: homes.into_iter().collect(),
+    }
+    .save(j, pool)
+}
+
+/// The disk and the homes of such a job.
+pub(in super::super) fn filled_again(
+    j: &Journal,
+    pool: &str,
+) -> Result<Option<(String, Vec<String>)>> {
+    let job = pending(j, pool)?.filter(Job::in_place);
+    Ok(job.map(|job| (job.target, job.again)))
+}
+
+/// The homes that such a job hasn't filled yet, with the disk.
+pub(in super::super) fn filling(j: &Journal, pool: &str) -> Result<BTreeMap<String, String>> {
+    let Some(job) = pending(j, pool)?.filter(Job::in_place) else {
+        return Ok(BTreeMap::new());
+    };
+    let done = job.home.as_ref().filter(|h| h.committed).map(|h| &h.id);
+    let left = job.again.iter().filter(|home| Some(*home) != done);
+    Ok(left.map(|h| (h.clone(), job.target.clone())).collect())
+}
+
+/// Drops such a job if the decision that it belongs to was never made.
+pub(in super::super) fn forget_unbegun(
+    j: &Journal,
+    pool: &str,
+    undecided: &BTreeSet<String>,
+) -> Result<()> {
+    let job = pending(j, pool)?;
+    if job.is_some_and(|j| j.in_place() && j.home.is_none() && undecided.contains(&j.target)) {
+        j.replace(&path(pool), &None::<Job>)?;
+    }
+    Ok(())
+}
+
+pub(in super::super) const OLDER: &str = "One of the connected disks has older files. Connect the missing disk, or shut the server down, take out the disk that failed first and start again.";
+
 /// Nobody goes on with a disk that the others saved without. One that was lost
 /// when the set stopped missed nothing.
 pub(in super::super) fn admit_returned(pool: &str, next: &Layout, set: &ParitySet) -> Result<()> {
@@ -852,19 +983,9 @@ pub(in super::super) fn admit_returned(pool: &str, next: &Layout, set: &ParitySe
             continue;
         }
         let spare = 1 + usize::from(tier.kind.is_none() && dual(set));
-        let mut headers = Vec::new();
-        for pm in present(next, tier.members) {
-            let dev = open(pool, next, set, tier.index, pm)?;
-            let out = command("mdadm", &["--examine", &dev])?;
-            headers.push(match tier.kind {
-                Some(kind) => span::parse_tier_member_examine(&out, kind)?,
-                None => parse_member_header(&out)?,
-            });
-        }
-        require(
-            !super::outdated(&headers, spare),
-            "One of the connected disks has older files. Connect the missing disk, or shut the server down, take out the disk that failed first and start again.",
-        )?;
+        let found = headers(pool, next, set, &tier)?;
+        let heads: Vec<_> = found.into_iter().map(|(_, head)| head).collect();
+        require(!super::outdated(&heads, spare), OLDER)?;
     }
     Ok(())
 }
@@ -876,6 +997,7 @@ struct Start {
     devices: Vec<String>,
     striped: bool,
     force: bool,
+    parted: bool,
 }
 
 struct Repair<'a> {
@@ -908,8 +1030,8 @@ impl Repair<'_> {
             }
             let home = match &job.home {
                 Some(h) => Some(h.id.clone()),
-                None => affected(&layout, &job.source)
-                    .first()
+                None => (layout.parity_sets.iter())
+                    .find(|set| job.fills(set))
                     .map(|s| s.home_id.clone()),
             };
             let Some(home) = home else {
@@ -922,14 +1044,16 @@ impl Repair<'_> {
                 .ok_or_else(|| invalid("missing parity storage"))?
                 .clone();
             if job.home.is_none() {
-                admit(
-                    &s.journal,
-                    self.pool,
-                    &layout,
-                    &job.source,
-                    &job.target,
-                    job.accept_damage,
-                )?;
+                if !job.in_place() {
+                    admit(
+                        &s.journal,
+                        self.pool,
+                        &layout,
+                        &job.source,
+                        &job.target,
+                        job.accept_damage,
+                    )?;
+                }
                 // A folder in the job stays closed until it is repaired.
                 reshape::reserve(&mut s, self.pool, &set, set.total_slice_count(), true)?;
                 job.home = Some(Home {
@@ -957,7 +1081,11 @@ impl Repair<'_> {
                 return Ok(());
             }
             s.check_parity_admitted(self.pool, &home)?;
-            let committed = slices(&set, &job.source).is_empty();
+            let committed = if job.in_place() {
+                self.home(&mut job)?.committed
+            } else {
+                slices(&set, &job.source).is_empty()
+            };
             // The new part takes the place of the one on the lost disk.
             reshape::reserve(&mut s, self.pool, &set, set.total_slice_count(), true)?;
             if !committed {
@@ -975,7 +1103,21 @@ impl Repair<'_> {
                 if !self.rebuild(&mut job, &layout, &set)? {
                     return Ok(());
                 }
-                self.commit(&mut job, &set)?
+                if job.in_place() {
+                    // Nothing is left of what this disk had, and all of it is
+                    // read again below.
+                    session::prove(&self.journal, self.pool, &set.home_id)?;
+                    self.home(&mut job)?.committed = true;
+                    job.save(&self.journal, self.pool)?;
+                    let mut set = set;
+                    let tiers = set.extra_tiers.iter_mut().flat_map(|t| &mut t.members);
+                    for m in set.members.iter_mut().chain(tiers) {
+                        m.absent.0 &= m.member_guid != job.source;
+                    }
+                    set
+                } else {
+                    self.commit(&mut job, &set)?
+                }
             };
             // With another disk still missing there is nothing to check
             // against. The files stay read-only until it is replaced too.
@@ -992,6 +1134,7 @@ impl Repair<'_> {
             s.check_loss(self.pool)?;
             reshape::reserve(&mut s, self.pool, &set, set.total_slice_count(), true)?;
             job.home = None;
+            job.again.retain(|id| *id != home);
             job.save(&s.journal, self.pool)?;
         }
     }
@@ -1047,7 +1190,16 @@ impl Repair<'_> {
             .find(|m| m.records_guid == job.target)
             .ok_or_else(|| invalid("the new disk is missing"))?
             .clone();
+        if job.in_place() && (!self.begun(job) || self.parted(job, layout, set)?) {
+            // It may run with the old part, or without one of the others.
+            self.stop(set, &job.target)?;
+        }
         self.assemble(job, layout, set)?;
+        if job.in_place() && !self.begun(job) {
+            // The old part is only given up when the others can do without it.
+            self.mount(set, &dir)?;
+            guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None)?;
+        }
         let forced = forced(&self.journal, self.pool, &set.home_id)?;
         if forced && !self.home(job)?.checked {
             let (mut found, broken) = self.inspect(layout, set, true)?;
@@ -1116,7 +1268,7 @@ impl Repair<'_> {
             if reshape::sys(&tier.md, "sync_action")? == "frozen" {
                 std::fs::write(sysfs(&tier.md, "sync_action")?, "idle").map_err(unavailable)?;
             }
-            settle(&tier.md, away, Some(name))?;
+            settle(&tier.md, away, Some((name, job.in_place())))?;
             require(
                 self.places(set, &tier, Some(&new))?.get(&new.member_guid) == Some(&Some(slot)),
                 "the new disk is not in the expected place",
@@ -1128,6 +1280,23 @@ impl Repair<'_> {
             self.derive_parity(set, lost)?;
         }
         Ok(true)
+    }
+
+    /// Whether a running array lost one of the disks that it is filled from.
+    fn parted(&self, job: &Job, layout: &Layout, set: &ParitySet) -> Result<bool> {
+        for tier in tiers(self.pool, set) {
+            if Path::new(&tier.md).try_exists().map_err(unavailable)?
+                && away(&self.places(set, &tier, None)?, tier.members, &job.source)
+                    > missing(layout, tier.members, &job.source)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn begun(&self, job: &Job) -> bool {
+        (job.home.iter()).any(|h| h.slices.values().any(|s| s.added.is_some()))
     }
 
     fn derive_parity(&self, set: &ParitySet, lost: usize) -> Result<()> {
@@ -1152,8 +1321,8 @@ impl Repair<'_> {
     /// Stops what the repair runs as long as the home is held. Until the new disk
     /// has a slice, the folder can still be open.
     fn close(&self, s: &Store, job: &Job) -> Result<()> {
-        let begun = |h: &&Home| job.holds(&h.id) && h.slices.values().any(|s| s.added.is_some());
-        let Some(home) = job.home.as_ref().filter(begun) else {
+        let held = |h: &&Home| job.holds(&h.id) && self.begun(job);
+        let Some(home) = job.home.as_ref().filter(held) else {
             return Ok(());
         };
         let layout = s.verified_layout(self.pool)?;
@@ -1201,6 +1370,18 @@ impl Repair<'_> {
             .unwrap_or_default();
         if let Some(new) = slice.added {
             return Ok(new);
+        }
+        if job.in_place() {
+            let own = |m: &&ParityMember| m.member_guid == job.source;
+            let own =
+                (tier.members.iter().find(own)).ok_or_else(|| invalid("missing parity disk"))?;
+            let dev = open(self.pool, layout, set, tier.index, own)?;
+            if !blank_header(&dev)? {
+                command("mdadm", &["--zero-superblock", &dev])?;
+            }
+            self.home(job)?.slices.entry(tier.index).or_default().added = Some(own.clone());
+            job.save(&self.journal, self.pool)?;
+            return Ok(own.clone());
         }
         let front = |bytes| {
             let front = super::super::ready::replacement_front(set, bytes);
@@ -1337,7 +1518,7 @@ impl Repair<'_> {
             let Some(start) = start else { continue };
             let uuid = format!("--uuid={}", tier.uuid);
             let mut args = vec!["--assemble", "--run", &tier.md, &uuid];
-            if start.force {
+            if start.force || start.parted {
                 args.push("--force");
             }
             args.extend(start.devices.iter().map(String::as_str));
@@ -1370,6 +1551,7 @@ impl Repair<'_> {
         let mut devices = vec![];
         let mut roles = BTreeSet::new();
         let (mut dirty, mut logged) = (false, true);
+        let mut counts = BTreeSet::new();
         for pm in present(layout, tier.members) {
             let dev = open(self.pool, layout, set, tier.index, pm)?;
             let out = command("mdadm", &["--examine", &dev])?;
@@ -1391,14 +1573,21 @@ impl Repair<'_> {
             )?;
             dirty |= head.state_dirty;
             logged &= head.has_ppl;
+            counts.insert(head.events);
             devices.push(dev);
         }
+        // One of them dropped out while the part was filled. Nothing was saved
+        // meanwhile, so it still fits the others, but the part starts again.
+        let parted = job.in_place() && counts.len() > 1;
         let added = (job.home.as_ref())
             .and_then(|home| home.slices.get(&tier.index))
             .and_then(|s| s.added.clone());
         if let Some(new) = &added {
             let dev = open(self.pool, layout, set, tier.index, new)?;
             // As a spare it has no place yet, and md would choose one.
+            if parted && !blank_header(&dev)? {
+                command("mdadm", &["--zero-superblock", &dev])?;
+            }
             if !blank_header(&dev)?
                 && command("mdadm", &["--examine", &dev]).is_ok_and(|out| {
                     out.contains(tier.uuid) && !out.contains("Device Role : spare")
@@ -1412,6 +1601,7 @@ impl Repair<'_> {
             devices,
             striped,
             force: striped && dirty && !logged,
+            parted,
         }))
     }
 
@@ -1649,7 +1839,9 @@ impl Repair<'_> {
     ) -> Result<()> {
         let mut all = all_findings(&self.journal, self.pool)?;
         found.without = gone(layout, set).into_iter().collect();
-        found.without.insert(job.source.clone());
+        if !job.in_place() {
+            found.without.insert(job.source.clone());
+        }
         if let Some(before) = all.remove(&set.home_id) {
             found.removed = before.names_damage();
             found.without.extend(before.without);
@@ -1883,7 +2075,7 @@ fn unreadable(path: &Path, striped: bool, limit: u64) -> Vec<u64> {
 }
 
 /// Waits until md has nothing left to rebuild. `lost` members stay missing.
-/// `new` is the disk that it fills.
+/// `new` is the disk that it fills, and whether the pool already used that one.
 /// Computes the parity of the whole set again from its data.
 pub(super) fn derive(pool: &str, set: &ParitySet, lost: usize) -> Result<()> {
     for tier in tiers(pool, set)
@@ -1896,7 +2088,7 @@ pub(super) fn derive(pool: &str, set: &ParitySet, lost: usize) -> Result<()> {
     Ok(())
 }
 
-fn settle(md: &str, lost: usize, new: Option<&str>) -> Result<()> {
+fn settle(md: &str, lost: usize, new: Option<(&str, bool)>) -> Result<()> {
     let mut previous = String::new();
     let mut updated = Instant::now();
     loop {
@@ -1904,11 +2096,20 @@ fn settle(md: &str, lost: usize, new: Option<&str>) -> Result<()> {
         if action == "idle" && reshape::sys(md, "degraded")? == lost.to_string() {
             return Ok(());
         }
-        if let Some(new) = new {
+        if let Some((new, own)) = new {
             let state = reshape::sys(md, &format!("dev-{new}/state"));
             require(
                 state.is_ok_and(|s| !s.split(',').any(|s| s == "faulty")),
-                "The new disk failed while it was being filled. Shut the server down, check its connection and start again. If it fails again, use another disk.",
+                if own {
+                    "The disk failed while its part was being rebuilt. Check its cable and power. Don't erase it, because it can hold the only copy of other files."
+                } else {
+                    "The new disk failed while it was being filled. Shut the server down, check its connection and start again. If it fails again, use another disk."
+                },
+            )?;
+            let gone = reshape::sys(md, "degraded")?.parse::<usize>();
+            require(
+                !own || gone.is_ok_and(|n| n <= lost + 1),
+                "Another disk disconnected during the rebuild. Check its cable and power.",
             )?;
         }
         let progress = progress(md)?;
@@ -1943,7 +2144,7 @@ pub(in super::super) fn sysfs(md: &str, key: &str) -> Result<std::path::PathBuf>
 /// What the page shows while a repair is recorded.
 pub(in super::super) fn status(pool: &str, layout: &Layout, job: &Job) -> Value {
     let set = job.home.as_ref().map_or_else(
-        || affected(layout, &job.source).first().copied(),
+        || layout.parity_sets.iter().find(|set| job.fills(set)),
         |h| layout.parity_sets.iter().find(|s| s.home_id == h.id),
     );
     let folders: Vec<&str> = layout
@@ -1985,6 +2186,7 @@ pub(in super::super) fn status(pool: &str, layout: &Layout, job: &Job) -> Value 
         "folders": folders,
         // Without a lost disk this is the check after a change of the disks.
         "changed": job.source.is_empty(),
+        "again": job.in_place(),
         "stage": stage,
         "percent": percent,
         "etaSeconds": eta,
@@ -1998,6 +2200,49 @@ pub(in super::super) fn status(pool: &str, layout: &Layout, job: &Job) -> Value 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_that_is_filled_again_keeps_only_its_homes_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let j = Journal::fixture(dir.path());
+        j.initialize().unwrap();
+        std::fs::create_dir_all(dir.path().join("pools/p")).unwrap();
+        let layout = super::super::reshape::tests::fixture(8);
+        let set = layout.parity_sets[0].clone();
+        let disk = &set.members[0].member_guid;
+        fill_again(&j, "p", disk, vec!["other".into()], "").unwrap();
+        let job = pending(&j, "p").unwrap().unwrap();
+        assert!(job.unattended() && job.holds("other") && !job.holds(&set.home_id));
+        assert!(!blocks(&j, "p", &layout, &set.fs_uuid).unwrap());
+        fill_again(&j, "p", disk, vec![set.home_id.clone()], "").unwrap();
+        assert!(blocks(&j, "p", &layout, &set.fs_uuid).unwrap());
+        // Until its part is full, the set can't do without the others.
+        let mut layout = layout;
+        let other = set.members[1].member_guid.clone();
+        let local = |j: &Journal| super::super::super::records::Local {
+            filling: filling(j, "p").unwrap(),
+            ..Default::default()
+        };
+        layout.complete(local(&j));
+        assert!(!layout.home_stored_on(&set.fs_uuid, |m| m == *disk));
+        assert!(!layout.home_readable(&set.fs_uuid, |m| m == other));
+        let mut job = pending(&j, "p").unwrap().unwrap();
+        job.home = Some(Home {
+            id: set.home_id.clone(),
+            slices: BTreeMap::new(),
+            checked: false,
+            found: false,
+            broken: false,
+            accepted: false,
+            committed: true,
+            protected: false,
+            outdated: 0,
+            spare_superblock: false,
+        });
+        job.save(&j, "p").unwrap();
+        layout.complete(local(&j));
+        assert!(layout.home_readable(&set.fs_uuid, |m| m == other));
+    }
 
     #[test]
     fn a_repair_waits_for_the_owner_when_files_are_damaged() {
@@ -2019,6 +2264,7 @@ mod tests {
                 spare_superblock: false,
             }),
             failed: None,
+            again: vec![],
         };
         assert!(job.unattended() && job.holds("h") && !job.holds("other"));
         job.home.as_mut().unwrap().found = true;

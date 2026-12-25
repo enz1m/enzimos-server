@@ -6449,6 +6449,11 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     } else {
         BTreeSet::new()
     };
+    let again = if live && copy.is_none() && !set_aside.is_empty() {
+        s.filled_again(id, &set_aside)?
+    } else {
+        vec![]
+    };
     // Before the disks are held open below.
     let waiting = s.waiting(id);
     if let Some(e) = super::news(id, "review", &waiting) {
@@ -6644,7 +6649,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         .as_ref()
         .is_some_and(|l| l.members.iter().any(|m| m.luks.is_some()));
     Ok(
-        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"waiting":waiting,"needed":needed,"revision":head.revision,"offlineReady":offline,"affected":affected,"poolName":decision_pool_name,"encrypted":decision_encrypted,"folders":decision_folders}),
+        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"waiting":waiting,"again":again,"needed":needed,"revision":head.revision,"offlineReady":offline,"affected":affected,"poolName":decision_pool_name,"encrypted":decision_encrypted,"folders":decision_folders}),
     )
 }
 
@@ -7022,6 +7027,7 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
         );
     }
     let percent = r["percent"].as_u64();
+    let again = r["again"] == true;
     let stage = match (r["stage"].as_str(), percent) {
         (Some("check"), _) => "Checking all files before saving is allowed again.".to_owned(),
         (Some("rebuild"), Some(n)) => {
@@ -7034,6 +7040,7 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
             format!("Rebuilding: {n}% done{left}.")
         }
         (_, Some(n)) => format!("Preparing the new disk: {n}% done."),
+        _ if again => "Preparing the disk.".into(),
         _ => "Preparing the new disk.".into(),
     };
     let offline = if folders.is_empty() {
@@ -7043,7 +7050,11 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
     };
     (
         "repairing",
-        "The lost disk is being replaced.",
+        if again {
+            "A disk that was disconnected missed saves. Its part of some folders is being rebuilt from the other disks."
+        } else {
+            "The lost disk is being replaced."
+        },
         format!("{stage}{offline} The repair continues by itself after a restart."),
         "Saving is possible again after the final check.",
     )
@@ -7724,6 +7735,16 @@ fn guidance(v: &Value) -> Value {
             " {} stopped early too and has to be replaced after that, so you need to do this twice. You can open {} again once the first disk is replaced, and save there once both are.",
             names("disks"),
             names("closed")
+        );
+    }
+    let again: Vec<&str> = (decision["again"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .collect();
+    let mut effect = effect.to_owned();
+    if action == "adjudicate" && !again.is_empty() {
+        effect += &format!(
+            " After that, a part of {} is rebuilt from the other disks. This can take hours, and the folder can't be opened meanwhile. Keep all disks connected until it is done.",
+            again.join(", ")
         );
     }
     json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect})

@@ -742,7 +742,13 @@ impl Layout {
         self.members
             .iter()
             .chain(&self.retired)
-            .filter(|m| self.lost(&m.records_guid) && self.home_uses(area, |g| g == m.records_guid))
+            .filter(|m| self.lost(&m.records_guid))
+            // A part that is being filled again can be open as well.
+            .filter(|m| {
+                let mut sets = self.parity_sets.iter().filter(|p| p.fs_uuid == area);
+                self.home_uses(area, |g| g == m.records_guid)
+                    || sets.any(|p| p.has_member(&m.records_guid))
+            })
             .flat_map(|m| volumes(pool, self, m, area))
             .filter(|dev| Path::new(dev).exists())
             .collect()
@@ -918,6 +924,10 @@ fn unchanged(
             .chain(tiers)
             .any(|m| m.member_guid == guid)
         {
+            return Ok(());
+        }
+        // Nothing was saved there since the others were all found current.
+        if layout.filling(area) {
             return Ok(());
         }
         // One that is older must not speak against another that is current.
@@ -1320,6 +1330,23 @@ impl Store {
         Ok((!ready).then_some(Waits::Unfinished))
     }
 
+    /// Folders that stay closed for long after the pool goes on, because a disk
+    /// that is back missed saves to them and still can't be left out.
+    pub(super) fn filled_again(&self, pool: &str, lost: &BTreeSet<String>) -> Result<Vec<String>> {
+        let Some((_, layout)) = self.without_missing(pool)? else {
+            return Ok(vec![]);
+        };
+        let known = self.returned(pool)?;
+        let late: Vec<&String> = (layout.local.missing.iter())
+            .filter(|m| !lost.contains(*m) && known.get(*m) == Some(&Returned::Different))
+            .collect();
+        let areas: Vec<&str> = (layout.parity_sets.iter())
+            .filter(|set| late.iter().any(|m| set.has_member(m)))
+            .map(|set| set.fs_uuid.as_str())
+            .collect();
+        Ok(folder_names(&layout, |area| areas.contains(&area)))
+    }
+
     /// Lost disks that may hold newer files of this home. The record of a Fast
     /// mirror's newest side settles that.
     pub(super) fn unproven(
@@ -1580,16 +1607,40 @@ impl Store {
         if let Some(head) = self.history(pool)?.head {
             let gone = head.required.iter().filter(|m| !layout.members.contains(m));
             let gone: Vec<&str> = gone.map(|m| m.records_guid.as_str()).collect();
-            let back = incident(&self.journal, pool)?;
-            let back = |m: &Member| back.contains(&m.records_guid);
+            let back_ids = incident(&self.journal, pool)?;
+            let back = |m: &Member| back_ids.contains(&m.records_guid);
+            let mut again = BTreeMap::<String, Vec<String>>::new();
             for set in &layout.parity_sets {
-                if (layout.members.iter()).any(|m| back(m) && set.has_member(&m.records_guid)) {
-                    parity::rebuild::admit_returned(pool, layout, set)?;
+                if !layout.filling(&set.fs_uuid)
+                    && (layout.members.iter()).any(|m| back(m) && set.has_member(&m.records_guid))
+                {
+                    match parity::rebuild::overdue(pool, layout, set)? {
+                        Some(disk) => {
+                            again.entry(disk).or_default().push(set.home_id.clone());
+                        }
+                        None => parity::rebuild::admit_returned(pool, layout, set)?,
+                    }
                 }
                 if gone.iter().any(|m| set.has_member(m))
                     && !parity::session::goes_on(&self.journal, pool, set)
                 {
                     parity::rebuild::admit_loss(pool, layout, set)?;
+                }
+            }
+            let begun = parity::rebuild::filled_again(&self.journal, pool)?;
+            let other = begun.is_none() && self.has_other_job(pool)?;
+            if let Some((disk, homes)) = begun
+                && layout.members.iter().any(|m| m.records_guid == disk)
+                && (back_ids.contains(&disk) || !again.is_empty())
+            {
+                // What it had so far may be old by now.
+                again.entry(disk).or_default().extend(homes);
+            }
+            if !again.is_empty() {
+                // One disk at a time, and nothing else may change the sets.
+                require(again.len() == 1 && !other, parity::rebuild::OLDER)?;
+                for (disk, homes) in again {
+                    parity::rebuild::fill_again(&self.journal, pool, &disk, homes, digest)?;
                 }
             }
         }
@@ -1965,6 +2016,7 @@ impl Store {
                 super::ssd_tier::newest_side(pool, fm, &self.journal)?.is_some(),
                 "the disks of this pool are still being checked",
             )?;
+            parity::rebuild::forget_unbegun(&self.journal, pool, &incident(&self.journal, pool)?)?;
             self.journal
                 .replace(&copy_path(pool), &Some((&fm.md_uuid, from)))?;
             writers::settled(newest_key(pool, fm), false);

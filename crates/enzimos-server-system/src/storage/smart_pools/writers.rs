@@ -684,6 +684,7 @@ impl Store {
             cache_waiting: BTreeMap::new(),
             opened: self.kept_epochs(pool)?,
             verified: verified_epochs()?.clone(),
+            filling: super::parity::rebuild::filling(&self.journal, pool)?,
         })
     }
 

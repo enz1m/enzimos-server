@@ -354,6 +354,9 @@ pub(super) struct Local {
     pub(super) opened: BTreeMap<String, String>,
     /// Epochs whose disks this process has verified since they were left open.
     pub(super) verified: BTreeSet<String>,
+    /// Parity storage by home whose part on this member is being filled again.
+    /// Until that is done, the member counts as missing there.
+    pub(super) filling: BTreeMap<String, String>,
 }
 impl PartialEq for Local {
     fn eq(&self, _: &Self) -> bool {
@@ -367,9 +370,11 @@ impl Layout {
     pub(super) fn complete(&mut self, local: Local) {
         self.local = local;
         for set in &mut self.parity_sets {
+            let filled = self.local.filling.get(&set.home_id);
             let tiers = set.extra_tiers.iter_mut().flat_map(|t| &mut t.members);
             for m in set.members.iter_mut().chain(tiers) {
-                m.absent.0 = self.retired.iter().any(|r| r.records_guid == m.member_guid);
+                m.absent.0 = filled == Some(&m.member_guid)
+                    || self.retired.iter().any(|r| r.records_guid == m.member_guid);
             }
         }
     }
@@ -391,7 +396,14 @@ impl Layout {
     /// Whether a disk this home needs for full protection is missing or its set
     /// or file system is damaged.
     pub(super) fn home_degraded(&self, fs_uuid: &str) -> bool {
-        self.home_closed(fs_uuid) || self.home_stored_on(fs_uuid, |member| self.lost(member))
+        self.home_closed(fs_uuid)
+            || self.home_stored_on(fs_uuid, |member| self.lost(member))
+            || self.filling(fs_uuid)
+    }
+
+    pub(super) fn filling(&self, fs_uuid: &str) -> bool {
+        let mut sets = self.parity_sets.iter().filter(|p| p.fs_uuid == fs_uuid);
+        sets.any(|p| self.local.filling.contains_key(&p.home_id))
     }
 
     /// Whether a folder waits for a disk to be replaced or to come back.
@@ -462,15 +474,15 @@ impl Layout {
                 super::policy::Recipe::Parity { p } => usize::from(p),
                 _ => 1,
             };
-            groups.push((
-                p.members.iter().map(|m| m.member_guid.as_str()).collect(),
-                spare,
-            ));
-            for t in &p.extra_tiers {
-                groups.push((
-                    t.members.iter().map(|m| m.member_guid.as_str()).collect(),
-                    1,
-                ));
+            let filled = self.local.filling.get(&p.home_id);
+            let tiers = p.extra_tiers.iter().map(|t| (&t.members, 1));
+            for (members, spare) in std::iter::once((&p.members, spare)).chain(tiers) {
+                let all = members.iter().map(|m| &m.member_guid);
+                let used: Vec<&str> = (all.filter(|m| Some(*m) != filled))
+                    .map(String::as_str)
+                    .collect();
+                let spare = spare.saturating_sub(members.len() - used.len());
+                groups.push((used, spare));
             }
         }
         groups
