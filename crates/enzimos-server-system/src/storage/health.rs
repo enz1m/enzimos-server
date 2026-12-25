@@ -121,13 +121,16 @@ fn effective_schedule<'a>(record: &'a CheckRecord, default: &'a str) -> &'a str 
     }
 }
 
+fn interrupted(record: &CheckRecord) -> bool {
+    record
+        .last_started
+        .is_some_and(|s| record.last_finished.is_none_or(|f| f < s))
+}
+
 fn next_due(record: &CheckRecord, schedule: &str, now: i64) -> Option<i64> {
     let interval = interval(schedule)?;
     // Interrupted (the service stopped while it ran): due again now.
-    if record
-        .last_started
-        .is_some_and(|s| record.last_finished.is_none_or(|f| f < s))
-    {
+    if interrupted(record) {
         return Some(record.last_started.unwrap_or(now));
     }
     let base = record.last_started.unwrap_or(if record.first_seen > 0 {
@@ -266,20 +269,30 @@ pub fn tick(state: &StateFiles, now: i64) {
 
 /// Starts a check on its own thread.
 pub fn start(state: &StateFiles, pool: &str, kind: &str) -> Result<(), Refusal> {
+    let durable = state.durable();
     let (managed, key) = begin(state, pool, kind)?;
+    let recent = |r: &CheckRecord| super::now() - r.last_started.unwrap_or(0) < 30 * 86_400;
+    // A disk that isn't proven yet needs one whole check.
+    let go_on = durable
+        .checks
+        .get(&key)
+        .is_some_and(|r| interrupted(r) && recent(r))
+        && !durable.one_copy.contains(pool)
+        && !durable.replacements.values().any(|r| r.pool == pool)
+        && durable.unproven_disk(&managed).is_none();
     let state = state.clone();
     let kind = kind.to_owned();
     std::thread::spawn(move || {
-        let (result, detail) = run_check(&managed, &kind);
+        let (result, detail) = run_check(&managed, &kind, go_on);
         ended(&state, &managed, &key, result, &detail);
     });
     Ok(())
 }
 
-/// Scrubs a btrfs mirror, waits for it, and returns its result.
+/// Scrubs a whole btrfs mirror, waits for it, and returns its result.
 pub fn scrub(state: &StateFiles, pool: &str) -> Result<&'static str, Refusal> {
     let (managed, key) = begin(state, pool, "scrub")?;
-    let (result, detail) = run_check(&managed, "scrub");
+    let (result, detail) = run_check(&managed, "scrub", false);
     ended(state, &managed, &key, result, &detail);
     Ok(result)
 }
@@ -375,8 +388,32 @@ pub(super) fn last_lines(text: &str, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
+/// Goes on with an interrupted scrub of a Btrfs pool. `None` when it has to
+/// start again.
+fn resume_scrub(path: &str) -> Option<(&'static str, String)> {
+    // `resume` leaves out a disk that was added since.
+    let (ok, before) = capture("btrfs", &["scrub", "status", "-d", path]);
+    if !ok || before.contains("no stats available") {
+        return None;
+    }
+    let (_, out) = capture("btrfs", &["scrub", "resume", "-B", path]);
+    if out.contains("nothing to resume") {
+        return None;
+    }
+    // With what it found before the interruption.
+    let (_, status) = capture("btrfs", &["scrub", "status", "-R", path]);
+    if !status
+        .lines()
+        .any(|l| l.split_whitespace().eq(["Status:", "finished"]))
+    {
+        return Some(("failed", last_lines(&out, 3)));
+    }
+    Some(btrfs_result(&status))
+}
+
 /// Runs one check to the end: (`ok`/`repaired`/`failed`, what it found).
-fn run_check(pool: &ManagedPool, kind: &str) -> (&'static str, String) {
+/// `go_on`: an interrupted one may go on where it stopped.
+fn run_check(pool: &ManagedPool, kind: &str, go_on: bool) -> (&'static str, String) {
     match (pool.kind, kind) {
         (PoolKind::Zfs, _) => {
             let (ok, out) = capture("zpool", &["scrub", "-w", &pool.name]);
@@ -391,6 +428,9 @@ fn run_check(pool: &ManagedPool, kind: &str) -> (&'static str, String) {
         }
         (PoolKind::Btrfs, _) => {
             let path = format!("{POOL_ROOT}/{}", pool.name);
+            if go_on && let Some(result) = resume_scrub(&path) {
+                return result;
+            }
             let (_, out) = capture("btrfs", &["scrub", "start", "-B", "-R", &path]);
             btrfs_result(&out)
         }
