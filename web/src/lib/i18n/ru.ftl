@@ -881,7 +881,9 @@ import-missing-unrecognised = Его содержимое не распозна�
     [none] .
    *[other]: { $detail }.
 }
-import-adopt-incomplete = Для каждого диска необходимо указать имена конфигурации массива. Подключите недостающие диски или импортируйте файлы только для чтения, чтобы увидеть файлы на остальных.
+import-adopt-incomplete = Connect the missing disks, or import read-only to see the files on the others. If you took them out for good, you can adopt the array without them.
+import-adopt-without = Go on without { $disks }
+import-adopt-without-hint = Choose this only for disks you took out for good. The pool won't have the files that are only on them, and Unraid's parity can't bring them back later.
 import-encrypted = Зашифрованные диски
 import-encrypted-hint = Заблокировано. Вам будет предложено ввести парольную фразу Unraid.
 import-unlocked-read-only = Разблокировано только для чтения

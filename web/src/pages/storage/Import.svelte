@@ -19,10 +19,13 @@
   let releaseOpen = $state(false);
   let adoptOpen = $state(false);
   let adoptName = $state("");
+  let adoptWithout = $state(false);
+  const adoptMissing = $derived((chosen?.missing ?? []).filter((m) => !m.parity).map((m) => m.name));
   const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
   function startAdopt(candidate: ImportCandidate) {
     chosen = candidate;
     adoptName = candidate.importName;
+    adoptWithout = false;
     adoptOpen = true;
   }
   let importName = $state("");
@@ -190,7 +193,7 @@
         <Button onclick={() => { chosen = candidate; releaseOpen = true; }}>{t("import-release")}</Button>
       {:else}
         {#if candidate.kind === "unraidArray"}
-          <Button disabled={!candidate.importable || candidate.missing.some((m) => !m.parity)} onclick={() => beginAdopt(candidate)}>{t("import-adopt")}</Button>
+          <Button disabled={!candidate.importable} onclick={() => beginAdopt(candidate)}>{t("import-adopt")}</Button>
         {/if}
         <Button variant={candidate.notes.some((n) => n.id === "system-pool") ? "default" : "primary"} icon="eye" disabled={!candidate.importable} onclick={() => startImport(candidate)}>
           {t("import-show")}
@@ -243,8 +246,8 @@
   confirm={t("import-adopt-confirm")}
   done={t("import-adopted", { name: adoptName })}
   request={() =>
-    chosen && adoptName && !nameError(adoptName)
-      ? { operation: "import-adopt", params: { candidate: chosen.id, name: adoptName, access: [{ user: account, level: "write" }] } }
+    chosen && adoptName && !nameError(adoptName) && (!adoptMissing.length || adoptWithout)
+      ? { operation: "import-adopt", params: { candidate: chosen.id, name: adoptName, access: [{ user: account, level: "write" }], without: adoptMissing } }
       : null}
   ondone={onchanged}
 >
@@ -255,6 +258,10 @@
         <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t("import-adopt-unwell", { disks: unwell.join(", "), count: unwell.length })}</span></p>
       {/if}
       <TextField label={t("pool-name")} bind:value={adoptName} hint={t("name-hint")} error={nameError(adoptName)} />
+      {#if adoptMissing.length}
+        <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t("import-adopt-without-hint")}</span></p>
+        <label class="check"><input type="checkbox" bind:checked={adoptWithout} /><span>{t("import-adopt-without", { disks: adoptMissing.join(", ") })}</span></label>
+      {/if}
     </div>
   {/snippet}
 </ChangeDialog>
@@ -296,5 +303,6 @@
   .intro { margin: 0; color: var(--enz-text-muted); }
   .warning { margin: 0; display: flex; gap: var(--enz-space-3); align-items: flex-start; padding: var(--enz-space-4) var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
   .warning :global(.icon) { flex: none; margin-top: 2px; }
+  .check { display: flex; gap: var(--enz-space-3); align-items: flex-start; }
   .footer { display: flex; justify-content: flex-end; gap: var(--enz-space-4); padding: var(--enz-space-3) var(--enz-space-5) 0 0; }
 </style>

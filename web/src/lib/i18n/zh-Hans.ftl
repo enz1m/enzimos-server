@@ -832,7 +832,9 @@ import-missing-unrecognised = 无法识别其内容{ $detail ->
     [none] .
    *[other]：{ $detail }。
 }
-import-adopt-incomplete = 阵列中的每个磁盘的配置名称都需要采用它。连接丢失的磁盘，或以只读方式导入以查看其他磁盘上的文件。
+import-adopt-incomplete = Connect the missing disks, or import read-only to see the files on the others. If you took them out for good, you can adopt the array without them.
+import-adopt-without = Go on without { $disks }
+import-adopt-without-hint = Choose this only for disks you took out for good. The pool won't have the files that are only on them, and Unraid's parity can't bring them back later.
 import-encrypted = 加密磁盘
 import-encrypted-hint = 锁定。系统会要求您提供 Unraid 密码。
 import-unlocked-read-only = 解锁只读

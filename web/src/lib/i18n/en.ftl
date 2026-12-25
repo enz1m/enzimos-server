@@ -981,7 +981,9 @@ import-missing-unrecognised = Its contents aren't recognised{ $detail ->
     [none] .
    *[other] : { $detail }.
 }
-import-adopt-incomplete = Every disk the array's configuration names is needed to adopt it. Connect the missing disks, or import read-only to see the files on the others.
+import-adopt-incomplete = Connect the missing disks, or import read-only to see the files on the others. If you took them out for good, you can adopt the array without them.
+import-adopt-without = Go on without { $disks }
+import-adopt-without-hint = Choose this only for disks you took out for good. The pool won't have the files that are only on them, and Unraid's parity can't bring them back later.
 import-encrypted = Encrypted disks
 import-encrypted-hint = Locked. You'll be asked for the Unraid passphrase.
 import-unlocked-read-only = Unlocked read-only

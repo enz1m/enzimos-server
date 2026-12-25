@@ -843,7 +843,9 @@ import-missing-unrecognised = এর বিষয়বস্তু স্বী
     [none] .
    *[other]: { $detail }।
 }
-import-adopt-incomplete = প্রতিটি ডিস্কে অ্যারের কনফিগারেশনের নাম এটি গ্রহণ করার জন্য প্রয়োজন। অনুপস্থিত ডিস্কগুলিকে সংযুক্ত করুন, বা অন্যের ফাইলগুলি দেখতে শুধুমাত্র পঠনযোগ্য আমদানি করুন৷
+import-adopt-incomplete = Connect the missing disks, or import read-only to see the files on the others. If you took them out for good, you can adopt the array without them.
+import-adopt-without = Go on without { $disks }
+import-adopt-without-hint = Choose this only for disks you took out for good. The pool won't have the files that are only on them, and Unraid's parity can't bring them back later.
 import-encrypted = এনক্রিপ্ট করা ডিস্ক
 import-encrypted-hint = তালাবদ্ধ। আপনাকে Unraid পাসফ্রেজের জন্য জিজ্ঞাসা করা হবে।
 import-unlocked-read-only = শুধুমাত্র পড়ার জন্য আনলক করা হয়েছে

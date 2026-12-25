@@ -832,7 +832,9 @@ import-missing-unrecognised = Isinya tidak dikenali{ $detail ->
     [none] .
    *[other]: { $detail }.
 }
-import-adopt-incomplete = Setiap disk, nama konfigurasi array diperlukan untuk mengadopsinya. Hubungkan disk yang hilang, atau impor hanya-baca untuk melihat file di disk lain.
+import-adopt-incomplete = Connect the missing disks, or import read-only to see the files on the others. If you took them out for good, you can adopt the array without them.
+import-adopt-without = Go on without { $disks }
+import-adopt-without-hint = Choose this only for disks you took out for good. The pool won't have the files that are only on them, and Unraid's parity can't bring them back later.
 import-encrypted = Disk terenkripsi
 import-encrypted-hint = Terkunci. Anda akan dimintai frasa sandi Unraid.
 import-unlocked-read-only = Tidak terkunci hanya-baca

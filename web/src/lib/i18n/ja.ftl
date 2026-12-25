@@ -832,7 +832,9 @@ import-missing-unrecognised = 内容が認識されない{ $detail ->
     [none] .
    *[other]: { $detail }。
 }
-import-adopt-incomplete = アレイの構成名を採用するには、すべてのディスクにアレイの構成名が必要です。不足しているディスクを接続するか、読み取り専用でインポートして他のディスク上のファイルを確認します。
+import-adopt-incomplete = Connect the missing disks, or import read-only to see the files on the others. If you took them out for good, you can adopt the array without them.
+import-adopt-without = Go on without { $disks }
+import-adopt-without-hint = Choose this only for disks you took out for good. The pool won't have the files that are only on them, and Unraid's parity can't bring them back later.
 import-encrypted = 暗号化されたディスク
 import-encrypted-hint = ロックされています。 Unraid パスフレーズの入力を求められます。
 import-unlocked-read-only = ロック解除された読み取り専用

@@ -21,7 +21,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use enzimos_server_protocol::{
-    ArrayParity, DiskRole, ImportKind, PoolKind, PoolLayout, ShareAccess, StorageDisk,
+    ArrayParity, DiskRole, ImportKind, MissingDisk, PoolKind, PoolLayout, ShareAccess, StorageDisk,
 };
 use serde_json::{Value, json};
 
@@ -922,7 +922,8 @@ pub fn unlock(state: &StateFiles, pool: &str, passphrase: &str) -> Result<Value,
     Ok(json!({ "pool": pool, "health": health(managed) }))
 }
 
-/// `import-adopt`: `{candidate: "unraid", name, access: [{user, level}]}`.
+/// `import-adopt`: `{candidate: "unraid", name, access: [{user, level}],
+/// without: [disk name]}`. `without` names disks that are gone for good.
 /// Takes an Unraid array over read-write as a pool; parity stays untouched.
 pub struct ImportAdopt {
     pub state: StateFiles,
@@ -965,11 +966,12 @@ impl Provider for ImportAdopt {
             .iter()
             .find(|c| c.id == id && c.kind == ImportKind::UnraidArray)
             .ok_or_else(|| Refusal("not-found", format!("no Unraid array named {id}")))?;
-        if candidate.missing.iter().any(|m| !m.parity) {
-            let list: Vec<String> = candidate
-                .missing
+        let without: Vec<String> =
+            serde_json::from_value(params["without"].clone()).unwrap_or_default();
+        let needed = still_needed(&candidate.missing, &without);
+        if !needed.is_empty() {
+            let list: Vec<String> = needed
                 .iter()
-                .filter(|m| !m.parity)
                 .map(|m| match m.reason.as_str() {
                     "missing" => format!("{} is not connected", m.name),
                     "zfs" => format!("{} holds ZFS, which an array can't use", m.name),
@@ -1030,6 +1032,7 @@ impl Provider for ImportAdopt {
             "untouchedDisks": parity,
             "flashShares": shares,
             "access": access,
+            "without": without,
             "stepIds": ["array-mount", "array-merge", "array-shares", "parity-untouched"],
             "adopts": true,
         }))
@@ -1043,6 +1046,14 @@ impl Provider for ImportAdopt {
                 .map_err(|e| Refusal("internal", e.to_string()))?
         })
     }
+}
+
+/// The missing data disks that the user hasn't said to go on without.
+fn still_needed<'a>(missing: &'a [MissingDisk], without: &[String]) -> Vec<&'a MissingDisk> {
+    missing
+        .iter()
+        .filter(|m| !m.parity && !without.contains(&m.name))
+        .collect()
 }
 
 fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
@@ -1519,6 +1530,21 @@ mod tests {
             key: String::new(),
             mapper: String::new(),
         }
+    }
+
+    #[test]
+    fn only_the_named_missing_disks_are_left_out() {
+        let disk = |name: &str, parity| MissingDisk {
+            name: name.into(),
+            reason: "missing".into(),
+            detail: String::new(),
+            parity,
+        };
+        let missing = [disk("OLD_1", false), disk("OLD_2", false), disk("P", true)];
+        assert_eq!(still_needed(&missing, &[]).len(), 2);
+        let left = still_needed(&missing, &["OLD_1".into()]);
+        assert_eq!(left[0].name, "OLD_2");
+        assert_eq!(left.len(), 1);
     }
 
     #[test]
