@@ -36,11 +36,17 @@
     const known = sizes(limits).map((s) => ({ cpus: s.cpus, memoryMib: s.memoryMib }));
     return known.some((s) => key(s) === key(sandbox)) ? known : [{ cpus: sandbox.cpus, memoryMib: sandbox.memoryMib }, ...known];
   });
+  const keptSeconds = (days: number) => Math.max(3600, days * 86400);
+  const deletedAt = $derived.by(() => {
+    if (!sandbox.deletedAt || !keep || Number(keep) === sandbox.keepDays) return sandbox.deletedAt;
+    const from = Number(keep) < sandbox.keepDays ? Date.now() / 1000 : sandbox.deletedAt - keptSeconds(sandbox.keepDays);
+    return from + keptSeconds(Number(keep));
+  });
   const facts = $derived([
     ...(sandbox.load ? [{ label: t("sandbox-memory-used"), value: t("sandbox-of", { used: inGb(sandbox.load.memoryMib), total: inGb(sandbox.memoryMib) }) }] : []),
     { label: t("sandbox-storage-used"), value: t("sandbox-of", { used: inGb(sandbox.storageMib), total: sandbox.diskGib }) },
     ...(sandbox.stopsAt ? [{ label: t("sandbox-stops-label"), value: untilTime(sandbox.stopsAt) }] : []),
-    ...(sandbox.deletedAt ? [{ label: t("sandbox-deleted-label"), value: untilTime(sandbox.deletedAt) }] : []),
+    ...(deletedAt ? [{ label: t("sandbox-deleted-label"), value: untilTime(deletedAt) }] : []),
   ]);
 
   async function save() {
