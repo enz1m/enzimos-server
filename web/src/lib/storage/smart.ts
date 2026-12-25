@@ -462,7 +462,6 @@ export const writable = (p: Pool) =>
   p.recovery.action === "none" &&
   !p.job &&
   p.inventory?.health === "ok" &&
-  p.inventory.areas.length > 0 &&
   p.inventory.areas.every((a) => a.readable === true && a.writable === true);
 /** A pool with damage or a lost disk can still be given up. */
 /** The pool, or a disk that came back, waits for the recovery key. */

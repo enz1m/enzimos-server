@@ -38,7 +38,6 @@ const isSmartWritable = (p: SmartPool) =>
   p.recovery.action === "none" &&
   !p.job &&
   p.inventory?.health === "ok" &&
-  p.inventory.areas.length > 0 &&
   p.inventory.areas.every((a) => a.readable === true && a.writable === true);
 
 export type PoolFilter = "all" | "attention";

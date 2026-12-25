@@ -48,6 +48,12 @@ test("require v2, exact recovery binding and a healthy whole pool", () => {
     }),
   );
 });
+test("a pool that only has a Parity folder left can still be changed", () => {
+  const inventory = { ...pool.inventory, areas: [], bindings: [], folders: [{ id: "f", name: "docs", area: "p" }], paritySets: [{ fs_uuid: "p" }] };
+  const seen = (inventory) => status({ ...data, pools: [{ ...pool, inventory }] }).pools[0];
+  assert.ok(writable(seen(inventory)));
+  assert.equal(seen({ ...inventory, paritySets: [] }).recordState, "unknown");
+});
 test("exclude returning and ambiguous disks but keep unrelated identities", () => {
   assert.deepEqual(protect(disks, { ...data, pools: [] }, t).map(eligible), [true, true, false]);
   assert.ok(protect(disks, null, t).every((d) => !eligible(d)));
