@@ -250,7 +250,7 @@
     {/if}
     <p class="note danger"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-disk", { disk: [disks[0]?.model, identifier(disks[0]), typeof plan.device === "string" && plan.device ? `(${plan.device})` : ""].filter(Boolean).join(" ") })}</span></p>
   {:else if plan.erases === "parity"}
-    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-parity", { serial: disks[0]?.serial ?? "" })}</span></p>
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t(plan.oldParity === false ? "plan-erases-parity-new" : "plan-erases-parity", { serial: disks[0]?.serial ?? "" })}</span></p>
   {:else if typeof plan.erases === "string" && !vmDelete}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases")}</span></p>
   {/if}

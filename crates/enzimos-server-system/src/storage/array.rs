@@ -5,25 +5,27 @@
 //!
 //! Parity is a separate, explicit choice. Adoption never opens the old parity
 //! disk, so until a parity mode is chosen the array is unprotected and the
-//! old parity disk stays exactly as it was. Choosing SnapRAID erases that disk
-//! and keeps SnapRAID parity on it.
+//! old parity disk stays exactly as it was. Choosing SnapRAID erases that disk,
+//! or an empty one, and keeps SnapRAID parity on it.
 //!
 //! The mounts are systemd units, so the array comes back at every start
 //! without this service. An array with encrypted disks stays locked after a
 //! start until the user unlocks it with the Unraid passphrase, which is
 //! never stored: its units are started by the unlock, not at boot. Disks this
-//! server encrypts itself (SnapRAID's parity disk, replacement disks) get a
-//! random key that is kept on every passphrase disk, so it is only readable
-//! while the array is unlocked.
+//! server encrypts itself (SnapRAID's parity disk, replacement disks) get the
+//! same passphrase: a key kept on the other disks could be lost with them.
 
 use std::collections::BTreeMap;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use enzimos_server_protocol::{ArrayParity, ImportKind, PoolKind, PoolLayout, ShareAccess};
+use enzimos_server_protocol::{
+    ArrayParity, DiskRole, ImportKind, PoolKind, PoolLayout, ShareAccess, StorageDisk,
+};
 use serde_json::{Value, json};
 
+use super::encryption::LockedString;
 use super::import::{ImportDisk, candidates, check_import_identities};
 use super::state::{ArrayConfig, ArrayDisk, ManagedPool, ShareConfig, StateFiles};
 use super::{POOL_ROOT, inventory, param_str, run, shares, try_run, valid_name};
@@ -32,13 +34,16 @@ use crate::provider::{ProgressFn, Provider, RunFuture};
 
 pub const ARRAY_ROOT: &str = "/srv/arrays";
 const UNITS: &str = "/etc/systemd/system";
+pub(super) const PARITY_LABEL: &str = "snapraid";
 const SNAPRAID_CONF: &str = "/etc/snapraid.conf";
 const NO_MEMORY: &str = "This server ran out of memory while working on the parity. Try again when less is running, or add memory.";
 /// What SnapRAID keeps in memory for each block of data, in bytes.
 const BLOCK_MEMORY: u64 = 20;
+/// How much SnapRAID works through before it saves how far it got. After a
+/// power cut it goes on from there.
+const AUTOSAVE_GB: u64 = 500;
 pub(super) const SNAPRAID_STATE: &str = "/var/lib/enzimos-server-system/snapraid";
-/// Where keys for disks this server encrypted are kept on each passphrase
-/// disk.
+/// Where earlier versions kept random keys for disks this server encrypted.
 const KEY_DIR: &str = ".enzimos/keys";
 /// mergerfs places new files on the disk with the most free space.
 const MERGERFS_OPTIONS: &str =
@@ -329,8 +334,7 @@ pub(super) fn make_writable(pool: &ManagedPool) -> Result<(), Refusal> {
 
 /// The disks that have their own folder, with SnapRAID's parity disk.
 pub(super) fn mounted_disks(array: &ArrayConfig) -> impl Iterator<Item = &ArrayDisk> {
-    let parity = (array.parity_mode == "snapraid").then_some(&array.parity_disk);
-    array.disks.iter().chain(parity.into_iter().flatten())
+    array.disks.iter().chain(used_parity(array))
 }
 
 /// Takes the folder of a disk that is gone out of an open array, so that new
@@ -403,25 +407,17 @@ pub fn device(disk: &ArrayDisk) -> String {
     }
 }
 
-fn encrypted(array: &ArrayConfig) -> bool {
+pub(super) fn encrypted(array: &ArrayConfig) -> bool {
     array.disks.iter().any(|d| d.encrypted)
 }
 
-/// The array's parity as the dashboard shows it.
-pub fn parity_status(array: &ArrayConfig) -> ArrayParity {
-    let last_sync = (array.parity_mode == "snapraid")
-        .then(|| {
-            std::fs::metadata(format!("{SNAPRAID_STATE}/snapraid.content"))
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-        })
-        .flatten();
+/// The array's parity as the dashboard shows it. `last_sync` is when it was
+/// last completed.
+pub fn parity_status(array: &ArrayConfig, last_sync: Option<i64>) -> ArrayParity {
     ArrayParity {
         mode: array.parity_mode.clone(),
         disk: array.parity_disk.as_ref().map(|d| d.id.clone()),
-        last_sync,
+        last_sync: last_sync.filter(|_| array.parity_mode == "snapraid"),
         encrypted: encrypted(array),
     }
 }
@@ -555,7 +551,8 @@ pub fn snapraid_conf(
         "# Written by enzimOS Server for the adopted array {pool}.\n\
          blocksize {block_size}\n\
          parity {parity_mount}/snapraid.parity\n\
-         content {SNAPRAID_STATE}/snapraid.content\n"
+         content {SNAPRAID_STATE}/snapraid.content\n\
+         autosave {AUTOSAVE_GB}\n"
     );
     for disk in disks {
         out.push_str(&format!("content {}/.snapraid.content\n", disk.mount));
@@ -673,9 +670,8 @@ fn close_unfinished(durable: &super::state::Durable, pool: &ManagedPool) {
 }
 
 /// Erases a disk and gives it one partition with XFS for an array: plain, or
-/// in an encrypted array LUKS with a new random key that is kept on every
-/// unlocked passphrase disk. The mapping is left open. The caller has made
-/// sure that no Smart Pool has the disk.
+/// in an encrypted array LUKS with the array's `passphrase`. The mapping is
+/// left open. The caller has made sure that no Smart Pool has the disk.
 pub(super) fn prepare_disk(
     array: &ArrayConfig,
     disk: &super::pools::PlannedDisk,
@@ -683,13 +679,16 @@ pub(super) fn prepare_disk(
     mount: &str,
     label: &str,
     partition: &str,
+    passphrase: Option<&str>,
 ) -> Result<ArrayDisk, Refusal> {
-    check_key_home(array, &disk.id)?;
+    if encrypted(array) && passphrase.is_none() {
+        return Err(passphrase_needed());
+    }
     let prepared = super::erase::erase_held(disk, reviewed)?;
     let mut changes = super::erase::Changes::default();
     changes.done(format!("{} {} was erased", disk.model, disk.serial));
     super::erase::handoff(&[prepared], || {
-        format_disk(array, disk, mount, label, partition)
+        format_disk(array, disk, mount, label, partition, passphrase)
     })
     .map_err(|e| changes.fail(e))
 }
@@ -701,6 +700,7 @@ fn format_disk(
     mount: &str,
     label: &str,
     uuid: &str,
+    passphrase: Option<&str>,
 ) -> Result<ArrayDisk, Refusal> {
     let (id, by_id, size_bytes) = (disk.id.as_str(), disk.by_id.as_str(), disk.size_bytes);
     run(
@@ -731,14 +731,9 @@ fn format_disk(
         key: String::new(),
         mapper: String::new(),
     };
-    if encrypted(array) {
+    if let Some(passphrase) = passphrase.filter(|_| encrypted(array)) {
         disk.mapper = new_mapper(id);
-        let mut key = vec![0u8; 64];
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut key))
-            .map_err(|e| Refusal("command-failed", e.to_string()))?;
-        store_key(array, &disk.mapper, &key)?;
-        super::unraid::format(&partition, &key)?;
+        super::unraid::format(&partition, passphrase.as_bytes())?;
         if part()? != kname {
             return Err(Refusal(
                 "disk-changed",
@@ -746,9 +741,9 @@ fn format_disk(
             ));
         }
         super::unraid::close(&disk.mapper)?;
-        super::unraid::open(&partition, &disk.mapper, &key, false)?;
+        super::unraid::open(&partition, &disk.mapper, passphrase.as_bytes(), false)?;
         disk.encrypted = true;
-        disk.key = "keyfile".into();
+        disk.key = "passphrase".into();
     }
     let target = device(&disk);
     let check = || {
@@ -764,67 +759,62 @@ fn format_disk(
         Ok(())
     };
     check()?;
-    run(
-        "command-failed",
-        "mkfs.xfs",
-        &["-f", "-q", "-L", label, &target],
-    )?;
+    let mut mkfs = vec!["-f", "-q", "-L", label];
+    if label == PARITY_LABEL {
+        // What XFS keeps free for these is missing for the parity of a full
+        // disk of the same size.
+        mkfs.extend(["-m", "reflink=0,rmapbt=0"]);
+    }
+    mkfs.push(&target);
+    run("command-failed", "mkfs.xfs", &mkfs)?;
     check()?;
     Ok(disk)
 }
 
-/// An encrypted array keeps a new disk's key on its unlocked passphrase
-/// disks. Refuses when none is left without `except`.
-pub fn check_key_home(array: &ArrayConfig, except: &str) -> Result<(), Refusal> {
-    let kept = |d: &&ArrayDisk| d.key == "passphrase" && d.id != except && mounted(&d.mount);
-    if encrypted(array) && !array.disks.iter().any(|d| kept(&d)) {
-        return Err(no_key_home());
-    }
-    Ok(())
-}
-
-fn no_key_home() -> Refusal {
+fn passphrase_needed() -> Refusal {
     Refusal(
-        "locked",
-        "no unlocked passphrase disk to keep the new disk's key on".into(),
+        "confirmation-required",
+        "enter the array's passphrase first".into(),
     )
 }
 
-/// Keeps a key on every mounted passphrase disk, readable only by root.
-fn store_key(array: &ArrayConfig, mapper: &str, key: &[u8]) -> Result<(), Refusal> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let mut kept = 0;
-    for disk in array
+/// Checks the array's passphrase against a connected disk, for a new disk
+/// that gets the same one.
+pub fn check_passphrase(array: &ArrayConfig, passphrase: &str) -> Result<(), Refusal> {
+    let disk = array
         .disks
         .iter()
-        .filter(|d| d.key == "passphrase" && mounted(&d.mount))
-    {
-        let dir = format!("{}/{KEY_DIR}", disk.mount);
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| Refusal("command-failed", format!("{dir}: {e}")))?;
-        let path = format!("{dir}/{mapper}.key");
-        let temporary = format!("{path}.tmp");
-        let written = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o400)
-            .open(&temporary)
-            .and_then(|mut f| {
-                std::io::Write::write_all(&mut f, key)?;
-                f.sync_all()
-            })
-            .and_then(|()| std::fs::rename(&temporary, &path));
-        written.map_err(|e| Refusal("command-failed", format!("{path}: {e}")))?;
-        kept += 1;
+        .chain(used_parity(array))
+        .find(|d| d.key == "passphrase" && Path::new(&d.by_id).exists())
+        .ok_or_else(|| {
+            Refusal(
+                "missing-member",
+                "no disk with this passphrase is connected".into(),
+            )
+        })?;
+    super::unraid::test(&format!("{}-part1", disk.by_id), passphrase.as_bytes())
+}
+
+/// The passphrase that was entered for this one change of an encrypted array.
+pub(super) fn held_passphrase(
+    array: &ArrayConfig,
+    plan: &Value,
+) -> Result<Option<LockedString>, Refusal> {
+    if !encrypted(array) {
+        return Ok(None);
     }
-    if kept == 0 {
-        return Err(no_key_home());
-    }
-    Ok(())
+    let part = |key: &str| plan[key].as_str().unwrap_or_default();
+    super::encryption::PENDING_SECRETS
+        .consume(part("prepId"), part("prepActor"), part("prepSession"))
+        .map(|secret| Some(secret.recovery_key))
+}
+
+/// The parity disk once SnapRAID uses it.
+fn used_parity(array: &ArrayConfig) -> Option<&ArrayDisk> {
+    array
+        .parity_disk
+        .as_ref()
+        .filter(|_| array.parity_mode == "snapraid")
 }
 
 /// Reads a disk's key from any mounted passphrase disk.
@@ -837,8 +827,8 @@ fn read_key(array: &ArrayConfig, mapper: &str) -> Option<Vec<u8>> {
 }
 
 /// Opens an encrypted array's disks and starts its mounts: the passphrase
-/// disks with the user's passphrase, then the disks keyed by this server
-/// with the keys kept on them. A missing disk is skipped.
+/// disks with the user's passphrase, then those with a key kept on them. A
+/// missing disk is skipped. The files open without the parity disk too.
 pub fn unlock(state: &StateFiles, pool: &str, passphrase: &str) -> Result<Value, Refusal> {
     let durable = state.durable_checked()?;
     let managed = durable
@@ -877,6 +867,17 @@ pub fn unlock(state: &StateFiles, pool: &str, passphrase: &str) -> Result<Value,
         }
         opened.push(disk.mapper.clone());
     }
+    let parity = used_parity(array).filter(|d| d.key == "passphrase");
+    if let Some(disk) = parity.filter(|d| !open_now(d) && Path::new(&d.by_id).exists()) {
+        let partition = format!("{}-part1", disk.by_id);
+        if let Err(e) = super::unraid::open(&partition, &disk.mapper, passphrase.as_bytes(), false)
+        {
+            if !array.disks.iter().any(open_now) {
+                return Err(e);
+            }
+            tracing::warn!(pool, %e, "the parity disk did not open");
+        }
+    }
     let start = |disk: &ArrayDisk| -> Result<(), Refusal> {
         if open_now(disk) && !mounted(&disk.mount) {
             run(
@@ -895,15 +896,13 @@ pub fn unlock(state: &StateFiles, pool: &str, passphrase: &str) -> Result<Value,
     {
         start(disk)?;
     }
+    if let Some(Err(e)) = parity.map(start) {
+        tracing::warn!(pool, %e, "the parity disk was not mounted");
+    }
     let keyed: Vec<&ArrayDisk> = array
         .disks
         .iter()
-        .chain(
-            array
-                .parity_disk
-                .iter()
-                .filter(|_| array.parity_mode == "snapraid"),
-        )
+        .chain(used_parity(array))
         .filter(|d| d.key == "keyfile")
         .filter(usable)
         .collect();
@@ -1179,16 +1178,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
         run("command-failed", "sync", &["-f", &disk.mount])?;
     }
     let names: Vec<String> = new_shares.iter().map(|s| s.name.clone()).collect();
-    let parity_disk = parity.first().map(|d| ArrayDisk {
-        id: d.id.clone(),
-        by_id: d.by_id.clone(),
-        filesystem: String::new(),
-        size_bytes: d.size_bytes,
-        mount: String::new(),
-        encrypted: false,
-        key: String::new(),
-        mapper: String::new(),
-    });
+    let parity_disk = parity.first().map(unused_parity);
     state.update_durable(|s| {
         // From an earlier array of this name.
         s.replacements.retain(|_, r| r.pool != name);
@@ -1221,8 +1211,84 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
     Ok(json!({ "pool": name, "shares": names, "parity": "none" }))
 }
 
-/// `array-parity`: `{pool, mode: "snapraid"}`. Erases the array's old parity
-/// disk and keeps SnapRAID parity on it.
+/// A parity disk that SnapRAID doesn't use yet.
+fn unused_parity(disk: &ImportDisk) -> ArrayDisk {
+    ArrayDisk {
+        id: disk.id.clone(),
+        by_id: disk.by_id.clone(),
+        filesystem: String::new(),
+        size_bytes: disk.size_bytes,
+        mount: String::new(),
+        encrypted: false,
+        key: String::new(),
+        mapper: String::new(),
+    }
+}
+
+/// The disk to use for parity: the array's own, or an empty one.
+fn parity_choice<'a>(
+    array: &ArrayConfig,
+    inventory: &'a [StorageDisk],
+    chosen: Option<&str>,
+) -> Result<&'a StorageDisk, Refusal> {
+    let own = array.parity_disk.as_ref();
+    let id = chosen
+        .or(own.map(|d| d.id.as_str()))
+        .ok_or_else(|| Refusal("request-invalid", "choose a disk for the parity".into()))?;
+    let disk = inventory
+        .iter()
+        .find(|d| d.disk.id == id)
+        .ok_or_else(|| Refusal("disk-not-found", "the parity disk is not connected".into()))?;
+    let is_own = own.is_some_and(|d| d.id == id && d.by_id == disk.by_id);
+    if !is_own && disk.role != DiskRole::Empty {
+        return Err(Refusal(
+            "disk-not-empty",
+            format!("{} {} is not empty", disk.disk.model, disk.disk.serial),
+        ));
+    }
+    if disk.by_id.is_empty() {
+        return Err(Refusal("disk-no-identity", disk.disk.model.clone()));
+    }
+    if disk.identity_shared {
+        return Err(super::erase::shared_identity(disk));
+    }
+    if disk.disk.size_bytes < largest(&array.disks) {
+        return Err(Refusal(
+            "request-invalid",
+            "the parity disk is smaller than the largest data disk".into(),
+        ));
+    }
+    Ok(disk)
+}
+
+/// The parity takes whole blocks for every file: on average, half a block
+/// more than its size.
+fn parity_bytes(used: u64, files: u64, block_kib: u64) -> u64 {
+    used + files * block_kib * 512
+}
+
+fn room_for_parity(array: &ArrayConfig, size: u64, block_kib: u64) -> Result<(), Refusal> {
+    for disk in &array.disks {
+        let fs = rustix::fs::statvfs(disk.mount.as_str())
+            .map_err(|e| Refusal("command-failed", format!("{}: {e}", disk.mount)))?;
+        let used = (fs.f_blocks - fs.f_bfree) * fs.f_frsize;
+        let needed = parity_bytes(used, fs.f_files.saturating_sub(fs.f_ffree), block_kib);
+        if needed > size - size / 100 {
+            return Err(Refusal(
+                "request-invalid",
+                format!(
+                    "this disk is too small for the parity: {} holds many small files, which need about {} GB of parity. Use a larger disk",
+                    disk.id.strip_prefix("serial-").unwrap_or(&disk.id),
+                    needed / 1_000_000_000
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `array-parity`: `{pool, mode: "snapraid", disk}`. Erases the array's old
+/// parity disk or an empty one, and keeps SnapRAID parity on it.
 pub struct ArrayParitySet {
     pub state: StateFiles,
 }
@@ -1268,27 +1334,19 @@ impl Provider for ArrayParitySet {
                 "another array already has SnapRAID parity".into(),
             ));
         }
-        let disk = array.parity_disk.clone().ok_or_else(|| {
-            Refusal(
-                "request-invalid",
-                "this array has no parity disk to use".into(),
-            )
-        })?;
-        if disk.size_bytes < largest(&array.disks) {
-            return Err(Refusal(
-                "request-invalid",
-                "the parity disk is smaller than the largest data disk".into(),
-            ));
+        if encrypted(array) && params["prepId"].as_str().is_none_or(str::is_empty) {
+            return Err(passphrase_needed());
         }
-        array_block_size(&array.disks)?;
         let inventory = inventory::gather(&durable)?;
-        let present = inventory
-            .iter()
-            .find(|d| d.disk.id == disk.id && d.by_id == disk.by_id)
-            .ok_or_else(|| Refusal("disk-not-found", "the parity disk is not connected".into()))?;
-        if present.identity_shared {
-            return Err(super::erase::shared_identity(present));
-        }
+        let chosen = params["disk"].as_str().filter(|d| !d.is_empty());
+        let present = parity_choice(array, &inventory, chosen)?;
+        super::burnin::guard([(present.disk.id.as_str(), present.by_id.as_str())])?;
+        durable.refuse_vm_disk(present)?;
+        room_for_parity(
+            array,
+            present.disk.size_bytes,
+            array_block_size(&array.disks)?,
+        )?;
         Ok(json!({
             "pool": pool,
             "mode": mode,
@@ -1296,6 +1354,11 @@ impl Provider for ArrayParitySet {
             "contents": super::erase::review(&[super::pools::PlannedDisk::of(present)])?,
             "stepIds": ["parity-erase", "parity-format", "parity-config", "parity-sync"],
             "erases": "parity",
+            "oldParity": array.parity_disk.as_ref().is_some_and(|d| d.id == present.disk.id),
+            "encrypted": encrypted(array),
+            "prepId": params["prepId"],
+            "prepActor": params["prepActor"],
+            "prepSession": params["prepSession"],
         }))
     }
 
@@ -1339,23 +1402,14 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
         return Err(Refusal("plan-stale", "parity is already set up".into()));
     }
     ready_for_parity(managed)?;
-    let mut disk = array
-        .parity_disk
-        .clone()
-        .ok_or_else(|| Refusal("plan-invalid", "no parity disk".into()))?;
-    let planned: [super::import::ImportDisk; 1] = serde_json::from_value(plan["disks"].clone())
+    let planned: [ImportDisk; 1] = serde_json::from_value(plan["disks"].clone())
         .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
-    if planned[0].id != disk.id || planned[0].by_id != disk.by_id {
-        return Err(Refusal("plan-stale", "the parity disk changed".into()));
-    }
     let inventory = inventory::gather(&durable)?;
-    if !inventory
-        .iter()
-        .any(|d| d.disk.id == disk.id && d.by_id == disk.by_id)
-    {
-        return Err(Refusal("disk-not-found", disk.id.clone()));
-    }
-    super::burnin::guard([(disk.id.as_str(), disk.by_id.as_str())])?;
+    check_import_identities(&planned, &inventory)?;
+    let present = parity_choice(&array, &inventory, Some(&planned[0].id))?;
+    super::burnin::guard([(planned[0].id.as_str(), planned[0].by_id.as_str())])?;
+    durable.refuse_vm_disk(present)?;
+    let passphrase = held_passphrase(&array, plan)?;
     let block_size = array_block_size(&array.disks)?;
     progress("erasing");
     let mount = format!("{ARRAY_ROOT}/{pool}/parity");
@@ -1363,14 +1417,28 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
     let target: super::pools::PlannedDisk = (&planned[0]).into();
     let reviewed = super::erase::reviewed(plan, &target)?;
     inventory::refuse_smart([target.id.as_str()])?;
-    disk = prepare_disk(
+    // Stopped halfway, it is still the array's disk and can be set up again.
+    state.update_durable(|s| {
+        if let Some(a) = s
+            .pools
+            .iter_mut()
+            .find(|p| p.name == pool)
+            .and_then(|p| p.array.as_mut())
+        {
+            a.parity_disk = Some(unused_parity(&planned[0]));
+        }
+        Ok(())
+    })?;
+    let disk = prepare_disk(
         &array,
         &target,
         &reviewed,
         &mount,
-        "snapraid",
+        PARITY_LABEL,
         &partition_uuid()?,
+        passphrase.as_deref(),
     )?;
+    drop(passphrase);
     progress("formatting");
     let unit = unit_name(&mount)?;
     let at_boot = !encrypted(&array);
@@ -1388,6 +1456,18 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
     progress("configuring");
     std::fs::create_dir_all(SNAPRAID_STATE)
         .map_err(|e| Refusal("command-failed", e.to_string()))?;
+    // The lists of an earlier parity don't fit the new, empty one.
+    let lists = array.disks.iter().map(|d| format!("{}/.", d.mount));
+    for list in lists.chain([format!("{SNAPRAID_STATE}/")]) {
+        for end in ["", ".tmp", ".lock"] {
+            match std::fs::remove_file(format!("{list}snapraid.content{end}")) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(Refusal("command-failed", format!("{list}: {e}")));
+                }
+                _ => {}
+            }
+        }
+    }
     write_file(
         SNAPRAID_CONF,
         &snapraid_conf(&pool, &mount, &array.disks, block_size),
@@ -1406,21 +1486,7 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
         Ok(())
     })?;
     progress("syncing");
-    parity("parity-sync-failed", &["sync"])?;
-    // The first sync counts as the schedule's first run.
-    let now = super::now();
-    state.update_durable(|s| {
-        let record = s.checks.entry(format!("{pool}/sync")).or_default();
-        record.first_seen = now;
-        record.last_started = Some(now);
-        record.last_finished = Some(super::now());
-        record.last_result = Some("ok".into());
-        s.checks
-            .entry(format!("{pool}/scrub"))
-            .or_default()
-            .first_seen = now;
-        Ok(())
-    })?;
+    super::health::sync(state, &pool)?;
     Ok(json!({ "pool": pool, "parity": "snapraid" }))
 }
 
@@ -1495,6 +1561,13 @@ mod tests {
         assert_eq!(block_size(80 * tb, 4 * gib), Some(2048));
         assert_eq!(block_size(80 * tb, 32 * gib), Some(256));
         assert_eq!(block_size(400 * tb, 4 * gib), None);
+    }
+
+    #[test]
+    fn many_small_files_need_more_parity_than_their_size() {
+        let tb = 1_000_000_000_000;
+        assert_eq!(parity_bytes(15 * tb, 0, 256), 15 * tb);
+        assert!(parity_bytes(15 * tb, 30_000_000, 256) > 18 * tb);
     }
 
     #[test]

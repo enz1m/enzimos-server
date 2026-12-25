@@ -321,6 +321,18 @@ pub fn scrub(state: &StateFiles, pool: &str) -> Result<&'static str, Refusal> {
     Ok(result)
 }
 
+/// Brings an array's parity up to date and waits for it. Interrupted, the
+/// schedule starts it again.
+pub(super) fn sync(state: &StateFiles, pool: &str) -> Result<(), Refusal> {
+    let (managed, key) = begin(state, pool, "sync")?;
+    let (result, detail) = run_check(&managed, "sync", false);
+    ended(state, &managed, &key, result, &detail);
+    match result {
+        "ok" => Ok(()),
+        _ => Err(Refusal("parity-sync-failed", name_disks(&managed, &detail))),
+    }
+}
+
 /// Claims the pool for a check and saves that it started.
 fn begin(state: &StateFiles, pool: &str, kind: &str) -> Result<(ManagedPool, String), Refusal> {
     let durable = state.durable();
@@ -377,6 +389,9 @@ fn ended(state: &StateFiles, pool: &ManagedPool, key: &str, result: &str, detail
     let _ = state.update_durable(|s| {
         let record = s.checks.entry(key.to_owned()).or_default();
         record.last_finished = Some(super::now());
+        if result != "failed" {
+            record.last_ok = record.last_finished;
+        }
         record.last_result = Some(result.to_owned());
         record.detail = detail.clone();
         Ok(())

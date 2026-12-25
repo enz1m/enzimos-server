@@ -14,7 +14,8 @@ mode: string,
  */
 disk: string | null, 
 /**
- * When parity was last brought up to date (Unix seconds).
+ * When parity was last brought up to date (Unix seconds); `None` until
+ * it was computed once.
  */
 lastSync: number | null, 
 /**

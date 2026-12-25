@@ -1076,7 +1076,8 @@ fn derive_classic_pool(
             ),
         },
         SharePoolKind::Array => match layout_str {
-            "snapraid" => (
+            // Until the first parity is done, it protects nothing.
+            "snapraid" if pool["parity"]["lastSync"].is_i64() => (
                 ShareLayoutKind::ArraySnapraid,
                 ShareProtectionLevel::Protected,
                 1,
@@ -2055,7 +2056,7 @@ mod share_protection_tests {
             "pools": [
                 {"name": "b1", "kind": "btrfs", "layout": "mirror", "health": "online", "sizeBytes": 1000u64, "usedBytes": 200u64},
                 {"name": "b2", "kind": "btrfs", "layout": "single", "health": "unavailable", "sizeBytes": 0u64, "usedBytes": 0u64},
-                {"name": "a1", "kind": "array", "layout": "snapraid", "health": "online", "sizeBytes": 5000u64, "usedBytes": 1000u64, "parity": {"mode": "snapraid", "encrypted": true}},
+                {"name": "a1", "kind": "array", "layout": "snapraid", "health": "online", "sizeBytes": 5000u64, "usedBytes": 1000u64, "parity": {"mode": "snapraid", "lastSync": 1, "encrypted": true}},
                 {"name": "a2", "kind": "array", "layout": "independent", "health": "online", "sizeBytes": 2000u64, "usedBytes": 500u64}
             ],
             "shares": [

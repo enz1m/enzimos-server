@@ -317,7 +317,8 @@ pub struct ArrayParity {
     /// The parity disk: SnapRAID's, or with `none` the array's old parity
     /// disk, left as it was and offered for SnapRAID.
     pub disk: Option<String>,
-    /// When parity was last brought up to date (Unix seconds).
+    /// When parity was last brought up to date (Unix seconds); `None` until
+    /// it was computed once.
     #[ts(type = "number | null")]
     pub last_sync: Option<i64>,
     /// The array's data disks are encrypted.

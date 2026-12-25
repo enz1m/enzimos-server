@@ -351,6 +351,8 @@ pub struct CheckRecord {
     pub first_seen: i64,
     pub last_started: Option<i64>,
     pub last_finished: Option<i64>,
+    /// When it last finished without failing.
+    pub last_ok: Option<i64>,
     /// `ok`, `repaired` or `failed`.
     pub last_result: Option<String>,
     pub detail: String,

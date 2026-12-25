@@ -377,6 +377,37 @@ impl Query for PoolReplaceKey {
     }
 }
 
+/// Checks an encrypted array's passphrase, and holds it in memory for one
+/// operation that adds a disk with the same passphrase.
+pub struct ArrayKey {
+    pub state: StateFiles,
+}
+
+impl Query for ArrayKey {
+    fn name(&self) -> &'static str {
+        "array-key"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let name = super::param_str(params, "name")?;
+        let passphrase = super::param_str(params, "passphrase")?;
+        let actor = super::param_str(params, "actor")?;
+        let session_id = super::param_str(params, "sessionId")?;
+        let durable = self.state.durable_checked()?;
+        let array = durable
+            .pools
+            .iter()
+            .find(|p| p.name == name)
+            .and_then(|p| p.array.as_ref())
+            .filter(|a| super::array::encrypted(a))
+            .ok_or_else(|| Refusal("request-invalid", format!("{name} is not encrypted")))?;
+        super::array::check_passphrase(array, passphrase)?;
+        let held = super::encryption::LockedString::from_str_secret(passphrase)?;
+        let prep_id = PENDING_SECRETS.hold(actor, session_id, held, None)?;
+        Ok(json!({ "prepId": prep_id }))
+    }
+}
+
 /// Non-persistent two-phase key rotation for an encrypted ZFS pool.
 pub struct PoolRotateKey {
     pub state: StateFiles,

@@ -61,7 +61,7 @@ pub(crate) async fn plan(
     }
     let held_key = match req.operation.as_str() {
         "smart-pool-create" | "pool-create" => req.params["encrypted"].as_bool() == Some(true),
-        "disk-replace" => req.params["prepId"].is_string(),
+        "disk-replace" | "array-parity" => req.params["prepId"].is_string(),
         _ => false,
     };
     if held_key {

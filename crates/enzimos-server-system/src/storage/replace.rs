@@ -126,11 +126,17 @@ impl Provider for DiskReplace {
                 format!("{pool_name} keeps no copies or parity, so a lost disk can't be rebuilt"),
             ));
         }
-        let encrypted_mirror = pool.encrypted && pool.kind == PoolKind::Btrfs;
-        if encrypted_mirror && params["prepId"].as_str().is_none_or(str::is_empty) {
+        let encrypted_array = pool.array.as_ref().is_some_and(array::encrypted);
+        let needs_key = encrypted_array || (pool.encrypted && pool.kind == PoolKind::Btrfs);
+        if needs_key && params["prepId"].as_str().is_none_or(str::is_empty) {
+            let key = if encrypted_array {
+                "passphrase"
+            } else {
+                "recovery key"
+            };
             return Err(Refusal(
                 "confirmation-required",
-                format!("enter the recovery key of {pool_name} first"),
+                format!("enter the {key} of {pool_name} first"),
             ));
         }
         if health::pool_busy(pool_name) {
@@ -286,7 +292,7 @@ impl Provider for DiskReplace {
                 "replace-sync",
             ],
         };
-        let prep = |key: &str| match encrypted_mirror {
+        let prep = |key: &str| match needs_key {
             true => params[key].clone(),
             false => Value::Null,
         };
@@ -310,8 +316,7 @@ impl Provider for DiskReplace {
             "erases": "replace",
             "fromParity": pool.kind == PoolKind::Array,
             "lastParityUpdate": last_parity_update(&durable, pool),
-            "encrypted": encrypted_mirror
-                || pool.array.as_ref().is_some_and(|a| a.disks.iter().any(|d| d.encrypted)),
+            "encrypted": needs_key,
             "prepId": prep("prepId"),
             "prepActor": prep("prepActor"),
             "prepSession": prep("prepSession"),
@@ -347,12 +352,9 @@ fn last_parity_update(durable: &super::state::Durable, pool: &ManagedPool) -> Va
     let Some(array) = pool.array.as_ref() else {
         return Value::Null;
     };
-    let status = array::parity_status(array);
-    let failed = durable
-        .checks
-        .get(&format!("{}/sync", pool.name))
-        .and_then(|r| r.last_result.as_deref())
-        == Some("failed");
+    let record = durable.checks.get(&format!("{}/sync", pool.name));
+    let status = array::parity_status(array, record.and_then(|r| r.last_ok));
+    let failed = record.and_then(|r| r.last_result.as_deref()) == Some("failed");
     json!({ "at": status.last_sync, "failed": failed })
 }
 
@@ -550,7 +552,17 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
             return Ok(json!({ "pool": pool_name, "replaced": old_id, "with": new.id }));
         }
         PoolKind::Array => {
-            let member = replace_array(state, &pool, &old_id, new, &reviewed, progress)?;
+            let config = pool.array.as_ref().expect("an array");
+            let passphrase = array::held_passphrase(config, plan)?;
+            let member = replace_array(
+                state,
+                &pool,
+                &old_id,
+                new,
+                &reviewed,
+                passphrase.as_deref(),
+                progress,
+            )?;
             state.update_durable(|s| {
                 s.replacements
                     .retain(|_, r| r.pool != pool_name || r.old != old_id);
@@ -567,6 +579,8 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
                     replace_member_id(&mut p.disks, &old_id, &new.id);
                 }
                 s.gone_files.remove(&pool_name);
+                let key = format!("{pool_name}/sync");
+                s.checks.entry(key).or_default().last_ok = Some(super::now());
                 Ok(())
             })?;
             array::open_rebuilt(&pool)?;
@@ -1071,13 +1085,13 @@ fn replace_array(
     old_id: &str,
     new: &ImportDisk,
     reviewed: &Contents,
+    passphrase: Option<&str>,
     progress: &ProgressFn,
 ) -> Result<ArrayDisk, Refusal> {
     let array_config = pool.array.as_ref().expect("an array");
     let (slot, old) =
         array_slot(pool, old_id).ok_or_else(|| Refusal("plan-stale", old_id.into()))?;
     let merged = format!("{POOL_ROOT}/{}", pool.name);
-    array::check_key_home(array_config, old_id)?;
     // Before the array is closed: a refusal later would leave it closed.
     super::inventory::refuse_smart([new.id.as_str()])?;
     progress("replace-format");
@@ -1088,7 +1102,7 @@ fn replace_array(
         let _ = super::unraid::close(&old.mapper);
     }
     let label = if slot == "parity" {
-        "snapraid"
+        array::PARITY_LABEL
     } else {
         "array"
     };
@@ -1116,6 +1130,7 @@ fn replace_array(
         &old.mount,
         label,
         &partition,
+        passphrase,
     );
     let disk = match prepared {
         Ok(disk) => disk,

@@ -653,6 +653,11 @@
   // Parity for an adopted array.
   let parityPool = $state<Pool | null>(null);
   let parityOpen = $state(false);
+  let parityDisk = $state("");
+  let parityPassphrase = $state("");
+  $effect(() => {
+    if (!parityOpen) parityPassphrase = "";
+  });
   const healthTone = (h: string) => (h === "online" ? "success" : h === "degraded" || h === "locked" ? "warning" : "error");
 
   // Unlocking an encrypted array or pool.
@@ -709,6 +714,21 @@
   const opensAgain = (p: Pool) => !p.older?.split && allConnected(p);
   const readOnlyEnding = $derived(readOnlyPool && !readOnlyPool.encrypted && opensAgain(readOnlyPool) ? "pool-open-normally" : "pool-close-read-only");
 
+  const largestDisk = (pool: Pool) =>
+    Math.max(0, ...storage.disks.filter((d) => pool.disks.includes(d.disk.id)).map((d) => d.disk.sizeBytes));
+  const parityDisksFor = (pool: Pool) =>
+    [...storage.disks.filter((d) => d.disk.id === pool.parity?.disk), ...empty].filter((d) => d.disk.sizeBytes >= largestDisk(pool));
+  function startParity(pool: Pool) {
+    parityPool = pool;
+    parityDisk = parityDisksFor(pool)[0]?.disk.id ?? "";
+    parityPassphrase = "";
+    parityOpen = true;
+  }
+  const parityRequest = (prepId?: string) => ({
+    operation: "array-parity",
+    params: { pool: parityPool?.name, mode: "snapraid", disk: parityDisk, ...(prepId ? { prepId } : {}) },
+  });
+
   // Replacing a missing or failing disk.
   let replacePool = $state<Pool | null>(null);
   let replaceOld = $state("");
@@ -718,6 +738,7 @@
   let replaceKey = $state("");
   let replacePassphrase = $state("");
   const replaceEncrypted = $derived(!!replacePool?.encrypted && replacePool.kind === "btrfs");
+  const replaceArrayEncrypted = $derived(!!replacePool?.parity?.encrypted);
   $effect(() => {
     if (!replaceOpen) replaceKey = replacePassphrase = "";
   });
@@ -726,6 +747,8 @@
     params: { pool: replacePool?.name, old: replaceOld, new: replaceNew, ...(prepId ? { prepId } : {}) },
   });
   async function prepareReplace() {
+    if (replacePool && replaceArrayEncrypted)
+      return replaceRequest((await api.arrayKey(replacePool.name, replacePassphrase)).prepId);
     if (!replacePool || !replaceEncrypted) return replaceRequest();
     return replaceRequest((await api.replaceKey(replacePool.name, replaceOld, replaceKey, replacePassphrase)).prepId);
   }
@@ -1663,11 +1686,21 @@
             <div class="callout-body">
               <strong>{t("array-no-parity")}</strong>
               <span>{t("array-no-parity-hint")}</span>
-              {#if pool.parity?.disk && !allConnected(pool)}<span>{t("array-parity-disk-missing")}</span>{/if}
+              {#if pool.parity.disk}<span>{t("array-no-parity-old")}</span>{/if}
+              {#if pool.parity.disk && !allConnected(pool)}<span>{t("array-parity-disk-missing")}</span>
+              {:else if pool.health === "online" && !parityDisksFor(pool).length}<span>{t("array-parity-needs-disk", { size: bytes(largestDisk(pool)) })}</span>{/if}
             </div>
-            {#if pool.parity?.disk && pool.health === "online"}
-              <Button size="md" onclick={() => { parityPool = pool; parityOpen = true; }}>{t("array-parity-setup")}</Button>
+            {#if pool.health === "online" && parityDisksFor(pool).length}
+              <Button size="md" onclick={() => startParity(pool)}>{t("array-parity-setup")}</Button>
             {/if}
+          </div>
+        {:else if pool.parity?.mode === "snapraid" && !pool.parity.lastSync}
+          <div class="callout warning">
+            <Icon name="triangle-alert" size={16} />
+            <div class="callout-body">
+              <strong>{t("array-parity-pending")}</strong>
+              <span>{t("array-parity-pending-hint")}</span>
+            </div>
           </div>
         {/if}
 
@@ -1872,7 +1905,7 @@
             {#if pool.parity}
               <div class="kv">
                 <span>{t("pool-parity")}</span>
-                <strong>{pool.parity.mode === "snapraid" ? t("array-parity-snapraid") : t("array-unprotected")}</strong>
+                <strong>{t(pool.parity.mode !== "snapraid" ? "array-unprotected" : pool.parity.lastSync ? "array-parity-snapraid" : "array-parity-pending")}</strong>
               </div>
             {/if}
           </div>
@@ -2135,11 +2168,32 @@
   confirm={t("array-parity-confirm")}
   destructive
   done={t("array-parity-done", { name: parityPool?.name ?? "" })}
-  request={() => (parityPool ? { operation: "array-parity", params: { pool: parityPool.name, mode: "snapraid" } } : null)}
+  backgroundOnSteps={["syncing"]}
+  backgroundNotice={t("array-parity-background")}
+  request={() => (parityDisk && (!parityPool?.parity?.encrypted || parityPassphrase) ? parityRequest() : null)}
+  prepare={async () =>
+    parityPool?.parity?.encrypted
+      ? parityRequest((await api.arrayKey(parityPool.name, parityPassphrase)).prepId)
+      : parityRequest()}
   ondone={onchanged}
 >
   {#snippet form()}
-    <div class="form"><p class="intro">{t("array-parity-intro")}</p></div>
+    <div class="form">
+      <p class="intro">{t("array-parity-intro")}</p>
+      <fieldset>
+        <legend>{t("array-parity-disk")}</legend>
+        {#each parityPool ? parityDisksFor(parityPool) : [] as d (d.disk.id)}
+          <label class="disk">
+            <input type="radio" name="parity-disk" value={d.disk.id} bind:group={parityDisk} />
+            <span class="model">{driveName(d.disk, t)}</span>
+            <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, d.disk.id === parityPool?.parity?.disk && t("array-parity-old-disk")].filter(Boolean).join(" · ")}</span>
+          </label>
+        {/each}
+      </fieldset>
+      {#if parityPool?.parity?.encrypted}
+        <TextField label={t("unlock-passphrase")} type="password" autocomplete="off" bind:value={parityPassphrase} hint={t("array-parity-passphrase-hint")} />
+      {/if}
+    </div>
   {/snippet}
 </ChangeDialog>
 
@@ -2251,7 +2305,7 @@
   backgroundOnSteps={["resilvering", "balancing", "replace-rebuild"]}
   backgroundNotice={t("pool-replace-background")}
   request={() =>
-    replacePool && replaceOld && replaceCandidates.some((d) => d.disk.id === replaceNew) && (!replaceEncrypted || replaceKey.trim())
+    replacePool && replaceOld && replaceCandidates.some((d) => d.disk.id === replaceNew) && (!replaceEncrypted || replaceKey.trim()) && (!replaceArrayEncrypted || replacePassphrase)
       ? replaceRequest()
       : null}
   prepare={prepareReplace}
@@ -2288,6 +2342,8 @@
       {#if replaceEncrypted}
         <TextField label={t("boot-recovery-key")} type="password" autocomplete="off" bind:value={replaceKey} hint={t("pool-replace-key-hint")} />
         <TextField label={t("pool-replace-passphrase")} type="password" autocomplete="off" bind:value={replacePassphrase} hint={t("pool-replace-passphrase-hint")} />
+      {:else if replaceArrayEncrypted}
+        <TextField label={t("unlock-passphrase")} type="password" autocomplete="off" bind:value={replacePassphrase} hint={t("array-parity-passphrase-hint")} />
       {/if}
     </div>
   {/snippet}

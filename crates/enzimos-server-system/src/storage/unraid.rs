@@ -167,7 +167,23 @@ pub fn open(partition: &str, name: &str, secret: &[u8], read_only: bool) -> Resu
         args.push("--readonly");
     }
     args.extend([partition, name]);
-    let out = with_secret(&args, secret)?;
+    opened(partition, &with_secret(&args, secret)?)
+}
+
+/// Whether a passphrase opens a LUKS partition, without opening it.
+pub fn test(partition: &str, secret: &[u8]) -> Result<(), Refusal> {
+    let args = [
+        "open",
+        "--type",
+        "luks",
+        "--test-passphrase",
+        "--key-file=-",
+        partition,
+    ];
+    opened(partition, &with_secret(&args, secret)?)
+}
+
+fn opened(partition: &str, out: &std::process::Output) -> Result<(), Refusal> {
     match out.status.code() {
         Some(0) => Ok(()),
         // cryptsetup's "no usable key" status.
@@ -185,9 +201,8 @@ pub fn open(partition: &str, name: &str, secret: &[u8], read_only: bool) -> Resu
     }
 }
 
-/// Encrypts a partition with a random key (not a passphrase, so a fast key
-/// derivation is enough).
-pub fn format(partition: &str, key: &[u8]) -> Result<(), Refusal> {
+/// Encrypts a partition with a passphrase.
+pub fn format(partition: &str, passphrase: &[u8]) -> Result<(), Refusal> {
     let out = with_secret(
         &[
             "luksFormat",
@@ -195,13 +210,11 @@ pub fn format(partition: &str, key: &[u8]) -> Result<(), Refusal> {
             "--type",
             "luks2",
             "--pbkdf",
-            "pbkdf2",
-            "--pbkdf-force-iterations",
-            "1000",
+            "argon2id",
             "--key-file=-",
             partition,
         ],
-        key,
+        passphrase,
     )?;
     if out.status.success() {
         Ok(())

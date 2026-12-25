@@ -1001,7 +1001,10 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                         .collect()
                 },
                 datasets,
-                parity: pool.array.as_ref().map(super::array::parity_status),
+                parity: pool.array.as_ref().map(|a| {
+                    let record = durable.checks.get(&format!("{}/sync", pool.name));
+                    super::array::parity_status(a, record.and_then(|r| r.last_ok))
+                }),
                 checks: Vec::new(),
                 replaceable: Vec::new(),
                 unproven_disk: None,
