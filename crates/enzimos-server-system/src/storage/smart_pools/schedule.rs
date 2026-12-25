@@ -495,6 +495,14 @@ fn spare<'a>(
     now: i64,
     folders: impl Iterator<Item = &'a Folder>,
 ) -> Vec<(&'a Folder, &'a Snapshot)> {
+    expendable(now, now - DAY, folders)
+}
+
+fn expendable<'a>(
+    now: i64,
+    cutoff: i64,
+    folders: impl Iterator<Item = &'a Folder>,
+) -> Vec<(&'a Folder, &'a Snapshot)> {
     let mut list: Vec<_> = folders
         .flat_map(|f| {
             let newest: BTreeSet<&str> = Kind::ALL
@@ -513,7 +521,7 @@ fn spare<'a>(
                 .filter(move |s| {
                     kinds(s).next().is_some()
                         && !newest.contains(s.id.as_str())
-                        && s.created <= now - DAY
+                        && s.created <= cutoff
                 })
                 .map(move |s| (f, s))
         })
@@ -622,7 +630,9 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
                 continue;
             };
             let (kinds, old) = due(now, &tz, policy, f);
-            gone.extend(old.into_iter().map(|s| leaving(f, s)));
+            if f.snapshots.len() < 256 || kinds.is_empty() {
+                gone.extend(old.into_iter().map(|s| leaving(f, s)));
+            }
             if kinds.is_empty() {
                 wait(&f.id, None);
             } else {
@@ -693,10 +703,26 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
                 gone.insert(0, leaving(f, snapshot));
             }
         }
+        // At the hard limit a new snapshot cannot precede expiry. Make
+        // just one slot, keeping the newest snapshot of every kind.
+        for (f, _) in take.iter().take(AT_ONCE) {
+            if f.snapshots.len() == 256
+                && !gone.iter().any(|l| l.folder == f.id)
+                && !unknown.contains(&f.area)
+                && !full.contains(&f.area)
+                && !super::backend::awaits_check(&s, pool, &layout, &f.area)
+                && let Some((_, snapshot)) = expendable(now, now, std::iter::once(f))
+                    .into_iter()
+                    .find(|(_, s)| in_use(&s.id).is_ok_and(|used| !used))
+            {
+                gone.push(leaving(f, snapshot));
+            }
+        }
         gone.truncate(AT_ONCE);
         s.retire_snapshots(&base, &layout, &mut plans, gone)?;
-        if let Some((_, layout)) = s.quiet(pool)? {
-            s.delete_retired(pool, &layout, &mut plans)?;
+        let current = s.quiet(pool)?;
+        if let Some((_, layout)) = &current {
+            s.delete_retired(pool, layout, &mut plans)?;
         }
         take.retain(|(f, _)| {
             let reason = if unknown.contains(&f.area) {
@@ -705,7 +731,14 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
                 Some("clock")
             } else if full.contains(&f.area) {
                 Some("room")
-            } else if f.snapshots.len() >= 256 {
+            } else if f.snapshots.len() >= 256
+                && !current.as_ref().is_some_and(|(_, layout)| {
+                    layout
+                        .folders
+                        .iter()
+                        .any(|now| now.id == f.id && now.snapshots.len() < 256)
+                })
+            {
                 Some("limit")
             } else if super::backend::awaits_check(&s, pool, &layout, &f.area) {
                 Some("busy")
@@ -810,8 +843,17 @@ fn old_snapshots_go_by_schedule_and_early_only_when_safe() {
     let (take, old) = due(now, &TimeZone::UTC, &policy, &folder);
     // Days of downtime are caught up with one snapshot for both kinds.
     assert_eq!(take, ["hourly", "daily"]);
+    assert!(old.is_empty());
+    folder.snapshots.push(snap(now, &["hourly", "daily"]));
+    let (take, old) = due(now, &TimeZone::UTC, &policy, &folder);
+    assert!(take.is_empty());
     let old: Vec<i64> = old.iter().map(|s| s.created).collect();
+    folder.snapshots.pop();
     assert_eq!(old, [now - 5 * DAY, now - 4 * DAY]);
+
+    let slot = expendable(now, now, std::iter::once(&folder));
+    assert_eq!(slot.first().unwrap().1.created, now - 5 * DAY);
+    assert_eq!(slot.len(), 2);
 
     let early = |f: &Folder| {
         spare(now, std::iter::once(f))

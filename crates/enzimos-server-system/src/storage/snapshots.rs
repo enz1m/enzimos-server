@@ -170,8 +170,8 @@ pub fn plan_tick(
                 .iter()
                 .any(|(t, _)| *t >= kind.period_start(now, tz) && *t <= now)
         {
+            // Only snapshots already on disk count toward retention.
             plan.create.push(auto_name(kind, now));
-            kept = 1;
         }
         for (t, name) in ours {
             // One dated in the future (a clock that went back) stays without
@@ -467,17 +467,21 @@ pub fn tick(state: &StateFiles, now: i64) -> Value {
             .collect();
         let plan = plan_tick(now, &tz, policy, &existing);
         let mut errors = Vec::new();
-        for name in &plan.create {
-            if let Err(e) = create_snapshot(kind, dataset, name) {
-                errors.push(e.to_string());
+        let mut created = Vec::new();
+        let mut removed = Vec::new();
+        for name in plan.create {
+            match create_snapshot(kind, dataset, &name) {
+                Ok(()) => created.push(name),
+                Err(e) => errors.push(e.to_string()),
             }
         }
-        for name in &plan.destroy {
-            if let Err(e) = destroy_snapshot(kind, dataset, name) {
-                errors.push(e.to_string());
+        for name in plan.destroy {
+            match destroy_snapshot(kind, dataset, &name) {
+                Ok(()) => removed.push(name),
+                Err(e) => errors.push(e.to_string()),
             }
         }
-        if (!plan.create.is_empty() || !plan.destroy.is_empty())
+        if (!created.is_empty() || !removed.is_empty())
             && let Err(e) = super::shadow::sync(state)
         {
             errors.push(e.to_string());
@@ -487,7 +491,7 @@ pub fn tick(state: &StateFiles, now: i64) -> Value {
         }
         report.insert(
             dataset.clone(),
-            json!({ "created": plan.create, "removed": plan.destroy, "errors": errors }),
+            json!({ "created": created, "removed": removed, "errors": errors }),
         );
     }
     Value::Object(report)
