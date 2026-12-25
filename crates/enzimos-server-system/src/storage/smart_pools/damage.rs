@@ -53,6 +53,28 @@ fn saved<T: Default + serde::Serialize + serde::de::DeserializeOwned>(
     }
 }
 
+static CHANGING: Mutex<()> = Mutex::new(());
+
+/// Changes a list on record, so that homes that fail in the same moment don't
+/// overwrite each other. `edit` says whether it changed anything.
+fn change<T: Default + serde::Serialize + serde::de::DeserializeOwned>(
+    j: &Journal,
+    path: &str,
+    edit: impl Fn(&mut T) -> bool,
+) -> Result<()> {
+    if !edit(&mut saved(j, path)?) {
+        return Ok(());
+    }
+    // This can wait for others that report here, so it has to come first.
+    j.still()?;
+    let _one = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut list = saved(j, path)?;
+    if edit(&mut list) {
+        j.replace(path, &list)?;
+    }
+    Ok(())
+}
+
 pub(super) fn recorded(j: &Journal, pool: &str) -> Result<BTreeSet<String>> {
     let mut homes: BTreeSet<String> = saved(j, &path(pool))?;
     homes.extend(reported(j, pool)?.into_keys());
@@ -110,13 +132,14 @@ pub(super) fn blame_cache(j: &Journal, pool: &str, area: &str) -> Result<()> {
     if !file_system_errors(j, pool)?.contains(area) {
         return Ok(());
     }
-    let mut homes = cache_faults(j, pool)?;
-    if homes.insert(area.to_owned()) {
-        j.replace(&cache_faults_path(pool), &homes)?;
-    }
-    let mut homes = reported(j, pool)?;
-    homes.insert(area.to_owned(), 0);
-    j.replace(&reported_path(pool), &homes)
+    change(
+        j,
+        &cache_faults_path(pool),
+        |homes: &mut BTreeSet<String>| homes.insert(area.to_owned()),
+    )?;
+    change(j, &reported_path(pool), |homes: &mut BTreeMap<_, _>| {
+        homes.insert(area.to_owned(), 0) != Some(0)
+    })
 }
 
 /// Has the server check a damaged home by itself again, because what kept the
@@ -127,21 +150,22 @@ pub(super) fn check_again(j: &Journal, pool: &str, area: &str) -> Result<()> {
 }
 
 pub(super) fn tried(j: &Journal, pool: &str, area: &str, now: i64) -> Result<()> {
-    let mut homes = reported(j, pool)?;
-    if let Some(at) = homes.get_mut(area) {
-        *at = now;
-        j.replace(&reported_path(pool), &homes)?;
-    }
-    Ok(())
+    change(
+        j,
+        &reported_path(pool),
+        |homes: &mut BTreeMap<String, i64>| {
+            homes
+                .get_mut(area)
+                .is_some_and(|at| std::mem::replace(at, now) != now)
+        },
+    )
 }
 
 pub(super) fn clear(j: &Journal, pool: &str, area: &str) -> Result<()> {
     clear_reports(j, pool, area)?;
-    let mut homes: BTreeSet<String> = saved(j, &unproven_path(pool))?;
-    if homes.remove(area) {
-        j.replace(&unproven_path(pool), &homes)?;
-    }
-    Ok(())
+    change(j, &unproven_path(pool), |homes: &mut BTreeSet<String>| {
+        homes.remove(area)
+    })
 }
 
 fn unproven(j: &Journal, pool: &str, area: &str) -> Result<bool> {
@@ -165,19 +189,19 @@ pub(super) fn keep_unchecked(
 }
 
 pub(super) fn clear_reports(j: &Journal, pool: &str, area: &str) -> Result<()> {
-    let mut homes = file_system_errors(j, pool)?;
-    if homes.remove(area) {
-        j.replace(&path(pool), &homes)?;
-    }
-    let mut homes = reported(j, pool)?;
-    if homes.remove(area).is_some() {
-        j.replace(&reported_path(pool), &homes)?;
-    }
-    let mut homes = cache_faults(j, pool)?;
-    if homes.remove(area) {
-        j.replace(&cache_faults_path(pool), &homes)?;
-    }
-    Ok(())
+    change(j, &path(pool), |homes: &mut BTreeSet<String>| {
+        homes.remove(area)
+    })?;
+    change(
+        j,
+        &reported_path(pool),
+        |homes: &mut BTreeMap<String, i64>| homes.remove(area).is_some(),
+    )?;
+    change(
+        j,
+        &cache_faults_path(pool),
+        |homes: &mut BTreeSet<String>| homes.remove(area),
+    )
 }
 
 fn unproven_path(pool: &str) -> String {
@@ -187,10 +211,9 @@ fn unproven_path(pool: &str) -> String {
 /// A disk of this home may have missed writes that it never reported. Closes
 /// the home until everything in it was read.
 pub(super) fn report_unproven(j: &Journal, pool: &str, area: &str) -> Result<()> {
-    let mut homes: BTreeSet<String> = saved(j, &unproven_path(pool))?;
-    if homes.insert(area.to_owned()) {
-        j.replace(&unproven_path(pool), &homes)?;
-    }
+    change(j, &unproven_path(pool), |homes: &mut BTreeSet<String>| {
+        homes.insert(area.to_owned())
+    })?;
     report(j, pool, area)?;
     writers::cohort::fence_home(pool, area);
     Ok(())
@@ -204,8 +227,7 @@ pub(super) fn blame_loss(j: &Journal, pool: &str, area: &str) -> Result<()> {
 }
 
 pub(super) fn report(j: &Journal, pool: &str, area: &str) -> Result<()> {
-    let mut homes = reported(j, pool)?;
-    if homes.contains_key(area) {
+    if reported(j, pool)?.contains_key(area) {
         return Ok(());
     }
     tracing::error!(
@@ -213,8 +235,11 @@ pub(super) fn report(j: &Journal, pool: &str, area: &str) -> Result<()> {
         area,
         "disk errors, saving stopped until a check is clean"
     );
-    homes.insert(area.to_owned(), 0);
-    j.replace(&reported_path(pool), &homes)
+    change(j, &reported_path(pool), |homes: &mut BTreeMap<_, _>| {
+        let new = !homes.contains_key(area);
+        homes.entry(area.to_owned()).or_insert(0);
+        new
+    })
 }
 
 pub(super) fn settled(j: &Journal, pool: &str) -> Result<BTreeMap<String, ErrorCounts>> {
@@ -262,14 +287,12 @@ pub(super) fn load(j: &Journal, pool: &str) -> Result<()> {
 /// Accepts the errors counted so far, because everything was read correctly
 /// after them. The disks keep their counts, so only new errors matter then.
 pub(super) fn accept(j: &Journal, pool: &str, area: &str, counts: ErrorCounts) -> Result<()> {
-    let mut all = settled(j, pool)?;
-    if all.get(area).is_none_or(|old| *old != counts) {
-        if counts.values().flatten().any(|n| *n > 0) {
-            tracing::warn!(pool, area, ?counts, "error counts of a home settled");
-        }
-        all.insert(area.to_owned(), counts.clone());
-        j.replace(&format!("pools/{pool}/settled-errors"), &all)?;
+    if settled(j, pool)?.get(area) != Some(&counts) && counts.values().flatten().any(|n| *n > 0) {
+        tracing::warn!(pool, area, ?counts, "error counts of a home settled");
     }
+    change(j, &format!("pools/{pool}/settled-errors"), |all| {
+        BTreeMap::insert(all, area.to_owned(), counts.clone()).as_ref() != Some(&counts)
+    })?;
     settle(area, counts)
 }
 
@@ -759,8 +782,7 @@ pub(super) fn any_stopped(pool: &str) -> Result<bool> {
 }
 
 fn add(j: &Journal, pool: &str, found: BTreeSet<String>) -> Result<bool> {
-    let mut homes = file_system_errors(j, pool)?;
-    if found.is_subset(&homes) {
+    if found.is_subset(&file_system_errors(j, pool)?) {
         return Ok(false);
     }
     tracing::error!(
@@ -771,8 +793,11 @@ fn add(j: &Journal, pool: &str, found: BTreeSet<String>) -> Result<bool> {
     for area in &found {
         writers::cohort::fence_home(pool, area);
     }
-    homes.extend(found);
-    j.replace(&path(pool), &homes)?;
+    change(j, &path(pool), |homes: &mut BTreeSet<String>| {
+        let before = homes.len();
+        homes.extend(found.iter().cloned());
+        homes.len() > before
+    })?;
     Ok(true)
 }
 
@@ -883,6 +908,28 @@ fn only_a_file_system_error_holds_back_a_new_disk() {
     refuse_stopped(j, &pool, "/none", area).unwrap();
     add(j, &pool, BTreeSet::from([area.to_owned()])).unwrap();
     assert!(refuse_stopped(j, &pool, "/none", area).is_err());
+}
+
+#[test]
+fn homes_that_fail_at_once_are_all_on_record() {
+    let (_dir, s, pool, _l, _d, _f) = super::tests::setup();
+    let (j, homes) = (&s.journal, ["a", "b", "c", "d"]);
+    for _ in 0..20 {
+        let start = std::sync::Barrier::new(homes.len());
+        std::thread::scope(|threads| {
+            for area in homes {
+                let (start, pool) = (&start, &pool);
+                threads.spawn(move || {
+                    start.wait();
+                    report(j, pool, area).unwrap();
+                });
+            }
+        });
+        assert!(reported(j, &pool).unwrap().keys().eq(homes));
+        for area in homes {
+            clear_reports(j, &pool, area).unwrap();
+        }
+    }
 }
 
 #[test]
