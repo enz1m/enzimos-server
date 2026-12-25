@@ -2796,20 +2796,18 @@ pub(super) fn record_live_fast_mirror_authority(
     };
     let led = new_side_leads(pool, fm, journal, false)?;
     let fm = led.as_ref().unwrap_or(fm);
-    let (auth_side, auth_members, fenced_peer): (&str, Vec<String>, Vec<String>) = if surv_idx == 0
-    {
-        (
-            "ssd",
-            fm.ssd_side.iter().cloned().collect(),
-            fm.hdd_side.iter().cloned().collect(),
-        )
-    } else {
-        (
-            "hdd",
-            fm.hdd_side.iter().cloned().collect(),
-            fm.ssd_side.iter().cloned().collect(),
-        )
-    };
+    let side = if surv_idx == 0 { "ssd" } else { "hdd" };
+    record_fast_mirror_survivor(pool, fm, side, journal).map(Some)
+}
+
+fn record_fast_mirror_survivor(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    side: &str,
+    journal: &super::journal::Journal,
+) -> Result<FastMirrorAuthority> {
+    let auth_members: Vec<String> = fm.side(side).iter().cloned().collect();
+    let fenced_peer: Vec<String> = fm.side(other_side(side)).iter().cloned().collect();
     let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
     let existing: Option<FastMirrorAuthority> = if journal.exists(&auth_path)? {
         journal.single(&auth_path)?
@@ -2819,7 +2817,7 @@ pub(super) fn record_live_fast_mirror_authority(
     let next_auth = cas_fast_mirror_authority(
         existing.as_ref(),
         &fm.md_uuid,
-        auth_side,
+        side,
         &auth_members,
         &fenced_peer,
     )?;
@@ -2831,7 +2829,7 @@ pub(super) fn record_live_fast_mirror_authority(
         &next_auth,
         journal,
     )?;
-    Ok(Some(next_auth))
+    Ok(next_auth)
 }
 
 fn replacement_job(
@@ -3063,7 +3061,10 @@ pub(super) fn follow_fast_mirror(
         journal.replace(&seen_path(pool, &fm.home_id), &fm.md_uuid)?;
     }
     let key = (pool.to_owned(), fm.home_id.clone());
-    PEEKED.lock().map_err(unavailable)?.remove(&key);
+    for side in ["ssd", "hdd"] {
+        let side = fast_mirror_integrity_name(pool, &fm.home_id, side);
+        PEEKED.lock().map_err(unavailable)?.remove(&side);
+    }
     LIVE.lock().map_err(unavailable)?.insert(key, fm.clone());
     Ok(())
 }
@@ -3118,9 +3119,8 @@ pub(super) fn record_sole_writers(pool: &str, journal: &super::journal::Journal)
 }
 
 /// What a lone side's superblock said. It can't change while it is offline.
-static PEEKED: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::BTreeMap<(String, String), bool>>,
-> = std::sync::LazyLock::new(Default::default);
+static PEEKED: std::sync::LazyLock<std::sync::Mutex<BTreeMap<String, bool>>> =
+    std::sync::LazyLock::new(Default::default);
 
 /// The side on record as the only one that was written since they parted.
 pub(super) fn newest_side(
@@ -3237,23 +3237,32 @@ pub(super) fn older_copy_without(
     if let Some(newest) = newest_side(pool, fm, journal)? {
         return Ok((newest != side).then(|| older(true)).flatten());
     }
-    if super::linux::mounted(&fast_mirror_mount_path(pool, &fm.home_id), &fm.fs_uuid, 5)? {
+    // A side that is only shown while a disk is missing proves nothing.
+    if super::linux::mounted(&fast_mirror_mount_path(pool, &fm.home_id), &fm.fs_uuid, 5)?
+        && !shown_from_one_side(pool, &fm.home_id)
+    {
         return Ok(None);
     }
     if !seen_together(pool, fm, journal)? {
         return Ok(older(false));
     }
-    let key = (pool.to_owned(), fm.home_id.clone());
-    let known = PEEKED.lock().map_err(unavailable)?.get(&key).copied();
+    let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
+    let known = PEEKED.lock().map_err(unavailable)?.get(&name).copied();
     let newest = match (known, side_backing(pool, fm, side, kept)) {
         (Some(newest), _) => newest,
         (None, Some(dev)) => {
-            let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
             let alone = if side == "ssd" { "A." } else { ".A" };
-            let newest = examine_side_readonly(&dev, &format!("{name}-ro"))
-                .is_ok_and(|info| info.array_state == alone);
-            PEEKED.lock().map_err(unavailable)?.insert(key, newest);
-            newest
+            let map = format!("/dev/mapper/{name}");
+            let info = if Path::new(&map).exists() {
+                examine_mapping(&map)
+            } else {
+                examine_side_readonly(&dev, &format!("{name}-ro"))
+            };
+            let newest = info.map(|info| info.array_state == alone);
+            if let Ok(newest) = newest {
+                PEEKED.lock().map_err(unavailable)?.insert(name, newest);
+            }
+            newest.unwrap_or(false)
         }
         (None, None) => false,
     };
@@ -3487,6 +3496,14 @@ fn lost_its_disk(map: &str) -> Result<bool> {
             if Path::new(&sys).join("dm").exists() {
                 maps.push(["-j", major, "-m", minor].map(str::to_owned).to_vec());
             }
+            // A side of several disks is an array of its own.
+            if Path::new(&sys).join("md").exists() {
+                for part in std::fs::read_dir(format!("{sys}/slaves")).map_err(unavailable)? {
+                    let part = part.map_err(unavailable)?.path().join("dm/name");
+                    let name = std::fs::read_to_string(part).map_err(unavailable)?;
+                    maps.push(vec![format!("/dev/mapper/{}", name.trim())]);
+                }
+            }
         }
     }
     Ok(false)
@@ -3500,7 +3517,21 @@ fn only_one_pulled(
     members: &[super::Member],
     gone: usize,
 ) -> Result<bool> {
-    let Ok(md) = std::fs::canonicalize(cache_md_path(pool, &ca.home_id)) else {
+    let leg = |i| format!("/dev/mapper/{}", cache_integrity_name(pool, &ca.home_id, i));
+    let left = ca.cache_members.iter().nth(1 - gone);
+    let left = left.into_iter().cloned().collect();
+    let md = cache_md_path(pool, &ca.home_id);
+    only_leg_pulled(&md, &leg(gone), &leg(1 - gone), &left, members)
+}
+
+fn only_leg_pulled(
+    md: &str,
+    gone: &str,
+    stays: &str,
+    left: &BTreeSet<String>,
+    members: &[super::Member],
+) -> Result<bool> {
+    let Ok(md) = std::fs::canonicalize(md) else {
         return Ok(false);
     };
     let sys = Path::new("/sys/block")
@@ -3509,9 +3540,11 @@ fn only_one_pulled(
     let reads = |file: &str, wanted: &[&str]| {
         std::fs::read_to_string(sys.join(file)).is_ok_and(|v| wanted.contains(&v.trim()))
     };
-    let leg = |i| format!("/dev/mapper/{}", cache_integrity_name(pool, &ca.home_id, i));
-    let left = ca.cache_members.iter().nth(1 - gone);
-    let left = members.iter().find(|m| Some(&m.records_guid) == left);
+    let works = |id: &String| {
+        let mut all = members.iter();
+        all.find(|m| m.records_guid == *id)
+            .is_some_and(|m| super::absence::attached(m) && super::cache_ssd::reads_now(m))
+    };
     Ok(reads("degraded", &["0"])
         && reads("sync_action", &["idle"])
         && reads("resync_start", &["none"])
@@ -3519,9 +3552,74 @@ fn only_one_pulled(
             "array_state",
             &["clean", "active", "active-idle", "write-pending"],
         )
-        && lost_its_disk(&leg(gone))?
-        && !lost_its_disk(&leg(1 - gone))?
-        && left.is_some_and(|m| super::absence::attached(m) && super::cache_ssd::reads_now(m)))
+        && lost_its_disk(gone)?
+        && !lost_its_disk(stays)?
+        && !left.is_empty()
+        && left.iter().all(works))
+}
+
+/// Remembers that the side of a Fast mirror that stays has every save, because
+/// the other one was pulled out while both held the same. The mirror can't show
+/// that any more once it is closed. The pulled side stays valid until the pool
+/// goes on without it.
+pub(super) fn remember_pulled_side(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    members: &[super::Member],
+    missing: &BTreeSet<String>,
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    let gone = match (
+        fm.ssd_side.is_disjoint(missing),
+        fm.hdd_side.is_disjoint(missing),
+    ) {
+        (false, true) => "ssd",
+        (true, false) => "hdd",
+        _ => return Ok(()),
+    };
+    let stays = other_side(gone);
+    let map = |side| {
+        format!(
+            "/dev/mapper/{}",
+            fast_mirror_integrity_name(pool, &fm.home_id, side)
+        )
+    };
+    let md = fast_mirror_md_path(pool, &fm.home_id);
+    let pulled = || only_leg_pulled(&md, &map(gone), &map(stays), fm.side(stays), members);
+    let name = fast_mirror_integrity_name(pool, &fm.home_id, stays);
+    let known = PEEKED.lock().map_err(unavailable)?.get(&name) == Some(&true);
+    let replaced = replacement_job(pool, journal)?.is_some_and(|j| j.home_id == fm.home_id);
+    if known || replaced || newest_side(pool, fm, journal)?.is_some() || !pulled()? {
+        return Ok(());
+    }
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    if !pulled()? {
+        return Ok(());
+    }
+    tracing::warn!(pool, home = %fm.home_id, gone, "a side of a Fast mirror was pulled out, the other one has every save");
+    PEEKED.lock().map_err(unavailable)?.insert(name, true);
+    Ok(())
+}
+
+/// Records the side that is left as the newest, if it is known to have every
+/// save, before the pool goes on without the other one.
+pub(super) fn go_on_with_side(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    gone: &BTreeSet<String>,
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    let stays = match (fm.ssd_side.is_disjoint(gone), fm.hdd_side.is_disjoint(gone)) {
+        (false, true) => "hdd",
+        (true, false) => "ssd",
+        _ => return Ok(()),
+    };
+    let name = fast_mirror_integrity_name(pool, &fm.home_id, stays);
+    let whole = PEEKED.lock().map_err(unavailable)?.get(&name) == Some(&true);
+    if whole && newest_side(pool, fm, journal)?.is_none() {
+        record_fast_mirror_survivor(pool, fm, stays, journal)?;
+    }
+    Ok(())
 }
 
 /// While nothing is saved, a running mirror doesn't notice that an SSD was

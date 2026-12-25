@@ -1066,6 +1066,13 @@ impl Store {
         layout.members.clone_from(&head.required);
         layout.retired.clone_from(&head.retired);
         let mirrors = &layout.fast_mirrors;
+        for fm in mirrors {
+            use super::ssd_tier::remember_pulled_side;
+            if let Err(e) = remember_pulled_side(pool, fm, &layout.members, &missing, &self.journal)
+            {
+                tracing::warn!(pool, home = %fm.home_id, %e, "pulled side of a Fast mirror not recognized");
+            }
+        }
         let outdated = super::ssd_tier::outdated_without(pool, mirrors, &missing, &self.journal)?;
         let (mut complete, mut waiting) = (BTreeSet::new(), BTreeMap::new());
         let tip = h.tip().map_or("", |r| &r.digest);
@@ -1476,6 +1483,9 @@ impl Store {
             .collect();
         for ca in &next.cache_attachments {
             super::ssd_tier::go_on_with_one(pool, ca, next, &tip, &gone, &self.journal)?;
+        }
+        for fm in &next.fast_mirrors {
+            super::ssd_tier::go_on_with_side(pool, fm, &gone, &self.journal)?;
         }
         Ok(())
     }

@@ -1308,7 +1308,7 @@
       {/snippet}
       <ProblemBox
         {action}
-        others={losesSide(fm) && (adds || fm.savesOn || (fm.mounted && !fm.olderCopy && !fm.newerCopy)) ? others : undefined}
+        others={losesSide(fm) && (adds || fm.savesOn || (fm.mounted && !fm.olderCopy && !fm.newerConnected)) ? others : undefined}
       >
         {@render mirrorText(fm)}
       </ProblemBox>
@@ -1930,7 +1930,7 @@
   {:else}
     <strong>{t("ui-smart-pool-fast-mirror")} {t(fm.mounted ? "smart-mirror-degraded" : "smart-mirror-offline")} {t("ui-smart-pool-0-failures-tolerated")}</strong>
   {/if}
-  {#if fm.warning && !fm.olderCopy && !fm.savesOn && !fm.refusing?.length}<div>{fm.warning}</div>{/if}
+  {#if fm.warning && !fm.olderCopy && !fm.newerConnected && !fm.savesOn && !fm.refusing?.length}<div>{fm.warning}</div>{/if}
 {/snippet}
 {#snippet replaceSide(fm: FastMirrorStatus, primary = false)}
   {@const side = fm.missingSide as MirrorSide}
@@ -1941,7 +1941,7 @@
 {#snippet oneSideAction(fm: FastMirrorStatus)}
   {#if fm.savesOn}
     <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => void saveOnOneSide(fm, false)}>{t("smart-one-stop")}{joined.length > 1 ? ` · ${onlyCopy(fm).folder}` : ""}</Button>
-  {:else if fm.mounted && !fm.olderCopy && !fm.newerCopy}
+  {:else if fm.mounted && !fm.olderCopy && !fm.newerConnected}
     <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => askOneSide(fm)}>{t(`smart-one-${onlyCopy(fm).kind}`)}{joined.length > 1 ? ` · ${onlyCopy(fm).folder}` : ""}</Button>
   {/if}
 {/snippet}

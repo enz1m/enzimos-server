@@ -127,7 +127,10 @@ pub(super) fn review(
         !layout.home_held(&fm.fs_uuid),
         "This folder waits for a check of its disks. Check the pool first.",
     )?;
-    if let Some(copy) = ssd_tier::newer_copy(pool, &fm.home_id, &layout.members, &s.journal)? {
+    // A disk that never comes back must not keep the folder closed for saving.
+    if let Some(copy) = ssd_tier::newer_copy(pool, &fm.home_id, &layout.members, &s.journal)?
+        .filter(super::returned::is_back)
+    {
         let disks: Vec<_> = copy.disks.iter().map(|m| m.disk.serial.as_str()).collect();
         return Err(invalid(format!(
             "Newer files of this folder are on another disk ({}). Copy them or let that disk go first.",
