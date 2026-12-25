@@ -1509,10 +1509,10 @@ fn check_running_events(
     examine: impl Fn(usize) -> Result<String>,
 ) -> Result<Vec<u64>> {
     let counts = running_events(dual, uuid, offset, width, absent, examine)?;
-    if counts.iter().any(|(_, dirty)| *dirty) {
+    if counts.iter().any(|seen| seen.dirty) {
         return Err(pending_clean());
     }
-    let counts: Vec<u64> = counts.into_iter().map(|(count, _)| count).collect();
+    let counts: Vec<u64> = counts.into_iter().map(|seen| seen.count).collect();
     require(
         counts.windows(2).all(|pair| pair[0] == pair[1]),
         "running parity member event counts differ",
@@ -1520,8 +1520,32 @@ fn check_running_events(
     Ok(counts)
 }
 
-/// The event count of each member, and whether md marked it as being written to.
-type Running = Vec<(u64, bool)>;
+/// What the header of a member of a running array says.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen {
+    count: u64,
+    /// The array is being written to.
+    dirty: bool,
+    /// Has a list of blocks that could not be written.
+    bad: bool,
+}
+
+impl Seen {
+    fn of(m: &MemberExamine) -> Self {
+        Self {
+            count: m.events,
+            dirty: m.state_dirty,
+            bad: m.bad,
+        }
+    }
+
+    /// The count once the running saves are over.
+    fn settled(&self) -> u64 {
+        self.count.saturating_sub(u64::from(self.dirty))
+    }
+}
+
+type Running = Vec<Seen>;
 
 fn running_events(
     dual: bool,
@@ -1544,23 +1568,28 @@ fn running_events(
                 && (!m.array_degraded || !absent.is_empty()),
             "unexpected running parity member",
         )?;
-        counts.push((m.events, m.state_dirty));
+        counts.push(Seen::of(&m));
     }
     Ok(counts)
 }
 
-/// Saves move md's count up by one, and back once it marks the array clean.
-/// Any change of the disks moves it further. Without one of its members md never
-/// moves it back, so there it only may not fall behind.
-fn only_saves(complete: bool, known: &[u64], now: &[(u64, bool)]) -> bool {
-    known.len() == now.len()
-        && known.iter().zip(now).all(|(known, (count, dirty))| {
-            if complete {
-                known + u64::from(*dirty) == *count
-            } else {
-                known <= count
-            }
-        })
+/// Saves move md's count up by one, and back once it marks the array clean. A
+/// save that starts just before md writes that mark leaves it one higher for
+/// good, on every disk alike. A disk that drops out stops counting with the
+/// others. A write that one disk refused raises the count in the same way, but
+/// md lists its blocks. Without one of its members md never moves the count back.
+fn only_saves(complete: bool, known: &[u64], now: &[Seen]) -> bool {
+    if known.len() != now.len() {
+        return false;
+    }
+    let mut all = known.iter().zip(now);
+    if !complete {
+        return all.all(|(known, now)| *known <= now.count);
+    }
+    let listed = now.iter().any(|now| now.bad);
+    now.windows(2)
+        .all(|two| two[0].settled() == two[1].settled())
+        && all.all(|(known, now)| *known == now.settled() || !listed && *known < now.settled())
 }
 
 /// The counts of a set and of each of its further groups.
@@ -1568,7 +1597,7 @@ type Counts<T> = (Vec<T>, BTreeMap<String, Vec<T>>);
 
 /// What md counted on every disk of a set. Doesn't wait for a
 /// pause between the saves, and not long for a disk that hangs.
-fn read_events(pool: &str, set: &ParitySet) -> Result<Counts<(u64, bool)>> {
+fn read_events(pool: &str, set: &ParitySet) -> Result<Counts<Seen>> {
     let extra = set.extra_tiers.iter().flat_map(|tier| {
         let name = move |m: &ParityMember| {
             span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier.tier_index)
@@ -1606,31 +1635,15 @@ fn read_events(pool: &str, set: &ParitySet) -> Result<Counts<(u64, bool)>> {
     Ok((base, tiers))
 }
 
-/// Whether nothing but saves happened to the set since these counts.
-fn undisturbed(
-    pool: &str,
-    set: &ParitySet,
-    events: &[u64],
-    tiers: &BTreeMap<String, Vec<u64>>,
-) -> Result<bool> {
-    let (base, extra) = read_events(pool, set)?;
-    Ok(only_saves(complete(&set.members), events, &base)
-        && tiers.len() == extra.len()
-        && set.extra_tiers.iter().all(|tier| {
-            let known = tiers.get(&tier.md_uuid).zip(extra.get(&tier.md_uuid));
-            known.is_some_and(|(known, now)| only_saves(complete(&tier.members), known, now))
-        }))
-}
-
 /// The counts of a set that nobody writes to.
 fn read_settled_events(pool: &str, set: &ParitySet) -> Result<Counts<u64>> {
     let arrays = span::all_tier_md_paths(pool, set);
     let settled = || arrays.iter().try_for_each(|md| array_settled(md));
     let agreed = |counts: Running| {
-        if counts.iter().any(|(_, dirty)| *dirty) {
+        if counts.iter().any(|seen| seen.dirty) {
             return Err(pending_clean());
         }
-        let counts: Vec<u64> = counts.into_iter().map(|(count, _)| count).collect();
+        let counts: Vec<u64> = counts.into_iter().map(|seen| seen.count).collect();
         require(
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "running parity member event counts differ",
@@ -1719,8 +1732,8 @@ fn events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
     })
 }
 
-/// A complete array returns to the same count whenever it becomes clean. Without
-/// one of its members it counts every time instead, and never backwards.
+/// Nothing may have moved the counts of a complete array while it was closed.
+/// Without one of its members it counts at every clean mark, never backwards.
 fn counts_follow(members: &[ParityMember], now: &[u64], known: &[u64]) -> bool {
     if complete(members) {
         return now == known;
@@ -2159,18 +2172,24 @@ fn assemble_parity_set_ex(
             true
         } else {
             healthy(pool, set, false, false)?;
-            let sample = if live {
-                events(pool, set)
-            } else {
-                sample_events(pool, set)
+            // The session counts a home in use again once this is over.
+            let sample = || -> Result<EventProof> {
+                Ok((
+                    sample_events(pool, set)?,
+                    span::all_extra_tier_events(pool, set)?,
+                ))
             };
-            match sample {
-                Err(e) if !live && pending(&e) => true,
-                sample => {
-                    let now = sample?;
-                    proof.is_none_or(|p| !counts_follow(&set.members, &now, &p.0))
+            !live
+                && match sample() {
+                    Err(e) if pending(&e) => true,
+                    sample => {
+                        let now = sample?;
+                        proof.is_none_or(|known| {
+                            !counts_follow(&set.members, &now.0, &known.0)
+                                || !tier_counts_follow(set, &now.1, &known.1)
+                        })
+                    }
                 }
-            }
         };
         if ro {
             freeze_mount_readonly(pool, set)?;
@@ -3970,19 +3989,45 @@ Consistency Policy : ppl
     #[test]
     fn saves_in_progress_are_told_from_a_change_of_the_disks() {
         let known = [42, 42, 42];
-        assert!(only_saves(true, &known, &[(42, false); 3]));
+        let clean = |count| Seen {
+            count,
+            ..Seen::default()
+        };
+        let dirty = |count| Seen {
+            dirty: true,
+            ..clean(count)
+        };
+        let listed = |count| Seen {
+            bad: true,
+            ..clean(count)
+        };
+        assert!(only_saves(true, &known, &[clean(42); 3]));
         // md writes one header after the other.
+        assert!(only_saves(true, &known, &[dirty(43), dirty(43), clean(42)]));
+        // A save that started while md marked the array clean.
+        assert!(only_saves(true, &known, &[dirty(44); 3]));
+        assert!(only_saves(true, &known, &[clean(43); 3]));
+        assert!(!only_saves(
+            true,
+            &known,
+            &[clean(43), clean(43), clean(42)]
+        ));
+        assert!(!only_saves(true, &known, &[clean(41); 3]));
+        assert!(!only_saves(true, &known, &[dirty(43); 2]));
+        // A disk refused a write.
+        assert!(!only_saves(
+            true,
+            &known,
+            &[clean(43), listed(43), clean(43)]
+        ));
         assert!(only_saves(
             true,
             &known,
-            &[(43, true), (43, true), (42, false)]
+            &[clean(42), listed(42), clean(42)]
         ));
-        assert!(!only_saves(true, &known, &[(44, true); 3]));
-        assert!(!only_saves(true, &known, &[(43, false); 3]));
-        assert!(!only_saves(true, &known, &[(43, true); 2]));
         let two = [42, 42];
-        assert!(only_saves(false, &two, &[(45, true), (44, false)]));
-        assert!(!only_saves(false, &two, &[(41, false), (42, false)]));
+        assert!(only_saves(false, &two, &[dirty(45), clean(44)]));
+        assert!(!only_saves(false, &two, &[clean(41), clean(42)]));
     }
 
     #[test]

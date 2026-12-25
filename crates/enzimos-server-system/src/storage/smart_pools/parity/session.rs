@@ -513,7 +513,7 @@ impl State {
     /// nothing about the disks of the set, whatever noticed it first and
     /// however far the home is closed already. Everything asked here has to be
     /// answered, or it counts as a fault.
-    fn beyond_the_cache(&self, j: &Journal, pool: &str, set: &ParitySet) -> Option<String> {
+    fn beyond_the_cache(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Option<String> {
         let checked: Result<()> = (|| {
             require(self.admitted(j, pool, set), "no proof")?;
             require(
@@ -523,7 +523,7 @@ impl State {
             require(!lost_member(pool, set), "a disk of the set is gone")?;
             self.healthy(pool, set)?;
             if !self.in_use() {
-                match undisturbed(pool, set, &self.events, &self.tier_events) {
+                match self.undisturbed(pool, set) {
                     Err(e) if pending(&e) => (),
                     same => require(same?, "parity events changed")?,
                 }
@@ -599,15 +599,42 @@ impl State {
         Ok(())
     }
 
-    /// Whether the arrays still count from where this state last saw them.
+    /// The same as `undisturbed`, once md marked the arrays clean.
     fn kept_count(&mut self, pool: &str, set: &ParitySet) -> Result<bool> {
-        let now = (events(pool, set)?, span::all_extra_tier_events(pool, set)?);
-        let kept = counts_follow(&set.members, &now.0, &self.events)
-            && tier_counts_follow(set, &now.1, &self.tier_events);
-        if kept {
-            (self.events, self.tier_events) = now;
+        events(pool, set)?;
+        span::all_extra_tier_events(pool, set)?;
+        self.undisturbed(pool, set)
+    }
+
+    /// Whether nothing but saves happened to the set since it was last counted.
+    /// Goes on from the counts it finds then. The record needs those only after
+    /// a clean stop, which writes them.
+    fn undisturbed(&mut self, pool: &str, set: &ParitySet) -> Result<bool> {
+        // md can move on between the headers of two disks.
+        for wait in [50, 50, 0] {
+            let (base, tiers) = read_events(pool, set)?;
+            let same = only_saves(complete(&set.members), &self.events, &base)
+                && tiers.len() == self.tier_events.len()
+                && set.extra_tiers.iter().all(|tier| {
+                    let known = self.tier_events.get(&tier.md_uuid);
+                    let both = known.zip(tiers.get(&tier.md_uuid));
+                    both.is_some_and(|(known, now)| only_saves(complete(&tier.members), known, now))
+                });
+            if same {
+                let settled = |now: Running| now.iter().map(Seen::settled).collect();
+                let tiers = tiers.into_iter().map(|(md, now)| (md, settled(now)));
+                let now = (settled(base), tiers.collect());
+                let before = (&self.events, &self.tier_events);
+                if set.groups().all(|(_, members)| complete(members)) && before != (&now.0, &now.1)
+                {
+                    tracing::info!(pool, home = %set.home_id, ?before, ?now, "saves left the md counts higher");
+                }
+                (self.events, self.tier_events) = now;
+                return Ok(true);
+            }
+            std::thread::sleep(Duration::from_millis(wait));
         }
-        Ok(kept)
+        Ok(false)
     }
 
     fn open(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
@@ -1188,7 +1215,7 @@ pub(in super::super) fn validate<T>(
         )?;
         s.healthy(pool, set)?;
         require(
-            s.in_use() || undisturbed(pool, set, &s.events, &s.tier_events)?,
+            s.in_use() || s.undisturbed(pool, set)?,
             "md events changed since parity check",
         )?;
         check()
@@ -1853,7 +1880,7 @@ pub(in super::super) fn watch(j: Option<&Journal>) -> Result<()> {
                 require(s.admitted(j, pool, &set), "parity proof unavailable")?;
                 // The next round looks again when a disk answers too slowly.
                 if !s.in_use() {
-                    match undisturbed(pool, &set, &s.events, &s.tier_events) {
+                    match s.undisturbed(pool, &set) {
                         Err(e) if pending(&e) => (),
                         same => require(same?, "parity events changed")?,
                     }

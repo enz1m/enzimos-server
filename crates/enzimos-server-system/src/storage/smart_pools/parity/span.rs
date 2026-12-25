@@ -220,10 +220,10 @@ pub fn sample_tier_events(pool: &str, home_id: &str, tier: &ParityTier) -> Resul
         let mapper = tier_dm_name(pool, member, home_id, tier.tier_index);
         command("mdadm", &["--examine", &format!("/dev/mapper/{mapper}")])
     })?;
-    if counts.iter().any(|(_, dirty)| *dirty) {
+    if counts.iter().any(|seen| seen.dirty) {
         return Err(pending_clean());
     }
-    let counts: Vec<u64> = counts.into_iter().map(|(count, _)| count).collect();
+    let counts: Vec<u64> = counts.into_iter().map(|seen| seen.count).collect();
     require(
         counts.windows(2).all(|pair| pair[0] == pair[1]),
         "running tier member event counts differ",
@@ -232,11 +232,11 @@ pub fn sample_tier_events(pool: &str, home_id: &str, tier: &ParityTier) -> Resul
     Ok(counts)
 }
 
-/// The event count of each member, and whether md marked it as being written to.
+/// The same for a further group as `running_events` for the first one.
 pub(super) fn running_tier_events(
     tier: &ParityTier,
     examine: impl Fn(usize) -> Result<String>,
-) -> Result<Vec<(u64, bool)>> {
+) -> Result<super::Running> {
     let width = tier.members.len();
     let mut counts = Vec::with_capacity(width);
     let absent = super::absent_slots(&tier.members);
@@ -252,7 +252,7 @@ pub(super) fn running_tier_events(
                 && (!m.array_degraded || !absent.is_empty()),
             "unexpected running tier parity member",
         )?;
-        counts.push((m.events, m.state_dirty));
+        counts.push(super::Seen::of(&m));
     }
     Ok(counts)
 }
