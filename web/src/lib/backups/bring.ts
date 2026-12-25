@@ -39,7 +39,9 @@ export type Part = {
   missing?: number;
   result?: { bytes?: number; badCount?: number; bad?: string[]; without?: boolean; approve?: boolean; uses?: Use[] } | true;
 };
-export type Bring = { since: number; ended: number | null; ending?: boolean; items: Part[] };
+export type Bring = { since: number; ended: number | null; ending?: boolean; items: Part[]; rest?: Rest | null };
+/** What the backup names and the list leaves out. */
+export type Rest = { stayed: { id: string; name: string; path: string | null; time?: string | null }[]; unsaved: string[]; pools: string[]; skipped: boolean };
 
 export const poolOf = (place: string) => place.split("/")[0];
 export const isApp = (id: string) => /^(app|custom):/.test(id);

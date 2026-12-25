@@ -4,7 +4,7 @@ import type { CloudHistoryEntry } from "./lib/backups/model";
 const DAY = 86400;
 
 /** Realistic home server backup fixture with a USB disk that is fine or missing, or a storage service that refuses its key. */
-export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fix" | "busy" | "bring" | "bring-list" | "bring-stuck" | "bring-kept" = "ok"): BackupsDemoData {
+export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fix" | "busy" | "bring" | "bring-list" | "bring-stuck" | "bring-kept" | "bring-part" = "ok"): BackupsDemoData {
   const today = new Date();
   today.setHours(10, 0, 0, 0);
   const nowSec = Math.floor(today.getTime() / 1000);
@@ -127,7 +127,7 @@ export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fi
   };
 
   // Things that come back: a list under way, or one that needs an answer.
-  const stuck = variant === "bring-stuck";
+  const stuck = variant === "bring-stuck", finished = variant === "bring-kept" || variant === "bring-part";
   const night = new Date(dayOffset(2, 3, 12) * 1000).toISOString();
   const held = [
     { id: "share:documents", name: "documents", place: "tank/documents", bytes: 42_000_000_000 },
@@ -143,7 +143,8 @@ export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fi
   const back = { state: "back" as const, result: { badCount: 0, bad: [] } };
   const bring = {
     since: nowSec - 2 * 3600,
-    ended: variant === "bring-kept" ? nowSec - 60 : null,
+    ended: finished ? nowSec - 60 : null,
+    rest: variant === "bring-part" ? { stayed: [{ id: "smart:1", name: "holidays", path: "/srv/pools/smart/holidays", time: night }, { id: "smart:2", name: "music", path: "/run/enzimos-server/pools/7c1d/p20/f9ab3", time: night }], unsaved: [], pools: [], skipped: false } : null,
     items: held.map((h, i) => ({
       ...h,
       time: night,
@@ -158,7 +159,7 @@ export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fi
               : back.result }
         : variant === "bring-kept" && h.name === "documents"
           ? { state: "kept" as const, error: "There is already something with this name. Nothing was replaced. Choose another name or place." }
-        : i < 2 || variant === "bring-kept"
+        : i < 2 || finished
           ? back
           : { state: "waits" as const }),
     })),
@@ -233,7 +234,7 @@ export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fi
         phase: "error",
         error: "Key expired (401): application key rejected by Backblaze B2",
       },
-    } : variant === "bring-list" || variant === "bring-kept" || stuck ? {
+    } : variant === "bring-list" || finished || stuck ? {
       ...disk,
       bring,
       bringing: variant !== "bring-list" ? null : "share:films",

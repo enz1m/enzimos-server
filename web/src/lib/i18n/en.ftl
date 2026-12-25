@@ -5866,7 +5866,7 @@ backups-fix-save = Save and back up
 settings-backups-hint = Where the backups are and what they hold
 backups-sentence = { $text }.
 bring-whole = Bring back everything, or whole folders, apps and virtual machines
-bring-whole-help = With their people, rights and settings.
+bring-whole-help = With the rights on their files, and the settings of apps and virtual machines. Folders may have to be shared again.
 bring-what = What should come back?
 bring-where = Where should your files go?
 bring-there = { $count ->
@@ -5912,6 +5912,14 @@ bring-incomplete-help = The original backup is protected. Check the affected fil
 bring-use-partial = Use what came back
 bring-done = Everything is back
 bring-done-help = New backups run again as planned.
+bring-part = Part of your backup is back
+bring-part-help = { $names } can’t come back by themselves. The files are still in the backup. Don’t erase the old disks before you have them back.
+bring-unsaved = This backup has no complete copy of { $names }. Don’t erase the old disks.
+bring-unread = Could not be read when the backup was made: { $names }. Some folders of this pool may be missing.
+bring-chosen = What you chose is back
+bring-stayed = Still in the backup
+bring-by-hand = To bring these back by hand, choose “{ $done }”, then “{ $open }” and “{ $action }”. Open the backup of the time and the folder shown here, and choose where its files go.
+bring-share-again = Share it again on the Shares page to open it over the network
 bring-progress = { $done } of { $total }
 bring-older = From { $date }, the last whole copy
 bring-missing = { $pool } needs { $size } more
@@ -5976,7 +5984,7 @@ bring-done-kept = { $count ->
     [one] One thing was not brought back
    *[other] { $count } things were not brought back
 }
-bring-done-kept-help = { $names }: there was something here already, and it was kept. The backup still has its copy. Everything else is back, and new backups run again.
+bring-done-kept-help = { $names }: something was here already, and it was kept. The backup still has its copy. New backups run again.
 bring-settings = Accounts and settings are not part of this. If the backup has them, they are in the file settings.enzimos-backup. Get it with “{ $action }” and choose it when you set up a server.
 
 sandbox-intro = Claude Code, Codex and others can make small throwaway computers here to build and test in. They can’t see your files, apps or home network, and they stop by themselves.

@@ -63,6 +63,73 @@ pub(super) struct Bring {
     #[serde(default)]
     ending: bool,
     items: Vec<Item>,
+    /// Lists from before this was noted have none.
+    #[serde(default)]
+    rest: Option<Rest>,
+}
+
+/// What the copy names and this list leaves out.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Rest {
+    /// In the backup, but only somebody can fetch it from there.
+    stayed: Vec<Stayed>,
+    /// Names of things without a whole copy.
+    unsaved: Vec<String>,
+    /// Pools that could not be read for the backup.
+    pools: Vec<String>,
+    /// Whether something was left out for another reason: somebody chose so,
+    /// or something with its name is here.
+    skipped: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Stayed {
+    id: String,
+    name: String,
+    path: Option<String>,
+    /// When the copy was made that has it.
+    #[serde(default)]
+    time: Value,
+}
+
+impl Rest {
+    /// `here` has the IDs of things that are on this server anyway.
+    fn new(listed: &[Value], items: &[Item], here: &Value) -> Self {
+        let mut rest = Self::default();
+        for i in listed {
+            let Some(id) = i["id"].as_str() else {
+                continue;
+            };
+            if items.iter().any(|item| item.id == id) {
+                continue;
+            }
+            let has = |key: &str| i[key].is_string();
+            let able = has("path") && has("place") && i["unreadable"] != true;
+            let name = name_of(id, i["name"].as_str());
+            let here = here.as_array().is_some_and(|here| here.contains(&i["id"]));
+            if here || (has("snapshot") && able && turn(id).is_some()) {
+                rest.skipped = true;
+            } else if id.starts_with("pool:") {
+                rest.pools.push(name);
+            } else if has("snapshot") {
+                rest.stayed.push(Stayed {
+                    id: id.into(),
+                    name,
+                    path: i["path"].as_str().map(str::to_owned),
+                    time: i["time"].clone(),
+                });
+            } else {
+                rest.unsaved.push(name);
+            }
+        }
+        rest
+    }
+}
+
+fn name_of(id: &str, name: Option<&str>) -> String {
+    let last = id.rsplit([':', '/']).next().unwrap_or_default();
+    name.unwrap_or(last).to_owned()
 }
 
 /// Something half filled that nobody needs any more, on `pool`.
@@ -129,7 +196,7 @@ fn litter_of(run: &str, item: &Item) -> Litter {
 
 impl Bring {
     /// Takes what is wanted from the list of a copy that was just read.
-    pub(super) fn new(listed: &Value, wanted: &Value, now: i64) -> Result<Self> {
+    pub(super) fn new(listed: &Value, wanted: &Value, here: &Value, now: i64) -> Result<Self> {
         let wanted: Vec<Wanted> = serde_json::from_value(wanted.clone()).map_err(|_| invalid())?;
         let listed = listed.as_array().ok_or_else(invalid)?;
         let take = |w: Wanted| {
@@ -172,6 +239,7 @@ impl Bring {
             ended: None,
             reminded: false,
             ending: false,
+            rest: Some(Rest::new(listed, &items, here)),
             items,
         })
     }
@@ -262,7 +330,7 @@ impl Bring {
         left.map(|i| litter_of(&self.run, i))
     }
     pub(super) fn view(&self) -> Value {
-        json!({"since":self.since,"ended":self.ended,"ending":self.ending,"items":self.items})
+        json!({"since":self.since,"ended":self.ended,"ending":self.ending,"items":self.items,"rest":self.rest})
     }
 }
 
@@ -293,8 +361,7 @@ impl Record {
         self.litter.extend(bring.left());
         for i in &bring.items {
             self.owed.retain(|o| o.item != i.id);
-            let last = i.id.rsplit([':', '/']).next().unwrap_or_default();
-            let name = i.name.as_deref().unwrap_or(last).to_owned();
+            let name = name_of(&i.id, i.name.as_deref());
             let bad = i.result.as_ref().and_then(|r| r["badCount"].as_u64());
             let copy = match i.state {
                 State::Back if bad.unwrap_or(0) == 0 => String::new(),
@@ -407,11 +474,12 @@ mod tests {
         let list = json!([
             item("vm:web", "tank/vms/web"), {"id":"app:web","place":"tank/app-web","path":"/a","snapshot":"a","uses":[{"kind":"vpn","name":"tunnel"}]}, item("app:tunnel", "tank/app-tunnel"), item("app:notes", "tank/app-notes"), item("share:Docs", "tank/docs"), item("folder:tank/films", "tank/films"), item("folder:old/x", "old/x")]);
         let wanted = json!([{"id":"vm:web","beside":true},{"id":"app:notes"},{"id":"share:Docs"},{"id":"folder:tank/films","beside":true},{"id":"folder:old/x"}]);
-        let mut bring = Bring::new(&list, &wanted, 10).unwrap();
-        assert!(Bring::new(&list, &json!([{"id":"share:Other"}]), 10).is_err());
+        let mut bring = Bring::new(&list, &wanted, &Value::Null, 10).unwrap();
+        assert!(Bring::new(&list, &json!([{"id":"share:Other"}]), &Value::Null, 10).is_err());
         let apps = Bring::new(
             &list,
             &json!([{"id":"app:web","agreed":"x"},{"id":"app:tunnel"}]),
+            &Value::Null,
             10,
         );
         let apps = apps.unwrap().items;
@@ -492,7 +560,7 @@ mod tests {
 
         // Finishing without the rest stops the copy that runs first.
         let mut record = Record {
-            bring: Some(Bring::new(&list, &wanted, 10).unwrap()),
+            bring: Some(Bring::new(&list, &wanted, &Value::Null, 10).unwrap()),
             now_back: Some("share:Docs".into()),
             ..Default::default()
         };
@@ -503,5 +571,27 @@ mod tests {
         assert_eq!(record.litter.len(), 5);
         // Copies with what isn't back are still needed.
         assert_eq!(record.owed.iter().filter(|o| o.copy == "a").count(), 5);
+    }
+
+    #[test]
+    fn what_stays_in_the_backup_is_told_at_the_end() {
+        let list = json!([
+            {"id":"share:docs","name":"docs","path":"/srv/pools/tank/docs","place":"tank/docs","snapshot":"a"},
+            {"id":"smart:1","name":"photos","path":"/run/pools/1/f1","place":"smart/photos","snapshot":"a","time":"2026-01-30T03:00:00Z"},
+            {"id":"smart:2","name":"music","path":"/run/pools/1/f2","place":"smart/music","snapshot":"a"},
+            {"id":"share:films","name":null},
+            {"id":"pool:old","name":"old"},
+        ]);
+        let wanted = json!([{"id":"share:docs"}]);
+        let bring = Bring::new(&list, &wanted, &json!(["smart:2"]), 10).unwrap();
+        let mut saved = serde_json::to_value(&bring).unwrap();
+        let bring: Bring = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(
+            bring.view()["rest"],
+            json!({"stayed":[{"id":"smart:1","name":"photos","path":"/run/pools/1/f1","time":"2026-01-30T03:00:00Z"}],"unsaved":["films"],"pools":["old"],"skipped":true})
+        );
+        saved.as_object_mut().unwrap().remove("rest");
+        let earlier: Bring = serde_json::from_value(saved).unwrap();
+        assert!(earlier.view()["rest"].is_null());
     }
 }

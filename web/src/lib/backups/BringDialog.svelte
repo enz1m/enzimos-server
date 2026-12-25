@@ -124,7 +124,7 @@
     busy = true;
     error = "";
     try {
-      await api.cloudBackup("bring", { destinationId: from, items: request });
+      await api.cloudBackup("bring", { destinationId: from, items: request, here: unable.filter((i) => isHere(i, sources)).map((i) => i.id) });
       open = false;
       onstarted();
     } catch (e) {

@@ -259,7 +259,7 @@
   if (initial === "backups" || initial === "backups-bad" || initial === "backups-none" || initial === "backups-restore" || initial === "backups-fix" || initial === "backups-busy" || initial.startsWith("backups-bring")) page = "snapshots";
   const backupsDemo = $derived(
     page === "snapshots"
-      ? makeBackupsDemo(({ "backups-bad": "bad", "backups-none": "none", "backups-restore": "restore", "backups-fix": "fix", "backups-busy": "busy", "backups-bring": "bring", "backups-bring-list": "bring-list", "backups-bring-stuck": "bring-stuck", "backups-bring-kept": "bring-kept" } as const)[initial] ?? "ok")
+      ? makeBackupsDemo(({ "backups-bad": "bad", "backups-none": "none", "backups-restore": "restore", "backups-fix": "fix", "backups-busy": "busy", "backups-bring": "bring", "backups-bring-list": "bring-list", "backups-bring-stuck": "bring-stuck", "backups-bring-kept": "bring-kept", "backups-bring-part": "bring-part" } as const)[initial] ?? "ok")
       : undefined,
   );
   const demoAccounts =

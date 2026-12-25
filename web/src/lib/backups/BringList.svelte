@@ -8,11 +8,12 @@
   import { Button, Dialog, Icon, Meter, PageHeader, Question, Row, Section, showToast } from "../ui";
   import { isApp, nameOf, poolOf, timeLeft, useText, type Part } from "./bring";
   import Choice from "./Choice.svelte";
+  import type { Source } from "../settings/cloudRestore";
   import type { CloudStatus } from "./model";
   import { cloudTitle } from "./names";
   import type { LocalPlace } from "./overview";
 
-  let { dest, places, nowSec, demo = false, onchanged }: { dest: CloudStatus; places: LocalPlace[]; nowSec: number; demo?: boolean; onchanged: () => void } = $props();
+  let { dest, places, sources, nowSec, demo = false, onopenshares, onchanged }: { dest: CloudStatus; places: LocalPlace[]; sources: Source[]; nowSec: number; demo?: boolean; onopenshares?: () => void; onchanged: () => void } = $props();
 
   const bring = $derived(dest.bring!);
   const job = $derived(dest.job && !dest.job.done && dest.job.action === "bring" ? dest.job : undefined);
@@ -30,13 +31,23 @@
   const list = (names: string[]) => new Intl.ListFormat(currentLocale()).format(names);
   const result = (i: Part) => (typeof i.result === "object" ? i.result : undefined);
   const incomplete = $derived(bring.items.some((i) => result(i)?.badCount));
+  const stayed = $derived(bring.rest?.stayed ?? []);
+  const unsaved = $derived(bring.rest?.unsaved ?? []);
+  const unread = $derived(bring.rest?.pools ?? []);
+  const rest = $derived([
+    stayed.length ? t("bring-part-help", { names: list(stayed.map((i) => i.name)) }) : "",
+    unsaved.length ? t("bring-unsaved", { names: list(unsaved) }) : "",
+    unread.length ? t("bring-unread", { names: list(unread) }) : "",
+  ].filter(Boolean).join(" "));
   const head = $derived(
     bring.ended
       ? incomplete
-        ? { tone: "warn", icon: "triangle-alert", title: t("bring-incomplete"), text: t("bring-incomplete-help") }
+        ? { tone: "warn", icon: "triangle-alert", title: t("bring-incomplete"), text: `${t("bring-incomplete-help")} ${rest}` }
         : kept.length
-          ? { tone: "warn", icon: "triangle-alert", title: t("bring-done-kept", { count: kept.length }), text: t("bring-done-kept-help", { names: list(kept.map(nameOf)) }) }
-          : { tone: "ok", icon: "circle-check", title: t("bring-done"), text: t("bring-done-help") }
+          ? { tone: "warn", icon: "triangle-alert", title: t("bring-done-kept", { count: kept.length }), text: `${t("bring-done-kept-help", { names: list(kept.map(nameOf)) })} ${rest}` }
+          : rest
+            ? { tone: "warn", icon: "triangle-alert", title: t(stayed.length || unsaved.length ? "bring-part" : "bring-chosen"), text: rest }
+            : { tone: "ok", icon: "circle-check", title: t(bring.rest?.skipped === false ? "bring-done" : "bring-chosen"), text: t("bring-done-help") }
       : stuck
         ? { tone: "warn", icon: "triangle-alert", title: t("bring-stuck", { count: open }), text: t("bring-stuck-help", { since }) }
         : { tone: "calm", icon: "rotate-ccw", title: t("bring-running"), text: [t("bring-running-count", { back: count("back"), total: bring.items.length - kept.length }), leftText, t("bring-running-help", { since })].filter(Boolean).join(" ") },
@@ -51,6 +62,8 @@
 
   // Two long names can shorten to the same one.
   const taken = (i: Part) => i.state === "kept" && bring.items.some((o) => o !== i && o.state === "back" && o.place === i.place);
+  // It was shared, and its files are here as a folder that nobody shares.
+  const unshared = (i: Part) => i.state === "back" && i.id.startsWith("share:") && !sources.some((s) => s.id === i.id) && sources.some((s) => s.id === `folder:${i.place}`);
   function text(i: Part): string {
     const size = i.bytes === null ? "" : bytes(i.bytes);
     const bad = result(i)?.badCount ?? 0;
@@ -66,6 +79,7 @@
       result(i)?.approve ? t(i.id.startsWith("custom:") ? "bring-app-off" : "bring-app-install") : "",
       ...(result(i)?.uses ?? []).map((u) => t(...useText(u))),
       result(i)?.without ? t("bring-vm-without") : "",
+      unshared(i) ? t("bring-share-again") : "",
     ].filter(Boolean).join(" · ");
   }
 
@@ -101,6 +115,7 @@
   <Row title={nameOf(i)} subtitle={text(i) || undefined} icon={{ a: "box", v: "monitor", c: "box" }[i.id[0]] ?? "folder"} leading={i.id.startsWith("app:") ? tile : undefined}>
     {#snippet trailing()}
       {#if result(i)?.bad?.length}<Button onclick={() => { shown = i; filesOpen = true; }}>{t("bring-files")}</Button>{/if}
+      {#if unshared(i) && onopenshares}<Button onclick={onopenshares}>{t("nav-shares")}</Button>{/if}
       {#if held(i) && bring.ending}<span class="muted">{t("bring-item-left")}</span>
       {:else if held(i)}
         {#if movable(i)}<Button disabled={busy} onclick={() => { moved = i; target = others(i).find((p) => fits(i, p))?.name ?? ""; moveOpen = true; }}>{t("bring-another-pool")}</Button>{/if}
@@ -133,6 +148,13 @@
     {#each g.items as i (i.id)}{@render part(i)}{/each}
   {/each}
 </Section>
+
+{#if stayed.length}
+  <Section title={t("bring-stayed")}>
+    {#each stayed as i (i.id)}<Row title={i.name} subtitle={[i.time ? date(i.time) : "", i.path].filter(Boolean).join(" · ") || undefined} icon="folder" />{/each}
+    <p class="hand">{t("bring-by-hand", { done: t("done"), open: t("backups-bring-back"), action: t("backups-restore-title") })}</p>
+  </Section>
+{/if}
 
 <Question
   bind:open={ending}
@@ -180,6 +202,7 @@
   .bar { width: 150px; }
   .good { display: inline-flex; align-items: center; gap: 6px; }
   .good > :global(.icon) { color: var(--enz-tone-success-fg); }
+  .hand { margin: 0; padding: 10px; font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
   .muted { color: var(--enz-text-muted); }
   .stack { display: grid; gap: var(--enz-space-5); }
   .names { display: grid; gap: 4px; max-height: 200px; margin-top: 8px; overflow: auto; font-size: var(--enz-text-footnote); text-align: start; overflow-wrap: anywhere; }

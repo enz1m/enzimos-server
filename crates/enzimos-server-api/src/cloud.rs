@@ -1286,7 +1286,8 @@ async fn handle(
                     "The backups changed. Open the list again.",
                 )
             })?;
-            t.bring = Some(bring::Bring::new(listed, &args["items"], now)?);
+            let here = &args["here"];
+            t.bring = Some(bring::Bring::new(listed, &args["items"], here, now)?);
             t.listed = None;
             svc.save(&state.sealer, &r)?;
             "cloud-restore"
