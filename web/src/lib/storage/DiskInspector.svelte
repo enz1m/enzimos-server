@@ -64,8 +64,9 @@
 
   const empty = $derived(disk.role.kind === "empty" && !disk.identityShared && !!disk.byId);
   const running = $derived(!!burnIn && !burnIn.finished);
-  const erasable = $derived(!["empty", "system", "pool", "inUse"].includes(disk.role.kind) && !disk.identityShared && !!disk.byId);
+  const erasable = $derived(!["empty", "system", "pool", "vm", "inUse"].includes(disk.role.kind) && !disk.identityShared && !!disk.byId);
   let eraseOpen = $state(false);
+  let freeOpen = $state(false);
   let burnOpen = $state(false);
   let stopOpen = $state(false);
 
@@ -106,6 +107,9 @@
       {/if}
       {#if erasable && !running}
         <Button variant="destructive" size="md" icon="trash-2" onclick={() => (eraseOpen = true)}>{t("disk-erase")}</Button>
+      {/if}
+      {#if disk.role.kind === "vm" && disk.role.away}
+        <Button size="md" onclick={() => (freeOpen = true)}>{t("disk-release")}</Button>
       {/if}
     </div>
   </div>
@@ -244,7 +248,7 @@
   </div>
 </div>
 
-<DiskChanges {disk} bind:burnOpen bind:stopOpen bind:eraseOpen {onchanged} />
+<DiskChanges {disk} bind:burnOpen bind:stopOpen bind:eraseOpen bind:freeOpen {onchanged} />
 
 <style>
   .disk-inspector { display: flex; flex-direction: column; gap: var(--enz-space-7); min-width: 0; }

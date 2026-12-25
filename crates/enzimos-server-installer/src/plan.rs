@@ -53,7 +53,7 @@ pub fn holds(role: &DiskRole) -> Text {
         {
             Text::new("holds-smart-pool")
         }
-        DiskRole::InUse { .. } => Text::new("holds-in-use"),
+        DiskRole::InUse { .. } | DiskRole::Vm { .. } => Text::new("holds-in-use"),
         DiskRole::Unknown { .. } => Text::new("holds-unknown"),
     }
 }
@@ -68,7 +68,7 @@ pub fn eligibility(disk: &StorageDisk, mounted: bool) -> Eligibility {
     if mounted || disk.role == DiskRole::System {
         return refused("disk-in-use");
     }
-    if matches!(disk.role, DiskRole::InUse { .. }) {
+    if matches!(disk.role, DiskRole::InUse { .. } | DiskRole::Vm { .. }) {
         return refused(match holds(&disk.role).key {
             "disk-read-only" => "disk-read-only",
             "holds-smart-pool" => "disk-in-smart-pool",

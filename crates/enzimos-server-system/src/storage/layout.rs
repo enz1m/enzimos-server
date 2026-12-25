@@ -1315,7 +1315,7 @@ fn destroy_claimed(
     }
     // The pool is gone: its VMs, apps, backups setting and Docker's storage go
     // with it.
-    crate::vms::on_pool::forget(|pool| pool == name);
+    crate::vms::on_pool::forget(state, |pool| pool == name);
     for id in &app_ids {
         if deps.docker || crate::apps::uninstall(apps, id).is_err() {
             apps.forget_app(id);

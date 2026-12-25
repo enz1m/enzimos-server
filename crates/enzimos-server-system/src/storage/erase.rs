@@ -838,12 +838,25 @@ fn refuse_in_use(held: &Held, parts: &[Partition]) -> Result<(), Refusal> {
             return Err(busy(format!("{} is used for swap", held.name)));
         }
     }
+    if let Some((pool, name)) = zfs_pool_using(&held.name, &names)? {
+        return Err(busy(format!("{name} is part of the ZFS pool {pool}")));
+    }
+    Ok(())
+}
+
+/// The imported ZFS pool that uses the disk `disk`, whose own and partitions'
+/// kernel names are `names`, and the name it uses. ZFS holds its disks without
+/// showing up as a mount or a holder.
+pub(crate) fn zfs_pool_using(
+    disk: &str,
+    names: &[String],
+) -> Result<Option<(String, String)>, Refusal> {
     // Without the ZFS module loaded no pool can be imported.
     let zfs_loaded = Path::new("/sys/module/zfs")
         .try_exists()
         .map_err(|e| unknown(format!("zfs: {e}")))?;
     if !zfs_loaded {
-        return Ok(());
+        return Ok(None);
     }
     let out = Command::new("zpool")
         .args(["status", "-P", "-L"])
@@ -854,11 +867,7 @@ fn refuse_in_use(held: &Held, parts: &[Partition]) -> Result<(), Refusal> {
     if !out.status.success() && !errors.contains("no pools available") {
         return Err(unknown(format!("zpool: {}", errors.trim())));
     }
-    let ours = own_links(&held.name)?;
-    if let Some((pool, name)) = zpool_user(&text, &names, &ours, kernel_name).map_err(unknown)? {
-        return Err(busy(format!("{name} is part of the ZFS pool {pool}")));
-    }
-    Ok(())
+    zpool_user(&text, names, &own_links(disk)?, kernel_name).map_err(unknown)
 }
 
 fn zero(file: &File, ranges: &[(u64, u64)]) -> Result<(), Refusal> {
@@ -1169,6 +1178,26 @@ fn finish_erase(disk: &PlannedDisk, held: Held) -> Result<Prepared, Refusal> {
     Ok(prepared)
 }
 
+/// The refusal of a disk that a VM is given.
+pub(super) fn given_to_vm(disk: &StorageDisk) -> Option<Refusal> {
+    let DiskRole::Vm { vm, pool, away } = &disk.role else {
+        return None;
+    };
+    let name = format!("{} {}", disk.disk.model, disk.disk.serial);
+    Some(Refusal(
+        "disk-in-use",
+        if *away {
+            format!(
+                "{name} is given to the VM {vm} on the pool {pool}, which can't be read now. If the VM won't come back, free the disk first, in its details"
+            )
+        } else {
+            format!(
+                "{name} is given to the VM {vm}. If the VM no longer needs it, take it out of the VM first"
+            )
+        },
+    ))
+}
+
 /// The disk a `disk-erase` may erase: not the system's, not in a pool, not
 /// in use, not being burned in, with a stable path that names only it.
 fn erasable(inventory: &[StorageDisk], id: &str) -> Result<(PlannedDisk, DiskRole), Refusal> {
@@ -1176,6 +1205,9 @@ fn erasable(inventory: &[StorageDisk], id: &str) -> Result<(PlannedDisk, DiskRol
         .iter()
         .find(|d| d.disk.id == id)
         .ok_or_else(|| Refusal("disk-not-found", id.into()))?;
+    if let Some(refused) = given_to_vm(disk) {
+        return Err(refused);
+    }
     let name = format!("{} {}", disk.disk.model, disk.disk.serial);
     match &disk.role {
         DiskRole::System => {

@@ -199,6 +199,7 @@ pub const OPERATIONS: &[(&str, Confirm)] = &[
     ("vm-usb-detach", Session),
     ("vm-import", Session),
     ("vm-media-delete", Session),
+    ("vm-disk-free", Session),
 ];
 
 pub fn routes() -> Router<AppState> {

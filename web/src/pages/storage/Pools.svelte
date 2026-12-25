@@ -443,7 +443,7 @@
     storage.disks.filter((d) => diskNeedsAttention(d, burnInOf(d.disk.id))).length,
   );
   const filteredDisks = $derived(filterDisks(storage.disks, query, diskFilter, t, burnIns ?? []));
-  const ours = (d: StorageDisk) => d.role.kind === "system" || d.role.kind === "pool" || d.role.kind === "inUse";
+  const ours = (d: StorageDisk) => ["system", "pool", "vm", "inUse"].includes(d.role.kind);
   const testing = (d: StorageDisk) => Boolean(burns?.includes(d.disk.id));
   const diskGroups = $derived({
     unused: filteredDisks.filter((d) => eligible(d) && !testing(d)),

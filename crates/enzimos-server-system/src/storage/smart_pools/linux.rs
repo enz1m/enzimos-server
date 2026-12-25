@@ -1184,6 +1184,16 @@ pub(super) mod fixture {
     thread_local! {
         static SCRIPT: RefCell<Option<Script>> = const { RefCell::new(None) };
     }
+    pub(in super::super) fn with_pvs(row: String, f: impl FnOnce()) {
+        SCRIPT.set(Some(Script {
+            responses: [row].into(),
+            calls: vec![],
+        }));
+        f();
+        let script = SCRIPT.take().unwrap();
+        assert_eq!(script.calls.len(), 1);
+        assert_eq!(script.calls[0][0], "pvs");
+    }
     pub(in super::super) fn without_commands(f: impl FnOnce()) {
         SCRIPT.set(Some(Script {
             responses: VecDeque::new(),

@@ -69,9 +69,10 @@ fn in_datasets(pool: &str, names: &str) -> OnPool {
     }
 }
 
-/// Makes libvirt forget the VMs of deleted pools, so that their names are
-/// free again. VMs that weren't made here stay.
-pub fn forget(deleted: impl Fn(&str) -> bool) {
+/// Forgets the VMs of deleted pools, here and in libvirt, so that their names
+/// and disks are free again. VMs that weren't made here stay.
+pub fn forget(storage: &StateFiles, deleted: impl Fn(&str) -> bool) {
+    super::disks::forget(storage, &deleted);
     let Some(names) = try_run("virsh", &["-c", CONNECT, "-q", "list", "--all", "--name"]) else {
         return;
     };

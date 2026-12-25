@@ -12,6 +12,7 @@
     burnOpen = $bindable(false),
     stopOpen = $bindable(false),
     eraseOpen = $bindable(false),
+    freeOpen = $bindable(false),
     onchanged,
     onerased = onchanged,
   }: {
@@ -19,6 +20,7 @@
     burnOpen?: boolean;
     stopOpen?: boolean;
     eraseOpen?: boolean;
+    freeOpen?: boolean;
     onchanged: () => void;
     onerased?: () => void;
   } = $props();
@@ -64,6 +66,22 @@
   request={() => ({ operation: "disk-erase", params: { disk: disk.disk.id } })}
   ondone={onerased}
 />
+
+<ChangeDialog
+  bind:open={freeOpen}
+  icon="hard-drive"
+  {facts}
+  title={t("disk-release-title", { disk: name })}
+  confirm={t("disk-release")}
+  destructive
+  done={t("disk-release-done", { disk: name })}
+  request={() => ({ operation: "vm-disk-free", params: { disk: disk.disk.id } })}
+  ondone={onchanged}
+>
+  {#snippet form()}
+    <div class="form"><p>{t("disk-release-explain", { vm: disk.role.kind === "vm" ? disk.role.vm : "", pool: disk.role.kind === "vm" ? disk.role.pool : "" })}</p></div>
+  {/snippet}
+</ChangeDialog>
 
 <ChangeDialog
   icon="hard-drive"

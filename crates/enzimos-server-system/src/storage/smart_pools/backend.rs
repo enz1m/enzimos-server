@@ -2708,7 +2708,7 @@ impl Operation {
                     && job.operation == enzimos_server_protocol::SmartOperation::SmartPoolDestroy
                 {
                     if let Some(layout) = before {
-                        super::workloads::forget_vms(id, &layout);
+                        super::workloads::forget_vms(&self.state, id, &layout);
                     }
                     return Ok(json!({"pool":id,"notErased":s.not_erased(&job)?}));
                 }
@@ -3002,7 +3002,7 @@ impl Operation {
                     }
                     return Err(e);
                 }
-                super::workloads::forget_vms(id, &layout);
+                super::workloads::forget_vms(&self.state, id, &layout);
                 return Ok(json!({"pool":id,"notErased":s.not_erased(&job)?}));
             }
             "smart-folder-preset-set" => {
@@ -6785,11 +6785,68 @@ pub(super) fn before_repair(l: &super::Layout, lost: &String) -> Option<&'static
         )
 }
 
-fn is_disk_of(entry: &enzimos_server_protocol::StorageDisk, m: &super::Member) -> bool {
+fn is_disk_of(
+    durable: &crate::storage::state::Durable,
+    entry: &enzimos_server_protocol::StorageDisk,
+    m: &super::Member,
+) -> bool {
     entry.disk.id == m.disk.id
         && entry.disk.serial == m.disk.serial
         && !entry.by_id.is_empty()
         && !entry.identity_shared
+        && !durable.is_given_to_vm(entry)
+}
+
+#[test]
+fn a_lost_disk_that_a_vm_was_given_is_not_the_pools_own_any_more() {
+    let m = super::tests::member(1);
+    let entry = serde_json::from_value(json!({
+        "disk": {"name": "none", "id": m.disk.id, "model": "", "serial": m.disk.serial,
+            "sizeBytes": 1, "rotational": true, "transport": "", "health": "unknown",
+            "healthNotes": [], "temperatureCelsius": 0, "asleep": false, "slot": null},
+        "role": {"kind": "inUse", "reason": "Smart Pool member or recovery disk"},
+        "byId": m.disk.by_id,
+    }))
+    .unwrap();
+    let mut durable = crate::storage::state::Durable::default();
+    assert!(is_disk_of(&durable, &entry, &m));
+    durable.vm_disks = vec![crate::storage::state::VmDisks {
+        behind: [m.disk.id.clone()].into(),
+        ..Default::default()
+    }];
+    assert!(!is_disk_of(&durable, &entry, &m));
+    // Without the virtual machine only the disk itself tells.
+    let mut now = json!({"pttype": "gpt", "fstype": null, "children": [
+        {"partuuid": m.records_guid, "fstype": null, "uuid": null},
+        {"partuuid": m.data_guid, "fstype": "LVM2_member", "uuid": m.pv_uuid},
+    ]});
+    let group = super::provision::vg("pool", &m);
+    let own = format!(
+        "{}|{}|{}|1|512|37|enz_vg|0|local",
+        m.pv_uuid, group, m.vg_uuid
+    );
+    // Same GPT and PV, but another group, possibly even with the same name.
+    for (row, expected) in [
+        (own.clone(), true),
+        (own.replace(&group, "foreign"), false),
+        (own.replace(&m.vg_uuid, "foreign"), false),
+        (String::new(), false),
+    ] {
+        super::linux::fixture::with_pvs(row, || {
+            assert_eq!(super::returned::holds_member("pool", &now, &m), expected);
+        });
+    }
+    let mut extra = now.clone();
+    extra["children"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"fstype": "ext4"}));
+    assert!(!super::returned::holds_member("pool", &extra, &m));
+    now["children"][0]["fstype"] = json!("ext4");
+    assert!(!super::returned::holds_member("pool", &now, &m));
+    now["children"][0]["fstype"] = Value::Null;
+    now["children"][1] = json!({"partuuid": m.data_guid, "fstype": "ntfs", "uuid": "1"});
+    assert!(!super::returned::holds_member("pool", &now, &m));
 }
 
 /// Whether the disk of this lost member can be erased and added again.
@@ -6802,7 +6859,8 @@ fn reusable(
 ) -> Result<bool> {
     Ok(super::provision::needed_from(s, pool, l, m)?.is_none()
         && !crate::storage::silent::gone(&entry.by_id)
-        && !super::returned::still_holds(entry, l, &s.left_before()?))
+        && !super::returned::still_holds(entry, l, &s.left_before()?)
+        && super::returned::still_ours(pool, entry, l))
 }
 
 /// A lost disk of this pool that is connected again. It is offered whatever has
@@ -6820,8 +6878,9 @@ fn returned_disk(
     if lost.is_empty() {
         return Ok(None);
     }
-    for entry in &crate::storage::inventory::gather_with(&state.durable_checked()?, Some(s))? {
-        for m in lost.iter().filter(|m| is_disk_of(entry, m)) {
+    let durable = state.durable_checked()?;
+    for entry in &crate::storage::inventory::gather_with(&durable, Some(s))? {
+        for m in lost.iter().filter(|m| is_disk_of(&durable, entry, m)) {
             if reusable(s, pool, l, m, entry)? {
                 return Ok(Some(entry.disk.id.clone()));
             }
@@ -6956,9 +7015,10 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
                 "The pool has 32 members and no suitable spare. Check the disk layout at the console.",
             );
         }
-        let inventory = crate::storage::inventory::gather_with(&state.durable_checked()?, Some(s))?;
+        let durable = state.durable_checked()?;
+        let inventory = crate::storage::inventory::gather_with(&durable, Some(s))?;
         for entry in &inventory {
-            if is_disk_of(entry, m) {
+            if is_disk_of(&durable, entry, m) {
                 if !added_again(l, m) && reusable(s, pool, l, m, entry)? {
                     candidates.push(entry.disk.id.clone());
                     returned = Some(entry.disk.id.clone());

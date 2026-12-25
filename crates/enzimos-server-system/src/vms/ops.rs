@@ -24,7 +24,7 @@ use crate::storage::{param_str, run, try_run};
 
 type Commands = Vec<Vec<String>>;
 
-fn blocking<F>(f: F) -> RunFuture
+pub(super) fn blocking<F>(f: F) -> RunFuture
 where
     F: FnOnce() -> Result<Value, Refusal> + Send + 'static,
 {
@@ -313,6 +313,7 @@ pub fn build_staged(
         }
         return Err(e);
     }
+    super::disks::remember(&vms.storage, true);
     Ok(paths)
 }
 
@@ -1318,6 +1319,7 @@ impl Provider for VmDelete {
                 }
             }
             run_all("vm-delete-failed", &paths.destroy())?;
+            super::disks::remember(&vms.storage, false);
             let _ = std::fs::remove_file(labels_file(&paths));
             let _ = std::fs::remove_file(guard::rollback_journal(&paths));
             let apps = crate::apps::Apps::system(vms.storage.clone());

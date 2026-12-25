@@ -239,6 +239,9 @@ impl Provider for DiskReplace {
             .iter()
             .find(|d| d.disk.id == new_id)
             .ok_or_else(|| Refusal("disk-not-found", new_id.into()))?;
+        if let Some(refused) = super::erase::given_to_vm(new) {
+            return Err(refused);
+        }
         if !can_take(&new.role, pool_name) {
             return Err(Refusal(
                 "disk-not-empty",
@@ -246,7 +249,6 @@ impl Provider for DiskReplace {
             ));
         }
         super::burnin::guard([(new.disk.id.as_str(), new.by_id.as_str())])?;
-        crate::vms::refuse_vm_disks(&self.state, std::slice::from_ref(&new.disk.id))?;
         if new.by_id.is_empty() {
             return Err(Refusal("disk-no-identity", new.disk.model.clone()));
         }
@@ -483,7 +485,6 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
     let inventory = inventory::gather(&durable)?;
     check_import_identities(std::slice::from_ref(new), &inventory)?;
     super::burnin::guard([(new.id.as_str(), new.by_id.as_str())])?;
-    crate::vms::refuse_vm_disks(state, std::slice::from_ref(&new.id))?;
     // The new disk must still be the empty disk that was reviewed.
     match inventory.iter().find(|d| d.disk.id == new.id) {
         Some(d) if can_take(&d.role, &pool_name) && !d.identity_shared => {}

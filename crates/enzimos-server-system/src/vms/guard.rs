@@ -523,7 +523,8 @@ pub fn sync_forwarding(f: &Forwarding) {
 // ---------------------------------------------------------------- disks
 
 /// Why the host uses a disk right now, if it does: something mounted on it
-/// or a partition, swap, or a kernel holder (device mapper, md, LVM).
+/// or a partition, swap, a kernel holder (device mapper, md, LVM) or an
+/// imported ZFS pool.
 pub fn disk_in_use(name: &str) -> Option<String> {
     if !enzimos_server_vms::names::valid_iface(name) {
         return Some("unknown disk".into());
@@ -554,15 +555,23 @@ pub fn disk_in_use(name: &str) -> Option<String> {
     let Ok(parts) = std::fs::read_dir(format!("/sys/block/{name}")) else {
         return Some(format!("{name} cannot be checked"));
     };
+    let mut names = vec![name.to_owned()];
     for part in parts.flatten() {
         let p = part.file_name().to_string_lossy().into_owned();
-        if p.starts_with(name) && holders(&p) > 0 {
+        if !p.starts_with(name) {
+            continue;
+        }
+        if holders(&p) > 0 {
             return Some(format!(
                 "{p} is held by another device, or cannot be checked"
             ));
         }
+        names.push(p);
     }
-    None
+    match crate::storage::erase::zfs_pool_using(name, &names) {
+        Ok(using) => using.map(|(pool, _)| format!("in the ZFS pool {pool}")),
+        Err(e) => Some(format!("{name} cannot be checked: {}", e.1)),
+    }
 }
 
 /// What `lsblk --json` says about a disk being in use; a missing or

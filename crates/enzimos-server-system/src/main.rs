@@ -328,6 +328,7 @@ async fn main() -> ExitCode {
     enzimos_server_system::files::recover_staged_restores(&storage);
     let apps = apps::Apps::system(storage.clone());
     let vms = vms::Vms::system(storage.clone());
+    vms::disks::remember_soon(&storage);
     let registry = Registry::default()
         .with(pools::PoolCreate {
             state: storage.clone(),
@@ -458,7 +459,8 @@ async fn main() -> ExitCode {
         .with(vms::ops::VmUsbAttach(vms.clone()))
         .with(vms::ops::VmUsbDetach(vms.clone()))
         .with(vms::ops::VmImport(vms.clone()))
-        .with(vms::ops::VmMediaDelete(vms.clone()));
+        .with(vms::ops::VmMediaDelete(vms.clone()))
+        .with(vms::disks::VmDiskFree(vms.clone()));
     let console = vms::console::Console::new(vms.clone(), allowed.clone());
     let (registry, queries) = enzimos_server_system::storage::smart_pools::backend::register(
         registry,
@@ -826,6 +828,7 @@ async fn main() -> ExitCode {
                 enzimos_server_system::storage::zfs_return::look(&state);
                 enzimos_server_system::storage::array::open_left(&state);
                 if run_mounts {
+                    vms::disks::remember_soon(&state);
                     enzimos_server_system::storage::mounts::reconnect(&state);
                     shares::retry(&state);
                 }

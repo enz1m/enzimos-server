@@ -72,6 +72,9 @@ pub fn select_empty(
                 ),
             ));
         }
+        if let Some(refused) = super::erase::given_to_vm(disk) {
+            return Err(refused);
+        }
         if disk.role != DiskRole::Empty {
             return Err(Refusal(
                 "disk-not-empty",
@@ -347,7 +350,6 @@ impl Provider for PoolCreate {
             .map_err(|_| Refusal("request-invalid", "disks is a list of disk ids".into()))?;
         let inventory = inventory::gather(&durable)?;
         let disks = select_empty(&ids, &inventory)?;
-        crate::vms::refuse_vm_disks(&self.state, &ids)?;
         let sizes: Vec<u64> = disks.iter().map(|d| d.size_bytes).collect();
         let capacity = capacity(kind, layout, &sizes)?;
         let encrypted = params["encrypted"] == true;
@@ -417,10 +419,6 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
     check_name_free(&durable, &name)?;
     let inventory = inventory::gather(&durable)?;
     check_identities(&disks, &inventory)?;
-    crate::vms::refuse_vm_disks(
-        state,
-        &disks.iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
-    )?;
     let encrypted = plan["encrypted"] == true;
     let tpm_auto_unlock = plan["tpmAutoUnlock"] == true;
     if encrypted {

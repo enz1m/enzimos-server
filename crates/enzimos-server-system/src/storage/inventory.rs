@@ -763,6 +763,17 @@ fn gather_by(
                 } else {
                     role
                 };
+                let role = match role {
+                    DiskRole::System | DiskRole::Pool { .. } | DiskRole::InUse { .. } => role,
+                    role => managed
+                        .vms_of(&disk.id, &managed.controllers(&block.name))
+                        .next()
+                        .map_or(role, |v| DiskRole::Vm {
+                            vm: v.vm.clone(),
+                            pool: v.pool.clone(),
+                            away: crate::vms::disks::away_last_seen(v),
+                        }),
+                };
                 let silent = silent.contains(&block.name) || block.raw["silent"] == true;
                 StorageDisk {
                     disk,

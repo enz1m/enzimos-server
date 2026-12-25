@@ -399,6 +399,7 @@ export function filterDisks(
       d.role.kind,
       d.role.kind === "pool" ? d.role.pool : "",
       d.role.kind === "inUse" ? d.role.reason : "",
+      d.role.kind === "vm" ? d.role.vm : "",
     ]
       .join(" ")
       .toLowerCase();

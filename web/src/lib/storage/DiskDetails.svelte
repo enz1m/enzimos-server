@@ -9,7 +9,7 @@
   import { t } from "../i18n";
   import { Badge, Button, Dialog, Meter, Row, showToast } from "../ui";
   import DiskChanges from "./DiskChanges.svelte";
-  import { roleNote, transportName } from "./roles";
+  import { roleLabel, roleNote, transportName } from "./roles";
   import { driveName } from "./drives";
 
   let {
@@ -54,8 +54,9 @@
   const running = $derived(!!burnIn && !burnIn.finished);
   // A disk with old data that nothing uses and that has an identity of its
   // own; the root service checks again when it runs.
-  const erasable = $derived(!["empty", "system", "pool", "inUse"].includes(disk.role.kind) && !disk.identityShared && !!disk.byId);
+  const erasable = $derived(!["empty", "system", "pool", "vm", "inUse"].includes(disk.role.kind) && !disk.identityShared && !!disk.byId);
   let eraseOpen = $state(false);
+  let freeOpen = $state(false);
   let burnOpen = $state(false);
   let stopOpen = $state(false);
   const counters = ["reallocated", "pending", "uncorrectable", "crcErrors", "mediaErrors"] as const;
@@ -99,6 +100,11 @@
           {#snippet trailing()}<Button onclick={() => (burnOpen = true)}>{burnIn ? t("burn-in-again") : t("burn-in-start")}</Button>{/snippet}
         </Row>
       {/if}
+    {/if}
+    {#if disk.role.kind === "vm"}
+      <Row icon="monitor" title={roleLabel(disk.role).label} subtitle={roleNote(disk.role)}>
+        {#snippet trailing()}{#if disk.role.kind === "vm" && disk.role.away}<Button onclick={() => (freeOpen = true)}>{t("disk-release")}</Button>{/if}{/snippet}
+      </Row>
     {/if}
     {#if erasable && !running}
       <Row icon="trash-2" title={t("disk-erase-why")} subtitle={disk.role.kind === "replaced" ? roleNote(disk.role) : t("disk-erase-hint")}>
@@ -155,7 +161,7 @@
   {#snippet actions()}<Button autofocus onclick={() => (open = false)}>{t("close")}</Button>{/snippet}
 </Dialog>
 
-<DiskChanges {disk} bind:burnOpen bind:stopOpen bind:eraseOpen {onchanged} onerased={() => { open = false; onchanged(); }} />
+<DiskChanges {disk} bind:burnOpen bind:stopOpen bind:eraseOpen bind:freeOpen {onchanged} onerased={() => { open = false; onchanged(); }} />
 
 <style>
   .body { display: flex; flex-direction: column; gap: var(--enz-space-5); color: var(--enz-text); }

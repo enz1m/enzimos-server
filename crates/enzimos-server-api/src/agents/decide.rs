@@ -143,6 +143,7 @@ const RULES: &[(&str, Rule)] = &[
     ("vm-import", Never),
     ("vm-library-setup", Never),
     ("vm-media-delete", Never),
+    ("vm-disk-free", Never),
     ("vm-snapshot-rollback", Never),
     ("vm-usb-attach", Never),
     ("vm-usb-detach", Never),

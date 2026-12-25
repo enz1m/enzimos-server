@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use enzimos_server_protocol::{
-    GroupAccess, PoolKind, PoolLayout, ShareAccess, ShareGroup, SnapshotPolicy,
+    GroupAccess, PoolKind, PoolLayout, ShareAccess, ShareGroup, SnapshotPolicy, StorageDisk,
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,21 @@ pub struct LuksMember {
     pub by_id: String,
     pub luks_uuid: String,
     pub mapper: String,
+}
+
+/// The disks one VM is given.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VmDisks {
+    pub vm: String,
+    /// The pool with the VM's files.
+    pub pool: String,
+    /// Ids of disks given by themselves.
+    pub disks: BTreeSet<String>,
+    /// Addresses of the PCI devices it is given.
+    pub pci: BTreeSet<String>,
+    /// Ids of the disks last seen behind those.
+    pub behind: BTreeSet<String>,
 }
 
 /// A pool created here.
@@ -193,6 +208,9 @@ pub struct Durable {
     pub gone_files: BTreeMap<String, BTreeMap<String, u64>>,
     /// What was stopped to close a pool, by pool.
     pub stopped: BTreeMap<String, super::mirror::Stopped>,
+    /// What VMs are given. Kept here because a VM's own settings can't be
+    /// read while its pool is locked or away.
+    pub vm_disks: Vec<VmDisks>,
 }
 
 impl Durable {
@@ -207,6 +225,44 @@ impl Durable {
             .iter()
             .filter(|(_, r)| r.pool == pool && managed.disks.contains(&r.old))
             .collect()
+    }
+
+    /// The VMs that are given the disk `id`, itself or with one of the PCI
+    /// devices at `controllers`.
+    pub fn vms_of<'a>(
+        &'a self,
+        id: &'a str,
+        controllers: &'a BTreeSet<String>,
+    ) -> impl Iterator<Item = &'a VmDisks> {
+        self.vm_disks.iter().filter(move |v| {
+            v.disks.contains(id) || v.behind.contains(id) || !v.pci.is_disjoint(controllers)
+        })
+    }
+
+    /// Whether a VM is given this disk. The disk's role doesn't say it for a
+    /// member of a Smart Pool, which stays in use there.
+    pub fn is_given_to_vm(&self, disk: &StorageDisk) -> bool {
+        self.vms_of(&disk.disk.id, &self.controllers(&disk.disk.name))
+            .next()
+            .is_some()
+    }
+
+    pub(super) fn refuse_vm_disk(&self, disk: &StorageDisk) -> Result<(), Refusal> {
+        if self.is_given_to_vm(disk) {
+            return Err(Refusal(
+                "disk-not-empty",
+                "This disk belongs to a virtual machine. Remove it there first.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The PCI devices a disk is behind, if a VM has any at all.
+    pub fn controllers(&self, disk: &str) -> BTreeSet<String> {
+        if self.vm_disks.iter().all(|v| v.pci.is_empty()) {
+            return BTreeSet::new();
+        }
+        enzimos_server_vms::host::disk_controllers(Path::new("/"), disk).unwrap_or_default()
     }
 
     /// Forgets what a disk was before it is erased.

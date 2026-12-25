@@ -806,7 +806,7 @@ export function protect(disks: StorageDisk[], s: Status | null, t: Text) {
   const owned = new Set(s?.protected);
   const unknown = !s || !!s.activity || (s.supported && !Array.isArray(s.protected));
   return disks.map((d) => {
-    if (["system", "pool"].includes(d.role.kind)) return d;
+    if (["system", "pool", "vm"].includes(d.role.kind)) return d;
     const owner = s?.pools.find(
       (p) =>
         p.inventory?.members.some((m) => m.disk.id === d.disk.id) || p.inventory?.retired.some((m) => m.disk.id === d.disk.id),

@@ -85,6 +85,68 @@ pub(super) fn still_holds(d: &StorageDisk, l: &Layout, before: &BTreeMap<String,
         && matches!(d.role, DiskRole::InUse { .. })
 }
 
+/// Whether a disk that left this pool still holds what the pool wrote on it, or
+/// nothing at all. Another computer or a virtual machine may have used it since.
+pub(super) fn still_ours(pool: &str, d: &StorageDisk, l: &Layout) -> bool {
+    matches!(d.role, DiskRole::Empty) || matches_disk(pool, &d.disk.id, &d.by_id, l, true)
+}
+
+pub(super) fn matches_disk(
+    pool: &str,
+    id: &str,
+    path: &str,
+    l: &Layout,
+    allow_blank: bool,
+) -> bool {
+    let columns = "PTTYPE,FSTYPE,UUID,PARTUUID";
+    let listed = || {
+        let args = ["--json", "--tree", "--output", columns, path];
+        let listing = crate::storage::silent::run("lsblk", &args)?;
+        let mut listing: Value = serde_json::from_str(&listing).ok()?;
+        Some(listing["blockdevices"][0].take())
+    };
+    listed().is_some_and(|now| {
+        if allow_blank && is_blank(&now) {
+            return true;
+        }
+        l.retired.iter().filter(|m| m.disk.id == id).any(|m| {
+            // The report reads by PARTUUID. Check that it resolves to this disk.
+            (m.luks.is_some()
+                || crate::storage::erase::verify_partition(&super::crypto::raw(m), path, 2).is_ok())
+                && holds_member(pool, &now, m)
+        })
+    })
+}
+
+fn is_blank(now: &Value) -> bool {
+    now.get("pttype") == Some(&Value::Null)
+        && now.get("fstype") == Some(&Value::Null)
+        && now.get("uuid") == Some(&Value::Null)
+        && now["children"].is_null()
+}
+
+/// Both partitions, and in the second the volume that the pool made there.
+pub(super) fn holds_member(pool: &str, now: &Value, m: &Member) -> bool {
+    let Some(parts) = now["children"].as_array() else {
+        return false;
+    };
+    // A former member can keep its partition IDs even after someone reuses it.
+    if parts.len() != 2 || now["pttype"] != "gpt" || now.get("fstype") != Some(&Value::Null) {
+        return false;
+    }
+    let part = |id: &str| parts.iter().find(|p| p["partuuid"] == id);
+    let (kind, id) = match &m.luks {
+        Some(c) => ("crypto_LUKS", &c.uuid),
+        None => ("LVM2_member", &m.pv_uuid),
+    };
+    part(&m.records_guid).is_some_and(|p| {
+        p.get("fstype") == Some(&Value::Null) && p.get("uuid") == Some(&Value::Null)
+    }) && part(&m.data_guid).is_some_and(|p| p["fstype"] == kind && p["uuid"] == *id)
+        // A PV can join another group without changing its UUID. A locked
+        // container exposes only its LUKS identity.
+        && (m.luks.is_some() || super::provision::report(pool, m).is_ok())
+}
+
 impl Store {
     /// Disks that an imported pool went on without on its previous server, and
     /// the name of that pool. Only that server knew whether they hold newer

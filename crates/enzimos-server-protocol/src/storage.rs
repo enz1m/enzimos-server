@@ -26,6 +26,15 @@ pub enum DiskRole {
         #[serde(default)]
         changed: bool,
     },
+    /// Given to a VM, itself or with its controller: only the VM uses it.
+    Vm {
+        vm: String,
+        /// The pool with the VM's files.
+        pool: String,
+        /// The VM's settings can't be read now, so the disk can't be taken
+        /// out of it there.
+        away: bool,
+    },
     /// Was being copied to for a replacement in this pool that stopped. It
     /// can be used for another try, or erased.
     Unfinished { pool: String },

@@ -6,6 +6,7 @@
 
 pub mod bootctl;
 pub mod console;
+pub mod disks;
 pub mod guard;
 mod import;
 pub mod jobs;
@@ -24,7 +25,7 @@ use std::sync::{Arc, Mutex};
 
 use enzimos_server_protocol::{
     BootOptions, BootOptionsStatus, DiskRole, ForeignVms, PassthroughDisk, PciDevice, PoolKind,
-    UsbDevice, VmConfig, VmDiskSource, VmHost, VmNetworkMode, VmState, VmUsb,
+    UsbDevice, VmConfig, VmHost, VmNetworkMode, VmState, VmUsb,
 };
 use enzimos_server_vms::host::{self, HostUses, PciNames};
 use enzimos_server_vms::layout::{LIBRARY_PATH, VmPaths};
@@ -321,7 +322,9 @@ impl Vms {
     pub fn write_config(&self, paths: &VmPaths, config: &VmConfig) -> Result<(), Refusal> {
         let _guard = self.lock.lock().expect("vm lock");
         let bytes = serde_json::to_vec_pretty(config).expect("configs serialize");
-        write_private(&paths.config(), &bytes)
+        write_private(&paths.config(), &bytes)?;
+        disks::remember(&self.storage, true);
+        Ok(())
     }
 
     /// Library images by name, including ones still arriving.
@@ -362,8 +365,9 @@ impl Vms {
     /// Disks the host does not use, which VMs may take over: empty disks
     /// and plain file systems that nothing has mounted or holds. System,
     /// pool, imported, importable and unrecognised disks never qualify.
-    pub fn passthrough_disks(&self, configs: &[(VmConfig, VmPaths)]) -> Vec<PassthroughDisk> {
-        let inventory = inventory::gather(&self.storage.durable()).unwrap_or_default();
+    pub fn passthrough_disks(&self) -> Vec<PassthroughDisk> {
+        let durable = self.storage.durable();
+        let inventory = disks::gather(&durable).unwrap_or_default();
         inventory
             .into_iter()
             .filter(|d| !d.by_id.is_empty())
@@ -391,12 +395,9 @@ impl Vms {
                 if imported {
                     return None;
                 }
-                let used_by = configs
-                    .iter()
-                    .filter(|(c, _)| {
-                        c.disks.iter().any(|x| matches!(&x.source, VmDiskSource::Physical { disk_id, .. } if *disk_id == d.disk.id))
-                    })
-                    .map(|(c, _)| c.name.clone())
+                let used_by = durable
+                    .vms_of(&d.disk.id, &durable.controllers(&d.disk.name))
+                    .map(|v| v.vm.clone())
                     .collect();
                 Some(PassthroughDisk {
                     disk_id: d.disk.id.clone(),
@@ -420,7 +421,8 @@ impl Vms {
                 format!("cannot tell which devices the server needs: {e}"),
             )
         };
-        let inventory = inventory::gather(&self.storage.durable()).map_err(|r| unknown(r.1))?;
+        let durable = self.storage.durable_checked()?;
+        let inventory = disks::gather(&durable).map_err(|r| unknown(r.1))?;
         let mut uses = HostUses {
             uplinks: protected_interfaces().map_err(unknown)?,
             ..HostUses::default()
@@ -431,7 +433,13 @@ impl Vms {
                 uses.system_disks.push(d.disk.name);
             } else if let Some(why) =
                 storage_use(&d.role, smart.get(&d.disk.id).map(String::as_str), || {
-                    guard::disk_in_use(&d.disk.name)
+                    // A disk given by itself can't also go with its controller.
+                    durable
+                        .vm_disks
+                        .iter()
+                        .find(|v| v.disks.contains(&d.disk.id))
+                        .map(|v| format!("given to the VM {}", v.vm))
+                        .or_else(|| guard::disk_in_use(&d.disk.name))
                 })
             {
                 let what = [d.disk.name.as_str(), &d.disk.model, &d.disk.serial]
@@ -579,7 +587,7 @@ impl Vms {
                 .map(|s| (s.name, s.read_only))
                 .collect(),
             library,
-            disks: self.passthrough_disks(&configs),
+            disks: self.passthrough_disks(),
             others: configs
                 .into_iter()
                 .map(|(c, _)| c)
@@ -677,7 +685,7 @@ impl Vms {
             hugepages_free: memory.hugepages_free,
             interfaces: host::interfaces(&self.root),
             usb: self.usb_devices(&configs),
-            disks: self.passthrough_disks(&configs),
+            disks: self.passthrough_disks(),
             graphics,
             pools: self.pools().into_iter().map(|(n, _)| n).collect(),
             shares: self.shares().into_iter().map(|s| s.name).collect(),
@@ -1023,11 +1031,6 @@ fn storage_use(
     }
 }
 
-/// For storage: refuses to put disks that VMs are given into a pool.
-pub fn refuse_vm_disks(storage: &StateFiles, ids: &[String]) -> Result<(), Refusal> {
-    check_vm_disks(ids, Vms::system(storage.clone()).configs())
-}
-
 /// Erase needs a complete inventory. Pool repairs still use readable VMs only.
 pub(crate) fn refuse_vm_erase(storage: &StateFiles, id: &str) -> Result<(), Refusal> {
     let mut error = None;
@@ -1046,19 +1049,15 @@ fn check_erase_scan(
             format!("Cannot check VM disks before erasing. Check {why}"),
         ));
     }
-    check_vm_disks(&[id.to_owned()], configs)
-}
-
-fn check_vm_disks(ids: &[String], configs: Vec<(VmConfig, VmPaths)>) -> Result<(), Refusal> {
     for (config, _) in configs {
         for d in &config.disks {
-            if let VmDiskSource::Physical {
+            if let enzimos_server_protocol::VmDiskSource::Physical {
                 disk_id,
                 model,
                 serial,
                 ..
             } = &d.source
-                && ids.contains(disk_id)
+                && disk_id == id
             {
                 return Err(Refusal(
                     "disk-not-empty",
@@ -1144,7 +1143,6 @@ mod tests {
             matches!(result, Err(Refusal("vm-unreadable", why)) if why.contains("desk") && why.contains("fast"))
         );
         assert!(check_erase_scan("wwn-1", vec![], None).is_ok());
-        assert!(check_vm_disks(&["wwn-1".into()], vec![]).is_ok());
     }
 
     #[test]

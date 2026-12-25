@@ -9,7 +9,16 @@ export type DiskRole = { "kind": "empty" } | { "kind": "system" } | { "kind": "p
  * It was used without the pool's other disk, and has changes the
  * pool doesn't have.
  */
-changed: boolean, } | { "kind": "unfinished", pool: string, } | { "kind": "zfsMember", pool: string, guid: string, 
+changed: boolean, } | { "kind": "vm", vm: string, 
+/**
+ * The pool with the VM's files.
+ */
+pool: string, 
+/**
+ * The VM's settings can't be read now, so the disk can't be taken
+ * out of it there.
+ */
+away: boolean, } | { "kind": "unfinished", pool: string, } | { "kind": "zfsMember", pool: string, guid: string, 
 /**
  * The host that last imported the pool, from its label.
  */

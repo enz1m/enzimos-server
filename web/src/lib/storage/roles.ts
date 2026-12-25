@@ -31,6 +31,8 @@ export function roleLabel(role: DiskRole): { label: string; tone: Tone } {
       return { label: t("role-proxmox"), tone: "neutral" };
     case "plainData":
       return { label: role.label ? t("role-plain-labelled", { filesystem: role.filesystem, label: role.label }) : t("role-plain", { filesystem: role.filesystem }), tone: "neutral" };
+    case "vm":
+      return { label: t("role-vm", { vm: role.vm }), tone: "neutral" };
     case "inUse":
       return { label: t("role-in-use"), tone: "neutral" };
     case "unknown":
@@ -55,6 +57,8 @@ export function roleNote(role: DiskRole): string {
       return t(role.changed ? "role-note-replaced-changed" : "role-note-replaced", { pool: role.pool });
     case "unfinished":
       return t("role-note-unfinished", { pool: role.pool });
+    case "vm":
+      return t(role.away ? "role-note-vm-away" : "role-note-vm", { vm: role.vm, pool: role.pool });
     case "inUse":
     case "unknown":
       return role.reason;

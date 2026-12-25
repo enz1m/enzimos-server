@@ -298,6 +298,11 @@ pub fn lower_devices(root: &Path, iface: &str) -> Vec<String> {
     out
 }
 
+/// The PCI addresses on the way to a disk (`sda`), its controller included.
+pub fn disk_controllers(root: &Path, disk: &str) -> Result<BTreeSet<String>, String> {
+    pci_addresses_of(&root.join("sys/block").join(disk).join("device"))
+}
+
 /// The PCI addresses on the way to a sysfs device path; nothing for
 /// a virtual device without one, an error when it cannot be resolved.
 /// An NVMe drive that supports several controllers sits below its subsystem,
@@ -387,14 +392,14 @@ pub fn pci_devices(
     // Controllers on the path to a disk or interface the host needs.
     let mut needed: BTreeMap<String, String> = BTreeMap::new();
     for disk in &uses.system_disks {
-        for a in pci_addresses_of(&root.join("sys/block").join(disk).join("device"))? {
+        for a in disk_controllers(root, disk)? {
             needed.insert(a, format!("holds the system disk ({disk})"));
         }
     }
     // A controller can hold many disks: all of them are named.
     let mut storage: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for (disk, what) in &uses.used_disks {
-        for a in pci_addresses_of(&root.join("sys/block").join(disk).join("device"))? {
+        for a in disk_controllers(root, disk)? {
             storage.entry(a).or_default().push(what);
         }
     }

@@ -904,7 +904,8 @@ pub(super) fn reserve(
     if kind == "smart-pool-disk-add" {
         require(l.members.len() < 32, "member limit")?;
         let id = p["disk"].as_str().ok_or_else(|| invalid("missing disk"))?;
-        let mut inventory = inventory::gather_with(&state.durable_checked()?, Some(store))?;
+        let durable = state.durable_checked()?;
+        let mut inventory = inventory::gather_with(&durable, Some(store))?;
         // The old disk of this pool holds nothing that is still used, unless a
         // folder was lost with it.
         if let Some(old) = l.retired.iter().find(|m| m.disk.id == id) {
@@ -923,6 +924,17 @@ pub(super) fn reserve(
                         "This disk was part of {} on another server. It {}.",
                         l.name,
                         super::returned::LEFT_BEFORE
+                    )));
+                }
+                if durable.is_given_to_vm(d) {
+                    return Err(invalid(
+                        "This disk belongs to a virtual machine, so it is not erased. Take it out of the virtual machine first.",
+                    ));
+                }
+                if !super::returned::still_ours(pool, d, l) {
+                    return Err(invalid(format!(
+                        "This disk no longer holds what {} wrote on it. Something else may have used it since, so it is not erased. If nothing on it is needed, delete its partitions on another computer first.",
+                        l.name
                     )));
                 }
                 d.role = enzimos_server_protocol::DiskRole::Empty;
@@ -1141,7 +1153,23 @@ impl Provider for Allocation<'_> {
                 for old in j.layout.retired.iter().filter(|o| o.disk.id == m.disk.id) {
                     super::absence::close_volumes(&j.pool, old)?;
                 }
-                let held = erase::erase_held(&m.disk, &erase::reviewed(plan, &m.disk)?)?;
+                let reviewed = erase::reviewed(plan, &m.disk)?;
+                // Erase signatures include the PV UUID but cannot detect a new VG.
+                if j.layout.retired.iter().any(|old| old.disk.id == m.disk.id)
+                    && !reviewed.partitions.is_empty()
+                {
+                    require(
+                        super::returned::matches_disk(
+                            &j.pool,
+                            &m.disk.id,
+                            &m.disk.by_id,
+                            &j.layout,
+                            false,
+                        ),
+                        "The disk no longer matches the pool's records or cannot be read. It was not erased.",
+                    )?;
+                }
+                let held = erase::erase_held(&m.disk, &reviewed)?;
                 erase::handoff(&[held], || {
                     command(
                         "sgdisk",
