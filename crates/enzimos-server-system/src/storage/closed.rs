@@ -115,13 +115,21 @@ pub fn is_leftover(pool: &str) -> bool {
 
 /// Removes the empty folder of a pool that is gone.
 pub fn remove(pool: &str) {
+    remove_folder(&format!("{POOL_ROOT}/{pool}"));
+}
+
+/// Removes the empty folder that a pool or a disk of an array was mounted on.
+pub fn remove_folder(path: &str) {
+    let Some((parent, name)) = path.rsplit_once('/') else {
+        return;
+    };
     let writable = |root| {
-        let folder = folder(&root, pool)?;
+        let folder = folder(&root, name)?;
         let flags = ioctl_getflags(&folder)?;
         io::Result::Ok(ioctl_setflags(&folder, flags - IFlags::IMMUTABLE)?)
     };
-    let _ = root().and_then(writable);
-    let _ = std::fs::remove_dir(format!("{POOL_ROOT}/{pool}"));
+    let _ = below(parent).and_then(writable);
+    let _ = std::fs::remove_dir(path);
 }
 
 /// Protects new pools' folders, and starts the apps of a pool that has opened.

@@ -854,7 +854,8 @@
   }
 
   function changes(pool: Pool): { mode: ChangeMode; icon: string; advanced?: boolean }[] {
-    if (pool.kind === "array" || isSuspended(pool)) return [];
+    if (pool.kind === "array") return [{ mode: "release", icon: "log-out" }];
+    if (isSuspended(pool)) return [];
     const locked = isLocked(pool) && pool.kind === "btrfs";
     if (pool.lockReason && !isPoolClosed(pool) && !locked) return [];
     if (isPoolClosed(pool) || locked) return [{ mode: "delete", icon: "trash-2", advanced: true }];
@@ -1523,7 +1524,7 @@
               </Button>
             {/if}
             {#if poolChanges.length}
-              {#if poolChanges.some((c) => c.mode !== "delete")}
+              {#if poolChanges.some((c) => c.mode !== "delete" && c.mode !== "release")}
                 <Button variant="primary" size="md" icon="plus" onclick={() => startAddDisk(pool)}>{t("pool-add-disk")}</Button>
               {/if}
               <Button variant="ghost" size="md" icon="sliders-horizontal" onclick={() => choose(pool)}>{t("apps-manage")}</Button>
@@ -1803,7 +1804,7 @@
         <div class="card">
           <div class="card-head-row">
             <h3>{t("pool-member-disks")}</h3>
-            {#if !locked && !closed && poolChanges.some((c) => c.mode !== "delete")}
+            {#if !locked && !closed && poolChanges.some((c) => c.mode !== "delete" && c.mode !== "release")}
               <Button variant="primary" size="md" icon="plus" onclick={() => startAddDisk(pool)}>{t("pool-add-disk")}</Button>
             {/if}
           </div>
@@ -1950,7 +1951,7 @@
               <Row
                 icon="sliders-horizontal"
                 title={t("pool-change")}
-                subtitle={t("pool-management-hint")}
+                subtitle={t(pool.kind === "array" ? "pool-change-release" : "pool-management-hint")}
                 onclick={() => choose(pool)}
               />
             </div>
@@ -2370,7 +2371,7 @@
 </Dialog>
 
 {#if changePool}
-  <PoolChange bind:open={changeOpen} mode={changeMode} pool={changePool} {storage} target={changeTarget} onchanged={() => {
+  <PoolChange bind:open={changeOpen} mode={changeMode} pool={changePool} {storage} target={changeTarget} onreplace={(id) => changePool && startReplace(changePool, id)} onchanged={() => {
     if (changeMode === "delete") deleted = changePool?.name ?? "";
     onchanged();
   }} />

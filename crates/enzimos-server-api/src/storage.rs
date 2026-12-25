@@ -145,6 +145,7 @@ pub const OPERATIONS: &[(&str, Confirm)] = &[
     ("import-release", Session),
     ("import-adopt", Session),
     ("array-parity", Session),
+    ("array-release", Session),
     ("pool-check-set", Session),
     ("pool-check-run", Session),
     ("array-not-restored-dismiss", Session),

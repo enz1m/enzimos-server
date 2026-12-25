@@ -30,7 +30,7 @@ use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 
 /// The part of a disk id that also appears in its `/dev/disk/by-id` names.
-fn id_needle(id: &str) -> &str {
+pub(super) fn id_needle(id: &str) -> &str {
     id.strip_prefix("serial-").unwrap_or(id)
 }
 

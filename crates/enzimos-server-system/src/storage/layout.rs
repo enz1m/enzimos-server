@@ -1028,25 +1028,25 @@ pub fn check_review(
 }
 
 /// What deleting a pool takes with it.
-struct Dependents {
-    shares: Vec<String>,
-    apps: Vec<(String, String)>,
+pub(super) struct Dependents {
+    pub(super) shares: Vec<String>,
+    pub(super) apps: Vec<(String, String)>,
     /// VMs stored on the pool.
-    vms: Vec<String>,
+    pub(super) vms: Vec<String>,
     /// VMs elsewhere that use images from the library on the pool.
-    library_vms: Vec<String>,
+    pub(super) library_vms: Vec<String>,
     /// Pools that aren't open can hold more of those.
-    library_unknown: bool,
-    backups: Option<String>,
-    datasets: Vec<String>,
-    snapshots: usize,
+    pub(super) library_unknown: bool,
+    pub(super) backups: Option<String>,
+    pub(super) datasets: Vec<String>,
+    pub(super) snapshots: usize,
     /// Docker keeps every app's images here.
-    docker: bool,
+    pub(super) docker: bool,
     /// Apps on other pools that need Docker's files on this one.
-    docker_users: Vec<String>,
+    pub(super) docker_users: Vec<String>,
 }
 
-fn dependents(state: &StateFiles, apps: &Apps, pool: &ManagedPool) -> Result<Dependents, Refusal> {
+pub(super) fn dependents(state: &StateFiles, apps: &Apps, pool: &ManagedPool) -> Result<Dependents, Refusal> {
     let durable = state.durable();
     let prefix = format!("{}/", pool.name);
     let path = format!("{POOL_ROOT}/{}", pool.name);

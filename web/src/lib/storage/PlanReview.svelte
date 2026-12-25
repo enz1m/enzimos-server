@@ -261,6 +261,11 @@
     {#if apps.length}<p class="hint">{t(`plan-power-apps-${plan.power}`, { apps: apps.join(", ") })}</p>{/if}
     {#if vms.length}<p class="hint">{t(`plan-power-vms-${plan.power}`, { vms: vms.join(", ") })}</p>{/if}
   {/if}
+  {#if plan.releases === true}
+    {#if (plan.lost as string[] | undefined)?.length}<p class="note danger"><Icon name="triangle-alert" size={16} /><span>{t("plan-releases-lost", { disks: (plan.lost as string[]).map((id) => id.replace(/^(serial|wwn)-/, "")).join(", ") })}</span></p>{/if}
+    <p class="note safe"><Icon name="shield-check" size={16} /><span>{t("plan-releases")}</span></p>
+    {#if (plan.shares as string[]).length}<p class="hint">{t("plan-removes-shares", { shares: (plan.shares as string[]).join(", ") })}</p>{/if}
+  {/if}
   {#if plan.destroys === true}
     <p class="note danger"><Icon name="triangle-alert" size={16} /><span>{t("plan-destroys")}</span></p>
     {#if plan.unreadable === true}<p class="hint">{t("plan-unreadable")}</p>{/if}

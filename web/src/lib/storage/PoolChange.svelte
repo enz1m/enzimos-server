@@ -7,12 +7,12 @@
   import type { StorageOverview } from "../api/generated/StorageOverview";
   import { bytes } from "../format";
   import { t } from "../i18n";
-  import { Icon } from "../ui";
+  import { Button, Icon } from "../ui";
   import ChangeDialog from "./ChangeDialog.svelte";
   import { transportName } from "./roles";
   import { driveName } from "./drives";
 
-  export type Mode = "cache" | "space" | "attach" | "upgrade" | "special" | "remove-cache" | "delete";
+  export type Mode = "cache" | "space" | "attach" | "upgrade" | "special" | "remove-cache" | "delete" | "release";
   let {
     open = $bindable(false),
     mode,
@@ -20,6 +20,7 @@
     storage,
     target = "",
     onchanged,
+    onreplace,
   }: {
     open?: boolean;
     mode: Mode;
@@ -28,7 +29,18 @@
     /** The cache disk to remove, or the vdev to attach to. */
     target?: string;
     onchanged: () => void;
+    /** Replaces a missing disk instead. */
+    onreplace?: (disk: string) => void;
   } = $props();
+
+  // The data disks whose files only the parity can still bring back.
+  const lost = $derived(
+    mode === "release" && pool.parity?.mode === "snapraid"
+      ? pool.disks.filter((id) => id !== pool.parity?.disk && (!storage.disks.some((d) => d.disk.id === id) || (pool.replaceInterrupted && pool.replaceable.includes(id))))
+      : [],
+  );
+  const lostNames = $derived(lost.map((id) => id.replace(/^(serial|wwn)-/, "")).join(", "));
+  let giveUp = $state(false);
 
   // A cache and a special vdev only help on SSDs.
   const fastOnly = $derived(mode === "cache" || mode === "special");
@@ -40,6 +52,7 @@
     if (open) {
       chosen = [];
       old = "";
+      giveUp = false;
     }
   });
   const pick = (id: string) => (chosen = chosen.includes(id) ? chosen.filter((c) => c !== id) : [...chosen, id]);
@@ -84,10 +97,12 @@
         return { operation: "pool-remove-device", params: { pool: pool.name, disk: target } };
       case "delete":
         return { operation: "pool-destroy", params: { name: pool.name, confirm: pool.name } };
+      case "release":
+        return !lost.length || giveUp ? { operation: "array-release", params: { pool: pool.name, giveUp: lost } } : null;
     }
   }
   const title = $derived(t(`pool-change-${mode}-title`, { name: pool.name }));
-  const destructive = $derived(mode !== "remove-cache");
+  const destructive = $derived(mode !== "remove-cache" && (mode !== "release" || lost.length > 0));
 </script>
 
 <ChangeDialog guard={JSON.stringify(storage.disks.map(stable))}
@@ -110,6 +125,14 @@
         <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t("pool-change-space-single-warning")}</span></p>
       {:else if mode === "delete"}
         <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t("pool-change-delete-warning", { name: pool.name })}</span></p>
+      {:else if mode === "release"}
+        {#if lost.length}
+          <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t("pool-change-release-lost", { count: lost.length, disks: lostNames })}</span></p>
+          {#if onreplace}<div><Button variant="primary" icon="arrow-right-left" onclick={() => { open = false; onreplace(lost[0]); }}>{t("pool-replace")}</Button></div>{/if}
+          <label class="give-up"><input type="checkbox" bind:checked={giveUp} /><span>{t("pool-change-release-give-up", { disks: lostNames })}</span></label>
+        {/if}
+        <p class="hint">{t("pool-change-release-permissions")}</p>
+        {#if pool.parity?.mode === "snapraid"}<p class="hint">{t("pool-change-release-parity")}</p>{/if}
       {/if}
       {#if mode === "upgrade"}
         <fieldset>
@@ -123,7 +146,7 @@
           {/each}
         </fieldset>
       {/if}
-      {#if mode !== "remove-cache" && mode !== "delete"}
+      {#if mode !== "remove-cache" && mode !== "delete" && mode !== "release"}
         <fieldset>
           <legend>{mode === "upgrade" ? t("pool-change-upgrade-new") : mode === "special" ? t("pool-change-special-disks") : mode === "cache" ? t("pool-change-cache-disks") : t("pool-change-disks", { count: need.min })}</legend>
           {#if empty.length === 0}
@@ -151,6 +174,7 @@
   .hint { margin: 0; color: var(--enz-text-muted); }
   .warning { margin: 0; display: flex; gap: var(--enz-space-3); align-items: flex-start; padding: var(--enz-space-4) var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
   .warning :global(.icon) { flex: none; margin-top: 2px; }
+  .give-up { display: flex; gap: var(--enz-space-3); align-items: center; cursor: pointer; }
   fieldset { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: var(--enz-space-2); }
   legend { margin-bottom: var(--enz-space-3); font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); }
   .disk { display: grid; grid-template-columns: auto 1fr; column-gap: var(--enz-space-4); align-items: center; padding: var(--enz-space-3) var(--enz-space-4); border-radius: var(--enz-shape-row); cursor: pointer; }

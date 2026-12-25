@@ -27,15 +27,15 @@ use serde_json::{Value, json};
 
 use super::encryption::LockedString;
 use super::import::{ImportDisk, candidates, check_import_identities};
-use super::state::{ArrayConfig, ArrayDisk, ManagedPool, ShareConfig, StateFiles};
+use super::state::{ArrayConfig, ArrayDisk, Durable, ManagedPool, ShareConfig, StateFiles};
 use super::{POOL_ROOT, inventory, param_str, run, shares, try_run, valid_name};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 
 pub const ARRAY_ROOT: &str = "/srv/arrays";
-const UNITS: &str = "/etc/systemd/system";
+pub(super) const UNITS: &str = "/etc/systemd/system";
 pub(super) const PARITY_LABEL: &str = "snapraid";
-const SNAPRAID_CONF: &str = "/etc/snapraid.conf";
+pub(super) const SNAPRAID_CONF: &str = "/etc/snapraid.conf";
 const NO_MEMORY: &str = "This server ran out of memory while working on the parity. Try again when less is running, or add memory.";
 /// What SnapRAID keeps in memory for each block of data, in bytes.
 const BLOCK_MEMORY: u64 = 20;
@@ -162,14 +162,13 @@ pub fn open_left(state: &StateFiles) {
             tracing::warn!(pool = pool.name, %e, "after a replacement that stopped");
         }
         if rebuilding_data(&durable, &pool) {
-            let key = format!("{}/unlock", pool.name);
-            if !super::health::pool_busy(&pool.name) && super::health::claim(&key) {
+            if let Some(key) = claim_unchanged(state, &durable, &pool) {
                 close_unfinished(&durable, &pool);
                 super::health::release(&key);
             }
             continue;
         }
-        if let Err(e) = restore_units(state, &pool) {
+        if let Err(e) = restore_units(state, &durable, &pool) {
             tracing::warn!(pool = pool.name, %e, "the units of an array could not be written again");
         }
         if mounted(&path) {
@@ -184,10 +183,9 @@ pub fn open_left(state: &StateFiles) {
         }
         // Stopped between the end of a rebuild and opening it again.
         if array.parity_mode == "snapraid" && !encrypted(array) && array.disks.iter().all(works) {
-            let key = format!("{}/unlock", pool.name);
-            if super::health::pool_busy(&pool.name) || !super::health::claim(&key) {
+            let Some(key) = claim_unchanged(state, &durable, &pool) else {
                 continue;
-            }
+            };
             let opened = open_rebuilt(&pool);
             super::health::release(&key);
             if let Err(e) = opened.and_then(|()| shares::sync_runtime_exports(state)) {
@@ -199,10 +197,9 @@ pub fn open_left(state: &StateFiles) {
         let Some(left) = left_open(array, connected, works) else {
             continue;
         };
-        let key = format!("{}/unlock", pool.name);
-        if super::health::pool_busy(&pool.name) || !super::health::claim(&key) {
+        let Some(key) = claim_unchanged(state, &durable, &pool) else {
             continue;
-        }
+        };
         let opened = mount_left(state, &pool.name, &path, &left);
         if opened.is_err()
             && let Err(e) = make_writable(&pool)
@@ -216,9 +213,24 @@ pub fn open_left(state: &StateFiles) {
     }
 }
 
+/// Claims an array for a repair. Not when it was released or changed, or a
+/// replacement began or ended, after `durable` was read.
+fn claim_unchanged(state: &StateFiles, durable: &Durable, pool: &ManagedPool) -> Option<String> {
+    let key = format!("{}/unlock", pool.name);
+    if super::health::pool_busy(&pool.name) || !super::health::claim(&key) {
+        return None;
+    }
+    let now = state.durable();
+    if now.pools.contains(pool) && rebuilding_data(&now, pool) == rebuilding_data(durable, pool) {
+        return Some(key);
+    }
+    super::health::release(&key);
+    None
+}
+
 /// Writes the units of a recorded array again when a power cut right after the
 /// takeover lost them, and opens it if it needs no passphrase.
-fn restore_units(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
+fn restore_units(state: &StateFiles, durable: &Durable, pool: &ManagedPool) -> Result<(), Refusal> {
     let Some(array) = &pool.array else {
         return Ok(());
     };
@@ -243,10 +255,9 @@ fn restore_units(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> 
     if units.iter().all(|unit| there(unit)) {
         return Ok(());
     }
-    let key = format!("{}/unlock", pool.name);
-    if super::health::pool_busy(&pool.name) || !super::health::claim(&key) {
+    let Some(key) = claim_unchanged(state, durable, pool) else {
         return Ok(());
-    }
+    };
     let restored = || -> Result<(), Refusal> {
         for (unit, (mount, text)) in units.iter().zip(&texts) {
             std::fs::create_dir_all(mount).map_err(|e| Refusal("command-failed", e.to_string()))?;
@@ -604,7 +615,7 @@ fn new_mapper(id: &str) -> String {
 }
 
 /// Whether files of a data disk aren't all back on a new disk yet.
-pub(super) fn rebuilding_data(durable: &super::state::Durable, pool: &ManagedPool) -> bool {
+pub(super) fn rebuilding_data(durable: &Durable, pool: &ManagedPool) -> bool {
     let data = |old: &String| {
         let array = pool.array.as_ref();
         array.is_some_and(|a| a.disks.iter().any(|d| d.id == *old))
@@ -645,10 +656,10 @@ pub(super) fn close(path: &str) -> Result<(), Refusal> {
 
 /// Unmounts new disks whose files aren't all back, so that the replacement
 /// can be tried again and nothing takes them for the old disk.
-fn close_unfinished(durable: &super::state::Durable, pool: &ManagedPool) {
+pub(super) fn close_unfinished(durable: &Durable, pool: &ManagedPool) {
     let Some(array) = &pool.array else { return };
     for (new, attempt) in durable.rebuilding_array(&pool.name) {
-        let Some(slot) = array.disks.iter().find(|d| d.id == attempt.old) else {
+        let Some(slot) = mounted_disks(array).find(|d| d.id == attempt.old) else {
             continue;
         };
         let mapping = format!("/dev/mapper/{}", new_mapper(new));
@@ -810,7 +821,7 @@ pub(super) fn held_passphrase(
 }
 
 /// The parity disk once SnapRAID uses it.
-fn used_parity(array: &ArrayConfig) -> Option<&ArrayDisk> {
+pub(super) fn used_parity(array: &ArrayConfig) -> Option<&ArrayDisk> {
     array
         .parity_disk
         .as_ref()
@@ -867,7 +878,9 @@ pub fn unlock(state: &StateFiles, pool: &str, passphrase: &str) -> Result<Value,
         }
         opened.push(disk.mapper.clone());
     }
-    let parity = used_parity(array).filter(|d| d.key == "passphrase");
+    let parity = used_parity(array)
+        .filter(|d| d.key == "passphrase")
+        .filter(usable);
     if let Some(disk) = parity.filter(|d| !open_now(d) && Path::new(&d.by_id).exists()) {
         let partition = format!("{}-part1", disk.by_id);
         if let Err(e) = super::unraid::open(&partition, &disk.mapper, passphrase.as_bytes(), false)

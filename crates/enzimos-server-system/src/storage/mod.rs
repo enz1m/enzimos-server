@@ -23,6 +23,7 @@ pub mod nfs;
 pub mod pool_crypto;
 pub mod pools;
 pub mod queries;
+pub mod release;
 pub mod replace;
 mod shadow;
 pub mod shares;
