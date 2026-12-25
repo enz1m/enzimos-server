@@ -1285,6 +1285,7 @@ pub(super) fn finish(mount: &IntentMount, pool: &str) -> Result<()> {
                     stop(&s, &mut job, kind)?;
                     return Err(invalid("the moved files did not verify"));
                 }
+                activation::read_ahead(&s.journal, pool, &layout);
                 if !job.lost.is_empty() && Cohort::lookup_all(pool).is_empty() {
                     // The lost disk kept the whole pool read-only.
                     s.after_repair(pool)?;

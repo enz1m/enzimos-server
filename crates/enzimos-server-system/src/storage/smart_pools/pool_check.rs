@@ -400,6 +400,9 @@ impl Findings {
         }
     }
     fn save(&self, j: &Journal, pool: &str) -> Result<()> {
+        for area in self.problems.keys().filter(|area| !area.is_empty()) {
+            super::activation::look_ahead(pool, area, 1);
+        }
         j.replace(&Self::path(pool), self)
     }
 }
@@ -524,6 +527,10 @@ pub(super) fn findings(j: &Journal, pool: &str, layout: &Layout) -> Result<Optio
         "folders": folders,
         "unchecked": settled.unchecked,
     })))
+}
+
+pub(super) fn areas_with_problems(j: &Journal, pool: &str) -> Result<BTreeSet<String>> {
+    Ok(Findings::read(j, pool)?.problems.into_keys().collect())
 }
 
 /// The folders in which the last check found damaged files that a copy can hold

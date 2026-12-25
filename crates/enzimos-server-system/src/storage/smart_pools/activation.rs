@@ -2439,8 +2439,58 @@ impl Store {
                     self.has_active_job(pool).unwrap_or(true),
                 );
             }
+            read_ahead(&self.journal, pool, &layout);
         }
         Ok(statuses)
+    }
+}
+
+/// Lets a large file keep all disks of its folder busy. Damaged files are read
+/// the way they always were.
+pub(super) fn read_ahead(j: &super::journal::Journal, pool: &str, layout: &Layout) {
+    let damaged = match damaged_areas(j, pool, layout) {
+        Ok(damaged) => damaged,
+        Err(e) => return tracing::warn!(pool, %e, "read-ahead not changed"),
+    };
+    let disks = |area: &String, disks: usize| if damaged.contains(area) { 1 } else { disks };
+    for a in &layout.areas {
+        if a.preset == enzimos_server_protocol::SmartPreset::Fast {
+            look_ahead(pool, &a.fs_uuid, disks(&a.fs_uuid, a.legs.len()));
+        }
+    }
+    for set in &layout.parity_sets {
+        if let super::policy::Recipe::Parity { p } = set.policy.recipe {
+            let data = set.members.len().saturating_sub(usize::from(p));
+            look_ahead(pool, &set.fs_uuid, disks(&set.fs_uuid, data));
+        }
+    }
+}
+
+fn damaged_areas(
+    j: &super::journal::Journal,
+    pool: &str,
+    layout: &Layout,
+) -> Result<BTreeSet<String>> {
+    let mut damaged = super::pool_check::areas_with_problems(j, pool)?;
+    damaged.extend(layout.local.damaged.iter().cloned());
+    for set in &layout.parity_sets {
+        if super::parity::rebuild::has_named_damage(j, pool, set)? {
+            damaged.insert(set.fs_uuid.clone());
+        }
+    }
+    Ok(damaged)
+}
+
+/// Btrfs by itself reads 4 MiB ahead, which is enough for one disk. With much
+/// more, everyone waits longer after a jump in a film. Lasts until the file
+/// system is unmounted.
+pub(super) fn look_ahead(pool: &str, area: &str, data_disks: usize) {
+    let file = format!("/sys/fs/btrfs/{area}/bdi/read_ahead_kb");
+    let kib = 4096 * data_disks.clamp(1, 4).next_power_of_two();
+    if std::path::Path::new(&file).exists()
+        && let Err(e) = std::fs::write(&file, kib.to_string())
+    {
+        tracing::warn!(pool, area, %e, "read-ahead not changed");
     }
 }
 

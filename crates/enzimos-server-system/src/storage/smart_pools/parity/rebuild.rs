@@ -240,6 +240,7 @@ pub(in super::super) fn name_damage(
     known.tied = Some(set.fs_uuid.clone());
     known.without.extend(gone(layout, set));
     save_findings(j, pool, &all)?;
+    super::super::activation::look_ahead(pool, &set.fs_uuid, 1);
     super::super::damage::settle_checksums(j, pool, &set.fs_uuid, &dir)?;
     Ok(None)
 }
@@ -1890,6 +1891,9 @@ impl Repair<'_> {
         if let Some(before) = all.remove(&set.home_id) {
             found.removed = before.names_damage();
             found.without.extend(before.without);
+        }
+        if !found.damaged.is_empty() {
+            super::super::activation::look_ahead(self.pool, &set.fs_uuid, 1);
         }
         all.insert(set.home_id.clone(), found);
         save_findings(&self.journal, self.pool, &all)
