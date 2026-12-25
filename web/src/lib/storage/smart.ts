@@ -347,6 +347,9 @@ export const disksBehind = (pool: Pool) =>
   pool.decision.expected.some((m) => m.state === "returned") &&
   !pool.decision.expected.some((m) => m.state === "missing");
 
+/** The newest files have to be copied between two disks before the pool can go on. */
+export const copiesNewest = (pool: Pool) => pool.decision?.waiting?.for === "copy";
+
 /** The open folders leave out their newest files until the owner decides about a disk that is back. */
 export const newestWaiting = (pool: Pool) =>
   Boolean(pool.decision?.expected.some((m) => m.state === "returned")) &&
@@ -1124,6 +1127,7 @@ export function actionLabel(kind: string, p: Pool | undefined, t: Text) {
   if (kind === "cancel" && p?.job?.kind === "smart-pool-destroy") return t("smart-action-keep-pool");
   if (kind === "resume" && p?.job?.kind === "smart-pool-destroy") return t("smart-action-resume-destroy");
   if (kind === "adjudicate" && !ready(p!)) return t(labels.inspect);
+  if (kind === "adjudicate" && copiesNewest(p!)) return t("smart-copy-newest");
   if (kind === "adjudicate" && p?.decision) {
     const count = p.decision.verified.length,
       left = p.decision.expected.length - count;

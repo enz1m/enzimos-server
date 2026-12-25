@@ -3449,6 +3449,7 @@ ui-smart-pool-reconnect-missing-disks-and-check-the = गुम डिस्क 
 ui-smart-pool-resume-cache-replacement = कैश प्रतिस्थापन जारी रखें
 smart-reconnected-hint = सभी अपेक्षित डिस्क अद्यतित हैं। फिर से पहुँच पाने के लिए डिस्क की सूची देखें और पुष्टि करें।
 smart-reconnected-review = फिर से पहुँच पाने के लिए समीक्षा करें
+smart-copy-newest = सबसे नई फ़ाइलें कॉपी करें
 ui-smart-pool-review-surviving-disks = बचे हुए डिस्क की समीक्षा करें
 ui-smart-pool-for = के लिए
 ui-smart-pool-cancel-replacement-and-restore-original-cache = बदलें रद्द करें तथा मूल कैश बहाल करें

@@ -49,6 +49,8 @@ struct Attempt {
     failures: u32,
     /// Only Samba was in the way.
     shared: bool,
+    /// No later attempt can work.
+    pointless: bool,
 }
 
 /// Homes whose writers could not be opened again, by pool and home. A repeated
@@ -69,6 +71,24 @@ pub(super) fn failed(key: &(String, String)) -> bool {
     attempts().contains_key(key)
 }
 
+/// Whether it failed so often that waiting for the next attempt is no answer.
+pub(super) fn hopeless(key: &(String, String)) -> bool {
+    attempts().get(key).is_some_and(|a| a.failures >= 3)
+}
+
+/// Another attempt can't work, whatever changes.
+pub(super) fn pointless(key: &(String, String)) -> bool {
+    attempts().get(key).is_some_and(|a| a.pointless)
+}
+
+pub(super) fn give_up(key: &(String, String)) {
+    settled(key.clone(), true);
+    if let Some(a) = attempts().get_mut(key) {
+        a.failures = 3;
+        a.pointless = true;
+    }
+}
+
 pub(super) fn settled(key: (String, String), failed: bool) {
     let mut map = attempts();
     if !failed {
@@ -83,6 +103,7 @@ pub(super) fn settled(key: (String, String), failed: bool) {
             next: Instant::now() + wait,
             failures,
             shared: false,
+            pointless: false,
         },
     );
 }

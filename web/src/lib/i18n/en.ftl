@@ -3516,6 +3516,7 @@ ui-smart-pool-reconnect-missing-disks-and-check-the = Reconnect missing disks an
 ui-smart-pool-resume-cache-replacement = Resume cache replacement
 smart-reconnected-hint = All expected disks are current. Review and confirm the disk set to resume access.
 smart-reconnected-review = Review to resume access
+smart-copy-newest = Copy the newest files
 smart-disk-missing-title =
     { $count ->
         [0] A disk is missing, so some folders are read-only.

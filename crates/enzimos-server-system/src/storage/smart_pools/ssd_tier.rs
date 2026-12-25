@@ -3025,7 +3025,7 @@ pub(super) fn open_with_new_side(
             // Its files wait for a full check, because the other side failed.
             super::damage::report(journal, pool, &fm.fs_uuid)?;
             let new = job.with_new_side(fm);
-            show_fast_mirror(pool, &new, &layout.members, journal, None)?;
+            show_fast_mirror(pool, &new, &layout.members, journal, None, false)?;
         }
     }
     Ok(true)
@@ -3136,6 +3136,341 @@ pub(super) fn newest_side(
     Ok(auth
         .filter(|auth| !authority_superseded_by_layout(auth, fm))
         .map(|auth| auth.authoritative_side))
+}
+
+/// Which side of a mirror has to go although the other one isn't on record as
+/// the newest. `outrun` are the disks that the pool can't keep, `different` all
+/// that came back with older copies of some folder.
+pub(super) fn side_to_leave(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    outrun: &BTreeSet<String>,
+    different: &BTreeSet<String>,
+    journal: &super::journal::Journal,
+) -> Result<Option<&'static str>> {
+    if fm.saves_on.is_some()
+        || fm.first_pass.is_some()
+        || fm.side("ssd").is_disjoint(different) && fm.side("hdd").is_disjoint(different)
+        || replacement_job(pool, journal)?.is_some_and(|job| job.home_id == fm.home_id)
+    {
+        return Ok(None);
+    }
+    let only = |disks: &BTreeSet<String>| {
+        ["ssd", "hdd"].into_iter().find(|side| {
+            !fm.side(side).is_disjoint(disks) && fm.side(other_side(side)).is_disjoint(disks)
+        })
+    };
+    let stuck = only(outrun);
+    Ok(match newest_side(pool, fm, journal)? {
+        Some(newest) => stuck.filter(|side| *side == newest),
+        // Nothing says that the two differ. If they don't, either can go.
+        None => stuck.or(only(different)).or(Some("hdd")),
+    })
+}
+
+/// The copy of the newest files to the side that stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NewestCopy {
+    No,
+    Runs,
+    Done,
+    Failed,
+}
+
+/// Only such a copy uses both sides while one is on record as the newest.
+pub(super) fn newest_copy(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    journal: &super::journal::Journal,
+) -> Result<NewestCopy> {
+    let Some(newest) = newest_side(pool, fm, journal)? else {
+        return Ok(NewestCopy::No);
+    };
+    if replacement_job(pool, journal)?.is_some_and(|job| job.home_id == fm.home_id) {
+        return Ok(NewestCopy::No);
+    }
+    let name = fast_mirror_integrity_name(pool, &fm.home_id, other_side(&newest));
+    let map = std::fs::canonicalize(format!("/dev/mapper/{name}"));
+    let md = super::telemetry::md_dir(&fast_mirror_md_path(pool, &fm.home_id));
+    let (Ok(map), Some(md)) = (map, md) else {
+        return Ok(NewestCopy::No);
+    };
+    let to = format!("dev-{}", map.file_name().unwrap_or_default().display());
+    Ok(copy_state(&md, &to))
+}
+
+fn copy_state(md: &Path, to: &str) -> NewestCopy {
+    let read = |file: &Path| std::fs::read_to_string(file).map(|v| v.trim().to_owned());
+    let Ok(state) = read(&md.join(to).join("state")) else {
+        return NewestCopy::No;
+    };
+    let action = read(&md.join("sync_action")).unwrap_or_default();
+    if state.split(',').any(|s| s == "faulty") {
+        return NewestCopy::Failed;
+    }
+    if action != "idle" {
+        return NewestCopy::Runs;
+    }
+    // md goes on after a part that it can't read, and only notes it here.
+    let complete = read(&md.join("degraded")).is_ok_and(|n| n == "0")
+        && std::fs::read_dir(md).is_ok_and(|dir| {
+            dir.flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("dev-"))
+                .all(|e| {
+                    ["bad_blocks", "unacknowledged_bad_blocks"]
+                        .iter()
+                        .all(|list| read(&e.path().join(list)).is_ok_and(|v| v.is_empty()))
+                })
+        });
+    if complete {
+        NewestCopy::Done
+    } else {
+        NewestCopy::Failed
+    }
+}
+
+#[test]
+fn a_copy_with_unreadable_parts_is_not_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let put = |file: &str, text: &str| {
+        let path = dir.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let state = || copy_state(dir.path(), "dev-b");
+    assert_eq!(state(), NewestCopy::No);
+    for side in ["dev-a", "dev-b"] {
+        put(&format!("{side}/state"), "in_sync\n");
+        put(&format!("{side}/bad_blocks"), "");
+        put(&format!("{side}/unacknowledged_bad_blocks"), "");
+    }
+    put("degraded", "1\n");
+    put("sync_action", "recover\n");
+    assert_eq!(state(), NewestCopy::Runs);
+    put("sync_action", "idle\n");
+    assert_eq!(state(), NewestCopy::Failed);
+    put("degraded", "0\n");
+    assert_eq!(state(), NewestCopy::Done);
+    put("dev-a/bad_blocks", "4096 128\n");
+    assert_eq!(state(), NewestCopy::Failed);
+    put("dev-a/bad_blocks", "");
+    put("dev-b/state", "faulty\n");
+    assert_eq!(state(), NewestCopy::Failed);
+}
+
+/// Records which side has the newest files if nothing says it yet. If both have
+/// them, that is the one that stays.
+pub(super) fn find_newest(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    leaves: &str,
+    members: &[super::Member],
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    let mut heads = BTreeMap::new();
+    for side in ["ssd", "hdd"] {
+        let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
+        let backing = side_backing(pool, fm, side, members)
+            .ok_or_else(|| unavailable("a side of the Fast mirror is not connected"))?;
+        heads.insert(side, examine_side_replayed(&backing, &name, &fm.md_uuid)?);
+    }
+    let (ssd, hdd) = (heads.get("ssd"), heads.get("hdd"));
+    let side = match evaluate_p12_authority(ssd, hdd, &fm.md_uuid, None, false) {
+        P12Verdict::DegradedSingleSide { side } if heads[side.as_str()].whole() => side,
+        P12Verdict::HealthyMatch if heads.values().all(MdExamineInfo::whole) => {
+            other_side(leaves).to_owned()
+        }
+        _ => return Err(invalid(SIDES_DISAGREE)),
+    };
+    close_fast_mirror(pool, &fm.home_id)?;
+    record_fast_mirror_survivor(pool, fm, &side, journal).map(drop)
+}
+
+pub(super) const NEWEST_HAS_GAPS: &str = "the side with the newest files has parts that failed";
+
+/// Starts to copy all files from the side that leaves to the other one, whose
+/// older files are given up. The side that leaves stays the newest, and its
+/// files are shown meanwhile.
+pub(super) fn copy_newest(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    leaves: &str,
+    members: &[super::Member],
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    let to = other_side(leaves);
+    let mut heads = BTreeMap::new();
+    for side in [leaves, to] {
+        let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
+        let backing = side_backing(pool, fm, side, members)
+            .ok_or_else(|| unavailable("a side of the Fast mirror is not connected"))?;
+        match examine_side_replayed(&backing, &name, &fm.md_uuid) {
+            Ok(head) => drop(heads.insert(side, head)),
+            // A copy that stopped right after its start leaves a side without
+            // a superblock.
+            Err(e) => {
+                tracing::warn!(pool, home = %fm.home_id, side, %e, "Fast mirror side not readable")
+            }
+        }
+    }
+    require(
+        newest_side(pool, fm, journal)?.as_deref() == Some(leaves),
+        SIDES_DISAGREE,
+    )?;
+    if let Some(other) = heads.get(to) {
+        let newest = (heads.get(leaves)).ok_or_else(|| invalid("the newest side is unreadable"))?;
+        require(may_copy_over(newest, other, to), SIDES_DISAGREE)?;
+    }
+    // md skips such parts, so a copy would miss them. Without the list, they
+    // could be older than the rest.
+    let name = fast_mirror_integrity_name(pool, &fm.home_id, leaves);
+    let head = super::linux::command("mdadm", &["--examine", &format!("/dev/mapper/{name}")])?;
+    require(!head.contains("bad blocks present"), NEWEST_HAS_GAPS)?;
+    // Nothing is given up before the newest files are open.
+    show_fast_mirror(pool, fm, members, journal, Some(leaves), true)?;
+    std::fs::read_dir(fast_mirror_mount_path(pool, &fm.home_id))
+        .and_then(|mut dir| dir.next().transpose())
+        .map_err(unavailable)?;
+    require(
+        record_live_fast_mirror_authority(pool, fm, journal)?
+            .is_some_and(|auth| auth.authoritative_side == leaves),
+        "the side with the newest files did not open",
+    )?;
+    let name = fast_mirror_integrity_name(pool, &fm.home_id, to);
+    let map = format!("/dev/mapper/{name}");
+    // Showing the other side closed this one with all of its layers.
+    let backing = side_backing(pool, fm, to, members)
+        .ok_or_else(|| unavailable("a side of the Fast mirror is not connected"))?;
+    open_side(&backing, &name)?;
+    if heads.contains_key(to) {
+        super::linux::command("mdadm", &["--zero-superblock", "--force", &map])?;
+    }
+    super::failpoint("newest-copy-side-cleared")?;
+    // Unlike --add, this never trusts any of the old content.
+    let md = fast_mirror_md_path(pool, &fm.home_id);
+    let mut args = vec!["--manage", &md, "--add-spare"];
+    if to == "hdd" {
+        args.push("--write-mostly");
+    }
+    args.push(&map);
+    super::linux::command("mdadm", &args)?;
+    // After a read error md goes on behind it, and only this list tells.
+    let head = super::linux::command("mdadm", &["--examine", &map])?;
+    if !head.contains("Bad Block Log") {
+        drop_newest_copy(pool, fm, leaves)?;
+        return Err(invalid("the new side can't note what it misses"));
+    }
+    // md is idle for a moment before it starts to copy.
+    for _ in 0..12 {
+        if newest_copy(pool, fm, journal)? != NewestCopy::Failed {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Err(unavailable("the copy did not start"))
+}
+
+/// Takes out the side that a failed copy leaves with gaps. md may have it as a
+/// full one, which would then seem to go on alone if the newest one drops out.
+pub(super) fn drop_newest_copy(pool: &str, fm: &FastMirrorRecord, leaves: &str) -> Result<()> {
+    let md = fast_mirror_md_path(pool, &fm.home_id);
+    let name = fast_mirror_integrity_name(pool, &fm.home_id, other_side(leaves));
+    let map = format!("/dev/mapper/{name}");
+    // After a read error of the last side, md reports this as failed even when
+    // it did it. A side that is still in use can't be removed.
+    if let Err(e) = super::linux::command("mdadm", &["--manage", &md, "--fail", &map]) {
+        tracing::warn!(pool, home = %fm.home_id, %e, "the new side was not marked");
+    }
+    super::linux::command("mdadm", &["--manage", &md, "--remove", &map])?;
+    super::linux::command("mdadm", &["--zero-superblock", "--force", &map]).map(drop)
+}
+
+/// Records the side that got everything as the newest. The mirror is closed.
+pub(super) fn end_newest_copy(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    leaves: &str,
+    members: &[super::Member],
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    let to = other_side(leaves);
+    let mut heads = Vec::new();
+    for side in [leaves, to] {
+        let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
+        let backing = side_backing(pool, fm, side, members)
+            .ok_or_else(|| unavailable("a side of the Fast mirror is not connected"))?;
+        heads.push(examine_side_replayed(&backing, &name, &fm.md_uuid)?);
+    }
+    close_fast_mirror(pool, &fm.home_id)?;
+    require(
+        heads[0].events == heads[1].events && heads.iter().all(|h| h.whole() && h.ran_together()),
+        "the sides of the Fast mirror still differ",
+    )?;
+    let path = fast_mirror_authority_path(pool, &fm.home_id);
+    let before: Option<FastMirrorAuthority> = journal.single(&path)?;
+    let next = FastMirrorAuthority {
+        authoritative_side: to.into(),
+        fenced_peer_members: fm.side(leaves).iter().cloned().collect(),
+        degraded_writer_epoch: before
+            .as_ref()
+            .map_or(1, |a| a.degraded_writer_epoch.saturating_add(1)),
+        md_uuid: fm.md_uuid.clone(),
+        authoritative_members: fm.side(to).iter().cloned().collect(),
+    };
+    persist_fast_mirror_authority_durable(
+        pool,
+        &fm.home_id,
+        &path,
+        before.as_ref(),
+        &next,
+        journal,
+    )?;
+    let mut peeked = PEEKED.lock().map_err(unavailable)?;
+    for side in ["ssd", "hdd"] {
+        peeked.remove(&fast_mirror_integrity_name(pool, &fm.home_id, side));
+    }
+    Ok(())
+}
+
+pub(super) fn newest_copy_percent(pool: &str, fm: &FastMirrorRecord) -> Option<u64> {
+    let md = super::telemetry::md_dir(&fast_mirror_md_path(pool, &fm.home_id))?;
+    let done = std::fs::read_to_string(md.join("sync_completed")).ok()?;
+    let (done, all) = done.trim().split_once(" / ")?;
+    let (done, all): (u64, u64) = (done.parse().ok()?, all.parse().ok()?);
+    done.checked_mul(100)?.checked_div(all)
+}
+
+/// Whether nothing speaks against the newest side: it is complete, and the
+/// other one neither ran without it nor got further, or is only partly copied.
+/// md writes the two one after the other, so a cut can leave one count between.
+fn may_copy_over(newest: &MdExamineInfo, other: &MdExamineInfo, side: &str) -> bool {
+    newest.whole()
+        && (other.rebuilding
+            || !other.ran_alone(side)
+                && other.events <= newest.events + u64::from(other.ran_together()))
+}
+
+#[test]
+fn only_a_side_that_never_ran_alone_is_copied_over() {
+    let head = |events, array_state: &str, rebuilding| MdExamineInfo {
+        array_uuid: "u".into(),
+        events,
+        state: "clean".into(),
+        array_state: array_state.into(),
+        device_role: "Active device 1".into(),
+        updated: String::new(),
+        rebuilding,
+    };
+    let newest = head(9, ".A", false);
+    assert!(may_copy_over(&newest, &head(7, "AA", false), "ssd"));
+    assert!(may_copy_over(&newest, &head(10, "AA", true), "ssd"));
+    assert!(!may_copy_over(&newest, &head(7, "A.", false), "ssd"));
+    assert!(!may_copy_over(&newest, &head(11, "AA", false), "ssd"));
+    assert!(!may_copy_over(
+        &head(9, ".A", true),
+        &head(7, "AA", false),
+        "ssd"
+    ));
 }
 
 pub(super) const SIDE_BEHIND: &str =
@@ -4559,7 +4894,7 @@ pub(super) fn hold_fast_mirror(
     present: &[super::Member],
     journal: &super::journal::Journal,
 ) -> Result<()> {
-    show_fast_mirror(pool, fm, present, journal, None)
+    show_fast_mirror(pool, fm, present, journal, None, false)
 }
 
 /// Whether a home is read-only for more than its missing side, so that it has
@@ -4596,7 +4931,7 @@ pub(super) fn open_for_rebuild(
             || layout.side_left(fm) == Some(side),
         "it isn't known which side has the newest files. Check the pool first",
     )?;
-    show_fast_mirror(pool, fm, &layout.members, journal, Some(side))?;
+    show_fast_mirror(pool, fm, &layout.members, journal, Some(side), false)?;
     record_live_fast_mirror_authority(pool, fm, journal)?
         .map(drop)
         .ok_or_else(|| unavailable("the side that is left did not open"))
@@ -4608,6 +4943,7 @@ fn show_fast_mirror(
     present: &[super::Member],
     journal: &super::journal::Journal,
     rebuild_from: Option<&str>,
+    copies: bool,
 ) -> Result<()> {
     let dir = fast_mirror_mount_path(pool, &fm.home_id);
     if super::linux::mounted(&dir, &fm.fs_uuid, 5)? {
@@ -4641,6 +4977,11 @@ fn show_fast_mirror(
     let mut args = vec!["--assemble", "--run", &uuid, &md, &map];
     if rebuild_from.is_none() {
         args.insert(2, "--readonly");
+    }
+    if copies {
+        // md would note a part that it can't read once as bad for good, and
+        // no later attempt would read it again. A list from before stays.
+        args.insert(2, "--update=no-bbl");
     }
     let result = super::linux::command("mdadm", &args)
         .and_then(|_| {

@@ -41,6 +41,7 @@
     sourceRefusal,
     actionLabel,
     allMembersCurrent,
+    copiesNewest,
     keepsOnlyCopy,
     ensure,
     labels,
@@ -892,6 +893,7 @@
     const label = (d: (typeof gone.disks)[number]) => [driveName(d, t), driveTag(d, everyone, t)].filter(Boolean).join(" ");
     const disks = { count: goneCount, disks: firstOf([...gone.disks.map(label), ...gone.rest]) };
     const names = goneCount > 0;
+    if (copiesNewest(pool)) return { text: r.reason, reason: true };
     if (action === "scrub") return { text: `${t("smart-partly-read-only")}.` };
     if (i?.fastMirrorStatus?.some((fm) => fm.newDisk) && r.reason) return { text: r.reason, reason: true };
     if (givenUp.length && !held.length && !closed.length) return { text: t("smart-goes-on-title", disks), names };
@@ -1480,7 +1482,7 @@
       {@const aborts = action === "resume-cache-replace" && pool.canAbortCacheReplacement}
       {#snippet usualAction(primary: boolean)}
         <Button size="md" variant={primary ? "primary" : undefined} disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" || action === "resume-reshape" ? controlJob(action) : begin(action)}>
-          {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(pool.job?.goBack ? "smart-go-back" : allMembersCurrent(pool) ? "smart-reconnected-review" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks", { count: goneCount || 1 }) : actionLabel(action, pool, t)}
+          {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(pool.job?.goBack ? "smart-go-back" : copiesNewest(pool) ? "smart-copy-newest" : allMembersCurrent(pool) ? "smart-reconnected-review" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks", { count: goneCount || 1 }) : actionLabel(action, pool, t)}
         </Button>
       {/snippet}
       {#snippet giveUp()}
@@ -1528,7 +1530,7 @@
       >
           <strong>{blockTitle.text}</strong>
           <span>
-            {#if action === "adjudicate" && allMembersCurrent(pool) && !keepsOnlyCopy(pool)}
+            {#if action === "adjudicate" && allMembersCurrent(pool) && !keepsOnlyCopy(pool) && !copiesNewest(pool)}
               {t("smart-reconnected-hint")}
             {:else if action === "discard-fast" && i}
               {@const lost = lostFast(i, pool.repair?.area)}
@@ -1547,11 +1549,11 @@
           {#if exposed.length}<span class="banner-meta">{t("smart-exposed-folders", { folders: exposed.join(", ") })}</span>{/if}
           {#if i?.unguardedSaves?.length}<span class="banner-meta">{t("smart-unguarded-saves", { folders: i.unguardedSaves.join(", ") })}</span>{/if}
           {#if pool.keepDisks && !namedFiles}<span class="banner-meta">{t("smart-keep-disks", { disks: pool.keepDisks.join(", ") })}</span>{/if}
-          {#if newestWaiting(pool)}{#if readable.length}<span class="banner-meta">{t("smart-newest-waiting")}</span>{/if}{:else if pool.decision && !allMembersCurrent(pool) && !disksBehind(pool)}<span class="banner-meta">{t("smart-newest-hidden", { count: goneCount || 1 })}</span>{/if}
+          {#if newestWaiting(pool)}{#if readable.length}<span class="banner-meta">{t("smart-newest-waiting")}</span>{/if}{:else if pool.decision && !allMembersCurrent(pool) && !disksBehind(pool) && !copiesNewest(pool)}<span class="banner-meta">{t("smart-newest-hidden", { count: goneCount || 1 })}</span>{/if}
           {#if !blockTitle.names && othersWork}<span class="banner-meta">{t("smart-other-folders-work")}</span>{/if}
           {#if needsRestart}
             <span class="banner-meta">{t("smart-restart-review")}</span>
-          {:else if pool.decision && !ready(pool) && !["oneSsd", "unclear"].includes(pool.decision.waiting?.for ?? "")}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
+          {:else if pool.decision && !ready(pool) && !["oneSsd", "unclear", "copy"].includes(pool.decision.waiting?.for ?? "")}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
       </ProblemBox>
     {/if}
 

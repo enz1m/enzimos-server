@@ -16,6 +16,7 @@
     sourceRefusal,
     actionLabel,
     allMembersCurrent,
+    copiesNewest,
     keepsOnlyCopy,
     affected,
     distinctId,
@@ -82,9 +83,10 @@
     recover = p?.recovery.action === kind;
   const alertId = $props.id();
   const goBack = kind === "adjudicate" && !!p?.job?.goBack;
-  const reconnected = kind === "adjudicate" && p && allMembersCurrent(p);
+  const copies = kind === "adjudicate" && !!p && copiesNewest(p);
+  const reconnected = kind === "adjudicate" && p && !copies && allMembersCurrent(p);
   const closedAfter = (d?.folders ?? []).filter((x) => x.affected && !x.olderCopy && (x.layout === "fastMirror" || x.parityP === 2)).map((x) => x.name);
-  const title = (goBack ? t("smart-go-back") : reconnected ? t("smart-reconnected-review") : kind === "expand" ? t("smart-expand") : kind === "discard-fast" ? actionLabel(kind, p, t) : t(labels[kind])) + (p ? " · " + (f?.name ?? nameOf(p)) : "");
+  const title = (goBack ? t("smart-go-back") : copies ? t("smart-copy-newest") : reconnected ? t("smart-reconnected-review") : kind === "expand" ? t("smart-expand") : kind === "discard-fast" ? actionLabel(kind, p, t) : t(labels[kind])) + (p ? " · " + (f?.name ?? nameOf(p)) : "");
   const validName = /^[a-z][a-z0-9_-]{0,31}$/;
   let open = $state(true),
     error = $state(""),
@@ -548,7 +550,7 @@
       </p>{:else if !enabled && !submitted}<p class="warning" role="status">{t("error-storage-state-unavailable")}</p>{/if}
     {#if kind === "destroy" && p && !recover && (!writable(p) || i?.paritySetStatus?.some((x) => x.state === "frozen" || x.state === "dirtyDegraded"))}<p class="warning">{t("smart-destroy-damaged")}</p>{/if}
     {#if recover && p && (!reconnected || keepsOnlyCopy(p))}<p class="warning">{p.recovery.reason} {p.recovery.prerequisite} {p.recovery.effect}</p>{/if}
-    {#if kind === "adjudicate" && d?.review && !goBack}
+    {#if kind === "adjudicate" && d?.review && !goBack && !copies}
       <strong>{button} of {d.review.confirm}?</strong>
       <p title={d.revision.digest}>Generation {d.revision.generation} · {d.revision.digest.slice(0, 12)}</p>
       {#each d.expected as row}

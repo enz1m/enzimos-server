@@ -23,6 +23,16 @@ pub(super) enum Returned {
     Unreliable,
 }
 
+fn newest_key(pool: &str, fm: &super::ssd_tier::FastMirrorRecord) -> (String, String) {
+    (pool.to_owned(), format!("newest-{}", fm.home_id))
+}
+
+/// The mirror and its newest side, once somebody agreed to give up the files on
+/// the other one.
+fn copy_path(pool: &str) -> String {
+    format!("pools/{pool}/fast-mirror-copy")
+}
+
 /// Why the pool does not go on by itself without a missing disk.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1108,6 +1118,9 @@ impl Store {
     pub(super) fn release_lost(&mut self, pool: &str, layout: &Layout) -> Result<()> {
         let layout = &super::disk_move::spread(self, pool, layout)?;
         for area in layout.homes().filter(|a| layout.home_degraded(a)) {
+            if self.copies_newest(pool, layout, area) {
+                continue;
+            }
             let result: Result<()> = (|| {
                 let root = writers::home_mount_path(pool, layout, area)?;
                 let devs = writers::home_expected_backing_devs(pool, layout, area)?;
@@ -1161,6 +1174,9 @@ impl Store {
             }
         }
         for area in layout.homes().filter(|a| layout.home_degraded(a)) {
+            if self.copies_newest(pool, layout, area) {
+                continue;
+            }
             let root = writers::home_mount_path(pool, layout, area)?;
             if layout.home_readable(area, |m| layout.lost(m))
                 && !(mounted(&root, area, 5)?
@@ -1304,6 +1320,26 @@ impl Store {
         Ok((!ready).then_some(Waits::Unfinished))
     }
 
+    /// Lost disks that may hold newer files of this home. The record of a Fast
+    /// mirror's newest side settles that.
+    pub(super) fn unproven(
+        &self,
+        pool: &str,
+        layout: &Layout,
+        home: &str,
+        lost: &BTreeSet<String>,
+    ) -> Result<Vec<String>> {
+        let newer = layout.unproven(home, lost);
+        let fm = layout.fast_mirrors.iter().find(|fm| fm.fs_uuid == home);
+        if let (false, Some(fm)) = (newer.is_empty(), fm)
+            && let Some(newest) = super::ssd_tier::newest_side(pool, fm, &self.journal)?
+            && fm.side(&newest).is_disjoint(lost)
+        {
+            return Ok(vec![]);
+        }
+        Ok(newer)
+    }
+
     /// Folders that would be left with a copy that may be older. Only a person
     /// can decide to use that one.
     fn older_folders(
@@ -1317,10 +1353,12 @@ impl Store {
             .filter(|m| !lost.contains(&m.records_guid))
             .cloned()
             .collect();
-        let mut areas: BTreeSet<&str> = layout
-            .homes()
-            .filter(|home| !layout.unproven(home, lost).is_empty())
-            .collect();
+        let mut areas = BTreeSet::new();
+        for home in layout.homes() {
+            if !self.unproven(pool, layout, home, lost)?.is_empty() {
+                areas.insert(home);
+            }
+        }
         for fm in &layout.fast_mirrors {
             if super::ssd_tier::older_copy_without(pool, fm, &stay, &self.journal)?.is_some() {
                 areas.insert(&fm.fs_uuid);
@@ -1347,7 +1385,8 @@ impl Store {
             return Ok(None);
         };
         let known = self.returned(pool)?;
-        let unclear = folder_names(&layout, |home| undecided(&layout, &known, home));
+        let undecided = self.undecided(pool, &layout, &known)?;
+        let unclear = folder_names(&layout, |home| undecided.contains(home));
         if !unclear.is_empty() {
             return Ok(Some(Waits::Unclear(unclear)));
         }
@@ -1618,6 +1657,27 @@ impl Store {
             && !writers::failed(&(pool.to_owned(), "returned".to_owned())))
     }
 
+    /// Homes whose disks all came back different, while nothing says which of
+    /// them are current. For a Fast mirror that can be on record.
+    fn undecided(
+        &self,
+        pool: &str,
+        layout: &Layout,
+        known: &BTreeMap<String, Returned>,
+    ) -> Result<BTreeSet<String>> {
+        let mut found: BTreeSet<String> = layout
+            .homes()
+            .filter(|home| undecided(layout, known, home))
+            .map(str::to_owned)
+            .collect();
+        for fm in &layout.fast_mirrors {
+            if super::ssd_tier::newest_side(pool, fm, &self.journal)?.is_some() {
+                found.remove(&fm.fs_uuid);
+            }
+        }
+        Ok(found)
+    }
+
     /// Attached disks of the open loss that nobody should go on with. One stays
     /// in if a home could not be read without it.
     pub(super) fn set_aside(&self, pool: &str) -> Result<BTreeSet<String>> {
@@ -1640,6 +1700,7 @@ impl Store {
         };
         // Storage without a folder is nothing to keep a disk for.
         let stored: BTreeSet<&str> = layout.folders.iter().map(|f| f.area.as_str()).collect();
+        let undecided = self.undecided(pool, &layout, &known)?;
         // Older copies are the first to go.
         back.sort_by_key(|m| known.get(&m.records_guid) != Some(&Returned::Different));
         for m in back {
@@ -1647,17 +1708,18 @@ impl Store {
             // doesn't wait for a disk that can't be compared.
             if stored.iter().any(|home| {
                 layout.home_stored_on(home, |g| g == m.records_guid)
-                    && (undecided(&layout, &known, home)
+                    && (undecided.contains(*home)
                         || !known.contains_key(&m.records_guid)
                             && !layout.home_readable(home, gone))
             }) {
                 continue;
             }
             aside.insert(m.records_guid.clone());
+            let left = self.left_with(pool, &layout, &aside)?;
             let lost =
                 |g: &str| aside.contains(g) || layout.retired.iter().any(|r| r.records_guid == g);
             let needed = stored.iter().any(|home| {
-                layout.home_uses(home, |g| g == m.records_guid) && !layout.home_readable(home, lost)
+                layout.home_uses(home, |g| g == m.records_guid) && !left.home_readable(home, lost)
             });
             if needed {
                 aside.remove(&m.records_guid);
@@ -1680,28 +1742,45 @@ impl Store {
             .map(|m| m.records_guid.as_str())
             .collect();
         let retired = |g: &str| layout.retired.iter().any(|r| r.records_guid == g);
-        Ok(layout
-            .local
-            .missing
-            .iter()
-            .filter(|g| !aside.contains(*g) && there.contains(g.as_str()))
-            .map(|g| {
-                // Another disk that is set aside may hold a copy as well.
-                let lost =
-                    |m: &str| m == g || aside.contains(m) && !there.contains(m) || retired(m);
-                let on = |area: &str| {
-                    layout.home_uses(area, |m| m == g) && !layout.home_readable(area, lost)
-                };
-                (g.clone(), folder_names(&layout, on))
-            })
-            .filter(|(_, folders)| !folders.is_empty())
-            .collect())
+        let mut found = BTreeMap::new();
+        for g in &layout.local.missing {
+            if aside.contains(g) || !there.contains(g.as_str()) {
+                continue;
+            }
+            // Another disk that is set aside may hold a copy as well.
+            let mut lost: BTreeSet<String> = aside.clone();
+            lost.retain(|m| !there.contains(m.as_str()));
+            lost.insert(g.clone());
+            let left = self.left_with(pool, &layout, &lost)?;
+            let folders = folder_names(&layout, |area| {
+                layout.home_uses(area, |m| m == g)
+                    && !left.home_readable(area, |m| lost.contains(m) || retired(m))
+            });
+            if !folders.is_empty() {
+                found.insert(g.clone(), folders);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The layout with those Fast mirrors out of date that have their newest
+    /// files on one of these disks.
+    fn left_with(&self, pool: &str, layout: &Layout, lost: &BTreeSet<String>) -> Result<Layout> {
+        let mut left = layout.clone();
+        let mirrors = &layout.fast_mirrors;
+        left.local.outdated =
+            super::ssd_tier::outdated_without(pool, mirrors, lost, &self.journal)?;
+        Ok(left)
     }
 
     /// Take back missing disks that are attached again and hold the same data
     /// as the others. Everything else waits for the owner.
     pub(super) fn take_back(&mut self, pool: &str) -> Result<()> {
         let Some((_, layout)) = self.without_missing(pool)? else {
+            let path = copy_path(pool);
+            if incident(&self.journal, pool)?.is_empty() && self.journal.exists(&path)? {
+                self.journal.replace(&path, &None::<(String, String)>)?;
+            }
             return Ok(());
         };
         let known = self.returned(pool)?;
@@ -1740,11 +1819,14 @@ impl Store {
             }
         }
         let key = (pool.to_owned(), "returned".to_owned());
+        // Comparing closes the folders, which would end a copy between them.
+        let copies =
+            (layout.fast_mirrors.iter()).any(|fm| self.copies_newest(pool, &layout, &fm.fs_uuid));
         {
             let mut losses = losses();
             let loss = losses.entry(pool.to_owned()).or_default();
             // Something else may have been in the way before the last start.
-            if !back.is_empty() && !std::mem::replace(&mut loss.compared, true) {
+            if !back.is_empty() && !std::mem::replace(&mut loss.compared, true) && !copies {
                 verdicts.retain(|_, why| *why != Returned::Different);
             }
             if loss.back != back {
@@ -1754,7 +1836,7 @@ impl Store {
         }
         let asked: BTreeSet<String> = back
             .iter()
-            .filter(|g| !verdicts.contains_key(*g))
+            .filter(|g| !copies && !verdicts.contains_key(*g))
             .cloned()
             .collect();
         let compared = !asked.is_empty() && writers::due(&key);
@@ -1785,10 +1867,195 @@ impl Store {
             )?;
             tracing::info!(pool, disks = same.len(), "missing disks are back unchanged");
         }
-        if compared {
+        let moved = layout.local.missing == back && self.move_newest(pool, &layout, &verdicts)?;
+        if compared || moved {
             self.activate(pool, false)?;
         }
         Ok(())
+    }
+
+    /// Whether md has both sides of this home for such a copy. It would end if
+    /// the home was closed. That is right only once a disk is gone.
+    pub(super) fn copies_newest(&self, pool: &str, layout: &Layout, area: &str) -> bool {
+        use super::ssd_tier::{NewestCopy, newest_copy, newest_side};
+        let gone = |m: &Member| layout.local.missing.contains(&m.records_guid) && !attached(m);
+        !layout.members.iter().any(gone)
+            && (layout.fast_mirrors.iter()).any(|fm| {
+                // Without consent it is what the lost disks left behind.
+                let agreed = || {
+                    newest_side(pool, fm, &self.journal).is_ok_and(|side| {
+                        side.is_some_and(|side| self.copy_agreed(pool, fm, &side).unwrap_or(false))
+                    })
+                };
+                fm.fs_uuid == area
+                    && newest_copy(pool, fm, &self.journal).is_ok_and(|c| c != NewestCopy::No)
+                    && agreed()
+            })
+    }
+
+    /// Fast mirrors that have to be the same on both sides before the pool can
+    /// go on without the disk of one of them. All disks are back.
+    fn sides_to_leave<'a>(
+        &self,
+        pool: &str,
+        layout: &'a Layout,
+        known: &BTreeMap<String, Returned>,
+    ) -> Result<Vec<(&'a super::ssd_tier::FastMirrorRecord, &'static str)>> {
+        let mut different: BTreeSet<String> = known.keys().cloned().collect();
+        different.retain(|g| known[g] == Returned::Different);
+        // A Parity folder can't take a disk back that it went on without.
+        let mut outrun = different.clone();
+        outrun.retain(|g| layout.parity_sets.iter().any(|s| s.has_member(g)));
+        let mut found = Vec::new();
+        for fm in &layout.fast_mirrors {
+            use super::ssd_tier::side_to_leave;
+            match side_to_leave(pool, fm, &outrun, &different, &self.journal)? {
+                Some(side) => found.push((fm, side)),
+                None => writers::settled(newest_key(pool, fm), false),
+            }
+        }
+        Ok(found)
+    }
+
+    /// The mirror to copy first. Until both sides are the same, no decision
+    /// about the disks can work.
+    pub(super) fn newest_copy(&self, pool: &str) -> Result<Option<serde_json::Value>> {
+        use super::ssd_tier;
+        let Some((_, layout)) = self.without_missing(pool)? else {
+            return Ok(None);
+        };
+        let mut members = layout.members.iter();
+        if members.any(|m| layout.local.missing.contains(&m.records_guid) && !attached(m)) {
+            return Ok(None);
+        }
+        let moves = self.sides_to_leave(pool, &layout, &self.returned(pool)?)?;
+        let Some((fm, from)) = moves.first() else {
+            return Ok(None);
+        };
+        let folders = folder_names(&layout, |area| fm.fs_uuid == area);
+        let hopeless = writers::hopeless(&newest_key(pool, fm));
+        if ssd_tier::newest_side(pool, fm, &self.journal)?.is_none() {
+            return Ok((!hopeless)
+                .then(|| serde_json::json!({"for":"older","folders":folders,"comparing":true})));
+        }
+        let state = if !self.copy_agreed(pool, fm, from)? {
+            "ask"
+        } else if writers::pointless(&newest_key(pool, fm)) {
+            "damaged"
+        } else if hopeless {
+            "failed"
+        } else {
+            "runs"
+        };
+        Ok(Some(
+            serde_json::json!({"for":"copy","state":state,"from":from,
+            "folders":folders,
+            "percent":ssd_tier::newest_copy_percent(pool, fm)}),
+        ))
+    }
+
+    /// Lets the copy of the newest files start. The older ones on the other
+    /// side are given up with it.
+    pub(super) fn agree_to_copy(&self, pool: &str) -> Result<()> {
+        if let Some((_, layout)) = self.without_missing(pool)?
+            && let moves = self.sides_to_leave(pool, &layout, &self.returned(pool)?)?
+            && let Some((fm, from)) = moves.first()
+        {
+            require(
+                super::ssd_tier::newest_side(pool, fm, &self.journal)?.is_some(),
+                "the disks of this pool are still being checked",
+            )?;
+            self.journal
+                .replace(&copy_path(pool), &Some((&fm.md_uuid, from)))?;
+            writers::settled(newest_key(pool, fm), false);
+        }
+        Ok(())
+    }
+
+    fn copy_agreed(
+        &self,
+        pool: &str,
+        fm: &super::ssd_tier::FastMirrorRecord,
+        from: &str,
+    ) -> Result<bool> {
+        let path = copy_path(pool);
+        Ok(self.journal.exists(&path)?
+            && self.journal.single::<Option<(String, String)>>(&path)?
+                == Some((fm.md_uuid.clone(), from.to_owned())))
+    }
+
+    /// Copies the newest files of such mirrors to the side that stays. Returns
+    /// whether one is done.
+    fn move_newest(
+        &mut self,
+        pool: &str,
+        layout: &Layout,
+        verdicts: &BTreeMap<String, Returned>,
+    ) -> Result<bool> {
+        use super::ssd_tier::{self, NewestCopy};
+        let Some((fm, side)) = self
+            .sides_to_leave(pool, layout, verdicts)?
+            .into_iter()
+            .next()
+        else {
+            return Ok(false);
+        };
+        let key = newest_key(pool, fm);
+        let state = ssd_tier::newest_copy(pool, fm, &self.journal)?;
+        let known = ssd_tier::newest_side(pool, fm, &self.journal)?.is_some();
+        // After the last attempt the files stay readable where they are.
+        if state == NewestCopy::Runs
+            || known && !self.copy_agreed(pool, fm, side)?
+            || writers::hopeless(&key)
+        {
+            return Ok(false);
+        }
+        if state == NewestCopy::Failed {
+            self.journal.still()?;
+            tracing::warn!(pool, home = %fm.home_id, "the copy of the newest files of a Fast mirror failed");
+            writers::settled(key.clone(), true);
+            if let Err(e) = ssd_tier::drop_newest_copy(pool, fm, side) {
+                tracing::warn!(pool, home = %fm.home_id, %e, "its new side was not taken out");
+            }
+            return Ok(false);
+        }
+        if state != NewestCopy::Done && !writers::due(&key) {
+            return Ok(false);
+        }
+        self.journal.still()?;
+        let members = &layout.members;
+        let mut result = self.release_all(pool, layout, &[&fm.fs_uuid]);
+        for m in members.iter().filter(|m| {
+            fm.ssd_side.contains(&m.records_guid) || fm.hdd_side.contains(&m.records_guid)
+        }) {
+            result = result.and_then(|()| open_volumes(&self.journal, pool, m));
+        }
+        let result = result.and_then(|()| {
+            if !known {
+                ssd_tier::find_newest(pool, fm, side, members, &self.journal).map(|()| true)
+            } else if state == NewestCopy::Done {
+                ssd_tier::end_newest_copy(pool, fm, side, members, &self.journal).map(|()| true)
+            } else {
+                ssd_tier::copy_newest(pool, fm, side, members, &self.journal).map(|()| false)
+            }
+        });
+        match result {
+            Ok(true) => {
+                writers::settled(key, false);
+                tracing::info!(pool, home = %fm.home_id, "the newest side of a Fast mirror is on record");
+                Ok(true)
+            }
+            Ok(false) => Ok(false),
+            Err(e) => {
+                if e.1 == ssd_tier::NEWEST_HAS_GAPS {
+                    writers::give_up(&key);
+                } else {
+                    writers::settled(key, true);
+                }
+                tracing::warn!(pool, home = %fm.home_id, %e, "the newest files of a Fast mirror can't be copied");
+                Ok(false)
+            }
+        }
     }
 
     /// Returns the disks that are proven unchanged. Their homes are closed.

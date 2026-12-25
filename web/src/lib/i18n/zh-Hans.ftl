@@ -3426,6 +3426,7 @@ ui-smart-pool-reconnect-missing-disks-and-check-the = 重新连接丢失的磁�
 ui-smart-pool-resume-cache-replacement = 恢复缓存替换
 smart-reconnected-hint = 所有预期的磁盘都是最新的。请检查并确认这组磁盘，以恢复访问。
 smart-reconnected-review = 检查以恢复访问
+smart-copy-newest = 复制最新文件
 ui-smart-pool-review-surviving-disks = 审查存活的磁盘
 ui-smart-pool-for = 为
 ui-smart-pool-cancel-replacement-and-restore-original-cache = 取消替换并恢复原始缓存

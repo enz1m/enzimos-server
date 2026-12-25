@@ -2706,6 +2706,11 @@ impl Operation {
                 let now = crate::storage::now();
                 return Ok(json!(super::audit::scan(&self.mount, &base, &layout, now)?));
             }
+            "smart-pool-adjudicate" if s.newest_copy(id)?.is_some() => {
+                s.agree_to_copy(id)?;
+                super::readiness::refresh_soon(&self.mount);
+                return Ok(json!(base));
+            }
             "smart-pool-adjudicate" => {
                 // Only the reviewed survivors participate. Keep the existing
                 // phase authoritative until the new membership is durable.
@@ -6436,7 +6441,10 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         .and_then(|_| super::activation::check_inventory(&head.retired))
         .is_ok();
     let live = s.survivable(id, &h)?;
-    let set_aside = if live && head.required.iter().any(super::absence::attached) {
+    // All disks stay in while the newest files are copied between them.
+    let copy = if live { s.newest_copy(id)? } else { None };
+    let set_aside = if live && copy.is_none() && head.required.iter().any(super::absence::attached)
+    {
         s.set_aside(id)?
     } else {
         BTreeSet::new()
@@ -6451,7 +6459,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     let mut older = BTreeMap::new();
     if let Some((_, layout)) = s.without_missing(id)? {
         for area in layout.homes() {
-            let newer = layout.unproven(area, &set_aside);
+            let newer = s.unproven(id, &layout, area, &set_aside)?;
             if !newer.is_empty() {
                 older.insert(area.to_owned(), json!({"certain":false,"newer":newer}));
             }
@@ -6475,6 +6483,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         Waits::CutOff(folders) => json!({"for":"cutOff","folders":folders}),
         Waits::Unfinished => json!({"for":"unfinished"}),
     });
+    let waiting = copy.or(waiting);
     let mut verified = Vec::new();
     let mut members = Vec::new();
     for m in &head.required {
@@ -6563,7 +6572,11 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     let choice = resolved
         .as_ref()
         .filter(|_| {
-            let blocked = |w: &Value| w["for"] == "oneSsd" || w["for"] == "unclear";
+            let blocked = |w: &Value| {
+                w["for"] == "oneSsd"
+                    || w["for"] == "unclear"
+                    || w["for"] == "copy" && w["state"] != "ask"
+            };
             !waiting.as_ref().is_some_and(blocked)
         })
         .map(|l|json!({"kind":"smart-pool-adjudicate","pool":id,"keep":keep,"confirm":l.name,"requiresOffline":!live}));
@@ -7174,6 +7187,7 @@ fn guidance(v: &Value) -> Value {
     if action == "inspect"
         && state == "enrolled"
         && !checking.is_empty()
+        && v["decision"]["waiting"]["for"] != "copy"
         && v["job"].is_null()
         && v["repair"].is_null()
     {
@@ -7190,6 +7204,44 @@ fn guidance(v: &Value) -> Value {
         .filter_map(Value::as_str)
         .collect::<Vec<_>>()
         .join(", ");
+    if waiting["for"] == "copy" {
+        let (from, to) = if waiting["from"] == "hdd" {
+            ("hard disk", "SSD")
+        } else {
+            ("SSD", "hard disk")
+        };
+        let (action, reason, prerequisite, effect) = match waiting["state"].as_str() {
+            Some("runs") => (
+                "changing",
+                match waiting["percent"].as_u64() {
+                    Some(p) => format!("The files of {waiting_folders} are being copied from the {from} to the {to} ({p}%)."),
+                    None => format!("The files of {waiting_folders} are being copied from the {from} to the {to}."),
+                },
+                "This can take hours. Keep all disks connected until it is done. Until then, nothing can be saved in the closed folders of this pool.".to_owned(),
+                "The server goes on by itself, also after a restart.".to_owned(),
+            ),
+            Some("failed") => (
+                "inspect",
+                format!("The files of {waiting_folders} could not be copied from the {from} to the {to}."),
+                format!("They are still on the {from}. The closed folders of this pool stay closed. Don't erase any of its disks."),
+                "Check the cables and power of the disks. The server tries again after a restart.".to_owned(),
+            ),
+            Some("damaged") => (
+                "inspect",
+                format!("The files of {waiting_folders} can't be copied from the {from} to the {to}. Parts of the {from} failed earlier, so some files on it may be damaged."),
+                format!("They are still on the {from}. The closed folders of this pool stay closed. Don't erase any of its disks."),
+                "The copy was not started, and nothing on the disks was changed.".to_owned(),
+            ),
+            _ => (
+                if v["decision"]["review"].is_object() { "adjudicate" } else { "inspect" },
+                format!("The newest files of {waiting_folders} are only on a {from} that was disconnected from this pool."),
+                format!("They have to be copied to the {to} before the pool can be used again. This can take hours. Keep all disks connected until it is done."),
+                format!("The older files of {waiting_folders} on the {to} are given up. If the {from} fails during the copy, the files of {waiting_folders} are lost."),
+            ),
+        };
+        return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,
+            "reason":reason,"prerequisite":prerequisite,"effect":effect});
+    }
     if action == "adjudicate" && waiting["comparing"] == true && v["job"].is_null() {
         return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":"changing",
             "reason":format!("The server is checking the disks of {waiting_folders}."),

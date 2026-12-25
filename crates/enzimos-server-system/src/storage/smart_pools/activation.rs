@@ -514,10 +514,7 @@ impl Store {
         if !rescue {
             // Blocker A & R6: block OTHER threads while allowing the pool lease holder itself
             // to run writer retirement (`Cohort::retire -> activate_at_start`).
-            require(
-                !super::pool_busy_for_others(pool),
-                super::POOL_BUSY,
-            )?;
+            require(!super::pool_busy_for_others(pool), super::POOL_BUSY)?;
             // Blocker D: consult the central per-pool admission fence at EVERY activation!
             self.check_pool_admitted(pool)?;
         }
@@ -1549,6 +1546,9 @@ impl Store {
                     }
                 }
                 if layout.home_held(&fm.fs_uuid) && !super::damage::under_check(pool, &fm.fs_uuid) {
+                    if self.copies_newest(pool, &layout, &fm.fs_uuid) {
+                        continue;
+                    }
                     if let Err(e) =
                         super::ssd_tier::hold_fast_mirror(pool, fm, &present, &self.journal)
                     {

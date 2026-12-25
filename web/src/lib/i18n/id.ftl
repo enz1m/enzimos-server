@@ -3429,6 +3429,7 @@ ui-smart-pool-reconnect-missing-disks-and-check-the = Sambungkan kembali disk ya
 ui-smart-pool-resume-cache-replacement = Lanjutkan penggantian cache
 smart-reconnected-hint = Semua disk yang diharapkan sudah mutakhir. Tinjau dan konfirmasi kumpulan disk untuk membuka akses kembali.
 smart-reconnected-review = Tinjau untuk membuka akses kembali
+smart-copy-newest = Salin file terbaru
 ui-smart-pool-review-surviving-disks = Tinjau diska yang masih ada
 ui-smart-pool-for = untuk
 ui-smart-pool-cancel-replacement-and-restore-original-cache = Batalkan penggantian dan kembalikan cache asli
