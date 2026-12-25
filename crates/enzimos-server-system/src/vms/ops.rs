@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use enzimos_server_protocol::{
-    BootOptions, PoolKind, VmConfig, VmDiskSource, VmFirmware, VmPci, VmState,
+    BootOptions, PoolKind, VmConfig, VmDiskSource, VmFirmware, VmImageFormat, VmPci, VmState,
 };
 use enzimos_server_vms::layout::{self, LIBRARY_MARKER, LIBRARY_PATH, VmPaths};
 use enzimos_server_vms::names::{new_mac, new_uuid, snapshot_id, valid_label, valid_vm_name};
@@ -436,6 +436,58 @@ pub struct Diff {
     pub hardware: bool,
 }
 
+// A previous grow can have reached storage but not vm.json.
+fn check_growth(current: &mut VmConfig, new: &VmConfig, paths: &VmPaths) -> Result<bool, Refusal> {
+    let mut repaired = false;
+    for disk in &mut current.disks {
+        let VmDiskSource::Volume { size_bytes, format } = &mut disk.source else {
+            continue;
+        };
+        let Some(next) = new.disks.iter().find(|d| d.id == disk.id) else {
+            continue;
+        };
+        let VmDiskSource::Volume {
+            size_bytes: target, ..
+        } = next.source
+        else {
+            continue;
+        };
+        if target <= *size_bytes {
+            continue;
+        }
+        let actual = match paths.kind {
+            PoolKind::Zfs => run(
+                "vm-update-failed",
+                "zfs",
+                &[
+                    "get",
+                    "-Hp",
+                    "-o",
+                    "value",
+                    "volsize",
+                    &paths.volume_dataset(&disk.id),
+                ],
+            )?
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| Refusal("vm-update-failed", format!("Unknown size for {}", disk.id)))?,
+            PoolKind::Btrfs | PoolKind::Array => {
+                if *format != VmImageFormat::Raw {
+                    continue;
+                }
+                std::fs::metadata(paths.volume_path(&disk.id, *format))
+                    .map_err(|e| Refusal("vm-update-failed", format!("{}: {e}", disk.id)))?
+                    .len()
+            }
+        };
+        if actual > target {
+            *size_bytes = actual;
+            repaired = true;
+        }
+    }
+    Ok(repaired)
+}
+
 pub fn diff(old: &VmConfig, new: &VmConfig, paths: &VmPaths) -> Result<Diff, Refusal> {
     let mut d = Diff::default();
     if new.name != old.name || new.uuid != old.uuid || new.pool != old.pool {
@@ -759,7 +811,7 @@ impl Provider for VmUpdate {
             let name = param_str(&plan["vm"], "name")?.to_owned();
             let lock = vms.guards.vm(&name);
             let _held = hold(&lock);
-            let (current, paths) = same_vm(&vms, &plan)?;
+            let (mut current, paths) = same_vm(&vms, &plan)?;
             let config: VmConfig = from_plan(&plan, "config")?;
             // The change is worked out again now: the VM may have started.
             let d = diff(&current, &config, &paths)?;
@@ -775,6 +827,13 @@ impl Provider for VmUpdate {
                 return Err(Refusal(
                     "vm-running",
                     format!("{name} started since this plan; shut it down first"),
+                ));
+            }
+            if check_growth(&mut current, &config, &paths)? {
+                vms.write_config(&paths, &current)?;
+                return Err(Refusal(
+                    "disk-shrink",
+                    "A disk is already larger than requested. Its saved size has been corrected. Refresh and try again.".into(),
                 ));
             }
             progress("changing");
