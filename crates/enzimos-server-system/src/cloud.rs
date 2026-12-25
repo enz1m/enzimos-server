@@ -275,6 +275,11 @@ fn own_folders(state: &storage::state::Durable) -> Vec<String> {
 }
 
 impl Source {
+    /// The mount of a Smart folder, which its pool can need back at any time.
+    fn on_loan(&self) -> Option<&str> {
+        let shared = self.smart.as_ref().and_then(|_| self.path.to_str());
+        self.home.as_deref().or(shared)
+    }
     fn label(&self) -> &str {
         match (&self.name, &self.smart) {
             (Some(name), _) => name,
@@ -1727,8 +1732,8 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                     paths.push((id, CONFIG.into()));
                 } else {
                     let found = sources.iter().find(|s| s.id == *id);
-                    if let Some(home) = found.and_then(|s| s.home.as_ref())
-                        && let Ok(reading) = storage::smart_pools::backup::hold(home)
+                    if let Some(mount) = found.and_then(Source::on_loan)
+                        && let Ok(reading) = storage::smart_pools::backup::hold(mount)
                     {
                         job.readings.lock().unwrap().push(reading);
                     }
@@ -2047,7 +2052,14 @@ mod tests {
     fn a_copy_stops_when_its_pool_needs_the_disks() {
         use storage::smart_pools::backup::{Reading, hold};
         let job = Job::default();
-        job.readings.lock().unwrap().push(hold("/proc").unwrap());
+        let folder = json!({"id":"a","name":"docs","area":"b","subvolume_id":256,"subvolume_uuid":"c","grants":[]});
+        let shared = Source {
+            path: "/proc".into(),
+            smart: Some(serde_json::from_value(folder).unwrap()),
+            ..Source::default()
+        };
+        let reading = hold(shared.on_loan().unwrap()).unwrap();
+        job.readings.lock().unwrap().push(reading);
         let mut cmd = Command::new("sleep");
         cmd.arg("60").stdout(Stdio::piped()).process_group(0);
         std::thread::scope(|s| {
