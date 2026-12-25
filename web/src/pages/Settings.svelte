@@ -237,6 +237,13 @@
 
   // Power actions (restart/shutdown).
   let powerAction = $state<"restart" | "shutdown">("restart");
+  let preparesNewDisk = $state(false);
+  const restartWarning = $derived(preparesNewDisk ? t("settings-restart-new-disk") : undefined);
+  async function beforeRestart<T>(change: T): Promise<T> {
+    const raw = await api.smartPools().catch(() => null);
+    preparesNewDisk = !!raw && parseSmartPools(raw).pools.some((p) => p.inventory?.fastMirrorStatus?.some((m) => m.preparing != null));
+    return change;
+  }
   let powerOpen = $state(false);
   let powerState = $state<"idle" | "restarting" | "shutting-down">("idle");
   let powerPollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1341,6 +1348,8 @@
   confirm={t("updates-install-confirm")}
   done={t("updates-installed")}
   request={() => (offeredRelease ? { operation: "system-update", params: { sequence: offeredRelease.sequence } } : null)}
+  prepare={() => beforeRestart({ operation: "system-update", params: { sequence: offeredRelease!.sequence } })}
+  warning={restartWarning}
   ondone={refreshUpdates}
 />
 
@@ -1352,6 +1361,8 @@
   destructive
   done={t("updates-rolling-back")}
   request={() => ({ operation: "system-rollback", params: {} })}
+  prepare={() => beforeRestart({ operation: "system-rollback", params: {} })}
+  warning={restartWarning}
   ondone={refreshUpdates}
 />
 
@@ -1417,6 +1428,8 @@
   destructive={powerAction === "shutdown"}
   done={t(`settings-${powerAction}-done`)}
   request={() => ({ operation: "system-power", params: { action: powerAction } })}
+  prepare={() => beforeRestart({ operation: "system-power", params: { action: powerAction } })}
+  warning={restartWarning}
   ondone={() => startPowerWatch(powerAction)}
 />
 

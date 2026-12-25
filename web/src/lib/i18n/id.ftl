@@ -1663,6 +1663,7 @@ settings-shutting-down-body = Server sedang dimatikan. Anda dapat menutup halama
 settings-back-online = Server kembali online
 settings-shutdown-title = Matikan { $server }?
 settings-shutdown-done = Mematikan
+settings-restart-new-disk = Disk baru sedang disiapkan. Jika server dimulai ulang atau dimatikan sekarang, proses itu hilang dan Anda harus memilih Ganti lagi.
 step-power-restart = Memulai ulang…
 step-power-shutdown = Mematikan…
 plan-power-restart = Berbagi dan aplikasi tidak tersedia hingga server kembali, biasanya dalam satu atau dua menit.

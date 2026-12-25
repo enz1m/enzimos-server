@@ -451,8 +451,8 @@ impl Away<'_> {
         done
     }
 
-    /// Others may hold the lock for longer than one wait, and giving up would
-    /// throw away hours of work.
+    /// Others may hold the lock for hours, and giving up would throw away
+    /// hours of work. So this waits until it is free or the server stops.
     fn back(&mut self, quiet: bool) -> Result<()> {
         let start = std::time::Instant::now();
         loop {
@@ -463,10 +463,15 @@ impl Away<'_> {
             {
                 Ok(()) => return Ok(()),
                 Err(e)
-                    if start.elapsed() > super::pool_check::STORE_WAIT
-                        || super::writers::cohort::stopping() =>
+                    if super::writers::cohort::stopping()
+                        || e.1 != super::BUSY
+                            && start.elapsed() > super::pool_check::STORE_WAIT =>
                 {
                     return Err(e);
+                }
+                // Each quiet try pauses every save, so give saves a break.
+                Err(e) if quiet && e.1 == super::BUSY => {
+                    std::thread::sleep(std::time::Duration::from_secs(10))
                 }
                 Err(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
             }

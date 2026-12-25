@@ -292,7 +292,22 @@ async fn checked_status(state: &AppState) -> Result<UpdateStatus, &'static str> 
     }
 }
 
+/// The restart would throw away hours of preparing a new disk.
+async fn prepares_new_disk(state: &AppState) -> bool {
+    let Ok(status) = state.system.query("smart-pool-status").await else {
+        return false;
+    };
+    let pools = status["pools"].as_array().into_iter().flatten();
+    pools
+        .flat_map(|p| p["inventory"]["fastMirrorStatus"].as_array())
+        .flatten()
+        .any(|mirror| mirror["preparing"].is_u64())
+}
+
 async fn attempt(state: &AppState) -> Result<(), &'static str> {
+    if prepares_new_disk(state).await {
+        return Err("A lost disk is being replaced.");
+    }
     let status = tokio::time::timeout(Duration::from_secs(600), checked_status(state))
         .await
         .map_err(|_| "The update check timed out.")??;

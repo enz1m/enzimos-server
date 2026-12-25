@@ -31,6 +31,7 @@
     backgroundOnSteps,
     backgroundNotice,
     nothingToChange,
+    warning,
   }: {
     open?: boolean;
     guard?:string;
@@ -65,6 +66,8 @@
     backgroundNotice?: string;
     /** What to say when the server finds everything as asked already, if not the usual sentence. */
     nothingToChange?: string;
+    /** Stands above the plan. */
+    warning?: string;
   } = $props();
 
   type Stage = { kind: "form" } | { kind: "planning" } | { kind: "review"; op: Operation } | { kind: "running"; step: string };
@@ -217,6 +220,7 @@
 >
   <div class="content" bind:this={content}>
     {#if stage.kind === "review"}
+      {#if warning}<p class="outcome">{warning}</p>{/if}
       <svelte:boundary>
         <PlanReview plan={stage.op.plan} {datasetName} />
         {#snippet failed(err)}

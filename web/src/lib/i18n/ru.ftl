@@ -1708,6 +1708,7 @@ settings-shutting-down-body = Сервер выключается. Когда о
 settings-back-online = Сервер снова в сети
 settings-shutdown-title = Выключить { $server }?
 settings-shutdown-done = Выключение
+settings-restart-new-disk = Идёт подготовка нового диска. Если сервер сейчас перезапустить или выключить, она прервётся, и замену придётся выбрать снова.
 step-power-restart = Перезапуск…
 step-power-shutdown = Выключение…
 plan-power-restart = Общие ресурсы и приложения недоступны до тех пор, пока сервер не вернется, обычно через минуту или две.

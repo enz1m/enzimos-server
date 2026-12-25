@@ -1663,6 +1663,7 @@ settings-shutting-down-body = 服务器正在关闭。停止后即可关闭此�
 settings-back-online = 服务器已恢复在线
 settings-shutdown-title = 关闭{ $server }？
 settings-shutdown-done = 正在关闭
+settings-restart-new-disk = 正在准备新磁盘。如果服务器现在重启或关机，已完成的准备会丢失，您需要再次选择替换。
 step-power-restart = 正在重新启动…
 step-power-shutdown = 正在关闭…
 plan-power-restart = 在服务器恢复之前（通常是一两分钟），共享和应用程序将不可用。

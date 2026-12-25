@@ -113,6 +113,21 @@ impl Drop for PoolLease {
     }
 }
 
+/// The files of a home are being copied to a new disk.
+const REFILL: &str = "smart-fast-mirror-refill";
+
+impl PoolLease {
+    /// The rest takes hours and keeps only this pool busy.
+    pub(super) fn refill(&mut self) {
+        if let Ok(mut map) = pool_owners().lock()
+            && let Some((owner, _)) = map.get_mut(&self.pool)
+        {
+            *owner = REFILL.to_owned();
+            self.owner = REFILL.to_owned();
+        }
+    }
+}
+
 pub(super) fn acquire_pool_lease(pool: &str, owner: &str) -> Result<PoolLease> {
     let mut map = pool_owners()
         .lock()
@@ -168,8 +183,15 @@ pub(super) fn pool_checking(pool: &str) -> bool {
         )
 }
 
-pub(crate) fn growing(pool: &str) -> bool {
-    expand::running(pool)
+/// An operation prepares this pool's disks for hours. Other changes go on.
+pub(crate) fn preparing_disks(pool: &str) -> bool {
+    expand::running(pool) || refilling(pool)
+}
+
+pub(super) fn refilling(pool: &str) -> bool {
+    pool_owners()
+        .lock()
+        .is_ok_and(|map| map.get(pool).is_some_and(|(owner, _)| owner == REFILL))
 }
 
 pub(super) fn pool_repairing(pool: &str) -> bool {

@@ -1674,6 +1674,7 @@ settings-shutting-down-body = সার্ভার বন্ধ হচ্ছে
 settings-back-online = সার্ভার আবার অনলাইনে এসেছে
 settings-shutdown-title = শাট ডাউন { $server }?
 settings-shutdown-done = বন্ধ হচ্ছে
+settings-restart-new-disk = একটি নতুন ডিস্ক প্রস্তুত করা হচ্ছে। সার্ভার এখন আবার চালু বা বন্ধ হলে সেই কাজ হারিয়ে যাবে এবং আপনাকে আবার প্রতিস্থাপন বেছে নিতে হবে।
 step-power-restart = রিস্টার্ট হচ্ছে...
 step-power-shutdown = বন্ধ করা হচ্ছে...
 plan-power-restart = সার্ভার ফিরে না আসা পর্যন্ত শেয়ার এবং অ্যাপগুলি অনুপলব্ধ থাকে, সাধারণত এক বা দুই মিনিটের মধ্যে৷

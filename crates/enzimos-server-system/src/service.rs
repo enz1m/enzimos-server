@@ -252,8 +252,7 @@ impl Service {
 }
 
 /// Runs queued operations one at a time, except for pool checks. Those hold
-/// their own claim on the pool. So does growing a pool while its new room is
-/// prepared.
+/// their own claim on the pool. So does preparing new room or a new disk.
 pub struct Worker {
     service: Service,
     receiver: mpsc::UnboundedReceiver<String>,
@@ -276,7 +275,7 @@ impl Worker {
                 Err(_) => continue,
             };
             let beside = record.is_check();
-            let growing = record.clone();
+            let long = record.clone();
             let _ = Service::changed(&emitter, &id, "running").await;
             let work = perform(self.service.clone(), emitter.to_owned(), record);
             if beside {
@@ -288,7 +287,7 @@ impl Worker {
                     tokio::select! {
                         _ = &mut work => break,
                         () = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
-                            if growing.is_growing() {
+                            if long.is_preparing_disks() {
                                 break;
                             }
                         }

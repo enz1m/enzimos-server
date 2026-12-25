@@ -1816,6 +1816,7 @@ settings-shutting-down-body = The server is powering off. You can close this pag
 settings-back-online = Server is back online
 settings-shutdown-title = Shut down { $server }?
 settings-shutdown-done = Shutting down
+settings-restart-new-disk = A new disk is being prepared. If the server restarts or shuts down now, that work is lost and you have to choose Replace again.
 step-power-restart = Restarting…
 step-power-shutdown = Shutting down…
 plan-power-restart = Shares and apps are unavailable until the server is back, usually in a minute or two.

@@ -1683,6 +1683,7 @@ settings-shutting-down-body = सर्वर बंद हो रहा है�
 settings-back-online = सर्वर फिर से ऑनलाइन है
 settings-shutdown-title = { $server } बंद करें?
 settings-shutdown-done = बंद करना
+settings-restart-new-disk = एक नई डिस्क तैयार की जा रही है। अगर सर्वर अभी फिर से शुरू या बंद होता है, तो वह काम खो जाएगा और आपको फिर से बदलें चुनना होगा।
 step-power-restart = पुनः प्रारंभ हो रहा है...
 step-power-shutdown = बंद करना…
 plan-power-restart = जब तक सर्वर वापस नहीं आता, आमतौर पर एक या दो मिनट में शेयर और ऐप्स अनुपलब्ध होते हैं।

@@ -1663,6 +1663,7 @@ settings-shutting-down-body = サーバーの電源を切っています。停�
 settings-back-online = サーバーがオンラインに戻りました
 settings-shutdown-title = { $server } をシャットダウンしますか?
 settings-shutdown-done = シャットダウン中
+settings-restart-new-disk = 新しいディスクを準備しています。今サーバーを再起動またはシャットダウンすると、その作業は失われ、もう一度交換を選ぶ必要があります。
 step-power-restart = 再起動中…
 step-power-shutdown = シャットダウン中…
 plan-power-restart = サーバーが復旧するまで (通常は 1 ～ 2 分以内)、共有とアプリは利用できません。

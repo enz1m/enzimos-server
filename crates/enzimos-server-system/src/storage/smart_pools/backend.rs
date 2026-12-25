@@ -682,6 +682,10 @@ impl Operation {
             "A check is running on this pool. Try again when it has finished.",
         )?;
         require(!super::disk_move::running(id), super::disk_move::BUSY)?;
+        require(
+            !super::refilling(id),
+            "a lost disk is being replaced. Finish that repair first",
+        )?;
         require(!super::pool_held(id), super::POOL_BUSY)?;
         if self.kind == "smart-folder-snapshot"
             && let Some(f) = layout.folders.iter().find(|f| params["folder"] == f.id)
@@ -3583,7 +3587,7 @@ impl Operation {
                 }));
             }
             "smart-fast-mirror-replace" => {
-                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                let mut lease = super::acquire_pool_lease(id, self.kind)?;
                 s.check_pool_admitted(id)?;
                 let home_id = params["homeId"]
                     .as_str()
@@ -3710,6 +3714,7 @@ impl Operation {
                 s.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
                 pending_guard.arm(id);
                 drop(priority);
+                lease.refill();
                 let replace_res = super::ssd_tier::check_fast_mirror_replace(
                     id,
                     &fm,

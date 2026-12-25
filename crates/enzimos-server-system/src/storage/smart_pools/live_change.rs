@@ -853,7 +853,7 @@ mod tests {
 
         // Blocker A & R6: per-pool lease allows owning thread to retire writers (`pool_busy_for_others == false`),
         // blocks OTHER threads (`pool_busy_for_others == true`), allows distinct pool, releases on drop.
-        let lease_a =
+        let mut lease_a =
             super::super::acquire_pool_lease("pool-a", "smart-parity-set-create").unwrap();
         assert!(super::super::pool_busy("pool-a"));
         assert!(!super::super::pool_busy_for_others("pool-a"));
@@ -864,6 +864,13 @@ mod tests {
         assert!(!super::super::pool_busy("pool-b"));
         assert!(super::super::acquire_pool_lease("pool-a", "smart-folder-device-change").is_err());
         let lease_b = super::super::acquire_pool_lease("pool-b", "smart-parity-set-scrub").unwrap();
+        // While a new disk is filled, other pools can change but this one stays claimed.
+        assert!(!super::super::preparing_disks("pool-a"));
+        lease_a.refill();
+        assert!(super::super::preparing_disks("pool-a"));
+        assert!(!super::super::preparing_disks("pool-b"));
+        assert!(super::super::pool_held("pool-a"));
+        assert!(super::super::acquire_pool_lease("pool-a", "smart-fast-mirror-replace").is_err());
         drop(lease_a);
         assert!(!super::super::pool_busy("pool-a"));
         assert!(super::super::pool_busy("pool-b"));
