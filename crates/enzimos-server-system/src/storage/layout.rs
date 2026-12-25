@@ -11,7 +11,7 @@ use enzimos_server_protocol::{PoolKind, PoolLayout, PoolVdev, StorageDisk};
 use serde_json::{Value, json};
 
 use super::pools::{PlannedDisk, capacity, check_identities, rehearse, select_empty, uneven};
-use super::state::{ManagedPool, StateFiles};
+use super::state::{Durable, ManagedPool, StateFiles};
 use super::{POOL_ROOT, inventory, param_str, run, try_run};
 use crate::apps::Apps;
 use crate::operation::Refusal;
@@ -893,8 +893,40 @@ fn live_names(pool: &ManagedPool) -> Vec<String> {
     }
 }
 
+/// The disks of a ZFS pool that is healthy and not copying anything, or `None`
+/// when any part of it is missing, being replaced or can't be read.
+fn settled_members(
+    pool: &ManagedPool,
+    disks: &[enzimos_server_protocol::Disk],
+) -> Option<Vec<String>> {
+    let settled = || try_run("zpool", &["status", "-P", &pool.name]).filter(|s| is_settled(s));
+    settled()?;
+    let members = leaves(pool).ok()?;
+    settled()?;
+    let mut ids = Vec::new();
+    for leaf in members {
+        let disk = disks.iter().find(|d| d.name == leaf.disk)?;
+        // One disk can hold several parts of a pool.
+        if !ids.contains(&disk.id) {
+            ids.push(disk.id.clone());
+        }
+    }
+    (!ids.is_empty()).then_some(ids)
+}
+
+/// Whether a `zpool status -P` shows a pool with all its devices in use and
+/// nothing being copied.
+fn is_settled(status: &str) -> bool {
+    let online = status
+        .lines()
+        .any(|l| l.split_whitespace().eq(["state:", "ONLINE"]));
+    let copying = |row: &String| row.starts_with("replacing-") || row.starts_with("spare-");
+    online && !status.contains(" in progress") && !config_rows(status).iter().any(copying)
+}
+
 /// Adds disks a pool is on but the saved state misses (an expansion
-/// interrupted between its steps). Never removes any.
+/// interrupted between its steps), and drops those a finished ZFS replacement
+/// left behind.
 pub fn reconcile_members(state: &StateFiles) {
     let durable = state.durable();
     let disks = inventory::passive();
@@ -917,6 +949,7 @@ pub fn reconcile_members(state: &StateFiles) {
             }
         }
     }
+    drop_replaced(state, &durable, &disks);
     if found.is_empty() {
         return;
     }
@@ -933,6 +966,36 @@ pub fn reconcile_members(state: &StateFiles) {
     });
     for (pool, _) in &found {
         super::mirror::recheck(pool);
+    }
+}
+
+/// A replacement goes on in ZFS after the operation that started it was
+/// interrupted, and only the saved list still names the old disk.
+fn drop_replaced(state: &StateFiles, durable: &Durable, disks: &[enzimos_server_protocol::Disk]) {
+    for pool in durable.pools.iter().filter(|p| p.kind == PoolKind::Zfs) {
+        if super::health::pool_busy(&pool.name) {
+            continue;
+        }
+        let Some(members) = settled_members(pool, disks) else {
+            continue;
+        };
+        if pool.disks.iter().all(|id| members.contains(id)) {
+            continue;
+        }
+        tracing::warn!(
+            pool = pool.name,
+            ?members,
+            "dropping disks that were replaced"
+        );
+        let _ = state.update_durable(|s| {
+            if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool.name)
+                && p.disks == pool.disks
+                && !super::health::pool_busy(&pool.name)
+            {
+                p.disks = members.clone();
+            }
+            Ok(())
+        });
     }
 }
 
@@ -1379,6 +1442,17 @@ mod tests {
         assert!(leaves_from("tank", "9", BY_PATH, &short, disk_of).is_err());
         let odd = BY_PATH.replace("mirror-0", "weird-0");
         assert!(leaves_from("tank", "9", &odd, BY_GUID, disk_of).is_err());
+    }
+
+    #[test]
+    fn only_a_whole_pool_that_copies_nothing_is_settled() {
+        assert!(is_settled(BY_PATH));
+        assert!(!is_settled(&BY_PATH.replace("ONLINE", "DEGRADED")));
+        let resilvering = " state: ONLINE\n  scan: resilver in progress since Fri\n";
+        assert!(!is_settled(
+            &BY_PATH.replace(" state: ONLINE\n", resilvering)
+        ));
+        assert!(!is_settled(&BY_PATH.replace("mirror-0", "replacing-0")));
     }
 
     #[test]
