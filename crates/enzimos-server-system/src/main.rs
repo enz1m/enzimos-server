@@ -809,6 +809,7 @@ async fn main() -> ExitCode {
             tick = (tick + 1) % 3;
             let _ = tokio::task::spawn_blocking(move || {
                 enzimos_server_system::storage::closed::look(&state);
+                enzimos_server_system::storage::array::follow_disks(&state);
                 enzimos_server_system::storage::mirror::check(&state);
                 enzimos_server_system::resume::look(&state);
                 enzimos_server_system::storage::pools::reconnect(&state);

@@ -1,6 +1,7 @@
 //! The folders pools are mounted on. While a pool is closed, nothing may write
 //! into its folder: that would fill the system disk, and be out of sight once
-//! the pool is open.
+//! the pool is open. The same goes for the disks of an array: the merged folder
+//! goes on using the folder of a disk that is gone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -25,8 +26,12 @@ static REPORTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// The system disk's folder with the pools' folders, without what is mounted
 /// on them.
 fn root() -> io::Result<OwnedFd> {
+    below(POOL_ROOT)
+}
+
+fn below(path: &str) -> io::Result<OwnedFd> {
     let flags = OpenTreeFlags::OPEN_TREE_CLONE | OpenTreeFlags::OPEN_TREE_CLOEXEC;
-    Ok(open_tree(CWD, POOL_ROOT, flags)?)
+    Ok(open_tree(CWD, path, flags)?)
 }
 
 fn folder(root: &OwnedFd, pool: &str) -> io::Result<OwnedFd> {
@@ -45,14 +50,31 @@ pub fn protect(state: &StateFiles) {
         if health::pool_busy(&pool.name) {
             continue;
         }
-        if let Err(e) = root().and_then(|root| protect_one(&root, &pool.name))
-            && REPORTED
-                .lock()
-                .expect("reported pools")
-                .insert(pool.name.clone())
-        {
-            tracing::warn!(pool = pool.name, %e, "the folder under the pool stays writable");
+        report(
+            &pool.name,
+            root().and_then(|root| protect_one(&root, &pool.name)),
+        );
+        let disks = |array| super::array::mounted_disks(array);
+        for disk in pool.array.iter().flat_map(disks) {
+            let Some((array, name)) = disk.mount.rsplit_once('/') else {
+                continue;
+            };
+            report(
+                &disk.mount,
+                below(array).and_then(|root| protect_one(&root, name)),
+            );
         }
+    }
+}
+
+fn report(folder: &str, protected: io::Result<()>) {
+    if let Err(e) = protected
+        && REPORTED
+            .lock()
+            .expect("reported pools")
+            .insert(folder.to_owned())
+    {
+        tracing::warn!(folder, %e, "the folder under a pool or disk stays writable");
     }
 }
 

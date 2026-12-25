@@ -233,6 +233,73 @@ fn mount_left(
     mounted.map(|_| ())
 }
 
+/// The disks that have their own folder, with SnapRAID's parity disk.
+pub(super) fn mounted_disks(array: &ArrayConfig) -> impl Iterator<Item = &ArrayDisk> {
+    let parity = (array.parity_mode == "snapraid").then_some(&array.parity_disk);
+    array.disks.iter().chain(parity.into_iter().flatten())
+}
+
+/// Takes the folder of a disk that is gone out of an open array, so that new
+/// files go to the other disks, and puts it back when the disk is.
+pub fn follow_disks(state: &StateFiles) {
+    for pool in state.durable().pools {
+        let Some(array) = &pool.array else { continue };
+        let path = format!("{POOL_ROOT}/{}", pool.name);
+        if mounted(&path)
+            && !super::mirror::is_read_only(state, &pool)
+            && !super::health::pool_busy(&pool.name)
+            && let Err(e) = merge_connected(&path, &array.disks)
+        {
+            tracing::warn!(pool = pool.name, %e, "the merged folder can keep a missing disk");
+        }
+    }
+}
+
+/// Has a mounted mergerfs use the folders of the disks that are there.
+fn merge_connected(path: &str, disks: &[ArrayDisk]) -> std::io::Result<()> {
+    let control = format!("{path}/.mergerfs");
+    let key = "user.mergerfs.branches";
+    let mut buf = vec![0; 64 * 1024];
+    let len = rustix::fs::getxattr(&control, key, &mut buf[..])?;
+    let now = String::from_utf8_lossy(&buf[..len]);
+    let now: Vec<&str> = now
+        .split(':')
+        .map(|b| b.split('=').next().unwrap_or(b))
+        .collect();
+    // Not asked for each disk: a question that fails must not look like a disk
+    // that is gone.
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo")?;
+    let there = |d: &&ArrayDisk| {
+        mounts.lines().any(|line| {
+            line.split_once(" - ").is_some_and(|(place, source)| {
+                place.split(' ').nth(4) == Some(d.mount.as_str())
+                    && source
+                        .split(' ')
+                        .nth(1)
+                        .and_then(|device| std::fs::canonicalize(device).ok())
+                        .and_then(|device| Some(device.file_name()?.to_str()?.to_owned()))
+                        .is_some_and(|name| super::mirror::is_connected(&name))
+            })
+        })
+    };
+    let left: Vec<&str> = disks
+        .iter()
+        .filter(there)
+        .map(|d| d.mount.as_str())
+        .collect();
+    if left.is_empty() || left == now {
+        return Ok(());
+    }
+    tracing::warn!(path, ?left, "the disks of the merged folder changed");
+    let flags = rustix::fs::XattrFlags::empty();
+    Ok(rustix::fs::setxattr(
+        &control,
+        key,
+        left.join(":").as_bytes(),
+        flags,
+    )?)
+}
+
 /// The block device holding an array disk's file system.
 pub fn device(disk: &ArrayDisk) -> String {
     if disk.encrypted {
