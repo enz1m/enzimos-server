@@ -649,7 +649,7 @@
     if (p.kind === "array" && p.lockReason === "read-only") {
       const missing = p.disks.filter((id) => !member(id));
       if (missing.length === 0) return t("array-read-only-returned", { name: p.name });
-      if (p.parity?.mode === "snapraid") return t("array-read-only-parity");
+      if (p.parity?.mode === "snapraid" && missing.length === 1) return t("array-read-only-parity");
       return t("array-read-only", { name: p.name, count: missing.length, disks: missing.map(shortId).join(", ") });
     }
     if (p.kind === "array") return t("pool-locked-hint", { name: p.name });
@@ -744,6 +744,13 @@
     const open = pool.kind === "btrfs" && !pool.lockReason && !pool.secondCopy && pool.disks.every((d) => member(d));
     return open && pool.unprovenDisk === id && health !== "attention" && health !== "failing" && scrub?.lastResult !== "failed" ? scrub : undefined;
   }
+  // The parity can bring back one disk, and only when all the others can be read.
+  function arrayRisk(pool: Pool, id: string) {
+    if (pool.parity?.disk === id) return "pool-disk-risk-array-parity";
+    if (pool.parity?.mode !== "snapraid" || !pool.parity.lastSync) return "pool-disk-risk-array-none";
+    const lost = (d?: StorageDisk) => !d || d.silent || d.disk.health === "failing";
+    return pool.disks.some((other) => other !== id && lost(member(other))) ? "pool-disk-risk-array-several" : "pool-disk-risk-array";
+  }
   function memberProblem(pool: Pool, id: string) {
     const d = member(id);
     if (mayBeOlder(pool)) {
@@ -752,7 +759,7 @@
       const notes = trouble ? `${[t(`health-${d.disk.health}`), ...d.disk.healthNotes].join(" · ")}. ` : "";
       return notes + t("pool-disk-older", { name: pool.name });
     }
-    const risk = t(pool.kind === "array" ? "pool-disk-risk-array" : "pool-disk-risk", { name: pool.name });
+    const risk = t(pool.kind === "array" ? arrayRisk(pool, id) : "pool-disk-risk", { name: pool.name });
     if (!d) return `${t("pool-disk-missing")} ${risk}`;
     if (scrubNeeded(pool, id)) return t("pool-disk-check-needed", { name: pool.name });
     if (pool.unprovenDisk === id) return t("pool-disk-unproven", { name: pool.name });
@@ -1560,7 +1567,7 @@
           </div>
         {/if}
 
-        {#if (closed || isSuspended(pool)) && !pool.lockReason}
+        {#if (closed || isSuspended(pool)) && !pool.lockReason && !(pool.kind === "array" && pool.replaceInterrupted)}
           {@const missingIds = classicMemberDisks.filter((e) => !e.disk).map((e) => shortId(e.id))}
           {@const silentIds = !isSuspended(pool) && storage.disks.some((d) => d.silent) ? classicMemberDisks.filter((e) => !e.disk || e.disk.silent).map((e) => shortId(e.id)) : []}
           <div class="callout danger">
@@ -1588,7 +1595,7 @@
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
               <strong>{t("pool-degraded-unprotected")}</strong>
-              <span>{t(pool.parity?.mode === "snapraid" ? "array-disk-missing-parity" : "array-disk-missing-hint")}</span>
+              <span>{t(pool.parity?.mode === "snapraid" && pool.disks.filter((id) => !member(id)).length === 1 ? "array-disk-missing-parity" : "array-disk-missing-hint")}</span>
             </div>
           </div>
         {:else if pool.health === "degraded" && pool.replaceable.length === 0 && !pool.lockReason && !pool.secondCopy && !classicRebuild}
