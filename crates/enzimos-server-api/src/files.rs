@@ -20,6 +20,7 @@ use crate::error::{Error, Result};
 use crate::system::Call;
 
 pub(crate) mod archive;
+pub(crate) mod lent;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -234,6 +235,7 @@ async fn download(
             .await
             .map_err(Error::internal)?;
     }
+    let file = lent::Lent::new(file, &details);
     let lease = Lease::new(&state, &me);
     let mut response = Response::new(Body::from_stream(
         lease.stream(tokio_util::io::ReaderStream::new(file.take(length))),
@@ -320,7 +322,8 @@ async fn upload(
         account: account.clone(),
         params: Some(params.clone()),
     };
-    let mut file = tokio::fs::File::from_std(std::fs::File::from(fd));
+    let file = tokio::fs::File::from_std(std::fs::File::from(fd));
+    let mut file = lent::Lent::new(file, &details);
     let lease = Lease::new(&state, &me);
     let body = Body::from_stream(lease.clone().stream(body.into_data_stream()));
     let written = write_upload(&mut file, body).await;
@@ -340,7 +343,7 @@ async fn upload(
     Ok(Json(committed))
 }
 
-async fn write_upload(file: &mut tokio::fs::File, body: Body) -> std::io::Result<()> {
+async fn write_upload(file: &mut lent::Lent<tokio::fs::File>, body: Body) -> std::io::Result<()> {
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
         file.write_all(&chunk.map_err(std::io::Error::other)?)
@@ -348,7 +351,7 @@ async fn write_upload(file: &mut tokio::fs::File, body: Body) -> std::io::Result
     }
     // Tokio may defer the last write error until flush. sync_all alone can miss it.
     file.flush().await?;
-    file.sync_all().await
+    file.finish()?.sync_all().await
 }
 
 /// Removes an upload's hidden file when dropped, unless it was committed.
@@ -375,11 +378,12 @@ mod tests {
 
     #[tokio::test]
     async fn final_write_failure_stops_upload_before_commit() {
-        let mut file = tokio::fs::OpenOptions::new()
+        let file = tokio::fs::OpenOptions::new()
             .write(true)
             .open("/dev/full")
             .await
             .unwrap();
+        let mut file = lent::Lent::new(file, &Value::Null);
         let error = write_upload(&mut file, Body::from("last chunk"))
             .await
             .unwrap_err();

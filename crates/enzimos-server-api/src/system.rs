@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
@@ -405,6 +406,8 @@ pub fn refusal(message: &str) -> Error {
 #[derive(Default)]
 pub struct BusSystem {
     connection: OnceCell<zbus::Connection>,
+    /// Closes files whose folder has to close.
+    lending: OnceCell<()>,
 }
 
 impl BusSystem {
@@ -430,6 +433,18 @@ impl BusSystem {
             .await
             .map_err(|e| Error::internal(format_args!("system service: {e}")))
     }
+}
+
+async fn lend(proxy: &enzimos_server_system::ServerSystemProxy<'_>) -> Result<()> {
+    let mut closing = proxy.receive_closing().await.map_err(bus_error)?;
+    tokio::spawn(async move {
+        while let Some(signal) = closing.next().await {
+            if let Ok(folder) = signal.args() {
+                crate::files::lent::closing(&folder.path);
+            }
+        }
+    });
+    Ok(())
 }
 
 /// How long a call waits for a system service that isn't there, such as
@@ -599,6 +614,7 @@ impl SystemClient for BusSystem {
     fn open_file<'a>(&'a self, account: &'a str, mode: &'a str, params: Value) -> OpenedFuture<'a> {
         Box::pin(async move {
             let proxy = self.service().await?;
+            self.lending.get_or_try_init(|| lend(&proxy)).await?;
             let (fd, details) = proxy
                 .open_file(account, mode, &params.to_string())
                 .await

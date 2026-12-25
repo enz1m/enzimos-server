@@ -46,6 +46,12 @@ impl Visible {
         below.split('/').next().filter(|name| !name.is_empty())
     }
 
+    /// What a pool can need back while a file is open.
+    fn mounts(&self) -> Vec<&str> {
+        let home = self.history.as_ref().map(|(home, _)| home.as_str());
+        home.map_or(vec![], |home| vec![&self.path, home])
+    }
+
     fn imported(&self) -> bool {
         self.read_only && self.history.is_none() && !self.source.contains('/')
     }
@@ -708,7 +714,7 @@ pub fn open(
             let name = p.path.rsplit('/').next().unwrap_or_default().to_owned();
             Ok((
                 fd,
-                json!({ "size": st.st_size, "name": name, "modified": st.st_mtime }),
+                json!({ "size": st.st_size, "name": name, "modified": st.st_mtime, "mounts": p.share.mounts() }),
             ))
         }
         "upload" => {
@@ -732,7 +738,7 @@ pub fn open(
                     0o660,
                 )?;
                 chown_fd(&fd, owner(account)?, 0o660)?;
-                Ok((fd, json!({ "temp": temp })))
+                Ok((fd, json!({ "temp": temp, "mounts": p.share.mounts() })))
             })
         }
         _ => Err(refuse("request-invalid", "mode is read or upload")),

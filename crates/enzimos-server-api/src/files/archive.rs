@@ -209,7 +209,8 @@ impl Folder {
                                 opts = opts.last_modified_time(date);
                             }
                             zip.start_file(zip_name(&path[prefix..]), opts)?;
-                            let mut file = std::fs::File::from(fd).take(size);
+                            let file = lent::Lent::new(std::fs::File::from(fd), &info);
+                            let mut file = file.take(size);
                             if io::copy(&mut file, &mut zip)? != size {
                                 return Err(io::ErrorKind::UnexpectedEof.into());
                             }

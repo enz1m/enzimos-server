@@ -4,7 +4,7 @@
 //! the D-Bus policy enforces this too, and every method re-checks the caller's
 //! uid from the bus. Operations run one at a time in submission order.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc};
@@ -251,6 +251,15 @@ impl Service {
     }
 }
 
+static CLOSING: OnceLock<mpsc::UnboundedSender<String>> = OnceLock::new();
+
+/// Asks the web server to close what it has open in this mount.
+pub(crate) fn closing(path: &str) {
+    if let Some(sender) = CLOSING.get() {
+        let _ = sender.send(path.to_owned());
+    }
+}
+
 /// Runs queued operations one at a time, except for pool checks. Those hold
 /// their own claim on the pool. So does preparing new room or a new disk.
 pub struct Worker {
@@ -261,6 +270,16 @@ pub struct Worker {
 impl Worker {
     pub async fn run(mut self, connection: zbus::Connection) {
         let emitter = SignalEmitter::new(&connection, OBJECT_PATH).expect("valid object path");
+        let (sender, mut closing) = mpsc::unbounded_channel();
+        let _ = CLOSING.set(sender);
+        tokio::spawn({
+            let emitter = emitter.to_owned();
+            async move {
+                while let Some(path) = closing.recv().await {
+                    let _ = Service::closing(&emitter, &path).await;
+                }
+            }
+        });
         while let Some(id) = self.receiver.recv().await {
             let service = &self.service;
             let now = (service.clock)();
@@ -1114,6 +1133,10 @@ impl Service {
         request_id: &str,
         state: &str,
     ) -> zbus::Result<()>;
+
+    /// This mount has to go, but something in it is still open.
+    #[zbus(signal)]
+    async fn closing(emitter: &SignalEmitter<'_>, path: &str) -> zbus::Result<()>;
 }
 
 /// Client side, used by the API and the admin CLI.
@@ -1174,4 +1197,6 @@ pub trait ServerSystem {
     ) -> zbus::Result<(zbus::OwnedFd, String)>;
     #[zbus(signal)]
     fn changed(&self, request_id: String, state: String) -> zbus::Result<()>;
+    #[zbus(signal)]
+    fn closing(&self, path: String) -> zbus::Result<()>;
 }
