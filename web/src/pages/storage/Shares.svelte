@@ -7,6 +7,7 @@
   import { describe } from "../../lib/errors";
   import { bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
+  import { askBeforeLeaving, holdTab, type Leaving } from "../../lib/leaving.svelte";
   let smbOpen = $state(false);
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import { isPoolLocked } from "../../lib/storage/pools";
@@ -36,6 +37,7 @@
   import { levelName } from "../../lib/storage/accessText";
   import { status } from "../../lib/storage/smart";
   import {
+    Question,
     Badge,
     Button,
     Icon,
@@ -167,6 +169,23 @@
   });
 
   const dirty = $derived(selected ? isShareDirty(selected, draft, accounts, storage.groups) : false);
+  const unsaved = (): Leaving | null =>
+    dirty && selected && !folder ? { title: t("share-discard-title"), text: t("share-discard-text", { name: selected.name }), confirm: t("ui-automation-discard-confirm") } : null;
+  askBeforeLeaving(unsaved);
+  $effect(() => {
+    if (!dirty) return;
+    // A filter must not swap the share that is being changed.
+    selectedName = untrack(() => selected?.name ?? null);
+    return holdTab();
+  });
+  let discard = $state<Leaving | null>(null);
+  let discarded = () => {};
+  /** Runs `then` at once, or after the unsaved changes are given up. */
+  function switchTo(then: () => void) {
+    discard = unsaved();
+    discarded = then;
+    if (!discard) then();
+  }
   const draftClients = $derived(parseNfsClients(draft.nfsClients));
   const draftClientsOk = $derived(nfsClientsValid(draftClients));
   const draftTmLimitOk = $derived(timeMachineLimitValid(draft.tmLimit));
@@ -204,9 +223,13 @@
   }
 
   function selectShare(share: Share) {
-    selectedFolder = null;
-    selectedName = share.name;
-    mobileInspector = true;
+    const pick = () => {
+      selectedFolder = null;
+      selectedName = share.name;
+      mobileInspector = true;
+    };
+    if (share.name === selected?.name) pick();
+    else switchTo(pick);
   }
 
   function handleListKeydown(event: KeyboardEvent, index: number) {
@@ -218,10 +241,12 @@
     else if (event.key === "End") next = visibleShares.length - 1;
     if (next < 0) return;
     event.preventDefault();
-    selectedFolder = null;
-    selectedName = visibleShares[next].name;
     const list = (event.currentTarget as HTMLElement).parentElement;
-    (list?.children[next] as HTMLElement | undefined)?.focus();
+    switchTo(() => {
+      selectedFolder = null;
+      selectedName = visibleShares[next].name;
+      (list?.children[next] as HTMLElement | undefined)?.focus();
+    });
   }
 
   let copied = $state(false);
@@ -429,7 +454,7 @@
               aria-selected={folder?.id === item.id}
               class="item"
               class:selected={folder?.id === item.id}
-              onclick={() => { selectedFolder = item.id; mobileInspector = true; }}
+              onclick={() => switchTo(() => { selectedFolder = item.id; mobileInspector = true; })}
             >
               <span class="item-icon"><Icon name="folder" size={16} /></span>
               <span class="item-body">
@@ -643,6 +668,16 @@
     {/if}
   </SplitView>
 {/if}
+
+<Question
+  bind:open={() => !!discard, (v) => { if (!v) discard = null; }}
+  icon="share-2"
+  title={discard?.title ?? ""}
+  text={discard?.text ?? ""}
+  confirm={discard?.confirm ?? ""}
+  destructive
+  onconfirm={() => { discard = null; syncDraft(selected); discarded(); }}
+/>
 
 <!-- Inline inspector save confirmation (plan -> review -> run) -->
 <ChangeDialog

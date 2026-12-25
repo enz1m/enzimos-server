@@ -8,6 +8,7 @@
   import type { IsoLibrary } from "../../lib/api/generated/IsoLibrary";
   import { describe } from "../../lib/errors";
   import { binaryBytes, relativeTime } from "../../lib/format";
+  import { askBeforeLeaving, holdTab } from "../../lib/leaving.svelte";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import { Badge, Button, Dialog, Meter, Question, Row, Section, SelectField, TextField, showToast } from "../../lib/ui";
@@ -57,6 +58,8 @@
     }
   });
 
+  askBeforeLeaving(() => (uploads.length ? { title: t("leave-upload-title"), text: t("leave-upload-text"), confirm: t("leave-page") } : null));
+
   async function upload(files: FileList | null | undefined, rom = false) {
     for (const file of Array.from(files ?? [])) {
       const name = file.name.replace(/[^A-Za-z0-9._+-]/g, "-");
@@ -66,12 +69,14 @@
         continue;
       }
       uploads = [...uploads, { name, sent: 0, total: file.size }];
+      const release = holdTab();
       try {
         const image = await source.upload(path, file, (sent, total) => (uploads = uploads.map((u) => (u.name === name ? { ...u, sent, total } : u))));
         showToast("success", t("vm-lib-uploaded", { name }), image?.sha256 ? `SHA-256 ${image.sha256}` : undefined);
       } catch (e) {
         showToast("error", t("vm-lib-upload-failed", { name }), describe(e));
       } finally {
+        release();
         uploads = uploads.filter((u) => u.name !== name);
         onchanged();
       }

@@ -11,7 +11,8 @@
   import StatusIndicators from "./lib/StatusIndicators.svelte";
   import type { PoolGlance } from "./lib/api/generated/PoolGlance";
   import { setLocale, t } from "./lib/i18n";
-  import { AppShell, AuthCard, Button, Sidebar, Toasts, showToast, type SidebarGroup } from "./lib/ui";
+  import { leaving, type Leaving } from "./lib/leaving.svelte";
+  import { AppShell, AuthCard, Button, Question, Sidebar, Toasts, showToast, type SidebarGroup } from "./lib/ui";
   import Workspace from "./pages/Workspace.svelte";
   import { navigation } from "./lib/storage/navigation";
   import type { PendingPairing } from "./lib/api/generated/PendingPairing";
@@ -44,7 +45,16 @@
   // Links between pages; "disks" is the pools page's disks, "backups" opens the unified backups page.
   // "disk:ID" is that disk.
   let shownDisk = $state("");
-  function go(next: string, push = true) {
+  let question = $state<Leaving | null>(null);
+  let leave = () => {};
+  /** True once the person has to answer first; `then` runs if they leave. */
+  function asked(then: () => void): boolean {
+    question = leaving();
+    leave = then;
+    return !!question;
+  }
+  function go(next: string, push = true, sure = false) {
+    if (!sure && next !== page && asked(() => go(next, push, true))) return;
     shownDisk = next.startsWith("disk:") ? next.slice(5) : "";
     if (shownDisk) next = "disks";
     const nextPoolTab = next === "disks" ? "disks" : "pools";
@@ -90,6 +100,11 @@
     start();
     const syncFromUrl = () => {
       const next = parseLocation(location.pathname, location.hash);
+      if (next.page !== page && leaving()) {
+        history.pushState({ page, poolTab }, "", routePath(page, poolTab));
+        asked(() => go(next.poolTab === "disks" ? "disks" : next.page, true, true));
+        return;
+      }
       page = next.page;
       poolTab = next.poolTab;
     };
@@ -372,6 +387,15 @@
 {/if}
 <PairingCode pending={visiblePairings} cancellable={view.kind === "app"} ondismiss={(id) => (hidden = [...hidden, id])} />
 <Toasts />
+<Question
+  bind:open={() => !!question, (v) => { if (!v) question = null; }}
+  icon="triangle-alert"
+  title={question?.title ?? ""}
+  text={question?.text ?? ""}
+  confirm={question?.confirm ?? ""}
+  destructive
+  onconfirm={() => { question = null; leave(); }}
+/>
 
 <style>
   .center { display: grid; place-items: center; min-height: 100vh; margin: 0; color: var(--enz-text-muted); }

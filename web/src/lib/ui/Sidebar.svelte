@@ -37,7 +37,7 @@
             aria-current={selected === item.id ? "page" : undefined}
             onpointerenter={() => preload?.(item.id)}
             onfocus={() => preload?.(item.id)}
-            onclick={() => { selected = item.id; onselect?.(item.id); }}
+            onclick={() => { if (onselect) onselect(item.id); else selected = item.id; }}
           >
             <Icon name={item.icon} size={16} />
             <span class="label">{item.label}</span>

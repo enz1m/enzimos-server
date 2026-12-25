@@ -8,6 +8,7 @@
   import { shareTitle } from "../lib/files/names";
   import { dropped, picked, transfer } from "../lib/files/transfers";
   import { describe } from "../lib/errors";
+  import { askBeforeLeaving, holdTab } from "../lib/leaving.svelte";
   import { bytes, relativeTime } from "../lib/format";
   import { dateLocale, t } from "../lib/i18n";
   import { Button, Dialog, Icon, PageHeader, Row, Section, SearchField, Select, TextField, showToast } from "../lib/ui";
@@ -335,10 +336,12 @@
   let fraction = $state(0);
   let failures = $state<{name:string; reason:string}[]>([]);
 
+  askBeforeLeaving(() => (uploading ? { title: t("leave-upload-title"), text: t("leave-upload-text"), confirm: t("leave-page") } : null));
   async function upload(source: FileList | DataTransfer) {
     if (uploading || !writable) return;
     const into = { share, path };
     uploading = true;
+    const release = holdTab();
     active = "";
     fraction = 0;
     failures = [];
@@ -350,6 +353,7 @@
     } catch (e) {
       failures.push({name: t("files-upload"), reason: describe(e)});
     } finally {
+      release();
       uploading = false;
       if (into.share === share && into.path === path && !snapshot) await load();
     }
