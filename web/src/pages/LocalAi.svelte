@@ -32,7 +32,7 @@
   // Resource limit form state.
   let ramCapMib = $state("4096");
   let vramCapMib = $state("0");
-  let maxConcurrent = $state("2");
+  let maxConcurrent = $state("1");
   let idleUnload = $state("300");
 
   // Custom GGUF import dialog.

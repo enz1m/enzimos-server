@@ -49,8 +49,9 @@ const BODY_LIMIT: usize = 8 * 1024 * 1024;
 const MAX_UPLOAD_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 /// Largest JSON body accepted on `/ai/models/import` for path-based import.
 const MAX_IMPORT_JSON_BYTES: usize = 64 * 1024;
-/// Default concurrent slots when not overridden.
-const DEFAULT_CONCURRENT: usize = 2;
+/// Answers at once when not overridden. They split the model's context, and a
+/// desktop Assistant's first question needs more than half of it.
+const DEFAULT_CONCURRENT: usize = 1;
 const CONNECT: Duration = Duration::from_secs(5);
 /// The longest a single answer may take, including the queue.
 const ANSWER: Duration = Duration::from_secs(10 * 60);
