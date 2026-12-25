@@ -275,6 +275,67 @@ pub(super) fn settle_checksums(j: &Journal, pool: &str, area: &str, root: &str) 
     accept(j, pool, area, known)
 }
 
+/// Reads all of a home that is closed and mounted read-only. Blocks with a good
+/// copy are repaired once, and then everything is read again. Returns what the
+/// last scrub said.
+pub(super) fn read_closed(j: &Journal, pool: &str, area: &str, root: &str) -> Result<String> {
+    use super::linux::{clean_scrub, command, scrub_status};
+    let (status, repaired) = repair_once(|repair| {
+        if !repair {
+            return scrub_status(root, true);
+        }
+        super::parity::session::before_repair(j, pool, area)?;
+        tracing::warn!(pool, area, "damaged blocks are repaired from their copies");
+        let status =
+            command("mount", &["-o", "remount,rw", root]).and_then(|_| scrub_status(root, false));
+        let stopped = note_stopped(j, pool, root, area);
+        command("mount", &["-o", "remount,ro", root])?;
+        require(!stopped?, "file system error while it was repaired")?;
+        status
+    })?;
+    if repaired && clean_scrub(&status) {
+        let mut known = settled(j, pool)?.remove(area).unwrap_or_default();
+        for (devid, now) in errors_of(root)? {
+            known.entry(devid).or_default()[3..].copy_from_slice(&now[3..]);
+        }
+        accept(j, pool, area, known)?;
+    }
+    Ok(status)
+}
+
+fn repair_once(mut scrub: impl FnMut(bool) -> Result<String>) -> Result<(String, bool)> {
+    let status = scrub(false)?;
+    if super::linux::clean_scrub(&status) || !super::linux::every_block_has_a_copy(&status) {
+        return Ok((status, false));
+    }
+    scrub(true)?;
+    Ok((scrub(false)?, true))
+}
+
+#[test]
+fn blocks_are_repaired_once_and_only_from_a_good_copy() {
+    let clean = "Status: finished\nError summary: no errors found\n";
+    let bad = |lost| {
+        format!(
+            "Status: finished\nError summary: super=1 verify=4\n  Corrected: 4\n  Uncorrectable: {lost}\n  Unverified: 0\n"
+        )
+    };
+    for (first, last, repaired) in [
+        (clean.to_owned(), clean.to_owned(), false),
+        (bad(1), bad(1), false),
+        (bad(0), clean.to_owned(), true),
+        (bad(0), bad(0), true),
+    ] {
+        let mut repairs = 0;
+        let read = repair_once(|repair| {
+            repairs += u32::from(repair);
+            Ok(if repairs == 0 { &first } else { &last }.clone())
+        });
+        assert_eq!(read.unwrap(), (last, repaired));
+        assert_eq!(repairs, u32::from(repaired));
+    }
+}
+
 /// Forgets the accepted errors after the disks were set back to zero.
 pub(super) fn forget(j: &Journal, pool: &str, area: &str) -> Result<()> {
     accept(j, pool, area, ErrorCounts::new())

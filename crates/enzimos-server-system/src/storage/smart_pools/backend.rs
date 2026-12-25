@@ -5066,7 +5066,7 @@ impl Operation {
                 if damage_reason.is_none() && incomplete_reason.is_none() {
                     use super::parity::rebuild;
                     match super::parity::check_source(id, &set, cache)
-                        .and_then(|()| super::linux::scrub_status(&dir, true))
+                        .and_then(|()| super::damage::read_closed(&journal, id, &set.fs_uuid, &dir))
                     {
                         Ok(status) if super::linux::clean_scrub(&status) => {
                             if let Err(e) = rebuild::forget_damage(&journal, id, &set) {

@@ -1314,9 +1314,11 @@ pub(super) fn check_parity_set(
     if !repaired && damage_reason.is_none() && incomplete_reason.is_none() {
         super::pause("parity-after-md-proof");
         let dir = super::parity::mount_path(id, home_id);
-        match super::parity::check_source(id, &set, cache)
-            .and_then(|()| super::linux::scrub_status(&dir, true))
-        {
+        let read = || match generation {
+            None => super::linux::scrub_status(&dir, true),
+            Some(_) => super::damage::read_closed(&journal, id, &set.fs_uuid, &dir),
+        };
+        match super::parity::check_source(id, &set, cache).and_then(|()| read()) {
             Ok(status) if super::linux::clean_scrub(&status) => {
                 if let Err(e) = super::parity::rebuild::forget_damage(&journal, id, &set) {
                     incomplete_reason = Some(e.to_string());

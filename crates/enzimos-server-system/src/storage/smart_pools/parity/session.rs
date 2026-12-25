@@ -1528,6 +1528,18 @@ pub(in super::super) fn repair_marked(j: &Journal, pool: &str, set: &ParitySet) 
     Ok(false)
 }
 
+/// Has a check that is cut off from now on followed by one that reads everything.
+pub(in super::super) fn before_repair(j: &Journal, pool: &str, area: &str) -> Result<()> {
+    for (_, h) in snapshot().into_iter().filter(|((p, _), _)| p == pool) {
+        let mut s = h.lock().map_err(unavailable)?;
+        if let Some(set) = s.set.clone().filter(|set| set.fs_uuid == area) {
+            s.brief = false;
+            s.write(j, pool, &set, false, true)?;
+        }
+    }
+    Ok(())
+}
+
 /// Waits until md has made an array consistent. False if a disk is missing.
 pub(super) fn resynced(md: &str) -> Result<bool> {
     // An array that nobody may write to also calls itself idle.
