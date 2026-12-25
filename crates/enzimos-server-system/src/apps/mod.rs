@@ -2718,6 +2718,53 @@ fn keep_stopped(
     result.and_then(|done| again.map(|_| done))
 }
 
+/// The snapshots of earlier updates to remove. The newest three stay.
+fn old_update_snapshots(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut ours: Vec<(u64, String)> = names
+        .filter_map(|name| {
+            let (_, stamp) = name.strip_prefix("update-")?.rsplit_once('-')?;
+            // A person's own names can also end in a number, such as a date.
+            let ours = stamp.len() == 10 && stamp.bytes().all(|b| b.is_ascii_digit());
+            Some((ours.then(|| stamp.parse().ok())??, name))
+        })
+        .collect();
+    ours.sort_unstable();
+    ours.truncate(ours.len().saturating_sub(3));
+    ours.into_iter().map(|(_, name)| name).collect()
+}
+
+fn prune_update_snapshots(kind: PoolKind, installed: &Installed) {
+    match kind {
+        PoolKind::Array => {}
+        PoolKind::Zfs => {
+            let dataset = &installed.dataset;
+            let args = [
+                "list", "-H", "-t", "snapshot", "-o", "name", "-d", "1", dataset,
+            ];
+            let list = try_run("zfs", &args).unwrap_or_default();
+            let names = list
+                .lines()
+                .filter_map(|l| l.split_once('@').map(|(_, name)| name.to_owned()));
+            for name in old_update_snapshots(names) {
+                let _ = try_run("zfs", &["destroy", "-r", &format!("{dataset}@{name}")]);
+            }
+        }
+        PoolKind::Btrfs => {
+            let dir = format!(
+                "{POOL_ROOT}/{}/.snapshots/app-{}",
+                installed.pool, installed.id
+            );
+            let names = std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.ok()?.file_name().into_string().ok());
+            for name in old_update_snapshots(names) {
+                let _ = try_run("btrfs", &["subvolume", "delete", &format!("{dir}/{name}")]);
+            }
+        }
+    }
+}
+
 fn snapshot_name(from: &str) -> String {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2888,6 +2935,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
         )
     })();
     let Err(failure) = attempt else {
+        prune_update_snapshots(kind, &installed);
         return Ok(
             json!({ "updated": id, "from": installed.version, "to": new.version, "snapshot": snapshot }),
         );
@@ -4168,6 +4216,22 @@ mod tests {
         assert!(plain_url(&app, Some(3000)).is_some());
         app.id = "vaultwarden".into();
         assert_eq!(plain_url(&app, Some(3000)), None);
+    }
+
+    #[test]
+    fn only_old_update_snapshots_are_removed() {
+        let names = [
+            "update-10.0-1700000005",
+            "update-9.1-1700000001",
+            "auto-daily-20261215T220000Z",
+            "update-9.2-beta-1700000002",
+            "update-mine",
+            "update-2026-12-24",
+            "before-cleaning",
+            "update-9.3-1700000004",
+        ];
+        let old = old_update_snapshots(names.into_iter().map(String::from));
+        assert_eq!(old, ["update-9.1-1700000001"]);
     }
 
     #[test]
