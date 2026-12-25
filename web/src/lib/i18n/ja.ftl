@@ -572,6 +572,8 @@ shares-new = 新しい共有
 shares-all-shared = すべてのフォルダーが共有済みです。先に「プール」で新しいフォルダーを作成してください。
 shares-no-folders = フォルダーがまだありません。先に「プール」で作成してください。
 shares-none = まだ何も共有されていません
+shares-pool-down = プール { $pool } に問題があるため、現在この共有は誰も開けません。
+shares-smart-unknown = 現在、Smart Pool の共有フォルダーを表示できません
 shares-none-hint = フォルダーを共有すると、ユーザーは自分のコンピューターから開くことができます。
 shares-none-no-datasets = 「プール」で従来のプールにフォルダーを作成してからここに戻ります。スマートプールではフォルダーごとにアクセス権を設定します。
 smart-share-folder = { $pool } のフォルダー { $folder }
@@ -1561,6 +1563,8 @@ files-upload = アップロード
 files-new-folder = 新しいフォルダー
 files-no-shares = まだオープンする株がありません
 files-no-shares-hint = 管理者は、[共有] ページへのアクセスを許可します。
+files-preview-cut = 先頭の 256 KB だけを表示しています。すべてを見るにはファイルをダウンロードしてください。
+files-shares-unknown = 現在、共有を表示できません
 files-read-only = { $share } から表示およびダウンロードできますが、変更することはできません。
 files-read-only-tag = 読み取り専用
 files-actions = ファイル操作
@@ -5644,6 +5648,7 @@ settings-backups-hint = バックアップの保存先と内容
 backups-sentence = { $text }。
 error-starting = プールをまだ開いています。しばらくしてからもう一度お試しください。
 storage-starting = プールを開いています…
+storage-offline = サーバーに接続できません
 smart-disk-missing-title =
     { $count ->
         [0] ディスクが1台見つからないため、一部のフォルダーは読み取り専用です。

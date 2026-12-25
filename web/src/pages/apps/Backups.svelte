@@ -48,6 +48,8 @@
   let job = $state<Job | null>(null);
   let busy = $state(false);
   let error = $state("");
+  /** Goes away with the next good answer. */
+  let pollError = $state("");
   let notice = $state("");
   const active = $derived(!!job && !job.done);
   function label(item: string) {
@@ -111,7 +113,7 @@
     return pollVisible(async () => {
       if (busy || polling) return;
       polling = true;
-      try { await poll(); } catch (e) { error = describe(e); } finally { polling = false; }
+      try { await poll(); pollError = ""; } catch (e) { pollError = describe(e); } finally { polling = false; }
     }, 2000);
   });
   async function schedule(enable: boolean) {
@@ -141,7 +143,7 @@
   }
 </script>
 
-{#if error && !show}<p role="alert">{error}</p>{/if}
+{#if (error || pollError) && !show}<p role="alert">{error || pollError}</p>{/if}
 {#if notice}<p role="status">{notice}</p>{/if}
 {#if inventory}
   <Section title={t("app-backup-title")} description={t("app-backup-description")}>
@@ -198,7 +200,7 @@
       </Row>
     {:else}<Row title={t("app-backup-empty")} />{/each}
   </Section>
-{:else if !error}<p>{t("loading")}</p>{/if}
+{:else if !error && !pollError}<p>{t("loading")}</p>{/if}
 
 <Dialog bind:open={show} icon="archive" facts={selected ? [{ label: t("app-backup-app"), value: label(selected.item) }, { label: t("vm-backup-from"), value: time(selected.at) }] : []} title={t("app-backup-review")}>
   {#if selected && inventory}

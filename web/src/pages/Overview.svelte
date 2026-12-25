@@ -514,7 +514,7 @@
 
 {#snippet unsure(answer: Answer)}
   {#if answer === "late"}<Badge tone="warning">{t("health-attention")}</Badge>
-  {:else}<Badge tone="neutral">{t(answer === "busy" ? "ui-pools-busy" : "storage-starting")}</Badge>{/if}
+  {:else}<Badge tone="neutral">{t(answer === "busy" ? "ui-pools-busy" : answer === "offline" ? "storage-offline" : "storage-starting")}</Badge>{/if}
 {/snippet}
 
 {#snippet sensorWarning(sensor: Sensor | undefined)}
@@ -765,6 +765,8 @@
 
           {#if poolsAnswer === "late"}
             <p class="empty-inline">{t("storage-late")} · {t(smartPools || storage?.pools.length ? "storage-late-known" : "storage-late-hint")}</p>
+          {:else if poolsAnswer === "offline"}
+            <p class="empty-inline">{t("storage-offline")} · {t("storage-updates-itself")}</p>
           {:else if poolsAnswer === "starting" || (poolsAnswer === "busy" && !(smartPools && storage))}
             <p class="empty-inline">{t(poolsAnswer === "busy" ? "ui-pools-busy" : "storage-starting")} · {t("storage-updates-itself")}</p>
           {/if}

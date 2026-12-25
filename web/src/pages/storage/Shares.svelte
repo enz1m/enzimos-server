@@ -4,10 +4,12 @@
   import type { Account } from "../../lib/api/generated/Account";
   import type { Share } from "../../lib/api/generated/Share";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
+  import { describe } from "../../lib/errors";
   import { bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   let smbOpen = $state(false);
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
+  import { isPoolLocked } from "../../lib/storage/pools";
   import ShareAccessForm from "../../lib/storage/ShareAccessForm.svelte";
   import {
     SHARE_NAME,
@@ -22,6 +24,7 @@
     parseNfsClients,
     shareNeedsAttention,
     sharePool,
+    sharePoolDown,
     shareUsedBytes,
     smartShares,
     stackedAccessUsers,
@@ -68,18 +71,30 @@
   let smart = $state(false);
   let smartLoading = $state(true);
   let folders = $state<SmartShare[]>([]);
+  let smartError = $state("");
+  let smartRetry: ReturnType<typeof setTimeout> | undefined;
+  let gone = false;
+  async function loadSmart() {
+    clearTimeout(smartRetry);
+    try {
+      const now = status(await api.smartPools());
+      smart = now.supported;
+      folders = smartShares(now.pools);
+      // While storage is busy the list can be empty.
+      smartError = (now.busy || now.activity) && !now.pools.length ? t("ui-pools-busy") : "";
+    } catch (e) {
+      smartError = describe(e);
+    }
+    smartLoading = false;
+    if (smartError && !gone) smartRetry = setTimeout(loadSmart, 5000);
+  }
   onMount(() => {
-    if (openPools) {
-      void api
-        .smartPools()
-        .then((data) => {
-          const now = status(data);
-          smart = now.supported;
-          folders = smartShares(now.pools);
-        })
-        .catch(() => {})
-        .finally(() => (smartLoading = false));
-    } else smartLoading = false;
+    if (openPools) void loadSmart();
+    else smartLoading = false;
+    return () => {
+      gone = true;
+      clearTimeout(smartRetry);
+    };
   });
 
   const datasets = $derived(storage.pools.flatMap((p) => p.datasets.map((d) => d.name).filter(shareableDataset)));
@@ -110,6 +125,7 @@
     storage.shares.find((s) => s.name === selectedName) ?? visibleShares[0] ?? storage.shares[0] ?? null,
   );
   const selectedPool = $derived(selected ? sharePool(selected, storage) : undefined);
+  const selectedDown = $derived(!!selected && sharePoolDown(selected, storage));
   const selectedUsed = $derived(selected ? shareUsedBytes(selected, storage) : null);
 
   // Inline inspector draft for the selected share
@@ -223,9 +239,10 @@
 
   function rowSubtitle(share: Share): string {
     const pool = sharePool(share, storage);
-    if (pool?.locked) return `${share.source} · Locked`;
+    if (pool && isPoolLocked(pool)) return `${share.source} · Locked`;
     const tags = [
       share.source,
+      sharePoolDown(share, storage) ? t("health-pool-unavailable") : "",
       share.nfs ? t("share-nfs-badge") : "",
       share.timeMachine ? t("share-tm-badge") : "",
       share.guest ? t("share-public") : "",
@@ -234,6 +251,19 @@
     return tags.join(" · ");
   }
 </script>
+
+{#snippet smartUnknown()}
+  {#if smartError}
+    <div class="callout warning" role="status">
+      <Icon name="triangle-alert" size={16} />
+      <div class="callout-body">
+        <strong>{t("shares-smart-unknown")}</strong>
+        <span>{smartError}</span>
+      </div>
+      <Button onclick={loadSmart}>{t("ui-pools-retry")}</Button>
+    </div>
+  {/if}
+{/snippet}
 
 {#if storage.shares.length === 0 && smartLoading}
   <p class="muted" role="status">{t("loading")}</p>
@@ -250,6 +280,7 @@
     </div>
 
     <div class="multichannel"><Button variant="ghost" onclick={()=>smbOpen=true}>{t("ui-shares-smb-multichannel")} {t(storage.multichannel?"boot-on":"boot-off")}</Button></div>
+    {@render smartUnknown()}
     {#if smart && openPools}
       <Section>
         <Row
@@ -261,7 +292,7 @@
       </Section>
     {/if}
 
-    <div class="empty-card">
+    {#if !smartError}<div class="empty-card">
       <div class="empty-icon"><Icon name="share-2" size={24} /></div>
       <h2>{t("shares-none")}</h2>
       <p>{datasets.length ? t("shares-none-hint") : t("shares-none-no-datasets")}</p>
@@ -281,7 +312,7 @@
           {/each}
         </div>
       {/if}
-    </div>
+    </div>{/if}
   </div>
 {:else}
   <SplitView label={t("shares-title")} open={mobileInspector} width="372px">
@@ -318,6 +349,7 @@
           {/if}
         </div>
 
+        {@render smartUnknown()}
         {#if smart && openPools}
           <button type="button" class="smart-link" onclick={openPools}>
             <Icon name="folder" size={15} />
@@ -334,7 +366,8 @@
           {#each visibleShares as share, i (share.name)}
             {@const isSel = !folder && selected?.name === share.name}
             {@const pool = sharePool(share, storage)}
-            {@const isLocked = !!pool?.locked}
+            {@const isLocked = !!pool && isPoolLocked(pool)}
+            {@const isDown = sharePoolDown(share, storage)}
             {@const used = shareUsedBytes(share, storage)}
             {@const stack = stackedAccessUsers(share, accounts, 3)}
             <button
@@ -357,8 +390,9 @@
                   <span
                     class="status-dot"
                     class:locked={isLocked}
-                    class:readonly={share.readOnly && !isLocked}
-                    class:online={!isLocked && !share.readOnly}
+                    class:down={isDown}
+                    class:readonly={share.readOnly && !isLocked && !isDown}
+                    class:online={!isLocked && !isDown && !share.readOnly}
                     aria-hidden="true"
                   ></span>
                   <span class="item-sub-text">{rowSubtitle(share)}</span>
@@ -448,8 +482,10 @@
           <div class="insp-title-block">
             <div class="insp-title-row">
               <h2>{selected.name}</h2>
-              {#if selectedPool?.locked}
+              {#if selectedPool && isPoolLocked(selectedPool)}
                 <Badge tone="warning">{t("ui-shares-locked")}</Badge>
+              {:else if selectedDown}
+                <Badge tone="error">{t("health-pool-unavailable")}</Badge>
               {:else if selected.readOnly}
                 <Badge>{t("share-read-only")}</Badge>
               {:else}
@@ -458,7 +494,7 @@
               {#if selected.guest}
                 <Badge tone="warning">{t("share-public")}</Badge>
               {/if}
-              {#if selectedPool?.encrypted && !selectedPool.locked}
+              {#if selectedPool?.encrypted && !isPoolLocked(selectedPool)}
                 <Badge>{t("ui-shares-encrypted")}</Badge>
               {/if}
             </div>
@@ -486,12 +522,24 @@
           {/if}
         </header>
 
-        {#if selectedPool?.locked}
+        {#if selectedPool && isPoolLocked(selectedPool)}
           <div class="callout warning" role="status">
             <Icon name="lock" size={16} />
             <div class="callout-body">
               <strong>{t("ui-custom-apps-pool")} {selectedPool.name} {t("ui-shares-is-locked")}</strong>
               <span>{t("ui-shares-this-share-stays-offline-until-the")}</span>
+            </div>
+            {#if openPools}
+              <Button onclick={openPools}>{t("ui-shares-open-pools")}</Button>
+            {/if}
+          </div>
+        {/if}
+
+        {#if selectedDown && selectedPool}
+          <div class="callout warning" role="status">
+            <Icon name="triangle-alert" size={16} />
+            <div class="callout-body">
+              <strong>{t("shares-pool-down", { pool: selectedPool.name })}</strong>
             </div>
             {#if openPools}
               <Button onclick={openPools}>{t("ui-shares-open-pools")}</Button>
@@ -931,6 +979,7 @@
     flex: none;
   }
   .status-dot.online { background: var(--enz-success); }
+  .status-dot.down { background: var(--enz-error); }
   .status-dot.locked { background: var(--enz-warning); }
   .status-dot.readonly { background: var(--enz-text-subtle); }
 

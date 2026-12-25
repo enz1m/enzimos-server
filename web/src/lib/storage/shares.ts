@@ -5,6 +5,7 @@ import type { Share } from "../api/generated/Share";
 import type { ShareAccess } from "../api/generated/ShareAccess";
 import type { ShareGroup } from "../api/generated/ShareGroup";
 import type { StorageOverview } from "../api/generated/StorageOverview";
+import { isPoolClosed, isPoolLocked } from "./pools.ts";
 import type { Pool as SmartPool } from "./smart";
 
 export const SHARE_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -147,6 +148,17 @@ export function sharePool(share: Share, storage: StorageOverview): Pool | undefi
   return storage.pools.find((p) => p.name === poolName);
 }
 
+/** The pool is there, but the server doesn't offer its files, so nobody can open the share. */
+export function sharePoolDown(share: Share, storage: StorageOverview): boolean {
+  const pool = sharePool(share, storage);
+  if (!pool || isPoolLocked(pool)) return false;
+  return (
+    (!!pool.lockReason && pool.lockReason !== "read-only") ||
+    isPoolClosed(pool) ||
+    ["faulted", "unavailable", "suspended", "removed"].includes(pool.health.toLowerCase())
+  );
+}
+
 export function shareUsedBytes(share: Share, storage: StorageOverview): number | null {
   for (const pool of storage.pools) {
     const ds = pool.datasets.find((d) => d.name === share.source);
@@ -157,7 +169,7 @@ export function shareUsedBytes(share: Share, storage: StorageOverview): number |
 
 export function shareNeedsAttention(share: Share, storage: StorageOverview): boolean {
   const pool = sharePool(share, storage);
-  if (pool?.locked) return true;
+  if (pool?.locked || sharePoolDown(share, storage)) return true;
   if (pool && pool.health !== "online" && pool.health !== "ONLINE") return true;
   if (share.guest !== null) return true;
   return false;

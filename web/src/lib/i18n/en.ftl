@@ -234,6 +234,7 @@ nav-files = Files
 nav-users = Users
 storage-unavailable = Storage information is unavailable
 storage-starting = Opening your pools…
+storage-offline = No connection to the server
 
 ## Reviewing a change
 
@@ -693,6 +694,8 @@ shares-new = New share
 shares-all-shared = Every folder is already shared. Create a new folder in Pools first.
 shares-no-folders = There are no folders yet. Create one in Pools first.
 shares-none = Nothing is shared yet
+shares-pool-down = Nobody can open this share now, because the pool { $pool } has a problem.
+shares-smart-unknown = The shared folders on Smart Pools can't be shown right now
 shares-none-hint = Share a folder so people can open it from their computers.
 shares-none-no-datasets = In Pools, choose New folder on a classic pool to create a folder, then return here. For a Smart Pool, manage access on the folder in Pools.
 smart-share-folder = Folder { $folder } in { $pool }
@@ -1714,6 +1717,8 @@ files-upload = Upload
 files-new-folder = New folder
 files-no-shares = No shares to open yet
 files-no-shares-hint = An administrator gives you access on the Shares page.
+files-preview-cut = Only the first 256 KB are shown. Download the file to see all of it.
+files-shares-unknown = Your shares can't be shown right now
 files-read-only = You can view and download from { $share }, but not change it.
 files-read-only-tag = Read-only
 files-actions = File actions

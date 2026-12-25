@@ -139,6 +139,14 @@ export { fixtureStorage, smartDemo } from ${from("demo-smart.ts")};`,
       shows(name);
       assert.ok(healthy());
       hides("Storage hasn’t answered");
+      await ask(() => {
+        throw new TypeError("no network");
+      });
+      shows(name, "No connection to the server");
+      assert.ok(!healthy());
+      hides("couldn’t be checked");
+      await ask(fresh);
+      assert.ok(healthy());
       await ask(busy);
       clock += 3_600_000;
       await ask(busy);

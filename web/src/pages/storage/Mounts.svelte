@@ -30,6 +30,8 @@
   let busy = $state(false);
   let opened = $state(false);
   let error = $state("");
+  /** Goes away with the next good answer. */
+  let refreshError = $state("");
   let message = $state("");
   const available = $derived(disks.flatMap(({disk, role, identityShared, byId}) =>
     role.kind === "plainData" && ["ext4","ntfs","exfat","btrfs","xfs"].includes(role.filesystem)
@@ -44,8 +46,8 @@
     const current = ++generation;
     try {
       const result = await api.mounts<{mounts: Mount[]; identities: Record<string,string>}>("list");
-      if (current === generation) { mounts = result.mounts; identities = result.identities ?? {}; }
-    } catch (e) { if (current === generation) error = describe(e); }
+      if (current === generation) { mounts = result.mounts; identities = result.identities ?? {}; refreshError = ""; }
+    } catch (e) { if (current === generation) refreshError = describe(e); }
   }
   onMount(() => {
     void refresh();
@@ -99,7 +101,7 @@
     <Row icon="hard-drive" title={t("mount-empty")} subtitle={t("mount-supported")} />
   {/each}
   {#if message}<p role="status">{message}</p>{/if}
-  {#if !opened && error}<p role="alert">{error}</p>{/if}
+  {#if !opened && (error || refreshError)}<p role="alert">{error || refreshError}</p>{/if}
 </Section>
 
 <Dialog bind:open={opened} title={t("mount-add")} dismissible={!busy} icon={kind === "local" ? "hard-drive" : "network"} facts={[

@@ -108,6 +108,7 @@
   const busy = $derived(answer === "busy");
   const late = $derived(answer === "late");
   const starting = $derived(answer === "starting");
+  const offline = $derived(answer === "offline");
   let revision = 0;
   let latest = $state<StorageOverview>();
   let draft = $state<Draft>();
@@ -184,12 +185,12 @@
       .sort((a, b) => Number(a.recovery.action === "none") - Number(b.recovery.action === "none")),
   );
   const problem = $derived(
-    starting ? t("storage-starting") : busy ? t("ui-pools-busy") : late ? t("storage-late") : t("ui-pools-smart-pools-couldn-t-be-checked"),
+    starting ? t("storage-starting") : busy ? t("ui-pools-busy") : late ? t("storage-late") : offline ? t("storage-offline") : t("ui-pools-smart-pools-couldn-t-be-checked"),
   );
   const problemHint = $derived(
     starting
       ? t("storage-updates-itself")
-      : busy
+      : busy || offline
         ? t("ui-pools-busy-hint")
         : late
           ? t("storage-late-known")
@@ -1180,7 +1181,7 @@
               {:else if pool.parity?.mode === "none" && pool.health === "online"}
                 <Badge tone="warning">{t("array-unprotected")}</Badge>
               {:else}
-                <Badge tone={healthTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>
+                {#if offline}<Badge tone="neutral">{problem}</Badge>{:else}<Badge tone={healthTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>{/if}
               {/if}
             </div>
             <div class="pool-card-sub">
@@ -1396,7 +1397,7 @@
           {:else if pool.parity?.mode === "none" && pool.health === "online"}
             <Badge tone="warning">{t("array-unprotected")}</Badge>
           {:else}
-            <Badge tone={healthTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>
+            {#if offline}<Badge tone="neutral">{problem}</Badge>{:else}<Badge tone={healthTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>{/if}
           {/if}
           {#if pool.encrypted}
             <Badge tone="accent">{pool.tpmAutoUnlock ? t("pool-encrypted-tpm") : t("pool-encrypted-badge")}</Badge>
@@ -1828,7 +1829,7 @@
             ? noPoolsHint
             : pending || smart?.activity
               ? (activityText(smart?.activity?.progress) || t("ui-pools-storage-change-in-progress"))
-              : starting || busy
+              : starting || busy || offline
                 ? t("storage-updates-itself")
               : late
                 ? t("storage-late-hint")

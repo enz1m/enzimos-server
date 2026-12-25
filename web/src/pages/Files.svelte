@@ -3,7 +3,7 @@
   // files, uploads, and getting files back from snapshots. The server checks
   // every step against the person's access to the share.
   import { onMount, untrack } from "svelte";
-  import { api as serverApi, files as liveFiles, keepAsking, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
+  import { ApiFailure, api as serverApi, files as liveFiles, keepAsking, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
   import { matchingEntries } from "../lib/files/filter";
   import { shareTitle } from "../lib/files/names";
   import { dropped, picked, transfer } from "../lib/files/transfers";
@@ -48,22 +48,34 @@
   }
   const join = (...parts: string[]) => parts.filter(Boolean).join("/");
 
-  onMount(async () => {
-    serverApi.settings().then((cfg) => { if (cfg?.timeZone) timeZone = cfg.timeZone; }).catch(() => {});
+  let sharesError = $state("");
+  let sharesRetry: ReturnType<typeof setTimeout> | undefined;
+  async function loadShares() {
+    clearTimeout(sharesRetry);
     try {
-      shares = await api.shares();
+      const found = await api.shares();
+      sharesError = "";
+      if (gone) return;
+      shares = initialShare ? found.filter((s) => s.name === initialShare) : found;
+      if (!shares.length) return;
       if (initialShare) {
-        shares = shares.filter(s => s.name === initialShare);
-        if (shares.length) {
-          share = initialShare;
-          snapshot = initialSnapshot ?? null;
-          await load();
-        }
-      } else if (shares.length) open(shares[0].name, "");
+        share = initialShare;
+        snapshot = initialSnapshot ?? null;
+        await load();
+      } else open(shares[0].name, "");
     } catch (e) {
-      error = describe(e);
-      shares = [];
+      sharesError = describe(e);
+      if (!gone) sharesRetry = setTimeout(loadShares, 5000);
     }
+  }
+  let gone = false;
+  onMount(() => {
+    serverApi.settings().then((cfg) => { if (cfg?.timeZone) timeZone = cfg.timeZone; }).catch(() => {});
+    void loadShares();
+    return () => {
+      gone = true;
+      clearTimeout(sharesRetry);
+    };
   });
 
   let generation = 0;
@@ -157,17 +169,25 @@
   // Preview.
   let previewing = $state<FileEntry | null>(null);
   let previewOpen = $state(false);
-  let previewText = $state("");
+  const PREVIEW_BYTES = 262_144;
+  let previewText = $state<string | null>(null);
+  let previewError = $state("");
   async function show(e: FileEntry) {
     previewing = e;
-    previewText = "";
+    previewText = null;
+    previewError = "";
     previewOpen = true;
     if (kindOf(e) === "text") {
       try {
-        const response = await fetch(api.url(share, join(path, e.name), { snapshot: snapshot?.name, inline: true }), { headers: { Range: "bytes=0-262143" } });
-        previewText = await response.text();
+        const response = await fetch(api.url(share, join(path, e.name), { snapshot: snapshot?.name, inline: true }), e.size ? { headers: { Range: `bytes=0-${PREVIEW_BYTES - 1}` } } : undefined);
+        if (!response.ok) {
+          const { code = "http-error", message = "" } = await response.json().catch(() => ({}));
+          throw new ApiFailure(response.status, code, message);
+        }
+        const text = await response.text();
+        if (previewing === e) previewText = text;
       } catch (err) {
-        previewText = describe(err);
+        if (previewing === e) previewError = describe(err instanceof TypeError ? new ApiFailure(0, "unreachable", "") : err);
       }
     }
   }
@@ -380,8 +400,14 @@
   {/snippet}
 </PageHeader>
 
-{#if shares && shares.length === 0}
-  <Section><Row icon="folder-lock" title={t("files-no-shares")} subtitle={error || t("files-no-shares-hint")} /></Section>
+{#if !shares && sharesError}
+  <Section>
+    <Row icon="triangle-alert" title={t("files-shares-unknown")} subtitle={sharesError}>
+      {#snippet trailing()}<Button onclick={loadShares}>{t("ui-pools-retry")}</Button>{/snippet}
+    </Row>
+  </Section>
+{:else if shares && shares.length === 0}
+  <Section><Row icon="folder-lock" title={t("files-no-shares")} subtitle={t("files-no-shares-hint")} /></Section>
 {:else if shares}
   <div class="bar">
     <nav class="crumbs" aria-label={t("files-location")}>
@@ -495,7 +521,9 @@
     {:else if kind === "audio"}
       <audio src={url} controls></audio>
     {:else if kind === "text"}
-      <pre class="preview-text">{previewText || t("loading")}</pre>
+      {#if previewError}<p class="error" role="alert">{previewError}</p>
+      {:else}<pre class="preview-text">{previewText ?? t("loading")}</pre>{/if}
+      {#if previewText !== null && previewing.size > PREVIEW_BYTES}<p class="note">{t("files-preview-cut")}</p>{/if}
     {/if}
   {/if}
   {#snippet actions()}

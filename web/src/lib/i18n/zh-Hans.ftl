@@ -572,6 +572,8 @@ shares-new = 新建共享
 shares-all-shared = 所有文件夹都已共享。请先在“存储池”中新建文件夹。
 shares-no-folders = 还没有文件夹。请先在“存储池”中新建一个。
 shares-none = 尚未分享任何内容
+shares-pool-down = 存储池 { $pool } 有问题，现在没有人能打开此共享。
+shares-smart-unknown = 暂时无法显示 Smart Pool 上的共享文件夹
 shares-none-hint = 共享文件夹，以便人们可以从电脑上打开它。
 shares-none-no-datasets = 在“存储池”中为传统池新建文件夹，然后返回此处。智能池的访问权限可直接在文件夹上设置。
 smart-share-folder = { $pool } 中的文件夹 { $folder }
@@ -1561,6 +1563,8 @@ files-upload = 上传
 files-new-folder = 新建文件夹
 files-no-shares = 还没有可打开的共享
 files-no-shares-hint = 管理员授予您访问“共享”页面的权限。
+files-preview-cut = 仅显示前 256 KB。要查看全部内容，请下载文件。
+files-shares-unknown = 暂时无法显示您的共享
 files-read-only = 您可以从 { $share } 查看和下载，但不能更改它。
 files-read-only-tag = 只读
 files-actions = 文件操作
@@ -5641,6 +5645,7 @@ settings-backups-hint = 备份所在位置及其内容
 backups-sentence = { $text }。
 error-starting = 您的存储池仍在打开中。请稍后重试。
 storage-starting = 正在打开您的存储池…
+storage-offline = 无法连接到服务器
 smart-disk-missing-title =
     { $count ->
         [0] 缺少一块磁盘，因此部分文件夹仅可读取。

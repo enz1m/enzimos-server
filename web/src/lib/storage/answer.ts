@@ -1,8 +1,8 @@
 import { ApiFailure } from "../api/client";
 
 /** How the last question about the pools ended. After "late" the last known
- * state could hide a disk that failed. */
-export type Answer = "fresh" | "starting" | "busy" | "late" | "failed";
+ * state could hide a disk that failed. "offline" says nothing about the pools. */
+export type Answer = "fresh" | "starting" | "busy" | "late" | "offline" | "failed";
 
 /** As long as the server itself shows a busy pool as it last was. */
 const LATE = 120_000;
@@ -25,7 +25,7 @@ export function poolAnswers() {
       last = now;
       return now - since >= (starting ? START_LATE : LATE) ? "late" : starting ? "starting" : "busy";
     }
-    if (error) return "failed";
+    if (error) return code === "unreachable" ? "offline" : "failed";
     since = undefined;
     return "fresh";
   };

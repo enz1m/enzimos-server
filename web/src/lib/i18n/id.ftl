@@ -572,6 +572,8 @@ shares-new = Folder bersama baru
 shares-all-shared = Semua folder sudah dibagikan. Buat folder baru di Pool terlebih dahulu.
 shares-no-folders = Belum ada folder. Buat satu di Pool terlebih dahulu.
 shares-none = Belum ada yang dibagikan
+shares-pool-down = Tidak ada yang dapat membuka folder bersama ini sekarang karena pool { $pool } bermasalah.
+shares-smart-unknown = Folder bersama di Smart Pool tidak dapat ditampilkan saat ini
 shares-none-hint = Bagikan folder sehingga orang dapat membukanya dari komputer mereka.
 shares-none-no-datasets = Di Pool, buat folder baru di pool klasik lalu kembali ke sini. Untuk Smart Pool, atur akses langsung di foldernya.
 smart-share-folder = Folder { $folder } di { $pool }
@@ -1561,6 +1563,8 @@ files-upload = Unggah
 files-new-folder = Folder Baru
 files-no-shares = Belum ada bagian yang dibuka
 files-no-shares-hint = Administrator memberi Anda akses pada halaman Berbagi.
+files-preview-cut = Hanya 256 KB pertama yang ditampilkan. Unduh berkas untuk melihat semuanya.
+files-shares-unknown = Folder bersama Anda tidak dapat ditampilkan saat ini
 files-read-only = Anda dapat melihat dan mengunduh dari { $share }, tetapi tidak dapat mengubahnya.
 files-read-only-tag = Hanya baca
 files-actions = Tindakan file
@@ -5644,6 +5648,7 @@ settings-backups-hint = Tempat cadangan dan isinya
 backups-sentence = { $text }.
 error-starting = Pool Anda masih dibuka. Coba lagi sebentar lagi.
 storage-starting = Membuka pool Anda…
+storage-offline = Tidak ada koneksi ke server
 smart-disk-missing-title =
     { $count ->
         [0] Satu disk hilang, jadi beberapa folder hanya bisa dibaca.

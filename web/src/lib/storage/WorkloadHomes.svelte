@@ -19,18 +19,21 @@
   const shown = $derived(pausedPool == null ? homes : homes.filter(h => h.name === pausedPool && !h.active));
   let pending = $state("");
   let error = $state("");
+  /** Goes away with the next good answer. */
+  let refreshError = $state("");
   let generation = 0;
   async function refresh() {
     const n = ++generation;
     try {
       const current = await api.appBackup<Home[]>("smart-homes");
       if (n !== generation || !Array.isArray(current)) return;
+      refreshError = "";
       if (JSON.stringify(current) !== JSON.stringify(homes)) {
         homes = current;
         onchange(current);
       }
     } catch (e) {
-      if (n === generation && homes.length) error = describe(e);
+      if (n === generation && homes.length) refreshError = describe(e);
     }
   }
   async function enable(home: Home) {
@@ -52,7 +55,7 @@
     return () => { ++generation; stop(); };
   });
 </script>
-{#if shown.length || error}
+{#if shown.length || error || refreshError}
   <Section title={t("workload-homes")} description={t("workload-hint")}>
     {#each shown as home (home.name)}
       <Row icon="database" title={home.label} subtitle={home.withdrawal ? t("workload-drain-" + home.withdrawal.reason) : home.active ? t("workload-active-subtitle") : t(home.available ? "workload-paused" : "workload-unavailable")}>
@@ -63,6 +66,6 @@
         {/snippet}
       </Row>
     {/each}
-    {#if error}<Row icon="triangle-alert" title={error} />{/if}
+    {#if error || refreshError}<Row icon="triangle-alert" title={error || refreshError} />{/if}
   </Section>
 {/if}

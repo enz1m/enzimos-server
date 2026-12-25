@@ -590,6 +590,8 @@ shares-new = नया शेयर
 shares-all-shared = हर फ़ोल्डर पहले से साझा है। पहले पूल में नया फ़ोल्डर बनाएँ।
 shares-no-folders = अभी कोई फ़ोल्डर नहीं है। पहले पूल में एक बनाएँ।
 shares-none = अभी तक कुछ भी साझा नहीं किया गया है
+shares-pool-down = { $pool } पूल में समस्या है, इसलिए अभी कोई भी यह शेयर नहीं खोल सकता।
+shares-smart-unknown = Smart Pool के शेयर किए गए फ़ोल्डर अभी नहीं दिखाए जा सकते
 shares-none-hint = एक फ़ोल्डर साझा करें ताकि लोग इसे अपने कंप्यूटर से खोल सकें।
 shares-none-no-datasets = पूल में क्लासिक पूल पर नया फ़ोल्डर बनाकर यहाँ लौटें। स्मार्ट पूल में फ़ोल्डर पर ही पहुँच सेट करें।
 smart-share-folder = { $pool } में { $folder } फ़ोल्डर
@@ -1581,6 +1583,8 @@ files-upload = अपलोड करें
 files-new-folder = नया फ़ोल्डर
 files-no-shares = अभी खुलने के लिए कोई शेयर नहीं है
 files-no-shares-hint = एक व्यवस्थापक आपको शेयर पृष्ठ पर पहुंच प्रदान करता है।
+files-preview-cut = सिर्फ़ पहले 256 KB दिखाए गए हैं। पूरी फ़ाइल देखने के लिए उसे डाउनलोड करें।
+files-shares-unknown = आपके शेयर अभी नहीं दिखाए जा सकते
 files-read-only = आप { $share } से देख और डाउनलोड कर सकते हैं, लेकिन इसे बदल नहीं सकते।
 files-read-only-tag = केवल पढ़ने के लिए
 files-actions = फ़ाइल क्रियाएँ
@@ -5696,6 +5700,7 @@ settings-backups-hint = बैकअप कहाँ हैं और उनम�
 backups-sentence = { $text }।
 error-starting = आपके पूल अभी खोले जा रहे हैं। थोड़ी देर में फिर कोशिश करें।
 storage-starting = आपके पूल खोले जा रहे हैं…
+storage-offline = सर्वर से कनेक्शन नहीं है
 smart-disk-missing-title =
     { $count ->
         [0] एक डिस्क गायब है, इसलिए कुछ फ़ोल्डर केवल पढ़े जा सकते हैं।
