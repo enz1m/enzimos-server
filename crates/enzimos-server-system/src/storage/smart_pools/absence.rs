@@ -1958,7 +1958,12 @@ impl Store {
         let mut outrun = different.clone();
         outrun.retain(|g| layout.parity_sets.iter().any(|s| s.has_member(g)));
         let mut found = Vec::new();
-        for fm in &layout.fast_mirrors {
+        // The pool already went on without one side. Nothing can be copied to it.
+        let retired = |fm: &super::ssd_tier::FastMirrorRecord| {
+            let mut gone = layout.retired.iter().map(|m| &m.records_guid);
+            gone.any(|g| fm.side("ssd").contains(g) || fm.side("hdd").contains(g))
+        };
+        for fm in layout.fast_mirrors.iter().filter(|fm| !retired(fm)) {
             use super::ssd_tier::side_to_leave;
             match side_to_leave(pool, fm, &outrun, &different, &self.journal)? {
                 Some(side) => found.push((fm, side)),
