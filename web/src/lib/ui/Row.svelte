@@ -21,7 +21,7 @@
     /** Replaces the icon, such as an app's tile. */
     leading?: Snippet;
     trailing?: Snippet;
-    /** A control of its own next to a clickable row, outside its button. */
+    /** A control of its own, outside the button of a clickable row. */
     aside?: Snippet;
     onclick?: () => void;
     /** False when clicking picks the row instead of opening something. */
@@ -53,7 +53,10 @@
     {#if chevron}<span class="chevron"><Icon name="chevron-right" size={16} /></span>{/if}
   </button>
 {:else}
-  <div class="row">{@render body()}</div>
+  <div class="row">
+    {@render body()}
+    {#if aside}<span class="trailing">{@render aside()}</span>{/if}
+  </div>
 {/if}
 
 <style>
