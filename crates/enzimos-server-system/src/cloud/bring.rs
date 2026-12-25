@@ -385,6 +385,25 @@ pub(super) fn snapshot_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Writes a pool to its disks. A rename can still be lost before that, and with
+/// it the name of a folder that is said to be back.
+pub(super) fn settle(pool: &ManagedPool) -> Result<()> {
+    let sync = |path: &Path| {
+        let folder = safe_fs::open_dir(path).map_err(|_| NOT_MADE)?;
+        fs::syncfs(&folder).map_err(|_| NOT_MADE)
+    };
+    match &pool.array {
+        // Its merged view doesn't pass that on to the disks.
+        Some(array) => {
+            let mut disks = array.disks.iter();
+            disks.try_for_each(|d| sync(Path::new(&d.mount)))?;
+            // One that was pulled out can still seem to take it.
+            storage::array::whole(pool).then_some(()).ok_or(NOT_HERE)
+        }
+        None => sync(&Path::new(POOL_ROOT).join(&pool.name)),
+    }
+}
+
 fn delete_subvolume(path: &Path) -> std::result::Result<String, crate::operation::Refusal> {
     let path = path.to_string_lossy();
     run("command-failed", "btrfs", &["subvolume", "delete", &path])
@@ -398,7 +417,7 @@ fn copy_subvolume(from: &Path, to: &Path, read_only: bool) -> Result<()> {
     made(run("command-failed", "btrfs", &args))
 }
 
-fn pool(state: &storage::state::Durable, name: &str) -> Result<ManagedPool> {
+pub(super) fn pool(state: &storage::state::Durable, name: &str) -> Result<ManagedPool> {
     let pool = state
         .pools
         .iter()
@@ -575,8 +594,7 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
             done["stage"] = json!(hidden);
             mark(&stage.path, &done)?;
             if pool.kind == PoolKind::Array {
-                // Its merged view doesn't pass that on to the disks.
-                fs::sync();
+                settle(&pool)?;
             }
             job.check()?;
             if app.is_some() && target.kept() {
@@ -587,6 +605,7 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
             done
         }
     };
+    settle(&pool)?;
     let listed = state.update_durable(|s| {
         if let Some(pool) = s.pools.iter_mut().find(|p| p.name == home)
             && !pool.datasets.contains(&target.dataset)
