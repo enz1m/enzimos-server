@@ -330,7 +330,12 @@ fn write_private(path: &Path, body: &[u8]) -> Result<(), Refusal> {
     file.write_all(body)
         .and_then(|()| file.sync_all())
         .map_err(fail)?;
-    std::fs::rename(&temporary, path).map_err(fail)
+    std::fs::rename(&temporary, path).map_err(fail)?;
+    // Without this, a power cut can bring the earlier file back.
+    let parent = path.parent().unwrap_or(Path::new("/"));
+    std::fs::File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .map_err(fail)
 }
 
 fn permissions_view(p: &Permissions, app: Option<&App>) -> AppPermissions {
@@ -3393,16 +3398,23 @@ impl Provider for AppUpdatePolicySet {
 
 /// Copies an app's data directory into a freshly created destination dataset
 /// or subvolume, preserving ownership, permissions, timestamps, links and
-/// extended attributes.
-fn copy_app_data(from: &str, to: &str) -> Result<(), Refusal> {
+/// extended attributes. The copy is on the disks when this returns, because
+/// the original can be deleted next.
+fn copy_app_data(from: &str, to: &str, zfs_pool: Option<&str>) -> Result<(), Refusal> {
+    // Opened first, so that it also tells of writes that fail meanwhile.
+    let root = std::fs::File::open(to).map_err(|e| Refusal("copy-failed", e.to_string()))?;
     let src = format!("{}/.", from.trim_end_matches('/'));
     let dst = format!("{}/", to.trim_end_matches('/'));
     run(
         "copy-failed",
         "cp",
         &["-a", "--sparse=auto", "--", &src, &dst],
-    )
-    .map(drop)
+    )?;
+    rustix::fs::syncfs(&root).map_err(|e| Refusal("copy-failed", e.to_string()))?;
+    if let Some(pool) = zfs_pool {
+        run("copy-failed", "zpool", &["sync", pool])?;
+    }
+    Ok(())
 }
 
 fn dir_size_bytes(path: &Path) -> u64 {
@@ -3610,7 +3622,16 @@ fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, R
         create_dataset(apps, &target_pool, &next.dataset, &next.data_path)?;
         created = true;
         progress("app-copy");
-        copy_app_data(&installed.data_path, &next.data_path)?;
+        let workloads = apps.storage.workloads();
+        let zfs = workloads
+            .pools
+            .iter()
+            .any(|p| p.name == target_pool && p.kind == PoolKind::Zfs);
+        copy_app_data(
+            &installed.data_path,
+            &next.data_path,
+            zfs.then_some(target_pool.as_str()),
+        )?;
         let compose = render_for(apps, &app, &next)?;
         apps.save(&next, &template, &compose)?;
         progress("app-start");
@@ -4390,7 +4411,7 @@ mod tests {
         std::fs::write(src.join("db/sub/data.bin"), b"hello-world").unwrap();
         std::os::unix::fs::symlink("data.bin", src.join("db/sub/link")).unwrap();
 
-        copy_app_data(src.to_str().unwrap(), dst.to_str().unwrap()).unwrap();
+        copy_app_data(src.to_str().unwrap(), dst.to_str().unwrap(), None).unwrap();
         assert_eq!(std::fs::read(dst.join(".hidden")).unwrap(), b"secret");
         assert_eq!(
             std::fs::read(dst.join("db/sub/data.bin")).unwrap(),
@@ -4408,7 +4429,7 @@ mod tests {
         let empty_dst = root.path().join("empty_dst");
         std::fs::create_dir_all(&empty_src).unwrap();
         std::fs::create_dir_all(&empty_dst).unwrap();
-        copy_app_data(empty_src.to_str().unwrap(), empty_dst.to_str().unwrap()).unwrap();
+        copy_app_data(empty_src.to_str().unwrap(), empty_dst.to_str().unwrap(), None).unwrap();
     }
 
     #[tokio::test]
