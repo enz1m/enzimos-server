@@ -120,6 +120,7 @@ struct Request {
     item: String,
     /// What an app may use, as somebody saw and allowed it.
     agreed: String,
+    accept_partial: bool,
     /// What wasn't finished, and the pool it was to go to.
     left: Vec<(String, String)>,
     owed: Vec<everything::Owed>,

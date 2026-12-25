@@ -34,6 +34,8 @@ struct Item {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     agreed: String,
     #[serde(default)]
+    accept_partial: bool,
+    #[serde(default)]
     bytes: Option<u64>,
     state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,6 +151,7 @@ impl Bring {
                 id: w.id,
                 place,
                 agreed: w.agreed,
+                accept_partial: false,
                 state: State::Waits,
                 error: None,
                 missing: None,
@@ -183,7 +186,7 @@ impl Bring {
         let mut items = self.items.iter();
         let item = items.find(|i| i.state == State::Waits && i.again <= now)?;
         Some(
-            json!({"run":self.run,"item":item.id,"snapshot":item.snapshot,"path":item.path,"destination":item.place,"agreed":item.agreed}),
+            json!({"run":self.run,"item":item.id,"snapshot":item.snapshot,"path":item.path,"destination":item.place,"agreed":item.agreed,"acceptPartial":item.accept_partial}),
         )
     }
     fn finish(&mut self, id: &str, job: &Value, now: i64) {
@@ -196,7 +199,11 @@ impl Bring {
         item.state = match &item.error {
             None => {
                 item.result = Some(job["data"].clone());
-                State::Back
+                if job["data"]["needsChoice"] == true {
+                    State::Failed
+                } else {
+                    State::Back
+                }
             }
             Some(_) if job["refused"] == true => State::Kept,
             // It goes on when the disk or the pool is there again.
@@ -219,6 +226,18 @@ impl Bring {
         for item in &mut self.items {
             let open = matches!(item.state, State::Failed | State::Waits);
             if open && id.is_none_or(|id| item.id == id) {
+                let accept = args["acceptPartial"] == true;
+                if accept
+                    && (id.is_none()
+                        || place.is_some()
+                        || !item
+                            .result
+                            .as_ref()
+                            .is_some_and(|r| r["needsChoice"] == true))
+                {
+                    return Err(invalid());
+                }
+                item.accept_partial = accept;
                 if let (Some(place), true) = (place, id.is_some()) {
                     let before = litter_of(&self.run, item);
                     item.place = place.to_owned();
@@ -231,6 +250,7 @@ impl Bring {
                 }
                 (item.state, item.error, item.again) = (State::Waits, None, 0);
                 item.missing = None;
+                item.result = None;
                 found = true;
             }
         }
@@ -275,8 +295,9 @@ impl Record {
             self.owed.retain(|o| o.item != i.id);
             let last = i.id.rsplit([':', '/']).next().unwrap_or_default();
             let name = i.name.as_deref().unwrap_or(last).to_owned();
+            let bad = i.result.as_ref().and_then(|r| r["badCount"].as_u64());
             let copy = match i.state {
-                State::Back => String::new(),
+                State::Back if bad.unwrap_or(0) == 0 => String::new(),
                 _ => i.snapshot.clone(),
             };
             self.owed.push(Owed {
@@ -417,11 +438,23 @@ mod tests {
             ("vm:web", "tank/vms/web-2026-01-31"),
         ] {
             assert_eq!(next(&bring, 10), Some((id.to_owned(), json!(place))));
+            if id == "app:notes" {
+                bring.finish(id, &json!({"data":{"badCount":1,"needsChoice":true}}), 10);
+                assert!(bring.again(&json!({"item":id}), &mut vec![]).is_ok());
+                assert_eq!(next(&bring, 10).unwrap().0, id);
+                bring.finish(id, &json!({"data":{"badCount":1,"needsChoice":true}}), 10);
+                bring
+                    .again(&json!({"item":id,"acceptPartial":true}), &mut vec![])
+                    .unwrap();
+                assert_eq!(bring.next(10).unwrap()["acceptPartial"], true);
+                bring.finish(id, &json!({"data":{"badCount":1}}), 10);
+                continue;
+            }
             bring.finish(id, &json!({"data":{}}), 10);
         }
         assert_eq!(next(&bring, 10), None);
         assert_eq!(next(&bring, 100), docs);
-        bring.finish("share:Docs", &json!({"data":{"files":3}}), 100);
+        bring.finish("share:Docs", &json!({"data":{"files":3,"badCount":1}}), 100);
         assert!(bring.running());
         let mut record = Record::default();
         bring
@@ -442,9 +475,27 @@ mod tests {
         bring.finish("folder:old/x", &json!({"data":{}}), 200);
         assert_eq!((bring.running(), bring.ended), (false, Some(200)));
 
+        record.bring = Some(bring);
+        record.settle();
+        assert!(
+            record
+                .owed
+                .iter()
+                .any(|o| o.item == "share:Docs" && o.copy == "a")
+        );
+        assert!(
+            record
+                .owed
+                .iter()
+                .any(|o| o.item == "app:notes" && o.copy == "a")
+        );
+
         // Finishing without the rest stops the copy that runs first.
-        record.bring = Some(Bring::new(&list, &wanted, 10).unwrap());
-        record.now_back = Some("share:Docs".into());
+        let mut record = Record {
+            bring: Some(Bring::new(&list, &wanted, 10).unwrap()),
+            now_back: Some("share:Docs".into()),
+            ..Default::default()
+        };
         assert_eq!(record.end_bring(), Some(true));
         assert!(record.bringing() && record.cancelled);
         record.brought(&json!({"error":"Cancelled"}), 20);

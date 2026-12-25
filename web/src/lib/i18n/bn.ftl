@@ -5824,6 +5824,9 @@ bring-stuck = { $count ->
    *[other] { $count }টি জিনিস এখনো ফেরেনি
 }
 bring-stuck-help = এটির মীমাংসা না হওয়া পর্যন্ত নতুন ব্যাকআপ অপেক্ষা করছে, { $since } থেকে।
+bring-incomplete = কিছু ফাইল ফিরিয়ে আনা যায়নি
+bring-incomplete-help = মূল ব্যাকআপ সুরক্ষিত আছে। ফেরত পাওয়া ডেটা ব্যবহারের আগে সংশ্লিষ্ট ফাইলগুলি পরীক্ষা করুন।
+bring-use-partial = যা ফিরেছে তা ব্যবহার করুন
 bring-done = সবকিছু ফিরে এসেছে
 bring-done-help = নতুন ব্যাকআপ আবার পরিকল্পনামতো চলছে।
 bring-progress = { $total }-এর মধ্যে { $done }

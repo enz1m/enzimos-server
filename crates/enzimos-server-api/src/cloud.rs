@@ -510,6 +510,7 @@ impl Service {
             // Without a schedule there are no nights to protect.
             "manual":r.manual && plan.policy.hour.is_some(),
             "folder":args["folder"].as_bool().unwrap_or(false),
+            "acceptPartial":args["acceptPartial"] == true,
             "uid":arg("uid"),"account":arg("account"),"snapshot":arg("snapshot"),"path":arg("path"),"destination":arg("destination"),"name":arg("name"),"run":arg("run"),"item":arg("item"),"agreed":arg("agreed"),"left":left}))).await
     }
     #[cfg(test)]

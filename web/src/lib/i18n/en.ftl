@@ -5907,6 +5907,9 @@ bring-stuck = { $count ->
    *[other] { $count } things are not back yet
 }
 bring-stuck-help = New backups wait until this is settled, since { $since }.
+bring-incomplete = Some files could not be restored
+bring-incomplete-help = The original backup is protected. Check the affected files before using the restored data.
+bring-use-partial = Use what came back
 bring-done = Everything is back
 bring-done-help = New backups run again as planned.
 bring-progress = { $done } of { $total }

@@ -5938,6 +5938,9 @@ bring-stuck = { $count ->
    *[other] { $count } объекта ещё не вернулись
 }
 bring-stuck-help = Новые копии ждут, пока это не решится, с { $since }.
+bring-incomplete = Часть файлов не удалось восстановить
+bring-incomplete-help = Исходная резервная копия защищена. Перед использованием восстановленных данных проверьте затронутые файлы.
+bring-use-partial = Использовать восстановленное
 bring-done = Всё вернулось
 bring-done-help = Новые копии снова создаются по плану.
 bring-progress = { $done } из { $total }

@@ -28,11 +28,15 @@
   const left = $derived(timeLeft(bring, dest.bringing, job, nowSec));
   const leftText = $derived(left === null ? "" : left >= 5400 ? t("bring-left-hours", { count: Math.round(left / 3600) }) : t("bring-left-minutes", { count: Math.max(1, Math.round(left / 60)) }));
   const list = (names: string[]) => new Intl.ListFormat(currentLocale()).format(names);
+  const result = (i: Part) => (typeof i.result === "object" ? i.result : undefined);
+  const incomplete = $derived(bring.items.some((i) => result(i)?.badCount));
   const head = $derived(
     bring.ended
-      ? kept.length
-        ? { tone: "warn", icon: "triangle-alert", title: t("bring-done-kept", { count: kept.length }), text: t("bring-done-kept-help", { names: list(kept.map(nameOf)) }) }
-        : { tone: "ok", icon: "circle-check", title: t("bring-done"), text: t("bring-done-help") }
+      ? incomplete
+        ? { tone: "warn", icon: "triangle-alert", title: t("bring-incomplete"), text: t("bring-incomplete-help") }
+        : kept.length
+          ? { tone: "warn", icon: "triangle-alert", title: t("bring-done-kept", { count: kept.length }), text: t("bring-done-kept-help", { names: list(kept.map(nameOf)) }) }
+          : { tone: "ok", icon: "circle-check", title: t("bring-done"), text: t("bring-done-help") }
       : stuck
         ? { tone: "warn", icon: "triangle-alert", title: t("bring-stuck", { count: open }), text: t("bring-stuck-help", { since }) }
         : { tone: "calm", icon: "rotate-ccw", title: t("bring-running"), text: [t("bring-running-count", { back: count("back"), total: bring.items.length - kept.length }), leftText, t("bring-running-help", { since })].filter(Boolean).join(" ") },
@@ -45,7 +49,6 @@
   const newest = $derived(bring.items.map((i) => i.time).sort().at(-1)!);
   const date = (time: string) => new Date(time).toLocaleString(currentLocale(), { dateStyle: "long", timeStyle: "short" });
 
-  const result = (i: Part) => (typeof i.result === "object" ? i.result : undefined);
   // Two long names can shorten to the same one.
   const taken = (i: Part) => i.state === "kept" && bring.items.some((o) => o !== i && o.state === "back" && o.place === i.place);
   function text(i: Part): string {
@@ -101,9 +104,11 @@
       {#if held(i) && bring.ending}<span class="muted">{t("bring-item-left")}</span>
       {:else if held(i)}
         {#if movable(i)}<Button disabled={busy} onclick={() => { moved = i; target = others(i).find((p) => fits(i, p))?.name ?? ""; moveOpen = true; }}>{t("bring-another-pool")}</Button>{/if}
+        {#if isApp(i.id) && result(i)?.badCount}<Button disabled={busy} onclick={() => send("bring-again", { item: i.id, acceptPartial: true })}>{t("bring-use-partial")}</Button>{/if}
         <Button disabled={busy} onclick={() => send("bring-again", { item: i.id })}>{t("backups-retry")}</Button>
       {:else if moving(i)}<span class="bar"><Meter label={nameOf(i)} value={job?.bytes ?? 0} max={job?.total || 1} /></span>
       {:else if i.state === "waits"}<span class="muted">{t("backups-item-waiting")}</span>
+      {:else if result(i)?.badCount}<span><Icon name="triangle-alert" size={16} />{t("vm-backup-incomplete")}</span>
       {:else}<span class="good"><Icon name={i.state === "back" ? "circle-check" : "check"} size={16} />{t(i.state === "back" ? "bring-item-back" : "bring-item-kept")}</span>{/if}
     {/snippet}
   </Row>

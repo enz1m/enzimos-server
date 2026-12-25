@@ -5837,6 +5837,9 @@ bring-stuck = { $count ->
    *[other] { $count } चीज़ें अभी वापस नहीं आईं
 }
 bring-stuck-help = इसका हल होने तक नए बैकअप रुके हैं, { $since } से।
+bring-incomplete = कुछ फ़ाइलें वापस नहीं आ सकीं
+bring-incomplete-help = मूल बैकअप सुरक्षित है। वापस आए डेटा का इस्तेमाल करने से पहले प्रभावित फ़ाइलों की जाँच करें।
+bring-use-partial = जो वापस आया उसे इस्तेमाल करें
 bring-done = सब कुछ वापस आ गया
 bring-done-help = नए बैकअप फिर योजना के अनुसार चलेंगे।
 bring-progress = { $total } में से { $done }

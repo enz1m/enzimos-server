@@ -574,12 +574,22 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
                 let flags = fs::XattrFlags::empty();
                 fs::fsetxattr(&folder, STARTED, hidden.as_bytes(), flags).map_err(|_| NOT_MADE)?;
             }
-            let mut done = fill(job, r, dir, &stage.path, new).inspect_err(|e| {
-                // Nothing is there yet that a second try could use.
-                if new && *e == NO_ROOM {
-                    let _ = stage.remove();
-                }
-            })?;
+            let mut done = if app.is_some() && r.accept_partial {
+                // Use exactly the files the person reviewed, without another restore.
+                stage.mark(&hidden).ok_or(NOT_MADE)?
+            } else {
+                fill(job, r, dir, &stage.path, new).inspect_err(|e| {
+                    if new && *e == NO_ROOM {
+                        let _ = stage.remove();
+                    }
+                })?
+            };
+            if app.is_some() && done["badCount"] != 0 && !r.accept_partial {
+                done["stage"] = json!(hidden);
+                mark(&stage.path, &done)?;
+                done["needsChoice"] = json!(true);
+                return Ok(done);
+            }
             hand_over(&stage.path, &saved)?;
             done["stage"] = json!(hidden);
             mark(&stage.path, &done)?;
@@ -835,6 +845,9 @@ pub(super) fn fill(job: &Job, r: &Request, dir: &Path, stage: &Path, new: bool) 
             bad.insert(rel.to_owned(), true);
         }
     })?;
+    if App::of(&r.item).is_some() {
+        bad.retain(|_, damaged| *damaged);
+    }
     let named = bad.keys().take(NAMED);
     let named: Vec<_> = named.map(|p| p.to_string_lossy()).collect();
     Ok(json!({"files":files,"bytes":total,"badCount":bad.len(),"bad":named}))
