@@ -8,5 +8,10 @@ After=systemd-udev-trigger.service local-fs.target
 Type=oneshot
 RemainAfterExit=yes
 # A disk that doesn't answer keeps this waiting; the pools are opened anyway.
-ExecStart=-/usr/bin/udevadm settle
-TimeoutStartSec=3min
+ExecStart=-/usr/bin/udevadm settle --timeout=30
+# Drivers look for disks in the background (module.async_probe). Loading any
+# module without that waits for them; this one does nothing else.
+ExecStart=-/usr/bin/modprobe lru_cache async_probe=0
+ExecStart=-/usr/bin/udevadm settle --timeout=10
+TimeoutStartSec=2min
+TimeoutStopSec=5s

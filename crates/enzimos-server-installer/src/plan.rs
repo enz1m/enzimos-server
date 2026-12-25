@@ -317,11 +317,12 @@ pub const ROOT_MAPPING: &str = "enzimos-root";
 /// The kernel command line in the unified kernel image: unlock the encrypted
 /// system partition `luks_uuid` through the TPM (or the recovery key), and
 /// lock the kernel down so root can't change it, keeping Secure Boot's
-/// protection after boot.
+/// protection after boot. Without `module.async_probe` every driver loaded
+/// waits for all disks, so one that doesn't answer stops the start.
 pub fn kernel_options(luks_uuid: &str) -> String {
     format!(
         "rd.luks.name={luks_uuid}={ROOT_MAPPING} rd.luks.options={luks_uuid}=tpm2-device=auto,discard \
-         root=/dev/mapper/{ROOT_MAPPING} rootflags=subvol=@ rw quiet lockdown=integrity\n"
+         root=/dev/mapper/{ROOT_MAPPING} rootflags=subvol=@ rw quiet lockdown=integrity module.async_probe=1\n"
     )
 }
 
