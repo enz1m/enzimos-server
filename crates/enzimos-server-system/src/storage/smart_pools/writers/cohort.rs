@@ -185,6 +185,8 @@ pub struct Cohort {
     recent: Mutex<Option<Recent>>,
     gate: Mutex<Gate>,
     worker: Mutex<Option<Arc<super::channel::Worker>>>,
+    /// A turn that got its permit and never said that it was over.
+    abandoned: Mutex<Option<Ticket>>,
     pub(super) permits: Arc<Permits>,
 }
 
@@ -298,6 +300,7 @@ impl Store {
             recent: Mutex::default(),
             gate: Mutex::new(gate),
             worker: Mutex::default(),
+            abandoned: Mutex::default(),
             permits,
         });
         // A loss observed while opening must also invalidate the pending
@@ -680,6 +683,7 @@ impl Cohort {
     /// Refuses, and lets the edits go on, unless they finish soon.
     fn close(&self, close: impl FnOnce(&mut Gate) -> bool) -> Result<bool> {
         const SOON: std::time::Duration = std::time::Duration::from_secs(3);
+        self.end_abandoned();
         // Most of it before the pause, which clients notice.
         let mut synced = self.permits.sync();
         if synced.is_ok() {
@@ -1112,6 +1116,9 @@ impl Cohort {
                 if !gate.drained() {
                     let _ = gate.finish(ticket, &self.epoch, || {});
                 }
+            } else {
+                *self.abandoned.lock().unwrap_or_else(|e| e.into_inner()) = Some(ticket);
+                self.end_abandoned();
             }
             if !pending {
                 super::super::parity::session::fault_by_fs(
@@ -1146,7 +1153,29 @@ impl Cohort {
         sent
     }
 
-    /// End a turn in which nothing was edited.
+    /// The edit can go on until its process is gone, however long a disk
+    /// holds that up. The caller can hold the registry, so never wait here.
+    fn end_abandoned(&self) {
+        let mut abandoned = self.abandoned.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ticket) = *abandoned else { return };
+        let worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        match worker.map_or(Ok(true), |w| w.end()) {
+            Ok(true) => {
+                self.give_back(ticket);
+                *abandoned = None;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "a save cannot be ended")
+            }
+        }
+    }
+
+    /// End a turn in which nothing is edited any more.
     fn give_back(&self, ticket: Ticket) {
         self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         let _ =
@@ -1487,6 +1516,7 @@ mod tests {
             recent: Mutex::default(),
             gate: Mutex::new(gate),
             worker: Mutex::default(),
+            abandoned: Mutex::default(),
             permits: Permits::new(),
         }
     }
@@ -1511,6 +1541,29 @@ mod tests {
             assert!(cohort.gate.lock().unwrap().drained());
             assert_eq!(cohort.admitting(), !lost);
         }
+    }
+
+    #[test]
+    fn an_abandoned_turn_ends_with_its_process() {
+        let cohort = cohort();
+        let folder = u128::from_str_radix(FOLDER, 16).unwrap();
+        cohort.gate.lock().unwrap().enqueue(folder, 1, 11).unwrap();
+        let ticket = cohort.dispatch().unwrap();
+        let mut client = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let pid = rustix::process::Pid::from_child(&client);
+        let fd = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).unwrap();
+        *cohort.worker.lock().unwrap() = Some(Arc::new(super::super::channel::Worker(fd)));
+        cohort.gate.lock().unwrap().fence();
+        assert!(!cohort.close_admission().unwrap());
+        assert!(client.try_wait().unwrap().is_none());
+        *cohort.abandoned.lock().unwrap() = Some(ticket);
+        cohort.end_abandoned();
+        assert!(!client.wait().unwrap().success());
+        assert!(cohort.close_admission().unwrap());
+        assert!(!cohort.admitting());
     }
 
     #[test]

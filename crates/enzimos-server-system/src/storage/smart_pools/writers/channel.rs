@@ -153,10 +153,17 @@ impl Completion {
 
 /// A concurrent loss can occur between permit and DONE. Hold a pidfd
 /// until the actual syscall returns, even if the VFS socket goes away.
-pub(super) struct Worker(std::os::fd::OwnedFd);
+pub(super) struct Worker(pub(super) std::os::fd::OwnedFd);
 
 impl Worker {
     pub(super) fn terminate(&self) -> Result<()> {
+        require(self.kill(3)?, "Samba worker still executing")
+    }
+    /// Whether it is gone. A disk can keep it for longer.
+    pub(super) fn end(&self) -> Result<bool> {
+        self.kill(0)
+    }
+    fn kill(&self, seconds: i64) -> Result<bool> {
         use rustix::{
             event::{PollFd, PollFlags, Timespec, poll},
             process::{Signal, pidfd_send_signal},
@@ -169,15 +176,12 @@ impl Worker {
         poll(
             &mut fds,
             Some(&Timespec {
-                tv_sec: 3,
+                tv_sec: seconds,
                 tv_nsec: 0,
             }),
         )
         .map_err(unavailable)?;
-        require(
-            fds[0].revents().contains(PollFlags::IN),
-            "Samba worker still executing",
-        )
+        Ok(fds[0].revents().contains(PollFlags::IN))
     }
 }
 
