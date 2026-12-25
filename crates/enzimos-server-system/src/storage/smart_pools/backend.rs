@@ -358,13 +358,19 @@ impl Store {
     }
 
     pub(crate) fn protected_disks(&self) -> Result<BTreeSet<String>> {
-        let mut ids = BTreeSet::new();
+        Ok(self.disks_with_pool()?.into_keys().collect())
+    }
+
+    /// Every protected disk's id, with the name of its pool.
+    pub(crate) fn disks_with_pool(&self) -> Result<BTreeMap<String, String>> {
+        let mut disks = BTreeMap::new();
         for pool in self.enrolled_pools()? {
             let h = self.history(&pool)?;
             let job = self.pending_job(&pool)?;
             if h.destroyed && job.is_none() {
                 continue;
             }
+            let mut ids = BTreeSet::new();
             let settled = self.retirement_settled(&pool, &h)?;
             if let Some(head) = h.head.or(h.origin) {
                 let erasable = if settled {
@@ -392,8 +398,10 @@ impl Store {
                     }
                 }
             }
+            let name = self.pool_name(&pool).unwrap_or_default();
+            disks.extend(ids.into_iter().map(|id| (id, name.clone())));
         }
-        Ok(ids)
+        Ok(disks)
     }
 }
 

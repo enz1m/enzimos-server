@@ -251,7 +251,7 @@ mod tests {
         host::fixture::desktop(dir.path());
         let uses = HostUses {
             system_disks: vec!["nvme0n1".into()],
-            pool_disks: vec![],
+            used_disks: vec![],
             uplinks: vec!["enp3s0".into()],
         };
         let devices = host::pci_devices(dir.path(), &uses, &PciNames::load(dir.path())).unwrap();

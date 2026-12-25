@@ -542,6 +542,15 @@ fn smart_store() -> Result<Option<super::smart_pools::Store>, Refusal> {
         .transpose()
 }
 
+/// Every Smart Pool's disks by id, with the pool's name.
+/// Not for callers that hold the Smart Pool records themselves.
+pub fn smart_pool_disks() -> Result<BTreeMap<String, String>, Refusal> {
+    smart_store()?
+        .map(|s| s.disks_with_pool())
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
 /// Refuses disks that a Smart Pool has taken since they were chosen.
 /// Not for callers that hold the Smart Pool records themselves.
 pub(super) fn refuse_smart<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<(), Refusal> {

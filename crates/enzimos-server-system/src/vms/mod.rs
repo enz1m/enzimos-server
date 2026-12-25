@@ -408,11 +408,22 @@ impl Vms {
             uplinks: protected_interfaces().map_err(unknown)?,
             ..HostUses::default()
         };
+        let smart = inventory::smart_pool_disks().map_err(|r| unknown(r.1))?;
         for d in inventory {
-            match d.role {
-                DiskRole::System => uses.system_disks.push(d.disk.name),
-                DiskRole::Pool { .. } => uses.pool_disks.push(d.disk.name),
-                _ => {}
+            if d.role == DiskRole::System {
+                uses.system_disks.push(d.disk.name);
+            } else if let Some(why) =
+                storage_use(&d.role, smart.get(&d.disk.id).map(String::as_str), || {
+                    guard::disk_in_use(&d.disk.name)
+                })
+            {
+                let what = [d.disk.name.as_str(), &d.disk.model, &d.disk.serial]
+                    .into_iter()
+                    .filter(|t| !t.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                uses.used_disks
+                    .push((d.disk.name, format!("{what}: {why}")));
             }
         }
         Ok(uses)
@@ -505,9 +516,10 @@ impl Vms {
             return Some(format!("it carries the server's network ({iface})"));
         }
         for disk in host::usb_disks(&self.root, &d.port) {
-            let host_disk = uses.system_disks.contains(&disk) || uses.pool_disks.contains(&disk);
+            let host_disk = uses.system_disks.contains(&disk)
+                || uses.used_disks.iter().any(|(name, _)| *name == disk);
             if let Some(why) = host_disk
-                .then(|| format!("{disk} is a system or pool disk"))
+                .then(|| format!("{disk} is used by the server"))
                 .or_else(|| guard::disk_in_use(&disk))
             {
                 return Some(why);
@@ -978,6 +990,22 @@ impl Vms {
     }
 }
 
+/// What the server uses a disk for, other than running from it; nothing
+/// when it can go to a VM. Smart Pool members have the role `InUse`.
+fn storage_use(
+    role: &DiskRole,
+    smart_pool: Option<&str>,
+    in_use: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    match (role, smart_pool) {
+        (_, Some("")) => Some("in a Smart Pool".into()),
+        (_, Some(pool)) => Some(format!("in the pool {pool}")),
+        (DiskRole::Pool { pool }, _) => Some(format!("in the pool {pool}")),
+        (DiskRole::InUse { reason }, _) => Some(reason.clone()),
+        _ => in_use(),
+    }
+}
+
 /// For storage: refuses to put disks that VMs are given into a pool.
 pub fn refuse_vm_disks(storage: &StateFiles, ids: &[String]) -> Result<(), Refusal> {
     for (config, _) in Vms::system(storage.clone()).configs() {
@@ -1091,6 +1119,26 @@ mod tests {
             !nat.iter()
                 .any(|n| n == "docker0" || n == "br-0a1b2c3d4e5f" || n == "virbr-enzim")
         );
+    }
+
+    #[test]
+    fn every_disk_the_server_uses_keeps_its_controller() {
+        let member = DiskRole::InUse {
+            reason: "Smart Pool member or recovery disk".into(),
+        };
+        let data = DiskRole::PlainData {
+            filesystem: "ext4".into(),
+            label: String::new(),
+        };
+        let used =
+            |role, pool, open: Option<&str>| storage_use(role, pool, || open.map(str::to_owned));
+        assert_eq!(
+            used(&member, Some("tank"), None).as_deref(),
+            Some("in the pool tank")
+        );
+        assert!(used(&member, None, None).is_some());
+        assert!(used(&data, None, Some("sdb is in use at /mnt/usb")).is_some());
+        assert_eq!(used(&data, None, None), None);
     }
 
     #[test]

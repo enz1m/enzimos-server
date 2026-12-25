@@ -1,7 +1,7 @@
 //! What the host offers VMs, read from `/proc` and `/sys` under a root
 //! directory (`/` in production, a fixture tree in tests).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use enzimos_server_protocol::{
@@ -263,8 +263,9 @@ pub fn pci_kind(class: &str) -> PciKind {
 pub struct HostUses {
     /// Block device names of the system disk (`nvme0n1`, `sda`).
     pub system_disks: Vec<String>,
-    /// Block device names of disks in pools.
-    pub pool_disks: Vec<String>,
+    /// Block device names of the other disks the server uses (in a pool,
+    /// mounted, or held by a layer above), each with a text naming it and its use.
+    pub used_disks: Vec<(String, String)>,
     /// Physical interfaces the server is reached through: those carrying
     /// its addresses and the ports below any bridge, bond or VLAN that does.
     pub uplinks: Vec<String>,
@@ -297,22 +298,40 @@ pub fn lower_devices(root: &Path, iface: &str) -> Vec<String> {
     out
 }
 
-/// The PCI address chain of a sysfs device path, innermost last; nothing for
+/// The PCI addresses on the way to a sysfs device path; nothing for
 /// a virtual device without one, an error when it cannot be resolved.
-fn pci_addresses_of(path: &Path) -> Result<Vec<String>, String> {
+/// An NVMe drive that supports several controllers sits below its subsystem,
+/// not below a PCI device: the chains of all its controllers count.
+fn pci_addresses_of(path: &Path) -> Result<BTreeSet<String>, String> {
     match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
         Err(e) => return Err(format!("{}: {e}", path.display())),
         Ok(_) => {}
     }
-    let real = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(real
-        .components()
+    let resolve = |p: &Path| std::fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()));
+    let real = resolve(path)?;
+    let mut devices = vec![real.clone()];
+    if real.parent().and_then(Path::file_name) == Some("nvme-subsystem".as_ref()) {
+        devices = entries(&real)
+            .iter()
+            .filter(|name| {
+                name.strip_prefix("nvme")
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .map(|name| resolve(&real.join(name)))
+            .collect::<Result<_, _>>()?;
+        if devices.is_empty() {
+            return Err(format!("{}: no controller found", real.display()));
+        }
+    }
+    Ok(devices
+        .iter()
+        .flat_map(|d| d.components())
         .filter_map(|c| {
             let s = c.as_os_str().to_string_lossy();
             crate::names::valid_pci_address(&s).then(|| s.into_owned())
         })
-        .collect())
+        .collect::<BTreeSet<_>>())
 }
 
 /// Docker's own bridges: `docker0` and `br-` with a 12-digit network id.
@@ -372,12 +391,17 @@ pub fn pci_devices(
             needed.insert(a, format!("holds the system disk ({disk})"));
         }
     }
-    for disk in &uses.pool_disks {
+    // A controller can hold many disks: all of them are named.
+    let mut storage: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for (disk, what) in &uses.used_disks {
         for a in pci_addresses_of(&root.join("sys/block").join(disk).join("device"))? {
-            needed
-                .entry(a)
-                .or_insert_with(|| format!("holds a pool disk ({disk})"));
+            storage.entry(a).or_default().push(what);
         }
+    }
+    for (a, disks) in storage {
+        needed
+            .entry(a)
+            .or_insert_with(|| format!("holds storage ({})", disks.join(", ")));
     }
     for uplink in &uses.uplinks {
         for iface in lower_devices(root, uplink) {
@@ -739,17 +763,35 @@ mod tests {
         .unwrap();
         let uses = HostUses {
             system_disks: vec![],
-            pool_disks: vec![],
+            used_disks: vec![],
             uplinks: vec!["eno9".into()],
         };
         assert!(pci_devices(root, &uses, &PciNames::load(root)).is_err());
         // A virtual interface without a device is fine.
         let uses = HostUses {
             system_disks: vec![],
-            pool_disks: vec![],
+            used_disks: vec![],
             uplinks: vec!["lo".into()],
         };
         assert!(pci_devices(root, &uses, &PciNames::load(root)).is_ok());
+    }
+
+    #[test]
+    fn a_drive_below_its_nvme_subsystem_is_traced_to_its_controllers() {
+        let dir = tree();
+        let sys = dir.path().join("sys");
+        let subsystem = sys.join("devices/virtual/nvme-subsystem/nvme-subsys0");
+        std::fs::create_dir_all(&subsystem).unwrap();
+        let device = sys.join("block/nvme0n1/device");
+        std::fs::remove_file(&device).unwrap();
+        std::os::unix::fs::symlink(&subsystem, &device).unwrap();
+        assert!(pci_addresses_of(&device).is_err());
+        std::os::unix::fs::symlink(
+            sys.join("devices/pci0000:00/0000:00:1c.0/0000:01:00.0/nvme/nvme0"),
+            subsystem.join("nvme0"),
+        )
+        .unwrap();
+        assert!(pci_addresses_of(&device).unwrap().contains("0000:01:00.0"));
     }
 
     #[test]
@@ -757,7 +799,7 @@ mod tests {
         let dir = tree();
         let uses = HostUses {
             system_disks: vec!["nvme0n1".into()],
-            pool_disks: vec![],
+            used_disks: vec![],
             uplinks: vec!["br0".into()],
         };
         let names = PciNames::load(dir.path());
