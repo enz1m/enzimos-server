@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 const NONE: &str = "There is no backup to try yet.";
+const NOTHING_TRIED: &str = "None of the files in the backup could be compared.";
 /// The files come back to memory.
 const EACH: u64 = 16 << 20;
 const ALL: u64 = 128 << 20;
@@ -15,6 +16,8 @@ const FROM_APP: usize = 3;
 
 struct Found {
     path: PathBuf,
+    /// Below the folder it is from.
+    rel: PathBuf,
     size: u64,
 }
 
@@ -26,7 +29,7 @@ struct Picks {
 }
 
 impl Picks {
-    fn offer(&mut self, seed: &str, path: &str, size: u64, want: usize) {
+    fn offer(&mut self, seed: &str, path: &str, rel: &Path, size: u64, want: usize) {
         // The smallest hashes of a random seed and the names are a fair draw.
         let hash = Sha256::digest(format!("{seed}{path}")).into();
         let (list, want) = match size {
@@ -36,12 +39,39 @@ impl Picks {
             1..=EACH => (&mut self.small, want),
             _ => (&mut self.large, 1),
         };
-        let path = path.into();
-        list.insert(hash, Found { path, size });
+        let (path, rel) = (path.into(), rel.into());
+        list.insert(hash, Found { path, rel, size });
         if list.len() > want {
             list.pop_last();
         }
     }
+}
+
+/// Where the files of each source are in a copy of `roots`. A Smart folder that
+/// was closed or not shared when it was copied is there under another path than
+/// the one it has while it is open.
+fn places<'a>(sources: &'a [Source], roots: &[PathBuf]) -> Vec<(PathBuf, &'a Source)> {
+    let mut places: Vec<_> = sources.iter().map(|s| (s.path.clone(), s)).collect();
+    for root in roots {
+        if sources.iter().any(|s| root.starts_with(&s.path)) {
+            continue;
+        }
+        let Some(name) = root.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let shared = root.starts_with(storage::POOL_ROOT);
+        let mut own = sources.iter().filter(|s| {
+            s.smart.as_ref().is_some_and(|f| match shared {
+                true => f.name == name,
+                false => name.strip_prefix('f') == Some(f.id.as_str()),
+            })
+        });
+        if let (Some(s), None) = (own.next(), own.next()) {
+            places.push((root.clone(), s));
+        }
+    }
+    places.sort_by_key(|(path, _)| std::cmp::Reverse(path.as_os_str().len()));
+    places
 }
 
 fn hash(mut file: File) -> std::io::Result<[u8; 32]> {
@@ -57,7 +87,7 @@ fn hash(mut file: File) -> std::io::Result<[u8; 32]> {
 
 /// Whether the file came back whole and, if the original wasn't changed
 /// since, is the same.
-fn same(back: &Path, size: u64, root: Option<&Path>, path: &Path) -> bool {
+fn same(back: &Path, size: u64, root: Option<&Path>, rel: &Path) -> bool {
     let Ok(file) = File::open(back) else {
         return false;
     };
@@ -69,7 +99,7 @@ fn same(back: &Path, size: u64, root: Option<&Path>, path: &Path) -> bool {
     }
     let original = root.and_then(|root| {
         let folder = safe_fs::open_dir(root).ok()?;
-        let live = safe_fs::open_file_beneath(&folder, path.strip_prefix(root).ok()?).ok()?;
+        let live = safe_fs::open_file_beneath(&folder, rel).ok()?;
         let now = live.metadata().ok()?;
         let unchanged = now.len() == size && now.modified().ok()? == meta.modified().ok()?;
         unchanged.then_some(live)
@@ -97,20 +127,21 @@ pub(super) fn run(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Res
     ]);
     let rows: Vec<Value> =
         serde_json::from_slice(&execute(job, cmd, "snapshots", None)?).map_err(|_| FAILED)?;
-    let newest = rows.last().and_then(|v| v["id"].as_str()).ok_or(NONE)?;
+    let row = rows.last().ok_or(NONE)?;
+    let newest = row["id"].as_str().ok_or(NONE)?;
+    let roots: Vec<PathBuf> = serde_json::from_value(row["paths"].clone()).map_err(|_| FAILED)?;
+    let places = places(sources, &roots);
 
     let kind = |s: &Source| s.id.split(':').next().unwrap_or_default().to_owned();
     let folder = |s: &Source| matches!(kind(s).as_str(), "share" | "folder" | "smart");
     let folders = sources.iter().filter(|s| folder(s)).count().max(1);
-    let mut nested: Vec<_> = sources.iter().collect();
-    nested.sort_by_key(|s| std::cmp::Reverse(s.path.as_os_str().len()));
     let mut picks: HashMap<&str, Picks> = HashMap::new();
     // Files that came back bad the last time are looked at again before others.
     let mut again: BTreeMap<&str, Option<(&Source, Found)>> =
         r.again.iter().map(|path| (path.as_str(), None)).collect();
-    let settings = format!("/{CONFIG}");
+    let (settings, contents) = (format!("/{CONFIG}"), format!("/{}", bring::CONTENTS));
     again.remove(settings.as_str());
-    let mut with_settings = false;
+    let (mut with_settings, mut any) = (false, false);
     let mut visit = |node: &Value| {
         let (Some(path), Some(size)) = (node["path"].as_str(), node["size"].as_u64()) else {
             return;
@@ -119,10 +150,12 @@ pub(super) fn run(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Res
             return;
         }
         with_settings |= path == settings;
-        if let Some(s) = nested.iter().find(|s| Path::new(path).starts_with(&s.path)) {
+        any |= size > 0 && path != settings && path != contents;
+        let place = |(root, s): &(PathBuf, _)| Some((*s, Path::new(path).strip_prefix(root).ok()?));
+        if let Some((s, rel)) = places.iter().find_map(place) {
             if let Some(found) = again.get_mut(path) {
-                let path = path.into();
-                *found = Some((*s, Found { path, size }));
+                let (path, rel) = (path.into(), rel.into());
+                *found = Some((s, Found { path, rel, size }));
                 return;
             }
             let want = match folder(s) {
@@ -132,7 +165,7 @@ pub(super) fn run(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Res
             picks
                 .entry(&s.id)
                 .or_default()
-                .offer(&job.id, path, size, want);
+                .offer(&job.id, path, rel, size, want);
         }
     };
     let mut list = repository(&r.plan, dir)?;
@@ -188,19 +221,18 @@ pub(super) fn run(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Res
     let mut bad = still.clone();
     let mut files = 0;
     let mut whole: BTreeMap<&str, (String, usize, usize)> = BTreeMap::new();
-    let mut note = |s: &'_ Source, path: &Path, good: bool| {
+    let mut note = |s: &'_ Source, f: &Found, good: bool| {
         files += 1;
         if !good {
-            let rel = path.strip_prefix(&s.path).unwrap_or(path);
-            bad.push(format!("{}: {}", s.label(), rel.display()));
-            still.extend(path.to_str().map(str::to_owned));
+            bad.push(format!("{}: {}", s.label(), f.rel.display()));
+            still.extend(f.path.to_str().map(str::to_owned));
         }
         good
     };
     for (_, s, f) in &chosen {
         job.check()?;
         let root = folder(s).then_some(s.path.as_path());
-        let good = note(s, &f.path, same(&at(&f.path), f.size, root, &f.path));
+        let good = note(s, f, same(&at(&f.path), f.size, root, &f.rel));
         let row = whole.entry(&s.id).or_insert_with(|| (kind(s), 0, 0));
         row.1 += usize::from(good);
         row.2 += 1;
@@ -221,7 +253,7 @@ pub(super) fn run(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Res
         if let Err(e @ (UNREACHABLE | KEY | "Cancelled")) = end {
             return Err(e);
         }
-        let good = note(s, &f.path, read == f.size.min(HEAD));
+        let good = note(s, f, read == f.size.min(HEAD));
         let row = whole.entry(&s.id).or_insert_with(|| (kind(s), 0, 0));
         row.1 += usize::from(good);
         row.2 += 1;
@@ -245,6 +277,9 @@ pub(super) fn run(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Res
     if !intact && count == 0 {
         return Err(FAILED);
     }
+    if any && files == 0 && count == 0 {
+        return Err(NOTHING_TRIED);
+    }
     bad.truncate(20);
     Ok(json!({"tried":{
         "folders": group(&["share", "folder", "smart"], true),
@@ -256,4 +291,30 @@ pub(super) fn run(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Res
         "bad": bad,
         "again": still,
     }}))
+}
+
+#[test]
+fn a_folder_that_was_closed_when_it_was_copied_is_still_found() {
+    let smart = |id: &str, name: &str, path: &str| {
+        let folder = json!({"id":id,"name":name,"area":"b","subvolume_id":256,"subvolume_uuid":"c","grants":[]});
+        Source {
+            id: format!("smart:{id}"),
+            path: path.into(),
+            smart: Some(serde_json::from_value(folder).unwrap()),
+            ..Source::default()
+        }
+    };
+    let (open, closed) = ("/srv/pools/par/docs", "/run/enzimos-server/pools/1/p2/faa");
+    for (now, then) in [(open, closed), (closed, open), (open, open)] {
+        let sources = [
+            smart("aa", "docs", now),
+            smart("bb", "other", "/srv/pools/par/other"),
+        ];
+        let found = places(&sources, &[then.into()]);
+        let (_, source) = found
+            .iter()
+            .find(|(path, _)| path == Path::new(then))
+            .unwrap();
+        assert_eq!(source.id, "smart:aa");
+    }
 }
