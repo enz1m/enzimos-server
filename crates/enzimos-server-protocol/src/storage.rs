@@ -62,6 +62,17 @@ pub enum DiskRole {
     /// Probably an Unraid parity disk: a partition at sector 64 with no file
     /// system, at least as large as every Unraid data disk. Never written.
     UnraidParity,
+    /// An encrypted Btrfs disk that the Unraid flash drive names as one of its
+    /// pools outside the array, usually the cache.
+    #[serde(rename_all = "camelCase")]
+    UnraidCache {
+        /// Unraid's name for the pool.
+        pool: String,
+        /// The Btrfs file system's UUID, as Unraid noted it.
+        uuid: String,
+        /// As in `unraidData`.
+        unlocked: String,
+    },
     /// The Unraid boot flash drive with its configuration.
     #[serde(rename_all = "camelCase")]
     UnraidFlash {
@@ -74,6 +85,9 @@ pub enum DiskRole {
         /// Its parity disks, the same way.
         #[serde(default)]
         parity_disks: Vec<String>,
+        /// Shares that may have some of their files on a cache disk.
+        #[serde(default)]
+        cached_shares: Vec<String>,
     },
     /// A Proxmox LVM volume group with a thin pool.
     #[serde(rename_all = "camelCase")]
@@ -244,6 +258,9 @@ pub struct Pool {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub older: Option<OlderState>,
+    /// A disk of another server that is used as it is.
+    #[serde(default)]
+    pub adopted: bool,
     /// Whether everyone with access was let change files on it, which can be
     /// undone.
     #[serde(default)]
@@ -379,6 +396,8 @@ pub struct MissingDisk {
 pub enum ImportKind {
     ZfsPool,
     UnraidArray,
+    /// An encrypted cache disk of an Unraid server.
+    UnraidCache,
     /// A Proxmox LVM volume group with a thin pool: its volumes (the host's
     /// root, containers' and VMs' disks) are shown read-only.
     LvmVolumeGroup,

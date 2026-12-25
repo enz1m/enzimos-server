@@ -8,6 +8,7 @@ pub mod array;
 pub mod backups;
 pub(crate) mod btrfs_mounts;
 pub mod burnin;
+pub mod cache;
 pub mod closed;
 pub mod encryption;
 pub mod erase;

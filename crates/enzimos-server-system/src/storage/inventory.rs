@@ -109,6 +109,10 @@ pub struct UnraidFlash {
     /// The array's data and parity disks as its configuration names them.
     pub array_disks: Vec<String>,
     pub parity_disks: Vec<String>,
+    /// Its other pools that can be adopted.
+    pub caches: Vec<super::cache::CacheConfig>,
+    /// Shares that may have some of their files on such a pool.
+    pub cached_shares: Vec<String>,
 }
 
 fn is_system_mount(mount: &str) -> bool {
@@ -212,6 +216,7 @@ pub fn classify(disk: &Block, context: &Context) -> DiskRole {
             shares: flash.shares.clone(),
             array_disks: flash.array_disks.clone(),
             parity_disks: flash.parity_disks.clone(),
+            cached_shares: flash.cached_shares.clone(),
         };
     }
     // An encrypted Unraid data disk: a LUKS partition at sector 64. Once
@@ -224,11 +229,7 @@ pub fn classify(disk: &Block, context: &Context) -> DiskRole {
         return DiskRole::UnraidData {
             filesystem: mapping.map(|m| m.fstype.clone()).unwrap_or_default(),
             encrypted: true,
-            unlocked: match mapping {
-                None => String::new(),
-                Some(m) if m.read_only => "read-only".into(),
-                Some(_) => "read-write".into(),
-            },
+            unlocked: super::unraid::unlocked(only),
         };
     }
     // A start partition next to it says nothing about what is at stake.
@@ -408,6 +409,25 @@ fn read_unraid_flash(device: &str) -> Option<UnraidFlash> {
         })
         .collect();
     shares.sort();
+    let cached_shares = shares
+        .iter()
+        .filter(|name| {
+            std::fs::read_to_string(config.join(format!("shares/{name}.cfg")))
+                .is_ok_and(|text| super::unraid::uses_cache_and_array(&text))
+        })
+        .cloned()
+        .collect();
+    let mut caches: Vec<super::cache::CacheConfig> = std::fs::read_dir(config.join("pools"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let file = e.file_name().into_string().ok()?;
+            let text = std::fs::read_to_string(e.path()).ok()?;
+            super::cache::parse_pool_cfg(file.strip_suffix(".cfg")?, &text)
+        })
+        .collect();
+    caches.sort_by(|a, b| a.name.cmp(&b.name));
     let assigned = std::fs::read_to_string(config.join("disk.cfg"))
         .map(|text| super::unraid::parse_disk_cfg(&text))
         .unwrap_or_default();
@@ -427,6 +447,8 @@ fn read_unraid_flash(device: &str) -> Option<UnraidFlash> {
         shares,
         array_disks,
         parity_disks,
+        caches,
+        cached_shares,
     })
 }
 
@@ -773,16 +795,41 @@ fn gather_by(
                         }),
                 };
                 let silent = silent.contains(&block.name) || block.raw["silent"] == true;
-                StorageDisk {
+                let mut disk = StorageDisk {
                     disk,
                     role: known_role(role, silent, unknown),
                     by_id: links.get(&block.name).cloned().unwrap_or_default(),
                     identity_shared: false,
                     silent,
+                };
+                if let Some(role) = cache_role(block, &disk, &context) {
+                    disk.role = role;
                 }
+                disk
             })
             .collect::<Vec<_>>(),
     ))
+}
+
+/// An encrypted disk that the Unraid flash drive names as a cache.
+fn cache_role(block: &Block, disk: &StorageDisk, context: &Context) -> Option<DiskRole> {
+    if !matches!(&disk.role, DiskRole::Unknown { reason } if reason == ENCRYPTED) {
+        return None;
+    }
+    let partitions: Vec<&Block> = block.partitions().collect();
+    let [only] = partitions.as_slice() else {
+        return None;
+    };
+    let config = context
+        .unraid_flash
+        .values()
+        .flat_map(|f| &f.caches)
+        .find(|c| super::unraid::names_disk(&c.disk, disk))?;
+    (only.fstype == "crypto_LUKS").then(|| DiskRole::UnraidCache {
+        pool: config.name.clone(),
+        uuid: config.uuid.clone(),
+        unlocked: super::unraid::unlocked(only),
+    })
 }
 
 /// The pool whose saved record names this disk. A disk stays its pool's,
@@ -1008,8 +1055,7 @@ mod tests {
             UnraidFlash {
                 server_name: "tower".into(),
                 shares: vec!["media".into()],
-                array_disks: vec![],
-                parity_disks: vec![],
+                ..UnraidFlash::default()
             },
         );
         context.zfs_devices.insert("sdk1".into(), "ours".into());
@@ -1120,6 +1166,7 @@ mod tests {
                 shares: vec!["media".into()],
                 array_disks: vec![],
                 parity_disks: vec![],
+                cached_shares: vec![],
             },
             DiskRole::PlainData {
                 filesystem: "ntfs".into(),

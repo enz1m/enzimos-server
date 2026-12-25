@@ -152,7 +152,7 @@
           {#if onreplace}<div><Button variant="primary" icon="arrow-right-left" onclick={() => { open = false; onreplace(lost[0]); }}>{t("pool-replace")}</Button></div>{/if}
           <label class="give-up"><input type="checkbox" bind:checked={giveUp} /><span>{t("pool-change-release-give-up", { disks: lostNames })}</span></label>
         {/if}
-        <p class="hint">{t("pool-change-release-permissions")}</p>
+        <p class="hint">{t(pool.kind === "array" ? "pool-change-release-permissions" : "pool-change-release-permissions-cache")}</p>
         {#if pool.filesOpened}<p class="warning"><Icon name="info" size={16} /><span>{t("pool-change-release-opened")}</span></p>{/if}
         {#if pool.parity?.mode === "snapraid"}<p class="hint">{t("pool-change-release-parity")}</p>{/if}
       {/if}

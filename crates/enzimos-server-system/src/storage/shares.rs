@@ -503,7 +503,8 @@ pub fn eligible_shares(state: &StateFiles) -> Result<Vec<ShareConfig>, Refusal> 
         if let Some(pool) = durable.pools.iter().find(|p| p.name == pool_name)
             && (left_behind(&mounts, &share.path)
                 || pool.encrypted
-                    && !super::mounted_exactly_in(&durable.pools, &share.source, &share.path))
+                    && !super::mounted_exactly_in(&durable.pools, &share.source, &share.path)
+                    && !super::cache::shows(pool, &share.path))
         {
             continue;
         }
@@ -1348,6 +1349,7 @@ impl Provider for ShareSet {
         let known = managed.datasets.iter().any(|d| d == dataset)
             || (managed.kind == enzimos_server_protocol::PoolKind::Array
                 && super::array::folders(pool).iter().any(|d| d == dataset))
+            || super::cache::has_folder(managed, dataset)
             || try_run("zfs", &["list", "-H", "-o", "name", dataset])
                 .is_some_and(|o| o.trim() == dataset);
         if !known {

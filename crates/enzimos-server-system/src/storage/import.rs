@@ -276,6 +276,7 @@ pub fn candidates(
                 shares,
                 array_disks,
                 parity_disks,
+                ..
             } => Some((
                 server_name.clone(),
                 shares.clone(),
@@ -311,6 +312,15 @@ pub fn candidates(
             let names: Vec<&str> = missing.iter().map(|m| m.name.as_str()).collect();
             notes.insert(0, ImportNote::new("missing-disks", names.join(", ")));
         }
+        let cached = inventory.iter().find_map(|d| match &d.role {
+            DiskRole::UnraidFlash { cached_shares, .. } if !cached_shares.is_empty() => {
+                Some(cached_shares.join(", "))
+            }
+            _ => None,
+        });
+        if let Some(shares) = cached {
+            notes.push(ImportNote::new("cached-shares", shares));
+        }
         if let Some((_, shares, _, _)) = &flash
             && !shares.is_empty()
         {
@@ -336,6 +346,7 @@ pub fn candidates(
             locked_datasets: Vec::new(),
         });
     }
+    out.extend(super::cache::candidates(inventory));
     out.extend(super::lvm::candidates(
         inventory,
         runtime,
@@ -371,11 +382,12 @@ pub fn import_disk(disk: &StorageDisk) -> ImportDisk {
             DiskRole::UnraidData {
                 encrypted: true,
                 ..
-            }
+            } | DiskRole::UnraidCache { .. }
         ),
         filesystem: match &disk.role {
             DiskRole::UnraidData { filesystem, .. } => filesystem.clone(),
             DiskRole::ZfsMember { .. } => "zfs".into(),
+            DiskRole::UnraidCache { .. } => "btrfs".into(),
             _ => String::new(),
         },
     }
@@ -536,6 +548,12 @@ impl Provider for ImportReadOnly {
                     vec!["losetup", "--read-only", "--partscan"],
                 ],
             ),
+            ImportKind::UnraidCache => {
+                return Err(Refusal(
+                    "request-invalid",
+                    "a cache disk can only be adopted".into(),
+                ));
+            }
             ImportKind::UnraidArray => (
                 vec![
                     "unraid-mount",
@@ -1021,6 +1039,7 @@ mod tests {
                     shares: vec!["media".into()],
                     array_disks: vec![],
                     parity_disks: vec![],
+                    cached_shares: vec![],
                 },
             ),
             disk("h", DiskRole::Empty),

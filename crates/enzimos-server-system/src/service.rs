@@ -967,7 +967,9 @@ impl Service {
             .clone()
             .ok_or_else(|| Error::Refused("unavailable: storage is not managed here".into()))?;
         let answer = tokio::task::spawn_blocking(move || match target.strip_prefix("pool:") {
-            Some(pool) => crate::storage::array::unlock(&state, pool, &passphrase),
+            Some(pool) => crate::storage::array::unlock(&state, pool, &passphrase).inspect(|_| {
+                crate::storage::unraid::open_others(&state, pool, &passphrase);
+            }),
             None if target.starts_with("dataset:") => crate::storage::zfs_keys::unlock(
                 &state,
                 target.trim_start_matches("dataset:"),

@@ -44,6 +44,10 @@ unprovenDisk?: string,
  */
 older?: OlderState, 
 /**
+ * A disk of another server that is used as it is.
+ */
+adopted: boolean, 
+/**
  * Whether everyone with access was let change files on it, which can be
  * undone.
  */

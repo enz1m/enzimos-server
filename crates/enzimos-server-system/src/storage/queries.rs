@@ -274,13 +274,11 @@ impl Query for PoolUnlock {
                 let _ = pool_crypto::unlock_zfs_pool_secret(&self.state, pool, secret)?;
             }
             PoolKind::Btrfs => {
-                let key = format!("{name}/unlock");
-                if super::health::pool_busy(name) || !super::health::claim(&key) {
-                    return Err(Refusal("operation-running", format!("{name} is busy")));
+                unlock_btrfs(&self.state, pool, secret)?;
+                if pool.is_adopted_cache() {
+                    super::unraid::open_others(&self.state, name, secret);
                 }
-                let opened = pool_crypto::unlock_btrfs_pool_secret(&self.state, pool, secret);
-                super::health::release(&key);
-                opened?;
+                return Ok(json!({ "unlocked": true, "name": name }));
             }
             PoolKind::Array => {
                 return Err(Refusal(
@@ -293,12 +291,31 @@ impl Query for PoolUnlock {
             r.locked_pools.remove(name);
             Ok(())
         });
-        if pool.kind == PoolKind::Btrfs {
-            super::mirror::check(&self.state);
-        }
         shares::sync_runtime_exports(&self.state)?;
         Ok(json!({ "unlocked": true, "name": name }))
     }
+}
+
+/// Opens an encrypted Btrfs pool and what uses it.
+pub(super) fn unlock_btrfs(
+    state: &StateFiles,
+    pool: &super::state::ManagedPool,
+    secret: &str,
+) -> Result<(), Refusal> {
+    let name = &pool.name;
+    let key = format!("{name}/unlock");
+    if super::health::pool_busy(name) || !super::health::claim(&key) {
+        return Err(Refusal("operation-running", format!("{name} is busy")));
+    }
+    let opened = pool_crypto::unlock_btrfs_pool_secret(state, pool, secret);
+    super::health::release(&key);
+    opened?;
+    let _ = state.update_runtime(|r| {
+        r.locked_pools.remove(name);
+        Ok(())
+    });
+    super::mirror::check(state);
+    shares::sync_runtime_exports(state)
 }
 
 /// Non-persistent TPM2 reseal for an encrypted pool after firmware/PCR change.

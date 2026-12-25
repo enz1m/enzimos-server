@@ -2952,6 +2952,7 @@ mod tests {
             replaceable: replaceable.iter().map(|s| s.to_string()).collect(),
             unproven_disk: None,
             older: None,
+            adopted: false,
             files_opened: false,
             replace_interrupted: false,
             not_restored: None,

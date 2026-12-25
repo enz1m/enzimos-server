@@ -1,5 +1,5 @@
-//! `array-release`: stops using an adopted array, so that it can go back to
-//! Unraid. Its shares and mounts are removed and its disks are closed. Nothing
+//! `array-release`: stops using an adopted array or cache, so that it can go
+//! back to Unraid. Its shares and mounts are removed and its disks are closed. Nothing
 //! on the disks is changed.
 
 use std::path::Path;
@@ -87,10 +87,10 @@ fn find(state: &StateFiles, name: &str) -> Result<ManagedPool, Refusal> {
         .into_iter()
         .find(|p| p.name == name)
         .ok_or_else(|| Refusal("pool-not-found", name.into()))?;
-    if pool.array.is_none() {
+    if pool.array.is_none() && !pool.is_adopted_cache() {
         return Err(Refusal(
             "request-invalid",
-            format!("{name} is not an adopted array"),
+            format!("{name} was not adopted"),
         ));
     }
     Ok(pool)
@@ -208,6 +208,7 @@ fn release(
     let prefix = format!("{name}/");
     state.update_durable(|s| {
         s.pools.retain(|p| p.name != name);
+        s.snapshot_policies.retain(|k, _| !k.starts_with(&prefix));
         s.checks.retain(|k, _| !k.starts_with(&prefix));
         s.replacements.retain(|_, r| r.pool != name);
         s.stopped.remove(name);
@@ -225,8 +226,7 @@ fn release(
 
 /// Every disk of the array this server opened, the parity disk last.
 fn members(pool: &ManagedPool) -> Vec<&ArrayDisk> {
-    let array = pool.array.as_ref().expect("an array");
-    array::mounted_disks(array).collect()
+    pool.array.iter().flat_map(array::mounted_disks).collect()
 }
 
 /// The mount points, the merged view first.
@@ -237,6 +237,9 @@ fn mounts(pool: &ManagedPool) -> Vec<String> {
 }
 
 fn close(pool: &ManagedPool) -> Result<(), Refusal> {
+    if pool.array.is_none() {
+        return super::mirror::close_to_delete(pool);
+    }
     for path in mounts(pool) {
         // Programs may take a moment to let go of their files.
         for attempt in 0.. {
@@ -263,6 +266,10 @@ fn close(pool: &ManagedPool) -> Result<(), Refusal> {
 /// Mounts again what [`close`] had unmounted. Closed encrypted disks wait for
 /// the passphrase.
 fn open(pool: &ManagedPool) -> Result<(), Refusal> {
+    if pool.array.is_none() {
+        // It is open again already.
+        return Ok(());
+    }
     for path in mounts(pool).iter().rev() {
         run("mount-failed", "systemctl", &["start", &unit_name(path)?])?;
     }
@@ -271,7 +278,12 @@ fn open(pool: &ManagedPool) -> Result<(), Refusal> {
 
 /// Removes what this server kept for the array on its own disk.
 fn forget(pool: &ManagedPool) -> Result<(), Refusal> {
-    for path in mounts(pool) {
+    let units = if pool.array.is_some() {
+        mounts(pool)
+    } else {
+        Vec::new()
+    };
+    for path in units {
         let unit = unit_name(&path)?;
         let _ = try_run("systemctl", &["disable", &unit]);
         let _ = std::fs::remove_file(format!("{UNITS}/{unit}"));

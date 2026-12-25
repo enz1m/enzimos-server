@@ -3,4 +3,4 @@
 /**
  * What an import brings in.
  */
-export type ImportKind = "zfsPool" | "unraidArray" | "lvmVolumeGroup";
+export type ImportKind = "zfsPool" | "unraidArray" | "unraidCache" | "lvmVolumeGroup";

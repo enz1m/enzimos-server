@@ -26,7 +26,19 @@ lastHost: string, } | { "kind": "unraidData", filesystem: string, encrypted: boo
 /**
  * Unlocked: `read-only` or `read-write`; empty while locked.
  */
-unlocked: string, } | { "kind": "unraidParity" } | { "kind": "unraidFlash", serverName: string, shares: Array<string>, 
+unlocked: string, } | { "kind": "unraidParity" } | { "kind": "unraidCache", 
+/**
+ * Unraid's name for the pool.
+ */
+pool: string, 
+/**
+ * The Btrfs file system's UUID, as Unraid noted it.
+ */
+uuid: string, 
+/**
+ * As in `unraidData`.
+ */
+unlocked: string, } | { "kind": "unraidFlash", serverName: string, shares: Array<string>, 
 /**
  * The array's data disks as its configuration names them
  * (`MODEL_SERIAL`).
@@ -35,4 +47,8 @@ arrayDisks: Array<string>,
 /**
  * Its parity disks, the same way.
  */
-parityDisks: Array<string>, } | { "kind": "proxmoxLvmThin", volumeGroup: string, } | { "kind": "plainData", filesystem: string, label: string, } | { "kind": "inUse", reason: string, } | { "kind": "unknown", reason: string, };
+parityDisks: Array<string>, 
+/**
+ * Shares that may have some of their files on a cache disk.
+ */
+cachedShares: Array<string>, } | { "kind": "proxmoxLvmThin", volumeGroup: string, } | { "kind": "plainData", filesystem: string, label: string, } | { "kind": "inUse", reason: string, } | { "kind": "unknown", reason: string, };

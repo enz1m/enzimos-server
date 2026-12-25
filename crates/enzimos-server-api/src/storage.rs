@@ -144,6 +144,7 @@ pub const OPERATIONS: &[(&str, Confirm)] = &[
     ("import-readonly", Session),
     ("import-release", Session),
     ("import-adopt", Session),
+    ("cache-adopt", Session),
     ("array-parity", Session),
     ("array-release", Session),
     ("share-files-open", Session),

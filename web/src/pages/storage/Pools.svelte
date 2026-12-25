@@ -856,7 +856,7 @@
   // Changes that add no disk.
   const SIDE_CHANGES: ChangeMode[] = ["delete", "release", "files-open", "files-undo"];
   function changes(pool: Pool): { mode: ChangeMode; icon: string; advanced?: boolean }[] {
-    if (pool.kind === "array")
+    if (pool.adopted)
       return [
         { mode: "files-open", icon: "users" },
         ...(pool.filesOpened ? [{ mode: "files-undo" as const, icon: "history" }] : []),
@@ -1917,7 +1917,7 @@
               </div>
             {/if}
           </div>
-          {#if pool.encrypted && pool.kind !== "array" && !isSuspended(pool)}
+          {#if pool.encrypted && !pool.adopted && !isSuspended(pool)}
             <div class="detail-actions">
               <Button size="md" onclick={() => { resealPool = pool; resealOpen = true; }}>{t("pool-reseal-tpm")}</Button>
             </div>
@@ -1958,7 +1958,7 @@
               <Row
                 icon="sliders-horizontal"
                 title={t("pool-change")}
-                subtitle={t(pool.kind === "array" ? "pool-management-array-hint" : "pool-management-hint")}
+                subtitle={t(pool.adopted ? "pool-management-adopted-hint" : "pool-management-hint")}
                 onclick={() => choose(pool)}
               />
             </div>
@@ -2219,10 +2219,10 @@
 <UnlockDialog
   bind:open={unlockOpen}
   title={t("pool-unlock-title", { name: unlockPool?.name ?? "" })}
-  body={unlockPool?.encrypted && unlockPool?.kind !== "array" ? t("pool-unlock-encrypted-body") : t("pool-unlock-body")}
+  body={unlockPool?.encrypted && !unlockPool?.adopted ? t("pool-unlock-encrypted-body") : t("pool-unlock-body")}
   confirm={t("pool-unlock-confirm")}
-  label={unlockPool?.kind === "array" ? undefined : t("pool-key-or-passphrase")}
-  hint={unlockPool?.kind === "array" ? undefined : ""}
+  label={unlockPool?.adopted ? undefined : t("pool-key-or-passphrase")}
+  hint={unlockPool?.adopted ? undefined : ""}
   unlock={(secret) => (unlockPool?.encrypted && unlockPool?.kind !== "array" ? api.unlockEncryptedPool(unlockPool.name, secret) : api.unlockPool(unlockPool?.name ?? "", secret))}
   ondone={onchanged}
 />

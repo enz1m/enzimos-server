@@ -38,6 +38,7 @@ pub fn holds(role: &DiskRole) -> Text {
             encrypted: true, ..
         } => Text::new("holds-unraid-encrypted"),
         DiskRole::UnraidData { filesystem, .. } => named("holds-unraid", filesystem),
+        DiskRole::UnraidCache { .. } => Text::new("holds-unraid-encrypted"),
         DiskRole::UnraidParity => Text::new("holds-unraid-parity"),
         DiskRole::UnraidFlash { server_name, .. } => named("holds-unraid-flash", server_name),
         DiskRole::ProxmoxLvmThin { volume_group } => named("holds-proxmox", volume_group),

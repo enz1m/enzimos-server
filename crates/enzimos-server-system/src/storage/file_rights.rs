@@ -1,5 +1,5 @@
 //! `share-files-open` and `share-files-undo`: lets everyone who can open an
-//! adopted array's shares also read and change the files that were already in
+//! adopted array's or cache's shares also read and change the files that were already in
 //! them, and takes that back. Only permission bits are added. Owners and
 //! groups stay, for the apps that rely on them. The shares' own top folders
 //! keep everyone else out.
@@ -160,11 +160,11 @@ fn find(state: &StateFiles, name: &str) -> Result<ManagedPool, Refusal> {
         .durable_checked()?
         .pools
         .into_iter()
-        .find(|p| p.name == name && p.array.is_some())
-        .ok_or_else(|| Refusal("pool-not-found", format!("{name} is not an adopted array")))
+        .find(|p| p.name == name && (p.array.is_some() || p.is_adopted_cache()))
+        .ok_or_else(|| Refusal("pool-not-found", format!("{name} was not adopted")))
 }
 
-/// The folders of the chosen shares, which must all be on the array.
+/// The folders of the chosen shares, which must all be on the pool.
 fn folders(
     state: &StateFiles,
     pool: &ManagedPool,
@@ -211,23 +211,28 @@ struct Tree {
     folder: PathBuf,
 }
 
-fn check_open(pool: &ManagedPool) -> Result<(), Refusal> {
-    let disks = pool.array.iter().flat_map(|a| &a.disks);
-    match disks.map(|d| &d.mount).find(|m| !super::mounted_at(m)) {
-        Some(_) => Err(Refusal("locked", format!("{} isn't open", pool.name))),
-        None => Ok(()),
+/// The mount points of the pool's file systems.
+fn bases(pool: &ManagedPool) -> Vec<String> {
+    match &pool.array {
+        Some(array) => array.disks.iter().map(|d| d.mount.clone()).collect(),
+        None => vec![format!("{POOL_ROOT}/{}", pool.name)],
     }
+}
+
+fn check_open(pool: &ManagedPool) -> Result<(), Refusal> {
+    if bases(pool).iter().all(|b| super::mounted_at(b)) {
+        return Ok(());
+    }
+    Err(Refusal("locked", format!("{} isn't open", pool.name)))
 }
 
 fn trees(pool: &ManagedPool, folders: &[PathBuf]) -> Result<Vec<Tree>, Refusal> {
     check_open(pool)?;
-    Ok(pool
-        .array
-        .iter()
-        .flat_map(|a| &a.disks)
-        .flat_map(|d| {
-            folders.iter().map(|f| Tree {
-                base: d.mount.clone(),
+    Ok(bases(pool)
+        .into_iter()
+        .flat_map(|base| {
+            folders.iter().map(move |f| Tree {
+                base: base.clone(),
                 folder: f.clone(),
             })
         })

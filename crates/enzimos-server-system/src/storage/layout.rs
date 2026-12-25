@@ -115,12 +115,19 @@ pub fn vdevs(pool: &str) -> (Vec<PoolVdev>, Option<String>) {
 }
 
 fn find_pool(state: &StateFiles, name: &str) -> Result<ManagedPool, Refusal> {
-    state
+    let pool = state
         .durable()
         .pools
         .into_iter()
         .find(|p| p.name == name)
-        .ok_or_else(|| Refusal("pool-not-found", name.into()))
+        .ok_or_else(|| Refusal("pool-not-found", name.into()))?;
+    if pool.is_adopted_cache() {
+        return Err(Refusal(
+            "pool-unsupported",
+            format!("{name} is used as it came from Unraid; its disks can't be changed here"),
+        ));
+    }
+    Ok(pool)
 }
 
 fn ids(params: &Value) -> Result<Vec<String>, Refusal> {
@@ -1046,7 +1053,11 @@ pub(super) struct Dependents {
     pub(super) docker_users: Vec<String>,
 }
 
-pub(super) fn dependents(state: &StateFiles, apps: &Apps, pool: &ManagedPool) -> Result<Dependents, Refusal> {
+pub(super) fn dependents(
+    state: &StateFiles,
+    apps: &Apps,
+    pool: &ManagedPool,
+) -> Result<Dependents, Refusal> {
     let durable = state.durable();
     let prefix = format!("{}/", pool.name);
     let path = format!("{POOL_ROOT}/{}", pool.name);

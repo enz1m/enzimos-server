@@ -23,6 +23,8 @@ export function roleLabel(role: DiskRole): { label: string; tone: Tone } {
       if (role.encrypted && !role.unlocked) return { label: t("role-unraid-data-locked"), tone: "neutral" };
       if (role.encrypted) return { label: t("role-unraid-data-encrypted", { filesystem: role.filesystem }), tone: "neutral" };
       return { label: t("role-unraid-data", { filesystem: role.filesystem }), tone: "neutral" };
+    case "unraidCache":
+      return { label: t("role-unraid-cache", { name: role.pool }), tone: "neutral" };
     case "unraidParity":
       return { label: t("role-unraid-parity"), tone: "neutral" };
     case "unraidFlash":

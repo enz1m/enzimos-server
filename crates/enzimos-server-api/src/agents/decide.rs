@@ -69,6 +69,7 @@ const RULES: &[(&str, Rule)] = &[
     ("array-not-restored-dismiss", Never),
     ("array-release", Never),
     ("backups-setup", Never),
+    ("cache-adopt", Never),
     ("dataset-change", Never),
     ("dataset-create", Never),
     ("disk-burn-in", Never),

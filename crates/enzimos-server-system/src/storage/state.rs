@@ -70,6 +70,16 @@ pub struct ManagedPool {
     pub luks_members: Vec<LuksMember>,
 }
 
+impl ManagedPool {
+    /// Whether this is an Unraid cache disk used as it is. Its encryption is on
+    /// a partition; pools made here encrypt whole disks.
+    pub fn is_adopted_cache(&self) -> bool {
+        self.luks_members
+            .iter()
+            .any(|m| m.by_id.ends_with("-part1"))
+    }
+}
+
 /// An adopted array: independent data disks, merged by mergerfs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

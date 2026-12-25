@@ -44,6 +44,7 @@
     importName = candidate.importName;
     importOpen = true;
   }
+  const isCache = $derived(chosen?.kind === "unraidCache");
   const importFacts = $derived(chosen ? [{ label: t("pool-name"), value: chosen.name }, { label: t("disks-title"), value: String(chosen.disks.length) }] : []);
   const disk = (id: string) => storage.disks.find((d) => d.disk.id === id);
 
@@ -121,7 +122,7 @@
 
 {#each storage.imports as candidate (candidate.id)}
   <Section
-    title={t(candidate.kind === "unraidArray" ? "import-unraid-found" : candidate.kind === "lvmVolumeGroup" ? "import-lvm-found" : "import-zfs-found", { name: candidate.name })}
+    title={t(candidate.kind === "unraidCache" ? "import-cache-found" : candidate.kind === "unraidArray" ? "import-unraid-found" : candidate.kind === "lvmVolumeGroup" ? "import-lvm-found" : "import-zfs-found", { name: candidate.name })}
     description={t("import-counts", {
       data: candidate.disks.length + candidate.missing.filter((m) => !m.parity).length,
       missing: candidate.missing.filter((m) => !m.parity).length,
@@ -204,12 +205,14 @@
       {#if candidate.imported}
         <Button onclick={() => { chosen = candidate; releaseOpen = true; }}>{t("import-release")}</Button>
       {:else}
-        {#if candidate.kind === "unraidArray"}
+        {#if candidate.kind === "unraidArray" || candidate.kind === "unraidCache"}
           <Button disabled={!candidate.importable} onclick={() => beginAdopt(candidate)}>{t("import-adopt")}</Button>
         {/if}
-        <Button variant={candidate.notes.some((n) => n.id === "system-pool") ? "default" : "primary"} icon="eye" disabled={!candidate.importable} onclick={() => startImport(candidate)}>
-          {t("import-show")}
-        </Button>
+        {#if candidate.kind !== "unraidCache"}
+          <Button variant={candidate.notes.some((n) => n.id === "system-pool") ? "default" : "primary"} icon="eye" disabled={!candidate.importable} onclick={() => startImport(candidate)}>
+            {t("import-show")}
+          </Button>
+        {/if}
       {/if}
     </div>
 
@@ -258,12 +261,12 @@
   icon="hard-drive"
   facts={[...importFacts, { label: t("ops-access"), value: t("access-write") }]}
   title={t("import-adopt-title", { name: chosen?.name ?? "" })}
-  reviewTitle={t("import-adopt-review", { name: adoptName })}
+  reviewTitle={t(isCache ? "import-cache-review" : "import-adopt-review", { name: adoptName })}
   confirm={t("import-adopt-confirm")}
-  done={t("import-adopted", { name: adoptName })}
+  done={t(isCache ? "import-cache-adopted" : "import-adopted", { name: adoptName })}
   request={() =>
     chosen && adoptName && !nameError(adoptName) && (!adoptMissing.length || adoptWithout)
-      ? { operation: "import-adopt", params: { candidate: chosen.id, name: adoptName, access: [{ user: account, level: "write" }], without: adoptMissing } }
+      ? { operation: isCache ? "cache-adopt" : "import-adopt", params: { candidate: chosen.id, name: adoptName, access: [{ user: account, level: "write" }], ...(isCache ? {} : { without: adoptMissing }) } }
       : null}
   ondone={() => {
     adopted = adoptName;
@@ -272,7 +275,8 @@
 >
   {#snippet form()}
     <div class="form">
-      <p class="intro">{t("import-adopt-intro")}</p>
+      <p class="intro">{t(isCache ? "import-cache-intro" : "import-adopt-intro")}</p>
+      {#if isCache}<p class="intro">{t("import-cache-apps")}</p>{/if}
       {#if unwell.length}
         <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t("import-adopt-unwell", { disks: unwell.join(", "), count: unwell.length })}</span></p>
       {/if}

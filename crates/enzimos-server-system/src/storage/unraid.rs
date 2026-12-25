@@ -60,6 +60,23 @@ pub fn parse_super_dat(bytes: &[u8]) -> Vec<String> {
     out
 }
 
+/// Whether a share's configuration lets it have files on a pool and on the
+/// array at the same time.
+pub fn uses_cache_and_array(cfg: &str) -> bool {
+    cfg.lines()
+        .filter_map(|l| l.trim().strip_prefix("shareUseCache="))
+        .any(|v| ["yes", "prefer"].contains(&v.trim_matches('"')))
+}
+
+/// How an encrypted partition is unlocked now; empty while locked.
+pub fn unlocked(partition: &inventory::Block) -> String {
+    match partition.children.iter().find(|c| c.kind == "crypt") {
+        None => String::new(),
+        Some(m) if m.read_only => "read-only".into(),
+        Some(_) => "read-write".into(),
+    }
+}
+
 /// Whether Unraid's name for a disk is this disk: its serial after the last
 /// `_` (spaces become `_`), or its `/dev/disk/by-id` name without the bus.
 pub fn names_disk(name: &str, disk: &StorageDisk) -> bool {
@@ -242,20 +259,27 @@ pub fn close(name: &str) -> Result<(), Refusal> {
     super::run("command-failed", "cryptsetup", &["close", name]).map(drop)
 }
 
-/// A connected Unraid array's encrypted data disks, with how each is
-/// unlocked now.
+/// The encrypted data and cache disks of a connected Unraid server, the data
+/// disks first, with how each is unlocked now.
 fn encrypted_disks(inventory: &[StorageDisk]) -> Vec<(&StorageDisk, &str)> {
-    inventory
+    let mut disks: Vec<(&StorageDisk, &str)> = inventory
         .iter()
         .filter_map(|d| match &d.role {
             DiskRole::UnraidData {
                 encrypted: true,
                 unlocked,
                 ..
-            } => Some((d, unlocked.as_str())),
+            }
+            | DiskRole::UnraidCache { unlocked, .. } => Some((d, unlocked.as_str())),
             _ => None,
         })
-        .collect()
+        .collect();
+    disks.sort_by_key(|(d, _)| is_cache(d));
+    disks
+}
+
+fn is_cache(disk: &StorageDisk) -> bool {
+    matches!(disk.role, DiskRole::UnraidCache { .. })
 }
 
 /// Unlocks a connected Unraid array's encrypted disks with its passphrase:
@@ -273,7 +297,12 @@ pub fn unlock_candidate(
         ));
     }
     let inventory = inventory::gather(&state.durable())?;
-    let disks = encrypted_disks(&inventory);
+    let mut disks = encrypted_disks(&inventory);
+    if !writable {
+        // A cache is only adopted.
+        disks.retain(|(d, _)| !is_cache(d));
+    }
+    let has_data = disks.iter().any(|(d, _)| !is_cache(d));
     if disks.is_empty() {
         return Err(Refusal(
             "request-invalid",
@@ -290,6 +319,11 @@ pub fn unlock_candidate(
         close(&name)?;
         let partition = format!("{}-part1", disk.by_id);
         if let Err(e) = open(&partition, &name, passphrase.as_bytes(), !writable) {
+            if is_cache(disk) && has_data {
+                // It can have another passphrase; the array is unlocked.
+                tracing::warn!(disk = disk.disk.model, code = e.0, "the cache did not open");
+                continue;
+            }
             for name in &opened {
                 let _ = close(name);
             }
@@ -298,6 +332,29 @@ pub fn unlock_candidate(
         opened.push(name);
     }
     Ok(json!({ "unlocked": want }))
+}
+
+/// Opens what else was adopted from another server with the passphrase that
+/// just opened `pool`, so that it is typed once after a restart.
+pub fn open_others(state: &StateFiles, pool: &str, passphrase: &str) {
+    for other in state.durable().pools {
+        if other.name == pool
+            || super::health::pool_busy(&other.name)
+            || super::mounted_at(&format!("{}/{}", super::POOL_ROOT, other.name))
+        {
+            continue;
+        }
+        let opened = if other.is_adopted_cache() {
+            super::queries::unlock_btrfs(state, &other, passphrase)
+        } else if other.array.as_ref().is_some_and(super::array::encrypted) {
+            super::array::unlock(state, &other.name, passphrase).map(drop)
+        } else {
+            continue;
+        };
+        if let Err(e) = opened {
+            tracing::info!(pool = other.name, code = e.0, "stays locked");
+        }
+    }
 }
 
 /// Locks a connected Unraid array's encrypted disks again.
