@@ -649,6 +649,7 @@
     if (p.kind === "array" && p.lockReason === "read-only") {
       const missing = p.disks.filter((id) => !member(id));
       if (missing.length === 0) return t("array-read-only-returned", { name: p.name });
+      if (p.parity?.mode === "snapraid") return t("array-read-only-parity");
       return t("array-read-only", { name: p.name, count: missing.length, disks: missing.map(shortId).join(", ") });
     }
     if (p.kind === "array") return t("pool-locked-hint", { name: p.name });
@@ -1582,12 +1583,12 @@
           </div>
         {/if}
 
-        {#if pool.health === "degraded" && pool.kind === "array" && !pool.lockReason && !pool.replaceInterrupted}
+        {#if pool.health === "degraded" && pool.kind === "array" && !pool.lockReason && !pool.replaceInterrupted && !closed}
           <div class="callout danger">
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
               <strong>{t("pool-degraded-unprotected")}</strong>
-              <span>{t("array-disk-missing-hint")}</span>
+              <span>{t(pool.parity?.mode === "snapraid" ? "array-disk-missing-parity" : "array-disk-missing-hint")}</span>
             </div>
           </div>
         {:else if pool.health === "degraded" && pool.replaceable.length === 0 && !pool.lockReason && !pool.secondCopy && !classicRebuild}

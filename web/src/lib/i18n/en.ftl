@@ -405,11 +405,13 @@ kind-array = Adopted array
 layout-independent = No parity
 layout-snapraid = SnapRAID parity
 array-disk-missing-hint = Open shared folders show only the files on the other disks. Stop sync programs, or they may delete their copies of the others. Connect the disk again and restart the server.
+array-disk-missing-parity = Don't change or delete files until it is replaced, or some of the missing files can't be brought back. Stop sync programs until then.
 array-read-only =
     { $count ->
         [one] Disk { $disks } is missing,
        *[other] Disks { $disks } are missing,
     } so { $name } is open read-only and shows only the files on its other disks. Stop sync programs, or they may delete their copies of the missing files. Connect the disk again and restart the server. If it is lost or broken, copy the files you see to another pool.
+array-read-only-parity = A disk is missing. You can open the files on the other disks. Saving works again after you replace the disk, or connect it again and restart the server. Stop sync programs until then, or they may delete their copies of the missing files.
 array-read-only-returned = All disks of { $name } are connected again. Restart the server to use it normally.
 array-no-parity = No parity
 array-no-parity-hint = If a disk fails, the files on it are lost. The old parity disk is not used.

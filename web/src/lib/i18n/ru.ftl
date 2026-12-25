@@ -405,6 +405,8 @@ kind-array = Принятый массив
 layout-independent = Нет паритета
 layout-snapraid = SnapRAID четность
 array-disk-missing-hint = В открытых общих папках видны только файлы на других дисках. Остановите программы синхронизации, иначе они могут удалить свои копии остальных файлов. Подключите диск снова и перезапустите сервер.
+array-disk-missing-parity = Don't change or delete files until it is replaced, or some of the missing files can't be brought back. Stop sync programs until then.
+array-read-only-parity = A disk is missing. You can open the files on the other disks. Saving works again after you replace the disk, or connect it again and restart the server. Stop sync programs until then, or they may delete their copies of the missing files.
 array-read-only =
     { $count ->
         [one] Диск { $disks } отсутствует,

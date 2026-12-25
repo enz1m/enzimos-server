@@ -1964,6 +1964,7 @@ pub fn close_array(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal
             })
             .collect()
     };
+    let read_only = is_read_only(state, pool);
     fence(state, &pool.name, Some(REBUILDING))?;
     let close = || -> Result<(), Refusal> {
         super::shares::sync_runtime_exports(state)?;
@@ -1971,7 +1972,10 @@ pub fn close_array(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal
         for _ in 0..20 {
             let mut left = places();
             if left.is_empty() {
-                return Ok(());
+                return match read_only {
+                    true => super::array::make_writable(pool),
+                    false => Ok(()),
+                };
             }
             // The pool's own folder goes last.
             left.sort_by_key(|p| p == &path);
@@ -1990,12 +1994,17 @@ pub fn close_array(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal
     let closed = close();
     // It may be gone already while another place of it is still in use. What was
     // stopped must not start on the empty folder.
-    let open = || {
+    let open = || -> Result<(), Refusal> {
         if !places().contains(&path) {
             let unit = super::array::unit_name(&path)?;
             run("mount-failed", "systemctl", &["start", &unit])?;
         }
-        open_array(state, pool)
+        open_array(state, pool)?;
+        if read_only {
+            fence(state, &pool.name, Some(READ_ONLY))?;
+            super::shares::sync_runtime_exports(state)?;
+        }
+        Ok(())
     };
     if closed.is_err()
         && let Err(e) = open()

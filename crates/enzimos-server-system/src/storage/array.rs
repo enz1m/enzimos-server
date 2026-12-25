@@ -101,8 +101,8 @@ fn works(disk: &ArrayDisk) -> bool {
 
 /// `online` with every disk and the merged view mounted; `locked` while
 /// encrypted disks wait for the passphrase; `degraded` when a data disk is
-/// missing (its files are gone from the merged view, which doesn't open again
-/// until the disk is back or replaced); otherwise `unavailable`.
+/// missing (its files are gone from the merged view, which then opens
+/// read-only); otherwise `unavailable`.
 pub fn health(pool: &ManagedPool) -> String {
     let Some(array) = &pool.array else {
         return "unavailable".into();
@@ -112,15 +112,15 @@ pub fn health(pool: &ManagedPool) -> String {
         return "online".into();
     }
     let present = |d: &ArrayDisk| Path::new(&d.by_id).exists();
+    let locked = |d: &ArrayDisk| {
+        d.encrypted && present(d) && !Path::new(&format!("/dev/mapper/{}", d.mapper)).exists()
+    };
+    // Also with a disk missing: the others need the passphrase first.
+    if !open && array.disks.iter().any(locked) {
+        return "locked".into();
+    }
     if open || array.disks.iter().any(|d| !present(d)) {
         return "degraded".into();
-    }
-    if array
-        .disks
-        .iter()
-        .any(|d| d.encrypted && !Path::new(&format!("/dev/mapper/{}", d.mapper)).exists())
-    {
-        return "locked".into();
     }
     "unavailable".into()
 }
@@ -131,8 +131,7 @@ pub(crate) fn whole(pool: &ManagedPool) -> bool {
     pool.array.is_some() && health(pool) == "online"
 }
 
-/// The disks to open an array from while others are missing, when nothing else
-/// can bring their files back. One with SnapRAID waits for a replacement.
+/// The disks to open an array from while others are missing.
 fn left_open(
     array: &ArrayConfig,
     connected: impl Fn(&ArrayDisk) -> bool,
@@ -141,11 +140,7 @@ fn left_open(
     let left: Vec<&ArrayDisk> = array.disks.iter().filter(|d| connected(d)).collect();
     let missing = left.len() < array.disks.len();
     // The folder of a disk that isn't mounted is on the system disk.
-    (array.parity_mode != "snapraid"
-        && missing
-        && !left.is_empty()
-        && left.iter().all(|d| works(d)))
-    .then_some(left)
+    (missing && !left.is_empty() && left.iter().all(|d| works(d))).then_some(left)
 }
 
 /// Opens arrays that a missing disk kept closed read-only from the disks that
@@ -174,6 +169,7 @@ pub fn open_left(state: &StateFiles) {
         }
         if mounted(&path) {
             if durable.stopped.contains_key(&pool.name)
+                && !super::mirror::is_read_only(state, &pool)
                 && !super::health::pool_busy(&pool.name)
                 && let Err(e) = super::mirror::open_array(state, &pool)
             {
@@ -203,6 +199,11 @@ pub fn open_left(state: &StateFiles) {
             continue;
         }
         let opened = mount_left(state, &pool.name, &path, &left);
+        if opened.is_err()
+            && let Err(e) = make_writable(&pool)
+        {
+            tracing::warn!(pool = pool.name, %e, "a disk of an array stays read-only");
+        }
         super::health::release(&key);
         if let Err(e) = opened.and_then(|()| shares::sync_runtime_exports(state)) {
             tracing::warn!(pool = pool.name, %e, "an array with a missing disk did not open");
@@ -287,6 +288,11 @@ fn mount_left(
     path: &str,
     left: &[&ArrayDisk],
 ) -> Result<(), Refusal> {
+    // The parity can only bring the missing files back as long as nothing
+    // changes on the other disks.
+    for disk in left {
+        remount(disk, "remount,ro")?;
+    }
     state.update_runtime(|r| {
         r.locked_pools
             .insert(pool.to_owned(), super::mirror::READ_ONLY.to_owned());
@@ -305,6 +311,20 @@ fn mount_left(
         })?;
     }
     mounted.map(|_| ())
+}
+
+fn remount(disk: &ArrayDisk, how: &str) -> Result<(), Refusal> {
+    run("mount-failed", "mount", &["-o", how, &disk.mount]).map(drop)
+}
+
+/// Lets a rebuild and the parity update write to the disks of an array that
+/// was open read-only.
+pub(super) fn make_writable(pool: &ManagedPool) -> Result<(), Refusal> {
+    let mut disks = pool.array.iter().flat_map(|a| &a.disks);
+    disks.try_for_each(|disk| match works(disk) {
+        true => remount(disk, "remount,rw"),
+        false => Ok(()),
+    })
 }
 
 /// The disks that have their own folder, with SnapRAID's parity disk.
@@ -1465,7 +1485,7 @@ mod tests {
         assert_eq!(left(&array, 3), None);
         assert!(left_open(&array, |_| true, not(2)).is_none());
         array.parity_mode = "snapraid".into();
-        assert_eq!(left(&array, 2), None);
+        assert!(left(&array, 2).is_some());
     }
 
     #[test]
