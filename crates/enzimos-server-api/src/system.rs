@@ -362,6 +362,7 @@ const CODES: &[&str] = &[
     "vm-import-failed",
     "secure-boot-keys-missing",
     "boot-change-pending",
+    "boot-partition-missing",
     "rollback-interrupted",
     "snapshot-incomplete",
     "guest-frozen",

@@ -364,7 +364,8 @@ pub fn storage_config(root: &str, sub: &str) -> Result<(String, String, String),
 const BTRFS_OPTIONS: &str = "rw,relatime,compress=zstd:1";
 
 /// `/etc/fstab`. The root line names no subvolume: the kernel command line
-/// does (`rootflags=subvol=…`), so the restore point mounts as `/` too.
+/// does (`rootflags=subvol=…`), so the restore point mounts as `/` too. The
+/// server also starts without the boot partition, which only updates need.
 pub fn fstab(root_uuid: &str, esp_uuid: &str) -> String {
     let mut out = format!("UUID={root_uuid} / btrfs {BTRFS_OPTIONS} 0 0\n");
     for (name, path) in &SUBVOLUMES[1..] {
@@ -373,7 +374,7 @@ pub fn fstab(root_uuid: &str, esp_uuid: &str) -> String {
         ));
     }
     out.push_str(&format!(
-        "UUID={esp_uuid} /boot vfat rw,relatime,umask=0077 0 2\n"
+        "UUID={esp_uuid} /boot vfat rw,relatime,umask=0077,nofail,x-systemd.device-timeout=60s,x-systemd.mount-timeout=60s 0 2\n"
     ));
     out
 }

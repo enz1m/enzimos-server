@@ -89,8 +89,21 @@ fn counted_images() -> Vec<String> {
         .unwrap_or_default()
 }
 
+const NO_BOOT_PARTITION: &str = "The server started without its boot partition, so nothing about its start can change now. Restart the server, then try again.";
+
+/// The server also starts without its boot partition. `/boot` is an empty
+/// folder of the system then.
+fn boot_partition() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let device = |path| std::fs::metadata(path).map(|m| m.dev()).ok();
+    device("/boot") != device("/")
+}
+
 /// Why boot options cannot change now, if they cannot.
 pub fn locked() -> Option<String> {
+    if !boot_partition() {
+        return Some(NO_BOOT_PARTITION.into());
+    }
     let update_journal: Option<update::Journal> =
         std::fs::read(format!("{}/journal.json", update::STATE))
             .ok()
@@ -118,8 +131,11 @@ pub fn locked() -> Option<String> {
 
 /// For system updates and returns to the restore point: refused while a
 /// boot change waits for its restart, so the two never replace each other's
-/// images.
+/// images, and without the boot partition they are on.
 pub fn refuse_while_pending() -> Result<(), Refusal> {
+    if !boot_partition() {
+        return Err(Refusal("boot-partition-missing", NO_BOOT_PARTITION.into()));
+    }
     if journal().is_some() {
         return Err(Refusal(
             "boot-change-pending",

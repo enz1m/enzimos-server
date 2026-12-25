@@ -6,6 +6,7 @@ Documentation=https://github.com/enz1m/enzimos-server
 # service uses it.
 DefaultDependencies=no
 After=local-fs.target
+WantsMountsFor=/boot
 Before=sysinit.target shutdown.target
 Conflicts=shutdown.target
 ConditionPathExists=/boot/EFI/Linux/enzimos-server-restore.efi

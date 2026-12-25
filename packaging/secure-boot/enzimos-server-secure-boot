@@ -59,6 +59,13 @@ build() {
     place "$output.new" "$output"
 }
 
+# The server also starts without its boot partition. An image written then would
+# land in the folder below it, and the next start would use the old one.
+if [[ ${1:-} != seal ]] && findmnt --fstab "$esp" >/dev/null && ! mountpoint -q "$esp"; then
+    echo "the boot partition is not mounted" >&2
+    exit 1
+fi
+
 case ${1:-} in
 setup)
     name=${2:?usage: setup HOSTNAME}
