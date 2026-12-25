@@ -191,6 +191,11 @@ fn opened(partition: &str, out: &std::process::Output) -> Result<(), Refusal> {
             "passphrase-refused",
             "the passphrase does not unlock the disk".into(),
         )),
+        // cryptsetup's "out of memory" status, or the kernel stopped it.
+        Some(3) | None => Err(Refusal(
+            "out-of-memory",
+            "This server has too little free memory to unlock the disk: it needs about 1 GB for a moment. Stop apps or virtual machines, or add memory, and try again.".into(),
+        )),
         _ => Err(Refusal(
             "command-failed",
             format!(

@@ -139,6 +139,8 @@ pub fn classify_all(disks: &[Block], context: &Context) -> Vec<DiskRole> {
     roles
 }
 
+const ENCRYPTED: &str = "Holds encrypted files this server can't read. They may belong to another system or a virtual machine";
+
 /// Classifies one disk. `UnraidParity` here means "shaped like parity"; see
 /// [`classify_all`].
 pub fn classify(disk: &Block, context: &Context) -> DiskRole {
@@ -229,20 +231,16 @@ pub fn classify(disk: &Block, context: &Context) -> DiskRole {
             },
         };
     }
-    if ["crypto_LUKS", "linux_raid_member"].contains(&disk.fstype.as_str())
-        || devices
-            .iter()
-            .skip(1)
-            .any(|d| ["crypto_LUKS", "linux_raid_member"].contains(&d.fstype.as_str()))
-    {
-        let what = devices
-            .iter()
-            .map(|d| d.fstype.as_str())
-            .find(|f| !f.is_empty())
-            .unwrap_or_default();
-        return DiskRole::Unknown {
-            reason: format!("{what} (not supported yet)"),
-        };
+    // A start partition next to it says nothing about what is at stake.
+    for (kind, reason) in [
+        ("crypto_LUKS", ENCRYPTED),
+        ("linux_raid_member", "Part of a RAID of another system"),
+    ] {
+        if devices.iter().any(|d| d.fstype == kind) {
+            return DiskRole::Unknown {
+                reason: reason.into(),
+            };
+        }
     }
     let partitions: Vec<&Block> = disk.partitions().collect();
     if let [only] = partitions.as_slice()
@@ -1146,7 +1144,7 @@ mod tests {
                 reason: "partitions with no file system".into(),
             },
             DiskRole::Unknown {
-                reason: "crypto_LUKS (not supported yet)".into(),
+                reason: ENCRYPTED.into(),
             },
         ];
         for ((disk, role), expected) in disks.iter().zip(&roles).zip(expected) {
