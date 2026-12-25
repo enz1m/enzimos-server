@@ -44,7 +44,7 @@ impl Channel {
         trusted(&stream)?;
         Self::frame(stream)
     }
-    fn frame(mut stream: UnixStream) -> Result<Self> {
+    pub(super) fn frame(mut stream: UnixStream) -> Result<Self> {
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))
             .map_err(unavailable)?;

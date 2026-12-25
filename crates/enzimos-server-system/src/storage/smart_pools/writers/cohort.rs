@@ -1066,23 +1066,11 @@ impl Cohort {
                 return channel.refuse(reason).map(|()| None);
             }
         };
+        let flight = self.permit(ticket, channel)?;
         let mut returned = false;
         let mut left = false;
         let pool = &self.revision.pool;
         let outcome = (|| {
-            let flight = {
-                let gate = self
-                    .gate
-                    .lock()
-                    .map_err(|_| unavailable("writer gate unavailable"))?;
-                require(gate.live(ticket, &self.epoch), "writer no longer admitted")?;
-                *self
-                    .worker
-                    .lock()
-                    .map_err(|_| unavailable("worker unavailable"))? =
-                    Some(Arc::new(channel.worker()?));
-                channel.permit().inspect_err(|_| left = true)?
-            };
             let Some(completion) = flight.wait()? else {
                 left = true;
                 return Err(unavailable("Samba left before its turn"));
@@ -1110,15 +1098,7 @@ impl Cohort {
         })();
         if left {
             // Samba did not wait for its turn, so nothing was edited.
-            self.worker
-                .lock()
-                .map_err(|_| unavailable("worker unavailable"))?
-                .take();
-            self.gate
-                .lock()
-                .map_err(|_| unavailable("writer gate unavailable"))?
-                .finish(ticket, &self.epoch, || {})
-                .map_err(|_| invalid("withdrawn writer"))?;
+            self.give_back(ticket);
         } else if let Err(e) = &outcome {
             let pending = returned && super::super::parity::pending(e);
             if !pending {
@@ -1143,6 +1123,37 @@ impl Cohort {
             }
         }
         outcome.map(|()| None)
+    }
+
+    /// Without a permit nothing can be edited, so a failure ends the turn.
+    fn permit(&self, ticket: Ticket, channel: Channel) -> Result<super::channel::Flight> {
+        let sent = (|| {
+            let gate = self
+                .gate
+                .lock()
+                .map_err(|_| unavailable("writer gate unavailable"))?;
+            require(gate.live(ticket, &self.epoch), "writer no longer admitted")?;
+            *self
+                .worker
+                .lock()
+                .map_err(|_| unavailable("worker unavailable"))? =
+                Some(Arc::new(channel.worker()?));
+            channel.permit()
+        })();
+        if sent.is_err() {
+            self.give_back(ticket);
+        }
+        sent
+    }
+
+    /// End a turn in which nothing was edited.
+    fn give_back(&self, ticket: Ticket) {
+        self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let _ =
+            self.gate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .finish(ticket, &self.epoch, || {});
     }
 }
 
@@ -1448,13 +1459,13 @@ pub(in super::super) fn cleanup_turn<T>(
 mod tests {
     use super::*;
 
-    #[test]
-    fn close_admission_refuses_in_flight_write_without_stranding_gate() {
-        let epoch = "0123456789abcdef0123456789abcdef".to_owned();
-        let folder = "fedcba9876543210fedcba9876543210".to_owned();
+    const EPOCH: &str = "0123456789abcdef0123456789abcdef";
+    const FOLDER: &str = "fedcba9876543210fedcba9876543210";
+
+    fn cohort() -> Cohort {
         let mut gate = Gate::default();
-        gate.open(&epoch).unwrap();
-        gate.verified(&epoch, &folder).unwrap();
+        gate.open(EPOCH).unwrap();
+        gate.verified(EPOCH, FOLDER).unwrap();
         let rev = Revision {
             pool: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
             installation: "cccccccccccccccccccccccccccccccc".into(),
@@ -1467,18 +1478,46 @@ mod tests {
             min_reader: 4,
             min_writer: 4,
         };
-        let cohort = Cohort {
+        Cohort {
             head: Mutex::new(rev.clone()),
             load: Mutex::default(),
             revision: rev,
             area: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
-            epoch: epoch.clone(),
+            epoch: EPOCH.into(),
             recent: Mutex::default(),
             gate: Mutex::new(gate),
             worker: Mutex::default(),
             permits: Permits::new(),
-        };
-        let folder_id = u128::from_str_radix(&folder, 16).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_turn_without_a_permit_is_given_back() {
+        for lost in [false, true] {
+            let cohort = cohort();
+            let folder = u128::from_str_radix(FOLDER, 16).unwrap();
+            cohort.gate.lock().unwrap().enqueue(folder, 1, 11).unwrap();
+            let ticket = cohort.dispatch().unwrap();
+            let (mut client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+            let frame = format!("SP1 {FOLDER} 11 20000 S-1-5-21-3-4-5-6 3 2 8388608\n");
+            std::io::Write::write_all(&mut client, frame.as_bytes()).unwrap();
+            let channel = Channel::frame(server).unwrap();
+            if lost {
+                cohort.gate.lock().unwrap().fence();
+            }
+            // The client is no running Samba process.
+            assert!(cohort.permit(ticket, channel).is_err());
+            assert_eq!(std::io::Read::read(&mut client, &mut [0]).unwrap(), 0);
+            assert!(cohort.gate.lock().unwrap().drained());
+            assert_eq!(cohort.admitting(), !lost);
+        }
+    }
+
+    #[test]
+    fn close_admission_refuses_in_flight_write_without_stranding_gate() {
+        let epoch = EPOCH.to_owned();
+        let cohort = cohort();
+        let folder_id = u128::from_str_radix(FOLDER, 16).unwrap();
         // Enqueue and dispatch a real in-flight write.
         let _t1 = cohort
             .gate
