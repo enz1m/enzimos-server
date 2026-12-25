@@ -76,6 +76,7 @@ fn reported_path(pool: &str) -> String {
 /// Whether the server checks this home by itself, so that nobody has to.
 pub(super) fn checks_itself(j: &Journal, pool: &str, layout: &Layout, area: &str) -> Result<bool> {
     Ok(reported(j, pool)?.get(area) == Some(&0)
+        && !super::ssd_tier::side_behind(pool, layout, area, j)?
         && (!file_system_errors(j, pool)?.contains(area)
             || by_cache(j, pool, layout)?.contains(area)))
 }
@@ -116,6 +117,13 @@ pub(super) fn blame_cache(j: &Journal, pool: &str, area: &str) -> Result<()> {
     let mut homes = reported(j, pool)?;
     homes.insert(area.to_owned(), 0);
     j.replace(&reported_path(pool), &homes)
+}
+
+/// Has the server check a damaged home by itself again, because what kept the
+/// last check from passing was repaired.
+pub(super) fn check_again(j: &Journal, pool: &str, area: &str) -> Result<()> {
+    tried(j, pool, area, 0)?;
+    blame_cache(j, pool, area)
 }
 
 pub(super) fn tried(j: &Journal, pool: &str, area: &str, now: i64) -> Result<()> {
@@ -875,6 +883,47 @@ fn only_a_file_system_error_holds_back_a_new_disk() {
     refuse_stopped(j, &pool, "/none", area).unwrap();
     add(j, &pool, BTreeSet::from([area.to_owned()])).unwrap();
     assert!(refuse_stopped(j, &pool, "/none", area).is_err());
+}
+
+#[test]
+fn a_mirror_is_checked_again_once_its_old_side_is_rebuilt() {
+    use super::ssd_tier::{FastMirrorAuthority, FastMirrorRecord, fast_mirror_authority_path};
+    let (_dir, s, pool, mut l, _d, _f) = super::tests::setup();
+    let (j, area) = (&s.journal, "mirror");
+    let [ssd, hdd] = [0, 1].map(|i| BTreeSet::from([l.members[i].records_guid.clone()]));
+    let home = "1".repeat(32);
+    let newest = fast_mirror_authority_path(&pool, &home);
+    let ssd_only = FastMirrorAuthority {
+        authoritative_side: "ssd".into(),
+        fenced_peer_members: hdd.iter().cloned().collect(),
+        degraded_writer_epoch: 1,
+        md_uuid: "md".into(),
+        authoritative_members: ssd.iter().cloned().collect(),
+    };
+    l.fast_mirrors = vec![FastMirrorRecord {
+        home_id: home,
+        ssd_side: ssd,
+        hdd_side: hdd,
+        md_uuid: "md".into(),
+        fs_uuid: area.into(),
+        exported_sectors: 1000,
+        degraded_writer_epoch: false,
+        saves_on: None,
+        first_pass: None,
+    }];
+    add(j, &pool, BTreeSet::from([area.to_owned()])).unwrap();
+    blame_loss(j, &pool, area).unwrap();
+    let itself = || checks_itself(j, &pool, &l, area).unwrap();
+    assert!(itself());
+
+    j.replace(&newest, &Some(ssd_only)).unwrap();
+    assert!(!itself());
+    tried(j, &pool, area, 5).unwrap();
+    assert!(waits_for_owner(j, &pool, &l).unwrap());
+
+    check_again(j, &pool, area).unwrap();
+    j.replace(&newest, &None::<FastMirrorAuthority>).unwrap();
+    assert!(itself() && !waits_for_owner(j, &pool, &l).unwrap());
 }
 
 #[test]

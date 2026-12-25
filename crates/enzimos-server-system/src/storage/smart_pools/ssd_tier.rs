@@ -3138,6 +3138,26 @@ pub(super) fn newest_side(
         .map(|auth| auth.authoritative_side))
 }
 
+pub(super) const SIDE_BEHIND: &str =
+    "not checked, one side of the Fast mirror is out of date. Rebuild it first";
+
+/// Whether both sides of this home are connected but only one has the newest
+/// files. Nothing can be compared until the other one is rebuilt.
+pub(super) fn side_behind(
+    pool: &str,
+    layout: &super::Layout,
+    area: &str,
+    journal: &super::journal::Journal,
+) -> Result<bool> {
+    let mut mirrors = layout.fast_mirrors.iter();
+    let Some(fm) = mirrors.find(|f| f.fs_uuid == area) else {
+        return Ok(false);
+    };
+    Ok(layout.side_left(fm).is_none()
+        && !layout.home_uses(area, |m| layout.local.missing.contains(m))
+        && newest_side(pool, fm, journal)?.is_some())
+}
+
 /// The mirrors whose newest files are on one of these members.
 pub(super) fn outdated_without(
     pool: &str,
@@ -4339,14 +4359,18 @@ fn verify_live_mirror(
 /// Compares both sides of a mirror and reads every file block. md alone would
 /// only read the SSD side. Earlier errors don't matter, because this read
 /// decides about them, but it must not find new ones. A home that goes on
-/// without one side has nothing to compare.
+/// without one side has nothing to compare. Returns the errors counted so far.
 pub(super) fn check_fast_mirror(
     pool: &str,
     fm: &FastMirrorRecord,
     layout: &super::Layout,
     journal: &super::journal::Journal,
-) -> Result<()> {
+) -> Result<super::writers::recent::ErrorCounts> {
     const MISSING: &str = "not checked, one side of the Fast mirror is missing";
+    require(
+        !side_behind(pool, layout, &fm.fs_uuid, journal)?,
+        SIDE_BEHIND,
+    )?;
     require(
         !super::first_pass::running(pool, fm),
         "not checked, the first full pass over its disks is still running. Check again when it is done",
@@ -4382,8 +4406,13 @@ pub(super) fn check_fast_mirror(
         super::parity::verify_scrub_completion(&proof)?;
     }
     let dir = fast_mirror_mount_path(pool, &fm.home_id);
-    let before = super::writers::recent::errors_of(&dir)?;
-    let status = super::linux::scrub_status(&dir, true)?;
+    let closed = super::damage::under_check(pool, &fm.fs_uuid);
+    let mut before = super::writers::recent::errors_of(&dir)?;
+    let status = if closed {
+        super::damage::read_closed(journal, pool, &fm.fs_uuid, &dir)?
+    } else {
+        super::linux::scrub_status(&dir, true)?
+    };
     if !super::linux::clean_scrub(&status) {
         return Err(invalid(super::damage::unreadable_files(
             &dir,
@@ -4392,12 +4421,17 @@ pub(super) fn check_fast_mirror(
             &status,
         )));
     }
-    require(
-        super::writers::recent::errors_of(&dir)? == before,
-        "a disk reported errors during the check",
-    )?;
+    let counts = super::writers::recent::errors_of(&dir)?;
+    if closed {
+        // Damaged blocks were repaired, and the last read was clean.
+        for (devid, now) in &counts {
+            before.entry(*devid).or_default()[3..].copy_from_slice(&now[3..]);
+        }
+    }
+    require(counts == before, "a disk reported errors during the check")?;
     healthy()?;
-    super::one_side::checked(journal, pool, fm)
+    super::one_side::checked(journal, pool, fm)?;
+    Ok(counts)
 }
 
 /// A mirrored cache can go on with one SSD. Before anything is saved on it

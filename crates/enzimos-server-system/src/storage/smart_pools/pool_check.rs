@@ -247,6 +247,7 @@ fn to_read(s: &Store, pool: &str, now: i64) -> Result<Vec<String>> {
                 })
                 && layout.homes().any(|home| home == area)
                 && !layout.home_uses(area, |m| layout.local.missing.contains(m))
+                && !super::ssd_tier::side_behind(pool, &layout, area, &s.journal).unwrap_or(true)
                 // A Fast mirror can be read on the side that is left.
                 && (!layout.home_stored_on(area, |m| layout.lost(m))
                     || layout.fast_mirrors.iter().any(|f| f.fs_uuid == *area))
@@ -626,7 +627,7 @@ fn check_everything(
         .iter()
         .filter(|m| !done.contains(&m.fs_uuid) && !too_early.contains(&m.fs_uuid))
     {
-        let checked = check_fast_mirror(mount, pool, &layout, mirror);
+        let checked = check_fast_mirror(mount, pool, &layout, mirror).map(drop);
         note(problems, &layout, &mirror.fs_uuid, checked);
     }
     let mut scrubbed = BTreeSet::new();
@@ -689,6 +690,10 @@ fn check_damaged(mount: &IntentMount, pool: &str, area: &str, by_owner: bool) ->
                 || s.fast_mirror_replacement(pool)?.is_none()
                     && !layout.home_uses(area, |m| layout.local.missing.contains(m)),
             "not checked, one side of the Fast mirror is missing or being rebuilt",
+        )?;
+        require(
+            !super::ssd_tier::side_behind(pool, &layout, area, &s.journal)?,
+            super::ssd_tier::SIDE_BEHIND,
         )?;
         mirror
     };
@@ -947,7 +952,6 @@ fn check_mirror(
     mirror: &super::ssd_tier::FastMirrorRecord,
 ) -> Result<()> {
     let area = mirror.fs_uuid.as_str();
-    let root = super::ssd_tier::fast_mirror_mount_path(pool, &mirror.home_id);
     let both = super::damage::Check::begin(pool, area);
     {
         let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
@@ -956,8 +960,7 @@ fn check_mirror(
         super::ssd_tier::unmount_fast_mirror(pool, mirror)?;
         s.activate(pool, false)?;
     }
-    let counts = super::writers::recent::errors_of(&root)?;
-    check_fast_mirror(mount, pool, layout, mirror)?;
+    let counts = check_fast_mirror(mount, pool, layout, mirror)?;
     let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
     super::damage::accept(&s.journal, pool, area, counts)?;
     reopen_checked(&mut s, pool, area)?;
@@ -1054,6 +1057,17 @@ fn note(problems: &mut BTreeMap<String, String>, layout: &Layout, area: &str, ch
         .or_insert(problem);
 }
 
+/// The rebuilt side answers a check that only failed because it was behind.
+pub(super) fn side_rebuilt(j: &Journal, pool: &str, area: &str) -> Result<()> {
+    let mut found = Findings::read(j, pool)?;
+    let behind = |p: &String| p.ends_with(super::ssd_tier::SIDE_BEHIND);
+    if found.problems.get(area).is_some_and(behind) {
+        found.problems.remove(area);
+        found.save(j, pool)?;
+    }
+    Ok(())
+}
+
 /// Names unreadable files on the pool page instead of failing.
 pub(super) fn keep_problem(
     j: &Journal,
@@ -1073,7 +1087,7 @@ fn check_fast_mirror(
     pool: &str,
     layout: &Layout,
     mirror: &super::ssd_tier::FastMirrorRecord,
-) -> Result<()> {
+) -> Result<super::writers::recent::ErrorCounts> {
     let journal = Journal::pin(mount.clone(), false)?;
     super::ssd_tier::check_fast_mirror(pool, mirror, layout, &journal)
 }

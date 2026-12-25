@@ -86,6 +86,9 @@ pub(super) fn cut_over_fast_mirror(
     if leads {
         super::damage::report(&s.journal, id, &area)?;
     }
+    // Recorded before the commit, so that a restart can't lose it.
+    super::damage::check_again(&s.journal, id, &area)?;
+    super::pool_check::side_rebuilt(&s.journal, id, &area)?;
     let (base, layout) = ready(s)?;
     let mut authority = None;
     if leads {
