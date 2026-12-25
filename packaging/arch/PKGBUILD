@@ -146,6 +146,7 @@ package_enzimos-server-policy() {
     install -Dm644 packaging/secure-boot/90-enzimos-server-boot-loader.hook -t "$pkgdir/usr/share/libalpm/hooks"
     install -Dm644 packaging/secure-boot/linux.preset -t "$pkgdir/usr/share/enzimos-server"
     install -Dm644 packaging/secure-boot/enzimos-server.mkinitcpio.conf "$pkgdir/etc/mkinitcpio.conf.d/enzimos-server.conf"
+    install -Dm644 packaging/secure-boot/enzimos-server.initcpio "$pkgdir/usr/lib/initcpio/install/enzimos-server"
     install -Dm644 packaging/secure-boot/enzimos-server-tpm-seal.service -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 packaging/systemd/enzimos-server-update-recover.service -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 packaging/systemd/enzimos-server-boot-check.service -t "$pkgdir/usr/lib/systemd/system"

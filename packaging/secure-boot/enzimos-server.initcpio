@@ -1,0 +1,16 @@
+#!/bin/bash
+
+build() {
+    # A disk that doesn't answer keeps udev from ending, and the start goes on
+    # only after that. The running system looks at every disk again, but not for
+    # a controller whose driver was starting in udev: this needs the kernel
+    # option module.async_probe, which starts drivers outside of it.
+    add_file - /etc/systemd/system/systemd-udevd.service.d/enzimos-server.conf 644 <<'EOT'
+[Service]
+TimeoutStopSec=5s
+EOT
+}
+
+help() {
+    echo 'Limits how long a disk that does not answer can hold up the start.'
+}
