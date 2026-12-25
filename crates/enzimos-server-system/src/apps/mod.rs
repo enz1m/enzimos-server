@@ -3415,10 +3415,34 @@ impl Provider for AppRemove {
                         "the app was moved or installed again since the review".into(),
                     ));
                 }
-                if plan["keepData"] != false {
-                    let path = apps.kept_record(&installed.dataset, &installed.data_path)?;
-                    private_dir(&apps.state.join("kept"))?;
-                    write_private(&path, &serde_json::to_vec(&installed).expect("json"))?;
+                // Smart homes disappear from the live list while their pool is closed.
+                if plan["keepData"] != false
+                    && (crate::storage::smart_pools::workloads::is_alias(&installed.pool)
+                        || apps
+                            .storage
+                            .durable_checked()?
+                            .pools
+                            .iter()
+                            .any(|p| p.name == installed.pool))
+                {
+                    apps.storage
+                        .require_open(&installed.dataset)
+                        .map_err(|mut e| {
+                            if matches!(e.0, "pool-not-mounted" | "pool-locked") {
+                                e.1.push_str(
+                                    ". To remove the app anyway, turn off “Keep its data”.",
+                                );
+                            }
+                            e
+                        })?;
+                    if Path::new(&installed.data_path)
+                        .try_exists()
+                        .map_err(|e| Refusal("state-unreadable", e.to_string()))?
+                    {
+                        let path = apps.kept_record(&installed.dataset, &installed.data_path)?;
+                        private_dir(&apps.state.join("kept"))?;
+                        write_private(&path, &serde_json::to_vec(&installed).expect("json"))?;
+                    }
                 }
                 progress("app-remove-stop");
                 stop_and_forget_images(&apps, &id)?;
