@@ -569,6 +569,19 @@ fn make_bootable(plan: &Plan, system: &str) -> Result<(), String> {
         let dest = format!("{TARGET}/etc/enzimos-server/secure-boot/module-signer.crt");
         std::fs::copy(media_signer, &dest).map_err(|e| format!("module signer cert: {e}"))?;
         let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o644));
+        // For whoever turns Secure Boot on later.
+        run(
+            "openssl",
+            &[
+                "x509",
+                "-in",
+                &dest,
+                "-outform",
+                "DER",
+                "-out",
+                &format!("{TARGET}/boot/ENROLL_ZFS_KEY.cer"),
+            ],
+        )?;
     }
     run("arch-chroot", &[TARGET, "mkinitcpio", "-P"])?;
     for directory in ["EFI/enzimos", "EFI/BOOT"] {

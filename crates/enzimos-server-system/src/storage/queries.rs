@@ -46,6 +46,11 @@ impl Query for Storage {
                     });
                 }
             }
+            if pool.kind == PoolKind::Zfs && !super::zfs_loaded() {
+                pool.locked = None;
+                pool.older = None;
+                pool.lock_reason = Some(super::ZFS_NOT_LOADED.into());
+            }
             // Btrfs keeps a mirror open on the disks that are left.
             if pool.kind == PoolKind::Btrfs
                 && pool.layout == PoolLayout::Mirror

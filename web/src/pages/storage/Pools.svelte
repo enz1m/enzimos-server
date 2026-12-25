@@ -645,6 +645,7 @@
   let resealOpen = $state(false);
   const isLocked = isPoolLocked;
   function lockReasonText(p: Pool): string {
+    if (p.lockReason === "zfs-not-loaded") return t("error-zfs-not-loaded");
     if (p.kind === "array" && p.lockReason === "read-only") {
       const missing = p.disks.filter((id) => !member(id));
       if (missing.length === 0) return t("array-read-only-returned", { name: p.name });

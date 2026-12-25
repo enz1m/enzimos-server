@@ -218,6 +218,7 @@ const CODES: &[&str] = &[
     "share-config-failed",
     "smart-record-invalid",
     "pool-newer",
+    "zfs-not-loaded",
     "smart-folder-people",
     "smart-snapshot-in-use",
     "app-folder-closed",
@@ -768,6 +769,11 @@ mod tests {
                 "busy: a restore is running",
                 "refused",
                 "a restore is running",
+            ),
+            (
+                "zfs-not-loaded: the kernel module is missing",
+                "zfs-not-loaded",
+                "the kernel module is missing",
             ),
             ("Disk sdb: not ready", "refused", "Disk sdb: not ready"),
         ] {

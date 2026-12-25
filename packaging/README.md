@@ -154,7 +154,9 @@ one after ten seconds:
 
 The medium and the installed server boot the same way: shim, signed for the
 Microsoft UEFI CA, starts systemd-boot (as `grubx64.efi`), which starts one
-signed unified kernel image with `lockdown=integrity`.
+signed unified kernel image. The medium always locks the kernel down
+(`lockdown=integrity`); the installed server's initramfs does so when Secure
+Boot is on.
 
 - **The medium** is signed with the media key. With Secure Boot on, its first
   start shows the MOK manager: enroll `ENROLL_THIS_KEY.cer` from the medium.
@@ -170,8 +172,10 @@ signed unified kernel image with `lockdown=integrity`.
   updates it.
 - **ZFS** comes signed with the media key, which a server keeps in MokList
   from booting the medium. A server installed with Secure Boot off that turns
-  it on later must enroll both certificates.
-- Without Secure Boot, the same files boot unchanged.
+  it on later must enroll both certificates: `ENROLL_THIS_KEY.cer` and
+  `ENROLL_ZFS_KEY.cer` on the boot partition.
+- Without Secure Boot, the same files boot. The kernel then knows neither
+  certificate, so it must not be locked down, or it would refuse ZFS.
 
 ## Disk encryption
 

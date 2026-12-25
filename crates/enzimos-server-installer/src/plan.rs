@@ -321,14 +321,14 @@ pub fn partition(device: &str, number: u32) -> String {
 pub const ROOT_MAPPING: &str = "enzimos-root";
 
 /// The kernel command line in the unified kernel image: unlock the encrypted
-/// system partition `luks_uuid` through the TPM (or the recovery key), and
-/// lock the kernel down so root can't change it, keeping Secure Boot's
-/// protection after boot. Without `module.async_probe` every driver loaded
-/// waits for all disks, so one that doesn't answer stops the start.
+/// system partition `luks_uuid` through the TPM (or the recovery key). Without
+/// `module.async_probe` every driver loaded waits for all disks, so one that
+/// doesn't answer stops the start. The initramfs, not this line, locks the
+/// kernel down when Secure Boot is on.
 pub fn kernel_options(luks_uuid: &str) -> String {
     format!(
         "rd.luks.name={luks_uuid}={ROOT_MAPPING} rd.luks.options={luks_uuid}=tpm2-device=auto,discard \
-         root=/dev/mapper/{ROOT_MAPPING} rootflags=subvol=@ rw quiet lockdown=integrity module.async_probe=1\n"
+         root=/dev/mapper/{ROOT_MAPPING} rootflags=subvol=@ rw quiet module.async_probe=1\n"
     )
 }
 

@@ -9,8 +9,24 @@ build() {
 [Service]
 TimeoutStopSec=5s
 EOT
+    # Without Secure Boot the kernel knows no key for the ZFS module, and a
+    # locked-down kernel would refuse it. So this isn't a fixed kernel option.
+    add_file - /etc/systemd/system/enzimos-server-lockdown.service 644 <<'EOT'
+[Unit]
+Description=Lock the kernel down with Secure Boot
+DefaultDependencies=no
+ConditionSecurity=uefi-secureboot
+Before=systemd-modules-load.service systemd-udevd.service cryptsetup-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo integrity > /sys/kernel/security/lockdown'
+EOT
+    add_symlink /etc/systemd/system/sysinit.target.wants/enzimos-server-lockdown.service ../enzimos-server-lockdown.service
 }
 
 help() {
-    echo 'Limits how long a disk that does not answer can hold up the start.'
+    echo 'Limits how long a disk that does not answer can hold up the start,'
+    echo 'and locks the kernel down with Secure Boot.'
 }

@@ -57,6 +57,8 @@ pub fn run(code: &'static str, program: &str, args: &[&str]) -> Result<String, R
         .map_err(|e| Refusal(code, format!("{program}: {e}")))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else if matches!(program, "zpool" | "zfs") && !zfs_loaded() {
+        Err(Refusal(ZFS_NOT_LOADED, "the kernel module is missing".into()))
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         Err(Refusal(
@@ -64,6 +66,14 @@ pub fn run(code: &'static str, program: &str, args: &[&str]) -> Result<String, R
             format!("{program} {}: {}", args.join(" "), stderr.trim()),
         ))
     }
+}
+
+pub const ZFS_NOT_LOADED: &str = "zfs-not-loaded";
+
+/// With Secure Boot on, the kernel refuses the ZFS module when its key isn't
+/// enrolled.
+pub fn zfs_loaded() -> bool {
+    std::path::Path::new("/sys/module/zfs").exists()
 }
 
 /// When memory runs out, the kernel stops this program first, not the service.

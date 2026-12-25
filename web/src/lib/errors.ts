@@ -39,6 +39,7 @@ const KNOWN = new Set([
   "exists",
   "folder-full",
   "pool-newer",
+  "zfs-not-loaded",
   "backup-newer",
   "backups-changed",
 ]);
