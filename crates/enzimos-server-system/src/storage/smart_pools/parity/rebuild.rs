@@ -1627,7 +1627,7 @@ impl Repair<'_> {
                 "The disks keep returning different data. Shut the server down, disconnect the disk that reports errors, and start again. Then go on without it and repair the pool with a new disk.",
             )?;
             verify_scrub_completion(&proof)?;
-            // The wrong parity counted as an incident until now.
+            // This check proves the set anew.
             generation = session::begin(&self.journal, self.pool, set)?;
         }
         session::finish(&self.journal, self.pool, set, generation, None, || {

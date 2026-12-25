@@ -348,7 +348,8 @@ impl State {
     }
 
     fn healthy(&self, pool: &str, set: &ParitySet) -> Result<()> {
-        healthy(pool, set, false, self.checking)?;
+        // md can start to resync before the check itself does.
+        healthy(pool, set, false, self.checking || self.running)?;
         if self.in_use() {
             no_mismatches(pool, set)?;
         }
