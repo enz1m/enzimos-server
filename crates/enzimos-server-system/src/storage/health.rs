@@ -16,7 +16,7 @@ use enzimos_server_protocol::{
 };
 use serde_json::{Value, json};
 
-use super::array::snapraid;
+use super::array::{SNAPRAID_STATE, snapraid};
 use super::state::{CheckRecord, Durable, ManagedPool, StateFiles};
 use super::{POOL_ROOT, param_str, try_run};
 use crate::operation::Refusal;
@@ -188,6 +188,8 @@ pub fn annotate(pools: &mut [Pool], durable: &Durable, disks: &[StorageDisk], no
             pool.replaceable
                 .retain(|id| replaceable(managed, &Durable::default(), disks).contains(id));
         }
+        pool.not_restored = durable.not_restored.get(&pool.name).copied();
+        pool.gone_files = durable.gone_files.get(&pool.name).cloned();
         // One that was started can be finished, whatever the disk says now.
         for r in durable.replacements.values() {
             if r.pool == pool.name
@@ -244,6 +246,7 @@ pub fn tick(state: &StateFiles, now: i64) {
             let schedule = effective_schedule(&record, default);
             if next_due(&record, schedule, now).is_some_and(|d| d <= now)
                 && !repairing
+                && durable.rebuilding_array(&pool.name).is_empty()
                 && !pool_busy(&pool.name)
                 && state.require_unlocked(&pool.name).is_ok()
                 && ready(pool)
@@ -261,14 +264,15 @@ pub fn tick(state: &StateFiles, now: i64) {
         });
     }
     for (pool, kind) in due {
-        if let Err(e) = start(state, &pool, kind) {
+        if let Err(e) = start(state, &pool, kind, false) {
             tracing::warn!(pool, kind, %e, "scheduled check did not start");
         }
     }
 }
 
-/// Starts a check on its own thread.
-pub fn start(state: &StateFiles, pool: &str, kind: &str) -> Result<(), Refusal> {
+/// Starts a check on its own thread. `anyway`: update the parity also when a
+/// lot of files are gone.
+pub fn start(state: &StateFiles, pool: &str, kind: &str, anyway: bool) -> Result<(), Refusal> {
     let durable = state.durable();
     let (managed, key) = begin(state, pool, kind)?;
     let recent = |r: &CheckRecord| super::now() - r.last_started.unwrap_or(0) < 30 * 86_400;
@@ -283,7 +287,27 @@ pub fn start(state: &StateFiles, pool: &str, kind: &str) -> Result<(), Refusal> 
     let state = state.clone();
     let kind = kind.to_owned();
     std::thread::spawn(move || {
-        let (result, detail) = run_check(&managed, &kind, go_on);
+        let array = managed.array.as_ref().filter(|_| kind == "sync");
+        let gone = array.filter(|_| !anyway).and_then(many_gone);
+        let (result, detail) = match &gone {
+            Some(gone) => {
+                let count: u64 = gone.values().sum();
+                let detail = format!(
+                    "{count} files are gone since the last parity update. Open Pools to say if you deleted them"
+                );
+                ("failed", detail)
+            }
+            None => run_check(&managed, &kind, go_on),
+        };
+        if array.is_some() && (gone.is_some() || result != "failed") {
+            let _ = state.update_durable(|s| {
+                match gone {
+                    Some(gone) => s.gone_files.insert(managed.name.clone(), gone),
+                    None => s.gone_files.remove(&managed.name),
+                };
+                Ok(())
+            });
+        }
         ended(&state, &managed, &key, result, &detail);
     });
     Ok(())
@@ -310,6 +334,16 @@ fn begin(state: &StateFiles, pool: &str, kind: &str) -> Result<(ManagedPool, Str
         return Err(Refusal(
             "request-invalid",
             format!("{pool} has no {kind} check"),
+        ));
+    }
+    // SnapRAID would take the files that aren't back yet for deleted ones, and
+    // forget how to rebuild them.
+    if !durable.rebuilding_array(pool).is_empty() {
+        return Err(Refusal(
+            "pool-unavailable",
+            format!(
+                "some files of {pool} are not back on the new disk yet. Finish replacing the disk first"
+            ),
         ));
     }
     if pool_busy(pool) || !claim(&format!("{pool}/{kind}")) {
@@ -462,6 +496,151 @@ fn run_check(pool: &ManagedPool, kind: &str, go_on: bool) -> (&'static str, Stri
     }
 }
 
+/// SnapRAID's own words for a name in its log.
+pub(super) fn unescape(name: &str) -> String {
+    let mut out = String::new();
+    let mut chars = name.chars();
+    while let Some(c) = chars.next() {
+        match (c, c == '\\') {
+            (_, true) => match chars.next() {
+                Some('d') => out.push(':'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some(other) => out.push(other),
+                None => out.push(c),
+            },
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// How many files are gone from each disk of an array since the last parity
+/// update, when that is so many that something else than a person may have
+/// removed them. SnapRAID itself only stops when all files of a disk are gone.
+fn many_gone(array: &super::state::ArrayConfig) -> Option<std::collections::BTreeMap<String, u64>> {
+    let log = format!("{SNAPRAID_STATE}/diff.log");
+    let _ = std::fs::remove_file(&log);
+    let _ = snapraid(&["-l", &log, "diff"]);
+    let said = std::fs::read(&log).ok()?;
+    let gone = gone_by_slot(&String::from_utf8_lossy(&said))?;
+    let disks = array.disks.iter().enumerate();
+    let by_id = disks.filter_map(|(n, disk)| {
+        let count = gone.get(&format!("d{}", n + 1))?;
+        Some((disk.id.clone(), *count))
+    });
+    Some(by_id.collect())
+}
+
+/// [`many_gone`] from what `snapraid diff` logged, by SnapRAID's disk names.
+fn gone_by_slot(log: &str) -> Option<std::collections::BTreeMap<String, u64>> {
+    let count = |name: &str| {
+        let start = format!("summary:{name}:");
+        log.lines()
+            .find_map(|l| l.strip_prefix(&start)?.parse::<u64>().ok())
+    };
+    let removed = count("removed")?;
+    let known: u64 = ["equal", "removed", "updated", "moved"]
+        .iter()
+        .filter_map(|name| count(name))
+        .sum();
+    if removed < 100 || removed * 5 <= known {
+        return None;
+    }
+    let mut gone = std::collections::BTreeMap::new();
+    for line in log.lines() {
+        if let Some((slot, _)) = line
+            .strip_prefix("scan:remove:")
+            .and_then(|rest| rest.split_once(':'))
+        {
+            *gone.entry(slot.to_owned()).or_default() += 1;
+        }
+    }
+    Some(gone)
+}
+
+fn not_restored_path(pool: &str) -> String {
+    format!("{SNAPRAID_STATE}/not-restored-{pool}.txt")
+}
+
+/// The files that could not be brought back to a pool, one on each line.
+fn not_restored(pool: &str) -> String {
+    let bytes = std::fs::read(not_restored_path(pool)).unwrap_or_default();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Keeps the files that could not be brought back until somebody has seen the
+/// list.
+pub(super) fn keep_not_restored(
+    state: &StateFiles,
+    pool: &str,
+    lost: &[String],
+) -> Result<(), Refusal> {
+    let before = not_restored(pool);
+    let mut all: BTreeSet<String> = before.lines().map(str::to_owned).collect();
+    all.extend(lost.iter().map(|file| file.replace('\n', "\\n")));
+    let list = all
+        .iter()
+        .fold(String::new(), |list, file| list + file + "\n");
+    super::pools::write_unit(&not_restored_path(pool), &list)?;
+    state.update_durable(|s| {
+        s.not_restored.insert(pool.to_owned(), all.len() as u64);
+        Ok(())
+    })
+}
+
+/// `array-not-restored`: the files that could not be brought back to a pool.
+pub struct NotRestored {
+    pub state: StateFiles,
+}
+
+impl crate::query::Query for NotRestored {
+    fn name(&self) -> &'static str {
+        "array-not-restored"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let pool = param_str(params, "pool")?;
+        if !self.state.durable().not_restored.contains_key(pool) {
+            return Err(Refusal("pool-not-found", pool.into()));
+        }
+        Ok(json!({ "files": not_restored(pool) }))
+    }
+}
+
+/// `array-not-restored-dismiss`: `{pool}`. Removes the list; the files are not
+/// touched.
+pub struct DismissNotRestored {
+    pub state: StateFiles,
+}
+
+impl Provider for DismissNotRestored {
+    fn name(&self) -> &'static str {
+        "array-not-restored-dismiss"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let pool = param_str(params, "pool")?;
+        if !self.state.durable().not_restored.contains_key(pool) {
+            return Err(Refusal("pool-not-found", pool.into()));
+        }
+        Ok(json!({ "pool": pool }))
+    }
+
+    fn run(&self, plan: Value, _progress: ProgressFn) -> RunFuture {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let pool = param_str(&plan, "pool")?;
+            state.update_durable(|s| {
+                s.not_restored.remove(pool);
+                Ok(())
+            })?;
+            let _ = std::fs::remove_file(not_restored_path(pool));
+            Ok(json!({ "pool": pool }))
+        })
+    }
+}
+
 /// The serial of an array disk (data or parity) that is not mounted.
 fn unmounted(pool: &ManagedPool) -> Option<String> {
     let array = pool.array.as_ref()?;
@@ -606,7 +785,8 @@ impl Provider for CheckSchedule {
     }
 }
 
-/// `pool-check-run`: `{pool, kind}`. Starts the check now; it runs on.
+/// `pool-check-run`: `{pool, kind, anyway?}`. Starts the check now; it runs on.
+/// `anyway` updates the parity also when a lot of files are gone.
 pub struct CheckNow {
     pub state: StateFiles,
 }
@@ -631,7 +811,7 @@ impl Provider for CheckNow {
                 format!("{pool} is not available to check"),
             ));
         }
-        Ok(json!({ "pool": pool, "kind": kind }))
+        Ok(json!({ "pool": pool, "kind": kind, "anyway": params["anyway"] == true }))
     }
 
     fn run(&self, plan: Value, _progress: ProgressFn) -> RunFuture {
@@ -639,10 +819,51 @@ impl Provider for CheckNow {
         Box::pin(async move {
             let pool = param_str(&plan, "pool")?.to_owned();
             let kind = param_str(&plan, "kind")?.to_owned();
-            tokio::task::spawn_blocking(move || start(&state, &pool, &kind))
+            let anyway = plan["anyway"] == true;
+            tokio::task::spawn_blocking(move || start(&state, &pool, &kind, anyway))
                 .await
                 .map_err(|e| Refusal("internal", e.to_string()))??;
             Ok(json!({ "started": true }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_parity_waits_until_a_replaced_disk_is_complete() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = StateFiles::new(temp.path().join("durable"), temp.path().join("runtime"));
+        let pool = json!({
+            "name": "waits", "kind": "array", "layout": "single", "disks": ["old", "other"],
+            "array": { "source": "unraid", "disks": [], "parityMode": "snapraid" },
+        });
+        state
+            .update_durable(|s| {
+                s.pools
+                    .push(serde_json::from_value(pool).expect("an array"));
+                let attempt = json!({ "pool": "waits", "old": "old", "partition": "p" });
+                let attempt = serde_json::from_value(attempt).expect("an attempt");
+                s.replacements.insert("new".into(), attempt);
+                Ok(())
+            })
+            .unwrap();
+        for kind in ["sync", "scrub"] {
+            assert_eq!(
+                begin(&state, "waits", kind).unwrap_err().0,
+                "pool-unavailable"
+            );
+        }
+        let gone = |equal: u32, removed: usize| {
+            let files = "scan:remove:d2:photos/a.jpg\n".repeat(removed);
+            gone_by_slot(&format!(
+                "{files}summary:equal:{equal}\nsummary:removed:{removed}\n"
+            ))
+        };
+        assert!(gone(120, 99).is_none());
+        assert!(gone(900, 100).is_none());
+        assert_eq!(gone(120, 100).unwrap()["d2"], 100);
     }
 }

@@ -3005,6 +3005,21 @@ pool-second-copy-changed = एक डिस्क में अपने अल�
 pool-second-copy-changed-hint = डिस्क { $serial } का इस्तेमाल दूसरी डिस्क के बिना हुआ था, इसलिए पूल अभी इसका इस्तेमाल नहीं करता। इस पर से कुछ भी मिटाया नहीं गया है। सर्वर को रीस्टार्ट करने से पहले इसे डिस्कनेक्ट करें, नहीं तो किसी एक डिस्क के बदलाव खो सकते हैं। इससे फ़ाइलें लेने के लिए सर्वर बंद करें, केवल यही डिस्क कनेक्ट करें, फिर से चालू करें और “केवल पढ़ने के लिए खोलें” चुनें। जब उनकी ज़रूरत न रहे, तो इसे डिस्कनेक्ट ही रखें और प्रतिस्थापित करें चुनें।
 pool-unfinished-title = डिस्क बदलना बीच में रुक गया
 pool-unfinished = नई डिस्क पर कॉपी पूरी नहीं हुई है। “प्रतिस्थापित करें” फिर से शुरू करें। आप वही नई डिस्क इस्तेमाल कर सकते हैं।
+array-unfinished = Some files are not back yet. The pool stays closed until they are. Start Replace again. You can use the same new disk or another empty one.
+array-unfinished-open = The new disk isn't in use yet, and the parity isn't updated until it is. Start Replace again. You can use the same new disk or another empty one.
+array-gone-title = { $count } files are gone since the last parity update
+array-gone = On { $disks }. The parity isn't updated until you decide. If you deleted these files, update the parity. If you didn't, leave it as it is: it may still bring them back.
+array-gone-update = Update parity anyway
+array-gone-confirm = Update the parity of { $name }?
+array-gone-warning = After this, the parity can't bring the missing files back. Go on only if you deleted them yourself.
+array-not-restored-title = { $count ->
+    [one] 1 file could not be brought back
+   *[other] { $count } files could not be brought back
+}
+array-not-restored = Something on another disk had changed since the last parity update, so the parity didn't match any more. If you have a backup, get these files from there.
+array-not-restored-list = Download the list
+array-not-restored-dismiss = Dismiss
+array-not-restored-dismissed = List removed
 pool-lock-reason-default = यह एन्क्रिप्टेड पूल लॉक है। { $name } पर शेयर, ऐप और VM अनलॉक होने तक रुके रहते हैं।
 share-previous-versions = विंडोज़ के पिछले संस्करण
 files-live-missing = मौजूदा साझेदारी से गुम

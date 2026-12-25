@@ -75,6 +75,9 @@ pub struct Replacement {
     /// The new disk of an encrypted pool, once it is encrypted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member: Option<LuksMember>,
+    /// The new disk's partition in an array, by its partition table UUID.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub partition: String,
 }
 
 /// What was stopped to close a pool, started again when it is back.
@@ -653,6 +656,9 @@ pub fn has_taken_over(pool: &ManagedPool, new: &str) -> bool {
 /// Whether a disk carries a copy for the pool that never finished. While it is
 /// locked, a disk of an encrypted pool is known by its encryption header.
 pub fn is_unfinished(pool: &ManagedPool, disk: &str, attempt: &Replacement) -> bool {
+    if pool.kind == PoolKind::Array {
+        return by_id(disk).is_some_and(|path| super::array::holds(&path, &attempt.partition));
+    }
     match device_id(pool, disk) {
         Some(id) => id == 0,
         None => attempt.member.as_ref().is_some_and(|member| {
@@ -1937,6 +1943,81 @@ pub fn open_for_rebuild(state: &StateFiles, pool: &ManagedPool) -> Result<(), Re
     })?;
     fence(state, &pool.name, Some(REBUILDING))?;
     super::shares::sync_runtime_exports(state)
+}
+
+/// Closes the shares of an array, stops what uses it and unmounts it, so that
+/// a disk can be replaced. When something still uses it, everything is started
+/// again.
+pub fn close_array(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
+    let path = format!("{POOL_ROOT}/{}", pool.name);
+    let places = || -> Vec<String> {
+        let table = std::fs::read_to_string("/proc/1/mountinfo").unwrap_or_default();
+        table
+            .lines()
+            .filter_map(|line| {
+                let (mount, source) = line.split_once(" - ")?;
+                let mut source = source.split(' ');
+                let ours =
+                    source.next() == Some("fuse.mergerfs") && source.next() == Some(&pool.name);
+                let place = mount.split(' ').nth(4)?.replace("\\040", " ");
+                ours.then_some(place)
+            })
+            .collect()
+    };
+    fence(state, &pool.name, Some(REBUILDING))?;
+    let close = || -> Result<(), Refusal> {
+        super::shares::sync_runtime_exports(state)?;
+        stop_users(state, &pool.name, &places())?;
+        for _ in 0..20 {
+            let mut left = places();
+            if left.is_empty() {
+                return Ok(());
+            }
+            // The pool's own folder goes last.
+            left.sort_by_key(|p| p == &path);
+            left.iter().for_each(|p| unmount(p));
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let users = holders(&pool.uuid, &places()).join(", ");
+        Err(Refusal(
+            "disk-in-use",
+            format!(
+                "{} is still in use by {users}, so the disk was not replaced",
+                pool.name
+            ),
+        ))
+    };
+    let closed = close();
+    // It may be gone already while another place of it is still in use. What was
+    // stopped must not start on the empty folder.
+    let open = || {
+        if !places().contains(&path) {
+            let unit = super::array::unit_name(&path)?;
+            run("mount-failed", "systemctl", &["start", &unit])?;
+        }
+        open_array(state, pool)
+    };
+    if closed.is_err()
+        && let Err(e) = open()
+    {
+        tracing::error!(pool = pool.name, %e, "an array that stays in use did not open again");
+    }
+    closed
+}
+
+/// Lets everything use an array again and starts what was stopped for a
+/// replacement.
+pub fn open_array(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
+    release(state, pool, false)
+}
+
+/// Ends the closing of an array whose replacement is over but didn't end well:
+/// it is closed because it isn't mounted.
+pub fn array_not_rebuilt(state: &StateFiles, pool: &str) -> Result<(), Refusal> {
+    if state.runtime().locked_pools.get(pool).map(String::as_str) == Some(REBUILDING) {
+        fence(state, pool, None)?;
+    }
+    Ok(())
 }
 
 /// Closes a pool that was opened for a replacement which failed.

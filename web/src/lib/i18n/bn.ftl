@@ -2996,6 +2996,21 @@ pool-second-copy-changed = একটি ডিস্কে নিজস্ব �
 pool-second-copy-changed-hint = ডিস্ক { $serial } অন্য ডিস্কটি ছাড়া ব্যবহার করা হয়েছিল, তাই পুলটি এখন এটি ব্যবহার করছে না। এতে থাকা কিছুই মুছে ফেলা হয়নি। সার্ভার রিস্টার্ট করার আগে এটির সংযোগ খুলে ফেলুন, নইলে দুটি ডিস্কের একটির পরিবর্তন হারিয়ে যেতে পারে। এটি থেকে ফাইল নিতে সার্ভার বন্ধ করুন, শুধু এই ডিস্কটি সংযুক্ত করুন, আবার চালু করুন এবং “শুধু পড়ার জন্য খুলুন” বেছে নিন। ফাইলগুলি আর দরকার না হলে এটি সংযোগহীন রেখে প্রতিস্থাপন বেছে নিন।
 pool-unfinished-title = ডিস্ক বদলানো মাঝপথে থেমে গেছে
 pool-unfinished = নতুন ডিস্কে কপি সম্পূর্ণ হয়নি। আবার “প্রতিস্থাপন” শুরু করুন। একই নতুন ডিস্ক ব্যবহার করতে পারবেন।
+array-unfinished = Some files are not back yet. The pool stays closed until they are. Start Replace again. You can use the same new disk or another empty one.
+array-unfinished-open = The new disk isn't in use yet, and the parity isn't updated until it is. Start Replace again. You can use the same new disk or another empty one.
+array-gone-title = { $count } files are gone since the last parity update
+array-gone = On { $disks }. The parity isn't updated until you decide. If you deleted these files, update the parity. If you didn't, leave it as it is: it may still bring them back.
+array-gone-update = Update parity anyway
+array-gone-confirm = Update the parity of { $name }?
+array-gone-warning = After this, the parity can't bring the missing files back. Go on only if you deleted them yourself.
+array-not-restored-title = { $count ->
+    [one] 1 file could not be brought back
+   *[other] { $count } files could not be brought back
+}
+array-not-restored = Something on another disk had changed since the last parity update, so the parity didn't match any more. If you have a backup, get these files from there.
+array-not-restored-list = Download the list
+array-not-restored-dismiss = Dismiss
+array-not-restored-dismissed = List removed
 pool-lock-reason-default = এই এনক্রিপ্ট করা পুলটি লক করা আছে। আনলক না করা পর্যন্ত { $name }-এর শেয়ার, অ্যাপ ও VM স্থগিত থাকবে।
 share-previous-versions = উইন্ডোজের পূর্ববর্তী সংস্করণ
 files-live-missing = বর্তমান শেয়ার থেকে অনুপস্থিত

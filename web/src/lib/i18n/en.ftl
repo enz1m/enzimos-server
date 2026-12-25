@@ -517,6 +517,21 @@ pool-second-copy-changed = A disk has changes of its own
 pool-second-copy-changed-hint = Disk { $serial } was used without the other disk, so the pool doesn't use it now. Nothing on it was deleted. Disconnect it before you restart the server, or the changes on one of the disks can be lost. To get files from it, shut down, connect only this disk, start again and choose Open read-only. When you no longer need them, leave it disconnected and choose Replace.
 pool-unfinished-title = Replacing a disk was interrupted
 pool-unfinished = The copy to the new disk isn't complete. Start Replace again. You can use the same new disk.
+array-unfinished = Some files are not back yet. The pool stays closed until they are. Start Replace again. You can use the same new disk or another empty one.
+array-unfinished-open = The new disk isn't in use yet, and the parity isn't updated until it is. Start Replace again. You can use the same new disk or another empty one.
+array-gone-title = { $count } files are gone since the last parity update
+array-gone = On { $disks }. The parity isn't updated until you decide. If you deleted these files, update the parity. If you didn't, leave it as it is: it may still bring them back.
+array-gone-update = Update parity anyway
+array-gone-confirm = Update the parity of { $name }?
+array-gone-warning = After this, the parity can't bring the missing files back. Go on only if you deleted them yourself.
+array-not-restored-title = { $count ->
+    [one] 1 file could not be brought back
+   *[other] { $count } files could not be brought back
+}
+array-not-restored = Something on another disk had changed since the last parity update, so the parity didn't match any more. If you have a backup, get these files from there.
+array-not-restored-list = Download the list
+array-not-restored-dismiss = Dismiss
+array-not-restored-dismissed = List removed
 pool-lock-reason-default = This encrypted pool is locked. Shares, apps and VMs on { $name } stay paused until unlocked.
 pool-unlock = Unlock…
 pool-unlock-title = Unlock { $name }

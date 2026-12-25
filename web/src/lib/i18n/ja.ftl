@@ -2985,6 +2985,21 @@ pool-second-copy-changed = 独自の変更があるディスクがあります
 pool-second-copy-changed-hint = ディスク { $serial } はもう一方のディスクなしで使われたため、プールは現在このディスクを使っていません。中身は何も削除されていません。サーバーを再起動する前に、このディスクを取り外してください。そうしないと、どちらかのディスクの変更が失われることがあります。ファイルを取り出すには、サーバーをシャットダウンし、このディスクだけを接続して起動し、「読み取り専用で開く」を選んでください。ファイルが不要になったら、取り外したまま「交換」を選んでください。
 pool-unfinished-title = ディスクの交換が中断されました
 pool-unfinished = 新しいディスクへのコピーは完了していません。「交換する」をもう一度始めてください。同じ新しいディスクを使えます。
+array-unfinished = Some files are not back yet. The pool stays closed until they are. Start Replace again. You can use the same new disk or another empty one.
+array-unfinished-open = The new disk isn't in use yet, and the parity isn't updated until it is. Start Replace again. You can use the same new disk or another empty one.
+array-gone-title = { $count } files are gone since the last parity update
+array-gone = On { $disks }. The parity isn't updated until you decide. If you deleted these files, update the parity. If you didn't, leave it as it is: it may still bring them back.
+array-gone-update = Update parity anyway
+array-gone-confirm = Update the parity of { $name }?
+array-gone-warning = After this, the parity can't bring the missing files back. Go on only if you deleted them yourself.
+array-not-restored-title = { $count ->
+    [one] 1 file could not be brought back
+   *[other] { $count } files could not be brought back
+}
+array-not-restored = Something on another disk had changed since the last parity update, so the parity didn't match any more. If you have a backup, get these files from there.
+array-not-restored-list = Download the list
+array-not-restored-dismiss = Dismiss
+array-not-restored-dismissed = List removed
 pool-lock-reason-default = この暗号化プールはロックされています。{ $name } 上の共有、アプリケーション、VM はロック解除されるまで一時停止されます。
 share-previous-versions = Windows 以前のバージョン
 files-live-missing = 現在の共有から欠けています

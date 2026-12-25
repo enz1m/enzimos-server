@@ -46,7 +46,17 @@ older?: OlderState,
 /**
  * Whether a disk's replacement was started and never finished.
  */
-replaceInterrupted: boolean, secondCopy?: SecondCopy, 
+replaceInterrupted: boolean, 
+/**
+ * How many files could not be brought back when an array's disk was
+ * replaced, until somebody dismisses the list.
+ */
+notRestored?: number, 
+/**
+ * How many files are gone from each disk of an array, by disk id, when
+ * that is so many that its parity update waits for somebody to decide.
+ */
+goneFiles?: Record<string, number>, secondCopy?: SecondCopy, 
 /**
  * Minimum replacement size in bytes for each replaceable member, keyed by disk id.
  */

@@ -2353,6 +2353,11 @@ pub fn pool_health_message(
             ))
         }
         "degraded" if pool.second_copy.is_some() => pool.second_copy.map(second_copy_message(name)),
+        "degraded" if pool.kind == PoolKind::Array && pool.replace_interrupted => Some((
+            NotificationLevel::Error,
+            format!("Replacing a disk of pool {name} was interrupted"),
+            "Some files are not back yet, and the pool stays closed until they are. Start Replace again on the Pools page.".into(),
+        )),
         "degraded" if pool.kind == PoolKind::Array => Some((
             NotificationLevel::Error,
             format!("A disk of pool {name} is missing"),
@@ -2925,6 +2930,8 @@ mod tests {
             unproven_disk: None,
             older: None,
             replace_interrupted: false,
+            not_restored: None,
+            gone_files: None,
             second_copy: None,
             replaceable_min_bytes: None,
             vdevs: vec![],

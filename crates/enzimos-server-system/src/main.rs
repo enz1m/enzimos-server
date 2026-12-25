@@ -343,6 +343,9 @@ async fn main() -> ExitCode {
         .with(health::CheckNow {
             state: storage.clone(),
         })
+        .with(health::DismissNotRestored {
+            state: storage.clone(),
+        })
         .with(replace::DiskReplace {
             state: storage.clone(),
         })
@@ -464,6 +467,9 @@ async fn main() -> ExitCode {
             queries
                 .with(Disks)
                 .with(queries::Storage {
+                    state: storage.clone(),
+                })
+                .with(health::NotRestored {
                     state: storage.clone(),
                 })
                 .with(queries::TimeZone)

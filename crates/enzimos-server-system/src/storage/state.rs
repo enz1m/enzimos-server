@@ -183,15 +183,43 @@ pub struct Durable {
     pub unproven: BTreeMap<String, String>,
     /// Devices missing from open ZFS pools, by their ZFS id.
     pub away: BTreeMap<String, Away>,
+    /// How many files a replaced disk of an array lacks, by pool. The list is
+    /// in its own file.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub not_restored: BTreeMap<String, u64>,
+    /// Arrays whose parity update waits because so many files are gone: how
+    /// many, by pool and disk id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub gone_files: BTreeMap<String, BTreeMap<String, u64>>,
     /// What was stopped to close a pool, by pool.
     pub stopped: BTreeMap<String, super::mirror::Stopped>,
 }
 
 impl Durable {
+    /// The attempts to replace a disk of an array that haven't ended well yet,
+    /// by new disk: what was on the old one isn't all back.
+    pub fn rebuilding_array(&self, pool: &str) -> Vec<(&String, &super::mirror::Replacement)> {
+        let array = |p: &&ManagedPool| p.name == pool && p.kind == PoolKind::Array;
+        let Some(managed) = self.pools.iter().find(array) else {
+            return Vec::new();
+        };
+        self.replacements
+            .iter()
+            .filter(|(_, r)| r.pool == pool && managed.disks.contains(&r.old))
+            .collect()
+    }
+
     /// Forgets what a disk was before it is erased.
     pub fn disk_erased(&mut self, id: &str) {
         self.replaced_disks.remove(id);
-        self.replacements.remove(id);
+        // An array stays closed until its files are back on some disk.
+        let waits = self.replacements.get(id).is_some_and(|r| {
+            let attempts = self.rebuilding_array(&r.pool);
+            attempts.iter().any(|(new, _)| *new == id)
+        });
+        if !waits {
+            self.replacements.remove(id);
+        }
         self.unproven.remove(id);
         self.away.retain(|_, a| a.changed.as_deref() != Some(id));
     }

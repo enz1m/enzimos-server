@@ -238,6 +238,16 @@ pub struct Pool {
     /// Whether a disk's replacement was started and never finished.
     #[serde(default)]
     pub replace_interrupted: bool,
+    /// How many files could not be brought back when an array's disk was
+    /// replaced, until somebody dismisses the list.
+    #[ts(optional, type = "number")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_restored: Option<u64>,
+    /// How many files are gone from each disk of an array, by disk id, when
+    /// that is so many that its parity update waits for somebody to decide.
+    #[ts(optional, type = "Record<string, number>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gone_files: Option<std::collections::BTreeMap<String, u64>>,
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second_copy: Option<SecondCopy>,

@@ -36,7 +36,7 @@ const SNAPRAID_CONF: &str = "/etc/snapraid.conf";
 const NO_MEMORY: &str = "This server ran out of memory while working on the parity. Try again when less is running, or add memory.";
 /// What SnapRAID keeps in memory for each block of data, in bytes.
 const BLOCK_MEMORY: u64 = 20;
-const SNAPRAID_STATE: &str = "/var/lib/enzimos-server-system/snapraid";
+pub(super) const SNAPRAID_STATE: &str = "/var/lib/enzimos-server-system/snapraid";
 /// Where keys for disks this server encrypted are kept on each passphrase
 /// disk.
 const KEY_DIR: &str = ".enzimos/keys";
@@ -155,7 +155,40 @@ pub fn open_left(state: &StateFiles) {
     for pool in state.durable().pools {
         let Some(array) = &pool.array else { continue };
         let path = format!("{POOL_ROOT}/{}", pool.name);
+        let durable = state.durable();
+        if !super::health::pool_busy(&pool.name)
+            && let Err(e) = super::mirror::array_not_rebuilt(state, &pool.name)
+        {
+            tracing::warn!(pool = pool.name, %e, "after a replacement that stopped");
+        }
+        if rebuilding_data(&durable, &pool) {
+            let key = format!("{}/unlock", pool.name);
+            if !super::health::pool_busy(&pool.name) && super::health::claim(&key) {
+                close_unfinished(&durable, &pool);
+                super::health::release(&key);
+            }
+            continue;
+        }
         if mounted(&path) {
+            if durable.stopped.contains_key(&pool.name)
+                && !super::health::pool_busy(&pool.name)
+                && let Err(e) = super::mirror::open_array(state, &pool)
+            {
+                tracing::warn!(pool = pool.name, %e, "what was stopped for a replacement");
+            }
+            continue;
+        }
+        // Stopped between the end of a rebuild and opening it again.
+        if array.parity_mode == "snapraid" && !encrypted(array) && array.disks.iter().all(works) {
+            let key = format!("{}/unlock", pool.name);
+            if super::health::pool_busy(&pool.name) || !super::health::claim(&key) {
+                continue;
+            }
+            let opened = open_rebuilt(&pool);
+            super::health::release(&key);
+            if let Err(e) = opened.and_then(|()| shares::sync_runtime_exports(state)) {
+                tracing::warn!(pool = pool.name, %e, "an array with all its disks did not open");
+            }
             continue;
         }
         let connected = |d: &ArrayDisk| Path::new(&d.by_id).exists();
@@ -233,7 +266,7 @@ pub fn parity_status(array: &ArrayConfig) -> ArrayParity {
 }
 
 /// The systemd mount unit for a path (`systemd-escape --path --suffix=mount`).
-fn unit_name(path: &str) -> Result<String, Refusal> {
+pub(super) fn unit_name(path: &str) -> Result<String, Refusal> {
     Ok(run(
         "command-failed",
         "systemd-escape",
@@ -383,6 +416,101 @@ fn largest(disks: &[ArrayDisk]) -> u64 {
     disks.iter().map(|d| d.size_bytes).max().unwrap_or(0)
 }
 
+/// A new partition's UUID, known before the disk is touched.
+pub(super) fn partition_uuid() -> Result<String, Refusal> {
+    std::fs::read_to_string("/proc/sys/kernel/random/uuid")
+        .map(|uuid| uuid.trim().to_owned())
+        .map_err(|e| Refusal("command-failed", e.to_string()))
+}
+
+fn partition_at(uuid: &str) -> Option<std::path::PathBuf> {
+    (!uuid.is_empty())
+        .then(|| std::fs::canonicalize(format!("/dev/disk/by-partuuid/{uuid}")).ok())
+        .flatten()
+}
+
+/// Whether the disk at `by_id` still has the partition made for the array.
+pub(super) fn holds(by_id: &str, partition: &str) -> bool {
+    partition_at(partition).is_some_and(|made| {
+        std::fs::canonicalize(format!("{by_id}-part1")).is_ok_and(|here| here == made)
+    })
+}
+
+/// The mapping of a disk that this server encrypts for an array.
+fn new_mapper(id: &str) -> String {
+    let clean: String = id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    format!("enzimos-array-{clean}")
+}
+
+/// Whether files of a data disk aren't all back on a new disk yet.
+pub(super) fn rebuilding_data(durable: &super::state::Durable, pool: &ManagedPool) -> bool {
+    let data = |old: &String| {
+        let array = pool.array.as_ref();
+        array.is_some_and(|a| a.disks.iter().any(|d| d.id == *old))
+    };
+    let attempts = durable.rebuilding_array(&pool.name);
+    attempts.iter().any(|(_, r)| data(&r.old))
+}
+
+/// Opens an array whose disks are all back, now and after each restart.
+pub(super) fn open_rebuilt(pool: &ManagedPool) -> Result<(), Refusal> {
+    let Some(array) = &pool.array else {
+        return Ok(());
+    };
+    if !array.disks.iter().all(|d| mounted(&d.mount)) {
+        return Ok(());
+    }
+    let merged = unit_name(&format!("{POOL_ROOT}/{}", pool.name))?;
+    if encrypted(array) {
+        run("mount-failed", "systemctl", &["start", &merged])?;
+    } else {
+        run("mount-failed", "systemctl", &["enable", "--now", &merged])?;
+    }
+    Ok(())
+}
+
+/// Unmounts a disk of an array also when something still has files open on it.
+/// The merged folder must be closed first.
+pub(super) fn close(path: &str) -> Result<(), Refusal> {
+    let stopped = run("command-failed", "systemctl", &["stop", &unit_name(path)?]);
+    if mounted(path) {
+        run("command-failed", "umount", &["--lazy", path])?;
+    }
+    if mounted(path) {
+        stopped?;
+    }
+    Ok(())
+}
+
+/// Unmounts new disks whose files aren't all back, so that the replacement
+/// can be tried again and nothing takes them for the old disk.
+fn close_unfinished(durable: &super::state::Durable, pool: &ManagedPool) {
+    let Some(array) = &pool.array else { return };
+    for (new, attempt) in durable.rebuilding_array(&pool.name) {
+        let Some(slot) = array.disks.iter().find(|d| d.id == attempt.old) else {
+            continue;
+        };
+        let mapping = format!("/dev/mapper/{}", new_mapper(new));
+        let source = try_run(
+            "findmnt",
+            &["-n", "-o", "SOURCE", "--mountpoint", &slot.mount],
+        );
+        let ours = source.is_some_and(|source| {
+            source.trim() == mapping
+                || std::fs::canonicalize(source.trim()).ok() == partition_at(&attempt.partition)
+        });
+        if ours {
+            let _ = close(&slot.mount);
+        }
+        if Path::new(&mapping).exists() && !mounted(&slot.mount) {
+            let _ = super::unraid::close(&new_mapper(new));
+        }
+    }
+}
+
 /// Erases a disk and gives it one partition with XFS for an array: plain, or
 /// in an encrypted array LUKS with a new random key that is kept on every
 /// unlocked passphrase disk. The mapping is left open. The caller has made
@@ -393,13 +521,16 @@ pub(super) fn prepare_disk(
     reviewed: &super::erase::Contents,
     mount: &str,
     label: &str,
+    partition: &str,
 ) -> Result<ArrayDisk, Refusal> {
     check_key_home(array, &disk.id)?;
     let prepared = super::erase::erase_held(disk, reviewed)?;
     let mut changes = super::erase::Changes::default();
     changes.done(format!("{} {} was erased", disk.model, disk.serial));
-    super::erase::handoff(&[prepared], || format_disk(array, disk, mount, label))
-        .map_err(|e| changes.fail(e))
+    super::erase::handoff(&[prepared], || {
+        format_disk(array, disk, mount, label, partition)
+    })
+    .map_err(|e| changes.fail(e))
 }
 
 /// [`prepare_disk`] once the disk is erased.
@@ -408,6 +539,7 @@ fn format_disk(
     disk: &super::pools::PlannedDisk,
     mount: &str,
     label: &str,
+    uuid: &str,
 ) -> Result<ArrayDisk, Refusal> {
     let (id, by_id, size_bytes) = (disk.id.as_str(), disk.by_id.as_str(), disk.size_bytes);
     run(
@@ -415,9 +547,10 @@ fn format_disk(
         "sh",
         &[
             "-c",
-            "printf 'label: gpt\\ntype=linux\\n' | sfdisk --quiet \"$1\"",
+            "printf 'label: gpt\\ntype=linux, uuid=%s\\n' \"$2\" | sfdisk --quiet \"$1\"",
             "sfdisk",
             by_id,
+            uuid,
         ],
     )?;
     run("command-failed", "udevadm", &["settle"])?;
@@ -438,11 +571,7 @@ fn format_disk(
         mapper: String::new(),
     };
     if encrypted(array) {
-        let clean: String = id
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
-        disk.mapper = format!("enzimos-array-{clean}");
+        disk.mapper = new_mapper(id);
         let mut key = vec![0u8; 64];
         std::fs::File::open("/dev/urandom")
             .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut key))
@@ -561,9 +690,19 @@ pub fn unlock(state: &StateFiles, pool: &str, passphrase: &str) -> Result<Value,
         .as_ref()
         .filter(|a| encrypted(a))
         .ok_or_else(|| Refusal("request-invalid", format!("{pool} is not encrypted")))?;
+    // The place of a disk whose files aren't all back stays empty, and the
+    // merged view closed.
+    let rebuilding = durable.rebuilding_array(pool);
+    let closed = rebuilding_data(&durable, managed);
+    let usable = |d: &&ArrayDisk| !rebuilding.iter().any(|(_, r)| r.old == d.id);
     let open_now = |d: &ArrayDisk| Path::new(&format!("/dev/mapper/{}", d.mapper)).exists();
     let mut opened: Vec<String> = Vec::new();
-    for disk in array.disks.iter().filter(|d| d.key == "passphrase") {
+    for disk in array
+        .disks
+        .iter()
+        .filter(|d| d.key == "passphrase")
+        .filter(usable)
+    {
         if open_now(disk) || !Path::new(&disk.by_id).exists() {
             continue;
         }
@@ -587,7 +726,12 @@ pub fn unlock(state: &StateFiles, pool: &str, passphrase: &str) -> Result<Value,
         }
         Ok(())
     };
-    for disk in array.disks.iter().filter(|d| d.key == "passphrase") {
+    for disk in array
+        .disks
+        .iter()
+        .filter(|d| d.key == "passphrase")
+        .filter(usable)
+    {
         start(disk)?;
     }
     let keyed: Vec<&ArrayDisk> = array
@@ -600,6 +744,7 @@ pub fn unlock(state: &StateFiles, pool: &str, passphrase: &str) -> Result<Value,
                 .filter(|_| array.parity_mode == "snapraid"),
         )
         .filter(|d| d.key == "keyfile")
+        .filter(usable)
         .collect();
     for disk in keyed {
         if !open_now(disk) && Path::new(&disk.by_id).exists() {
@@ -609,7 +754,7 @@ pub fn unlock(state: &StateFiles, pool: &str, passphrase: &str) -> Result<Value,
         }
         start(disk)?;
     }
-    if array.disks.iter().all(|d| mounted(&d.mount)) {
+    if !closed && array.disks.iter().all(|d| mounted(&d.mount)) {
         let merged = unit_name(&format!("{POOL_ROOT}/{pool}"))?;
         run("mount-failed", "systemctl", &["start", &merged])?;
     }
@@ -882,6 +1027,10 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
         mapper: String::new(),
     });
     state.update_durable(|s| {
+        // From an earlier array of this name.
+        s.replacements.retain(|_, r| r.pool != name);
+        s.not_restored.remove(&name);
+        s.gone_files.remove(&name);
         s.pools.push(ManagedPool {
             name: name.clone(),
             kind: PoolKind::Array,
@@ -1051,7 +1200,14 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
     let target: super::pools::PlannedDisk = (&planned[0]).into();
     let reviewed = super::erase::reviewed(plan, &target)?;
     inventory::refuse_smart([target.id.as_str()])?;
-    disk = prepare_disk(&array, &target, &reviewed, &mount, "snapraid")?;
+    disk = prepare_disk(
+        &array,
+        &target,
+        &reviewed,
+        &mount,
+        "snapraid",
+        &partition_uuid()?,
+    )?;
     progress("formatting");
     let unit = unit_name(&mount)?;
     let at_boot = !encrypted(&array);

@@ -876,6 +876,20 @@
     const days = Math.round((at - Date.now() / 1000) / 86400);
     return days <= 0 ? t("check-due-now") : t("check-due-days", { days });
   }
+  let gonePool = $state<Pool | null>(null);
+  let goneOpen = $state(false);
+  async function saveNotRestored(pool: Pool) {
+    try {
+      const { files } = await api.notRestored(pool.name);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([files], { type: "text/plain" }));
+      a.download = `${pool.name}-files.txt`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    } catch (e) {
+      showToast("error", t("array-not-restored-list"), describe(e));
+    }
+  }
   async function quietly(operation: string, params: Record<string, unknown>, done: string) {
     try {
       const op = await api.plan(operation, params);
@@ -1516,8 +1530,32 @@
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
               <strong>{t("pool-unfinished-title")}</strong>
-              <span>{t("pool-unfinished")}</span>
+              <span>{t(pool.kind !== "array" ? "pool-unfinished" : pool.health === "online" ? "array-unfinished-open" : "array-unfinished")}</span>
             </div>
+          </div>
+        {/if}
+
+        {#if pool.goneFiles && !pool.replaceInterrupted}
+          {@const gone = Object.entries(pool.goneFiles)}
+          <div class="callout danger">
+            <Icon name="triangle-alert" size={16} />
+            <div class="callout-body">
+              <strong>{t("array-gone-title", { count: gone.reduce((sum, [, n]) => sum + n, 0) })}</strong>
+              <span>{t("array-gone", { disks: gone.map(([id, n]) => `${shortId(id)} (${n})`).join(", ") })}</span>
+            </div>
+            <Button size="md" onclick={() => { gonePool = pool; goneOpen = true; }}>{t("array-gone-update")}</Button>
+          </div>
+        {/if}
+
+        {#if pool.notRestored}
+          <div class="callout warning">
+            <Icon name="triangle-alert" size={16} />
+            <div class="callout-body">
+              <strong>{t("array-not-restored-title", { count: pool.notRestored })}</strong>
+              <span>{t("array-not-restored")}</span>
+            </div>
+            <Button size="md" icon="download" onclick={() => saveNotRestored(pool)}>{t("array-not-restored-list")}</Button>
+            <Button size="md" onclick={() => quietly("array-not-restored-dismiss", { pool: pool.name }, t("array-not-restored-dismissed"))}>{t("array-not-restored-dismiss")}</Button>
           </div>
         {/if}
 
@@ -1544,7 +1582,7 @@
           </div>
         {/if}
 
-        {#if pool.health === "degraded" && pool.kind === "array" && !pool.lockReason}
+        {#if pool.health === "degraded" && pool.kind === "array" && !pool.lockReason && !pool.replaceInterrupted}
           <div class="callout danger">
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
@@ -2024,6 +2062,17 @@
     <div class="form"><p class="intro">{t("array-parity-intro")}</p></div>
   {/snippet}
 </ChangeDialog>
+
+<ChangeDialog
+  bind:open={goneOpen}
+  title={t("array-gone-confirm", { name: gonePool?.name ?? "" })}
+  confirm={t("array-gone-update")}
+  destructive
+  done={t("check-started")}
+  warning={t("array-gone-warning")}
+  request={() => (gonePool ? { operation: "pool-check-run", params: { pool: gonePool.name, kind: "sync", anyway: true } } : null)}
+  ondone={onchanged}
+/>
 
 <UnlockDialog
   bind:open={unlockOpen}

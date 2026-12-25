@@ -2985,6 +2985,21 @@ pool-second-copy-changed = Sebuah disk punya perubahannya sendiri
 pool-second-copy-changed-hint = Disk { $serial } pernah dipakai tanpa disk lainnya, jadi pool ini tidak memakainya sekarang. Tidak ada yang dihapus dari disk itu. Lepaskan disk ini sebelum memulai ulang server, atau perubahan di salah satu disk bisa hilang. Untuk mengambil berkas darinya, matikan server, hubungkan hanya disk ini, nyalakan lagi, lalu pilih “Buka hanya baca”. Jika berkas itu tidak diperlukan lagi, biarkan disk terlepas dan pilih Ganti.
 pool-unfinished-title = Penggantian disk terputus
 pool-unfinished = Penyalinan ke disk baru belum selesai. Mulai lagi “Ganti”. Anda bisa memakai disk baru yang sama.
+array-unfinished = Some files are not back yet. The pool stays closed until they are. Start Replace again. You can use the same new disk or another empty one.
+array-unfinished-open = The new disk isn't in use yet, and the parity isn't updated until it is. Start Replace again. You can use the same new disk or another empty one.
+array-gone-title = { $count } files are gone since the last parity update
+array-gone = On { $disks }. The parity isn't updated until you decide. If you deleted these files, update the parity. If you didn't, leave it as it is: it may still bring them back.
+array-gone-update = Update parity anyway
+array-gone-confirm = Update the parity of { $name }?
+array-gone-warning = After this, the parity can't bring the missing files back. Go on only if you deleted them yourself.
+array-not-restored-title = { $count ->
+    [one] 1 file could not be brought back
+   *[other] { $count } files could not be brought back
+}
+array-not-restored = Something on another disk had changed since the last parity update, so the parity didn't match any more. If you have a backup, get these files from there.
+array-not-restored-list = Download the list
+array-not-restored-dismiss = Dismiss
+array-not-restored-dismissed = List removed
 pool-lock-reason-default = Pool terenkripsi ini terkunci. Folder bersama, aplikasi, dan VM di { $name } tetap dijeda sampai kuncinya dibuka.
 share-previous-versions = Windows Versi Sebelumnya
 files-live-missing = Hilang dari share saat ini

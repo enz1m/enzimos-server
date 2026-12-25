@@ -207,6 +207,7 @@ export const api = {
   logs: (source: string, opts: { lines?: number; since?: string; search?: string } = {}) =>
     request<{ logs: string }>("GET", `/settings/logs?${new URLSearchParams({ source, lines: String(opts.lines ?? 500), since: opts.since ?? "", search: opts.search ?? "" })}`),
   smart: (disk: string) => request<SmartDetails>("GET", `/storage/disks/${encodeURIComponent(disk)}/smart`),
+  notRestored: (pool: string) => request<{ files: string }>("GET", `/storage/pools/${encodeURIComponent(pool)}/not-restored`),
   smartSettings: () => request<SmartSettings>("GET", "/storage/smart-settings"),
   burnIns: () => request<BurnIn[]>("GET", "/storage/burn-ins"),
   appUsage: () => request<AppSample[]>("GET", "/apps/usage"),

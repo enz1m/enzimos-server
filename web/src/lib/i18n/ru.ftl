@@ -3046,6 +3046,21 @@ pool-second-copy-changed = На одном диске есть свои изме
 pool-second-copy-changed-hint = Диск { $serial } использовался без другого диска, поэтому сейчас пул его не использует. С него ничего не удалено. Отключите его до перезапуска сервера, иначе изменения на одном из дисков могут пропасть. Чтобы забрать с него файлы, выключите сервер, подключите только этот диск, включите снова и выберите «Открыть только для чтения». Когда файлы больше не нужны, оставьте диск отключённым и выберите «Заменить».
 pool-unfinished-title = Замена диска была прервана
 pool-unfinished = Копирование на новый диск не завершено. Снова запустите «Заменить». Можно использовать тот же новый диск.
+array-unfinished = Some files are not back yet. The pool stays closed until they are. Start Replace again. You can use the same new disk or another empty one.
+array-unfinished-open = The new disk isn't in use yet, and the parity isn't updated until it is. Start Replace again. You can use the same new disk or another empty one.
+array-gone-title = { $count } files are gone since the last parity update
+array-gone = On { $disks }. The parity isn't updated until you decide. If you deleted these files, update the parity. If you didn't, leave it as it is: it may still bring them back.
+array-gone-update = Update parity anyway
+array-gone-confirm = Update the parity of { $name }?
+array-gone-warning = After this, the parity can't bring the missing files back. Go on only if you deleted them yourself.
+array-not-restored-title = { $count ->
+    [one] 1 file could not be brought back
+   *[other] { $count } files could not be brought back
+}
+array-not-restored = Something on another disk had changed since the last parity update, so the parity didn't match any more. If you have a backup, get these files from there.
+array-not-restored-list = Download the list
+array-not-restored-dismiss = Dismiss
+array-not-restored-dismissed = List removed
 pool-lock-reason-default = Этот зашифрованный пул заблокирован. Общие ресурсы, приложения и виртуальные машины на { $name } остаются приостановленными до разблокировки.
 share-previous-versions = Windows Предыдущие версии
 files-live-missing = Не включено в текущую долю

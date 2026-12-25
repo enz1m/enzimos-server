@@ -1006,6 +1006,8 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                 unproven_disk: None,
                 older: None,
                 replace_interrupted: false,
+                not_restored: None,
+                gone_files: None,
                 second_copy: None,
                 replaceable_min_bytes: None,
             }

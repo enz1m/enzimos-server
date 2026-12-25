@@ -2982,6 +2982,21 @@ pool-second-copy-changed = 一个磁盘上有它自己的更改
 pool-second-copy-changed-hint = 磁盘 { $serial } 曾在没有另一个磁盘的情况下使用过，因此存储池现在不使用它。上面的内容没有被删除。重新启动服务器之前请先断开它，否则其中一个磁盘上的更改可能会丢失。要取回其中的文件，请关闭服务器，只连接此磁盘，重新启动，然后选择“以只读方式打开”。不再需要这些文件时，请让它保持断开并选择“更换”。
 pool-unfinished-title = 磁盘更换被中断
 pool-unfinished = 到新磁盘的复制尚未完成。请重新开始“更换”。您可以使用同一块新磁盘。
+array-unfinished = Some files are not back yet. The pool stays closed until they are. Start Replace again. You can use the same new disk or another empty one.
+array-unfinished-open = The new disk isn't in use yet, and the parity isn't updated until it is. Start Replace again. You can use the same new disk or another empty one.
+array-gone-title = { $count } files are gone since the last parity update
+array-gone = On { $disks }. The parity isn't updated until you decide. If you deleted these files, update the parity. If you didn't, leave it as it is: it may still bring them back.
+array-gone-update = Update parity anyway
+array-gone-confirm = Update the parity of { $name }?
+array-gone-warning = After this, the parity can't bring the missing files back. Go on only if you deleted them yourself.
+array-not-restored-title = { $count ->
+    [one] 1 file could not be brought back
+   *[other] { $count } files could not be brought back
+}
+array-not-restored = Something on another disk had changed since the last parity update, so the parity didn't match any more. If you have a backup, get these files from there.
+array-not-restored-list = Download the list
+array-not-restored-dismiss = Dismiss
+array-not-restored-dismissed = List removed
 pool-lock-reason-default = 此加密池已锁定。 { $name } 上的共享、应用程序和 VM 将暂停,直到解锁。
 share-previous-versions = Windows 以前版本
 files-live-missing = 目前份额中缺少的数额

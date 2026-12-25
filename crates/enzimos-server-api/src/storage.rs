@@ -147,6 +147,7 @@ pub const OPERATIONS: &[(&str, Confirm)] = &[
     ("array-parity", Session),
     ("pool-check-set", Session),
     ("pool-check-run", Session),
+    ("array-not-restored-dismiss", Session),
     ("smart-test", Session),
     ("disk-burn-in", Session),
     ("disk-burn-in-stop", Session),
@@ -208,6 +209,7 @@ pub fn routes() -> Router<AppState> {
         .route("/storage/smart-pools/{kind}", post(forecast))
         .route("/storage/snapshots", get(snapshots))
         .route("/storage/disks/{id}/smart", get(smart))
+        .route("/storage/pools/{name}/not-restored", get(not_restored))
         .route("/storage/smart-settings", get(smart_settings))
         .route("/settings/power", get(power_settings))
         .route("/storage/burn-ins", get(burn_ins))
@@ -750,6 +752,20 @@ async fn lock_unraid(
 
 /// `GET /api/v1/storage/disks/{id}/smart`: the disk's attribute table and
 /// self-test log.
+/// `GET /api/v1/storage/pools/{name}/not-restored`: the files that could not
+/// be brought back when a disk was replaced, one on each line.
+async fn not_restored(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>> {
+    let name = Call::Query {
+        name: "array-not-restored".into(),
+        params: json!({ "pool": name }),
+    };
+    Ok(Json(state.system.call(name).await?))
+}
+
 async fn smart(
     State(state): State<AppState>,
     _admin: Admin,
@@ -925,7 +941,9 @@ pub(crate) fn spawn_app_install_watcher(state: AppState, id: String) {
                     }
                     break;
                 }
-                OperationState::Planned | OperationState::Queued | OperationState::Running => continue,
+                OperationState::Planned | OperationState::Queued | OperationState::Running => {
+                    continue;
+                }
                 OperationState::Cancelled => break,
             }
         }

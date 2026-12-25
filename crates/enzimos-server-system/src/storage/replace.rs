@@ -549,8 +549,10 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
             return Ok(json!({ "pool": pool_name, "replaced": old_id, "with": new.id }));
         }
         PoolKind::Array => {
-            let member = replace_array(&pool, &old_id, new, &reviewed, progress)?;
+            let member = replace_array(state, &pool, &old_id, new, &reviewed, progress)?;
             state.update_durable(|s| {
+                s.replacements
+                    .retain(|_, r| r.pool != pool_name || r.old != old_id);
                 if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool_name)
                     && let Some(a) = p.array.as_mut()
                 {
@@ -560,8 +562,14 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
                         }
                     }
                 }
+                if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool_name) {
+                    replace_member_id(&mut p.disks, &old_id, &new.id);
+                }
+                s.gone_files.remove(&pool_name);
                 Ok(())
             })?;
+            array::open_rebuilt(&pool)?;
+            super::mirror::open_array(state, &pool)?;
         }
     }
     state.update_durable(|s| {
@@ -744,6 +752,7 @@ fn copy_and_check(
                 pool: pool.name.clone(),
                 old: r.old_id.to_owned(),
                 member: None,
+                partition: String::new(),
             },
         );
         // Until it has been checked, whatever interrupts that.
@@ -1056,6 +1065,7 @@ pub(super) fn unlock(
 }
 
 fn replace_array(
+    state: &StateFiles,
     pool: &ManagedPool,
     old_id: &str,
     new: &ImportDisk,
@@ -1066,22 +1076,13 @@ fn replace_array(
     let (slot, old) =
         array_slot(pool, old_id).ok_or_else(|| Refusal("plan-stale", old_id.into()))?;
     let merged = format!("{POOL_ROOT}/{}", pool.name);
-    let unit = |path: &str| -> Result<String, Refusal> {
-        Ok(run(
-            "command-failed",
-            "systemd-escape",
-            &["--path", "--suffix=mount", path],
-        )?
-        .trim()
-        .to_owned())
-    };
     array::check_key_home(array_config, old_id)?;
     // Before the array is closed: a refusal later would leave it closed.
     super::inventory::refuse_smart([new.id.as_str()])?;
     progress("replace-format");
     // Nothing may write to the old disk's place until it is rebuilt.
-    let _ = try_run("systemctl", &["stop", &unit(&merged)?]);
-    let _ = try_run("systemctl", &["stop", &unit(&old.mount)?]);
+    super::mirror::close_array(state, pool)?;
+    array::close(&old.mount)?;
     if old.encrypted {
         let _ = super::unraid::close(&old.mapper);
     }
@@ -1090,41 +1091,187 @@ fn replace_array(
     } else {
         "array"
     };
-    let disk = array::prepare_disk(array_config, &new.into(), reviewed, &old.mount, label)?;
-    let at_boot = !array_config
+    // Kept until everything is back: whatever interrupts this, the new disk
+    // doesn't count as the old one, and the parity isn't updated from it.
+    let first = state.durable().rebuilding_array(&pool.name).is_empty();
+    let partition = array::partition_uuid()?;
+    state.update_durable(|s| {
+        s.disk_erased(&new.id);
+        s.replacements.insert(
+            new.id.clone(),
+            super::mirror::Replacement {
+                pool: pool.name.clone(),
+                old: old_id.to_owned(),
+                member: None,
+                partition: partition.clone(),
+            },
+        );
+        Ok(())
+    })?;
+    let prepared = array::prepare_disk(
+        array_config,
+        &new.into(),
+        reviewed,
+        &old.mount,
+        label,
+        &partition,
+    );
+    let disk = match prepared {
+        Ok(disk) => disk,
+        // The array is as it was, unless an earlier attempt got further.
+        Err(e) if first => {
+            state.update_durable(|s| {
+                s.replacements.remove(&new.id);
+                Ok(())
+            })?;
+            if !old.encrypted
+                && try_run("systemctl", &["start", &array::unit_name(&merged)?]).is_some()
+            {
+                super::mirror::open_array(state, pool)?;
+            }
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    };
+    let unit_name = array::unit_name(&old.mount)?;
+    let write_unit = |at_boot: bool| {
+        super::pools::write_unit(
+            &format!("/etc/systemd/system/{unit_name}"),
+            &array::disk_unit(&array::device(&disk), &disk.mount, "xfs", at_boot),
+        )?;
+        run("command-failed", "systemctl", &["daemon-reload"])
+    };
+    // After a restart the new disk isn't mounted, and the array stays closed,
+    // until everything is back.
+    let _ = try_run("systemctl", &["disable", &unit_name]);
+    if slot != "parity" {
+        let _ = try_run("systemctl", &["disable", &array::unit_name(&merged)?]);
+    }
+    write_unit(false)?;
+    run("command-failed", "sync", &["-f", "/etc/systemd/system"])?;
+    run("mount-failed", "systemctl", &["start", &unit_name])?;
+    if let Err(e) = rebuild_array(state, &pool.name, &slot, &disk, progress) {
+        let _ = array::close(&disk.mount);
+        if disk.encrypted {
+            let _ = super::unraid::close(&disk.mapper);
+        }
+        return Err(e);
+    }
+    let encrypted = array_config
         .disks
         .iter()
         .chain(std::iter::once(&disk))
         .any(|d| d.encrypted);
-    let unit_name = unit(&old.mount)?;
-    std::fs::write(
-        format!("/etc/systemd/system/{unit_name}"),
-        array::disk_unit(&array::device(&disk), &disk.mount, "xfs", at_boot),
-    )
-    .map_err(|e| Refusal("command-failed", e.to_string()))?;
-    run("command-failed", "systemctl", &["daemon-reload"])?;
-    if at_boot {
+    if !encrypted {
+        write_unit(true)?;
         run("command-failed", "systemctl", &["reenable", &unit_name])?;
+        run("command-failed", "sync", &["-f", "/etc/systemd/system"])?;
     }
-    run("mount-failed", "systemctl", &["start", &unit_name])?;
+    Ok(disk)
+}
+
+/// Brings the files of a disk back from the parity, or the parity itself.
+/// Some files may not come back: what protected them was changed on another
+/// disk since the last parity update. They are listed for the owner.
+fn rebuild_array(
+    state: &StateFiles,
+    pool: &str,
+    slot: &str,
+    disk: &ArrayDisk,
+    progress: &ProgressFn,
+) -> Result<(), Refusal> {
     progress("replace-rebuild");
     let log = format!("/var/lib/enzimos-server-system/snapraid/fix-{slot}.log");
-    array::parity("rebuild-failed", &["-d", &slot, "-l", &log, "fix"])?;
+    // Written anew: an old one could speak for a rebuild that never ran.
+    let _ = std::fs::remove_file(&log);
+    let mut lost = Vec::new();
+    let fixed = array::parity("rebuild-failed", &["-d", slot, "-l", &log, "fix"]);
+    let said = std::fs::read(&log).unwrap_or_default();
+    let said = String::from_utf8_lossy(&said);
+    if let Err(e) = fixed {
+        lost = lost_files(&said, slot).ok_or(e)?;
+    }
     progress("replace-check");
-    array::parity("rebuild-failed", &["-d", &slot, "-a", "check"])?;
+    if lost.is_empty() {
+        array::parity("rebuild-failed", &["-d", slot, "-a", "check"])?;
+    }
     if slot != "parity" {
         share_rebuilt(&disk.mount)?;
     }
     progress("replace-sync");
-    array::parity("parity-sync-failed", &["sync"])?;
-    let data_mounted = array_config
-        .disks
-        .iter()
-        .all(|d| try_run("findmnt", &["-n", "--mountpoint", &d.mount]).is_some());
-    if data_mounted {
-        run("mount-failed", "systemctl", &["start", &unit(&merged)?])?;
+    all_back(slot, &said, &lost)?;
+    // After this SnapRAID has forgotten them.
+    if !lost.is_empty() {
+        health::keep_not_restored(state, pool, &lost)?;
     }
-    Ok(disk)
+    array::parity("parity-sync-failed", &["sync"])
+}
+
+/// Refuses when SnapRAID finds a file missing or different on the new disk
+/// that the rebuild neither wrote nor gave up: it stopped early, also when it
+/// doesn't say so, and the next parity update would forget the rest.
+fn all_back(slot: &str, rebuild: &str, lost: &[String]) -> Result<(), Refusal> {
+    let log = "/var/lib/enzimos-server-system/snapraid/rebuilt.log";
+    let _ = std::fs::remove_file(log);
+    let (_, text) = array::snapraid(&["-l", log, "diff"]);
+    let said = std::fs::read(log).unwrap_or_default();
+    match not_back(&String::from_utf8_lossy(&said), rebuild, slot, lost) {
+        Some(0) => Ok(()),
+        Some(count) => Err(Refusal(
+            "rebuild-failed",
+            format!("the rebuild stopped early: {count} files are not back yet"),
+        )),
+        None => Err(Refusal("rebuild-failed", health::last_lines(&text, 4))),
+    }
+}
+
+/// How many files `snapraid diff` finds missing or different on a disk, apart
+/// from the lost ones and those the rebuild finished. On a new disk it can take
+/// another name of a hard-linked file for the file itself, and then calls every
+/// name of it removed.
+fn not_back(diff: &str, rebuild: &str, slot: &str, lost: &[String]) -> Option<usize> {
+    if !diff.lines().any(|l| l.starts_with("summary:exit:")) {
+        return None;
+    }
+    let start = format!("status:recovered:{slot}:");
+    let back: std::collections::HashSet<String> = rebuild
+        .lines()
+        .filter_map(|l| l.strip_prefix(&start))
+        .map(health::unescape)
+        .collect();
+    let starts = ["remove", "update"].map(|what| format!("scan:{what}:{slot}:"));
+    let changed = diff.lines().filter_map(|line| {
+        let rest = starts.iter().find_map(|start| line.strip_prefix(start))?;
+        Some(health::unescape(rest.split(':').next()?))
+    });
+    Some(
+        changed
+            .filter(|file| !back.contains(file) && !lost.contains(file))
+            .count(),
+    )
+}
+
+/// The files SnapRAID could not bring back, when it went through everything
+/// and could read every disk: trying again would bring back no more.
+fn lost_files(log: &str, slot: &str) -> Option<Vec<String>> {
+    let has = |line: &str| log.lines().any(|l| l == line);
+    if !has("summary:exit:unrecoverable") || !has("summary:error_io:0") {
+        return None;
+    }
+    let start = format!("status:unrecoverable:{slot}:");
+    let mut lost: std::collections::BTreeSet<&str> =
+        log.lines().filter_map(|l| l.strip_prefix(&start)).collect();
+    // Another name of a lost file is lost with it. This is also written for
+    // names that did come back.
+    let start = format!("hardlink_error:{slot}:");
+    let names = log.lines().filter_map(|line| {
+        let mut parts = line.strip_prefix(&start)?.split(':');
+        let name = parts.next()?;
+        lost.contains(parts.next()?).then_some(name)
+    });
+    let names: Vec<&str> = names.collect();
+    lost.extend(names);
+    (!lost.is_empty()).then(|| lost.into_iter().map(health::unescape).collect())
 }
 
 /// SnapRAID keeps no owners or permissions, so `fix` recreates files as

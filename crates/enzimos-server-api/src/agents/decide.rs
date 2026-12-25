@@ -64,6 +64,7 @@ const RULES: &[(&str, Rule)] = &[
     ("app-restore-retry", Never),
     ("apps-web-ports", Never),
     ("array-parity", Never),
+    ("array-not-restored-dismiss", Never),
     ("backups-setup", Never),
     ("dataset-change", Never),
     ("dataset-create", Never),
