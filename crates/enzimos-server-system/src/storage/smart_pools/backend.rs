@@ -77,7 +77,10 @@ pub(super) fn cut_over_fast_mirror(
             c.close_admission()?,
             "FastMirror writer still executing at cutover",
         )?;
-        super::readiness::stop_area_folders(id, &area)?;
+        {
+            let _changing = super::access::Changing::begin(id)?;
+            s.close_home_folders(id, &area)?;
+        }
         c.retire(s)?;
     }
     // The new side stays the only one in use if the other one failed. Its
@@ -3639,7 +3642,11 @@ impl Operation {
                 let mut layout = layout;
                 if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &fm.fs_uuid) {
                     require(c.close_admission()?, "FastMirror writer still executing")?;
-                    super::readiness::stop_area_folders(id, &fm.fs_uuid)?;
+                    drop(priority.take());
+                    {
+                        let _changing = super::access::Changing::begin(id)?;
+                        s.close_home_folders(id, &fm.fs_uuid)?;
+                    }
                     c.retire(&mut s)?;
                     let super::Assembly::Ready {
                         revision,
