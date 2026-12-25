@@ -185,6 +185,22 @@ impl Apps {
         Some(format!("{}-{}", dir.ino(), created.as_nanos()))
     }
 
+    fn kept_record(&self, dataset: &str, path: &str) -> Result<PathBuf, Refusal> {
+        use sha2::Digest;
+        use std::os::unix::fs::MetadataExt;
+        // A fresh data directory can have the same pool, name and inode.
+        let fail = |e: std::io::Error| Refusal("state-unreadable", e.to_string());
+        let meta = std::fs::metadata(path).map_err(fail)?;
+        let birth = meta
+            .created()
+            .map_err(fail)?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| Refusal("state-unreadable", e.to_string()))?;
+        let key = format!("{dataset}:{}:{}", meta.ino(), birth.as_nanos());
+        let digest = sha2::Sha256::digest(key);
+        Ok(self.state.join("kept").join(data_encoding::HEXLOWER.encode(&digest)))
+    }
+
     fn compose_file(&self, id: &str) -> PathBuf {
         self.dir(id).join("compose.json")
     }
@@ -2114,9 +2130,39 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
             "the storage changed since the review".into(),
         ));
     }
+    let existing_mode = plan["existingData"].as_str();
+    let exists = Path::new(&placement.data_path).exists();
+    let reused_existing = existing_mode == Some("reuse") && exists;
+    let record = if existing_mode.is_some() && exists {
+        Some(apps.kept_record(&placement.dataset, &placement.data_path)?)
+    } else {
+        None
+    };
+    let mut saved = BTreeMap::new();
+    if reused_existing && let Some(path) = &record {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let old: Installed = serde_json::from_slice(&bytes)
+                    .map_err(|e| Refusal("state-unreadable", e.to_string()))?;
+                if old.id == id
+                    && old.dataset == placement.dataset
+                    && old.data_path == placement.data_path
+                {
+                    saved = old.secrets;
+                    saved.remove(render::AI_TOKEN);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Refusal("state-unreadable", e.to_string())),
+        }
+    }
     let mut secrets = BTreeMap::new();
     for name in render::secret_names(&app) {
-        secrets.insert(name, random_secret()?);
+        let value = match saved.remove(&name) {
+            Some(value) => value,
+            None => random_secret()?,
+        };
+        secrets.insert(name, value);
     }
     let other_lan_ips = other_catalogue_lan_ips(apps, &id);
     let lan_address = plan["lanAddress"]
@@ -2161,8 +2207,6 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         update_policy: AppUpdatePolicy::default(),
         advanced,
     };
-    let existing_mode = plan["existingData"].as_str();
-    let reused_existing = existing_mode == Some("reuse") && Path::new(&installed.data_path).exists();
     if reused_existing {
         progress("app-reuse-data");
         let _ = adopt_dataset(apps, pool, &installed.dataset);
@@ -2228,6 +2272,9 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
     if let Err(e) = outcome {
         undo(apps, &installed);
         return Err(e);
+    }
+    if let Some(path) = record {
+        let _ = std::fs::remove_file(path);
     }
     sync_firewall(apps);
     Ok(
@@ -3368,6 +3415,11 @@ impl Provider for AppRemove {
                         "the app was moved or installed again since the review".into(),
                     ));
                 }
+                if plan["keepData"] != false {
+                    let path = apps.kept_record(&installed.dataset, &installed.data_path)?;
+                    private_dir(&apps.state.join("kept"))?;
+                    write_private(&path, &serde_json::to_vec(&installed).expect("json"))?;
+                }
                 progress("app-remove-stop");
                 stop_and_forget_images(&apps, &id)?;
                 if plan["keepData"] == false {
@@ -4127,6 +4179,25 @@ mod tests {
             .unwrap_err();
         assert_eq!(refusal.0, "plan-stale");
         assert!(apps.dir("immich").exists());
+    }
+
+    #[test]
+    fn kept_record_follows_only_the_original_data_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = Apps {
+            state: dir.path().to_owned(),
+            storage: StateFiles::new(dir.path().join("durable"), dir.path().join("runtime")),
+        };
+        let data = dir.path().join("data");
+        let record = |dataset| apps.kept_record(dataset, data.to_str().unwrap()).unwrap();
+        std::fs::create_dir(&data).unwrap();
+        let first = record("tank/app-notes");
+        std::fs::write(data.join("notes"), "hello").unwrap();
+        assert_eq!(first, record("tank/app-notes"));
+        assert_ne!(first, record("other/app-notes"));
+        std::fs::rename(&data, dir.path().join("old")).unwrap();
+        std::fs::create_dir(&data).unwrap();
+        assert_ne!(first, record("tank/app-notes"));
     }
 
     #[test]
