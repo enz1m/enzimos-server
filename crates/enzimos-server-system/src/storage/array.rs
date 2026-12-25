@@ -131,6 +131,75 @@ pub(crate) fn whole(pool: &ManagedPool) -> bool {
     pool.array.is_some() && health(pool) == "online"
 }
 
+/// The disks to open an array from while others are missing, when nothing else
+/// can bring their files back. One with SnapRAID waits for a replacement.
+fn left_open(
+    array: &ArrayConfig,
+    connected: impl Fn(&ArrayDisk) -> bool,
+    works: impl Fn(&ArrayDisk) -> bool,
+) -> Option<Vec<&ArrayDisk>> {
+    let left: Vec<&ArrayDisk> = array.disks.iter().filter(|d| connected(d)).collect();
+    let missing = left.len() < array.disks.len();
+    // The folder of a disk that isn't mounted is on the system disk.
+    (array.parity_mode != "snapraid"
+        && missing
+        && !left.is_empty()
+        && left.iter().all(|d| works(d)))
+    .then_some(left)
+}
+
+/// Opens arrays that a missing disk kept closed read-only from the disks that
+/// are left. Their own unit needs every disk, and has given up when this
+/// service starts.
+pub fn open_left(state: &StateFiles) {
+    for pool in state.durable().pools {
+        let Some(array) = &pool.array else { continue };
+        let path = format!("{POOL_ROOT}/{}", pool.name);
+        if mounted(&path) {
+            continue;
+        }
+        let connected = |d: &ArrayDisk| Path::new(&d.by_id).exists();
+        let Some(left) = left_open(array, connected, works) else {
+            continue;
+        };
+        let key = format!("{}/unlock", pool.name);
+        if super::health::pool_busy(&pool.name) || !super::health::claim(&key) {
+            continue;
+        }
+        let opened = mount_left(state, &pool.name, &path, &left);
+        super::health::release(&key);
+        if let Err(e) = opened.and_then(|()| shares::sync_runtime_exports(state)) {
+            tracing::warn!(pool = pool.name, %e, "an array with a missing disk did not open");
+        }
+    }
+}
+
+fn mount_left(
+    state: &StateFiles,
+    pool: &str,
+    path: &str,
+    left: &[&ArrayDisk],
+) -> Result<(), Refusal> {
+    state.update_runtime(|r| {
+        r.locked_pools
+            .insert(pool.to_owned(), super::mirror::READ_ONLY.to_owned());
+        Ok(())
+    })?;
+    let from: Vec<&str> = left.iter().map(|d| d.mount.as_str()).collect();
+    let options = format!("ro,{MERGERFS_OPTIONS},fsname={pool}");
+    // In its own scope, mergerfs goes on when this service restarts.
+    let mount = ["--scope", "--collect", "--quiet", "mount", "-t", "mergerfs"];
+    let what = ["-o", &options, &from.join(":"), path];
+    let mounted = run("mount-failed", "systemd-run", &[&mount[..], &what].concat());
+    if mounted.is_err() {
+        state.update_runtime(|r| {
+            r.locked_pools.remove(pool);
+            Ok(())
+        })?;
+    }
+    mounted.map(|_| ())
+}
+
 /// The block device holding an array disk's file system.
 pub fn device(disk: &ArrayDisk) -> String {
     if disk.encrypted {
@@ -1078,6 +1147,26 @@ mod tests {
         });
         let pool = serde_json::from_value(pool).unwrap();
         assert_eq!(ready_for_parity(&pool).unwrap_err().0, "missing-member");
+    }
+
+    #[test]
+    fn an_array_opens_from_the_disks_that_are_left_only_when_they_all_work() {
+        let mut array = ArrayConfig {
+            disks: vec![disk(1, 1), disk(2, 1), disk(3, 1)],
+            source: "unraid".into(),
+            parity_mode: "none".into(),
+            parity_disk: None,
+        };
+        let not = |n: usize| move |d: &ArrayDisk| d.id != format!("serial-D{n}");
+        let left = |a: &ArrayConfig, works: usize| {
+            left_open(a, not(2), not(works)).map(|l| l.iter().map(|d| d.id.clone()).collect())
+        };
+        let others = vec!["serial-D1".to_owned(), "serial-D3".to_owned()];
+        assert_eq!(left(&array, 2), Some(others));
+        assert_eq!(left(&array, 3), None);
+        assert!(left_open(&array, |_| true, not(2)).is_none());
+        array.parity_mode = "snapraid".into();
+        assert_eq!(left(&array, 2), None);
     }
 
     #[test]

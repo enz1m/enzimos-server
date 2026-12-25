@@ -1815,7 +1815,9 @@ impl Provider for OpenReadOnly {
             return zfs_older::plan_read_only(&self.state, &pool);
         }
         let left = left(&self.state, &pool)?;
-        let older = may_be_older(&self.state.durable_checked()?, &pool, |id| left.contains(id));
+        let older = may_be_older(&self.state.durable_checked()?, &pool, |id| {
+            left.contains(id)
+        });
         let devices = named(&self.state, &left)?;
         let changed = (older && !pool.encrypted)
             .then(|| last_change(&devices))
@@ -1852,6 +1854,15 @@ impl Provider for CloseReadOnly {
 
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let pool = recorded(&self.state, params)?;
+        if pool.kind == PoolKind::Array {
+            return Err(Refusal(
+                "pool-unsupported",
+                format!(
+                    "{} opens normally when the server restarts with all its disks",
+                    pool.name
+                ),
+            ));
+        }
         if !is_read_only(&self.state, &pool) {
             return Err(Refusal(
                 "plan-stale",

@@ -807,6 +807,7 @@ async fn main() -> ExitCode {
                 enzimos_server_system::resume::look(&state);
                 enzimos_server_system::storage::pools::reconnect(&state);
                 enzimos_server_system::storage::zfs_return::look(&state);
+                enzimos_server_system::storage::array::open_left(&state);
                 if run_mounts {
                     enzimos_server_system::storage::mounts::reconnect(&state);
                     shares::retry(&state);

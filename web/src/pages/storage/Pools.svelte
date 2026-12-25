@@ -645,6 +645,11 @@
   let resealOpen = $state(false);
   const isLocked = isPoolLocked;
   function lockReasonText(p: Pool): string {
+    if (p.kind === "array" && p.lockReason === "read-only") {
+      const missing = p.disks.filter((id) => !member(id));
+      if (missing.length === 0) return t("array-read-only-returned", { name: p.name });
+      return t("array-read-only", { name: p.name, count: missing.length, disks: missing.map(shortId).join(", ") });
+    }
     if (p.kind === "array") return t("pool-locked-hint", { name: p.name });
     const split = p.older?.split;
     if (split) {
@@ -1463,8 +1468,8 @@
           {@const readOnly = pool.lockReason === "read-only"}
           <div class="callout {readOnly || pool.lockReason === "rebuilding" ? "warning" : "danger"}">
             <Icon name="triangle-alert" size={16} />
-            <div class="callout-body"><span>{readOnly && opensAgain(pool) ? t(pool.encrypted ? "pool-read-only-returned-encrypted" : "pool-read-only-returned", { name: pool.name }) : lockReasonText(pool)}{readOnly && pool.older && pool.kind === "btrfs" ? ` ${olderState(pool.older.lastChange)}` : ""}</span>{#if pool.older?.split}{#if !readOnly}<span>{t("pool-split-see", { disk: shortId(pool.older.split.shown) })}{pool.older.split.disconnect.length ? ` ${t("pool-split-next", { others: pool.older.split.disconnect.map(shortId).join(", "), count: pool.older.split.disconnect.length })}` : ""}</span>{/if}{:else if hasOlderCopy(pool)}<span>{t("pool-older-copy-lost")}</span>{/if}{#if pool.kind === "zfs" && !pool.older?.split && pool.older?.lastChange}<span>{olderCopy(pool.older.lastChange)}</span>{/if}</div>
-            {#if readOnly}
+            <div class="callout-body"><span>{readOnly && pool.kind !== "array" && opensAgain(pool) ? t(pool.encrypted ? "pool-read-only-returned-encrypted" : "pool-read-only-returned", { name: pool.name }) : lockReasonText(pool)}{readOnly && pool.older && pool.kind === "btrfs" ? ` ${olderState(pool.older.lastChange)}` : ""}</span>{#if pool.older?.split}{#if !readOnly}<span>{t("pool-split-see", { disk: shortId(pool.older.split.shown) })}{pool.older.split.disconnect.length ? ` ${t("pool-split-next", { others: pool.older.split.disconnect.map(shortId).join(", "), count: pool.older.split.disconnect.length })}` : ""}</span>{/if}{:else if hasOlderCopy(pool)}<span>{t("pool-older-copy-lost")}</span>{/if}{#if pool.kind === "zfs" && !pool.older?.split && pool.older?.lastChange}<span>{olderCopy(pool.older.lastChange)}</span>{/if}</div>
+            {#if readOnly && pool.kind !== "array"}
               <Button size="md" onclick={() => { readOnlyPool = pool; readOnlyEnd = true; }}>{t(!pool.encrypted && opensAgain(pool) ? "pool-open-normally" : "pool-close-read-only")}</Button>
             {/if}
             {#if canOpenReadOnly(pool)}
@@ -1538,7 +1543,7 @@
           </div>
         {/if}
 
-        {#if pool.health === "degraded" && pool.kind === "array"}
+        {#if pool.health === "degraded" && pool.kind === "array" && !pool.lockReason}
           <div class="callout danger">
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
