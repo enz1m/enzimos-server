@@ -173,10 +173,14 @@ fn signed_in(reply: &Reply) -> Auth {
 #[tokio::test]
 async fn setup_needs_the_console_code_and_happens_once() {
     let server = Server::new();
-    assert_eq!(
-        server.get("/health", &Auth::default()).await.json["setupRequired"],
-        true
-    );
+    let health = async || {
+        let health = server.get("/health", &Auth::default()).await.json;
+        (health["setupRequired"] == true, health["starting"] == true)
+    };
+    let code = server.state.setup_token.lock().unwrap().take();
+    assert_eq!(health().await, (false, true));
+    *server.state.setup_token.lock().unwrap() = code;
+    assert_eq!(health().await, (true, false));
     let wrong = server
         .post(
             "/setup",
@@ -210,10 +214,7 @@ async fn setup_needs_the_console_code_and_happens_once() {
         session.json["account"],
         json!({"uid128":uid,"name": "anna", "role": "admin", "totpEnabled": false, "sharePassword": false})
     );
-    assert_eq!(
-        server.get("/health", &Auth::default()).await.json["setupRequired"],
-        false
-    );
+    assert_eq!(health().await, (false, false));
     let again = server
         .post(
             "/setup",

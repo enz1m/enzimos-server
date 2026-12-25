@@ -5,12 +5,12 @@ export function setupCode(input: string): string | null {
   return match ? match.slice(1).join("-") : null;
 }
 
-export function watchConsoleSetup(health: () => Promise<{ setupRequired: boolean }>, finish: () => void) {
+export function watchConsoleSetup(health: () => Promise<{ setupRequired: boolean; starting: boolean }>, finish: () => void) {
   let active = true;
   async function check() {
     try {
       const status = await health();
-      if (active && status.setupRequired === false) {
+      if (active && status.setupRequired === false && !status.starting) {
         finish();
         return;
       }

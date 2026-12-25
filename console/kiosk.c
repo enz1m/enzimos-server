@@ -32,6 +32,7 @@ typedef struct {
     char *pairing_path;
     char *pairing_shown;
     char *addresses_shown;
+    gboolean setup_shown;
     guint retry;
 } Kiosk;
 
@@ -144,9 +145,23 @@ static void on_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer
 
 static char *start_uri(Kiosk *kiosk) {
     g_autofree char *token = read_token(kiosk->token_path);
-    if (token && *token)
+    kiosk->setup_shown = token && *token;
+    if (kiosk->setup_shown)
         return g_strdup_printf("%s/#setup=%s", kiosk->origin, token);
     return g_strdup_printf("%s/", kiosk->origin);
+}
+
+// The code can come after the page has loaded, when the disks take a while.
+// The query makes it a new page: a changed fragment alone would not load it.
+static gboolean show_setup(gpointer data) {
+    Kiosk *kiosk = data;
+    g_autofree char *token = kiosk->setup_shown || kiosk->retry ? NULL : read_token(kiosk->token_path);
+    if (token && *token) {
+        g_autofree char *uri = g_strdup_printf("%s/?setup#setup=%s", kiosk->origin, token);
+        kiosk->setup_shown = TRUE;
+        webkit_web_view_load_uri(kiosk->view, uri);
+    }
+    return G_SOURCE_CONTINUE;
 }
 
 static gboolean load_ca(Kiosk *kiosk) {
@@ -284,6 +299,7 @@ int main(int argc, char **argv) {
     g_signal_connect(kiosk.view, "web-process-terminated", G_CALLBACK(on_process_terminated), &kiosk);
     g_signal_connect(kiosk.view, "load-changed", G_CALLBACK(on_load_changed), &kiosk);
     g_timeout_add_seconds(1, show_pairing, &kiosk);
+    g_timeout_add_seconds(1, show_setup, &kiosk);
     g_timeout_add_seconds(5, show_addresses, &kiosk);
 
     WPEView *wpe_view = webkit_web_view_get_wpe_view(kiosk.view);

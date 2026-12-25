@@ -34,6 +34,9 @@ pub struct Health {
     pub version: String,
     /// True until the first administrator has been created.
     pub setup_required: bool,
+    /// True while a server without an administrator has no setup code yet. It
+    /// comes once the server has looked at its disks.
+    pub starting: bool,
     /// The server's host name, shown before anyone signs in.
     pub hostname: String,
 }

@@ -18,7 +18,7 @@
   import { dashboardUrls } from "./lib/account/setup";
   import PairingCode from "./lib/devices/PairingCode.svelte";
 
-  type View = { kind: "loading" } | { kind: "unreachable" } | { kind: "setup" } | { kind: "login" } | { kind: "app" };
+  type View = { kind: "loading" } | { kind: "starting" } | { kind: "unreachable" } | { kind: "setup" } | { kind: "login" } | { kind: "app" };
   let view = $state<View>({ kind: "loading" });
   let session = $state<Session | null>(null);
   let server = $state("");
@@ -103,7 +103,7 @@
   });
 
   async function start() {
-    view = { kind: "loading" };
+    if (view.kind !== "starting") view = { kind: "loading" };
     try {
       preload(page);
       const health = await api.health();
@@ -112,7 +112,16 @@
         view = { kind: "setup" };
         return;
       }
+      if (health.starting) {
+        view = { kind: "starting" };
+        setTimeout(start, 2000);
+        return;
+      }
     } catch {
+      if (view.kind === "starting") {
+        setTimeout(start, 2000);
+        return;
+      }
       view = { kind: "unreachable" };
       return;
     }
@@ -247,8 +256,8 @@
   <AuthCard title={t("error-unreachable")} intro={t("startup-retry-hint")}>
     <Button variant="primary" onclick={start}>{t("startup-retry")}</Button>
   </AuthCard>
-{:else if view.kind === "loading"}
-  <p class="center" role="status">{t("loading")}</p>
+{:else if view.kind === "loading" || view.kind === "starting"}
+  <p class="center" role="status">{t(view.kind === "loading" ? "loading" : "step-starting")}</p>
 {:else if view.kind === "app" && session && connecting}
   {#await pages["connect-agent"]()}
     <p class="center" role="status">{t("loading")}</p>

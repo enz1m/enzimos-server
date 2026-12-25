@@ -17,6 +17,11 @@ version: string,
  */
 setupRequired: boolean, 
 /**
+ * True while a server without an administrator has no setup code yet. It
+ * comes once the server has looked at its disks.
+ */
+starting: boolean, 
+/**
  * The server's host name, shown before anyone signs in.
  */
 hostname: string, };
