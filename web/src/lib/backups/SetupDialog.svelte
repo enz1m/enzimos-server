@@ -1,7 +1,7 @@
 <script lang="ts">
   // Backups in three steps: where they go, what is saved, and the key.
   import { untrack } from "svelte";
-  import { api } from "../api/client";
+  import { api, keepAsking } from "../api/client";
   import { describe } from "../errors";
   import { bytes } from "../format";
   import { currentLocale, t } from "../i18n";
@@ -127,7 +127,11 @@
       while (status.job && !status.job.done) {
         await new Promise((r) => setTimeout(r, 1000));
         if (!open) return;
-        status = await api.cloudBackup<CloudStatus>("status", { destinationId: id });
+        status = await keepAsking(() => api.cloudBackup<CloudStatus>("status", { destinationId: id }));
+      }
+      if (!status.job) {
+        error = t("error-change-unknown");
+        return;
       }
       if (status.job?.occupied) {
         occupied = true;

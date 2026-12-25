@@ -344,17 +344,76 @@ export const api = {
   unlinkServer: (id: string) => request<void>("DELETE", `/peers/${encodeURIComponent(id)}`),
 };
 
-/** Waits for a submitted operation to finish, reporting its progress step. */
-export async function finished(op: Operation, onprogress?: (step: string) => void): Promise<Operation> {
+/** Nobody answered, or the server is just starting. What it was asked before goes on. */
+const outOfReach = (error: unknown) => error instanceof ApiFailure && (error.status === 0 || error.status === 503);
+
+/** An answer that never comes counts as a lost connection. */
+export function answered<T>(ask: Promise<T>, ms = 30_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ApiFailure(0, "unreachable", "no answer")), ms);
+  });
+  return Promise.race([ask, late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Asks about something that is already running until the server answers, also
+ * through a short network failure or a restart. `onlost` hears when the
+ * connection goes and comes back. Asking again must be harmless.
+ */
+export async function keepAsking<T>(ask: () => Promise<T>, onlost?: (lost: boolean) => void): Promise<T> {
+  const until = performance.now() + 430_000;
+  for (let lost = false; ; lost = true) {
+    try {
+      const answer = await answered(ask());
+      if (lost) onlost?.(false);
+      return answer;
+    } catch (e) {
+      if (!outOfReach(e)) throw e;
+      if (performance.now() >= until) throw new ApiFailure(0, "change-unknown", "no answer about a running change");
+      if (!lost) onlost?.(true);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+  }
+}
+
+type Follow = {
+  /** The progress step after each answer. */
+  onprogress?: (step: string) => void;
+  onlost?: (lost: boolean) => void;
+  /** Stops waiting early, for a change that goes on in the background. */
+  until?: (op: Operation) => boolean;
+};
+
+/** Waits for a submitted operation to finish. */
+export async function finished(op: Operation, { onprogress, onlost, until }: Follow = {}): Promise<Operation> {
   let current = op;
   let delay = 300;
-  while (!["completed", "failed", "cancelled", "uncertain"].includes(current.state)) {
+  while (!["completed", "failed", "cancelled", "uncertain"].includes(current.state) && !until?.(current)) {
     await new Promise((resolve) => setTimeout(resolve, delay));
-    delay = Math.min(delay * 1.5, 2000);
-    current = await api.operation(current.id);
+    delay = Math.min(delay * 1.5, until ? 600 : 2000);
+    current = await keepAsking(() => api.operation(current.id), onlost);
     if (current.progress) onprogress?.(current.progress);
   }
   return current;
+}
+
+/** Runs a reviewed operation and waits for it. A lost reply never runs it twice. */
+export async function runPlanned(op: Operation, { password, ...follow }: Follow & { password?: string } = {}): Promise<Operation> {
+  const submit = () => api.submit(op.id, op.planSha256, password);
+  let current: Operation;
+  try {
+    current = await submit();
+  } catch (e) {
+    if (!outOfReach(e)) throw e;
+    follow.onlost?.(true);
+    current = await keepAsking(() => api.operation(op.id));
+    // The request never arrived. Submitting the same operation again is safe.
+    if (current.state === "planned") current = await keepAsking(submit);
+    follow.onlost?.(false);
+  }
+  if (current.progress) follow.onprogress?.(current.progress);
+  return finished(current, follow);
 }
 
 /** Where app logos and screenshots come from; the demo page bundles its own. */

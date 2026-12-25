@@ -3,7 +3,7 @@
   // files, uploads, and getting files back from snapshots. The server checks
   // every step against the person's access to the share.
   import { onMount, untrack } from "svelte";
-  import { api as serverApi, files as liveFiles, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
+  import { api as serverApi, files as liveFiles, keepAsking, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
   import { matchingEntries } from "../lib/files/filter";
   import { shareTitle } from "../lib/files/names";
   import { dropped, picked, transfer } from "../lib/files/transfers";
@@ -227,7 +227,8 @@
           activeRestore = { share: destination, job: result.job };
           progress = t("files-restore-progress", { count: result.files ?? 0, size: bytes(result.bytes ?? 0) });
           await new Promise((resolve) => setTimeout(resolve, 500));
-          result = await api.restoreStatus(destination, result.job);
+          const { job } = result;
+          result = await keepAsking(() => api.restoreStatus(destination, job));
         }
         const { restored } = result;
         showToast("success", t("files-restored", { count: restored.length }), restored.join(", "));

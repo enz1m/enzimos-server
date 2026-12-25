@@ -1,7 +1,7 @@
 <script lang="ts">
   import LoadError from "../lib/LoadError.svelte";
   import { onMount } from "svelte";
-  import { api, files, iconUrl, type FileEntry, type FileSnapshot, type SnapshotWithSize } from "../lib/api/client";
+  import { api, files, iconUrl, keepAsking, type FileEntry, type FileSnapshot, type SnapshotWithSize } from "../lib/api/client";
   import type { Peer } from "../lib/api/generated/Peer";
   import type { StorageOverview } from "../lib/api/generated/StorageOverview";
   import BringList from "../lib/backups/BringList.svelte";
@@ -450,7 +450,7 @@
   async function waitForAppJobDone(id: string) {
     while (true) {
       await new Promise((r) => setTimeout(r, 1500));
-      const cur = await api.appBackup<AppBackupJob | null>("status");
+      const cur = await keepAsking(() => api.appBackup<AppBackupJob | null>("status"));
       appJob = cur;
       if (!cur || cur.id !== id) return false;
       if (cur.done) return cur.phase === "complete";

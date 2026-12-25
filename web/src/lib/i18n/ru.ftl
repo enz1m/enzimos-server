@@ -87,6 +87,7 @@ error-backups-changed = Резервные копии изменились по�
 error-forbidden = Этот код отличается от того, что отображается на экране сервера.
 error-already-set-up = У этого сервера уже есть администратор. Вместо этого войдите в систему.
 error-unreachable = Сервер не отвечает.
+error-change-unknown = Сервер не отвечает. Изменение, возможно, ещё выполняется. Проверьте результат, прежде чем повторять.
 error-generic = Что-то пошло не так ({ $code }).
 
 ## Navigation
@@ -3662,7 +3663,6 @@ ui-smart-pool-server-did-not-return-a-valid-operation = Сервер не воз
 ui-smart-pool-disk-calibration-is-unavailable-while-the-pool = Калибровка диска недоступна, если в пуле есть активное задание или неисправный набор чётности.
 ui-smart-pool-calibrating-pool-disks = Калибровка дисков пула…
 ui-smart-pool-disk-calibration-did-not-return-a-valid = Калибровка диска не возвратила действительного результата.
-ui-smart-pool-disk-calibration-failed = Калибровка диска не удалась.
 ui-smart-pool-server-did-not-return-a-matching-diagnostic = Сервер не возвратил соответствующий пакет диагностических данных.
 ui-smart-pool-verification-did-not-confirm-writable-return-to = Проверка не подтвердила возвращение в службу с возможностью записи; набор чётности остается только для чтения.
 ui-smart-pool-distributed-parity-sets-on-this-pool-are = Распределенные множества чётности в этом пуле помещены в карантин. Сначала разрешите баннер восстановления.
@@ -3677,7 +3677,6 @@ ui-smart-pool-server-did-not-confirm-the-new-distributed = Сервер не п�
 ui-smart-pool-server-did-not-confirm-the-new-fast = Сервер не подтвердил новую папку быстрого зеркала.
 ui-smart-pool-layout-change-did-not-confirm-the-requested = Изменение расположения не подтвердило запрашиваемую область и набор дисков.
 ui-smart-pool-this-layout-transition-requires-a-matching-target = Эту папку нельзя перевести на такую схему. Создайте новую папку с этой схемой и скопируйте файлы туда.
-ui-smart-pool-could-not-complete-layout-change = Не удалось завершить изменение макета.
 smart-add-hint = Дайте папке больше места или оставьте диск запасным.
 ui-smart-pool-increase-space-on-an-existing-protection-level = Увеличение площади на существующем уровне защиты.
 ui-smart-pool-move-data-from-a-member-to-an = Перемещение данных из члена в зарегистрированный резерв.

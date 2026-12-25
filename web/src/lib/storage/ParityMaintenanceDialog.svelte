@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { sentence } from "../errors";
   import { Badge, Button, Dialog, Icon, TextField } from "../ui";
   import type { ParitySetStatus } from "./layout";
 
@@ -86,7 +87,7 @@
       if (seq !== reqSeq) return;
       evidence = null;
       confirmText = "";
-      error = e instanceof Error ? e.message : "Could not capture diagnostic evidence.";
+      error = sentence(e);
       statusMsg = "";
     } finally {
       if (seq === reqSeq) busy = false;
@@ -113,7 +114,7 @@
       open = false;
     } catch (e) {
       if (seq !== reqSeq) return;
-      error = e instanceof Error ? e.message : "Guided verification did not complete; parity set remains read-only.";
+      error = sentence(e);
       statusMsg = "";
     } finally {
       if (seq === reqSeq) busy = false;

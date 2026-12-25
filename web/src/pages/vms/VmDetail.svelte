@@ -10,7 +10,7 @@
   import type { VmDetails } from "../../lib/api/generated/VmDetails";
   import type { VmHost } from "../../lib/api/generated/VmHost";
   import type { VmJobSummary } from "../../lib/api/generated/VmJobSummary";
-  import { describe, describeOperationError } from "../../lib/errors";
+  import { describe, describeOperationError, failure } from "../../lib/errors";
   import { binaryBytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import { Badge, Button, Icon, Menu, Question, Row, Section, Select, showToast } from "../../lib/ui";
@@ -136,7 +136,7 @@
       if (op.state === "completed") showToast("success", t(`vm-power-done-${action}`, { name }));
       else showToast("error", t("vm-power-failed", { name }), describeOperationError(op.error, op.result));
     } catch (e) {
-      showToast("error", t("vm-power-failed", { name }), describe(e));
+      showToast("error", ...failure(t("vm-power-failed", { name }), e));
     } finally {
       busy = "";
       changed();

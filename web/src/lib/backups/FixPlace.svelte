@@ -1,6 +1,6 @@
 <script lang="ts">
   // New sign-in details for a place that refuses the old ones.
-  import { api } from "../api/client";
+  import { api, keepAsking } from "../api/client";
   import { describe } from "../errors";
   import { t } from "../i18n";
   import { Button, TextArea, TextField } from "../ui";
@@ -19,7 +19,7 @@
       let status = await api.cloudBackup<CloudStatus>("update-credentials", { destinationId, access: access.trim(), secret });
       while (status.job && !status.job.done) {
         await new Promise((r) => setTimeout(r, 1000));
-        status = await api.cloudBackup<CloudStatus>("status", { destinationId });
+        status = await keepAsking(() => api.cloudBackup<CloudStatus>("status", { destinationId }));
       }
       if (status.job?.error) {
         error = status.job.error;

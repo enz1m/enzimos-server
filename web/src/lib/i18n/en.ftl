@@ -88,6 +88,7 @@ error-forbidden = That code is not the one on the server's screen.
 error-already-set-up = This server already has an administrator. Sign in instead.
 error-starting = Your pools are still being opened. Try again in a moment.
 error-unreachable = The server is not answering.
+error-change-unknown = The server is not answering. The change may still be running. Check the result before you try again.
 error-generic = Something went wrong ({ $code }).
 
 ## Navigation
@@ -3770,7 +3771,6 @@ ui-smart-pool-server-did-not-return-a-valid-operation = Server did not return a 
 ui-smart-pool-disk-calibration-is-unavailable-while-the-pool = Disk calibration is unavailable while the pool has an active job or unhealthy parity set.
 ui-smart-pool-calibrating-pool-disks = Calibrating pool disks…
 ui-smart-pool-disk-calibration-did-not-return-a-valid = Disk calibration did not return a valid result.
-ui-smart-pool-disk-calibration-failed = Disk calibration failed.
 ui-smart-pool-server-did-not-return-a-matching-diagnostic = Server did not return a matching diagnostic evidence bundle.
 ui-smart-pool-verification-did-not-confirm-writable-return-to = Verification did not confirm writable return to service; parity set remains read-only.
 ui-smart-pool-distributed-parity-sets-on-this-pool-are = Distributed parity sets on this pool are quarantined. Resolve the recovery banner first.
@@ -3785,7 +3785,6 @@ ui-smart-pool-server-did-not-confirm-the-new-distributed = Server did not confir
 ui-smart-pool-server-did-not-confirm-the-new-fast = Server did not confirm the new Fast mirror folder.
 ui-smart-pool-layout-change-did-not-confirm-the-requested = Layout change did not confirm the requested area and disk set.
 ui-smart-pool-this-layout-transition-requires-a-matching-target = This folder can’t switch to this layout. Create a new folder with it and copy the files there.
-ui-smart-pool-could-not-complete-layout-change = Could not complete layout change.
 smart-add-hint = Give a folder more space, or keep the disk as a spare.
 ui-smart-pool-increase-space-on-an-existing-protection-level = Increase space on an existing protection level.
 ui-smart-pool-move-data-from-a-member-to-an = Move data from a member to an enrolled spare.

@@ -2,7 +2,7 @@
   // One disk: its SMART attributes and self-tests, running a test now, for
   // an empty disk a burn-in before it holds anything, and for a disk with
   // old data erasing it.
-  import { api, finished, type BurnIn, type SmartDetails } from "../api/client";
+  import { api, runPlanned, type BurnIn, type SmartDetails } from "../api/client";
   import type { StorageDisk } from "../api/generated/StorageDisk";
   import { describe, describeOperationError } from "../errors";
   import { bytes, relativeTime } from "../format";
@@ -38,7 +38,7 @@
   async function test(kind: "short" | "long") {
     try {
       const op = await api.plan("smart-test", { disk: disk.disk.id, kind });
-      const result = await finished(await api.submit(op.id, op.planSha256));
+      const result = await runPlanned(op);
       if (result.state === "completed") {
         const minutes = kind === "short" ? smart?.shortMinutes : smart?.longMinutes;
         showToast("success", t(`disk-test-started-${kind}`), minutes ? t("disk-test-minutes", { minutes }) : undefined);

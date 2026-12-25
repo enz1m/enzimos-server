@@ -2,8 +2,8 @@
   // When disks test themselves (SMART self-tests) and how warm they may get
   // before the server warns.
   import { onMount } from "svelte";
-  import { api, finished, type SmartSettings } from "../api/client";
-  import { describe, describeOperationError } from "../errors";
+  import { api, runPlanned, type SmartSettings } from "../api/client";
+  import { describe, describeOperationError, failure } from "../errors";
   import { t } from "../i18n";
   import { Button, Row, Section, Select, showToast } from "../ui";
 
@@ -35,7 +35,7 @@
     busy = true;
     try {
       const op = await api.plan("smart-settings-set", { ...next });
-      const result = await finished(await api.submit(op.id, op.planSha256));
+      const result = await runPlanned(op);
       if (result.state === "completed") {
         saved = JSON.stringify(next);
         showToast("success", t("disk-checks-saved"));
@@ -43,7 +43,7 @@
         showToast("error", describeOperationError(result.error, result.result));
       }
     } catch (e) {
-      showToast("error", t("disk-checks-not-saved"), describe(e));
+      showToast("error", ...failure(t("disk-checks-not-saved"), e));
     } finally {
       busy = false;
     }

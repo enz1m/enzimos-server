@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { sentence } from "../errors";
   import { t } from "../i18n";
   import { tick, untrack, type Snippet } from "svelte";
   import { api } from "../api/client";
@@ -202,7 +203,7 @@
         if (seq !== previewSeq) return;
         serverPreview = null;
         previewState = "error";
-        previewError = e instanceof Error ? e.message : "Could not validate layout with server.";
+        previewError = sentence(e);
       });
   });
 

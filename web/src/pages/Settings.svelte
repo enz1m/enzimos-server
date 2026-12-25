@@ -2,8 +2,9 @@
   import { status as parseSmartPools } from "../lib/storage/smart";
   import { onMount, untrack } from "svelte";
   import {
+    answered,
     api,
-    finished,
+    runPlanned,
     vmApi,
     type FactoryResetPreview,
     type FactoryResetResult,
@@ -257,8 +258,10 @@
     const check = async () => {
       if (powerState !== "restarting") return;
       try {
-        await api.health();
-        if (sawDown || Date.now() - startedAt > 20_000) {
+        await answered(api.health(), 5000);
+        // It can be back already, after a restart nobody here noticed.
+        const restarted = !!stats && stats.uptimeSeconds * 1000 < Date.now() - changeOpenedAt;
+        if (sawDown || restarted || Date.now() - startedAt > 300_000) {
           showToast("success", t("settings-back-online"));
           location.reload();
           return;
@@ -270,6 +273,10 @@
     };
     powerPollTimer = setTimeout(check, 3000);
   }
+  let changeOpenedAt = 0;
+  $effect(() => {
+    if (powerOpen || updating || rollingBack) changeOpenedAt = Date.now();
+  });
   $effect(() => () => clearTimeout(powerPollTimer));
 
   // Logs dialog.
@@ -704,7 +711,7 @@
     scrubBusy = key;
     try {
       const op = await api.plan("pool-check-set", { pool: poolName, kind, schedule });
-      const res = await finished(await api.submit(op.id, op.planSha256));
+      const res = await runPlanned(op);
       if (res.state === "completed") {
         showToast("success", t("check-schedule-saved"));
         storage = await loadStorage().catch(() => storage);
@@ -1350,7 +1357,7 @@
   request={() => (offeredRelease ? { operation: "system-update", params: { sequence: offeredRelease.sequence } } : null)}
   prepare={() => beforeRestart({ operation: "system-update", params: { sequence: offeredRelease!.sequence } })}
   warning={restartWarning}
-  ondone={refreshUpdates}
+  ondone={() => startPowerWatch("restart")}
 />
 
 <ChangeDialog
@@ -1363,7 +1370,7 @@
   request={() => ({ operation: "system-rollback", params: {} })}
   prepare={() => beforeRestart({ operation: "system-rollback", params: {} })}
   warning={restartWarning}
-  ondone={refreshUpdates}
+  ondone={() => startPowerWatch("restart")}
 />
 
 <ChangeDialog

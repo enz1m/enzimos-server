@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { api, files, type FileEntry, type FileSnapshot, type SnapshotWithSize } from "../api/client";
+  import { api, files, keepAsking, type FileEntry, type FileSnapshot, type SnapshotWithSize } from "../api/client";
   import type { Peer } from "../api/generated/Peer";
   import type { StorageOverview } from "../api/generated/StorageOverview";
   import { describe } from "../errors";
@@ -200,7 +200,7 @@
         localRestoreJob = { share, id: res.job, bytes: res.bytes, files: res.files };
         while (open && localRestoreJob && localRestoreJob.id === res.job) {
           await new Promise((r) => setTimeout(r, 800));
-          const st = await files.restoreStatus(share, res.job);
+          const st = await keepAsking(() => files.restoreStatus(share, res.job));
           if ("restored" in st) {
             localRestoreJob = null;
             notice = restoredNotice(paths, st.restored);
@@ -300,7 +300,7 @@
     while (cur.job && !cur.job.done) {
       if (!open) return { status: cur, completed: false };
       await new Promise((r) => setTimeout(r, 1000));
-      cur = await cloudCall("status");
+      cur = await keepAsking(() => cloudCall("status"));
     }
     return { status: cur, completed: !!cur.job?.done };
   }
@@ -488,7 +488,7 @@
         notice = t("backups-app-restoring", { name });
         while (open && !job.done) {
           await new Promise((r) => setTimeout(r, 1000));
-          const now = await api.appBackup<AppJob | null>("status");
+          const now = await keepAsking(() => api.appBackup<AppJob | null>("status"));
           if (now?.id !== id) break;
           job = now;
         }

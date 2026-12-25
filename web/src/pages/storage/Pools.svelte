@@ -50,7 +50,7 @@
   import type { StorageDisk } from "../../lib/api/generated/StorageDisk";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
   import type { PoolCheck } from "../../lib/api/generated/PoolCheck";
-  import { api, ApiFailure, finished, type BurnIn } from "../../lib/api/client";
+  import { api, ApiFailure, runPlanned, type BurnIn } from "../../lib/api/client";
   import { describe, describeOperationError } from "../../lib/errors";
   import { poolAnswers, type Answer } from "../../lib/storage/answer";
   import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
@@ -872,7 +872,7 @@
   async function quietly(operation: string, params: Record<string, unknown>, done: string) {
     try {
       const op = await api.plan(operation, params);
-      const result = await finished(await api.submit(op.id, op.planSha256));
+      const result = await runPlanned(op);
       if (result.state === "completed") showToast("success", done);
       else showToast("error", describeOperationError(result.error, result.result));
     } catch (e) {

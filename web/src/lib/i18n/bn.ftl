@@ -87,6 +87,7 @@ error-backups-changed = এই উইন্ডোটি খোলার পর�
 error-forbidden = সেই কোডটি সার্ভারের স্ক্রিনে নয়।
 error-already-set-up = এই সার্ভারে ইতিমধ্যেই একজন প্রশাসক রয়েছে৷ পরিবর্তে সাইন ইন করুন.
 error-unreachable = সার্ভার উত্তর দিচ্ছে না।
+error-change-unknown = সার্ভার উত্তর দিচ্ছে না। পরিবর্তনটি হয়তো এখনও চলছে। আবার চেষ্টা করার আগে ফলাফল দেখে নিন।
 error-generic = কিছু ভুল হয়েছে ({ $code })।
 
 ## Navigation
@@ -3615,7 +3616,6 @@ ui-smart-pool-server-did-not-return-a-valid-operation = সার্ভার �
 ui-smart-pool-disk-calibration-is-unavailable-while-the-pool = পুলে সক্রিয় কাজ অথবা অকার্যকর ভারসাম্য সেট থাকা অবস্থায় ডিস্ক ক্যালিব্রেশন উপলব্ধ নয়।
 ui-smart-pool-calibrating-pool-disks = পুল ডিস্ক ক্যালিব্রেট করা হচ্ছে…
 ui-smart-pool-disk-calibration-did-not-return-a-valid = ডিস্ক ক্যালিব্রেশনের ফলাফল বৈধ নয়।
-ui-smart-pool-disk-calibration-failed = ডিস্ক ক্যালিব্রেশন ব্যর্থ হয়েছে।
 ui-smart-pool-server-did-not-return-a-matching-diagnostic = সার্ভার থেকে কোন মিল পাওয়া যায়নি।
 ui-smart-pool-verification-did-not-confirm-writable-return-to = সার্ভিসে লিখনযোগ্য ফিরে আসার বিষয়টি যাচাই করা যায়নি; সমতা সেট শুধুমাত্র পড়া যায় এমন অবস্থায় রয়েছে।
 ui-smart-pool-distributed-parity-sets-on-this-pool-are = এই পুলে বিতরণকৃত সমতা সেটগুলো কোয়ারেন্টাইনে রয়েছে। প্রথমে পুনরুদ্ধার ব্যানারটি সমাধান করুন।
@@ -3630,7 +3630,6 @@ ui-smart-pool-server-did-not-confirm-the-new-distributed = সার্ভার
 ui-smart-pool-server-did-not-confirm-the-new-fast = সার্ভার নতুন ফাস্ট মিরর ফোল্ডারটি নিশ্চিত করেনি।
 ui-smart-pool-layout-change-did-not-confirm-the-requested = বিন্যাস পরিবর্তনের ফলে অনুরোধ করা এলাকা এবং ডিস্ক সেট নিশ্চিত করা যায়নি।
 ui-smart-pool-this-layout-transition-requires-a-matching-target = এই ফোল্ডারটি এই বিন্যাসে বদলানো যায় না। এই বিন্যাসে একটি নতুন ফোল্ডার তৈরি করে ফাইলগুলো সেখানে কপি করুন।
-ui-smart-pool-could-not-complete-layout-change = বিন্যাস পরিবর্তন সম্পন্ন করা যায়নি ।
 smart-add-hint = ফোল্ডারকে আরও জায়গা দিন, অথবা ডিস্কটি অতিরিক্ত হিসেবে রাখুন।
 ui-smart-pool-increase-space-on-an-existing-protection-level = বর্তমান সুরক্ষা স্তর- এর উপর স্থান বাড়াও ।
 ui-smart-pool-move-data-from-a-member-to-an = একটি সদস্যের তথ্য একটি নিবন্ধিত স্পেসের মধ্যে সরিয়ে নিন।

@@ -87,6 +87,7 @@ error-backups-changed = यह विंडो खोलने के बाद 
 error-forbidden = वह कोड सर्वर की स्क्रीन पर मौजूद कोड नहीं है.
 error-already-set-up = इस सर्वर पर पहले से ही एक व्यवस्थापक है. इसके बजाय साइन इन करें.
 error-unreachable = सर्वर जवाब नहीं दे रहा है.
+error-change-unknown = सर्वर जवाब नहीं दे रहा है। बदलाव शायद अभी भी चल रहा है। फिर से कोशिश करने से पहले परिणाम जाँच लें।
 error-generic = कुछ गलत हो गया ({ $code })।
 
 ## Navigation
@@ -3624,7 +3625,6 @@ ui-smart-pool-server-did-not-return-a-valid-operation = सर्वर ने �
 ui-smart-pool-disk-calibration-is-unavailable-while-the-pool = डिस्क कैलिब्रेशन उपलब्ध नहीं है जब तक पूल में एक सक्रिय कार्य या अस्वस्थ पैरिटी सेट है.
 ui-smart-pool-calibrating-pool-disks = पूल डिस्क कैलिब्रेट कर रहा है...
 ui-smart-pool-disk-calibration-did-not-return-a-valid = डिस्क कैलिब्रेशन ने वैध परिणाम नहीं दिया.
-ui-smart-pool-disk-calibration-failed = डिस्क कैलिब्रेशन असफल.
 ui-smart-pool-server-did-not-return-a-matching-diagnostic = सर्वर ने एक मेल खाते निदान साक्ष्य बंडल को लौटाया नहीं.
 ui-smart-pool-verification-did-not-confirm-writable-return-to = सत्यापन ने सेवा में लिखने योग्य वापसी की पुष्टि नहीं की; समानता सेट केवल पढ़ने योग्य बना हुआ है.
 ui-smart-pool-distributed-parity-sets-on-this-pool-are = इस पूल पर वितरित पैरिटी सेट क्वारंटीन हैं. पहले पुनर्प्राप्ति बैनर को हल करें.
@@ -3639,7 +3639,6 @@ ui-smart-pool-server-did-not-confirm-the-new-distributed = सर्वर न�
 ui-smart-pool-server-did-not-confirm-the-new-fast = सर्वर ने नए तेज मिरर फ़ोल्डर की पुष्टि नहीं की।
 ui-smart-pool-layout-change-did-not-confirm-the-requested = खाका परिवर्तन ने निवेदित क्षेत्र तथा डिस्क सेट की पुष्टि नहीं की.
 ui-smart-pool-this-layout-transition-requires-a-matching-target = इस फ़ोल्डर को इस लेआउट में नहीं बदला जा सकता। इस लेआउट वाला नया फ़ोल्डर बनाएँ और फ़ाइलें वहाँ कॉपी करें।
-ui-smart-pool-could-not-complete-layout-change = खाका परिवर्तन पूरा नहीं कर सका.
 smart-add-hint = फ़ोल्डर को ज़्यादा जगह दें, या डिस्क को अतिरिक्त रखें।
 ui-smart-pool-increase-space-on-an-existing-protection-level = मौजूदा सुरक्षा स्तर पर जगह बढ़ाएँ.
 ui-smart-pool-move-data-from-a-member-to-an = सदस्य से डाटा को एक रजिस्टर स्पेयर में खिसकाएँ.

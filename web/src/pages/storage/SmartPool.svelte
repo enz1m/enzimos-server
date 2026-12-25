@@ -1,10 +1,10 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { api } from "../../lib/api/client";
+  import { api, keepAsking, runPlanned } from "../../lib/api/client";
   import type { PresetCapacity } from "../../lib/api/generated/PresetCapacity";
   import type { SmartArea } from "../../lib/api/generated/SmartArea";
   import type { StorageDisk } from "../../lib/api/generated/StorageDisk";
-  import { describeOperationError } from "../../lib/errors";
+  import { describeOperationError, sentence } from "../../lib/errors";
   import { Badge, Button, Dialog, Meter, ProblemBox, Question, Row, Icon, Sparkline, TextField } from "../../lib/ui";
   import { bytes } from "../../lib/format";
   import { dateLocale, t } from "../../lib/i18n";
@@ -246,7 +246,7 @@
     }
     const opId = planned.id;
     onProgress?.(t("ui-smart-pool-queued"));
-    let op = await api.submit(opId, planned.planSha256, password);
+    let op = await runPlanned(planned, { password, until: () => true });
     const deadline = Date.now() + limit;
     while (
       op &&
@@ -261,7 +261,7 @@
           : stepLabel,
       );
       await new Promise((res) => setTimeout(res, 450));
-      op = await api.operation(opId);
+      op = await keepAsking(() => api.operation(opId));
       if (operation === "smart-parity-folder-create" && op?.state === "running") {
         await refresh(true);
         // Takes hours. The page shows how far it is.
@@ -299,7 +299,7 @@
       }
       report(t("ui-smart-pool-disk-calibration-complete-arg1-disks-measured", {arg1: String(res.calibrated)}));
     } catch (e) {
-      report(e instanceof Error ? e.message : t("ui-smart-pool-disk-calibration-failed"));
+      report(sentence(e));
     }
   }
   async function captureParityEvidence(
@@ -341,7 +341,7 @@
         | undefined;
       poolNotice = t(res?.scrubClean === false ? "smart-parity-check-done-damaged" : "smart-parity-check-done");
     } catch (e) {
-      poolNotice = e instanceof Error ? e.message : String(e);
+      poolNotice = sentence(e);
     } finally {
       layoutSubmitting = false;
     }
@@ -497,7 +497,7 @@
               }
               poolNotice = t("ui-smart-pool-created-unsafe-folder-arg1-with-arg2-ssd", {arg1: String(folderLabel), arg2: String(wantCache.mode === "writeBack" ? t("ui-smart-pool-write-back") : t("ui-smart-pool-write-through"))});
             } catch (e) {
-              const err = e instanceof Error ? e.message : String(e);
+              const err = sentence(e);
               poolNotice = t("ui-smart-pool-created-unsafe-folder-arg1-but-ssd-cache", {arg1: String(folderLabel), arg2: String(err)});
               message = poolNotice;
               open = false;
@@ -554,7 +554,7 @@
               }
               poolNotice = t("ui-smart-pool-created-distributed-parity-folder-arg1-with-arg2", {arg1: String(folderLabel), arg2: String(wantCache.mode === "writeBack" ? t("ui-smart-pool-write-back") : t("ui-smart-pool-write-through"))});
             } catch (e) {
-              const err = e instanceof Error ? e.message : String(e);
+              const err = sentence(e);
               poolNotice = t("ui-smart-pool-created-distributed-parity-folder-arg1-but-ssd", {arg1: String(folderLabel), arg2: String(err)});
               message = poolNotice;
               open = false;
@@ -665,7 +665,7 @@
         change({ kind: "move", pool, folder, area: targetArea });
       }
     } catch (e) {
-      message = e instanceof Error ? e.message : t("ui-smart-pool-could-not-complete-layout-change");
+      message = sentence(e);
     } finally {
       layoutSubmitting = false;
     }
@@ -824,7 +824,7 @@
       const models = diskInfos.filter((d) => members.includes(d.memberGuid)).map((d) => d.model);
       poolNotice = t("ui-smart-pool-rebuilt-fast-mirror-arg1-side-on-arg2", {arg1: side.toUpperCase(), arg2: models.join(", ")});
     } catch (e) {
-      poolNotice = e instanceof Error ? e.message : String(e);
+      poolNotice = sentence(e);
     } finally {
       layoutSubmitting = false;
     }
@@ -930,7 +930,7 @@
       );
       oneSideOpen = false;
     } catch (e) {
-      const error = e instanceof Error ? e.message : String(e);
+      const error = sentence(e);
       if (on) oneSideError = error;
       else poolNotice = error;
     } finally {
@@ -947,7 +947,7 @@
       findings = (await api.smartForecast("repair-findings", { pool: pool.pool })) as typeof findings;
       findingsOpen = Boolean(findings);
     } catch (e) {
-      poolNotice = e instanceof Error ? e.message : String(e);
+      poolNotice = sentence(e);
     }
   }
   let forget = $state<"forget-findings" | "forget-unchecked">("forget-findings");
@@ -961,7 +961,7 @@
     try {
       await runReviewedOp("smart-pool-job-control", { pool: pool.pool, action });
     } catch (e) {
-      poolNotice = e instanceof Error ? e.message : String(e);
+      poolNotice = sentence(e);
     }
   }
   let olderMirror = $state<FastMirrorStatus>();
@@ -978,7 +978,7 @@
         acceptOlder: true,
       });
     } catch (e) {
-      poolNotice = e instanceof Error ? e.message : String(e);
+      poolNotice = sentence(e);
     } finally {
       layoutSubmitting = false;
     }
@@ -1008,7 +1008,7 @@
             ? t("smart-newer-copied", { ...newerText(fm), target: String(result.folder) })
             : t("smart-newer-nothing", newerText(fm));
     } catch (e) {
-      poolNotice = e instanceof Error ? e.message : String(e);
+      poolNotice = sentence(e);
     } finally {
       layoutSubmitting = false;
     }
@@ -1019,7 +1019,7 @@
     try {
       await runReviewedOp("smart-pool-job-control", { pool: pool.pool, action });
     } catch (e) {
-      poolNotice = e instanceof Error ? e.message : String(e);
+      poolNotice = sentence(e);
     } finally {
       layoutSubmitting = false;
     }
@@ -1035,7 +1035,7 @@
       spares = {};
       poolNotice = abort ? t("ui-smart-pool-replacement-cancelled-the-original-cache-was-retained") : t("ui-smart-pool-cache-maintenance-completed-the-old-ssd-is");
     } catch (e) {
-      poolNotice = e instanceof Error ? e.message : String(e);
+      poolNotice = sentence(e);
     } finally {
       layoutSubmitting = false;
     }
@@ -1054,7 +1054,7 @@
       });
       poolNotice = t(missing.length ? "smart-cache-off" : "ui-smart-pool-drained-and-detached-ssd-cache-cleanly");
     } catch (e) {
-      poolNotice = e instanceof Error ? e.message : String(e);
+      poolNotice = sentence(e);
     }
   }
   const revision = $derived(pool.revision?.txid);

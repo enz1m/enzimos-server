@@ -26,6 +26,7 @@ const KNOWN = new Set([
   "forbidden",
   "already-set-up",
   "unreachable",
+  "change-unknown",
   "channel-unreachable",
   "smart-folder-people",
   "smart-snapshot-in-use",
@@ -71,6 +72,13 @@ export function describe(error: unknown): string {
   }
   return t("error-generic", { code: String(error) });
 }
+
+/** The same for code that throws translated sentences of its own. */
+export const sentence = (error: unknown) => (error instanceof Error && !(error instanceof ApiFailure) ? error.message : describe(error));
+
+/** What a toast says about a change that threw. Without an answer nobody knows that it failed. */
+export const failure = (title: string, error: unknown): [string, string?] =>
+  error instanceof ApiFailure && error.status === 0 ? [t("error-change-unknown")] : [title, describe(error)];
 
 /** A sentence for an operation that ended badly: the root service puts
  * its explanation in `result.detail` and the stable code in `error`. */

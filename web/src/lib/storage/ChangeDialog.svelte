@@ -2,9 +2,9 @@
   // One privileged change: fill in the form, review the root service's plan,
   // then run exactly that plan and wait for it.
   import { tick, type Snippet } from "svelte";
-  import { api, ApiFailure, finished } from "../api/client";
+  import { api, ApiFailure, runPlanned } from "../api/client";
   import type { Operation } from "../api/generated/Operation";
-  import { describe, describeOperationError } from "../errors";
+  import { describe, describeOperationError, sentence } from "../errors";
   import { t } from "../i18n";
   import { Button, Dialog, showToast, TextField } from "../ui";
   import PlanReview from "./PlanReview.svelte";
@@ -129,7 +129,7 @@
       stage = { kind: "review", op: await api.plan(req.operation, req.params) };
     } catch (e) {
       nothing = e instanceof ApiFailure && e.code === "unchanged" && (!!nothingToChange || e.message === "nothing to change");
-      if (!nothing) error = describe(e);
+      if (!nothing) error = sentence(e);
       stage = { kind: "form" };
     }
   }
@@ -141,35 +141,15 @@
   }
 
   let reconnecting = $state("");
-  async function submitAndFollow(op: Operation) {
-    const until = performance.now() + 430_000;
-    let submit = true;
-    for (;;) {
-      try {
-        const current = submit ? await api.submit(op.id, op.planSha256, password || undefined) : await api.operation(op.id);
-        reconnecting = "";
-        if (current.state === "planned") return current;
-        if (backgroundOnSteps?.length) {
-          let opNow = current;
-          while (opNow.state === "queued" || opNow.state === "running") {
-            const step = opNow.progress ?? "";
-            stage = { kind: "running", step };
-            if (backgroundOnSteps.includes(step)) return opNow;
-            await new Promise((resolve) => setTimeout(resolve, 600));
-            opNow = await api.operation(opNow.id);
-          }
-          return opNow;
-        }
-        return await finished(current, (step) => (stage = { kind: "running", step }));
-      } catch (e) {
-        if (op.operation !== "network-change" || !(e instanceof ApiFailure && e.status === 0) || performance.now() >= until) throw e;
-        // A dropped reply does not authorize submitting the change twice.
-        submit = false;
-        const ip = op.plan.ipv4 as {address?: string} | undefined;
-        reconnecting = [t("net-reconnecting"), ip?.address].filter(Boolean).join(" ");
-        await new Promise(resolve => setTimeout(resolve, 1500));
-      }
-    }
+  const inBackground = (op: Operation) => op.state === "running" && !!backgroundOnSteps?.includes(op.progress);
+  function follow(op: Operation) {
+    const ip = (op.operation === "network-change" ? op.plan.ipv4 : undefined) as { address?: string } | undefined;
+    return runPlanned(op, {
+      password: password || undefined,
+      onprogress: (step) => (stage = { kind: "running", step }),
+      onlost: (lost) => (reconnecting = lost ? [t("net-reconnecting"), ip?.address].filter(Boolean).join(" ") : ""),
+      until: backgroundOnSteps?.length ? inBackground : undefined,
+    });
   }
 
   async function run(op: Operation) {
@@ -179,14 +159,14 @@
     error = passwordError = "";
     stage = { kind: "running", step: "" };
     try {
-      const result = await submitAndFollow(op);
+      const result = await follow(op);
       if (result.state === "completed") {
         open = false;
         showToast("success", doneMessage);
         ondone?.(result);
         return;
       }
-      if (result.state === "running" && backgroundOnSteps?.includes(result.progress ?? "")) {
+      if (inBackground(result)) {
         open = false;
         showToast("info", backgroundNotice || doneMessage);
         ondone?.(result);
@@ -197,8 +177,8 @@
       judge(result.error);
       stage = { kind: "review", op };
     } catch (e) {
-      if (e instanceof ApiFailure && e.code === "wrong-password") passwordError = describe(e);
-      else error = describe(e);
+      if (e instanceof ApiFailure && e.code === "wrong-password") passwordError = sentence(e);
+      else error = sentence(e);
       stage = { kind: "review", op };
     } finally {
       password = "";

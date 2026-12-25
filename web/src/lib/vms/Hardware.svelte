@@ -13,7 +13,7 @@
   import type { VmImageFormat } from "../api/generated/VmImageFormat";
   import type { VmNicModel } from "../api/generated/VmNicModel";
   import type { VmUsbAttachment } from "../api/generated/VmUsbAttachment";
-  import { describe, describeOperationError } from "../errors";
+  import { describe, describeOperationError, failure } from "../errors";
   import { binaryBytes } from "../format";
   import { t } from "../i18n";
   import { formatHostUse, formatIommuProblem } from "./labels";
@@ -96,7 +96,7 @@
         showToast("error", t("vm-usb-live-failed"), describeOperationError(op.error, op.result));
       }
     } catch (e) {
-      showToast("error", t("vm-usb-live-failed"), describe(e));
+      showToast("error", ...failure(t("vm-usb-live-failed"), e));
     } finally {
       liveUsbBusy = "";
     }
@@ -120,7 +120,7 @@
         showToast("error", t("vm-usb-live-failed"), describeOperationError(op.error, op.result));
       }
     } catch (e) {
-      showToast("error", t("vm-usb-live-failed"), describe(e));
+      showToast("error", ...failure(t("vm-usb-live-failed"), e));
     } finally {
       liveUsbBusy = "";
     }

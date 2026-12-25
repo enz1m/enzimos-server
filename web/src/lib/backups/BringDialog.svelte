@@ -2,7 +2,7 @@
   // Whole folders, apps and virtual machines from a backup: what, where to, and
   // what happens to things that are here already.
   import { untrack } from "svelte";
-  import { api } from "../api/client";
+  import { api, keepAsking } from "../api/client";
   import { describe } from "../errors";
   import { bytes } from "../format";
   import { currentLocale, t } from "../i18n";
@@ -70,7 +70,7 @@
           await new Promise((r) => setTimeout(r, 1000));
           busyPlace = status.job.phase === "locked";
           if (!open || mine !== asked) return busyPlace ? void (await api.cloudBackup("cancel")) : undefined;
-          status = await api.cloudBackup<CloudStatus>("status", { destinationId: from });
+          status = await keepAsking(() => api.cloudBackup<CloudStatus>("status", { destinationId: from }));
         }
         // Another job began before the list was fetched.
       } while (status.job?.action !== "contents");

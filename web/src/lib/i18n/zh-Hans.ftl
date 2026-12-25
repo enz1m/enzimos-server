@@ -87,6 +87,7 @@ error-backups-changed = 打开此窗口后，备份已发生变化。请关闭�
 error-forbidden = 该代码不是服务器屏幕上的代码。
 error-already-set-up = 该服务器已经有管理员。请登录。
 error-unreachable = 服务器没有应答。
+error-change-unknown = 服务器没有应答。更改可能仍在进行。请先查看结果，再重试。
 error-generic = 出了点问题（{ $code }）。
 
 ## Navigation
@@ -3601,7 +3602,6 @@ ui-smart-pool-server-did-not-return-a-valid-operation = 服务器没有返回有
 ui-smart-pool-disk-calibration-is-unavailable-while-the-pool = 当池中有一个活动作业或不正常的奇偶校验集时,磁盘校准不可用。
 ui-smart-pool-calibrating-pool-disks = 正在校准存储池磁盘…
 ui-smart-pool-disk-calibration-did-not-return-a-valid = 磁盘校准没有返回有效结果。
-ui-smart-pool-disk-calibration-failed = 磁盘校准失败。
 ui-smart-pool-server-did-not-return-a-matching-diagnostic = 服务器没有返回匹配的诊断证据包。
 ui-smart-pool-verification-did-not-confirm-writable-return-to = 核实未确认可写返回服务;奇偶校验集仍然是只读的。
 ui-smart-pool-distributed-parity-sets-on-this-pool-are = 此池上的分布式奇偶校验集将被隔离。 首先解析恢复横幅。
@@ -3616,7 +3616,6 @@ ui-smart-pool-server-did-not-confirm-the-new-distributed = 服务器未确认新
 ui-smart-pool-server-did-not-confirm-the-new-fast = 服务器未确认新的高速镜像文件夹。
 ui-smart-pool-layout-change-did-not-confirm-the-requested = 布局更改未确认所请求的区域和磁盘集。
 ui-smart-pool-this-layout-transition-requires-a-matching-target = 此文件夹无法改用此布局。请用此布局新建一个文件夹，然后将文件复制过去。
-ui-smart-pool-could-not-complete-layout-change = 无法完成布局更改。
 smart-add-hint = 为文件夹增加空间，或将磁盘留作备用。
 ui-smart-pool-increase-space-on-an-existing-protection-level = 增加现有保护级别的空间。
 ui-smart-pool-move-data-from-a-member-to-an = 将数据从成员移动到注册备用。

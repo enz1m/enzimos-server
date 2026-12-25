@@ -87,6 +87,7 @@ error-backups-changed = Cadangan telah berubah sejak jendela ini dibuka. Tutup l
 error-forbidden = Kode itu bukan yang ada di layar server.
 error-already-set-up = Server ini sudah memiliki administrator. Masuk saja.
 error-unreachable = Server tidak menjawab.
+error-change-unknown = Server tidak menjawab. Perubahan mungkin masih berjalan. Periksa hasilnya sebelum mencoba lagi.
 error-generic = Ada yang tidak beres ({ $code }).
 
 ## Navigation
@@ -3604,7 +3605,6 @@ ui-smart-pool-server-did-not-return-a-valid-operation = Server tidak mengembalik
 ui-smart-pool-disk-calibration-is-unavailable-while-the-pool = Kalibrasi disk tidak tersedia saat pool memiliki pekerjaan aktif atau set paritas tidak sehat.
 ui-smart-pool-calibrating-pool-disks = Menyaring disk pool…
 ui-smart-pool-disk-calibration-did-not-return-a-valid = Kalibrasi disk tidak mengembalikan hasil yang valid.
-ui-smart-pool-disk-calibration-failed = Kalibrasi disk gagal.
 ui-smart-pool-server-did-not-return-a-matching-diagnostic = Server tidak mengembalikan bundle bukti diagnostik yang cocok.
 ui-smart-pool-verification-did-not-confirm-writable-return-to = Verifikasi tidak mengkonfirmasi kembalinya yang dapat ditulis ke layanan; set paritas tetap hanya-baca.
 ui-smart-pool-distributed-parity-sets-on-this-pool-are = Set paritas terdistribusi pada pool ini dikarantina. Selesaikan banner pemulihan terlebih dahulu.
@@ -3619,7 +3619,6 @@ ui-smart-pool-server-did-not-confirm-the-new-distributed = Server tidak mengkonf
 ui-smart-pool-server-did-not-confirm-the-new-fast = Server tidak mengonfirmasi folder Fast mirror yang baru.
 ui-smart-pool-layout-change-did-not-confirm-the-requested = Perubahan tata letak tidak mengkonfirmasi area yang diminta dan set disk.
 ui-smart-pool-this-layout-transition-requires-a-matching-target = Folder ini tidak bisa beralih ke tata letak ini. Buat folder baru dengan tata letak ini dan salin berkasnya ke sana.
-ui-smart-pool-could-not-complete-layout-change = Tak dapat menyelesaikan perubahan tata letak.
 smart-add-hint = Beri folder lebih banyak ruang, atau simpan disk sebagai cadangan.
 ui-smart-pool-increase-space-on-an-existing-protection-level = Meningkatkan ruang pada tingkat perlindungan yang ada.
 ui-smart-pool-move-data-from-a-member-to-an = Pindah data dari anggota ke cadangan yang terdaftar.

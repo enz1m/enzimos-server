@@ -2,10 +2,10 @@
   // The UPS the server runs on when the power fails, what the power button
   // does, and when idle spinning disks spin down.
   import { onMount } from "svelte";
-  import { api, finished, type PowerDisk, type PowerOverview, type UpsOverview } from "../api/client";
+  import { api, runPlanned, type PowerDisk, type PowerOverview, type UpsOverview } from "../api/client";
   import { bytes } from "../format";
   import type { DeviceList } from "../api/generated/DeviceList";
-  import { describe, describeOperationError } from "../errors";
+  import { describe, describeOperationError, failure } from "../errors";
   import { t } from "../i18n";
   import { Badge, Button, Icon, Row, Section, Select, showToast } from "../ui";
   import Hardware from "./Hardware.svelte";
@@ -111,7 +111,7 @@
     busy = true;
     try {
       const op = await api.plan("power-settings-set", { ...next });
-      const result = await finished(await api.submit(op.id, op.planSha256));
+      const result = await runPlanned(op);
       if (result.state === "completed") {
         saved = JSON.stringify(next);
         showToast("success", t("power-saved"));
@@ -120,7 +120,7 @@
         showToast("error", describeOperationError(result.error, result.result));
       }
     } catch (e) {
-      showToast("error", t("power-not-saved"), describe(e));
+      showToast("error", ...failure(t("power-not-saved"), e));
     } finally {
       busy = false;
     }

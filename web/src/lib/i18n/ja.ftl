@@ -87,6 +87,7 @@ error-backups-changed = このウィンドウを開いた後にバックアッ�
 error-forbidden = そのコードはサーバーの画面上のコードではありません。
 error-already-set-up = このサーバーにはすでに管理者がいます。代わりにサインインしてください。
 error-unreachable = サーバーが応答していません。
+error-change-unknown = サーバーが応答していません。変更はまだ実行中の可能性があります。結果を確認してからやり直してください。
 error-generic = 問題が発生しました ({ $code })。
 
 ## Navigation
@@ -3604,7 +3605,6 @@ ui-smart-pool-server-did-not-return-a-valid-operation = サーバは有効な作
 ui-smart-pool-disk-calibration-is-unavailable-while-the-pool = プールにアクティブなジョブまたは不正なパリティセットがある間はディスクのキャリブレーションは利用できません。
 ui-smart-pool-calibrating-pool-disks = プールディスクを調整中...
 ui-smart-pool-disk-calibration-did-not-return-a-valid = ディスクのキャリブレーションは有効な結果を返さなかった。
-ui-smart-pool-disk-calibration-failed = ディスクの校正に失敗しました。
 ui-smart-pool-server-did-not-return-a-matching-diagnostic = サーバは一致する診断証拠バンドルを返さなかった。
 ui-smart-pool-verification-did-not-confirm-writable-return-to = 検証ではサービスに書き込み可能な返信を確認できず、パリティセットは読み取り専用となっています。
 ui-smart-pool-distributed-parity-sets-on-this-pool-are = このプールの分散パリティセットは隔離されています。まず復旧バナーを解決してください。
@@ -3619,7 +3619,6 @@ ui-smart-pool-server-did-not-confirm-the-new-distributed = サーバは新しい
 ui-smart-pool-server-did-not-confirm-the-new-fast = サーバーが新しいファストミラーのフォルダーを確認できませんでした。
 ui-smart-pool-layout-change-did-not-confirm-the-requested = レイアウト変更は要求された領域とディスクセットを確認しなかった。
 ui-smart-pool-this-layout-transition-requires-a-matching-target = このフォルダーはこのレイアウトに変更できません。このレイアウトで新しいフォルダーを作成し、ファイルをそこへコピーしてください。
-ui-smart-pool-could-not-complete-layout-change = レイアウトの変更を完了できませんでした。
 smart-add-hint = フォルダーの容量を増やすか、ディスクを予備として残します。
 ui-smart-pool-increase-space-on-an-existing-protection-level = 既存の保護レベルの空間を増やす。
 ui-smart-pool-move-data-from-a-member-to-an = メンバーから登録済みのスペアにデータを移動します。
