@@ -205,10 +205,7 @@ impl<'a> Opened<'a> {
             md
         };
         let (name, map) = self.map("i");
-        command(
-            "integritysetup",
-            &["open", "--buffer-sectors", "128", &side, &name],
-        )?;
+        super::checksums::open(&side, &name)?;
         let text = command("mdadm", &["--examine", &map])?;
         require(
             super::ssd_tier::parse_md_examine(&text)?.array_uuid == self.copy.md_uuid,

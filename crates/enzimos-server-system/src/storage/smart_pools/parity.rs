@@ -907,10 +907,7 @@ fn prepare_volume(
     let open = |options: &[&str]| -> Result<(String, u64)> {
         // Reading back must not be answered from memory.
         command("blockdev", &["--flushbufs", lv_path])?;
-        let mut args = vec!["open", "--buffer-sectors", "128"];
-        args.extend(options);
-        args.extend([lv_path, name]);
-        command("integritysetup", &args)?;
+        super::checksums::open_with(lv_path, name, options)?;
         let dm_uuid = command(
             "dmsetup",
             &["info", "-c", "--noheadings", "-o", "uuid", name],
@@ -2254,10 +2251,7 @@ fn assemble_parity_set_ex(
         let name = dm_name(pool, &pm.member_guid, &set.home_id);
         let mapper = format!("/dev/mapper/{name}");
         if !Path::new(&mapper).try_exists().map_err(unavailable)? {
-            if let Err(e) = command(
-                "integritysetup",
-                &["open", "--buffer-sectors", "128", &lv, &name],
-            ) {
+            if let Err(e) = super::checksums::open(&lv, &name) {
                 close_opened(&opened_names);
                 return Err(e);
             }
@@ -3124,10 +3118,7 @@ fn open_closed(
         lvm_on(m, "lvs", &["--noheadings", "-o", "lv_uuid", &lv])?.trim() == pm.lv_uuid,
         "a different volume came back",
     )?;
-    command(
-        "integritysetup",
-        &["open", "--buffer-sectors", "128", &lv, &name],
-    )?;
+    super::checksums::open(&lv, &name)?;
     Ok(name)
 }
 
@@ -3419,16 +3410,7 @@ pub(super) fn rescue_parity_set(
         guard.dm_snapshots_base.push(ov.clone());
         let ir = format!("ezr-{p8}-{h8}-{sess}-ir-{idx}");
         if recovered {
-            command(
-                "integritysetup",
-                &[
-                    "open",
-                    "--buffer-sectors",
-                    "128",
-                    &format!("/dev/mapper/{ov}"),
-                    &ir,
-                ],
-            )?;
+            super::checksums::open(&format!("/dev/mapper/{ov}"), &ir)?;
             guard.integrity_devs.push(ir.clone());
             guard.allowed_md_components.insert(ir.clone());
             md_members.push(format!("/dev/mapper/{ir}"));
@@ -3523,16 +3505,7 @@ pub(super) fn rescue_parity_set(
             guard.dm_snapshots_base.push(ov.clone());
             let ir = format!("ezr-{p8}-{h8}-{sess}-t{}-ir-{idx}", tier.tier_index);
             if recovered {
-                command(
-                    "integritysetup",
-                    &[
-                        "open",
-                        "--buffer-sectors",
-                        "128",
-                        &format!("/dev/mapper/{ov}"),
-                        &ir,
-                    ],
-                )?;
+                super::checksums::open(&format!("/dev/mapper/{ov}"), &ir)?;
                 guard.integrity_devs.push(ir.clone());
                 guard.allowed_md_components.insert(ir.clone());
                 tmd_members.push(format!("/dev/mapper/{ir}"));

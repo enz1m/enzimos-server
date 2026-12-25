@@ -505,10 +505,7 @@ fn open_member(
     )?;
     let name = dm_name(pool, &m.member_guid, &set.home_id);
     if !guard::verify_dm_identity(&name, Some(&m.dm_uuid), Some(&lv))? {
-        command(
-            "integritysetup",
-            &["open", "--buffer-sectors", "128", &lv, &name],
-        )?;
+        super::super::checksums::open(&lv, &name)?;
         require(
             guard::verify_dm_identity(&name, Some(&m.dm_uuid), Some(&lv))?,
             "missing integrity mapping",

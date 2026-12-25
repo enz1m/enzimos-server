@@ -795,10 +795,7 @@ fn open(
     )?;
     let name = span::tier_dm_name(pool, &pm.member_guid, &set.home_id, tier);
     if !guard::verify_dm_identity(&name, Some(&pm.dm_uuid), Some(&lv))? {
-        command(
-            "integritysetup",
-            &["open", "--buffer-sectors", "128", &lv, &name],
-        )?;
+        super::super::checksums::open(&lv, &name)?;
         require(
             guard::verify_dm_identity(&name, Some(&pm.dm_uuid), Some(&lv))?,
             "missing integrity mapping",
@@ -2286,7 +2283,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let j = Journal::fixture(dir.path());
         j.initialize().unwrap();
-        let set = super::super::reshape::tests::fixture(8).parity_sets.remove(0);
+        let set = super::super::reshape::tests::fixture(8)
+            .parity_sets
+            .remove(0);
         let key = ("checked".to_owned(), set.fs_uuid.clone());
         writers::settled(key.clone(), true);
         assert!(!writers::due(&key));

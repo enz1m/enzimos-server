@@ -2464,12 +2464,12 @@ fn open_side(backing: &str, name: &str) -> Result<()> {
 /// `accept` calculates missing checksums in the background, and lets blocks
 /// without one be read until then. The device remembers that when it is closed.
 fn open_integrity(backing: &str, name: &str, accept: bool) -> Result<()> {
-    let mut args = vec!["open", "--buffer-sectors", "128"];
-    if accept {
-        args.push("--integrity-recalculate");
-    }
-    args.extend([backing, name]);
-    super::linux::command("integritysetup", &args).map(drop)
+    let accept: &[&str] = if accept {
+        &["--integrity-recalculate"]
+    } else {
+        &[]
+    };
+    super::checksums::open_with(backing, name, accept)
 }
 
 /// Opens the only side in use. An HDD side whose first pass didn't end has
@@ -4260,10 +4260,7 @@ fn examine_other_side(
             super::provision::vg(pool, m),
             cache_lv_name(&ca.home_id)
         );
-        super::linux::command(
-            "integritysetup",
-            &["open", "--buffer-sectors", "128", &lv, &name],
-        )?;
+        super::checksums::open(&lv, &name)?;
     }
     let side = parse_md_examine(&super::linux::command("mdadm", &["--examine", &map])?)?;
     Ok((m.records_guid.clone(), side))
@@ -5907,10 +5904,7 @@ fn make_replacement_side(
         ],
     )?;
     super::linux::command("blockdev", &["--flushbufs", &backing])?;
-    super::linux::command(
-        "integritysetup",
-        &["open", "--buffer-sectors", "128", &backing, &int_name],
-    )?;
+    super::checksums::open(&backing, &int_name)?;
     let map = format!("/dev/mapper/{int_name}");
     verify_zero_readback_o_direct(&map)?;
     // md refuses a smaller one, and by then the job can't be given up any more.
@@ -6515,10 +6509,7 @@ pub fn provision_and_attach_cache(
                 ],
             )?;
             super::linux::command("blockdev", &["--flushbufs", lv])?;
-            super::linux::command(
-                "integritysetup",
-                &["open", "--buffer-sectors", "128", lv, &iname],
-            )?;
+            super::checksums::open(lv, &iname)?;
             let map = format!("/dev/mapper/{iname}");
             let _ = verify_zero_readback_o_direct(&map)?;
             int_maps.push(map);
@@ -6892,10 +6883,7 @@ fn reconstruct_cache_offline(
         let iname = cache_integrity_name(pool, &ca.home_id, idx);
         let map = format!("/dev/mapper/{iname}");
         if !Path::new(&map).try_exists().unwrap_or(false) {
-            super::linux::command(
-                "integritysetup",
-                &["open", "--buffer-sectors", "128", surv_lv, &iname],
-            )?;
+            super::checksums::open(surv_lv, &iname)?;
         }
         let ex_out = super::linux::command("mdadm", &["--examine", &map])?;
         let ex_info = parse_md_examine(&ex_out)?;
@@ -6956,10 +6944,7 @@ fn reconstruct_cache_offline(
             let iname = cache_integrity_name(pool, &ca.home_id, *idx);
             let map = format!("/dev/mapper/{iname}");
             if !Path::new(&map).try_exists().unwrap_or(false) {
-                super::linux::command(
-                    "integritysetup",
-                    &["open", "--buffer-sectors", "128", lv, &iname],
-                )?;
+                super::checksums::open(lv, &iname)?;
             }
             int_maps.push(map);
         }

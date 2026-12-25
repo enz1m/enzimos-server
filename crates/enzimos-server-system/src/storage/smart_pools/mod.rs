@@ -12,6 +12,7 @@ pub mod backend;
 pub(crate) mod backup;
 mod cache_replace;
 mod cache_ssd;
+mod checksums;
 mod compact;
 mod conversion;
 mod create;

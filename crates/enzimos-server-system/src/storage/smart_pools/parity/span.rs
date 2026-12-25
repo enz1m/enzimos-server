@@ -383,10 +383,7 @@ pub fn assemble_extra_tier(
         let name = tier_dm_name(pool, &pm.member_guid, home_id, tier.tier_index);
         let mapper = format!("/dev/mapper/{name}");
         if !Path::new(&mapper).try_exists().map_err(unavailable)? {
-            if let Err(e) = command(
-                "integritysetup",
-                &["open", "--buffer-sectors", "128", &lv, &name],
-            ) {
+            if let Err(e) = super::super::checksums::open(&lv, &name) {
                 close_opened(&opened_names);
                 return Err(e);
             }
@@ -586,10 +583,7 @@ pub fn assemble_expand_tier_existing(
         let dm = tier_dm_name(pool, &pm.member_guid, &job.home_id, job.tier_index);
         let mapper = format!("/dev/mapper/{dm}");
         if !Path::new(&mapper).try_exists().map_err(unavailable)? {
-            command(
-                "integritysetup",
-                &["open", "--buffer-sectors", "128", &lv, &dm],
-            )?;
+            super::super::checksums::open(&lv, &dm)?;
         }
         let actual_dm_uuid = command(
             "dmsetup",
@@ -834,10 +828,7 @@ pub fn provision_and_prove_tier_member(
         command("blockdev", &["--flushbufs", &lv_path])?;
     }
     if !Path::new(&mapper).try_exists().map_err(unavailable)? {
-        command(
-            "integritysetup",
-            &["open", "--buffer-sectors", "128", &lv_path, &name],
-        )?;
+        super::super::checksums::open(&lv_path, &name)?;
     }
     let dm_uuid = command(
         "dmsetup",
