@@ -40,11 +40,15 @@ pub enum EditingHold {
     Moving,
     /// A program still used the files when the pool was to be opened.
     Opening,
+    /// Samba still has to let go of the folder. Nothing is wrong with its disks.
+    Reopening,
 }
 
 struct Attempt {
     next: Instant,
     failures: u32,
+    /// Only Samba was in the way.
+    shared: bool,
 }
 
 /// Homes whose writers could not be opened again, by pool and home. A repeated
@@ -78,8 +82,23 @@ pub(super) fn settled(key: (String, String), failed: bool) {
         Attempt {
             next: Instant::now() + wait,
             failures,
+            shared: false,
         },
     );
+}
+
+fn note_shared(key: &(String, String), e: &super::Refusal) {
+    if e.1 == super::readiness::STILL_SHARED
+        && let Some(a) = attempts().get_mut(key)
+    {
+        a.shared = true;
+    }
+}
+
+fn reopening(pool: &str, area: &str) -> bool {
+    attempts()
+        .get(&(pool.to_owned(), area.to_owned()))
+        .is_some_and(|a| a.shared)
 }
 
 pub(super) const CHANGED_MEANWHILE: &str = "the pool changed while its folders were closed";
@@ -507,6 +526,18 @@ pub(super) fn growth_target_area(job: &super::jobs::Job) -> Option<String> {
         }
     }
     found
+}
+
+#[test]
+fn a_share_still_in_use_is_no_disk_problem() {
+    let key = ("shared".to_owned(), "movies".to_owned());
+    settled(key.clone(), true);
+    note_shared(&key, &super::invalid("target is damaged"));
+    assert!(!reopening(&key.0, &key.1));
+    note_shared(&key, &super::invalid(super::readiness::STILL_SHARED));
+    assert!(reopening(&key.0, &key.1));
+    settled(key.clone(), false);
+    assert!(!reopening(&key.0, &key.1));
 }
 
 #[test]
@@ -1338,6 +1369,9 @@ impl Store {
         if awaits_check(pool, layout, &folder.area) {
             return Some(EditingHold::Checking);
         }
+        if reopening(pool, &folder.area) {
+            return Some(EditingHold::Reopening);
+        }
         let failed = attempts().iter().any(|((p, area), a)| {
             p == pool && (area.is_empty() || *area == folder.area) && a.failures > 1
         });
@@ -1474,10 +1508,11 @@ impl Store {
                 continue;
             }
             let opened = self.reopen_home(pool, &area, &folders);
+            settled(key.clone(), opened.is_err());
             if let Err(e) = &opened {
                 tracing::warn!(pool, %area, %e, "editing not reopened");
+                note_shared(&key, e);
             }
-            settled(key, opened.is_err());
         }
         self.ready(pool)
     }

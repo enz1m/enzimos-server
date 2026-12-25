@@ -3959,6 +3959,7 @@ smart-move-stopped-space = There is too little free space to go on. You can open
 smart-move-stopped-failed = The files can't be moved any further. Copy the important ones to another place, then check the disks for errors. The server tries again every few hours.
 smart-move-hold = Read-only while files move to other disks. Editing returns by itself.
 smart-opening-hold = Closed until the pool is open. The server tries again by itself.
+smart-reopening-hold = Opening for saving again. This can take a few minutes.
 smart-hold-new-disk = Read-only until the missing disk is back or a new disk holds its files again.
 smart-hold-old-disk = Read-only because a disk came back with files that may be older. In Pools, continue without it, then erase it and add it back, or add a new disk.
 smart-hold-repair = Read-only until its missing disk is replaced in Pools, so that a power cut can’t damage files.

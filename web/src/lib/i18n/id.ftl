@@ -3788,6 +3788,7 @@ smart-move-stopped-space = Ruang kosong tidak cukup untuk melanjutkan. File bisa
 smart-move-stopped-failed = File tidak bisa dipindahkan lebih jauh. Salin file penting ke tempat lain, lalu periksa apakah ada kesalahan pada disk. Server mencoba lagi setiap beberapa jam.
 smart-move-hold = Hanya baca selama file dipindahkan ke disk lain. Pengeditan kembali dengan sendirinya.
 smart-opening-hold = Ditutup sampai pool terbuka. Server akan mencoba lagi dengan sendirinya.
+smart-reopening-hold = Sedang dibuka kembali untuk penyimpanan. Ini bisa memakan waktu beberapa menit.
 smart-hold-new-disk = Hanya baca sampai disk yang hilang kembali atau disk baru menyimpan lagi filenya.
 smart-hold-old-disk = Hanya baca karena sebuah disk kembali dengan file yang mungkin lebih lama. Di Pool, lanjutkan tanpa disk itu, lalu hapus isinya dan tambahkan kembali, atau tambahkan disk baru.
 smart-hold-repair = Hanya baca sampai disk yang hilang diganti di Pool, agar listrik padam tidak merusak file.

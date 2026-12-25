@@ -995,6 +995,8 @@ pub(super) fn forget_export(id: &str) -> Result<()> {
     }
 }
 
+pub(super) const STILL_SHARED: &str = "share remains published";
+
 /// Samba may still serve this folder.
 fn shared(id: &str) -> Result<bool> {
     let _lock = runtime()?;
@@ -1013,7 +1015,7 @@ pub fn stop(id: &str) -> Result<()> {
     if present || retry {
         command("systemctl", &["stop", &unit(id)])?;
         let _lock = runtime()?;
-        require(!tracked()?.contains(id), "share remains published")?;
+        require(!tracked()?.contains(id), STILL_SHARED)?;
     }
     super::app_folders::withdraw(id)
 }
