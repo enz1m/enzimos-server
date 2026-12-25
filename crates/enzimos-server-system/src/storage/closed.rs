@@ -96,6 +96,23 @@ fn protect_one(root: &OwnedFd, pool: &str) -> io::Result<()> {
     Ok(ioctl_setflags(&folder, flags | IFlags::IMMUTABLE)?)
 }
 
+/// Whether nothing is mounted on this folder and nothing is in it: a power cut
+/// while a pool was being made leaves one. The caller looks at the pools that
+/// are recorded.
+pub fn is_leftover(pool: &str) -> bool {
+    let empty = |root| {
+        let folder = folder(&root, pool)?;
+        let place = format!("/proc/{}/fd/{}/.", std::process::id(), folder.as_raw_fd());
+        let shown = stat(format!("{POOL_ROOT}/{pool}"))?;
+        let below = fstat(&folder)?;
+        io::Result::Ok(
+            (shown.st_dev, shown.st_ino) == (below.st_dev, below.st_ino)
+                && std::fs::read_dir(place)?.next().is_none(),
+        )
+    };
+    !super::smart_pools::workloads::is_alias(pool) && root().and_then(empty).unwrap_or(false)
+}
+
 /// Removes the empty folder of a pool that is gone.
 pub fn remove(pool: &str) {
     let writable = |root| {

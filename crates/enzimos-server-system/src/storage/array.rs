@@ -169,6 +169,9 @@ pub fn open_left(state: &StateFiles) {
             }
             continue;
         }
+        if let Err(e) = restore_units(state, &pool) {
+            tracing::warn!(pool = pool.name, %e, "the units of an array could not be written again");
+        }
         if mounted(&path) {
             if durable.stopped.contains_key(&pool.name)
                 && !super::health::pool_busy(&pool.name)
@@ -205,6 +208,77 @@ pub fn open_left(state: &StateFiles) {
             tracing::warn!(pool = pool.name, %e, "an array with a missing disk did not open");
         }
     }
+}
+
+/// Writes the units of a recorded array again when a power cut right after the
+/// takeover lost them, and opens it if it needs no passphrase.
+fn restore_units(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
+    let Some(array) = &pool.array else {
+        return Ok(());
+    };
+    let at_boot = !encrypted(array);
+    let there = |unit: &str| {
+        let wanted = format!("{UNITS}/multi-user.target.wants/{unit}");
+        std::fs::metadata(format!("{UNITS}/{unit}")).is_ok_and(|m| m.len() > 0)
+            && (!at_boot || Path::new(&wanted).exists())
+    };
+    let mut units = Vec::new();
+    let mut texts = Vec::new();
+    for disk in &array.disks {
+        units.push(unit_name(&disk.mount)?);
+        let text = disk_unit(&device(disk), &disk.mount, &disk.filesystem, at_boot);
+        texts.push((disk.mount.clone(), text));
+    }
+    let mounts: Vec<String> = array.disks.iter().map(|d| d.mount.clone()).collect();
+    let text = merged_unit(&pool.name, &mounts, &units, min_free(&array.disks), at_boot);
+    let merged = format!("{POOL_ROOT}/{}", pool.name);
+    units.push(unit_name(&merged)?);
+    texts.push((merged, text));
+    if units.iter().all(|unit| there(unit)) {
+        return Ok(());
+    }
+    let key = format!("{}/unlock", pool.name);
+    if super::health::pool_busy(&pool.name) || !super::health::claim(&key) {
+        return Ok(());
+    }
+    let restored = || -> Result<(), Refusal> {
+        for (unit, (mount, text)) in units.iter().zip(&texts) {
+            std::fs::create_dir_all(mount).map_err(|e| Refusal("command-failed", e.to_string()))?;
+            write_file(&format!("{UNITS}/{unit}"), text)?;
+        }
+        run("command-failed", "systemctl", &["daemon-reload"])?;
+        if at_boot {
+            let all: Vec<&str> = units.iter().map(String::as_str).collect();
+            run(
+                "mount-failed",
+                "systemctl",
+                &[&["enable", "--now"], &all[..]].concat(),
+            )?;
+            let_shares_in(state, &pool.name)?;
+            shares::sync_runtime_exports(state)?;
+        }
+        Ok(())
+    };
+    let restored = restored();
+    super::health::release(&key);
+    restored
+}
+
+/// The power cut can also have lost the permissions that let the shares into
+/// their folders.
+fn let_shares_in(state: &StateFiles, pool: &str) -> Result<(), Refusal> {
+    let inside = format!("{pool}/");
+    for share in state.durable().shares {
+        if !share.source.starts_with(&inside) {
+            continue;
+        }
+        let group = try_run("stat", &["-c", "%G", &share.path]);
+        if group.is_some_and(|group| group.trim() != shares::GROUP) {
+            run("command-failed", "chgrp", &[shares::GROUP, &share.path])?;
+            run("command-failed", "chmod", &["2770", &share.path])?;
+        }
+    }
+    Ok(())
 }
 
 fn mount_left(
@@ -476,7 +550,7 @@ pub fn snapraid_conf(
 }
 
 fn write_file(path: &str, text: &str) -> Result<(), Refusal> {
-    std::fs::write(path, text).map_err(|e| Refusal("command-failed", format!("{path}: {e}")))
+    super::pools::write_unit(path, text)
 }
 
 fn largest(disks: &[ArrayDisk]) -> u64 {
@@ -824,6 +898,7 @@ pub fn unlock(state: &StateFiles, pool: &str, passphrase: &str) -> Result<Value,
     if !closed && array.disks.iter().all(|d| mounted(&d.mount)) {
         let merged = unit_name(&format!("{POOL_ROOT}/{pool}"))?;
         run("mount-failed", "systemctl", &["start", &merged])?;
+        let_shares_in(state, pool)?;
     }
     Ok(json!({ "pool": pool, "health": health(managed) }))
 }
@@ -857,11 +932,7 @@ impl Provider for ImportAdopt {
             return Err(Refusal("unavailable", "mergerfs is not installed".into()));
         }
         let durable = self.state.durable_checked()?;
-        if durable.pools.iter().any(|p| p.name == name)
-            || Path::new(&format!("{POOL_ROOT}/{name}")).exists()
-        {
-            return Err(Refusal("name-taken", format!("a pool named {name} exists")));
-        }
+        super::pools::check_name_free(&durable, name)?;
         let runtime = self.state.runtime();
         if runtime.imports.iter().any(|i| i.id == id) {
             return Err(Refusal(
@@ -1081,6 +1152,11 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
             recycle_days: 0,
             guest: None,
         });
+    }
+    // The pool is only recorded once its folders' new permissions are on the
+    // disks. After a power cut, its shares would refuse everyone.
+    for disk in &members {
+        run("command-failed", "sync", &["-f", &disk.mount])?;
     }
     let names: Vec<String> = new_shares.iter().map(|s| s.name.clone()).collect();
     let parity_disk = parity.first().map(|d| ArrayDisk {

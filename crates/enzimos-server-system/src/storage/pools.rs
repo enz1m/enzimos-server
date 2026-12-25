@@ -279,7 +279,10 @@ pub fn taken_names(durable: &Durable) -> BTreeSet<String> {
         names.extend(listing.lines().map(str::to_owned));
     }
     for entry in std::fs::read_dir(POOL_ROOT).into_iter().flatten().flatten() {
-        names.insert(entry.file_name().to_string_lossy().into_owned());
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !super::closed::is_leftover(&name) {
+            names.insert(name);
+        }
     }
     names
 }
