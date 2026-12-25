@@ -263,8 +263,8 @@ const ROOMS: [[u64; 6]; 5] = [
 /// what takes about the first, because a flush waits as long as a barrier.
 const QUICK: Duration = Duration::from_secs(1);
 const SLOW: Duration = Duration::from_secs(2);
-/// Parity writes several times as much in many small pieces, and least of it
-/// in large batches.
+/// With a disk missing or being rebuilt, or everything written twice, Parity
+/// writes several times as much in many small pieces.
 const PARITY_MOST: u64 = 512;
 /// The same two while one connection saves and nobody waits.
 const ALONE_QUICK: Duration = Duration::from_secs(2);
@@ -368,9 +368,10 @@ impl Root {
 }
 
 impl Home {
-    fn parity(&self, area: &str) -> bool {
+    /// Whether a Parity folder needs longer than others for the same data.
+    fn slow_parity(&self, area: &str) -> bool {
         let mut sets = self.layout.parity_sets.iter();
-        sets.any(|s| s.fs_uuid == area)
+        sets.any(|s| s.fs_uuid == area && (s.marks.is_none() || !s.absent().is_empty()))
     }
 }
 
@@ -828,7 +829,7 @@ impl Cohort {
             };
             let started = Instant::now();
             let mut took = Duration::ZERO;
-            let parity = home.as_ref().is_some_and(|h| h.parity(&self.area));
+            let slow_parity = (home.as_ref()).is_some_and(|h| h.slow_parity(&self.area));
             let mut synced = home.is_none();
             let mut calm = false;
             let result = home
@@ -865,7 +866,7 @@ impl Cohort {
                             && inner.slow.is_none_or(|t| t.elapsed() > CALM)
                             && let Some(room) = &inner.room
                         {
-                            let most = if parity {
+                            let most = if slow_parity {
                                 room.most.min(PARITY_MOST)
                             } else {
                                 room.most
