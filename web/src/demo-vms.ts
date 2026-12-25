@@ -323,6 +323,14 @@ export function demoSource(options: { noKvm?: boolean; noLibrary?: boolean } = {
   return {
     overview: async () => (options.noKvm ? { ...vmsOverview, kvm: false, kvmProblem: "The processor supports virtualization, but it is turned off. Turn on Intel VT-x (Virtualization Technology) in the server's firmware settings, then restart." } : vmsOverview),
     host: async () => vmHost,
+    computerCheck: async () => ({
+      summary: "Nothing found stands in the way of giving this computer's devices to a VM. Whether the monitor then shows a picture, only a try can tell.",
+      state: "note",
+      points: [
+        { state: "good", title: "Devices for VMs", text: "The computer can keep a VM's devices apart from everything else (IOMMU)." },
+        { state: "note", title: "Monitor", text: "In use now: HDMI 1 of UHD Graphics 770. Give the VM the graphics the monitor is connected to." },
+      ],
+    }),
     preset: async (os, name, pool, iso) => ({ ...win11, name, pool, os, description: "", pci: [], usb: [], sharedFolders: [], autostart: { enabled: false, order: 10, delaySeconds: 0 }, backupSchedule: undefined, cpu: { sockets: 1, cores: 2, threads: 2, pinning: [] }, memory: { maxBytes: 8 * GIB, currentBytes: 8 * GIB, balloon: false, hugepages: false }, disks: [{ id: "disk0", bus: "sata", source: { kind: "volume", sizeBytes: 80 * GIB, format: "raw" } }], cdroms: [{ iso, sha256: "", transfer: "" }, { iso: "virtio-win.iso", sha256: "", transfer: "" }], networks: [{ mode: { kind: "nat" }, mac: "", model: "e1000e" }] }),
     details: async (name) => detailsByName[name] ?? { ...vmDetails, config: { ...vmDetails.config, name } },
     stats: async (name, _range = "live") => ({

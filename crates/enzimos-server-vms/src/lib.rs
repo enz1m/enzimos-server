@@ -12,6 +12,7 @@
 
 pub mod backup;
 pub mod bootopts;
+pub mod computer;
 pub mod domain;
 pub mod gpu;
 pub mod host;

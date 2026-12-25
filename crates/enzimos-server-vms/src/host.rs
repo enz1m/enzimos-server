@@ -8,13 +8,13 @@ use enzimos_server_protocol::{
     HostCpu, HostInterface, IommuGroup, PciDevice, PciKind, SriovVfConfig, UsbDevice,
 };
 
-fn read(path: impl AsRef<Path>) -> Option<String> {
+pub(crate) fn read(path: impl AsRef<Path>) -> Option<String> {
     std::fs::read_to_string(path)
         .ok()
         .map(|s| s.trim().to_owned())
 }
 
-fn entries(dir: impl AsRef<Path>) -> Vec<String> {
+pub(crate) fn entries(dir: impl AsRef<Path>) -> Vec<String> {
     let mut out: Vec<String> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok())
@@ -26,7 +26,7 @@ fn entries(dir: impl AsRef<Path>) -> Vec<String> {
     out
 }
 
-fn link_name(path: impl AsRef<Path>) -> Option<String> {
+pub(crate) fn link_name(path: impl AsRef<Path>) -> Option<String> {
     std::fs::read_link(path)
         .ok()
         .and_then(|t| t.file_name().map(|n| n.to_string_lossy().into_owned()))

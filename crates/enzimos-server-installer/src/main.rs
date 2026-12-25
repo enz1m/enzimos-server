@@ -11,9 +11,11 @@
 //!
 //! Started in a terminal it is the text installer. `--boot` is how the medium
 //! starts it: on the server's own screen, or from another computer, as the
-//! boot menu says. `--answers FILE` (or the QEMU firmware file
+//! boot menu says, or only to check the computer, which opens no disk.
+//! `--answers FILE` (or the QEMU firmware file
 //! `opt/enzimos/server-answers`) installs without questions, for tests.
 
+mod check;
 #[cfg(feature = "demo")]
 mod demo;
 mod engine;
@@ -122,6 +124,9 @@ fn start(args: &[String]) -> Result<(), String> {
     }
     if !engine::effective_root() {
         return Err("The installer must run as root.".to_owned());
+    }
+    if args == ["--boot"] && setup::only_check() {
+        return check::run();
     }
     let media = engine::media()?;
     if !Path::new("/sys/firmware/efi").is_dir() {

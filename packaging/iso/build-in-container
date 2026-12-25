@@ -213,7 +213,8 @@ CONF
         >"$units/serial-getty@ttyS0.service.d/autologin.conf"
     cat >>"$profile/airootfs/root/.zlogin" <<'ZLOGIN'
 
-if [[ $(tty) == /dev/ttyS0 && ! -e /sys/firmware/qemu_fw_cfg/by_name/opt/enzimos/server-answers ]]; then
+if [[ $(tty) == /dev/ttyS0 && ! -e /sys/firmware/qemu_fw_cfg/by_name/opt/enzimos/server-answers ]] &&
+    ! grep -qw enzimos.install=check /proc/cmdline; then
     enzimos-server-installer
 fi
 ZLOGIN
@@ -242,10 +243,15 @@ ZLOGIN
         --cmdline "$line enzimos.install=web" --output "$work/web.efi" >/dev/null
     "$ukify" build --profile=$'ID=text\nTITLE=Text installer' \
         --cmdline "$line enzimos.install=text" --output "$work/text.efi" >/dev/null
+    # Reads only. The IOMMU is on here to see how it keeps devices apart; the
+    # other entries start without it, as some firmware has a broken one.
+    "$ukify" build --profile=$'ID=check\nTITLE=Check this computer for virtual machines (changes nothing)' \
+        --cmdline "$line intel_iommu=on iommu=pt enzimos.install=check" --output "$work/check.efi" >/dev/null
     "$ukify" build --linux "$boot/x86_64/vmlinuz-linux" "${initrds[@]}" \
         --initrd "$boot/x86_64/initramfs-linux.img" --os-release "@$work/uki-os-release" \
         --profile=$'ID=screen\nTITLE=Install' --cmdline "$line enzimos.install=screen" \
-        --join-profile "$work/web.efi" --join-profile "$work/text.efi" --output /out/uki.efi >/dev/null
+        --join-profile "$work/web.efi" --join-profile "$work/text.efi" \
+        --join-profile "$work/check.efi" --output /out/uki.efi >/dev/null
     cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi /out/
     mkdir -p /out/isofs/arch
     cp -a "$tree/arch/x86_64" /out/isofs/arch/

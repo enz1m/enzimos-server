@@ -495,6 +495,20 @@ impl Query for HostQuery {
     }
 }
 
+/// `vm-computer-check`.
+pub struct ComputerCheckQuery(pub Vms);
+
+impl Query for ComputerCheckQuery {
+    fn name(&self) -> &'static str {
+        "vm-computer-check"
+    }
+
+    fn run(&self, _params: &Value) -> Result<Value, Refusal> {
+        serde_json::to_value(self.0.computer_check())
+            .map_err(|e| Refusal("internal", e.to_string()))
+    }
+}
+
 /// `vm-stats`: `{name}`. Asking keeps sampling on for a minute.
 pub struct StatsQuery(pub Vms);
 

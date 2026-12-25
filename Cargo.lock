@@ -779,6 +779,7 @@ dependencies = [
  "bytes",
  "enzimos-server-protocol",
  "enzimos-server-system",
+ "enzimos-server-vms",
  "getrandom 0.3.4",
  "http",
  "http-body-util",

@@ -42,6 +42,14 @@ pub fn way(command_line: &str) -> Way {
     }
 }
 
+/// Whether the boot menu asked only for a check of the computer.
+pub fn only_check() -> bool {
+    std::fs::read_to_string("/proc/cmdline")
+        .unwrap_or_default()
+        .split_whitespace()
+        .any(|word| word == "enzimos.install=check")
+}
+
 fn hand_over(name: &str, text: &str) -> std::io::Result<()> {
     let path = Path::new(HANDOVER).join(name);
     let _ = std::fs::remove_file(&path);

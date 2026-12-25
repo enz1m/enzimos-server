@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use enzimos_server_protocol::{
-    BootOptions, BootOptionsStatus, DiskRole, ForeignVms, PassthroughDisk, PciDevice, PoolKind,
-    UsbDevice, VmConfig, VmHost, VmNetworkMode, VmState, VmUsb,
+    BootOptions, BootOptionsStatus, ComputerCheck, DiskRole, ForeignVms, PassthroughDisk,
+    PciDevice, PoolKind, UsbDevice, VmConfig, VmHost, VmNetworkMode, VmState, VmUsb,
 };
 use enzimos_server_vms::host::{self, HostUses, PciNames};
 use enzimos_server_vms::layout::{LIBRARY_PATH, VmPaths};
@@ -690,6 +690,21 @@ impl Vms {
             pci,
             boot,
         }
+    }
+
+    /// Whether a VM could have this computer's graphics and SSDs.
+    pub fn computer_check(&self) -> ComputerCheck {
+        let known = self.pci_devices(&self.configs());
+        let uses_known = known.is_ok();
+        let devices = known.unwrap_or_else(|_| {
+            host::pci_devices(
+                &self.root,
+                &HostUses::default(),
+                &PciNames::load(&self.root),
+            )
+            .unwrap_or_default()
+        });
+        enzimos_server_vms::computer::check(&self.root, &devices, uses_known)
     }
 
     /// Whether KVM can run VMs, or a refusal saying why not.

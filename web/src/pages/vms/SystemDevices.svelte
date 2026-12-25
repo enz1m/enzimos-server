@@ -5,6 +5,7 @@
   // sign the server's kernel image and apply at the next start.
   import { onMount } from "svelte";
   import type { BootOptions } from "../../lib/api/generated/BootOptions";
+  import type { ComputerCheck } from "../../lib/api/generated/ComputerCheck";
   import type { VmHost } from "../../lib/api/generated/VmHost";
   import { describe } from "../../lib/errors";
   import { t } from "../../lib/i18n";
@@ -29,6 +30,21 @@
     }
   }
   onMount(load);
+
+  let check = $state<ComputerCheck | null>(null);
+  let checking = $state(false);
+  let checkError = $state("");
+  async function checkComputer() {
+    checking = true;
+    checkError = "";
+    try {
+      check = await source.computerCheck();
+    } catch (e) {
+      checkError = describe(e);
+    }
+    checking = false;
+  }
+  const checkLook = { good: ["circle-check", "success"], note: ["info", "neutral"], problem: ["triangle-alert", "error"] } as const;
 
   const groups = $derived(host ? pciGroups(host) : []);
   const locked = $derived(!!host?.boot.locked);
@@ -105,6 +121,17 @@
   {#if host.boot.restartNeeded}
     <p class="vm-note info"><Icon name="refresh-cw" size={16} /><span>{t("devices-sys-restart")}</span></p>
   {/if}
+
+  <Section title={t("devices-check")}>
+    <Row icon="monitor" title={check ? check.summary : t("devices-check-title")} subtitle={checkError || t("devices-check-hint")}>
+      {#snippet trailing()}<Button disabled={checking} onclick={checkComputer}>{check ? t("devices-check-again") : t("devices-check-start")}</Button>{/snippet}
+    </Row>
+    {#each check?.points ?? [] as point (point.title)}
+      <Row icon={checkLook[point.state][0]} title={point.title} subtitle={point.text}>
+        {#snippet trailing()}<Badge tone={checkLook[point.state][1]}>{t(`devices-check-${point.state}`)}</Badge>{/snippet}
+      </Row>
+    {/each}
+  </Section>
 
   <Section title={t("devices-sys-status")}>
     <Row icon="shield" title={host.iommu ? t("devices-sys-iommu-on") : t("devices-sys-iommu-off")} subtitle={host.iommu ? t("devices-sys-iommu-on-hint", { count: host.iommuGroups.length }) : formatIommuProblem(host.iommuProblem)}>

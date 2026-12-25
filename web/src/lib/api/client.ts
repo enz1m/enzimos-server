@@ -575,6 +575,7 @@ import type { IsoImage } from "./generated/IsoImage";
 import type { IsoLibrary } from "./generated/IsoLibrary";
 import type { VmConfig } from "./generated/VmConfig";
 import type { VmDetails } from "./generated/VmDetails";
+import type { ComputerCheck } from "./generated/ComputerCheck";
 import type { VmHost } from "./generated/VmHost";
 import type { VmOs } from "./generated/VmOs";
 import type { VmStats } from "./generated/VmStats";
@@ -617,6 +618,7 @@ export const sandboxApi = {
 export const vmApi = {
   overview: () => request<VmsOverview>("GET", "/vms"),
   host: () => request<VmHost>("GET", "/vms/host"),
+  computerCheck: () => request<ComputerCheck>("GET", "/vms/computer-check"),
   preset: (os: VmOs, name: string, pool: string, iso: string) =>
     request<VmConfig>("GET", `/vms/presets?${new URLSearchParams({ os, name, pool, iso })}`),
   details: (name: string) => request<VmDetails>("GET", vm(name)),

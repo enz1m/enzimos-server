@@ -548,6 +548,7 @@ async fn main() -> ExitCode {
                 .with(vms::queries::VmsQuery(vms.clone()))
                 .with(vms::queries::VmQuery(vms.clone()))
                 .with(vms::queries::HostQuery(vms.clone()))
+                .with(vms::queries::ComputerCheckQuery(vms.clone()))
                 .with(vms::queries::StatsQuery(vms.clone()))
                 .with(vms::queries::LogsQuery(vms.clone()))
                 .with(vms::queries::MediaQuery(vms.clone())),

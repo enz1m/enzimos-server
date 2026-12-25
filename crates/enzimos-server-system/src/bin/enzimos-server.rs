@@ -220,9 +220,23 @@ fn action(choice: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether a VM could have this computer's graphics and SSDs. Only reads.
+fn check_computer() -> io::Result<()> {
+    if !nix::unistd::Uid::effective().is_root() {
+        return Err(io::Error::other("Run this as root."));
+    }
+    let state = enzimos_server_system::storage::state::StateFiles::system();
+    let check = enzimos_server_system::vms::Vms::system(state).computer_check();
+    print!("{}", enzimos_server_vms::computer::text(&check));
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     enzimos_server_system::disable_dumps()?;
     use std::os::unix::fs::MetadataExt;
+    if std::env::args().skip(1).eq(["check-computer"]) {
+        return check_computer();
+    }
     let input = std::fs::metadata("/proc/self/fd/0")?.rdev();
     for fd in [1, 2] {
         if std::fs::metadata(format!("/proc/self/fd/{fd}"))?.rdev() != input {
@@ -258,7 +272,7 @@ fn main() -> io::Result<()> {
             }
         }
         _ => Err(io::Error::other(
-            "usage: enzimos-server full-access enable|rotate|disable",
+            "usage: enzimos-server full-access enable|rotate|disable\n       enzimos-server check-computer",
         )),
     }
 }

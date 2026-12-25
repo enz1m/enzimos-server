@@ -1059,6 +1059,40 @@ pub struct Workloads {
 }
 }
 
+/// How one point of the computer check turned out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum CheckState {
+    /// As it should be.
+    Good,
+    /// Can work, with something to know first.
+    Note,
+    /// Stands in the way.
+    Problem,
+}
+
+vm_type! {
+/// One point of the computer check, in words for people.
+pub struct CheckPoint {
+    pub state: CheckState,
+    pub title: String,
+    pub text: String,
+}
+}
+
+vm_type! {
+/// `GET /api/v1/vms/computer-check`: whether a VM could have this computer's
+/// graphics, monitor and SSDs. Found by reading only; nothing is changed and
+/// no disk is opened.
+pub struct ComputerCheck {
+    /// The answer in one sentence.
+    pub summary: String,
+    pub state: CheckState,
+    pub points: Vec<CheckPoint>,
+}
+}
+
 vm_type! {
 /// `POST /api/v1/vms/{name}/console`: a single-use ticket for the console's
 /// WebSocket, valid for 30 seconds.

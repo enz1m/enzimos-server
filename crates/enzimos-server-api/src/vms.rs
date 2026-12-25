@@ -17,8 +17,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use enzimos_server_protocol::{
-    AppsOverview, ConsoleTicket, IsoDownloadRequest, IsoImage, IsoLibrary, IsoTransfer, Operation,
-    Role, VmConfig, VmDetails, VmHost, VmOs, VmStats, VmsOverview, Workload, Workloads,
+    AppsOverview, ComputerCheck, ConsoleTicket, IsoDownloadRequest, IsoImage, IsoLibrary,
+    IsoTransfer, Operation, Role, VmConfig, VmDetails, VmHost, VmOs, VmStats, VmsOverview,
+    Workload, Workloads,
 };
 use enzimos_server_vms::layout::{LIBRARY_MARKER, LIBRARY_PATH};
 use enzimos_server_vms::names::{disk_format, valid_iso_name, valid_vm_name};
@@ -44,6 +45,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/vms", get(overview))
         .route("/vms/host", get(host))
+        .route("/vms/computer-check", get(computer_check))
         .route("/vms/presets", get(presets))
         .route("/vms/library", get(library))
         .route("/vms/seed", post(seed))
@@ -100,6 +102,13 @@ async fn overview(State(state): State<AppState>, _admin: Admin) -> Result<Json<V
 
 async fn host(State(state): State<AppState>, _admin: Admin) -> Result<Json<VmHost>> {
     Ok(Json(query(&state, "vm-host", json!({})).await?))
+}
+
+async fn computer_check(
+    State(state): State<AppState>,
+    _admin: Admin,
+) -> Result<Json<ComputerCheck>> {
+    Ok(Json(query(&state, "vm-computer-check", json!({})).await?))
 }
 
 async fn details(

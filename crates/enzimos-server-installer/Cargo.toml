@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 enzimos-server-protocol.workspace = true
 enzimos-server-system = { path = "../enzimos-server-system" }
+enzimos-server-vms.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net", "time"] }
