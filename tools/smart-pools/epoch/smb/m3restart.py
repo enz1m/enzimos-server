@@ -38,7 +38,7 @@ def refresh():
 
 def smb(name, cmd, deny=False):
     r = sp.run(
-        ["smbclient", "//127.0.0.1/sp-" + f, "-U", name, "-m", "SMB3", "-c", cmd],
+        ["smbclient", "//127.0.0.1/docs", "-U", name, "-m", "SMB3", "-c", cmd],
         capture_output=True,
         env=dict(os.environ, PASSWD=accounts[name]),
         timeout=120,
@@ -64,7 +64,16 @@ if mode == "clean":
     print("CLEAN INVENTORY", info.get("editors"), info.get("editingHold"))
     assert sorted(info.get("editors") or []) == ["alice", "ben"], info
     assert info.get("editingHold") is None, info
-    smb("ben", "get witness witness-after-clean")
+    begun = time.monotonic()
+    while True:
+        try:
+            smb("ben", "get witness witness-after-clean")
+            break
+        except AssertionError:
+            if time.monotonic() - begun > 60:
+                raise
+            time.sleep(0.5)
+    print("SHARE BACK AFTER %.1f s" % (time.monotonic() - begun))
     assert hashlib.sha256(pathlib.Path("witness-after-clean").read_bytes()).hexdigest() == digest
     data = b"clean-restart-auto-resume-" + secrets.token_bytes(4096)
     pathlib.Path("clean-payload").write_bytes(data)

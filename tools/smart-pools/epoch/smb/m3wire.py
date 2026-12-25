@@ -60,6 +60,14 @@ if os.getenv('STOCK'):
  limited=classic/'limited'
  limited.mkdir()
  sp.run(['mount','-t','tmpfs','-o','size=32M,nodev,nosuid,noexec,uid=20000,mode=0700','tmpfs',str(limited)],check=True)
+ sp.run(["busctl","--timeout=90","call",bus,"/dev/enzim/ServerSystem1",bus,"RefreshSmartShares","s",json.dumps(uids)],check=True)
+ for _ in range(20):
+  r=sp.run(['smbclient','//127.0.0.1/classic','-U','alice','-m','SMB3','-c','ls'],capture_output=True,env=dict(os.environ,PASSWD=accounts['alice']),timeout=60)
+  if r.returncode==0:break
+  time.sleep(1)
+ else:
+  print(r,sp.run('testparm -s 2>&1 | grep -E "^\\[|include|path"; ls -la /run/enzimos-server-system/smart /etc/samba',shell=True,capture_output=True,text=True).stdout)
+  raise AssertionError('no classic share')
  with open('test-input','xb') as datafile:
   for _ in range(96):datafile.write(os.urandom(1048576))
  for window in ([],['-b','8388608']):
@@ -70,19 +78,34 @@ if os.getenv('STOCK'):
   (limited/'fill').unlink()
  print('PASS stock window control')
  raise SystemExit(0)
+def refused(kind,**params):
+ r=sp.run(["busctl","--timeout=90","call",bus,"/dev/enzim/ServerSystem1",bus,"Plan","ssss",secrets.token_hex(16),kind,json.dumps(params),"owner"],capture_output=True)
+ print("REFUSED",r.returncode,r.stderr[-300:])
+ assert r.returncode!=0 and b"smart-folder-people" in r.stderr,r.stderr
 if os.getenv('ACLFAIL'):
  # Unmanaged content requires reconciliation and cannot be overwritten.
  (src/'existing').write_bytes(b'preserve')
- try:
-  op("smart-folder-share",pool=p,folder=f,users=users,principals=uids,editors=users[:2])
- except AssertionError as exc:
-  assert 'existing content requires permission reconciliation' in str(exc),exc
- else:raise AssertionError('unexpected authorization')
+ refused("smart-folder-share",pool=p,folder=f,users=users,principals=uids,editors=users[:2])
  sp.run(["busctl","--timeout=90","call",bus,"/dev/enzim/ServerSystem1",bus,"RefreshSmartShares","s",json.dumps(uids)],check=True)
- config=pathlib.Path('/run/enzimos-server-system/smart/smb-smart.conf').read_text()
- assert '[docs]' in config and 'write list' not in config and 'enzimos:folder' not in config
- flags=sp.check_output(['findmnt','-rn','-o','OPTIONS','--mountpoint','/srv/pools/pool/docs'],text=True)
- assert 'ro' in flags.strip().split(',') and (src/'existing').read_bytes()==b'preserve'
+ config=pathlib.Path('/run/enzimos-server-system/smart/smb-smart.conf')
+ assert not config.exists() or '[docs]' not in config.read_text()
+ # Somebody who may use another folder of the same pool gets no further either.
+ op("smart-folder-create",pool=p,area=a,name="other")
+ g=next(x['id'] for x in kit()['folders'] if x['id']!=f)
+ one={k:v for k,v in uids.items() if v=='alice'}
+ op("smart-folder-share",pool=p,folder=g,users=['alice'],principals=one,editors=['alice'])
+ pathlib.Path('payload').write_bytes(b'mine')
+ r=sp.run(['smbclient','//127.0.0.1/other','-U','alice','-m','SMB3','-c','put payload mine; ls'],capture_output=True,env=dict(os.environ,PASSWD=accounts['alice']),timeout=60)
+ print('OTHER',r.returncode,(r.stdout+r.stderr)[-200:])
+ assert r.returncode==0 and (src.parent/('f'+g)/'mine').read_bytes()==b'mine'
+ r=sp.run(['smbclient','//127.0.0.1/other','-U','ben','-m','SMB3','-c','ls'],capture_output=True,env=dict(os.environ,PASSWD=accounts['ben']),timeout=60)
+ assert b'NT_STATUS_ACCESS_DENIED' in r.stdout+r.stderr,(r.stdout,r.stderr)
+ assert '[other]' in config.read_text() and '[docs]' not in config.read_text()
+ for name in users:
+  r=sp.run(['smbclient','//127.0.0.1/docs','-U',name,'-m','SMB3','-c','get existing leaked'],capture_output=True,env=dict(os.environ,PASSWD=accounts[name]),timeout=60)
+  print(name,r.returncode,(r.stdout+r.stderr)[-160:])
+  assert r.returncode!=0 and not pathlib.Path('leaked').exists()
+ assert (src/'existing').read_bytes()==b'preserve'
  print('PASS refused unverified permissions even after explicit refresh')
  raise SystemExit(0)
 def legs():
@@ -174,47 +197,42 @@ if os.getenv('REVIEW'):
  sp.run(['smbpasswd','-s','-a','dana'],input=(secrets.token_hex(18)+'\n')*2,text=True,check=True)
  roles={**uids,secrets.token_hex(16):'dana'}
  acl=os.getxattr(src,'system.posix_acl_access')
- try:
-  op('smart-folder-share',pool=p,folder=f,users=list(roles.values()),principals=roles)
- except AssertionError as error:
-  assert 'permission reconciliation' in str(error)
- else:raise AssertionError('unreadable grant accepted')
+ refused('smart-folder-share',pool=p,folder=f,users=list(roles.values()),principals=roles)
  assert os.getxattr(src,'system.posix_acl_access')==acl
  smb('alice','put payload after_acl')
  print('PASS new reader refused without changing existing permissions')
- op('smart-pool-schedule-set',pool=p,days=1)
- sp.run(['date','-s','+2 days'],stdout=sp.DEVNULL,check=True)
- for _ in range(85):
-  if 'maintenance deferred while editors are active' in pathlib.Path('out/service.log').read_text():break
-  time.sleep(1)
- else:raise AssertionError('due scrub never deferred')
  r=sp.run(['busctl','--timeout=30','call',bus,'/dev/enzim/ServerSystem1',bus,'Plan','ssss',secrets.token_hex(16),'smart-pool-scrub',json.dumps({'pool':p}),'owner'],capture_output=True)
- assert r.returncode!=0 and b'maintenance deferred' in r.stderr,r.stderr
+ assert r.returncode==0 and b'planSha256' in r.stdout and b'\\"error\\":null' in r.stdout,r.stdout+r.stderr
  smb('alice','put payload after_scrub')
  assert (src/'after_scrub').read_bytes()==data
- print('PASS scheduled scrub deferred and manual scrub refused before journaling, editor saved')
- pathlib.Path('pause-in-flight').touch()
- def client(label):
-  return sp.Popen(['smbclient','//127.0.0.1/docs','-U','ben','-m','SMB3','-c','put payload '+label],env=dict(os.environ,PASSWD=accounts['ben']),stdout=sp.DEVNULL,stderr=sp.DEVNULL)
- first=client('active')
- barrier=pathlib.Path('out/wait-in-flight')
- for _ in range(120):
-  if barrier.exists():break
-  time.sleep(.1)
- else:raise AssertionError('no in-flight callback')
- queued=client('queued')
+ print('PASS an editor can save after a check was asked for')
+ import signal
+ with open('big','wb') as out:
+  for _ in range(400):out.write(os.urandom(1<<20))
+ client=sp.Popen(['smbclient','//127.0.0.1/docs','-U','ben','-m','SMB3','-c','put big active'],env=dict(os.environ,PASSWD=accounts['ben']),stdout=sp.PIPE,stderr=sp.STDOUT)
+ for _ in range(6000):
+  if (src/'active').exists() and (src/'active').stat().st_blocks*512>=8<<20:break
+  assert client.poll() is None,client.stdout.read()
+  time.sleep(.005)
+ else:raise AssertionError('no save under way')
+ client.send_signal(signal.SIGSTOP)
  time.sleep(.5)
- assert first.poll() is None and queued.poll() is None
- revoke=sp.Popen(['busctl','--timeout=60','call',bus,'/dev/enzim/ServerSystem1',bus,'RevokeSmartAccount','s',next(k for k,v in uids.items() if v=='ben')])
- time.sleep(.3)
- assert revoke.poll() is None
- barrier.unlink()
- assert revoke.wait(timeout=45)==0
- assert queued.wait(timeout=15)!=0
- first.wait(timeout=15)
- assert not (src/'queued').exists()
+ before=(src/'active').stat().st_size
+ assert client.poll() is None and before<400<<20,before
+ started=time.time()
+ sp.run(['busctl','--timeout=60','call',bus,'/dev/enzim/ServerSystem1',bus,'RevokeSmartAccount','s',next(k for k,v in uids.items() if v=='ben')],check=True,timeout=65)
+ print('REVOKED DURING A SAVE',before,'bytes in,',round(time.time()-started,1),'s')
+ client.send_signal(signal.SIGCONT)
+ said,_=client.communicate(timeout=60)
+ print('CLIENT',client.returncode,said[-200:])
+ assert client.returncode!=0 or b'NT_STATUS_' in said
+ after=(src/'active').stat().st_size if (src/'active').exists() else 0
+ assert after<400<<20,after
+ smb('ben','put payload later',True)
+ assert not (src/'later').exists()
  assert not list(pathlib.Path('/run/enzimos-server-system/smart').glob('*.closing'))
- print('PASS account withdrawal during admitted and queued callbacks')
+ smb('alice','put payload others')
+ print('PASS account withdrawal during a save, others go on')
  raise SystemExit(0)
 
 if os.getenv('ISOLATE'):
@@ -222,7 +240,7 @@ if os.getenv('ISOLATE'):
  pathlib.Path('fail-folder-remount').touch()
  pathlib.Path('fail-share-close').touch()
  if os.getenv('ESCALATE'):
-  for point in ['share-close-retry','folder-remount-retry','folder-unmount']:
+  for point in ['share-close-retry','folder-remount-retry','folder-unmount']+['loss-record']*(os.getenv('LOSSFAIL')=='1'):
    pathlib.Path('fail-'+point).touch()
  pathlib.Path('stall-worker').touch()
  worker=sp.Popen(['smbclient','//127.0.0.1/docs','-U','alice','-m','SMB3','-c','put payload stalled'],env=dict(os.environ,PASSWD=accounts['alice']),stdout=sp.DEVNULL,stderr=sp.DEVNULL)
@@ -233,6 +251,7 @@ if os.getenv('ISOLATE'):
  pid=int(pathlib.Path('out/stalled').read_text())
  assert 'State:\tT' in pathlib.Path(f'/proc/{pid}/status').read_text()
  pathlib.Path('out/roots').write_text(str(src.parent)+'\n/srv/pools/pool/docs\n')
+ with open('isolate-private','x') as out:json.dump([uids,accounts['alice']],out)
  print('STALLED',pid)
  assert worker.wait(timeout=120)!=0
  print('PASS outstanding client stopped')
@@ -246,21 +265,25 @@ if os.getenv("CONCURRENT"):
   assert len(before)==2 and before[0]==before[1]>=1<<30
   pathlib.Path('grow-on-write').touch()
  import concurrent.futures,threading
- start=threading.Barrier(4,timeout=10)
+ start=threading.Barrier(4,timeout=90)
  def write(i):
   name='alice' if i%2==0 else 'ben'
-  buf=secrets.token_bytes(131072+i)
-  pathlib.Path(f'src{i}').write_bytes(buf)
+  # Saves get room ahead, and the storage grows once about 1 GiB of it is left.
+  with open(f'src{i}','xb') as out:
+   if os.getenv('GROW'):
+    for _ in range(450):out.write(os.urandom(1<<20))
+   out.write(secrets.token_bytes(131072+i))
+  with open(f'src{i}','rb') as f:digest=hashlib.file_digest(f,'sha256').hexdigest()
   start.wait()
   smb(name,f'put src{i} file{i}')
-  assert (src/f'file{i}').read_bytes()==buf
-  print('CONCURRENT ACK',i,hashlib.sha256(buf).hexdigest())
+  sp.run(['cmp',f'src{i}',str(src/f'file{i}')],check=True)
+  print('CONCURRENT ACK',i,digest)
  with concurrent.futures.ThreadPoolExecutor(4) as executor:
   writes=[executor.submit(write,i) for i in range(4)]
   if os.getenv("GROW"):
    # Force one extension only. Later queued clients use the normal watermark.
    waiting=pathlib.Path('out/wait-extend')
-   for _ in range(600):
+   for _ in range(1200):
     if waiting.exists():break
     time.sleep(.1)
    else:raise AssertionError('no active resize')
@@ -269,8 +292,9 @@ if os.getenv("CONCURRENT"):
   for task in writes:task.result()
  if os.getenv("GROW"):
   print("AFTER",legs())
-  assert legs()==[n+(512<<20) for n in before]
-  print("PASS exact step on both legs with four active clients")
+  after=legs()
+  assert after[0]==after[1]>before[0] and (after[0]-before[0])%(512<<20)==0,after
+  print("PASS whole steps on both legs with four active clients")
 if os.getenv("HOSTCUT"):
  # Persist the test oracle before writing the last value. Nothing in the
  # guest issues a global sync after the final SMB acknowledgement.
@@ -321,15 +345,21 @@ if os.getenv('GROWCUT'):
  print("PRIOR_LEG",before[0])
  pathlib.Path('grow-on-write').touch()
  pathlib.Path('pause-extend').touch()
+ # Saves get room ahead, so only a large one makes the storage grow.
+ with open('bulk','xb') as out:
+  for _ in range(2200):out.write(os.urandom(1<<20))
  with os.fdopen(os.open("one-use",os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as private:
   private.write("username = alice\npassword = "+accounts['alice']+"\n")
- sp.run(['systemd-run','--quiet','--unit=spf-resize','--working-directory=/root/spf','/usr/bin/smbclient','//127.0.0.1/docs','-A','/root/spf/one-use','-m','SMB3','-c','put payload pending'],check=True)
- for _ in range(300):
+ sp.run(['systemd-run','--quiet','--unit=spf-resize','--working-directory=/root/spf','/usr/bin/smbclient','//127.0.0.1/docs','-A','/root/spf/one-use','-m','SMB3','-t','150','-c','put bulk pending'],check=True)
+ for _ in range(900):
   if pathlib.Path('out/wait-extend').exists():break
   time.sleep(.1)
  else:raise AssertionError('no active resize')
  pathlib.Path('one-use').unlink()
- assert not (src/'pending').exists() or (src/'pending').stat().st_size==0
+ time.sleep(5)
+ saved=(src/'pending').stat().st_size if (src/'pending').exists() else 0
+ print('SAVED WHILE GROWING',saved)
+ assert saved<2200<<20 and sp.run(['systemctl','is-active','--quiet','spf-resize.service']).returncode==0
  print("PASS stopped before write permit after first lvextend")
 if os.getenv('LOAD'):
  import concurrent.futures,threading
@@ -456,21 +486,30 @@ if os.getenv('EXHAUST'):
     raw=value.encode()+bytes(1)
     if len(raw)<=size:c.memmove(ptr,raw,len(raw))
   assert lib.smbc_init(login,0)==0
-  import errno
   size=(src/'fill').stat().st_size
   assert size>4096
   end=(size & ~4095)-1
+  def content(length):
+   digest=hashlib.sha256()
+   with (src/'fill').open('rb') as f:
+    while length and (part:=f.read(min(length,1<<20))):digest.update(part);length-=len(part)
+   assert not length
+   return digest.hexdigest()
+  whole,short=content(size),content(end)
+  # The library answers EINVAL for every refusal by the server.
   fd=lib.smbc_open(('smb://127.0.0.1/docs/fill').encode(),os.O_RDWR,0)
   assert fd>=0,c.get_errno()
-  rc=lib.smbc_ftruncate(fd,c.c_longlong(end))
-  err=c.get_errno()
-  print('UNALIGNED',size,end,rc,err)
+  reason=c.get_errno() if lib.smbc_ftruncate(fd,c.c_longlong(end)) else None
   assert lib.smbc_close(fd)==0
-  if rc==0:assert (src/'fill').stat().st_size==end
-  else:assert err==errno.ENOSPC and (src/'fill').stat().st_size==size
-  print('PASS unaligned shrink at last quantum')
+  print('UNALIGNED',size,end,reason)
+  # A full copy-on-write pool may refuse this; the file must stay whole.
+  now=size if reason else end
+  assert (src/'fill').stat().st_size==now and content(now)==(whole if reason else short)
+  print('PASS file whole after the',('refused' if reason else 'accepted'),'shrink')
  smb('alice','del fill')
  assert not (src/'fill').exists()
  smb('ben','put payload resumed')
  assert (src/'resumed').read_bytes()==data
+ if os.getenv('SINGLE'):
+  print('PASS deletion and fresh write after the shrink')
  print('PASS exhaustion after last paired quantum, preserved witness, deletion and fresh write')

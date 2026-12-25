@@ -1,7 +1,7 @@
 source /var/tmp/smart-pools/bin/lib.sh
 for cut in resize; do
  R=wg$cut
- vmup "$R" --cid 4307 --mem 4096 --cpus 4 --disk sys:768 --disk a:5120 --disk b:5120 --disk c:5120 --disk d:5120
+ vmup "$R" --cid 4307 --mem 4096 --cpus 4 --disk sys:768 --disk a:5120 --disk b:5120 --disk c:1024 --disk d:1024
  gsetup "$R" m1.sh m3wire.py m3wire.sh m3reopen.py m3reopen.sh m3epoch.sh dev.enzim.ServerSystem1.conf
  for f in discovery.tar enzimos-server-system enzimos-smart-vfs.pkg.tar.zst; do gpush "$R" "$ROOT/m3/wire/$f"; done
  gsh "$R" 'cat /proc/sys/kernel/random/boot_id' >"$RES/$cut.boot"
@@ -18,6 +18,8 @@ for cut in resize; do
  gsh "$R" 'btrfs filesystem show --raw "$(head -1 /root/spf/out/epoch)"' |tee "$RES/legs"
  prior=$(awk '$1=="PRIOR_LEG"{print $2}' "$RES/$cut.start")
  [[ $prior =~ ^[0-9]+$ ]]
- awk -v expected="$((prior+536870912))" '$1=="devid" && $3=="size" && $4==expected {seen[$2]=1} END{exit !(seen[1] && seen[2])}' "$RES/legs"
+ # Whole steps, the same on both disks. A large save can ask for more than one.
+ awk -v prior="$prior" '$1=="devid" && $3=="size" {n++; if ($4<=prior || ($4-prior)%536870912 || (n>1 && $4!=size)) bad=1; size=$4} END{exit !(n==2 && !bad)}' "$RES/legs"
+ echo "PASS both disks grew alike, by whole steps, across the power cut"
  vmdown "$R"
 done

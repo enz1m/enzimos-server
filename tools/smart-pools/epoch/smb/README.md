@@ -13,7 +13,8 @@ Copy the m3 guest scripts alongside m3epoch.sh and the M1 scripts to
 dell/probes. Run TIMEOUT=5600 bash run-probe.sh M1-M3WireEpoch.
 The offline guest verifies the stock package versions and library digest,
 then installs the separate VFS package and discovery dependencies with pacman.
-Never replace a Samba file. The Stock control omits the VFS package.
+Never replace a Samba file. The Stock control installs the package too, because
+every share loads enzim_list, but leaves Smart Pools without the write filter.
 
 The service initializes the ACL and opens the writer epoch. Two real Samba
 accounts create, overwrite, rename and delete. The read-only account reads
@@ -47,13 +48,12 @@ original ACL before and after the editors renew their grants.
 
 ## Growth controls
 
-M1-M3GrowQueue raises the early growth target by a single quantum during
-the concurrent submit phase. M1-M3GrowCut stops the guest after the first
-lvextend and before the next write permit. Both compare observed device
-sizes with the two recorded starting sizes. The initial reserve can already
-have grown when the first client is admitted. After the cut, require the
-usual blocked-write interval, clean verification and the prior SMB witness.
-The pending write was never acknowledged.
+Saves get room ahead, and the storage grows once about 1 GiB of it is left. So
+both cases save enough to get there. M1-M3GrowQueue keeps four clients saving
+while it grows. M1-M3GrowCut resets the guest after the first lvextend, while a
+large save is waiting. Both disks must have grown alike, by one or more whole
+steps. After the cut, require the usual blocked-write interval, clean
+verification and the prior SMB witness. The pending save was never acknowledged.
 
 ## Acknowledged load and file operations
 
@@ -134,22 +134,30 @@ qualify removal of power from volatile drive caches.
 ### Review fault cases
 
 Use the guarded M0 runner with the debug guest service and the separately
-packaged 4.25.3-6 filter. All injected markers live inside the disposable
+packaged filter. All injected markers live inside the disposable
 guest. Keep the host guard snapshots and the per-attempt service log.
 
-- M1-M3Review advances only the guest clock by two days to make a one-day
-  scrub due. It checks the depth boundary, denied reader, subsequent save,
-  manual and scheduled deferral and deletion of an account with concurrent
-  requests. Extracting the evidence can warn about future timestamps.
+- M1-M3Review checks the depth boundary, a denied reader, a save after a check
+  was asked for, and an account withdrawn while its client is frozen in a large
+  save. The save must not finish, and the other editors go on.
 - M1-M3Isolation stops the authenticated smbd worker at permit delivery,
   unplugs a guest member and faults the folder remount and close-share.
   Require the client to fail, the worker to exit, no ready or closing
-  markers and each mount to be detached or read-only.
+  markers and each mount to be detached or read-only. Samba must never stop
+  and the Classic share must work.
 - M1-M3Escalate also faults the second remount, ordinary unmount and
-  withdrawal retry. Verify emergency isolation and recovery of Classic.
+  withdrawal retry, and the record of the lost disk. Samba is stopped then.
+  Verify emergency isolation, and that the Classic share works again by itself
+  or once the shares are refreshed, as the dashboard does all the time.
+- M1-M3LossBack cuts the guest after the loss of a disk is on record and brings
+  the disk back. Nothing may be written before its files are compared, and
+  editing must return by itself afterwards.
+- M1-M3WireEpoch also cuts the guest with every disk in place. That must not
+  record a lost disk. In cases that pull a disk just before the cut a record
+  may exist, but only of that disk.
 - M1-M3Close issues a real unaligned ftruncate at the final growth step.
-  Verify the exact resulting size or an unchanged file on ENOSPC, then
-  delete the file and save again.
+  Verify the resulting content, or an unchanged file if the full pool refuses,
+  then delete the file and save again.
 - M1-M3Restart stops the system service cleanly via SIGTERM, reboots the
   guest, and verifies that SMB editing resumes automatically with
   no `editingHold`. It then issues a hard QEMU `system_reset` with an open

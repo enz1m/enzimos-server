@@ -11,7 +11,8 @@ test "$spec" = "$(cat out/spec)"
 sha256sum --check out/binary
 mapfile -t record <out/epoch
 root=${record[0]}
-test -z "$(find "$D" -name loss-epoch)"
+# A disk that came back unchanged is no longer listed as lost.
+for f in $(find "$D" -name loss-epoch); do test "${LOSS:-none}" != none; grep -qF ',[]]' "$f"; done
 pacman -Qo /usr/lib/systemd/system/wsdd.service
 systemctl mask --runtime systemd-networkd-wait-online.service
 systemctl daemon-reload

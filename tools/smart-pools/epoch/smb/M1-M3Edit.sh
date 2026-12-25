@@ -19,12 +19,12 @@ for cut in failed; do
  VM waitssh "$R" 300 >/dev/null
  gsh "$R" 'cat /proc/sys/kernel/random/boot_id' >"$RES/$cut.restart"
  ! cmp -s "$RES/$cut.boot" "$RES/$cut.restart" || exit 4
- grun "$R" m3reopen.sh |tee "$RES/$cut.reopen"
+ grun "$R" m3reopen.sh LOSS=may |tee "$RES/$cut.reopen"
  VM qmp "$R" '{"execute":"system_reset"}'|jq -e 'all(.[];has("return"))'
  sleep 3
  VM waitssh "$R" 300 >/dev/null
  gsh "$R" 'cat /proc/sys/kernel/random/boot_id' >"$RES/$cut.revboot"
  ! cmp -s "$RES/$cut.restart" "$RES/$cut.revboot" || exit 5
- grun "$R" m3revoked.sh |tee "$RES/$cut.revoked"
+ grun "$R" m3revoked.sh LOSS=may |tee "$RES/$cut.revoked"
  vmdown "$R"
 done

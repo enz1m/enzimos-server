@@ -19,6 +19,6 @@ for cut in before failed; do
  VM waitssh "$R" 300 >/dev/null
  gsh "$R" 'cat /proc/sys/kernel/random/boot_id' >"$RES/$cut.restart"
  ! cmp -s "$RES/$cut.boot" "$RES/$cut.restart" || exit 4
- grun "$R" m3reopen.sh |tee "$RES/$cut.reopen"
+ grun "$R" m3reopen.sh LOSS=may |tee "$RES/$cut.reopen"
  vmdown "$R"
 done

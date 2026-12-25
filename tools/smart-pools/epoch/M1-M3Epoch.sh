@@ -19,6 +19,6 @@ for cut in before failed; do
  VM waitssh "$R" 300 >/dev/null
  gsh "$R" 'cat /proc/sys/kernel/random/boot_id' >"$RES/$cut.restart"
  ! cmp -s "$RES/$cut.boot" "$RES/$cut.restart" || exit 4
- grun "$R" m3epoch.sh |tee "$RES/$cut.verify" || { gsh "$R" 'journalctl -u spf-m1 --no-pager|tail -18; findmnt -t btrfs; lsblk'; exit 1; }
+ grun "$R" m3epoch.sh LOSS=may |tee "$RES/$cut.verify" || { gsh "$R" 'journalctl -u spf-m1 --no-pager|tail -18; findmnt -t btrfs; lsblk'; exit 1; }
  vmdown "$R"
 done

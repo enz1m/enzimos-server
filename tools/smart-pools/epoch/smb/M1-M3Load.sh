@@ -1,7 +1,7 @@
 source /var/tmp/smart-pools/bin/lib.sh
 for cut in failed; do
  R=queued$cut
- vmup "$R" --cid 4307 --mem 4096 --cpus 4 --disk sys:768 --disk a:5120 --disk b:5120 --disk c:5120 --disk d:5120
+ vmup "$R" --cid 4307 --mem 4096 --cpus 4 --disk sys:768 --disk a:5120 --disk b:5120 --disk c:1024 --disk d:1024
  gsetup "$R" m1.sh m3wire.py m3wire.sh m3revoked.sh m3reopen.py m3reopen.sh m3epoch.sh dev.enzim.ServerSystem1.conf
  for f in discovery.tar enzimos-server-system enzimos-smart-vfs.pkg.tar.zst; do gpush "$R" "$ROOT/m3/wire/$f"; done
  gsh "$R" 'cat /proc/sys/kernel/random/boot_id' >"$RES/$cut.boot"
@@ -19,12 +19,12 @@ for cut in failed; do
  VM waitssh "$R" 300 >/dev/null
  gsh "$R" 'cat /proc/sys/kernel/random/boot_id' >"$RES/$cut.restart"
  ! cmp -s "$RES/$cut.boot" "$RES/$cut.restart" || exit 4
- grun "$R" m3reopen.sh |tee "$RES/$cut.reopen"
+ grun "$R" m3reopen.sh LOSS=may |tee "$RES/$cut.reopen"
  VM qmp "$R" '{"execute":"system_reset"}'|jq -e 'all(.[];has("return"))'
  sleep 3
  VM waitssh "$R" 300 >/dev/null
  gsh "$R" 'cat /proc/sys/kernel/random/boot_id' >"$RES/$cut.revboot"
  ! cmp -s "$RES/$cut.restart" "$RES/$cut.revboot" || exit 5
- grun "$R" m3revoked.sh |tee "$RES/$cut.revoked"
+ grun "$R" m3revoked.sh LOSS=may |tee "$RES/$cut.revoked"
  vmdown "$R"
 done

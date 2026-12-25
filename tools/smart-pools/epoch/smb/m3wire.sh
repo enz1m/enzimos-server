@@ -11,10 +11,9 @@ pacman -Qo "$lib"
 pacman -Q samba smbclient | grep -Fx 'samba 2:4.25.4-1'
 pacman -Q smbclient | grep -Fx 'smbclient 2:4.25.4-1'
 echo "45dedbc151a7fbe053eb2d193d078b2ec189d5051a5fa30def3ce7a7012e9ce2  $lib" | sha256sum -c -
-if [[ ${STOCK:-} != 1 ]]; then
- pacman -U --noconfirm ./enzimos-smart-vfs.pkg.tar.zst
- pacman -Qo /usr/lib/samba/vfs/enzim_smart.so
-fi
+# Every share loads enzim_list from this package. STOCK only leaves Smart Pools without the filter.
+pacman -U --noconfirm ./enzimos-smart-vfs.pkg.tar.zst
+pacman -Qo /usr/lib/samba/vfs/enzim_smart.so
 sha256sum /usr/lib/samba/libsmbd-base-private-samba.so
 smbd --version
 test -x /usr/bin/setfacl
