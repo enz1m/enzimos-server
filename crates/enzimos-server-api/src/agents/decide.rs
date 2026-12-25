@@ -270,7 +270,7 @@ fn app_update(params: &Value, plan: &Value) -> Decision {
                 "manualMigrations": plan["manualMigrations"],
                 "dataset": plan["dataset"],
                 "stepIds": [
-                    "app-snapshot", "app-pull", "app-start", "app-health",
+                    "app-pull", "app-snapshot", "app-start", "app-health",
                     "app-rollback-on-failure",
                 ],
             });
@@ -442,7 +442,7 @@ mod tests {
         }
         let mut plan = json!({"id": "a", "name": "A", "from": "1", "to": "2", "sha256": "s",
             "expansions": [], "manualMigrations": false, "dataset": "tank/a",
-            "stepIds": ["app-snapshot", "app-pull", "app-start", "app-health",
+            "stepIds": ["app-pull", "app-snapshot", "app-start", "app-health",
                 "app-rollback-on-failure"]});
         let update = |plan: &Value| decide(Everyday, "app-update", &json!({"id": "a"}), plan);
         assert_eq!(update(&plan), Decision::Run);

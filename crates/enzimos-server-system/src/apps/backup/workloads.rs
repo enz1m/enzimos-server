@@ -100,11 +100,25 @@ fn mounted(apps: &Apps, pool: &str, id: &str) -> Result<String> {
 /// A note of what ran before an app was stopped. It outlives only a crash or a
 /// power cut: Docker takes the stop as wanted, so nothing else would start the
 /// app again.
-struct Paused(PathBuf);
+pub(in crate::apps) struct Paused(PathBuf);
 
 impl Paused {
     fn dir(apps: &Apps) -> PathBuf {
         apps.state.join("paused")
+    }
+
+    /// All of the app stops, for a change that starts it again. Nothing is
+    /// noted for an app that its owner stopped.
+    pub(in crate::apps) fn whole(
+        apps: &Apps,
+        id: &str,
+    ) -> std::result::Result<Option<Self>, Refusal> {
+        if apps.stopped(id) {
+            return Ok(None);
+        }
+        Self::note(apps, id, &[])
+            .map(Some)
+            .map_err(|e| Refusal("state-write-failed", e.to_string()))
     }
 
     fn note(apps: &Apps, id: &str, running: &[String]) -> Result<Self> {
@@ -144,12 +158,16 @@ pub(super) fn resume_paused(apps: &Apps) {
         let result = (|| {
             super::settle(apps, &format!("app:{id}"))?;
             mounted(apps, &app.pool, id)?;
+            let services: Vec<String> = serde_json::from_slice(&fs::read(&path)?)?;
+            if services.is_empty() {
+                // Its containers may be gone, or from the version before.
+                return match apps.start_checked(id) {
+                    true => Ok(()),
+                    false => Err("It did not start".into()),
+                };
+            }
             runtime::ensure_docker().map_err(reason)?;
-            start(
-                apps,
-                id,
-                &serde_json::from_slice::<Vec<String>>(&fs::read(&path)?)?,
-            )
+            start(apps, id, &services)
         })();
         if let Err(e) = result {
             tracing::warn!(id, %e, "an app is not started again yet");

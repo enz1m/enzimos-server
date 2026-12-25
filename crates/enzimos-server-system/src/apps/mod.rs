@@ -2670,7 +2670,7 @@ impl Provider for AppUpdate {
             "expansions": expansions,
             "manualMigrations": new.manual_migrations,
             "dataset": installed.dataset,
-            "stepIds": ["app-snapshot", "app-pull", "app-start", "app-health", "app-rollback-on-failure"],
+            "stepIds": ["app-pull", "app-snapshot", "app-start", "app-health", "app-rollback-on-failure"],
         });
         if let Some(image) = installed.effective_advanced().image {
             plan["ownImage"] = json!(image.split('@').next());
@@ -2729,6 +2729,22 @@ fn snapshot_name(from: &str) -> String {
     format!("update-{version}-{stamp}")
 }
 
+/// Downloads what `compose` needs while the installed app goes on.
+fn pull_beside(
+    apps: &Apps,
+    id: &str,
+    compose: &Value,
+    progress: &ProgressFn,
+) -> Result<(), Refusal> {
+    let dir = apps.dir(id).join("next");
+    private_dir(&dir)?;
+    let file = dir.join("compose.json");
+    let pulled = write_private(&file, &serde_json::to_vec_pretty(compose).expect("json"))
+        .and_then(|()| runtime::pull(id, &file, progress));
+    let _ = std::fs::remove_dir_all(&dir);
+    pulled
+}
+
 fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
     let id = param_str(plan, "id")?.to_owned();
     let (installed, old) = apps
@@ -2765,14 +2781,47 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
         .map(|p| p.kind)
         .ok_or_else(|| Refusal("pool-not-found", installed.pool.clone()))?;
     apps.storage.require_open(&installed.dataset)?;
+    let mut next = installed.clone();
+    next.version = new.version.clone();
+    next.sha256 = entry.template.sha256.clone();
+    next.catalogue = entry.sequence;
+    next.name = new.name.clone();
+    for name in render::secret_names(&new) {
+        if let std::collections::btree_map::Entry::Vacant(slot) = next.secrets.entry(name) {
+            slot.insert(random_secret()?);
+        }
+    }
+    let compose = render_for(apps, &new, &next)?;
+    progress("app-pull");
+    if let Err(e) = pull_beside(apps, &id, &compose, progress) {
+        return Err(Refusal(
+            e.0,
+            format!(
+                "{} {} could not be downloaded ({}). The app and its data stay as they are",
+                new.name, new.version, e.1
+            ),
+        ));
+    }
+    let file = apps.compose_file(&id);
+    let dir = apps.dir(&id);
+    let previous = dir.join("previous");
+    private_dir(&previous)?;
+    for file in ["app.toml", "install.json", "compose.json"] {
+        std::fs::copy(dir.join(file), previous.join(file))
+            .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
+    }
+    // From here on the app saves nothing that going back would lose.
+    progress("app-stop");
+    let note = backup::Paused::whole(apps, &id)?;
+    let stopped = runtime::compose(&id, &file, &["stop"]);
     progress("app-snapshot");
     let snapshot = snapshot_name(&installed.version);
     let btrfs_snapshot = format!(
         "{POOL_ROOT}/{}/.snapshots/app-{id}/{snapshot}",
         installed.pool
     );
-    match kind {
-        PoolKind::Array => return Err(array_refusal()),
+    let taken = stopped.and_then(|_| match kind {
+        PoolKind::Array => Err(array_refusal()),
         PoolKind::Zfs => run(
             "snapshot-failed",
             "zfs",
@@ -2781,7 +2830,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
                 "-r",
                 &format!("{}@{snapshot}", installed.dataset),
             ],
-        )?,
+        ),
         PoolKind::Btrfs => {
             std::fs::create_dir_all(Path::new(&btrfs_snapshot).parent().expect("parent"))
                 .map_err(|e| Refusal("snapshot-failed", e.to_string()))?;
@@ -2795,30 +2844,22 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
                     &installed.data_path,
                     &btrfs_snapshot,
                 ],
-            )?
+            )
         }
-    };
-    let dir = apps.dir(&id);
-    let previous = dir.join("previous");
-    private_dir(&previous)?;
-    for file in ["app.toml", "install.json", "compose.json"] {
-        std::fs::copy(dir.join(file), previous.join(file))
-            .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
-    }
-    let mut next = installed.clone();
-    next.version = new.version.clone();
-    next.sha256 = entry.template.sha256.clone();
-    next.catalogue = entry.sequence;
-    next.name = new.name.clone();
-    for name in render::secret_names(&new) {
-        if let std::collections::btree_map::Entry::Vacant(slot) = next.secrets.entry(name) {
-            slot.insert(random_secret()?);
+    });
+    if let Err(e) = taken {
+        if let Err(again) = runtime::compose(&id, &file, &["up", "--detach"]) {
+            // The note stays, so that the app is started later.
+            std::mem::forget(note);
+            return Err(Refusal(
+                e.0,
+                format!("{}. The app could not be started again ({})", e.1, again.1),
+            ));
         }
+        return Err(e);
     }
-    let file = apps.compose_file(&id);
     let services: Vec<String> = new.services.keys().cloned().collect();
     let attempt = (|| {
-        let compose = render_for(apps, &new, &next)?;
         let uid = next
             .advanced
             .uid
@@ -2828,10 +2869,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
             .gid
             .unwrap_or_else(|| ids(SHARE_GROUP, true).unwrap_or(0));
         prepare_folders(&new, &next, uid, gid)?;
-        progress("app-pull");
-        // Pull with the new file before stopping anything.
         apps.save(&next, &template, &compose)?;
-        runtime::pull(&id, &file, progress)?;
         progress("app-start");
         runtime::compose(&id, &file, &["up", "--detach", "--remove-orphans"])?;
         progress("app-health");

@@ -14,6 +14,7 @@ use enzimos_server_protocol::PoolKind;
 use enzimos_server_vms::schedule::last_daily;
 pub use interrupted::settle_all;
 pub(crate) use interrupted::{refuse, settle, unsettled};
+pub(super) use workloads::Paused;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
