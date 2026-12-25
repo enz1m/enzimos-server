@@ -4,7 +4,7 @@
   import type { VmHost } from "../api/generated/VmHost";
   import { t } from "../i18n";
   import { Badge, Icon, SelectField } from "../ui";
-  import { companions, hostNeeds, pciGroups } from "./groups";
+  import { builtInGraphics, companions, hostNeeds, pciGroups } from "./groups";
 
   let { host, vm, selected = $bindable([]), roms = $bindable({}), romFiles }: {
     host: VmHost;
@@ -54,8 +54,8 @@
             <SelectField
               label={t("vm-pci-rom")}
               bind:value={roms[d.address]}
-              options={[{ value: "", label: t("vm-pci-rom-none") }, ...romFiles.map((r) => ({ value: r, label: r }))]}
-              hint={t("vm-pci-rom-hint")}
+              options={[{ value: "", label: t(builtInGraphics(d) ? "vm-pci-rom-builtin" : "vm-pci-rom-none") }, ...romFiles.map((r) => ({ value: r, label: r }))]}
+              hint={t(builtInGraphics(d) ? "vm-pci-rom-builtin-hint" : "vm-pci-rom-hint")}
             />
           </div>
         {/if}

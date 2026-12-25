@@ -40,10 +40,7 @@ fn link_name(path: impl AsRef<Path>) -> Option<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntelGpuFamily {
     /// Gen12+ / Xe family supporting SR-IOV virtual functions.
-    Sriov {
-        name: &'static str,
-        default_max_vfs: u32,
-    },
+    Sriov { name: &'static str },
     /// Legacy Gen8–Gen9.5 family supporting Intel GVT-g mediated devices.
     Gvtg { name: &'static str },
 }
@@ -57,42 +54,30 @@ pub fn classify_intel_gpu(device_id: &str) -> Option<IntelGpuFamily> {
         // Tiger Lake (Gen12)
         0x9a40..=0x9a7f => Some(IntelGpuFamily::Sriov {
             name: "Intel Tiger Lake (Gen12)",
-            default_max_vfs: 7,
-        }),
-        // Rocket Lake (Gen12)
-        0x4c80..=0x4c9f => Some(IntelGpuFamily::Sriov {
-            name: "Intel Rocket Lake (Gen12)",
-            default_max_vfs: 7,
         }),
         // Alder Lake (Gen12)
         0x4680..=0x46ff => Some(IntelGpuFamily::Sriov {
             name: "Intel Alder Lake (Gen12)",
-            default_max_vfs: 7,
         }),
         // Raptor Lake (Gen12)
         0xa780..=0xa7ff => Some(IntelGpuFamily::Sriov {
             name: "Intel Raptor Lake (Gen12)",
-            default_max_vfs: 7,
         }),
         // Meteor Lake / Arrow Lake (Xe-LPG)
         0x7d40..=0x7dff => Some(IntelGpuFamily::Sriov {
             name: "Intel Meteor/Arrow Lake (Xe)",
-            default_max_vfs: 7,
         }),
         // Lunar Lake (Xe2)
         0x6420..=0x64ff => Some(IntelGpuFamily::Sriov {
             name: "Intel Lunar Lake (Xe2)",
-            default_max_vfs: 7,
         }),
         // Battlemage (Xe2 discrete / Arc B-series)
         0xe200..=0xe2ff => Some(IntelGpuFamily::Sriov {
             name: "Intel Battlemage (Xe2)",
-            default_max_vfs: 7,
         }),
         // Alchemist / Arc A-series (DG2)
         0x5690..=0x56cf | 0x4f80..=0x4f8f => Some(IntelGpuFamily::Sriov {
             name: "Intel Arc Alchemist (Xe)",
-            default_max_vfs: 7,
         }),
         // Legacy Gen8–Gen9.5 GVT-g families (Broadwell through Comet Lake):
         // Broadwell (Gen8)
@@ -174,11 +159,11 @@ pub fn detect_gpu_sharing(
 
     // 1. Intel GPUs: SR-IOV (Gen12+ / Xe) or legacy GVT-g (Gen8–Gen9.5).
     if dev.vendor_id == "8086" {
-        // If sysfs already exposes SR-IOV VFs, always report IntelSriov even
-        // for newer device IDs not yet in our table.
-        if total_vfs > 0 {
+        // Only xe creates virtual GPUs. The chip announces them whatever
+        // its driver, so sysfs alone doesn't say that sharing works.
+        if total_vfs > 0 && dev.driver == "xe" {
             let family = match classify_intel_gpu(&dev.device_id) {
-                Some(IntelGpuFamily::Sriov { name, .. }) => name.to_owned(),
+                Some(IntelGpuFamily::Sriov { name }) => name.to_owned(),
                 _ => "Intel GPU (SR-IOV)".to_owned(),
             };
             let note = if active_vfs > 0 {
@@ -224,29 +209,6 @@ pub fn detect_gpu_sharing(
         // Not yet active in sysfs, but known Intel family that can be enabled
         // via kernel parameters and a restart.
         match classify_intel_gpu(&dev.device_id) {
-            Some(IntelGpuFamily::Sriov {
-                name,
-                default_max_vfs,
-            }) => {
-                let driver_hint = if dev.driver == "xe" {
-                    "xe.max_vfs"
-                } else {
-                    "i915.enable_guc=3 and i915.max_vfs (requires SR-IOV-capable i915/xe kernel driver)"
-                };
-                return Some(GpuSharingInfo {
-                    kind: GpuSharingKind::IntelSriov,
-                    family: name.to_owned(),
-                    total_vfs: default_max_vfs,
-                    active_vfs: 0,
-                    configured_vfs,
-                    ready: false,
-                    note: format!(
-                        "Supports up to {default_max_vfs} virtual GPUs via SR-IOV. Enable sharing to configure {driver_hint} and restart."
-                    ),
-                    mdev_types: Vec::new(),
-                    vf_addresses: Vec::new(),
-                });
-            }
             Some(IntelGpuFamily::Gvtg { name }) => {
                 return Some(GpuSharingInfo {
                     kind: GpuSharingKind::IntelGvtg,
@@ -260,7 +222,7 @@ pub fn detect_gpu_sharing(
                     vf_addresses: Vec::new(),
                 });
             }
-            None => return None,
+            _ => return None,
         }
     }
 

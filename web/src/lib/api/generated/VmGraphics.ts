@@ -18,4 +18,9 @@ vulkan: boolean,
  * Explicit DRM render node (for example `/dev/dri/renderD128`); empty
  * auto-detects the best usable hardware render node on the host.
  */
-renderNode: string, };
+renderNode: string, 
+/**
+ * Keep the dashboard's screen on a VM that has the server's built-in
+ * graphics, to repair it when nothing shows on its monitor.
+ */
+rescueScreen: boolean, };

@@ -230,6 +230,8 @@
             name: dev.name,
             rom: "",
             romSha256: "",
+            path: dev.path,
+            serial: dev.serial,
           },
         ];
       }

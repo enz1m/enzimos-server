@@ -31,12 +31,12 @@ const win11: VmConfig = {
   cdroms: [{ iso: "Win11_25H2_English_x64.iso", sha256: "", transfer: "" }, { iso: "virtio-win.iso", sha256: "", transfer: "" }],
   networks: [{ mode: { kind: "lan", interface: "enp3s0" }, mac: "52:54:00:3a:7f:21", model: "virtio" }],
   pci: [
-    { address: "0000:02:00.0", vendorId: "10de", deviceId: "2504", name: "GeForce RTX 3060", rom: "rtx3060.rom", romSha256: "" },
-    { address: "0000:02:00.1", vendorId: "10de", deviceId: "228e", name: "GA106 High Definition Audio Controller", rom: "", romSha256: "" },
+    { address: "0000:02:00.0", vendorId: "10de", deviceId: "2504", name: "GeForce RTX 3060", rom: "rtx3060.rom", romSha256: "", path: "pci0000:00/02:00.0", serial: "" },
+    { address: "0000:02:00.1", vendorId: "10de", deviceId: "228e", name: "GA106 High Definition Audio Controller", rom: "", romSha256: "", path: "pci0000:00/02:00.1", serial: "" },
   ],
   mdev: [],
   usb: [{ vendorId: "046d", productId: "c52b", name: "Logitech USB Receiver", serial: "", port: "1-4" }],
-  graphics: { accel3d: false, vulkan: false, renderNode: "" },
+  graphics: { accel3d: false, vulkan: false, renderNode: "", rescueScreen: false },
   sharedFolders: [{ share: "media", tag: "media", readOnly: true }],
   autostart: { enabled: true, order: 20, delaySeconds: 30 },
   template: false,
@@ -83,7 +83,7 @@ export const vmDetails: VmDetails = {
   ],
 };
 
-const pci = (address: string, vendorId: string, deviceId: string, vendor: string, name: string, kind: PciDevice["kind"], driver: string, iommuGroup: number, extra: Partial<PciDevice> = {}): PciDevice => ({ address, vendorId, deviceId, vendor, name, kind, driver, iommuGroup, usedBy: [], bootVga: false, ...extra });
+const pci = (address: string, vendorId: string, deviceId: string, vendor: string, name: string, kind: PciDevice["kind"], driver: string, iommuGroup: number, extra: Partial<PciDevice> = {}): PciDevice => ({ address, vendorId, deviceId, vendor, name, kind, driver, iommuGroup, path: `pci0000:00/${address.slice(5)}`, serial: "", usedBy: [], bootVga: false, ...extra });
 
 export const vmHost: VmHost = {
   kvm: true,
@@ -212,7 +212,7 @@ const homeAssistant: VmConfig = {
   pci: [],
   mdev: [],
   usb: [{ vendorId: "10c4", productId: "ea60", name: "ITead Sonoff Zigbee 3.0 USB Dongle Plus", serial: "SONOFF-Z3-9941", port: "1-6" }],
-  graphics: { accel3d: false, vulkan: false, renderNode: "" },
+  graphics: { accel3d: false, vulkan: false, renderNode: "", rescueScreen: false },
   sharedFolders: [],
   autostart: { enabled: true, order: 10, delaySeconds: 60 },
   template: false,
@@ -237,7 +237,7 @@ const debianDev: VmConfig = {
   pci: [],
   mdev: [],
   usb: [],
-  graphics: { accel3d: true, vulkan: true, renderNode: "" },
+  graphics: { accel3d: true, vulkan: true, renderNode: "", rescueScreen: false },
   sharedFolders: [],
   autostart: { enabled: false, order: 10, delaySeconds: 0 },
   template: false,

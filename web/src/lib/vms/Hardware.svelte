@@ -20,6 +20,7 @@
   import ChangeDialog from "../storage/ChangeDialog.svelte";
   import { Badge, Button, Dialog, Icon, Row, Section, SelectField, Switch, TextField, showToast } from "../ui";
   import { GIB, vmFacts } from "./labels";
+  import { builtInGraphics, dashboardScreen, stillThere } from "./groups";
   import PciPicker from "./PciPicker.svelte";
   import { source } from "./source";
   import "./vms.css";
@@ -63,6 +64,7 @@
   });
   const usbKey = (u: { vendorId: string; productId: string; serial: string; port: string }) =>
     `${u.vendorId}:${u.productId}:${u.serial || u.port}`;
+  const ownGraphics = $derived(host.pci.some((d) => pci.includes(d.address) && builtInGraphics(d)));
   const hardwareNodes = $derived(host.graphics.renderNodes.filter((n) => n.hardware));
   const mdevProfiles = $derived(
     host.pci.flatMap((d) =>
@@ -155,7 +157,7 @@
       diskKind: "volume",
       physical: host.disks.find((d) => !d.usedBy.length)?.diskId ?? "",
       iso: c.cdroms[i]?.iso ?? "",
-      mode: nic ? nic.mode.kind : "nat",
+      mode: monitorVm && bridges.length && (!nic || offBridge) ? "bridge" : (nic?.mode.kind ?? "nat"),
       iface: nic?.mode.kind === "lan" ? nic.mode.interface : (lanInterfaces[0]?.name ?? ""),
       bridge: nic?.mode.kind === "bridge" ? nic.mode.bridge : (bridges[0]?.name ?? ""),
       mac: nic?.mac ?? "",
@@ -164,9 +166,9 @@
       tag: host.shares[0] ?? "",
       mdevChoice: c.mdev[0] ? `${c.mdev[0].parentAddress}|${c.mdev[0].typeName}` : "",
     };
-    flags = { balloon: c.memory.balloon, hugepages: c.memory.hugepages, tpm: c.tpm, readOnly: true, accel3d: c.graphics.accel3d, vulkan: c.graphics.vulkan, mdevDisplay: c.mdev[0]?.display ?? true };
+    flags = { balloon: c.memory.balloon, hugepages: c.memory.hugepages, tpm: c.tpm, readOnly: true, accel3d: c.graphics.accel3d, vulkan: c.graphics.vulkan, rescueScreen: c.graphics.rescueScreen, mdevDisplay: c.mdev[0]?.display ?? true };
     pinning = [...c.cpu.pinning];
-    pci = c.pci.map((p) => p.address);
+    pci = c.pci.filter((p) => stillThere(host, p)).map((p) => p.address);
     consoleOk = c.consoleLossAccepted;
     roms = Object.fromEntries(c.pci.map((p) => [p.address, p.rom]));
     usb = c.usb.map((u) => usbKey(u));
@@ -186,6 +188,9 @@
   const vcpus = $derived(int(f.sockets) * int(f.cores) * int(f.threads));
   const lanInterfaces = $derived(host.interfaces.filter((i) => i.kind === "ethernet"));
   const bridges = $derived(host.interfaces.filter((i) => i.kind === "bridge"));
+  // Whoever sits at this VM needs the server too, and only a bridge reaches it from the home network.
+  const monitorVm = $derived(config.pci.some(builtInGraphics));
+  const offBridge = $derived(monitorVm && config.networks.length > 0 && !config.networks.some((n) => n.mode.kind === "bridge"));
   const isos = $derived((library?.images ?? []).map((i) => i.name).concat((library?.transfers ?? []).map((x) => x.name)).filter(name => /\.iso$/i.test(name)));
   const nextDiskId = $derived.by(() => {
     for (let n = 0; ; n++) if (!config.disks.some((d) => d.id === `disk${n}`)) return `disk${n}`;
@@ -216,6 +221,7 @@
           accel3d: flags.accel3d,
           vulkan: flags.accel3d && flags.vulkan,
           renderNode: flags.accel3d ? f.renderNode : "",
+          rescueScreen: flags.rescueScreen,
         };
         break;
       case "mdev":
@@ -267,7 +273,7 @@
       case "pci":
         c.pci = pci.map((address) => {
           const d = host.pci.find((x) => x.address === address);
-          return { address, vendorId: d?.vendorId ?? "", deviceId: d?.deviceId ?? "", name: d?.name ?? address, rom: roms[address] ?? "", romSha256: "" };
+          return { address, vendorId: d?.vendorId ?? "", deviceId: d?.deviceId ?? "", name: d?.name ?? address, rom: roms[address] ?? "", romSha256: "", path: d?.path ?? "", serial: d?.serial ?? "" };
         });
         c.consoleLossAccepted = takesScreen && consoleOk;
         break;
@@ -328,6 +334,11 @@
   <Row icon="shield" title={t(`vm-firmware-${config.firmware}`)} subtitle={config.tpm ? t("vm-hw-tpm-on") : t("vm-hw-tpm-off")}>
     {#snippet trailing()}{#if editable("firmware")}<Button onclick={() => edit("firmware")}>{t("vm-change")}</Button>{/if}{/snippet}
   </Row>
+  {#if config.pci.some(builtInGraphics)}
+    <Row icon="monitor" title={t("vm-hw-monitor")} subtitle={dashboardScreen(config) ? t("vm-hw-monitor-rescue") : t("vm-hw-monitor-hint")}>
+      {#snippet trailing()}{#if editable("graphics")}<Button onclick={() => edit("graphics")}>{t("vm-change")}</Button>{/if}{/snippet}
+    </Row>
+  {:else}
   <Row
     icon="monitor"
     title={config.graphics.accel3d ? (config.graphics.vulkan ? t("vm-hw-3d-venus") : t("vm-hw-3d-virgl")) : t("vm-hw-3d-off")}
@@ -340,6 +351,7 @@
       {#if editable("graphics")}<Button disabled={!host.graphics.accel3dAvailable && !config.graphics.accel3d} onclick={() => edit("graphics")}>{t("vm-change")}</Button>{/if}
     {/snippet}
   </Row>
+  {/if}
 </Section>
 
 <Section title={t("vm-hw-storage")}>
@@ -380,6 +392,7 @@
     </Row>
   {/each}
   {#if config.networks.length === 0}<Row icon="network" title={t("vm-hw-no-network")} />{/if}
+  {#if offBridge}<p class="vm-note info"><Icon name="info" size={16} /><span>{t(bridges.length ? "vm-net-monitor-bridge" : "vm-net-monitor-share")}</span></p>{/if}
   <div class="vm-footer">{#if stopped}<Button variant="ghost" icon="plus" onclick={() => edit("nic", config.networks.length)}>{t("vm-hw-nic-add")}</Button>{/if}</div>
 </Section>
 
@@ -389,6 +402,7 @@
     <Row icon="cpu" title={dev.name} subtitle={[dev.address, hostDev?.physfn ? t("vm-gpu-vf-of", { parent: hostDev.physfn }) : "", dev.rom ? t("vm-hw-rom", { rom: dev.rom }) : ""].filter(Boolean).join(" · ")}>
       {#snippet trailing()}
         {#if hostDev?.physfn}<Badge tone="accent">{t("vm-gpu-vf-badge")}</Badge>{/if}
+        {#if !stillThere(host, dev)}<Badge tone="warning">{t("vm-hw-pci-gone")}</Badge>{/if}
       {/snippet}
     </Row>
   {/each}
@@ -486,6 +500,11 @@
     {:else if kind === "firmware"}
       <SelectField label={t("vm-firmware")} bind:value={f.firmware} options={["uefiSecureBoot", "uefi", "bios"].map((v) => ({ value: v, label: t(`vm-firmware-${v}`) }))} />
       <div class="vm-line"><span>{t("vm-tpm")}<span class="vm-hint">{t("vm-tpm-hint")}</span></span><Switch label={t("vm-tpm")} bind:checked={flags.tpm} /></div>
+    {:else if kind === "graphics" && config.pci.some(builtInGraphics)}
+      <div class="vm-line">
+        <span>{t("vm-rescue-screen")}<span class="vm-hint">{t("vm-rescue-screen-hint")}</span></span>
+        <Switch label={t("vm-rescue-screen")} bind:checked={flags.rescueScreen} />
+      </div>
     {:else if kind === "graphics"}
       <div class="vm-line">
         <span>{t("vm-graphics-3d-toggle")}<span class="vm-hint">{t("vm-graphics-3d-hint")}</span></span>
@@ -547,7 +566,7 @@
     {:else if kind === "pci"}
       <PciPicker {host} vm={config.name} bind:selected={pci} bind:roms romFiles={(library?.roms ?? []).map((r) => r.name)} />
       {#if takesScreen}
-        <label class="vm-check"><input type="checkbox" bind:checked={consoleOk} /><span class="text"><span class="name">{t("vm-pci-console-confirm")}</span><span class="vm-hint">{t("vm-pci-console-confirm-hint")}</span></span></label>
+        <label class="vm-check"><input type="checkbox" bind:checked={consoleOk} /><span class="text"><span class="name">{t(ownGraphics ? "vm-pci-builtin-confirm" : "vm-pci-console-confirm")}</span><span class="vm-hint">{t(ownGraphics ? "vm-pci-builtin-confirm-hint" : "vm-pci-console-confirm-hint")}</span></span></label>
       {/if}
     {:else if kind === "usb"}
       {#if host.usb.length === 0 && config.usb.length === 0}<p class="vm-hint">{t("vm-usb-none")}</p>{/if}

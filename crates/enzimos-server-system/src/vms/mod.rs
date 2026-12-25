@@ -30,7 +30,7 @@ use enzimos_server_protocol::{
 use enzimos_server_vms::host::{self, HostUses, PciNames};
 use enzimos_server_vms::layout::{LIBRARY_PATH, VmPaths};
 use enzimos_server_vms::validate::HostView;
-use enzimos_server_vms::{Problem, bootopts, domain};
+use enzimos_server_vms::{Problem, bootopts, domain, igd};
 
 use crate::operation::Refusal;
 use crate::storage::state::StateFiles;
@@ -493,21 +493,19 @@ impl Vms {
         }
         let plugged = host::usb_devices(&self.root);
         let uses = self.host_uses()?;
+        if let Err(i) = enzimos_server_vms::usb::assign(usb, &plugged) {
+            let want = &usb[i];
+            return Err(Refusal(
+                "usb-ambiguous",
+                format!(
+                    "more devices match {} ({}:{}) than this VM is given; select a specific port or unplug the others first",
+                    want.name, want.vendor_id, want.product_id
+                ),
+            ));
+        }
         for want in usb {
             let matcher = enzimos_server_vms::usb::UsbMatcher::from_config(want);
             let matches: Vec<&UsbDevice> = plugged.iter().filter(|d| matcher.matches(d)).collect();
-            if matches.len() > 1 {
-                return Err(Refusal(
-                    "usb-ambiguous",
-                    format!(
-                        "{} devices match {} ({}:{}); select a specific port or unplug the others first",
-                        matches.len(),
-                        want.name,
-                        want.vendor_id,
-                        want.product_id
-                    ),
-                ));
-            }
             for d in matches {
                 if let Some(why) = self.usb_host_use(d, &uses) {
                     return Err(Refusal(
@@ -602,10 +600,10 @@ impl Vms {
             std::fs::read_to_string(self.root.join(p.trim_start_matches('/'))).unwrap_or_default()
         };
         let mut configured = bootopts::parse_cmdline(&read(bootopts::CMDLINE));
-        configured.vfio = bootopts::parse_udev_rules(&read(bootopts::UDEV_RULES));
+        configured.vfio = bootopts::parse_udev_rules(&read(bootopts::UDEV_RULES), devices);
         configured.sriov_vfs = bootopts::parse_sriov_udev_rules(&read(bootopts::SRIOV_UDEV_RULES));
         let mut active = bootopts::parse_cmdline(&read("/proc/cmdline"));
-        active.vfio = bound_at_boot(devices, &self.states());
+        active.vfio = bound_at_boot(devices, &self.states(), igd::held(&self.root));
         active.sriov_vfs = devices
             .iter()
             .filter_map(|d| {
@@ -726,21 +724,39 @@ impl Vms {
             None
         };
         let plugged = host::usb_devices(&self.root);
-        let usb_resolved: Vec<Option<(u32, u32)>> = config
-            .usb
+        // By bus and device where the ids alone name several devices.
+        let several = |u: &VmUsb| {
+            let ids = |v: &str, p: &str| v == u.vendor_id && p == u.product_id;
+            config
+                .usb
+                .iter()
+                .filter(|o| ids(&o.vendor_id, &o.product_id))
+                .count()
+                .max(
+                    plugged
+                        .iter()
+                        .filter(|d| ids(&d.vendor_id, &d.product_id))
+                        .count(),
+                )
+                > 1
+        };
+        let usb_resolved: Vec<Option<(u32, u32)>> =
+            enzimos_server_vms::usb::assign(&config.usb, &plugged)
+                .unwrap_or_default()
+                .into_iter()
+                .zip(&config.usb)
+                .map(|(d, u)| {
+                    d.filter(|d| d.bus > 0 && d.device > 0)
+                        .filter(|_| !u.serial.is_empty() || !u.port.is_empty() || several(u))
+                        .map(|d| (d.bus, d.device))
+                })
+                .collect();
+        let pci_drives = host::pci_drives(&self.root);
+        let igd_gms = config
+            .pci
             .iter()
-            .map(|u| {
-                // Use explicit bus/device addressing when disambiguating by serial or port.
-                if u.serial.is_empty() && u.port.is_empty() {
-                    return None;
-                }
-                let m = enzimos_server_vms::usb::UsbMatcher::from_config(u);
-                plugged
-                    .iter()
-                    .find(|d| m.matches(d) && d.bus > 0 && d.device > 0)
-                    .map(|d| (d.bus, d.device))
-            })
-            .collect();
+            .find(|d| igd::is_igd(&d.vendor_id, &d.address))
+            .and_then(|d| igd::gms(&d.device_id));
         let xml = domain::render(
             config,
             &domain::Inputs {
@@ -749,6 +765,8 @@ impl Vms {
                 share_paths: &shares,
                 render_node: auto_render_node.as_deref(),
                 usb_resolved: &usb_resolved,
+                pci_drives: &pci_drives,
+                igd_gms,
             },
         );
         std::fs::create_dir_all(RUNTIME_DIR)
@@ -1119,11 +1137,21 @@ fn holds_vms(kind: PoolKind) -> bool {
 /// holding them (libvirt binds the devices of running VMs itself).
 /// SR-IOV virtual functions (`physfn.is_some()`) are bound to vfio-pci by the
 /// SR-IOV udev rule, not by `BootOptions.vfio`, so they are excluded here.
-fn bound_at_boot(devices: &[PciDevice], states: &BTreeMap<String, VmState>) -> Vec<String> {
+/// Built-in graphics never goes back to the server's driver, so it counts
+/// whenever that driver doesn't have it.
+fn bound_at_boot(
+    devices: &[PciDevice],
+    states: &BTreeMap<String, VmState>,
+    graphics: igd::Held,
+) -> Vec<String> {
+    let is_igd = |d: &PciDevice| igd::is_igd(&d.vendor_id, &d.address);
     devices
         .iter()
-        .filter(|d| d.driver == "vfio-pci" && d.physfn.is_none())
+        .filter(|d| (d.driver == "vfio-pci" || is_igd(d)) && d.physfn.is_none())
         .filter(|d| {
+            if is_igd(d) {
+                return graphics != igd::Held::Server;
+            }
             !d.used_by
                 .iter()
                 .any(|vm| matches!(states.get(vm), Some(VmState::Running | VmState::Paused)))
@@ -1203,6 +1231,8 @@ mod tests {
             driver: driver.into(),
             iommu_group: None,
             host_use: None,
+            path: String::new(),
+            serial: String::new(),
             used_by: used_by.iter().map(|s| s.to_string()).collect(),
             boot_vga: false,
             physfn: None,
@@ -1224,7 +1254,7 @@ mod tests {
         // A binding removed from the configuration still shows as active, so
         // the restart it needs stays visible. Idle SR-IOV VFs are excluded.
         assert_eq!(
-            bound_at_boot(&devices, &states),
+            bound_at_boot(&devices, &states, igd::Held::Server),
             ["0000:01:00.0", "0000:03:00.0"]
         );
     }

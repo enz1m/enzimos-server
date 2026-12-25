@@ -14,10 +14,12 @@
   let {
     name,
     running,
+    onMonitor = false,
     initialTransport = "vnc",
   }: {
     name: string;
     running: boolean;
+    onMonitor?: boolean;
     initialTransport?: Transport;
   } = $props();
 
@@ -40,7 +42,7 @@
   }
 
   async function connectVnc(seq: number) {
-    if (!screen || !running) return;
+    if (!screen || !running || onMonitor) return;
     status = "connecting";
     error = "";
     try {
@@ -213,6 +215,8 @@
     {/if}
     {#if !running}
       <div class="placeholder"><Icon name="power" size={28} /><p>{t("vm-console-stopped")}</p></div>
+    {:else if onMonitor && transport === "vnc"}
+      <div class="placeholder"><Icon name="monitor" size={28} /><p>{t("vm-console-on-monitor")}</p></div>
     {:else if status !== "connected"}
       <div class="placeholder">
         {#if status === "connecting"}<p>{t("vm-console-connecting")}</p>{:else if error}<p>{error}</p>{/if}

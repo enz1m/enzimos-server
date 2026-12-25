@@ -244,6 +244,62 @@ fn hex_id(value: Option<String>) -> String {
         .to_ascii_lowercase()
 }
 
+/// What tells a PCI device from others, also after its address changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PciIdentity {
+    pub vendor_id: String,
+    pub device_id: String,
+    pub path: String,
+    pub serial: String,
+}
+
+/// The device now at `address`. A path that can't be followed is empty, and
+/// matches nothing.
+pub fn pci_identity(root: &Path, address: &str) -> PciIdentity {
+    let base = root.join("sys/bus/pci/devices").join(address);
+    PciIdentity {
+        vendor_id: hex_id(read(base.join("vendor"))),
+        device_id: hex_id(read(base.join("device"))),
+        path: std::fs::canonicalize(&base)
+            .ok()
+            .and_then(|real| slot_path(&real))
+            .unwrap_or_default(),
+        serial: entries(base.join("nvme"))
+            .first()
+            .and_then(|n| read(base.join("nvme").join(n).join("serial")))
+            .unwrap_or_default(),
+    }
+}
+
+/// `pci0000:00/1b.4/00.0` of `/sys/devices/pci0000:00/0000:00:1b.4/0000:04:00.0`.
+fn slot_path(real: &Path) -> Option<String> {
+    let mut out: Vec<String> = Vec::new();
+    for c in real.components() {
+        let c = c.as_os_str().to_str()?;
+        let root = c.strip_prefix("pci").map(|bus| format!("{bus}:00.0"));
+        if root.is_some_and(|a| crate::names::valid_pci_address(&a)) {
+            out.push(c.to_owned());
+            continue;
+        }
+        if !out.is_empty() {
+            if !crate::names::valid_pci_address(c) {
+                return None;
+            }
+            out.push(c.rsplit_once(':')?.1.to_owned());
+        }
+    }
+    (out.len() > 1).then(|| out.join("/"))
+}
+
+/// Addresses of the NVMe drives, those of VMs included.
+pub fn pci_drives(root: &Path) -> Vec<String> {
+    let dir = root.join("sys/bus/pci/devices");
+    entries(&dir)
+        .into_iter()
+        .filter(|a| read(dir.join(a).join("class")).is_some_and(|c| c.trim().starts_with("0x0108")))
+        .collect()
+}
+
 /// The device's kind from its PCI class code (`0x030000`).
 pub fn pci_kind(class: &str) -> PciKind {
     let class = class.trim_start_matches("0x");
@@ -420,8 +476,12 @@ pub fn pci_devices(
         .filter(|a| crate::names::valid_pci_address(a))
         .map(|address| {
             let base = dir.join(&address);
-            let vendor_id = hex_id(read(base.join("vendor")));
-            let device_id = hex_id(read(base.join("device")));
+            let PciIdentity {
+                vendor_id,
+                device_id,
+                path,
+                serial,
+            } = pci_identity(root, &address);
             let kind = pci_kind(&read(base.join("class")).unwrap_or_default());
             let mut host_use = needed.get(&address).cloned();
             // Bridges on the path to a needed device are shared by design.
@@ -440,6 +500,8 @@ pub fn pci_devices(
                 vendor_id,
                 device_id,
                 kind,
+                path,
+                serial,
                 driver: link_name(base.join("driver")).unwrap_or_default(),
                 iommu_group: link_name(base.join("iommu_group")).and_then(|g| g.parse().ok()),
                 host_use,

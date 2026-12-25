@@ -16,6 +16,7 @@
   import { Badge, Button, Icon, Menu, Question, Row, Section, Select, showToast } from "../../lib/ui";
   import Backups from "../../lib/vms/Backups.svelte";
   import Hardware from "../../lib/vms/Hardware.svelte";
+  import { dashboardScreen } from "../../lib/vms/groups";
   import { stateLabel } from "../../lib/vms/labels";
   import Snapshots from "../../lib/vms/Snapshots.svelte";
   import { source } from "../../lib/vms/source";
@@ -373,7 +374,7 @@
             {:else}
               <div class="preview-placeholder">
                 <Icon name="monitor" size={24} />
-                <span>{t("vm-screen-preview-empty")}</span>
+                <span>{t(dashboardScreen(details.config) ? "vm-screen-preview-empty" : "vm-console-on-monitor")}</span>
               </div>
             {/if}
             <div class="preview-bar">
@@ -497,7 +498,7 @@
       {#await import("../../lib/vms/Console.svelte")}
         <p class="loading" role="status">{t("loading")}</p>
       {:then { default: Console }}
-        <Console {name} running={details.state === "running"} initialTransport={consoleTransport} />
+        <Console {name} running={details.state === "running"} onMonitor={!dashboardScreen(details.config)} initialTransport={consoleTransport} />
       {:catch}
         <LoadError />
       {/await}

@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use enzimos_server_protocol::{DiskRole, PoolKind, StorageDisk, VmDiskSource, VmState};
+use enzimos_server_protocol::{DiskRole, PoolKind, StorageDisk, VmDiskSource, VmPci, VmState};
 use enzimos_server_vms::layout::VmPaths;
+use enzimos_server_vms::passthrough;
 use serde_json::{Value, json};
 
 use super::{Vms, ops, trust};
@@ -46,7 +47,7 @@ fn remember_once(storage: &StateFiles, look: bool) -> bool {
                     VmDiskSource::Volume { .. } => None,
                 })
                 .collect(),
-            pci: c.pci.into_iter().map(|p| p.address).collect(),
+            pci: c.pci.iter().map(at_address).collect(),
             ..VmDisks::default()
         })
         .collect();
@@ -261,6 +262,19 @@ fn take(all: &mut Vec<VmDisks>, from: &[VmDisks], id: &str, controllers: &BTreeS
     all.retain(|v| !v.disks.is_empty() || !v.pci.is_empty() || !v.behind.is_empty());
 }
 
+/// A device's address while the chosen device is there. Marked otherwise, so
+/// that the disk of whatever has the address now isn't taken for the VM's.
+fn at_address(p: &VmPci) -> String {
+    let now = enzimos_server_vms::host::pci_identity(std::path::Path::new("/"), &p.address);
+    if p.path.is_empty() || passthrough::same(p, &now) {
+        p.address.clone()
+    } else {
+        format!("{MOVED}{}", p.address)
+    }
+}
+
+const MOVED: &str = "moved:";
+
 fn merge(
     old: &[VmDisks],
     given: &[VmDisks],
@@ -280,12 +294,19 @@ fn merge(
             .filter(|(_, controllers)| !g.pci.is_disjoint(controllers))
             .map(|(id, _)| id.clone())
             .collect();
-        // While the VM runs, the server doesn't see them.
-        if now.behind.is_empty()
+        // While the VM runs, the server doesn't see them, and a drive whose
+        // address changed is still the VM's.
+        let addresses = |v: &VmDisks| -> BTreeSet<String> {
+            let plain = |a: &String| a.trim_start_matches(MOVED).to_owned();
+            v.pci.iter().map(plain).collect()
+        };
+        if (now.behind.is_empty() || g.pci.iter().any(|a| a.starts_with(MOVED)))
             && !g.pci.is_empty()
-            && let Some(o) = old.iter().find(|o| same(o, g) && o.pci == g.pci)
+            && let Some(o) = old
+                .iter()
+                .find(|o| same(o, g) && addresses(o) == addresses(g))
         {
-            now.behind = o.behind.clone();
+            now.behind.extend(o.behind.iter().cloned());
         }
         out.push(now);
     }
@@ -324,6 +345,16 @@ mod tests {
         let of = |id: &str, at: &[&str]| state.vms_of(id, &set(at)).next().is_some();
         assert!(of("hdd", &[]) && of("ssd", &[]) && of("new", &["0000:04:00.0"]));
         assert!(!of("new", &["0000:05:00.0"]));
+
+        // Another drive got the address: the VM's own stays its own.
+        let other = [("server".to_owned(), set(&["0000:04:00.0"]))];
+        let shifted = merge(
+            &known,
+            &[vm(&["hdd"], &["moved:0000:04:00.0"])],
+            &other,
+            |_| false,
+        );
+        assert_eq!(shifted[0].behind, set(&["ssd"]));
 
         // Another device, and in the end no VM.
         let moved = merge(&known, &[vm(&[], &["0000:05:00.0"])], &[], |_| false);

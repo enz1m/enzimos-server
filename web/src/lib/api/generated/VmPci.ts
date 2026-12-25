@@ -20,4 +20,12 @@ rom: string,
 /**
  * The ROM file's SHA-256 when it was chosen.
  */
-romSha256: string, };
+romSha256: string, 
+/**
+ * Its slot when it was chosen, like `PciDevice::path`.
+ */
+path: string, 
+/**
+ * An NVMe drive's serial number when it was chosen.
+ */
+serial: string, };

@@ -257,7 +257,7 @@ pub fn check(c: &VmConfig, host: &HostView) -> Result<Vec<String>, Problem> {
             ));
         }
     }
-    if c.disks.is_empty() && c.cdroms.iter().all(|d| d.iso.is_empty()) {
+    if c.disks.is_empty() && c.pci.is_empty() && c.cdroms.iter().all(|d| d.iso.is_empty()) {
         warnings.push("The VM has no disk and no ISO, so it has nothing to start from.".into());
     }
 

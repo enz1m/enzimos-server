@@ -79,6 +79,41 @@ impl UsbMatcher {
     }
 }
 
+/// Which plugged-in device each of a VM's USB entries gets, `None` for one
+/// that isn't plugged in. Entries for identical devices get one each. `Err`
+/// is the entry whose device can't be told: more identical devices are
+/// plugged in than the VM is given.
+pub fn assign<'a>(
+    entries: &[VmUsb],
+    plugged: &'a [UsbDevice],
+) -> Result<Vec<Option<&'a UsbDevice>>, usize> {
+    let exact = |u: &VmUsb| !u.serial.is_empty() || !u.port.is_empty();
+    let mut out: Vec<Option<&UsbDevice>> = vec![None; entries.len()];
+    // Those that name one device first, so the others don't get it.
+    for named in [true, false] {
+        for (i, want) in entries.iter().enumerate() {
+            if exact(want) != named {
+                continue;
+            }
+            let matcher = UsbMatcher::from_config(want);
+            let free: Vec<&UsbDevice> = plugged
+                .iter()
+                .filter(|d| matcher.matches(d))
+                .filter(|d| !out.iter().flatten().any(|t| std::ptr::eq(*t, *d)))
+                .collect();
+            let same = entries[i..]
+                .iter()
+                .filter(|o| UsbMatcher::from_config(o) == matcher)
+                .count();
+            if free.len() > same {
+                return Err(i);
+            }
+            out[i] = free.first().copied();
+        }
+    }
+    Ok(out)
+}
+
 /// Renders a `<hostdev>` XML fragment for `virsh attach-device --live` or
 /// `virsh detach-device --live`.
 ///
@@ -214,9 +249,8 @@ impl UsbSessionState {
     /// Seeds a VM's session set when it starts from its persistent `VmConfig.usb`.
     pub fn on_vm_start(&mut self, vm: &str, persistent: &[VmUsb], plugged: &[UsbDevice]) {
         let mut entries = Vec::new();
-        for want in persistent {
-            let matcher = UsbMatcher::from_config(want);
-            let found = plugged.iter().find(|d| matcher.matches(d));
+        let found = assign(persistent, plugged).unwrap_or_else(|_| vec![None; persistent.len()]);
+        for (want, found) in persistent.iter().zip(found) {
             entries.push(VmUsbAttachment {
                 vendor_id: want.vendor_id.clone(),
                 product_id: want.product_id.clone(),
@@ -489,6 +523,42 @@ mod tests {
             used_by: Vec::new(),
             live_vm: None,
         }
+    }
+
+    #[test]
+    fn identical_devices_go_in_together_or_need_a_port() {
+        let want = |port: &str| VmUsb {
+            vendor_id: "18d1".into(),
+            product_id: "4ee7".into(),
+            name: "Phone".into(),
+            serial: String::new(),
+            port: port.into(),
+        };
+        let plugged = [
+            dev("18d1", "4ee7", "1-1", "", 1, 4),
+            dev("18d1", "4ee7", "1-2", "", 1, 5),
+        ];
+        let ports = |entries: &[VmUsb]| {
+            assign(entries, &plugged).map(|a| {
+                a.iter()
+                    .map(|d| d.map(|d| d.port.clone()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let port = |p: &str| Some(p.to_owned());
+        assert_eq!(
+            ports(&[want(""), want("")]),
+            Ok(vec![port("1-1"), port("1-2")])
+        );
+        assert_eq!(
+            ports(&[want(""), want("1-1")]),
+            Ok(vec![port("1-2"), port("1-1")])
+        );
+        assert_eq!(
+            ports(&[want(""), want(""), want("")]),
+            Ok(vec![port("1-1"), port("1-2"), None])
+        );
+        assert_eq!(ports(&[want("")]), Err(0));
     }
 
     #[test]

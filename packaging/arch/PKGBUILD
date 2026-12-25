@@ -76,6 +76,7 @@ package_enzimos-server-system() {
              bubblewrap libisoburn networkmanager ethtool wpa_supplicant libvirt qemu-base qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-pci qemu-hw-display-virtio-vga
              qemu-hw-usb-host edk2-ovmf swtpm virtiofsd dnsmasq virt-firmware hwdata iptables
              enzimos-mergerfs enzimos-snapraid curl cryptsetup nfs-utils nut hdparm wireguard-tools wsdd jq rsync acl iputils tar)
+    optdepends=("enzimos-igd-rom: the server's built-in Intel graphics in a VM")
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/target/release/enzimos-server-system" "$pkgdir/usr/lib/enzimos-server/enzimos-server-system"
     install -Dm755 "$srcdir/target/release/enzimos-server-agent-start" "$pkgdir/usr/lib/enzimos-server/agent-start"
@@ -144,6 +145,7 @@ package_enzimos-server-policy() {
     install -Dm644 packaging/avahi/enzimos-server.service -t "$pkgdir/etc/avahi/services"
     install -Dm755 packaging/secure-boot/enzimos-server-secure-boot "$pkgdir/usr/lib/enzimos-server/secure-boot"
     install -Dm755 packaging/secure-boot/enzimos-server-sign-uki -t "$pkgdir/usr/lib/initcpio/post"
+    install -Dm644 packaging/secure-boot/80-enzimos-server-vm-devices.hook -t "$pkgdir/usr/share/libalpm/hooks"
     install -Dm644 packaging/secure-boot/90-enzimos-server-boot-loader.hook -t "$pkgdir/usr/share/libalpm/hooks"
     install -Dm644 packaging/secure-boot/linux.preset -t "$pkgdir/usr/share/enzimos-server"
     install -Dm644 packaging/secure-boot/enzimos-server.mkinitcpio.conf "$pkgdir/etc/mkinitcpio.conf.d/enzimos-server.conf"

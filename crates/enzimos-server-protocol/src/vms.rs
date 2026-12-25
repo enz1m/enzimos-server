@@ -210,6 +210,12 @@ pub struct VmPci {
     /// The ROM file's SHA-256 when it was chosen.
     #[serde(default)]
     pub rom_sha256: String,
+    /// Its slot when it was chosen, like `PciDevice::path`.
+    #[serde(default)]
+    pub path: String,
+    /// An NVMe drive's serial number when it was chosen.
+    #[serde(default)]
+    pub serial: String,
 }
 }
 
@@ -229,6 +235,10 @@ pub struct VmGraphics {
     /// auto-detects the best usable hardware render node on the host.
     #[serde(default)]
     pub render_node: String,
+    /// Keep the dashboard's screen on a VM that has the server's built-in
+    /// graphics, to repair it when nothing shows on its monitor.
+    #[serde(default)]
+    pub rescue_screen: bool,
 }
 }
 
@@ -650,6 +660,13 @@ pub struct PciDevice {
     pub vendor: String,
     pub name: String,
     pub kind: PciKind,
+    /// The way to its slot through the PCI bridges, `pci0000:00/1b.4/00.0`:
+    /// bus numbers, which can change when a card is added, are left out.
+    #[serde(default)]
+    pub path: String,
+    /// An NVMe drive's serial number, while the server's driver has it.
+    #[serde(default)]
+    pub serial: String,
     /// The kernel driver bound now; `vfio-pci` while a VM uses it.
     pub driver: String,
     #[ts(optional)]

@@ -13,6 +13,13 @@ set -euo pipefail
 target=(base linux linux-firmware intel-ucode amd-ucode mkinitcpio networkmanager firewalld
         openssh smartmontools nvme-cli dosfstools btrfs-progs sudo enzimos-server enzimos-sandboxes enzimos-zfs enzimos-driver-zfs
         enzimos-inference-service enzimos-llama-cpu)
+# Optional: without it, only a VM with the built-in Intel graphics can't start.
+for f in /pkgs/enzimos-igd-rom-*.pkg.tar.zst /repo-source/enzimos-igd-rom-*.pkg.tar.zst; do
+    if [[ -e $f ]]; then
+        target+=(enzimos-igd-rom)
+        break
+    fi
+done
 
 stage_repo() {
     pacman -Syu --noconfirm --needed pacman-contrib >/dev/null

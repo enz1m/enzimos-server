@@ -9,6 +9,7 @@
 
 use enzimos_server_protocol::{IommuGroup, PciDevice, PciKind, VmPci};
 
+use crate::host::PciIdentity;
 use crate::{Problem, problem};
 
 /// What passing the chosen devices through involves.
@@ -34,7 +35,48 @@ fn entry(d: &PciDevice) -> VmPci {
         name: d.name.clone(),
         rom: String::new(),
         rom_sha256: String::new(),
+        path: d.path.clone(),
+        serial: d.serial.clone(),
     }
+}
+
+/// Whether the device that is at `want`'s address now is the one that was
+/// chosen. Bus numbers can shift, so another card of the same model can get
+/// the address: the slot has to be the same as well, and a drive's serial
+/// number while the server can read it.
+pub fn same(want: &VmPci, now: &PciIdentity) -> bool {
+    !want.path.is_empty()
+        && want.path == now.path
+        && want.vendor_id == now.vendor_id
+        && want.device_id == now.device_id
+        && (want.serial.is_empty() || now.serial.is_empty() || want.serial == now.serial)
+}
+
+/// Refuses a device that isn't surely the one that was chosen.
+pub fn check_same(want: &VmPci, d: &PciDevice) -> Result<(), Problem> {
+    let now = PciIdentity {
+        vendor_id: d.vendor_id.clone(),
+        device_id: d.device_id.clone(),
+        path: d.path.clone(),
+        serial: d.serial.clone(),
+    };
+    if same(want, &now) {
+        return Ok(());
+    }
+    Err(problem(
+        "device-changed",
+        if want.path.is_empty() {
+            format!(
+                "the server can't tell whether {} at {} is still the device you chose. Open the VM's Hardware, then PCI devices, and choose it again. If it was also ticked under System devices, tick it there again",
+                want.name, want.address
+            )
+        } else {
+            format!(
+                "the device at {} is no longer the {} you chose, because a card or drive was added, removed or moved. Open the VM's Hardware, then PCI devices, and choose it again",
+                want.address, want.name
+            )
+        },
+    ))
 }
 
 /// The slot part of an address: `0000:02:00` of `0000:02:00.1`.
@@ -120,7 +162,11 @@ pub fn plan(
         if let Some(why) = &device.host_use {
             if why.contains("screen") && device.kind == PciKind::Gpu {
                 out.console_loss = true;
-                if crate::gpu::is_only_display_gpu(device, devices) {
+                if crate::igd::is_igd(&device.vendor_id, &device.address) {
+                    out.warnings.push(format!(
+                        "The server's own screen goes dark when {vm} first starts, and comes back only after the server restarts. Use the dashboard from another device. {vm} shows its picture on the monitor and has no screen in the dashboard."
+                    ));
+                } else if crate::gpu::is_only_display_gpu(device, devices) {
                     out.warnings.push(format!(
                         "{} is the server's only display GPU. While {vm} runs, the physical screen stays dark; consider 3D acceleration or GPU sharing (SR-IOV) to keep the console working.",
                         device.name
@@ -220,21 +266,31 @@ pub fn check_start(
                 ),
             ));
         };
-        if (d.vendor_id.as_str(), d.device_id.as_str())
-            != (want.vendor_id.as_str(), want.device_id.as_str())
-        {
-            return Err(problem(
-                "device-changed",
-                format!(
-                    "the card at {} is now {} instead of {}; choose the device again",
-                    want.address, d.name, want.name
-                ),
-            ));
-        }
+        check_same(want, d)?;
         if let Some(other) = running_with(&want.address).filter(|o| o != vm) {
             return Err(problem(
                 "device-busy",
                 format!("{} is in use by {other}, which is running", want.name),
+            ));
+        }
+        // Behind vfio-pci the server sees neither a drive's serial number nor
+        // whether one of its own pools is on it.
+        if d.kind == PciKind::Storage && d.driver == "vfio-pci" {
+            return Err(problem(
+                "device-changed",
+                format!(
+                    "the server can't check which drives are at {}, because {} is kept away from it since the start. Untick it under System devices if it is ticked there, then restart the server",
+                    want.address, want.name
+                ),
+            ));
+        }
+        if want.serial.is_empty() != d.serial.is_empty() {
+            return Err(problem(
+                "device-changed",
+                format!(
+                    "the server can't compare the serial number of {} with the one it had when you chose it. Restart the server. If this comes back, open the VM's Hardware, then PCI devices, and choose it again",
+                    want.name
+                ),
             ));
         }
     }
@@ -324,6 +380,14 @@ mod tests {
         assert!(check_start("win11", &p.devices, &devices, |_| None).is_ok());
         let mut moved = p.devices.clone();
         moved[0].device_id = "1111".into();
+        assert_eq!(
+            check_start("win11", &moved, &devices, |_| None)
+                .unwrap_err()
+                .0,
+            "device-changed"
+        );
+        moved = p.devices.clone();
+        moved[0].path = "pci0000:00/1c.0/00.0".into();
         assert_eq!(
             check_start("win11", &moved, &devices, |_| None)
                 .unwrap_err()

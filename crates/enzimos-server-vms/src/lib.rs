@@ -15,6 +15,7 @@ pub mod bootopts;
 pub mod domain;
 pub mod gpu;
 pub mod host;
+pub mod igd;
 pub mod layout;
 pub mod names;
 pub mod netpolicy;

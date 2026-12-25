@@ -1,5 +1,7 @@
 import type { PciDevice } from "../api/generated/PciDevice";
+import type { VmConfig } from "../api/generated/VmConfig";
 import type { VmHost } from "../api/generated/VmHost";
+import type { VmPci } from "../api/generated/VmPci";
 
 /** PCI devices by IOMMU group, bridges left out; devices without a group last. */
 export function pciGroups(host: VmHost): { id: number | null; devices: PciDevice[] }[] {
@@ -31,3 +33,13 @@ export function companions(host: VmHost, address: string): string[] {
 
 /** A device the server needs itself, except the console GPU (allowed with a warning). */
 export const hostNeeds = (d: PciDevice) => !!d.hostUse && !(d.kind === "gpu" && d.hostUse.includes("screen"));
+
+/** The server's built-in Intel graphics, which is always at this address. */
+export const builtInGraphics = (d: { vendorId: string; address: string }) => d.vendorId === "8086" && d.address === "0000:00:02.0";
+
+/** A VM with the built-in graphics shows its picture on the monitor, not in the dashboard. */
+export const dashboardScreen = (c: VmConfig) => c.graphics.rescueScreen || !c.pci.some(builtInGraphics);
+
+/** Whether the chosen device is still at its address; one that isn't has to be chosen again. */
+export const stillThere = (host: VmHost, p: VmPci) =>
+  host.pci.some((d) => d.address === p.address && !!p.path && d.path === p.path && d.vendorId === p.vendorId && d.deviceId === p.deviceId && (!p.serial || !d.serial || p.serial === d.serial));

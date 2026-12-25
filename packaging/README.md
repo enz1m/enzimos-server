@@ -13,6 +13,7 @@
 | `etc/server.toml` | `/etc/enzimos-server/server.toml`, the administrator's settings (all commented defaults) |
 | `zfs/PKGBUILD` | `enzimos-zfs` (OpenZFS userland, `provides=zfs-utils`) and `enzimos-driver-zfs` (the module for one exact Arch `linux` release) |
 | `storage-tools/` | `enzimos-mergerfs` and `enzimos-snapraid`, for adopted Unraid arrays |
+| `igd-rom/` | `enzimos-igd-rom`, the option ROM for a VM with the server's built-in Intel graphics |
 
 ## mergerfs and SnapRAID
 
@@ -23,6 +24,22 @@ ship either, so the server builds both from their upstream releases:
 ```sh
 packaging/storage-tools/build . storage-tools-out/
 ```
+
+## Built-in Intel graphics in a VM
+
+A VM with the server's built-in graphics needs an option ROM that hands the
+chip's connector table to its firmware. QEMU has no such ROM, so the server
+builds [VfioIgdPkg](https://github.com/tomitamoeko/VfioIgdPkg) (BSD-2-Clause) at
+commit `067328df` with edk2 `edk2-stable202611` (BSD-2-Clause-Patent). It holds
+no Intel code, and the package installs both licences:
+
+```sh
+packaging/igd-rom/build . igd-rom-out/
+```
+
+`enzimos-igd-rom` is optional: nothing depends on it. An image carries it when
+it is in the package directory, and a server installs it when somebody reserves
+the graphics for VMs.
 
 ## ZFS
 

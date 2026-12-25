@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Builds enzimos-igd-rom in a disposable Arch container:
+# packaging/igd-rom/build SOURCE_DIR OUTPUT_DIR
+set -euo pipefail
+source_dir=$(realpath "${1:?usage: build SOURCE_DIR OUTPUT_DIR}")
+output=$(realpath -m "${2:?usage: build SOURCE_DIR OUTPUT_DIR}")
+image=${ENZIMOS_SERVER_ARCH_IMAGE:-enzimos-server-arch:latest}
+work=$(mktemp -d "${TMPDIR:-/tmp}/enzimos-igd-rom.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p -- "$output"
+if [[ $(id -u) == 0 ]]; then chown 1000:1000 "$output"; fi
+cp "$source_dir/packaging/igd-rom/PKGBUILD" "$work/"
+chmod -R a+rwX "$work"
+docker run --rm --network host -v "$work:/build" -v "$output:/out" -w /build -u root "$image" bash -euo pipefail -c '
+pacman -Sy --noconfirm --needed base-devel acpica git nasm python util-linux-libs >/dev/null
+su builder -c "cd /build && makepkg --noconfirm --nodeps -f PKGDEST=/out"
+'
+ls -l "$output"/enzimos-igd-rom-*.pkg.tar.zst

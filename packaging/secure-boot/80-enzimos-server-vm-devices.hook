@@ -1,0 +1,11 @@
+# Older versions named devices for virtual machines by their bus address, which
+# another device can get. Their rules go before the initramfs is built again.
+[Trigger]
+Type = Path
+Operation = Upgrade
+Target = usr/lib/initcpio/post/enzimos-server-sign-uki
+
+[Action]
+Description = Checking the devices given to virtual machines...
+When = PostTransaction
+Exec = /usr/bin/find /etc/udev/rules.d -name 10-enzimos-server-vfio.rules -exec sed -i /KERNEL==/d {} +

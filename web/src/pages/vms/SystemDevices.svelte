@@ -10,7 +10,7 @@
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import { Badge, Button, Icon, PageHeader, Question, Row, Section, Switch } from "../../lib/ui";
-  import { companions, hostNeeds, pciGroups } from "../../lib/vms/groups";
+  import { builtInGraphics, companions, hostNeeds, pciGroups } from "../../lib/vms/groups";
   import { source } from "../../lib/vms/source";
   import "../../lib/vms/vms.css";
 
@@ -58,10 +58,13 @@
   let screenAsk = $state<string | null>(null);
   let screenOpen = $state(false);
   const showsScreen = (address: string) => !!host?.pci.find((d) => d.address === address && d.kind === "gpu" && d.hostUse?.includes("screen"));
+  // The server hands drives over when the VM starts, after checking their serial number.
+  const isDrive = (address: string) => host?.pci.find((d) => d.address === address)?.kind === "storage";
+  const ownChip = $derived((host?.pci ?? []).some((d) => d.bootVga && builtInGraphics(d)));
   const screenBound = $derived(draft.vfio.some(showsScreen));
   function toggleVfio(address: string, on: boolean, confirmed = false) {
     if (!host) return;
-    const set = companions(host, address);
+    const set = companions(host, address).filter((a) => !on || !isDrive(a));
     if (on && !confirmed && set.some(showsScreen)) {
       screenAsk = address;
       screenOpen = true;
@@ -168,7 +171,7 @@
                   {/each}
                 </select>
               </label>
-              <span class="params">{s.kind === "amdSriov" ? `sriov_numvfs=${sriovCount(gpu.address)} (${gpu.driver || "amdgpu"})` : gpu.driver === "xe" ? `xe.max_vfs=${sriovCount(gpu.address)}` : `i915.enable_guc=3 i915.max_vfs=${sriovCount(gpu.address)}`}</span>
+              <span class="params">{s.kind === "amdSriov" ? `sriov_numvfs=${sriovCount(gpu.address)} (${gpu.driver || "amdgpu"})` : `xe.max_vfs=${sriovCount(gpu.address)}`}</span>
             </div>
           {/if}
           {#if s.mdevTypes.length > 0}
@@ -180,18 +183,19 @@
   {/if}
 
   <Section title={t("devices-sys-pci")} description={t("devices-sys-pci-hint")}>
-    {#if screenBound}<p class="vm-note error"><Icon name="triangle-alert" size={16} /><span>{t("devices-sys-screen-warning")}</span></p>{/if}
+    {#if screenBound}<p class="vm-note error"><Icon name="triangle-alert" size={16} /><span>{t(ownChip ? "devices-sys-screen-builtin" : "devices-sys-screen-warning")}</span></p>{/if}
     {#if groups.length === 0}<Row icon="cpu" title={t("devices-sys-pci-none")} />{/if}
     {#each groups as group (group.id ?? "none")}
       <div class="group">
         <span class="group-title">{group.id === null ? t("vm-pci-no-group") : t("vm-pci-group", { id: group.id })}{group.devices.length > 1 ? ` · ${t("devices-sys-group-together", { count: group.devices.length })}` : ""}</span>
         {#each group.devices as d (d.address)}
-          {@const off = locked || group.id === null || blocked(d.address)}
+          {@const off = locked || group.id === null || blocked(d.address) || (isDrive(d.address) && !draft.vfio.includes(d.address))}
           <label class="vm-check" class:disabled={off}>
             <input type="checkbox" disabled={off} checked={draft.vfio.includes(d.address)} onchange={(e) => { toggleVfio(d.address, e.currentTarget.checked); e.currentTarget.checked = draft.vfio.includes(d.address); }} aria-label={t("devices-sys-bind", { name: d.name })} />
             <span class="text">
               <span class="name">{d.name} <Badge>{t(`pci-kind-${d.kind}`)}</Badge>{#if d.driver === "vfio-pci"} <Badge tone="accent">vfio-pci</Badge>{/if}</span>
               <span class="vm-hint">{d.vendor} · {d.address} · {d.driver || t("pci-no-driver")}{d.usedBy.length ? ` · ${t("vm-used-by", { vms: d.usedBy.join(", ") })}` : ""}</span>
+              {#if isDrive(d.address) && !d.hostUse}<span class="vm-hint">{t("devices-sys-drive-hint")}</span>{/if}
               {#if d.hostUse}<span class="warn"><Icon name="triangle-alert" size={14} />{formatHostUse(d.hostUse)}</span>{/if}
             </span>
           </label>
@@ -248,7 +252,7 @@
   bind:open={() => screenOpen, (open) => { screenOpen = open; if (!open) screenAsk = null; }}
   icon="monitor"
   title={t("devices-sys-screen-title")}
-  text={t("devices-sys-screen-warning")}
+  text={t(ownChip ? "devices-sys-screen-builtin" : "devices-sys-screen-warning")}
   confirm={t("devices-sys-screen-confirm")}
   destructive
   onconfirm={() => { if (screenAsk) toggleVfio(screenAsk, true, true); screenAsk = null; screenOpen = false; }}

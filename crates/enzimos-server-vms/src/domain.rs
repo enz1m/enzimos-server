@@ -12,7 +12,7 @@ use enzimos_server_protocol::{
     VmConfig, VmDiskBus, VmDiskSource, VmFirmware, VmImageFormat, VmNetworkMode, VmNicModel, VmOs,
 };
 
-use crate::layout::VmPaths;
+use crate::{igd, layout::VmPaths};
 
 /// OVMF images from Arch's edk2-ovmf.
 pub const OVMF_CODE: &str = "/usr/share/edk2/x64/OVMF_CODE.4m.fd";
@@ -24,6 +24,8 @@ pub const NAT_NETWORK: &str = "enzimos-nat";
 pub const NAT_BRIDGE: &str = "virbr-enzim";
 /// Our metadata namespace in the domain XML.
 pub const METADATA_NS: &str = "https://enzim.dev/xmlns/vm/1";
+
+const QEMU_NS: &str = "http://libvirt.org/schemas/domain/qemu/1.0";
 
 /// Escapes text and attribute values.
 pub fn esc(text: &str) -> String {
@@ -55,7 +57,14 @@ pub struct Inputs<'a> {
     /// Optional resolved `(bus, device)` per `c.usb` entry index when
     /// disambiguating identical VID:PID devices by serial or port.
     pub usb_resolved: &'a [Option<(u32, u32)>],
+    /// Which of the VM's PCI devices are drives it can start from.
+    pub pci_drives: &'a [String],
+    /// `x-igd-gms` for the server's built-in graphics, when it needs one.
+    pub igd_gms: Option<u32>,
 }
+
+/// How the domain refers to the built-in graphics.
+const IGD_ALIAS: &str = "ua-igd";
 
 fn target_name(prefix: &str, index: usize) -> String {
     // vda..vdz, then vdaa..: enough for every limit we allow.
@@ -80,6 +89,13 @@ fn pci_address_attrs(address: &str) -> String {
     format!("domain='0x{domain}' bus='0x{bus}' slot='0x{slot}' function='0x{function}'")
 }
 
+/// Whether the VM has a screen in the dashboard. One with the server's
+/// built-in graphics has none: a second display would take the picture from
+/// the monitor.
+pub fn dashboard_screen(c: &VmConfig) -> bool {
+    c.graphics.rescue_screen || !c.pci.iter().any(|d| igd::is_igd(&d.vendor_id, &d.address))
+}
+
 /// The complete `<domain>` document.
 pub fn render(c: &VmConfig, inputs: &Inputs<'_>) -> String {
     let p = inputs.paths;
@@ -89,7 +105,10 @@ pub fn render(c: &VmConfig, inputs: &Inputs<'_>) -> String {
     let uefi = c.firmware != VmFirmware::Bios;
     let secure = c.firmware == VmFirmware::UefiSecureBoot;
     let shared_memory = !c.shared_folders.is_empty() || (c.graphics.accel3d && c.graphics.vulkan);
-    let _ = writeln!(x, "<domain type='kvm' xmlns:enzim='{METADATA_NS}'>");
+    let _ = writeln!(
+        x,
+        "<domain type='kvm' xmlns:enzim='{METADATA_NS}' xmlns:qemu='{QEMU_NS}'>"
+    );
     let _ = writeln!(x, "  <name>{}</name>", esc(&c.name));
     let _ = writeln!(x, "  <uuid>{}</uuid>", esc(&c.uuid));
     if !c.description.is_empty() {
@@ -166,8 +185,10 @@ pub fn render(c: &VmConfig, inputs: &Inputs<'_>) -> String {
             "    <vmport state='off'/>\n",
         ));
     }
-    if !c.pci.is_empty() || !c.mdev.is_empty() {
-        // Some GPU drivers refuse to start when they see a hypervisor.
+    if c.pci.iter().any(|d| d.vendor_id == "10de")
+        || c.mdev.iter().any(|m| m.type_name.starts_with("nvidia-"))
+    {
+        // Some NVIDIA drivers refuse to start when they see a hypervisor.
         x.push_str("    <kvm>\n      <hidden state='on'/>\n    </kvm>\n");
     }
     x.push_str("  </features>\n");
@@ -191,7 +212,17 @@ pub fn render(c: &VmConfig, inputs: &Inputs<'_>) -> String {
 
     // Devices.
     x.push_str("  <devices>\n    <emulator>/usr/bin/qemu-system-x86_64</emulator>\n");
+    // A VM with no disk of its own starts from the drive it was given.
     let mut boot = 1;
+    let mut drives = Vec::new();
+    if c.disks.is_empty() {
+        for dev in &c.pci {
+            if inputs.pci_drives.contains(&dev.address) {
+                drives.push((dev.address.as_str(), boot));
+                boot += 1;
+            }
+        }
+    }
     let mut vd = 0;
     let mut sd = 0;
     let mut scsi = false;
@@ -304,7 +335,10 @@ pub fn render(c: &VmConfig, inputs: &Inputs<'_>) -> String {
         );
     }
     for dev in &c.pci {
-        let rom = if dev.rom.is_empty() {
+        let igd = igd::is_igd(&dev.vendor_id, &dev.address);
+        let rom = if dev.rom.is_empty() && igd && uefi {
+            format!("\n      <rom file='{}'/>", igd::HELPER_ROM)
+        } else if dev.rom.is_empty() {
             String::new()
         } else {
             format!(
@@ -313,9 +347,25 @@ pub fn render(c: &VmConfig, inputs: &Inputs<'_>) -> String {
                 esc(&dev.rom)
             )
         };
+        let order = drives
+            .iter()
+            .find(|(a, _)| *a == dev.address)
+            .map(|(_, n)| format!("\n      <boot order='{n}'/>"))
+            .unwrap_or_default();
+        // Built-in graphics: at the address its firmware expects, and never
+        // handed back to the server's own driver (see `igd`).
+        let place = if igd {
+            format!(
+                "\n      <alias name='{IGD_ALIAS}'/>\n      <address type='pci' {}/>",
+                pci_address_attrs(igd::ADDRESS)
+            )
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             x,
-            "    <hostdev mode='subsystem' type='pci' managed='yes'>\n      <source>\n        <address {}/>\n      </source>{rom}\n    </hostdev>",
+            "    <hostdev mode='subsystem' type='pci' managed='{}'>\n      <source>\n        <address {}/>\n      </source>{order}{rom}{place}\n    </hostdev>",
+            if igd { "no" } else { "yes" },
             pci_address_attrs(&dev.address)
         );
     }
@@ -354,7 +404,10 @@ pub fn render(c: &VmConfig, inputs: &Inputs<'_>) -> String {
     x.push_str("    <input type='tablet' bus='usb'/>\n    <input type='keyboard' bus='ps2'/>\n");
     // The console is a VNC socket only the server can open; the dashboard
     // relays it over its own HTTPS. No port is opened.
-    x.push_str("    <graphics type='vnc'>\n      <listen type='socket'/>\n    </graphics>\n");
+    let screen = dashboard_screen(c);
+    if screen {
+        x.push_str("    <graphics type='vnc'>\n      <listen type='socket'/>\n    </graphics>\n");
+    }
     let needs_egl_headless = c.graphics.accel3d || c.mdev.iter().any(|m| m.display);
     if needs_egl_headless {
         let render_node = if !c.graphics.render_node.is_empty() {
@@ -372,7 +425,9 @@ pub fn render(c: &VmConfig, inputs: &Inputs<'_>) -> String {
             x.push_str("    <graphics type='egl-headless'/>\n");
         }
     }
-    if c.graphics.accel3d {
+    if !screen {
+        x.push_str("    <video>\n      <model type='none'/>\n    </video>\n");
+    } else if c.graphics.accel3d {
         let blob = if c.graphics.vulkan { " blob='on'" } else { "" };
         let _ = writeln!(
             x,
@@ -398,7 +453,14 @@ pub fn render(c: &VmConfig, inputs: &Inputs<'_>) -> String {
     x.push_str("    <channel type='unix'>\n      <target type='virtio' name='org.qemu.guest_agent.0'/>\n    </channel>\n");
     x.push_str("    <rng model='virtio'>\n      <backend model='random'>/dev/urandom</backend>\n    </rng>\n");
     x.push_str("    <serial type='pty'>\n      <target port='0'/>\n    </serial>\n");
-    x.push_str("  </devices>\n</domain>\n");
+    x.push_str("  </devices>\n");
+    if let Some(gms) = inputs.igd_gms {
+        let _ = writeln!(
+            x,
+            "  <qemu:override>\n    <qemu:device alias='{IGD_ALIAS}'>\n      <qemu:frontend>\n        <qemu:property name='x-igd-gms' type='unsigned' value='{gms}'/>\n      </qemu:frontend>\n    </qemu:device>\n  </qemu:override>"
+        );
+    }
+    x.push_str("</domain>\n");
     x
 }
 
@@ -457,6 +519,8 @@ mod tests {
                 share_paths: &shares,
                 render_node: Some("/dev/dri/renderD128"),
                 usb_resolved: &[],
+                pci_drives: &["0000:01:00.0".into()],
+                igd_gms: Some(2),
             },
         )
     }
@@ -539,6 +603,8 @@ mod tests {
             name: "Audio".into(),
             rom: "rtx3060.rom".into(),
             rom_sha256: String::new(),
+            path: String::new(),
+            serial: String::new(),
         }];
         c.usb = vec![VmUsb {
             vendor_id: "046d".into(),
@@ -572,6 +638,45 @@ mod tests {
         assert!(x.contains("<description>Media &lt;server&gt; &amp; friends</description>"));
         // The cdrom with no ISO is an empty drive.
         assert!(x.contains("<disk type='file' device='cdrom'>\n      <driver name='qemu' type='raw'/>\n      <target dev='sdb' bus='sata'/>"));
+    }
+
+    #[test]
+    fn built_in_graphics_and_a_drive_start_like_the_real_machine() {
+        let mut c = preset(VmOs::Linux, "desk", "fast", "", &[]);
+        c.disks.clear();
+        let device = |address: &str, vendor: &str, device: &str| VmPci {
+            address: address.into(),
+            vendor_id: vendor.into(),
+            device_id: device.into(),
+            name: "x".into(),
+            rom: String::new(),
+            rom_sha256: String::new(),
+            path: String::new(),
+            serial: String::new(),
+        };
+        c.pci = vec![
+            device("0000:00:02.0", "8086", "4680"),
+            device("0000:01:00.0", "15b7", "5030"),
+        ];
+        let x = render_for(&c, PoolKind::Btrfs);
+        let hostdevs: Vec<&str> = x.split("<hostdev").skip(1).collect();
+        assert!(hostdevs[0].contains("managed='no'"));
+        assert!(hostdevs[0].contains(crate::igd::HELPER_ROM));
+        assert!(hostdevs[0].contains(
+            "<address type='pci' domain='0x0000' bus='0x00' slot='0x02' function='0x0'/>"
+        ));
+        assert!(hostdevs[1].contains("<boot order='1'/>"));
+        assert_eq!(x.matches("<boot order='1'/>").count(), 1);
+        assert!(x.contains("name='x-igd-gms' type='unsigned' value='2'"));
+        assert!(!x.contains("type='vnc'") && x.contains("<model type='none'/>"));
+        assert!(!x.contains("<hidden"));
+        // The person's own ROM replaces ours, and the rescue switch brings
+        // the dashboard's screen back.
+        c.pci[0].rom = "own.rom".into();
+        c.graphics.rescue_screen = true;
+        let x = render_for(&c, PoolKind::Btrfs);
+        assert!(x.contains("vbios/own.rom") && !x.contains(crate::igd::HELPER_ROM));
+        assert!(x.contains("type='vnc'") && !x.contains("<model type='none'/>"));
     }
 
     #[test]

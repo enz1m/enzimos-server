@@ -8,11 +8,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use enzimos_server_protocol::{
-    BootOptions, PoolKind, VmConfig, VmDiskSource, VmFirmware, VmImageFormat, VmPci, VmState,
+    BootOptions, PciKind, PoolKind, VmConfig, VmDiskSource, VmFirmware, VmImageFormat, VmPci,
+    VmState,
 };
 use enzimos_server_vms::layout::{self, LIBRARY_MARKER, LIBRARY_PATH, VmPaths};
 use enzimos_server_vms::names::{new_mac, new_uuid, snapshot_id, valid_label, valid_vm_name};
-use enzimos_server_vms::{bootopts, domain, host, passthrough, validate};
+use enzimos_server_vms::{bootopts, domain, host, igd, passthrough, validate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -125,7 +126,21 @@ fn plan_pci(vms: &Vms, config: &mut VmConfig, before: &[VmPci]) -> Result<Vec<St
     let kvm = host::kvm(Path::new("/"));
     let groups = host::iommu_groups(Path::new("/"), &kvm.vendor);
     let devices = vms.pci_devices(&vms.configs())?;
-    let plan = passthrough::plan(&config.name, &chosen, &devices, &groups).map_err(refusal)?;
+    for p in &config.pci {
+        // Never a different card under the address of a chosen one.
+        if (!p.path.is_empty() || before.iter().any(|b| b.address == p.address))
+            && let Some(d) = devices.iter().find(|d| d.address == p.address)
+        {
+            passthrough::check_same(p, d).map_err(refusal)?;
+        }
+    }
+    let mut plan = passthrough::plan(&config.name, &chosen, &devices, &groups).map_err(refusal)?;
+    if plan.devices.iter().any(has_igd) && igd::held(Path::new("/")) == igd::Held::Server {
+        plan.warnings.push(format!(
+            "{} can't start yet. {RESERVE_GRAPHICS}",
+            config.name
+        ));
+    }
     if plan.console_loss && !config.console_loss_accepted {
         return Err(Refusal(
             "console-loss-unconfirmed",
@@ -893,6 +908,57 @@ const POWER: &[&str] = &[
     "resume",
 ];
 
+const RESERVE_GRAPHICS: &str = "The server still uses its built-in graphics. Reserve it for VMs under System devices, then restart the server.";
+
+fn has_igd(d: &VmPci) -> bool {
+    igd::is_igd(&d.vendor_id, &d.address)
+}
+
+/// Hands the reserved built-in graphics to vfio-pci, where it stays until the
+/// server restarts. The server's screen goes dark with it, so the programs
+/// that draw on it stop first.
+fn take_graphics() -> Result<(), Refusal> {
+    match igd::held(Path::new("/")) {
+        igd::Held::Vfio => return Ok(()),
+        igd::Held::Server => {
+            return Err(Refusal("graphics-not-reserved", RESERVE_GRAPHICS.into()));
+        }
+        igd::Held::Reserved => {}
+    }
+    let code = "vm-start-failed";
+    run(code, "modprobe", &["vfio-pci"])?;
+    run(
+        code,
+        "systemctl",
+        &[
+            "stop",
+            "enzimos-server-console.service",
+            "getty@tty1.service",
+        ],
+    )?;
+    let device = format!("/sys/bus/pci/devices/{}", igd::ADDRESS);
+    let put = |path: &str, text: &str| {
+        std::fs::write(path, text).map_err(|e| Refusal(code, format!("{path}: {e}")))
+    };
+    put(&format!("{device}/driver_override"), "vfio-pci")?;
+    let bound = put("/sys/bus/pci/drivers_probe", igd::ADDRESS);
+    if igd::held(Path::new("/")) == igd::Held::Vfio {
+        return Ok(());
+    }
+    // Still free: the server gets its screen back.
+    put(&format!("{device}/driver_override"), igd::RESERVED)?;
+    let _ = run(
+        code,
+        "systemctl",
+        &["start", "enzimos-server-console.service"],
+    );
+    bound?;
+    Err(Refusal(
+        code,
+        "the built-in graphics could not be prepared for the VM".into(),
+    ))
+}
+
 /// Everything a start needs, checked against the host as it is now: the
 /// configuration validates against live inventory (physical disks still
 /// free and the same disk, names, MACs), media hold the bytes they were
@@ -921,11 +987,44 @@ pub fn start_checks(vms: &Vms, config: &VmConfig, paths: &VmPaths) -> Result<(),
     }
     validate::check(config, &vms.host_view(&config.name)).map_err(refusal)?;
     let configured: Vec<String> = config.pci.iter().map(|p| p.address.clone()).collect();
+    if config.pci.iter().any(has_igd) {
+        if igd::held(Path::new("/")) == igd::Held::Server {
+            return Err(Refusal("graphics-not-reserved", RESERVE_GRAPHICS.into()));
+        }
+        if config.pci.iter().any(|d| has_igd(d) && d.rom.is_empty())
+            && !Path::new(igd::HELPER_ROM).exists()
+        {
+            return Err(Refusal(
+                "graphics-helper-missing",
+                "This server doesn't have the package enzimos-igd-rom, which built-in graphics need in a VM. Install it, or choose your own ROM file for the graphics in the VM's hardware.".into(),
+            ));
+        }
+        if config.firmware == VmFirmware::Bios {
+            return Err(Refusal(
+                "graphics-needs-uefi",
+                "The server's built-in graphics works only in a VM with UEFI firmware.".into(),
+            ));
+        }
+    }
     if !configured.is_empty() {
         let kvm = host::kvm(Path::new("/"));
         let groups = host::iommu_groups(Path::new("/"), &kvm.vendor);
         let configs = vms.configs();
         let devices = vms.pci_devices(&configs)?;
+        // First, so that a changed device isn't refused for what is there now.
+        let states = vms.states();
+        let running_with = |address: &str| {
+            configs
+                .iter()
+                .find(|(c, _)| {
+                    c.name != config.name
+                        && running(states.get(&c.name).copied().unwrap_or(VmState::Stopped))
+                        && c.pci.iter().any(|p| p.address == address)
+                })
+                .map(|(c, _)| c.name.clone())
+        };
+        passthrough::check_start(&config.name, &config.pci, &devices, running_with)
+            .map_err(refusal)?;
         let plan =
             passthrough::plan(&config.name, &configured, &devices, &groups).map_err(refusal)?;
         let mut now: Vec<String> = plan.devices.iter().map(|d| d.address.clone()).collect();
@@ -948,19 +1047,6 @@ pub fn start_checks(vms: &Vms, config: &VmConfig, paths: &VmPaths) -> Result<(),
                 "confirm that the server's screen stays dark while this VM runs".into(),
             ));
         }
-        let states = vms.states();
-        let running_with = |address: &str| {
-            configs
-                .iter()
-                .find(|(c, _)| {
-                    c.name != config.name
-                        && running(states.get(&c.name).copied().unwrap_or(VmState::Stopped))
-                        && c.pci.iter().any(|p| p.address == address)
-                })
-                .map(|(c, _)| c.name.clone())
-        };
-        passthrough::check_start(&config.name, &config.pci, &devices, running_with)
-            .map_err(refusal)?;
     }
     vms.usb_problem(&config.name, &config.usb)?;
     if config.graphics.accel3d {
@@ -1001,11 +1087,29 @@ pub fn start_checks(vms: &Vms, config: &VmConfig, paths: &VmPaths) -> Result<(),
     Ok(())
 }
 
+/// Right after a VM stopped, the server's driver may still be taking its
+/// drives back.
+fn wait_for_drives(config: &VmConfig) {
+    let back = |p: &VmPci| {
+        p.serial.is_empty()
+            || !host::pci_identity(Path::new("/"), &p.address)
+                .serial
+                .is_empty()
+    };
+    for _ in 0..20 {
+        if config.pci.iter().all(back) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 /// Starts a VM, holding its lock.
 pub fn start(vms: &Vms, name: &str) -> Result<(), Refusal> {
     let lock = vms.guards.vm(name);
     let _held = hold(&lock);
     let (mut config, paths) = vms.find(name)?;
+    wait_for_drives(&config);
     start_checks(vms, &config, &paths)?;
     if media::verify(&mut config)? {
         vms.write_config(&paths, &config)?;
@@ -1052,8 +1156,13 @@ pub fn start(vms: &Vms, name: &str) -> Result<(), Refusal> {
     if config.memory.hugepages {
         guard::reserve_hugepages(name, config.memory.max_bytes)?;
     }
-    let started = vms
-        .define(&config, &paths)
+    let graphics = if config.pci.iter().any(has_igd) {
+        take_graphics()
+    } else {
+        Ok(())
+    };
+    let started = graphics
+        .and_then(|()| vms.define(&config, &paths))
         .and_then(|()| virsh("vm-start-failed", &["start", name]).map(|_| ()));
     guard::start_finished(name);
     if started.is_err() {
@@ -1146,6 +1255,7 @@ impl Provider for VmPower {
             ));
         }
         if action == "start" {
+            wait_for_drives(&config);
             start_checks(vms, &config, &paths)?;
         }
         let mut warnings = Vec::new();
@@ -1173,6 +1283,7 @@ impl Provider for VmPower {
             }
             progress(&action);
             if action == "start" {
+                super::jobs::forget_tries(&name);
                 start(&vms, &name)?;
             } else {
                 let lock = vms.guards.vm(&name);
@@ -1322,6 +1433,7 @@ impl Provider for VmDelete {
             super::disks::remember(&vms.storage, false);
             let _ = std::fs::remove_file(labels_file(&paths));
             let _ = std::fs::remove_file(guard::rollback_journal(&paths));
+            super::jobs::forget_tries(&name);
             let apps = crate::apps::Apps::system(vms.storage.clone());
             crate::apps::backup::forget(&apps, &format!("vm:{name}"));
             Ok(json!({ "deleted": name }))
@@ -2509,18 +2621,16 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
-/// The devices of a boot binding: address, vendor id and device id.
-type Binding = Vec<(String, String, String)>;
-
-/// The devices a boot binding takes, by address, vendor and device id, with
-/// warnings: the same rules as passthrough, against a complete picture of
-/// what the server needs now.
+/// The devices a boot binding takes, with warnings: the same rules as
+/// passthrough, against a complete picture of what the server needs now.
+/// Drives are left out: the server hands them over when the VM starts, after
+/// it made sure that they aren't its own.
 fn boot_binding(
     vms: &Vms,
     host: &enzimos_server_protocol::VmHost,
     vfio: &[String],
     accept_console_loss: bool,
-) -> Result<(Binding, Vec<String>), Refusal> {
+) -> Result<(Vec<VmPci>, Vec<String>), Refusal> {
     let devices = vms.pci_devices(&vms.configs())?;
     let groups = if host.iommu {
         Ok(host.iommu_groups.clone())
@@ -2535,24 +2645,35 @@ fn boot_binding(
             "binding the device that shows the server's screen leaves that screen dark after the restart; confirm it".into(),
         ));
     }
-    let identities = planned
-        .devices
+    let drives: Vec<&str> = devices
         .iter()
-        .map(|d: &VmPci| (d.address.clone(), d.vendor_id.clone(), d.device_id.clone()))
+        .filter(|d| d.kind == PciKind::Storage)
+        .map(|d| d.address.as_str())
         .collect();
+    let bound: Vec<VmPci> = planned
+        .devices
+        .into_iter()
+        .filter(|d| !drives.contains(&d.address.as_str()))
+        .collect();
+    if let Some(d) = bound.iter().find(|d| d.path.is_empty()) {
+        return Err(Refusal(
+            "passthrough-refused",
+            format!(
+                "the slot of {} can't be told, so it can't be recognised when the server starts",
+                d.name
+            ),
+        ));
+    }
     let warnings = planned
         .warnings
         .into_iter()
         .filter(|w| !w.contains("also given to"))
         .collect();
-    Ok((identities, warnings))
+    Ok((bound, warnings))
 }
 
 /// A boot binding goes ahead only for the devices it was reviewed with.
-fn same_binding(
-    planned: &[(String, String, String)],
-    now: Result<Vec<(String, String, String)>, Refusal>,
-) -> Result<(), Refusal> {
+fn same_binding(planned: &[VmPci], now: Result<Vec<VmPci>, Refusal>) -> Result<(), Refusal> {
     let now = now.map_err(|e| {
         Refusal(
             "plan-stale",
@@ -2591,10 +2712,10 @@ impl Provider for VmBootOptions {
         let host = vms.host();
         let mut warnings = Vec::new();
         let accept_console_loss = params["acceptConsoleLoss"] == true;
-        let mut identities: Vec<(String, String, String)> = Vec::new();
+        let mut identities: Vec<VmPci> = Vec::new();
         if !options.vfio.is_empty() {
             let (planned, more) = boot_binding(vms, &host, &options.vfio, accept_console_loss)?;
-            options.vfio = planned.iter().map(|i| i.0.clone()).collect();
+            options.vfio = planned.iter().map(|d| d.address.clone()).collect();
             identities = planned;
             warnings.extend(more);
             warnings.push("Devices bound at boot are invisible to the server: it cannot use them until you remove them here and restart.".to_owned());
@@ -2658,9 +2779,12 @@ impl Provider for VmBootOptions {
         let before = &host.boot.configured;
         if before.vfio != options.vfio {
             changes.push(if options.vfio.is_empty() {
-                "Bind no devices to vfio-pci at boot".to_owned()
+                "Keep no devices free for VMs when the server starts".to_owned()
             } else {
-                format!("Bind {} to vfio-pci at boot", options.vfio.join(", "))
+                format!(
+                    "Keep {} free for VMs when the server starts",
+                    options.vfio.join(", ")
+                )
             });
         }
         if before.sriov_vfs != options.sriov_vfs {
@@ -2742,7 +2866,7 @@ impl Provider for VmBootOptions {
             // Planned again against the host as it is now: an interface
             // brought into service since, or a card moved, refuses.
             let options: BootOptions = from_plan(&plan, "options")?;
-            let planned: Vec<(String, String, String)> = from_plan(&plan, "identities")?;
+            let planned: Vec<VmPci> = from_plan(&plan, "identities")?;
             if !options.vfio.is_empty() {
                 let now = boot_binding(
                     &vms,
@@ -2762,6 +2886,17 @@ impl Provider for VmBootOptions {
             }
             let next: super::bootctl::Files = from_plan(&plan, "next")?;
             super::bootctl::apply(&next, &|step| progress(step))?;
+            // An own ROM file can replace it, so this may fail.
+            if next.udev.is_some_and(|u| u.contains(igd::RESERVED))
+                && !Path::new(igd::HELPER_ROM).exists()
+                && let Err(e) = run(
+                    "vm-boot-options",
+                    "pacman",
+                    &["-S", "--noconfirm", "--needed", "enzimos-igd-rom"],
+                )
+            {
+                tracing::warn!(%e, "cannot install the ROM for built-in graphics");
+            }
             Ok(json!({ "restartNeeded": true }))
         })
     }
@@ -3280,18 +3415,20 @@ mod tests {
 
     #[test]
     fn a_boot_binding_is_planned_again_before_it_is_applied() {
-        let gpu = (
-            "0000:02:00.0".to_owned(),
-            "10de".to_owned(),
-            "2504".to_owned(),
-        );
+        let card = |vendor: &str, device: &str| VmPci {
+            address: "0000:02:00.0".into(),
+            vendor_id: vendor.into(),
+            device_id: device.into(),
+            name: String::new(),
+            rom: String::new(),
+            rom_sha256: String::new(),
+            path: "pci0000:00/1c.0/00.0".into(),
+            serial: String::new(),
+        };
+        let gpu = card("10de", "2504");
         assert!(same_binding(std::slice::from_ref(&gpu), Ok(vec![gpu.clone()])).is_ok());
         // The card was swapped for another in the same slot.
-        let other = (
-            "0000:02:00.0".to_owned(),
-            "1002".to_owned(),
-            "73bf".to_owned(),
-        );
+        let other = card("1002", "73bf");
         assert_eq!(
             same_binding(std::slice::from_ref(&gpu), Ok(vec![other]))
                 .unwrap_err()
@@ -3412,6 +3549,8 @@ mod tests {
             name: "g".into(),
             rom: String::new(),
             rom_sha256: String::new(),
+            path: String::new(),
+            serial: String::new(),
         }];
         c.console_loss_accepted = true;
         c.autostart.enabled = true;

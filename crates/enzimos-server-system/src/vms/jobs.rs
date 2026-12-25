@@ -951,6 +951,21 @@ pub fn start_in_order(vms: &Vms, configs: Vec<VmConfig>) -> Vec<String> {
             failed.push(name);
             continue;
         }
+        let risky = config.is_some_and(|c| !c.pci.is_empty());
+        if risky && !try_again(Path::new(TRIES_DIR), &name) {
+            let why = "Not started with the server: the server stopped working the last two times it started this VM with its devices. Start it by hand when you want to try again.";
+            tracing::warn!(vm = name, why, "not started with the server");
+            super::hold_autostart(&name, why);
+            failed.push(name);
+            continue;
+        }
+        if risky {
+            let name = name.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(300));
+                forget_tries(&name);
+            });
+        }
         let started = guard::confirmed_stopped(&name).and_then(|stopped| {
             if stopped {
                 super::ops::start(vms, &name)
@@ -972,6 +987,45 @@ pub fn start_in_order(vms: &Vms, configs: Vec<VmConfig>) -> Vec<String> {
         }
     }
     failed
+}
+
+/// How often the server started a VM with PCI devices by itself without
+/// still running five minutes later: one file each. A device can take the
+/// whole server down with it, at every start again.
+const TRIES_DIR: &str = "/var/lib/enzimos-server-system/vms/tries";
+
+/// Counts a start with the server, on the disk before it happens. False
+/// after two that the server didn't survive.
+fn try_again(dir: &Path, name: &str) -> bool {
+    let path = dir.join(name);
+    let tries: u32 = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    if tries >= 2 {
+        return false;
+    }
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::File::create(&path))
+        .and_then(|mut f| {
+            std::io::Write::write_all(&mut f, (tries + 1).to_string().as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::File::open(dir)?.sync_all());
+    if let Err(e) = written {
+        tracing::warn!(vm = name, %e, "cannot count a start with the server");
+    }
+    true
+}
+
+/// The server stops in good order: its starts of VMs went well.
+pub fn stopping() {
+    let _ = std::fs::remove_dir_all(TRIES_DIR);
+}
+
+/// The server outlived the start, or a person starts the VM themselves.
+pub fn forget_tries(name: &str) {
+    let _ = std::fs::remove_file(Path::new(TRIES_DIR).join(name));
 }
 
 fn takes_devices(c: &VmConfig) -> bool {
@@ -1031,6 +1085,14 @@ pub fn spawn(vms: &Vms) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vm_that_took_the_server_down_twice_waits_for_a_person() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(try_again(dir.path(), "desk") && try_again(dir.path(), "desk"));
+        assert!(!try_again(dir.path(), "desk"));
+        assert!(try_again(dir.path(), "other"));
+    }
 
     #[test]
     fn vms_with_devices_wait_for_the_hosts_network() {

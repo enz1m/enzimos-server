@@ -474,6 +474,8 @@ mod tests {
             name: "g".into(),
             rom: String::new(),
             rom_sha256: String::new(),
+            path: String::new(),
+            serial: String::new(),
         }];
         c.usb = vec![VmUsb {
             vendor_id: "046d".into(),

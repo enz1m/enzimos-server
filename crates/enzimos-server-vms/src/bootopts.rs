@@ -5,16 +5,16 @@
 //! The command line is `/etc/kernel/cmdline`, which the signed kernel image
 //! embeds; changing it means rebuilding the initramfs and image (`mkinitcpio
 //! -P`), which signs it with the server's owner key. Devices are bound by
-//! address with udev rules that set `driver_override`, so one of two
+//! their slot with udev rules that set `driver_override`, so one of two
 //! identical cards can stay with the host. The rules and the `vfio-pci`
 //! module go into the initramfs, so they act before the host's GPU driver
 //! loads.
 
 use std::collections::BTreeSet;
 
-use enzimos_server_protocol::{BootOptions, GpuSharingKind, PciDevice, SriovVfConfig};
+use enzimos_server_protocol::{BootOptions, GpuSharingKind, PciDevice, SriovVfConfig, VmPci};
 
-use crate::{Problem, problem};
+use crate::{Problem, igd, problem};
 
 /// The command line the signed kernel image is built from.
 pub const CMDLINE: &str = "/etc/kernel/cmdline";
@@ -39,6 +39,7 @@ const MANAGED: &[&str] = &[
     "i915.max_vfs",
     "i915.enable_gvt",
     "xe.max_vfs",
+    "vfio_pci.disable_idle_d3",
 ];
 
 /// `2-5,8` for `[2, 3, 4, 5, 8]`.
@@ -128,16 +129,10 @@ pub fn apply_cmdline(current: &str, options: &BootOptions, vendor: &str, online:
         }
         tokens.push("iommu=pt".into());
     }
-    let max_i915_vfs = options
-        .sriov_vfs
-        .iter()
-        .filter(|s| s.num_vfs > 0 && (s.driver == "i915" || s.driver.is_empty()))
-        .map(|s| s.num_vfs)
-        .max()
-        .unwrap_or(0);
-    if max_i915_vfs > 0 {
-        tokens.push("i915.enable_guc=3".into());
-        tokens.push(format!("i915.max_vfs={max_i915_vfs}"));
+    if options.vfio.iter().any(|a| a == igd::ADDRESS) {
+        // Built-in graphics forgets its state in the sleep that vfio puts
+        // unused devices into between two runs of a VM.
+        tokens.push("vfio_pci.disable_idle_d3=1".into());
     }
     let max_xe_vfs = options
         .sriov_vfs
@@ -172,32 +167,64 @@ pub fn apply_cmdline(current: &str, options: &BootOptions, vendor: &str, online:
     tokens.join(" ")
 }
 
-/// Udev rules giving each device to vfio-pci, or `None` for none. A rule
-/// matches the address and the vendor and device ids it had when chosen, so
-/// a different card moved into that slot keeps its own driver.
-pub fn udev_rules(devices: &[(String, String, String)]) -> Option<String> {
-    if devices.is_empty() {
-        return None;
-    }
+/// Udev rules giving each device to vfio-pci, or `None` for none; built-in
+/// graphics is only reserved (see [`igd`]). A rule matches the slot and the
+/// vendor and device ids it had when chosen, so neither a different card in
+/// that slot nor one that got its address loses its own driver. Drives have
+/// no rule: at boot nothing tells the server's own ones apart.
+pub fn udev_rules(devices: &[VmPci]) -> Option<String> {
     let mut out =
         String::from("# Written by enzimOS Server: devices given to virtual machines at boot.\n");
-    for (address, vendor, device) in devices {
+    let mut any = false;
+    for d in devices {
+        let Some(slot) = devpath(&d.path) else {
+            continue;
+        };
+        any = true;
+        let (vendor, device) = (&d.vendor_id, &d.device_id);
+        let driver = if igd::is_igd(vendor, &d.address) {
+            igd::RESERVED
+        } else {
+            "vfio-pci"
+        };
         out.push_str(&format!(
-            "ACTION==\"add\", SUBSYSTEM==\"pci\", KERNEL==\"{address}\", ATTR{{vendor}}==\"0x{vendor}\", ATTR{{device}}==\"0x{device}\", ATTR{{driver_override}}=\"vfio-pci\", RUN{{builtin}}+=\"kmod load vfio-pci\"\n"
+            "ACTION==\"add\", SUBSYSTEM==\"pci\", DEVPATH==\"{slot}\", ATTR{{vendor}}==\"0x{vendor}\", ATTR{{device}}==\"0x{device}\", ATTR{{driver_override}}=\"{driver}\", RUN{{builtin}}+=\"kmod load vfio-pci\"\n"
         ));
     }
-    Some(out)
+    any.then_some(out)
 }
 
-/// The addresses in rules written by [`udev_rules`].
-pub fn parse_udev_rules(text: &str) -> Vec<String> {
+/// A `DEVPATH` pattern for a slot (`PciDevice::path`), whatever the numbers
+/// of the buses behind its bridges.
+fn devpath(path: &str) -> Option<String> {
+    let mut out = String::from("/devices");
+    let mut domain = "";
+    let mut bus = "";
+    for part in path.split('/') {
+        if let Some(root) = part.strip_prefix("pci") {
+            (domain, bus) = root.split_once(':')?;
+            out.push_str(&format!("/{part}"));
+        } else {
+            out.push_str(&format!("/{domain}:{bus}:{part}"));
+            bus = "[0-9a-f][0-9a-f]";
+        }
+    }
+    (!domain.is_empty()).then_some(out)
+}
+
+/// The addresses the devices in rules written by [`udev_rules`] have now.
+pub fn parse_udev_rules(text: &str, devices: &[PciDevice]) -> Vec<String> {
     text.lines()
         .filter(|l| !l.starts_with('#'))
         .filter_map(|l| {
-            let at = l.find("KERNEL==\"")? + 9;
-            let rest = &l[at..];
-            let a = &rest[..rest.find('"')?];
-            crate::names::valid_pci_address(a).then(|| a.to_owned())
+            devices
+                .iter()
+                .find(|d| {
+                    devpath(&d.path).is_some_and(|p| l.contains(&format!("\"{p}\"")))
+                        && l.contains(&format!("\"0x{}\"", d.vendor_id))
+                        && l.contains(&format!("\"0x{}\"", d.device_id))
+                })
+                .map(|d| d.address.clone())
         })
         .collect()
 }
@@ -418,6 +445,55 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_rule_follows_the_slot_and_not_the_address() {
+        use crate::host::{self, HostUses, PciNames};
+        let dir = tempfile::tempdir().unwrap();
+        // The same slot before and after a card in front of it moved the bus numbers.
+        let at = |bus: &str| {
+            let _ = std::fs::remove_dir_all(dir.path().join("sys"));
+            for (a, slot) in [(bus, "1c.0"), ("02", "1b.4")] {
+                let real = format!("sys/devices/pci0000:00/0000:00:{slot}/0000:{a}:00.0");
+                for (f, v) in [
+                    ("vendor", "0x10de"),
+                    ("device", "0x2504"),
+                    ("class", "0x030000"),
+                ] {
+                    host::fixture::write(dir.path(), &format!("{real}/{f}"), v);
+                }
+                let link = format!("sys/bus/pci/devices/0000:{a}:00.0");
+                host::fixture::link(dir.path(), &link, &format!("../../../../{real}"));
+            }
+            host::pci_devices(
+                dir.path(),
+                &HostUses::default(),
+                &PciNames::load(dir.path()),
+            )
+            .unwrap()
+        };
+        let before = at("03");
+        let chosen = before.iter().find(|d| d.address == "0000:03:00.0").unwrap();
+        assert_eq!(chosen.path, "pci0000:00/1c.0/00.0");
+        let rules = udev_rules(&[VmPci {
+            address: chosen.address.clone(),
+            vendor_id: chosen.vendor_id.clone(),
+            device_id: chosen.device_id.clone(),
+            name: String::new(),
+            rom: String::new(),
+            rom_sha256: String::new(),
+            path: chosen.path.clone(),
+            serial: String::new(),
+        }])
+        .unwrap();
+        assert!(
+            rules.contains(
+                "DEVPATH==\"/devices/pci0000:00/0000:00:1c.0/0000:[0-9a-f][0-9a-f]:00.0\""
+            )
+        );
+        assert_eq!(parse_udev_rules(&rules, &before), ["0000:03:00.0"]);
+        assert_eq!(parse_udev_rules(&rules, &at("04")), ["0000:04:00.0"]);
+    }
+
+    #[test]
     fn sriov_validation_blocks_injection_duplicates_vfio_overlap_and_bad_kinds() {
         use enzimos_server_protocol::{GpuSharingInfo, PciKind};
         let mk_gpu = |addr: &str, driver: &str, kind: GpuSharingKind, total_vfs: u32| PciDevice {
@@ -431,6 +507,8 @@ mod tests {
             iommu_group: Some(0),
             host_use: None,
             used_by: vec![],
+            path: String::new(),
+            serial: String::new(),
             boot_vga: true,
             physfn: None,
             sharing: Some(GpuSharingInfo {
