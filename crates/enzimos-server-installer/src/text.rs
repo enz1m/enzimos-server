@@ -586,6 +586,12 @@ impl TextInstaller {
             }
             None => line(Look::Plain, format!("  {}", self.t("review-empty"))),
         });
+        if disks
+            .iter()
+            .any(|d| d.id != disk.id && d.holds.key == "holds-smart-pool")
+        {
+            lines.push(line(Look::Problem, self.t("review-smart-pool")));
+        }
         let from = self.t("review-start-from");
         lines.push(line(Look::Plain, format!("  {from}")));
         lines.push(line(Look::Plain, ""));

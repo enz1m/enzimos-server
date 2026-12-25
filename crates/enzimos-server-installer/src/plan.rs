@@ -47,8 +47,13 @@ pub fn holds(role: &DiskRole) -> Text {
         DiskRole::PlainData { filesystem, label } => {
             named("holds-files-named", label).with("kind", filesystem)
         }
-        DiskRole::InUse { reason } if reason.starts_with("mounted ") => Text::new("holds-in-use"),
-        DiskRole::InUse { .. } => Text::new("holds-smart-pool"),
+        DiskRole::InUse { reason } if reason == "read-only" => Text::new("disk-read-only"),
+        DiskRole::InUse { reason }
+            if reason == "Smart Pool member or recovery disk" || reason.starts_with("was part of ") =>
+        {
+            Text::new("holds-smart-pool")
+        }
+        DiskRole::InUse { .. } => Text::new("holds-in-use"),
         DiskRole::Unknown { .. } => Text::new("holds-unknown"),
     }
 }
@@ -62,6 +67,7 @@ pub fn eligibility(disk: &StorageDisk, mounted: bool) -> Eligibility {
     }
     if matches!(disk.role, DiskRole::InUse { .. }) {
         return refused(match holds(&disk.role).key {
+            "disk-read-only" => "disk-read-only",
             "holds-smart-pool" => "disk-in-smart-pool",
             _ => "disk-in-use",
         });
@@ -586,6 +592,10 @@ mod tests {
             reason: "Smart Pool member or recovery disk".into(),
         };
         assert_eq!(refused(&changed, "BOOT1"), "disk-in-smart-pool");
+        changed[0].0.role = DiskRole::InUse {
+            reason: "read-only".into(),
+        };
+        assert_eq!(refused(&changed, "BOOT1"), "disk-read-only");
         assert_eq!(refused(&changed, "DATA1"), "disk-same-identity");
     }
 }

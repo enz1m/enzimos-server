@@ -22,6 +22,7 @@ holds-unknown = Data the installer doesn’t recognise
 
 ## Why a disk can’t be used
 
+disk-read-only = This disk is read-only.
 disk-in-use = Can’t be used: the installer is using it.
 disk-in-smart-pool = Can’t be used: it belongs to a Smart Pool.
 disk-same-identity = Can’t be used: another disk reports the same identity, so they can’t be told apart.
@@ -130,6 +131,7 @@ review-keyboard = Keyboard
 review-key = Encryption
 review-key-tpm = The disk is encrypted. The server unlocks it by itself at start.
 review-key-typed = The disk is encrypted. This computer has no TPM chip, so you type the recovery key at every start.
+review-smart-pool = Before erasing the system disk, finish every Smart Pool disk repair and save your pool keys. The new installation can’t open a pool with a missing disk.
 review-untouched = Not changed
 review-untouched-none = There are no other disks.
 review-start-from = From now on this computer starts from this disk.
@@ -177,6 +179,7 @@ done-switched-off-about = Remove the USB stick or disc before you switch it on a
 failed-title = The installation stopped
 failed-at = It stopped here: { $step }
 failed-unchanged = Nothing was changed on any disk.
+failed-disk = The chosen disk may have changed. Check its contents before trying again. No other disk was changed.
 failed-changed = The chosen disk was already erased, so it can’t be started from. No other disk was changed.
 failed-advice = Try again. If it stops at the same place, try another disk or make the installer USB stick again.
 failed-again = Try again

@@ -45,6 +45,9 @@
     {:else}
       <p class="empty"><Icon name="circle-check" size={16} />{t("review-empty")}</p>
     {/if}
+    {#if others.some((d) => d.holds.key === "holds-smart-pool")}
+      <p class="problem">{t("review-smart-pool")}</p>
+    {/if}
     <dl>
       <div>
         <dt>{t("review-disk")}</dt>

@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use enzimos_server_protocol::StorageDisk;
+use enzimos_server_protocol::{DiskRole, StorageDisk};
 use enzimos_server_system::recovery_key;
 use serde::Serialize;
 use serde_json::Value;
@@ -183,11 +183,10 @@ fn run_lines(
     }
 }
 
-/// Disk names with anything mounted on them or their partitions.
-fn mounted_disks() -> Result<Vec<String>, String> {
+fn disk_status() -> Result<std::collections::BTreeMap<String, (bool, bool)>, String> {
     let listing = run(
         "lsblk",
-        &["--json", "--tree", "--output", "NAME,MOUNTPOINTS"],
+        &["--json", "--tree", "--output", "NAME,MOUNTPOINTS,RO"],
     )?;
     let listing: Value = serde_json::from_str(&listing).map_err(|e| e.to_string())?;
     fn any_mount(entry: &Value) -> bool {
@@ -202,8 +201,10 @@ fn mounted_disks() -> Result<Vec<String>, String> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|d| any_mount(d))
-        .filter_map(|d| d["name"].as_str().map(str::to_owned))
+        .filter_map(|d| {
+            let name = d["name"].as_str()?.to_owned();
+            Some((name, (any_mount(d), d["ro"].as_bool().unwrap_or(true))))
+        })
         .collect())
 }
 
@@ -211,11 +212,16 @@ fn mounted_disks() -> Result<Vec<String>, String> {
 pub fn inventory() -> Result<Vec<(StorageDisk, bool)>, String> {
     let disks = enzimos_server_system::storage::inventory::gather(&Default::default())
         .map_err(|e| e.to_string())?;
-    let mounted = mounted_disks()?;
+    let status = disk_status()?;
     Ok(disks
         .into_iter()
-        .map(|d| {
-            let busy = mounted.contains(&d.disk.name);
+        .map(|mut d| {
+            let (busy, read_only) = status.get(&d.disk.name).copied().unwrap_or((true, true));
+            if read_only && !matches!(d.role, DiskRole::System | DiskRole::InUse { .. }) {
+                d.role = DiskRole::InUse {
+                    reason: "read-only".into(),
+                };
+            }
             (d, busy)
         })
         .collect())
@@ -292,7 +298,8 @@ pub fn install(
     let result = write_system(plan, media, &begin, report);
     result.map_err(|detail| {
         log(&detail);
-        let failed = failure(None, detail);
+        let text = (step.get() == Step::Disk).then(|| Text::new("failed-disk"));
+        let failed = failure(text, detail);
         if let Err(e) = release() {
             log(&format!("cleaning up: {e}"));
         }
