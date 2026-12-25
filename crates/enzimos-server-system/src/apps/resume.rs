@@ -1,12 +1,13 @@
 //! Docker treats a storage withdrawal as an explicit stop. Start the apps again
 //! once their storage is back, unless their owner stopped them.
-use super::{Apps, docker_storage, runtime, smart_folders};
+use super::{Apps, Installed, docker_storage, runtime, smart_folders};
 use crate::operation::Refusal;
 use crate::storage::{
-    mounted_exactly,
+    mounted_exactly, mounts,
     smart_pools::{app_folders, workloads},
     state::StateFiles,
 };
+use enzimos_server_apps::overrides::MountSourceKind;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -28,8 +29,41 @@ struct Wait {
 const TRIES: u32 = 12;
 const LONGEST_WAIT: Duration = Duration::from_secs(120);
 
+/// Apps with a network folder or an external disk of their own. One that has
+/// been started, or was running, has used up its tries.
+static MOUNTS: Mutex<BTreeMap<String, Wait>> = Mutex::new(BTreeMap::new());
+
+/// The network folders and external disks of an app that aren't connected.
+fn away(state: &StateFiles, app: &Installed) -> Option<Vec<String>> {
+    let names: Vec<String> = app
+        .effective_advanced()
+        .extra_mounts
+        .into_iter()
+        .filter(|m| m.source_kind == MountSourceKind::External)
+        .map(|m| m.source)
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let connected = mounts::mounted_names(state);
+    Some(
+        names
+            .into_iter()
+            .filter(|n| !connected.contains(n))
+            .collect(),
+    )
+}
+
+pub(super) fn mount_away(id: &str) -> Option<String> {
+    let mounts = MOUNTS.lock().unwrap_or_else(|e| e.into_inner());
+    mounts.get(id)?.reason.map(str::to_owned)
+}
+
 /// Why a stopped app has not started again.
 pub(super) fn waiting(id: &str) -> Option<String> {
+    if let Some(reason) = mount_away(id) {
+        return Some(reason);
+    }
     let waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
     waiting.get(id)?.reason.map(str::to_owned)
 }
@@ -52,6 +86,13 @@ pub(super) fn open_folders(state: &Path, id: &str) -> Result<(), Refusal> {
     let Some((installed, app)) = apps.read(id) else {
         return Ok(());
     };
+    let away = away(&apps.storage, &installed).unwrap_or_default();
+    if let Some(name) = away.first() {
+        return Err(Refusal(
+            "app-storage",
+            format!("“{name}” isn't connected. Connect it under Mounts first"),
+        ));
+    }
     let wants = smart_folders(&app, &installed);
     app_folders::release(id, &wants)?;
     app_folders::prepare(id, &wants)
@@ -109,6 +150,58 @@ impl Apps {
             }
         }
         Ok(())
+    }
+
+    /// Starts the apps whose network folders and external disks are connected
+    /// again. For a caller that holds [`super::backup::CHANGE`].
+    pub(crate) fn resume_mounts(&self) {
+        let all = || MOUNTS.lock().unwrap_or_else(|e| e.into_inner());
+        let installed = self.installed();
+        all().retain(|id, _| installed.iter().any(|(app, _)| app.id == *id));
+        for (app, template) in &installed {
+            let id = app.id.as_str();
+            let away = away(&self.storage, app).filter(|_| !self.stopped(id));
+            let Some(away) = away else {
+                all().remove(id);
+                continue;
+            };
+            let now = Instant::now();
+            {
+                let mut all = all();
+                let wait = all.entry(id.to_owned()).or_insert_with(|| Wait {
+                    reason: None,
+                    tries: 0,
+                    next: now,
+                });
+                if !away.is_empty() {
+                    *wait = Wait {
+                        reason: Some("mount-away"),
+                        tries: 0,
+                        next: now,
+                    };
+                    continue;
+                }
+                wait.reason = None;
+                if wait.tries >= TRIES || wait.next > now {
+                    continue;
+                }
+            }
+            let file = self.compose_file(id);
+            let services: Vec<String> = template.services.keys().cloned().collect();
+            let up = if mounts::missed_by(&runtime::project(id)) {
+                runtime::compose(id, &file, &["restart"]).is_ok()
+            } else {
+                runtime::status(id, &file, &services) == runtime::Status::Running
+                    || self.start_checked(id)
+            };
+            if !up {
+                tracing::warn!(id, "app not started again");
+            }
+            if let Some(wait) = all().get_mut(id) {
+                wait.next = now + (Duration::from_secs(5) * (1 << wait.tries)).min(LONGEST_WAIT);
+                wait.tries = if up { TRIES } else { wait.tries + 1 };
+            }
+        }
     }
 
     pub fn resume_smart(&self) -> Result<(), Refusal> {

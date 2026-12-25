@@ -1111,6 +1111,7 @@ apps-waiting-app-folder-closed = A Smart Pool folder this app uses isn't open ri
 apps-waiting-app-folder-nobody = Nobody can edit the Smart Pool folder this app saves to. Let someone edit it, and the app starts by itself.
 apps-waiting-app-registry = The download service asks to wait. The server tries again by itself.
 apps-waiting-app-folder-full = The Smart Pool folder this app saves to is almost full. Free up some space or add a disk, and the app starts by itself.
+apps-waiting-mount-away = A network folder or disk this app uses isn't connected. The app starts by itself once it is.
 apps-status-installing = Installing
 apps-install-started = Installing { $name } in the background…
 apps-installing-hint = Downloading and starting in the background. You can keep using the dashboard.

@@ -977,6 +977,7 @@ apps-waiting-app-folder-closed = 此应用使用的 Smart Pool 文件夹目前�
 apps-waiting-app-folder-nobody = 没有人可以编辑此应用保存文件的 Smart Pool 文件夹。允许某人编辑后，应用会自动启动。
 apps-waiting-app-registry = 下载服务要求稍候。服务器会自动重试。
 apps-waiting-app-folder-full = 此应用保存文件的 Smart Pool 文件夹快满了。释放一些空间或添加磁盘后，应用会自动启动。
+apps-waiting-mount-away = 此应用使用的网络文件夹或磁盘未连接。连接后，应用会自动启动。
 apps-status-installing = 正在安装
 apps-install-started = 正在后台安装 { $name }…
 apps-installing-hint = 正在后台下载并启动。您可以继续使用仪表盘。

@@ -977,6 +977,7 @@ apps-waiting-app-folder-closed = このアプリが使う Smart Pool フォル�
 apps-waiting-app-folder-nobody = このアプリの保存先の Smart Pool フォルダーを編集できる人がいません。誰かに編集を許可すると、アプリは自動的に起動します。
 apps-waiting-app-registry = ダウンロード元から待つように求められています。サーバーが自動的に再試行します。
 apps-waiting-app-folder-full = このアプリの保存先の Smart Pool フォルダーはほぼ満杯です。空き容量を増やすかディスクを追加すると、アプリは自動的に起動します。
+apps-waiting-mount-away = このアプリが使うネットワークフォルダーまたはディスクが接続されていません。接続されるとアプリは自動的に起動します。
 apps-status-installing = インストール中
 apps-install-started = バックグラウンドで { $name } をインストールしています…
 apps-installing-hint = バックグラウンドでダウンロードと起動を行っています。ダッシュボードはそのまま使えます。

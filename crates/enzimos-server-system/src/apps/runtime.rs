@@ -111,6 +111,7 @@ pub fn clean_after_crash() {
     for path in folder_mounts(&mounts) {
         let _ = try_run("umount", &["--recursive", path]);
     }
+    crate::storage::mounts::remove_unmounted();
 }
 
 fn folder_mounts(mountinfo: &str) -> Vec<&str> {

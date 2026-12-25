@@ -116,6 +116,7 @@ pub fn start(apps: &Apps, vms: &Vms) {
     let Ok(turn) = crate::apps::backup::CHANGE.try_lock() else {
         return;
     };
+    apps.resume_mounts();
     let (opened, away, off) = {
         let mut seen = SEEN.lock().expect("seen pools");
         let opened = std::mem::take(&mut seen.opened);

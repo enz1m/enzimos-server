@@ -167,7 +167,8 @@ pub struct InstalledApp {
     /// `running`, `starting`, `unhealthy` or `stopped`.
     pub status: String,
     /// Why it is stopped although nobody stopped it: `app-folder-closed`,
-    /// `app-folder-nobody` or `app-folder-full`. It starts again by itself.
+    /// `app-folder-nobody`, `app-folder-full` or `mount-away`. It starts again
+    /// by itself.
     /// `app-registry` while an install waits for the image registry.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]

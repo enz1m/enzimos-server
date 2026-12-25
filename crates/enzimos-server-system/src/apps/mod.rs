@@ -1058,6 +1058,8 @@ impl Query for AppsQuery {
                     status: status_name.into(),
                     waiting: match status_name {
                         "stopped" => resume::waiting(&installed.id),
+                        // Only the services that use the folder are off.
+                        "starting" | "unhealthy" => resume::mount_away(&installed.id),
                         "installing" => runtime::waits_for_registry(&installed.id)
                             .then(|| "app-registry".to_owned()),
                         _ => None,

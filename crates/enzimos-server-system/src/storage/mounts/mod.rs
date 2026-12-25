@@ -217,9 +217,19 @@ impl Profile {
          "generation":self.generation,"needsCredentials":self.needs_credentials,"retryAt":self.retry_at,"mounted":mounted,"online":online,"error":self.error})
     }
     fn attach(&mut self, state: &StateFiles) -> Result<()> {
+        let result = self.mount(state);
+        if result.is_err() && self.current().is_ok_and(|mount| mount.is_none()) {
+            remove_folder(&self.path());
+        }
+        result
+    }
+    fn mount(&mut self, state: &StateFiles) -> Result<()> {
         self.validate()?;
         if self.current()?.is_some() {
             return Err("Mount path already in use".into());
+        }
+        if !self.local() && !self.connected() {
+            return Err("Remote service unreachable. Retrying automatically.".into());
         }
         let path = self.path();
         fs::create_dir_all(ROOT)?;
@@ -239,8 +249,6 @@ impl Profile {
         }
         if self.local() {
             local::attach(state, self)?;
-        } else if !self.connected() {
-            return Err("Remote service unreachable. Retrying automatically.".into());
         } else if self.kind == "smb" {
             // Pass credentials directly to the kernel, never via argv, a
             // shell, a helper environment or a diagnostic command.
@@ -395,6 +403,37 @@ fn seal(path: &str, on: bool) {
     let _ = try_run("chattr", &[if on { "+i" } else { "-i" }, path]);
 }
 
+fn remove_folder(path: &str) {
+    seal(path, false);
+    use std::io::ErrorKind::{NotFound, ResourceBusy};
+    // Busy means that something is mounted there now, which must stay usable.
+    if let Err(e) = fs::remove_dir(path)
+        && !matches!(e.kind(), NotFound | ResourceBusy)
+    {
+        seal(path, true);
+    }
+}
+
+/// Before Docker starts: removes the folders nothing is mounted on. A
+/// container can't start without the folder it uses, but it would start on an
+/// empty one and keep it after the mount is back.
+pub(crate) fn remove_unmounted() {
+    // Without the list of mounts nothing is known to be unmounted.
+    if let Ok(info) = fs::read_to_string("/proc/self/mountinfo") {
+        remove_unmounted_in(ROOT, &info);
+    }
+}
+
+fn remove_unmounted_in(root: &str, info: &str) {
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        if let Some(path) = entry.path().to_str()
+            && mount_id(info, path).is_none()
+        {
+            remove_folder(path);
+        }
+    }
+}
+
 fn update_exports(state: &StateFiles) -> Result<()> {
     shares::apply(state).map_err(|e| e.1.into())
 }
@@ -465,6 +504,30 @@ fn used_by(p: &Profile) -> Result<Option<String>> {
         }
     }
     Ok(None)
+}
+/// Whether a running container of a Compose project started before the mount
+/// it uses was there. It has the empty folder until it is restarted.
+pub(crate) fn missed_by(project: &str) -> bool {
+    let Ok(own) = fs::read_to_string("/proc/self/mountinfo") else {
+        return false;
+    };
+    let filter = format!("label=com.docker.compose.project={project}");
+    let ids = try_run("docker", &["ps", "--quiet", "--no-trunc", "--filter", &filter]);
+    let format = "{{.State.Pid}}{{range .Mounts}}\n{{.Source}}{{end}}";
+    ids.unwrap_or_default().split_whitespace().any(|id| {
+        let Some(out) = try_run("docker", &["inspect", "--format", format, id]) else {
+            return false;
+        };
+        let mut lines = out.trim().lines();
+        let pid = lines.next().unwrap_or_default();
+        let Ok(inside) = fs::read_to_string(format!("/proc/{pid}/mountinfo")) else {
+            return false;
+        };
+        lines
+            .filter_map(|source| Path::new(source).strip_prefix(ROOT).ok()?.iter().next()?.to_str())
+            .filter_map(|name| device(&own, &format!("{ROOT}/{name}")))
+            .any(|device| !holds(&inside, device))
+    })
 }
 fn now() -> u64 {
     std::time::SystemTime::now()
@@ -542,8 +605,7 @@ fn change(state: &StateFiles, raw: &str) -> Result<Value> {
         if let Err(e) = update_exports(state) {
             tracing::warn!(name = p.name, %e, "shares not applied");
         }
-        seal(&p.path(), false);
-        let _ = fs::remove_dir(p.path());
+        remove_folder(&p.path());
         return Ok(json!({}));
     }
     if action != "mount" || list.len() >= 16 {
@@ -679,6 +741,20 @@ mod tests {
             password: "confidential-value".into(),
             ..Profile::default()
         }
+    }
+
+    #[test]
+    fn only_folders_without_a_mount_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        for name in ["away", "nas", "files"] {
+            fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        fs::write(dir.path().join("files/one"), "").unwrap();
+        let info = format!("90 1 0:50 / {root}/nas rw - cifs //nas/docs rw\n");
+        remove_unmounted_in(root, &info);
+        let left = |name| dir.path().join(name).exists();
+        assert!(!left("away") && left("nas") && left("files/one"));
     }
 
     #[test]

@@ -977,6 +977,7 @@ apps-waiting-app-folder-closed = Folder Smart Pool yang dipakai aplikasi ini sed
 apps-waiting-app-folder-nobody = Tidak ada yang dapat mengedit folder Smart Pool tempat aplikasi ini menyimpan. Izinkan seseorang mengeditnya, lalu aplikasi akan mulai sendiri.
 apps-waiting-app-registry = Layanan unduhan meminta menunggu. Server mencoba lagi secara otomatis.
 apps-waiting-app-folder-full = Folder Smart Pool tempat aplikasi ini menyimpan hampir penuh. Kosongkan ruang atau tambahkan disk, lalu aplikasi akan mulai sendiri.
+apps-waiting-mount-away = Folder jaringan atau disk yang dipakai aplikasi ini tidak tersambung. Aplikasi akan mulai sendiri setelah tersambung.
 apps-status-installing = Menginstal
 apps-install-started = Menginstal { $name } di latar belakang…
 apps-installing-hint = Mengunduh dan memulai di latar belakang. Anda dapat terus menggunakan dasbor.
