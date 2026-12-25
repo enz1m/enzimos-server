@@ -174,8 +174,14 @@ struct batch {
 };
 
 /* The first unconfirmed and the last batch that changed an open file. */
+enum age { ABSENT, BRAND_NEW, OLDER };
 struct changes {
     uint64_t from, upto;
+    /* When the handle was first seen here. */
+    uint64_t born;
+    /* The age of the file when it was first written through this handle. */
+    enum age age;
+    bool flushed;
 };
 
 struct waiter {
@@ -231,6 +237,13 @@ struct permit {
     uint64_t loose;
     /* When `sent` was. */
     uint64_t asked;
+    /* When an older file was last renamed or deleted here. */
+    uint64_t moved;
+    /* The last group with a flush that was answered before it was safe, and
+     * when such a group failed. */
+    uint64_t early, hurt;
+    /* Every flush that was answered before this is safe or `hurt`. */
+    uint64_t covered;
     char answer;
     /* The question was sent and has no answer yet. */
     bool asking;
@@ -345,6 +358,7 @@ static void settle(struct permit *p, uint64_t upto, bool ok)
 {
     struct waiter *w, *after;
     p->done = upto;
+    if (!ok && p->early > p->safe) p->hurt = monotonic();
     if (ok) p->safe = upto;
     else lose(p, p->safe, upto);
     for (w = p->waiters; w; w = after) {
@@ -470,6 +484,7 @@ static void collect(struct permit *p)
             /* The permission may have ended while the disks were busy. */
             bool ok = answer == 'V' && valid(p);
             p->sent = (struct batch){0};
+            p->covered = p->asked;
             if (ok) tighten(p, p->asked);
             else if (g.data) p->loose = monotonic();
             settle(p, g.id, ok);
@@ -743,7 +758,9 @@ static void postpone(struct edit *e, bool changed, bool data)
 
 static struct changes *changes(vfs_handle_struct *h, files_struct *f)
 {
-    return VFS_ADD_FSP_EXTENSION(h, f, struct changes, NULL);
+    struct changes *c = VFS_ADD_FSP_EXTENSION(h, f, struct changes, NULL);
+    if (c && !c->born) c->born = monotonic();
+    return c;
 }
 
 static void changed(const struct permit *p, struct changes *c)
@@ -836,12 +853,98 @@ static bool exposed(const struct permit *p)
     return p->sent.data || p->next.data || p->loose;
 }
 
+/* A power cut may take new files that were saved in the last seconds. Nobody
+ * waits for those. It must never harm an older file, so everything waits
+ * after one was renamed or deleted, and an older file changes only once all
+ * flushes that were answered early are safe. */
+#define NEW 10000000000U
+static enum age age_of(int dir, const char *name)
+{
+    struct statx st;
+    struct timespec now;
+    if (statx(dir, name, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW, STATX_TYPE | STATX_BTIME, &st))
+        return errno == ENOENT ? ABSENT : OLDER;
+    if (!(st.stx_mask & STATX_BTIME) || !S_ISREG(st.stx_mode) ||
+        clock_gettime(CLOCK_REALTIME, &now)) return OLDER;
+    int64_t age = (now.tv_sec - st.stx_btime.tv_sec) * 1000000000LL +
+                  now.tv_nsec - (int64_t)st.stx_btime.tv_nsec;
+    return age >= 0 && age < (int64_t)NEW ? BRAND_NEW : OLDER;
+}
+static bool brand_new(int dir, const char *name)
+{
+    return age_of(dir, name) == BRAND_NEW;
+}
+static bool may_lose_new(vfs_handle_struct *h)
+{
+    const struct permit *p = h->data;
+    uint64_t now = monotonic();
+    return p && p->fd >= 0 && valid(p) && !p->losses && !p->loose &&
+           (!p->moved || now - p->moved > NEW) &&
+           (!p->sent.steps || now - p->sent.since < NEW) &&
+           (!p->next.steps || now - p->next.since < NEW) &&
+           !lp_parm_bool(SNUM(h->conn), "fruit", "time machine", false);
+}
+static void older_moved(vfs_handle_struct *h)
+{
+    struct permit *p = own(h);
+    if (p) p->moved = monotonic();
+}
+
 /* A move deletes right after it copied. Later, a share that stays closed must
  * not keep people from deleting files in the others. */
 #define RECENT 600000000000U
 static bool moved_to(const struct permit *p)
 {
     return p->sent.data || p->next.data || (p->loose && monotonic() - p->loose < RECENT);
+}
+
+/* Whether the contents of this file may change now. A program can rely on a
+ * copy that it has just flushed. If that copy may be lost, EIO tells every
+ * handle that was open by then. */
+enum turn { LATER, NOW, NEVER };
+static bool uncovered(const struct permit *p, uint64_t since)
+{
+    return p->done < p->early && p->covered <= since;
+}
+static enum turn may_change(int dir, const char *name, uint64_t born, uint64_t since)
+{
+    bool wait = false, hurt = false;
+    for (struct permit *p = permits; p; p = p->other) {
+        wait |= uncovered(p, since);
+        hurt |= p->hurt && born < p->hurt + NEW;
+    }
+    if ((!wait && !hurt) || age_of(dir, name) != OLDER) return NOW;
+    if (hurt) {
+        errno = EIO;
+        return NEVER;
+    }
+    for (struct permit *p = permits; p; p = p->other) {
+        if (!uncovered(p, since)) continue;
+        if (p->early == p->next.id) p->next.waiting++;
+        confirm(p);
+    }
+    return LATER;
+}
+/* A long copy stays new to the end. Nobody relies on it before a flush. */
+static enum turn may_write(files_struct *f, struct changes *c, uint64_t since)
+{
+    int fd = fsp_get_pathref_fd(f);
+    if (c && !c->age) c->age = age_of(fd, "");
+    if (c && c->age == BRAND_NEW && !c->flushed) return NOW;
+    return may_change(fd, "", c ? c->born : 0, since);
+}
+/* The handle, or a file by its name. */
+static bool wait_to_change(files_struct *f, struct changes *c, int dir, const char *name)
+{
+    uint64_t begun = monotonic(), until = begun + WAIT;
+    enum turn turn;
+    while ((turn = f ? may_write(f, c, begun) : may_change(dir, name, begun, begun)) == LATER) {
+        struct permit *p = permits;
+        if (monotonic() > until) { errno = EBUSY; return false; }
+        while (p && !uncovered(p, begun)) p = p->other;
+        if (p) await(p, 1000);
+    }
+    return turn == NOW;
 }
 
 static int smart_openat(vfs_handle_struct *h, const files_struct *dir,
@@ -851,9 +954,12 @@ static int smart_openat(vfs_handle_struct *h, const files_struct *dir,
         return SMB_VFS_NEXT_OPENAT(h, dir, name, fsp, how);
     bool same = !(how->flags & (O_CREAT | O_TRUNC));
     struct edit e;
+    if ((how->flags & O_TRUNC) &&
+        !wait_to_change(NULL, NULL, fsp_get_pathref_fd(dir), name->base_name)) return -1;
     if (!begin(h, &e, (how->flags & O_TRUNC) ? (128U << 10) : 0)) return -1;
     int fd = SMB_VFS_NEXT_OPENAT(h, dir, name, fsp, how);
     if (e.turn < 0 && (same || fd < 0)) {
+        if (fd >= 0) changes(h, fsp);
         postpone(&e, false, false);
         return fd;
     }
@@ -882,6 +988,7 @@ static ssize_t smart_pwrite(vfs_handle_struct *h, files_struct *f, const void *b
         errno = EIO;
         return -1;
     }
+    if (!wait_to_change(f, c, -1, NULL)) return -1;
     if (!begin(h, &e, n)) return -1;
     ssize_t count = SMB_VFS_NEXT_PWRITE(h, f, buf, n, off);
     if (e.turn >= 0 || !c) return finish(&e, c) ? count : -1;
@@ -1022,6 +1129,14 @@ static void push(struct permit *p)
             tevent_req_error(w->req, errno);
             continue;
         }
+        enum turn turn = may_write(w->f, VFS_FETCH_FSP_EXTENSION(w->handle, w->f), w->since);
+        if (turn == LATER && monotonic() - w->since < PATIENCE) return poke(p, 5);
+        if (turn != NOW) {
+            DLIST_REMOVE(p->queue, w);
+            w->permit = NULL;
+            tevent_req_error(w->req, turn == LATER ? EBUSY : EIO);
+            continue;
+        }
         DLIST_REMOVE(p->queue, w);
         if (start(w)) continue;
         if (state(p) != OPEN || !valid(p)) {
@@ -1128,13 +1243,20 @@ static int smart_mkdir(vfs_handle_struct *h, files_struct *dir, const struct smb
 static int smart_rename(vfs_handle_struct *h, files_struct *src, const struct smb_filename *a,
         files_struct *dst, const struct smb_filename *b, const struct vfs_rename_how *how)
 {
-    /* The new name must never point to contents that are not safe. The kernel
-     * itself keeps names and new files in order. If that takes too long,
-     * nothing is renamed, and trying again finds it done. */
+    /* A name that was in use must never point to contents that are not safe.
+     * The kernel itself keeps names and new files in order. If that takes too
+     * long, nothing is renamed, and trying again finds it done. */
     struct edit e;
     uint64_t until = monotonic() + WAIT;
+    if (may_lose_new(h) && brand_new(fsp_get_pathref_fd(src), a->base_name)) {
+        const struct vfs_rename_how free = { .flags = how->flags | VFS_RENAME_HOW_NO_REPLACE };
+        if (!begin_as(h, &e, "SP1", 0, until)) return -1;
+        int done = over(&e, NULL, checked_rename(h, src, a, dst, b, &free));
+        if (done == 0 || errno != EEXIST || how->flags == free.flags) return done;
+    }
     if (h->data && exposed(h->data) && !barrier(h, until)) return -1;
     if (!begin_as(h, &e, "SP1", 0, until)) return -1;
+    older_moved(h);
     return over(&e, NULL, checked_rename(h, src, a, dst, b, how));
 }
 static int smart_unlink(vfs_handle_struct *h, files_struct *dir, const struct smb_filename *name, int flags)
@@ -1148,11 +1270,14 @@ static int smart_unlink(vfs_handle_struct *h, files_struct *dir, const struct sm
                 ? !barrier(p->handle, until)
                 : !saved(p, p->next.data ? p->next.id : p->sent.id, until)) return -1;
     }
+    if (!brand_new(fsp_get_pathref_fd(dir), name->base_name)) older_moved(h);
     if (!begin_as(h, &e, "SPD", 0, until)) return -1;
     return over(&e, NULL, SMB_VFS_NEXT_UNLINKAT(h, dir, name, flags));
 }
 static int smart_truncate(vfs_handle_struct *h, files_struct *f, off_t size)
 {
+    struct changes *c = changes(h, f);
+    if (!wait_to_change(f, c, -1, NULL)) return -1;
     /* Charge a full compression cluster even for a one-byte tail. */
     GUARDED(f, 128U << 10, SMB_VFS_NEXT_FTRUNCATE(h, f, size));
 }
@@ -1296,8 +1421,18 @@ static struct tevent_req *sync_send(vfs_handle_struct *h, TALLOC_CTX *mem,
     if (!w) return NULL;
     errno = EIO;
     if (c) w->changed = *c;
+    /* A client can write through one handle and flush through another. */
+    for (files_struct *g = file_find_di_first(h->conn->sconn, f->file_id, true); g;
+         g = file_find_di_next(g, true)) {
+        struct changes *other = g->conn == h->conn ? changes(h, g) : NULL;
+        if (other) other->flushed = true;
+    }
     if (lost(p, &w->changed)) return posted(w, ev, false);
     if (!p || !(p->sent.steps || p->next.steps || p->loose)) return posted(w, ev, true);
+    if (may_lose_new(h) && brand_new(fsp_get_pathref_fd(f), "")) {
+        p->early = last(p)->id;
+        return posted(w, ev, true);
+    }
     /* Nobody else would look at the service's socket. */
     if (ev != h->conn->sconn->ev_ctx) {
         bool ok = barrier(h, monotonic() + WAIT);
